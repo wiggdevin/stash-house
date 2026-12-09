@@ -5,8 +5,13 @@
 export const SITE_MODULE_BUILT = true;
 
 export {
+  BoundMediaMissing,
+  boundFontsOnDisk,
   buildSite,
   canonicalSiteSpec,
+  mediaBindingKey,
+  type SiteBindings,
+  type SiteBoundFonts,
   linkTargetWarnings,
   maxStashCounter,
   mediaFileName,
@@ -14,6 +19,9 @@ export {
   sectionRange,
   scrubVideoRefs,
   specMediaRefs,
+  specMediaUses,
+  sectionMediaRefs,
+  type SiteMediaUse,
   SiteBuildError,
   type ResolvedMedia,
   type SiteBuildInput,
@@ -21,6 +29,7 @@ export {
   type SiteFontSource,
   type SiteSectionRebuildInput,
 } from "./build";
+export { SITE_NEEDS_REBUILD, SiteWriteError, writeSiteChange, type SiteRevPage, type SiteWriteErrorCode, type SiteWriteInput, type SiteWriteOp, type SiteWriteResult } from "./write";
 export { applySiteEdit, elementText, findByStashId, SiteEditError } from "./edit";
 export { cssMediaNames, exportSite, htmlProblems, pageMediaNames, revMediaNames, SiteExportError, type SiteExportResult } from "./export";
 export { escAttr, escText, pageFile, safeClassTokens, safeHref } from "./html";

@@ -92,7 +92,8 @@ describe("rebuild one section", () => {
     expect(v3).toContain("New hero");
     expect(v3).not.toContain("Old hero");
     expect(out.state.spec.pages[0].sections[0]).toMatchObject({ key: "hero", name: "Intro" });
-    expect(out.state.spec.pages[0].sections[1].html).toBe(SPEC.pages[0]!.sections[1]!.html);
+    // S3b-1 decision 1: the text edit of rev 2 is in the stored spec too (it was left out before, so a build dropped it).
+    expect(out.state.spec.pages[0].sections[1].html).toBe(`<h2 class="text-3xl">Work</h2><p>Recent work.</p>`);
     expect(readFileSync(join(makePath(makeId, "site/r3").abs, "styles.css"), "utf8")).toContain("tracking-tight");
 
     const stale = await section.POST(new Request(`${BASE}/x`, send("POST", { rev: 2, key: "hero", html: "<p>x</p>" })), ctx(makeId));

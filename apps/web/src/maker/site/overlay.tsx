@@ -32,9 +32,9 @@
  * offers Interact, Open full (its page) and "Select site owner" only; a view gets no start card and no status.
  */
 import { isSitePageView, setFrameMake, showSitePages } from "@stash/doc";
-import type { FrameNode, NativeNode } from "@stash/schema";
+import { SITE_NEEDS_REBUILD, type FrameNode, type NativeNode } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Blocks, ChevronDown, FolderDown, Loader2, Lock, LogOut, Maximize2, MessageSquare, MonitorSmartphone, MoreHorizontal, MousePointerClick, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Blocks, ChevronDown, FolderDown, Layers, Loader2, Lock, LogOut, Maximize2, MessageSquare, MonitorSmartphone, MoreHorizontal, MousePointerClick, Sparkles, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { beginGesture } from "@/canvas/gesture";
@@ -49,6 +49,7 @@ import type { MakerOverlay, MakerOverlayProps } from "../types";
 import { owns, resolveFramePage, shownPage, useSiteBinding, viewOwner } from "./binding";
 import { previewUrl } from "./client";
 import { siteController, useSiteCommands, useSiteStart, type SitePending } from "./controller";
+import { canvasSourced, replaceQuestion } from "./versions";
 import { setFrameBarWidth, setFrameBuiltView, setFrameDevices, setFramePage, useDevicesFrame, useFrameBuiltView, useFramePage } from "./frame-view";
 import { enterInteract, exitInteract, useActivePreview } from "./interact";
 import { FrameDevices, InteractLayer } from "./interact-layer";
@@ -64,6 +65,8 @@ import { siteKey } from "./useSite";
 const BAR_LIFT = 12;
 /** Below this on-screen frame width the bar folds into one control. */
 const BAR_FULL_MIN = 440;
+/** The rendered width of "Replace from canvas" on the full bar plus the bar's 4 px gap: 169 + 4 screen px, measured in the 1440 preview. */
+const BAR_REPLACE_W = 173;
 /** Below this on-screen frame size, progress and errors draw as a small marker (W7). */
 const STATUS_SMALL_W = 200;
 const STATUS_SMALL_H = 120;
@@ -212,9 +215,12 @@ function FrameBar({
   const ready = !makeId || !!state;
   const rev = state?.rev ?? 0;
   const busy = cmd.busy || starter.pending || chatRunning;
-  const compact = narrow || frame.width * zoom < BAR_FULL_MIN;
   const building = cmd.pending === "build-canvas" || cmd.pending === "rebuild" || starter.pending;
   const canBuild = !pageView && !frame.locked && !unavailable && (makeId ? true : kids.length > 0);
+  // S3b-1 decision 13: a site built from frames also offers Replace from canvas.
+  const canReplace = canBuild && !!makeId && !!state && rev > 0 && kids.length > 0 && canvasSourced(state);
+  // The full bar stays while it fits with Replace too; below that it folds into the Site control (review FRAMEBAR).
+  const compact = narrow || frame.width * zoom < BAR_FULL_MIN + (canReplace ? BAR_REPLACE_W : 0);
   const r = rectOf(frame);
   const name = frame.name || "Untitled";
   // S2b: the build drawn on the frame now (Built view or a frame without layers), at the page chosen here.
@@ -258,7 +264,8 @@ function FrameBar({
   };
 
   const build = async () => {
-    // Build asks; a second press on the same revision confirms (B4). The panel's Build makes the same press.
+    // A build that would replace changes asks; a second press on the same revision confirms (B4). The panel's Build
+    // again makes the same press.
     if (makeId) return void (await cmd.press(rev));
     // A frame with layers and no make yet: start the make (shared with the panel's Start), then build from frames.
     const id = await starter.start(frame.name.trim() || "Site", (m) => setFrameMake(doc, frame.id, m, "local-user"));
@@ -282,12 +289,21 @@ function FrameBar({
     openAgentDock();
   };
 
+  const asks = (choice: "again" | "replace") => (cmd.confirmFor === choice ? replaceQuestion(cmd.confirm) : null);
   const actions: ReactNode[] = [];
   if (canBuild)
     actions.push(
       <button key="build" type="button" className={btnPrimary} onClick={() => void build()} disabled={busy || !ready} data-testid={`site-bar-build-${frame.id}`}>
         {building ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Blocks className="size-3.5" aria-hidden />}
-        {cmd.confirm ? `Replace ${cmd.confirm} edit${cmd.confirm === 1 ? "" : "s"}?` : rev > 0 ? "Build again" : "Build"}
+        {asks("again") ?? (rev > 0 ? "Build again" : "Build")}
+      </button>,
+    );
+  // S3b-1 decision 13: a site built from frames regenerates from them only by this named action, which asks first.
+  if (canReplace)
+    actions.push(
+      <button key="replace" type="button" className={btn} onClick={() => void cmd.press(rev, undefined, "replace")} disabled={busy} data-testid={`site-bar-replace-${frame.id}`}>
+        <Layers className="size-3.5" aria-hidden />
+        {asks("replace") ?? "Replace from canvas"}
       </button>,
     );
   if (makeId && state)
@@ -762,8 +778,11 @@ function FrameStatus({
   else if (starter.pending) step = "Starting the site…";
   else if (turn?.status === "running") step = runLabel(turn, "build");
 
-  let problem: { text: string; next: string; dismiss: () => void } | null = null;
-  if (frame.makeId && cmd.error) problem = { text: cmd.error, next: NEXT[cmd.failed ?? "build-canvas"], dismiss: cmd.clearError };
+  let problem: { text: string; next: string; dismiss: () => void; action?: { label: string; run: () => void } } | null = null;
+  // S3b-1 decision 11: a version that cannot be edited in place gets its named state and its one action.
+  if (frame.makeId && cmd.needsRebuild)
+    problem = { text: SITE_NEEDS_REBUILD.message, next: SITE_NEEDS_REBUILD.detail, dismiss: cmd.clearError, action: { label: SITE_NEEDS_REBUILD.action, run: () => void cmd.rebuildStored() } };
+  else if (frame.makeId && cmd.error) problem = { text: cmd.error, next: NEXT[cmd.failed ?? "build-canvas"], dismiss: cmd.clearError };
   else if (starter.error) problem = { text: starter.error, next: "Press Build on the frame bar to try again.", dismiss: starter.clearError };
   else if (outcome?.kind === "problem") problem = { text: outcome.text, next: outcome.next, dismiss: () => clearFrameStart(canvasId, frame.id) };
   // W7: the status is drawn with its frame; a culled frame draws nothing while its job runs on.
@@ -813,6 +832,11 @@ function FrameStatus({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <p className="line-clamp-4 text-[13px] leading-[18px] break-words">{problem.text}</p>
         <p className="text-[12px] leading-4 text-[#d4d4d4]">{problem.next}</p>
+        {problem.action ? (
+          <button type="button" className={cn(btnPrimary, "mt-1 self-start")} onClick={problem.action.run} data-testid={`site-frame-error-action-${frame.id}`}>
+            {problem.action.label}
+          </button>
+        ) : null}
       </div>
       <button
         type="button"

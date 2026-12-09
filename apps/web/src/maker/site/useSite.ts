@@ -50,7 +50,12 @@ export function useSite(makeId: string) {
     /** The shared build press for the rev shown (request, or the yes of an open confirmation); see controller.ts. */
     press: cmd.press,
     confirm: cmd.confirm,
+    /** The action whose confirmation is open: "again" (Build again) or "replace" (Replace from canvas). */
+    confirmFor: cmd.confirmFor,
     cancelConfirm: cmd.cancelConfirm,
+    /** The needs_rebuild named state and its one action (S3b-1 decision 11). */
+    needsRebuild: cmd.needsRebuild,
+    rebuildStored: cmd.rebuildStored,
     /** The newest export, this session's or the stored one (review W3): { rev, folder, files (count), bytes }. */
     lastExport:
       session && (!stored || session.rev >= stored.rev) ? { rev: session.rev, folder: session.folder, files: session.files.length, bytes: session.bytes } : stored,

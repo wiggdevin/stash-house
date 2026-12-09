@@ -55,6 +55,7 @@ import { STASH_ITEM_MIME } from "@/canvas/CanvasTray";
 import { siteApi } from "./client";
 import { siteKey } from "./useSite";
 import { usePlan } from "./usePlan";
+import { canvasSourced } from "./versions";
 
 const SECTION_MIME = "application/x-stash-site-section";
 const field =
@@ -129,7 +130,7 @@ function usePalettes(source: "library" | "made", q: string, enabled: boolean) {
   });
 }
 
-export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: string; state: SiteState; busy: boolean; pendingEdits: number }) {
+export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: string; state: SiteState; busy: boolean; pendingEdits: number | null }) {
   const qc = useQueryClient();
   const { query, plan, change, saving, saveError } = usePlan(makeId);
   const scope = useMemo<AgentScope>(() => ({ type: "canvas", canvasId: state.canvasId }), [state.canvasId]);
@@ -139,7 +140,6 @@ export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: str
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [removed, setRemoved] = useState<{ section: SitePlanSection; index: number } | null>(null);
-  const [confirm, setConfirm] = useState(false);
   const [adding, setAdding] = useState(false);
   const builtKeys = useMemo(() => new Set(state.spec?.pages.flatMap((p) => p.sections.flatMap((s) => (s.key ? [s.key] : []))) ?? []), [state.spec]);
   const vision = agentModelEntry(chat.model).vision;
@@ -150,11 +150,6 @@ export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: str
     const t = setTimeout(() => setRemoved(null), 8000);
     return () => clearTimeout(t);
   }, [removed]);
-  useEffect(() => {
-    if (!confirm) return;
-    const t = setTimeout(() => setConfirm(false), 5000);
-    return () => clearTimeout(t);
-  }, [confirm]);
 
   const send = useCallback(
     async (kind: "build" | "section", key: string | null) => {
@@ -186,11 +181,8 @@ export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: str
     [plan, scope, qc, makeId, state.rev, state.frameId, state.title],
   );
 
-  const build = () => {
-    if (pendingEdits > 0 && !confirm) return setConfirm(true);
-    setConfirm(false);
-    void send("build", null);
-  };
+  // A plan build replaces the whole site, and the server refuses it over targeted changes (S3b-1 review W7).
+  const build = () => void send("build", null);
 
   const remove = (key: string) => {
     if (!plan) return;
@@ -308,10 +300,17 @@ export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: str
           </p>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={cn(primary, confirm && "bg-amber-100")} onClick={build} disabled={locked || plan.sections.length === 0} data-testid="site-plan-build">
-            {run?.kind === "build" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Sparkles className="size-4" aria-hidden />}
-            {confirm ? `Replace ${pendingEdits} edit${pendingEdits === 1 ? "" : "s"}?` : state.rev > 0 ? "Build again" : "Build"}
-          </button>
+          {pendingEdits === null || pendingEdits > 0 ? (
+            <p className="w-full text-[13px] leading-4 text-amber-200" data-testid="site-plan-targeted">
+              {pendingEdits === null ? "This site has targeted changes" : `This site has ${pendingEdits} targeted change${pendingEdits === 1 ? "" : "s"}`} since its last build. To keep them, rebuild sections one at a time
+              {canvasSourced(state) ? "; to start over from the frames, use Replace from canvas on the frame." : "."}
+            </p>
+          ) : (
+            <button type="button" className={primary} onClick={build} disabled={locked || plan.sections.length === 0} data-testid="site-plan-build">
+              {run?.kind === "build" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Sparkles className="size-4" aria-hidden />}
+              {state.rev > 0 ? "Build from plan" : "Build"}
+            </button>
+          )}
           <p className="min-w-0 flex-1 text-[13px] leading-4 text-muted-foreground" role="status" aria-live="polite" data-testid="site-plan-status">
             {status ?? (plan.sections.length ? `${plan.sections.length} section${plan.sections.length === 1 ? "" : "s"}` : "Add a section to build.")}
           </p>

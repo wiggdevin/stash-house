@@ -221,8 +221,10 @@ describe("items found with search_library are site sources (decision 6, audit F4
     const stream = ndjson(await turn("search", CANVAS, { message: `find coffee images ids:${image},lib-item-ghost,${mockItem}` }, stop.signal));
     const start = (await stream.next()) as Extract<ChatEvent, { type: "start" }>;
     await stream.until((e) => e.type === "tool_result");
+    // Every agent build sends the rev it read, 0 included (S3b-1 fix batch, BLOCK 5).
     const spec = (itemId: string) => ({
       source: "spec",
+      expectRev: 0,
       spec: { title: "Sources", lang: "en", palette: [], fontItemIds: [], mode: "static", pages: [{ path: "index", title: "Home", sections: [{ name: "Pic", html: `<img src="stash:${itemId}" alt="x">` }] }] },
     });
     const call = (itemId: string) =>
@@ -260,6 +262,7 @@ describe("items found with search_library are site sources (decision 6, audit F4
     await two.until((e) => e.type === "tool_result");
     const spec = {
       source: "spec",
+      expectRev: 0,
       spec: { title: "Sources", lang: "en", palette: [], fontItemIds: [], mode: "static", pages: [{ path: "index", title: "Home", sections: [{ name: "Pic", html: `<img src="stash:${found}" alt="x">` }] }] },
     };
     const res = await siteBuild.POST(post(`/api/makes/${make.id}/site/build`, spec, { "x-stash-agent-run": start2.runId }), { params: Promise.resolve({ makeId: make.id }) });

@@ -12,11 +12,21 @@ import { SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION
 import { pageDocument } from "./document";
 import { escAttr, pageFile, safeClassTokens } from "./html";
 import { idAllocator } from "./ids";
-import { duplicateIdWarning, parseStashRef, sanitizeFragment, type MediaRef, type MediaSlot } from "./sanitize";
+import { duplicateIdWarning, sanitizeFragment, type ElementSource, type MediaRef, type MediaSlot } from "./sanitize";
 import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./scroll";
 import { compileSiteCss, type SiteFontFace } from "./tailwind";
 
 export class SiteBuildError extends Error {}
+
+/**
+ * A ref or font the rev binds whose file is gone from media/ (S3b-1 ruling 4). It is never resolved again silently:
+ * only when the caller authorized the item first (`rebind`).
+ */
+export class BoundMediaMissing extends SiteBuildError {
+  constructor(readonly itemIds: string[]) {
+    super(`a file this version uses is gone from the site's media folder (${itemIds.join(", ")}); allow the item again or rebuild the site`);
+  }
+}
 
 type ChildNode = DefaultTreeAdapterMap["node"];
 
@@ -51,6 +61,15 @@ export interface SiteBuildInput {
   encodeScrub?: (file: string) => Promise<{ video: string; poster: string } | null>;
   /** "canvas": a build from canvas frames, whose wrapper ids keep the branch-point naming (decision 7). */
   source?: "spec" | "canvas";
+  /** The rev's bindings when the stored spec is built again unchanged (S3b-1 decision 5). */
+  bindings?: SiteBindings;
+  /**
+   * Where new media and font files go (the rev's staging folder, fix batch BLOCK 4). The caller moves each one into
+   * mediaDir at commit, only when absent there, so a failed write never deletes a shared file. Absent: mediaDir.
+   */
+  newMediaDir?: string;
+  /** Item ids the caller authorized: a bound ref of one of them whose file is gone may be resolved again (ruling 4). */
+  rebind?: ReadonlySet<string>;
 }
 
 export interface SiteBuildOutput {
@@ -58,6 +77,10 @@ export interface SiteBuildOutput {
   bytes: number;
   warnings: string[];
   sources: MadeFrom[];
+  /** What media and fonts resolved to (provenance `bindings`). */
+  bindings: SiteBindings;
+  /** The anchor each wrapped section took, per page and section (null: not wrapped). */
+  anchors: (string | null)[][];
 }
 
 const FORMAT = { ttf: "truetype", otf: "opentype", woff: "woff", woff2: "woff2" } as const;
@@ -89,11 +112,14 @@ const PLACEHOLDER = /^media\/ref-(\d+)$/;
  * listed. `refs` is every ref kept; `scrub` the refs of kept `<video data-sc-scrub>` elements (their src or <source>s).
  * Authorization (specMediaRefs) and the scrub encoder both read from here.
  */
-export function sectionMediaRefs(html: string): { refs: MediaRef[]; scrub: MediaRef[] } {
-  const seen: MediaRef[] = [];
-  const kept = sanitizeFragment(html, { nextId: () => "s0", pages: new Set(), scroll: true, media: (r) => (seen.push(r), `media/ref-${seen.length - 1}`) });
+export function sectionMediaRefs(html: string): { refs: MediaRef[]; scrub: MediaRef[]; uses: SiteMediaUse[] } {
+  const used: SiteMediaUse[] = [];
+  const kept = sanitizeFragment(html, { nextId: () => "s0", pages: new Set(), scroll: true, media: (r, slot) => (used.push({ ref: r, slot }), `media/ref-${used.length - 1}`) });
+  const seen = used.map((u) => u.ref);
   const refs = new Map<string, MediaRef>();
   for (const r of seen) refs.set(refKey(r), r);
+  const uses = new Map<string, SiteMediaUse>();
+  for (const u of used) uses.set(mediaBindingKey(u.ref, u.slot), u);
   const scrub = new Map<string, MediaRef>();
   const add = (n: ChildNode) => {
     const src = "attrs" in n ? n.attrs.find((a) => a.name === "src")?.value : undefined;
@@ -110,7 +136,21 @@ export function sectionMediaRefs(html: string): { refs: MediaRef[]; scrub: Media
     }
     if ("childNodes" in n) stack.push(...[...(n.childNodes as ChildNode[])].reverse()); // document order
   }
-  return { refs: [...refs.values()], scrub: [...scrub.values()] };
+  return { refs: [...refs.values()], scrub: [...scrub.values()], uses: [...uses.values()] };
+}
+
+/** One media use: a ref and the slot it is drawn in (S3b-1 decision 5: bindings and authorization are per slot). */
+export interface SiteMediaUse {
+  ref: MediaRef;
+  slot: MediaSlot;
+}
+
+/** Every media use (ref and slot) the spec would draw: what a write must authorize unless the rev binds it. */
+export function specMediaUses(spec: Pick<SiteSpec, "pages" | "header" | "footer">): SiteMediaUse[] {
+  const uses = new Map<string, SiteMediaUse>();
+  const htmls = [...spec.pages.flatMap((p) => p.sections.map((s) => s.html)), ...[spec.header, spec.footer].flatMap((f) => (f ? [f.html] : []))];
+  for (const html of htmls) for (const u of sectionMediaRefs(html).uses) uses.set(mediaBindingKey(u.ref, u.slot), u);
+  return [...uses.values()];
 }
 
 /** Every `stash:` ref the spec would use (the caller checks them against the run's allowed set before building). */
@@ -133,6 +173,16 @@ export function scrubVideoRefs(html: string): MediaRef[] {
 function authorizedResolver(spec: SiteSpec, resolve: SiteBuildInput["resolveMedia"]): SiteBuildInput["resolveMedia"] {
   const allowed = new Set(specMediaRefs(spec).map(refKey));
   return (ref, slot) => (allowed.has(refKey(ref)) ? resolve(ref, slot) : null);
+}
+
+/**
+ * True when a use is bound and keeps its bound file: a bound use is never resolved or encoded again, unless its file
+ * is gone and the caller authorized the item again (ruling 4, WARN 6).
+ */
+export function boundElsewhere(input: Pick<SiteBuildInput, "bindings" | "mediaDir" | "rebind">, ref: MediaRef, slot: MediaSlot): boolean {
+  const name = input.bindings?.media[mediaBindingKey(ref, slot)];
+  if (name === undefined) return false;
+  return !(typeof name === "string" && !existsSync(join(input.mediaDir, name)) && input.rebind?.has(ref.itemId));
 }
 
 /** Scrub-ready files for the scrub videos of these fragments (scroll mode with an encoder only). */
@@ -171,10 +221,199 @@ function singleRoot(html: string): boolean {
   return ["section", "header", "footer", "nav"].includes(root.tagName) && !root.attrs.some((a) => a.name === "data-sc-act");
 }
 
-function copyOnce(src: string, dir: string, name: string): number {
-  const dest = join(dir, name);
-  if (!existsSync(dest)) copyFileSync(src, dest);
+function copyOnce(src: string, dir: string, name: string, newDir?: string): number {
+  const shared = join(dir, name);
+  if (existsSync(shared)) return statSync(shared).size;
+  const dest = join(newDir ?? dir, name);
+  if (!existsSync(dest)) {
+    mkdirSync(newDir ?? dir, { recursive: true });
+    copyFileSync(src, dest);
+  }
   return statSync(dest).size;
+}
+
+/** The binding key of one media use: item part and slot (S3b-1 decision 5). */
+export const mediaBindingKey = (ref: MediaRef, slot: MediaSlot) => `${ref.itemId}#${ref.part ?? ""}@${slot}`;
+
+/** Fonts as a build used them: the CSS faces (files in media/) and the family slots (S3b-1 decision 5). */
+export interface SiteBoundFonts {
+  families: string[];
+  faces: SiteFontFace[];
+  defaultFamily: string;
+  /** Font items that gave files (madeFrom role "font"). */
+  itemIds: string[];
+  /** Font warnings of the build that bound them (kept with every redraw). */
+  warnings?: string[];
+}
+
+/**
+ * What a rev's media and fonts resolved to (provenance `bindings`). A bound ref is never resolved again: a redraw of
+ * the same spec writes the same media names, even when the library file changed since.
+ */
+export interface SiteBindings {
+  /** mediaBindingKey -> file name in media/, or null when the ref had no usable media. */
+  media: Record<string, string | null>;
+  fonts?: SiteBoundFonts;
+}
+
+/** True when every face file of bound fonts is still in media/. */
+export const boundFontsOnDisk = (fonts: SiteBoundFonts, mediaDir: string) => fonts.faces.every((f) => existsSync(join(mediaDir, f.src.slice("media/".length))));
+
+/** Shared media handling of one render: bindings first, then the resolver; copies tracked for clean-up. */
+export function siteMediaSink(opts: {
+  resolveMedia: SiteBuildInput["resolveMedia"];
+  mediaDir: string;
+  maxBytes: number;
+  bindings?: SiteBindings;
+  newMediaDir?: string;
+  rebind?: ReadonlySet<string>;
+  /** A targeted write: a use past SITE_MEDIA_MAX is refused, never dropped (WARN 2). A full build drops fresh ones. */
+  refuseOverCap?: boolean;
+}) {
+  const copied = new Map<string, string>();
+  const bound: Record<string, string | null> = {};
+  const sources = new Map<string, MadeFrom>();
+  let bytes = 0;
+  const tooLarge = () => new SiteBuildError(`the site is larger than ${Math.round(opts.maxBytes / 1048576)} MB`);
+  const overCap = () => new SiteBuildError(`the change would use more than ${SITE_MEDIA_MAX} media files; remove one first`);
+  const media = (ref: MediaRef, slot: MediaSlot = "any"): string | null => {
+    const key = mediaBindingKey(ref, slot);
+    const done = copied.get(key);
+    if (done) return done;
+    const pinned = opts.bindings?.media[key];
+    if (pinned === null) return (bound[key] = null);
+    if (pinned && existsSync(join(opts.mediaDir, pinned))) {
+      // Every final use counts, pinned too; a bound use is never dropped (WARN 2).
+      if (opts.refuseOverCap && copied.size >= SITE_MEDIA_MAX) throw overCap();
+      bytes += statSync(join(opts.mediaDir, pinned)).size;
+      if (bytes > opts.maxBytes) throw tooLarge();
+      bound[key] = pinned;
+      copied.set(key, `media/${pinned}`);
+      sources.set(`${ref.itemId}#${ref.part ?? ""}`, { itemId: ref.itemId, part: ref.part, role: "media" });
+      return `media/${pinned}`;
+    }
+    if (pinned && !opts.rebind?.has(ref.itemId)) throw new BoundMediaMissing([ref.itemId]);
+    if (copied.size >= SITE_MEDIA_MAX) {
+      if (opts.refuseOverCap) throw overCap();
+      return (bound[key] = null);
+    }
+    const found = opts.resolveMedia(ref, slot);
+    if (!found) return (bound[key] = null);
+    // Check the size before the hash and the copy: an oversized source must not stay behind in the shared media folder (audit #27).
+    if (bytes + statSync(found.file).size > opts.maxBytes) throw tooLarge();
+    const name = mediaFileName(ref, found.file);
+    bytes += copyOnce(found.file, opts.mediaDir, name, opts.newMediaDir);
+    if (bytes > opts.maxBytes) throw tooLarge();
+    const src = `media/${name}`;
+    copied.set(key, src);
+    bound[key] = name;
+    sources.set(`${ref.itemId}#${ref.part ?? ""}`, { itemId: ref.itemId, part: ref.part, role: "media" });
+    return src;
+  };
+  return { media, bound, sources, bytes: () => bytes };
+}
+
+/** How one fragment takes its ids: a page-wide counter, or the ids it already has (two passes, see renderFragment). */
+export type FragmentIds = { next: () => string } | { current: readonly string[] };
+
+/** One rendered fragment of one page. `ids` in document order; `wrapper` the builder wrapper's id, if any. */
+export interface RenderedFragment {
+  html: string;
+  ids: string[];
+  wrapper: string | null;
+  classes: Set<string>;
+  warnings: string[];
+  anchor: string | null;
+  map: Map<string, ElementSource | null>;
+}
+
+/** The ids of a fragment do not match the ones the page holds (a hand-changed or older page). */
+export class FragmentIdsMismatch extends Error {}
+
+export interface RenderEnv {
+  pages: ReadonlySet<string>;
+  media: (ref: MediaRef, slot: MediaSlot) => string | null;
+  scroll: boolean;
+  canvas: boolean;
+}
+
+/** A page's fragments: `${si}` for body sections, "header", "footer". */
+export type FragmentSlot = number | "header" | "footer";
+
+/**
+ * Render one fragment. With `current` ids it renders twice: once with throwaway ids to learn which allocations reach
+ * the output (a dropped image still takes one), then with those allocations mapped onto the current ids in order.
+ */
+export function renderFragment(spec: SiteSpec, pi: number, slot: FragmentSlot, ids: FragmentIds, env: RenderEnv, used: Set<string>): RenderedFragment {
+  const page = spec.pages[pi]!;
+  const once = (nextId: () => string, usedNow: Set<string>): RenderedFragment =>
+    slot === "header" || slot === "footer"
+      ? renderShared(slot, spec[slot]!.html, page.path, nextId, env)
+      : renderSection(page.sections[slot]!, slot, nextId, env, usedNow);
+  if ("next" in ids) return once(ids.next, used);
+  let n = 0;
+  const probe = once(() => `t${n++}`, new Set(used));
+  if (probe.ids.length !== ids.current.length) throw new FragmentIdsMismatch(`fragment ${String(slot)} of page ${page.path}`);
+  const at = new Map(probe.ids.map((id, k) => [Number(id.slice(1)), k]));
+  let i = 0;
+  return once(() => {
+    const k = at.get(i++);
+    return k === undefined ? "s-dropped" : ids.current[k]!;
+  }, used);
+}
+
+/** The fragments of one page in id order (body, then header and footer, decision 6 of S3a-1). */
+export const pageSlots = (spec: SiteSpec, pi: number): FragmentSlot[] => [
+  ...spec.pages[pi]!.sections.map((_, si) => si),
+  ...(spec.header ? (["header"] as const) : []),
+  ...(spec.footer ? (["footer"] as const) : []),
+];
+
+export interface RenderedSite {
+  docs: { path: string; title: string; file: string; html: string }[];
+  fragments: Map<FragmentSlot, RenderedFragment>[];
+  /** Each fragment's bytes as they stand on the final page, after the id dedupe (verify N1). */
+  finals: Map<FragmentSlot, string>[];
+  classes: Set<string>;
+  warnings: string[];
+}
+
+/** Every page of a spec: fragments, shell, id dedupe, then the site-wide link warnings. */
+export function renderSitePages(spec: SiteSpec, env: RenderEnv, idsFor: (pi: number, slot: FragmentSlot) => FragmentIds): RenderedSite {
+  const warnings: string[] = [];
+  const classes = new Set<string>();
+  const docs: RenderedSite["docs"] = [];
+  const fragments: RenderedSite["fragments"] = [];
+  const finals: RenderedSite["finals"] = [];
+  spec.pages.forEach((page, pi) => {
+    const used = new Set<string>();
+    const frags = new Map<FragmentSlot, RenderedFragment>();
+    for (const slot of pageSlots(spec, pi)) {
+      const f = renderFragment(spec, pi, slot, idsFor(pi, slot), env, used);
+      f.classes.forEach((c) => classes.add(c));
+      addWarnings(warnings, f.warnings);
+      frags.set(slot, f);
+    }
+    const body = page.sections.map((_, si) => frags.get(si)!.html);
+    const file = pageFile(page.path);
+    const raw = pageDocument({ lang: spec.lang, siteTitle: spec.title, pageTitle: page.title, body: body.join("\n"), scroll: env.scroll, header: frags.get("header")?.html, footer: frags.get("footer")?.html });
+    const cuts = dedupeCuts(raw, page.path, warnings);
+    docs.push({ path: page.path, title: page.title, file, html: applyCuts(raw, cuts, 0) });
+    fragments.push(frags);
+    // Fragments sit verbatim in the raw page in document order: header, sections, footer.
+    const out = new Map<FragmentSlot, string>();
+    let at = 0;
+    for (const slot of [...(frags.has("header") ? (["header"] as const) : []), ...page.sections.map((_, si) => si), ...(frags.has("footer") ? (["footer"] as const) : [])]) {
+      const f = frags.get(slot)!.html;
+      const start = raw.indexOf(f, at);
+      if (start < 0) throw new Error(`fragment ${String(slot)} is not on page "${page.path}"`);
+      out.set(slot, applyCuts(f, cuts.filter((c) => c.start >= start && c.end <= start + f.length), start));
+      at = start + f.length;
+    }
+    finals.push(out);
+  });
+  addWarnings(warnings, linkTargetWarnings(docs));
+  return { docs, fragments, finals, classes, warnings };
 }
 
 export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput> {
@@ -185,52 +424,26 @@ export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput>
   const scroll = spec.mode === "scroll";
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   const authorized = authorizedResolver(spec, input.resolveMedia);
-  const resolveMedia = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: authorized }, spec.pages.flatMap((p) => p.sections.map((s) => s.html)))) : authorized;
-  const pagesOut = spec.pages;
-  const pageSet = new Set(pagesOut.map((p) => p.path));
+  // A bound scrub video is never encoded again: its bound files are used (S3b-1 decision 17). One whose bound file is
+  // gone and that the caller authorized again goes through the same encode and frame-0 poster as a new one (WARN 6).
+  const unbound: SiteBuildInput["resolveMedia"] = (ref, slot) => (boundElsewhere(input, ref, slot ?? "any") ? null : authorized(ref, slot));
+  const resolveMedia = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: unbound }, spec.pages.flatMap((p) => p.sections.map((s) => s.html)))) : authorized;
   mkdirSync(input.outDir, { recursive: true });
   mkdirSync(input.mediaDir, { recursive: true });
-
-  const warnings: string[] = [];
-  const classes = new Set<string>();
-  const sources = new Map<string, MadeFrom>();
-  const copied = new Map<string, string>();
-  let bytes = 0;
-  const media = (ref: MediaRef, slot: MediaSlot = "any"): string | null => {
-    const key = `${ref.itemId}#${ref.part ?? ""}@${slot}`;
-    const done = copied.get(key);
-    if (done) return done;
-    if (copied.size >= SITE_MEDIA_MAX) return null;
-    const found = resolveMedia(ref, slot);
-    if (!found) return null;
-    // Check the size before the hash and the copy: an oversized source must not stay behind in the shared media folder (audit #27).
-    if (bytes + statSync(found.file).size > max) throw new SiteBuildError(`the site is larger than ${Math.round(max / 1048576)} MB`);
-    const name = mediaFileName(ref, found.file);
-    bytes += copyOnce(found.file, input.mediaDir, name);
-    if (bytes > max) throw new SiteBuildError(`the site is larger than ${Math.round(max / 1048576)} MB`);
-    const src = `media/${name}`;
-    copied.set(key, src);
-    sources.set(`${ref.itemId}#${ref.part ?? ""}`, { itemId: ref.itemId, part: ref.part, role: "media" });
-    return src;
+  const sink = siteMediaSink({ resolveMedia, mediaDir: input.mediaDir, maxBytes: max, bindings: input.bindings, newMediaDir: input.newMediaDir, rebind: input.rebind });
+  const env: RenderEnv = { pages: new Set(spec.pages.map((p) => p.path)), media: sink.media, scroll, canvas: input.source === "canvas" };
+  const counters = spec.pages.map((_, pi) => ({ next: idAllocator(pi) }));
+  const site = renderSitePages(spec, env, (pi) => counters[pi]!);
+  const sources = sink.sources;
+  const done = await finishSite({ ...input, spec }, site.classes, site.docs, sink.bytes(), site.warnings, sources);
+  return {
+    pages: site.docs.map((d) => ({ path: d.path, title: d.title, file: d.file })),
+    bytes: done.bytes,
+    warnings: site.warnings,
+    sources: [...sources.values()],
+    bindings: { media: sink.bound, fonts: done.fonts },
+    anchors: site.fragments.map((frags, pi) => spec.pages[pi]!.sections.map((_, si) => frags.get(si)!.anchor)),
   };
-
-  const docs: { file: string; html: string; info: SitePageInfo }[] = [];
-  pagesOut.forEach((page, pi) => {
-    const nextId = idAllocator(pi);
-    const used = new Set<string>();
-    const ctx = { nextId, pages: pageSet, media, used, classes, warnings, scroll, canvas: input.source === "canvas" };
-    const body = page.sections.map((section, si) => renderSection(section, si, ctx));
-    // Shared fragments take their ids after the body, so a body keeps its ids with or without them (decision 6).
-    const header = spec.header ? renderShared("header", spec.header.html, page.path, ctx) : undefined;
-    const footer = spec.footer ? renderShared("footer", spec.footer.html, page.path, ctx) : undefined;
-    const file = pageFile(page.path);
-    const html = dedupeIds(pageDocument({ lang: spec.lang, siteTitle: spec.title, pageTitle: page.title, body: body.join("\n"), scroll, header, footer }), page.path, warnings);
-    docs.push({ file, html, info: { path: page.path, title: page.title, file } });
-  });
-  addWarnings(warnings, linkTargetWarnings(docs.map((d) => ({ path: d.info.path, html: d.html }))));
-
-  const done = await finishSite({ ...input, spec }, classes, docs, bytes, warnings, sources);
-  return { pages: docs.map((d) => d.info), bytes: done, warnings, sources: [...sources.values()] };
 }
 
 const addWarnings = (warnings: string[], more: readonly string[]) => {
@@ -291,8 +504,8 @@ export function canonicalSiteSpec(spec: SiteSpec): SiteSpec {
   return out;
 }
 
-/** Ids unique on a page (decision 5): the first use in document order stays, a later one is removed and named. */
-function dedupeIds(html: string, page: string, warnings: string[]): string {
+/** Ids unique on a page (decision 5): the first use in document order stays, a later one is cut and named. */
+function dedupeCuts(html: string, page: string, warnings: string[]): { start: number; end: number }[] {
   const doc = parse(html, { sourceCodeLocationInfo: true }) as unknown as ChildNode;
   const seen = new Set<string>();
   const cuts: { start: number; end: number }[] = [];
@@ -308,9 +521,28 @@ function dedupeIds(html: string, page: string, warnings: string[]): string {
     cuts.push({ start: /\s/.test(html[loc.startOffset - 1] ?? "") ? loc.startOffset - 1 : loc.startOffset, end: loc.endOffset });
     addWarnings(warnings, [duplicateIdWarning(page, id)]);
   }
+  return cuts;
+}
+
+/** `html` (which starts at `offset` of the page) with the dedupe cuts that fall inside it removed. */
+function applyCuts(html: string, cuts: readonly { start: number; end: number }[], offset: number): string {
   let out = html;
-  for (const c of cuts.sort((a, b) => b.start - a.start)) out = out.slice(0, c.start) + out.slice(c.end);
+  for (const c of [...cuts].sort((a, b) => b.start - a.start)) out = out.slice(0, c.start - offset) + out.slice(c.end - offset);
   return out;
+}
+
+/**
+ * How often each id occurs across a page's fragments before the page dedupe (fix batch, BLOCK 2): uncapped, so a
+ * write can refuse a new collision however many warnings the page already has.
+ */
+export function fragmentIdCounts(frags: ReadonlyMap<FragmentSlot, { html: string }>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const f of frags.values())
+    for (const el of elementsInOrder(parse(f.html) as unknown as ChildNode)) {
+      const id = el.attrs.find((a) => a.name === "id")?.value;
+      if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+  return counts;
 }
 
 /** The ids of a page, optionally leaving out the elements that start inside [skip.start, skip.end). */
@@ -353,94 +585,102 @@ export function linkTargetWarnings(docs: readonly { path: string; html: string }
  * The shared header or footer for one page (decision 6): sanitized like a section but with no scroll motion, wrapped
  * in a <header>/<footer> unless its single root already is one, with aria-current on the nav link to this page.
  */
-function renderShared(kind: "header" | "footer", html: string, page: string, ctx: SectionCtx): string {
+function renderShared(kind: "header" | "footer", html: string, page: string, nextId: () => string, env: RenderEnv): RenderedFragment {
   const top = parseFragment(html).childNodes.filter((n) => "tagName" in n || (n.nodeName === "#text" && (n as { value: string }).value.trim() !== ""));
   const wrap = !(top.length === 1 && "tagName" in top[0]! && (top[0] as { tagName: string }).tagName === kind);
-  const wrapperId = wrap ? ctx.nextId() : null;
+  const wrapperId = wrap ? nextId() : null;
+  const map = new Map<string, ElementSource | null>();
   const r = sanitizeFragment(html, {
-    nextId: ctx.nextId,
-    pages: ctx.pages,
-    media: ctx.media,
+    nextId,
+    pages: env.pages,
+    media: env.media,
     scroll: false,
     noScrollReason: "the shared header and footer carry no scroll motion",
     currentPage: page,
+    map,
   });
-  r.classes.forEach((c) => ctx.classes.add(c));
-  addWarnings(ctx.warnings, r.warnings.map((w) => `${kind}: ${w}`));
-  return wrap ? `<${kind} data-stash-id="${wrapperId}">\n${r.html}\n</${kind}>` : r.html;
-}
-
-interface SectionCtx {
-  nextId: () => string;
-  pages: ReadonlySet<string>;
-  media: (ref: MediaRef, slot: MediaSlot) => string | null;
-  /** Anchors already used on the page. */
-  used: Set<string>;
-  classes: Set<string>;
-  warnings: string[];
-  /** Scroll mode: keep allowed data-sc-* attributes. */
-  scroll?: boolean;
-  /** Section rebuild: the author ids used outside the section on this page. */
-  ids?: { taken: Set<string>; page: string };
-  /** A canvas build: canvas HTML has no author ids, so wrapper ids keep the naming they had (decision 7). */
-  canvas?: boolean;
+  const warnings = r.warnings.map((w) => `${kind}: ${w}`);
+  const ids = wrapperId ? [wrapperId, ...r.ids] : r.ids;
+  return { html: wrap ? `<${kind} data-stash-id="${wrapperId}">\n${r.html}\n</${kind}>` : r.html, ids, wrapper: wrapperId, classes: r.classes, warnings, anchor: null, map };
 }
 
 /** Sanitize one section; wrap it unless it is a single section/header/footer/nav; mark a keyed root. */
-function renderSection(section: SiteSpec["pages"][number]["sections"][number], si: number, ctx: SectionCtx): string {
-  const wrap = !singleRoot(section.html);
-  const wrapperId = wrap ? ctx.nextId() : null;
-  const r = sanitizeFragment(section.html, { nextId: ctx.nextId, pages: ctx.pages, media: ctx.media, scroll: ctx.scroll, ids: ctx.ids });
-  r.classes.forEach((c) => ctx.classes.add(c));
-  for (const w of r.warnings) if (ctx.warnings.length < 50 && !ctx.warnings.includes(`${section.name}: ${w}`)) ctx.warnings.push(`${section.name}: ${w}`);
+function renderSection(section: SiteSpec["pages"][number]["sections"][number], si: number, nextId: () => string, env: RenderEnv, used: Set<string>, ids?: { taken: Set<string>; page: string }): RenderedFragment {
+  // A section that owns a stored anchor keeps its generated wrapper, so its link target survives new html (WARN 1).
+  const wrap = !singleRoot(section.html) || !!section.anchor;
+  const wrapperId = wrap ? nextId() : null;
+  const map = new Map<string, ElementSource | null>();
+  const r = sanitizeFragment(section.html, { nextId, pages: env.pages, media: env.media, scroll: env.scroll, ids, map });
+  const warnings = r.warnings.map((w) => `${section.name}: ${w}`);
   const mark = section.key ? ` ${SITE_SECTION_ATTR}="${escAttr(section.key)}"` : "";
-  if (!wrap) return mark ? r.html.replace(/^(\s*)<([a-z]+)/, `$1<$2${mark}`) : r.html;
-  // Builder ids never enter the author namespace (anchor-...), so the two never collide (decision 5).
-  let anchor = slug(section.name);
-  if (!anchor || (anchor.startsWith("anchor-") && !ctx.canvas)) anchor = `section-${si + 1}`;
-  while (ctx.used.has(anchor)) anchor = `${anchor}-${si + 1}`;
-  ctx.used.add(anchor);
-  return `<section data-stash-id="${wrapperId}"${mark} id="${escAttr(anchor)}" aria-label="${escAttr(section.name)}">\n${r.html}\n</section>`;
+  const base = { classes: r.classes, warnings, map };
+  if (!wrap) return { ...base, html: mark ? r.html.replace(/^(\s*)<([a-z]+)/, `$1<$2${mark}`) : r.html, ids: r.ids, wrapper: null, anchor: null };
+  // Builder ids never enter the author namespace (anchor-...), so the two never collide (decision 5). A stored anchor
+  // (S3b-1 decision 3) stays the section's link target when its name or html changes.
+  let anchor = section.anchor ?? slug(section.name);
+  if (!anchor || (anchor.startsWith("anchor-") && !env.canvas && !section.anchor)) anchor = `section-${si + 1}`;
+  while (used.has(anchor)) anchor = `${anchor}-${si + 1}`;
+  used.add(anchor);
+  return { ...base, html: `<section data-stash-id="${wrapperId}"${mark} id="${escAttr(anchor)}" aria-label="${escAttr(section.name)}">\n${r.html}\n</section>`, ids: [wrapperId!, ...r.ids], wrapper: wrapperId, anchor };
 }
 
-/** Fonts (copied into media), the compiled CSS and every page file. Returns the new byte total. */
-async function finishSite(
-  input: Pick<SiteBuildInput, "spec" | "outDir" | "mediaDir" | "fonts" | "defaultFont" | "tailwindDir" | "maxBytes">,
+/** Fonts (copied into media, or the bound faces), the compiled CSS and every page file. Returns the new byte total. */
+export async function finishSite(
+  input: Pick<SiteBuildInput, "spec" | "outDir" | "mediaDir" | "fonts" | "defaultFont" | "tailwindDir" | "maxBytes" | "bindings" | "newMediaDir">,
   classes: ReadonlySet<string>,
   docs: readonly { file: string; html: string }[],
   bytesSoFar: number,
   warnings: string[],
   sources: Map<string, MadeFrom>,
-): Promise<number> {
+): Promise<{ bytes: number; fonts: SiteBoundFonts }> {
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   let bytes = bytesSoFar;
-  // Fonts: the default text font, then the spec's families (f1 display, f2 text, f3).
-  const faces: SiteFontFace[] = [];
-  let fontFiles = 0;
-  const addFace = (family: string, file: string, format: keyof typeof FORMAT, style: "normal" | "italic", weight: string) => {
-    if (fontFiles >= SITE_FONT_FILES_MAX) return;
-    const name = `f-${hash(file)}.${format}`;
-    bytes += copyOnce(file, input.mediaDir, name);
-    fontFiles++;
-    faces.push({ family, src: `media/${name}`, format: FORMAT[format], style, weight });
-  };
-  if (input.defaultFont) addFace(input.defaultFont.family, input.defaultFont.file, "woff2", "normal", "100 900");
-  const families: string[] = [];
-  for (const f of input.fonts.slice(0, 3)) {
-    if (!f.files.length) {
-      // Keep the slot so font-f2 still means the second family the spec named.
-      warnings.push(`font ${f.family} has no font files; the default font is used`);
-      families.push(input.defaultFont?.family ?? "Inter Variable");
-      continue;
+  let fonts: SiteBoundFonts;
+  const bound = input.bindings?.fonts;
+  // Bound faces whose files are gone are never swapped for fresh ones here: the caller drops the font binding only
+  // after it authorized the font items again (ruling 4).
+  if (bound && !boundFontsOnDisk(bound, input.mediaDir)) throw new BoundMediaMissing(bound.itemIds.length ? bound.itemIds : ["fonts"]);
+  if (bound) {
+    // Bound fonts: the same faces and family slots, never resolved again (S3b-1 decision 5).
+    for (const f of bound.faces) bytes += statSync(join(input.mediaDir, f.src.slice("media/".length))).size;
+    for (const id of bound.itemIds) sources.set(`${id}#font`, { itemId: id, part: null, role: "font" });
+    for (const w of bound.warnings ?? []) warnings.push(w);
+    fonts = bound;
+  } else {
+    // Fonts: the default text font, then the spec's families (f1 display, f2 text, f3).
+    const faces: SiteFontFace[] = [];
+    const itemIds: string[] = [];
+    let fontFiles = 0;
+    const addFace = (family: string, file: string, format: keyof typeof FORMAT, style: "normal" | "italic", weight: string) => {
+      if (fontFiles >= SITE_FONT_FILES_MAX) return;
+      const name = `f-${hash(file)}.${format}`;
+      bytes += copyOnce(file, input.mediaDir, name, input.newMediaDir);
+      fontFiles++;
+      faces.push({ family, src: `media/${name}`, format: FORMAT[format], style, weight });
+    };
+    if (input.defaultFont) addFace(input.defaultFont.family, input.defaultFont.file, "woff2", "normal", "100 900");
+    const families: string[] = [];
+    const fontWarnings: string[] = [];
+    for (const f of input.fonts.slice(0, 3)) {
+      if (!f.files.length) {
+        // Keep the slot so font-f2 still means the second family the spec named.
+        const w = `font ${f.family} has no font files; the default font is used`;
+        warnings.push(w);
+        fontWarnings.push(w);
+        families.push(input.defaultFont?.family ?? "Inter Variable");
+        continue;
+      }
+      families.push(f.family);
+      itemIds.push(f.itemId);
+      sources.set(`${f.itemId}#font`, { itemId: f.itemId, part: null, role: "font" });
+      for (const file of f.files.slice(0, 4)) addFace(f.family, file.file, file.format, file.style, file.variable ? "100 900" : String(file.weight ?? 400));
     }
-    families.push(f.family);
-    sources.set(`${f.itemId}#font`, { itemId: f.itemId, part: null, role: "font" });
-    for (const file of f.files.slice(0, 4)) addFace(f.family, file.file, file.format, file.style, file.variable ? "100 900" : String(file.weight ?? 400));
+    fonts = { families, faces, defaultFamily: input.defaultFont?.family ?? "Inter Variable", itemIds, ...(fontWarnings.length ? { warnings: fontWarnings } : {}) };
   }
   if (bytes > max) throw new SiteBuildError(`the site is larger than ${Math.round(max / 1048576)} MB`);
 
   const scroll = input.spec.mode === "scroll";
-  const compiled = await compileSiteCss(classes, { palette: input.spec.palette, families, faces, defaultFamily: input.defaultFont?.family ?? "Inter Variable" }, input.tailwindDir);
+  const compiled = await compileSiteCss(classes, { palette: input.spec.palette, families: fonts.families, faces: fonts.faces, defaultFamily: fonts.defaultFamily }, input.tailwindDir);
   const css = scroll ? compiled + SCROLL_FALLBACK_CSS : compiled;
   if (scroll) {
     try {
@@ -457,7 +697,7 @@ async function finishSite(
   writeFileSync(join(input.outDir, "styles.css"), css);
   bytes += Buffer.byteLength(css);
   if (bytes > max) throw new SiteBuildError(`the site is larger than ${Math.round(max / 1048576)} MB`);
-  return bytes;
+  return { bytes, fonts };
 }
 
 export interface SiteSectionRebuildInput extends Omit<SiteBuildInput, "spec"> {
@@ -533,20 +773,17 @@ export async function rebuildSiteSection(input: SiteSectionRebuildInput): Promis
   // The real ids outside the section, read from the parsed page (header and footer included), never a text match.
   const used = pageIds(page.html, range);
   const classes = new Set<string>();
-  const html = renderSection(section, si, {
-    nextId: idAllocator(pi, maxStashCounter(page.html, pi) + 1),
-    pages: new Set(input.current.map((p) => p.path)),
-    media,
-    used,
-    classes,
-    warnings,
-    scroll,
-    ids: { taken: new Set([...used].filter((id) => id.startsWith("anchor-"))), page: page.path },
+  const env: RenderEnv = { pages: new Set(input.current.map((p) => p.path)), media, scroll, canvas: false };
+  const rendered = renderSection(section, si, idAllocator(pi, maxStashCounter(page.html, pi) + 1), env, used, {
+    taken: new Set([...used].filter((id) => id.startsWith("anchor-"))),
+    page: page.path,
   });
+  addWarnings(warnings, rendered.warnings);
+  const html = rendered.html;
   const docs = input.current.map((p, i) => ({ file: p.file, html: i === pi ? page.html.slice(0, range.start) + html + page.html.slice(range.end) : p.html }));
   // Every class of the final pages (escaped attribute values, so a quote never appears inside one).
   for (const d of docs) for (const m of d.html.matchAll(/\sclass="([^"]*)"/g)) safeClassTokens(m[1]!, 400).kept.forEach((c) => classes.add(c));
   addWarnings(warnings, linkTargetWarnings(docs.map((d, i) => ({ path: input.current[i]!.path, html: d.html }))));
-  const total = await finishSite(input, classes, docs, bytes, warnings, sources);
-  return { pages: input.current.map((p) => ({ path: p.path, title: p.title, file: p.file })), bytes: total, warnings, sources: [...sources.values()] };
+  const total = (await finishSite(input, classes, docs, bytes, warnings, sources)).bytes;
+  return { pages: input.current.map((p) => ({ path: p.path, title: p.title, file: p.file })), bytes: total, warnings, sources: [...sources.values()], bindings: { media: {} }, anchors: [] };
 }

@@ -166,6 +166,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
         if (start) {
           if (state.rev > 0) throw new ToolError(`The frame this site was started from has a site now. ${START_AGAIN}`);
           expectRev = 0;
+        } else {
+          // S3b-1 decision 13: every build names the rev this call read, 0 included; a write in between is a 409.
+          expectRev = state.rev;
         }
       }
     } catch (e) {

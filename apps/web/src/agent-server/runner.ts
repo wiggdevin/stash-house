@@ -228,6 +228,8 @@ export function intentRules(req: ChatRequest, vision = true): string[] {
         ]
       : []),
     "When a tool refuses an input or a build result lists warnings, read the field and the allowed values it names, fix the input and retry once. Only after that retry report an effect you could not make.",
+    // S3b-1 decision 13: the one refusal that is never retried with another full build.
+    "When build_site is refused because the site has targeted changes since its last build, never answer with another full build: make the change with edit_site or rebuild_site_section, or tell Devin he can replace the whole site from the site's own actions.",
     "When a build needs images, use fitting items from the inspiration or the library (search_library finds them; items it returns may go into a site on any canvas) before falling back to gradients or flat colour, and say in your reply which you used.",
     // Capabilities from this run's tools (decision 7): never promise a maker the run does not have.
     `There is no AI video generator here: you cannot generate new video footage. ${

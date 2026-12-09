@@ -49,6 +49,23 @@ export interface SanitizeOptions {
   currentPage?: string;
   /** Section rebuild: author ids already used on the page (outside the section). A second use is dropped and named. */
   ids?: { taken: Set<string>; page: string };
+  /**
+   * Element map (S3b-1 decision 2): emitted data-stash-id -> where that element sits in `html`. An element whose place
+   * the parser repaired (no start tag, a missing end tag, outside its parent, a shared start) maps to null: an edit
+   * there is refused as ambiguous.
+   */
+  map?: Map<string, ElementSource | null>;
+}
+
+/** Source offsets of one element in a fragment (parse5 locations). */
+export interface ElementSource {
+  start: number;
+  /** End of the start tag (its ">" + 1). */
+  startTagEnd: number;
+  /** Start of the end tag; null for a void element. */
+  endTagStart: number | null;
+  end: number;
+  attrs: Record<string, { start: number; end: number }>;
 }
 
 /** The warning for an author id used twice on one page. */
@@ -62,6 +79,8 @@ export interface SanitizeResult {
   classes: Set<string>;
   media: MediaRef[];
   warnings: string[];
+  /** The data-stash-ids written, in document order. */
+  ids: string[];
 }
 
 export function parseStashRef(value: string): MediaRef | null {
@@ -74,13 +93,16 @@ const isElement = (n: Node): n is Element => "tagName" in n;
 
 /** Sanitize one section fragment. Never throws on bad markup: what cannot be kept is dropped and reported. */
 export function sanitizeFragment(html: string, opts: SanitizeOptions): SanitizeResult {
-  const out: SanitizeResult = { html: "", classes: new Set(), media: [], warnings: [] };
+  const out: SanitizeResult = { html: "", classes: new Set(), media: [], warnings: [], ids: [] };
+  const starts = new Map<number, string>();
   const warn = (w: string) => {
     if (out.warnings.length < 40 && !out.warnings.includes(w)) out.warnings.push(w);
   };
   let count = 0;
-  const walk = (nodes: Node[], depth: number, inNav = false): string => {
+  type Range = { start: number; end: number } | null;
+  const walk = (nodes: Node[], depth: number, inNav = false, parent: Range = { start: 0, end: html.length }): string => {
     let s = "";
+    const moved = opts.map ? movedSiblings(nodes) : null;
     for (const n of nodes) {
       if (++count > MAX_NODES) {
         warn(`section cut after ${MAX_NODES} nodes`);
@@ -102,25 +124,79 @@ export function sanitizeFragment(html: string, opts: SanitizeOptions): SanitizeR
       }
       if (!TAGS.has(tag)) {
         warn(`unwrapped <${tag}>`);
-        s += walk(n.childNodes, depth + 1, inNav);
+        s += walk(n.childNodes, depth + 1, inNav, moved?.has(n) ? null : located(n, tag, parent));
         continue;
       }
       const attrs = element(n, tag, opts, out, warn, inNav);
       if (attrs === null) continue;
-      s += `<${tag}${attrs}>`;
+      const here = opts.map ? record(n, tag, moved?.has(n) ? null : parent, attrs.id) : null;
+      out.ids.push(attrs.id);
+      s += `<${tag}${attrs.text}>`;
       if (VOID.has(tag)) continue;
-      s += walk(n.childNodes, depth + 1, inNav || tag === "nav");
+      s += walk(n.childNodes, depth + 1, inNav || tag === "nav", here);
       s += `</${tag}>`;
     }
     return s;
   };
-  out.html = walk(parseFragment(html).childNodes, 0);
+  /** The element's own range when the parser kept it where the source put it, else null. */
+  const located = (n: Element, tag: string, parent: Range): Range => {
+    const loc = n.sourceCodeLocation;
+    if (!parent || !loc?.startTag || (!VOID.has(tag) && !loc.endTag)) return null;
+    if (loc.startOffset < parent.start || loc.endOffset > parent.end) return null;
+    return { start: loc.startOffset, end: loc.endOffset };
+  };
+  const record = (n: Element, tag: string, parent: Range, id: string): Range => {
+    const here = located(n, tag, parent);
+    const loc = n.sourceCodeLocation;
+    if (!here || !loc?.startTag) {
+      opts.map!.set(id, null);
+      return here;
+    }
+    const twin = starts.get(here.start);
+    if (twin !== undefined) {
+      opts.map!.set(twin, null);
+      opts.map!.set(id, null);
+      return here;
+    }
+    starts.set(here.start, id);
+    const attrs: ElementSource["attrs"] = {};
+    for (const [k, v] of Object.entries(loc.attrs ?? {})) attrs[k] = { start: v.startOffset, end: v.endOffset };
+    opts.map!.set(id, { start: here.start, startTagEnd: loc.startTag.endOffset, endTagStart: loc.endTag ? loc.endTag.startOffset : null, end: here.end, attrs });
+    return here;
+  };
+  out.html = walk(parseFragment(html, { sourceCodeLocationInfo: !!opts.map }).childNodes, 0);
   return out;
 }
 
-/** The attribute string of one kept element, or null to drop the element (an image without usable media). */
-function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeResult, warn: (w: string) => void, inNav: boolean): string | null {
-  const parts: string[] = [` data-stash-id="${opts.nextId()}"`];
+/**
+ * Siblings parse5 moved (fix batch, WARN 3): foster parenting puts an element out of a table before it, and the
+ * adoption agency splits and clones formatting elements, so a sibling's source range then overlaps another's. Both
+ * siblings of such a pair get no source map (an edit is refused as ambiguous); siblings in source order keep theirs.
+ */
+function movedSiblings(nodes: readonly Node[]): Set<Node> {
+  const moved = new Set<Node>();
+  const seen: { n: Node; start: number; end: number }[] = [];
+  for (const n of nodes) {
+    const loc = isElement(n) ? n.sourceCodeLocation : null;
+    if (!loc) continue;
+    for (const p of seen)
+      if (loc.startOffset < p.end && p.start < loc.endOffset) {
+        moved.add(p.n);
+        moved.add(n);
+      } else if (loc.startOffset < p.start) {
+        moved.add(p.n);
+        moved.add(n);
+      }
+    seen.push({ n, start: loc.startOffset, end: loc.endOffset });
+  }
+  return moved;
+}
+
+/** The attribute string of one kept element and its id, or null to drop the element (an image without usable media). */
+function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeResult, warn: (w: string) => void, inNav: boolean): { text: string; id: string } | null {
+  const stashId = opts.nextId();
+  const parts: string[] = [` data-stash-id="${stashId}"`];
+  const classes: string[] = [];
   let hasSrc = false;
   let autoplay = false;
   let muted = false;
@@ -148,7 +224,7 @@ function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeRe
     } else if (name === "class") {
       const { kept, dropped } = safeClassTokens(a.value);
       if (dropped) warn("removed unsafe class names");
-      for (const k of kept) out.classes.add(k);
+      classes.push(...kept);
       if (kept.length) parts.push(` class="${escAttr(kept.join(" "))}"`);
     } else if (name === "href") {
       if (tag !== "a") continue;
@@ -195,6 +271,8 @@ function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeRe
   }
   parts.push(...scrollAttrs);
   if (tag === "img" && !hasSrc) return null;
+  // Only a kept element adds classes: CSS from a site's final pages equals the CSS of a full build (S3b-1 decision 7).
+  for (const c of classes) out.classes.add(c);
   if (id && opts.ids) {
     if (opts.ids.taken.has(id)) {
       warn(duplicateIdWarning(opts.ids.page, id));
@@ -206,5 +284,5 @@ function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeRe
   if (tag === "img" && !seen.has("alt")) parts.push(` alt=""`);
   if (tag === "video" && (autoplay || scrub) && !muted) parts.push(" muted");
   if (tag === "button") parts.push(` type="button"`);
-  return parts.join("");
+  return { text: parts.join(""), id: stashId };
 }

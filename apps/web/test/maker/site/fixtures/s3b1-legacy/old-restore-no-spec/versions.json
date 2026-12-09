@@ -1,0 +1,82 @@
+[
+ {
+  "rev": 1,
+  "kind": "build",
+  "json": {
+   "rev": 1,
+   "kind": "build",
+   "createdAt": "2026-12-09T16:34:00.521Z",
+   "note": "Built 2 pages",
+   "pages": [
+    {
+     "path": "index",
+     "title": "Home",
+     "file": "index.html"
+    },
+    {
+     "path": "about",
+     "title": "About",
+     "file": "about.html"
+    }
+   ],
+   "bytes": 7575,
+   "fromRev": null,
+   "warnings": [],
+   "source": "spec"
+  }
+ },
+ {
+  "rev": 2,
+  "kind": "build",
+  "json": {
+   "rev": 2,
+   "kind": "build",
+   "createdAt": "2026-12-09T16:34:00.526Z",
+   "note": "Built 2 pages",
+   "pages": [
+    {
+     "path": "index",
+     "title": "Home",
+     "file": "index.html"
+    },
+    {
+     "path": "about",
+     "title": "About",
+     "file": "about.html"
+    }
+   ],
+   "bytes": 6921,
+   "fromRev": null,
+   "warnings": [],
+   "source": "spec"
+  }
+ },
+ {
+  "rev": 3,
+  "kind": "restore",
+  "json": {
+   "rev": 3,
+   "kind": "restore",
+   "createdAt": "2026-12-09T16:34:00.528Z",
+   "note": "Restored version 1",
+   "pages": [
+    {
+     "path": "index",
+     "title": "Home",
+     "file": "index.html"
+    },
+    {
+     "path": "about",
+     "title": "About",
+     "file": "about.html"
+    }
+   ],
+   "bytes": 7575,
+   "fromRev": 1,
+   "warnings": [
+    "This version predates stored provenance; the current spec and sources were kept."
+   ],
+   "source": null
+  }
+ }
+]

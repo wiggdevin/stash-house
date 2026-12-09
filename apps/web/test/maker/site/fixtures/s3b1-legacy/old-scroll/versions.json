@@ -1,0 +1,44 @@
+[
+ {
+  "rev": 1,
+  "kind": "build",
+  "json": {
+   "rev": 1,
+   "kind": "build",
+   "createdAt": "2026-12-09T16:34:00.544Z",
+   "note": "Built 1 page",
+   "pages": [
+    {
+     "path": "index",
+     "title": "Home",
+     "file": "index.html"
+    }
+   ],
+   "bytes": 90263,
+   "fromRev": null,
+   "warnings": [],
+   "source": "spec"
+  }
+ },
+ {
+  "rev": 2,
+  "kind": "edit",
+  "json": {
+   "rev": 2,
+   "kind": "edit",
+   "createdAt": "2026-12-09T16:34:00.547Z",
+   "note": "Edited 1 text",
+   "pages": [
+    {
+     "path": "index",
+     "title": "Home",
+     "file": "index.html"
+    }
+   ],
+   "bytes": 90263,
+   "fromRev": null,
+   "warnings": [],
+   "source": null
+  }
+ }
+]

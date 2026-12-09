@@ -129,7 +129,15 @@ export const SitePageInputSchema = z.strictObject({
   sections: z.array(SiteSectionInputSchema).min(1).max(SITE_SECTIONS_MAX),
 });
 
-/** Stored in make.spec for a site make. */
+/**
+ * A stored section (S3b-1 decision 3): the input fields plus the builder's `anchor`, the wrapper id the section keeps
+ * when its name or html changes. Builder-only: kept in make.spec and provenance (SiteStoredSpecSchema), never in a
+ * request or a response (SiteSpecSchema stays strict, fix batch WARN 8).
+ */
+export const SiteStoredSectionSchema = SiteSectionInputSchema.extend({ anchor: z.string().regex(/^[a-z0-9][a-z0-9-]{0,99}$/).optional() });
+export const SiteStoredPageSchema = SitePageInputSchema.extend({ sections: z.array(SiteStoredSectionSchema).min(1).max(SITE_SECTIONS_MAX) });
+
+/** A site's description as requests and responses carry it (build input, state): no builder fields. */
 export const SiteSpecSchema = z.strictObject({
   title: z.string().trim().min(1).max(120),
   lang: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default("en"),
@@ -142,7 +150,15 @@ export const SiteSpecSchema = z.strictObject({
   header: SiteSharedFragmentSchema.optional(),
   footer: SiteSharedFragmentSchema.optional(),
 });
-export type SiteSpec = z.infer<typeof SiteSpecSchema>;
+/** Stored in make.spec and in each rev's provenance: the public spec plus the builder's section anchors. */
+export const SiteStoredSpecSchema = SiteSpecSchema.extend({ pages: z.array(SiteStoredPageSchema).min(1).max(SITE_PAGES_MAX) });
+/** The stored form; a public spec is one without anchors. */
+export type SiteSpec = z.infer<typeof SiteStoredSpecSchema>;
+
+/** The spec as a response carries it: every builder anchor removed (fix batch, WARN 8). */
+export function publicSiteSpec(spec: SiteSpec): SiteSpec {
+  return { ...spec, pages: spec.pages.map((p) => ({ ...p, sections: p.sections.map(({ anchor: _anchor, ...sec }) => sec) })) };
+}
 
 /**
  * Checks for NEW build input only (S3a-1 decision 4): unique paths, site-unique section keys, and at most
@@ -281,8 +297,47 @@ export const SiteVersionSchema = z.object({
   warnings: z.array(z.string().max(300)).max(50),
   /** build: where the sections came from (the editor offers the matching rebuild). */
   source: z.enum(["spec", "canvas"]).nullable().default(null),
+  /**
+   * S3b-1 decision 11: true when the rev's stored spec and bindings describe its pages exactly (every rev written by
+   * this slice; a restore copies the value). Absent on older revs: an edit verifies them first.
+   */
+  specSync: z.boolean().optional(),
 });
 export type SiteVersion = z.infer<typeof SiteVersionSchema>;
+
+/** The named state of S3b-1 decision 11 and its one action: a version whose pages its stored description cannot draw. */
+export const SITE_NEEDS_REBUILD = {
+  message: "This version cannot be edited in place",
+  action: "Rebuild from the stored description",
+  detail: "Rebuilding draws the whole site again from its stored description and replaces the hand edits of this version.",
+} as const;
+
+/**
+ * Targeted changes (edits and section rebuilds) the version `rev` holds on top of its newest build, following
+ * restores to the rev they copied (S3b-1 decision 13). A full build from a different spec would replace them.
+ * Null when the walk cannot finish on these rows (a predecessor is not among them, as past the listed 200): the
+ * count is unknown, and a caller treats it as having targeted changes (verify R1).
+ */
+export function targetedChangesSinceBuild(versions: readonly Pick<SiteVersion, "rev" | "kind" | "fromRev">[], rev: number): number | null {
+  const byRev = new Map(versions.map((v) => [v.rev, v]));
+  let count = 0;
+  let r = rev;
+  for (let i = 0; ; i++) {
+    if (i === 500) return null;
+    const v = byRev.get(r);
+    // A predecessor of the walk that is not among the rows: unknown. (The current rev is always listed.)
+    if (!v) return r >= 1 && r !== rev ? null : count;
+    if (v.kind === "build") break;
+    if (v.kind === "restore") {
+      if (v.fromRev === null || v.fromRev >= r) break;
+      r = v.fromRev;
+      continue;
+    }
+    count++;
+    r -= 1;
+  }
+  return count;
+}
 
 /**
  * Warnings of a restore that kept the current spec (the old version has no stored spec): the spec then no longer
@@ -365,7 +420,12 @@ export type SitePlan = z.infer<typeof SitePlanSchema>;
 export const SitePlanResponseSchema = z.object({ plan: SitePlanSchema });
 
 /** Answer of build, edit and restore. */
-export const SiteWriteResponseSchema = z.object({ state: SiteStateSchema, version: SiteVersionSchema });
+export const SiteWriteResponseSchema = z.object({
+  state: SiteStateSchema,
+  version: SiteVersionSchema,
+  /** S3b-1 decision 8: the request changed nothing, so no version was written; `version` is the current one. */
+  unchanged: z.boolean().optional(),
+});
 export type SiteWriteResponse = z.infer<typeof SiteWriteResponseSchema>;
 
 /** POST /api/makes/:makeId/site/versions: step back = copy an older rev into a new rev (409 when `rev` is stale). */

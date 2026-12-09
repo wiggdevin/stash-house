@@ -113,7 +113,9 @@ describe("SiteEditor", () => {
     expect(build.textContent).toContain("Replace 1 edit?");
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
     fireEvent.keyDown(build, { key: "Escape" });
-    expect(build.textContent).toContain("Rebuild from frames");
+    // S3b-1 decision 13: the stored-description build is "Build again"; frames regenerate only by "Replace from canvas".
+    expect(build.textContent).toContain("Build again");
+    expect(screen.getByTestId("site-replace").textContent).toContain("Replace from canvas");
     const outer = vi.fn();
     document.addEventListener("keydown", outer);
     fireEvent.keyDown(screen.getByTestId("site-preview-host"), { key: "z", metaKey: true });

@@ -10,10 +10,14 @@
  *   state names the make's canvas and frame.
  * - The rev is read from the shared site query at call time (`expectRev`); an export sends the rev shown. A 409 says
  *   "The site changed. Refreshing its version…", refetches, then says whether that worked (review W4).
- * - Rebuild confirmation (review B4): `build` only asks (it opens the shared confirmation, bound to the rev shown,
- *   and never builds while one is open); `confirmBuild` builds only for that rev, and not in the first
- *   CONFIRM_ARM_MS, so two presses landing together never skip it. A rev change or 5 s closes it. The build toast is
- *   shown once, here.
+ * - Build actions (S3b-1 decision 13): "Build again" rebuilds the stored description, which holds every targeted
+ *   change of a specSync version, so it asks only for a version without specSync. "Replace from canvas" builds from
+ *   the frames and asks whenever targeted changes would go. A refusal with code needs_rebuild opens the named state;
+ *   its one action rebuilds the stored description.
+ * - Confirmation (review B4): a build that would replace changes only asks (it opens the shared confirmation, bound
+ *   to the rev shown and to the action that asked, and never builds while one is open); `confirmBuild` builds only for
+ *   that rev and action, and not in the first CONFIRM_ARM_MS, so two presses landing together never skip it. A rev
+ *   change or 5 s closes it; a press on the other action closes it too. The build toast is shown once, here.
  * - Before a make exists, the start (create the make, link the frame) is keyed by canvas and frame.
  * - Entries live outside every component, so a running job survives an unmount; a make's idle entry is dropped when
  *   its site query leaves the cache, and a finished start is forgotten (review W3).
@@ -27,9 +31,11 @@ import { SiteApiError, siteApi } from "./client";
 import { chatStartRunning } from "./start";
 import type { SiteAction } from "./useSite";
 import { siteKey, siteQuery } from "./useSite";
-import { editsSinceBuild } from "./versions";
+import { EDITS_UNKNOWN, editsSinceBuild, specHoldsEdits } from "./versions";
 
 export type SitePending = SiteAction["kind"] | "export";
+/** The two full builds a person can start: the stored description again, or a new one from the canvas frames. */
+export type SiteBuildChoice = "again" | "replace";
 
 export interface SiteCommandState {
   /** The write running for this make (its kind), else "export" while an export runs, else null. */
@@ -42,6 +48,10 @@ export interface SiteCommandState {
   confirm: number;
   /** The rev the open confirmation is about (null when none is open). */
   confirmRev: number | null;
+  /** The action that opened the confirmation (null when none is open). */
+  confirmFor: SiteBuildChoice | null;
+  /** The last write was refused with needs_rebuild: "This version cannot be edited in place" (S3b-1 decision 11). */
+  needsRebuild: boolean;
   /** The newest export of this page session. */
   lastExport: SiteExportResponse | null;
 }
@@ -51,7 +61,7 @@ export interface SiteStartState {
   error: string | null;
 }
 
-const IDLE: SiteCommandState = { pending: null, busy: false, error: null, failed: null, confirm: 0, confirmRev: null, lastExport: null };
+const IDLE: SiteCommandState = { pending: null, busy: false, error: null, failed: null, confirm: 0, confirmRev: null, confirmFor: null, needsRebuild: false, lastExport: null };
 const START_IDLE: SiteStartState = { pending: false, error: null };
 const CONFIRM_MS = 5_000;
 /** A confirm press this soon after the confirmation opened is the same gesture (two places pressed), not a yes. */
@@ -65,11 +75,14 @@ interface Entry {
   failed: SitePending | null;
   confirm: number;
   confirmRev: number | null;
+  confirmFor: SiteBuildChoice | null;
   confirmAt: number;
   confirmTimer: ReturnType<typeof setTimeout> | null;
   lastExport: SiteExportResponse | null;
   /** Bumped by every new error, so a late refresh result never overwrites a newer error or a dismissal. */
   errorSeq: number;
+  /** The refusal code of the current error (null for a plain one). */
+  errorCode: string | null;
   view: SiteCommandState;
 }
 
@@ -80,13 +93,16 @@ export interface SiteController {
   /** One write. Null when another write for this make is running or the write failed (the error is in state). */
   run(makeId: string, action: SiteAction): Promise<SiteWriteResponse | null>;
   /**
-   * Build or Build again: from frames unless the last build came from a spec. With edits since that build it only
-   * asks: it opens the confirmation (or leaves it open) and returns "confirm"; it never builds while one is open.
-   * `beforeRun` runs just before the request (the editor drops its element selection there).
+   * Build ("again" once built: the stored description; from frames when there is none) or Replace from canvas. When
+   * the build would replace targeted changes it only asks: it opens the confirmation (or leaves it open) and returns
+   * "confirm"; it never builds while one is open. `beforeRun` runs just before the request (the editor drops its
+   * element selection there).
    */
-  build(makeId: string, beforeRun?: () => void): Promise<SiteWriteResponse | "confirm" | null>;
-  /** The yes of an open confirmation, for the rev the person was shown. Null when none is open for that rev. */
-  confirmBuild(makeId: string, rev: number, beforeRun?: () => void): Promise<SiteWriteResponse | "confirm" | null>;
+  build(makeId: string, beforeRun?: () => void, choice?: SiteBuildChoice): Promise<SiteWriteResponse | "confirm" | null>;
+  /** The yes of an open confirmation, for the rev and action the person was shown. Null when none is open for them. */
+  confirmBuild(makeId: string, rev: number, beforeRun?: () => void, choice?: SiteBuildChoice): Promise<SiteWriteResponse | "confirm" | null>;
+  /** The one action of the needs_rebuild state: rebuild the stored description. */
+  rebuildStored(makeId: string, beforeRun?: () => void): Promise<SiteWriteResponse | null>;
   /** Export `rev` (the rev shown; the cached rev when absent). */
   exportSite(makeId: string, rev?: number): Promise<SiteExportResponse | null>;
   cancelConfirm(makeId: string): void;
@@ -115,7 +131,7 @@ function createController(qc: QueryClient): SiteController {
   const entry = (makeId: string): Entry => {
     let e = entries.get(makeId);
     if (!e) {
-      e = { write: null, exporting: false, error: null, failed: null, confirm: 0, confirmRev: null, confirmAt: 0, confirmTimer: null, lastExport: null, errorSeq: 0, view: IDLE };
+      e = { write: null, exporting: false, error: null, failed: null, confirm: 0, confirmRev: null, confirmFor: null, confirmAt: 0, confirmTimer: null, lastExport: null, errorSeq: 0, errorCode: null, view: IDLE };
       entries.set(makeId, e);
     }
     return e;
@@ -139,6 +155,8 @@ function createController(qc: QueryClient): SiteController {
       failed: e.error ? e.failed : null,
       confirm: e.confirm,
       confirmRev: e.confirm ? e.confirmRev : null,
+      confirmFor: e.confirm ? e.confirmFor : null,
+      needsRebuild: !!e.error && e.errorCode === "needs_rebuild",
       lastExport: e.lastExport,
     };
     emit();
@@ -148,11 +166,12 @@ function createController(qc: QueryClient): SiteController {
     e.confirmTimer = null;
     e.confirm = 0;
     e.confirmRev = null;
+    e.confirmFor = null;
   };
   /** A 409: say so, refetch the state, then say whether the newest version is loaded (W4). */
   const refreshAfterConflict = async (makeId: string, failed: SitePending) => {
     let seq = 0;
-    patch(makeId, (e) => ((e.failed = failed), (e.error = REFRESHING), (seq = ++e.errorSeq)));
+    patch(makeId, (e) => ((e.failed = failed), (e.error = REFRESHING), (e.errorCode = null), (seq = ++e.errorSeq)));
     let next: string;
     try {
       const fresh = await qc.fetchQuery({ ...siteQuery(makeId), staleTime: 0, retry: false });
@@ -193,7 +212,7 @@ function createController(qc: QueryClient): SiteController {
 
   const run: SiteController["run"] = async (makeId, action) => {
     if (reserved(makeId)) return null;
-    patch(makeId, (e) => ((e.write = action.kind), (e.error = null), e.errorSeq++));
+    patch(makeId, (e) => ((e.write = action.kind), (e.error = null), (e.errorCode = null), e.errorSeq++));
     try {
       const res = await write(makeId, action);
       qc.setQueryData(siteKey(makeId), res.state);
@@ -207,16 +226,20 @@ function createController(qc: QueryClient): SiteController {
       if (err.conflict) {
         entry(makeId).write = null;
         void refreshAfterConflict(makeId, action.kind);
-      } else patch(makeId, (e) => ((e.write = null), (e.failed = action.kind), (e.error = err.message), e.errorSeq++));
+      } else patch(makeId, (e) => ((e.write = null), (e.failed = action.kind), (e.error = err.message), (e.errorCode = err.code), e.errorSeq++));
       return null;
     }
   };
 
-  const doBuild = async (makeId: string, state: SiteState | null, beforeRun?: () => void) => {
+  /** What a build choice does on this state, and how many targeted changes it would replace (0: no question; EDITS_UNKNOWN asks). */
+  const plan = (state: SiteState | null, choice: SiteBuildChoice): { kind: "build-canvas" | "rebuild"; replaces: number } => {
+    const edits = state ? (editsSinceBuild(state) ?? EDITS_UNKNOWN) : 0;
+    if (choice === "again" && state && state.rev > 0 && state.spec) return { kind: "rebuild", replaces: specHoldsEdits(state) ? 0 : edits };
+    return { kind: "build-canvas", replaces: edits };
+  };
+  const doBuild = async (makeId: string, kind: "build-canvas" | "rebuild", beforeRun?: () => void) => {
     beforeRun?.();
-    const lastBuild = state?.versions.find((v) => v.kind === "build") ?? null;
-    const fromCanvas = !lastBuild || lastBuild.source !== "spec";
-    const res = await run(makeId, fromCanvas ? { kind: "build-canvas" } : { kind: "rebuild" });
+    const res = await run(makeId, { kind });
     if (res) showToast({ message: `${res.version.note}. Version ${res.version.rev} is live in the preview.` });
     return res;
   };
@@ -229,29 +252,38 @@ function createController(qc: QueryClient): SiteController {
       return () => void listeners.delete(listener);
     },
     run,
-    async build(makeId, beforeRun) {
+    async build(makeId, beforeRun, choice = "again") {
       const state = cached(makeId);
       if (reserved(makeId)) return null;
-      const edits = state ? editsSinceBuild(state) : 0;
-      if (edits > 0) {
+      // A confirmation the other action opened is not this press's question: close it.
+      const open = entries.get(makeId);
+      if (open?.confirm && open.confirmFor !== choice) patch(makeId, closeConfirm);
+      const { kind, replaces } = plan(state, choice);
+      if (replaces > 0) {
         if (!entry(makeId).confirm)
           patch(makeId, (x) => {
-            x.confirm = edits;
+            x.confirm = replaces;
             x.confirmRev = state!.rev;
+            x.confirmFor = choice;
             x.confirmAt = Date.now();
             x.confirmTimer = setTimeout(() => patch(makeId, closeConfirm), CONFIRM_MS);
           });
         return "confirm";
       }
-      return doBuild(makeId, state, beforeRun);
+      return doBuild(makeId, kind, beforeRun);
     },
-    async confirmBuild(makeId, rev, beforeRun) {
+    async confirmBuild(makeId, rev, beforeRun, choice = "again") {
       const e = entries.get(makeId);
       const state = cached(makeId);
-      if (!e?.confirm || e.confirmRev !== rev || state?.rev !== rev || reserved(makeId)) return null;
+      if (!e?.confirm || e.confirmFor !== choice || e.confirmRev !== rev || state?.rev !== rev || reserved(makeId)) return null;
       if (Date.now() - e.confirmAt < CONFIRM_ARM_MS) return "confirm";
       patch(makeId, closeConfirm);
-      return doBuild(makeId, state, beforeRun);
+      return doBuild(makeId, plan(state, choice).kind, beforeRun);
+    },
+    async rebuildStored(makeId, beforeRun) {
+      if (reserved(makeId)) return null;
+      patch(makeId, closeConfirm);
+      return doBuild(makeId, "rebuild", beforeRun);
     },
     async exportSite(makeId, rev) {
       if (reserved(makeId)) return null;
@@ -267,7 +299,7 @@ function createController(qc: QueryClient): SiteController {
         if (err?.conflict) {
           entry(makeId).exporting = false;
           void refreshAfterConflict(makeId, "export");
-        } else patch(makeId, (e) => ((e.exporting = false), (e.failed = "export"), (e.error = err ? err.message : "The export failed."), e.errorSeq++));
+        } else patch(makeId, (e) => ((e.exporting = false), (e.failed = "export"), (e.error = err ? err.message : "The export failed."), (e.errorCode = err?.code ?? null), e.errorSeq++));
         return null;
       }
     },
@@ -313,10 +345,15 @@ export function useSiteCommands(makeId: string) {
   const actions = useMemo(
     () => ({
       run: (action: SiteAction) => ctl.run(makeId, action),
-      build: (beforeRun?: () => void) => ctl.build(makeId, beforeRun),
-      confirmBuild: (rev: number, beforeRun?: () => void) => ctl.confirmBuild(makeId, rev, beforeRun),
-      /** The press of a Build button showing `rev`: the yes when the confirmation is open, else the request. */
-      press: (rev: number, beforeRun?: () => void) => (ctl.get(makeId).confirm ? ctl.confirmBuild(makeId, rev, beforeRun) : ctl.build(makeId, beforeRun)),
+      build: (beforeRun?: () => void, choice?: SiteBuildChoice) => ctl.build(makeId, beforeRun, choice),
+      confirmBuild: (rev: number, beforeRun?: () => void, choice?: SiteBuildChoice) => ctl.confirmBuild(makeId, rev, beforeRun, choice),
+      /**
+       * The press of a build button showing `rev` ("again": Build / Build again; "replace": Replace from canvas): the
+       * yes when this action's confirmation is open, else the request.
+       */
+      press: (rev: number, beforeRun?: () => void, choice: SiteBuildChoice = "again") =>
+        ctl.get(makeId).confirmFor === choice ? ctl.confirmBuild(makeId, rev, beforeRun, choice) : ctl.build(makeId, beforeRun, choice),
+      rebuildStored: (beforeRun?: () => void) => ctl.rebuildStored(makeId, beforeRun),
       exportSite: (rev?: number) => ctl.exportSite(makeId, rev),
       cancelConfirm: () => ctl.cancelConfirm(makeId),
       clearError: () => ctl.clearError(makeId),

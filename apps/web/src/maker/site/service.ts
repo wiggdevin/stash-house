@@ -8,29 +8,40 @@ import type { StoreScope } from "@stash/schema";
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commitMakeVersion, getStore, listMakeVersions, MakeRevConflict, MakeStore, type Store } from "@stash/data";
+import { commitMakeVersion, getMakeVersion, getStore, listMakeVersions, MakeRevConflict, MakeStore, type Store } from "@stash/data";
 import {
-  applySiteEdit,
+  BoundMediaMissing,
+  boundFontsOnDisk,
   buildSite,
   canonicalSiteSpec,
   copyScrollRuntime,
   encodeScrubVideo,
   exportSite,
   isScrollSiteDir,
-  rebuildSiteSection,
+  mediaBindingKey,
   ScrollRuntimeError,
   ScrubEncodeError,
+  SITE_NEEDS_REBUILD,
   SiteBuildError,
   SiteCssError,
-  SiteEditError,
   SiteExportError,
+  SiteWriteError,
+  scrubVideoRefs,
+  specMediaUses,
+  writeSiteChange,
+  type SiteMediaUse,
+  type SiteBindings,
+  type SiteBuildInput,
   type SiteBuildOutput,
+  type SiteWriteOp,
 } from "@stash/maker/site";
 import {
   MadeFromSchema,
+  SITE_MEDIA_MAX,
   SITE_SECTION_HTML_MAX,
   SITE_SPEC_KEPT_WARNINGS,
-  SiteSpecSchema,
+  publicSiteSpec,
+  SiteStoredSpecSchema,
   SiteVersionSchema,
   type Make,
   type MadeFrom,
@@ -69,6 +80,11 @@ export interface SiteDeps {
   defaultFontFile?: string | null;
   /** Scrub encode of a scroll site's video (default: ffmpeg into the make's scrub cache). */
   encodeScrub?: (file: string, makeId: string) => Promise<{ video: string; poster: string } | null>;
+  /**
+   * Item ids the caller authorized before the write (checkSiteRunItems; see itemsToAuthorize). Only these may be
+   * resolved again when a bound file is gone, or resolved fresh as fonts the rev does not bind (S3b-1 rulings 4, 5).
+   */
+  authorized?: readonly string[];
 }
 
 /** The warning a rev carries when a scrub encode failed and the source video was used. */
@@ -92,7 +108,27 @@ function scrubEncoder(makeId: string, deps: SiteDeps, failed: string[]) {
   };
 }
 
-const scrubWarnings = (failed: readonly string[]) => (failed.length ? [SCRUB_FALLBACK_WARNING] : []);
+/**
+ * Site-wide warnings from the final uses (fix batch, WARN 5). `fallback`: refs (item#part) that use their source
+ * video because the encode failed, carried from the base rev and added by this write; the scrub warning stays only
+ * while one of them is still a scrub video of the final spec. Font warnings stay with the bound faces.
+ */
+function siteWideWarnings(spec: SiteSpec, fontWarnings: readonly string[], fallback: readonly string[]): { siteWarnings: string[]; scrubFallback: string[] } {
+  const scrub = new Set(spec.mode === "scroll" ? [...spec.pages.flatMap((p) => p.sections), ...[spec.header, spec.footer].flatMap((f) => (f ? [f] : []))].flatMap((s) => scrubVideoRefs(s.html).map((r) => `${r.itemId}#${r.part ?? ""}`)) : []);
+  const scrubFallback = [...new Set(fallback)].filter((k) => scrub.has(k));
+  return { siteWarnings: [...new Set([...fontWarnings.filter((w) => w !== SCRUB_FALLBACK_WARNING), ...(scrubFallback.length ? [SCRUB_FALLBACK_WARNING] : [])])], scrubFallback };
+}
+
+/** The fallback refs a rev carries; an older rev with only the warning counts every scrub video of its spec. */
+function carriedFallback(prov: Provenance | null, spec: SiteSpec | null): string[] {
+  if (!prov) return [];
+  if (prov.scrubFallback) return prov.scrubFallback;
+  if (!spec || !prov.siteWarnings.includes(SCRUB_FALLBACK_WARNING)) return [];
+  return spec.pages.flatMap((p) => p.sections).flatMap((s) => scrubVideoRefs(s.html).map((r) => `${r.itemId}#${r.part ?? ""}`));
+}
+
+/** Refs (item#part) of the files whose scrub encode failed, through the files the write's resolver answered (every ref of a file, verify N2). */
+const failedRefs = (failed: readonly string[], files: ReadonlyMap<string, ReadonlySet<string>>) => failed.flatMap((f) => [...(files.get(f) ?? [])]);
 
 const LastExportSchema = z.object({ rev: z.number().int().min(1), folder: z.string(), files: z.number().int(), bytes: z.number().int() });
 
@@ -102,11 +138,158 @@ const stableJson = (v: unknown): string =>
 
 /**
  * True when `spec` is the make's stored spec, unchanged (the frame bar's Build again resubmits it). Only new input
- * must have unique paths and keys (decisions 1, 2, 4); a stored legacy spec keeps building.
+ * must have unique paths and keys (decisions 1, 2, 4); a stored legacy spec keeps building. Builder fields (S3b-1
+ * decision 3: a stored anchor, a key the builder gave) are left out of the compare, so the agent's own spec sent back
+ * unchanged also counts.
  */
 export function isStoredSiteSpec(make: Make, spec: SiteSpec): boolean {
-  const stored = SiteSpecSchema.safeParse(make.spec);
-  return stored.success && stableJson(stored.data) === stableJson(spec);
+  const stored = SiteStoredSpecSchema.safeParse(make.spec);
+  if (!stored.success) return false;
+  const incoming = canonicalSiteSpec(spec);
+  const strip = (s: SiteSpec, keysOf: SiteSpec) => ({
+    ...s,
+    pages: s.pages.map((p, pi) => ({
+      ...p,
+      sections: p.sections.map((sec, si) => {
+        const { anchor: _anchor, ...rest } = sec;
+        return keysOf.pages[pi]?.sections[si]?.key ? rest : { ...rest, key: undefined };
+      }),
+    })),
+  });
+  return stableJson(strip(stored.data, incoming)) === stableJson(strip(incoming, incoming));
+}
+
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36).replace(/-+$/, "");
+
+/** S3b-1 decision 3: every section gets a site-unique key; anchors come only from the stored spec. */
+function withBuilderKeys(spec: SiteSpec, keepAnchors: boolean): SiteSpec {
+  const used = new Set(spec.pages.flatMap((p) => p.sections.flatMap((s) => (s.key ? [s.key] : []))));
+  return {
+    ...spec,
+    pages: spec.pages.map((p) => ({
+      ...p,
+      sections: p.sections.map((sec) => {
+        const { anchor, ...rest } = sec;
+        const out = keepAnchors && anchor ? { ...rest, anchor } : rest;
+        if (out.key) return out;
+        const base = slug(sec.name) || "section";
+        let key = base;
+        for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+        used.add(key);
+        return { ...out, key };
+      }),
+    })),
+  };
+}
+
+/** The rev's provenance bindings (null: an older rev, or none stored). */
+export function revBindings(makeId: string, rev: number): SiteBindings | null {
+  return rev > 0 ? (readProvenance(siteRevDir(makeId, rev))?.bindings ?? null) : null;
+}
+
+/**
+ * Uses in `uses` that `bindings` does not hold for that exact ref and slot: the only ones an agent run must be allowed
+ * to use (decision 5). A ref bound in one slot answers only that slot (fix batch, BLOCK 3).
+ */
+export function unboundUses(uses: readonly SiteMediaUse[], bindings: SiteBindings | null): SiteMediaUse[] {
+  if (!bindings) return [...uses];
+  return uses.filter((u) => bindings.media[mediaBindingKey(u.ref, u.slot)] === undefined);
+}
+
+/**
+ * The spec a build of `spec` really draws (fix batch, BLOCK 3): an agent spec the site plan asks to scroll is marked
+ * scroll (never the other way), then made canonical. The build route authorizes, and the service builds, this one.
+ */
+export function effectiveSiteSpec(makeId: string, spec: SiteSpec, source: "spec" | "canvas"): SiteSpec {
+  return canonicalSiteSpec(markedSiteSpec(makeId, spec, source));
+}
+
+function markedSiteSpec(makeId: string, spec: SiteSpec, source: "spec" | "canvas"): SiteSpec {
+  return spec.mode !== "scroll" && source === "spec" && readSitePlan(makeId).mode === "scroll" ? { ...spec, mode: "scroll" } : spec;
+}
+
+/**
+ * The library resolver of a write. When the caller authorized a set (the routes always do), a fresh read of any item
+ * outside it is refused before the library is touched (fix batch, BLOCK 3); scrub encodes only ever see files this
+ * resolver answered.
+ */
+function writeResolver(deps: SiteDeps, store: Store, files: Map<string, Set<string>>): SiteBuildInput["resolveMedia"] {
+  const read: SiteBuildInput["resolveMedia"] = (ref, slot) => {
+    const found = (deps.resolveMedia ?? resolveSiteMedia)(ref, (id) => findItem(id, store), store, slot);
+    if (found) files.set(found.file, (files.get(found.file) ?? new Set<string>()).add(`${ref.itemId}#${ref.part ?? ""}`));
+    return found;
+  };
+  if (!deps.authorized) return read;
+  const ok = new Set(deps.authorized);
+  return (ref, slot) => {
+    if (!ok.has(ref.itemId)) throw new SiteHttpError(403, `media ${ref.itemId} must be allowed before it is read`, { code: "needs_authorization", items: [ref.itemId] });
+    return read(ref, slot);
+  };
+}
+
+/**
+ * The item ids a write must authorize (checkSiteRunItems) before anything is resolved (decision 5, rulings 4 and 5):
+ * refs it adds that the rev does not bind; bound refs whose file is gone from media/ (a bound ref is never resolved
+ * again silently); and the font items, unless the rev binds fonts whose files are all still there. A rev without
+ * bindings (an older one) takes its media from its own pages, so only its fonts count.
+ */
+export function itemsToAuthorize(makeId: string, bindings: SiteBindings | null, uses: { added: readonly SiteMediaUse[]; kept: readonly SiteMediaUse[] }, fontItemIds: readonly string[]): string[] {
+  const media = siteMediaDir(makeId);
+  const gone = bindings
+    ? [...uses.added, ...uses.kept].filter((u) => {
+        const name = bindings.media[mediaBindingKey(u.ref, u.slot)];
+        return typeof name === "string" && !existsSync(join(media, name));
+      })
+    : [];
+  const fonts = bindings?.fonts && boundFontsOnDisk(bindings.fonts, media) ? [] : fontItemIds;
+  return [...new Set([...unboundUses(uses.added, bindings), ...gone].map((u) => u.ref.itemId).concat(fonts))];
+}
+
+/** What a targeted write at `rev` must authorize: the uses it adds, gone bound files of the stored spec, unbound fonts. */
+export function targetedWriteItems(makeId: string, rev: number, store: Store, added: readonly SiteMediaUse[]): string[] {
+  const spec = SiteStoredSpecSchema.safeParse(siteMake(makeId, store).spec);
+  return itemsToAuthorize(makeId, revBindings(makeId, rev), { added, kept: spec.success ? specMediaUses(spec.data) : [] }, spec.success ? spec.data.fontItemIds : []);
+}
+
+/** Fonts a write would resolve fresh that the caller did not authorize: refused, never resolved (ruling 5). */
+function refuseUnauthorizedFonts(fontItemIds: readonly string[], authorized: ReadonlySet<string>): void {
+  const need = fontItemIds.filter((id) => !authorized.has(id));
+  if (need.length) throw new SiteHttpError(403, `the fonts of this version must be allowed before they are read again (${need.join(", ")})`, { code: "needs_authorization" });
+}
+
+/** The rev's bindings for a write, and whether its fonts must be resolved fresh (gone or never bound). */
+function bindingsForWrite(makeId: string, bindings: SiteBindings | null): { bindings: SiteBindings | null; freshFonts: boolean } {
+  if (bindings?.fonts && boundFontsOnDisk(bindings.fonts, siteMediaDir(makeId))) return { bindings, freshFonts: false };
+  return { bindings: bindings ? { media: bindings.media } : null, freshFonts: true };
+}
+
+/** The message an agent gets when a different full build would replace targeted changes (decision 13). */
+export const agentRebuildRefusal = (n: number) =>
+  `This site has ${n === 1 ? "1 targeted change" : `${n} targeted changes`} since its last build, and a full build from a different description would replace ${n === 1 ? "it" : "them"}. Use edit_site or rebuild_site_section to change the site; the person can replace the whole site from the site's own actions.`;
+
+/**
+ * Targeted changes the rev `rev` holds on top of its newest build (decision 13), read row by row (getMakeVersion), so a
+ * restore chain of any length is followed (fix batch, BLOCK 5). A row that is gone or does not parse, or a chain that
+ * never reaches a build, fails closed: the agent build is refused.
+ */
+function targetedChangesAt(store: Store, makeId: string, rev: number): number {
+  const incomplete = () =>
+    new SiteHttpError(409, "This site's version history is incomplete, so a full build from a different description could replace targeted changes. Use edit_site or rebuild_site_section; the person can replace the whole site from the site's own actions.", { rev, code: "history_incomplete" });
+  let count = 0;
+  for (let r = rev; r > 0; ) {
+    const row = getMakeVersion(store, makeId, r);
+    const v = row ? SiteVersionSchema.safeParse(row.json) : null;
+    if (!v?.success || v.data.rev !== r) throw incomplete();
+    if (v.data.kind === "build") return count;
+    if (v.data.kind === "restore") {
+      if (v.data.fromRev === null || v.data.fromRev >= r) throw incomplete();
+      r = v.data.fromRev;
+      continue;
+    }
+    count++;
+    r -= 1;
+  }
+  throw incomplete();
 }
 
 export function siteMake(makeId: string, store: Store): Make {
@@ -125,7 +308,7 @@ function versionsOf(store: Store, makeId: string): SiteVersion[] {
 export function siteState(makeId: string, store: Store): SiteState {
   const make = siteMake(makeId, store);
   const versions = versionsOf(store, makeId);
-  const spec = SiteSpecSchema.safeParse(make.spec);
+  const spec = SiteStoredSpecSchema.safeParse(make.spec);
   let lastExport: SiteState["lastExport"] = null;
   try {
     const file = lastExportFile(makeId);
@@ -144,7 +327,8 @@ export function siteState(makeId: string, store: Store): SiteState {
     rev: make.rev,
     pages: versions.find((v) => v.rev === make.rev)?.pages ?? [],
     versions,
-    spec: spec.success ? spec.data : null,
+    // Anchors stay in the stored spec and provenance, never in a response (fix batch, WARN 8).
+    spec: spec.success ? publicSiteSpec(spec.data) : null,
     lastExport,
   };
 }
@@ -157,35 +341,63 @@ interface Produced {
   fromRev: number | null;
   source?: "spec" | "canvas";
   patch?: { spec?: SiteSpec; madeFrom?: MadeFrom[] };
+  /** Provenance: what media and fonts resolved to, and the site-wide warnings (fonts, scrub) to carry forward. */
+  bindings?: SiteBindings | null;
+  siteWarnings?: string[];
+  /** Refs whose scrub encode failed and that still scrub (WARN 5). */
+  scrubFallback?: string[];
+  /** S3b-1 decision 11: the rev's spec and bindings describe its pages. */
+  specSync?: boolean;
 }
 
 function conflict(current: number): SiteHttpError {
   return new SiteHttpError(409, `the site changed (now rev ${current}); reload and try again`, { rev: current });
 }
 
-/** Stage, rename, commit. `produce` writes the new rev's pages and styles.css into `stage`. */
+/**
+ * Stage, rename, commit. `produce` writes the new rev's pages and styles.css into `stage`, or answers null when the
+ * request changes nothing (no rev, S3b-1 decision 8). New media and font files are written into the stage's own
+ * `.media-new` folder and moved into the shared media folder at commit, only when absent there (fix batch, BLOCK 4): a
+ * refused or failed write removes only its own stage, and nothing ever deletes a file from the shared folder. A file
+ * adopted just before a failed database commit stays behind as an unused orphan.
+ */
 async function writeRev(
   makeId: string,
   expectRev: number | undefined,
   kind: SiteVersion["kind"],
   store: Store,
-  produce: (stage: string, make: Make) => Promise<Produced>,
+  produce: (stage: string, make: Make, newMedia: string) => Promise<Produced | null>,
 ): Promise<SiteWriteResponse> {
   return withMakeLock(makeId, async () => {
     const make = siteMake(makeId, store);
     if (expectRev !== undefined && make.rev !== expectRev) throw conflict(make.rev);
     const stage = siteStageDir(makeId);
     mkdirSync(stage, { recursive: true });
+    // Inside the stage, so a failed write removes it with the stage; emptied before the stage becomes the rev.
+    const newMedia = join(stage, ".media-new");
     try {
-      const out = await produce(stage, make);
+      const out = await produce(stage, make, newMedia);
+      if (!out) {
+        const state = siteState(makeId, store);
+        const version = state.versions.find((v) => v.rev === make.rev);
+        if (!version) throw new SiteHttpError(409, "the site has not been built yet");
+        return { state, version, unchanged: true };
+      }
+      // The spec the rev stores, in make.spec and in its provenance, must parse (fix batch, BLOCK 1): no rev, no file.
+      if (out.patch?.spec && !SiteStoredSpecSchema.safeParse(out.patch.spec).success) throw new SiteHttpError(422, "the change would make the stored description invalid; make it shorter");
       // Each rev keeps the spec and sources it was made from, so a restore brings them back with the files (audit
       // 2026-12-09). Never served (not a page type) and never exported (export copies pages and styles.css only).
-      writeFileSync(join(stage, PROVENANCE_FILE), JSON.stringify({ spec: out.patch?.spec ?? make.spec ?? null, madeFrom: out.patch?.madeFrom ?? make.madeFrom }));
+      writeFileSync(
+        join(stage, PROVENANCE_FILE),
+        JSON.stringify({ spec: out.patch?.spec ?? make.spec ?? null, madeFrom: out.patch?.madeFrom ?? make.madeFrom, ...(out.bindings ? { bindings: out.bindings } : {}), ...(out.siteWarnings?.length ? { siteWarnings: out.siteWarnings } : {}), ...(out.scrubFallback?.length ? { scrubFallback: out.scrubFallback } : {}) }),
+      );
       const now = siteMake(makeId, store);
       if (now.rev !== make.rev) throw conflict(now.rev);
       const target = siteRevDir(makeId, make.rev + 1);
       // A folder for a rev the database never recorded is a leftover of a crashed write.
       if (existsSync(target)) rmSync(target, { recursive: true, force: true });
+      adoptNewMedia(newMedia, siteMediaDir(makeId));
+      rmSync(newMedia, { recursive: true, force: true });
       renameSync(stage, target);
       let version: SiteVersion | null = null;
       try {
@@ -205,6 +417,7 @@ async function writeRev(
               fromRev: out.fromRev,
               source: out.source ?? null,
               warnings: out.warnings.slice(0, 50).map((w) => w.slice(0, 300)),
+              ...(out.specSync ? { specSync: true } : {}),
             })),
         });
       } catch (e) {
@@ -219,51 +432,97 @@ async function writeRev(
   });
 }
 
+/** Moves each staged new media file into the shared folder when no file of that name is there yet (move if absent). */
+function adoptNewMedia(from: string, to: string): void {
+  if (!existsSync(from)) return;
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) if (!existsSync(join(to, name))) renameSync(join(from, name), join(to, name));
+}
+
+/** A bound file that is gone, and was not authorized again (ruling 4). */
+const missingMedia = (e: BoundMediaMissing) => new SiteHttpError(409, e.message, { code: "media_missing", items: e.itemIds });
+
+/** A refused targeted change as an HTTP answer; the named state carries its code and action (decision 11). */
+function writeError(e: SiteWriteError): SiteHttpError {
+  const status = e.code === "not_found" || e.code === "no_section" ? 404 : e.code === "needs_rebuild" || e.code === "duplicate_key" ? 409 : e.code === "structure" || e.code === "collision" || e.code === "invalid_spec" ? 422 : 400;
+  return new SiteHttpError(status, e.message, e.code === "needs_rebuild" ? { code: e.code, state: SITE_NEEDS_REBUILD.message, action: SITE_NEEDS_REBUILD.action } : { code: e.code });
+}
+
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /** Build a rev from a spec (the agent, the canvas, or a rebuild of the stored spec). */
 export async function buildSiteRev(storeScope: StoreScope,
   makeId: string,
   specIn: SiteSpec,
-  opts: { expectRev?: number; source?: "spec" | "canvas"; deps?: SiteDeps } = {},
+  opts: { expectRev?: number; source?: "spec" | "canvas"; deps?: SiteDeps; /** An agent run's build: decision 13 applies. */ agent?: boolean } = {},
 ): Promise<SiteWriteResponse> {
   const d = opts.deps ?? {};
   const store = d.store ?? getStore(storeScope);
   // An agent spec the site plan asks to scroll is marked scroll (never the other way); the build route reads the
   // plan for a canvas build itself.
-  const marked: SiteSpec = specIn.mode !== "scroll" && (opts.source ?? "spec") === "spec" && readSitePlan(makeId).mode === "scroll" ? { ...specIn, mode: "scroll" } : specIn;
+  const marked = markedSiteSpec(makeId, specIn, opts.source ?? "spec");
   // One canonical spec (decision 3): rendering, the stored spec, provenance and the tool result all use it.
   const spec = canonicalSiteSpec(marked);
   if (spec !== marked) refuseOversizedCanonical(marked, spec);
   const failed: string[] = [];
-  return writeRev(makeId, opts.expectRev, "build", store, async (stage) => {
-    const fonts = (d.resolveFonts ?? resolveSiteFonts)(spec.fontItemIds, id=>findItem(id,store),store);
+  const files = new Map<string, Set<string>>();
+  return writeRev(makeId, opts.expectRev, "build", store, async (stage, make, newMedia) => {
+    // The stored spec sent back unchanged builds with its keys, anchors and bound media and fonts (decisions 3, 5, 13).
+    const stored = make.rev > 0 && isStoredSiteSpec(make, spec);
+    // S3b-1 decision 13, inside the writer guard against the actual base (fix batch, BLOCK 5): an agent's different
+    // description may not replace targeted changes made since the last build. The agent has no override.
+    if (opts.agent && !stored && make.rev > 0) {
+      const n = targetedChangesAt(store, makeId, make.rev);
+      if (n > 0) throw new SiteHttpError(409, agentRebuildRefusal(n), { rev: make.rev, code: "has_targeted_changes" });
+    }
+    const storedSpec = stored ? SiteStoredSpecSchema.parse(make.spec) : null;
+    const revBound = stored ? revBindings(makeId, make.rev) : null;
+    const { bindings, freshFonts } = bindingsForWrite(makeId, revBound);
+    const input = withBuilderKeys(storedSpec ?? spec, stored);
+    // Bound fonts whose files are gone are read again only when the caller authorized them (ruling 4).
+    // Any fresh font read is checked against the caller's authorized set (fix batch, BLOCK 3).
+    if ((revBound?.fonts || d.authorized) && freshFonts) refuseUnauthorizedFonts(input.fontItemIds, new Set(d.authorized ?? []));
+    const fonts = freshFonts ? (d.resolveFonts ?? resolveSiteFonts)(input.fontItemIds, id=>findItem(id,store),store) : { fonts: [], warnings: [] };
     const fontFile = d.defaultFontFile === undefined ? defaultSiteFontFile() : d.defaultFontFile;
+    const prov = bindings ? readProvenance(siteRevDir(makeId, make.rev)) : null;
     let out: SiteBuildOutput;
     try {
       out = await buildSite({
-        spec,
+        spec: input,
         outDir: stage,
         mediaDir: siteMediaDir(makeId),
-        resolveMedia: (ref, slot) => (d.resolveMedia ?? resolveSiteMedia)(ref, id=>findItem(id,store),store, slot),
+        resolveMedia: writeResolver(d, store, files),
         fonts: fonts.fonts,
         defaultFont: fontFile && existsSync(fontFile) ? { family: "Inter Variable", file: fontFile } : null,
         tailwindDir: d.tailwindDir ?? siteTailwindDir(),
         encodeScrub: scrubEncoder(makeId, d, failed),
         source: opts.source ?? "spec",
+        ...(bindings ? { bindings } : {}),
+        newMediaDir: newMedia,
+        rebind: new Set(d.authorized ?? []),
       });
     } catch (e) {
+      if (e instanceof BoundMediaMissing) throw missingMedia(e);
       if (e instanceof SiteBuildError || e instanceof SiteCssError) throw new SiteHttpError(422, e.message);
       throw e;
     }
+    // The stored spec gets the anchor each wrapped section took, so a later name or html change keeps its link target.
+    const final: SiteSpec = { ...input, pages: input.pages.map((p, pi) => ({ ...p, sections: p.sections.map((sec, si) => (out.anchors[pi]?.[si] ? { ...sec, anchor: out.anchors[pi]![si]! } : sec)) })) };
+    // Bound fonts and scrub files are not resolved again, so their warnings come from the rev that bound them; the
+    // scrub warning only while a fallback ref still scrubs (WARN 5).
+    const { siteWarnings, scrubFallback } = siteWideWarnings(final, bindings?.fonts ? (prov?.siteWarnings ?? []) : fonts.warnings, [...carriedFallback(prov, storedSpec), ...failedRefs(failed, files)]);
     return {
       pages: out.pages,
       bytes: out.bytes,
-      warnings: [...fonts.warnings, ...scrubWarnings(failed), ...out.warnings],
+      warnings: [...new Set([...siteWarnings, ...out.warnings])],
       note: `Built ${plural(out.pages.length, "page")}`,
       fromRev: null,
       source: opts.source ?? "spec",
-      patch: { spec, madeFrom: out.sources },
+      patch: { spec: final, madeFrom: out.sources },
+      bindings: out.bindings,
+      siteWarnings,
+      scrubFallback,
+      specSync: true,
     };
   });
 }
@@ -274,7 +533,7 @@ export async function buildSiteRev(storeScope: StoreScope,
  * BLOCK 3).
  */
 function refuseOversizedCanonical(input: SiteSpec, spec: SiteSpec): void {
-  const parsed = SiteSpecSchema.safeParse(spec);
+  const parsed = SiteStoredSpecSchema.safeParse(spec);
   if (parsed.success) return;
   const from = input.pages[0]!.path;
   const tail = `is longer than ${SITE_SECTION_HTML_MAX} characters once its links to "${from}" point at "index"; shorten it`;
@@ -289,12 +548,40 @@ function refuseOversizedCanonical(input: SiteSpec, spec: SiteSpec): void {
 
 const PROVENANCE_FILE = "provenance.json";
 
-function readProvenance(revDir: string): { spec: SiteSpec | null; madeFrom: MadeFrom[] } | null {
+const MEDIA_NAME = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/);
+const BindingsSchema = z.object({
+  media: z.record(z.string().max(400), MEDIA_NAME.nullable()),
+  fonts: z
+    .object({
+      families: z.array(z.string().max(200)).max(3),
+      faces: z.array(z.object({ family: z.string().max(200), src: z.string().regex(/^media\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/), format: z.enum(["woff2", "woff", "truetype", "opentype"]), style: z.enum(["normal", "italic"]), weight: z.string().max(20) })).max(20),
+      defaultFamily: z.string().max(200),
+      itemIds: z.array(z.string().max(200)).max(3),
+      warnings: z.array(z.string().max(300)).max(10).optional(),
+    })
+    .optional(),
+});
+
+interface Provenance {
+  spec: SiteSpec | null;
+  madeFrom: MadeFrom[];
+  bindings: SiteBindings | null;
+  siteWarnings: string[];
+  /** Absent on revs written before WARN 5. */
+  scrubFallback?: string[];
+}
+
+function readProvenance(revDir: string): Provenance | null {
   try {
-    const raw = JSON.parse(readFileSync(join(revDir, PROVENANCE_FILE), "utf8")) as { spec?: unknown; madeFrom?: unknown };
-    const spec = SiteSpecSchema.safeParse(raw.spec);
+    const raw = JSON.parse(readFileSync(join(revDir, PROVENANCE_FILE), "utf8")) as { spec?: unknown; madeFrom?: unknown; bindings?: unknown; siteWarnings?: unknown; scrubFallback?: unknown };
+    const scrubFallback = z.array(z.string().max(300)).max(SITE_MEDIA_MAX).safeParse(raw.scrubFallback);
+    const spec = SiteStoredSpecSchema.safeParse(raw.spec);
     const madeFrom = z.array(MadeFromSchema).safeParse(raw.madeFrom);
-    return madeFrom.success ? { spec: spec.success ? spec.data : null, madeFrom: madeFrom.data } : null;
+    const bindings = BindingsSchema.safeParse(raw.bindings);
+    const siteWarnings = z.array(z.string().max(300)).max(20).safeParse(raw.siteWarnings);
+    return madeFrom.success
+      ? { spec: spec.success ? spec.data : null, madeFrom: madeFrom.data, bindings: bindings.success ? bindings.data : null, siteWarnings: siteWarnings.success ? siteWarnings.data : [], ...(scrubFallback.success ? { scrubFallback: scrubFallback.data } : {}) }
+      : null;
   } catch {
     return null;
   }
@@ -316,98 +603,95 @@ function copyRev(from: string, to: string): void {
   }
 }
 
-export async function editSiteRev(storeScope: StoreScope, makeId: string, input: { rev: number; edits: SiteEdit[] }, deps: SiteDeps = {}): Promise<SiteWriteResponse> {
-  const store = deps.store ?? getStore(storeScope);
-  return writeRev(makeId, input.rev, "edit", store, async (stage, make) => {
-    const current = versionsOf(store, makeId).find((v) => v.rev === make.rev);
-    if (!current) throw new SiteHttpError(409, "the site has not been built yet");
-    copyRev(siteRevDir(makeId, make.rev), stage);
-    const pages = new Set(current.pages.map((p) => p.path));
-    const texts = new Map<string, string>();
-    for (const edit of input.edits) {
-      const page = current.pages.find((p) => p.path === edit.page);
-      if (!page) throw new SiteHttpError(400, `no page ${edit.page}`);
-      const source = texts.get(page.file) ?? readFileSync(join(stage, page.file), "utf8");
-      try {
-        texts.set(page.file, applySiteEdit(source, edit, pages));
-      } catch (e) {
-        if (e instanceof SiteEditError) throw new SiteHttpError(e.code === "not_found" ? 404 : 400, e.message, { code: e.code });
-        throw e;
-      }
-    }
-    for (const [file, text] of texts) writeFileSync(join(stage, file), text);
-    const textEdits = input.edits.filter((e) => e.op === "text").length;
-    const links = input.edits.length - textEdits;
-    const note = [textEdits ? plural(textEdits, "text") : null, links ? plural(links, "attribute") : null].filter(Boolean).join(", ");
-    return { pages: current.pages, bytes: current.bytes, warnings: [], note: `Edited ${note}`, fromRev: null };
-  });
-}
-
 /**
- * Rebuild one keyed section of the current rev (rebuild_site_section): the spec gets the new section, the pages keep
- * every other byte (text edits in other sections survive), the CSS is compiled again. Kind "section".
+ * A targeted change (S3b-1): text, href, alt or one keyed section, made to the spec first and drawn again with the
+ * ids the pages already have (writeSiteChange). One rev, or none when nothing changes.
  */
-export async function rebuildSectionRev(storeScope: StoreScope, makeId: string, input: SiteSectionRebuildInput, deps: SiteDeps = {}): Promise<SiteWriteResponse> {
-  const failed: string[] = [];
+async function changeSiteRev(storeScope: StoreScope, makeId: string, rev: number, kind: "edit" | "section", ops: SiteWriteOp[], note: string, deps: SiteDeps): Promise<SiteWriteResponse> {
   const store = deps.store ?? getStore(storeScope);
-  return writeRev(makeId, input.rev, "section", store, async (stage, make) => {
+  const failed: string[] = [];
+  const files = new Map<string, Set<string>>();
+  return writeRev(makeId, rev, kind, store, async (stage, make, newMedia) => {
     const current = versionsOf(store, makeId).find((v) => v.rev === make.rev);
     if (!current) throw new SiteHttpError(409, "the site has not been built yet");
-    const spec = SiteSpecSchema.safeParse(make.spec);
-    if (!spec.success) throw new SiteHttpError(409, "this version has no stored sections; build the whole site first");
-    // A stored spec from before keys had to be unique may use one key twice: that key cannot name one section.
-    const holders = spec.data.pages.flatMap((p) => p.sections.filter((sec) => sec.key === input.key).map(() => p.path));
-    if (holders.length > 1)
-      throw new SiteHttpError(409, `key "${input.key}" is used by ${holders.length} sections (pages ${[...new Set(holders)].map((p) => `"${p}"`).join(", ")}); rebuild the whole site to give each section its own key`);
-    let name: string | null = null;
-    const next: SiteSpec = {
-      ...spec.data,
-      pages: spec.data.pages.map((p) => ({
-        ...p,
-        sections: p.sections.map((sec) => (sec.key === input.key ? ((name = input.name ?? sec.name), { ...sec, name: name, html: input.html }) : sec)),
-      })),
-    };
-    if (name === null) throw new SiteHttpError(404, `no section ${input.key} in this site; build the whole site with it first`);
     const from = siteRevDir(makeId, make.rev);
-    copyRev(from, stage);
-    const read = (f: string) => readFileSync(join(from, f), "utf8");
-    const currentPages = current.pages.map((p) => ({ ...p, html: read(p.file) }));
-    const oldBytes = currentPages.reduce((n, p) => n + Buffer.byteLength(p.html), 0) + (existsSync(join(from, "styles.css")) ? Buffer.byteLength(read("styles.css")) : 0);
-    const fonts = (deps.resolveFonts ?? resolveSiteFonts)(next.fontItemIds, id=>findItem(id,store),store);
+    if (!existsSync(from)) throw new SiteHttpError(404, "that version's files are gone");
+    const prov = readProvenance(from);
+    // A restore that kept another version's spec has no description of its own pages (decision 11: the named state).
+    const kept = current.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w));
+    const parsed = SiteStoredSpecSchema.safeParse(make.spec);
+    const spec = kept || !parsed.success ? null : parsed.data;
+    const pages = current.pages.map((p) => ({ ...p, html: existsSync(join(from, p.file)) ? readFileSync(join(from, p.file), "utf8") : "" }));
+    const authorized = new Set(deps.authorized ?? []);
+    const { bindings, freshFonts } = bindingsForWrite(makeId, prov?.bindings ?? null);
+    // Fonts the rev does not bind (an older rev, or files gone) are read only once the caller allowed them (ruling 5).
+    if (freshFonts && spec) refuseUnauthorizedFonts(spec.fontItemIds, authorized);
+    const fonts = freshFonts && spec ? (deps.resolveFonts ?? resolveSiteFonts)(spec.fontItemIds, id=>findItem(id,store),store) : { fonts: [], warnings: [] };
     const fontFile = deps.defaultFontFile === undefined ? defaultSiteFontFile() : deps.defaultFontFile;
-    let out: SiteBuildOutput;
+    let out;
     try {
-      out = await rebuildSiteSection({
-        spec: next,
-        key: input.key,
-        current: currentPages,
+      out = await writeSiteChange({
+        spec,
+        bindings,
+        current: pages,
+        ops,
         outDir: stage,
         mediaDir: siteMediaDir(makeId),
-        resolveMedia: (ref, slot) => (deps.resolveMedia ?? resolveSiteMedia)(ref, id=>findItem(id,store),store, slot),
+        resolveMedia: writeResolver(deps, store, files),
         fonts: fonts.fonts,
         defaultFont: fontFile && existsSync(fontFile) ? { family: "Inter Variable", file: fontFile } : null,
         tailwindDir: deps.tailwindDir ?? siteTailwindDir(),
         encodeScrub: scrubEncoder(makeId, deps, failed),
+        newMediaDir: newMedia,
+        rebind: authorized,
       });
     } catch (e) {
+      if (e instanceof SiteWriteError) throw writeError(e);
+      if (e instanceof BoundMediaMissing) throw missingMedia(e);
       if (e instanceof SiteBuildError || e instanceof SiteCssError) throw new SiteHttpError(422, e.message);
       throw e;
     }
-    // Sources: what the make listed so far plus this section's media (a replaced section's old media stays listed).
+    if (out.unchanged) return null;
+    // Site-wide warnings from the final uses (WARN 5): the base's bound font warnings (or, for an older rev, its fonts
+    // now), and the scrub warning only while a fallback ref still scrubs.
+    const { siteWarnings, scrubFallback } = siteWideWarnings(out.spec, bindings?.fonts ? (prov?.siteWarnings ?? []) : fonts.warnings, [...carriedFallback(prov, spec), ...failedRefs(failed, files)]);
     const seen = new Set<string>();
     const madeFrom = [...make.madeFrom, ...out.sources].filter((m) => {
       const k = `${m.itemId}#${m.part ?? ""}#${m.role}`;
       return seen.has(k) ? false : (seen.add(k), true);
     });
+    const lifted = out.lifted ? ` (${plural(out.lifted, "earlier hand edit")} kept)` : "";
     return {
       pages: out.pages,
-      bytes: Math.max(0, current.bytes - oldBytes) + out.bytes,
-      warnings: [...fonts.warnings, ...scrubWarnings(failed), ...out.warnings],
-      note: `Rebuilt section ${name}`,
+      bytes: out.bytes,
+      warnings: [...new Set([...siteWarnings, ...out.warnings])],
+      note: `${note}${lifted}`,
       fromRev: null,
-      patch: { spec: next, madeFrom },
+      patch: { spec: out.spec, madeFrom },
+      bindings: out.bindings,
+      siteWarnings,
+      scrubFallback,
+      specSync: true,
     };
   });
+}
+
+export async function editSiteRev(storeScope: StoreScope, makeId: string, input: { rev: number; edits: SiteEdit[] }, deps: SiteDeps = {}): Promise<SiteWriteResponse> {
+  const textEdits = input.edits.filter((e) => e.op === "text").length;
+  const links = input.edits.length - textEdits;
+  const note = [textEdits ? plural(textEdits, "text") : null, links ? plural(links, "attribute") : null].filter(Boolean).join(", ");
+  return changeSiteRev(storeScope, makeId, input.rev, "edit", input.edits, `Edited ${note}`, deps);
+}
+
+/**
+ * Rebuild one keyed section of the current rev (rebuild_site_section): the spec gets the new section, every other
+ * fragment keeps its bytes and ids, the CSS is compiled again from the final pages. Kind "section".
+ */
+export async function rebuildSectionRev(storeScope: StoreScope, makeId: string, input: SiteSectionRebuildInput, deps: SiteDeps = {}): Promise<SiteWriteResponse> {
+  const store = deps.store ?? getStore(storeScope);
+  const spec = SiteStoredSpecSchema.safeParse(siteMake(makeId, store).spec);
+  const name = input.name ?? (spec.success ? spec.data.pages.flatMap((p) => p.sections).find((s) => s.key === input.key)?.name : undefined) ?? input.key;
+  return changeSiteRev(storeScope, makeId, input.rev, "section", [{ op: "section", key: input.key, html: input.html, ...(input.name ? { name: input.name } : {}) }], `Rebuilt section ${name}`, deps);
 }
 
 /** Step back: copy an older rev's files into a new rev. */
@@ -423,7 +707,19 @@ export async function restoreSiteRev(storeScope: StoreScope, makeId: string, inp
     const patch = prov ? { ...(prov.spec ? { spec: prov.spec } : {}), madeFrom: prov.madeFrom } : undefined;
     // Without a stored spec the current one is kept; the warning tells the agent its sections no longer describe the pages.
     const warnings = !prov ? [SITE_SPEC_KEPT_WARNINGS[0]] : prov.spec ? [] : [SITE_SPEC_KEPT_WARNINGS[1]];
-    return { pages: old.pages, bytes: old.bytes, warnings, note: `Restored version ${old.rev}`, fromRev: old.rev, patch };
+    // Files, spec, bindings and the specSync value travel together; an older rev is never marked verified (decision 12).
+    return {
+      pages: old.pages,
+      bytes: old.bytes,
+      warnings,
+      note: `Restored version ${old.rev}`,
+      fromRev: old.rev,
+      patch,
+      bindings: prov?.bindings ?? null,
+      siteWarnings: prov?.siteWarnings ?? [],
+      scrubFallback: prov?.scrubFallback,
+      specSync: old.specSync === true && !!prov?.spec,
+    };
   });
 }
 

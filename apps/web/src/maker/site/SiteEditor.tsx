@@ -6,8 +6,8 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
  * Keys: Escape drops the selection (then closes the panel) and returns focus to the preview host; Cmd/Ctrl+Z steps
  * back one version when focus is not in a text field. Used by the canvas panel ("panel") and the workspace ("page").
  */
-import type { SiteEdit, SitePreviewKeyMessage, SitePreviewMessage, SiteState } from "@stash/schema";
-import { AlertTriangle, Blocks, ExternalLink, FolderDown, Loader2, Undo2, X } from "lucide-react";
+import { SITE_NEEDS_REBUILD, type SiteEdit, type SitePreviewKeyMessage, type SitePreviewMessage, type SiteState } from "@stash/schema";
+import { AlertTriangle, Blocks, ExternalLink, FolderDown, Layers, Loader2, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { previewUrl, SiteApiError } from "./client";
@@ -19,7 +19,7 @@ import { BuildNotes, ExportCard, OutlineList } from "./SiteSide";
 import { SitePlanner } from "./SitePlanner";
 import { useSite } from "./useSite";
 import { VersionList } from "./VersionList";
-import { contentRev, editsSinceBuild, stepBackTarget } from "./versions";
+import { canvasSourced, contentRev, editsSinceBuild, replaceQuestion, stepBackTarget } from "./versions";
 
 export { contentRev, editsSinceBuild, stepBackTarget };
 
@@ -65,8 +65,8 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   const src = state && state.rev > 0 && page ? previewUrl(makeId, state.rev, page.file) : null;
   const current = state?.versions.find((v) => v.rev === state.rev) ?? null;
   const backTo = state ? stepBackTarget(state) : null;
-  const lastBuild = state?.versions.find((v) => v.kind === "build") ?? null;
-  const fromCanvas = !lastBuild || lastBuild.source !== "spec";
+  // S3b-1 decision 13: Build again rebuilds the stored description; a site built from frames also offers Replace from canvas.
+  const fromCanvas = !!state && canvasSourced(state);
   const pendingEdits = state ? editsSinceBuild(state) : 0;
 
   const clear = useCallback(() => {
@@ -129,8 +129,9 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
 
   // The confirmation, the request and the toast live in the shared controller: the frame bar presses the same build.
   const confirmRebuild = site.confirm > 0;
+  const asks = (choice: "again" | "replace") => (site.confirmFor === choice ? replaceQuestion(site.confirm) : null);
   // The press is bound to the rev shown here; a second place pressing at once never confirms it (review B4).
-  const build = () => site.press(state?.rev ?? 0, () => setSelection(null));
+  const build = (choice: "again" | "replace" = "again") => site.press(state?.rev ?? 0, () => setSelection(null), choice);
 
   const apply = async (edits: SiteEdit[]) => {
     const res = await run({ kind: "edit", edits });
@@ -198,10 +199,16 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
               <Undo2 className="size-4" aria-hidden />
               Step back
             </button>
-            <button type="button" onClick={() => void build()} disabled={site.busy} className={cn(action, confirmRebuild && "border-amber-300/60 text-amber-100")} data-testid="site-build">
-              {site.pending === "build-canvas" || site.pending === "rebuild" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Blocks className="size-4" aria-hidden />}
-              {confirmRebuild ? `Replace ${pendingEdits} edit${pendingEdits === 1 ? "" : "s"}?` : fromCanvas ? "Rebuild from frames" : "Rebuild"}
+            <button type="button" onClick={() => void build()} disabled={site.busy} className={cn(action, site.confirmFor === "again" && "border-amber-300/60 text-amber-100")} data-testid="site-build">
+              {site.pending === "rebuild" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Blocks className="size-4" aria-hidden />}
+              {asks("again") ?? "Build again"}
             </button>
+            {fromCanvas ? (
+              <button type="button" onClick={() => void build("replace")} disabled={site.busy} className={cn(action, site.confirmFor === "replace" && "border-amber-300/60 text-amber-100")} data-testid="site-replace">
+                {site.pending === "build-canvas" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Layers className="size-4" aria-hidden />}
+                {asks("replace") ?? "Replace from canvas"}
+              </button>
+            ) : null}
             <button type="button" onClick={() => void site.exportSite(state.rev)} disabled={site.busy} className={primary} data-testid="site-export">
               {site.pending === "export" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <FolderDown className="size-4" aria-hidden />}
               Export
@@ -216,7 +223,21 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
         </div>
       ) : null}
 
-      {site.error ? (
+      {site.needsRebuild ? (
+        <div role="alert" className="flex items-start gap-2 rounded-[10px] border border-red-400/30 bg-red-950/40 px-3 py-2 text-[14px] leading-5 text-white" data-testid="site-needs-rebuild">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red-300" aria-hidden />
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
+            <span className="font-medium">{SITE_NEEDS_REBUILD.message}</span>
+            <span className="text-[13px] leading-[18px] text-gray-300">{SITE_NEEDS_REBUILD.detail}</span>
+            <button type="button" onClick={() => void site.rebuildStored(() => setSelection(null))} disabled={site.busy} className={cn(primary, "mt-1")} data-testid="site-needs-rebuild-action">
+              {SITE_NEEDS_REBUILD.action}
+            </button>
+          </div>
+          <button type="button" onClick={site.clearError} className="shrink-0 text-[13px] text-gray-300 hover:text-white" data-testid="site-error-dismiss">
+            Dismiss
+          </button>
+        </div>
+      ) : site.error ? (
         <div role="alert" className="flex items-start gap-2 rounded-[10px] border border-red-400/30 bg-red-950/40 px-3 py-2 text-[14px] leading-5 text-white" data-testid="site-error">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red-300" aria-hidden />
           <span className="min-w-0 flex-1">{site.error}</span>

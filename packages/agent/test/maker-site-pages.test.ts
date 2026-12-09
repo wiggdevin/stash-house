@@ -115,6 +115,41 @@ describe("build_site with pages, a shared header and footer (decision 6, 8)", ()
   });
 });
 
+describe("S3b-1 decision 13: build_site over a built site sends the rev it read", () => {
+  it("sends expectRev = the make's current rev when the frame's site is already built", async () => {
+    const doc = createCanvasDoc();
+    const f = siteFrame(doc);
+    const { ctx, calls } = makeCtx(doc, [f], {
+      [`GET /makes/${MAKE}/site`]: () => [200, state({ frameId: f, rev: 3 })],
+      [`POST /makes/${MAKE}/site/build`]: () => [200, { state: state({ frameId: f, rev: 4 }), version: version(4) }],
+    });
+    await site.build_site(ctx, { title: "Gym", frameId: f, pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<p>a</p>" }] }] } as never);
+    expect(calls.find((c) => c.path.endsWith("/site/build"))!.body.expectRev).toBe(3);
+  });
+
+  it("fix-B5: sends expectRev 0 when the frame's make is not built yet (rev 0, not a start)", async () => {
+    const doc = createCanvasDoc();
+    const f = siteFrame(doc);
+    const { ctx, calls } = makeCtx(doc, [f], {
+      [`GET /makes/${MAKE}/site`]: () => [200, state({ frameId: f, rev: 0 })],
+      [`POST /makes/${MAKE}/site/build`]: () => [200, { state: state({ frameId: f, rev: 1 }), version: version(1) }],
+    });
+    await site.build_site(ctx, { title: "Gym", frameId: f, pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<p>a</p>" }] }] } as never);
+    expect(calls.find((c) => c.path.endsWith("/site/build"))!.body.expectRev).toBe(0);
+  });
+
+  it("a 409 has_targeted_changes refusal comes back as an error that names edit_site and rebuild_site_section", async () => {
+    const doc = createCanvasDoc();
+    const f = siteFrame(doc);
+    const message = "This site has 1 targeted change since its last build, and a full build from a different description would replace it. Use edit_site or rebuild_site_section to change the site; the person can replace the whole site from the site's own actions.";
+    const { ctx } = makeCtx(doc, [f], {
+      [`GET /makes/${MAKE}/site`]: () => [200, state({ frameId: f, rev: 2 })],
+      [`POST /makes/${MAKE}/site/build`]: () => [409, { error: message, rev: 2, code: "has_targeted_changes" }],
+    });
+    await expect(site.build_site(ctx, { title: "Gym", frameId: f, pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<p>a</p>" }] }] } as never)).rejects.toThrow(/edit_site or rebuild_site_section/);
+  });
+});
+
 describe("get_selection shows a selected site's pages only for a true binding (decision 8)", () => {
   it("lists rev, pages and sections for a selected site frame whose make, canvas and frame all match", async () => {
     const doc = createCanvasDoc();

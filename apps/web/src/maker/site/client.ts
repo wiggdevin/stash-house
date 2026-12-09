@@ -24,12 +24,15 @@ export class SiteApiError extends Error {
     readonly status: number,
     message: string,
     readonly rev: number | null = null,
+    /** The route's refusal code (`needs_rebuild`, `media_missing`, …); null for a plain error. */
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "SiteApiError";
   }
+  /** A stale rev: a 409 without a code. A coded 409 is a refusal that a refresh does not fix (S3b-1). */
   get conflict(): boolean {
-    return this.status === 409;
+    return this.status === 409 && this.code === null;
   }
   get unavailable(): boolean {
     return this.status === 501 || this.status === 0;
@@ -47,7 +50,7 @@ async function request<T>(url: string, schema: z.ZodType<T>, init?: { method: st
   if (!res.ok) {
     const o = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
     const fallback = res.status === 501 ? "This is not available yet." : `Request failed (HTTP ${res.status}).`;
-    throw new SiteApiError(res.status, typeof o.error === "string" && o.error ? o.error : fallback, typeof o.rev === "number" ? o.rev : null);
+    throw new SiteApiError(res.status, typeof o.error === "string" && o.error ? o.error : fallback, typeof o.rev === "number" ? o.rev : null, typeof o.code === "string" ? o.code : null);
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new SiteApiError(500, "The server sent an answer this page cannot read.");

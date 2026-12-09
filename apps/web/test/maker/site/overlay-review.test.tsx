@@ -316,3 +316,72 @@ describe("site overlay, review fixes", () => {
     doc.destroy();
   });
 });
+
+describe("S3b-1 frame bar (decisions 11 and 13)", () => {
+  const SPEC = { title: "Drop", lang: "en", mode: "static", palette: [], fontItemIds: [], pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<h1>Hi</h1>" }] }] } as unknown as SiteState["spec"];
+  const synced = site(2, { spec: SPEC, versions: [{ ...version(2, "edit"), specSync: true }, { ...version(1, "build"), specSync: true }] });
+
+  it("a site built from frames shows Build again (stored description, no question) and Replace from canvas (asks with the count)", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { calls } = stubFetch((c) => (c.method === "POST" ? { body: { state: site(3, { spec: SPEC }), version: version(3, "build") } } : { body: synced }));
+    show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced, kids: { f1: [kid(frame("f1"))] } });
+    const replace = () => screen.getByTestId("site-bar-replace-f1");
+    expect(screen.getByTestId("site-bar-build-f1").textContent).toBe("Build again");
+    expect(replace().textContent).toBe("Replace from canvas");
+    await act(async () => void fireEvent.click(replace()));
+    expect(replace().textContent).toBe("Replace 1 edit?");
+    expect(screen.getByTestId("site-bar-build-f1").textContent).toBe("Build again");
+    now += 1_000;
+    await act(async () => void fireEvent.click(replace()));
+    await waitFor(() => expect(posts(calls, "/site/build")).toHaveLength(1));
+    expect(posts(calls, "/site/build")[0]!.body).toEqual({ source: "canvas", expectRev: 2 });
+  });
+
+  it("fix-FRAMEBAR2: a frame wide enough for the full bar with Replace keeps the full bar, Replace on it, no compact control", () => {
+    stubFetch(() => ({ body: synced }));
+    show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced, kids: { f1: [kid(frame("f1"))] } }); // 720 screen px
+    expect(screen.getByTestId("site-bar-f1").hasAttribute("data-compact")).toBe(false);
+    expect(screen.queryByTestId("site-bar-more-f1")).toBeNull();
+    expect(screen.getByTestId("site-bar-f1").contains(screen.getByTestId("site-bar-replace-f1"))).toBe(true);
+  });
+
+  it("fix-FRAMEBAR2: a frame between the plain minimum and the minimum with Replace folds into the Site control; without Replace it stays full", async () => {
+    const zoom = 500 / 1440; // 500 screen px: above the 440 px minimum, below it plus the Replace button
+    stubFetch(() => ({ body: synced }));
+    show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced, kids: { f1: [kid(frame("f1"))] }, zoom });
+    expect(screen.getByTestId("site-bar-f1").hasAttribute("data-compact")).toBe(true);
+    expect(screen.queryByTestId("site-bar-replace-f1")).toBeNull();
+    await act(async () => void fireEvent.click(screen.getByTestId("site-bar-more-f1")));
+    expect(screen.getByTestId("site-bar-menu-f1").contains(screen.getByTestId("site-bar-replace-f1"))).toBe(true);
+
+    cleanup();
+    stubFetch(() => ({ body: synced }));
+    show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced, zoom }); // no layers: no Replace
+    expect(screen.getByTestId("site-bar-f1").hasAttribute("data-compact")).toBe(false);
+  });
+
+  it("a frame without layers (a spec-built site) has no Replace from canvas", () => {
+    stubFetch(() => ({ body: synced }));
+    show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced });
+    expect(screen.queryByTestId("site-bar-replace-f1")).toBeNull();
+  });
+
+  it("a needs_rebuild refusal draws the named state on the frame with its one action, which rebuilds the stored description", async () => {
+    const { calls } = stubFetch((c) =>
+      c.url.endsWith("/site/edit")
+        ? { status: 409, body: { error: "This version cannot be edited in place: …", code: "needs_rebuild" } }
+        : c.method === "POST"
+          ? { body: { state: site(3, { spec: SPEC }), version: version(3, "build") } }
+          : { body: synced },
+    );
+    const { qc } = show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed: synced });
+    const { siteController } = await import("@/maker/site/controller");
+    await act(async () => void (await siteController(qc).run(MAKE, { kind: "edit", edits: [{ op: "text", page: "index", stashId: "s1", text: "x" }] })));
+    const card = await screen.findByTestId("site-frame-error-f1");
+    expect(card.textContent).toContain("This version cannot be edited in place");
+    expect(screen.getByTestId("site-frame-error-action-f1").textContent).toBe("Rebuild from the stored description");
+    await act(async () => void fireEvent.click(screen.getByTestId("site-frame-error-action-f1")));
+    await waitFor(() => expect(posts(calls, "/site/build").map((c) => c.body)).toEqual([{ source: "spec", spec: SPEC, expectRev: 2 }]));
+  });
+});

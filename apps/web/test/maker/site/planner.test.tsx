@@ -19,6 +19,8 @@ vi.mock("@/agent-ui/store", () => ({ useChatSession: () => chat.session, getSess
 const MAKE = `m_${"b".repeat(32)}`;
 const version = (rev: number): SiteVersion => ({ rev, kind: "build", createdAt: new Date().toISOString(), note: "Built 1 page", pages: [{ path: "index", title: "Home", file: "index.html" }], bytes: 10, fromRev: null, warnings: [], source: "spec" });
 const siteState = (rev: number): SiteState => ({ makeId: MAKE, title: "Shop", canvasId: "c1", frameId: "f1", rev, pages: [], versions: rev ? [version(rev)] : [], spec: null, lastExport: null });
+/** A site built from canvas frames once: the editor and the frame bar offer Replace from canvas. */
+const canvasState = (rev: number): SiteState => ({ ...siteState(rev), versions: [{ ...version(rev), source: "canvas" }] });
 const summary = (id: string, extra: Partial<ItemSummary> = {}): ItemSummary => ({
   id, kind: "image", title: `Item ${id}`, summary: null, tags: [], colors: [], boards: [], cover: null, playable: null, source: "savee", sourceUrl: null,
   packetType: null, assetCount: 1, typefaces: [], hasPrompt: false, commercialUse: false, origin: "library", ...extra,
@@ -162,6 +164,42 @@ describe("SitePlanner", () => {
     wrap(<SitePlanner makeId={MAKE} state={siteState(1)} busy={false} pendingEdits={0} />);
     expect((await screen.findByTestId("site-plan-status")).textContent).toContain("chat is answering");
     expect(screen.getByTestId("site-plan-build").hasAttribute("disabled")).toBe(true);
+  });
+
+  it("fix-W7: after a build the plan button says Build from plan; after targeted changes it is replaced by guidance the server will not refuse", async () => {
+    plan = { sections: [{ key: "hero", type: "hero", name: "Hero", brief: "", refs: [] }], palette: null, fontItemIds: [], mode: "static" };
+    wrap(<SitePlanner makeId={MAKE} state={siteState(1)} busy={false} pendingEdits={0} />);
+    expect((await screen.findByTestId("site-plan-build")).textContent).toBe("Build from plan");
+    cleanup();
+    wrap(<SitePlanner makeId={MAKE} state={canvasState(2)} busy={false} pendingEdits={2} />);
+    const guide = await screen.findByTestId("site-plan-targeted");
+    expect(screen.queryByTestId("site-plan-build")).toBeNull();
+    expect(guide.textContent).toContain("2 targeted changes");
+    expect(guide.textContent).toContain("rebuild");
+    expect(guide.textContent).toContain("Replace from canvas");
+    expect(chat.sendChat).not.toHaveBeenCalled();
+  });
+
+  it("fix-N3: the guidance names Replace from canvas only where that action exists", async () => {
+    plan = { sections: [{ key: "hero", type: "hero", name: "Hero", brief: "", refs: [] }], palette: null, fontItemIds: [], mode: "static" };
+    wrap(<SitePlanner makeId={MAKE} state={canvasState(2)} busy={false} pendingEdits={2} />);
+    expect((await screen.findByTestId("site-plan-targeted")).textContent).toContain("Replace from canvas");
+    cleanup();
+    // Built from the agent's description only: no Replace from canvas anywhere, so the guidance is the section rebuild alone.
+    wrap(<SitePlanner makeId={MAKE} state={siteState(2)} busy={false} pendingEdits={2} />);
+    const guide = await screen.findByTestId("site-plan-targeted");
+    expect(guide.textContent).toContain("rebuild sections one at a time");
+    expect(guide.textContent).not.toContain("Replace from canvas");
+    expect(guide.textContent).not.toContain("frames");
+  });
+
+  it("fix-R1: an unknown count shows the guidance without a number and no plan build", async () => {
+    plan = { sections: [{ key: "hero", type: "hero", name: "Hero", brief: "", refs: [] }], palette: null, fontItemIds: [], mode: "static" };
+    wrap(<SitePlanner makeId={MAKE} state={canvasState(202)} busy={false} pendingEdits={null} />);
+    const guide = await screen.findByTestId("site-plan-targeted");
+    expect(screen.queryByTestId("site-plan-build")).toBeNull();
+    expect(guide.textContent).toContain("This site has targeted changes since its last build.");
+    expect(guide.textContent).not.toMatch(/\d/);
   });
 
   it("switches the site type, saves it and sends the scroll rules with Build", async () => {

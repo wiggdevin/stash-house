@@ -1,0 +1,28 @@
+[
+ {
+  "rev": 1,
+  "kind": "build",
+  "json": {
+   "rev": 1,
+   "kind": "build",
+   "createdAt": "2026-12-09T16:34:00.487Z",
+   "note": "Built 2 pages",
+   "pages": [
+    {
+     "path": "index",
+     "title": "Home",
+     "file": "index.html"
+    },
+    {
+     "path": "about",
+     "title": "About",
+     "file": "about.html"
+    }
+   ],
+   "bytes": 7575,
+   "fromRev": null,
+   "warnings": [],
+   "source": "spec"
+  }
+ }
+]
