@@ -3,7 +3,7 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 /**
  * Chat pieces of the agent dock, shared by the canvas and library (owner: Agent-B). Port of the behaviour of
  * morphic-studio-clone ChatPanel.svelte + CopilotThread.svelte: streaming text, one muted line per tool call, small
- * cards for estimates and generations, the per-send "Allow image generation" opt-in (Spend), the model picker
+ * cards for estimates (with Run: the agent never starts a generation itself) and generations, the model picker
  * (GET /api/agent/models; a model that cannot run here is disabled with its reason; kept per scope), the model and
  * inspiration chip on each answer, and the conversation list of the scope. Agent text is Markdown rendered as data
  * (no raw HTML). The dock shell (dock/DockShell.tsx) lays these out; the activity row (matrix mark + verb) is the last
@@ -17,9 +17,11 @@ import {
   type AgentModelInfo,
   type AgentScope,
   type Conversation,
+  type GenEstimate,
+  type GenEstimateRequest,
   type GenJob,
 } from "@stash/schema";
-import { Cable, Check, ChevronDown, History, Loader2, MessageSquarePlus, Pin, PinOff, TriangleAlert, Zap } from "lucide-react";
+import { Cable, Check, ChevronDown, History, Loader2, MessageSquarePlus, Pin, PinOff, TriangleAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "@/lib/auth/scoped-link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -33,9 +35,10 @@ import { WebRefGrid } from "@/maker/web-refs/WebRefGrid";
 import { AgentHttpError, getConversation, listConversations, listModels } from "./client";
 import { RightsChip } from "./EstimateConfirm";
 import { MatrixMark } from "./dock/MatrixMark";
-import { loadConversation, setAllowGeneration, setModel, useChatSession } from "./store";
+import { loadConversation, setModel, useChatSession } from "./store";
+import { useGeneration } from "./useGeneration";
 import { ToolResultCards } from "./thread/actions";
-import { GEN_ERROR_WORDS, inspirationText, modelLabel, TOOL_LABELS, toolSummaryText, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart } from "./thread";
+import { GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, TOOL_LABELS, toolSummaryText, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart } from "./thread";
 
 /** Until GET /api/agent/models answers (or when it cannot), the registry is shown with every model enabled. */
 const REGISTRY_FALLBACK: AgentModelInfo[] = AGENT_MODEL_REGISTRY.map((m) => ({
@@ -286,37 +289,6 @@ export function ModelPicker({ scope, ctl }: { scope: AgentScope; ctl: ChatContro
       </select>
       {/* A select reads as one only with its chevron (review design/1d NIT 20). */}
       <ChevronDown data-testid="agent-model-chevron" className="pointer-events-none absolute right-2 size-3.5 text-gray-400" aria-hidden />
-    </label>
-  );
-}
-
-export function SpendSwitch({ scope, ctl }: { scope: AgentScope; ctl: ChatController }) {
-  const { session } = ctl;
-  return (
-    <label
-      className={cn(
-        "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2 text-xs transition-colors duration-over max-sm:h-11",
-        session.allowGeneration ? "text-amber-200" : "text-gray-400 hover:text-white",
-      )}
-      title="Let the agent start image generations (at most 4, inside today's cap) that spend provider credits. Covers your next message only."
-    >
-      <input
-        type="checkbox"
-        role="switch"
-        data-testid="agent-allow-generation"
-        aria-label="Allow image generation"
-        aria-checked={session.allowGeneration}
-        checked={session.allowGeneration}
-        disabled={session.busy}
-        onChange={(e) => setAllowGeneration(scope, e.target.checked)}
-        className="peer sr-only"
-      />
-      <Zap className="size-3.5" aria-hidden />
-      <span>Spend</span>
-      <span
-        aria-hidden
-        className="relative h-4 w-7 rounded-full bg-gray-800 transition-colors duration-over peer-checked:bg-amber-400/80 peer-focus-visible:outline-2 peer-focus-visible:outline-[rgb(255_255_255/.32)] after:absolute after:top-0.5 after:left-0.5 after:size-3 after:rounded-full after:bg-white after:transition-transform after:duration-over peer-checked:after:translate-x-3"
-      />
     </label>
   );
 }
@@ -631,30 +603,8 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
         line
       );
     }
-    case "estimate": {
-      const e = part.estimate;
-      return (
-        <div data-testid="agent-estimate-card" className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
-          <p className="text-gray-200">
-            Estimate · {e.credits} {e.credits === 1 ? "credit" : "credits"} · {e.spentToday} of {e.dailyCap} spent today
-          </p>
-          <p className="mt-0.5 text-muted-foreground">
-            {e.provider} · {e.model}
-            {e.allowed ? "" : ` · not allowed: ${e.reason ?? "over the cap"}`}
-          </p>
-          {e.sendsMedia.length ? (
-            <ul className="mt-2 flex flex-col gap-1">
-              {e.sendsMedia.map((m) => (
-                <li key={`${m.itemId}:${m.part ?? ""}`} className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate text-gray-300">Sends {m.title.trim() || "an untitled item"}</span>
-                  <RightsChip use={m.rightsUse} commercialUse={m.commercialUse} />
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      );
-    }
+    case "estimate":
+      return <EstimateCard estimate={part.estimate} request={part.request} />;
     case "generation":
       return <GenerationCard job={part.job} />;
     case "panel":
@@ -662,15 +612,95 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
   }
 }
 
+/**
+ * An estimate the agent asked for (Neon review BLOCK 2): provider, credits, cap headroom and the media that leave the
+ * machine with their rights. The agent never starts a generation; Run posts the priced request with maxCredits = the
+ * estimate, once (useGeneration holds a lock). A changed price estimates again and shows the new numbers.
+ */
+function EstimateCard({ estimate, request }: { estimate: GenEstimate; request?: GenEstimateRequest }) {
+  const gen = useGeneration();
+  const { flow } = gen;
+  const e = flow.phase === "confirm" ? flow.estimate : estimate;
+  const idle = flow.phase === "idle" || flow.phase === "confirm" || flow.phase === "error";
+  const job = flow.phase === "running" || flow.phase === "done" ? flow.job : null;
+  const status =
+    flow.phase === "estimating"
+      ? "Checking the price again"
+      : flow.phase === "confirm"
+        ? flow.note
+        : flow.phase === "starting"
+          ? "Starting"
+          : flow.phase === "error"
+            ? flow.message
+            : job
+              ? job.status === "success"
+                ? isMockJob(job)
+                  ? "Placeholder made (mock provider, not a real image)"
+                  : "Image ready"
+                : job.status === "failure"
+                  ? job.errorCode
+                    ? GEN_ERROR_WORDS[job.errorCode]
+                    : "Failed"
+                  : "Generating"
+              : null;
+  return (
+    <div data-testid="agent-estimate-card" className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
+      <p className="text-gray-200">
+        Estimate · {e.credits} {e.credits === 1 ? "credit" : "credits"} · {e.spentToday} of {e.dailyCap} spent today, {Math.max(0, e.dailyCap - e.spentToday)} left
+      </p>
+      <p className="mt-0.5 text-muted-foreground">
+        {e.provider} · {e.model}
+        {e.allowed ? "" : ` · not allowed: ${e.reason ?? "over the cap"}`}
+      </p>
+      {e.sendsMedia.length ? (
+        <ul className="mt-2 flex flex-col gap-1">
+          {e.sendsMedia.map((m) => (
+            <li key={`${m.itemId}:${m.part ?? ""}`} className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-gray-300">Sends {m.title.trim() || "an untitled item"}</span>
+              <RightsChip use={m.rightsUse} commercialUse={m.commercialUse} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {request ? (
+        <div className="mt-2 flex items-center justify-end gap-2">
+          {status ? (
+            <p data-testid="agent-estimate-status" role="status" className="min-w-0 flex-1 truncate text-muted-foreground">
+              {status}
+            </p>
+          ) : null}
+          {job?.status === "success" ? (
+            <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-full bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">
+              Open
+            </Link>
+          ) : idle ? (
+            <button
+              type="button"
+              data-testid="agent-estimate-run"
+              disabled={!e.allowed}
+              onClick={() => void (flow.phase === "confirm" ? gen.run() : gen.start(request, e))}
+              className="inline-flex h-8 shrink-0 items-center rounded-full bg-white px-3 font-medium text-black transition-colors duration-over hover:bg-gray-200 disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-muted-foreground max-sm:h-11"
+            >
+              Run · {e.credits} {e.credits === 1 ? "credit" : "credits"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function GenerationCard({ job }: { job: GenJob }) {
   const running = job.status === "initiated" || job.status === "in_progress";
+  // The mock provider draws a flat colour, not an image (dock intent decision 2): say so.
+  const mock = isMockJob(job);
   return (
-    <div data-testid="agent-generation-card" data-status={job.status} className="flex items-center gap-2.5 rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
+    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="flex items-center gap-2.5 rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
       {running ? <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden /> : null}
       <div className="min-w-0 flex-1">
         <p className="text-gray-200">
           {job.mode === "remix" ? "Remix" : "Image"} ·{" "}
-          {running ? "Generating" : job.status === "success" ? "Ready" : job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "Failed"}
+          {running ? "Generating" : job.status === "success" ? (mock ? "Placeholder (mock provider, not a real image)" : "Ready") : job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "Failed"}
         </p>
         <p className="truncate text-muted-foreground" title={job.prompt}>
           {job.prompt}

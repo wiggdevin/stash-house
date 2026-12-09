@@ -2,7 +2,7 @@
 /** Small status pill for a user-started generation (owner: Agent-B): running, ready (with a link), or the error in words. */
 import Link from "@/lib/auth/scoped-link";
 import { Loader2, X } from "lucide-react";
-import { GEN_ERROR_WORDS } from "./thread";
+import { GEN_ERROR_WORDS, isMockJob } from "./thread";
 import type { GenFlow } from "./useGeneration";
 import { cn } from "@/lib/cn";
 
@@ -21,7 +21,9 @@ export function GenerationStatus({ flow, onDismiss, where, className }: { flow: 
             ? GEN_ERROR_WORDS[job.errorCode]
             : "The generation failed"
           : ok
-            ? where === "canvas"
+            ? job && isMockJob(job)
+              ? "Placeholder only: the mock provider made no real image"
+              : where === "canvas"
               ? "Ready on the canvas"
               : "Ready: saved as a new item"
             : where === "canvas"

@@ -16,7 +16,8 @@ const { dataHome } = await import("@stash/data");
 const { addLayer, agentPlaceItem, createFrame, placeItem } = await import("@stash/doc");
 const { startSyncServer, withDoc } = await import("../../../../sync/src/server");
 const chat = await import("@/app/api/agent/chat/route");
-const generate = await import("@/app/api/generate/route");
+// Agent runs never start a generation (Neon review BLOCK 2): the allowed-source set is checked on the estimate route.
+const estimateRoute = await import("@/app/api/generate/estimate/route");
 const { settleJobs } = await import("@/agent-server/state");
 const { allBoards, listItems } = await import("@/library/server/catalog");
 
@@ -76,7 +77,6 @@ describe("canvas as inspiration", () => {
 
   const canvasBody = (selectedNodeIds: string[] = [], itemIds: string[] = []) => ({
     scope: { type: "canvas", canvasId: CANVAS },
-    allowGeneration: true,
     context: { surface: "canvas", selectedNodeIds, itemIds },
   });
 
@@ -101,13 +101,13 @@ describe("canvas as inspiration", () => {
     expect(block(runs().at(-1)!.stdin).inspiration.items.map((r: { id: string }) => r.id)).toEqual([A]);
   });
 
-  it("remix of an unselected canvas item succeeds", async () => {
+  it("an unselected canvas item may be a remix source", async () => {
     const stop = new AbortController();
     const stream = ndjson(await send("slow", canvasBody([nodeA], [A]), stop.signal));
     const start = (await stream.next()) as Extract<ChatEvent, { type: "start" }>;
     await stream.until((e) => e.type === "tools");
-    const res = await generate.POST(post("/api/generate", { mode: "remix", prompt: "warmer", maxCredits: 1, sources: [{ itemId: B }] }, { "x-stash-agent-run": start.runId }));
-    expect(res.status).toBe(202);
+    const res = await estimateRoute.POST(post("/api/generate/estimate", { mode: "remix", prompt: "warmer", sources: [{ itemId: B }] }, { "x-stash-agent-run": start.runId }));
+    expect(res.status).toBe(200);
     stop.abort();
     await stream.rest();
     await settleJobs();
@@ -118,15 +118,15 @@ describe("canvas as inspiration", () => {
     const stream = ndjson(await send("slow", canvasBody(), stop.signal));
     const start = (await stream.next()) as Extract<ChatEvent, { type: "start" }>;
     await stream.until((e) => e.type === "tools");
-    const outside = await generate.POST(post("/api/generate", { mode: "remix", prompt: "warmer", maxCredits: 1, sources: [{ itemId: OUTSIDE }] }, { "x-stash-agent-run": start.runId }));
+    const outside = await estimateRoute.POST(post("/api/generate/estimate", { mode: "remix", prompt: "warmer", sources: [{ itemId: OUTSIDE }] }, { "x-stash-agent-run": start.runId }));
     expect(outside.status).toBe(403);
 
     // A node this conversation's agent placed itself does not widen the set (no place-then-remix).
     await withDoc(sync.hocuspocus, `project:${CANVAS}`, (doc) => agentPlaceItem(doc, { itemId: OUTSIDE, itemKind: "image", x: 1200, y: 0 }, `agent:chat.${start.conversationId}`));
-    const own = await generate.POST(post("/api/generate", { mode: "remix", prompt: "warmer", maxCredits: 1, sources: [{ itemId: OUTSIDE }] }, { "x-stash-agent-run": start.runId }));
+    const own = await estimateRoute.POST(post("/api/generate/estimate", { mode: "remix", prompt: "warmer", sources: [{ itemId: OUTSIDE }] }, { "x-stash-agent-run": start.runId }));
     expect(own.status).toBe(403);
     // generate_image references follow the same set.
-    const ref = await generate.POST(post("/api/generate", { mode: "generate", prompt: "a poster", maxCredits: 1, sources: [{ itemId: OUTSIDE }] }, { "x-stash-agent-run": start.runId }));
+    const ref = await estimateRoute.POST(post("/api/generate/estimate", { mode: "generate", prompt: "a poster", sources: [{ itemId: OUTSIDE }] }, { "x-stash-agent-run": start.runId }));
     expect(ref.status).toBe(403);
     stop.abort();
     await stream.rest();
@@ -134,18 +134,18 @@ describe("canvas as inspiration", () => {
 });
 
 describe("frame layers count as items on the canvas", () => {
-  it("a library image placed as a layer in a maker frame may be remixed (QA 2026-12-09)", async () => {
+  it("a library image placed as a layer in a maker frame may be a remix source (QA 2026-12-09)", async () => {
     await withDoc(sync.hocuspocus, "project:insp-layer", (doc) => {
       const frame = createFrame(doc, { makeType: "ad", presetId: "ad-portrait", x: 0, y: 0 }, "local-user");
       addLayer(doc, { frameId: frame, width: 400, height: 300, itemId: A, itemKind: "image", part: null, media: { root: "library", path: "media/x.jpg" }, mediaKind: "image" }, "local-user");
     });
     const stop = new AbortController();
-    const stream = ndjson(await send("slow", { scope: { type: "canvas", canvasId: "insp-layer" }, allowGeneration: true, context: { surface: "canvas", selectedNodeIds: [], itemIds: [] } }, stop.signal));
+    const stream = ndjson(await send("slow", { scope: { type: "canvas", canvasId: "insp-layer" }, context: { surface: "canvas", selectedNodeIds: [], itemIds: [] } }, stop.signal));
     const start = (await stream.next()) as Extract<ChatEvent, { type: "start" }>;
     expect(start.inspiration).toMatchObject({ source: "canvas", count: 1 });
     await stream.until((e) => e.type === "tools");
-    const res = await generate.POST(post("/api/generate", { mode: "remix", prompt: "warmer", maxCredits: 1, sources: [{ itemId: A }] }, { "x-stash-agent-run": start.runId }));
-    expect(res.status).toBe(202);
+    const res = await estimateRoute.POST(post("/api/generate/estimate", { mode: "remix", prompt: "warmer", sources: [{ itemId: A }] }, { "x-stash-agent-run": start.runId }));
+    expect(res.status).toBe(200);
     stop.abort();
     await stream.rest();
     await settleJobs();

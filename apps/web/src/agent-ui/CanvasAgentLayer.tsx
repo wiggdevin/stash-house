@@ -253,7 +253,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
           stubs={stubs}
           contextLine={<CanvasContextChip selected={inspiration.selected} onCanvas={inspiration.onCanvas} />}
           countLabel={count}
-          placeholder="Ask, or describe an image"
+          placeholder="Ask, or describe what to make"
           anchorRef={layerRef}
           bottom={{ wide: 84, narrow: 76 }}
           canPin
@@ -287,7 +287,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
                 onRun={() => void gen.run()}
                 onCancel={() => {
                   gen.reset();
-                  inputRef.current?.focus();
+                  // Back to the image field the confirm came from; the chat composer only when it is gone (Neon NIT 3).
+                  (document.querySelector<HTMLElement>('[data-testid="prompt-input"]') ?? inputRef.current)?.focus();
                 }}
               />
             ) : null

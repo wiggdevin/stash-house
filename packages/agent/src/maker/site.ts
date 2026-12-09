@@ -6,8 +6,9 @@
  * spot, makes sure the frame has a make (POST /makes, then links the frame), and posts the spec to the site build
  * route. The web route sanitizes the HTML and checks every stash: media ref and font against the run's allowed set.
  * edit_site: spends one siteEdits unit, checks the make belongs to this run's canvas, then posts the edits (409 on a
- * stale rev comes back as a plain error that names the current rev). A frame this call created is removed again when
- * the make cannot be created.
+ * stale rev comes back as a plain error that names the current rev). build_site rollback: any error before the build
+ * gives the build back and removes a frame this call made (its node back too); a non-2xx build answer also deletes the
+ * draft make this call made; a transport or parse fault after the build POST keeps make and frame (a rev may exist).
  * rebuild_site_section: spends one siteEdits unit, same authority as edit_site, then posts one keyed section's new HTML;
  * the route splices it into the current rev and leaves every other section's bytes alone.
  */
@@ -15,12 +16,15 @@ import { agentEditRefusal, createFrame, findFreeCentre, getFrame, removeOwnNodes
 import { framePreset, MakeResponseSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput } from "@stash/schema";
 import type { z } from "zod";
 import { ToolError } from "../errors";
-import { takeMakerBudget, untrusted, type ToolContext, type ToolHandlers } from "../tools";
+import { refundMakerBudget, takeMakerBudget, untrusted, type ToolContext, type ToolHandlers } from "../tools";
 
 type Names = "build_site" | "edit_site" | "rebuild_site_section";
 const PRESET = "site-desktop";
 
 const originOf = (ctx: ToolContext): OpOrigin => `agent:${ctx.config.agentName}`;
+
+/** The web API answered with a non-2xx status: a clear refusal. A transport or parse fault is a plain ToolError. */
+class SiteRefusal extends ToolError {}
 
 async function api<T>(ctx: ToolContext, path: string, schema: z.ZodType<T>, body?: unknown): Promise<T> {
   let res: Response;
@@ -32,8 +36,9 @@ async function api<T>(ctx: ToolContext, path: string, schema: z.ZodType<T>, body
   const json: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
-    const msg = typeof o.error === "string" && o.error ? o.error.slice(0, 300) : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
-    throw new ToolError(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg);
+    // Up to 2000 characters: a refused build names every removed attribute and its fix (dock intent decision 5).
+    const msg = typeof o.error === "string" && o.error ? o.error.slice(0, 2000) : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
+    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg);
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");
@@ -57,10 +62,15 @@ function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id:
     return { id: frame.id, makeId: frame.makeId, created: false };
   }
   takeMakerBudget(ctx, "nodes");
-  const preset = framePreset(PRESET)!;
-  const at = findFreeCentre(doc, { near: { x: 0, y: 0 }, width: preset.width, height: preset.height });
-  const id = createFrame(doc, { makeType: "site", presetId: PRESET, name: input.title, x: at.x, y: at.y }, originOf(ctx));
-  return { id, makeId: null, created: true };
+  try {
+    const preset = framePreset(PRESET)!;
+    const at = findFreeCentre(doc, { near: { x: 0, y: 0 }, width: preset.width, height: preset.height });
+    const id = createFrame(doc, { makeType: "site", presetId: PRESET, name: input.title, x: at.x, y: at.y }, originOf(ctx));
+    return { id, makeId: null, created: true };
+  } catch (e) {
+    refundMakerBudget(ctx, "nodes");
+    throw e;
+  }
 }
 
 /** A make on this run's canvas whose frame is unlocked and own or selected (audit 2026-12-09), else a ToolError. */
@@ -77,30 +87,67 @@ async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Prom
 export const handlers: Pick<ToolHandlers, Names> = {
   async build_site(ctx, input) {
     takeMakerBudget(ctx, "siteBuilds");
-    const { doc, canvasId } = canvasOf(ctx);
-    const frame = siteFrame(ctx, input);
-    let makeId = frame.makeId;
+    let frame: ReturnType<typeof siteFrame> | undefined;
+    // Undo for a call that wrote no rev: the build back, and a frame this call made removed (and its node back).
+    // Returns false when that frame could not be removed.
+    const undo = async (): Promise<boolean> => {
+      refundMakerBudget(ctx, "siteBuilds");
+      if (!frame?.created || !ctx.canvas) return true;
+      const gone = removeOwnNodes(ctx.canvas, [frame.id], originOf(ctx)).removed.includes(frame.id);
+      if (gone) refundMakerBudget(ctx, "nodes");
+      await ctx.flush?.();
+      return gone;
+    };
+    let makeId: string;
+    let makeCreated = false;
     let expectRev: number | undefined;
-    if (!makeId) {
-      let make;
-      try {
-        ({ make } = await api(ctx, "/makes", MakeResponseSchema, { canvasId, frameId: frame.id, makeType: "site", title: input.title }));
-      } catch (e) {
-        // No make, no site: do not leave an empty frame behind on the canvas.
-        if (frame.created) removeOwnNodes(doc, [frame.id], originOf(ctx));
+    try {
+      const { canvasId } = canvasOf(ctx);
+      frame = siteFrame(ctx, input);
+      if (!frame.makeId) {
+        // The frame is linked only once a build answers (below), so a refused build never leaves it pointing at a
+        // deleted make.
+        const { make } = await api(ctx, "/makes", MakeResponseSchema, { canvasId, frameId: frame.id, makeType: "site", title: input.title });
+        makeId = make.id;
+        makeCreated = true;
+        expectRev = make.rev;
+      } else {
+        makeId = frame.makeId;
+        // An existing make must be this frame's own (audit 2026-12-09): a frame's makeId is canvas data, not proof.
+        const state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);
+        if (state.canvasId !== canvasId || state.frameId !== frame.id) throw new ToolError(`make ${makeId} does not belong to frame ${frame.id}`);
+      }
+    } catch (e) {
+      await undo();
+      throw e;
+    }
+    const { doc } = canvasOf(ctx);
+    const link = async () => {
+      if (!makeCreated) return;
+      setFrameMake(doc, frame!.id, makeId, originOf(ctx));
+      await ctx.flush?.();
+    };
+    const spec = { title: input.title, lang: "en", palette: input.palette ?? [], fontItemIds: input.fontItemIds ?? [], pages: input.pages, mode: input.mode ?? siteModeOf(input.pages) };
+    let out;
+    try {
+      out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) });
+    } catch (e) {
+      if (!(e instanceof SiteRefusal)) {
+        // Transport or parse fault: the server may have written a rev. Keep the make, link the frame, keep the spend.
+        await link().catch(() => undefined);
         throw e;
       }
-      setFrameMake(doc, frame.id, make.id, originOf(ctx));
-      await ctx.flush?.();
-      makeId = make.id;
-      expectRev = make.rev;
-    } else {
-      // An existing make must be this frame's own (audit 2026-12-09): a frame's makeId is canvas data, not proof.
-      const state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);
-      if (state.canvasId !== canvasId || state.frameId !== frame.id) throw new ToolError(`make ${makeId} does not belong to frame ${frame.id}`);
+      // A clear refusal wrote no rev: give the build back, remove a frame this call made, and delete a draft make this
+      // call made (no frame points at it: the link waits for a build that answers) (decision 5).
+      await undo();
+      if (makeCreated) await ctx.api(`/makes/${makeId}`, { method: "DELETE" }).catch(() => null);
+      throw e;
     }
-    const spec = { title: input.title, lang: "en", palette: input.palette ?? [], fontItemIds: input.fontItemIds ?? [], pages: input.pages, mode: input.mode ?? siteModeOf(input.pages) };
-    const out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) });
+    try {
+      await link();
+    } catch {
+      throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but frame ${frame.id} is gone from the canvas`);
+    }
     return untrusted({
       makeId,
       frameId: frame.id,
@@ -133,16 +180,17 @@ export const handlers: Pick<ToolHandlers, Names> = {
 };
 
 /**
- * Scroll mode when any section marks up a scroll act (data-sc-act), for a build_site call that gives no mode.
+ * Scroll mode when any section carries a data-sc-* attribute, for a build_site call that gives no mode: a static
+ * site keeps none of them (audit F3).
  * The site's plan can also ask for scroll mode; the build route applies that.
  */
 export function siteModeOf(pages: readonly { sections: readonly { html: string }[] }[]): "static" | "scroll" {
-  return pages.some((p) => p.sections.some((s) => /<[a-z][^>]*\sdata-sc-act\s*=/i.test(s.html))) ? "scroll" : "static";
+  return pages.some((p) => p.sections.some((s) => /<[a-z][^>]*\sdata-sc-[a-z-]+[\s=>/]/i.test(s.html))) ? "scroll" : "static";
 }
 
 export const descriptions: Record<Names, string> = {
   build_site:
-    "Build a site from Tailwind-classed HTML sections (sanitized: no scripts, no inline handlers; media as stash:<itemId>#<part>). Give each section the key from the user's site plan when there is one (rebuild_site_section uses it). Uses frameId (a site frame you made or the user selected) or creates a site frame. Returns makeId and rev; the user sees it in desktop, tablet and phone frames. Scroll site: mark sections with data-sc-* attributes and the builder adds a pinned scroll runtime (you never write a script). Allowed: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 on a section with one child <div data-sc-stage class=\"sc-stage\">; a scrubbed video is <img class=\"sc-stage__poster\" src=stash:..> + <video data-sc-scrub src=stash:..> in the stage; data-sc-cue=\"enter [leave] [hold]\" (0..1), data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris, data-sc-in, data-sc-stagger, data-sc-parallax, data-sc-pan, data-sc-count, data-sc-dwell, data-sc-drift=#rrggbb. No URL attributes. Pass mode \"scroll\" when the user's site plan asks for a scroll site.",
+    "Build a site from Tailwind-classed HTML sections (sanitized: no scripts, no inline handlers; media as stash:<itemId>#<part>). Give each section the key from the user's site plan when there is one (rebuild_site_section uses it). Uses frameId (a site frame you made or the user selected) or creates a site frame. Returns makeId and rev; the user sees it in desktop, tablet and phone frames. Scroll site: mark sections with data-sc-* attributes (any data-sc-* makes a scroll site) and the builder adds a pinned scroll runtime (you never write a script). Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 on a section with one child <div data-sc-stage class=\"sc-stage\">; a scrubbed video is <img class=\"sc-stage__poster\" src=stash:..> + <video data-sc-scrub src=stash:..> in the stage. Inside an act: data-sc-cue=\"from [to [rampIn [rampOut]]]\" (1-4 numbers 0..1; a later from reveals later, e.g. \"0.3 0.8\") + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at=\"from to\" (0..1, e.g. \"0.3 0.7\" for a delayed reveal), data-sc-parallax=-2..2, data-sc-pan=0..10, data-sc-dwell=0..1, data-sc-drift=#rrggbb. Count-up number: data-sc-count=\"from to\" (two numbers, commas allowed, e.g. \"0 3,500\"); outside an act it counts once on entry over data-sc-count-ms=0..10000, inside an act across data-sc-count-at=\"from to\" (0..1). Reveal on entry, anywhere: data-sc-in (no value). Staggered list: data-sc-in data-sc-stagger=0..2000 (ms, no unit) on the same parent element, e.g. <ul data-sc-in data-sc-stagger=\"60\">; its children need nothing. Ticker or marquee movement is not supported (no looping animation); data-sc-act=pan + data-sc-pan moves a row with the scroll instead. No URL attributes. Pass mode \"scroll\" when the user's site plan asks for a scroll site. A removed attribute comes back in warnings with its allowed values: fix it and retry once (build_site with the same frameId, or rebuild_site_section) before you tell Devin an effect is missing.",
   edit_site: "Edit text, links or alt text of a built site by data-stash-id. One new version per call; refused when rev is not current (the error names the current rev).",
   rebuild_site_section:
     "Replace one section of a built site by its key (the section keys come from build_site's pages[].sections[].key). Same HTML rules as build_site. Every other section stays exactly as it is, text edits included. One new version per call; refused when rev is not current.",

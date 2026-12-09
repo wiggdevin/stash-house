@@ -27,12 +27,14 @@ import { completeGeneration, placeGenerationPlaceholder, setGenerationStatus, SE
 import {
   CANVAS_ID_PATTERN,
   CreateItemInputSchema,
+  GenEstimateRequestSchema,
   generatedRights,
   isFinalGenStatus,
   mediaUrl,
   StashItemSchema,
   type GenErrorCode,
   type GenEstimate,
+  type GenEstimateRequest,
   type GenJob,
   type GenerateRequest,
 } from "@stash/schema";
@@ -41,6 +43,7 @@ import { withCanvasPeer } from "./canvas-peer";
 import { agentServerConfig } from "./config";
 import { estimateWithSources, localDay } from "./costs";
 import { AgentHttpError } from "./errors";
+import { isPlaceholderItem } from "./placeholders";
 import { getProvider, ProviderError } from "./providers";
 import type { ResolvedSource } from "./sources";
 import { agentGlobals, agentStore, liveRun, type LiveRun } from "./state";
@@ -90,6 +93,7 @@ const outsideOf = (run: LiveRun, sources: readonly { itemId: string }[]) => sour
  * mid-run counts; one this conversation's agent placed does not).
  */
 export async function checkRunSources(run: LiveRun, sources: readonly { itemId: string }[]): Promise<void> {
+  refusePlaceholders(run, sources.map((s) => s.itemId));
   if (!outsideOf(run, sources).length) return;
   if (run.refreshSources) {
     try {
@@ -105,6 +109,18 @@ export async function checkRunSources(run: LiveRun, sources: readonly { itemId: 
       `the agent may use only items Devin selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 4).join(", ")}`,
       "source_not_found",
     );
+  }
+}
+
+/**
+ * A mock placeholder is never a source (decision 2), checked when it is used: the set's own check runs when an id is
+ * added, before a same-run mock item exists in the store. A hand-built run without a store (tests) skips this.
+ */
+export function refusePlaceholders(run: LiveRun, itemIds: readonly string[]): void {
+  if (!run.storeScope) return;
+  const mock = itemIds.filter((id) => isPlaceholderItem(run.storeScope, id));
+  if (mock.length) {
+    throw new AgentHttpError(403, `a mock placeholder is not a real image and cannot be used: ${mock.slice(0, 4).join(", ")}`, "source_not_found");
   }
 }
 
@@ -165,8 +181,19 @@ export async function estimateForRequest(storeScope: StoreScope,
   checkReferences(args);
   if (run) await checkRunSources(run, args.sources);
   const { estimate } = await estimateWithSources(agentStore(storeScope), args);
-  run?.push({ type: "estimate", callId: "", estimate });
+  run?.push({ type: "estimate", callId: "", estimate, ...cardRequest(run, args) });
   return estimate;
+}
+
+/**
+ * The request the chat card's Run posts (Neon review BLOCK 2): exactly what was priced, placed on the run's canvas
+ * when the agent named no canvas. Absent when it does not validate.
+ */
+function cardRequest(run: LiveRun, args: unknown): { request?: GenEstimateRequest } {
+  const parsed = GenEstimateRequestSchema.safeParse(args);
+  if (!parsed.success) return {};
+  const canvasId = run.scope.startsWith("canvas:") ? run.scope.slice("canvas:".length) : null;
+  return { request: parsed.data.canvas || !canvasId ? parsed.data : { ...parsed.data, canvas: { canvasId } } };
 }
 
 /** Generations that may run at once on this machine (each holds a provider call and up to 8 source files). */
@@ -242,8 +269,10 @@ async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: 
     createdAt: now,
     updatedAt: now,
   };
-  // Cap check and insert in one transaction: two jobs racing for the last credits cannot both pass.
-  if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), agentServerConfig().dailyCap)) {
+  // Cap check and insert in one transaction: two jobs racing for the last credits cannot both pass. A 0-credit job
+  // reserves nothing and skips the cap; its row stays so a provider that does charge is still recorded (setSpend).
+  const cap = job.credits === 0 ? Number.POSITIVE_INFINITY : agentServerConfig().dailyCap;
+  if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), cap)) {
     throw new AgentHttpError(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
   }
   store.putJob(job);
@@ -266,7 +295,8 @@ async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: 
   }
 
   if (run) {
-    run.sourceItemIds.add(job.itemId);
+    // A mock result is a placeholder (decision 2): its item is not saved yet, so the set's own check cannot see it.
+    if (job.provider !== "mock") run.sourceItemIds.add(job.itemId);
     run.push({ type: "generation", job });
   }
   const g = agentGlobals();
@@ -320,7 +350,8 @@ async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest,
     const now = new Date().toISOString();
     const input = CreateItemInputSchema.parse({
       kind: "image",
-      title: nameFromPrompt(job.prompt),
+      // A mock result is a placeholder, not a real image (dock intent decision 2): its title says so.
+      title: job.provider === "mock" ? `Placeholder: ${nameFromPrompt(job.prompt)}` : nameFromPrompt(job.prompt),
       summary: job.prompt.slice(0, 2000),
       payload: { media: { root: "store", path: saved.path }, width: result.width, height: result.height },
     });

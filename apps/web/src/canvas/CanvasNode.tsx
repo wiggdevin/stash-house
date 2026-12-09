@@ -59,6 +59,8 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
     retry: 1,
   });
   const missing = item === null || isError;
+  // A mock result is a placeholder, not a real image (dock intent decision 2).
+  const placeholder = item?.provenance?.generation?.provider === "mock";
   const summary = item ? summaryFromItem(item) : knownSummary;
   const w = node.width * (node.scaleX || 1);
   const h = node.height * (node.scaleY || 1);
@@ -148,6 +150,14 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
           className="pointer-events-none absolute right-1 bottom-1 rounded-full bg-black/70 px-2 py-0.5 text-[11px] text-muted-foreground"
         >
           missing
+        </span>
+      ) : null}
+      {placeholder && lod !== "dot" ? (
+        <span
+          data-testid={`canvas-node-placeholder-${node.id}`}
+          className="pointer-events-none absolute right-1 bottom-1 rounded-full bg-black/70 px-2 py-0.5 text-[11px] text-muted-foreground"
+        >
+          placeholder
         </span>
       ) : null}
       {selected && handles && !node.locked ? (

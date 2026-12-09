@@ -69,7 +69,9 @@ describe("site mode and scroll attributes (wave 0)", () => {
     expect(scrollAttrOk("data-sc-span", "2.5")).toBe(true);
     expect(scrollAttrOk("data-sc-span", "99")).toBe(false);
     expect(scrollAttrOk("data-sc-cue", "0.1 0.5")).toBe(true);
-    expect(scrollAttrOk("data-sc-cue", "0.1 0.5 0.6 0.9")).toBe(false);
+    // from [to [rampIn [rampOut]]]: the runtime reads four numbers (dock intent, audit F3).
+    expect(scrollAttrOk("data-sc-cue", "0.1 0.5 0.6 0.9")).toBe(true);
+    expect(scrollAttrOk("data-sc-cue", "0.1 0.5 0.6 0.9 0.2")).toBe(false);
     expect(scrollAttrOk("data-sc-count", "0 4200")).toBe(true);
     expect(scrollAttrOk("data-sc-drift", "#07090c")).toBe(true);
     expect(scrollAttrOk("data-sc-drift", "red")).toBe(false);

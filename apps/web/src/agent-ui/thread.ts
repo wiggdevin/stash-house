@@ -15,6 +15,7 @@ import {
   type ChatEvent,
   type ChatMessage,
   type GenEstimate,
+  type GenEstimateRequest,
   type GenErrorCode,
   type GenJob,
   type ToolResultItem,
@@ -33,7 +34,8 @@ export type TurnPart =
       /** Result cards from the server (store-resolved items); rendered under the tool line. */
       items?: readonly ToolResultItem[];
     }
-  | { kind: "estimate"; callId: string; estimate: GenEstimate }
+  /** `request` is what was priced; the card's Run posts it (absent on events stored before the dock intent fix batch). */
+  | { kind: "estimate"; callId: string; estimate: GenEstimate; request?: GenEstimateRequest }
   | { kind: "generation"; job: GenJob }
   /** A generated panel (OpenUI Lang source for one library); the dock hands it to genui's <GeneratedBlock>. */
   | { kind: "panel"; libraryId: string; version: number; source: string };
@@ -124,6 +126,11 @@ export function toolSummaryText(part: Pick<ToolPart, "name" | "summary" | "error
     }
     case "search_web_references":
       return s.replace(/,\s*set (?:wr_[0-9a-f]{16}|\?)$/, "");
+    case "build_site":
+    case "edit_site":
+    case "rebuild_site_section":
+      // The runner records the built make in this line (dock intent decision 4); the id is not for the user.
+      return s.replace(/, make [A-Za-z0-9_-]{1,100}$/, "");
     case "get_item": {
       const m = /^item \S+( with doc)?$/.exec(s);
       return m ? `1 item${m[1] ?? ""}` : s;
@@ -140,6 +147,9 @@ export function toolSummaryText(part: Pick<ToolPart, "name" | "summary" | "error
       return s;
   }
 }
+
+/** A result of the mock image provider: a flat placeholder, never a real image (dock intent decision 2). */
+export const isMockJob = (job: { provider: string }) => job.provider === "mock";
 
 export const GEN_ERROR_WORDS: Record<GenErrorCode, string> = {
   cap_exceeded: "Today's generation cap is reached",
@@ -250,7 +260,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
       return { ...turn, parts: parts.map((p, j) => (j === i ? line : p)) };
     }
     case "estimate":
-      return { ...turn, parts: [...closeText(parts), { kind: "estimate", callId: e.callId, estimate: e.estimate }] };
+      return { ...turn, parts: [...closeText(parts), { kind: "estimate", callId: e.callId, estimate: e.estimate, ...(e.request ? { request: e.request } : {}) }] };
     case "generation": {
       const i = parts.findIndex((p) => p.kind === "generation" && p.job.id === e.job.id);
       if (i >= 0) return { ...turn, parts: parts.map((p, j) => (j === i ? { kind: "generation", job: e.job } : p)) };

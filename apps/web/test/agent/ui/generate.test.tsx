@@ -88,7 +88,7 @@ describe("canvas prompt bar", () => {
     // The middle of the view in world units: screen centre minus pan, over zoom (jsdom window 1024 x 768).
     expect(body.canvas).toEqual({ canvasId: "main", x: Math.round((1024 / 2 - 640) / 2), y: Math.round((768 / 2 - 400) / 2) });
     expect(screen.queryByTestId("estimate-confirm")).toBeNull();
-    await waitFor(() => expect(screen.getByTestId("generation-status").textContent).toContain("Ready on the canvas"), { timeout: 4000 });
+    await waitFor(() => expect(screen.getByTestId("generation-status").textContent).toContain("Placeholder only"), { timeout: 4000 });
     await waitFor(() => expect((screen.getByTestId("prompt-input") as HTMLInputElement).value).toBe(""));
     expect(f.find("GET", `/api/generate/${JOB_ID}`).length).toBeGreaterThanOrEqual(2);
   });
@@ -188,4 +188,26 @@ it("every canvas-layer control has a testid and an accessible name (dock open, c
   const named = (el: Element) =>
     (el.getAttribute("aria-label") || el.getAttribute("title") || (el.id && document.querySelector(`label[for="${el.id}"]`)?.textContent) || el.textContent || "").trim();
   expect(controls.filter((el) => !named(el)).map((el) => el.outerHTML.slice(0, 80))).toEqual([]);
+});
+
+// Neon review BLOCK 3: two Run clicks before React re-renders must not start two paid jobs.
+describe("useGeneration re-entry", () => {
+  it("starts one job for two run() calls inside one act()", async () => {
+    const { act, renderHook } = await import("@testing-library/react");
+    const { useGeneration } = await import("@/agent-ui/useGeneration");
+    const f = mockFetch({
+      "POST /api/generate/estimate": () => json({ estimate: estimateOf({ credits: 2 }) }),
+      "POST /api/generate": () => json({ job: jobOf({ credits: 2 }) }, 202),
+      "GET /api/generate/*": () => json({ job: jobOf({ status: "success" }) }),
+    });
+    const { result } = renderHook(() => useGeneration({ pollMs: 1 }));
+    await act(() => result.current.ask({ mode: "generate", prompt: "a red chair", sources: [] }));
+    expect(result.current.flow.phase).toBe("confirm");
+    await act(async () => {
+      void result.current.run();
+      void result.current.run();
+    });
+    await waitFor(() => expect(result.current.flow.phase).toBe("done"));
+    expect(f.find("POST", "/api/generate")).toHaveLength(1);
+  });
 });

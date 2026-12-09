@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Behaves like claude for one scripted turn: starts the stash MCP server exactly as --mcp-config says, reports the
-// tools it really lists, then calls create_section, generate_image and get_canvas through it and prints the
+// tools it really lists, then calls create_section, generate_image, estimate_generation and get_canvas through it and prints the
 // matching stream-json. No model is involved.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -49,6 +49,7 @@ async function call(name, input) {
 
 await call("create_section", { name: "Ideas", x: 0, y: 0 });
 await call("generate_image", { prompt: "a blue lamp", x: 600, y: 0 });
+await call("estimate_generation", { mode: "generate", prompt: "a blue lamp" });
 await sleep(800);
 await call("get_canvas", {});
 out({ type: "assistant", message: { content: [{ type: "text", text: "Made a section and a lamp." }] } });

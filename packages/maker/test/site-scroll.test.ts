@@ -102,7 +102,7 @@ describe("scroll sanitizer", () => {
     );
     expect(r.html).not.toMatch(/data-sc-/);
     expect(r.warnings).toHaveLength(9);
-    expect(r.warnings.every((w) => /not an allowed scroll attribute or value/.test(w))).toBe(true);
+    expect(r.warnings.every((w) => /\(not allowed\)/.test(w))).toBe(true);
   });
 
   it("still drops scripts and handlers in scroll mode, and keeps no data-sc-* in static mode", () => {

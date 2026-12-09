@@ -43,7 +43,8 @@ export async function estimateWithSources(store: AgentStore, args: EstimateArgs)
     throw e;
   }
   const spentToday = store.spentOn(localDay());
-  const allowed = spentToday + priced.credits <= cfg.dailyCap;
+  // A 0-credit job spends nothing, so the cap never refuses it (Neon review WARN 4).
+  const allowed = priced.credits === 0 || spentToday + priced.credits <= cfg.dailyCap;
   return {
     sources,
     estimate: {

@@ -16,7 +16,7 @@ import { unscopedPath } from "@stash/schema";
 import { VIEW_ON_CANVAS_EVENT } from "@/genui/canvas/view-event";
 import { Scrim } from "./Scrim";
 import type { AgentContext, AgentScope } from "@stash/schema";
-import { Maximize2 } from "lucide-react";
+import { ImagePlus, Maximize2 } from "lucide-react";
 import { AnimatePresence, motion, MotionConfig, useIsPresent, useMotionValue, useReducedMotion } from "motion/react";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -24,10 +24,11 @@ import { createPortal } from "react-dom";
 import { useFocusTrap } from "@/library/focus-trap";
 import { onOpenAgentDock } from "@/library/hotkeys";
 import { cn } from "@/lib/cn";
-import { activityOf, announcement, ModelPicker, SpendSwitch, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
+import { activityOf, announcement, ModelPicker, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
 import { useDockTrap } from "../Dock";
 import { resetSession, sendChat, stopChat } from "../store";
-import { Composer, rowsOf, type MakeConfig } from "./Composer";
+import { Composer, rowsOf } from "./Composer";
+import { ImageForm, type MakeConfig } from "./ImageForm";
 import { MatrixMark, type MarkPattern } from "./MatrixMark";
 import { growLayout, panelMotion, pinLayout, REDUCED, scrimTransition, sheetMotion, shellLayout, slotMotion, swapMotion } from "./motion";
 import { useSheetDrag } from "./Sheet";
@@ -61,7 +62,7 @@ export interface DockShellProps {
   hidden?: boolean;
   /** Hold Tab inside while this element is open (the item modal). */
   trapOver?: string;
-  /** Make mode (canvas): the prompt bar merged in. */
+  /** Canvas: the explicit image form, opened from the tray (its own field and Generate; never the chat text). */
   make?: MakeConfig;
   /** The textarea (both modes), for callers that refocus it. */
   inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -188,8 +189,7 @@ export function DockShell(props: DockShellProps) {
   }, [open]);
   const ctl = useChatController(scope, everOpened || open);
   const { session } = ctl;
-  const [mode, setMode] = useState<"ask" | "make">("ask");
-  const making = mode === "make" && !!make;
+  const [imageOpen, setImageOpen] = useState(false);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
   const [instantExit, setInstantExit] = useState(false);
   // After a 390 drag-dismiss the sheet leaves at once and the tray fades in at its rest position (§12 item 2).
@@ -355,16 +355,20 @@ export function DockShell(props: DockShellProps) {
   // useChrome re-measures on body transitionend: tell it the measured parts changed (open, pin, view, geometry), and
   // again when a Motion layout or enter/exit animation settles (a rect read mid-FLIP is the old box).
   const ping = useCallback(() => asideRef.current?.dispatchEvent(new Event("transitionend", { bubbles: true })), []);
-  const viewKey = `${state.view}:${rowsOf(making ? make!.value : ctl.draft)}`;
+  const viewKey = `${state.view}:${rowsOf(ctl.draft)}:${imageOpen}`;
   useEffect(() => {
     const raf = requestAnimationFrame(ping);
     return () => cancelAnimationFrame(raf);
   }, [open, pinned, box, container, viewKey, ping]);
 
   // Esc ladder and Mod+. (capture: they run before the aside stops propagation).
-  const text = making ? make!.value : ctl.draft;
-  const live = useRef({ text, busy: session.busy });
-  live.current = { text, busy: session.busy };
+  const text = ctl.draft;
+  const live = useRef({ text, busy: session.busy, imageOpen });
+  live.current = { text, busy: session.busy, imageOpen };
+  // A closed dock forgets the image form, so reopening it never mounts the form over the composer (Neon WARN 7).
+  useEffect(() => {
+    if (!open) setImageOpen(false);
+  }, [open]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === ".") {
@@ -381,6 +385,13 @@ export function DockShell(props: DockShellProps) {
       if (at.closest('[data-testid="estimate-confirm"], [data-testid="agent-save-picker"]')) return;
       e.stopPropagation();
       e.preventDefault();
+      // The image form closes before the dock wherever focus is in it (dock intent decision 1, Neon WARN 7); focus goes
+      // back to its toggle.
+      if (live.current.imageOpen) {
+        setImageOpen(false);
+        aside.querySelector<HTMLElement>('[data-testid="agent-image-toggle"]')?.focus();
+        return;
+      }
       apply(dispatch({ type: "esc" }));
     };
     document.addEventListener("keydown", onKey, true);
@@ -514,33 +525,22 @@ export function DockShell(props: DockShellProps) {
           {contextLine}
         </div>
       ) : null}
+      {make && imageOpen ? <ImageForm make={make} autoFocus /> : null}
       <div className="flex min-w-0 items-center gap-0.5">
         {make ? (
-          <div role="group" aria-label="Mode" className="mr-1 flex rounded-full bg-gray-800/80 p-0.5 text-xs">
-            {(["ask", "make"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                data-testid={`agent-mode-${m}`}
-                aria-pressed={mode === m}
-                aria-label={m === "ask" ? "Ask the agent" : "Make an image"}
-                onClick={() => {
-                  setMode(m);
-                  inputRef.current?.focus({ preventScroll: true });
-                }}
-                className="h-7 rounded-full px-2.5 text-gray-400 aria-pressed:bg-gray-700 aria-pressed:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11 max-sm:min-w-11"
-              >
-                {m === "ask" ? "Ask" : "Make"}
-              </button>
-            ))}
-          </div>
+          <button
+            type="button"
+            data-testid="agent-image-toggle"
+            aria-label="Make an image"
+            aria-expanded={imageOpen}
+            title="Make an image (its own prompt and Generate)"
+            onClick={() => setImageOpen((v) => !v)}
+            className="mr-1 grid size-8 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-white aria-expanded:bg-gray-700 aria-expanded:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:size-11"
+          >
+            <ImagePlus className="size-3.5" aria-hidden />
+          </button>
         ) : null}
-        {making ? null : (
-          <>
-            <ModelPicker scope={scope} ctl={ctl} />
-            <SpendSwitch scope={scope} ctl={ctl} />
-          </>
-        )}
+        <ModelPicker scope={scope} ctl={ctl} />
         <span className="flex-1" />
         {!panelTall ? (
           <button
@@ -690,7 +690,6 @@ export function DockShell(props: DockShellProps) {
                     />
                   ) : (
                     <Composer
-                      mode={making ? "make" : "ask"}
                       value={ctl.draft}
                       setValue={ctl.setDraft}
                       busy={session.busy}
@@ -703,7 +702,6 @@ export function DockShell(props: DockShellProps) {
                         if (lastStub) exclude(lastStub.id);
                       }}
                       onRecall={() => ctl.lastSent && ctl.setDraft(ctl.lastSent)}
-                      make={make}
                       reduced={reduced}
                     />
                   )}

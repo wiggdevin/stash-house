@@ -51,9 +51,13 @@ export function useGeneration(opts: { pollMs?: number } = {}) {
     }
   }, []);
 
-  const run = useCallback(async () => {
-    if (flow.phase !== "confirm" || !flow.estimate.allowed) return;
-    const { req, estimate } = flow;
+  // Held from the click until POST /api/generate answers: a second click before React re-renders starts nothing.
+  const starting = useRef(false);
+
+  /** Runs the estimate Devin approved; `maxCredits` is that estimate's credits. One start at a time. */
+  const start = useCallback(async (req: GenEstimateRequest, estimate: GenEstimate) => {
+    if (starting.current || !estimate.allowed) return;
+    starting.current = true;
     const c = fresh();
     setFlow({ phase: "starting", req, estimate });
     let job: GenJob;
@@ -63,6 +67,8 @@ export function useGeneration(opts: { pollMs?: number } = {}) {
       if (c.signal.aborted) return;
       if (e instanceof AgentHttpError && e.code === "estimate_changed") return void ask(req, "The price changed since the estimate. Check it again.");
       return setFlow({ phase: "error", message: words(e) });
+    } finally {
+      starting.current = false;
     }
     if (c.signal.aborted) return;
     setFlow({ phase: "running", job });
@@ -72,13 +78,19 @@ export function useGeneration(opts: { pollMs?: number } = {}) {
     } catch (e) {
       if (!c.signal.aborted) setFlow({ phase: "error", message: words(e) });
     }
-  }, [flow, ask, opts.pollMs]);
+  }, [ask, opts.pollMs]);
+
+  const run = useCallback(async () => {
+    if (flow.phase !== "confirm") return;
+    await start(flow.req, flow.estimate);
+  }, [flow, start]);
 
   const reset = useCallback(() => {
     ctl.current?.abort();
     ctl.current = null;
+    starting.current = false;
     setFlow({ phase: "idle" });
   }, []);
 
-  return { flow, ask, run, reset };
+  return { flow, ask, run, start, reset };
 }

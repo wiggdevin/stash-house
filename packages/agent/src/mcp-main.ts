@@ -9,6 +9,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { AGENT_ACTIVE_TOOL_NAMES, AGENT_MCP_NAME, AGENT_TOOL_INPUTS, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, type AgentToolName } from "@stash/schema";
 import { readConfig } from "./config";
+import { ToolError } from "./errors";
 import { CanvasPeer } from "./peer";
 import { ImageResult, TOOL_DESCRIPTIONS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
 
@@ -54,7 +55,8 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
         }
         return { content: [{ type: "text" as const, text: typeof out === "string" ? out : JSON.stringify(out) }] };
       } catch (err) {
-        return { isError: true, content: [{ type: "text" as const, text: err instanceof Error ? err.message : "tool failed" }] };
+        // Only a ToolError's message is written for the model; anything else may carry paths or raw stderr (Neon WARN 2).
+        return { isError: true, content: [{ type: "text" as const, text: err instanceof ToolError ? err.message : "tool failed" }] };
       }
     });
   }

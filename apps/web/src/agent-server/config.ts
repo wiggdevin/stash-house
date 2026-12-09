@@ -4,7 +4,8 @@
  *
  * STASH_GEN_PROVIDER     mock | higgsfield | kie   (default higgsfield; vitest sets mock)
  * STASH_GEN_DAILY_CAP    provider credits per local day (default 20)
- * STASH_MOCK_GEN_CREDITS credits one mock call costs (default 1)
+ * STASH_MOCK_GEN_CREDITS credits one mock call costs (default 0: placeholders spend nothing). A value above 0 is a
+ *                        test override only (vitest pins 1 to exercise the spend ledger and the cap); never set it in use
  * STASH_CLAUDE_BIN       path of the `claude` CLI (default "claude" on PATH; tests point it at a fake)
  * STASH_CODEX_BIN        path of the `codex` CLI (default "codex" on PATH)
  * STASH_AGY_BIN          path of the Antigravity CLI (default ~/.local/bin/agy: the real binary, never the shell alias)
@@ -42,7 +43,8 @@ export function agentServerConfig(settings: Record<string, string | undefined> =
   return {
     provider: provider.data,
     dailyCap: num(settings.STASH_GEN_DAILY_CAP, 20),
-    mockCredits: num(settings.STASH_MOCK_GEN_CREDITS, 1),
+    // The mock makes placeholders: it spends nothing and never counts against the daily cap (dock intent decision 2).
+    mockCredits: num(settings.STASH_MOCK_GEN_CREDITS, 0),
     claudeBin: settings.STASH_CLAUDE_BIN || "claude",
     codexBin: settings.STASH_CODEX_BIN || "codex",
     agyBin: settings.STASH_AGY_BIN || join(homedir(), ".local", "bin", "agy"),

@@ -303,8 +303,9 @@ describe("plan messages and agent mode", () => {
     expect(scroll).toContain("· scroll act scrub ·");
   });
 
-  it("marks an agent spec scroll only when a section has a scroll act", () => {
-    expect(siteModeOf([{ sections: [{ html: `<p data-sc-in>x</p>` }] }])).toBe("static");
+  it("marks an agent spec scroll when a section carries any data-sc-* attribute (dock intent, audit F3)", () => {
+    // A static site keeps no data-sc-*, so a reveal or a count alone asks for scroll mode.
+    expect(siteModeOf([{ sections: [{ html: `<p data-sc-in>x</p>` }] }])).toBe("scroll");
     expect(siteModeOf([{ sections: [{ html: `<p>data-sc-act="pin"</p>` }] }])).toBe("static");
     expect(siteModeOf([{ sections: [{ html: `<p>a</p>` }] }, { sections: [{ html: `<section class="x" data-sc-act="pin">` }] }])).toBe("scroll");
   });

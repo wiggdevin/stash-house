@@ -12,6 +12,8 @@ export interface LiveRun {
   scope: string;
   agentName: string;
   conversationId: string;
+  /** The store this run reads; checks refuse a mock placeholder by it at use time (Neon review BLOCK 1). */
+  storeScope: StoreScope;
   allowGeneration: boolean;
   maxGenerations: number;
   /** Generations this run started or is starting (raised before the first await; the MCP server keeps its own too). */
@@ -21,6 +23,11 @@ export interface LiveRun {
    * (inspiration.ts), plus results this run generated.
    */
   sourceItemIds: Set<string>;
+  /**
+   * Library items this conversation found with search_library, in this run or an earlier turn (placeholders skipped). Allowed in a site only (dock intent
+   * decision 6): a site shows the stored image as it is and sends nothing to a provider.
+   */
+  siteSourceItemIds?: Set<string>;
   /** Re-read the canvas once when a source is outside sourceItemIds (canvas scope only). */
   refreshSources?: () => Promise<void>;
   /** view_items calls so far (view.ts caps them). */

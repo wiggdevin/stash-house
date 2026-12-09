@@ -15,6 +15,7 @@ const chat = await import("@/app/api/agent/chat/route");
 const convs = await import("@/app/api/agent/conversations/route");
 const conv = await import("@/app/api/agent/conversations/[id]/route");
 const gen = await import("@/app/api/generate/route");
+const estimateRoute = await import("@/app/api/generate/estimate/route");
 const { settleJobs, agentGlobals } = await import("@/agent-server/state");
 
 const runsFile = join(dir, "agent-work", "runs.jsonl");
@@ -147,12 +148,13 @@ describe("chat runner", () => {
     const other = await all(await send("ok", { scope: { type: "canvas", canvasId: "other" }, context: { surface: "canvas" } }));
     expect(other.at(-1)).toMatchObject({ type: "done" });
 
-    // A generation started with this run's id streams into the run.
+    // Neon review BLOCK 2: the agent never starts a generation, even when the request body asks for it.
     const job = await gen.POST(post("/api/generate", { mode: "generate", prompt: "a red chair", maxCredits: 1 }, { "x-stash-agent-run": start.runId }));
-    expect(job.status).toBe(202);
-    await first.until((e) => e.type === "estimate");
-    const done = await first.until((e) => e.type === "generation" && e.job.status === "success");
-    expect(done).toMatchObject({ job: { requestedBy: `agent:chat.${start.conversationId}` } });
+    expect(job.status).toBe(403);
+    // An estimate asked with this run's id streams into the run with the request it priced (the card's Run posts it).
+    const est = await estimateRoute.POST(post("/api/generate/estimate", { mode: "generate", prompt: "a red chair", sources: [] }, { "x-stash-agent-run": start.runId }));
+    expect(est.status).toBe(200);
+    expect(await first.until((e) => e.type === "estimate")).toMatchObject({ request: { mode: "generate", prompt: "a red chair", sources: [] } });
 
     stop.abort();
     expect(await first.until((e) => e.type === "error")).toMatchObject({ code: "stopped" });

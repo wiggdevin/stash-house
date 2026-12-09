@@ -58,7 +58,8 @@ afterAll(async () => {
 });
 
 describe("chat -> MCP server -> sync and generate", () => {
-  it("writes to the canvas as agent:chat and completes a generated image in place", { timeout: 30_000 }, async () => {
+  // Neon review BLOCK 2: the agent cannot start a generation (even when the body asks); its estimate card's Run does.
+  it("writes to the canvas as agent:chat; generate_image is refused, and Run on the estimate completes the image in place", { timeout: 30_000 }, async () => {
     process.env.STASH_CLAUDE_BIN = FAKE("mcp");
     const res = await chat.POST(
       new Request(`${origin}/api/agent/chat`, {
@@ -74,14 +75,22 @@ describe("chat -> MCP server -> sync and generate", () => {
     expect((events[1] as { tools: string[] }).tools).toContain("mcp__stash__place_item");
     expect(events.at(-1)).toMatchObject({ type: "done", answer: "Made a section and a lamp." });
     const results = events.filter((e): e is Extract<ChatEvent, { type: "tool_result" }> => e.type === "tool_result");
-    expect(results.map((r) => [r.name, r.ok])).toEqual([["create_section", true], ["generate_image", true], ["get_canvas", true]]);
-    // The estimate the jobs routes pushed belongs to the generate_image call, once (estimate, then start, same numbers).
-    expect(events.filter((e) => e.type === "estimate")).toEqual([expect.objectContaining({ callId: "toolu_2", estimate: expect.objectContaining({ provider: "mock", credits: 1 }) })]);
-    const gens = events.filter((e): e is Extract<ChatEvent, { type: "generation" }> => e.type === "generation");
+    expect(results.map((r) => [r.name, r.ok])).toEqual([["create_section", true], ["generate_image", false], ["estimate_generation", true], ["get_canvas", true]]);
+    expect(results[1]!.error).toMatch(/Run/);
+    expect(events.filter((e) => e.type === "generation")).toEqual([]);
+    // The estimate belongs to the estimate_generation call and carries the request it priced, placed on this canvas.
+    const ests = events.filter((e): e is Extract<ChatEvent, { type: "estimate" }> => e.type === "estimate");
+    expect(ests).toEqual([expect.objectContaining({ callId: "toolu_3", estimate: expect.objectContaining({ provider: "mock", credits: 1 }) })]);
+    const request = ests[0]!.request!;
+    expect(request).toEqual({ mode: "generate", prompt: "a blue lamp", sources: [], canvas: { canvasId: "e2e" } });
     // Each conversation is its own agent (audit 2026-12-08), so one chat cannot remove another chat's nodes.
     const me = `agent:chat.${(events[0] as { conversationId: string }).conversationId}`;
-    expect(gens[0]!.job).toMatchObject({ requestedBy: me, status: "initiated" });
 
+    // Devin clicks Run on the card: the request as estimated, maxCredits = the estimate, no run header.
+    const run = await generate.POST(new Request(`${origin}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...request, maxCredits: ests[0]!.estimate.credits }) }));
+    expect(run.status).toBe(202);
+    const { job } = (await run.json()) as { job: { itemId: string; requestedBy: string } };
+    expect(job.requestedBy).not.toBe(me);
     await settleJobs();
     const { nodes, sections } = await withDoc(sync.hocuspocus, "project:e2e", (doc) => ({
       nodes: listItemNodes(doc),
@@ -89,7 +98,7 @@ describe("chat -> MCP server -> sync and generate", () => {
     }));
     expect(sections).toEqual([expect.objectContaining({ name: "Ideas", createdBy: me })]);
     expect(nodes).toHaveLength(1);
-    expect(nodes[0]).toMatchObject({ createdBy: me, left: 600, top: 0, itemId: gens[0]!.job.itemId });
+    expect(nodes[0]).toMatchObject({ itemId: job.itemId });
     expect(nodes[0]!.genStatus ?? null).toBeNull();
     expect(nodes[0]!.cache?.cover).toMatch(/^\/media\/store\//);
   });

@@ -7,6 +7,7 @@
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import { scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, STASH_MEDIA_REF } from "@stash/schema";
 import { escAttr, escText, safeClassTokens, safeHref } from "./html";
+import { scrollAttrRefusal, scrollAttrStatic, STAGGER_NEEDS_IN } from "./scroll-hints";
 
 type Node = DefaultTreeAdapterMap["node"];
 type Element = DefaultTreeAdapterMap["element"];
@@ -118,8 +119,9 @@ function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeRe
     if (seen.has(name)) continue;
     seen.add(name);
     if (!ATTRS.has(name)) {
-      if (opts.scroll && name.startsWith("data-sc-")) {
-        if (!scrollAttrOk(name, a.value)) warn(`removed ${name} (not an allowed scroll attribute or value)`);
+      if (name.startsWith("data-sc-")) {
+        if (!opts.scroll) warn(scrollAttrStatic(name));
+        else if (!scrollAttrOk(name, a.value)) warn(scrollAttrRefusal(name, a.value));
         else scrollAttrs.push(a.value.trim() === "" ? ` ${name}` : ` ${name}="${escAttr(a.value.trim())}"`);
         continue;
       }
@@ -168,6 +170,12 @@ function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeRe
   // A scrub video is driven by scroll: it never plays or loops on its own.
   const scrub = scrollAttrs.some((a) => a === " data-sc-scrub");
   if (scrub) for (let i = parts.length - 1; i >= 0; i--) if (parts[i] === " autoplay" || parts[i] === " loop") parts.splice(i, 1);
+  // The runtime staggers only the children of an element that also reveals (data-sc-in); without it they stay hidden.
+  const stagger = scrollAttrs.findIndex((a) => a.startsWith(" data-sc-stagger="));
+  if (stagger >= 0 && !scrollAttrs.includes(" data-sc-in")) {
+    scrollAttrs.splice(stagger, 1);
+    warn(STAGGER_NEEDS_IN);
+  }
   parts.push(...scrollAttrs);
   if (tag === "img" && !hasSrc) return null;
   if (tag === "img" && !seen.has("alt")) parts.push(` alt=""`);

@@ -7,6 +7,7 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { canvasDocName, createCanvasDoc } from "@stash/doc";
 import type * as Y from "yjs";
+import { ToolError } from "./errors";
 
 type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed";
 
@@ -26,7 +27,7 @@ function waitFor(p: HocuspocusProvider, events: ProviderEvent[], done: () => boo
     };
     const t = setTimeout(() => {
       off();
-      reject(new Error(message));
+      reject(new ToolError(message));
     }, timeoutMs);
     for (const e of events) p.on(e, check);
   });

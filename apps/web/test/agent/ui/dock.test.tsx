@@ -116,7 +116,8 @@ describe("canvas chat dock", () => {
     expect(screen.getByTestId("agent-send")).toBeTruthy();
   });
 
-  it("sends allowGeneration for one message only, the chosen model, and the conversation id after start", async () => {
+  // Neon review BLOCK 2: no Spend switch; a message never asks for generation (the estimate card's Run does).
+  it("sends the chosen model, the conversation id after start, and never allowGeneration", async () => {
     const f = mockFetch({
       "GET /api/agent/conversations": () => json({ conversations: [] }),
       "POST /api/agent/chat": () => ndjson(fixture("chat-error.ndjson")),
@@ -124,16 +125,16 @@ describe("canvas chat dock", () => {
     renderLayer();
     openDock();
     await screen.findByTestId("agent-dock");
-    fireEvent.click(screen.getByTestId("agent-allow-generation"));
+    expect(screen.queryByTestId("agent-allow-generation")).toBeNull();
     fireEvent.change(screen.getByTestId("agent-model"), { target: { value: "claude-sonnet-5-5" } });
     send("Make three variations");
     await waitFor(() => expect(screen.getByTestId("agent-turn-error").textContent).toBe("The agent took too long and was stopped."));
-    expect((screen.getByTestId("agent-allow-generation") as HTMLInputElement).checked).toBe(false);
     send("Again");
     await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(2));
     const [first, second] = f.find("POST", "/api/agent/chat").map((c) => c.body as Record<string, unknown>);
-    expect(first).toMatchObject({ allowGeneration: true, model: "claude-sonnet-5-5" });
+    expect(first).toMatchObject({ model: "claude-sonnet-5-5" });
     expect(first).not.toHaveProperty("conversationId");
+    expect(first).not.toHaveProperty("allowGeneration");
     expect(second).not.toHaveProperty("allowGeneration");
     expect(second).toMatchObject({ model: "claude-sonnet-5-5", conversationId: CONV });
   });

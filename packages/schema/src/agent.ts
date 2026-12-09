@@ -6,7 +6,7 @@ import { MakeIdSchema } from "./maker/makes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
 import { GenPanelSourceFields } from "./genui";
 import { WORLD_LIMIT } from "./canvas";
-import { GenCanvasTargetSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
+import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
 
 /**
  * Agent layer: chat API, events, tool inputs and conversations (contract: docs/CONTRACT.md "Agent layer").
@@ -310,8 +310,11 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     /** Result cards; absent on events stored before slice 1Y and on tools that name no items. */
     items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(),
   }),
-  /** A spending tool's estimate, before the job starts. */
-  z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema }),
+  /**
+   * A spending tool's estimate, before the job starts. `request` is the exact request that was priced (absent on events
+   * stored before the dock intent fix batch): the chat card's Run posts it with maxCredits = the estimate's credits.
+   */
+  z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional() }),
   /** A job the run started changed state. */
   z.object({ type: z.literal("generation"), job: GenJobSchema }),
   /**

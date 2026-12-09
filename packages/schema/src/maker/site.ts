@@ -41,7 +41,7 @@ export type ScrollAttrRule =
   | { kind: "flag" }
   | { kind: "enum"; values: readonly string[] }
   | { kind: "number"; min: number; max: number }
-  | { kind: "numbers"; minCount: number; maxCount: number; min: number; max: number }
+  | { kind: "numbers"; minCount: number; maxCount: number; min: number; max: number; commas?: true }
   | { kind: "hex" };
 
 /**
@@ -58,10 +58,15 @@ export const SCROLL_ALLOWED_ATTRS = {
   "data-sc-scrub": { kind: "flag" },
   "data-sc-pan": { kind: "number", min: 0, max: 10 },
   "data-sc-parallax": { kind: "number", min: -2, max: 2 },
-  "data-sc-cue": { kind: "numbers", minCount: 1, maxCount: 3, min: 0, max: 1 },
+  // from [to [rampIn [rampOut]]] (scrollcraft.js cues).
+  "data-sc-cue": { kind: "numbers", minCount: 1, maxCount: 4, min: 0, max: 1 },
+  "data-sc-rise": { kind: "number", min: 0, max: 4 },
   "data-sc-kinetic": { kind: "enum", values: ["lines", "words", "chars"] },
   "data-sc-reveal": { kind: "enum", values: ["up", "down", "left", "right", "iris"] },
-  "data-sc-count": { kind: "numbers", minCount: 2, maxCount: 2, min: -1e12, max: 1e12 },
+  "data-sc-reveal-at": { kind: "numbers", minCount: 2, maxCount: 2, min: 0, max: 1 },
+  // The runtime strips thousands separators and renders the target as written ("0 3,500").
+  "data-sc-count": { kind: "numbers", minCount: 2, maxCount: 2, min: -1e12, max: 1e12, commas: true },
+  "data-sc-count-at": { kind: "numbers", minCount: 2, maxCount: 2, min: 0, max: 1 },
   "data-sc-count-ms": { kind: "number", min: 0, max: 10_000 },
   "data-sc-in": { kind: "flag" },
   "data-sc-stagger": { kind: "number", min: 0, max: 2000 },
@@ -84,7 +89,8 @@ export function scrollAttrOk(name: string, value: string): boolean {
       return num(v, rule.min, rule.max);
     case "numbers": {
       const parts = v.split(/\s+/);
-      return parts.length >= rule.minCount && parts.length <= rule.maxCount && parts.every((t) => num(t, rule.min, rule.max));
+      const plain = (t: string) => (rule.commas && /^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, "") : t);
+      return parts.length >= rule.minCount && parts.length <= rule.maxCount && parts.every((t) => num(plain(t), rule.min, rule.max));
     }
     case "hex":
       return /^#[0-9a-fA-F]{6}$/.test(v);

@@ -4,7 +4,7 @@ import { appPath } from "@stash/schema";
  * Agent UI stores (owner: Agent-B). Module level, like library/stores.ts, so a chat outlives the dock that shows it
  * (close and reopen keeps the thread) and so "Ask" buttons anywhere can open the library dock with context.
  * - chat sessions: one per scope key (`canvas:<id>` or `library`), port of Morphic's CopilotChat + copilotFor.
- *   The "Allow image generation" permission covers one send: it is off again before the request goes out.
+ *   A send never asks for image generation: the agent only estimates, and the estimate card's Run makes the image.
  * - library dock: open flag, the context an Ask button pinned, and the item page that is open now.
  */
 import { AGENT_DEFAULT_MODEL, AgentModelSchema, scopeKey, type AgentContext, type AgentModel, type AgentScope, type ChatRequest } from "@stash/schema";
@@ -64,7 +64,6 @@ export interface ChatSession {
   turns: Turn[];
   busy: boolean;
   conversationId: string | null;
-  allowGeneration: boolean;
   model: ModelChoice;
 }
 
@@ -79,7 +78,6 @@ const blank = (scope: AgentScope): ChatSession => ({
   turns: [],
   busy: false,
   conversationId: null,
-  allowGeneration: false,
   model: storedModel(scopeKey(scope)),
 });
 
@@ -106,7 +104,6 @@ export function useChatSession(scope: AgentScope): ChatSession {
   return useSyncExternalStore(sessions.subscribe, read, read);
 }
 
-export const setAllowGeneration = (scope: AgentScope, on: boolean) => update(scope, (s) => ({ ...s, allowGeneration: on }));
 export function setModel(scope: AgentScope, model: ModelChoice) {
   storeModel(scopeKey(scope), model);
   update(scope, (s) => ({ ...s, model }));
@@ -174,9 +171,7 @@ export async function sendChat(scope: AgentScope, message: string, context: Agen
   const reply = newAssistantTurn(nextId());
   const ctl = new AbortController();
   controllers.set(key, ctl);
-  // The permission covers this one send (Morphic): off again before the request goes out.
-  const allowGeneration = s.allowGeneration;
-  update(scope, (x) => ({ ...x, busy: true, allowGeneration: false, turns: [...x.turns, userTurn, reply] }));
+  update(scope, (x) => ({ ...x, busy: true, turns: [...x.turns, userTurn, reply] }));
 
   const req: ChatRequest = {
     scope,
@@ -184,7 +179,6 @@ export async function sendChat(scope: AgentScope, message: string, context: Agen
     context,
     ...(s.conversationId ? { conversationId: s.conversationId } : {}),
     model: s.model,
-    ...(allowGeneration ? { allowGeneration: true } : {}),
   };
   try {
     for await (const e of streamAfterStop(key, req, ctl.signal)) {

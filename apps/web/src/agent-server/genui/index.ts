@@ -27,6 +27,14 @@ const FRAME_PANELS: ReadonlySet<PanelKind> = new Set(["FlowMap", "MotionAudition
 export function panelKind(req: ChatRequest): PanelKind | null {
   const message = req.message.trim();
   if (/^(?:campaign brief:|apply\b|explain\b|what is\b)/i.test(message)) return null;
+  // Answer first (dock intent decision 3): a question, or a request for a prompt, options or advice, gets a chat answer.
+  // A message ending in "?" is a question unless it is a polite command: can/could you + a verb, with no "or" or
+  // "should" (Neon review WARN 6).
+  const polite = /^(?:please\s+)?(?:can|could)\s+you\s+(?:please\s+)?[a-z]/i.test(message) && !/\b(?:or|should)\b/i.test(message);
+  if (/\?\s*$/.test(message) && !polite) return null;
+  const asks = "how|what|why|which|would|should|is there|are there|do you|(?:is|are|do|does|did|can|could|will|shall)\\s+(?:it|this|that|we|i|they)";
+  if (new RegExp(`^(?:${asks})\\b|[,;:]\\s*(?:${asks})\\b`, "i").test(message)) return null;
+  if (/\bprompts?\b|\boptions\b|\badvice\b/i.test(message)) return null;
   if (/\b(?:make|create|plan|start|build|rebuild)\s+(?:(?:me|us)\s+)?(?:a\s+|an\s+|the\s+)?(?:[\w-]+\s+){0,2}campaign\b/i.test(message)) return req.scope.type === "canvas" ? "CampaignBrief" : "CampaignBriefForm";
   if (/^(?:(?:please|can you|could you)\s+)*(?:(?:suggest|show|give|recommend|design|create|make|build|rebuild|generate|propose|choose|pick|find)\b[^.!?]{0,100}\b|(?:a |an )?)palette\b/i.test(message)) return "Palette";
   if (/\b(?:ad\s+contact\s+sheet|(?:compare|show|try|suggest)\b[^.!?]{0,40}\bad\s+layouts?)\b/i.test(message)) return "AdContactSheet";

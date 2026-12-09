@@ -9,12 +9,14 @@ import { getStore as scopedStore } from "@stash/data";
  * The same pass builds the set of items the run may send to an image provider: the selection, every item on this
  * canvas, every item on the context board, plus results the run makes (jobs.ts adds those). A source outside it is
  * re-checked once against the canvas (refresh), without the nodes this conversation's agent placed itself, so the
- * agent cannot place an arbitrary library item and then remix it.
+ * agent cannot place an arbitrary library item and then remix it. Mock placeholders (placeholders.ts) are never in the
+ * digest or the set.
  */
 import { frameChildren, listFrames, listItemNodes } from "@stash/doc";
 import type { AgentInspiration, ChatRequest, ItemSummary } from "@stash/schema";
 import { findBoard, findSummary, listItems } from "@/library/server/catalog";
 import { withCanvasPeer } from "./canvas-peer";
+import { realItems, realSourceSet } from "./placeholders";
 
 export const DIGEST_MAX_ROWS = 40;
 export const DIGEST_MAX_CHARS = 6000;
@@ -106,7 +108,8 @@ const NOTES: Record<AgentInspiration["source"], string> = {
   none: "",
 };
 
-function inspirationOf(storeScope: StoreScope, source: AgentInspiration["source"], focus: string[], extra: Partial<AgentInspiration> = {}): Pick<Inspiration, "chip" | "digest"> {
+function inspirationOf(storeScope: StoreScope, source: AgentInspiration["source"], all: string[], extra: Partial<AgentInspiration> = {}): Pick<Inspiration, "chip" | "digest"> {
+  const focus = realItems(storeScope, all);
   const items = digestRows(storeScope, focus);
   const chip: AgentInspiration = { source: items.length ? source : "none", count: items.length, total: items.length ? focus.length : 0, ...extra };
   const digest = items.length
@@ -122,7 +125,7 @@ function boardItemIds(storeScope: StoreScope, boardId: string): string[] {
 
 export async function buildInspiration(storeScope: StoreScope, req: ChatRequest, o: { agentOrigin: string; readCanvas: CanvasReader }): Promise<Inspiration> {
   const ctx = req.context;
-  const allowed = new Set<string>(ctx.itemIds);
+  const allowed = realSourceSet(storeScope, ctx.itemIds);
   // Maker layer: tray picks (role background | component) are references too, when they resolve.
   for (const p of ctx.picks ?? []) if (findSummary(p.itemId, scopedStore(storeScope))) allowed.add(p.itemId);
 
@@ -159,12 +162,16 @@ export async function buildInspiration(storeScope: StoreScope, req: ChatRequest,
     return { ...r, allowed, refresh: null };
   }
   if (board) {
-    const focus = listItems({ board: board.id, limit: DIGEST_MAX_ROWS }, scopedStore(storeScope));
-    const r = inspirationOf(storeScope, "board", focus.items.map((s) => s.id), { boardId: board.id, boardTitle: clip(board.title, 80) });
-    r.chip.total = r.chip.count ? focus.total : 0;
+    // Mocks are dropped before the digest rows are cut, and the totals count real items only (Neon review NIT 1).
+    // Past BOARD_ALLOWED_MAX the unread rest is counted as listed.
+    const listed = listItems({ board: board.id, limit: BOARD_ALLOWED_MAX }, scopedStore(storeScope));
+    const ids = listed.items.map((s) => s.id);
+    const r = inspirationOf(storeScope, "board", ids, { boardId: board.id, boardTitle: clip(board.title, 80) });
+    const total = realItems(storeScope, ids).length + Math.max(0, listed.total - ids.length);
+    r.chip.total = r.chip.count ? total : 0;
     if (r.digest) {
-      r.digest.total = focus.total;
-      r.digest.note = `${NOTES.board}${focus.total > r.digest.shown ? ` The digest shows ${r.digest.shown} of ${focus.total}.` : ""}`;
+      r.digest.total = total;
+      r.digest.note = `${NOTES.board}${total > r.digest.shown ? ` The digest shows ${r.digest.shown} of ${total}.` : ""}`;
     }
     if (r.digest) r.digest.board = { id: board.id, title: clip(board.title, 80) };
     return { ...r, allowed, refresh: null };

@@ -257,7 +257,7 @@ function nodeExists(doc: Doc, id: string): boolean {
 }
 
 async function startGeneration(ctx: ToolContext, mode: "generate" | "remix", input: AgentToolInput<"generate_image">) {
-  if (!ctx.config.allowGeneration) throw new ToolError("generation is not allowed in this conversation; ask Devin to allow it for the next message");
+  if (!ctx.config.allowGeneration) throw new ToolError("the agent cannot start a generation: call estimate_generation, and Devin clicks Run on the estimate card in the chat to make the image");
   if (ctx.budget.generations >= ctx.config.maxGenerations) throw new ToolError(`this run may start at most ${ctx.config.maxGenerations} generations`);
   // Count the slot before the first await: two parallel calls must not both pass the check above (audit 2026-12-08).
   ctx.budget.generations++;
@@ -284,8 +284,20 @@ async function submitGeneration(ctx: ToolContext, mode: "generate" | "remix", in
   const canvas = place && ctx.config.scope.type === "canvas" ? { canvasId: ctx.config.scope.canvasId, ...(input.x !== undefined ? { x: input.x } : {}), ...(input.y !== undefined ? { y: input.y } : {}) } : null;
   const { job } = await call<{ job: GenJob }>(ctx, "/generate", post({ ...req, canvas, maxCredits: estimate.credits }));
   ctx.jobs?.add(job.id);
-  return { job: jobOut(job), estimate: { credits: estimate.credits, spentToday: estimate.spentToday, dailyCap: estimate.dailyCap } };
+  return { job: jobOut(job), estimate: { credits: estimate.credits, spentToday: estimate.spentToday, dailyCap: estimate.dailyCap }, ...placeholderNote(job) };
 }
+
+/**
+ * The mock provider draws a flat colour (dock intent decision 2): the result says so, so the agent tells Devin it is a
+ * placeholder and never presents it, or uses it, as a real image.
+ */
+const placeholderNote = (j: GenJob) =>
+  j.provider === "mock"
+    ? {
+        placeholder: true as const,
+        note: "Placeholder: the mock image provider made a flat colour, not a real image. Say so in your reply; do not describe it as a finished image or use it as a reference.",
+      }
+    : {};
 
 const jobOut = (j: GenJob) => ({
   id: j.id,
@@ -517,7 +529,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
   async get_generation(ctx, input) {
     if (ctx.jobs && !ctx.jobs.has(input.jobId)) throw new ToolError("this run did not start that job");
     const { job } = await call<{ job: GenJob }>(ctx, `/generate/${input.jobId}`);
-    return { job: jobOut(job) };
+    return { job: jobOut(job), ...placeholderNote(job) };
   },
 
   // Maker layer (phase 4): one module per owner area.
@@ -571,4 +583,10 @@ export function takeMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CA
   const next = (used[key] ?? 0) + n;
   if (next > MAKER_RUN_CAPS[key]) throw new ToolError(`this run has used its ${key} limit (${MAKER_RUN_CAPS[key]})`);
   used[key] = next;
+}
+
+/** Give back what a call took when its write never happened (a refused site build writes no rev). */
+export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
+  const used = ctx.budget.maker;
+  if (used?.[key]) used[key] = Math.max(0, used[key]! - n);
 }

@@ -7,6 +7,7 @@ import type { Doc } from "yjs";
 import { readConfig } from "../src/config";
 import { buildServer } from "../src/mcp-main";
 import { mediaOut, TOOL_HANDLERS as H, UNTRUSTED_PREFIX, type ToolContext } from "../src/tools";
+import { ToolError } from "../src/errors";
 
 const JOB = "g_" + "a".repeat(32);
 const ITEM = "u_" + "b".repeat(32);
@@ -239,7 +240,7 @@ describe("canvas tools", () => {
 describe("generation tools", () => {
   it("refuse without allowGeneration", async () => {
     const { ctx, calls } = makeCtx();
-    await expect(H.generate_image(ctx, { prompt: "a cat" })).rejects.toThrow(/not allowed/);
+    await expect(H.generate_image(ctx, { prompt: "a cat" })).rejects.toThrow(/cannot start a generation.*Run on the estimate card/);
     expect(calls).toEqual([]);
   });
 
@@ -318,7 +319,7 @@ describe("MCP server", () => {
     let lost = false;
     ctx.ready = async () => {
       waits++;
-      if (lost) throw new Error("lost the sync connection and it did not come back");
+      if (lost) throw new ToolError("lost the sync connection and it did not come back");
     };
     const server = buildServer(ctx);
     const client = new Client({ name: "test", version: "0" });

@@ -47,8 +47,8 @@ export function renderLayer(props: Partial<Parameters<typeof CanvasAgentLayer>[0
   return { ...utils, client };
 }
 
-/** Dock v2 merged the prompt bar into the dock: open the capsule, then switch the composer to Make. */
+/** Open the capsule, then the explicit image form (dock intent: there is no Make mode). */
 export function openMake() {
   fireEvent.click(screen.getByTestId("agent-dock-toggle"));
-  fireEvent.click(screen.getByTestId("agent-mode-make"));
+  fireEvent.click(screen.getByTestId("agent-image-toggle"));
 }

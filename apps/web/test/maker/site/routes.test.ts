@@ -149,7 +149,7 @@ describe("site routes", () => {
     const withImg = { ...SPEC, pages: [{ ...SPEC.pages[0]!, sections: [{ name: "Pic", html: `<img src="stash:lib-item-1" alt="x">` }] }] };
     const dead = await build.POST(new Request(`${BASE}/x`, json({ source: "spec", spec: withImg }, { "x-stash-agent-run": run })), ctx(makeId));
     expect(dead.status).toBe(403);
-    agentGlobals().runs.set(run, { runId: run, scope: "canvas:c_site", agentName: "a", conversationId: "c", allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(["other"]), push: () => undefined });
+    agentGlobals().runs.set(run, { runId: run, scope: "canvas:c_site", agentName: "a", conversationId: "c", storeScope: fixtureScope(), allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(["other"]), push: () => undefined });
     try {
       const outside = await build.POST(new Request(`${BASE}/x`, json({ source: "spec", spec: withImg }, { "x-stash-agent-run": run })), ctx(makeId));
       expect(outside.status).toBe(403);
