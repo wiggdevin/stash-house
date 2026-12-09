@@ -181,7 +181,9 @@ export function InteractLayer({
       const a = got.active;
       if (got.kind === "select") {
         const m = got.msg;
-        setSiteSelection({ makeId: a.makeId, rev: a.rev, page: a.page, stashId: m.stashId, tag: m.tag, text: m.text ?? "" }, { surface: "canvas", canvasId: a.canvasId, frameId: a.frameId });
+        // Where the pick is counts only when the preview reported both parts (an older preview reports neither): the
+        // pick still selects for chat and text edits, but no structure action reads a place it did not report.
+        setSiteSelection({ makeId: a.makeId, rev: a.rev, page: a.page, stashId: m.stashId, tag: m.tag, text: m.text ?? "" }, { surface: "canvas", canvasId: a.canvasId, frameId: a.frameId }, m.section !== undefined && m.shared !== undefined ? { section: m.section, shared: m.shared } : undefined);
         return;
       }
       if (got.key === "Escape" || got.key === "zoom-exit") return exitInteract("frame");

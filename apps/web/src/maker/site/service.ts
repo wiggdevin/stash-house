@@ -27,7 +27,9 @@ import {
   SiteCssError,
   SiteExportError,
   SiteWriteError,
+  readSiteBase,
   scrubVideoRefs,
+  verifySiteBase,
   writeSiteChange,
   type SiteMediaUse,
   type SiteBindings,
@@ -37,6 +39,9 @@ import {
 } from "@stash/maker/site";
 import {
   allocateSiteKey,
+  SiteReadSchema,
+  type SiteRead,
+  type SiteReadQuery,
   walkTargetedChanges,
   SiteChangeRequestSchema,
   SitePagePathSchema,
@@ -612,6 +617,24 @@ export function loadSiteBase(make: Make, store: Store) {
   }
   const pages = current.pages.map((p) => ({ ...p, html: existsSync(join(from, p.file)) ? readFileSync(join(from, p.file), "utf8") : "" }));
   return { current, spec, pages, prov, bindings: prov?.bindings ?? null };
+}
+
+/**
+ * The read projection of the pinned current rev (S3b-2b decision 7): loaded and verified under the writer guard, so a
+ * commit cannot overlap it. A legacy lift is used for this read only; nothing is written and specSync is not marked.
+ */
+export async function readSiteRev(makeId: string, store: Store, query: SiteReadQuery): Promise<SiteRead> {
+  return withMakeLock(makeId, async () => {
+    const make = siteMake(makeId, store);
+    const { spec, pages, bindings } = loadSiteBase(make, store);
+    try {
+      const base = verifySiteBase({ spec, bindings, current: pages });
+      return SiteReadSchema.parse({ makeId, rev: make.rev, ...readSiteBase(base, pages, { page: query.page, section: query.section }) });
+    } catch (e) {
+      if (e instanceof SiteWriteError) throw writeError(e);
+      throw e;
+    }
+  });
 }
 
 /**

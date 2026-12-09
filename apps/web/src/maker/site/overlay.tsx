@@ -30,11 +30,16 @@
  * lives in interact.ts and interact-layer.tsx.
  * S3a-2a: "Show all pages" on the owner's bar creates the missing page-view frames (one undo step). A page view's bar
  * offers Interact, Open full (its page) and "Select site owner" only; a view gets no start card and no status.
+ * S3b-2b decision 10: for an element picked in the frame's preview, Remove section, Move up, Move down and Remove
+ * element (structure.ts). The full bar holds them behind one More trigger, shown whenever the unlocked owner frame
+ * shows its build (never because of a pick), and its width is part of the fold threshold; the compact bar lists them
+ * in its Site menu. A remove asks once; a move or a confirmed remove rechecks the pick first and sends the rev that
+ * was clicked.
  */
-import { isSitePageView, setFrameMake, showSitePages } from "@stash/doc";
-import { SITE_NEEDS_REBUILD, type FrameNode, type NativeNode } from "@stash/schema";
-import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Blocks, ChevronDown, FolderDown, Layers, Loader2, Lock, LogOut, Maximize2, MessageSquare, MonitorSmartphone, MoreHorizontal, MousePointerClick, Sparkles, X } from "lucide-react";
+import { frameChildIds, getFrame, isSitePageView, setFrameMake, showSitePages } from "@stash/doc";
+import { SITE_NEEDS_REBUILD, type FrameNode, type NativeNode, type SiteRead } from "@stash/schema";
+import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { AlertTriangle, ArrowDown, ArrowUp, Blocks, ChevronDown, FolderDown, Layers, Loader2, Lock, LogOut, Maximize2, MessageSquare, MonitorSmartphone, MoreHorizontal, MousePointerClick, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { beginGesture } from "@/canvas/gesture";
@@ -46,15 +51,17 @@ import { cn } from "@/lib/cn";
 import { openAgentDock } from "@/library/hotkeys";
 import { showToast } from "@/library/Toast";
 import type { MakerOverlay, MakerOverlayProps } from "../types";
-import { owns, resolveFramePage, shownPage, useSiteBinding, viewOwner } from "./binding";
-import { previewUrl } from "./client";
+import { drawableState, owns, resolveFramePage, shownPage, useSiteBinding, viewOwner } from "./binding";
+import { previewUrl, siteApi } from "./client";
 import { siteController, useSiteCommands, useSiteStart, type SitePending } from "./controller";
 import { canvasSourced, replaceQuestion } from "./versions";
-import { setFrameBarWidth, setFrameBuiltView, setFrameDevices, setFramePage, useDevicesFrame, useFrameBuiltView, useFramePage } from "./frame-view";
+import { getFrameBuiltView, getFramePage, setFrameBarWidth, setFrameBuiltView, setFrameDevices, setFramePage, useDevicesFrame, useFrameBuiltView, useFramePage } from "./frame-view";
 import { enterInteract, exitInteract, useActivePreview } from "./interact";
 import { FrameDevices, InteractLayer } from "./interact-layer";
 import { CARD_W, cardVariant, overlaps, placeCompact, placeMenu, type Box, type Size } from "./place";
-import { clearSiteSelection, getSiteSelectionEntry } from "./selection-store";
+import { STALE_SELECTION } from "./recheck";
+import { clearSiteSelection, getSiteSelectionEntry, useSiteSelectionEntry } from "./selection-store";
+import { canDo, LEGACY_HELP, offersStructure, removeQuestion, sameTarget, structureOps, structureRead, structureTarget, type StructureAction, type StructureTarget } from "./structure";
 import { runLabel } from "./SitePlanner";
 import { canvasScope, clearFrameStart, startInFrame, startOutcome, useCanvasStarts, useFrameChatRunning, type FrameStart } from "./start";
 import { siteKey } from "./useSite";
@@ -67,6 +74,8 @@ const BAR_LIFT = 12;
 const BAR_FULL_MIN = 440;
 /** The rendered width of "Replace from canvas" on the full bar plus the bar's 4 px gap: 169 + 4 screen px, measured in the 1440 preview. */
 const BAR_REPLACE_W = 173;
+/** The full bar's structure-actions trigger (icon only) plus the bar's 4 px gap: 34 + 4 screen px (S3b-2b). */
+const BAR_MORE_W = 38;
 /** Below this on-screen frame size, progress and errors draw as a small marker (W7). */
 const STATUS_SMALL_W = 200;
 const STATUS_SMALL_H = 120;
@@ -78,13 +87,14 @@ const STARTERS = [
   "A portfolio home page with a short intro and a grid of projects",
   "An event page with the date, the place, a schedule and a ticket button",
 ];
-const STEP: Partial<Record<SitePending, string>> = { "build-canvas": "Building from frames…", rebuild: "Building again…", export: "Exporting the site folder…" };
+const STEP: Partial<Record<SitePending, string>> = { "build-canvas": "Building from frames…", rebuild: "Building again…", export: "Exporting the site folder…", change: "Changing the site…" };
 const NEXT: Record<SitePending, string> = {
   "build-canvas": "Press Build again on the frame bar, or open the full editor.",
   rebuild: "Press Build again on the frame bar, or open the full editor.",
   edit: "Open the full editor to try the change again.",
   restore: "Open the full editor to try again.",
   export: "Press Export on the frame bar to try again.",
+  change: "Pick the element again in Interact, then try again.",
 };
 
 const btn =
@@ -197,6 +207,20 @@ function FrameBar({
   const active = useActivePreview();
   const narrow = useNarrow();
   const [open, setOpen] = useState(false);
+  // S3b-2b: the full bar's structure menu, and the remove waiting for its yes (captured at the first click).
+  const [structOpen, setStructOpen] = useState(false);
+  const [asking, setAsking] = useState<{ action: "remove-section" | "remove-element"; target: StructureTarget } | null>(null);
+  const sending = useRef(false);
+  // Fix batch WARN 6: focus moves only with the person's place in the menu. `refocus` names where focus goes after
+  // the next draw (the first candidate still drawn and enabled, else the frame).
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const structTrigger = useRef<HTMLButtonElement>(null);
+  const structMenu = useRef<HTMLDivElement>(null);
+  const refocus = useRef<Array<() => HTMLElement | null | undefined> | null>(null);
+  // A 409 refreshes the state; until that settles, no structure action is confirmed (fix batch WARN 5).
+  const refreshing = useRef(false);
+  const [refreshPending, setRefreshPending] = useState(false);
+  const picked = useSiteSelectionEntry();
   const [pill, setPill] = useState<Size>(PILL_EST);
   const [menuSize, setMenuSize] = useState<Size>(MENU_EST);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -219,10 +243,6 @@ function FrameBar({
   const canBuild = !pageView && !frame.locked && !unavailable && (makeId ? true : kids.length > 0);
   // S3b-1 decision 13: a site built from frames also offers Replace from canvas.
   const canReplace = canBuild && !!makeId && !!state && rev > 0 && kids.length > 0 && canvasSourced(state);
-  // The full bar stays while it fits with Replace too; below that it folds into the Site control (review FRAMEBAR).
-  const compact = narrow || frame.width * zoom < BAR_FULL_MIN + (canReplace ? BAR_REPLACE_W : 0);
-  const r = rectOf(frame);
-  const name = frame.name || "Untitled";
   // S2b: the build drawn on the frame now (Built view or a frame without layers), at the page chosen here.
   // A page view: its own page (S3a-2a).
   const showing = pageView
@@ -232,6 +252,13 @@ function FrameBar({
     : state && makeId && (!kids.length || built)
       ? shownPage(state, makeId, canvasId, frame.id, chosenPage)
       : null;
+  // S3b-2b: the structure trigger is there whenever this owner frame shows its build, with or without a pick.
+  const hasStructure = offersStructure(frame, state, showing?.path ?? null);
+  // The full bar stays while it fits with Replace and the structure trigger too; below that it folds into the Site
+  // control (review FRAMEBAR). Width only: a pick never folds the bar.
+  const compact = narrow || frame.width * zoom < BAR_FULL_MIN + (canReplace ? BAR_REPLACE_W : 0) + (hasStructure ? BAR_MORE_W : 0);
+  const r = rectOf(frame);
+  const name = frame.name || "Untitled";
   const shownState = pageView ? viewState : state;
   const interacting = active?.canvasId === canvasId && active.frameId === frame.id;
   const interact = () => {
@@ -290,6 +317,147 @@ function FrameBar({
   };
 
   const asks = (choice: "again" | "replace") => (cmd.confirmFor === choice ? replaceQuestion(cmd.confirm) : null);
+
+  // S3b-2b decision 10: the pick's target on this frame now, and the actions on it.
+  // Remove element needs the writer's listing of the picked fragment at the picked rev (fix batch WARN 3).
+  const wantRead = structureRead(picked, state);
+  const readQ = useQuery({
+    queryKey: (wantRead?.key ?? ["site-read", null]) as QueryKey,
+    queryFn: () => siteApi.read(makeId!, { page: wantRead!.page, section: wantRead!.section }),
+    enabled: !!wantRead && !!makeId && picked?.owner.frameId === frame.id,
+    retry: false,
+    staleTime: Infinity,
+  });
+  const target = structureTarget({ entry: picked, canvasId, frame, state, showing: showing?.path ?? null, read: wantRead ? readQ.data : undefined });
+  const closeStructure = () => (setStructOpen(false), setAsking(null));
+  /** The control that stays when the structure menu closes: the Site control folded, the structure trigger wide. */
+  const control = () => (compact ? toggle.current : structTrigger.current);
+  const menuItem = (action: StructureAction) => barRef.current?.querySelector<HTMLElement>(`[data-structure-action="${action}"]`);
+  /** Whether focus is in the structure menu (wide) or the Site menu (folded) now. */
+  const focusInMenu = () => {
+    const at = document.activeElement;
+    return !!at && (!!structMenu.current?.contains(at) || !!menuRef.current?.contains(at));
+  };
+  // A question takes focus on its Cancel (the safe answer).
+  useLayoutEffect(() => {
+    if (asking) cancelRef.current?.focus();
+  }, [asking]);
+  useLayoutEffect(() => {
+    const want = refocus.current;
+    if (!want) return;
+    refocus.current = null;
+    const usable = (el: HTMLElement | null | undefined) => (el && el.isConnected && !(el as HTMLButtonElement).disabled ? el : null);
+    (want.map((f) => usable(f())).find(Boolean) ?? frameEl(frame.id))?.focus();
+  });
+  /** Cancel: wide, the structure menu closes and focus returns to its trigger; folded, the Site menu shows its list
+   *  again with focus on the item that asked. */
+  const cancelAsk = () => {
+    const from = asking?.action;
+    setAsking(null);
+    if (!compact) setStructOpen(false);
+    refocus.current = compact && from ? [() => menuItem(from), control] : [control];
+  };
+  // A menu left open by a pick that has gone closes; an open question stays, so its Remove answers "pick it again".
+  const hasTarget = !!target;
+  const isAsking = !!asking;
+  useEffect(() => {
+    if (!hasTarget && !isAsking) setStructOpen(false);
+  }, [hasTarget, isAsking]);
+  /** The target as it is now, read live, never from the last render: the frame from the document (a peer may have
+   *  hidden, locked or rebound it, or a source layer arrived), its view and page from their stores, the state the
+   *  frame may draw from the cache, the shown page by the same rule as the render, and the pick from the store. */
+  const liveTarget = (): StructureTarget | null => {
+    const live = getFrame(doc, frame.id);
+    if (!live || live.visible === false || live.makeType !== "site" || isSitePageView(live) || !makeId || live.makeId !== makeId) return null;
+    const drawable = drawableState(qc, makeId);
+    const fresh = drawable && owns(drawable, makeId, canvasId, live.id) ? drawable : null;
+    const drawsBuild = !frameChildIds(doc, live.id).length || getFrameBuiltView(live.id);
+    const shownNow = fresh && drawsBuild ? shownPage(fresh, makeId, canvasId, live.id, getFramePage(live.id)) : null;
+    const entry = getSiteSelectionEntry();
+    const want = structureRead(entry, fresh);
+    const read = want ? qc.getQueryData<SiteRead>(want.key) : undefined;
+    return structureTarget({ entry, canvasId, frame: live, state: fresh, showing: shownNow?.path ?? null, read });
+  };
+  const send = async (action: StructureAction, captured: StructureTarget) => {
+    if (sending.current || refreshing.current || cmd.busy) return;
+    if (!sameTarget(captured, liveTarget(), action) || !canDo(captured, action)) {
+      if (focusInMenu()) refocus.current = [control];
+      closeStructure();
+      setOpen(false);
+      return void showToast({ message: STALE_SELECTION });
+    }
+    sending.current = true;
+    try {
+      const out = await siteController(qc).attempt(captured.makeId, { kind: "change", expectRev: captured.rev, ops: structureOps(captured, action) });
+      // Not sent (another write holds the make): the question stays for another try.
+      if (out.kind === "reserved") return;
+      // Refused (422 and the like): the frame's notice says why; the question is consumed, the pick stays.
+      if (out.kind === "refused") {
+        if (focusInMenu()) refocus.current = [() => menuItem(action), control];
+        return void setAsking(null);
+      }
+      // Done, or a stale rev: the pick is consumed (its element moved or went, or its rev is gone); a newer pick stays.
+      if (focusInMenu()) refocus.current = [control];
+      clearSiteSelection(captured.seq);
+      closeStructure();
+      if (out.kind === "conflict") {
+        setOpen(false);
+        refreshing.current = true;
+        setRefreshPending(true);
+        void out.refreshed.finally(() => ((refreshing.current = false), setRefreshPending(false)));
+        return;
+      }
+      showToast({ message: `${out.res.version.note}. Version ${out.res.version.rev} is live in the preview.` });
+    } finally {
+      sending.current = false;
+    }
+  };
+  const press = (action: StructureAction) => {
+    if (!target || !canDo(target, action)) return;
+    if (action === "remove-section" || action === "remove-element") return setAsking({ action, target });
+    void send(action, target);
+  };
+  const structureItems: ReactNode[] = [];
+  if (asking)
+    structureItems.push(
+      // w-0 min-w-full: the question wraps at the width the menu's other items set and never widens it, so the
+      // compact Site menu keeps its placement (a wider menu was moved under the side panel).
+      <p key="ask" role="status" className="w-0 min-w-full px-2.5 py-1 text-[13px] leading-[18px] text-[#e5e5e5]" data-testid={`site-bar-structure-question-${frame.id}`}>
+        {removeQuestion(asking.target, asking.action)}
+      </p>,
+      <span key="ask-buttons" className="inline-flex items-center gap-1">
+        <button type="button" className={btnPrimary} onClick={() => void send(asking.action, asking.target)} disabled={busy || refreshPending} data-testid={`site-bar-structure-confirm-${frame.id}`}>
+          <Trash2 className="size-3.5" aria-hidden />
+          Remove
+        </button>
+        <button ref={cancelRef} type="button" className={btn} onClick={cancelAsk} data-testid={`site-bar-structure-cancel-${frame.id}`}>
+          Cancel
+        </button>
+      </span>,
+    );
+  else if (target?.legacy)
+    structureItems.push(
+      // Folded, it wraps at the Site menu's width like the question; wide, it is the menu's only child, so it sets
+      // its own readable width (a w-0 note there collapsed to a 20 px column, last batch R2).
+      <p key="legacy" role="note" className={`${compact ? "w-0 min-w-full" : "w-[260px]"} px-2.5 py-1 text-[13px] leading-[18px] text-[#d4d4d4]`} data-testid={`site-bar-structure-legacy-${frame.id}`}>
+        {LEGACY_HELP}
+      </p>,
+    );
+  else if (target) {
+    const item = (action: StructureAction, label: string, icon: ReactNode) => (
+      <button key={action} type="button" className={btn} onClick={() => press(action)} disabled={busy || !canDo(target, action)} data-structure-action={action} data-testid={`site-bar-${action}-${frame.id}`}>
+        {icon}
+        {label}
+      </button>
+    );
+    if (target.section)
+      structureItems.push(
+        item("remove-section", "Remove section", <Trash2 className="size-3.5" aria-hidden />),
+        item("move-up", "Move up", <ArrowUp className="size-3.5" aria-hidden />),
+        item("move-down", "Move down", <ArrowDown className="size-3.5" aria-hidden />),
+      );
+    structureItems.push(item("remove-element", "Remove element", <Trash2 className="size-3.5" aria-hidden />));
+  }
   const actions: ReactNode[] = [];
   if (canBuild)
     actions.push(
@@ -447,6 +615,36 @@ function FrameBar({
         </button>
       </div>,
     );
+  // S3b-2b: the structure actions. Compact: in the Site menu, for a qualifying pick. Full: one More trigger, there
+  // whenever the frame offers them; it opens only for a qualifying pick.
+  if (hasStructure && compact) actions.push(...structureItems);
+  else if (hasStructure)
+    actions.push(
+      <span key="structure" className="relative inline-flex shrink-0">
+        <button
+          ref={structTrigger}
+          type="button"
+          className={btn}
+          aria-expanded={structOpen && structureItems.length > 0}
+          aria-label={target ? `Section and element actions for ${name}` : `Section and element actions for ${name}: pick an element in Interact first`}
+          title={target ? "Section and element actions" : "Pick an element in Interact first"}
+          onClick={() => (structOpen ? closeStructure() : setStructOpen(true))}
+          disabled={busy || (!target && !asking)}
+          data-testid={`site-bar-structure-${frame.id}`}
+        >
+          {cmd.pending === "change" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <MoreHorizontal className="size-3.5" aria-hidden />}
+        </button>
+        {structOpen && structureItems.length ? (
+          <div
+            ref={structMenu}
+            data-testid={`site-bar-structure-menu-${frame.id}`}
+            className="absolute top-full right-0 mt-2 flex w-max flex-col items-stretch gap-1 rounded-[14px] border border-[#2f2f2f] bg-[#151515] p-1 shadow-lg"
+          >
+            {structureItems}
+          </div>
+        ) : null}
+      </span>,
+    );
   if (frame.locked)
     actions.push(
       <span key="locked" className="inline-flex h-7 items-center gap-1 px-2 text-[12px] leading-4 text-[#a3a3a3]" data-testid={`site-bar-locked-${frame.id}`}>
@@ -507,6 +705,7 @@ function FrameBar({
   const onKeyDown = (e: ReactKeyboardEvent) =>
     backToFrame(e, frame.id, () => {
       setOpen(false);
+      closeStructure();
       if (makeId) cmd.cancelConfirm();
     });
 

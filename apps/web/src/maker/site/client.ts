@@ -7,6 +7,7 @@ import {
   MakeResponseSchema,
   SiteExportResponseSchema,
   SitePlanResponseSchema,
+  SiteReadSchema,
   SiteStateSchema,
   SiteWriteResponseSchema,
   type Make,
@@ -14,7 +15,9 @@ import {
   type SiteEdit,
   type SiteExportResponse,
   type SitePlan,
+  type SiteRead,
   type SiteState,
+  type SiteWriteOp,
   type SiteWriteResponse,
 } from "@stash/schema";
 import type { z } from "zod";
@@ -63,6 +66,11 @@ export const siteApi = {
   state: (makeId: string): Promise<SiteState> => request(base(makeId), SiteStateSchema),
   build: (makeId: string, body: SiteBuildRequest): Promise<SiteWriteResponse> => request(`${base(makeId)}/build`, SiteWriteResponseSchema, { method: "POST", body }),
   edit: (makeId: string, body: { rev: number; edits: SiteEdit[] }): Promise<SiteWriteResponse> => request(`${base(makeId)}/edit`, SiteWriteResponseSchema, { method: "POST", body }),
+  /** The read projection of the current rev, filtered to one page and one fragment (S3b-2b decision 7 route). */
+  read: (makeId: string, filter: { page: string; section: string }): Promise<SiteRead> =>
+    request(`${base(makeId)}?${new URLSearchParams({ view: "read", page: filter.page, section: filter.section })}`, SiteReadSchema),
+  /** One ordered batch at the rev the person acted on (S3b-2a route; S3b-2b frame-bar actions). */
+  change: (makeId: string, body: { expectRev: number; ops: SiteWriteOp[] }): Promise<SiteWriteResponse> => request(`${base(makeId)}/change`, SiteWriteResponseSchema, { method: "POST", body }),
   restore: (makeId: string, body: { rev: number; restoreRev: number }): Promise<SiteWriteResponse> =>
     request(`${base(makeId)}/versions`, SiteWriteResponseSchema, { method: "POST", body }),
   export: (makeId: string, rev?: number): Promise<SiteExportResponse> => request(`${base(makeId)}/export`, SiteExportResponseSchema, { method: "POST", body: rev ? { rev } : {} }),

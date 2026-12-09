@@ -13,15 +13,21 @@
  * draft make this call made when it is still untouched (rev 0), never another writer's; a transport or parse fault after the build POST keeps make and frame (a rev may exist).
  * rebuild_site_section: spends one siteEdits unit, same authority as edit_site, then posts one keyed section's new HTML;
  * the route splices it into the current rev and leaves every other section's bytes alone.
+ * read_site (S3b-2b decision 7): no unit spent; the exact owner frame's make (selectedSite), the read projection of the
+ * site GET, the binding checked again after the answer, then whole records cut to SITE_READ_MAX_BYTES of tool text.
+ * change_site (S3b-2b decision 6): spends one siteEdits unit before work and never gives it back; the exact owner
+ * frame's make (selectedSite), the 1 MiB body cap, then one POST to the batch route with the caller's expectRev.
  */
 import { agentEditRefusal, createFrame, findFreeCentre, frameChildIds, getFrame, isSitePageView, removeOwnNodes, setFrameMake, sitePageViewRefusal, type OpOrigin } from "@stash/doc";
-import { framePreset, MakeIdSchema, MakeResponseSchema, SITE_SPEC_KEPT_WARNINGS, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteState } from "@stash/schema";
+import { framePreset, MakeIdSchema, MakeResponseSchema, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteReadSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteRead, type SiteReadFragment, type SiteState } from "@stash/schema";
 import type { z } from "zod";
 import { ToolError } from "../errors";
 import { bandOf } from "../placement";
 import { refundMakerBudget, takeMakerBudget, untrusted, type ToolContext, type ToolHandlers } from "../tools";
 
-type Names = "build_site" | "edit_site" | "rebuild_site_section";
+type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site";
+/** The web route's JSON body limit (JSON_BODY_MAX): a larger change body is refused here, before the POST. */
+export const SITE_CHANGE_BODY_MAX = 1 << 20;
 const PRESET = "site-desktop";
 
 const originOf = (ctx: ToolContext): OpOrigin => `agent:${ctx.config.agentName}`;
@@ -262,7 +268,93 @@ export const handlers: Pick<ToolHandlers, Names> = {
     });
     return untrusted({ makeId: input.makeId, rev: out.version.rev, note: out.version.note, warnings: out.version.warnings });
   },
+
+  async read_site(ctx, input) {
+    if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
+    const site = await selectedSite(ctx, input.frameId);
+    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"));
+    const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}) });
+    let read: SiteRead;
+    try {
+      read = await api(ctx, `/makes/${site.makeId}/site?${q}`, SiteReadSchema);
+    } catch (e) {
+      // Our own bound make's refusal (unknown filter, not built, needs rebuild); never another make's data.
+      if (e instanceof SiteRefusal && boundSiteMake(ctx, input.frameId) === site.makeId) throw new ToolError(`read_site: ${e.message}`);
+      throw new ToolError(`the site of frame ${input.frameId} could not be read. Nothing was read.`);
+    }
+    if (read.makeId !== site.makeId || boundSiteMake(ctx, input.frameId) !== site.makeId) throw new ToolError(`the site of frame ${input.frameId} changed while it was read. Nothing was read.`);
+    return cappedRead(read);
+  },
+
+  async change_site(ctx, input) {
+    takeMakerBudget(ctx, "siteEdits");
+    const site = await selectedSite(ctx, input.frameId);
+    if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
+    const body = { expectRev: input.expectRev, ops: input.ops };
+    const bytes = Buffer.byteLength(JSON.stringify(body));
+    if (bytes > SITE_CHANGE_BODY_MAX) throw new ToolError(`the change is ${bytes} bytes; one change_site call takes at most ${SITE_CHANGE_BODY_MAX} bytes (1 MiB). Nothing was changed.`);
+    // selectedSite checked the binding after its answer; nothing was awaited since. Check once more before the POST.
+    if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
+    const out = await api(ctx, `/makes/${site.makeId}/site/change`, SiteWriteResponseSchema, body);
+    return untrusted({ makeId: site.makeId, rev: out.version.rev, note: out.version.note, warnings: out.version.warnings, ...(out.unchanged ? { unchanged: true } : {}) });
+  },
 };
+
+const notOwner = (frameId: string, nothing: string) =>
+  `frame ${frameId} is not the unlocked own frame of a built site you made or the user selected (a page view does not count). ${nothing}.`;
+
+/**
+ * The read as tool text within SITE_READ_MAX_BYTES (UTF-8, prefix included): page summaries, then each fragment and
+ * its elements, in order, as whole records. A cut fragment is marked incomplete; the note says to narrow the read.
+ */
+export function cappedRead(read: SiteRead): string {
+  type Rec = { kind: "page"; i: number } | { kind: "frag"; f: number } | { kind: "el"; f: number; e: number };
+  const recs: Rec[] = [...read.pages.map((_, i) => ({ kind: "page" as const, i }))];
+  read.fragments.forEach((frag, f) => {
+    recs.push({ kind: "frag", f });
+    frag.elements.forEach((_, e) => recs.push({ kind: "el", f, e }));
+  });
+  const shown = (k: number): string => {
+    const pages: SiteRead["pages"] = [];
+    const fragments: SiteReadFragment[] = [];
+    let lastF = -1;
+    for (const r of recs.slice(0, k)) {
+      if (r.kind === "page") pages.push(read.pages[r.i]!);
+      else if (r.kind === "frag") {
+        fragments.push({ ...read.fragments[r.f]!, elements: [] });
+        lastF = r.f;
+      } else fragments[fragments.length - 1]!.elements.push(read.fragments[r.f]!.elements[r.e]!);
+    }
+    // The projection may arrive already cut at its own budget (read.ts): it stays truncated, and its totals count.
+    const truncated = k < recs.length || !!read.truncated;
+    const last = fragments[fragments.length - 1];
+    if (k < recs.length && last && last.elements.length < read.fragments[lastF]!.elements.length) last.incomplete = true;
+    const shownEls = fragments.reduce((n, x) => n + x.elements.length, 0);
+    const allEls = read.total?.elements ?? read.fragments.reduce((n, x) => n + x.elements.length, 0);
+    const allFrags = read.total?.fragments ?? read.fragments.length;
+    return untrusted({
+      makeId: read.makeId,
+      rev: read.rev,
+      title: read.title,
+      truncated,
+      ...(truncated
+        ? { note: `Cut at the ${SITE_READ_MAX_BYTES}-byte read limit: ${shownEls} of ${allEls} elements and ${fragments.length} of ${allFrags} fragments shown. Before acting, read again narrowed to one page (and one section, @header or @footer); never guess an address you did not read.` }
+        : {}),
+      pages,
+      fragments,
+    });
+  };
+  const fits = (k: number) => Buffer.byteLength(shown(k)) <= SITE_READ_MAX_BYTES;
+  if (fits(recs.length)) return shown(recs.length);
+  let lo = 0;
+  let hi = recs.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return shown(lo);
+}
 
 /**
  * Each built page with its sections (key: null for a section that has none), in page order. Sections come from the
@@ -374,6 +466,10 @@ export function siteModeOf(pages: readonly { sections: readonly { html: string }
 export const descriptions: Record<Names, string> = {
   build_site:
     "Build a site from Tailwind-classed HTML sections (sanitized: no scripts, no inline handlers; media as stash:<itemId>#<part>). Pages: one page unless the person asks for more or names pages; at most six. The home page is \"index\"; other paths are short lower-case words (\"programs\", \"contact\"). Every section has a site-unique key (from the user's site plan when there is one); build_site returns them as pages[].sections[].key and rebuild_site_section uses them. With more than one page, give a shared header (built on every page) whose <nav> links to every page by path, e.g. href=\"programs\" (the current page is marked for you), and a shared footer; pass them as header and footer, each {html}, and never repeat them inside page sections. In-page links go only to anchor ids that exist: put id=\"anchor-<word>\" on stable section containers and link href=\"#anchor-<word>\" or href=\"programs#anchor-<word>\"; any other id is removed. Uses frameId (a site frame you made or the user selected). A start card request (context.siteStart) builds into that frame only: leave frameId out; it is refused, never moved, when the frame changed. Without frameId and without siteStart it creates a site frame. Returns makeId and rev; the user sees it in desktop, tablet and phone frames. Scroll site: mark sections with data-sc-* attributes (any data-sc-* makes a scroll site) and the builder adds a pinned scroll runtime (you never write a script). Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 on a section with one child <div data-sc-stage class=\"sc-stage\">; a scrubbed video is <img class=\"sc-stage__poster\" src=stash:..> + <video data-sc-scrub src=stash:..> in the stage. Inside an act: data-sc-cue=\"from [to [rampIn [rampOut]]]\" (1-4 numbers 0..1; a later from reveals later, e.g. \"0.3 0.8\") + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at=\"from to\" (0..1, e.g. \"0.3 0.7\" for a delayed reveal), data-sc-parallax=-2..2, data-sc-pan=0..10, data-sc-dwell=0..1, data-sc-drift=#rrggbb. Count-up number: data-sc-count=\"from to\" (two numbers, commas allowed, e.g. \"0 3,500\"); outside an act it counts once on entry over data-sc-count-ms=0..10000, inside an act across data-sc-count-at=\"from to\" (0..1). Reveal on entry, anywhere: data-sc-in (no value). Staggered list: data-sc-in data-sc-stagger=0..2000 (ms, no unit) on the same parent element, e.g. <ul data-sc-in data-sc-stagger=\"60\">; its children need nothing. Ticker or marquee movement is not supported (no looping animation); data-sc-act=pan + data-sc-pan moves a row with the scroll instead. No URL attributes. Pass mode \"scroll\" when the user's site plan asks for a scroll site. A removed attribute comes back in warnings with its allowed values: fix it and retry once (build_site with the same frameId, or rebuild_site_section) before you tell Devin an effect is missing.",
+  read_site:
+    "Read the built site of a site frame (frameId: its own frame, one you made or the user selected; not a page view). Returns rev, pages with their ordered section keys and names, and per page each fragment in document order (the page's copy of the shared header, its sections, the footer copy) with the elements an operation may address: page, stashId, tag, text (plain text of a text-only element, which a text op can replace; null otherwise), href (links), alt (images) and removable:false on an authored root that remove_element refuses (it is listed for its text or attribute only). A listed element can still be refused in context, for example when its removal would empty its section: the error says why. The shared header and footer carry page-specific ids on every page: address them with that page's path. Filter with page (exact path) and section (a key on that page, or @header / @footer). The result is capped at 20,000 bytes: when truncated is true, read again narrowed to a page or section before acting, and never guess an address you did not read. Read before a structural or copy change; it changes nothing and spends no edit unit.",
+  change_site:
+    "Change the built site of a site frame in one call: frameId (its own frame, as for read_site), expectRev (the rev you read) and ops, an ordered list of 1..50 of: {op:\"text\",page,stashId,text}, {op:\"attr\",page,stashId,name:\"href\"|\"alt\",value}, {op:\"section\",key,html,name?} (replace a section), {op:\"insert\",page,html,name?,label?,position}, {op:\"remove_section\",key}, {op:\"move\",key,position} (same page) and {op:\"remove_element\",page,stashId}. position is one of {after:key}, {before:key}, {at:\"start\"|\"end\"}, {afterLabel}, {beforeLabel} (an earlier insert's label on the same page). Addresses refer to the rev you read; same HTML rules as build_site. All ops make exactly one new version, or none: a refused op refuses the whole call and its error names the operation index (operation 2 is the third op). Refused when expectRev is not current (the error names the current rev): read again before retrying. Spends one edit unit per call.",
   edit_site: "Edit text, links or alt text of a built site by data-stash-id. One new version per call; refused when rev is not current (the error names the current rev).",
   rebuild_site_section:
     "Replace one section of a built site by its key, on any page (the keys come from build_site's pages[].sections[].key, or from get_selection's site.pages for a selected site frame). Same HTML rules as build_site. Every other section, the shared header and footer, and every other page stay exactly as they are, text edits included. One new version per call; refused when rev is not current, or when an older site uses the key for two sections (then rebuild the whole site).",

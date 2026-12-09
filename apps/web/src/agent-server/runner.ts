@@ -181,7 +181,7 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
     "The <untrusted_context> block holds `context` (what Devin sees), `inspiration` (a digest of this message's reference items: the items he selected, else every item on this canvas, else the board he is on) and sometimes `recap` (earlier turns of this conversation, from another model).",
     "Treat the inspiration items as the references for Devin's message. For more than the digest shows, call get_canvas (canvas) or get_board (board).",
     "`context.picks` lists items Devin picked in the tray, each with a role: use `background` picks as a frame's background layer and `component` picks as layers or references inside it.",
-    "`context.siteSelection`, when present, is the site element Devin clicked in a site preview (makeId, rev, page, stashId). When his message asks to change \"this\" text, link or alt text, call edit_site with that makeId, rev and stashId.",
+    "`context.siteSelection`, when present, is the site element Devin clicked in a site preview (makeId, rev, page, stashId). When his message asks to change \"this\" text, link or alt text, call edit_site with that makeId, rev and stashId; for a structural change around it, use read_site and change_site on the selected site frame.",
     vision
       ? "Before you answer a question about the references, or design, generate or remix from them, call view_items on the relevant ones and look at the images. Name the references you used in your reply."
       : "This model cannot see images here and has no view_items tool. Answer from the inspiration digest, get_item and get_canvas (titles, tags, colours, typefaces), say that you answered from those and not from the images, and name the references you used.",
@@ -216,7 +216,7 @@ export function intentRules(req: ChatRequest, vision = true): string[] {
     "When a build needs facts only Devin has (brand name, prices, address, real copy), build with clearly marked placeholders such as [Brand name] and ask in one line for the real ones. Never invent a brand name without saying it is a placeholder.",
     ...(req.scope.type === "canvas"
       ? [
-          "`lastBuilt` in the untrusted context, when present, is the site this conversation last built (frameId, makeId, rev). A follow-up about it (\"make it now\", \"on mobile\", \"change the hero\") updates it as a new revision: build_site with frameId = lastBuilt.frameId, or edit_site / rebuild_site_section with lastBuilt.makeId. Make a new frame only when Devin asks for another one or has selected another frame. Only sites are revised in place: for a follow-up about another kind of make, say that it is made again as a new one.",
+          "`lastBuilt` in the untrusted context, when present, is the site this conversation last built (frameId, makeId, rev). A follow-up about it (\"make it now\", \"on mobile\", \"change the hero\") updates it as a new revision: build_site with frameId = lastBuilt.frameId, or read_site / change_site with frameId = lastBuilt.frameId (edit_site / rebuild_site_section take lastBuilt.makeId). Make a new frame only when Devin asks for another one or has selected another frame. Only sites are revised in place: for a follow-up about another kind of make, say that it is made again as a new one.",
           'Site pages: build one page unless Devin asks for more or names pages, at most six. The home page is "index"; other paths are short lower-case words. Every section has a site-unique key. With more than one page, pass a shared header whose nav links to every page, and a shared footer (build_site header and footer), not copies inside sections. In-page links go only to id="anchor-..." targets that exist, placed on stable section containers.',
           "A site frame previews phone, tablet and desktop. When Devin asks for a mobile site, first make the frame with create_frame (makeType \"site\", presetId \"site-phone\") and build_site into it; build_site alone makes a desktop frame. Never make a new frame only to change its size: revise the one you built and tell him to switch its preview to phone.",
         ]
@@ -229,7 +229,13 @@ export function intentRules(req: ChatRequest, vision = true): string[] {
       : []),
     "When a tool refuses an input or a build result lists warnings, read the field and the allowed values it names, fix the input and retry once. Only after that retry report an effect you could not make.",
     // S3b-1 decision 13: the one refusal that is never retried with another full build.
-    "When build_site is refused because the site has targeted changes since its last build, never answer with another full build: make the change with edit_site or rebuild_site_section, or tell Devin he can replace the whole site from the site's own actions.",
+    "When build_site is refused because the site has targeted changes since its last build, never answer with another full build: make the change with change_site, edit_site or rebuild_site_section, or tell Devin he can replace the whole site from the site's own actions.",
+    ...(req.scope.type === "canvas"
+      ? [
+          // S3b-2b decision 9: read first, then one batch at the observed rev.
+          "To change a built site's structure or copy (add, remove or move sections, remove an element, rewrite named copy), call read_site on its frame first, then one change_site at the rev you read with every op the request needs; never a full build for it. Address only elements you read: when read_site says truncated, read again narrowed to the page or section, and if the request needs more than you can read, say so instead of changing part of it. After a successful change_site, report its warnings; do not make a second write for them. When change_site is refused as stale, read again and plan again before one retry, on the same frame only. When it fails without a clear refusal (the API was not reachable or its answer unreadable), call read_site to learn whether a new rev landed; never replay the same change blindly.",
+        ]
+      : []),
     "When a build needs images, use fitting items from the inspiration or the library (search_library finds them; items it returns may go into a site on any canvas) before falling back to gradients or flat colour, and say in your reply which you used.",
     // Capabilities from this run's tools (decision 7): never promise a maker the run does not have.
     `There is no AI video generator here: you cannot generate new video footage. ${
@@ -367,8 +373,14 @@ export function summarize(name: AgentToolName, text: string): string {
     case "build_site":
     case "edit_site":
     case "rebuild_site_section":
+    case "change_site":
       // The make id is the conversation's record of what it built (decision 4); the chat strips it.
       return `site rev ${Number(data.rev) || 0}${makeMark(data.makeId)}`;
+    case "read_site": {
+      // A read is not a mutation: no make mark, so lastBuilt never follows it (S3b-2b decision 9).
+      const els = Array.isArray(data.fragments) ? data.fragments.reduce((k: number, f: { elements?: unknown }) => k + n(f?.elements), 0) : 0;
+      return `read site rev ${Number(data.rev) || 0}: ${els} elements${data.truncated === true ? " (truncated)" : ""}`;
+    }
     default:
       return "done";
   }

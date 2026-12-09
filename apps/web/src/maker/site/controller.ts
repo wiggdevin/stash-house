@@ -8,7 +8,8 @@
  *   null and sends nothing, so the bar and the panel pressed at once make one route call.
  * - A frame whose chat start is running (start.ts) takes no write, export or make start (review B5); the site
  *   state names the make's canvas and frame.
- * - The rev is read from the shared site query at call time (`expectRev`); an export sends the rev shown. A 409 says
+ * - The rev is read from the shared site query at call time (`expectRev`); an export sends the rev shown. A frame-bar
+ *   change (S3b-2b) carries its own expectRev, the rev the person acted on, and is never rebased on the cache. A 409 says
  *   "The site changed. Refreshing its version…", refetches, then says whether that worked (review W4).
  * - Build actions (S3b-1 decision 13): "Build again" rebuilds the stored description, which holds every targeted
  *   change of a specSync version, so it asks only for a version without specSync. "Replace from canvas" builds from
@@ -86,12 +87,24 @@ interface Entry {
   view: SiteCommandState;
 }
 
+/**
+ * How one write ended: done; not sent (another write for the make holds it); a stale rev (409) whose state refresh
+ * settles with `refreshed`; or refused with the server's reason (in state as the error too).
+ */
+export type SiteRunOutcome =
+  | { kind: "done"; res: SiteWriteResponse }
+  | { kind: "reserved" }
+  | { kind: "conflict"; refreshed: Promise<void> }
+  | { kind: "refused"; message: string };
+
 export interface SiteController {
   get(makeId: string): SiteCommandState;
   getStart(canvasId: string, frameId: string): SiteStartState;
   subscribe(listener: () => void): () => void;
   /** One write. Null when another write for this make is running or the write failed (the error is in state). */
   run(makeId: string, action: SiteAction): Promise<SiteWriteResponse | null>;
+  /** The same write, saying how it ended (the frame-bar structure actions act on each case). */
+  attempt(makeId: string, action: SiteAction): Promise<SiteRunOutcome>;
   /**
    * Build ("again" once built: the stored description; from frames when there is none) or Replace from canvas. When
    * the build would replace targeted changes it only asks: it opens the confirmation (or leaves it open) and returns
@@ -207,11 +220,12 @@ function createController(qc: QueryClient): SiteController {
       return siteApi.build(makeId, { source: "spec", spec: state.spec, expectRev: rev });
     }
     if (action.kind === "edit") return siteApi.edit(makeId, { rev, edits: action.edits });
+    if (action.kind === "change") return siteApi.change(makeId, { expectRev: action.expectRev, ops: action.ops });
     return siteApi.restore(makeId, { rev, restoreRev: action.restoreRev });
   };
 
-  const run: SiteController["run"] = async (makeId, action) => {
-    if (reserved(makeId)) return null;
+  const attempt: SiteController["attempt"] = async (makeId, action) => {
+    if (reserved(makeId)) return { kind: "reserved" };
     patch(makeId, (e) => ((e.write = action.kind), (e.error = null), (e.errorCode = null), e.errorSeq++));
     try {
       const res = await write(makeId, action);
@@ -220,15 +234,20 @@ function createController(qc: QueryClient): SiteController {
       // first, as it did with useMutation, so the editor can keep its selection on the rev its edit made.
       entry(makeId).write = null;
       notifyManager.schedule(() => patch(makeId, () => {}));
-      return res;
+      return { kind: "done", res };
     } catch (caught) {
       const err = caught instanceof SiteApiError ? caught : new SiteApiError(500, "Something went wrong.");
       if (err.conflict) {
         entry(makeId).write = null;
-        void refreshAfterConflict(makeId, action.kind);
-      } else patch(makeId, (e) => ((e.write = null), (e.failed = action.kind), (e.error = err.message), (e.errorCode = err.code), e.errorSeq++));
-      return null;
+        return { kind: "conflict", refreshed: refreshAfterConflict(makeId, action.kind) };
+      }
+      patch(makeId, (e) => ((e.write = null), (e.failed = action.kind), (e.error = err.message), (e.errorCode = err.code), e.errorSeq++));
+      return { kind: "refused", message: err.message };
     }
+  };
+  const run: SiteController["run"] = async (makeId, action) => {
+    const out = await attempt(makeId, action);
+    return out.kind === "done" ? out.res : null;
   };
 
   /** What a build choice does on this state, and how many targeted changes it would replace (0: no question; EDITS_UNKNOWN asks). */
@@ -252,6 +271,7 @@ function createController(qc: QueryClient): SiteController {
       return () => void listeners.delete(listener);
     },
     run,
+    attempt,
     async build(makeId, beforeRun, choice = "again") {
       const state = cached(makeId);
       if (reserved(makeId)) return null;

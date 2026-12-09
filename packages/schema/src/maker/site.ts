@@ -246,7 +246,11 @@ export const SitePreviewMessageSchema = z.strictObject({
   editable: z.boolean(),
   href: z.string().max(2048).nullable(),
   alt: z.string().max(2048).nullable(),
-});
+  /** S3b-2b decision 10: the key of the nearest builder-marked section around the pick (null: shared or unkeyed). */
+  section: SiteSectionKeySchema.nullable().optional(),
+  /** S3b-2b decision 10: the pick is inside the shared header or footer (null: inside a page's own sections). */
+  shared: z.enum(["header", "footer"]).nullable().optional(),
+}).refine((m) => !(m.section != null && m.shared != null), { message: "a pick is in a section or in a shared part, never both" });
 export type SitePreviewMessage = z.infer<typeof SitePreviewMessageSchema>;
 /**
  * postMessage from the preview when a key the editor handles is pressed while focus is inside the iframe, or
@@ -254,6 +258,61 @@ export type SitePreviewMessage = z.infer<typeof SitePreviewMessageSchema>;
  */
 export const SitePreviewKeyMessageSchema = z.strictObject({ type: z.literal("stash-site-key"), key: z.enum(["Escape", "undo", "zoom-exit"]) });
 export type SitePreviewKeyMessage = z.infer<typeof SitePreviewKeyMessageSchema>;
+
+/** read_site (S3b-2b decision 7): the whole serialized untrusted tool result stays within this many UTF-8 bytes. */
+export const SITE_READ_MAX_BYTES = 20_000;
+/** read_site's leaf text limit: the edit limit of a `text` op. */
+export const SITE_READ_TEXT_MAX = 5000;
+/** A read filter inside one page: a body section's key, or the page's copy of the shared header or footer. */
+export const SiteReadSectionFilterSchema = z.union([SiteSectionKeySchema, z.enum(["@header", "@footer"])]);
+/**
+ * One emitted element an operation can address (page + stashId). `text` is the emitted plain text of a text-only
+ * leaf (a `text` op can replace it), else null; `href` and `alt` are the emitted attributes where an `attr` op applies.
+ * `clipped` marks a value cut at the edit limit. `removable: false` marks an authored fragment root, which
+ * remove_element refuses (it is listed only for its text or attribute); a root with neither is not listed.
+ */
+export const SiteReadElementSchema = z.strictObject({
+  stashId: z.string().regex(STASH_ID_PATTERN),
+  tag: z.string().regex(/^[a-z][a-z0-9]{0,11}$/),
+  text: z.string().max(SITE_READ_TEXT_MAX).nullable(),
+  href: z.string().max(2048).nullable(),
+  alt: z.string().max(2048).nullable(),
+  clipped: z.literal(true).optional(),
+  removable: z.literal(false).optional(),
+});
+export type SiteReadElement = z.infer<typeof SiteReadElementSchema>;
+/** One fragment of one page in document order: the page's header copy, a section, or its footer copy. */
+export const SiteReadFragmentSchema = z.strictObject({
+  page: SitePagePathSchema,
+  part: z.enum(["header", "section", "footer"]),
+  /** A section's key (null for a legacy unkeyed section and for the shared fragments). */
+  key: SiteSectionKeySchema.nullable(),
+  name: z.string().max(80).nullable(),
+  elements: z.array(SiteReadElementSchema),
+  /** Set when the size cap cut this fragment's elements: it is incomplete. */
+  incomplete: z.literal(true).optional(),
+});
+export type SiteReadFragment = z.infer<typeof SiteReadFragmentSchema>;
+export const SiteReadPageSchema = z.strictObject({
+  path: SitePagePathSchema,
+  title: z.string().max(200),
+  sections: z.array(z.strictObject({ key: SiteSectionKeySchema.nullable(), name: z.string().max(80) })).max(SITE_SECTIONS_MAX),
+});
+/** GET /api/makes/:makeId/site?view=read[&page=][&section=]: the read projection of the pinned current rev. */
+export const SiteReadSchema = z.strictObject({
+  makeId: MakeIdSchema,
+  rev: z.number().int().min(1),
+  title: z.string().max(200),
+  pages: z.array(SiteReadPageSchema).max(SITE_PAGES_MAX),
+  fragments: z.array(SiteReadFragmentSchema),
+  /** Set when the projection stopped keeping records at its byte budget; `total` then counts what the read matched. */
+  truncated: z.literal(true).optional(),
+  total: z.strictObject({ fragments: z.number().int().min(0), elements: z.number().int().min(0) }).optional(),
+});
+export type SiteRead = z.infer<typeof SiteReadSchema>;
+/** The query of the read projection; `section` needs `page`. Anything else refuses. */
+export const SiteReadQuerySchema = z.strictObject({ view: z.literal("read"), page: SitePagePathSchema.optional(), section: SiteReadSectionFilterSchema.optional() });
+export type SiteReadQuery = z.infer<typeof SiteReadQuerySchema>;
 
 export const SITE_MAKER_TOOL_INPUTS = {
   /** Build a static site from Tailwind-classed HTML sections (sanitized, no scripts). New make + site frame. */
@@ -279,6 +338,10 @@ export const SITE_MAKER_TOOL_INPUTS = {
     html: z.string().min(1).max(SITE_SECTION_HTML_MAX),
     name: z.string().trim().min(1).max(80).optional(),
   }),
+  /** S3b-2b decision 7: read the site of an owner frame: pages, sections and the elements operations can address. */
+  read_site: z.strictObject({ frameId: nodeId, page: SitePagePathSchema.optional(), section: SiteReadSectionFilterSchema.optional() }),
+  /** S3b-2b decision 6: one ordered batch of 1..50 operations on the site of an owner frame; one new version. */
+  change_site: z.strictObject({ frameId: nodeId, expectRev: z.number().int().min(1), ops: z.array(SiteWriteOpSchema).min(1).max(50) }),
 } as const;
 
 /** Site maker tools still pending: none (handlers in packages/agent/src/maker/site.ts). */

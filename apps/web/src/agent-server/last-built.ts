@@ -1,8 +1,8 @@
 /**
  * The site make this conversation last built (dock intent decision 4, amendment 2026-12-08). Follow-ups ("make it now",
  * "on mobile") revise that make as a new revision instead of making another frame, so every turn, resumed or not, names
- * it in the run context. The record is the conversation's own events: an ok build_site, edit_site or
- * rebuild_site_section result line ends with ", make <makeId>" (summarize in runner.ts; the chat strips it). The make
+ * it in the run context. The record is the conversation's own events: an ok build_site, edit_site,
+ * rebuild_site_section or change_site result line (never read_site) ends with ", make <makeId>" (summarize in runner.ts; the chat strips it). The make
  * store gives its frame and rev. Nothing is named when the frame is gone, the make is on another canvas, or Devin has
  * selected another frame (the selection wins). Site makes only: the other makers have no revise-in-place tool.
  */
@@ -19,7 +19,7 @@ export interface LastBuilt {
   title: string;
 }
 
-export const SITE_MAKE_TOOLS: ReadonlySet<string> = new Set(["build_site", "edit_site", "rebuild_site_section"]);
+export const SITE_MAKE_TOOLS: ReadonlySet<string> = new Set(["build_site", "edit_site", "rebuild_site_section", "change_site"]);
 const MAKE_MARK = /, make ([A-Za-z0-9_-]{1,100})$/;
 
 /** The tool line suffix that records a built make; "" for an id that does not look like one. */

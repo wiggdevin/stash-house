@@ -6,7 +6,7 @@
  * press sends nothing.
  */
 import { useQuery } from "@tanstack/react-query";
-import type { SiteEdit } from "@stash/schema";
+import type { SiteEdit, SiteWriteOp } from "@stash/schema";
 import { SiteApiError, siteApi } from "./client";
 import { useSiteCommands } from "./controller";
 import { useFrameChatRunning } from "./start";
@@ -15,7 +15,9 @@ export type SiteAction =
   | { kind: "build-canvas" }
   | { kind: "rebuild" }
   | { kind: "edit"; edits: SiteEdit[] }
-  | { kind: "restore"; restoreRev: number };
+  | { kind: "restore"; restoreRev: number }
+  /** A structural change from the frame bar, pinned to the rev the person acted on (never the cached rev). */
+  | { kind: "change"; expectRev: number; ops: SiteWriteOp[] };
 
 export const siteKey = (makeId: string) => ["site", makeId] as const;
 

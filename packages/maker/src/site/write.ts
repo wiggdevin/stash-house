@@ -170,14 +170,14 @@ const samePages = (site: RenderedSite | null, current: readonly SiteRevPage[]) =
   !!site && site.docs.length === current.length && site.docs.every((d, i) => d.file === current[i]!.file && d.path === current[i]!.path && d.title === current[i]!.title && d.html === current[i]!.html);
 
 /** Where an element's source sits: a fragment of the spec and its offsets. */
-interface Located {
+export interface Located {
   frag: FragmentSlot;
   pi: number;
   src: ElementSource;
 }
 
 /** Find a stash id on page `pi` of a drawn site: its fragment and source, refusing wrappers and repaired parses. */
-function locate(site: RenderedSite, pi: number, stashId: string): Located {
+export function locate(site: RenderedSite, pi: number, stashId: string): Located {
   const holders = [...site.fragments[pi]!].filter(([,f]) => f.ids.includes(stashId));
   if (holders.reduce((n,[,f]) => n + f.ids.filter(id => id === stashId).length, 0) > 1) throw new SiteWriteError("this element id is ambiguous", "ambiguous");
   for (const [frag, f] of holders) {
@@ -240,7 +240,7 @@ function applySourceEdits(spec: SiteSpec, edits: readonly SourceEdit[]): SiteSpe
   return out;
 }
 
-const NEVER_TEXT = new Set(["html", "head", "body", "main", "img", "video", "source", "br", "hr", "picture"]);
+export const NEVER_TEXT: ReadonlySet<string> = new Set(["html", "head", "body", "main", "img", "video", "source", "br", "hr", "picture"]);
 
 /** One edit_site op as a source edit, with the checks the old in-page path made. */
 function editToSource(at: Located, current: readonly SiteRevPage[], spec: SiteSpec, edit: SiteEdit, pages: ReadonlySet<string>): SourceEdit {
@@ -442,7 +442,21 @@ function indexed<T>(i: number, fn: () => T): T {
 const invalidated = () => new SiteWriteError("the target was removed or replaced earlier in this batch", "not_found");
 const structural = (message = "the change would add, remove or reparent unrequested elements; replace the section instead") => new SiteWriteError(message, "structure");
 
-function elementRecords(html: string): Map<string, { el: Element; parent: string | null }> {
+/**
+ * Where an element remove_element may delete sits, or the refusal it gets before anything is drawn: a generated section
+ * wrapper, an ambiguous or repaired source (locate), or an authored fragment root, which must stay. The read projection
+ * (read.ts) uses the same rule; `records` lets it parse each fragment once.
+ */
+export function locateRemovable(site: RenderedSite, pi: number, stashId: string, records: (frag: FragmentSlot) => ReturnType<typeof elementRecords> = (frag) => elementRecords(site.fragments[pi]!.get(frag)!.html)): Located {
+  const wrapper = [...site.fragments[pi]!].find(([, r]) => r.wrapper === stashId);
+  if (wrapper) throw new SiteWriteError(typeof wrapper[0] === "number" ? "remove the section instead" : "select an element inside it", "wrapper");
+  const at = locate(site, pi, stashId);
+  const rec = records(at.frag).get(stashId);
+  if (!rec || !rec.parent) throw structural(typeof at.frag === "number" ? "remove the section instead of its authored root" : "select an element inside the shared fragment; its authored root must stay");
+  return at;
+}
+
+export function elementRecords(html: string): Map<string, { el: Element; parent: string | null }> {
   const out = new Map<string, { el: Element; parent: string | null }>();
   const walk = (n: Node, parent: string | null) => {
     const id = isEl(n) ? stashIdOf(n) : undefined;
@@ -578,18 +592,11 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
     }
     const pi = pageIndex(op.page);
     const b = base.site.fragments[pi]!;
-    if (op.op === "remove_element") {
-      const wrapper = [...b].find(([, r]) => r.wrapper === op.stashId);
-      if (wrapper) throw new SiteWriteError(typeof wrapper[0] === "number" ? "remove the section instead" : "select an element inside it", "wrapper");
-    }
-    const at = locate(base.site, pi, op.stashId);
+    const at = op.op === "remove_element" ? locateRemovable(base.site, pi, op.stashId) : locate(base.site, pi, op.stashId);
     const f = fragments.get(fragKey(pi, at.frag))!;
     const original = fragSource(base.spec, f.id);
     let edit: SourceEdit;
     if (op.op === "remove_element") {
-      const r = b.get(at.frag)!;
-      const rec = elementRecords(r.html).get(op.stashId);
-      if (!rec || !rec.parent) throw structural(typeof at.frag === "number" ? "remove the section instead of its authored root" : "select an element inside the shared fragment; its authored root must stay");
       edit = { key: `${f.id}@${at.src.start}#remove`, frag: f.id, start: at.src.start, end: at.src.end, text: "" };
       // Prove this source range describes the selected subtree, including each shared alias, at resolution time.
       const deletion = { ...f, edits: new Map([[edit.key, edit]]) };

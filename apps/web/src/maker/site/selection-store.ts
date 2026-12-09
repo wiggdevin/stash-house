@@ -7,6 +7,9 @@
  * number of the entry it means: it clears only that entry, so an unmount of the panel never clears a canvas pick, the
  * reverse, or a newer pick of the same surface. The owner stays local: only the schema's
  * `siteSelection` fields go to the chat.
+ * S3b-2b decision 10: a canvas pick also keeps where it is (`where`): the key of the builder-marked section around it
+ * and whether it is in the shared header or footer. Like the owner, it stays local (the frame bar's structural
+ * actions read it); it never goes to the chat or the canvas document.
  */
 import { AgentContextSchema, type AgentContext } from "@stash/schema";
 import { useSyncExternalStore } from "react";
@@ -15,7 +18,9 @@ export type SiteSelectionContext = NonNullable<AgentContext["siteSelection"]>;
 /** Where a selection was picked. canvasId and frameId are null for the workspace page's editor. */
 export type SelectionSurface = { surface: "canvas" | "panel"; canvasId: string | null; frameId: string | null };
 export type SelectionOwner = SelectionSurface & { makeId: string; page: string; rev: number };
-export type SelectionEntry = { selection: SiteSelectionContext; owner: SelectionOwner; seq: number };
+/** Where a pick is on its page: the containing section's key (null: shared or unkeyed) and the shared part, if any. */
+export type SelectionWhere = { section: string | null; shared: "header" | "footer" | null };
+export type SelectionEntry = { selection: SiteSelectionContext; owner: SelectionOwner; seq: number; where: SelectionWhere | null };
 
 const Schema = AgentContextSchema.shape.siteSelection.unwrap();
 let current: SelectionEntry | null = null;
@@ -38,7 +43,7 @@ export function useSiteSelectionEntry(): SelectionEntry | null {
 }
 
 /** Stores a valid selection (text cut to the schema cap) with its owner; anything invalid, or null, clears it. */
-export function setSiteSelection(next: SiteSelectionContext | null, surface?: SelectionSurface): void {
+export function setSiteSelection(next: SiteSelectionContext | null, surface?: SelectionSurface, where?: SelectionWhere): void {
   const parsed = next && surface ? Schema.safeParse({ ...next, text: next.text.slice(0, 500) }) : null;
   const prev = current;
   current =
@@ -47,6 +52,7 @@ export function setSiteSelection(next: SiteSelectionContext | null, surface?: Se
           selection: parsed.data,
           owner: { surface: surface.surface, canvasId: surface.canvasId, frameId: surface.frameId, makeId: parsed.data.makeId, page: parsed.data.page, rev: parsed.data.rev },
           seq: ++seq,
+          where: where ?? null,
         }
       : null;
   if (prev !== current) notify();
