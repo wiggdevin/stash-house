@@ -10,6 +10,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { homedir, tmpdir } from "node:os";
 import { DatabaseSync, backup } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { pathToFileURL } from "node:url";
 import { ensurePersonalOwnerRow, PERSONAL_WORKSPACE_ID } from "../../packages/data/src/personal-owner.ts";
 import { IDENTITY_SCHEMA } from "../../packages/data/src/auth-schema.ts";
 import { IDENTITY_TABLES, STORE_PHASE_VERSION, MEDIA_SCHEMA, TABLES_PHASE_VERSION, TENANT_TABLES, WORKSPACE_SCHEMA } from "../../packages/data/src/workspace-schema.ts";
@@ -585,6 +586,14 @@ function offlineCanvasPaths(root) {
 function offlineCanvasPair(root) {
   return Object.fromEntries(Object.entries(offlineCanvasPaths(root)).map(([name,path])=>[name,fileHash(path)]));
 }
+/** Only for the offline, sidecar-free canvas pair and its hash-checked backups.
+ * A plain read-only open of a WAL-mode file creates WAL/SHM sidecars; immutable does not.
+ */
+function openFrozenCanvas(path) {
+  const url=pathToFileURL(path);
+  url.searchParams.set("immutable","1");
+  return new DatabaseSync(url,{readOnly:true});
+}
 function durableRecord(file,record) {receipt(file,record);syncFile(file);syncFile(dirname(file));}
 function canvasRows(db) {
   return db.prepare("SELECT seq,name,data,created_at FROM doc_updates ORDER BY seq").all();
@@ -698,7 +707,7 @@ function canvasRecovery(root,file,record,args,out){
     assertCanvasStages(root,record);
     const paths=offlineCanvasPaths(root);
     if(args.apply&&record.state==="complete"){
-      const stash=new DatabaseSync(paths["stash.db"],{readOnly:true});
+      const stash=openFrozenCanvas(paths["stash.db"]);
       let migrated;
       try{migrated=stash.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION);}
       finally{stash.close();}
@@ -748,11 +757,13 @@ function finishCanvasRecovery(root,file,record,args,out,stage,backups,current){
   }
   if(args["interrupt-at"]==="after-publish")process.exit(75);
   if(!sameFiles(offlineCanvasPair(root),record.output))throw new Error("published canvas pair differs");
-  const dbs=[backups["stash.db"],backups["canvas.db"],join(root,"stash.db"),join(root,"canvas.db")].map(path=>new DatabaseSync(path,{readOnly:true}));
+  const dbs=[backups["stash.db"],backups["canvas.db"],join(root,"stash.db"),join(root,"canvas.db")].map(openFrozenCanvas);
   try{
     const verified=verifyCanvasPair(...dbs);
     if(!sameFiles(verified,record.registry)||!dbs[2].prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION))throw new Error("canvas publication verification differs");
   }finally{for(const db of dbs)db.close();}
+  // Immutable opens take no lock: prove nothing wrote to the pair while it was read.
+  if(!sameFiles(offlineCanvasPair(root),record.output))throw new Error("published canvas pair changed during verification");
   const status=args.verify?"verified":record.state==="complete"?"already-applied":"applied";
   if(record.state!=="complete"){
     record.state="complete";durableRecord(file,record);

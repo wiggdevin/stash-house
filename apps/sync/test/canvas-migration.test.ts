@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync,mkdtempSync,readFileSync,copyFileSync } from "node:fs";
+import { mkdirSync,mkdtempSync,readFileSync,copyFileSync,readdirSync,writeFileSync } from "node:fs";
 import { dirname,join,resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect,it } from "vitest";
@@ -10,11 +10,12 @@ import { WORKSPACE_SCHEMA,TABLES_PHASE_VERSION,STORE_PHASE_VERSION } from "../..
 import { ensurePersonalOwnerRow } from "../../../packages/data/src/personal-owner";
 
 const sha=(file:string)=>createHash("sha256").update(readFileSync(file)).digest("hex");
-function fixture(wave:string,orphan=false){
+function fixture(wave:string,orphan=false,wal:"none"|"canvas"|"both"="none"){
   const root=mkdtempSync(join(dirname(process.env.STASH_DB!),"canvas-phase-"+wave+"-"));
   const data=join(root,"data"),before=join(root,"before"),tmp=join(root,"tmp");
   for(const dir of [data,before,tmp])mkdirSync(dir,{recursive:true});
   const stash=new DatabaseSync(join(data,"stash.db"));
+  if(wal==="both")stash.exec("PRAGMA journal_mode=WAL");
   stash.exec(IDENTITY_SCHEMA+WORKSPACE_SCHEMA);
   const owner=ensurePersonalOwnerRow(stash,1);
   for(const version of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION])stash.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(version,"old","old-digest","owner@example.test");
@@ -24,6 +25,7 @@ function fixture(wave:string,orphan=false){
   stash.prepare("INSERT INTO render_jobs(workspace_id,requester_id,id,make_id,status,progress,created_at,updated_at) VALUES ('personal',?,'render','make','done',1,'old','old')").run(owner);
   stash.close();
   const canvas=new DatabaseSync(join(data,"canvas.db"));
+  if(wal!=="none")canvas.exec("PRAGMA journal_mode=WAL");
   canvas.exec("CREATE TABLE doc_updates(seq INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,data BLOB NOT NULL,created_at INTEGER NOT NULL); CREATE INDEX doc_updates_name ON doc_updates(name,seq)");
   const doc=new Y.Doc();doc.getMap("meta").set("title","Title "+wave);doc.getText("body").insert(0,"old");
   const first=Y.encodeStateAsUpdate(doc);doc.getText("body").delete(0,3);doc.getText("body").insert(0,"new");
@@ -51,6 +53,110 @@ it.each(["33e0759","be7652b"])("migrates synthetic %s with identical rows, verif
     {seq:11,name:"workspace:personal:project:c1:doc:abcdefgh",created_at:15},
   ]);db.close();
 },15000);
+const dbNames=["stash.db","canvas.db"] as const;
+const sidecars=(dir:string)=>readdirSync(dir,{encoding:"utf8",recursive:true}).filter(name=>/-(wal|shm)$/.test(name));
+function assertWalHeader(f:ReturnType<typeof fixture>,wal:"canvas"|"both"){
+  expect(dbNames.map(name=>readFileSync(join(f.data,name)).subarray(18,20).toString("hex")))
+    .toEqual([wal==="both"?"0202":"0101","0202"]);
+  expect(sidecars(f.data)).toEqual([]);
+  expect(sidecars(f.before)).toEqual([]);
+}
+function assertLegacyHashes(f:ReturnType<typeof fixture>,original:string[]){
+  const record=JSON.parse(readFileSync(join(f.data,".stash-canvas-migration.json"),"utf8"));
+  expect.soft(dbNames.map(name=>sha(record.backups[name]))).toEqual(original);
+  expect.soft(dbNames.map(name=>sha(join(f.before,name)))).toEqual(original);
+}
+it.each(["canvas","both"] as const)("migrates checkpointed WAL input (%s) without leaving sidecars or changing legacy bytes",wal=>{
+  const f=fixture("wal-"+wal,false,wal),original=f.hashes();
+  assertWalHeader(f,wal);
+  let published:string[]|undefined;
+  for(const [mode,label,status] of [["--dry-run","dry","dry-run"],["--apply","apply","applied"],["--verify","verify","verified"],["--apply","again","already-applied"]]){
+    const result=f.run(mode!,label!,label==="verify"?["--before",f.before]:[]);
+    expect.soft(result.status,label+": "+result.stderr).toBe(0);
+    expect.soft(sidecars(f.data),label+" data root").toEqual([]);
+    expect.soft(sidecars(f.before),label+" before root").toEqual([]);
+    if(result.status===0)expect(JSON.parse(readFileSync(join(f.root,label+".json"),"utf8")).status).toBe(status);
+    if(label==="dry"){
+      expect(f.hashes()).toEqual(original);
+      expect(dbNames.map(name=>sha(join(f.before,name)))).toEqual(original);
+      expect(readdirSync(f.data).sort()).toEqual([...dbNames].sort());
+    }else{
+      assertLegacyHashes(f,original);
+      if(label==="apply")published=f.hashes();
+      else expect.soft(f.hashes()).toEqual(published);
+    }
+  }
+},15000);
+it.each(["between","after-publish"])("recovers checkpointed WAL inputs interrupted at %s without leaving sidecars",point=>{
+  const f=fixture("wal-"+point,false,"both"),original=f.hashes();
+  assertWalHeader(f,"both");
+  expect(f.run("--apply","interrupted",["--interrupt-at",point]).status).toBe(75);
+  expect(sidecars(f.data)).toEqual([]);
+  assertLegacyHashes(f,original);
+  const recovered=f.run("--apply","recovered");
+  expect.soft(recovered.status,recovered.stderr).toBe(0);
+  expect.soft(sidecars(f.data),"recovery").toEqual([]);
+  assertLegacyHashes(f,original);
+  const published=f.hashes();
+  const verified=f.run("--verify","verified",["--before",f.before]);
+  expect.soft(verified.status,verified.stderr).toBe(0);
+  expect.soft(sidecars(f.data),"verify").toEqual([]);
+  expect.soft(sidecars(f.before)).toEqual([]);
+  assertLegacyHashes(f,original);
+  const again=f.run("--apply","again");
+  expect.soft(again.status,again.stderr).toBe(0);
+  expect.soft(sidecars(f.data),"reapply").toEqual([]);
+  assertLegacyHashes(f,original);
+  expect(f.hashes()).toEqual(published);
+},15000);
+it("refuses a nonempty WAL sidecar beside the published canvas.db without changing it",()=>{
+  const f=fixture("published-sidecar"),original=f.hashes();
+  expect(f.run("--apply","first").status).toBe(0);
+  const published=f.hashes();
+  // A real, nonempty SQLite WAL made on a private copy, as a crashed writer would leave it.
+  const privateCopy=join(f.root,"wal-source.db");
+  copyFileSync(join(f.data,"canvas.db"),privateCopy);
+  const db=new DatabaseSync(privateCopy);
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE doc_updates SET created_at=created_at+1;");
+  const bytes=readFileSync(privateCopy+"-wal");
+  db.close();
+  expect(bytes.length).toBeGreaterThan(32);
+  const wal=join(f.data,"canvas.db-wal");
+  writeFileSync(wal,bytes);
+  for(const mode of ["--verify","--apply"]){
+    const result=f.run(mode,mode.slice(2));
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("canvas.db has sidecars");
+    expect(readFileSync(wal)).toEqual(bytes);
+    assertLegacyHashes(f,original);
+    expect(f.hashes()).toEqual(published);
+  }
+},15000);
+it("refuses a nonempty WAL sidecar beside a legacy backup without deleting it",()=>{
+  const f=fixture("legacy-sidecar"),original=f.hashes();
+  expect(f.run("--apply","first").status).toBe(0);
+  const record=JSON.parse(readFileSync(join(f.data,".stash-canvas-migration.json"),"utf8"));
+  // Produce an actual, nonempty SQLite WAL on a private copy, not on the retained backup.
+  const privateCopy=join(f.root,"wal-source.db");
+  copyFileSync(record.backups["canvas.db"],privateCopy);
+  const db=new DatabaseSync(privateCopy);
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE doc_updates SET created_at=created_at+1;");
+  const bytes=readFileSync(privateCopy+"-wal");
+  db.close();
+  expect(bytes.length).toBeGreaterThan(32);
+  const wal=record.backups["canvas.db"]+"-wal";
+  writeFileSync(wal,bytes);
+  const published=f.hashes();
+  for(const mode of ["--verify","--apply"]){
+    const result=f.run(mode,mode.slice(2));
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("unknown canvas migration artifacts");
+    expect(result.stderr).toContain(wal.split("/").at(-1));
+    expect(readFileSync(wal)).toEqual(bytes);
+    assertLegacyHashes(f,original);
+    expect(f.hashes()).toEqual(published);
+  }
+});
 it("stops an orphan make without writing either input",()=>{
   const f=fixture("orphan",true),original=f.hashes();
   expect(f.run("--apply","orphan").status).not.toBe(0);
@@ -116,6 +222,23 @@ it("reports already migrated after ordinary writes, without comparing publicatio
   expect(JSON.parse(again.stdout).status).toBe("already-applied");
   expect(f.hashes()).toEqual(changed);
   expect(f.run("--verify","verify").status).not.toBe(0);
+});
+it("re-applies after the published stash.db was written in WAL mode without leaving sidecars",()=>{
+  const f=fixture("published-wal"),original=f.hashes();
+  expect(f.run("--apply","first").status).toBe(0);
+  const db=new DatabaseSync(join(f.data,"stash.db"));
+  db.exec("PRAGMA journal_mode=WAL");
+  db.prepare("UPDATE canvases SET title=? WHERE id=?").run("New title","c1");
+  db.close();
+  expect(readFileSync(join(f.data,"stash.db")).subarray(18,20).toString("hex")).toBe("0202");
+  expect(sidecars(f.data)).toEqual([]);
+  const changed=f.hashes();
+  const result=f.run("--apply","again");
+  expect(result.status,result.stderr).toBe(0);
+  expect(result.stdout).toContain("already migrated");
+  expect(sidecars(f.data)).toEqual([]);
+  expect(f.hashes()).toEqual(changed);
+  assertLegacyHashes(f,original);
 });
 it("reports exact manual restore paths when interrupted recovery cannot roll forward",()=>{
   const f=fixture("restore");
