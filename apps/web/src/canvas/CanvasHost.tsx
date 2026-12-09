@@ -1011,6 +1011,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       >
         {maker.frames.length ? (
           <FrameLayer
+            canvasId={canvasId}
             frames={maker.frames}
             childrenOf={maker.children}
             selected={selSet}

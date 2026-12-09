@@ -96,8 +96,17 @@ export const SCROLL_SCRIPT_SRCS: readonly string[] = SCRIPTS.map((f) => `${SCROL
  *   settled, and the poster stands in for a scrub video, so the page reads top to bottom.
  * - Reduced motion: a readable static page. The runtime already skips the video fetch and the transforms; this also
  *   shows every text at full opacity and lets pinned acts collapse to their stage, so nothing waits on scroll.
+ * - Link and form-control colour: the runtime stylesheet is unlayered, so its `:where(a) { color: inherit }` and
+ *   `button, … { font: inherit; color: inherit }` beat Tailwind's layered utilities (a `text-*` button label took the
+ *   section's colour). These unlayered rules have the same specificity and come later (styles.css is linked after the
+ *   runtime), so they win and roll the property back to the layers: the utility when there is one, else preflight's
+ *   inherit. Nothing else changes, so the runtime's engine rules (reveal, sticky stage) still beat utilities.
  */
 export const SCROLL_FALLBACK_CSS = `
+/* stash scroll: let utilities colour links and form controls over the runtime's resets */
+:where(a) { color: revert-layer; }
+button, input, select, textarea { font: revert-layer; color: revert-layer; }
+
 /* stash scroll fallbacks */
 @media (scripting: none) {
   [data-sc-cue], [data-sc-in], [data-sc-stagger] > *, [data-sc-kinetic] { opacity: 1 !important; transform: none !important; }

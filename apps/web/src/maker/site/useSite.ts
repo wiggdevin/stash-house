@@ -16,9 +16,21 @@ export type SiteAction =
 
 export const siteKey = (makeId: string) => ["site", makeId] as const;
 
+/**
+ * The one site-state query, shared by the panel and the canvas frame. Observers with equal options on one key share
+ * a single poll (each fetch re-arms every observer's timer), so a frame adds no request while the panel is open.
+ */
+export const siteQuery = (makeId: string) => ({
+  queryKey: siteKey(makeId),
+  queryFn: () => siteApi.state(makeId),
+  staleTime: 5_000,
+  refetchInterval: 10_000,
+  retry: (n: number, e: Error) => !(e instanceof SiteApiError && e.status < 500) && n < 2,
+});
+
 export function useSite(makeId: string) {
   const qc = useQueryClient();
-  const query = useQuery({ queryKey: siteKey(makeId), queryFn: () => siteApi.state(makeId), staleTime: 5_000, refetchInterval: 10_000, retry: (n, e) => !(e instanceof SiteApiError && e.status < 500) && n < 2 });
+  const query = useQuery(siteQuery(makeId));
   const [error, setError] = useState<string | null>(null);
   const [lastExport, setLastExport] = useState<SiteExportResponse | null>(null);
 

@@ -12,6 +12,7 @@ import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type Poin
 import { coarseHit, Handles } from "@/canvas/Handles";
 import type { Handle as ResizeHandle } from "@/canvas/resize";
 import { frameDecor } from "./frame-decor";
+import { FrameSiteBuild } from "./FrameSiteBuild";
 import type { Guide } from "./snap";
 
 export const NODE_LABEL: Record<NativeNode["type"], string> = {
@@ -22,6 +23,8 @@ export const NODE_LABEL: Record<NativeNode["type"], string> = {
 };
 
 export interface FrameLayerProps {
+  /** The canvas these frames belong to: a site build is drawn only in its make's own canvas and frame. */
+  canvasId?: string;
   frames: FrameNode[];
   childrenOf: Map<string, NativeNode[]>;
   selected: ReadonlySet<string>;
@@ -54,6 +57,7 @@ export function FrameLayer(p: FrameLayerProps) {
         <FrameView
           key={f.id}
           frame={f}
+          canvasId={p.canvasId}
           kids={p.childrenOf.get(f.id) ?? EMPTY}
           selected={p.selected}
           zoom={p.zoom}
@@ -77,6 +81,7 @@ type FrameViewProps = Omit<FrameLayerProps, "frames" | "childrenOf" | "view" | "
 
 const FrameView = memo(function FrameView({
   frame: f,
+  canvasId,
   kids,
   selected,
   zoom,
@@ -95,6 +100,16 @@ const FrameView = memo(function FrameView({
   const label = `${f.name} · ${Math.round(f.width)} × ${Math.round(f.height)}`;
   const px = 1 / zoom;
   const decor = frameDecor(f);
+  const hint =
+    !kids.length && frameSelected ? (
+      <p
+        data-testid={`maker-frame-empty-${f.id}`}
+        className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-muted-foreground"
+        style={{ fontSize: 13 * px }}
+      >
+        Drop library items here, or add text and shapes from the toolbar.
+      </p>
+    ) : null;
   return (
     <div
       data-testid={`maker-frame-${f.id}`}
@@ -156,15 +171,11 @@ const FrameView = memo(function FrameView({
             <NativeView key={n.id} frame={f} node={n} onNodeDown={onNodeDown} onEditText={onEditText} />
           ),
         )}
-        {!kids.length && frameSelected ? (
-          <p
-            data-testid={`maker-frame-empty-${f.id}`}
-            className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-muted-foreground"
-            style={{ fontSize: 13 * px }}
-          >
-            Drop library items here, or add text and shapes from the toolbar.
-          </p>
-        ) : null}
+        {f.makeType === "site" && f.makeId && f.visible !== false ? (
+          <FrameSiteBuild frame={f} makeId={f.makeId} canvasId={canvasId} source={kids.length > 0} px={px} fallback={hint} />
+        ) : (
+          hint
+        )}
       </div>
       {/* Unclipped overlay: outlines, handles, guides and the drop highlight. */}
       <div className="pointer-events-none absolute inset-0" aria-hidden={!frameSelected && !childSelected}>
