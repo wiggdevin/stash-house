@@ -1,0 +1,34 @@
+{
+  "name": "@stash/maker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./color": "./src/color.ts",
+    "./export": "./src/export/index.ts",
+    "./brand": "./src/brand/index.ts",
+    "./ad": "./src/ad/index.ts",
+    "./site": "./src/site/index.ts",
+    "./clip": "./src/clip/index.ts",
+    "./recipe": "./src/recipe/index.ts",
+    "./motion": "./src/motion/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@stash/schema": "workspace:*",
+    "@tailwindcss/node": "4.3.5",
+    "parse5": "8.1.1",
+    "playwright-core": "1.65.1",
+    "tailwindcss": "4.3.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

@@ -1,0 +1,14 @@
+# gitleaks config for `pnpm check` (tools/check.sh). Keeps the built-in rules; allowlists known false positives.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known false positives (checked 2026-12-08)"
+paths = [
+  # Chrome extension "key": the extension's public RSA key (pins the extension id), not a secret.
+  '''apps/extension/manifest\.json$''',
+  # QA evidence: "tokenId" values are credential row ids (cr_<uuid>), not tokens.
+  '''docs/qa/design-companion/ext-real-chrome/evidence/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)__pycache__/''',
+]

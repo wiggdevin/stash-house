@@ -1,0 +1,1060 @@
+// The single mutation path for a Stash canvas doc. The web UI, the sync server and agents all call these functions.
+// Mechanics ported from morphic-studio-clone/packages/doc/src/ops.ts (tx, put, patch, get, values, touch,
+// nextOrderIndex, moveBy, setBounds, setVisible, setLocked, remove, setParent, duplicate, reorder, placement search,
+// undo, clipboard). Dropped: generation lifecycle, layers/objects/tracks/clips, screenplay, f32 rounding.
+// Added: the `item` node (CANVAS-MODEL.md 4.1) and its ops: placeItem, setView, setDisplay, explode, detach.
+import * as Y from "yjs";
+import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
+import {
+  CANVAS_SPEC,
+  CanvasItemNodeSchema,
+  FRAME_EDGE_MAX,
+  VIEW_KEY_PATTERN,
+  FRAME_CHILDREN_MAX,
+  GenPanelStateSchema,
+  LIVE_PANEL_NODE_TYPE,
+  LivePanelNodeSchema,
+  WORLD_LIMIT,
+  cardSize,
+  type CanvasItemNode,
+  type GenPanelState,
+  type ItemKind,
+  type LivePanelNode,
+} from "@stash/schema";
+import { uuidv7 } from "./ids.ts";
+import { BEHAVIOUR, type ItemNode, type Section } from "./schema.ts";
+
+/** Loose origin type kept for the ported document/scene helpers. Canvas ops take OpOrigin. */
+export type Origin = string | object | null;
+
+/** Transaction origins. Humans: `local-user`. Server peer: `server`. Agents: `agent:<name>`. */
+export type OpOrigin = "local-user" | "server" | `agent:${string}`;
+/** Origin for edits made by this client's own user; undo tracks only this. */
+export const LOCAL = "local-user" as const;
+export const SERVER = "server" as const;
+export const agentOrigin = (name: string): OpOrigin => {
+  const o = `agent:${name}` as OpOrigin;
+  assertOrigin(o);
+  return o;
+};
+
+const AGENT_RE = /^agent:[A-Za-z0-9._-]{1,64}$/;
+export function isOpOrigin(o: unknown): o is OpOrigin {
+  return o === LOCAL || o === SERVER || (typeof o === "string" && AGENT_RE.test(o));
+}
+export function assertOrigin(o: unknown): asserts o is OpOrigin {
+  if (!isOpOrigin(o)) throw new Error(`invalid origin ${JSON.stringify(o)}: use "local-user", "server" or "agent:<name>"`);
+}
+
+type Entity = Record<string, unknown> & { id: string };
+type Json = Record<string, any>;
+type MapName = "artboards" | "sections";
+
+export const root = (doc: Y.Doc, name: MapName | "meta") => doc.getMap<any>(name);
+
+function put(doc: Y.Doc, name: MapName, e: Entity): void {
+  const m = new Y.Map<unknown>();
+  for (const [k, v] of Object.entries(e)) if (v !== undefined) m.set(k, v);
+  root(doc, name).set(e.id, m);
+}
+export function get<T = Entity>(doc: Y.Doc, name: MapName, id: string): T | undefined {
+  const m = root(doc, name).get(id) as Y.Map<unknown> | undefined;
+  return m ? (m.toJSON() as T) : undefined;
+}
+function patch(doc: Y.Doc, name: MapName, id: string, fields: Record<string, unknown>): void {
+  const m = root(doc, name).get(id) as Y.Map<unknown> | undefined;
+  if (!m) throw new Error(`${name}/${id} not found`);
+  for (const [k, v] of Object.entries(fields)) {
+    if (v === undefined) {
+      if (m.has(k)) m.delete(k);
+    } else if (m.get(k) !== v) m.set(k, v);
+  }
+}
+/** Every write goes through here: one doc.transact per op, with a checked origin. */
+const tx = <T>(doc: Y.Doc, origin: OpOrigin, fn: () => T): T => {
+  assertOrigin(origin);
+  let out!: T;
+  doc.transact(() => {
+    out = fn();
+  }, origin);
+  return out;
+};
+/**
+ * Low-level helpers for agent-ops.ts in this package (phase 3). Not part of the CanvasOps API: callers outside
+ * packages/doc must use the named ops. `patch` sets flat keys on one entity (undefined deletes the key).
+ * @internal
+ */
+export const docInternals = {
+  tx: <T>(doc: Y.Doc, origin: OpOrigin, fn: () => T): T => tx(doc, origin, fn),
+  patch: (doc: Y.Doc, name: MapName, id: string, fields: Record<string, unknown>) => patch(doc, name, id, fields),
+  get: <T = Entity>(doc: Y.Doc, name: MapName, id: string) => get<T>(doc, name, id),
+  /** Maker layer (maker-ops.ts): insert a whole entity, list a map, stamp lastModified. */
+  put: (doc: Y.Doc, name: MapName, e: Entity) => put(doc, name, e),
+  values: <T = Entity>(doc: Y.Doc, name: MapName) => values<T>(doc, name),
+  touch: (doc: Y.Doc) => touch(doc),
+};
+
+function values<T = Entity>(doc: Y.Doc, name: MapName): T[] {
+  return [...root(doc, name).values()].map((m: Y.Map<unknown>) => m.toJSON() as T);
+}
+const touch = (doc: Y.Doc) => {
+  const now = Date.now();
+  root(doc, "meta").set("lastModifiedAt", now);
+  root(doc, "meta").set("lastModified", new Date(now).toISOString());
+};
+const byOrder = (x: { orderIndex: string; id: string }, y: { orderIndex: string; id: string }) =>
+  x.orderIndex < y.orderIndex ? -1 : x.orderIndex > y.orderIndex ? 1 : x.id < y.id ? -1 : 1;
+
+/** Next top-level orderIndex; artboards and sections share one sequence. */
+export function nextOrderIndex(doc: Y.Doc): string {
+  const keys = [...values<Entity>(doc, "artboards"), ...values<Entity>(doc, "sections")]
+    .map((e) => e.orderIndex as string)
+    .filter(Boolean)
+    .sort();
+  return generateKeyBetween(keys.at(-1) ?? null, null);
+}
+
+export const SCHEMA_VERSION = 1;
+export function initDoc(doc: Y.Doc, origin: OpOrigin = SERVER): void {
+  tx(doc, origin, () => {
+    const meta = root(doc, "meta");
+    if (meta.get("schemaVersion")) return;
+    const now = Date.now();
+    meta.set("schemaVersion", SCHEMA_VERSION);
+    meta.set("createdAt", new Date(now).toISOString());
+    meta.set("lastModified", new Date(now).toISOString());
+    meta.set("lastModifiedAt", now);
+  });
+}
+
+const nodeMap = (doc: Y.Doc, id: string): MapName => (root(doc, "sections").has(id) ? "sections" : "artboards");
+const finite = (v: number, what: string) => {
+  if (!Number.isFinite(v)) throw new Error(`${what} must be a finite number`);
+  // Coordinates past WORLD_LIMIT break the canvas math and are refused by the sync server (audit 2026-12-08).
+  if (Math.abs(v) > WORLD_LIMIT) throw new Error(`${what} must be within ±${WORLD_LIMIT}`);
+  return v;
+};
+const clampWorld = (v: number) => Math.min(WORLD_LIMIT, Math.max(-WORLD_LIMIT, v));
+
+/** Keys that tie a node to the agent that made it or to a running job; a copy is a new, user-owned node. */
+const AGENT_KEYS = ["createdBy", "genJobId", "genStatus", "genError"] as const;
+function withoutAgentKeys<T extends Record<string, unknown>>(n: T): T {
+  for (const k of AGENT_KEYS) delete n[k];
+  return n;
+}
+
+// ---------- item nodes ----------
+
+export interface PlaceItemInput {
+  itemId: string;
+  itemKind: ItemKind;
+  part?: string | null;
+  /** Node centre in world units. */
+  x: number;
+  y: number;
+  /** Node size in world units; defaults to the card size of cache.width x cache.height. */
+  width?: number;
+  height?: number;
+  display?: "card" | "sheet";
+  /** Parent frame/artboard id; null = canvas root. */
+  parentId?: string | null;
+  /** Optional additions (not in the first contract): node name, draw-before-load cache, part names for explode. */
+  name?: string;
+  cache?: Partial<CanvasItemNode["cache"]>;
+  parts?: string[];
+}
+
+const PART_RE = /^[A-Za-z][A-Za-z0-9-]*(\[\d+\])?$/;
+const cleanParts = (parts: unknown): string[] =>
+  Array.isArray(parts) ? [...new Set(parts.filter((p): p is string => typeof p === "string" && PART_RE.test(p)))] : [];
+
+/** Place a library item on the canvas as an `item` node. Returns the node id. */
+export function placeItem(doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin): string {
+  if (!input.itemId) throw new Error("placeItem: itemId is required");
+  const spec = CANVAS_SPEC[input.itemKind];
+  if (!spec) throw new Error(`placeItem: unknown item kind ${JSON.stringify(input.itemKind)}`);
+  if (input.part != null && !PART_RE.test(input.part)) throw new Error(`placeItem: bad part ${JSON.stringify(input.part)}`);
+  const media = { width: input.cache?.width ?? null, height: input.cache?.height ?? null };
+  const card = cardSize(media.width, media.height);
+  const width = finite(input.width ?? card.cardWidth, "width");
+  const height = finite(input.height ?? card.cardHeight, "height");
+  return tx(doc, origin, () => {
+    if (input.parentId && !root(doc, "sections").has(input.parentId) && !root(doc, "artboards").has(input.parentId)) {
+      throw new Error(`placeItem: parent ${input.parentId} not found`);
+    }
+    if (input.parentId && isMakerParent(doc, input.parentId)) throw new Error("placeItem: an item cannot go inside a frame; add a layer instead");
+    const title = input.cache?.title ?? input.name ?? input.itemId;
+    const node: ItemNode = {
+      id: uuidv7(),
+      type: "item",
+      name: input.name ?? title,
+      orderIndex: nextOrderIndex(doc),
+      parentId: input.parentId ?? null,
+      left: finite(input.x, "x"),
+      top: finite(input.y, "y"),
+      width: Math.max(BEHAVIOUR.minNodeEdge, width),
+      height: Math.max(BEHAVIOUR.minNodeEdge, height),
+      scaleX: 1,
+      scaleY: 1,
+      angle: 0,
+      visible: true,
+      locked: false,
+      itemId: input.itemId,
+      itemKind: input.itemKind,
+      part: input.part ?? null,
+      display: input.display ?? spec.defaultDisplay,
+      cache: {
+        title,
+        cover: input.cache?.cover ?? null,
+        width: input.cache?.width && input.cache.width > 0 ? input.cache.width : width,
+        height: input.cache?.height && input.cache.height > 0 ? input.cache.height : height,
+        ...(input.cache?.colors ? { colors: [...input.cache.colors] } : {}),
+      },
+      subdocGuid: null,
+      embedded: null,
+      detachedFrom: null,
+      parts: cleanParts(input.parts),
+    };
+    CanvasItemNodeSchema.parse(node);
+    put(doc, "artboards", node as unknown as Entity);
+    touch(doc);
+    return node.id;
+  });
+}
+
+function itemNode(doc: Y.Doc, id: string): ItemNode {
+  const n = get<ItemNode>(doc, "artboards", id);
+  if (!n || n.type !== "item") throw new Error(`item node ${id} not found`);
+  return n;
+}
+
+/** Attached (not detached) part nodes of an item node. */
+export function partsOf(doc: Y.Doc, id: string): ItemNode[] {
+  return values<ItemNode>(doc, "artboards")
+    .filter((n) => n.type === "item" && n.parentId === id && n.part != null && !n.detachedFrom)
+    .sort(byOrder);
+}
+
+/** Space between a frame and its duplicate, world units. */
+export const FRAME_DUPLICATE_GAP = 80;
+/** Native maker nodes (text, layer, shape, swatch) belong to a frame and go wherever it goes. */
+const NATIVE = new Set(["text", "layer", "shape", "swatch"]);
+const isNative = (n: Record<string, unknown> | undefined) => !!n && NATIVE.has(n.type as string);
+/** True when `id` is a frame (an `artboards` entry of type "frame"). */
+function isMakerParent(doc: Y.Doc, id: string): boolean {
+  return (root(doc, "artboards").get(id) as Y.Map<unknown> | undefined)?.get("type") === "frame";
+}
+/** Native children of a frame, back to front. */
+export function frameChildIds(doc: Y.Doc, frameId: string): string[] {
+  return values<Entity>(doc, "artboards")
+    .filter((n) => n.parentId === frameId && isNative(n))
+    .sort(byOrder as (a: Entity, b: Entity) => number)
+    .map((n) => n.id);
+}
+
+/** Children that move and delete with a node: section members, or an item's attached parts. */
+function childrenOf(doc: Y.Doc, id: string): string[] {
+  return values<Entity>(doc, "artboards")
+    .filter((n) => n.parentId === id && !(n.type === "item" && n.detachedFrom))
+    .map((n) => n.id);
+}
+
+/** Validate a flat view patch against CANVAS_SPEC[kind].viewKeys. Throws on any unknown key or non-JSON value. */
+export function validateView(kind: ItemKind, view: Record<string, unknown>): void {
+  const allowed = CANVAS_SPEC[kind]?.viewKeys ?? [];
+  const keys = Object.keys(view);
+  if (!keys.length) throw new Error("setView: empty view patch");
+  for (const k of keys) {
+    if (!VIEW_KEY_PATTERN.test(k)) throw new Error(`setView: ${k} is not a view key (view<Name>)`);
+    if (!allowed.includes(k)) throw new Error(`setView: ${k} is not allowed for ${kind} (allowed: ${allowed.join(", ") || "none"})`);
+    const v = view[k];
+    if (v === undefined) continue; // removes the key
+    if (typeof v === "function" || typeof v === "symbol" || typeof v === "bigint") throw new Error(`setView: ${k} is not JSON`);
+    if (typeof v === "number" && !Number.isFinite(v)) throw new Error(`setView: ${k} must be finite`);
+    if (v !== null && typeof v === "object") {
+      try {
+        JSON.stringify(v);
+      } catch {
+        throw new Error(`setView: ${k} is not JSON`);
+      }
+    }
+  }
+}
+
+/** Patch flat view* keys of one item node. `undefined` removes a key. */
+export function setView(doc: Y.Doc, id: string, view: Record<`view${string}`, unknown>, origin: OpOrigin): void {
+  assertOrigin(origin);
+  const n = itemNode(doc, id);
+  validateView(n.itemKind, view);
+  tx(doc, origin, () => {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(view)) clean[k] = v !== null && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v;
+    patch(doc, "artboards", id, clean);
+    touch(doc);
+  });
+}
+
+/** Smallest sheet width in world units: a sheet shows the item's own layout. */
+export const SHEET_MIN_WIDTH = 480;
+
+/** Card or sheet. A sheet grows the node (keeping aspect) to at least SHEET_MIN_WIDTH; a card returns to card size. */
+export function setDisplay(doc: Y.Doc, id: string, display: "card" | "sheet", origin: OpOrigin): void {
+  if (display !== "card" && display !== "sheet") throw new Error(`setDisplay: bad display ${JSON.stringify(display)}`);
+  assertOrigin(origin);
+  const n = itemNode(doc, id);
+  tx(doc, origin, () => {
+    if (n.display === display) return;
+    let { width, height } = n;
+    if (display === "sheet" && width < SHEET_MIN_WIDTH) {
+      const s = SHEET_MIN_WIDTH / width;
+      width = SHEET_MIN_WIDTH;
+      height = Math.round(height * s);
+    } else if (display === "card") {
+      const c = cardSize(n.cache.width, n.cache.height);
+      width = c.cardWidth;
+      height = c.cardHeight;
+    }
+    patch(doc, "artboards", id, { display, width, height });
+    touch(doc);
+  });
+}
+
+/** Replace the stored part names of an item node (the host refreshes them when it loads the item). */
+export function setItemParts(doc: Y.Doc, id: string, parts: string[], origin: OpOrigin): void {
+  assertOrigin(origin);
+  itemNode(doc, id);
+  const clean = cleanParts(parts);
+  tx(doc, origin, () => {
+    const m = root(doc, "artboards").get(id) as Y.Map<unknown>;
+    const cur = m.get("parts");
+    if (JSON.stringify(cur ?? []) === JSON.stringify(clean)) return;
+    m.set("parts", clean);
+    touch(doc);
+  });
+}
+
+/** World size of one exploded part node. */
+/** Width / height of each image part ("assets[2]": 1.5), known to the caller from the loaded item. */
+export type PartRatios = Readonly<Record<string, number>>;
+
+/** Long side of an image part sized to its own ratio (review WARN 11: no square letterboxing). */
+const ASSET_SIDE = 240;
+
+export function partSize(part: string, ratio?: number): { width: number; height: number } {
+  const base = part.replace(/\[\d+\]$/, "");
+  if (base === "assets" && ratio && Number.isFinite(ratio) && ratio > 0) {
+    const r = Math.min(4, Math.max(0.25, ratio));
+    return r >= 1 ? { width: ASSET_SIDE, height: Math.round(ASSET_SIDE / r) } : { width: Math.round(ASSET_SIDE * r), height: ASSET_SIDE };
+  }
+  switch (base) {
+    case "palette":
+    case "swatches":
+      return { width: 320, height: 120 };
+    case "prompt":
+    case "text":
+    case "body":
+      return { width: 320, height: 200 };
+    case "typefaces":
+      return { width: 240, height: 160 };
+    default:
+      return { width: 200, height: 200 };
+  }
+}
+
+const partLabel = (part: string) => part.replace(/\[(\d+)\]$/, (_, i: string) => ` ${Number(i) + 1}`);
+
+/**
+ * Explode a design kit, brand guideline or site template into one item node per part, laid out in a grid to the
+ * right of the source. Parts keep the same itemId (references, never copies), get `part` set, `parentId` = source
+ * node and `detachedFrom: null`. Exploding twice returns the existing part ids. With `ratios`, image parts take their
+ * own aspect ratio instead of a 200px square.
+ */
+export function explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: PartRatios): string[] {
+  assertOrigin(origin);
+  const n = itemNode(doc, id);
+  if (n.part != null) throw new Error(`explode: ${id} is already a part (${n.part})`);
+  if (!CANVAS_SPEC[n.itemKind].explodable) throw new Error(`explode: ${n.itemKind} is not explodable`);
+  const parts = cleanParts(n.parts);
+  if (!parts.length) throw new Error(`explode: item ${n.itemId} has no parts on this node (load the item first)`);
+  return tx(doc, origin, () => {
+    const existing = partsOf(doc, id);
+    if (existing.length) return existing.map((p) => p.id);
+    const gap = BEHAVIOUR.explodeGap;
+    const cols = Math.ceil(Math.sqrt(parts.length));
+    const sizes = parts.map((part) => partSize(part, ratios?.[part]));
+    const cellW = Math.max(...sizes.map((s) => s.width));
+    const cellH = Math.max(...sizes.map((s) => s.height));
+    const x0 = n.left + (n.width * n.scaleX) / 2 + gap * 2;
+    const y0 = n.top - (n.height * n.scaleY) / 2;
+    const out: string[] = [];
+    parts.forEach((part, i) => {
+      const s = sizes[i]!;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const child: ItemNode = {
+        id: uuidv7(),
+        type: "item",
+        name: `${n.name} · ${partLabel(part)}`,
+        orderIndex: nextOrderIndex(doc),
+        parentId: id,
+        left: x0 + col * (cellW + gap) + s.width / 2,
+        top: y0 + row * (cellH + gap) + s.height / 2,
+        width: s.width,
+        height: s.height,
+        scaleX: 1,
+        scaleY: 1,
+        angle: 0,
+        visible: true,
+        locked: false,
+        itemId: n.itemId,
+        itemKind: n.itemKind,
+        part,
+        display: "card",
+        cache: { title: `${n.cache.title} · ${partLabel(part)}`, cover: null, width: s.width, height: s.height, ...(n.cache.colors ? { colors: [...n.cache.colors] } : {}) },
+        subdocGuid: null,
+        embedded: null,
+        detachedFrom: null,
+        // Parts an agent makes are its own, so remove_nodes can tidy them (audit 2026-12-08).
+        ...(origin.startsWith("agent:") ? { createdBy: origin } : {}),
+      };
+      CanvasItemNodeSchema.parse(child);
+      put(doc, "artboards", child as unknown as Entity);
+      out.push(child.id);
+    });
+    touch(doc);
+    return out;
+  });
+}
+
+/** Base name of a part ("typefaces[2]" -> "typefaces"). */
+export const partBase = (part: string) => part.replace(/\[\d+\]$/, "");
+
+/**
+ * Detach an exploded part from its source node: sets `detachedFrom` to the source node id and clears `parentId`, so
+ * the part moves and lives on its own. `embedded` optionally carries the canvas-owned copy (palette swatches, prompt
+ * text). Only parts listed in CANVAS_SPEC[kind].detachable can be detached.
+ */
+export function detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Record<string, unknown> | null): void {
+  assertOrigin(origin);
+  const n = itemNode(doc, id);
+  if (n.part == null) throw new Error(`detach: ${id} is not a part node`);
+  if (n.detachedFrom) throw new Error(`detach: ${id} is already detached from ${n.detachedFrom}`);
+  const allowed = CANVAS_SPEC[n.itemKind].detachable;
+  if (!allowed.includes(partBase(n.part))) {
+    throw new Error(`detach: part ${n.part} of ${n.itemKind} is not detachable (allowed: ${allowed.join(", ") || "none"})`);
+  }
+  const parent = n.parentId ? get<ItemNode>(doc, "artboards", n.parentId) : undefined;
+  if (!parent || parent.type !== "item") throw new Error(`detach: ${id} has no source item node`);
+  const copy = embedded == null ? null : (JSON.parse(JSON.stringify(embedded)) as Record<string, unknown>);
+  tx(doc, origin, () => {
+    patch(doc, "artboards", id, { detachedFrom: parent.id, parentId: null, embedded: copy });
+    touch(doc);
+  });
+}
+
+/** Every item node, back to front. Each parses with CanvasItemNodeSchema. */
+export function listItemNodes(doc: Y.Doc): CanvasItemNode[] {
+  return values<ItemNode>(doc, "artboards")
+    .filter((n) => n.type === "item")
+    .sort(byOrder);
+}
+
+// ---------- create ----------
+
+export function createSection(
+  doc: Y.Doc,
+  o: { left: number; top: number; width?: number; height?: number; name?: string },
+  origin: OpOrigin,
+): string {
+  return tx(doc, origin, () => {
+    const s: Section = {
+      id: uuidv7(),
+      type: "section",
+      sectionType: "default",
+      name: o.name ?? "Section",
+      orderIndex: nextOrderIndex(doc),
+      parentId: null,
+      left: o.left,
+      top: o.top,
+      width: o.width ?? BEHAVIOUR.sectionSize.width,
+      height: o.height ?? BEHAVIOUR.sectionSize.height,
+      scaleX: 1,
+      scaleY: 1,
+      angle: 0,
+      visible: true,
+      locked: false,
+      autoFitEnabled: false,
+    };
+    put(doc, "sections", s as unknown as Entity);
+    touch(doc);
+    return s.id;
+  });
+}
+
+// ---------- edit ----------
+
+/**
+ * Move nodes by (dx, dy). Children (section members, attached parts) move with their parent. Locked nodes stay,
+ * except a frame's layers: they are stored in world space, so a locked layer moves with its frame to keep its place
+ * in it (audit 2026-12-09).
+ */
+export function moveBy(doc: Y.Doc, ids: string[], dx: number, dy: number, origin: OpOrigin): void {
+  finite(dx, "dx");
+  finite(dy, "dy");
+  tx(doc, origin, () => {
+    const seen = new Set<string>();
+    const visit = (id: string, inFrame = false) => {
+      if (seen.has(id)) return;
+      const name = nodeMap(doc, id);
+      const e = get<Entity>(doc, name, id);
+      if (!e || (e.locked && !(inFrame && isNative(e)))) return;
+      // A locked native layer skipped as a selected node can still move with its frame.
+      seen.add(id);
+      patch(doc, name, id, { left: clampWorld((e.left as number) + dx), top: clampWorld((e.top as number) + dy) });
+      for (const c of childrenOf(doc, id)) visit(c, e.type === "frame");
+    };
+    for (const id of ids) visit(id);
+    touch(doc);
+  });
+}
+
+export function setBounds(
+  doc: Y.Doc,
+  id: string,
+  b: Partial<{ left: number; top: number; width: number; height: number }>,
+  origin: OpOrigin,
+): void {
+  const name = nodeMap(doc, id);
+  const e = get<Entity>(doc, name, id);
+  if (e?.locked) return;
+  tx(doc, origin, () => {
+    const fields: Record<string, unknown> = Object.fromEntries(Object.entries(b).filter(([, v]) => Number.isFinite(v)));
+    if (fields.width !== undefined) fields.width = Math.min(WORLD_LIMIT, Math.max(BEHAVIOUR.minNodeEdge, fields.width as number));
+    if (fields.height !== undefined) fields.height = Math.min(WORLD_LIMIT, Math.max(BEHAVIOUR.minNodeEdge, fields.height as number));
+    if (fields.left !== undefined) fields.left = clampWorld(fields.left as number);
+    if (fields.top !== undefined) fields.top = clampWorld(fields.top as number);
+    // Maker layer: a frame edge stays within FRAME_EDGE_MAX (the sync gate refuses more), and a size set by hand
+    // is no longer its preset.
+    if (e?.type === "frame") {
+      if (fields.width !== undefined) fields.width = Math.min(FRAME_EDGE_MAX, fields.width as number);
+      if (fields.height !== undefined) fields.height = Math.min(FRAME_EDGE_MAX, fields.height as number);
+      if ((fields.width !== undefined && fields.width !== e.width) || (fields.height !== undefined && fields.height !== e.height)) fields.presetId = "custom";
+    }
+    patch(doc, name, id, fields);
+    touch(doc);
+  });
+}
+
+/** Resize keeping the node centre. Locked nodes are not resized. */
+export function resizeNode(doc: Y.Doc, id: string, width: number, height: number, origin: OpOrigin): void {
+  finite(width, "width");
+  finite(height, "height");
+  if (width <= 0 || height <= 0) throw new Error("resizeNode: width and height must be positive");
+  assertOrigin(origin);
+  const name = nodeMap(doc, id);
+  const e = get<Entity>(doc, name, id);
+  if (!e) throw new Error(`node ${id} not found`);
+  if (e.locked) return;
+  setBounds(doc, id, { width, height }, origin);
+}
+
+export function rename(doc: Y.Doc, id: string, name: string, origin: OpOrigin): void {
+  tx(doc, origin, () => {
+    patch(doc, nodeMap(doc, id), id, { name });
+    touch(doc);
+  });
+}
+
+export function setVisible(doc: Y.Doc, ids: string[], visible: boolean, origin: OpOrigin): void {
+  tx(doc, origin, () => {
+    for (const id of ids) patch(doc, nodeMap(doc, id), id, { visible });
+    touch(doc);
+  });
+}
+
+export function setLocked(doc: Y.Doc, ids: string[], locked: boolean, origin: OpOrigin): void {
+  tx(doc, origin, () => {
+    for (const id of ids) patch(doc, nodeMap(doc, id), id, { locked });
+    touch(doc);
+  });
+}
+
+/**
+ * Delete nodes. An item node takes its attached parts with it (detached parts stay). Deleting a section only clears
+ * its members' parentId, as in Morphic.
+ */
+export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
+  tx(doc, origin, () => {
+    for (const id of ids) {
+      // A locked node stays (the inspector greys out Delete for it; the keyboard and the agent must agree).
+      if (get<Json>(doc, "artboards", id)?.locked === true || get<Json>(doc, "sections", id)?.locked === true) continue;
+      if (root(doc, "sections").has(id)) {
+        root(doc, "sections").delete(id);
+        for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) patch(doc, "artboards", a.id, { parentId: null });
+        continue;
+      }
+      if (!root(doc, "artboards").has(id)) continue;
+      for (const p of partsOf(doc, id)) root(doc, "artboards").delete(p.id);
+      // A frame takes its native nodes with it (they are invalid without a frame parent).
+      if (isMakerParent(doc, id)) for (const c of frameChildIds(doc, id)) root(doc, "artboards").delete(c);
+      // A detached part keeps its provenance id even when the source node is gone.
+      root(doc, "artboards").delete(id);
+    }
+    touch(doc);
+  });
+}
+
+/** Put nodes into a section (parentId = section id) or take them out (null). Sections do not nest. */
+export function setParent(doc: Y.Doc, ids: string[], parentId: string | null, origin: OpOrigin): string[] {
+  // Maker layer: native nodes move only between frames; frames and items go into sections (or the root).
+  const toFrame = parentId !== null && isMakerParent(doc, parentId);
+  if (parentId !== null && !toFrame && !root(doc, "sections").has(parentId)) throw new Error(`parent ${parentId} is not a section or a frame`);
+  for (const id of ids) {
+    if (root(doc, "sections").has(id)) throw new Error(`${id} is a section; sections cannot have a parent`);
+    if (!root(doc, "artboards").has(id)) throw new Error(`node ${id} not found`);
+    const native = isNative(get<Entity>(doc, "artboards", id));
+    if (native !== toFrame) throw new Error(native ? `${id} is a frame layer; its parent must be a frame` : `${id} cannot go inside a frame`);
+  }
+  return tx(doc, origin, () => {
+    const changed: string[] = [];
+    for (const id of ids) {
+      const a = get<Entity>(doc, "artboards", id)!;
+      if ((a.parentId ?? null) === parentId) continue;
+      patch(doc, "artboards", id, { parentId });
+      changed.push(id);
+    }
+    if (changed.length) touch(doc);
+    return changed;
+  });
+}
+
+// ---------- copies of canvas-owned subdocs ----------
+
+/** A node that owns a text subdoc (`project:<id>:doc:<subdocGuid>`) gets a fresh guid on copy; listeners copy content. */
+export interface SubdocCopy {
+  kind: "doc";
+  from: string;
+  to: string;
+  artboardId: string;
+}
+const copyListeners = new WeakMap<Y.Doc, Set<(copies: SubdocCopy[]) => void>>();
+export function onSubdocCopy(doc: Y.Doc, fn: (copies: SubdocCopy[]) => void): () => void {
+  const set = copyListeners.get(doc) ?? new Set();
+  copyListeners.set(doc, set);
+  set.add(fn);
+  return () => set.delete(fn);
+}
+const notifyCopies = (doc: Y.Doc, copies: SubdocCopy[]) => {
+  if (copies.length) for (const fn of copyListeners.get(doc) ?? []) fn(copies);
+};
+function renewSubdocs(n: Json, copies: SubdocCopy[]): void {
+  if (typeof n.subdocGuid === "string" && n.subdocGuid) {
+    const to = uuidv7();
+    copies.push({ kind: "doc", from: n.subdocGuid, to, artboardId: n.id });
+    n.subdocGuid = to;
+  }
+}
+
+/** Duplicate: +50,+50, " (copy)", new ids. Copies of an item node stay references to the same itemId. */
+export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[] {
+  const copies: SubdocCopy[] = [];
+  const wanted = new Set(ids);
+  const out = tx(doc, origin, () => {
+    const out: string[] = [];
+    for (const id of ids) {
+      const mapName = nodeMap(doc, id);
+      const e = get<Json>(doc, mapName, id);
+      if (!e) continue;
+      // A layer whose frame is copied too comes along with the frame; copying it again would double it.
+      if (isNative(e) && typeof e.parentId === "string" && wanted.has(e.parentId)) continue;
+      // A full frame takes no more layers (the sync server refuses a frame past FRAME_CHILDREN_MAX).
+      if (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX) continue;
+      const copy: Json = {
+        ...e,
+        id: uuidv7(),
+        // Names stay inside the schema cap and positions inside the world, however many times a node is copied.
+        name: `${String(e.name).slice(0, 200 - " (copy)".length)} (copy)`,
+        orderIndex: nextOrderIndex(doc),
+        left: clampWorld(e.left + BEHAVIOUR.duplicateOffset),
+        top: clampWorld(e.top + BEHAVIOUR.duplicateOffset),
+      };
+      // A duplicated part is its own node; it is not a second attached part of the source.
+      if (copy.type === "item" && copy.part != null && copy.parentId && !copy.detachedFrom) copy.parentId = null;
+      // Maker layer: a frame copy is a new make (one make per frame) and goes beside its source, not on top of it.
+      const frameShift = copy.type === "frame" ? e.width + FRAME_DUPLICATE_GAP - BEHAVIOUR.duplicateOffset : 0;
+      if (copy.type === "frame") {
+        copy.makeId = null;
+        copy.left = e.left + e.width + FRAME_DUPLICATE_GAP;
+        copy.top = e.top;
+      }
+      withoutAgentKeys(copy);
+      renewSubdocs(copy, copies);
+      put(doc, mapName, copy as Entity);
+      out.push(copy.id as string);
+      // A duplicated frame gets copies of its native nodes, same offset, in the same stacking order.
+      if (copy.type === "frame") {
+        for (const cid of frameChildIds(doc, id)) {
+          const c = get<Json>(doc, "artboards", cid)!;
+          const cc: Json = { ...c, id: uuidv7(), parentId: copy.id, orderIndex: nextOrderIndex(doc), left: clampWorld(c.left + BEHAVIOUR.duplicateOffset + frameShift), top: c.top };
+          put(doc, "artboards", withoutAgentKeys(cc) as Entity);
+        }
+      }
+    }
+    touch(doc);
+    return out;
+  });
+  notifyCopies(doc, copies);
+  return out;
+}
+
+export function reorder(doc: Y.Doc, id: string, where: "front" | "back" | "forward" | "backward", origin: OpOrigin): void {
+  tx(doc, origin, () => {
+    const all = topLevel(doc);
+    const i = all.findIndex((n) => n.id === id);
+    if (i < 0) return;
+    const rest = all.filter((n) => n.id !== id);
+    const target =
+      where === "front" ? rest.length : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, rest.length) : Math.max(i - 1, 0);
+    const strictlyIncreasing = rest.every((n, k) => !!n.orderIndex && (k === 0 || rest[k - 1]!.orderIndex < n.orderIndex));
+    if (strictlyIncreasing) {
+      const before = rest[target - 1]?.orderIndex ?? null;
+      const after = rest[target]?.orderIndex ?? null;
+      patch(doc, nodeMap(doc, id), id, { orderIndex: generateKeyBetween(before, after) });
+    } else {
+      // Two peers can mint the same key offline. Rewrite the whole stack so every key is unique again.
+      const order = [...rest.slice(0, target), all[i]!, ...rest.slice(target)];
+      const keys = generateNKeysBetween(null, null, order.length);
+      order.forEach((n, k) => {
+        if (n.orderIndex !== keys[k]) patch(doc, nodeMap(doc, n.id), n.id, { orderIndex: keys[k] });
+      });
+    }
+    touch(doc);
+  });
+}
+
+// ---------- read ----------
+
+export type TopNode = (ItemNode | Section) & { kind: "item" | "section" };
+/** Top-level nodes sorted back to front by orderIndex. */
+export function topLevel(doc: Y.Doc): TopNode[] {
+  const arts = values<ItemNode>(doc, "artboards").map((a) => ({ ...a, kind: "item" }) as TopNode);
+  const secs = values<Section>(doc, "sections").map((s) => ({ ...s, kind: "section" }) as TopNode);
+  return [...arts, ...secs].sort(byOrder);
+}
+
+/** Whole doc as plain JSON, one key per root map. */
+export function snapshot(doc: Y.Doc): Record<string, unknown> {
+  return { meta: root(doc, "meta").toJSON(), artboards: root(doc, "artboards").toJSON(), sections: root(doc, "sections").toJSON() };
+}
+
+/** Load a plain-JSON snapshot (shape of snapshot()) into a doc. */
+export function loadSnapshot(doc: Y.Doc, snap: Record<string, any>, origin: OpOrigin = SERVER): void {
+  tx(doc, origin, () => {
+    for (const [name, entries] of Object.entries(snap)) {
+      if (name !== "meta" && name !== "artboards" && name !== "sections") continue;
+      const m = doc.getMap<any>(name);
+      for (const [k, v] of Object.entries(entries ?? {})) {
+        if (name === "meta" || v === null || typeof v !== "object") {
+          m.set(k, v);
+          continue;
+        }
+        const e = new Y.Map<unknown>();
+        for (const [f, x] of Object.entries(v as Record<string, unknown>)) e.set(f, x);
+        m.set(k, e);
+      }
+    }
+  });
+}
+
+// ---------- placement (Morphic free-space search) ----------
+
+type Box = { left: number; top: number; width: number; height: number };
+export type Direction = "right" | "left" | "bottom" | "top";
+export const PLACEMENT_GAP = 20;
+const hits = (a: Box, b: Box, g: number) =>
+  b.left < a.left + a.width + g && b.left + b.width > a.left - g && b.top < a.top + a.height + g && b.top + b.height > a.top - g;
+
+/** World bounds (top-left box) of every node and section. */
+export function obstacles(doc: Y.Doc, exclude: string[] = []): (Box & { id: string })[] {
+  const all = [...values<Json>(doc, "artboards"), ...values<Json>(doc, "sections")];
+  return all
+    .filter((n) => !exclude.includes(n.id))
+    .map((n) => {
+      const w = n.width * (n.scaleX ?? 1),
+        h = n.height * (n.scaleY ?? 1);
+      return { id: n.id as string, left: n.left - w / 2, top: n.top - h / 2, width: w, height: h };
+    });
+}
+
+/** Find a free top-left spot for a w x h box, starting at `start` and stepping past obstacles in `direction`. */
+export function findPlacement(
+  doc: Y.Doc,
+  o: { start: { x: number; y: number }; width: number; height: number; direction?: Direction; exclude?: string[]; gap?: number },
+): { x: number; y: number } {
+  const dir = o.direction ?? "bottom",
+    gap = o.gap ?? PLACEMENT_GAP;
+  const c: Box = { left: o.start.x, top: o.start.y, width: o.width, height: o.height };
+  const key = (b: Box) => (dir === "right" ? b.left : dir === "left" ? -b.left : dir === "bottom" ? b.top : -b.top);
+  let obs = obstacles(doc, o.exclude)
+    .filter((b) =>
+      dir === "right"
+        ? b.left + b.width >= c.left
+        : dir === "left"
+          ? b.left <= c.left + c.width
+          : dir === "bottom"
+            ? b.top + b.height >= c.top
+            : b.top <= c.top + c.height,
+    )
+    .sort((a, b) => key(a) - key(b));
+  for (let i = 0; i < 100; i++) {
+    const inner: Box = { left: c.left + c.width / 4, top: c.top + c.height / 4, width: c.width / 2, height: c.height / 2 };
+    const f = obs.findIndex((b) => hits(inner, b, gap));
+    if (f === -1) break;
+    const b = obs[f]!;
+    if (dir === "right") c.left = b.left + b.width + gap;
+    else if (dir === "left") c.left = b.left - c.width - gap;
+    else if (dir === "bottom") c.top = b.top + b.height + gap;
+    else c.top = b.top - c.height - gap;
+    obs = obs.slice(f + 1);
+  }
+  return { x: c.left, y: c.top };
+}
+
+/** No viewport (server, agents): start at the centre of all content, then search down. Returns a top-left. */
+export function autoPlace(doc: Y.Doc, width: number, height: number, exclude: string[] = []): { x: number; y: number } {
+  const obs = obstacles(doc, exclude);
+  if (!obs.length) return { x: -width / 2, y: -height / 2 };
+  const x0 = Math.min(...obs.map((b) => b.left)),
+    x1 = Math.max(...obs.map((b) => b.left + b.width));
+  const y0 = Math.min(...obs.map((b) => b.top)),
+    y1 = Math.max(...obs.map((b) => b.top + b.height));
+  return findPlacement(doc, { start: { x: (x0 + x1) / 2 - width / 2, y: (y0 + y1) / 2 - height / 2 }, width, height, exclude });
+}
+
+/** Node size placeItem would give this input (explicit width/height, else the card size of the cached media). */
+export function placedSize(input: Pick<PlaceItemInput, "width" | "height" | "cache">): { width: number; height: number } {
+  const card = cardSize(input.cache?.width ?? null, input.cache?.height ?? null);
+  return {
+    width: Math.max(BEHAVIOUR.minNodeEdge, input.width ?? card.cardWidth),
+    height: Math.max(BEHAVIOUR.minNodeEdge, input.height ?? card.cardHeight),
+  };
+}
+
+/** Candidate lines per axis that findFreeCentre tries before it falls back to the right-most spot. */
+const PLACEMENT_LINES = 64;
+
+/**
+ * The free centre nearest to `near` for a width x height box: its full bounds plus `gap` touch no node or section
+ * (unlike findPlacement, which tests only the middle half of the box). Candidates are `near` and every position flush
+ * against an obstacle edge on each axis; the nearest one that hits nothing wins. One always exists: past the
+ * right-most obstacle.
+ */
+export function findFreeCentre(
+  doc: Y.Doc,
+  o: { near: { x: number; y: number }; width: number; height: number; gap?: number; exclude?: string[] },
+): { x: number; y: number } {
+  const gap = o.gap ?? PLACEMENT_GAP;
+  const w = finite(o.width, "width"),
+    h = finite(o.height, "height");
+  const near = { x: finite(o.near.x, "x"), y: finite(o.near.y, "y") };
+  const obs = obstacles(doc, o.exclude);
+  const free = (cx: number, cy: number) => {
+    const box: Box = { left: cx - w / 2, top: cy - h / 2, width: w, height: h };
+    // hits() with gap g is a strict test, so boxes exactly `gap` apart count as free.
+    return !obs.some((b) => hits(box, b, gap));
+  };
+  if (free(near.x, near.y)) return near;
+  // Only the nearest lines are tried: every pair of all of them is quadratic in the obstacle count. A crowded canvas
+  // falls through to the right-most spot below, which is always free (audit #75).
+  const nearest = (v: number[], at: number) => [...new Set(v)].sort((a, b) => Math.abs(a - at) - Math.abs(b - at)).slice(0, PLACEMENT_LINES);
+  const xs = nearest([near.x, ...obs.flatMap((b) => [b.left + b.width + gap + w / 2, b.left - gap - w / 2])], near.x);
+  const ys = nearest([near.y, ...obs.flatMap((b) => [b.top + b.height + gap + h / 2, b.top - gap - h / 2])], near.y);
+  const cands: { x: number; y: number; d: number }[] = [];
+  for (const x of xs) for (const y of ys) cands.push({ x, y, d: (x - near.x) ** 2 + (y - near.y) ** 2 });
+  cands.sort((a, b) => a.d - b.d);
+  for (const c of cands) if (free(c.x, c.y)) return { x: c.x, y: c.y };
+  // Unreachable: x past the right-most obstacle is always a candidate and always free.
+  const right = Math.max(...obs.map((b) => b.left + b.width));
+  return { x: right + gap + w / 2, y: near.y };
+}
+
+/** placeItem at the free spot nearest (input.x, input.y), so the new node overlaps no existing node. */
+export function placeItemFree(doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): string {
+  const at = findFreeCentre(doc, { near: { x: input.x, y: input.y }, ...placedSize(input), gap });
+  return placeItem(doc, { ...input, x: at.x, y: at.y }, origin);
+}
+
+// ---------- undo ----------
+
+/** Undo only this origin's edits (a human never undoes an agent's or the server's edit), one step per gesture. */
+export function createUndoManager(doc: Y.Doc, origin: OpOrigin = LOCAL): Y.UndoManager {
+  assertOrigin(origin);
+  return new Y.UndoManager([root(doc, "artboards"), root(doc, "sections")], {
+    trackedOrigins: new Set([origin]),
+    captureTimeout: 500,
+  });
+}
+
+// ---------- clipboard ----------
+
+export interface Clipboard {
+  artboards: Json[];
+  sections: Json[];
+}
+
+/** Plain-JSON copy of the given nodes plus the attached parts of item nodes. */
+export function copyNodes(doc: Y.Doc, ids: string[]): Clipboard {
+  const arts = values<Json>(doc, "artboards");
+  const picked = new Set(ids);
+  for (const a of arts) if (a.parentId && picked.has(a.parentId) && a.type === "item" && !a.detachedFrom) picked.add(a.id);
+  for (const a of arts) if (a.parentId && picked.has(a.parentId) && isNative(a)) picked.add(a.id);
+  return JSON.parse(
+    JSON.stringify({ artboards: arts.filter((a) => picked.has(a.id)), sections: values<Json>(doc, "sections").filter((s) => ids.includes(s.id)) }),
+  ) as Clipboard;
+}
+
+export function clipCenter(c: Clipboard): { x: number; y: number } | null {
+  const top = [...c.artboards, ...c.sections];
+  if (!top.length) return null;
+  const w = (n: Json) => n.width * (n.scaleX ?? 1),
+    h = (n: Json) => n.height * (n.scaleY ?? 1);
+  const l = Math.min(...top.map((n) => n.left - w(n) / 2)),
+    r = Math.max(...top.map((n) => n.left + w(n) / 2));
+  const t = Math.min(...top.map((n) => n.top - h(n) / 2)),
+    b = Math.max(...top.map((n) => n.top + h(n) / 2));
+  return { x: (l + r) / 2, y: (t + b) / 2 };
+}
+
+/** Insert a clip with fresh ids, shifted by (dx, dy), on top of the stack. Returns the new node ids. */
+export function paste(doc: Y.Doc, clip: Clipboard, dx: number, dy: number, origin: OpOrigin): string[] {
+  const c: Clipboard = structuredClone(clip);
+  const copies: SubdocCopy[] = [];
+  const out = tx(doc, origin, () => {
+    const ids = new Map<string, string>();
+    const fresh = (old: string) => ids.get(old) ?? (ids.set(old, uuidv7()), ids.get(old)!);
+    for (const e of [...c.sections, ...c.artboards]) fresh(e.id);
+    const ref = (v: string | null | undefined) => (v ? (ids.get(v) ?? null) : null);
+    const out: string[] = [];
+    const top = [...c.sections.map((s) => ["sections", s] as const), ...c.artboards.map((a) => ["artboards", a] as const)].sort((x, y) =>
+      x[1].orderIndex < y[1].orderIndex ? -1 : 1,
+    );
+    for (const [name, e] of top) {
+      const n: Json = { ...e, id: fresh(e.id), left: clampWorld(e.left + dx), top: clampWorld(e.top + dy), orderIndex: nextOrderIndex(doc) };
+      if (n.parentId) n.parentId = ref(n.parentId);
+      // Maker layer: a pasted frame is a new make.
+      if (n.type === "frame") n.makeId = null;
+      // A frame layer copied without its frame has nowhere to go.
+      if (isNative(n) && !n.parentId) continue;
+      withoutAgentKeys(n);
+      renewSubdocs(n, copies);
+      put(doc, name, n as Entity);
+      out.push(n.id);
+    }
+    touch(doc);
+    return out;
+  });
+  notifyCopies(doc, copies);
+  return out;
+}
+
+// ---------- live panels (wave 2 slice 2A) ----------
+
+/** Default size of a pinned panel in world units (about the chat panel's width). */
+export const LIVE_PANEL_SIZE = { width: 360, height: 300 } as const;
+
+export interface PinLivePanelInput {
+  libraryId: string;
+  version: number;
+  source: string;
+  /** The frames the panel controls, set now and never changed (roadmap "Settled design" 4). */
+  targetIds: string[];
+  /** Node centre in world units. */
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  name?: string;
+  parentId?: string | null;
+  state?: GenPanelState;
+}
+
+/**
+ * Pin a finished generated panel on the canvas: one `live-panel` node in one transaction. Only final source is ever
+ * written (never token deltas). The node is checked with LivePanelNodeSchema first, so a pin the sync gate would refuse
+ * throws here instead. Returns the node id.
+ */
+export function pinLivePanel(doc: Y.Doc, input: PinLivePanelInput, origin: OpOrigin): string {
+  finite(input.x, "x");
+  finite(input.y, "y");
+  const parentId = input.parentId ?? null;
+  if (parentId !== null && !root(doc, "sections").has(parentId)) throw new Error(`pinLivePanel: parent ${parentId} is not a section`);
+  const node: LivePanelNode = LivePanelNodeSchema.parse({
+    id: uuidv7(),
+    type: LIVE_PANEL_NODE_TYPE,
+    name: (input.name ?? "Generated panel").slice(0, 200),
+    orderIndex: nextOrderIndex(doc),
+    parentId,
+    left: input.x,
+    top: input.y,
+    width: input.width ?? LIVE_PANEL_SIZE.width,
+    height: input.height ?? LIVE_PANEL_SIZE.height,
+    scaleX: 1,
+    scaleY: 1,
+    angle: 0,
+    visible: true,
+    locked: false,
+    libraryId: input.libraryId,
+    version: input.version,
+    source: input.source,
+    targetIds: [...new Set(input.targetIds)],
+    state: input.state ?? {},
+  });
+  return tx(doc, origin, () => {
+    put(doc, "artboards", node as unknown as Entity);
+    touch(doc);
+    return node.id;
+  });
+}
+
+/** Every live panel, back to front. Item and maker lists never include them. */
+export function listLivePanels(doc: Y.Doc): LivePanelNode[] {
+  return values<LivePanelNode & Entity>(doc, "artboards")
+    .filter((n) => n.type === LIVE_PANEL_NODE_TYPE)
+    .sort(byOrder) as LivePanelNode[];
+}
+
+export function getLivePanel(doc: Y.Doc, id: string): LivePanelNode | null {
+  const n = get<Json>(doc, "artboards", id);
+  return n?.type === LIVE_PANEL_NODE_TYPE ? (n as LivePanelNode) : null;
+}
+
+/**
+ * Change a pinned panel's shared state: `patch` keys are set (undefined deletes one). The whole map is checked with
+ * GenPanelStateSchema and written as one value, so two peers that change state at once end with one of the two maps.
+ * A locked panel keeps its state. Returns false when nothing changed.
+ */
+export function setLivePanelState(doc: Y.Doc, id: string, patchState: Record<string, GenPanelState[string] | undefined>, origin: OpOrigin): boolean {
+  const n = getLivePanel(doc, id);
+  if (!n) throw new Error(`live panel ${id} not found`);
+  if (n.locked) return false;
+  const next: Record<string, unknown> = { ...n.state };
+  for (const [k, v] of Object.entries(patchState)) {
+    if (v === undefined) delete next[k];
+    else next[k] = v;
+  }
+  const state = GenPanelStateSchema.parse(next);
+  if (JSON.stringify(state) === JSON.stringify(n.state)) return false;
+  tx(doc, origin, () => {
+    patch(doc, "artboards", id, { state });
+    touch(doc);
+  });
+  return true;
+}
+
+/** A panel's targets split into the ones still on the canvas and the ones deleted since the pin. */
+export function livePanelTargets(doc: Y.Doc, id: string): { live: string[]; missing: string[] } {
+  const n = getLivePanel(doc, id);
+  if (!n) return { live: [], missing: [] };
+  const art = root(doc, "artboards");
+  return { live: n.targetIds.filter((t) => art.has(t)), missing: n.targetIds.filter((t) => !art.has(t)) };
+}

@@ -1,0 +1,323 @@
+{
+ "_note": "Recorded 2026-12-08: initialize serverInfo and the search tool schema from tools/list (51 tools in all; only search is used).",
+ "serverInfo": {
+  "name": "21st",
+  "version": "0.1.1"
+ },
+ "protocolVersion": "2025-03-26",
+ "toolNames": [
+  "video_list_blocks",
+  "video_search_blocks",
+  "video_create_project",
+  "video_get_doc",
+  "video_apply_ops",
+  "video_propose_variants",
+  "video_upload_asset",
+  "video_finalize_asset",
+  "video_snapshot",
+  "video_export",
+  "video_export_status",
+  "search",
+  "search_picker",
+  "get_inspiration",
+  "record_inspiration_feedback",
+  "search_logo",
+  "get_component",
+  "get_theme",
+  "list_bookmarks",
+  "bookmark",
+  "list_bookmark_lists",
+  "get_bookmark_list",
+  "create_bookmark_list",
+  "add_to_list",
+  "list_teams",
+  "list_team_libraries",
+  "list_team_lists",
+  "list_team_components",
+  "get_usage",
+  "get_generation",
+  "get_generation_job",
+  "get_take",
+  "get_notes",
+  "update_note",
+  "get_changes",
+  "edit_take",
+  "send_feedback",
+  "record_take_outcome",
+  "edit_component",
+  "submit_component",
+  "withdraw_component",
+  "resubmit_component",
+  "remove_component_from_catalog",
+  "delete_component",
+  "edit_theme",
+  "delete_theme",
+  "edit_template",
+  "delete_template",
+  "get_profile",
+  "edit_profile",
+  "upload_profile_media"
+ ],
+ "search": {
+  "name": "search",
+  "title": "Search 21st (components, themes, templates)",
+  "description": "Search the 21st.dev catalog of React/shadcn components, themes and templates. Use this when designing or building UI and you need references or installable code: landing page sections (hero, pricing, features, FAQ, footer), dashboards, sidebars, tables, forms, buttons, animations. Returns metadata only, with a small thumbnail per result, and is free. A component's code comes from get_component with its `id`, a theme's CSS from get_theme; a template opens at its `url`. `author`, `mine` and `liked` return a plain recent list and ignore `query`, `sort`, `tag` and `color`; private and team components are listed by list_team_components. `runtime: 'remotion'` searches 21st Video blocks instead. For results the user should see and choose from, use `search_picker`.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "One screen, section or component in plain words, with the kind of product if known: 'fintech pricing section', 'dark violet theme', 'saas template'. One thing per search."
+    },
+    "type": {
+     "type": "string",
+     "enum": [
+      "component",
+      "theme",
+      "template",
+      "all"
+     ],
+     "description": "Which catalog to search. Default 'all'."
+    },
+    "limit": {
+     "type": "number",
+     "description": "Max results (default 8).",
+     "minimum": 1,
+     "maximum": 30
+    },
+    "images": {
+     "type": "number",
+     "description": "How many results come with a small thumbnail, in result order after the text (default 8, 0 = none).",
+     "minimum": 0,
+     "maximum": 12
+    },
+    "include_all": {
+     "type": "boolean",
+     "description": "Components only: also return results with no preview image or an open moderation flag."
+    },
+    "page": {
+     "type": "number",
+     "minimum": 1,
+     "description": "Components only: page of results, starting at 1, for 'show me more'. Keep `query`, `limit` and filters the same and raise `page`; pages never repeat a result. Send `page: 1` on the first call when you plan to page. An empty or short page is the end (about 90 matches in all). Ignores `variety`."
+    },
+    "variety": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "description": "Components only: 0 (default) always returns the top matches. Above 0, chance takes part in which of the best matches come back, so repeated searches differ; 1 is a random pick among them."
+    },
+    "similar_to": {
+     "type": "number",
+     "description": "Components only: the `id` of a result to find more like. Ignores `query`."
+    },
+    "origin": {
+     "type": "string",
+     "enum": [
+      "library",
+      "imported",
+      "individual"
+     ],
+     "description": "Components only: keep one kind of source. 'library' = a named component library, 'imported' = from another registry, 'individual' = published by its author. May return fewer than `limit`."
+    },
+    "tag": {
+     "type": "string",
+     "description": "Components and templates: keep results with this tag (name or slug), e.g. 'dark', 'minimal', 'animation', 'hero'. May return fewer than `limit`."
+    },
+    "color": {
+     "type": "string",
+     "description": "Themes only: red, orange, yellow, green, teal, blue, purple, pink or neutral. Names like 'violet' or 'gray' map to the nearest."
+    },
+    "sort": {
+     "type": "string",
+     "enum": [
+      "recommended",
+      "popular",
+      "newest",
+      "date",
+      "price"
+     ],
+     "description": "Themes: recommended|popular|newest. Templates: recommended|date|price. Components are ranked by relevance; 'popular' or 'newest' reorders the most relevant."
+    },
+    "free": {
+     "type": "boolean",
+     "description": "Templates only: true = free (price 0), false = paid. No effect elsewhere."
+    },
+    "author": {
+     "type": "string",
+     "description": "Filter to items by this username."
+    },
+    "mine": {
+     "type": "boolean",
+     "description": "Filter to the signed-in caller's own items."
+    },
+    "liked": {
+     "type": "boolean",
+     "description": "Filter to items the caller has bookmarked."
+    },
+    "runtime": {
+     "type": "string",
+     "enum": [
+      "ui",
+      "remotion"
+     ],
+     "description": "'ui' (default): components, themes, templates. 'remotion': 21st Video blocks only."
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "element",
+      "scene",
+      "background",
+      "transition",
+      "captions",
+      "overlay-fx",
+      "template"
+     ],
+     "description": "runtime 'remotion' only: the video block kind."
+    },
+    "aspect": {
+     "type": "string",
+     "enum": [
+      "16:9",
+      "9:16",
+      "1:1"
+     ],
+     "description": "runtime 'remotion' only: blocks that support this aspect ratio."
+    }
+   },
+   "required": [
+    "query"
+   ]
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "properties": {
+    "next": {
+     "description": "What to do with the results: how to get code and how to cite them.",
+     "type": "string"
+    },
+    "hint": {
+     "description": "A tip for a better query; may be absent.",
+     "type": "string"
+    },
+    "results": {
+     "description": "Matching catalog entities (empty array when nothing matched).",
+     "items": {
+      "additionalProperties": true,
+      "properties": {
+       "author": {
+        "description": "Author username, null when unknown.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "authorImage": {
+        "description": "Author avatar URL; may be absent or null.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "description": {
+        "description": "Description, null when absent.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "id": {
+        "description": "Component demo id (number), theme uuid (string), or template id (number).",
+        "type": [
+         "number",
+         "string"
+        ]
+       },
+       "installCommand": {
+        "description": "shadcn install command (components only; may be absent).",
+        "type": "string"
+       },
+       "libraryName": {
+        "description": "Library name when source is team (may be absent).",
+        "type": "string"
+       },
+       "name": {
+        "description": "Display name.",
+        "type": "string"
+       },
+       "previewUrl": {
+        "description": "Preview image URL, null when absent.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "price": {
+        "description": "Template price in USD, 0 = free (templates only; may be absent).",
+        "type": "number"
+       },
+       "source": {
+        "description": "Provenance: catalog | team | bookmark (may be absent).",
+        "type": "string"
+       },
+       "teamName": {
+        "description": "Team name when source is team (may be absent).",
+        "type": "string"
+       },
+       "aspect": {
+        "description": "21st Video blocks only: the first declared aspect (16:9 | 9:16 | 1:1), the card's native shape; absent on UI hits.",
+        "type": "string"
+       },
+       "aspects": {
+        "description": "21st Video blocks only: every aspect the block supports; absent on UI hits.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "kind": {
+        "description": "21st Video blocks only: element | scene | background | transition | captions | overlay-fx | template; null when unknown; absent on UI hits.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "runtime": {
+        "description": "\"remotion\" on 21st Video blocks (install with the /r/video/ command into a Remotion project); absent on UI hits.",
+        "type": "string"
+       },
+       "type": {
+        "description": "Entity kind: component | theme | template.",
+        "type": "string"
+       },
+       "url": {
+        "description": "Public 21st.dev page URL; may be absent.",
+        "type": "string"
+       },
+       "videoUrl": {
+        "description": "Optional hover-video URL (components); may be absent or null.",
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "annotations": {
+   "title": "Search 21st (components, themes, templates)",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "_meta": {
+   "anthropic/alwaysLoad": true
+  }
+ }
+}

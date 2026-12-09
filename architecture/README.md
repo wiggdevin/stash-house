@@ -1,0 +1,11 @@
+# Architecture SOPs
+
+Layer A of A.N.T.: how to do recurring jobs in this repo. When a fix teaches a lesson, write it into the SOP it belongs to.
+
+| SOP | Use when |
+|---|---|
+| `data-adapter.md` | stash-library-data changes shape, a new packet type appears, or an item fails to build |
+| `add-item-kind.md` | adding or changing an item kind or its payload |
+| `canvas-ops.md` | changing what the canvas doc stores or how it is written |
+| `design-tokens.md` | adding a token or a UI pattern with no Savee precedent |
+| `verification.md` | before any commit or hand-off |

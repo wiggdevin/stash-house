@@ -1,0 +1,315 @@
+"use client";
+import { unscopedPath } from "@stash/schema";
+/**
+ * Canvas agent layer (owner: Agent-B). Mounted once by CanvasHost. Holds Dock v2 (agent-ui/dock/DockShell; spec
+ * docs/research/design-companion/dock.md): one capsule centred on the canvas above the toolbar, which grows into the
+ * composer and the thread, pins as the 400px right column, and shrinks to the working capsule while a run goes on.
+ * It streams /api/agent/chat with scope {type:"canvas", canvasId} and context {surface:"canvas", selectedNodeIds,
+ * itemIds of those nodes minus the stubs left out, viewport} read at send time. The prompt bar is the dock's Make mode
+ * (Generate, and Remix when the selection holds image nodes or video nodes with a poster; placeholders excluded; the
+ * first 4 eligible nodes are the sources); both show the estimate confirm before POST /api/generate with maxCredits
+ * and the canvas target {canvasId, x, y}. Agent writes come only from the server. The one doc op here is a person's
+ * click on a result card's Place (slice 1Y): `placeItemFree` near the view centre with origin `local-user`, like the
+ * tray's Add. Hovering a card outlines the canvas nodes that show its item. The `A` key opens the dock
+ * (library/hotkeys onOpenAgentDock).
+ */
+import { getFrame, getLivePanel, LOCAL, placeItemFree } from "@stash/doc";
+import { GEN_MAX_SOURCES, type AgentContext, type CanvasItemNode, type GenEstimateRequest, type GenSource } from "@stash/schema";
+import { usePathname } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type * as Y from "yjs";
+import { fetchItem } from "@/canvas/CanvasNode";
+import { cacheFromSummary, summaryFromItem } from "@/canvas/summary";
+import { screenToWorld, type Viewport } from "@/canvas/viewport";
+import { getPicks } from "@/maker/picks";
+import { getSiteSelection } from "@/maker/site/selection-store";
+import { PanelCanvas } from "@/genui";
+import { selectedFrame } from "@/maker/MakerPanelHost";
+import { GetDirection, selectedItemIds } from "@/inspo/GetDirection";
+import { DockShell, PIN_WIDTH } from "./dock/DockShell";
+import { toolbarReserve, visibleBand } from "./dock/visibleBand";
+import type { Stub } from "./dock/Stubs";
+import { EstimateConfirm } from "./EstimateConfirm";
+import { GenerationStatus } from "./GenerationStatus";
+import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
+import type { ResultCardItem } from "./thread/ResultCard";
+import { useGeneration } from "./useGeneration";
+
+/**
+ * The frame chat panels act on: the selected frame, or the frame a selected pinned panel applies to. Pinning a panel
+ * selects it, so without the second case the chat copy of a pinned ad sheet lost its frame (review design/2y WARN 7).
+ */
+export function chatFrameId(doc: Y.Doc, selectedNodeIds: string[]): string | null {
+  const direct = selectedFrame(doc, selectedNodeIds)?.id;
+  if (direct) return direct;
+  if (selectedNodeIds.length !== 1) return null;
+  const target = getLivePanel(doc, selectedNodeIds[0]!)?.targetIds[0];
+  return target && getFrame(doc, target) ? target : null;
+}
+
+export interface CanvasAgentLayerProps {
+  canvasId: string;
+  doc: Y.Doc | null;
+  /** Selected node ids, already filtered to live nodes. */
+  selectedNodeIds: string[];
+  nodes: CanvasItemNode[];
+  viewport: Viewport;
+  /** Select these nodes and fit the view to them (CanvasHost). The done capsule's View uses it. */
+  focusNodes?: (ids: readonly string[]) => void;
+  /** Outline these nodes on the canvas until the next press anywhere in CanvasHost; [] clears. The done capsule's View uses it. */
+  highlightNodeIds?: (ids: readonly string[]) => void;
+  /** The dock pinned or unpinned (CanvasHost hides the docked Inspector while pinned: one right slot, dock.md §3 S7). */
+  onPinnedChange?: (pinned: boolean) => void;
+  /** The dock opened or closed. */
+  onOpenChange?: (open: boolean) => void;
+  /** Bump to unpin and close the dock (the Inspect toggle). */
+  closeRequest?: number;
+  /** Width of the open library tray in px (0 when closed): the Direction card sits beside it. */
+  trayWidth?: number;
+}
+
+/** A node Remix can use: an image, or a video with a poster; never a running or failed placeholder. */
+export function isRemixable(n: CanvasItemNode): boolean {
+  if (n.genStatus) return false;
+  return n.itemKind === "image" || (n.itemKind === "video" && !!n.cache.cover);
+}
+
+const SUGGESTIONS = ["What is on this canvas?", "Find three references like the selection and place them", "Arrange the selection in a row"];
+
+/**
+ * The screen centre of the largest canvas area the open dock panel leaves free (above it, left of it or right of it).
+ * The plain centre when the dock is closed. `w` already excludes a pinned column.
+ */
+export function clearOfDock(w: number, h: number, panel: Pick<DOMRect, "top" | "left" | "right" | "width" | "height"> | null): { x: number; y: number } {
+  const centre = { x: w / 2, y: h / 2 };
+  if (!panel || panel.width <= 0 || panel.height <= 0) return centre;
+  const covers = panel.left < centre.x && panel.right > centre.x && panel.top < centre.y;
+  if (!covers) return centre;
+  const regions = [
+    { x: 0, y: 0, w, h: panel.top },
+    { x: 0, y: 0, w: panel.left, h },
+    { x: panel.right, y: 0, w: w - panel.right, h },
+  ].filter((r) => r.w > 0 && r.h > 0);
+  const best = regions.reduce<(typeof regions)[number] | null>((a, r) => (!a || r.w * r.h > a.w * a.h ? r : a), null);
+  return best ? { x: best.x + best.w / 2, y: best.y + best.h / 2 } : centre;
+}
+
+export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0 }: CanvasAgentLayerProps) {
+  const [pinned, setPinnedState] = useState(false);
+  // getContext is memoised on canvasId only; it reads the pin state through this ref (slice 2G request b).
+  const pinnedRef = useRef(pinned);
+  pinnedRef.current = pinned;
+  const setPinned = useCallback(
+    (p: boolean) => {
+      setPinnedState(p);
+      onPinnedChange?.(p);
+    },
+    [onPinnedChange],
+  );
+  const [prompt, setPrompt] = useState("");
+  const layerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const gen = useGeneration();
+  const scope = useMemo(() => ({ type: "canvas" as const, canvasId }), [canvasId]);
+
+  const selectedNodes = useMemo(() => {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    return selectedNodeIds.map((id) => byId.get(id)).filter((n): n is CanvasItemNode => !!n);
+  }, [nodes, selectedNodeIds]);
+  // The items the agent will use: the selected ones, else every finished item on the canvas (same rule as the server).
+  const inspiration = useMemo(() => {
+    const finished = (n: CanvasItemNode) => !n.genStatus || n.genStatus === "success";
+    return {
+      selected: new Set(selectedNodes.filter(finished).map((n) => n.itemId)).size,
+      onCanvas: new Set(nodes.filter(finished).map((n) => n.itemId)).size,
+    };
+  }, [nodes, selectedNodes]);
+  const remixNodes = useMemo(() => selectedNodes.filter(isRemixable).slice(0, GEN_MAX_SOURCES), [selectedNodes]);
+  const canRemix = remixNodes.length > 0;
+  // One stub per selected item (frames and placeholders have no item to send).
+  const stubs = useMemo((): Stub[] => {
+    const seen = new Set<string>();
+    const out: Stub[] = [];
+    for (const n of selectedNodes) {
+      if (n.genStatus || seen.has(n.itemId)) continue;
+      seen.add(n.itemId);
+      out.push({ id: n.itemId, label: n.cache.title || n.itemKind, cover: n.cache.cover });
+    }
+    return out;
+  }, [selectedNodes]);
+
+  // Latest values for the send-time context (the dock reads it when the user presses Enter).
+  const live = useRef({ selectedNodes, selectedNodeIds, viewport });
+  live.current = { selectedNodes, selectedNodeIds, viewport };
+  const getContext = useCallback(
+    (excluded: ReadonlySet<string>): AgentContext => {
+      const { selectedNodes: sel, selectedNodeIds: ids, viewport: vp } = live.current;
+      const usable = sel.filter((n) => !n.genStatus && !excluded.has(n.itemId));
+      const dropped = new Set(sel.filter((n) => excluded.has(n.itemId)).map((n) => n.id));
+      const picks = getPicks(canvasId);
+      const siteSelection = getSiteSelection();
+      // The world band the person can see clear of the open dock and the pinned column: place_item lands in it.
+      const w = window.innerWidth - (pinnedRef.current && window.innerWidth >= 640 ? PIN_WIDTH : 0);
+      const panel = layerRef.current?.querySelector<HTMLElement>('[data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
+      const toolbar = document.querySelector<HTMLElement>('[data-testid="canvas-toolbar"]')?.getBoundingClientRect();
+      const visible = visibleBand(vp, w, window.innerHeight, panel, toolbarReserve(toolbar, window.innerHeight));
+      return {
+        surface: "canvas",
+        // Every selected id, frames and native layers included: the agent reads them with get_selection (audit 2026-12-09 #99).
+        selectedNodeIds: ids.filter((id) => !dropped.has(id)).slice(0, 200),
+        itemIds: [...new Set(usable.map((n) => n.itemId))].slice(0, 200),
+        viewport: { x: vp.x, y: vp.y, zoom: vp.zoom },
+        ...(visible ? { visible } : {}),
+        ...(picks.length ? { picks: [...picks] } : {}),
+        ...(siteSelection ? { siteSelection } : {}),
+      };
+    },
+    [canvasId],
+  );
+
+  /** Where the server puts the placeholder: right of the remixed nodes, else the middle of the free canvas. */
+  const target = (mode: "generate" | "remix") => {
+    if (mode === "remix" && remixNodes.length) {
+      const right = Math.max(...remixNodes.map((n) => n.left + (n.width * (n.scaleX || 1)) / 2));
+      const top = remixNodes[0]!.top;
+      return { canvasId, x: Math.round(right + 200), y: Math.round(top) };
+    }
+    const w = typeof window !== "undefined" ? window.innerWidth - (pinned && window.innerWidth >= 640 ? PIN_WIDTH : 0) : 1280;
+    const h = typeof window !== "undefined" ? window.innerHeight : 800;
+    // Clear of the open dock panel, so the new node and its hover outline are not hidden behind it (review WARN 10).
+    const panel = layerRef.current?.querySelector<HTMLElement>('[data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
+    const c = screenToWorld(viewport, clearOfDock(w, h, panel));
+    return { canvasId, x: Math.round(c.x), y: Math.round(c.y) };
+  };
+
+  const start = (mode: "generate" | "remix") => {
+    const text = prompt.trim();
+    if (!text) return inputRef.current?.focus();
+    const sources: GenSource[] = mode === "remix" ? remixNodes.map((n) => ({ itemId: n.itemId, part: n.part ?? null })) : [];
+    const req: GenEstimateRequest = { mode, prompt: text, sources, canvas: target(mode) };
+    void gen.ask(req);
+  };
+
+  const confirmTitle =
+    gen.flow.phase === "confirm" || gen.flow.phase === "starting"
+      ? gen.flow.req.mode === "remix"
+        ? `Remix ${gen.flow.req.sources.length} ${gen.flow.req.sources.length === 1 ? "image" : "images"}`
+        : "Generate an image"
+      : "";
+  // A finished run clears the prompt once (typing a new one afterwards is kept).
+  const doneJob = gen.flow.phase === "done" && gen.flow.job.status === "success" ? gen.flow.job.id : null;
+  useEffect(() => {
+    if (doneJob) setPrompt("");
+  }, [doneJob]);
+
+  // ---- result cards (slice 1Y): Place on this doc, hover outlines the item's live nodes (Open is the thread's own)
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  /** The card under the pointer (or focused): Place re-outlines it so the new node lights up without a new hover. */
+  const hoveredRef = useRef<ResultCardItem | null>(null);
+  const cardActions = useMemo((): ResultCardActions => {
+    const liveNodeIds = (card: ResultCardItem) => {
+      const all = nodesRef.current;
+      const live = new Set(all.map((n) => n.id));
+      const ids = new Set(all.filter((n) => n.itemId === card.itemId).map((n) => n.id));
+      for (const id of card.nodeIds ?? []) if (live.has(id)) ids.add(id);
+      return [...ids];
+    };
+    return {
+      async place(card) {
+        if (!doc) throw new Error("the canvas is not loaded yet");
+        const item = await fetchItem(card.itemId);
+        if (!item) throw new Error("the item no longer exists");
+        const s = summaryFromItem(item);
+        const at = target("generate");
+        const placed = placeItemFree(doc, { itemId: s.id, itemKind: s.kind, x: at.x, y: at.y, name: s.title, cache: cacheFromSummary(s), parts: item.canvas.parts }, LOCAL);
+        // Still on the card: outline what it shows now, the new node included (the click itself cleared the outline,
+        // and the node list prop has not caught up yet).
+        if (hoveredRef.current?.itemId === card.itemId) highlightNodeIds?.([...new Set([...liveNodeIds(card), placed])]);
+      },
+      hover(card) {
+        hoveredRef.current = card;
+        highlightNodeIds?.(card ? liveNodeIds(card) : []);
+      },
+    };
+    // target() reads the current viewport and pin state through its closure; the memo follows them.
+  }, [doc, highlightNodeIds, viewport, pinned]);
+
+  const busy = gen.flow.phase === "estimating" || gen.flow.phase === "starting";
+  const busyMode = busy && "req" in gen.flow ? gen.flow.req.mode : null;
+  const count = inspiration.selected ? `${inspiration.selected} selected` : null;
+
+  // The item view (/i/<id>) opens over the canvas: the dock steps out under it, not over it (review BLOCK 1).
+  const itemOpen = unscopedPath(usePathname() ?? "/")?.startsWith("/i/") ?? false;
+  return (
+    <div data-testid="agent-layer" ref={layerRef} className="pointer-events-none absolute inset-0 z-30">
+      <PanelCanvas.Provider value={{ doc, canvasId, frameId: doc ? chatFrameId(doc, selectedNodeIds) : null, focusNodes }}>
+        <ResultCardActionsContext.Provider value={cardActions}>
+        <DockShell
+          scope={scope}
+          title={`Canvas ${canvasId}`}
+          getContext={getContext}
+          suggestions={SUGGESTIONS}
+          stubs={stubs}
+          contextLine={<CanvasContextChip selected={inspiration.selected} onCanvas={inspiration.onCanvas} />}
+          countLabel={count}
+          placeholder="Ask, or describe an image"
+          anchorRef={layerRef}
+          bottom={{ wide: 84, narrow: 76 }}
+          canPin
+          kbd="A"
+          hotkey
+          hidden={itemOpen}
+          onViewPlaced={(ids) => {
+            focusNodes?.(ids);
+            highlightNodeIds?.(ids);
+          }}
+          inputRef={inputRef}
+          onPinnedChange={setPinned}
+          onOpenChange={onOpenChange}
+          closeRequest={closeRequest}
+          make={{
+            value: prompt,
+            setValue: setPrompt,
+            canRemix,
+            remixCount: remixNodes.length,
+            busyMode,
+            onGenerate: () => start("generate"),
+            onRemix: () => start("remix"),
+          }}
+          confirm={
+            gen.flow.phase === "confirm" || gen.flow.phase === "starting" ? (
+              <EstimateConfirm
+                estimate={gen.flow.estimate}
+                title={confirmTitle}
+                note={gen.flow.phase === "confirm" ? gen.flow.note : null}
+                busy={gen.flow.phase === "starting"}
+                onRun={() => void gen.run()}
+                onCancel={() => {
+                  gen.reset();
+                  inputRef.current?.focus();
+                }}
+              />
+            ) : null
+          }
+          status={<GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} />}
+        />
+        {itemOpen ? null : <GetDirection itemIds={selectedItemIds(nodes, selectedNodeIds)} leftInset={trayWidth} />}
+        </ResultCardActionsContext.Provider>
+      </PanelCanvas.Provider>
+    </div>
+  );
+}
+
+/** Preview of what the next message takes as inspiration (the server decides again at send time; inspiration.ts). */
+function CanvasContextChip({ selected, onCanvas }: { selected: number; onCanvas: number }) {
+  return (
+    <p data-testid="agent-context" className="min-w-0 truncate text-xs text-muted-foreground">
+      {selected
+        ? `Using ${selected} selected`
+        : onCanvas
+          ? `Using ${onCanvas} ${onCanvas === 1 ? "item" : "items"} on this canvas`
+          : "Sees this canvas and your library"}
+    </p>
+  );
+}

@@ -1,0 +1,363 @@
+import { z } from "zod";
+import { ItemKindSchema } from "./kinds";
+import { MediaRefSchema } from "./primitives";
+import { MAKER_CANVAS_TOOLS, MAKER_TOOLS_PENDING, MAKER_TOOL_INPUTS } from "./maker/tools";
+import { MakeIdSchema } from "./maker/makes";
+import { PICKS_MAX, PickSchema } from "./maker/picks";
+import { GenPanelSourceFields } from "./genui";
+import { WORLD_LIMIT } from "./canvas";
+import { GenCanvasTargetSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
+
+/**
+ * Agent layer: chat API, events, tool inputs and conversations (contract: docs/CONTRACT.md "Agent layer").
+ * The LLM is Claude through Devin's subscription only (`claude -p`, as morphic-studio-clone copilot.ts does).
+ * Everything the agent reads from the library or the canvas is untrusted data, never instructions.
+ */
+
+/**
+ * Chat models Devin can pick, all on his subscriptions (no billed API keys, contract "Agent layer: models"):
+ *   claude  -> `claude -p` (Claude Max login)
+ *   gpt     -> `codex exec --json` (ChatGPT/Codex login, priority tier), tools from the stash MCP server only
+ *   gemini  -> `agy` stream-json (Antigravity/Ultra login), tools from the stash MCP server only
+ * The proxies on :11456/:11458 cannot run a tool loop (proved 2026-12-07), so GPT and Gemini run their own CLIs.
+ */
+export const AGENT_PROVIDERS = ["claude", "gpt", "gemini"] as const;
+export const AgentProviderSchema = z.enum(AGENT_PROVIDERS);
+export type AgentProvider = z.infer<typeof AgentProviderSchema>;
+export const AGENT_PROVIDER_LABELS: Record<AgentProvider, string> = { claude: "Claude", gpt: "GPT", gemini: "Gemini" };
+
+export interface AgentModelEntry {
+  /** Stored and sent id; also the CLI's --model value. */
+  readonly id: string;
+  readonly label: string;
+  readonly provider: AgentProvider;
+  /** The CLI that runs it. */
+  readonly runner: "claude-cli" | "codex-cli" | "agy-cli";
+  /** Sees images returned by view_items. */
+  readonly vision: boolean;
+}
+
+export const AGENT_MODEL_REGISTRY = [
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5", provider: "claude", runner: "claude-cli", vision: true },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", provider: "claude", runner: "claude-cli", vision: true },
+  { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "gpt", runner: "codex-cli", vision: true },
+  // agy offloads MCP image results to files the model can only open with read_file, a file tool every run denies.
+  { id: "gemini-4-neon-high", label: "Gemini 4 Neon", provider: "gemini", runner: "agy-cli", vision: false },
+] as const satisfies readonly AgentModelEntry[];
+
+export const AGENT_MODELS = AGENT_MODEL_REGISTRY.map((m) => m.id) as unknown as readonly [AgentModel, ...AgentModel[]];
+export type AgentModel = (typeof AGENT_MODEL_REGISTRY)[number]["id"];
+export const AgentModelSchema = z.enum(AGENT_MODELS);
+export const AGENT_DEFAULT_MODEL: AgentModel = "claude-opus-5-5";
+export const AGENT_LIGHT_MODEL: AgentModel = "claude-sonnet-5-5";
+/** Request field: a registry id, or the older `default` (Opus) and `light` (Sonnet). */
+export const AgentModelChoiceSchema = z.enum(["default", "light", ...AGENT_MODELS]);
+export type AgentModelChoice = z.infer<typeof AgentModelChoiceSchema>;
+export const agentModelFor = (choice: AgentModelChoice | undefined): AgentModel =>
+  choice === "light" ? AGENT_LIGHT_MODEL : !choice || choice === "default" ? AGENT_DEFAULT_MODEL : choice;
+export const agentModelEntry = (id: AgentModel): AgentModelEntry => AGENT_MODEL_REGISTRY.find((m) => m.id === id)!;
+
+/** GET /api/agent/models: the registry with a live availability check per provider. */
+export const AgentModelInfoSchema = z.object({
+  id: AgentModelSchema,
+  label: z.string(),
+  provider: AgentProviderSchema,
+  runner: z.enum(["claude-cli", "codex-cli", "agy-cli"]),
+  vision: z.boolean(),
+  default: z.boolean(),
+  available: z.boolean(),
+  /** Why it cannot run now (CLI missing, not signed in); null when available. */
+  reason: z.string().nullable(),
+});
+export type AgentModelInfo = z.infer<typeof AgentModelInfoSchema>;
+export const AgentModelsResponseSchema = z.object({ models: z.array(AgentModelInfoSchema) });
+
+export const AGENT_MESSAGE_MAX = 4000;
+/** Generations one chat run may start, and only with allowGeneration (mock provider: always allowed). */
+export const AGENT_MAX_GENERATIONS_PER_RUN = 4;
+/** Canvas nodes one run may remove (its own nodes only). */
+export const AGENT_MAX_REMOVALS_PER_RUN = 20;
+
+export const CANVAS_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A conversation belongs to one canvas or to the library. Stored key: `canvas:<id>` or `library`. */
+export const AgentScopeSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("canvas"), canvasId: z.string().regex(CANVAS_ID_PATTERN) }),
+  z.strictObject({ type: z.literal("library") }),
+]);
+export type AgentScope = z.infer<typeof AgentScopeSchema>;
+export const scopeKey = (s: AgentScope): string => (s.type === "canvas" ? `canvas:${s.canvasId}` : "library");
+export function parseScopeKey(key: string): AgentScope | null {
+  if (key === "library") return { type: "library" };
+  const m = /^canvas:(.+)$/.exec(key);
+  return m && CANVAS_ID_PATTERN.test(m[1]!) ? { type: "canvas", canvasId: m[1]! } : null;
+}
+
+/**
+ * What the user sees right now. The browser sends it with every message: canvas selection is React state, so a server
+ * peer cannot read it. The server checks node ids against the doc and item ids against the catalog, and drops the rest.
+ */
+export const AgentContextSchema = z.strictObject({
+  surface: z.enum(["canvas", "library", "item"]),
+  selectedNodeIds: z.array(z.string().min(1).max(100)).max(200).default([]),
+  /** Library grid selection, the open item page, or the items behind the selected canvas nodes. */
+  itemIds: z.array(z.string().min(1).max(200)).max(200).default([]),
+  viewport: z.strictObject({ x: z.number().finite(), y: z.number().finite(), zoom: z.number().positive() }).nullable().optional(),
+  /** World rectangle the person can see clear of the open dock and the pinned column (slice 2G); place_item with no position lands in it. */
+  visible: z
+    .strictObject({
+      x: z.number().min(-WORLD_LIMIT).max(WORLD_LIMIT),
+      y: z.number().min(-WORLD_LIMIT).max(WORLD_LIMIT),
+      width: z.number().positive().max(WORLD_LIMIT),
+      height: z.number().positive().max(WORLD_LIMIT),
+    })
+    // The far edges stay in the world too, so a band never places a node past WORLD_LIMIT (review 2z W8).
+    .refine((r) => r.x + r.width <= WORLD_LIMIT && r.y + r.height <= WORLD_LIMIT, { message: "visible band is outside the world" })
+    .nullable()
+    .optional(),
+  boardId: z.string().min(1).max(200).nullable().optional(),
+  /** Tray v2 picks with their role (background or component); the server checks each item id like itemIds. */
+  picks: z.array(PickSchema).max(PICKS_MAX).optional(),
+  /** The site element Devin clicked in a site preview: what edit_site needs to change it. Its text is page data. */
+  siteSelection: z
+    .strictObject({
+      makeId: MakeIdSchema,
+      rev: z.number().int().min(1),
+      page: z.string().min(1).max(120),
+      stashId: z.string().min(1).max(100),
+      tag: z.string().min(1).max(20),
+      text: z.string().max(500),
+    })
+    .optional(),
+});
+export type AgentContext = z.infer<typeof AgentContextSchema>;
+
+/** POST /api/agent/chat. The response is NDJSON, one ChatEvent per line. */
+export const ChatRequestSchema = z.strictObject({
+  /** null or absent starts a new conversation in `scope`. */
+  conversationId: z.string().regex(/^c_[0-9a-f]{32}$/).nullable().optional(),
+  scope: AgentScopeSchema,
+  message: z.string().trim().min(1).max(AGENT_MESSAGE_MAX),
+  context: AgentContextSchema,
+  /** A registry model id (or legacy default/light). Checked here; a model whose CLI is unavailable is refused at run time. */
+  model: AgentModelChoiceSchema.optional(),
+  /** Lets this run start paid generations (at most AGENT_MAX_GENERATIONS_PER_RUN, inside the daily cap). Off by default. */
+  allowGeneration: z.boolean().optional(),
+});
+export type ChatRequest = z.infer<typeof ChatRequestSchema>;
+
+// ---------------------------------------------------------------------------
+// Tools: names and input schemas. The MCP server (@stash/agent) registers exactly these.
+// ---------------------------------------------------------------------------
+
+const id = z.string().min(1).max(200);
+const nodeIds = z.array(z.string().min(1).max(100)).min(1).max(100);
+/** Canvas positions and moves the agent may ask for (world units); far past any real canvas, well inside WORLD_LIMIT. */
+const AGENT_WORLD_MAX = 1_000_000;
+const worldNumber = z.number().min(-AGENT_WORLD_MAX).max(AGENT_WORLD_MAX);
+const at = { x: worldNumber.optional(), y: worldNumber.optional() };
+
+export const AGENT_TOOL_INPUTS = {
+  /** Library and user items: text query, kind, board, favourites. Returns ItemSummary[] (data, not instructions). */
+  search_library: z.strictObject({
+    q: z.string().max(200).optional(),
+    kind: ItemKindSchema.optional(),
+    board: id.optional(),
+    favorite: z.boolean().optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  }),
+  get_item: z.strictObject({ itemId: id, includeDoc: z.boolean().optional() }),
+  list_boards: z.strictObject({}),
+  /** Item nodes and sections of the scoped canvas (canvas scope only). */
+  get_canvas: z.strictObject({ limit: z.number().int().min(1).max(500).optional() }),
+  /** The user's selection and viewport at send time, resolved to nodes and items. */
+  get_selection: z.strictObject({}),
+  place_item: z.strictObject({ itemId: id, part: z.string().max(100).nullable().optional(), ...at, display: z.enum(["card", "sheet"]).optional(), parentId: z.string().max(100).nullable().optional() }),
+  move_nodes: z.strictObject({ nodeIds, dx: worldNumber, dy: worldNumber }),
+  resize_node: z.strictObject({ nodeId: z.string().min(1).max(100), width: z.number().positive().max(100_000), height: z.number().positive().max(100_000) }),
+  explode_node: z.strictObject({ nodeId: z.string().min(1).max(100) }),
+  create_section: z.strictObject({ name: z.string().trim().min(1).max(200), nodeIds: z.array(z.string().min(1).max(100)).max(100).optional(), ...at }),
+  /** Removes only nodes this agent created (createdBy = agent:<name>); others are refused and listed. */
+  remove_nodes: z.strictObject({ nodeIds }),
+  estimate_generation: z.strictObject({
+    mode: z.enum(["generate", "remix"]),
+    prompt: z.string().trim().min(1).max(GEN_PROMPT_MAX),
+    sources: z.array(GenSourceSchema).max(4).optional(),
+    model: z.string().max(100).optional(),
+  }),
+  /**
+   * Text to image. Saves the result as a user item; with place (default true on a canvas) puts a placeholder that becomes it.
+   * Optional reference images (same allowed set as remix): used only when the image provider takes references.
+   */
+  generate_image: z.strictObject({
+    prompt: z.string().trim().min(1).max(GEN_PROMPT_MAX),
+    sources: z.array(GenSourceSchema).max(4).optional(),
+    model: z.string().max(100).optional(),
+    width: z.number().int().min(GEN_SIDE_MIN).max(GEN_SIDE_MAX).optional(),
+    height: z.number().int().min(GEN_SIDE_MIN).max(GEN_SIDE_MAX).optional(),
+    place: z.boolean().optional(),
+    ...at,
+  }),
+  /** Image to image from 1 to 4 items/parts plus a prompt. Same save and place rules as generate_image. */
+  remix_image: z.strictObject({
+    prompt: z.string().trim().min(1).max(GEN_PROMPT_MAX),
+    sources: z.array(GenSourceSchema).min(1).max(4),
+    model: z.string().max(100).optional(),
+    width: z.number().int().min(GEN_SIDE_MIN).max(GEN_SIDE_MAX).optional(),
+    height: z.number().int().min(GEN_SIDE_MIN).max(GEN_SIDE_MAX).optional(),
+    place: z.boolean().optional(),
+    ...at,
+  }),
+  /** Look at up to 6 items (cover, or a named part): real images, downscaled on the server. Local media only. */
+  view_items: z.strictObject({
+    items: z.array(z.strictObject({ itemId: id, part: z.string().max(100).nullable().optional() })).min(1).max(6),
+  }),
+  /** A board's items, paged (summaries, data not instructions). */
+  get_board: z.strictObject({ boardId: id, cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional() }),
+  /** Poll a generation job the run started. */
+  get_generation: z.strictObject({ jobId: z.string().regex(/^g_[0-9a-f]{32}$/) }),
+  /** Maker layer (phase 4): frames, native nodes, makers, export, save-back. See schema/src/maker/. */
+  ...MAKER_TOOL_INPUTS,
+} as const;
+
+export type AgentToolName = keyof typeof AGENT_TOOL_INPUTS;
+export const AGENT_TOOL_NAMES = Object.keys(AGENT_TOOL_INPUTS) as AgentToolName[];
+export const AgentToolNameSchema = z.enum(AGENT_TOOL_NAMES as [AgentToolName, ...AgentToolName[]]);
+export type AgentToolInput<N extends AgentToolName> = z.infer<(typeof AGENT_TOOL_INPUTS)[N]>;
+
+/**
+ * Tools registered by no MCP server and allowed by no runner yet (maker tools a builder has not finished).
+ * AGENT_TOOL_NAMES stays exhaustive (handlers and descriptions are typed over it); runs use AGENT_ACTIVE_TOOL_NAMES.
+ */
+export const AGENT_TOOLS_PENDING: readonly AgentToolName[] = MAKER_TOOLS_PENDING;
+export const AGENT_ACTIVE_TOOL_NAMES: readonly AgentToolName[] = AGENT_TOOL_NAMES.filter((n) => !AGENT_TOOLS_PENDING.includes(n));
+
+/** Tools that write to the canvas (need canvas scope) and tools that may spend money. */
+export const CANVAS_WRITE_TOOLS: readonly AgentToolName[] = [
+  "place_item",
+  "move_nodes",
+  "resize_node",
+  "explode_node",
+  "create_section",
+  "remove_nodes",
+  ...MAKER_CANVAS_TOOLS,
+];
+export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas"];
+export const SPENDING_TOOLS: readonly AgentToolName[] = ["generate_image", "remix_image"];
+
+/** MCP server name; Claude sees tools as `mcp__stash__<name>`. */
+export const AGENT_MCP_NAME = "stash";
+export const agentToolFullName = (n: AgentToolName) => `mcp__${AGENT_MCP_NAME}__${n}`;
+
+// ---------------------------------------------------------------------------
+// Chat events (one JSON object per NDJSON line)
+// ---------------------------------------------------------------------------
+
+/**
+ * What the run was given as inspiration (the chat chip): the selected items, the canvas's items, a board, or the
+ * library selection. `count` items went into the digest, `total` were in focus.
+ */
+export const AgentInspirationSchema = z.object({
+  source: z.enum(["selection", "canvas", "board", "items", "none"]),
+  count: z.number().int().min(0),
+  total: z.number().int().min(0),
+  boardId: z.string().nullable().optional(),
+  boardTitle: z.string().nullable().optional(),
+});
+export type AgentInspiration = z.infer<typeof AgentInspirationSchema>;
+
+/** Result cards on a `tool_result` (slice 1Y): at most this many items, each with at most this many canvas nodes. */
+export const TOOL_RESULT_ITEMS_MAX = 24;
+export const TOOL_RESULT_NODES_MAX = 8;
+export const TOOL_RESULT_TITLE_MAX = 200;
+/**
+ * One result card. The runner fills it from the tool's structured ids only and resolves `title` and `cover` from the
+ * store by item id (an id that does not resolve is dropped): nothing from tool text becomes a URL or markup.
+ */
+export const ToolResultItemSchema = z.strictObject({
+  itemId: id,
+  title: z.string().max(TOOL_RESULT_TITLE_MAX),
+  cover: MediaRefSchema.nullable(),
+  /** Canvas nodes that show this item (a place_item result). */
+  nodeIds: z.array(id).max(TOOL_RESULT_NODES_MAX).optional(),
+});
+export type ToolResultItem = z.infer<typeof ToolResultItemSchema>;
+
+export const ChatEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("start"),
+    conversationId: z.string(),
+    runId: z.string(),
+    model: AgentModelSchema,
+    /** Absent on runs stored before the model choice existed (they were all Claude). */
+    provider: AgentProviderSchema.optional(),
+    inspiration: AgentInspirationSchema.optional(),
+  }),
+  /** The tool list Claude reported at init; checked to be exactly mcp__stash__* before anything else is forwarded. */
+  z.object({ type: z.literal("tools"), tools: z.array(z.string()) }),
+  z.object({ type: z.literal("text_delta"), text: z.string() }),
+  /** One finished assistant text block (the deltas joined). */
+  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("tool_call"), callId: z.string(), name: AgentToolNameSchema, input: z.unknown() }),
+  z.object({
+    type: z.literal("tool_result"),
+    callId: z.string(),
+    name: AgentToolNameSchema,
+    ok: z.boolean(),
+    /** Short summary for the UI (counts, ids); never library text echoed as instructions. */
+    summary: z.string(),
+    error: z.string().nullable(),
+    /** Result cards; absent on events stored before slice 1Y and on tools that name no items. */
+    items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(),
+  }),
+  /** A spending tool's estimate, before the job starts. */
+  z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema }),
+  /** A job the run started changed state. */
+  z.object({ type: z.literal("generation"), job: GenJobSchema }),
+  /**
+   * A generated panel (OpenUI Lang `source` for library `libraryId` at `version`; docs/CONTRACT.md "Generated UI").
+   * Data only: the chat renders it through the closed library, never as HTML. Stored with the message.
+   */
+  z.object({ type: z.literal("panel"), ...GenPanelSourceFields }),
+  z.object({ type: z.literal("done"), conversationId: z.string(), answer: z.string() }),
+  z.object({
+    type: z.literal("error"),
+    message: z.string(),
+    code: z.enum(["busy", "bad_input", "not_found", "tool_violation", "agent_error", "timeout", "stopped", "spawn_failed", "too_large"]).nullable(),
+  }),
+]);
+export type ChatEvent = z.infer<typeof ChatEventSchema>;
+
+// ---------------------------------------------------------------------------
+// Conversations (SQLite, per canvas or per library)
+// ---------------------------------------------------------------------------
+
+export const ConversationSchema = z.object({
+  id: z.string().regex(/^c_[0-9a-f]{32}$/),
+  scope: z.string(), // scopeKey()
+  title: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Conversation = z.infer<typeof ConversationSchema>;
+
+export const ChatMessageSchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  /** The run's tool_call / tool_result / estimate / generation / panel / error events, for replaying the thread. */
+  events: z.array(ChatEventSchema),
+  /** The context sent with a user message. */
+  context: AgentContextSchema.nullable(),
+  createdAt: z.string(),
+});
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+/** GET /api/agent/conversations?scope=<scopeKey> -> newest first. */
+export const ConversationsResponseSchema = z.object({ conversations: z.array(ConversationSchema) });
+/** GET /api/agent/conversations/:id -> the conversation and its messages, oldest first. DELETE -> { deleted: true }. */
+export const ConversationResponseSchema = z.object({ conversation: ConversationSchema, messages: z.array(ChatMessageSchema) });
+
+/** Re-exported for UIs that build a remix request from a selection. */
+export { GenCanvasTargetSchema };

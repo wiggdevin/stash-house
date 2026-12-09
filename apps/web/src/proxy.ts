@@ -1,0 +1,64 @@
+/** All paths pass through this routing boundary. Handlers independently authorize. */
+import { NextResponse, type NextRequest } from "next/server";
+import { isLoopbackHost } from "@/library/server/http";
+import { publicHostAllowed, readAuthConfig } from "@/lib/auth/config";
+import { actorMemberships, requestSession, resolveRequestContext, workspacePath, WORKSPACE_HEADER } from "@/lib/auth/context";
+import { pathPolicy } from "@/lib/auth/route-policy";
+
+export function hostAllowed(host: string | null): boolean {
+  if (host === null) return true;
+  if (host.includes("@")) return false;
+  try { return isLoopbackHost(new URL(`http://${host}`).hostname.toLowerCase()); }
+  catch { return false; }
+}
+
+function privateResponse(res: NextResponse): NextResponse {
+  res.headers.set("cache-control", "private, no-store");
+  return res;
+}
+const denied = (status: 401 | 403) => privateResponse(NextResponse.json({
+  error: status === 401 ? "authentication required" : "forbidden",
+}, {status}));
+const safe = (method: string) => ["GET", "HEAD"].includes(method);
+const dataPath = (path: string) => /^\/(?:api|media|export|_next)(?:\/|$)/.test(path);
+const staticAsset = (path: string) => /^\/_next\/static\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|css|woff2?|ttf|png|svg|ico)$/.test(path);
+
+export function proxy(req: NextRequest): NextResponse {
+  const cfg = readAuthConfig();
+  const headers = new Headers(req.headers);
+  headers.delete(WORKSPACE_HEADER);
+  const path = req.nextUrl.pathname;
+  if (cfg.mode === "google") {
+    if (!publicHostAllowed(req, cfg)) return denied(403);
+    if (pathPolicy(path, req.method) === "auth") return privateResponse(NextResponse.next({request:{headers}}));
+    if (safe(req.method) && staticAsset(path)) return NextResponse.next({request:{headers}});
+    const scoped = workspacePath(path);
+    const session = requestSession(req);
+    if (!session) {
+      if (safe(req.method) && !dataPath(scoped?.path ?? path)) return privateResponse(NextResponse.redirect(cfg.origin + "/auth/sign-in", 303));
+      return denied(401);
+    }
+    if (!scoped) {
+      if (dataPath(path) || path.startsWith("/w") || path.startsWith("/auth") || !safe(req.method)) return denied(403);
+      const memberships = actorMemberships(session);
+      if (memberships.length === 0) return denied(403);
+      const target = memberships.length === 1 ? "/w/" + memberships[0]!.workspaceId : "/auth/account";
+      return privateResponse(NextResponse.redirect(cfg.origin + target, 303));
+    }
+    const result = resolveRequestContext(req);
+    if (!result.ok) return denied(result.status);
+    const policy = pathPolicy(scoped.path, req.method);
+    if (!policy || policy === "auth" || policy.startsWith("fenced")) return denied(403);
+    headers.set(WORKSPACE_HEADER, result.context.workspaceId);
+    const target = new URL(req.url);
+    target.pathname = scoped.path;
+    return privateResponse(NextResponse.rewrite(target, {request:{headers}}));
+  }
+  if (!hostAllowed(req.headers.get("host"))) return new NextResponse("forbidden: host is not loopback", {status:403});
+  const res = NextResponse.next({request:{headers}});
+  if (path === "/connect-extension" || path.startsWith("/connect-extension/")) {
+    res.headers.set("content-security-policy", "frame-ancestors 'none'");
+    res.headers.set("x-frame-options", "DENY");
+  }
+  return res;
+}

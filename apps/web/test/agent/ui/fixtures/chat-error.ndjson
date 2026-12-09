@@ -1,0 +1,2 @@
+{"type":"start","conversationId":"c_0123456789abcdef0123456789abcdef","runId":"r_2","model":"claude-sonnet-5-5"}
+{"type":"error","message":"The agent took too long and was stopped.","code":"timeout"}

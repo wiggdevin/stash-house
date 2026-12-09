@@ -1,0 +1,58 @@
+import { appPath } from "@stash/schema";
+/**
+ * Tray v2 queries: each tab is a base filter on GET /api/items (ListItemsQuerySchema), paged by cursor. The query key
+ * stays ["canvas-tray", query] with `favorite: "1"` on favourites-only lists, so useFavorites' invalidation finds them.
+ */
+import { ItemsPageSchema, MADE_BOARD_ID, type ItemKind, type ItemsPage, type TrayTab } from "@stash/schema";
+import type { LibraryFilterValue } from "@/favorites/LibraryFilters";
+
+export const TRAY_PAGE = 40;
+
+export interface TrayQuery {
+  q: string;
+  favorite?: "1";
+  board?: string;
+  kind?: string;
+  kinds?: string;
+}
+
+/** Where the tray is: the tab, plus the board or kind opened inside the Boards / Kinds tabs. */
+export interface TrayPlace {
+  tab: TrayTab;
+  board: string | null;
+  kind: ItemKind | null;
+}
+
+export const TRAY_START: TrayPlace = { tab: "all", board: null, kind: null };
+
+/** The items query for a place, or null while Boards / Kinds show their list instead of items. */
+export function trayQuery(q: string, place: TrayPlace, f: LibraryFilterValue): TrayQuery | null {
+  switch (place.tab) {
+    case "all":
+      return { q, ...(f.favorite ? { favorite: "1" } : {}), ...(f.board ? { board: f.board } : {}), ...(f.kind ? { kind: f.kind } : {}) };
+    case "favourites":
+      return { q, favorite: "1" };
+    case "made":
+      return { q, board: MADE_BOARD_ID };
+    case "boards":
+      return place.board ? { q, board: place.board } : null;
+    case "kinds":
+      return place.kind ? { q, kinds: place.kind } : null;
+  }
+}
+
+export async function fetchTrayPage(query: TrayQuery, cursor: string | null, signal?: AbortSignal): Promise<ItemsPage> {
+  const params = new URLSearchParams({ limit: String(TRAY_PAGE) });
+  for (const [k, v] of Object.entries(query)) if (v) params.set(k, v);
+  if (cursor) params.set("cursor", cursor);
+  const res = await fetch(appPath(`/api/items?${params}`), { signal });
+  if (!res.ok) throw new Error(`GET /api/items failed: ${res.status}`);
+  const parsed = ItemsPageSchema.safeParse(await res.json());
+  if (!parsed.success) throw new Error("GET /api/items: response does not match the contract");
+  return parsed.data;
+}
+
+/** Endless scroll: load more once the list is within this many px of its end. */
+export const NEAR_END_PX = 600;
+export const nearEnd = (el: { scrollTop: number; clientHeight: number; scrollHeight: number }): boolean =>
+  el.scrollHeight > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - NEAR_END_PX;

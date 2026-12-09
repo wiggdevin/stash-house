@@ -1,0 +1,507 @@
+/**
+ * User store: boards, saves, user-made items and kit memberships in SQLite (node:sqlite, no native build).
+ * Library data is never written here or anywhere else.
+ */
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
+import {
+  SAVED_ITEMS_MAX,
+  MADE_BOARD_ID,
+  StashItemSchema,
+  type Board,
+  type Membership,
+  type Save,
+  type StashItem,
+  type StoreScope,
+  StoreScopeSchema,
+} from "@stash/schema";
+import { assertOutsideDataHome, defaultStorePath } from "./config";
+import { IDENTITY_SCHEMA } from "./auth-schema";
+import { getLibrary } from "./library";
+import { WORKSPACE_SCHEMA, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
+
+const TX_DEPTH = new WeakMap<DatabaseSync, number>();
+
+/**
+ * Runs `fn` in one write transaction on `db` (BEGIN IMMEDIATE). Calls nest: an inner call uses a SAVEPOINT, so it
+ * rolls back alone when it throws and the outer transaction decides whether the whole thing commits. `fn` must be
+ * synchronous: an await inside would let other requests of this process write inside the open transaction.
+ */
+export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  const depth = TX_DEPTH.get(db) ?? 0;
+  const name = `stash_sp_${depth}`;
+  db.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ${name}`);
+  TX_DEPTH.set(db, depth + 1);
+  try {
+    const out = fn();
+    if (out instanceof Promise) throw new Error("transaction callbacks must be synchronous");
+    db.exec(depth === 0 ? "COMMIT" : `RELEASE ${name}`);
+    return out;
+  } catch (e) {
+    if (depth === 0) db.exec("ROLLBACK");
+    else db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`);
+    throw e;
+  } finally {
+    TX_DEPTH.set(db, depth);
+  }
+}
+
+/** A move with neighbours that do not fit the board (PATCH /api/saves/:id answers 400). */
+export class MoveSaveError extends Error {}
+
+export class StoreAccessError extends Error {
+  constructor(readonly status: 403 | 404) { super(status === 403 ? "forbidden" : "not found"); }
+}
+const strictWorkspace = () => process.env.STASH_AUTH_MODE === "google";
+
+
+// The old layer names remain idempotent schema aliases for callers that explicitly initialize schema.
+export const AGENT_LAYER_SCHEMA = WORKSPACE_SCHEMA;
+export const MAKER_LAYER_SCHEMA = WORKSPACE_SCHEMA;
+export const CREDENTIALS_SCHEMA = WORKSPACE_SCHEMA;
+
+export interface IdentityStore { readonly db: DatabaseSync }
+
+/** Raw identity/database initialization only. Content repositories always use a scoped Store. */
+export function openIdentityStore(path: string): IdentityStore {
+  if (path !== ":memory:") {
+    assertOutsideDataHome(path, "user store");
+    mkdirSync(dirname(path), { recursive: true });
+  }
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+    runInTransaction(db, () => {
+      const hasTables = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get();
+      if (hasTables) {
+        const hasMarker = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
+        if (!hasMarker || !db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(TABLES_PHASE_VERSION)) {
+          throw new Error("unmigrated stash.db; run tools/workspaces/migrate.mjs --apply before starting");
+        }
+      } else {
+        db.exec(IDENTITY_SCHEMA);
+        db.exec(WORKSPACE_SCHEMA);
+        db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(TABLES_PHASE_VERSION,new Date().toISOString(),"fresh","");
+      }
+    });
+    for (const [table,actor] of Object.entries(TENANT_TABLES)) {
+      const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
+      if (!["workspace_id",actor].every(name=>columns.some(c=>c.name===name && c.notnull===1))) {
+        throw new Error("unmigrated or incomplete stash.db; run tools/workspaces/migrate.mjs --apply before starting");
+      }
+    }
+    db.exec("PRAGMA journal_mode=WAL;");
+    return { db };
+  } catch (error) { db.close(); throw error; }
+}
+const uid = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll("-", "")}`;
+const slugify = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "board";
+
+type Row = Record<string, unknown>;
+
+export class Store {
+  readonly #db: DatabaseSync;
+
+  readonly scope: StoreScope;
+  private readonly onClose?: () => void;
+
+  constructor(scope: StoreScope, pathOrDb: string | DatabaseSync = defaultStorePath(), onClose?: () => void) {
+    this.scope = Object.freeze(StoreScopeSchema.parse(scope));
+    this.#db = typeof pathOrDb === "string" ? openIdentityStore(pathOrDb).db : pathOrDb;
+    this.onClose = onClose;
+    try {
+      const marker = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
+      if (!marker || !this.#db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(TABLES_PHASE_VERSION)) {
+        throw new Error("unmigrated stash.db; run tools/workspaces/migrate.mjs --apply before starting");
+      }
+      this.assertActive();
+    } catch (error) {
+      if (typeof pathOrDb === "string") this.#db.close();
+      throw error;
+    }
+  }
+
+  close(): void {
+    this.#db.close();
+    this.onClose?.();
+  }
+
+  private assertActive(): void {
+    if (!this.#db.prepare(`SELECT 1 FROM workspace_members m JOIN users u ON u.id=m.user_id
+      WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.status='active'`)
+      .get(this.scope.workspaceId,this.scope.userId)) throw new StoreAccessError(403);
+  }
+
+  assertOwner(): void {
+    this.assertActive();
+    if (!this.prepare("SELECT 1 FROM workspace_members WHERE workspace_id=:workspace AND user_id=:actor AND role='owner' AND status='active'").get()) {
+      throw new StoreAccessError(403);
+    }
+  }
+
+  /** Each SQL statement supplies its own explicit workspace predicate/column. Named scope values cannot be overridden. */
+  prepare(sql: string) {
+    if (!sql.includes(":workspace")) throw new Error("scope placeholder missing");
+    const statement = this.#db.prepare(sql);
+    const bindings: Record<string, SQLInputValue> = { ":workspace": this.scope.workspaceId };
+    if (sql.includes(":actor")) bindings[":actor"] = this.scope.userId;
+    return {
+      get: (...args: SQLInputValue[]) => { this.assertActive(); return statement.get(bindings,...args); },
+      all: (...args: SQLInputValue[]) => { this.assertActive(); return statement.all(bindings,...args); },
+      run: (...args: SQLInputValue[]) => this.transaction(() => statement.run(bindings,...args)),
+    };
+  }
+
+  /** Instance-wide hard spend cap. This aggregate is not a tenant listing or a job detail. */
+  instanceCapAllows(day: string, credits: number, cap: number): boolean {
+    this.assertActive();
+    const total = Number(this.#db.prepare("SELECT COALESCE(SUM(credits),0) AS n FROM generation_spend WHERE day=?").get(day)!.n);
+    return total + credits <= cap;
+  }
+
+  /** References without a private row may refer to the immutable shared library. Known foreign private ids are refused. */
+  assertItemReference(id: string): void {
+    this.assertActive();
+    if (this.prepare("SELECT 1 FROM items WHERE workspace_id=:workspace AND id=?").get(id)) return;
+    if (strictWorkspace()) {
+      if (!getLibrary().summary(id)) throw new StoreAccessError(404);
+      return;
+    }
+    if (this.#db.prepare("SELECT 1 FROM items WHERE id=? AND workspace_id<>? LIMIT 1").get(id,this.scope.workspaceId) &&
+        !getLibrary().summary(id)) throw new Error("item not in workspace");
+  }
+
+  assertBoardReference(id: string): void {
+    this.assertActive();
+    if (id === MADE_BOARD_ID || this.getBoard(id)) return;
+    if (strictWorkspace()) {
+      if (!getLibrary().board(id)) throw new StoreAccessError(404);
+      return;
+    }
+    if (this.#db.prepare("SELECT 1 FROM boards WHERE id=? AND workspace_id<>? LIMIT 1").get(id,this.scope.workspaceId) &&
+        !getLibrary().board(id)) throw new Error("board not in workspace");
+  }
+
+  /** Slice 4 registers all canvases and adds the FK. Until then unregistered legacy canvas ids are permitted. */
+  assertCanvasReference(id: string): void {
+    this.assertActive();
+    if (this.prepare("SELECT 1 FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL").get(id)) return;
+    if (strictWorkspace()) throw new StoreAccessError(404);
+    if (this.#db.prepare("SELECT 1 FROM canvases WHERE id=? LIMIT 1").get(id)) throw new Error("canvas not in workspace");
+  }
+
+  registerCanvas(id: string, title: string): void {
+    this.transaction(() => {
+      this.prepare("INSERT INTO canvases(workspace_id,id,title,created_by,created_at) VALUES (:workspace,?,?,:actor,?) ON CONFLICT DO NOTHING")
+        .run(id,title,new Date().toISOString());
+      this.assertCanvasReference(id);
+    });
+  }
+
+  listCanvases() {
+    return this.prepare("SELECT id,title FROM canvases WHERE workspace_id=:workspace AND deleted_at IS NULL ORDER BY id").all();
+  }
+
+  saveBoardPairs(): { item_id: string; board_id: string }[] {
+    return this.prepare("SELECT DISTINCT item_id, board_id FROM saves WHERE workspace_id=:workspace").all() as { item_id: string; board_id: string }[];
+  }
+
+  boardsOfItem(itemId: string): string[] {
+    return this.prepare("SELECT DISTINCT board_id FROM saves WHERE workspace_id=:workspace AND item_id=?").all(itemId)
+      .map(row=>String(row.board_id));
+  }
+
+  private toBoard(r: Row): Board {
+    const count = this.prepare("SELECT count(*) AS n FROM saves WHERE workspace_id = :workspace AND board_id = ?").get(r.id as string) as { n: number };
+    return {
+      id: r.id as string,
+      slug: r.slug as string,
+      title: r.title as string,
+      description: (r.description as string | null) ?? null,
+      cover: (r.cover as string | null) ?? null,
+      origin: "user",
+      parentId: (r.parent_id as string | null) ?? null,
+      isPrivate: r.is_private === 1,
+      itemCount: Number(count.n),
+      createdAt: r.created_at as string,
+      updatedAt: r.updated_at as string,
+    };
+  }
+
+  listBoards(): Board[] {
+    return (this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace ORDER BY created_at").all() as Row[]).map((r) => this.toBoard(r));
+  }
+
+  getBoard(id: string): Board | null {
+    const r = this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined;
+    return r ? this.toBoard(r) : null;
+  }
+
+  createBoard(input: { title: string; description?: string | null; parentId?: string | null; isPrivate?: boolean }): Board {
+    if (input.parentId && !this.getBoard(input.parentId)) throw new StoreAccessError(404);
+    const id = uid("b");
+    const now = new Date().toISOString();
+    const slug = `${slugify(input.title)}-${id.slice(2, 8)}`;
+    this
+      .prepare("INSERT INTO boards (workspace_id, created_by, id, slug, title, description, parent_id, is_private, created_at, updated_at) VALUES (:workspace, :actor, ?,?,?,?,?,?,?,?)")
+      .run(id, slug, input.title, input.description ?? null, input.parentId ?? null, input.isPrivate ? 1 : 0, now, now);
+    return this.getBoard(id)!;
+  }
+
+  /** Runs `fn` as one atomic write (see runInTransaction); nested calls share the outer commit. */
+  transaction<T>(fn: () => T): T {
+    return runInTransaction(this.#db, () => { this.assertActive(); return fn(); });
+  }
+
+  /** Append items to a user board (idempotent per board+item+part). One call per request. */
+  addSaves(boardId: string, itemIds: string[], part: string | null = null): Save[] {
+    this.transaction(() => {
+      for (const id of itemIds) this.assertItemReference(id);
+      if (!this.getBoard(boardId)) throw new Error(`unknown user board ${boardId}`);
+      const last = this.prepare("SELECT ord FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined;
+      let prev = last?.ord ?? null;
+      const now = new Date().toISOString();
+      const insert = this.prepare(
+        "INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, :actor, ?,?,?,?,?,NULL,?) ON CONFLICT DO NOTHING",
+      );
+      for (const itemId of itemIds) {
+        const ord = generateKeyBetween(prev, null);
+        const res = insert.run(uid("s"), boardId, itemId, part, ord, now);
+        if (Number(res.changes) > 0) prev = ord;
+      }
+      this.prepare("UPDATE boards SET updated_at = ? WHERE workspace_id = :workspace AND id = ?").run(now, boardId);
+    });
+    return this.listSaves(boardId).filter((s) => itemIds.includes(s.itemId) && s.part === part);
+  }
+
+  updateBoard(id: string, patch: { title?: string; description?: string | null; isPrivate?: boolean; cover?: string | null }): Board | null {
+    return this.transaction(() => {
+      const b = this.getBoard(id);
+      if (!b) return null;
+      if (patch.cover) this.assertItemReference(patch.cover);
+      this
+        .prepare("UPDATE boards SET title = ?, description = ?, is_private = ?, cover = ?, updated_at = ? WHERE workspace_id = :workspace AND id = ?")
+        .run(
+          patch.title ?? b.title,
+          patch.description === undefined ? b.description : patch.description,
+          (patch.isPrivate ?? b.isPrivate) ? 1 : 0,
+          patch.cover === undefined ? b.cover : patch.cover,
+          new Date().toISOString(),
+          id,
+        );
+      return this.getBoard(id);
+    });
+  }
+
+  /** Deletes a user board, its sub-boards and their saves (never items). */
+  deleteBoard(id: string): boolean {
+    if (strictWorkspace()) this.assertOwner();
+    return Number(this.prepare("DELETE FROM boards WHERE workspace_id = :workspace AND id = ?").run(id).changes) > 0;
+  }
+
+  removeSaves(saveIds: string[]): number {
+    return this.transaction(() => {
+      if (strictWorkspace()) {
+        for (const id of saveIds) {
+          const row = this.prepare("SELECT created_by FROM saves WHERE workspace_id=:workspace AND id=?").get(id);
+          if (!row) throw new StoreAccessError(404);
+          if (row.created_by !== this.scope.userId) throw new StoreAccessError(403);
+        }
+      }
+      const del = this.prepare("DELETE FROM saves WHERE workspace_id=:workspace AND id=?");
+      let n = 0;
+      for (const id of saveIds) n += Number(del.run(id).changes);
+      return n;
+    });
+  }
+
+  /**
+   * Custom sort: place a save between two neighbours on its board (null = edge). Returns the new order key.
+   * `before` is the save that will precede it, `after` the one that will follow it. One neighbour is enough (the
+   * other side is read from the board); when both are given they must be adjacent once the moved save is taken out.
+   * Both null is only valid when the save is alone on its board.
+   * Equal keys (from older writes) are rewritten for the whole board first, so the new key is always unique.
+   */
+  moveSave(saveId: string, before: string | null, after: string | null): string {
+    const save = this.getSave(saveId);
+    if (!save) throw new MoveSaveError(`unknown save ${saveId}`);
+    if (before === saveId || after === saveId) throw new MoveSaveError("a save cannot be its own neighbour");
+    let rest = this.listSaves(save.boardId).filter((s) => s.id !== saveId);
+    const indexOf = (id: string) => {
+      const i = rest.findIndex((s) => s.id === id);
+      if (i < 0) throw new MoveSaveError(`neighbour ${id} is not on the same board`);
+      return i;
+    };
+    let at: number;
+    if (before !== null) {
+      at = indexOf(before) + 1;
+      if (after !== null && indexOf(after) !== at) throw new MoveSaveError("before and after are not adjacent");
+    } else if (after !== null) {
+      at = indexOf(after);
+    } else {
+      if (rest.length > 0) throw new MoveSaveError("give before or after: the board has other saves");
+      at = 0;
+    }
+    return this.transaction(() => {
+      if (rest.some((s, i) => i > 0 && rest[i - 1]!.order >= s.order)) {
+        const keys = generateNKeysBetween(null, null, rest.length);
+        const set = this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?");
+        rest = rest.map((s, i) => {
+          set.run(keys[i]!, s.id);
+          return { ...s, order: keys[i]! };
+        });
+      }
+      const ord = generateKeyBetween(rest[at - 1]?.order ?? null, rest[at]?.order ?? null);
+      this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?").run(ord, saveId);
+      return ord;
+    });
+  }
+
+  private toSave(r: Row): Save {
+    return {
+      id: r.id as string,
+      boardId: r.board_id as string,
+      itemId: r.item_id as string,
+      part: (r.part as string | null) ?? null,
+      order: r.ord as string,
+      note: (r.note as string | null) ?? null,
+      savedAt: r.saved_at as string,
+    };
+  }
+
+  /**
+   * Which user boards hold each of these items as a whole-item save (part null), for the result cards' Saved state
+   * after a reload. Items with no such save are left out. At most SAVED_ITEMS_MAX ids are asked at once.
+   */
+  savedBoardsOf(itemIds: readonly string[]): { itemId: string; boardIds: string[] }[] {
+    const ids = [...new Set(itemIds)];
+    if (!ids.length) return [];
+    if (ids.length > SAVED_ITEMS_MAX) throw new Error(`at most ${SAVED_ITEMS_MAX} item ids`);
+    const rows = this
+      .prepare(`SELECT item_id, board_id FROM saves WHERE workspace_id = :workspace AND part IS NULL AND item_id IN (${ids.map(() => "?").join(",")}) ORDER BY item_id, board_id`)
+      .all(...ids) as { item_id: string; board_id: string }[];
+    const out = new Map<string, string[]>();
+    for (const r of rows) out.set(r.item_id, [...(out.get(r.item_id) ?? []), r.board_id]);
+    return [...out].map(([itemId, boardIds]) => ({ itemId, boardIds }));
+  }
+
+  listSaves(boardId: string): Save[] {
+    return (this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord").all(boardId) as Row[]).map((r) => this.toSave(r));
+  }
+
+  getSave(id: string): Save | null {
+    const r = this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined;
+    return r ? this.toSave(r) : null;
+  }
+
+  /** Store a user item (validated). Overwrites by id. */
+  putItem(item: StashItem): StashItem {
+    const parsed = StashItemSchema.parse(item);
+    this.transaction(() => {
+      const refs = [parsed.provenance.derivedFrom?.itemId,
+        ...parsed.provenance.madeFrom?.map(ref => ref.itemId) ?? [],
+        ...parsed.provenance.generation?.sourceItemIds ?? []];
+      if (parsed.kind === "design-kit") refs.push(...parsed.payload.members.map(m=>m.ref.itemId));
+      if (parsed.kind === "recipe") refs.push(...parsed.payload.steps.flatMap(step=>step.refs.map(ref=>ref.itemId)), ...parsed.payload.ingredients?.map(i=>i.ref?.itemId) ?? []);
+      if (parsed.kind === "editing-tactic") refs.push(...parsed.payload.related.map(ref=>ref.itemId));
+      for (const ref of new Set(refs)) if (ref) this.assertItemReference(ref);
+      for (const boardId of parsed.boards) this.assertBoardReference(boardId);
+      const now = new Date().toISOString();
+      this
+        .prepare(
+          "INSERT INTO items (workspace_id, created_by, id, kind, json, created_at, updated_at) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT(workspace_id, id) DO UPDATE SET kind=excluded.kind, json=excluded.json, updated_at=excluded.updated_at",
+        )
+        .run(parsed.id, parsed.kind, JSON.stringify(parsed), parsed.createdAt ?? now, now);
+    });
+    return parsed;
+  }
+
+  getItem(id: string): StashItem | null {
+    const r = this.prepare("SELECT json FROM items WHERE workspace_id = :workspace AND id = ?").get(id) as { json: string } | undefined;
+    return r ? StashItemSchema.parse(JSON.parse(r.json)) : null;
+  }
+
+  /**
+   * Delete a user item and everything that points at it in this store: its saves on every board and its kit
+   * memberships (as member or as kit). Returns null when the id is not a user item. Files are the caller's job.
+   */
+  deleteItem(id: string): { removedSaves: number } | null {
+    if (strictWorkspace()) this.assertOwner();
+    if (!this.prepare("SELECT 1 FROM items WHERE workspace_id = :workspace AND id = ?").get(id)) return null;
+    return this.transaction(() => {
+      const removedSaves = Number(this.prepare("DELETE FROM saves WHERE workspace_id = :workspace AND item_id = ?").run(id).changes);
+      this.prepare("DELETE FROM memberships WHERE workspace_id = :workspace AND (item_id = ? OR kit_id = ?)").run(id, id);
+      this.prepare("DELETE FROM items WHERE workspace_id = :workspace AND id = ?").run(id);
+      return { removedSaves };
+    });
+  }
+
+  listItems(): StashItem[] {
+    return (this.prepare("SELECT json FROM items WHERE workspace_id = :workspace ORDER BY created_at DESC").all() as { json: string }[]).map((r) =>
+      StashItemSchema.parse(JSON.parse(r.json)),
+    );
+  }
+
+  addMembership(m: Omit<Membership, "order">): Membership {
+    return this.transaction(() => {
+      this.assertItemReference(m.kitId);
+      this.assertItemReference(m.itemId);
+      const last = this.prepare("SELECT ord FROM memberships WHERE workspace_id = :workspace AND kit_id = ? ORDER BY ord DESC LIMIT 1").get(m.kitId) as { ord: string } | undefined;
+      const order = generateKeyBetween(last?.ord ?? null, null);
+      this
+        .prepare(
+          "INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT DO UPDATE SET role = excluded.role",
+        )
+        .run(m.kitId, m.itemId, m.part, m.role, order);
+      return { ...m, order };
+    });
+  }
+
+  listMemberships(kitId: string): Membership[] {
+    return (this.prepare("SELECT * FROM memberships WHERE workspace_id = :workspace AND kit_id = ? ORDER BY ord").all(kitId) as Row[]).map((r) => ({
+      kitId: r.kit_id as string,
+      itemId: r.item_id as string,
+      part: (r.part as string | null) ?? null,
+      role: r.role as string,
+      order: r.ord as string,
+    }));
+  }
+}
+
+/**
+ * One Store per database file per process. Kept on globalThis: Next can load this module once per route bundle, and
+ * separate copies would open separate handles that race for the write lock.
+ */
+const SHARED = Symbol.for("stash.data.store");
+type DatabaseEntry = { identity: IdentityStore; scopes: Map<string, Store> };
+type SharedStores = Map<string, DatabaseEntry>;
+function sharedStores(): SharedStores {
+  const g = globalThis as typeof globalThis & { [SHARED]?: SharedStores };
+  return (g[SHARED] ??= new Map());
+}
+function databaseEntry(path: string): DatabaseEntry {
+  const stores = sharedStores();
+  let entry = stores.get(path);
+  if (!entry) {
+    entry = { identity: openIdentityStore(path), scopes: new Map() };
+    stores.set(path,entry);
+  }
+  return entry;
+}
+/** Authentication may look up identities before it has a workspace. */
+export function getIdentityStore(): IdentityStore {
+  return databaseEntry(defaultStorePath()).identity;
+}
+/** Required, immutable scope; cache is keyed by database and actor, never a current workspace. */
+export function getStore(scope: StoreScope): Store {
+  const path = defaultStorePath(), entry = databaseEntry(path);
+  const key = JSON.stringify([scope.workspaceId,scope.userId]);
+  let store = entry.scopes.get(key);
+  if (!store) {
+    store = new Store(scope,entry.identity.db,() => sharedStores().delete(path));
+    entry.scopes.set(key,store);
+  }
+  return store;
+}

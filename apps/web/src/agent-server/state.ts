@@ -1,0 +1,68 @@
+import type { StoreScope } from "@stash/schema";
+/**
+ * Process-wide agent-layer state (owner: Agent-A). Next can load a route module more than once (one instance per
+ * route bundle), so everything that must be shared lives on globalThis: live chat runs, busy scopes, running jobs and
+ * the once-per-process job recovery flag.
+ */
+import { AgentStore, getStore } from "@stash/data";
+import type { ChatEvent } from "@stash/schema";
+
+export interface LiveRun {
+  runId: string;
+  scope: string;
+  agentName: string;
+  conversationId: string;
+  allowGeneration: boolean;
+  maxGenerations: number;
+  /** Generations this run started or is starting (raised before the first await; the MCP server keeps its own too). */
+  generations: number;
+  /**
+   * Items this run may send to a provider: the selection, every item on the canvas, every item on the context board
+   * (inspiration.ts), plus results this run generated.
+   */
+  sourceItemIds: Set<string>;
+  /** Re-read the canvas once when a source is outside sourceItemIds (canvas scope only). */
+  refreshSources?: () => Promise<void>;
+  /** view_items calls so far (view.ts caps them). */
+  views?: number;
+  /** The stash tools of this run (view_items is absent for a model without vision). */
+  tools?: ReadonlySet<string>;
+  /** Set when the runner has accepted the end of the run: the bearer stops working before process cleanup. */
+  closed?: boolean;
+  /** Push an event into the run's stream (estimate / generation from the generate routes). */
+  push(event: ChatEvent): void;
+}
+
+interface AgentGlobals {
+  runs: Map<string, LiveRun>;
+  busy: Set<string>;
+  jobs: Map<string, Promise<void>>;
+  /** Generations past the cap check but not yet in `jobs` (they await the estimate first). */
+  starting: number;
+  recovered: boolean;
+}
+
+const KEY = Symbol.for("stash.agent-layer");
+type G = typeof globalThis & { [KEY]?: AgentGlobals };
+
+export function agentGlobals(): AgentGlobals {
+  const g = globalThis as G;
+  return (g[KEY] ??= { runs: new Map(), busy: new Set(), jobs: new Map(), starting: 0, recovered: false });
+}
+
+/** A live run for a bearer (x-stash-agent-run): undefined once the runner has finished it, even while it cleans up. */
+export function liveRun(runId: string | undefined): LiveRun | undefined {
+  const run = runId ? agentGlobals().runs.get(runId) : undefined;
+  return run && !run.closed ? run : undefined;
+}
+
+/** The AgentStore over the shared store.db (re-made when getStore() returns a new Store, as tests do). */
+export function agentStore(storeScope: StoreScope): AgentStore {
+  return new AgentStore(getStore(storeScope));
+}
+
+/** Wait for every background job of this process (tests, shutdown). */
+export async function settleJobs(): Promise<void> {
+  const g = agentGlobals();
+  while (g.jobs.size) await Promise.allSettled([...g.jobs.values()]);
+}

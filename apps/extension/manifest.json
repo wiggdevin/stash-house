@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Stash House Saver",
+  "short_name": "Saver",
+  "description": "Save images and pages you choose to your own Stash House.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "121",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuIGypnSZjPYSBOWZ0bpNHecawDoyf0eXoW22aexOkHLcUEkMPBSXhVBOttqj7q11/0nnAYL/jTXrmczq7yrBb0v7i0556NEqgIV3waLUWi+mgAIIe0ECh0Jp80QzE9g5zbtFECFYfE53dMTdVzqdIkR6acwK6vBC3zKBtVF7N2vGnUR31dZXa1xyEdyL+1Ea4sF5L+RfAmvzm0PpfkmUE2Ap74EOvvTF3F+kPHpKLOwRSTI/v5dqrfcBh0vKOyP//yKSdaVwbfrQ90baj965RLFvTLe9/sLIo1FfJJRwoIIGhrUGtmzp43LYAptHW7CKvxr4bApQE2LJMy39WboUUQIDAQAB",
+  "incognito": "not_allowed",
+  "permissions": ["activeTab", "contextMenus", "scripting", "sidePanel", "storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "optional_host_permissions": ["https://*/*"],
+  "background": { "service_worker": "sw.js" },
+  "action": { "default_title": "Stash House Saver" },
+  "side_panel": { "default_path": "panel.html" },
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+S" }, "description": "Open the Saver panel" },
+    "capture-region": { "suggested_key": { "default": "Alt+Shift+R" }, "description": "Capture a region of this page" }
+  }
+}

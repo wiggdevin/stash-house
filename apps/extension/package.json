@@ -1,0 +1,15 @@
+{
+  "name": "@stash/extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stash House Saver: Chrome MV3 extension (slice 1E). Build: pnpm --filter @stash/extension build → dist/chrome.",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "stash-studio",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "pnpm companion:package && NEXT_PUBLIC_STASH_ENABLE_BYOA=1 STASH_ENABLE_BYOA=1 STASH_WEB_PORT=5340 STASH_SYNC_PORT=5341 STASH_SYNC_ORIGINS=http://127.0.0.1:5340,http://localhost:5340 STASH_SYNC_URL=ws://127.0.0.1:5341 NEXT_PUBLIC_STASH_SYNC_URL=ws://127.0.0.1:5341 STASH_DB=\"$PWD/data/stash.db\" STASH_CANVAS_DB=\"$PWD/data/canvas.db\" STASH_STORE_MEDIA=\"$PWD/data/store\" STASH_GEN_PROVIDER=${STASH_GEN_PROVIDER:-mock} pnpm --parallel --filter @stash/web --filter @stash/sync dev",
+    "companion:package": "node tools/agent-connect/build.mjs",
+    "companion": "pnpm --filter @stash/agent exec tsx ../../tools/agent-connect/companion.ts",
+    "check": "bash tools/check.sh",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  }
+}

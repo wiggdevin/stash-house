@@ -1,0 +1,40 @@
+import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
+import { requestStoreScope } from "@/lib/auth/context";
+/**
+ * POST /api/agent/view: the stash MCP server's view_items. Only a live chat run may call it (x-stash-agent-run).
+ * Body { items: [{ itemId, part? }] } (1..6); answers { images: [{ itemId, part, title, width, height, mimeType, data }],
+ * skipped: [{ itemId, part, reason }] }. Local media only, downscaled (agent-server/view.ts). Owner: Agent-A.
+ */
+import { z } from "zod";
+import { agentRunOf, AgentHttpError, errorResponse } from "@/agent-server/errors";
+import { liveRun } from "@/agent-server/state";
+import { VIEW_MAX_ITEMS, viewItems } from "@/agent-server/view";
+import { badInput, guarded, readJson, rejectForeignCaller } from "@/library/server/http";
+
+export const dynamic = "force-dynamic";
+
+const BodySchema = z.strictObject({
+  items: z.array(z.strictObject({ itemId: z.string().min(1).max(200), part: z.string().max(100).nullable().optional() })).min(1).max(VIEW_MAX_ITEMS),
+});
+
+async function handlePOST(req: Request) {
+  const foreign = rejectForeignCaller(req);
+  if (foreign) return foreign;
+  try {
+    const runId = agentRunOf(req);
+    const run = liveRun(runId);
+    if (!run) throw new AgentHttpError(403, "only a live agent run may view items");
+    const parsed = BodySchema.safeParse(await readJson(req, 16 * 1024));
+    if (!parsed.success) return badInput(parsed.error.issues);
+    return Response.json(await viewItems(requestStoreScope(req), run, parsed.data.items, undefined, req.signal), { headers: { "cache-control": "no-store" } });
+  } catch (e) {
+    return errorResponse(e);
+  }
+}
+
+const POST = guarded(handlePOST);
+
+const scopedPOST = scopedRoute("/api/agent/view", "POST", POST);
+export { scopedPOST as POST };
+
+export const OPTIONS = scopedOptions("/api/agent/view");

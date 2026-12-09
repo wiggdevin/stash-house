@@ -1,0 +1,35 @@
+{
+  "name": "@stash/agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP stdio server the chat agent (claude -p) uses: library reads over the loopback API, canvas writes as a Hocuspocus peer. Spawned by path for local chat; scoped HTTP transport is used by the V2 connector.",
+  "bin": {
+    "stash-mcp": "bin/stash-mcp.mjs"
+  },
+  "exports": {
+    "./tools": "./src/tools.ts",
+    "./config": "./src/config.ts",
+    "./remote": "./src/remote.ts"
+  },
+  "scripts": {
+    "mcp": "node bin/stash-mcp.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hocuspocus/provider": "4.9.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@stash/doc": "workspace:*",
+    "@stash/schema": "workspace:*",
+    "tsx": "^4.23.15",
+    "y-protocols": "^1.0.7",
+    "yjs": "13.6.33",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

@@ -1,0 +1,6350 @@
+{
+ "source": {
+  "name": "Nutlope/inspo",
+  "repo": "https://github.com/Nutlope/inspo",
+  "commit": "022f80977c1e84d86284b17c928ab4b29f37f3ed",
+  "license": "MIT, Copyright (c) 2026 Together AI and contributors",
+  "note": "Metadata only. Screenshots remain the designers' work and are not referenced."
+ },
+ "sites": [
+  {
+   "id": "cooking-nytimes-com",
+   "title": "Cooking Nytimes",
+   "url": "https://cooking.nytimes.com",
+   "capturedAt": "2026-05-13",
+   "description": "The layout prioritizes visual hierarchy through a grid of food photography and article previews. Clean typography and ample white space create a sense of refined presentation, emphasizing the quality of the content.",
+   "keywords": [
+    "food blog",
+    "recipe website",
+    "cooking magazine",
+    "food media",
+    "editorial cooking",
+    "minimalist food",
+    "clean design",
+    "food photography"
+   ],
+   "palette": [
+    "#dd3921",
+    "#794120",
+    "#edc393",
+    "#b18c66",
+    "#d1c5b5"
+   ],
+   "fonts": [
+    "nyt-franklin",
+    "nyt-karnak"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "media",
+    "food-beverage"
+   ],
+   "vibe": [
+    "calm",
+    "warm",
+    "soft"
+   ],
+   "macro": "bento-grid",
+   "parts": []
+  },
+  {
+   "id": "emigre-com",
+   "title": "Emigre · About",
+   "url": "https://emigre.com",
+   "capturedAt": "2026-05-13",
+   "description": "The layout prioritizes showcasing the fonts themselves, using a grid of specimen tiles. The design is clean and functional, emphasizing typographic detail through ample white space and a restrained color palette.",
+   "keywords": [
+    "font specimen grid",
+    "typography showcase",
+    "design archive",
+    "type foundry",
+    "minimalist typography",
+    "emigre fonts",
+    "lettering display",
+    "font catalog"
+   ],
+   "palette": [
+    "#f46425",
+    "#420404",
+    "#f18c52",
+    "#a3766a",
+    "#e2d8c1"
+   ],
+   "fonts": [
+    "Mr Eaves Mod Heavy",
+    "Mr Eaves Mod Regular"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss",
+    "monochrome",
+    "vintage"
+   ],
+   "industry": [
+    "type-foundry"
+   ],
+   "vibe": [
+    "serious",
+    "technical",
+    "calm"
+   ],
+   "macro": "catalogue",
+   "parts": []
+  },
+  {
+   "id": "arc-net",
+   "title": "Arc",
+   "url": "https://arc.net",
+   "capturedAt": "2026-05-01",
+   "description": "The page prioritizes a clean, functional interface with a focus on showcasing the product's capabilities through interactive elements. Typography is clean and legible, with a muted color palette emphasizing clarity and ease of use.",
+   "keywords": [
+    "ai productivity",
+    "saas interface",
+    "developer tools",
+    "minimalist saas",
+    "dark mode ui",
+    "ai workflow",
+    "productivity app",
+    "arc ai"
+   ],
+   "palette": [
+    "#0830f4",
+    "#041980",
+    "#3c44fc",
+    "#7b71bd",
+    "#cea4ce"
+   ],
+   "fonts": [
+    "Marlin Soft SQ",
+    "Marlin"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "swiss"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "cold"
+   ],
+   "macro": "component-playground",
+   "parts": [
+    "footer",
+    "hero",
+    "logo-cloud"
+   ]
+  },
+  {
+   "id": "gemini-google-com",
+   "title": "Gemini Google",
+   "url": "https://gemini.google.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a clean, spacious layout with a prominent search bar and concise calls to action. The color palette is restricted to white and a single accent color, creating a functional and straightforward feel. Typography is clean and modern.",
+   "keywords": [
+    "ai assistant",
+    "gemini",
+    "ai tools",
+    "productivity",
+    "search bar",
+    "minimal ai",
+    "developer ai",
+    "ai platform"
+   ],
+   "palette": [
+    "#0d55d4",
+    "#07327c",
+    "#74a4e4",
+    "#828485",
+    "#b7b9bc"
+   ],
+   "fonts": [
+    "Times",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "monochrome",
+    "futurist"
+   ],
+   "industry": [
+    "ai"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "cold"
+   ],
+   "macro": "conversational-faq",
+   "parts": [
+    "hero"
+   ]
+  },
+  {
+   "id": "arcteryx-com",
+   "title": "Arcteryx",
+   "url": "https://arcteryx.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a full-bleed image to establish a sense of place and activity. Clean typography and ample negative space create a feeling of functionality and understated confidence. The overall aesthetic is practical and visually direct.",
+   "keywords": [
+    "outdoor apparel",
+    "mountain climbing",
+    "technical clothing",
+    "minimalist design",
+    "adventure wear",
+    "performance gear",
+    "arcteryx summer",
+    "mountain photography"
+   ],
+   "palette": [
+    "#34648c",
+    "#042c64",
+    "#9ebfdb",
+    "#547b93",
+    "#9cb4c4"
+   ],
+   "fonts": [
+    "elan-itc-pro",
+    "helvetica-now-display",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "fashion",
+    "ecommerce"
+   ],
+   "vibe": [
+    "technical",
+    "raw",
+    "cold"
+   ],
+   "macro": "ecosystem-index",
+   "parts": []
+  },
+  {
+   "id": "algolia-com",
+   "title": "Algolia",
+   "url": "https://algolia.com",
+   "capturedAt": "2026-05-13",
+   "description": "The page uses a dark, high-contrast palette with bold typography and geometric shapes. The layout is structured around distinct blocks of information, creating a sense of order and technical precision. The overall mood is serious and forward-thinking.",
+   "keywords": [
+    "ai search",
+    "developer platform",
+    "saas interface",
+    "dark ui",
+    "tech website",
+    "generative ai",
+    "algolia features",
+    "product showcase"
+   ],
+   "palette": [
+    "#205df9",
+    "#040434",
+    "#8eabfb",
+    "#99694d",
+    "#a9bbd6"
+   ],
+   "fonts": [
+    "Sora",
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "monochrome",
+    "futurist"
+   ],
+   "industry": [
+    "developer-tools",
+    "saas"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "feature-stack",
+   "parts": []
+  },
+  {
+   "id": "perplexity-ai",
+   "title": "Perplexity",
+   "url": "https://perplexity.ai",
+   "capturedAt": "2026-05-12",
+   "description": "The page prioritizes a clean, functional interface with a focus on search functionality. Typography is clean and legible, with a dark color palette emphasizing clarity and reducing visual noise.",
+   "keywords": [
+    "ai search",
+    "perplexity ai",
+    "dark interface",
+    "minimal ai",
+    "search tool",
+    "developer ai",
+    "ai platform",
+    "search modes"
+   ],
+   "palette": [
+    "#c8c836",
+    "#68681c",
+    "#fcfcf4",
+    "#5a9da0",
+    "#c4bcbc"
+   ],
+   "fonts": [
+    "pplxSans"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome",
+    "futurist",
+    "dark-mode"
+   ],
+   "industry": [
+    "ai"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "calm"
+   ],
+   "macro": "index-first",
+   "parts": []
+  },
+  {
+   "id": "formafantasma-com",
+   "title": "Formafantasma",
+   "url": "https://formafantasma.com",
+   "capturedAt": "2026-05-13",
+   "description": "The page presents a concise introduction to the studio, employing a clean, typographic layout with ample white space. The dense blocks of text and structured information evoke a sense of considered detail and intellectual rigor.",
+   "keywords": [
+    "design studio",
+    "formafantasma",
+    "studio introduction",
+    "minimalist portfolio",
+    "editorial design",
+    "typography focused",
+    "research design",
+    "design practice"
+   ],
+   "palette": [
+    "#0505f9",
+    "#030381",
+    "#8282fc",
+    "#878787",
+    "#bcbcbc"
+   ],
+   "fonts": [
+    "Times"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "agency",
+    "portfolio"
+   ],
+   "vibe": [
+    "serious",
+    "calm",
+    "technical"
+   ],
+   "macro": "letter",
+   "parts": []
+  },
+  {
+   "id": "effectivealtruism-org",
+   "title": "Effectivealtruism",
+   "url": "https://effectivealtruism.org",
+   "capturedAt": "2026-05-14",
+   "description": "The page uses a full-bleed image with overlaid text, creating a strong visual hierarchy. The typography is clean and legible, prioritizing clarity and impact over ornamentation. The overall feel is serious and purposeful.",
+   "keywords": [
+    "nonprofit impact",
+    "altruism website",
+    "impact measurement",
+    "charity design",
+    "social good",
+    "effective altruism",
+    "data visualization",
+    "presentation design"
+   ],
+   "palette": [
+    "#315e7b",
+    "#13384d",
+    "#fcf8f4",
+    "#ac9466",
+    "#b1b2b9"
+   ],
+   "fonts": [
+    "Inter",
+    "Times",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "non-profit"
+   ],
+   "vibe": [
+    "serious",
+    "calm"
+   ],
+   "macro": "long-document",
+   "parts": [
+    "cta",
+    "faq",
+    "footer",
+    "hero",
+    "logo-cloud",
+    "nav"
+   ]
+  },
+  {
+   "id": "cornellbotanicgardens-org",
+   "title": "Cornellbotanicgardens",
+   "url": "https://cornellbotanicgardens.org",
+   "capturedAt": "2026-05-04",
+   "description": "The hero image establishes a sense of place with a wide, calming view. Clean typography and ample white space create a feeling of openness and accessibility. The overall impression is one of quiet authority and natural beauty.",
+   "keywords": [
+    "botanic gardens",
+    "nature website",
+    "environmental education",
+    "gardens website",
+    "nonprofit design",
+    "aerial photography",
+    "cornell university",
+    "natural areas"
+   ],
+   "palette": [
+    "#c3cc33",
+    "#211704",
+    "#dfe494",
+    "#ac935b",
+    "#c4ccbf"
+   ],
+   "fonts": [
+    "Proxima-Nova",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "editorial"
+   ],
+   "industry": [
+    "culture",
+    "education"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "warm"
+   ],
+   "macro": "manifesto",
+   "parts": [
+    "features",
+    "footer",
+    "nav"
+   ]
+  },
+  {
+   "id": "zudo-amsterdam",
+   "title": "Zudo",
+   "url": "https://www.zudo.amsterdam",
+   "capturedAt": "2026-09-10",
+   "description": "A full-viewport isometric illustration acting as the primary interface. The design relies on a dense, hand-drawn architectural map with a minimal overlay of navigation and branding.",
+   "keywords": [
+    "isometric illustration hero",
+    "architectural map design",
+    "playful urban planning",
+    "maximalist illustration website",
+    "interactive map landing page"
+   ],
+   "palette": [
+    "#ce7f41",
+    "#91dfe6",
+    "#693d1b",
+    "#649aa1",
+    "#a3c8d5"
+   ],
+   "fonts": [
+    "trueSans"
+   ],
+   "tech": [
+    "Next.js",
+    "Tailwind"
+   ],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "playful",
+    "maximalism"
+   ],
+   "industry": [
+    "architecture"
+   ],
+   "vibe": [
+    "playful",
+    "warm"
+   ],
+   "macro": "map-diagram",
+   "parts": [
+    "cta",
+    "footer",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "design-google",
+   "title": "Design Google",
+   "url": "https://design.google",
+   "capturedAt": "2026-05-13",
+   "description": "The hero image uses a blurred, atmospheric photograph to create a sense of depth and intrigue. The stark white typography contrasts with the dark background, emphasizing the headline's importance. It feels clean and focused, prioritizing visual impact.",
+   "keywords": [
+    "design system",
+    "transparent screens",
+    "ai glasses",
+    "google design",
+    "dark mode",
+    "minimalist design",
+    "tech design",
+    "blurred background"
+   ],
+   "palette": [
+    "#8c6d23",
+    "#5f4f12",
+    "#e4cc94",
+    "#915c4d",
+    "#bca8a9"
+   ],
+   "fonts": [
+    "Roboto",
+    "Roboto Flex",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "dark-mode"
+   ],
+   "industry": [
+    "developer-tools",
+    "media"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "marquee-hero",
+   "parts": []
+  },
+  {
+   "id": "reflect-app",
+   "title": "Reflect",
+   "url": "https://reflect.app",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a gradient-filled hero section and a clean, structured layout with a prominent navigation. The overall feel is modern and focused on clarity, employing a dark color palette and subtle animations to guide the user.",
+   "keywords": [
+    "ai note taking",
+    "productivity app",
+    "dark saas",
+    "minimalist ai",
+    "reflect app",
+    "note workflow",
+    "digital notebook"
+   ],
+   "palette": [
+    "#7038ed",
+    "#331b6c",
+    "#c378fa",
+    "#7962a6",
+    "#a98cc0"
+   ],
+   "fonts": [
+    "AeonikPro",
+    "Inter V"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "dark-mode"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "narrative-workflow",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "pricing"
+   ]
+  },
+  {
+   "id": "arts-ac-uk",
+   "title": "Arts Ac Uk",
+   "url": "https://arts.ac.uk",
+   "capturedAt": "2026-05-18",
+   "description": "A striking, full-bleed image dominates the viewport, establishing a strong visual presence. Clean typography and ample negative space create a sense of sophistication and focus on the visual content.",
+   "keywords": [
+    "university photography",
+    "arts education website",
+    "modern university design",
+    "full screen image",
+    "minimalist portfolio",
+    "editorial website",
+    "black and white logo"
+   ],
+   "palette": [
+    "#04aefb",
+    "#04348e",
+    "#ea3155",
+    "#af664f",
+    "#c078a0"
+   ],
+   "fonts": [
+    "HelveticaNeueLTPro-Hv",
+    "HelveticaNeueLTPro-Md",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "education"
+   ],
+   "vibe": [
+    "serious",
+    "cold"
+   ],
+   "macro": "photographic",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "artek-fi",
+   "title": "Artek Fi",
+   "url": "https://artek.fi",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a clean, spacious layout with a focus on product photography and a muted color palette. Typography is restrained, allowing the product and imagery to take center stage. The overall feeling is one of understated elegance and thoughtful design.",
+   "keywords": [
+    "furniture portfolio",
+    "minimalist design",
+    "scandinavian furniture",
+    "wooden chair",
+    "interior design",
+    "artek products",
+    "product photography",
+    "studio website"
+   ],
+   "palette": [
+    "#b84450",
+    "#601a09",
+    "#db9ea4",
+    "#866b4b",
+    "#acaa9c"
+   ],
+   "fonts": [
+    "artek futura",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "furniture",
+    "ecommerce"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "warm"
+   ],
+   "macro": "portfolio-grid",
+   "parts": [
+    "features",
+    "pricing"
+   ]
+  },
+  {
+   "id": "lacma-org",
+   "title": "Lacma · About",
+   "url": "https://lacma.org",
+   "capturedAt": "2026-05-13",
+   "description": "The page prioritizes a striking visual introduction of the building, using a full-bleed image and minimal text. The overall feel is clean and sophisticated, emphasizing the architectural form.",
+   "keywords": [
+    "museum architecture",
+    "lacma galleries",
+    "modern building",
+    "urban landscape",
+    "cultural institution",
+    "los angeles",
+    "art museum"
+   ],
+   "palette": [
+    "#ec5464",
+    "#1a5757",
+    "#c6d4ec",
+    "#8e8d50",
+    "#a0bacd"
+   ],
+   "fonts": [
+    "LACMA-Bold",
+    "BauOT"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "culture"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "soft"
+   ],
+   "macro": "specimen",
+   "parts": []
+  },
+  {
+   "id": "area17-com",
+   "title": "Area17",
+   "url": "https://area17.com",
+   "capturedAt": "2026-05-12",
+   "description": "The page uses a stark white background and large, impactful typography to present a concise value proposition. The hero image is a full-bleed shot, creating a sense of scale and visual interest. The overall feel is clean and sophisticated.",
+   "keywords": [
+    "agency website",
+    "ai agency",
+    "minimalist agency",
+    "split screen design",
+    "full bleed hero",
+    "white space design",
+    "modern agency",
+    "clean design"
+   ],
+   "palette": [
+    "#fbf214",
+    "#868214",
+    "#fcf77c",
+    "#7b7872",
+    "#bcbcbc"
+   ],
+   "fonts": [
+    "ui-sans-serif",
+    "SuisseIntl"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "technical"
+   ],
+   "macro": "split-studio",
+   "parts": []
+  },
+  {
+   "id": "digitalocean-com",
+   "title": "Digitalocean · About",
+   "url": "https://digitalocean.com",
+   "capturedAt": "2026-05-13",
+   "description": "The page uses a dark, high-contrast palette with bold typography and clean spacing to highlight key metrics. The layout is structured around prominent stat strips, emphasizing data-driven value propositions.",
+   "keywords": [
+    "ai cloud",
+    "developer platform",
+    "cloud infrastructure",
+    "data analytics",
+    "performance metrics",
+    "technical website",
+    "dark ui",
+    "saas landing page"
+   ],
+   "palette": [
+    "#31bacd",
+    "#144c54",
+    "#b4d4dc",
+    "#648c90",
+    "#a3b5b5"
+   ],
+   "fonts": [
+    "Plus Jakarta Sans",
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "stat-led",
+   "parts": [
+    "hero"
+   ]
+  },
+  {
+   "id": "boldmonday-com",
+   "title": "Boldmonday",
+   "url": "https://boldmonday.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page prioritizes typographic experimentation. Bold, varied fonts dominate, creating a visual hierarchy through size and weight. The color palette is vibrant and deliberately clashing, emphasizing the individual character of each typeface.",
+   "keywords": [
+    "font showcase",
+    "typography display",
+    "type specimen",
+    "graphic design",
+    "font collection",
+    "creative fonts",
+    "bold typography",
+    "colorful fonts"
+   ],
+   "palette": [
+    "#fa0684",
+    "#7b046a",
+    "#6fc4fb",
+    "#527887",
+    "#a7cdac"
+   ],
+   "fonts": [
+    "Nitti Grotesk BM"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "playful",
+    "maximalism",
+    "editorial"
+   ],
+   "industry": [
+    "type-foundry"
+   ],
+   "vibe": [
+    "playful",
+    "loud",
+    "warm"
+   ],
+   "macro": "type-specimen",
+   "parts": [
+    "hero"
+   ]
+  },
+  {
+   "id": "copilot-money",
+   "title": "Copilot Money",
+   "url": "https://copilot.money",
+   "capturedAt": "2026-05-18",
+   "description": "The design uses a playful arrangement of rounded, colorful shapes to frame the central headline. The color palette is cool and muted, creating a sense of calm and organization. Typography is clean and modern, prioritizing readability.",
+   "keywords": [
+    "fintech landing page",
+    "money management design",
+    "colorful ui",
+    "geometric shapes",
+    "modern finance",
+    "minimalist design",
+    "pastel colors"
+   ],
+   "palette": [
+    "#1c6bfb",
+    "#0e2d66",
+    "#6a9dfc",
+    "#7157a1",
+    "#bcc3d1"
+   ],
+   "fonts": [
+    "Jokker Semibold",
+    "Jokker Medium",
+    "sans-serif"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "playful",
+    "minimalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "fintech"
+   ],
+   "vibe": [
+    "calm",
+    "soft"
+   ],
+   "macro": "bento-grid",
+   "parts": [
+    "hero"
+   ]
+  },
+  {
+   "id": "e2b-dev",
+   "title": "E2b",
+   "url": "https://e2b.dev",
+   "capturedAt": "2026-05-01",
+   "description": "The page presents a stark, technical interface with a prominent code display. Typography is clean and functional, prioritizing readability over ornamentation. The overall aesthetic is utilitarian and focused on the tool itself.",
+   "keywords": [
+    "ai sandbox",
+    "llm playground",
+    "developer tools",
+    "code editor",
+    "terminal interface",
+    "ai research",
+    "deep learning",
+    "sandbox environment"
+   ],
+   "palette": [
+    "#fc9720",
+    "#824701",
+    "#fcca9c",
+    "#7c7c7c",
+    "#bcbcbc"
+   ],
+   "fonts": [
+    "Ibm Plex Mono 700",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism",
+    "futurist",
+    "editorial"
+   ],
+   "industry": [
+    "developer-tools",
+    "ai"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "component-playground",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "logo-cloud"
+   ]
+  },
+  {
+   "id": "savvycal-com",
+   "title": "Savvycal",
+   "url": "https://savvycal.com",
+   "capturedAt": "2026-05-18",
+   "description": "The page uses a large, friendly headline and concise supporting text, creating a welcoming and approachable feel. The color palette is limited to shades of green, contributing to a sense of calm and clarity. Typography is clean and legible, prioritizing readability.",
+   "keywords": [
+    "meeting scheduler",
+    "calendar booking",
+    "scheduling software",
+    "team calendar",
+    "appointment booking",
+    "meeting tool",
+    "productivity app",
+    "calendar management"
+   ],
+   "palette": [
+    "#6db454",
+    "#0c542c",
+    "#bcfc7b",
+    "#619b68",
+    "#b2d5be"
+   ],
+   "fonts": [
+    "GT-Alpina-Condensed",
+    "GT-America-Condensed",
+    "InterVariable"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "warm"
+   ],
+   "macro": "conversational-faq",
+   "parts": [
+    "footer",
+    "hero",
+    "pricing"
+   ]
+  },
+  {
+   "id": "atlassian-design",
+   "title": "Atlassian",
+   "url": "https://atlassian.design",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a clean, spacious layout with ample negative space. Typography is a mix of bold and lighter weights, creating a clear hierarchy. The color palette is restrained, relying on muted tones and a pop of bright blue to highlight key phrases.",
+   "keywords": [
+    "design system",
+    "atlassian design",
+    "teamwork design",
+    "minimalist design",
+    "editorial design",
+    "saas design",
+    "developer tools",
+    "design agency"
+   ],
+   "palette": [
+    "#1c6cdc",
+    "#7c44a0",
+    "#cc7cf4",
+    "#9f9874",
+    "#cec9ac"
+   ],
+   "fonts": [
+    "Atlassian Sans"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "ecosystem-index",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "alloy-com",
+   "title": "Alloy",
+   "url": "https://alloy.com",
+   "capturedAt": "2026-05-18",
+   "description": "The layout prioritizes a clean, spacious feel with a prominent hero section and clearly defined content blocks. The use of geometric shapes and a limited color palette contributes to a sense of precision and modern functionality.",
+   "keywords": [
+    "ai platform",
+    "identity management",
+    "fraud prevention",
+    "saas design",
+    "tech website",
+    "minimalist hero",
+    "gradient background"
+   ],
+   "palette": [
+    "#fb6373",
+    "#a31c64",
+    "#fc828b",
+    "#bc6494",
+    "#d4a2bb"
+   ],
+   "fonts": [
+    "Neue Montreal"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "swiss"
+   ],
+   "industry": [
+    "fintech",
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "cold"
+   ],
+   "macro": "feature-stack",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "logo-cloud",
+    "nav",
+    "stat"
+   ]
+  },
+  {
+   "id": "adcker-com",
+   "title": "Index - Adcker",
+   "url": "https://adcker.com/",
+   "capturedAt": "2026-05-27",
+   "description": "minimalism, monochrome, brutalism, agency, portfolio, sticky-nav, hero-fullbleed",
+   "keywords": [],
+   "palette": [
+    "#905c40",
+    "#cca484",
+    "#5b3a28",
+    "#9c897a",
+    "#b1bcc4"
+   ],
+   "fonts": [
+    "nhm"
+   ],
+   "tech": [
+    "Tailwind"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "agency",
+    "portfolio"
+   ],
+   "vibe": [
+    "cold",
+    "serious",
+    "raw"
+   ],
+   "macro": "index-first",
+   "parts": [
+    "hero"
+   ]
+  },
+  {
+   "id": "louvre-fr",
+   "title": "Louvre Fr",
+   "url": "https://louvre.fr",
+   "capturedAt": "2026-05-13",
+   "description": "The page uses a full-bleed image to establish a sense of grandeur and history. Clean typography and ample white space create a refined, uncluttered feel, prioritizing the visual experience of the architecture itself.",
+   "keywords": [
+    "museum website",
+    "art institution",
+    "cultural heritage",
+    "historical architecture",
+    "minimalist design",
+    "editorial website",
+    "france tourism",
+    "louvre visit"
+   ],
+   "palette": [
+    "#14947c",
+    "#048373",
+    "#a1d2cc",
+    "#848484",
+    "#94ccc3"
+   ],
+   "fonts": [
+    "Roboto",
+    "Montserrat"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "culture"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "soft"
+   ],
+   "macro": "letter",
+   "parts": []
+  },
+  {
+   "id": "loops-so",
+   "title": "Loops So",
+   "url": "https://loops.so",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a clean, spacious layout with ample whitespace and a restrained color palette. Typography is straightforward and legible, prioritizing clarity over ornamentation. The overall mood is professional and efficient.",
+   "keywords": [
+    "saas landing page",
+    "email marketing platform",
+    "minimalist design",
+    "technical website",
+    "dark theme",
+    "developer tools",
+    "clean layout",
+    "one platform email"
+   ],
+   "palette": [
+    "#e75d17",
+    "#78300c",
+    "#f3ac88",
+    "#807e7e",
+    "#bdbbba"
+   ],
+   "fonts": [
+    "sans-serif",
+    "Newsreader"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "technical"
+   ],
+   "macro": "long-document",
+   "parts": []
+  },
+  {
+   "id": "whitecube-com",
+   "title": "Whitecube",
+   "url": "https://whitecube.com",
+   "capturedAt": "2026-05-18",
+   "description": "The page prioritizes a striking visual - a close-up of a vintage lamp - with minimal text. The stark white background and simple typography create a sense of quiet authority, emphasizing the subject matter as the core message.",
+   "keywords": [
+    "art gallery website",
+    "minimalist portfolio",
+    "white background design",
+    "editorial design",
+    "modern art website",
+    "black and white design",
+    "art exhibition site",
+    "clean website design"
+   ],
+   "palette": [
+    "#f59515",
+    "#a43404",
+    "#fbd862",
+    "#867866",
+    "#d0c4bc"
+   ],
+   "fonts": [
+    "beausite-text",
+    "beausite-detail"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "culture"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "cold"
+   ],
+   "macro": "manifesto",
+   "parts": [
+    "cta",
+    "features",
+    "hero"
+   ]
+  },
+  {
+   "id": "moderntreasury-com",
+   "title": "Moderntreasury",
+   "url": "https://moderntreasury.com",
+   "capturedAt": "2026-05-18",
+   "description": "The page uses a clean, grid-based layout to visually represent the interconnectedness of different payment solutions. Typography is straightforward and functional, prioritizing clarity over ornamentation. The overall mood is precise and informative.",
+   "keywords": [
+    "payment solutions diagram",
+    "fintech ecosystem",
+    "payment gateway network",
+    "financial technology map",
+    "payment infrastructure",
+    "modern treasury",
+    "payment integrations"
+   ],
+   "palette": [
+    "#c83636",
+    "#681c1c",
+    "#fcf4f4",
+    "#689c8c",
+    "#acccc3"
+   ],
+   "fonts": [
+    "mt-neue-display",
+    "mt-sans"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "fintech",
+    "saas"
+   ],
+   "vibe": [
+    "technical",
+    "calm",
+    "cold"
+   ],
+   "macro": "map-diagram",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "logo-cloud",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "resend-com",
+   "title": "Resend · About",
+   "url": "https://resend.com",
+   "capturedAt": "2026-05-12",
+   "description": "The page uses a full-screen image with a bold headline and supporting text, creating a strong visual impact. The dark background and stark typography contribute to a technical and modern feel.",
+   "keywords": [
+    "developer email",
+    "saas landing page",
+    "ai tools",
+    "dark ui",
+    "minimalist design",
+    "technical website",
+    "email marketing",
+    "resend"
+   ],
+   "palette": [
+    "#47b7a7",
+    "#091715",
+    "#9fd9d1",
+    "#84847c",
+    "#cccccc"
+   ],
+   "fonts": [
+    "domaine",
+    "aBCFavorit",
+    "inter"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "dark-mode"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "marquee-hero",
+   "parts": []
+  },
+  {
+   "id": "audocph-com",
+   "title": "Audocph",
+   "url": "https://audocph.com",
+   "capturedAt": "2026-05-12",
+   "description": "The page uses a full-bleed image to establish a mood, with minimal text overlay. The color palette is muted and earthy, creating a sense of understated elegance. Typography is clean and legible, prioritizing visual impact over extensive information.",
+   "keywords": [
+    "minimalist portfolio",
+    "soft branding",
+    "editorial website",
+    "muted color palette",
+    "fullbleed image",
+    "calm aesthetic",
+    "studio website",
+    "clean typography"
+   ],
+   "palette": [
+    "#958569",
+    "#4d4537",
+    "#c7bfb1",
+    "#6b635b",
+    "#59503f"
+   ],
+   "fonts": [
+    "Century Old Style",
+    "Grot 12"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "furniture",
+    "ecommerce"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "luxe"
+   ],
+   "macro": "photographic",
+   "parts": []
+  },
+  {
+   "id": "buly1803-com",
+   "title": "Buly1803",
+   "url": "https://buly1803.com",
+   "capturedAt": "2026-05-01",
+   "description": "The hero image is a carefully arranged still life of the product, presented with a soft, muted color palette and ample negative space. Typography is minimal, allowing the product and its presentation to take center stage. The overall feel is sophisticated and understated.",
+   "keywords": [
+    "luxury soap",
+    "vintage beauty",
+    "artful product",
+    "minimalist ecommerce",
+    "editorial product",
+    "soft lighting",
+    "muted tones",
+    "buly 1803"
+   ],
+   "palette": [
+    "#976336",
+    "#74412a",
+    "#f2bdba",
+    "#a5775f",
+    "#c4a49c"
+   ],
+   "fonts": [
+    "Officine Universelle",
+    "Caslon Universelle",
+    "Ari Clean"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "vintage"
+   ],
+   "industry": [
+    "fashion",
+    "ecommerce"
+   ],
+   "vibe": [
+    "soft",
+    "calm",
+    "luxe"
+   ],
+   "macro": "portfolio-grid",
+   "parts": [
+    "cta",
+    "faq",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "lineto-com",
+   "title": "Lineto",
+   "url": "https://lineto.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page prioritizes typographic clarity and a stark visual hierarchy. The large, bold typeface immediately establishes a sense of deliberate design and a focus on the typeface itself. The overall impression is one of refined simplicity.",
+   "keywords": [
+    "type specimen",
+    "typography showcase",
+    "font showcase",
+    "minimalist typography",
+    "black and white typography",
+    "editorial design",
+    "lineto font",
+    "capital letters"
+   ],
+   "palette": [
+    "#7f7f7f",
+    "#424242",
+    "#bcbcbc",
+    "#7b7c7c",
+    "#bfbfbf"
+   ],
+   "fonts": [
+    "Unica78LL"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "type-foundry"
+   ],
+   "vibe": [
+    "serious",
+    "cold",
+    "technical"
+   ],
+   "macro": "specimen",
+   "parts": []
+  },
+  {
+   "id": "big-dk",
+   "title": "Big Dk",
+   "url": "https://big.dk",
+   "capturedAt": "2026-05-13",
+   "description": "The layout prioritizes large-scale imagery, presenting projects as distinct visual entities. Clean typography and ample white space contribute to a sense of refined presentation, emphasizing the work itself.",
+   "keywords": [
+    "architectural portfolio",
+    "minimalist agency",
+    "split screen design",
+    "large format images",
+    "clean layout",
+    "modern architecture",
+    "studio website",
+    "big dk"
+   ],
+   "palette": [
+    "#be6239",
+    "#0b2e34",
+    "#acbedc",
+    "#658592",
+    "#96aecb"
+   ],
+   "fonts": [
+    "everett"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "architecture"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "technical"
+   ],
+   "macro": "split-studio",
+   "parts": []
+  },
+  {
+   "id": "reactsummit-com",
+   "title": "Reactsummit",
+   "url": "https://reactsummit.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page prioritizes key metrics with large, bold numbers against a dark background. The layout is clean and functional, emphasizing information delivery over visual embellishment. Typography is straightforward and legible, contributing to a sense of technical precision.",
+   "keywords": [
+    "react conference",
+    "javascript event",
+    "developer summit",
+    "tech conference",
+    "conference landing page",
+    "dark theme",
+    "metrics display",
+    "event promotion"
+   ],
+   "palette": [
+    "#48d025",
+    "#196c12",
+    "#a1ea8e",
+    "#5e7697",
+    "#bbbbb9"
+   ],
+   "fonts": [
+    "GothamPro"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "monochrome",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "culture",
+    "developer-tools"
+   ],
+   "vibe": [
+    "serious",
+    "technical",
+    "cold"
+   ],
+   "macro": "stat-led",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "logo-cloud",
+    "pricing",
+    "stat"
+   ]
+  },
+  {
+   "id": "displaay-net",
+   "title": "Displaay",
+   "url": "https://displaay.net",
+   "capturedAt": "2026-05-01",
+   "description": "The page prioritizes typographic hierarchy and ample negative space. The bold, impactful headline dominates, establishing a strong visual presence with a clean, functional layout.",
+   "keywords": [
+    "type foundry",
+    "typography showcase",
+    "font design",
+    "display fonts",
+    "type specimen",
+    "modern typography",
+    "geometric fonts",
+    "headline fonts"
+   ],
+   "palette": [
+    "#0af40a",
+    "#057e05",
+    "#bcfcbc",
+    "#728972",
+    "#a4d49c"
+   ],
+   "fonts": [
+    "Saans"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "type-foundry"
+   ],
+   "vibe": [
+    "serious",
+    "technical",
+    "cold"
+   ],
+   "macro": "type-specimen",
+   "parts": [
+    "cta",
+    "features",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "elastic-co",
+   "title": "Elastic",
+   "url": "https://elastic.co",
+   "capturedAt": "2026-05-18",
+   "description": "The page uses a clean, grid-based layout to showcase key product features with concise descriptions and strong visual emphasis on numbers and calls to action. The overall feel is efficient and data-driven.",
+   "keywords": [
+    "saas landing page",
+    "developer tools",
+    "ai platform",
+    "data analytics",
+    "search engine",
+    "elastic search",
+    "technology website"
+   ],
+   "palette": [
+    "#0c63db",
+    "#07bdb5",
+    "#87f3e1",
+    "#69aab1",
+    "#c5d0db"
+   ],
+   "fonts": [
+    "MierB",
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "brutalism"
+   ],
+   "industry": [
+    "developer-tools",
+    "saas"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "bento-grid",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "logo-cloud",
+    "nav"
+   ]
+  },
+  {
+   "id": "feathericons-com",
+   "title": "Feathericons",
+   "url": "https://feathericons.com",
+   "capturedAt": "2026-05-18",
+   "description": "The page presents a vast library of open-source icons in a clean, grid-based layout. The design prioritizes clarity and functionality, using a limited color palette and ample whitespace to emphasize the visual elements. It feels like a tool rather than a showcase.",
+   "keywords": [
+    "icon library",
+    "open source icons",
+    "feather icons",
+    "icon set",
+    "vector icons",
+    "design system",
+    "ui icons",
+    "minimal icons"
+   ],
+   "palette": [
+    "#0464fc",
+    "#013383",
+    "#74acfc",
+    "#7c8484",
+    "#9fadcd"
+   ],
+   "fonts": [
+    "-apple-system"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome",
+    "brutalism"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "calm"
+   ],
+   "macro": "component-playground",
+   "parts": [
+    "nav"
+   ]
+  },
+  {
+   "id": "wise-com",
+   "title": "Wise",
+   "url": "https://wise.com",
+   "capturedAt": "2026-05-04",
+   "description": "The layout prioritizes clarity and functionality with a clean, structured approach. Information is presented in distinct, well-defined blocks, emphasizing ease of understanding and efficient navigation. The use of whitespace and a limited color palette contributes to a sense of precision.",
+   "keywords": [
+    "fintech dashboard",
+    "money transfer interface",
+    "currency conversion",
+    "financial platform",
+    "international payments",
+    "digital wallet",
+    "wise.com design",
+    "minimalist finance"
+   ],
+   "palette": [
+    "#d13034",
+    "#163505",
+    "#9bea73",
+    "#8c9087",
+    "#b9bfb4"
+   ],
+   "fonts": [
+    "Wise Sans",
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "brutalism"
+   ],
+   "industry": [
+    "fintech"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "cold"
+   ],
+   "macro": "conversational-faq",
+   "parts": [
+    "cta",
+    "features",
+    "footer",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "beehiiv-com",
+   "title": "Beehiiv",
+   "url": "https://beehiiv.com",
+   "capturedAt": "2026-05-04",
+   "description": "The design prioritizes clarity and functionality with a dark color palette and ample negative space. Typography is clean and assertive, emphasizing key messaging and calls to action. Visual hierarchy is established through size and weight.",
+   "keywords": [
+    "newsletter platform",
+    "saas dark theme",
+    "marketing tools",
+    "email marketing",
+    "web design",
+    "productivity",
+    "creator tools",
+    "dark ui"
+   ],
+   "palette": [
+    "#2e3cb7",
+    "#050544",
+    "#f5abde",
+    "#759ca5",
+    "#c49fc9"
+   ],
+   "fonts": [
+    "ClashGroteskFont",
+    "SatoshiFont"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "creator",
+    "saas"
+   ],
+   "vibe": [
+    "technical",
+    "serious",
+    "cold"
+   ],
+   "macro": "ecosystem-index",
+   "parts": []
+  },
+  {
+   "id": "amie-so",
+   "title": "Amie So",
+   "url": "https://amie.so",
+   "capturedAt": "2026-05-04",
+   "description": "The page prioritizes a clean, functional layout with a focus on clear information hierarchy. Typography is crisp and legible, with a restrained color palette emphasizing dark tones and subtle highlights. The overall mood is professional and efficient.",
+   "keywords": [
+    "dark saas dashboard",
+    "ai productivity",
+    "minimalist workspace",
+    "clean interface",
+    "developer tools",
+    "note taking app",
+    "workflow management"
+   ],
+   "palette": [
+    "#14a4fc",
+    "#d6950e",
+    "#84d1fb",
+    "#946c5c",
+    "#cccee1"
+   ],
+   "fonts": [
+    "Inter var",
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "technical"
+   ],
+   "macro": "feature-stack",
+   "parts": [
+    "features",
+    "pricing"
+   ]
+  },
+  {
+   "id": "humaan-com",
+   "title": "Humaan | Websites & Apps | Award-Winning Digital Agency",
+   "url": "https://www.humaan.com",
+   "capturedAt": "2026-06-02",
+   "description": "minimalism, swiss, editorial, agency, portfolio, hero-fullbleed, logo-cloud, sticky-nav",
+   "keywords": [],
+   "palette": [
+    "#64ad51",
+    "#fcfcf4",
+    "#2c4c24",
+    "#54904c",
+    "#c4cabb"
+   ],
+   "fonts": [
+    "neueMontreal"
+   ],
+   "tech": [
+    "Next.js",
+    "Vercel",
+    "Tailwind"
+   ],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "editorial"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "soft"
+   ],
+   "macro": "index-first",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "375-studio",
+   "title": "Studio375 | Agenzia di Comunicazione, Web e Grafica | Vicenza",
+   "url": "https://375.studio/",
+   "capturedAt": "2026-05-27",
+   "description": "Studio375 - Siamo un'agenzia di comunicazione e grafica a Vicenza. Realizziamo siti web, e-commerce, SEO, grafica e social media. Scopri i nostri progetti.",
+   "keywords": [
+    "minimalism",
+    "editorial",
+    "dark-mode",
+    "agency",
+    "portfolio",
+    "hero-fullbleed",
+    "logo-cloud",
+    "sticky-nav"
+   ],
+   "palette": [
+    "#21abef",
+    "#5a63c3",
+    "#87045e",
+    "#493f74",
+    "#282e70"
+   ],
+   "fonts": [
+    "hatton",
+    "neue"
+   ],
+   "tech": [
+    "Next.js",
+    "Vercel",
+    "Cloudflare"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "dark-mode"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "cold",
+    "serious",
+    "technical"
+   ],
+   "macro": "letter",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "nav",
+    "stat"
+   ]
+  },
+  {
+   "id": "nextjs-org",
+   "title": "Nextjs",
+   "url": "https://nextjs.org",
+   "capturedAt": "2026-05-18",
+   "description": "The page prioritizes clarity and functionality with a clean, spacious layout. Typography is straightforward and legible, emphasizing information hierarchy. The overall feel is efficient and purposeful.",
+   "keywords": [
+    "react framework",
+    "nextjs documentation",
+    "javascript framework",
+    "web development",
+    "developer tools",
+    "minimalist design",
+    "technical website"
+   ],
+   "palette": [
+    "#7f7f7f",
+    "#424242",
+    "#bcbcbc",
+    "#767676",
+    "#bcbcbc"
+   ],
+   "fonts": [
+    "GeistSans",
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "brutalism"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "calm",
+    "cold"
+   ],
+   "macro": "long-document",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "nav",
+    "pricing",
+    "testimonial"
+   ]
+  },
+  {
+   "id": "everswap-com",
+   "title": "EverSwap - Trade, Lend, Borrow.",
+   "url": "https://everswap.com/",
+   "capturedAt": "2026-05-27",
+   "description": "EverSwap is the unified DeFi protocol for decentralised trading, permissionless lending, and zero-interest borrowing on single-sided liquidity pools, powered by relayers for more efficient yield and liquidity.",
+   "keywords": [
+    "minimalism",
+    "editorial",
+    "fintech",
+    "hero-fullbleed",
+    "logo-cloud"
+   ],
+   "palette": [
+    "#497fda",
+    "#8abdf9",
+    "#345485",
+    "#8ca359",
+    "#c9d3bb"
+   ],
+   "fonts": [
+    "Feature Display",
+    "Times"
+   ],
+   "tech": [
+    "Astro",
+    "Cloudflare"
+   ],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial"
+   ],
+   "industry": [
+    "crypto",
+    "fintech"
+   ],
+   "vibe": [
+    "calm",
+    "soft"
+   ],
+   "macro": "manifesto",
+   "parts": [
+    "features",
+    "footer",
+    "hero"
+   ]
+  },
+  {
+   "id": "unkey-com",
+   "title": "Unkey | The Developer Platform for Modern APIs",
+   "url": "https://unkey.com",
+   "capturedAt": "2026-06-02",
+   "description": "Unkey brings API deployment, gateways, and observability into one platform.",
+   "keywords": [
+    "dark-mode",
+    "minimalism",
+    "futurist",
+    "monochrome",
+    "brutalism",
+    "developer-tools",
+    "saas",
+    "ai"
+   ],
+   "palette": [
+    "#c9e735",
+    "#dff088",
+    "#68781d",
+    "#838c7c",
+    "#c9c9ca"
+   ],
+   "fonts": [
+    "articulat-cf",
+    "Inter"
+   ],
+   "tech": [
+    "Next.js",
+    "Tailwind"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "futurist",
+    "monochrome",
+    "brutalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "map-diagram",
+   "parts": [
+    "features",
+    "hero",
+    "logo-cloud"
+   ]
+  },
+  {
+   "id": "laugh-mind-co-jp",
+   "title": "Laugh Mind Co.,Ltd.｜株式会社Laugh Mind (ラフマインド)",
+   "url": "https://laugh-mind.co.jp/",
+   "capturedAt": "2026-05-28",
+   "description": "私たちLaugh Mindは、ブランドの価値を深く理解し、それをクリエイティブな形で表現する『Brieative（ブリエイティング）』カンパニーです。",
+   "keywords": [
+    "playful",
+    "maximalism",
+    "agency",
+    "portfolio",
+    "creator",
+    "media",
+    "hero-fullbleed",
+    "logo-cloud"
+   ],
+   "palette": [
+    "#7f4fcc",
+    "#e4aadb",
+    "#6d1678",
+    "#5d6a9e",
+    "#d9dfc3"
+   ],
+   "fonts": [
+    "ambroise-francois-std"
+   ],
+   "tech": [
+    "Tailwind"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "playful",
+    "maximalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "playful",
+    "loud"
+   ],
+   "macro": "marquee-hero",
+   "parts": []
+  },
+  {
+   "id": "basicagency-com",
+   "title": "Basicagency · About",
+   "url": "https://basicagency.com",
+   "capturedAt": "2026-05-12",
+   "description": "The image is a full-bleed shot of three models casually posed against a teal corrugated metal backdrop. The color palette is muted and earthy, with a focus on soft, natural light. The overall mood is relaxed and approachable, emphasizing the brand's aesthetic.",
+   "keywords": [
+    "fashion agency",
+    "minimalist editorial",
+    "clothing campaign",
+    "model photography",
+    "brand aesthetic",
+    "casual style",
+    "muted tones"
+   ],
+   "palette": [
+    "#ac5c36",
+    "#783418",
+    "#dfb09a",
+    "#916857",
+    "#ccad96"
+   ],
+   "fonts": [
+    "SctoGroteskA"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "about",
+   "style": [
+    "editorial",
+    "minimalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "calm",
+    "soft"
+   ],
+   "macro": "photographic",
+   "parts": [
+    "cta",
+    "features",
+    "footer",
+    "nav"
+   ]
+  },
+  {
+   "id": "centrepompidou-fr",
+   "title": "Centrepompidou Fr",
+   "url": "https://centrepompidou.fr",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a full-bleed image to establish a sense of place, overlaid with a concise headline. The layout is structured with distinct sections, employing ample white space and a restrained color palette to highlight the visual content.",
+   "keywords": [
+    "cultural institution",
+    "paris architecture",
+    "modernist building",
+    "art museum",
+    "cityscape",
+    "france",
+    "public space"
+   ],
+   "palette": [
+    "#ea8537",
+    "#824022",
+    "#e4b377",
+    "#797371",
+    "#c3aba3"
+   ],
+   "fonts": [
+    "UniversNextMedium",
+    "UniversNext"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "culture"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "soft"
+   ],
+   "macro": "portfolio-grid",
+   "parts": [
+    "features",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "locomotive-ca",
+   "title": "Locomotive Ca",
+   "url": "https://locomotive.ca",
+   "capturedAt": "2026-05-12",
+   "description": "The design prioritizes typographic hierarchy and negative space. The stark contrast and limited color palette create a sense of refined professionalism, emphasizing the agency's design capabilities.",
+   "keywords": [
+    "dark agency",
+    "minimalist portfolio",
+    "typography agency",
+    "monochrome design",
+    "locomotive design",
+    "digital agency",
+    "dark website",
+    "editorial design"
+   ],
+   "palette": [
+    "#f71707",
+    "#7d0c04",
+    "#fa867e",
+    "#7c8484",
+    "#b0d1d4"
+   ],
+   "fonts": [
+    "LocomotiveNew",
+    "HelveticaNowDisplay"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "monochrome"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "serious",
+    "cold"
+   ],
+   "macro": "specimen",
+   "parts": []
+  },
+  {
+   "id": "nbstudio-co-uk",
+   "title": "Nbstudio Co Uk · About",
+   "url": "https://nbstudio.co.uk",
+   "capturedAt": "2026-05-13",
+   "description": "The page employs a stark split-screen layout, contrasting a left-side text block with a right-side visual showcase of their work. Typography is clean and functional, emphasizing clarity and hierarchy. The overall mood is professional and understated.",
+   "keywords": [
+    "branding agency",
+    "design portfolio",
+    "studio website",
+    "split screen",
+    "minimalist design",
+    "editorial layout",
+    "swiss style",
+    "black and white"
+   ],
+   "palette": [
+    "#fb745c",
+    "#571c1b",
+    "#f87b6b",
+    "#a65c5c",
+    "#d5b6b1"
+   ],
+   "fonts": [
+    "noigrotesk-light"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "serious",
+    "calm",
+    "technical"
+   ],
+   "macro": "split-studio",
+   "parts": []
+  },
+  {
+   "id": "tinybird-co",
+   "title": "Tinybird",
+   "url": "https://tinybird.co",
+   "capturedAt": "2026-05-18",
+   "description": "The page prioritizes a large, impactful statistic to immediately convey value. The design is clean and functional, using a dark color palette and minimal visual clutter to emphasize data and clarity.",
+   "keywords": [
+    "saas analytics",
+    "clickhouse",
+    "data pipeline",
+    "database analytics",
+    "performance monitoring",
+    "data platform",
+    "technical website"
+   ],
+   "palette": [
+    "#24f494",
+    "#1a6240",
+    "#80f8c1",
+    "#848484",
+    "#c7c7c7"
+   ],
+   "fonts": [
+    "Roboto"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "stat-led",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "pricing"
+   ]
+  },
+  {
+   "id": "fontshare-com",
+   "title": "Fontshare · About",
+   "url": "https://fontshare.com",
+   "capturedAt": "2026-05-13",
+   "description": "The page prioritizes showcasing the typeface itself, using a clean, spacious layout with ample negative space. Typography is the central visual element, with a focus on clear hierarchy and legibility. The overall mood is refined and professional.",
+   "keywords": [
+    "font showcase",
+    "type foundry",
+    "typography website",
+    "font catalog",
+    "design system",
+    "typeface examples",
+    "font pairing",
+    "fontshare"
+   ],
+   "palette": [
+    "#e5e519",
+    "#77770d",
+    "#fcfce4",
+    "#848474",
+    "#c8c6aa"
+   ],
+   "fonts": [
+    "Passenger-Sans"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "type-foundry"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "type-specimen",
+   "parts": [
+    "nav"
+   ]
+  },
+  {
+   "id": "hermanmiller-com",
+   "title": "Hermanmiller · About",
+   "url": "https://hermanmiller.com",
+   "capturedAt": "2026-05-13",
+   "description": "The layout uses a grid of lifestyle images showcasing people using Herman Miller chairs. The color palette is muted and natural, with a focus on clean typography and ample white space. It feels approachable and functional.",
+   "keywords": [
+    "office chairs",
+    "workspace",
+    "ergonomic",
+    "furniture",
+    "design",
+    "workplace",
+    "lifestyle",
+    "modern"
+   ],
+   "palette": [
+    "#dd3628",
+    "#294f6f",
+    "#78cf97",
+    "#a9854b",
+    "#d1b8af"
+   ],
+   "fonts": [
+    "Meta"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "furniture",
+    "ecommerce"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "technical"
+   ],
+   "macro": "bento-grid",
+   "parts": []
+  },
+  {
+   "id": "feedly-com",
+   "title": "Feedly",
+   "url": "https://feedly.com",
+   "capturedAt": "2026-05-18",
+   "description": "The page uses a clean, spacious layout with a focus on clear typography and subtle color variations. The overall feel is professional and efficient, prioritizing information delivery over visual embellishment.",
+   "keywords": [
+    "saas dashboard",
+    "news aggregator",
+    "information hub",
+    "productivity tools",
+    "minimalist design",
+    "dark theme",
+    "feed reader"
+   ],
+   "palette": [
+    "#35b555",
+    "#041424",
+    "#f2f7fc",
+    "#569e67",
+    "#b6beba"
+   ],
+   "fonts": [
+    "Aeonik Pro VF",
+    "InterVariable"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "technical"
+   ],
+   "macro": "component-playground",
+   "parts": []
+  },
+  {
+   "id": "bsky-app",
+   "title": "Bsky",
+   "url": "https://bsky.app",
+   "capturedAt": "2026-05-13",
+   "description": "The page uses a stark black and white palette with a clean, grid-based layout. The focus is on delivering news and updates in a straightforward, uncluttered manner. Typography is clean and legible, prioritizing information hierarchy.",
+   "keywords": [
+    "social media feed",
+    "news website",
+    "dark theme",
+    "minimalist design",
+    "typography",
+    "news article",
+    "Bsky",
+    "social platform"
+   ],
+   "palette": [
+    "#096ffc",
+    "#4b301f",
+    "#89b7fc",
+    "#a47d54",
+    "#bababa"
+   ],
+   "fonts": [
+    "InterVariable"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "monochrome"
+   ],
+   "industry": [
+    "media"
+   ],
+   "vibe": [
+    "serious",
+    "cold",
+    "technical"
+   ],
+   "macro": "conversational-faq",
+   "parts": []
+  },
+  {
+   "id": "bird-co",
+   "title": "Bird",
+   "url": "https://bird.co",
+   "capturedAt": "2026-05-18",
+   "description": "The page uses a full-bleed image of people interacting with the product, establishing a friendly and approachable mood. Clean typography and ample white space create a sense of calm and openness. The layout is structured with distinct sections for information and calls to action.",
+   "keywords": [
+    "urban mobility",
+    "electric scooter",
+    "city transport",
+    "sustainable travel",
+    "bird scooter",
+    "minimalist design",
+    "outdoor lifestyle",
+    "friendly interface"
+   ],
+   "palette": [
+    "#b43817",
+    "#325412",
+    "#e4bca5",
+    "#a8785b",
+    "#d0bbaa"
+   ],
+   "fonts": [
+    "Poppins",
+    "Inter",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "playful",
+    "dark-mode"
+   ],
+   "industry": [
+    "automotive",
+    "travel"
+   ],
+   "vibe": [
+    "calm",
+    "warm",
+    "soft"
+   ],
+   "macro": "ecosystem-index",
+   "parts": [
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "anytype-io",
+   "title": "Anytype · Pricing",
+   "url": "https://anytype.io",
+   "capturedAt": "2026-05-12",
+   "description": "The layout prioritizes concise feature descriptions presented in a clean, structured manner. The use of ample white space and a limited color palette creates a sense of clarity and professionalism, emphasizing functionality over ornamentation.",
+   "keywords": [
+    "saas landing page",
+    "developer tools design",
+    "minimalist feature showcase",
+    "clean ui",
+    "technical website",
+    "anytype design",
+    "feature-focused layout",
+    "monochrome ui"
+   ],
+   "palette": [
+    "#f0a80e",
+    "#7d5707",
+    "#fbe7bc",
+    "#b0888c",
+    "#d0bca3"
+   ],
+   "fonts": [
+    "inter",
+    "riccionets",
+    "ui-sans-serif"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "pricing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "feature-stack",
+   "parts": [
+    "features",
+    "hero",
+    "nav",
+    "testimonial"
+   ]
+  },
+  {
+   "id": "minimal-so",
+   "title": "Minimal So",
+   "url": "https://minimal.so",
+   "capturedAt": "2026-05-04",
+   "description": "The page prioritizes clarity and functionality with a clean, grid-based layout. Typography is straightforward and legible, emphasizing content over ornamentation. The overall feel is efficient and precise.",
+   "keywords": [
+    "minimal bookmark manager",
+    "clean saas design",
+    "technical website",
+    "monochrome ui",
+    "grid layout",
+    "developer tools",
+    "bookmark app",
+    "simple interface"
+   ],
+   "palette": [
+    "#fcdc24",
+    "#826f01",
+    "#fcec84",
+    "#8b8b8c",
+    "#9ca4bc"
+   ],
+   "fonts": [
+    "Geist Variable"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "cold"
+   ],
+   "macro": "index-first",
+   "parts": [
+    "footer",
+    "hero",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "juanmora-co",
+   "title": "Juan Mora | Design Director - Web and Brand Design Specialist",
+   "url": "https://juanmora.co/",
+   "capturedAt": "2026-05-27",
+   "description": "Design Director who helps companies succeed on projects like Websites & landing pages, Visual Branding, Product Design Enhancement, and Webflow & Framer Development.",
+   "keywords": [
+    "minimalism",
+    "editorial",
+    "portfolio",
+    "creator",
+    "hero-fullbleed",
+    "logo-cloud",
+    "sticky-nav"
+   ],
+   "palette": [
+    "#f7c63a",
+    "#efbfa3",
+    "#17aa7e",
+    "#ad7b65",
+    "#a4bcd0"
+   ],
+   "fonts": [
+    "Goga",
+    "Arial"
+   ],
+   "tech": [
+    "Webflow"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "dark-mode"
+   ],
+   "industry": [
+    "portfolio"
+   ],
+   "vibe": [
+    "calm",
+    "soft"
+   ],
+   "macro": "letter",
+   "parts": [
+    "features",
+    "hero",
+    "pricing"
+   ]
+  },
+  {
+   "id": "nytimes-com",
+   "title": "Nytimes",
+   "url": "https://nytimes.com",
+   "capturedAt": "2026-05-12",
+   "description": "The page prioritizes delivering news content with a clean, structured layout. Typography is clear and legible, with a focus on hierarchy and readability. The overall feel is authoritative and straightforward.",
+   "keywords": [
+    "news website",
+    "editorial design",
+    "minimalist news",
+    "new york times",
+    "clean layout",
+    "typography focused",
+    "high contrast",
+    "journalism website"
+   ],
+   "palette": [
+    "#a75f3f",
+    "#6a2918",
+    "#deae95",
+    "#549c84",
+    "#94ccb8"
+   ],
+   "fonts": [
+    "Times",
+    "nyt-franklin"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "media"
+   ],
+   "vibe": [
+    "serious",
+    "cold"
+   ],
+   "macro": "long-document",
+   "parts": []
+  },
+  {
+   "id": "deadwater-fr",
+   "title": "Deadwater · About",
+   "url": "https://www.deadwater.fr/vision",
+   "capturedAt": "2026-09-10",
+   "description": "High-contrast dark mode layout featuring ultra-compressed sans-serif display type and a geometric wireframe graphic. The composition relies on extreme typographic scale and generous negative space.",
+   "keywords": [
+    "dark agency manifesto",
+    "compressed typography",
+    "swiss minimalism",
+    "geometric wireframe hero",
+    "high contrast monochrome"
+   ],
+   "palette": [
+    "#7f7f7f",
+    "#bcbcbc",
+    "#424242",
+    "#7c7c7c",
+    "#c9c9c9"
+   ],
+   "fonts": [
+    "Inter"
+   ],
+   "tech": [
+    "Vercel",
+    "Astro",
+    "Tailwind"
+   ],
+   "mode": "dark",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "serious",
+    "cold",
+    "technical"
+   ],
+   "macro": "manifesto",
+   "parts": [
+    "features",
+    "hero",
+    "pricing",
+    "stat"
+   ]
+  },
+  {
+   "id": "goclockout-app",
+   "title": "Clockout",
+   "url": "https://goclockout.app",
+   "capturedAt": "2026-09-10",
+   "description": "A soft, warm aesthetic featuring heavy sans-serif typography and rounded UI elements. The layout uses a floating product mockup over a blurred, colorful gradient background to create depth.",
+   "keywords": [
+    "saas hero",
+    "warm gradient",
+    "rounded ui",
+    "soft pastel saas",
+    "bold typography hero",
+    "product mockup layout"
+   ],
+   "palette": [
+    "#d46112",
+    "#a6fcec",
+    "#cb8f13",
+    "#8c7e71",
+    "#b1bdce"
+   ],
+   "fonts": [
+    "Freeman",
+    "sans-serif"
+   ],
+   "tech": [
+    "Framer"
+   ],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "playful",
+    "minimalism"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "warm",
+    "soft",
+    "playful"
+   ],
+   "macro": "marquee-hero",
+   "parts": [
+    "hero"
+   ]
+  },
+  {
+   "id": "bbcearth-com",
+   "title": "Bbcearth",
+   "url": "https://bbcearth.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a large, immersive photograph to immediately establish the subject matter. Minimal text overlays provide context, prioritizing visual impact and a sense of documentary storytelling. The overall feel is authoritative and informative.",
+   "keywords": [
+    "nature documentary",
+    "bbc earth",
+    "polar bears",
+    "wildlife photography",
+    "environmental media",
+    "nature film",
+    "animal portrait",
+    "arctic wildlife"
+   ],
+   "palette": [
+    "#3f6abf",
+    "#0c1424",
+    "#9bb1dd",
+    "#747a87",
+    "#bfc6af"
+   ],
+   "fonts": [
+    "BBC Reith Sans"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial"
+   ],
+   "industry": [
+    "media"
+   ],
+   "vibe": [
+    "serious",
+    "calm"
+   ],
+   "macro": "photographic",
+   "parts": [
+    "cta",
+    "features",
+    "hero"
+   ]
+  },
+  {
+   "id": "chakra-ui-com",
+   "title": "Chakra Ui",
+   "url": "https://chakra.ui.com",
+   "capturedAt": "2026-05-04",
+   "description": "The layout prioritizes showcasing UI components with a clean, grid-based structure. The color palette is restrained, relying on shades of gray and a muted accent color, creating a functional and straightforward presentation.",
+   "keywords": [
+    "ui component library",
+    "react component showcase",
+    "design system",
+    "chakra ui",
+    "developer tools",
+    "minimal ui",
+    "technical design"
+   ],
+   "palette": [
+    "#9054de",
+    "#169990",
+    "#bc74f8",
+    "#645db0",
+    "#c6d4d4"
+   ],
+   "fonts": [
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome",
+    "brutalism"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "calm"
+   ],
+   "macro": "portfolio-grid",
+   "parts": []
+  },
+  {
+   "id": "lotuscars-com",
+   "title": "Lotuscars",
+   "url": "https://lotuscars.com",
+   "capturedAt": "2026-05-13",
+   "description": "The page uses a stark black background with a wireframe rendering of a car, emphasizing technical precision. Typography is clean and minimal, with a focus on impactful, uppercase lettering. The overall mood is sophisticated and understated.",
+   "keywords": [
+    "automotive wireframe",
+    "minimalist car design",
+    "dark mode portfolio",
+    "technical typography",
+    "lotus brand identity",
+    "modern car illustration",
+    "black background design"
+   ],
+   "palette": [
+    "#7f7f7f",
+    "#424242",
+    "#bcbcbc",
+    "#7c7c7c",
+    "#b4b4b4"
+   ],
+   "fonts": [
+    "Overpass Lotus Headlines Exlight",
+    "Overpass"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism",
+    "swiss",
+    "editorial",
+    "vintage"
+   ],
+   "industry": [
+    "automotive"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "specimen",
+   "parts": []
+  },
+  {
+   "id": "pacegallery-com",
+   "title": "Pacegallery",
+   "url": "https://pacegallery.com",
+   "capturedAt": "2026-05-13",
+   "description": "The page presents a striking visual contrast. A large, detailed photograph dominates one side, while the other features clean, minimalist text blocks. The overall impression is one of refined presentation and artistic focus.",
+   "keywords": [
+    "art gallery website",
+    "contemporary art portfolio",
+    "minimalist design",
+    "split screen layout",
+    "photography portfolio",
+    "art exhibition",
+    "pace gallery",
+    "modern art"
+   ],
+   "palette": [
+    "#52ac7b",
+    "#2c5c42",
+    "#a5d4ba",
+    "#7f7365",
+    "#aab4b4"
+   ],
+   "fonts": [
+    "LFT Etica",
+    "Untitled Sans",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial"
+   ],
+   "industry": [
+    "culture"
+   ],
+   "vibe": [
+    "calm",
+    "serious"
+   ],
+   "macro": "split-studio",
+   "parts": []
+  },
+  {
+   "id": "instituteofhealth-com",
+   "title": "Institute of Health",
+   "url": "https://instituteofhealth.com/",
+   "capturedAt": "2026-05-28",
+   "description": "Master functional blood work, advanced lab testing, and business mentorship. Join health leaders in functional medicine and nutrition education.",
+   "keywords": [
+    "minimalism",
+    "swiss",
+    "monochrome",
+    "health",
+    "education",
+    "non-profit",
+    "hero-fullbleed",
+    "stat-strip"
+   ],
+   "palette": [
+    "#785032",
+    "#d8b8a1",
+    "#5a2c24",
+    "#7e7d81",
+    "#c1bdbe"
+   ],
+   "fonts": [
+    "Lay Grotesk"
+   ],
+   "tech": [
+    "Webflow",
+    "Cloudflare"
+   ],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "health",
+    "education"
+   ],
+   "vibe": [
+    "serious",
+    "calm",
+    "technical"
+   ],
+   "macro": "stat-led",
+   "parts": [
+    "cta",
+    "features",
+    "footer",
+    "hero",
+    "nav",
+    "pricing",
+    "testimonial"
+   ]
+  },
+  {
+   "id": "lettersfromsweden-se",
+   "title": "Lettersfromsweden Se",
+   "url": "https://lettersfromsweden.se",
+   "capturedAt": "2026-05-13",
+   "description": "The page prioritizes typographic exploration with a clean, spacious layout. The use of subtle color variations and a restrained palette emphasizes the typeface itself, creating a sophisticated and uncluttered feel.",
+   "keywords": [
+    "font showcase",
+    "typography design",
+    "lettering studio",
+    "typeface display",
+    "minimalist typography",
+    "editorial design",
+    "font samples",
+    "letterforms"
+   ],
+   "palette": [
+    "#fc0494",
+    "#83014c",
+    "#d47cfc",
+    "#846c89",
+    "#bcb4b4"
+   ],
+   "fonts": [
+    "Lab Grotesque Light",
+    "Lab Grotesque Mono Regular"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "type-foundry"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "soft"
+   ],
+   "macro": "type-specimen",
+   "parts": []
+  },
+  {
+   "id": "highlight-xyz",
+   "title": "Highlight Xyz · About",
+   "url": "https://highlight.xyz",
+   "capturedAt": "2026-05-13",
+   "description": "The layout prioritizes clarity and functionality with a grid of distinct blocks, each presenting a key feature or service. The design uses a restrained color palette and ample whitespace to create a sense of calm and professionalism.",
+   "keywords": [
+    "saas landing page",
+    "developer tools design",
+    "minimalist agency",
+    "dark bento grid",
+    "feature showcase",
+    "nft minting platform",
+    "technology website",
+    "modern design"
+   ],
+   "palette": [
+    "#dda740",
+    "#7d5920",
+    "#abecef",
+    "#5da476",
+    "#94ccce"
+   ],
+   "fonts": [
+    "Space Grotesk",
+    "JetBrains Mono"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "about",
+   "style": [
+    "minimalism",
+    "swiss",
+    "brutalism"
+   ],
+   "industry": [
+    "crypto",
+    "creator"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "cold"
+   ],
+   "macro": "bento-grid",
+   "parts": []
+  },
+  {
+   "id": "trpc-io",
+   "title": "Trpc",
+   "url": "https://trpc.io",
+   "capturedAt": "2026-05-04",
+   "description": "The page prioritizes code examples and a clear call to action. The design is stark, using a limited color palette and a focus on functionality over ornamentation. Typography is clean and legible, emphasizing the code snippets.",
+   "keywords": [
+    "typescript api",
+    "javascript api",
+    "trpc docs",
+    "developer tools",
+    "code playground",
+    "backend framework",
+    "api examples",
+    "dark mode"
+   ],
+   "palette": [
+    "#3d8dcc",
+    "#64392e",
+    "#a7c7dc",
+    "#707593",
+    "#9cb4c4"
+   ],
+   "fonts": [
+    "system-ui",
+    "ui-sans-serif"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "monochrome",
+    "swiss"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "component-playground",
+   "parts": [
+    "footer",
+    "hero",
+    "logo-cloud",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "buck-co",
+   "title": "Buck",
+   "url": "https://buck.co",
+   "capturedAt": "2026-05-12",
+   "description": "The layout prioritizes visual storytelling through distinct blocks of content, using a clean typographic hierarchy and ample negative space. The color palette is restrained, emphasizing the interplay of black, white, and a single accent color.",
+   "keywords": [
+    "creative agency portfolio",
+    "minimalist design",
+    "swiss style agency",
+    "bento grid layout",
+    "design studio website",
+    "portfolio showcase",
+    "brand identity",
+    "visual communication"
+   ],
+   "palette": [
+    "#047cfb",
+    "#1a2742",
+    "#91e19f",
+    "#6fac84",
+    "#aebbc6"
+   ],
+   "fonts": [
+    "Mabry"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "agency",
+    "portfolio"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "technical"
+   ],
+   "macro": "ecosystem-index",
+   "parts": []
+  },
+  {
+   "id": "babbel-com",
+   "title": "Babbel",
+   "url": "https://babbel.com",
+   "capturedAt": "2026-05-12",
+   "description": "The layout uses a varied bento grid to showcase different language learning options and related content. The color palette is soft and inviting, with ample white space and friendly illustrations. Typography is clean and approachable, prioritizing readability.",
+   "keywords": [
+    "language learning",
+    "online courses",
+    "babbel",
+    "education website",
+    "language apps",
+    "cultural history",
+    "weekend plans"
+   ],
+   "palette": [
+    "#f94c05",
+    "#84210c",
+    "#fcdc65",
+    "#628a9c",
+    "#c7abad"
+   ],
+   "fonts": [
+    "Feature Text LC",
+    "Times",
+    "Graphik Babbel LCG"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "editorial",
+    "playful"
+   ],
+   "industry": [
+    "education"
+   ],
+   "vibe": [
+    "warm",
+    "soft",
+    "calm"
+   ],
+   "macro": "feature-stack",
+   "parts": []
+  },
+  {
+   "id": "olhalazarieva-com",
+   "title": "Olha Lazarieva · Creative Designer",
+   "url": "https://olhalazarieva.com/",
+   "capturedAt": "2026-05-29",
+   "description": "I’m an experienced web and UX/UI designer who crafts memorable web experiences for brands of all sizes.",
+   "keywords": [
+    "minimalism",
+    "monochrome",
+    "agency",
+    "portfolio",
+    "creator",
+    "hero-fullbleed",
+    "logo-cloud",
+    "sticky-nav"
+   ],
+   "palette": [
+    "#838678",
+    "#bec0b8",
+    "#44463e",
+    "#82847c",
+    "#babcb4"
+   ],
+   "fonts": [
+    "Sofia Sans Condensed",
+    "Spline Sans Mono"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome"
+   ],
+   "industry": [
+    "portfolio"
+   ],
+   "vibe": [
+    "serious",
+    "cold"
+   ],
+   "macro": "letter",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "sourcetreeapp-com",
+   "title": "Sourcetreeapp",
+   "url": "https://sourcetreeapp.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page prioritizes functionality with a dark color palette and a focus on code. Typography is clean and functional, emphasizing readability over ornamentation. The layout is structured with distinct sections for navigation, content, and actions.",
+   "keywords": [
+    "git client",
+    "source control",
+    "developer tools",
+    "dark theme",
+    "terminal emulator",
+    "code management",
+    "sourcetree",
+    "version control"
+   ],
+   "palette": [
+    "#2b8bfb",
+    "#0756cc",
+    "#fcd47c",
+    "#748494",
+    "#a9b6c5"
+   ],
+   "fonts": [
+    "Charlie Display",
+    "Charlie Text"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "long-document",
+   "parts": [
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "platonphoto-com",
+   "title": "Platonphoto",
+   "url": "https://platonphoto.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a dense collage of portraits to create a visually arresting hero. The black and white palette and overlapping images evoke a sense of raw energy and a celebration of individual expression. Typography is minimal, allowing the visual impact to dominate.",
+   "keywords": [
+    "platon photo",
+    "portrait agency",
+    "photo portfolio",
+    "black and white portraits",
+    "collage hero",
+    "editorial photography",
+    "maximalist design",
+    "photo website"
+   ],
+   "palette": [
+    "#b61924",
+    "#22886c",
+    "#fce4dc",
+    "#5675a1",
+    "#c4a4a8"
+   ],
+   "fonts": [
+    "sans-serif",
+    "LeCorbusier"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "editorial",
+    "maximalism",
+    "monochrome"
+   ],
+   "industry": [
+    "portfolio"
+   ],
+   "vibe": [
+    "loud",
+    "raw",
+    "playful"
+   ],
+   "macro": "manifesto",
+   "parts": [
+    "features",
+    "footer"
+   ]
+  },
+  {
+   "id": "kononenkogroup-com",
+   "title": "Kononenko Architectural Bureau · About",
+   "url": "https://kononenkogroup.com/about",
+   "capturedAt": "2026-09-10",
+   "description": "High-contrast editorial layout featuring a large serif headline overlaid on a muted, desaturated team portrait. The composition relies on generous negative space and a sophisticated typographic hierarchy.",
+   "keywords": [
+    "architecture agency hero",
+    "editorial serif typography",
+    "muted team portrait",
+    "minimalist agency about page",
+    "luxury architectural branding"
+   ],
+   "palette": [
+    "#8c6637",
+    "#d9bf9f",
+    "#714c2a",
+    "#957e5f",
+    "#beb6aa"
+   ],
+   "fonts": [
+    "n",
+    "h"
+   ],
+   "tech": [
+    "Cloudflare"
+   ],
+   "mode": "dark",
+   "pageType": "about",
+   "style": [
+    "editorial",
+    "minimalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "architecture"
+   ],
+   "vibe": [
+    "serious",
+    "luxe",
+    "calm"
+   ],
+   "macro": "marquee-hero",
+   "parts": [
+    "footer",
+    "nav"
+   ]
+  },
+  {
+   "id": "chloe-com",
+   "title": "Chloe",
+   "url": "https://chloe.com",
+   "capturedAt": "2026-05-14",
+   "description": "The image is the primary focus, presenting a relaxed, aspirational lifestyle. The muted color palette and soft lighting contribute to a serene and elegant mood. Typography is minimal, allowing the visual to dominate.",
+   "keywords": [
+    "luxury fashion",
+    "summer collection",
+    "beachwear",
+    "editorial fashion",
+    "chloe spring",
+    "soft aesthetic",
+    "luxe lifestyle",
+    "minimalist fashion"
+   ],
+   "palette": [
+    "#b86a46",
+    "#341e14",
+    "#dab19f",
+    "#6e3f2a",
+    "#6e3f2a"
+   ],
+   "fonts": [
+    "futura-book"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "vintage",
+    "monochrome",
+    "playful",
+    "dark-mode"
+   ],
+   "industry": [
+    "fashion",
+    "ecommerce"
+   ],
+   "vibe": [
+    "soft",
+    "calm",
+    "luxe",
+    "warm"
+   ],
+   "macro": "photographic",
+   "parts": []
+  },
+  {
+   "id": "curiositystream-com",
+   "title": "Curiositystream",
+   "url": "https://curiositystream.com",
+   "capturedAt": "2026-05-18",
+   "description": "The layout prioritizes visual discovery through a grid of diverse imagery, creating a sense of curated content. The color palette is muted and sophisticated, allowing the visuals to take center stage.",
+   "keywords": [
+    "documentary streaming",
+    "educational content",
+    "film streaming",
+    "curiosity stream",
+    "video platform",
+    "online learning",
+    "streaming service"
+   ],
+   "palette": [
+    "#ecac3c",
+    "#341494",
+    "#864fec",
+    "#8c845c",
+    "#c0bfc2"
+   ],
+   "fonts": [
+    "Graphik Web"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "dark-mode"
+   ],
+   "industry": [
+    "media",
+    "education"
+   ],
+   "vibe": [
+    "calm",
+    "soft"
+   ],
+   "macro": "portfolio-grid",
+   "parts": []
+  },
+  {
+   "id": "oliverjeffers-com",
+   "title": "Oliverjeffers",
+   "url": "https://oliverjeffers.com",
+   "capturedAt": "2026-05-13",
+   "description": "The layout prioritizes a strong typographic hierarchy with large, hand-drawn lettering against a backdrop of a cluttered studio space. The overall feel is informal and personal, emphasizing the creative process.",
+   "keywords": [
+    "illustrator portfolio",
+    "studio website",
+    "typography design",
+    "creative website",
+    "hand-lettering",
+    "editorial design",
+    "artist website"
+   ],
+   "palette": [
+    "#f4f30c",
+    "#6b4c15",
+    "#cbb589",
+    "#8e7a6c",
+    "#d3cdbd"
+   ],
+   "fonts": [
+    "futura-pt",
+    "Times New Roman"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "other",
+   "style": [
+    "editorial",
+    "vintage",
+    "playful",
+    "dark-mode"
+   ],
+   "industry": [
+    "portfolio"
+   ],
+   "vibe": [
+    "warm",
+    "raw",
+    "soft"
+   ],
+   "macro": "specimen",
+   "parts": []
+  },
+  {
+   "id": "ajournalon-co",
+   "title": "A Journal On How to Wow People",
+   "url": "https://ajournalon.co/",
+   "capturedAt": "2026-05-27",
+   "description": "A design, business and everything in between magazine from EY Doberman",
+   "keywords": [
+    "editorial",
+    "minimalism",
+    "media",
+    "agency",
+    "hero-fullbleed",
+    "feature-trio"
+   ],
+   "palette": [
+    "#d7c729",
+    "#dbd48f",
+    "#b59c0f",
+    "#756590",
+    "#c0bcb1"
+   ],
+   "fonts": [
+    "Tid",
+    "Pitch Sans"
+   ],
+   "tech": [
+    "Vercel",
+    "Astro",
+    "Tailwind"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "editorial",
+    "minimalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "media"
+   ],
+   "vibe": [
+    "serious",
+    "calm"
+   ],
+   "macro": "split-studio",
+   "parts": [
+    "cta"
+   ]
+  },
+  {
+   "id": "newglyph-com",
+   "title": "Newglyph",
+   "url": "https://newglyph.com",
+   "capturedAt": "2026-05-14",
+   "description": "The page prioritizes typographic display with a bold, impactful headline. The stark contrast and limited color palette emphasize the typeface itself, creating a clean and authoritative presentation.",
+   "keywords": [
+    "type foundry",
+    "font showcase",
+    "typography design",
+    "typeface shop",
+    "design studio",
+    "black and yellow",
+    "minimalist typography"
+   ],
+   "palette": [
+    "#fbfb0c",
+    "#92940d",
+    "#fcf434",
+    "#aaaa4c",
+    "#b1b1ab"
+   ],
+   "fonts": [
+    "africa",
+    "Baikal No Variable"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome",
+    "editorial",
+    "dark-mode"
+   ],
+   "industry": [
+    "type-foundry"
+   ],
+   "vibe": [
+    "serious",
+    "technical",
+    "cold"
+   ],
+   "macro": "type-specimen",
+   "parts": [
+    "cta",
+    "features"
+   ]
+  },
+  {
+   "id": "poly-app",
+   "title": "Poly",
+   "url": "https://poly.app",
+   "capturedAt": "2026-05-14",
+   "description": "The layout prioritizes clarity and functionality with a clean, grid-based structure. The use of ample white space and a limited color palette creates a sense of calm efficiency, emphasizing the product's utility.",
+   "keywords": [
+    "saas file manager",
+    "developer tools ui",
+    "ai file organization",
+    "minimalist saas",
+    "dark mode file browser",
+    "clean interface",
+    "productivity tools",
+    "file management"
+   ],
+   "palette": [
+    "#d62324",
+    "#653411",
+    "#efc5a4",
+    "#927b6c",
+    "#cbb9a7"
+   ],
+   "fonts": [
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "brutalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "saas",
+    "ai"
+   ],
+   "vibe": [
+    "technical",
+    "calm",
+    "cold"
+   ],
+   "macro": "bento-grid",
+   "parts": [
+    "features"
+   ]
+  },
+  {
+   "id": "uizard-io",
+   "title": "Uizard",
+   "url": "https://uizard.io",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a dark purple and white color palette with a focus on clean typography and ample negative space. The hero section features a prominent call to action, while the lower portion offers a glimpse into the tool's functionality with a subtle interactive element.",
+   "keywords": [
+    "ai design tool",
+    "product ideation",
+    "ai prototyping",
+    "dark saas",
+    "minimal ai",
+    "concept generation",
+    "ui design",
+    "ai workflow"
+   ],
+   "palette": [
+    "#339cfc",
+    "#301169",
+    "#5cb4fc",
+    "#6049a3",
+    "#7d9bbc"
+   ],
+   "fonts": [
+    "ClashGrotesk-Variable",
+    "Satoshi-Variable"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "futurist",
+    "dark-mode"
+   ],
+   "industry": [
+    "ai",
+    "saas"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "calm"
+   ],
+   "macro": "component-playground",
+   "parts": [
+    "features",
+    "hero",
+    "logo-cloud",
+    "pricing"
+   ]
+  },
+  {
+   "id": "buildkite-com",
+   "title": "Buildkite",
+   "url": "https://buildkite.com",
+   "capturedAt": "2026-05-14",
+   "description": "The page uses a dark, high-contrast palette with a focus on typography and a grid of logos. The overall feel is clean and functional, prioritizing information delivery over visual embellishment. The layout is structured around a prominent call to action and a display of well-known integrations.",
+   "keywords": [
+    "saas developer tools",
+    "buildkite pricing",
+    "ci platform",
+    "integration logos",
+    "dark mode ui",
+    "technical website",
+    "developer tools",
+    "cloud platform"
+   ],
+   "palette": [
+    "#7a21ed",
+    "#1c044c",
+    "#8c44e4",
+    "#5c9f8d",
+    "#bbbac6"
+   ],
+   "fonts": [
+    "Aeonik",
+    "ui-sans-serif"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "ecosystem-index",
+   "parts": [
+    "cta",
+    "features",
+    "hero"
+   ]
+  },
+  {
+   "id": "basecamp-com",
+   "title": "Basecamp",
+   "url": "https://basecamp.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a dynamic composition of illustrations and text to convey a sense of chaotic problem-solving. The color palette is bright and contrasting, creating a lively and slightly frantic mood. Typography is clean and modern, prioritizing readability amidst the visual noise.",
+   "keywords": [
+    "project management",
+    "saas frustration",
+    "team collaboration",
+    "workflow problems",
+    "productivity tools",
+    "software challenges",
+    "workplace stress"
+   ],
+   "palette": [
+    "#1273eb",
+    "#128424",
+    "#fbdcb8",
+    "#b08f54",
+    "#9cbbcd"
+   ],
+   "fonts": [
+    "Graphik"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "playful",
+    "maximalism"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "playful",
+    "serious"
+   ],
+   "macro": "feature-stack",
+   "parts": []
+  },
+  {
+   "id": "wired-com",
+   "title": "Wired",
+   "url": "https://wired.com",
+   "capturedAt": "2026-05-04",
+   "description": "The layout prioritizes a grid of article previews, using a stark typographic hierarchy and a limited color palette to convey a sense of authority and information density. The design feels clean and functional, emphasizing readability.",
+   "keywords": [
+    "tech news grid",
+    "minimalist magazine",
+    "dark media design",
+    "editorial website",
+    "news website layout",
+    "wired magazine",
+    "blog grid design",
+    "dark mode editorial"
+   ],
+   "palette": [
+    "#aa1435",
+    "#650b33",
+    "#ecc4a4",
+    "#a05ca4",
+    "#bd9a9e"
+   ],
+   "fonts": [
+    "Breve Text",
+    "WIRED Mono",
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "monochrome"
+   ],
+   "industry": [
+    "media"
+   ],
+   "vibe": [
+    "serious",
+    "technical",
+    "cold"
+   ],
+   "macro": "long-document",
+   "parts": [
+    "cta",
+    "features",
+    "logo-cloud"
+   ]
+  },
+  {
+   "id": "realfood-gov",
+   "title": "Eat Real Food",
+   "url": "https://realfood.gov",
+   "capturedAt": "2026-09-10",
+   "description": "High-impact typography centered on a deep chocolate background. The design uses massive sans-serif headings and a stark, centered block of text to create a polemical, urgent mood.",
+   "keywords": [
+    "manifesto hero",
+    "dark editorial layout",
+    "bold typography health",
+    "high contrast center aligned",
+    "minimalist political design"
+   ],
+   "palette": [
+    "#2767d7",
+    "#e18e9c",
+    "#14346c",
+    "#8c648c",
+    "#c4bfb4"
+   ],
+   "fonts": [
+    "Die Grotesk D",
+    "Die Grotesk B",
+    "Die Grotesk A"
+   ],
+   "tech": [
+    "Next.js"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "editorial",
+    "dark-mode"
+   ],
+   "industry": [
+    "non-profit",
+    "health"
+   ],
+   "vibe": [
+    "serious",
+    "raw"
+   ],
+   "macro": "manifesto",
+   "parts": [
+    "cta",
+    "features",
+    "hero"
+   ]
+  },
+  {
+   "id": "dnco-com",
+   "title": "DNCO",
+   "url": "https://dnco.com",
+   "capturedAt": "2026-09-10",
+   "description": "High-impact typographic hero featuring massive white sans-serif characters on a black background, punctuated by colorful, organic droplet shapes.",
+   "keywords": [
+    "bold typography hero",
+    "dark mode agency",
+    "swiss style branding",
+    "high contrast web design",
+    "graphic design studio landing"
+   ],
+   "palette": [
+    "#dbfb0c",
+    "#bba5f4",
+    "#455c06",
+    "#846cac",
+    "#c4d4a4"
+   ],
+   "fonts": [
+    "Neue Haas Unica Pro"
+   ],
+   "tech": [
+    "Tailwind"
+   ],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "swiss",
+    "playful"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "loud",
+    "playful"
+   ],
+   "macro": "marquee-hero",
+   "parts": [
+    "footer"
+   ]
+  },
+  {
+   "id": "crackmagazine-net",
+   "title": "Crackmagazine",
+   "url": "https://crackmagazine.net",
+   "capturedAt": "2026-05-04",
+   "description": "A striking portrait dominates the frame, utilizing a low-key, moody aesthetic. The image is the primary focus, with minimal text and a strong emphasis on visual impact. The overall feel is intimate and evocative.",
+   "keywords": [
+    "fashion photography",
+    "editorial portrait",
+    "dark aesthetic",
+    "female gaze",
+    "moody portrait",
+    "magazine style",
+    "high fashion",
+    "portraiture"
+   ],
+   "palette": [
+    "#c02828",
+    "#a4141c",
+    "#d7a7a2",
+    "#a37f62",
+    "#bdc6ce"
+   ],
+   "fonts": [
+    "Akzidenz-Grotesk Pro Med",
+    "akzidenzgrotesk-MedExt",
+    "akzidenzgrotesk-regular"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "editorial",
+    "maximalism"
+   ],
+   "industry": [
+    "media",
+    "music"
+   ],
+   "vibe": [
+    "raw",
+    "soft",
+    "serious"
+   ],
+   "macro": "photographic",
+   "parts": []
+  },
+  {
+   "id": "cuyana-com",
+   "title": "Cuyana",
+   "url": "https://cuyana.com",
+   "capturedAt": "2026-05-04",
+   "description": "The layout prioritizes product imagery with a clean, airy feel. The composition uses negative space to highlight the items, creating a sense of understated luxury. The color palette is soft and muted, evoking a feeling of natural elegance.",
+   "keywords": [
+    "minimalist ecommerce",
+    "luxury bag",
+    "spring fashion",
+    "gift guide",
+    "pastel colors",
+    "product photography",
+    "cuyana",
+    "soft aesthetic"
+   ],
+   "palette": [
+    "#dc6739",
+    "#932b21",
+    "#d9c482",
+    "#b19761",
+    "#d4c8b0"
+   ],
+   "fonts": [
+    "StyreneA-Regular-Web"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial"
+   ],
+   "industry": [
+    "fashion",
+    "ecommerce"
+   ],
+   "vibe": [
+    "calm",
+    "soft"
+   ],
+   "macro": "portfolio-grid",
+   "parts": []
+  },
+  {
+   "id": "cartier-waw-0225-dev-60fps-fr",
+   "title": "Cartier WAW 2025",
+   "url": "https://cartier-waw-0225.dev.60fps.fr/",
+   "capturedAt": "2026-05-27",
+   "description": "minimalism, editorial, glassmorphism, monochrome, vintage, agency, portfolio, media, hero-fullbleed, logo-cloud",
+   "keywords": [],
+   "palette": [
+    "#ccab8d",
+    "#dcc4aa",
+    "#6b451f",
+    "#a28660",
+    "#d1bca4"
+   ],
+   "fonts": [
+    "Times"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "glassmorphism",
+    "monochrome",
+    "vintage"
+   ],
+   "industry": [
+    "fashion"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "luxe"
+   ],
+   "macro": "specimen",
+   "parts": []
+  },
+  {
+   "id": "aspensearch-com",
+   "title": "Aspen Search",
+   "url": "https://www.aspensearch.com",
+   "capturedAt": "2026-09-10",
+   "description": "A rigid four-quadrant grid layout utilizing high-contrast blocks and halftone dot patterns. The typography is a clean, oversized sans-serif that emphasizes a structured, architectural feel.",
+   "keywords": [
+    "swiss design grid",
+    "halftone pattern web",
+    "high contrast layout",
+    "minimalist executive search",
+    "quadrant hero section",
+    "brutalist fintech"
+   ],
+   "palette": [
+    "#0af474",
+    "#a3fbcb",
+    "#057f3c",
+    "#698c79",
+    "#c3c6c4"
+   ],
+   "fonts": [
+    "suisseIntl"
+   ],
+   "tech": [
+    "Next.js",
+    "Tailwind"
+   ],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "swiss",
+    "minimalism"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "serious",
+    "technical",
+    "cold"
+   ],
+   "macro": "split-studio",
+   "parts": [
+    "cta",
+    "features",
+    "footer",
+    "hero",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "orpetron-com",
+   "title": "Orpetron · Pricing",
+   "url": "https://orpetron.com",
+   "capturedAt": "2026-05-13",
+   "description": "The design prioritizes typographic hierarchy and stark contrast. The large, fragmented 'D' dominates, creating a sense of deconstruction. The overall aesthetic is clean and assertive, emphasizing the brand's visual identity.",
+   "keywords": [
+    "typography showcase",
+    "geometric logo",
+    "minimalist branding",
+    "black and white design",
+    "modern logo",
+    "type-focused portfolio",
+    "deconstructed logo"
+   ],
+   "palette": [
+    "#0d81f1",
+    "#06437d",
+    "#8fc3f7",
+    "#7c7c7c",
+    "#bcbcbc"
+   ],
+   "fonts": [
+    "LEMONMILKPro"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "pricing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism"
+   ],
+   "industry": [
+    "media"
+   ],
+   "vibe": [
+    "cold",
+    "technical",
+    "serious"
+   ],
+   "macro": "type-specimen",
+   "parts": []
+  },
+  {
+   "id": "spline-design",
+   "title": "Spline",
+   "url": "https://spline.design",
+   "capturedAt": "2026-05-04",
+   "description": "The layout utilizes a dynamic arrangement of geometric shapes and text blocks, creating a sense of depth and movement. The color palette is predominantly dark with vibrant accents, emphasizing a modern, tech-forward aesthetic.",
+   "keywords": [
+    "design platform",
+    "3d design",
+    "interactive experiences",
+    "web design",
+    "no-code",
+    "spline",
+    "creative tools"
+   ],
+   "palette": [
+    "#fbb405",
+    "#048444",
+    "#4d95f9",
+    "#72769d",
+    "#cac9cb"
+   ],
+   "fonts": [
+    "Spline Sans"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "futurist",
+    "dark-mode"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "calm"
+   ],
+   "macro": "bento-grid",
+   "parts": [
+    "cta",
+    "features",
+    "footer",
+    "hero",
+    "testimonial"
+   ]
+  },
+  {
+   "id": "val-town",
+   "title": "Val Town",
+   "url": "https://val.town",
+   "capturedAt": "2026-05-01",
+   "description": "The page prioritizes clarity and functionality with a stark, typographic approach. The layout is clean and spacious, emphasizing the code snippet as the central element. The limited color palette and generous use of whitespace contribute to a sense of precision.",
+   "keywords": [
+    "developer tools",
+    "saas landing page",
+    "code showcase",
+    "minimalist design",
+    "technical website",
+    "javascript example",
+    "typescript",
+    "coding platform"
+   ],
+   "palette": [
+    "#0ebdf9",
+    "#0474a4",
+    "#ec74fc",
+    "#5c8c9c",
+    "#d1a7c2"
+   ],
+   "fonts": [
+    "Sprig Sans",
+    "IBM Plex Sans"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "calm",
+    "cold"
+   ],
+   "macro": "component-playground",
+   "parts": [
+    "features",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "canva-com",
+   "title": "Canva",
+   "url": "https://canva.com",
+   "capturedAt": "2026-05-18",
+   "description": "The page uses a soft, gradient color palette and rounded icons to create a friendly, approachable feel. The layout is modular, presenting a variety of design tools in an engaging way. It feels like a curated collection of possibilities.",
+   "keywords": [
+    "design platform",
+    "graphic design",
+    "online editor",
+    "creative tools",
+    "ai design",
+    "visual communication",
+    "easy design",
+    "canva features"
+   ],
+   "palette": [
+    "#7b2cfc",
+    "#14a0b7",
+    "#97e5f3",
+    "#5e6f8d",
+    "#d1d7ce"
+   ],
+   "fonts": [
+    "Canva Sans",
+    "Times"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "playful",
+    "minimalism"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "playful"
+   ],
+   "macro": "ecosystem-index",
+   "parts": [
+    "cta",
+    "features",
+    "footer",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "bear-app",
+   "title": "Bear",
+   "url": "https://bear.app",
+   "capturedAt": "2026-05-18",
+   "description": "The page prioritizes a clean, functional aesthetic with a focus on clarity. The muted color palette and ample whitespace create a sense of calm, while the prominent call to action and clear navigation emphasize usability.",
+   "keywords": [
+    "markdown notes",
+    "note-taking app",
+    "minimalist notes",
+    "developer notes",
+    "productivity app",
+    "bear app",
+    "clean interface",
+    "note-taking"
+   ],
+   "palette": [
+    "#30c444",
+    "#1a6a24",
+    "#df5f5c",
+    "#85a061",
+    "#c4d4ac"
+   ],
+   "fonts": [
+    "bearsansheadline",
+    "bearsans"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "feature-stack",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "gwern-net",
+   "title": "Gwern",
+   "url": "https://gwern.net",
+   "capturedAt": "2026-05-18",
+   "description": "The page prioritizes readability with a clean, vertical layout. Typography is the dominant visual element, creating a sense of intellectual weight. The color palette is restricted to black and white, reinforcing a serious, academic tone.",
+   "keywords": [
+    "ai blog",
+    "technical writing",
+    "personal website",
+    "dark theme",
+    "academic blog",
+    "gwern branwen",
+    "minimalist design",
+    "monochrome website"
+   ],
+   "palette": [
+    "#7f7f7f",
+    "#424242",
+    "#bcbcbc",
+    "#7d7d7d",
+    "#bcbcbc"
+   ],
+   "fonts": [
+    "Source Serif 4",
+    "Source Sans 3"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "monochrome"
+   ],
+   "industry": [
+    "portfolio",
+    "media"
+   ],
+   "vibe": [
+    "serious",
+    "cold",
+    "technical"
+   ],
+   "macro": "long-document",
+   "parts": []
+  },
+  {
+   "id": "anchor-fm",
+   "title": "Anchor Fm",
+   "url": "https://anchor.fm",
+   "capturedAt": "2026-05-04",
+   "description": "The hero image is a full-screen, slightly blurred shot of a person using audio equipment, creating a sense of immersive creativity. The typography is clean and modern, prioritizing readability against the dark background.",
+   "keywords": [
+    "podcast platform",
+    "audio creation",
+    "creator tools",
+    "online podcasting",
+    "audio editing",
+    "music podcast",
+    "content creation",
+    "studio software"
+   ],
+   "palette": [
+    "#12a0ac",
+    "#084b70",
+    "#c6e7de",
+    "#978266",
+    "#acc7c2"
+   ],
+   "fonts": [],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism"
+   ],
+   "industry": [
+    "creator"
+   ],
+   "vibe": [
+    "calm",
+    "soft"
+   ],
+   "macro": "marquee-hero",
+   "parts": []
+  },
+  {
+   "id": "craigmod-com",
+   "title": "Craigmod",
+   "url": "https://craigmod.com",
+   "capturedAt": "2026-05-01",
+   "description": "The page uses a clean, spacious layout with a large image as the focal point. The typography is refined and understated, emphasizing the visual content and creating a sense of quiet confidence. The overall feel is sophisticated and curated.",
+   "keywords": [
+    "book cover",
+    "author website",
+    "minimal portfolio",
+    "editorial design",
+    "book design",
+    "award badges",
+    "typography",
+    "simple layout"
+   ],
+   "palette": [
+    "#724c34",
+    "#643f30",
+    "#dcb5ab",
+    "#a97a65",
+    "#aab1c8"
+   ],
+   "fonts": [
+    "ff-meta-web-pro-1",
+    "ff-meta-serif-web-pro-1"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "portfolio"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "soft"
+   ],
+   "macro": "photographic",
+   "parts": [
+    "footer",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "fjallraven-com",
+   "title": "Fjallraven",
+   "url": "https://fjallraven.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a clean layout with a large hero image and product previews below. The color palette is muted and earthy, creating a calm and sophisticated feel. Typography is clean and legible, emphasizing product details.",
+   "keywords": [
+    "outdoor apparel",
+    "sustainable fashion",
+    "bucket hat",
+    "minimalist ecommerce",
+    "muted color palette",
+    "product showcase",
+    "brand hero",
+    "technical outerwear"
+   ],
+   "palette": [
+    "#206bdd",
+    "#28160b",
+    "#ddb79a",
+    "#a78260",
+    "#d7ccb8"
+   ],
+   "fonts": [
+    "Arctic Fox 08",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "monochrome",
+    "playful"
+   ],
+   "industry": [
+    "fashion",
+    "ecommerce"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "technical"
+   ],
+   "macro": "portfolio-grid",
+   "parts": [
+    "nav"
+   ]
+  },
+  {
+   "id": "drxlr-com",
+   "title": "Drexler | Web Design & Development, Ecommerce, Email Marketing",
+   "url": "https://drxlr.com/",
+   "capturedAt": "2026-05-27",
+   "description": "Drexler is Baltimore-based creative studio that expands your reach and enhances your brand through design-driven ecommerce, email and digital experiences.",
+   "keywords": [
+    "minimalism",
+    "monochrome",
+    "brutalism",
+    "agency",
+    "portfolio",
+    "hero-fullbleed",
+    "logo-cloud"
+   ],
+   "palette": [
+    "#f20c0c",
+    "#fcc4c4",
+    "#7e0606",
+    "#8a6c6c",
+    "#bcbcbc"
+   ],
+   "fonts": [
+    "GT America Regular"
+   ],
+   "tech": [
+    "Cloudflare"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "cold",
+    "serious",
+    "technical"
+   ],
+   "macro": "specimen",
+   "parts": [
+    "hero"
+   ]
+  },
+  {
+   "id": "nogood-studio",
+   "title": "NoGood",
+   "url": "https://nogood.studio",
+   "capturedAt": "2026-09-10",
+   "description": "A high-contrast diptych layout featuring a lime green sidebar against a detailed cyberpunk illustration. The typography is a clean sans-serif that balances the dense, maximalist art style.",
+   "keywords": [
+    "cyberpunk portfolio",
+    "brutalist layout",
+    "lime green accent",
+    "illustrator homepage",
+    "split screen design",
+    "retro tech aesthetic"
+   ],
+   "palette": [
+    "#d4fc64",
+    "#c8f164",
+    "#7b221b",
+    "#95a258",
+    "#bf908d"
+   ],
+   "fonts": [
+    "UntitledSans-Regular",
+    "Arial"
+   ],
+   "tech": [
+    "Tailwind"
+   ],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "brutalism",
+    "futurist"
+   ],
+   "industry": [
+    "agency"
+   ],
+   "vibe": [
+    "loud",
+    "raw",
+    "technical"
+   ],
+   "macro": "split-studio",
+   "parts": [
+    "features",
+    "footer",
+    "hero"
+   ]
+  },
+  {
+   "id": "pampatype-com",
+   "title": "Pampatype",
+   "url": "https://pampatype.com",
+   "capturedAt": "2026-05-13",
+   "description": "The page presents a clean, typographic-focused display of font variations. The layout is spacious and uncluttered, emphasizing the visual qualities of the typefaces through ample negative space and a consistent presentation.",
+   "keywords": [
+    "font showcase",
+    "typography display",
+    "typeface samples",
+    "design system",
+    "font family",
+    "pampatype",
+    "lettering",
+    "type design"
+   ],
+   "palette": [
+    "#cb34ab",
+    "#372e8b",
+    "#f47cbc",
+    "#944ca6",
+    "#b4b6bc"
+   ],
+   "fonts": [
+    "Amster-BlancaItalica",
+    "Chercan",
+    "Perec"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "type-foundry"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "type-specimen",
+   "parts": [
+    "footer",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "studiomuseum-org",
+   "title": "Studiomuseum",
+   "url": "https://studiomuseum.org",
+   "capturedAt": "2026-05-04",
+   "description": "The layout prioritizes visual impact with a large, bold logo and a grid of images. The overall feel is clean and sophisticated, emphasizing the collection's visual nature through restrained typography and a stark color palette.",
+   "keywords": [
+    "art museum website",
+    "nonprofit portfolio",
+    "minimalist museum",
+    "black and white website",
+    "photography collection",
+    "modern museum design",
+    "editorial website",
+    "grid layout"
+   ],
+   "palette": [
+    "#cca43c",
+    "#543b21",
+    "#68ca98",
+    "#9f5856",
+    "#d3b8ab"
+   ],
+   "fonts": [
+    "Studio Museum Black Sans",
+    "Studio Museum Black Glare"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "monochrome",
+    "swiss",
+    "dark-mode"
+   ],
+   "industry": [
+    "culture"
+   ],
+   "vibe": [
+    "serious",
+    "calm",
+    "cold"
+   ],
+   "macro": "bento-grid",
+   "parts": []
+  },
+  {
+   "id": "designmaestro-io",
+   "title": "Design Maestro | Boost your design productivity",
+   "url": "https://designmaestro.io/",
+   "capturedAt": "2026-05-27",
+   "description": "Design Maestro is an extension for Keyboard Maestro app. It lets you automate tasks that you repeat hundreds of times each day.",
+   "keywords": [
+    "minimalism",
+    "dark-mode",
+    "monochrome",
+    "brutalism",
+    "developer-tools",
+    "saas",
+    "agency",
+    "creator"
+   ],
+   "palette": [
+    "#24c4f4",
+    "#c8e044",
+    "#234354",
+    "#549c6c",
+    "#bcc0ce"
+   ],
+   "fonts": [
+    "system-ui"
+   ],
+   "tech": [
+    "Tailwind"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "brutalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "component-playground",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "nav"
+   ]
+  },
+  {
+   "id": "capacities-io",
+   "title": "Capacities",
+   "url": "https://capacities.io",
+   "capturedAt": "2026-05-04",
+   "description": "The layout prioritizes clarity and organization with a grid of distinct, subtly colored blocks. Typography is clean and functional, emphasizing readability over ornamentation. The overall feeling is efficient and approachable.",
+   "keywords": [
+    "saas dashboard",
+    "productivity tools",
+    "note-taking app",
+    "knowledge management",
+    "minimalist design",
+    "developer tools",
+    "information architecture"
+   ],
+   "palette": [
+    "#6cccac",
+    "#22624d",
+    "#f9d274",
+    "#a18085",
+    "#dbd6c2"
+   ],
+   "fonts": [
+    "Inter",
+    "ui-sans-serif"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "brutalism"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "ecosystem-index",
+   "parts": [
+    "cta",
+    "features",
+    "hero",
+    "logo-cloud",
+    "nav"
+   ]
+  },
+  {
+   "id": "bellroy-com",
+   "title": "Bellroy",
+   "url": "https://bellroy.com",
+   "capturedAt": "2026-05-18",
+   "description": "The hero image uses a full-bleed shot of a person walking with luggage, establishing a sense of travel. The layout is clean and spacious, with a clear call to action. Typography is understated, prioritizing readability and a sense of calm.",
+   "keywords": [
+    "travel bags",
+    "minimalist luggage",
+    "premium travel",
+    "sustainable travel",
+    "everyday carry",
+    "functional design",
+    "bellroy travel"
+   ],
+   "palette": [
+    "#cc502a",
+    "#254157",
+    "#ebdece",
+    "#897262",
+    "#c9b29b"
+   ],
+   "fonts": [
+    "GTUltra",
+    "Times"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "fashion",
+    "ecommerce"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "luxe"
+   ],
+   "macro": "feature-stack",
+   "parts": []
+  },
+  {
+   "id": "psyche-co",
+   "title": "Psyche",
+   "url": "https://psyche.co",
+   "capturedAt": "2026-05-14",
+   "description": "The page uses a large, evocative image to draw the user in, establishing a contemplative mood. Clean typography and ample white space create a sense of calm and readability, prioritizing the visual impact of the hero.",
+   "keywords": [
+    "mental health blog",
+    "wellness website",
+    "anxiety content",
+    "menopause articles",
+    "psychology media",
+    "calm design",
+    "editorial health",
+    "minimalist health"
+   ],
+   "palette": [
+    "#bc841c",
+    "#a05e08",
+    "#e5a484",
+    "#678b9b",
+    "#d8c5b9"
+   ],
+   "fonts": [
+    "bodyFont",
+    "headingFont"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "swiss"
+   ],
+   "industry": [
+    "media",
+    "health"
+   ],
+   "vibe": [
+    "calm",
+    "soft",
+    "warm"
+   ],
+   "macro": "long-document",
+   "parts": [
+    "cta",
+    "features",
+    "nav"
+   ]
+  },
+  {
+   "id": "audius-co",
+   "title": "Audius",
+   "url": "https://audius.co",
+   "capturedAt": "2026-05-04",
+   "description": "The page uses a full-screen image with bold, stylized typography overlaid, creating a strong visual impact. The limited color palette and stark contrast contribute to a serious, almost industrial feel.",
+   "keywords": [
+    "music platform",
+    "live events",
+    "audio streaming",
+    "creator community",
+    "audius branding",
+    "dark website",
+    "minimalist design",
+    "black and white hero"
+   ],
+   "palette": [
+    "#7f7f7f",
+    "#424242",
+    "#bcbcbc",
+    "#7c7c7c",
+    "#acacac"
+   ],
+   "fonts": [
+    "Avenir Next LT Pro",
+    "Times",
+    "Urbanist"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "dark-mode"
+   ],
+   "industry": [
+    "music",
+    "crypto"
+   ],
+   "vibe": [
+    "serious",
+    "raw",
+    "cold"
+   ],
+   "macro": "marquee-hero",
+   "parts": [
+    "cta",
+    "features",
+    "footer",
+    "hero",
+    "logo-cloud",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "ferrari-com",
+   "title": "Ferrari",
+   "url": "https://ferrari.com",
+   "capturedAt": "2026-05-04",
+   "description": "The image dominates the viewport, establishing a sense of speed and power. The stark white text and minimal interface contribute to a feeling of focused intensity. The overall aesthetic prioritizes visual impact over detailed information.",
+   "keywords": [
+    "luxury car hero",
+    "sports car landing page",
+    "dark website design",
+    "minimalist automotive",
+    "ferrari website",
+    "speed aesthetic",
+    "high contrast design",
+    "automotive photography"
+   ],
+   "palette": [
+    "#e16867",
+    "#832625",
+    "#f8d7cd",
+    "#994f4f",
+    "#c4b6b0"
+   ],
+   "fonts": [
+    "FerrariSans",
+    "Body-Font"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "monochrome"
+   ],
+   "industry": [
+    "automotive"
+   ],
+   "vibe": [
+    "luxe",
+    "cold",
+    "serious"
+   ],
+   "macro": "photographic",
+   "parts": [
+    "features"
+   ]
+  },
+  {
+   "id": "framer-com",
+   "title": "Framer · Blog",
+   "url": "https://framer.com",
+   "capturedAt": "2026-05-12",
+   "description": "The layout prioritizes a clean, structured presentation of features and benefits. The use of large, bold typography and stark color contrasts creates a sense of technical precision and forward-thinking design.",
+   "keywords": [
+    "saas landing page",
+    "design tool",
+    "web development",
+    "product showcase",
+    "minimalist design",
+    "technical ui",
+    "ai platform",
+    "developer tools"
+   ],
+   "palette": [
+    "#fad22a",
+    "#115a4b",
+    "#9cf3f7",
+    "#a7794d",
+    "#c9acbc"
+   ],
+   "fonts": [
+    "GT Walsheim Medium",
+    "sans-serif",
+    "Inter"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "blog",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "monochrome",
+    "futurist",
+    "dark-mode"
+   ],
+   "industry": [
+    "saas",
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "portfolio-grid",
+   "parts": []
+  },
+  {
+   "id": "siena-film",
+   "title": "Siena Film Foundation",
+   "url": "https://siena.film/",
+   "capturedAt": "2026-05-27",
+   "description": "Siena Film Foundation is a boutique production house dedicated to crafting groundbreaking narratives that push the boundaries of cinematic storytelling.",
+   "keywords": [
+    "minimalism",
+    "editorial",
+    "monochrome",
+    "vintage",
+    "media",
+    "agency",
+    "non-profit",
+    "logo-cloud"
+   ],
+   "palette": [
+    "#d2792c",
+    "#fbf3ec",
+    "#6d3f17",
+    "#84847c",
+    "#bcbcb4"
+   ],
+   "fonts": [
+    "Neue Brucke",
+    "NB International"
+   ],
+   "tech": [
+    "Vercel",
+    "Webflow",
+    "Tailwind",
+    "Cloudflare"
+   ],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "editorial",
+    "monochrome",
+    "vintage",
+    "dark-mode"
+   ],
+   "industry": [
+    "culture",
+    "non-profit"
+   ],
+   "vibe": [
+    "calm",
+    "serious",
+    "soft"
+   ],
+   "macro": "specimen",
+   "parts": [
+    "features",
+    "logo-cloud",
+    "pricing",
+    "stat"
+   ]
+  },
+  {
+   "id": "anthropic-com",
+   "title": "Anthropic",
+   "url": "https://anthropic.com",
+   "capturedAt": "2026-05-01",
+   "description": "The page uses a stark black and white split to juxtapose a large, abstract geometric graphic with concise text. The overall feeling is precise and intellectual, prioritizing clarity and a sense of advanced technology.",
+   "keywords": [
+    "ai research",
+    "anthropic design",
+    "technical website",
+    "split screen layout",
+    "dark website",
+    "minimalist ai",
+    "geometric pattern",
+    "futuristic design"
+   ],
+   "palette": [
+    "#b57f49",
+    "#5e4226",
+    "#f4ece4",
+    "#84847c",
+    "#c5c5be"
+   ],
+   "fonts": [
+    "Anthropic Sans",
+    "Anthropic Serif"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "monochrome",
+    "futurist"
+   ],
+   "industry": [
+    "ai"
+   ],
+   "vibe": [
+    "serious",
+    "cold",
+    "technical"
+   ],
+   "macro": "split-studio",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "typeform-com",
+   "title": "Typeform",
+   "url": "https://typeform.com",
+   "capturedAt": "2026-05-04",
+   "description": "The page prioritizes clarity and functionality with a stark, dark aesthetic. Typography is clean and assertive, emphasizing the core value proposition. Visual density is low, allowing the content to breathe.",
+   "keywords": [
+    "ai form builder",
+    "form design platform",
+    "dark ui",
+    "minimalist saas",
+    "typeform ai",
+    "engagement platform",
+    "ai tools",
+    "form automation"
+   ],
+   "palette": [
+    "#dc446c",
+    "#642416",
+    "#dcb4a4",
+    "#ab7e69",
+    "#bdbabe"
+   ],
+   "fonts": [
+    "Tobias",
+    "Twklausanne 400"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "monochrome",
+    "dark-mode"
+   ],
+   "industry": [
+    "saas"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "serious"
+   ],
+   "macro": "type-specimen",
+   "parts": []
+  },
+  {
+   "id": "svix-com",
+   "title": "Svix",
+   "url": "https://svix.com",
+   "capturedAt": "2026-05-04",
+   "description": "The layout utilizes a grid of distinct, geometric shapes to showcase different aspects of the service. The color palette is restricted to dark blues and white, creating a clean, technical feel. Typography is clean and sans-serif, prioritizing clarity.",
+   "keywords": [
+    "dark saas",
+    "developer tools",
+    "webhook service",
+    "geometric layout",
+    "minimalist design",
+    "technical website",
+    "blue and white",
+    "modern interface"
+   ],
+   "palette": [
+    "#2d6ff4",
+    "#1c1c43",
+    "#8cb4fc",
+    "#4e9aa6",
+    "#c0c2cd"
+   ],
+   "fonts": [
+    "grotesk",
+    "Times"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome",
+    "brutalism",
+    "playful",
+    "futurist"
+   ],
+   "industry": [
+    "developer-tools"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "bento-grid",
+   "parts": [
+    "features",
+    "footer",
+    "hero",
+    "logo-cloud",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "excalidraw-com",
+   "title": "Excalidraw",
+   "url": "https://excalidraw.com",
+   "capturedAt": "2026-05-01",
+   "description": "The interface prioritizes functionality with a clean, spacious layout. The muted color palette and subtle typography create a calm, focused atmosphere, emphasizing the tool's utility over visual flair.",
+   "keywords": [
+    "drawing tool",
+    "online whiteboard",
+    "diagramming",
+    "technical drawing",
+    "minimal interface",
+    "vector editor",
+    "collaborative drawing"
+   ],
+   "palette": [
+    "#6c64dc",
+    "#2c1671",
+    "#6e6cdc",
+    "#66589b",
+    "#aca2ca"
+   ],
+   "fonts": [
+    "Times",
+    "Assistant",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "monochrome"
+   ],
+   "industry": [
+    "saas",
+    "developer-tools"
+   ],
+   "vibe": [
+    "calm",
+    "technical",
+    "soft"
+   ],
+   "macro": "component-playground",
+   "parts": [
+    "features",
+    "hero"
+   ]
+  },
+  {
+   "id": "claude-ai",
+   "title": "Claude",
+   "url": "https://claude.ai",
+   "capturedAt": "2026-05-18",
+   "description": "The page uses a clean, grid-based layout with a focus on functionality. The color palette is restricted to cool tones and stark contrasts, emphasizing clarity and ease of navigation. Typography is straightforward and legible, prioritizing information delivery.",
+   "keywords": [
+    "dark saas",
+    "minimalist ai",
+    "clean interface",
+    "technical design",
+    "modular layout",
+    "file explorer",
+    "productivity tools",
+    "code editor"
+   ],
+   "palette": [
+    "#0c7cf4",
+    "#3c6c84",
+    "#73d0f8",
+    "#5490ac",
+    "#e4d1ce"
+   ],
+   "fonts": [
+    "Anthropic Serif",
+    "Anthropic Sans"
+   ],
+   "tech": [],
+   "mode": "light",
+   "pageType": "landing",
+   "style": [
+    "minimalism",
+    "swiss",
+    "brutalism"
+   ],
+   "industry": [
+    "ai"
+   ],
+   "vibe": [
+    "technical",
+    "calm",
+    "cold"
+   ],
+   "macro": "ecosystem-index",
+   "parts": [
+    "features",
+    "footer",
+    "nav",
+    "pricing"
+   ]
+  },
+  {
+   "id": "blockstream-com",
+   "title": "Blockstream",
+   "url": "https://blockstream.com",
+   "capturedAt": "2026-05-12",
+   "description": "The design prioritizes a clean, dark aesthetic with a focus on showcasing the product's interface. Bold typography and contrasting elements create a sense of technical precision and modern functionality.",
+   "keywords": [
+    "dark fintech",
+    "blockchain app",
+    "crypto wallet",
+    "technical website",
+    "minimal dark",
+    "saas product",
+    "cryptocurrency design",
+    "blockstream ui"
+   ],
+   "palette": [
+    "#04c3fb",
+    "#0a5973",
+    "#fcc076",
+    "#77acbc",
+    "#bcd0dc"
+   ],
+   "fonts": [
+    "rigid-square",
+    "Inter",
+    "Arial"
+   ],
+   "tech": [],
+   "mode": "dark",
+   "pageType": "other",
+   "style": [
+    "minimalism",
+    "brutalism",
+    "dark-mode"
+   ],
+   "industry": [
+    "crypto",
+    "fintech"
+   ],
+   "vibe": [
+    "technical",
+    "cold",
+    "serious"
+   ],
+   "macro": "feature-stack",
+   "parts": [
+    "cta",
+    "features",
+    "nav"
+   ]
+  }
+ ],
+ "components": [
+  {
+   "id": "banded",
+   "type": "cta",
+   "label": "Banded",
+   "macro": "Accent Band",
+   "note": "Full-bleed accent ribbon with one action. Earns its loudness by being the only one on the page."
+  },
+  {
+   "id": "form-led",
+   "type": "cta",
+   "label": "Form-led",
+   "macro": "Inline Form",
+   "note": "The input is the action. Single email field with inline submit and a real success state."
+  },
+  {
+   "id": "inverted",
+   "type": "cta",
+   "label": "Inverted",
+   "macro": "Ink ground",
+   "note": "Black ground, paper button. The contrast does the work - no accent, no gradient, no chrome."
+  },
+  {
+   "id": "marquee",
+   "type": "cta",
+   "label": "Marquee",
+   "macro": "Motion-led",
+   "note": "A single phrase scrolls on infinite loop; the whole strip is clickable. Pauses on hover."
+  },
+  {
+   "id": "quiet",
+   "type": "cta",
+   "label": "Quiet",
+   "macro": "Typographic CTA",
+   "note": "A typographic appeal, not a button. Reads as the end of an article."
+  },
+  {
+   "id": "sticky-compact",
+   "type": "cta",
+   "label": "Sticky compact",
+   "macro": "Floating row",
+   "note": "Low-contrast strip that floats at the foot; single short action."
+  },
+  {
+   "id": "two-button",
+   "type": "cta",
+   "label": "Two-button",
+   "macro": "Primary + ghost",
+   "note": "Primary action + a quiet secondary. Don't add a third - the page becomes a comparison, not a conversion."
+  },
+  {
+   "id": "accordion",
+   "type": "faq",
+   "label": "Accordion",
+   "macro": "Native <details>",
+   "note": "Native HTML, single-open behaviour. Affordance is a typographic + / -, not a chevron."
+  },
+  {
+   "id": "category-tabs",
+   "type": "faq",
+   "label": "Category tabs",
+   "macro": "Sliced by audience",
+   "note": "Questions sliced by audience (Designers, Engineers, Curators). Useful when the FAQ serves multiple roles."
+  },
+  {
+   "id": "compact",
+   "type": "faq",
+   "label": "Compact",
+   "macro": "Q-only with inline reveal",
+   "note": "Q-only by default; click expands A inline. Dense scanning for short answers."
+  },
+  {
+   "id": "numbered",
+   "type": "faq",
+   "label": "Numbered",
+   "macro": "Ordered manifesto FAQ",
+   "note": "Asked, briefly answered. Numbered prefix in mono - reads as a list of arguments."
+  },
+  {
+   "id": "search-led",
+   "type": "faq",
+   "label": "Search-led",
+   "macro": "Filter input + open list",
+   "note": "Search beats accordion when the FAQ runs long. Filtered, empty, and focus states all handled."
+  },
+  {
+   "id": "two-column",
+   "type": "faq",
+   "label": "Two-column",
+   "macro": "Q-left, A-right",
+   "note": "Every Q&A on display. Reads as a magazine interview, not a help-desk index."
+  },
+  {
+   "id": "with-cta",
+   "type": "faq",
+   "label": "FAQ + CTA",
+   "macro": "Closing conversion",
+   "note": "Three Q&A rows followed by a quiet conversion strip. Converts readers who got most of the way through."
+  },
+  {
+   "id": "alternating",
+   "type": "features",
+   "label": "Alternating",
+   "macro": "Vertical with side flip",
+   "note": "Three feature rows alternating side per row. The shape comes from the alternation."
+  },
+  {
+   "id": "bento",
+   "type": "features",
+   "label": "Bento",
+   "macro": "Bento Grid",
+   "note": "Six tiles, irregular spans. The largest carries the lead idea; smaller ones extend it."
+  },
+  {
+   "id": "compare",
+   "type": "features",
+   "label": "Compare",
+   "macro": "Before / with",
+   "note": "Capability comparison framed categorically (before / with) - no competitor names."
+  },
+  {
+   "id": "icon-trio",
+   "type": "features",
+   "label": "Icon trio",
+   "macro": "Three primitives",
+   "note": "Three features each carrying a typographic mark inside a hairline square. No SVG iconography."
+  },
+  {
+   "id": "long-form",
+   "type": "features",
+   "label": "Long-form",
+   "macro": "Essay rows",
+   "note": "Features written as paragraphs with marginal headings. Read, not scanned."
+  },
+  {
+   "id": "numbered-triplet",
+   "type": "features",
+   "label": "Numbered triplet",
+   "macro": "Process triplet",
+   "note": "Three equal columns prefaced by big mono ordinals. Variety comes from type, not layout."
+  },
+  {
+   "id": "workbench",
+   "type": "features",
+   "label": "Workbench",
+   "macro": "Copy + demo",
+   "note": "Explanatory copy left, working demo right. Real strings, no faux chrome."
+  },
+  {
+   "id": "address",
+   "type": "footer",
+   "label": "Address card",
+   "macro": "Ft8 Address",
+   "note": "Real-world contact info - postal, email, hours. No social row, no link map."
+  },
+  {
+   "id": "colophon",
+   "type": "footer",
+   "label": "Colophon",
+   "macro": "Ft7 Colophon",
+   "note": "Magazine end-credit. Typefaces, stack, owner - set in mono so it reads as metadata, not body copy."
+  },
+  {
+   "id": "list",
+   "type": "footer",
+   "label": "Index",
+   "macro": "Ft1 Index",
+   "note": "Hand-set table of contents. Reads as back-matter - numbered, mono, no underlines."
+  },
+  {
+   "id": "long-copy",
+   "type": "footer",
+   "label": "Long copy",
+   "macro": "Manifesto in miniature",
+   "note": "Closes the page with a small essay rather than a link map. Voice as last word."
+  },
+  {
+   "id": "newsletter",
+   "type": "footer",
+   "label": "Newsletter",
+   "macro": "Ft6 Newsletter",
+   "note": "Subscribe is the only action that earns a row. Three minimal links underneath, not a four-column map."
+  },
+  {
+   "id": "sitemap",
+   "type": "footer",
+   "label": "Sitemap",
+   "macro": "Ft3 Sitemap",
+   "note": "4-column link map. The most-AI-recognised footer shape; reserve for genuine docs roots or hubs."
+  },
+  {
+   "id": "statement",
+   "type": "footer",
+   "label": "Statement",
+   "macro": "Ft5 Statement",
+   "note": "One big sentence, one quiet sign-off. Lands the brand's last word on the page."
+  },
+  {
+   "id": "documentary",
+   "type": "hero",
+   "label": "Documentary",
+   "macro": "Documentary",
+   "note": "Headline reads as the caption of a missing photograph; documentary credit sits in the margin."
+  },
+  {
+   "id": "manifesto",
+   "type": "hero",
+   "label": "Manifesto",
+   "macro": "Manifesto",
+   "note": "Dark ground, single declaration, one phrase punched in accent. The voice carries the brand."
+  },
+  {
+   "id": "marquee",
+   "type": "hero",
+   "label": "Marquee",
+   "macro": "Marquee Hero",
+   "note": "One thought set big, with a mono dateline as the editorial anchor. No imagery - the type is the design."
+  },
+  {
+   "id": "question",
+   "type": "hero",
+   "label": "Question",
+   "macro": "Question",
+   "note": "Hero asks rather than tells. Useful when the brief is invitational; the answer is the rest of the page."
+  },
+  {
+   "id": "split-screen",
+   "type": "hero",
+   "label": "Split-screen",
+   "macro": "Split-screen",
+   "note": "Typography on one half, atmospheric pure-CSS panel on the other. No image placeholder."
+  },
+  {
+   "id": "stat-led",
+   "type": "hero",
+   "label": "Stat-Led",
+   "macro": "Stat-Led",
+   "note": "The figure leads. Supporting copy pulls weight from the number. Use when the brief has a real number."
+  },
+  {
+   "id": "word-as-art",
+   "type": "hero",
+   "label": "Word-as-art",
+   "macro": "Word-as-art",
+   "note": "One word, set to fill the viewport width. The page leads with a noun, not a sentence."
+  },
+  {
+   "id": "credits",
+   "type": "logo-cloud",
+   "label": "Credits list",
+   "macro": "Vertical credit roll",
+   "note": "Partner roster as a vertical list with roles. Reads like film end-credits, not a logo wall."
+  },
+  {
+   "id": "grid",
+   "type": "logo-cloud",
+   "label": "Grid",
+   "macro": "4×3 contact sheet",
+   "note": "Twelve marks in a hairline-ruled grid. Reads as a contact sheet, not a trust strip."
+  },
+  {
+   "id": "marquee",
+   "type": "logo-cloud",
+   "label": "Marquee",
+   "macro": "Infinite scroll",
+   "note": "Auto-scrolling wordmark loop with mask-faded edges. Pauses on hover, respects reduced-motion."
+  },
+  {
+   "id": "pill-chips",
+   "type": "logo-cloud",
+   "label": "Pill chips",
+   "macro": "Rounded chip row",
+   "note": "Each wordmark in its own rounded chip. Denser than a strip; works at high partner counts."
+  },
+  {
+   "id": "sectioned",
+   "type": "logo-cloud",
+   "label": "Sectioned",
+   "macro": "Grouped by relation",
+   "note": "Logos grouped by relationship (Partners, Featured in) - honest labels, not invented tiers."
+  },
+  {
+   "id": "strip",
+   "type": "logo-cloud",
+   "label": "Strip",
+   "macro": "Single-row strip",
+   "note": "Wordmark logos in a typographic row, opacity-muted. No invented \"trusted by\" framing."
+  },
+  {
+   "id": "breadcrumb",
+   "type": "nav",
+   "label": "Breadcrumb-led",
+   "macro": "N8 Breadcrumb",
+   "note": "Path is the primary nav. For deep hierarchies - docs, atlases, catalogue subsections."
+  },
+  {
+   "id": "floating-pill",
+   "type": "nav",
+   "label": "Floating pill",
+   "macro": "N5 Floating pill",
+   "note": "Centred pill nav that doesn't sit on a full-width band. Good over full-bleed heroes."
+  },
+  {
+   "id": "inline",
+   "type": "nav",
+   "label": "Inline minimal",
+   "macro": "N1 Inline",
+   "note": "Wordmark left, links inline, utilities right. Utility cluster sits tighter than the nav links."
+  },
+  {
+   "id": "marginal",
+   "type": "nav",
+   "label": "Marginal",
+   "macro": "N7 Marginal",
+   "note": "Vertical index in the left margin. Reads like a table-of-contents pulled into the chrome."
+  },
+  {
+   "id": "mega",
+   "type": "nav",
+   "label": "Mega menu",
+   "macro": "N3 Mega",
+   "note": "Top-level links reveal a multi-column panel on hover. For deep sites where flyouts get unwieldy."
+  },
+  {
+   "id": "off-canvas",
+   "type": "nav",
+   "label": "Off-canvas",
+   "macro": "N4 Drawer",
+   "note": "Page leads with the wordmark and a menu affordance; full nav slides in from the right."
+  },
+  {
+   "id": "search-first",
+   "type": "nav",
+   "label": "Search-first",
+   "macro": "N9 Search-first",
+   "note": "The search input IS the nav row. Common in archives and ⌘K-led products."
+  },
+  {
+   "id": "enterprise",
+   "type": "pricing",
+   "label": "Enterprise",
+   "macro": "Contact-led",
+   "note": "No prices visible. What's covered, what's negotiable, where to reach."
+  },
+  {
+   "id": "per-use",
+   "type": "pricing",
+   "label": "Per-use",
+   "macro": "Line items",
+   "note": "Pay-per-call menu rather than tiered plans. Reads as a menu, not a comparison."
+  },
+  {
+   "id": "single-plan",
+   "type": "pricing",
+   "label": "Single plan",
+   "macro": "Single focus",
+   "note": "One plan, no comparison. The page IS the plan. Reads as a brochure."
+  },
+  {
+   "id": "table",
+   "type": "pricing",
+   "label": "Comparison table",
+   "macro": "Feature matrix",
+   "note": "Tabular spec sheet. Thin rules, no zebra striping, hover lift to track across rows."
+  },
+  {
+   "id": "three-card",
+   "type": "pricing",
+   "label": "Three-card",
+   "macro": "Horizontal plan trio",
+   "note": "Classic three tiers. The recommended one raised by a thin accent rule - no \"Most popular\" badge."
+  },
+  {
+   "id": "tier-bento",
+   "type": "pricing",
+   "label": "Tier bento",
+   "macro": "Irregular bento",
+   "note": "Lead tier spans 2×2; supporting tiers smaller. Visual hierarchy expresses the recommendation."
+  },
+  {
+   "id": "toggle",
+   "type": "pricing",
+   "label": "Toggle",
+   "macro": "Cadence toggle + 2 plans",
+   "note": "Bipolar choice with monthly/annual flip. Segmented control with radio semantics."
+  },
+  {
+   "id": "annotated",
+   "type": "stat",
+   "label": "Annotated",
+   "macro": "Stats + footnotes",
+   "note": "Each figure carries a superscript footnote naming its source. Invites \"according to what?\""
+  },
+  {
+   "id": "bar-chart",
+   "type": "stat",
+   "label": "Bar chart",
+   "macro": "Horizontal bars",
+   "note": "Numbers shown as relative magnitudes, not isolated figures. Pure CSS, no chart library."
+  },
+  {
+   "id": "before-after",
+   "type": "stat",
+   "label": "Before / after",
+   "macro": "Two stats + arrow",
+   "note": "Shows movement, not just magnitude. Real numbers from the project - banner-killer impact."
+  },
+  {
+   "id": "grid",
+   "type": "stat",
+   "label": "Stat grid",
+   "macro": "6-stat grid",
+   "note": "Three columns of two stats each. Denser than the row; carries editorial captions."
+  },
+  {
+   "id": "row",
+   "type": "stat",
+   "label": "Stat row",
+   "macro": "4-stat row",
+   "note": "Four real catalogue numbers, tabular-nums. No invented stats - these are real."
+  },
+  {
+   "id": "single-hero",
+   "type": "stat",
+   "label": "Single hero",
+   "macro": "One giant number",
+   "note": "One number, set as large as the page allows. For when the strongest claim is countable and singular."
+  },
+  {
+   "id": "cinematic",
+   "type": "testimonial",
+   "label": "Cinematic",
+   "macro": "Dark band + credit roll",
+   "note": "Dark ground, single quote, attribution as film-credit row. Invites verbatim quotation."
+  },
+  {
+   "id": "conversation",
+   "type": "testimonial",
+   "label": "Conversation",
+   "macro": "Chat snippet",
+   "note": "Three lines of dialogue. Invites the reader to overhear rather than be sold to."
+  },
+  {
+   "id": "mosaic",
+   "type": "testimonial",
+   "label": "Mosaic",
+   "macro": "Quote grid",
+   "note": "Four cards, hover-lifted. Density that reads as range without picking one voice over another."
+  },
+  {
+   "id": "press",
+   "type": "testimonial",
+   "label": "Press quote",
+   "macro": "Outlet credit",
+   "note": "Single press mention with byline + outlet. Placeholder slots - never invent press."
+  },
+  {
+   "id": "pull-quote",
+   "type": "testimonial",
+   "label": "Pull quote",
+   "macro": "Single voice",
+   "note": "One huge quote, single attribution. Voice as marketing. Placeholder slots - quotes are never invented."
+  },
+  {
+   "id": "reviews-row",
+   "type": "testimonial",
+   "label": "Reviews row",
+   "macro": "Star + short quote",
+   "note": "Three star reviews with one-line quotes. Counts placeholdered - no invented review totals."
+  },
+  {
+   "id": "single-portrait",
+   "type": "testimonial",
+   "label": "Single portrait",
+   "macro": "Face + voice",
+   "note": "One face, one voice. Portrait slot is bordered placeholder; replace with real photograph."
+  }
+ ]
+}

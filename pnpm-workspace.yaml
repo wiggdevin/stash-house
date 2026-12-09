@@ -1,0 +1,15 @@
+packages:
+  - packages/*
+  - apps/*
+# One copy of yjs only: @stash/doc uses instanceof checks on Y types (see docs/research/CANVAS-MODEL.md 3.1).
+overrides:
+  yjs: 13.6.33
+allowBuilds:
+  esbuild: true
+  sharp: true
+  unrs-resolver: true
+  # Telemetry postinstall (openui.md "Maintenance"): never run it.
+  '@openuidev/lang-core': false
+minimumReleaseAgeExclude:
+  - '@openuidev/lang-core@1.3.0'
+  - '@openuidev/react-lang@1.3.0'

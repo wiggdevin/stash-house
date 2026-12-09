@@ -1,0 +1,20 @@
+{"type":"start","conversationId":"c_0123456789abcdef0123456789abcdef","runId":"r_1","model":"claude-opus-5-5"}
+{"type":"tools","tools":["mcp__stash__search_library","mcp__stash__get_selection","mcp__stash__remix_image"]}
+{"type":"text_delta","text":"Looking at "}
+{"type":"text_delta","text":"your selection."}
+{"type":"text","text":"Looking at your selection."}
+{"type":"tool_call","callId":"call_1","name":"get_selection","input":{"secret":"RAW_INPUT_MUST_NOT_SHOW"}}
+{"type":"tool_result","callId":"call_1","name":"get_selection","ok":true,"summary":"2 nodes, 2 items","error":null}
+{"type":"tool_call","callId":"call_2","name":"search_library","input":{"q":"dusk"}}
+{"type":"tool_result","callId":"call_2","name":"search_library","ok":true,"summary":"12 results","error":null}
+this line is not json {
+{"type":"estimate","callId":"call_3","estimate":{"provider":"mock","model":"mock-image","credits":1,"spentToday":3,"dailyCap":20,"allowed":true,"reason":null,"sendsMedia":[{"itemId":"img_1","part":null,"title":"Blue hour","rightsUse":"educational","commercialUse":false}]}}
+{"type":"tool_call","callId":"call_3","name":"remix_image","input":{"prompt":"Make it dusk","sources":[{"itemId":"img_1"}]}}
+{"type":"generation","job":{"id":"g_fedcba9876543210fedcba9876543210","status":"in_progress","mode":"remix","provider":"mock","model":"mock-image","prompt":"Make it dusk","sources":[{"itemId":"img_1","part":null}],"credits":1,"itemId":"u_00112233445566778899aabbccddeeff","canvasId":"main","nodeId":"n_ph","requestedBy":"agent:chat","errorCode":null,"createdAt":"2026-12-07T10:00:00.000Z","updatedAt":"2026-12-07T10:00:00.000Z"}}
+{"type":"tool_result","callId":"call_3","name":"remix_image","ok":true,"summary":"job started, placeholder placed","error":null}
+{"type":"generation","job":{"id":"g_fedcba9876543210fedcba9876543210","status":"success","mode":"remix","provider":"mock","model":"mock-image","prompt":"Make it dusk","sources":[{"itemId":"img_1","part":null}],"credits":1,"itemId":"u_00112233445566778899aabbccddeeff","canvasId":"main","nodeId":"n_ph","requestedBy":"agent:chat","errorCode":null,"createdAt":"2026-12-07T10:00:00.000Z","updatedAt":"2026-12-07T10:00:00.000Z"}}
+{"type":"unknown_event","text":"dropped too"}
+{"type":"text_delta","text":"Done: I remixed "}
+{"type":"text_delta","text":"**Blue hour** at dusk."}
+{"type":"text","text":"Done: I remixed **Blue hour** at dusk."}
+{"type":"done","conversationId":"c_0123456789abcdef0123456789abcdef","answer":"Done: I remixed **Blue hour** at dusk."}

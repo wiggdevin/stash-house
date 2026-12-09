@@ -1,0 +1,30 @@
+{
+  "name": "@stash/sync",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "STASH_SYNC_PORT=${STASH_SYNC_PORT:-5341} STASH_SYNC_ORIGINS=${STASH_SYNC_ORIGINS:-http://127.0.0.1:5340,http://localhost:5340} tsx watch src/index.ts",
+    "start": "STASH_SYNC_PORT=${STASH_SYNC_PORT:-5341} STASH_SYNC_ORIGINS=${STASH_SYNC_ORIGINS:-http://127.0.0.1:5340,http://localhost:5340} tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hocuspocus/server": "4.9.0",
+    "@stash/data": "workspace:*",
+    "@stash/doc": "workspace:*",
+    "@stash/schema": "workspace:*",
+    "lib0": "^0.2.120",
+    "ws": "^8.18.0",
+    "y-protocols": "^1.0.7",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "@hocuspocus/provider": "4.9.0",
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.0",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

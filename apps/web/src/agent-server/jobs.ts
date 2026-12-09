@@ -1,0 +1,384 @@
+import { getIdentityStore, recoverOutstandingGeneration } from "@stash/data";
+import type { StoreScope } from "@stash/schema";
+/**
+ * Generation jobs (owner: Agent-A). Port of morphic-studio-clone server/src/generate.ts + outcomes.ts.
+ *
+ * startJob:
+ *   1. Estimate; refuse with estimate_changed (409) when credits > maxCredits, cap_exceeded (402) past the cap.
+ *   2. Allocate job id g_<hex> and item id u_<hex>; reserve spend (cap check + insert in one transaction); store the
+ *      job (initiated).
+ *   3. With a canvas target: place a placeholder item node (agent-ops placeGenerationPlaceholder, origin
+ *      `agent:<name>` or "server" for UI-started jobs) through a server-side Hocuspocus peer.
+ *   4. Run the provider in the background (in_progress). Sources resolve with resolveMediaPath inside the data
+ *      home or store media; remote refs are refused (source_not_image).
+ *   5. success: saveUpload the bytes, buildUserItem (kind image, origin user, provenance.generation, rights from
+ *      generatedRights), store it, completeGeneration on the node. failure: refund spend only when the paid call
+ *      surely never went out (before the provider ran, the mock, or a ProviderError marked beforeSubmit), then
+ *      setGenerationStatus failure + errorCode. Over-counting is the safe side of the daily cap.
+ * Jobs left open at server start are marked failure (internal); only `initiated` ones are refunded (an `in_progress`
+ * job may already have been charged).
+ * A chat run (x-stash-agent-run) may start jobs only while it is live, only with allowGeneration, at most
+ * maxGenerations times (counted before the provider work starts, so parallel calls cannot pass it), and only from
+ * sources in the run's allowed set (selection, this canvas, the context board, its own results). Its estimate and
+ * generation events go into the run.
+ */
+import { buildUserItem, deleteUploads, saveUpload, UploadError } from "@stash/data";
+import { completeGeneration, placeGenerationPlaceholder, setGenerationStatus, SERVER, type OpOrigin } from "@stash/doc";
+import {
+  CANVAS_ID_PATTERN,
+  CreateItemInputSchema,
+  generatedRights,
+  isFinalGenStatus,
+  mediaUrl,
+  StashItemSchema,
+  type GenErrorCode,
+  type GenEstimate,
+  type GenJob,
+  type GenerateRequest,
+} from "@stash/schema";
+import { getStore } from "@stash/data";
+import { withCanvasPeer } from "./canvas-peer";
+import { agentServerConfig } from "./config";
+import { estimateWithSources, localDay } from "./costs";
+import { AgentHttpError } from "./errors";
+import { getProvider, ProviderError } from "./providers";
+import type { ResolvedSource } from "./sources";
+import { agentGlobals, agentStore, liveRun, type LiveRun } from "./state";
+
+export interface StartJobOptions {
+  /** "user" for the UI, `agent:<name>` for the chat agent. */
+  requestedBy: string;
+  /** Chat run that started it, if any (from x-stash-agent-run). */
+  runId?: string;
+}
+
+const JOB_TIMEOUT_MS = 7 * 60_000;
+const PLACEHOLDER_SIDE = 512;
+/**
+ * Failure codes raised by our own checks before any provider call. Provider codes (auth, credits, rejected) are not
+ * here: they can come after the paid call went out (a moderation fail, a CLI message that matches a pattern), so only
+ * a ProviderError marked beforeSubmit refunds.
+ */
+const PRE_PROVIDER: ReadonlySet<GenErrorCode> = new Set(["source_not_found", "source_not_image", "references_unsupported", "cap_exceeded", "estimate_changed"]);
+
+const hex32 = () => crypto.randomUUID().replaceAll("-", "");
+
+/** Short title from the prompt (Morphic generate.ts nameFromPrompt). */
+export function nameFromPrompt(prompt: string): string {
+  const words = prompt.replace(/[^\p{L}\p{N}\s'-]/gu, " ").split(/\s+/).filter(Boolean);
+  while (words.length > 3 && /^(a|an|the|photo|picture|image|of)$/i.test(words[0]!)) words.shift();
+  // Six words, cut at 48 characters: three words named results "Turn this into" (QA 2026-12-08).
+  let n = words.slice(0, 6).join(" ") || "Generated image";
+  if (n.length > 48) n = n.slice(0, 48).replace(/\s+\S*$/, "");
+  return n.charAt(0).toUpperCase() + n.slice(1).toLowerCase();
+}
+
+/** The live run behind x-stash-agent-run, checked for permission to spend. */
+export function runForGeneration(runId: string | undefined): LiveRun | null {
+  if (!runId) return null;
+  const run = liveRun(runId);
+  if (!run) throw new AgentHttpError(403, "this agent run is not live");
+  if (!run.allowGeneration) throw new AgentHttpError(403, "generation is not allowed in this run");
+  return run;
+}
+
+const outsideOf = (run: LiveRun, sources: readonly { itemId: string }[]) => sources.filter((s) => !run.sourceItemIds.has(s.itemId)).map((s) => s.itemId);
+
+/**
+ * An agent run may send only media in its allowed set: Devin's selection, the items on the scoped canvas, the items on
+ * the context board, and results this run made (inspiration.ts). A miss re-reads the canvas once (an item Devin added
+ * mid-run counts; one this conversation's agent placed does not).
+ */
+export async function checkRunSources(run: LiveRun, sources: readonly { itemId: string }[]): Promise<void> {
+  if (!outsideOf(run, sources).length) return;
+  if (run.refreshSources) {
+    try {
+      await run.refreshSources();
+    } catch {
+      /* the canvas could not be read: the set stays as it was */
+    }
+  }
+  const outside = outsideOf(run, sources);
+  if (outside.length) {
+    throw new AgentHttpError(
+      403,
+      `the agent may use only items Devin selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 4).join(", ")}`,
+      "source_not_found",
+    );
+  }
+}
+
+/** generate with reference sources needs a provider that takes them; refused before anything is counted or spent. */
+export function checkReferences(req: { mode: "generate" | "remix"; sources: readonly unknown[] }): void {
+  if (req.mode !== "generate" || req.sources.length === 0) return;
+  const provider = getProvider(agentServerConfig().provider);
+  if (!provider.acceptsReferences("generate")) {
+    throw new AgentHttpError(
+      422,
+      `the ${provider.name} image provider cannot take reference images for generate; generate without sources, or remix them instead`,
+      "references_unsupported",
+    );
+  }
+}
+
+/** Run once per process: open jobs from an earlier process can never finish. */
+export function recoverOpenJobs(storeScope: StoreScope): void {
+  const g = agentGlobals();
+  if (g.recovered) return;
+  const recovered = recoverOutstandingGeneration(getIdentityStore());
+  g.recovered = true;
+  // The old canvas peer has no workspace grant. Never invoke it in Google mode.
+  if (process.env.STASH_AUTH_MODE === "open") {
+    for (const {workspaceId, job} of recovered) {
+      if (workspaceId === storeScope.workspaceId && job.canvasId) {
+        void canvasWrite(job.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
+      }
+    }
+  }
+}
+
+/** Best-effort canvas write: a missing sync server must not fail the job (the item is in the library either way). */
+async function canvasWrite(canvasId: string, fn: Parameters<typeof withCanvasPeer>[1]): Promise<boolean> {
+  try {
+    await withCanvasPeer(canvasId, fn);
+    return true;
+  } catch (e) {
+    console.warn("[generate] canvas write failed:", e instanceof Error ? e.name : "error");
+    return false;
+  }
+}
+
+function sizeFor(req: GenerateRequest): { width: number; height: number } {
+  if (req.width && req.height) return { width: req.width, height: req.height };
+  const w = req.width ?? req.height ?? PLACEHOLDER_SIDE;
+  const h = req.height ?? req.width ?? PLACEHOLDER_SIDE;
+  return { width: w, height: h };
+}
+
+/** Estimate for an estimate route call; pushes it into the run when an agent asked. */
+export async function estimateForRequest(storeScope: StoreScope,
+  args: Parameters<typeof estimateWithSources>[1],
+  runId?: string,
+): Promise<GenEstimate> {
+  recoverOpenJobs(storeScope);
+  const run = liveRun(runId);
+  checkReferences(args);
+  if (run) await checkRunSources(run, args.sources);
+  const { estimate } = await estimateWithSources(agentStore(storeScope), args);
+  run?.push({ type: "estimate", callId: "", estimate });
+  return estimate;
+}
+
+/** Generations that may run at once on this machine (each holds a provider call and up to 8 source files). */
+export const MAX_OPEN_JOBS = 4;
+
+export async function startJob(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions): Promise<GenJob> {
+  recoverOpenJobs(storeScope);
+  const g = agentGlobals();
+  g.starting ??= 0;
+  if (g.jobs.size + g.starting >= MAX_OPEN_JOBS) {
+    throw new AgentHttpError(429, `${MAX_OPEN_JOBS} generations are already running; start this one when one finishes`);
+  }
+  g.starting++;
+  try {
+    return await startForRun(storeScope, req, opts);
+  } finally {
+    g.starting--;
+  }
+}
+
+async function startForRun(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions): Promise<GenJob> {
+  const run = runForGeneration(opts.runId);
+  if (run && run.generations >= run.maxGenerations) {
+    throw new AgentHttpError(429, `this run may start at most ${run.maxGenerations} generations`);
+  }
+  checkReferences(req);
+  if (run) {
+    await checkRunSources(run, req.sources);
+    // Checked again after the await: the run may have been stopped, or a parallel call taken the last slot meanwhile.
+    if (run.closed) throw new AgentHttpError(409, "this agent run has ended");
+    if (run.generations >= run.maxGenerations) throw new AgentHttpError(429, `this run may start at most ${run.maxGenerations} generations`);
+  }
+  // Taken now, before any further await: parallel calls from one run each see the count already raised.
+  if (run) run.generations++;
+  try {
+    return await startCounted(storeScope, req, opts, run);
+  } catch (e) {
+    if (run) run.generations--;
+    throw e;
+  }
+}
+
+async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions, run: LiveRun | null): Promise<GenJob> {
+  const requestedBy = run ? `agent:${run.agentName}` : opts.requestedBy;
+  const origin: OpOrigin = run ? (`agent:${run.agentName}` as OpOrigin) : SERVER;
+  if (req.canvas && !CANVAS_ID_PATTERN.test(req.canvas.canvasId)) throw new AgentHttpError(400, "bad canvas id");
+  if (req.boardId && !getStore(storeScope).getBoard(req.boardId)) throw new AgentHttpError(404, "board not found");
+
+  const store = agentStore(storeScope);
+  const { estimate, sources } = await estimateWithSources(store, req);
+  if (run?.closed) throw new AgentHttpError(409, "this agent run has ended");
+  run?.push({ type: "estimate", callId: "", estimate });
+  if (estimate.credits > req.maxCredits) {
+    throw new AgentHttpError(409, `the estimate changed: ${estimate.credits} credits, more than the ${req.maxCredits} you approved`, "estimate_changed", { estimate });
+  }
+  if (!estimate.allowed) throw new AgentHttpError(402, estimate.reason ?? "daily cap reached", "cap_exceeded", { estimate });
+
+  const now = new Date().toISOString();
+  const job: GenJob = {
+    id: `g_${hex32()}`,
+    status: "initiated",
+    mode: req.mode,
+    provider: estimate.provider,
+    model: estimate.model,
+    prompt: req.prompt,
+    sources: sources.map((s) => ({ itemId: s.itemId, part: s.part })),
+    credits: estimate.credits,
+    itemId: `u_${hex32()}`,
+    canvasId: req.canvas?.canvasId ?? null,
+    nodeId: null,
+    requestedBy,
+    errorCode: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  // Cap check and insert in one transaction: two jobs racing for the last credits cannot both pass.
+  if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), agentServerConfig().dailyCap)) {
+    throw new AgentHttpError(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
+  }
+  store.putJob(job);
+
+  if (req.canvas) {
+    const size = sizeFor(req);
+    const canvas = req.canvas;
+    try {
+      job.nodeId = await withCanvasPeer(canvas.canvasId, (doc) =>
+        placeGenerationPlaceholder(doc, { itemId: job.itemId, jobId: job.id, name: nameFromPrompt(req.prompt), ...size, x: canvas.x, y: canvas.y }, origin),
+      );
+    } catch {
+      store.refundSpend(job.id);
+      store.putJob({ ...job, status: "failure", errorCode: "internal", updatedAt: new Date().toISOString() });
+      // The placeholder may have reached the server before the acknowledgement timed out: mark it failed, best effort.
+      void canvasWrite(canvas.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
+      throw new AgentHttpError(503, "the canvas sync server is not reachable; nothing was spent", "internal");
+    }
+    store.putJob(job);
+  }
+
+  if (run) {
+    run.sourceItemIds.add(job.itemId);
+    run.push({ type: "generation", job });
+  }
+  const g = agentGlobals();
+  const done = finish(storeScope, job, req, sources, run?.runId).finally(() => g.jobs.delete(job.id));
+  g.jobs.set(job.id, done);
+  return job;
+}
+
+async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest, sources: ResolvedSource[], runId?: string): Promise<void> {
+  const store = agentStore(storeScope);
+  let current = job;
+  let providerStarted = false;
+  let savedPath: string | null = null;
+  let itemStored = false;
+  const update = (fields: Partial<GenJob>) => {
+    current = store.putJob({ ...current, ...fields, updatedAt: new Date().toISOString() });
+    agentGlobals().runs.get(runId ?? "")?.push({ type: "generation", job: current });
+    return current;
+  };
+  try {
+    update({ status: "in_progress" });
+    if (current.canvasId) await canvasWrite(current.canvasId, (doc) => setGenerationStatus(doc, job.id, "in_progress", null, SERVER));
+    const provider = getProvider(job.provider);
+    // The job deadline aborts with provider_timeout as the reason, so providers report a timeout, not "canceled".
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new ProviderError("provider_timeout", "the job took too long")), JOB_TIMEOUT_MS);
+    timer.unref?.();
+    const signal = deadline.signal;
+    providerStarted = true;
+    const result = await provider.run({
+      mode: job.mode,
+      prompt: job.prompt,
+      model: job.model,
+      width: req.width,
+      height: req.height,
+      sourceCount: sources.length,
+      sourceFiles: sources.map((s) => s.file),
+      signal,
+    }).catch((e) => {
+      throw e instanceof ProviderError ? e : signal.aborted ? new ProviderError("provider_timeout", "timeout") : new ProviderError("provider_error", "provider failed");
+    }).finally(() => clearTimeout(timer));
+
+    let saved: ReturnType<typeof saveUpload>;
+    try {
+      saved = saveUpload(result.bytes);
+    } catch (e) {
+      throw new ProviderError("bad_result", e instanceof UploadError ? "result is not an image" : "result could not be saved");
+    }
+    savedPath = saved.path;
+    if (saved.kind !== "image") throw new ProviderError("bad_result", "result is not an image");
+    const now = new Date().toISOString();
+    const input = CreateItemInputSchema.parse({
+      kind: "image",
+      title: nameFromPrompt(job.prompt),
+      summary: job.prompt.slice(0, 2000),
+      payload: { media: { root: "store", path: saved.path }, width: result.width, height: result.height },
+    });
+    const base = buildUserItem(input, { id: job.itemId, now });
+    const item = StashItemSchema.parse({
+      ...base,
+      provenance: {
+        ...base.provenance,
+        generation: {
+          jobId: job.id,
+          mode: job.mode,
+          provider: job.provider,
+          model: result.model || job.model,
+          prompt: job.prompt,
+          sourceItemIds: sources.map((s) => s.itemId),
+        },
+      },
+      rights: generatedRights({ setAt: now.slice(0, 10), provider: job.provider, model: result.model || job.model, sources: sources.map((s) => s.rights) }),
+    });
+    getStore(storeScope).putItem(item);
+    itemStored = true;
+    if (req.boardId) {
+      // The board may have been deleted while the job ran: the item stays in the library either way.
+      try {
+        getStore(storeScope).addSaves(req.boardId, [item.id]);
+      } catch {
+        console.warn("[generate] could not save the result to its board");
+      }
+    }
+
+    // The ledger keeps what the provider reports it charged, when it reports a number (one UPDATE, no gap).
+    const charged = Number.isFinite(result.credits) && result.credits >= 0 ? result.credits : job.credits;
+    if (charged !== job.credits) store.setSpend(job.id, charged);
+    update({ status: "success", credits: charged, model: result.model || job.model });
+    if (current.canvasId) {
+      await canvasWrite(current.canvasId, (doc) =>
+        completeGeneration(doc, job.id, { title: item.title, cover: mediaUrl({ root: "store", path: saved.path }), width: result.width, height: result.height }, SERVER),
+      );
+    }
+  } catch (e) {
+    const code: GenErrorCode = e instanceof ProviderError ? e.code : "internal";
+    console.warn(`[generate] job failed: ${code}`);
+    const beforeSubmit = e instanceof ProviderError && e.beforeSubmit;
+    if (!providerStarted || job.provider === "mock" || beforeSubmit || PRE_PROVIDER.has(code)) store.refundSpend(job.id);
+    // A result file that never became an item is not left in the store.
+    if (savedPath && !itemStored) {
+      try {
+        deleteUploads([savedPath]);
+      } catch {
+        /* best effort */
+      }
+    }
+    if (!isFinalGenStatus(current.status)) update({ status: "failure", errorCode: code });
+    if (current.canvasId) await canvasWrite(current.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", code, SERVER));
+  }
+}
+
+export function getJob(storeScope: StoreScope, id: string): GenJob | null {
+  recoverOpenJobs(storeScope);
+  return agentStore(storeScope).getJob(id);
+}

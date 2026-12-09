@@ -1,0 +1,53 @@
+/**
+ * Agent-layer server settings (owner: Agent-A). Read once per request from process settings; nothing here is secret
+ * except the provider keys, which are read by the provider modules at call time and never logged or returned.
+ *
+ * STASH_GEN_PROVIDER     mock | higgsfield | kie   (default higgsfield; vitest sets mock)
+ * STASH_GEN_DAILY_CAP    provider credits per local day (default 20)
+ * STASH_MOCK_GEN_CREDITS credits one mock call costs (default 1)
+ * STASH_CLAUDE_BIN       path of the `claude` CLI (default "claude" on PATH; tests point it at a fake)
+ * STASH_CODEX_BIN        path of the `codex` CLI (default "codex" on PATH)
+ * STASH_AGY_BIN          path of the Antigravity CLI (default ~/.local/bin/agy: the real binary, never the shell alias)
+ * STASH_AGENT_CANVAS_READ_MS  how long a run waits to read the canvas for its inspiration (default 4000)
+ * STASH_AGENT_TIMEOUT_MS whole-run limit (default 300000)
+ * STASH_SYNC_URL         sync server the MCP peer joins (else NEXT_PUBLIC_STASH_SYNC_URL, else ws://127.0.0.1:5331)
+ */
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { GenProviderSchema, type GenProvider } from "@stash/schema";
+
+export interface AgentServerConfig {
+  provider: GenProvider;
+  dailyCap: number;
+  mockCredits: number;
+  claudeBin: string;
+  codexBin: string;
+  agyBin: string;
+  runTimeoutMs: number;
+  canvasReadMs: number;
+}
+
+/** A non-negative number, or `fallback` when unset, blank or invalid ("" must not become 0: audit 2026-12-08). */
+function num(value: string | undefined, fallback: number, min = 0): number {
+  if (value === undefined || value.trim() === "") return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= min ? n : fallback;
+}
+
+export function agentServerConfig(settings: Record<string, string | undefined> = process.env): AgentServerConfig {
+  const raw = settings.STASH_GEN_PROVIDER?.trim() || "higgsfield";
+  const provider = GenProviderSchema.safeParse(raw);
+  // A typo ("mok") must not fall through to a paid provider.
+  if (!provider.success) throw new Error(`STASH_GEN_PROVIDER must be mock, higgsfield or kie (got "${raw.slice(0, 40)}")`);
+  return {
+    provider: provider.data,
+    dailyCap: num(settings.STASH_GEN_DAILY_CAP, 20),
+    mockCredits: num(settings.STASH_MOCK_GEN_CREDITS, 1),
+    claudeBin: settings.STASH_CLAUDE_BIN || "claude",
+    codexBin: settings.STASH_CODEX_BIN || "codex",
+    agyBin: settings.STASH_AGY_BIN || join(homedir(), ".local", "bin", "agy"),
+    // 0 would end every run at once, so it counts as unset.
+    runTimeoutMs: num(settings.STASH_AGENT_TIMEOUT_MS, 300_000, 1),
+    canvasReadMs: num(settings.STASH_AGENT_CANVAS_READ_MS, 4000, 1),
+  };
+}

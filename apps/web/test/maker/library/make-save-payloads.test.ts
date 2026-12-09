@@ -1,0 +1,133 @@
+// @vitest-environment node
+import { fixtureScope } from "../../fixture-store";
+/**
+ * Save-back of brand kits (design-kit + DESIGN.md/tokens.css links), sites (site-template with page shots) and clip
+ * sources (integrator, phase 4). Temp user store, real read-only data home, fake Chromium and in-memory canvas.
+ */
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import type * as Y from "yjs";
+import { createCanvasDoc, createFrame } from "@stash/doc";
+import { MakeResponseSchema, MADE_BOARD_ID } from "@stash/schema";
+
+const dir = mkdtempSync(join(tmpdir(), "stash-save-payloads-"));
+process.env.STASH_DB = join(dir, "stash.db");
+process.env.STASH_STORE_MEDIA = join(dir, "store");
+
+const docs = new Map<string, Y.Doc>();
+vi.mock("@/agent-server/canvas-peer", async (orig) => {
+  const real = await orig<typeof import("@/agent-server/canvas-peer")>();
+  return {
+    ...real,
+    withCanvasPeer: async <T,>(canvasId: string, fn: (doc: Y.Doc) => T) => {
+      if (!docs.has(canvasId)) docs.set(canvasId, createCanvasDoc());
+      return fn(docs.get(canvasId)!);
+    },
+  };
+});
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+const renders: string[] = [];
+vi.mock("@stash/maker/export", async (orig) => {
+  const real = await orig<typeof import("@stash/maker/export")>();
+  return { ...real, renderPage: async (req: { url: string }) => (renders.push(req.url), { bytes: PNG, contentType: "image/png", blocked: [] }) };
+});
+
+const { getStore, MakeStore, addMakeVersion, storeMediaHome } = await import("@stash/data");
+const { deriveBrandKit } = await import("@stash/maker/brand");
+const makesRoute = await import("@/app/api/makes/route");
+const saveRoute = await import("@/app/api/makes/[makeId]/save/route");
+const items = await import("@/app/api/items/route");
+
+const base = "http://127.0.0.1:5342";
+const post = (path: string, body: unknown) => new Request(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const mctx = (makeId: string) => ({ params: Promise.resolve({ makeId }) });
+const doc = createCanvasDoc();
+docs.set("cv", doc);
+
+async function make(makeType: "brand-kit" | "site" | "clip", x: number) {
+  const frameId = createFrame(doc, { makeType, width: 1440, height: 900, x, y: 0 }, "local-user");
+  return MakeResponseSchema.parse(await (await makesRoute.POST(post("/api/makes", { canvasId: "cv", frameId, makeType, title: makeType }))).json()).make;
+}
+const save = (id: string) => saveRoute.POST(post(`/api/makes/${id}/save`, {}), mctx(id));
+
+afterAll(() => {
+  getStore(fixtureScope()).close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("save-back payloads", () => {
+  it("brand kit: 409 before a kit, then a design-kit item with DESIGN.md and tokens.css on the Made board", async () => {
+    const m = await make("brand-kit", 0);
+    expect((await save(m.id)).status).toBe(409);
+    const { spec, madeFrom } = deriveBrandKit({ name: "Dune", sources: [], palette: ["#f4efe6", "#1b1712", "#c2703d"] });
+    new MakeStore(getStore(fixtureScope())).update(m.id, { spec, madeFrom: [{ itemId: "savee-x", part: null, role: "reference" }, ...madeFrom] }, { bumpRev: true });
+    const res = await save(m.id);
+    expect(res.status).toBe(201);
+    const { item } = (await res.json()) as { item: { id: string; kind: string; links: { label: string; url: string }[]; payload: { variant: string; tokens: unknown[] }; provenance: { madeFrom: unknown[] } } };
+    expect(item.kind).toBe("design-kit");
+    expect(item.payload.variant).toBe("collection");
+    expect(item.payload.tokens.length).toBeGreaterThan(3);
+    expect(item.links.map((l) => l.label)).toEqual(["DESIGN.md", "tokens.css"]);
+    expect(item.provenance.madeFrom).toContainEqual({ itemId: "savee-x", part: null, role: "reference" });
+    const md = new MakeStore(getStore(fixtureScope())).get(m.id)!.outputs.find((o) => o.kind === "design-md")!;
+    const abs = md.media.root === "store" ? join(storeMediaHome(), md.media.path) : null;
+    expect(abs && existsSync(abs) && readFileSync(abs, "utf8")).toContain("Dune");
+    const made = (await (await items.GET(new Request(`${base}/api/items?board=${MADE_BOARD_ID}`))).json()) as { items: { id: string }[] };
+    expect(made.items.map((i) => i.id)).toContain(item.id);
+  });
+
+  it("site: 409 before a build, then a site-template item whose pages are preview screenshots", async () => {
+    const m = await make("site", 3000);
+    expect((await save(m.id)).status).toBe(409);
+    const ms = new MakeStore(getStore(fixtureScope()));
+    ms.update(m.id, { madeFrom: [{ itemId: "savee-y", part: null, role: "media" }] }, { bumpRev: true });
+    addMakeVersion(getStore(fixtureScope()), m.id, 1, "build", { rev: 1, kind: "build", createdAt: new Date().toISOString(), note: "Built 2 pages", pages: [{ path: "/", title: "Home", file: "index.html" }, { path: "/about", title: "About", file: "about/index.html" }], bytes: 10, fromRev: null, warnings: [] });
+    renders.length = 0;
+    const res = await save(m.id);
+    expect(res.status).toBe(201);
+    const { item } = (await res.json()) as { item: { kind: string; cover: unknown; payload: { pages: { name: string }[] }; provenance: { madeFrom: unknown[] } } };
+    expect(item.kind).toBe("site-template");
+    expect(item.payload.pages.map((p) => p.name)).toEqual(["Home", "About"]);
+    expect(item.cover).not.toBeNull();
+    expect(renders).toEqual([`${base}/makes/site/${m.id}/1/index.html`, `${base}/makes/site/${m.id}/1/about/index.html`]);
+    expect(item.provenance.madeFrom).toContainEqual({ itemId: "savee-y", part: null, role: "media" });
+  });
+
+  it("clip: the timeline's items and overlay fonts become madeFrom", async () => {
+    const m = await make("clip", 6000);
+    const timeline = {
+      width: 1920, height: 1080, fps: 30, background: "#000000",
+      segments: ["a", "b", "c"].map((id) => ({ id, itemId: `savee-${id}`, part: null, inS: 0, durationS: 2, fit: "cover", transition: "cut", muted: true })),
+      overlays: [{ id: "o", text: "Hi", startS: 0, endS: 1, fontItemId: "font-z", fontSize: 40, color: "#ffffff", position: "center" }],
+    };
+    const ms = new MakeStore(getStore(fixtureScope()));
+    ms.update(m.id, { spec: { timeline } }, { bumpRev: true });
+    ms.addOutput(m.id, { kind: "mp4", media: { root: "store", path: `makes/${m.id}/clip.mp4` }, width: 1920, height: 1080, bytes: 10 });
+    const res = await save(m.id);
+    expect(res.status).toBe(201);
+    const { item } = (await res.json()) as { item: { provenance: { madeFrom: { itemId: string; role: string }[] } } };
+    expect(item.provenance.madeFrom.map((s) => `${s.itemId}:${s.role}`)).toEqual(["savee-a:media", "savee-b:media", "savee-c:media", "font-z:font"]);
+  });
+
+  it("clip: a film rendered before the last edit is refused (audit #81)", async () => {
+    const m = await make("clip", 7000);
+    const ms = new MakeStore(getStore(fixtureScope()));
+    ms.update(m.id, { spec: { timeline: { segments: [] } } }, { bumpRev: true });
+    ms.addOutput(m.id, { kind: "mp4", media: { root: "store", path: `makes/${m.id}/clip.mp4` }, width: 1920, height: 1080, bytes: 10 });
+    ms.update(m.id, { spec: { timeline: { segments: [] } } }, { bumpRev: true });
+    expect((await save(m.id)).status).toBe(409);
+  });
+});
+
+describe("sourceRights (audit 2026-12-09)", () => {
+  it("counts a source that no longer resolves as reference only, so the save is not own work", async () => {
+    const { sourceRights } = await import("@/library/server/export/make-save");
+    const { makeRights } = await import("@stash/schema");
+    const sources = sourceRights([{ itemId: "gone", part: null, role: "media" }], () => null);
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.rights.commercialUse).toBe(false);
+    expect(makeRights(sources, "2026-12-09").use).toBe("educational");
+  });
+});

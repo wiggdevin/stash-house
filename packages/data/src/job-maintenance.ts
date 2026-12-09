@@ -1,0 +1,42 @@
+/** Restart-only maintenance, independent of the initiating request's workspace or active membership. */
+import { GenJobSchema } from "@stash/schema";
+import { runInTransaction, type IdentityStore } from "./store";
+
+export function recoverOutstandingGeneration(store: IdentityStore) {
+  return runInTransaction(store.db, () => {
+    const rows = store.db.prepare("SELECT workspace_id,requester_id,id,status,json FROM generation_jobs WHERE status IN ('initiated','in_progress')").all();
+    const recovered = [];
+    const now = new Date().toISOString();
+    for (const row of rows) {
+      const job = GenJobSchema.parse(JSON.parse(String(row.json)));
+      const failed = GenJobSchema.parse({...job,status:"failure",errorCode:"internal",updatedAt:now});
+      if (row.status === "initiated") {
+        store.db.prepare("DELETE FROM generation_spend WHERE workspace_id=? AND requester_id=? AND job_id=?")
+          .run(row.workspace_id!,row.requester_id!,row.id!);
+      }
+      store.db.prepare("UPDATE generation_jobs SET status='failure',json=?,updated_at=? WHERE workspace_id=? AND requester_id=? AND id=?")
+        .run(JSON.stringify(failed),now,row.workspace_id!,row.requester_id!,row.id!);
+      recovered.push({workspaceId:String(row.workspace_id),userId:String(row.requester_id),job:failed});
+    }
+    return recovered;
+  });
+}
+export function recoverOutstandingRenders(store: IdentityStore): number {
+  return runInTransaction(store.db, () => Number(store.db.prepare(
+    "UPDATE render_jobs SET status='failed',error='the server restarted during the render',updated_at=? WHERE status IN ('queued','running')",
+  ).run(new Date().toISOString()).changes));
+}
+
+const RECOVERED = Symbol.for("stash.data.jobs-recovered");
+type Globals = typeof globalThis & {[RECOVERED]?: WeakSet<IdentityStore>};
+/** Before the first scoped Google request is served, recover both repositories once per DB handle. */
+export function recoverJobsBeforeServing(store: IdentityStore): void {
+  const global = globalThis as Globals;
+  const seen = global[RECOVERED] ??= new WeakSet();
+  if (seen.has(store)) return;
+  runInTransaction(store.db, () => {
+    recoverOutstandingGeneration(store);
+    recoverOutstandingRenders(store);
+  });
+  seen.add(store);
+}

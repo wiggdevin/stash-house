@@ -1,0 +1,100 @@
+# Stash House
+
+A library and canvas for visual references, holding far more than images: fonts, design kits, motion, recipes,
+editing tactics, prompts, palettes, brand guidelines and site templates. Items live in a library and on boards,
+and can be placed and worked with on an infinite canvas.
+
+Rights for library content are in `COPYRIGHT.md`.
+
+## V2 development checkout
+
+This is the independent development line, based on the tested team release. The team service stays on ports
+5330/5331 and is not deployed from this checkout. Use the root `pnpm dev` command below: it isolates this
+checkout's SQLite databases, uploads, and canvas sync on ports 5340/5341. The reference library is read-only
+and shared. Generation defaults to mock mode to avoid accidental charges while developing.
+
+The development preview explicitly uses `STASH_AUTH_MODE=open` and is loopback-only; use an SSH tunnel to access it from another machine.
+
+## Run
+
+```sh
+pnpm install
+STASH_AUTH_MODE=open pnpm dev  # web http://127.0.0.1:5340 + sync ws://127.0.0.1:5341
+pnpm -r typecheck
+pnpm -r test        # needs stash-library-data (STASH_DATA_HOME)
+```
+
+| Variable | Default |
+|---|---|
+| `STASH_AUTH_MODE` | Required: `open` (loopback only) or `google`; no default |
+| `STASH_DATA_HOME` | `~/projects/clones/stash-library-data` (read-only) |
+| `STASH_DB` | `data/stash.db` |
+| `STASH_CANVAS_DB` | `data/canvas.db` |
+| `STASH_SYNC_PORT` / `NEXT_PUBLIC_STASH_SYNC_URL` | `5341` / `ws://127.0.0.1:5341` |
+
+In `google` mode, set the canonical HTTPS `STASH_PUBLIC_ORIGIN`, `STASH_GOOGLE_CLIENT_ID`,
+`STASH_GOOGLE_CLIENT_SECRET` (environment only), and `STASH_OWNER_EMAIL`. The Google endpoints default to
+Google; the optional `STASH_GOOGLE_ISSUER`, `STASH_GOOGLE_AUTHORIZE_URL`, `STASH_GOOGLE_TOKEN_URL` and
+`STASH_GOOGLE_JWKS_URL` overrides support an isolated fixture issuer. Register the exact
+`<STASH_PUBLIC_ORIGIN>/api/auth/google/callback` redirect URI. An origin must not be set in open mode.
+The identity slice alone does not authorize resource-level workspace isolation; do not open team ingress
+until all workspace slices have passed the release gate.
+
+## Makers (plain steps)
+
+Open a canvas (`/canvas/<name>`). **New frame** in the toolbar picks the maker. Selecting a frame opens its panel
+left of the inspector. The inspector's **Make** section has **Export PNG** and **Save to Made**. Saved work goes on
+the Made board (`/b/made`), and each item page lists what it was made from.
+
+- **Pick references:** open the library tray, then press the pin on a tile to pick it for the agent. Press the role
+  chip to switch it between Background and Component. Picks stay until you reload the page.
+- **Brand kit:** New frame, then Brand page. Choose a board or picks as sources, compose, then press Save to Made.
+  The saved design kit links DESIGN.md and tokens.css.
+- **Ad:** New frame, then an ad size (for example Portrait 1080 × 1350). Pick an image as Background. Type the
+  headline and call to action, then choose a layout and a library font. Press Compose ad, then Export PNG or
+  Save to Made.
+- **Site:** New frame, then Site (desktop, tablet or phone), then Start site. Press Build to build from the frames.
+  Open the workspace to see the desktop, tablet and phone frames. Click text in the preview, then edit it in the
+  inspector, or ask the chat to "change this". Each edit adds a version, and Step back undoes one. Export writes a
+  folder that opens from file://. Save to Made saves a page shot.
+- **Clip:** New frame, then Clip, then Create clip. Choose From this frame or From tray picks. Set the segment
+  lengths, then press Render MP4 (needs ffmpeg at /opt/homebrew/bin) and Save to Made.
+- **Chat:** open the agent chat on a canvas. It runs through the Claude CLI on your subscription and can create
+  frames, add text, build and edit sites, make clips and compose ads. Image generation runs only when you allow it.
+- **Filters:** the pill row on the library. Use the menu to add a filter, rename, move, hide or delete one. The
+  order is saved.
+
+## Map
+
+| Path | What |
+|---|---|
+| `packages/schema` | Item union (13 kinds), mapping, canvas spec, API contract |
+| `packages/data` | Read-only library adapter, media resolver, SQLite user store |
+| `packages/doc` | Canvas Y.Doc schema and ops |
+| `apps/sync` | Hocuspocus sync server |
+| `apps/web` | Next 16 app |
+| `docs/CONTRACT.md` | Build contract and ownership |
+| `docs/design/DESIGN.md` | Design source and tokens |
+| `memory/`, `architecture/` | Working state and SOPs |
+
+## Bring your own agent (V2)
+
+Open [Connect your agent](http://127.0.0.1:5340/connect-agents), or use **Connect agent** in the canvas/library chat.
+Create a connection scoped to the library (read-only) or one canvas. Claude Code, Codex, Antigravity and Grok Build can read item metadata and
+create/edit their own canvas elements. Deletion, provider spending, image export, and maker rendering are not exposed.
+The connection secret is shown once, expires after 24 hours, and can be revoked. Connections and their chat history
+are in memory in this preview; a web restart resets them.
+
+- **External MCP:** use the HTTP endpoint and client configuration shown in the connection panel. Claude Code, Codex, Antigravity and Grok Build run in their own signed-in environments. Keep the connection token in the client's credential environment,
+  not in source control, a URL, or an argument.
+- **Companion:** download and unzip the companion from the panel. On macOS with Node 24+ and your own Claude Code, Codex, Antigravity or Grok Build CLI
+  signed in, run `node stash-house-companion.mjs`. Enter the preview origin, connection token, and agent choice (claude, codex, agy, grok).
+  Send a message in Stash House and approve it in the local terminal. Cancelling or revoking cuts off new tool calls and the running companion stops when it next checks the server; completed edits are not rolled back. The companion uses the restricted existing
+  drivers, a temporary per-job MCP credential, and returns the answer in the connection's chat. No provider
+  credentials are transferred. Ctrl-C stops the companion. Linux/Windows have not been verified. The Antigravity companion remains experimental: its vendor CLI retains built-ins, so the existing denial grants, PreToolUse check and stream monitoring restrict the run. The default executable is `~/.local/bin/agy` (`STASH_AGY_BIN` can override it locally).
+- Developers can run `pnpm companion` from this checkout; `pnpm companion:package` builds the downloadable zip (also built at dev startup). The download response includes an `X-Checksum-SHA256` header.
+
+This is a **private V2 preview**, enabled by `STASH_ENABLE_BYOA=1` and `NEXT_PUBLIC_STASH_ENABLE_BYOA=1`. The development endpoint is loopback-only (including the existing MacBook tunnel). Production team access is not enabled:
+the app currently uses a local browser session for connection management rather than a multi-user account system.
+Before enabling these routes for the team, add authenticated user/workspace membership and authorization checks;
+do not expose the loopback APIs or sync port directly. Use HTTPS for a deployed MCP endpoint.

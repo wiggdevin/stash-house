@@ -1,0 +1,25 @@
+{
+ "_note": "Recorded 2026-12-08: tools/call get_usage sent with no initialize and no session id (stateless). Key removed.",
+ "status": 200,
+ "response": {
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Plan: paid\nUnlimited search and component code.\n21st AI is off on this plan. The user can enable it at https://21st.dev/ai/enable?from=mcp. Do not retry generate. Use search and get_component, then build it with your coding agent.\nAI credits: 0 left; resets 2027-01-01."
+    }
+   ],
+   "structuredContent": {
+    "tier": "paid",
+    "aiGenerationEnabled": false,
+    "credits": {
+     "balance": 0,
+     "resetsAt": "2027-01-01T00:00:00.000Z",
+     "scope": "personal"
+    }
+   }
+  }
+ }
+}

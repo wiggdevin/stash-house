@@ -1,0 +1,28 @@
+node_modules/
+capture/
+public/media/
+public/fonts/
+apps/web/public/media/
+apps/web/public/fonts/
+data/*.db*
+data/store/
+data/savee-sync/
+data/*.log
+.next/
+.env*
+.tmp/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+docs/qa/**/*.png
+# kit capture folders (json + png of library and Savee media)
+docs/qa/**/pixel/
+# maker outputs (made from library media): data/store/makes is covered above; never commit renders or site exports
+data/makes/
+docs/qa/**/*.mp4
+docs/qa/**/*.jpg
+docs/qa/**/*.pdf
+docs/qa/**/site-export/
+
+# Generated standalone companion distribution
+tools/agent-connect/dist/

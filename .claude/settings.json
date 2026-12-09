@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git commit --no-verify:*)",
+      "Bash(git commit -n:*)",
+      "Bash(git push --no-verify:*)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./data/**)",
+      "Edit(./data/**)",
+      "Write(./data/**)",
+      "Read(./capture/**)",
+      "Edit(./capture/**)",
+      "Write(./capture/**)",
+      "Bash(git add data:*)",
+      "Bash(git add capture:*)",
+      "Bash(git add -A:*)"
+    ]
+  }
+}

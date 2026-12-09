@@ -1,0 +1,175 @@
+"use client";
+/**
+ * Library Remix (owner: Agent-B): a "Remix" button that opens a glass popover with a prompt, then the estimate
+ * confirm (credits, today's spend of the cap, media that leaves the machine with rights chips), then runs
+ * POST /api/generate without a canvas target. The result is a new user item; the status links to it and the grid
+ * queries are refreshed. Used by ItemAgentActions (opens downward) and SelectionAgentActions (opens upward).
+ */
+import type { GenSource } from "@stash/schema";
+import { useQueryClient } from "@tanstack/react-query";
+import { Loader2, Shuffle } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { cn } from "@/lib/cn";
+import { EstimateConfirm } from "./EstimateConfirm";
+import { GenerationStatus } from "./GenerationStatus";
+import { useGeneration } from "./useGeneration";
+
+export const actionBtn =
+  "inline-flex h-9 items-center gap-2 rounded-full bg-gray-900 px-4 text-sm font-medium text-white transition-colors duration-over hover:bg-gray-800 disabled:opacity-60";
+
+export function RemixPopover({ sources, placement, className }: { sources: GenSource[]; placement: "up" | "down"; className?: string }) {
+  const [open, setOpen] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const gen = useGeneration();
+  const qc = useQueryClient();
+  const wrap = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  const ids = useId();
+  const n = sources.length;
+
+  const doneJob = gen.flow.phase === "done" && gen.flow.job.status === "success" ? gen.flow.job.id : null;
+  useEffect(() => {
+    if (!doneJob) return;
+    setPrompt("");
+    void qc.invalidateQueries({ queryKey: ["items"] });
+  }, [doneJob, qc]);
+
+  const confirming = gen.flow.phase === "confirm" || gen.flow.phase === "starting";
+  const estimating = gen.flow.phase === "estimating";
+  const shown = open || confirming;
+  const resetRef = useRef(gen.reset);
+  resetRef.current = gen.reset;
+  const phaseRef = useRef(gen.flow.phase);
+  phaseRef.current = gen.flow.phase;
+
+  /** Close the prompt and any pending estimate (a started run keeps going and shows its status). */
+  const closeAll = (focusButton: boolean) => {
+    setOpen(false);
+    if (phaseRef.current === "confirm" || phaseRef.current === "estimating") resetRef.current();
+    if (focusButton) btn.current?.focus({ preventScroll: true });
+  };
+  const closeRef = useRef(closeAll);
+  closeRef.current = closeAll;
+
+  // Outside click closes the prompt and the confirm; Escape closes the prompt step (the confirm handles its own Escape).
+  useEffect(() => {
+    if (!shown) return;
+    const onDown = (e: PointerEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) closeRef.current(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !wrap.current?.contains(document.activeElement)) return;
+      e.stopPropagation();
+      e.preventDefault();
+      closeRef.current(true);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [shown]);
+
+  const pos = placement === "up" ? "bottom-full mb-2" : "top-full mt-2";
+  return (
+    <div ref={wrap} className={cn("relative", className)} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+      <button
+        ref={btn}
+        type="button"
+        data-testid="remix-button"
+        aria-label={`Remix ${n === 1 ? "this image" : `${n} images`}`}
+        title="Remix with a prompt"
+        aria-expanded={shown}
+        aria-haspopup="dialog"
+        onClick={() => {
+          setOpen((o) => !o);
+          if (gen.flow.phase === "error" || gen.flow.phase === "done") gen.reset();
+        }}
+        className={actionBtn}
+      >
+        <Shuffle className="size-4" aria-hidden />
+        <span className="hidden sm:inline">Remix</span>
+      </button>
+
+      {open && !confirming ? (
+        <form
+          role="dialog"
+          aria-label="Remix prompt"
+          data-testid="remix-prompt"
+          data-hotkey-boundary=""
+          onSubmit={(e) => {
+            e.preventDefault();
+            const text = prompt.trim();
+            if (!text) return;
+            void gen.ask({ mode: "remix", prompt: text, sources });
+          }}
+          className={cn(
+            "absolute right-0 z-50 w-[min(360px,calc(100vw-1rem))] rounded-2xl border-[1.5px] border-white/10 bg-gray-950/90 p-3 text-sm text-white shadow-2xl backdrop-blur-[50px]",
+            pos,
+          )}
+        >
+          <label htmlFor={`${ids}-p`} className="mb-2 block text-xs text-muted-foreground">
+            Remix {n === 1 ? "this image" : `${n} images`} into a new item
+          </label>
+          <textarea
+            id={`${ids}-p`}
+            data-testid="remix-prompt-input"
+            autoFocus
+            rows={3}
+            maxLength={4000}
+            value={prompt}
+            placeholder="Describe the remix…"
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
+            className="w-full resize-none rounded-xl border-[1.5px] border-white/10 bg-gray-900 px-3 py-2 text-sm text-white outline-none placeholder:text-muted-foreground focus:border-white/25"
+          />
+          {gen.flow.phase === "error" ? (
+            <p role="alert" data-testid="remix-error" className="mt-2 text-xs text-destructive">
+              {gen.flow.message}
+            </p>
+          ) : null}
+          <div className="mt-2 flex justify-end gap-2">
+            <button type="button" data-testid="remix-cancel" onClick={() => closeAll(true)} className="h-9 rounded-full px-4 text-muted-foreground hover:text-white">
+              Cancel
+            </button>
+            <button
+              type="submit"
+              data-testid="remix-continue"
+              disabled={!prompt.trim() || estimating}
+              className="inline-flex h-9 items-center gap-2 rounded-full bg-white px-4 font-medium text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-muted-foreground"
+            >
+              {estimating ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+              Estimate
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {gen.flow.phase === "confirm" || gen.flow.phase === "starting" ? (
+        <EstimateConfirm
+          estimate={gen.flow.estimate}
+          title={`Remix ${n === 1 ? "1 image" : `${n} images`}`}
+          note={gen.flow.phase === "confirm" ? gen.flow.note : null}
+          busy={gen.flow.phase === "starting"}
+          onRun={() => {
+            setOpen(false);
+            btn.current?.focus({ preventScroll: true });
+            void gen.run();
+          }}
+          onCancel={() => closeAll(true)}
+          className={cn("absolute right-0", pos)}
+        />
+      ) : null}
+
+      {!open && !confirming ? (
+        <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} className={cn("absolute right-0 z-50 w-max max-w-[min(360px,calc(100vw-1rem))]", pos)} />
+      ) : null}
+    </div>
+  );
+}

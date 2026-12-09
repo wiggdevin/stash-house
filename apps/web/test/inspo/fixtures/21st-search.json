@@ -1,0 +1,133 @@
+{
+ "_note": "Recorded 2026-12-08 from POST https://21st.dev/api/mcp (JSON-RPC tools/call search). Key removed; inline image blocks (vendor media) removed. Test data only: never shown as media.",
+ "request": {
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+   "name": "search",
+   "arguments": {
+    "query": "pricing section"
+   }
+  }
+ },
+ "status": 200,
+ "response": {
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "8 results on 21st.dev. Code: get_component({ id }); themes: get_theme({ id }); templates: open the url. Link each pick; show its preview image only if your app renders remote images (Codex does not).\n\n1. pricing section (component, id 18754)\n   individual author, 14 installs, 31 people this month\n   https://21st.dev/@mokshithgujjeti/components/pricing-section\n   preview: https://cdn.21st.dev/mokshithcodez/pricing-section/default/preview.1783631303281.png\n\n2. Pricing Section 1 (component, id 19886)\n   Showcase pricing plans with clear features, billing options, and calls to action to help users...\n   imported from shadcnstore.com, 87 installs, 90 people this month\n   https://21st.dev/@shadcnstore/components/pricing-section-1\n   preview: https://cdn.21st.dev/shadcnstore/pricing-section-1/default/preview.1784356771757-64366fdc-6655-4c48-9e96-7848b43dbcd4.png\n\n3. Pricing Section (component, id 7539)\n   Here is Pricing Section component\n   brijr, 149 installs, 22 people this month\n   https://21st.dev/@brijr/components/pricing-section\n   preview: https://cdn.21st.dev/larsen66/pricing-section/default/preview.1757995276871.png\n\n4. Pricing Section (component, id 8408)\n   Pricing section\n   individual author, 30 installs, 14 people this month, animated, the still preview does not show it\n   https://21st.dev/@bigbogiballer/components/pricing-section\n   preview: https://cdn.21st.dev/user_2vb121tPFWy2qNA64JCThnpl7so/pricing-section/default/preview.1786366417231.webp\n   video: https://cdn.21st.dev/user_2vb121tPFWy2qNA64JCThnpl7so/pricing-section/default/video.1786366413244.mp4\n\n5. Pricing Section (component, id 6253)\n   Professional pricing section components featuring subscription plans, pricing tiers, feature...\n   UI Layouts, 99 installs, 18 people this month, animated, the still preview does not show it\n   https://21st.dev/@uilayout.contact/components/pricing-section-1\n   preview: https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section-1/default/preview.1787183143095.webp\n   video: https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section-1/default/video.1787183098288.mp4\n\n6. Pricing Section (component, id 6259)\n   Professional pricing components featuring subscription plans, pricing tiers, feature comparisons...\n   UI Layouts, 153 installs, 25 people this month, animated, the still preview does not show it\n   https://21st.dev/@uilayout.contact/components/pricing-section-3\n   preview: https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section-3/default/preview.1787183181144.png\n\n7. Pricing Section (component, id 6247)\n   Professional pricing table components featuring subscription plans, pricing tiers, feature...\n   UI Layouts, 296 installs, 36 people this month, animated, the still preview does not show it\n   https://21st.dev/@uilayout.contact/components/pricing-section\n   preview: https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section/default/preview.1785944436174.webp\n   video: https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section/default/video.1785944419711.mp4\n\n8. Relay CRM \u2014 Modern SaaS & Pipeline Template (template, $15, id 1628)\n   Relay CRM is a modern, responsive SaaS template built with React, TypeScript, Vite, and Tailwind...\n   https://21st.dev/community/templates/relay-crm-modern-saas-pipeline-template\n   preview: https://cdn.21st.dev/user_3HdgtdsZZPbqXaCfPAQCQmRn2Ju/templates/relay-crm-modern-saas-pipeline-template/preview-1795645434952.png\n\nCode is included in your plan."
+    },
+    {
+     "type": "text",
+     "text": "pricing section (id 18754):"
+    },
+    {
+     "type": "text",
+     "text": "Pricing Section 1 (id 19886):"
+    },
+    {
+     "type": "text",
+     "text": "Pricing Section (id 7539):"
+    },
+    {
+     "type": "text",
+     "text": "Pricing Section (id 8408):"
+    }
+   ],
+   "structuredContent": {
+    "results": [
+     {
+      "type": "component",
+      "id": 18754,
+      "name": "pricing section",
+      "previewUrl": "https://cdn.21st.dev/mokshithcodez/pricing-section/default/preview.1783631303281.png",
+      "url": "https://21st.dev/@mokshithgujjeti/components/pricing-section",
+      "livePreviewUrl": "https://cdn.21st.dev/mokshithcodez/pricing-section/default/bundle.1783631303281.html",
+      "from": "individual author",
+      "used": "14 installs, 31 people this month"
+     },
+     {
+      "type": "component",
+      "id": 19886,
+      "name": "Pricing Section 1",
+      "previewUrl": "https://cdn.21st.dev/shadcnstore/pricing-section-1/default/preview.1784356771757-64366fdc-6655-4c48-9e96-7848b43dbcd4.png",
+      "url": "https://21st.dev/@shadcnstore/components/pricing-section-1",
+      "livePreviewUrl": "https://cdn.21st.dev/shadcnstore/pricing-section-1/default/bundle.1784356771757-64366fdc-6655-4c48-9e96-7848b43dbcd4.html",
+      "from": "imported from shadcnstore.com",
+      "used": "87 installs, 90 people this month"
+     },
+     {
+      "type": "component",
+      "id": 7539,
+      "name": "Pricing Section",
+      "previewUrl": "https://cdn.21st.dev/larsen66/pricing-section/default/preview.1757995276871.png",
+      "url": "https://21st.dev/@brijr/components/pricing-section",
+      "livePreviewUrl": "https://cdn.21st.dev/larsen66/pricing-section/default/bundle.1757995276871.html",
+      "from": "brijr",
+      "used": "149 installs, 22 people this month"
+     },
+     {
+      "type": "component",
+      "id": 8408,
+      "name": "Pricing Section",
+      "previewUrl": "https://cdn.21st.dev/user_2vb121tPFWy2qNA64JCThnpl7so/pricing-section/default/preview.1786366417231.webp",
+      "url": "https://21st.dev/@bigbogiballer/components/pricing-section",
+      "hasMotion": true,
+      "videoUrl": "https://cdn.21st.dev/user_2vb121tPFWy2qNA64JCThnpl7so/pricing-section/default/video.1786366413244.mp4",
+      "livePreviewUrl": "https://cdn.21st.dev/bigbogiballer/pricing-section/default/bundle.1759412191336.html",
+      "from": "individual author",
+      "used": "30 installs, 14 people this month"
+     },
+     {
+      "type": "component",
+      "id": 6253,
+      "name": "Pricing Section",
+      "previewUrl": "https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section-1/default/preview.1787183143095.webp",
+      "url": "https://21st.dev/@uilayout.contact/components/pricing-section-1",
+      "hasMotion": true,
+      "videoUrl": "https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section-1/default/video.1787183098288.mp4",
+      "livePreviewUrl": "https://cdn.21st.dev/uilayout.contact/pricing-section-1/default/bundle.1756275293665.html",
+      "from": "UI Layouts",
+      "used": "99 installs, 18 people this month"
+     },
+     {
+      "type": "component",
+      "id": 6259,
+      "name": "Pricing Section",
+      "previewUrl": "https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section-3/default/preview.1787183181144.png",
+      "url": "https://21st.dev/@uilayout.contact/components/pricing-section-3",
+      "hasMotion": true,
+      "livePreviewUrl": "https://cdn.21st.dev/uilayout.contact/pricing-section-3/default/bundle.1756278842022.html",
+      "from": "UI Layouts",
+      "used": "153 installs, 25 people this month"
+     },
+     {
+      "type": "component",
+      "id": 6247,
+      "name": "Pricing Section",
+      "previewUrl": "https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section/default/preview.1785944436174.webp",
+      "url": "https://21st.dev/@uilayout.contact/components/pricing-section",
+      "hasMotion": true,
+      "videoUrl": "https://cdn.21st.dev/user_2zAsvSHo1IeJGKtSjJ3uR1N1Cd7/pricing-section/default/video.1785944419711.mp4",
+      "livePreviewUrl": "https://cdn.21st.dev/uilayout.contact/pricing-section/default/bundle.1756272166500.html",
+      "from": "UI Layouts",
+      "used": "296 installs, 36 people this month"
+     },
+     {
+      "type": "template",
+      "id": 1628,
+      "name": "Relay CRM \u2014 Modern SaaS & Pipeline Template",
+      "previewUrl": "https://cdn.21st.dev/user_3HdgtdsZZPbqXaCfPAQCQmRn2Ju/templates/relay-crm-modern-saas-pipeline-template/preview-1795645434952.png",
+      "url": "https://21st.dev/community/templates/relay-crm-modern-saas-pipeline-template",
+      "price": 15
+     }
+    ],
+    "next": "Code: get_component({ id }); themes: get_theme({ id }); templates: open the url. Link each pick; show its preview image only if your app renders remote images (Codex does not). Code is included in your plan."
+   }
+  }
+ }
+}

@@ -1,0 +1,398 @@
+"use client";
+import { ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
+/**
+ * Frames and their layers on the canvas world (Maker-A). Every layer draws through nodeCss, the same function the
+ * export page uses, so the canvas matches the PNG. A frame clips its layers; selection outlines and handles sit in
+ * an unclipped overlay so they stay visible at the frame edge. Chrome (frame names, handles) keeps a constant
+ * screen size at any zoom.
+ */
+import { layerMediaCss, layerSrc, nodeCss, frameLocalBox, NO_FILL_CANVAS } from "@/maker/node-css";
+import { TEXT_NODE_MAX, type FrameNode, type NativeNode, type TextNode } from "@stash/schema";
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { coarseHit, Handles } from "@/canvas/Handles";
+import type { Handle as ResizeHandle } from "@/canvas/resize";
+import { frameDecor } from "./frame-decor";
+import type { Guide } from "./snap";
+
+export const NODE_LABEL: Record<NativeNode["type"], string> = {
+  text: "Text",
+  layer: "Layer",
+  shape: "Shape",
+  swatch: "Swatch",
+};
+
+export interface FrameLayerProps {
+  frames: FrameNode[];
+  childrenOf: Map<string, NativeNode[]>;
+  selected: ReadonlySet<string>;
+  zoom: number;
+  /** World rect in view; frames outside it are not mounted. */
+  view: { left: number; top: number; right: number; bottom: number };
+  editingId: string | null;
+  /** The frame a tray drag would drop into (layer mode). */
+  dropTargetId: string | null;
+  guides: Guide[];
+  /** False while a group selection owns the handles (review 1z W12): no frame or layer shows its own. */
+  handles?: boolean;
+  onNodeDown: (e: ReactPointerEvent, id: string) => void;
+  onResizeDown: (e: ReactPointerEvent, id: string, handle?: ResizeHandle) => void;
+  onEditText: (id: string) => void;
+  onCommitText: (id: string, text: string, measuredHeight: number) => void;
+  onCancelEdit: () => void;
+}
+
+export function FrameLayer(p: FrameLayerProps) {
+  const margin = 200 / Math.max(p.zoom, 0.01);
+  const inView = (f: FrameNode) =>
+    f.left + f.width / 2 > p.view.left - margin &&
+    f.left - f.width / 2 < p.view.right + margin &&
+    f.top + f.height / 2 > p.view.top - margin &&
+    f.top - f.height / 2 < p.view.bottom + margin;
+  return (
+    <>
+      {p.frames.filter(inView).map((f) => (
+        <FrameView
+          key={f.id}
+          frame={f}
+          kids={p.childrenOf.get(f.id) ?? EMPTY}
+          selected={p.selected}
+          zoom={p.zoom}
+          editingId={p.editingId}
+          dropTarget={p.dropTargetId === f.id}
+          guides={p.guides}
+          handles={p.handles ?? true}
+          onNodeDown={p.onNodeDown}
+          onResizeDown={p.onResizeDown}
+          onEditText={p.onEditText}
+          onCommitText={p.onCommitText}
+          onCancelEdit={p.onCancelEdit}
+        />
+      ))}
+    </>
+  );
+}
+const EMPTY: NativeNode[] = [];
+
+type FrameViewProps = Omit<FrameLayerProps, "frames" | "childrenOf" | "view" | "dropTargetId"> & { frame: FrameNode; kids: NativeNode[]; dropTarget: boolean };
+
+const FrameView = memo(function FrameView({
+  frame: f,
+  kids,
+  selected,
+  zoom,
+  editingId,
+  dropTarget,
+  guides,
+  handles,
+  onNodeDown,
+  onResizeDown,
+  onEditText,
+  onCommitText,
+  onCancelEdit,
+}: FrameViewProps) {
+  const frameSelected = selected.has(f.id);
+  const childSelected = kids.some((k) => selected.has(k.id));
+  const label = `${f.name} · ${Math.round(f.width)} × ${Math.round(f.height)}`;
+  const px = 1 / zoom;
+  const decor = frameDecor(f);
+  return (
+    <div
+      data-testid={`maker-frame-${f.id}`}
+      data-make-type={f.makeType}
+      data-selected={frameSelected || undefined}
+      role="group"
+      aria-roledescription="frame"
+      aria-label={`Frame ${f.name}, ${Math.round(f.width)} by ${Math.round(f.height)}`}
+      tabIndex={0}
+      onPointerDown={(e) => onNodeDown(e, f.id)}
+      className="absolute select-none focus-visible:outline-none"
+      style={{
+        left: f.left - f.width / 2,
+        top: f.top - f.height / 2,
+        width: f.width,
+        height: f.height,
+        cursor: f.locked ? "default" : "grab",
+        visibility: f.visible === false ? "hidden" : undefined,
+      }}
+    >
+      <div
+        data-testid={`maker-frame-label-${f.id}`}
+        aria-hidden
+        className={
+          "absolute bottom-full left-0 truncate pb-1.5 text-[11px] leading-none whitespace-nowrap " + (frameSelected ? "text-white" : "text-muted-foreground")
+        }
+        style={{
+          width: f.width * zoom,
+          transform: `scale(${px})`,
+          transformOrigin: "bottom left",
+        }}
+      >
+        <span className="font-medium">{f.name}</span>
+        <span className="ml-1.5 tabular-nums opacity-70">
+          {Math.round(f.width)} × {Math.round(f.height)}
+        </span>
+      </div>
+      {decor?.bezel ? (
+        <div
+          data-testid={`maker-frame-bezel-${f.id}`}
+          aria-hidden
+          className="pointer-events-none absolute"
+          style={{ inset: -decor.bezel, borderRadius: decor.radius + decor.bezel, background: "#0b0b0c", boxShadow: "0 0 0 1px rgb(var(--gray-800) / 0.8)" }}
+        />
+      ) : null}
+      <div
+        data-testid={`maker-frame-clip-${f.id}`}
+        className="relative size-full overflow-hidden"
+        style={{
+          background: f.background ?? NO_FILL_CANVAS,
+          boxShadow: "0 0 0 1px rgb(var(--gray-800) / 0.6)",
+          borderRadius: decor?.radius,
+        }}
+      >
+        {kids.map((n) =>
+          editingId === n.id && n.type === "text" ? (
+            <TextEditor key={n.id} frame={f} node={n} onCommit={onCommitText} onCancel={onCancelEdit} />
+          ) : (
+            <NativeView key={n.id} frame={f} node={n} onNodeDown={onNodeDown} onEditText={onEditText} />
+          ),
+        )}
+        {!kids.length && frameSelected ? (
+          <p
+            data-testid={`maker-frame-empty-${f.id}`}
+            className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-muted-foreground"
+            style={{ fontSize: 13 * px }}
+          >
+            Drop library items here, or add text and shapes from the toolbar.
+          </p>
+        ) : null}
+      </div>
+      {/* Unclipped overlay: outlines, handles, guides and the drop highlight. */}
+      <div className="pointer-events-none absolute inset-0" aria-hidden={!frameSelected && !childSelected}>
+        {frameSelected || dropTarget ? (
+          <div
+            className="absolute inset-0"
+            style={{
+              boxShadow: `0 0 0 ${(dropTarget ? 3 : 2) * px}px rgb(var(--brand))`,
+              borderRadius: decor?.radius,
+            }}
+          />
+        ) : null}
+        {frameSelected && decor
+          ? (["safeTop", "safeBottom"] as const)
+              .filter((k) => decor[k] > 0)
+              .map((k) => (
+                <div
+                  key={k}
+                  data-testid={`maker-frame-safe-${k === "safeTop" ? "top" : "bottom"}-${f.id}`}
+                  className="absolute right-0 left-0"
+                  style={{ [k === "safeTop" ? "top" : "bottom"]: decor[k], borderTop: `${px}px dashed rgb(var(--brand) / 0.6)` }}
+                />
+              ))
+          : null}
+        {dropTarget ? (
+          <span
+            className="absolute top-2 left-2 rounded-full bg-[rgb(var(--brand))] px-2 py-0.5 text-[11px] text-white"
+            style={{ transform: `scale(${px})`, transformOrigin: "top left" }}
+          >
+            Drop as layer
+          </span>
+        ) : null}
+        {kids
+          .filter((k) => selected.has(k.id))
+          .map((k) => {
+            const b = frameLocalBox(f, k);
+            return (
+              <div
+                key={k.id}
+                className="absolute"
+                style={{
+                  left: b.left,
+                  top: b.top,
+                  width: b.width,
+                  height: b.height,
+                  boxShadow: `0 0 0 ${1.5 * px}px rgb(var(--brand))`,
+                }}
+              >
+                {handles && !k.locked && editingId !== k.id ? (
+                  <Handle id={k.id} label={`Resize ${NODE_LABEL[k.type]} ${k.name}`} px={px} onResizeDown={onResizeDown} />
+                ) : null}
+              </div>
+            );
+          })}
+        {handles && frameSelected && !f.locked ? (
+          // Eight handles, as on canvas items (canvas audit #4); the south-east one keeps the old test id and the keyboard.
+          <div className="pointer-events-auto">
+            <Handles
+              zoom={zoom}
+              label={`Resize frame ${f.name}`}
+              testId={(h) => (h === "se" ? `maker-resize-${f.id}` : `maker-resize-${f.id}-${h}`)}
+              onDown={(e, h) => onResizeDown(e, f.id, h)}
+            />
+          </div>
+        ) : null}
+        {childSelected
+          ? guides.map((g, i) => (
+              <div
+                key={i}
+                data-testid="maker-guide"
+                className="absolute bg-[rgb(var(--like))]"
+                style={
+                  g.axis === "x"
+                    ? {
+                        left: g.at - (f.left - f.width / 2),
+                        top: 0,
+                        width: px,
+                        height: f.height,
+                      }
+                    : {
+                        top: g.at - (f.top - f.height / 2),
+                        left: 0,
+                        height: px,
+                        width: f.width,
+                      }
+                }
+              />
+            ))
+          : null}
+      </div>
+    </div>
+  );
+});
+
+function Handle({ id, label, px, onResizeDown }: { id: string; label: string; px: number; onResizeDown: (e: ReactPointerEvent, id: string) => void }) {
+  const s = 12 * px;
+  const coarse = coarseHit(12, px);
+  return (
+    <button
+      type="button"
+      data-testid={`maker-resize-${id}`}
+      aria-label={label}
+      onPointerDown={(e) => onResizeDown(e, id)}
+      className={"pointer-events-auto absolute cursor-nwse-resize rounded-sm border-white bg-[rgb(var(--brand))] " + coarse.className}
+      style={{
+        ...coarse.style,
+        width: s,
+        height: s,
+        right: -s / 2,
+        bottom: -s / 2,
+        borderWidth: px,
+      }}
+    />
+  );
+}
+
+const NativeView = memo(function NativeView({
+  frame,
+  node: n,
+  onNodeDown,
+  onEditText,
+}: {
+  frame: FrameNode;
+  node: NativeNode;
+  onNodeDown: FrameLayerProps["onNodeDown"];
+  onEditText: (id: string) => void;
+}) {
+  const { css } = nodeCss(frame, n);
+  const name = n.type === "text" ? n.text.slice(0, 60) || n.name : n.name;
+  return (
+    <div
+      data-testid={`maker-node-${n.id}`}
+      data-node-type={n.type}
+      role="group"
+      aria-roledescription={`${NODE_LABEL[n.type].toLowerCase()} layer`}
+      aria-label={`${NODE_LABEL[n.type]}: ${name}`}
+      tabIndex={0}
+      onPointerDown={(e) => !n.locked && onNodeDown(e, n.id)}
+      onDoubleClick={n.type === "text" && !n.locked ? (e) => (e.stopPropagation(), onEditText(n.id)) : undefined}
+      style={{
+        ...(css as CSSProperties),
+        cursor: n.locked ? undefined : n.type === "text" ? "text" : "grab",
+        pointerEvents: n.locked ? "none" : undefined,
+      }}
+    >
+      {n.type === "text" ? n.text : null}
+      {n.type === "layer" ? (
+        n.mediaKind === "video" ? (
+          // A hidden layer does not mount its video, so it neither loads nor plays (audit 2026-12-09).
+          n.visible === false ? null : <ScopedVideo src={layerSrc(n)} muted loop playsInline autoPlay preload="metadata" style={layerMediaCss(n) as CSSProperties} />
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <ScopedImg src={layerSrc(n)} alt="" draggable={false} style={layerMediaCss(n) as CSSProperties} />
+        )
+      ) : null}
+    </div>
+  );
+});
+
+/** In-place text editing: same box and type as the node; commit on blur or Cmd/Ctrl+Enter, Escape cancels. */
+function TextEditor({
+  frame,
+  node,
+  onCommit,
+  onCancel,
+}: {
+  frame: FrameNode;
+  node: TextNode;
+  onCommit: FrameLayerProps["onCommitText"];
+  onCancel: () => void;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const done = useRef(false);
+  /** The text when editing began: a blur with no typing must not write it back over a peer's newer edit (audit #73). */
+  const opened = useRef(node.text);
+  const { css } = nodeCss(frame, node);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.select();
+  }, []);
+  const grow = () => {
+    const el = ref.current;
+    if (el) el.style.height = `${Math.max(node.height, el.scrollHeight)}px`;
+  };
+  useEffect(grow, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const commit = () => {
+    if (done.current) return;
+    done.current = true;
+    const el = ref.current!;
+    if (el.value === opened.current) return onCancel();
+    onCommit(node.id, el.value, el.scrollHeight);
+  };
+  return (
+    <textarea
+      ref={ref}
+      data-testid={`maker-text-editor-${node.id}`}
+      aria-label={`Edit text ${node.name}`}
+      defaultValue={node.text}
+      maxLength={TEXT_NODE_MAX}
+      spellCheck={false}
+      onInput={grow}
+      onBlur={commit}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          done.current = true;
+          onCancel();
+        } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          commit();
+        }
+      }}
+      style={{
+        ...(css as CSSProperties),
+        resize: "none",
+        border: 0,
+        padding: 0,
+        margin: 0,
+        background: "transparent",
+        outline: "none",
+        overflow: "hidden",
+        caretColor: "rgb(var(--brand))",
+        boxShadow: "0 0 0 1.5px rgb(var(--brand))",
+      }}
+    />
+  );
+}

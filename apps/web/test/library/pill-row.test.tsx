@@ -1,0 +1,210 @@
+/**
+ * Maker-B pill row UI: links and aria-current, hidden pills, facet counts, the create / rename / move / hide /
+ * delete menu, and recent searches under the nav field. The API is a small in-memory fake behind fetch.
+ */
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { AnchorHTMLAttributes, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FacetsResponse, Pill } from "@stash/schema";
+
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), forward: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));
+vi.mock("next/link", () => ({
+  default: ({ href, children, scroll: _s, prefetch: _p, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; scroll?: boolean; prefetch?: boolean }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+const { PillRow, pillHref } = await import("@/library/pills/PillRow");
+const { pillCount, visiblePills } = await import("@/library/pills/use-pills");
+const { Nav } = await import("@/library/Nav");
+
+const pill = (slug: string, position: string, extra: Partial<Pill> = {}): Pill => ({
+  id: `pill_${slug}`,
+  slug,
+  label: slug === "all" ? "All" : slug[0]!.toUpperCase() + slug.slice(1),
+  source: "builtin",
+  filter: slug === "all" ? {} : { kinds: [slug as "image"] },
+  hidden: false,
+  position,
+  ...extra,
+});
+const FACETS: FacetsResponse = {
+  total: 12345,
+  kinds: [
+    { kind: "image", count: 900 },
+    { kind: "video", count: 12 },
+  ],
+  sources: [],
+  colors: [],
+  boards: [],
+  made: 0,
+  favorites: 0,
+};
+
+let pills: Pill[];
+let searches: { q: string; at: string }[];
+let calls: { method: string; url: string; body: unknown }[];
+
+beforeEach(() => {
+  pills = [pill("all", "a0"), pill("image", "a1"), pill("video", "a2", { hidden: true }), pill("mood", "a3", { source: "saved", filter: { q: "mood" }, label: "Mood" })];
+  searches = [
+    { q: "serif posters", at: "2026-12-07T00:00:00Z" },
+    { q: "grain", at: "2026-12-06T00:00:00Z" },
+  ];
+  calls = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ method, url, body });
+      const ok = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+      if (url.startsWith("/api/facets")) return ok(FACETS);
+      if (url === "/api/pills" && method === "GET") return ok({ pills });
+      if (url === "/api/pills" && method === "POST") {
+        const b = body as { label: string; filter: Pill["filter"] };
+        const p = pill("grain-studies", "a9", { label: b.label, filter: b.filter, source: "saved" });
+        pills = [...pills, p];
+        return ok({ pill: p }, 201);
+      }
+      if (url.startsWith("/api/pills/")) {
+        const id = decodeURIComponent(url.slice("/api/pills/".length));
+        if (method === "DELETE") return ((pills = pills.filter((p) => p.id !== id)), ok({ deleted: id }));
+        pills = pills.map((p) => (p.id === id ? { ...p, ...(body as Partial<Pill>) } : p));
+        return ok({ pill: pills.find((p) => p.id === id) });
+      }
+      if (url.startsWith("/api/searches/recent")) {
+        if (method === "POST") searches = [{ q: (body as { q: string }).q, at: "2026-12-07T01:00:00Z" }, ...searches];
+        if (method === "DELETE") searches = url.includes("?q=") ? searches.filter((s) => s.q !== decodeURIComponent(url.split("?q=")[1]!)) : [];
+        return ok({ searches });
+      }
+      return ok({ error: "not found" }, 404);
+    }),
+  );
+  Element.prototype.scrollIntoView = vi.fn();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  router.push.mockReset();
+});
+
+function wrap(node: ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return <QueryClientProvider client={client}>{node}</QueryClientProvider>;
+}
+
+describe("pill helpers", () => {
+  it("links all to / and others to ?tab=", () => {
+    expect(pillHref("all")).toBe("/");
+    expect(pillHref("image")).toBe("/?tab=image");
+  });
+  it("hides hidden pills unless active, and sorts by position", () => {
+    const list = [pill("b", "a2"), pill("a", "a1"), pill("h", "a3", { hidden: true })];
+    expect(visiblePills(list, "all").map((p) => p.slug)).toEqual(["a", "b"]);
+    expect(visiblePills(list, "h").map((p) => p.slug)).toEqual(["a", "b", "h"]);
+  });
+  it("counts All and single-kind built-ins only", () => {
+    expect(pillCount(pill("all", "a0"), FACETS)).toBe(12345);
+    expect(pillCount(pill("image", "a1"), FACETS)).toBe(900);
+    expect(pillCount(pill("gif", "a1"), FACETS)).toBe(0);
+    expect(pillCount(pill("mood", "a1", { source: "saved", filter: { q: "x" } }), FACETS)).toBeNull();
+    expect(pillCount(pill("all", "a0"), undefined)).toBeNull();
+  });
+});
+
+describe("PillRow", () => {
+  it("renders links, marks the active pill, leaves hidden pills out and shows counts", async () => {
+    render(wrap(<PillRow active="image" initial={pills} />));
+    expect(screen.getByTestId("pill-all").getAttribute("href")).toBe("/");
+    const image = screen.getByTestId("pill-image");
+    expect(image.getAttribute("href")).toBe("/?tab=image");
+    expect(image.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("pill-all").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByTestId("pill-video")).toBeNull();
+    await waitFor(() => expect(screen.getByLabelText("12345 items")).toBeTruthy());
+    expect(screen.getByLabelText("12345 items").textContent).toBe("12.3K");
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("leaves empty built-in kinds out of the row once counts load, unless active", async () => {
+    pills = [...pills, pill("gif", "a4")];
+    render(wrap(<PillRow active="all" initial={pills} />));
+    expect(screen.getByTestId("pill-gif")).toBeTruthy(); // no counts yet: shown
+    await waitFor(() => expect(screen.queryByTestId("pill-gif")).toBeNull());
+    cleanup();
+    render(wrap(<PillRow active="gif" initial={pills} />));
+    await waitFor(() => expect(screen.getByLabelText("12345 items")).toBeTruthy());
+    expect(screen.getByTestId("pill-gif")).toBeTruthy();
+  });
+
+  it("creates a saved filter and opens its tab", async () => {
+    render(wrap(<PillRow active="all" initial={pills} />));
+    fireEvent.click(screen.getByRole("button", { name: "Edit filters" }));
+    fireEvent.click(screen.getByTestId("pill-new"));
+    const save = screen.getByTestId("pill-new-save") as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Filter name"), { target: { value: "Grain studies" } });
+    expect(save.disabled).toBe(true); // a name alone is not a filter
+    fireEvent.click(screen.getByTestId("pill-new-kind-image"));
+    expect(screen.getByTestId("pill-new-kind-image").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.change(screen.getByLabelText("Search words (optional)"), { target: { value: " grain " } });
+    fireEvent.click(save);
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/?tab=grain-studies", { scroll: false }));
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ label: "Grain studies", filter: { kinds: ["image"], q: "grain" } });
+    await waitFor(() => expect(screen.getByTestId("pill-grain-studies")).toBeTruthy());
+  });
+
+  it("moves, hides, renames and deletes from the menu; All cannot hide and built-ins cannot delete", async () => {
+    render(wrap(<PillRow active="all" initial={pills} />));
+    fireEvent.contextMenu(screen.getByTestId("pill-image"));
+    const menu = screen.getByTestId("pill-menu");
+    expect((within(menu).getByTestId("pill-hide-all") as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByTestId("pill-left-all") as HTMLButtonElement).disabled).toBe(true);
+    expect(within(menu).queryByTestId("pill-delete-image")).toBeNull();
+    fireEvent.click(within(menu).getByRole("button", { name: "Move Image right" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    expect(calls.find((c) => c.method === "PATCH")).toMatchObject({ url: "/api/pills/pill_image", body: { before: "pill_video" } });
+
+    fireEvent.click(within(menu).getByRole("button", { name: "Show Video" }));
+    await waitFor(() => expect(screen.getByTestId("pill-video")).toBeTruthy());
+
+    fireEvent.click(within(menu).getByRole("button", { name: "Rename Mood" }));
+    fireEvent.change(screen.getByLabelText("New name for Mood"), { target: { value: "Moods" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    await waitFor(() => expect(screen.getByTestId("pill-mood").textContent).toBe("Moods"));
+
+    fireEvent.click(within(menu).getByRole("button", { name: "Delete Moods" }));
+    await waitFor(() => expect(screen.queryByTestId("pill-mood")).toBeNull());
+  });
+});
+
+describe("recent searches in the nav", () => {
+  it("shows on focus, filters as you type, runs a picked search and records submitted ones", async () => {
+    render(wrap(<Nav />));
+    const field = screen.getByTestId("nav-search");
+    fireEvent.focus(field);
+    await waitFor(() => expect(screen.getByTestId("recent-searches")).toBeTruthy());
+    fireEvent.change(field, { target: { value: "ser" } });
+    expect(screen.queryByTestId("recent-search-grain")).toBeNull();
+    fireEvent.click(screen.getByTestId("recent-search-serif posters"));
+    expect(router.push).toHaveBeenCalledWith("/search?q=serif%20posters");
+    fireEvent.change(field, { target: { value: "risograph" } });
+    fireEvent.submit(field.closest("form")!);
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.body && (c.body as { q: string }).q === "risograph")).toBe(true));
+  });
+
+  it("removes one and clears all", async () => {
+    render(wrap(<Nav />));
+    fireEvent.focus(screen.getByTestId("nav-search"));
+    await waitFor(() => expect(screen.getByTestId("recent-searches")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Remove grain from recent searches" }));
+    await waitFor(() => expect(screen.queryByTestId("recent-search-grain")).toBeNull());
+    fireEvent.click(screen.getByTestId("recent-searches-clear"));
+    await waitFor(() => expect(screen.queryByTestId("recent-searches")).toBeNull());
+  });
+});

@@ -1,0 +1,851 @@
+"use client";
+import { unscopedPath } from "@stash/schema";
+/**
+ * Dock v2 shell (owner: Agent-B; docs/research/design-companion/dock.md §3, §5, §7, §12). One persistent `aside`,
+ * portalled to its own node under <body> (the canvas host's native wheel listener would otherwise pan the canvas
+ * instead of scrolling the thread). It is laid over the anchor (the canvas area) with no transform, so the capsule
+ * centre is the canvas centre and useChrome reads `chatWidth` 0 while the dock floats; pinned (S7) it is the 400px
+ * right column, the one right slot. It carries `data-testid="agent-dock"` only while open (S1–S5, S7).
+ *
+ * Inside: the pill shell (capsule S0, composer S1–S5, working S6), which is never unmounted and keeps the one matrix
+ * mark; the panel above it (tray in S1, header + thread + tray in S5), mounted in AnimatePresence so closes animate
+ * back into the pill centre; at ≤640px the S5 panel is a bottom sheet welded to a full-width pill (dialog + trap).
+ * Pointer and key events stop here; page hotkeys ignore keys pressed inside (data-hotkey-boundary). Esc follows the
+ * ladder in useDockState; Mod+. stops a run exactly like Stop and never unpins.
+ */
+import { VIEW_ON_CANVAS_EVENT } from "@/genui/canvas/view-event";
+import { Scrim } from "./Scrim";
+import type { AgentContext, AgentScope } from "@stash/schema";
+import { Maximize2 } from "lucide-react";
+import { AnimatePresence, motion, MotionConfig, useIsPresent, useMotionValue, useReducedMotion } from "motion/react";
+import { usePathname } from "next/navigation";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { useFocusTrap } from "@/library/focus-trap";
+import { onOpenAgentDock } from "@/library/hotkeys";
+import { cn } from "@/lib/cn";
+import { activityOf, announcement, ModelPicker, SpendSwitch, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
+import { useDockTrap } from "../Dock";
+import { resetSession, sendChat, stopChat } from "../store";
+import { Composer, rowsOf, type MakeConfig } from "./Composer";
+import { MatrixMark, type MarkPattern } from "./MatrixMark";
+import { growLayout, panelMotion, pinLayout, REDUCED, scrimTransition, sheetMotion, shellLayout, slotMotion, swapMotion } from "./motion";
+import { useSheetDrag } from "./Sheet";
+import { Stubs, type Stub } from "./Stubs";
+import { isOpen, useDockState, type DockView, type FocusTarget } from "./useDockState";
+import { DonePill, WorkingPill } from "./WorkingPill";
+
+export const PIN_WIDTH = 400;
+export const NARROW = 640;
+export const DONE_MS = 6000;
+
+export interface DockShellProps {
+  scope: AgentScope;
+  /** Header scope stub: "Canvas main", "Library". */
+  title: string;
+  /** Context at send time, minus the stubs excluded from this message. */
+  getContext: (excluded: ReadonlySet<string>) => AgentContext;
+  suggestions?: readonly string[];
+  stubs?: readonly Stub[];
+  /** The `agent-context` line in the tray. */
+  contextLine?: ReactNode;
+  /** The capsule's context stub ("3 selected"), count only. */
+  countLabel?: string | null;
+  placeholder: string;
+  /** The element the dock centres on (the canvas area). Without it, the viewport. */
+  anchorRef?: RefObject<HTMLElement | null>;
+  /** Capsule bottom offset at 1440 and at ≤640. */
+  bottom: { wide: number; narrow: number };
+  canPin?: boolean;
+  /** Hide the capsule (the library selection bar shows): y +16 and fade. */
+  hidden?: boolean;
+  /** Hold Tab inside while this element is open (the item modal). */
+  trapOver?: string;
+  /** Make mode (canvas): the prompt bar merged in. */
+  make?: MakeConfig;
+  /** The textarea (both modes), for callers that refocus it. */
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+  /** EstimateConfirm, anchored above the pill. */
+  confirm?: ReactNode;
+  /** GenerationStatus, at the top of the bottom stack. */
+  status?: ReactNode;
+  /** The `A` kbd chip on the capsule (canvas, 1440). */
+  kbd?: string | null;
+  /** Bump to open (an Ask button elsewhere). */
+  openRequest?: number;
+  onOpenChange?: (open: boolean) => void;
+  onPinnedChange?: (pinned: boolean) => void;
+  /** Bump to unpin and close (the canvas Inspect toggle takes the right slot back; review BLOCK 3). */
+  closeRequest?: number;
+  /** Listen for the canvas `A` key seam (library/hotkeys onOpenAgentDock). */
+  hotkey?: boolean;
+  /** The done capsule's View with placed node ids (canvas): focus and highlight them on the canvas. */
+  onViewPlaced?: (nodeIds: readonly string[]) => void;
+}
+
+const MATERIAL =
+  "bg-[rgb(21_21_21/.86)] backdrop-blur-[24px] shadow-[0_0_0_1px_rgb(255_255_255/.07),inset_0_1px_0_rgb(255_255_255/.06),0_12px_40px_-12px_rgb(0_0_0/.7)] [@media(prefers-reduced-transparency:reduce)]:bg-gray-950 [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none";
+
+interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** The anchor's viewport box, kept live (resize of the anchor or the window). */
+function useAnchorBox(anchorRef?: RefObject<HTMLElement | null>): Box | null {
+  const [box, setBox] = useState<Box | null>(null);
+  useLayoutEffect(() => {
+    const el = anchorRef?.current ?? null;
+    const read = () => {
+      const r = el?.getBoundingClientRect();
+      const next = {
+        left: r && r.width ? r.left : 0,
+        top: r && r.height ? r.top : 0,
+        width: r && r.width ? r.width : window.innerWidth,
+        height: r && r.height ? r.height : window.innerHeight,
+      };
+      setBox((b) => (b && b.left === next.left && b.top === next.top && b.width === next.width && b.height === next.height ? b : next));
+    };
+    read();
+    const ro = typeof ResizeObserver === "undefined" || !el ? null : new ResizeObserver(read);
+    if (el) ro?.observe(el);
+    window.addEventListener("resize", read);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", read);
+    };
+  }, [anchorRef]);
+  return box;
+}
+
+/** Height the on-screen keyboard takes from the bottom (visualViewport), 0 without one. */
+function useKeyboardInset(on: boolean): number {
+  const [inset, setInset] = useState(0);
+  useEffect(() => {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!on || !vv) return setInset(0);
+    const read = () => setInset(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
+    read();
+    vv.addEventListener("resize", read);
+    vv.addEventListener("scroll", read);
+    return () => {
+      vv.removeEventListener("resize", read);
+      vv.removeEventListener("scroll", read);
+    };
+  }, [on]);
+  return inset;
+}
+
+/** CanvasHost hides the agent layer while a sheet is open (`data-sheet-open`); the portalled dock follows it. */
+function useHostSheetOpen(anchorRef?: RefObject<HTMLElement | null>): boolean {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const host = anchorRef?.current?.parentElement;
+    if (!host || typeof MutationObserver === "undefined") return;
+    const read = () => setOpen(host.hasAttribute("data-sheet-open"));
+    read();
+    const mo = new MutationObserver(read);
+    mo.observe(host, { attributes: true, attributeFilter: ["data-sheet-open"] });
+    return () => mo.disconnect();
+  }, [anchorRef]);
+  return open;
+}
+
+export function DockShell(props: DockShellProps) {
+  const {
+    scope,
+    title,
+    getContext,
+    suggestions = [],
+    stubs = [],
+    contextLine,
+    countLabel,
+    placeholder,
+    anchorRef,
+    bottom,
+    canPin = false,
+    hidden = false,
+    trapOver,
+    make,
+    confirm,
+    status,
+    kbd,
+    openRequest = 0,
+    onOpenChange,
+    onPinnedChange,
+    closeRequest = 0,
+    hotkey = false,
+    onViewPlaced,
+  } = props;
+  const reduced = !!useReducedMotion();
+  const [state, dispatch, stateRef] = useDockState();
+  const open = isOpen(state);
+  const [everOpened, setEverOpened] = useState(false);
+  useEffect(() => {
+    if (open) setEverOpened(true);
+  }, [open]);
+  const ctl = useChatController(scope, everOpened || open);
+  const { session } = ctl;
+  const [mode, setMode] = useState<"ask" | "make">("ask");
+  const making = mode === "make" && !!make;
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  const [instantExit, setInstantExit] = useState(false);
+  // After a 390 drag-dismiss the sheet leaves at once and the tray fades in at its rest position (§12 item 2).
+  const [dragGen, setDragGen] = useState(0);
+  const [fadeIn, setFadeIn] = useState(false);
+  const [hold, setHold] = useState(false);
+
+  const box = useAnchorBox(anchorRef);
+  const narrow = (box?.width ?? 1024) < NARROW;
+  const pinned = state.pinned && !narrow;
+  const sheet = narrow && state.view === "thread" && !pinned;
+  const kb = useKeyboardInset(narrow && open);
+  const hostSheetOpen = useHostSheetOpen(anchorRef);
+
+  const asideRef = useRef<HTMLElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const ownInput = useRef<HTMLTextAreaElement>(null);
+  const inputRef = props.inputRef ?? ownInput;
+  const [container, setContainer] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const el = document.createElement("div");
+    el.dataset.agentDockRoot = "";
+    document.body.appendChild(el);
+    setContainer(el);
+    return () => el.remove();
+  }, []);
+
+  // Focus moves after the commit, so the control of the new state exists (§12 item 9).
+  // `left` counts commits: a target set inside an effect is read in that same flush, before its control renders.
+  const pending = useRef<{ t: NonNullable<FocusTarget>; left: number } | null>(null);
+  const [, bump] = useState(0);
+  const apply = useCallback((t: FocusTarget, steal = true) => {
+    if (!t) return;
+    const at = document.activeElement;
+    if (!steal && at && at !== document.body && !asideRef.current?.contains(at)) return;
+    if (t === "blur") {
+      if (at instanceof HTMLElement && asideRef.current?.contains(at)) at.blur();
+      return;
+    }
+    pending.current = { t, left: 2 };
+    bump((n) => n + 1);
+  }, []);
+
+  const visible = stubs.filter((s) => !excluded.has(s.id));
+  const exclude = (id: string) => setExcluded((s) => new Set([...s, id]));
+  // A new selection is a new context: forget the exclusions when the stubs change.
+  const stubSig = stubs.map((s) => s.id).join("|");
+  useEffect(() => setExcluded(new Set()), [stubSig]);
+
+  const send = (text = ctl.draft) => {
+    if (!text.trim() || session.busy) return;
+    ctl.setDraft("");
+    ctl.setView("thread");
+    apply(dispatch({ type: "send" }));
+    void sendChat(scope, text, getContext(excluded));
+    setExcluded(new Set());
+  };
+  const stop = useCallback(() => {
+    stopChat(scope);
+    dispatch({ type: "stop" });
+  }, [scope, dispatch]);
+
+  // The session drives busy: S3 stays, S0 shows the working capsule, S6 turns into the done capsule.
+  useEffect(() => {
+    apply(dispatch({ type: "busy", busy: session.busy }), false);
+  }, [session.busy, dispatch, apply]);
+
+  // Done capsule: 6s, paused while hovered or focused.
+  useEffect(() => {
+    if (state.view !== "done" || hold) return;
+    const t = setTimeout(() => apply(dispatch({ type: "doneTimeout" }), false), DONE_MS);
+    return () => clearTimeout(t);
+  }, [state.view, hold, dispatch, apply]);
+  useEffect(() => {
+    if (state.view !== "done") setHold(false);
+  }, [state.view]);
+
+  // Ask buttons elsewhere (library store) and the canvas `A` key.
+  const lastRequest = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest === lastRequest.current) return;
+    lastRequest.current = openRequest;
+    if (openRequest) apply(dispatch({ type: "open" }));
+  }, [openRequest, dispatch, apply]);
+  useEffect(() => {
+    if (!hotkey) return;
+    return onOpenAgentDock(() => {
+      setInstantExit(false);
+      apply(dispatch({ type: "open", via: "key" }));
+    });
+  }, [hotkey, dispatch, apply]);
+  // Layout effects: the host swaps the Inspector out in the same frame the column appears (no frame with both).
+  useLayoutEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
+  useLayoutEffect(() => {
+    onPinnedChange?.(pinned);
+  }, [pinned, onPinnedChange]);
+  const lastClose = useRef(closeRequest);
+  useEffect(() => {
+    if (closeRequest === lastClose.current) return;
+    lastClose.current = closeRequest;
+    if (stateRef.current.pinned) {
+      // The column leaves at once where it is (the Inspector takes the slot): an animated exit would fly the panel
+      // across the canvas while the dock unpins under it (design/1d Inspect swap, a 288px frame).
+      setInstantExit(true);
+      dispatch({ type: "unpin" });
+    }
+    apply(dispatch({ type: "close" }), false);
+  }, [closeRequest, dispatch, apply, stateRef]);
+  // "View on canvas" under a pinned panel (3z NIT 17, WARN 7): on a phone the chat sheet covers the canvas, so it closes.
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  useEffect(() => {
+    const onView = () => {
+      if (narrowRef.current) apply(dispatch({ type: "close" }), false);
+    };
+    window.addEventListener(VIEW_ON_CANVAS_EVENT, onView);
+    return () => window.removeEventListener(VIEW_ON_CANVAS_EVENT, onView);
+  }, [dispatch, apply]);
+  // Under 640px there is no column: a pinned dock becomes the sheet, so the reducer unpins too, and Esc, Collapse and
+  // an outside press work on it again (review 1z W14). Focus stays where it is.
+  useEffect(() => {
+    if (narrow && state.pinned) dispatch({ type: "unpin" });
+  }, [narrow, state.pinned, dispatch]);
+
+  // The item view (/i/<id>) is a z-50 modal under the dock's z 60: while it is open the dock rests on its capsule, and
+  // when it closes the dock comes back as it was, with focus on the card that opened the item (review 1z).
+  const pathname = unscopedPath(usePathname() ?? "/");
+  const itemView = pathname?.startsWith("/i/") ? pathname.slice(3) : null;
+  const beforeItem = useRef<{ view: DockView; pinned: boolean; item: string } | null>(null);
+  const focusCard = useRef<string | null>(null);
+  useEffect(() => {
+    const s = stateRef.current;
+    if (itemView !== null) {
+      if (beforeItem.current || !isOpen(s)) return;
+      beforeItem.current = { view: s.view, pinned: s.pinned, item: itemView };
+      if (s.pinned) dispatch({ type: "unpin" });
+      dispatch({ type: "close" });
+      return;
+    }
+    const b = beforeItem.current;
+    if (!b) return;
+    beforeItem.current = null;
+    if (b.pinned) dispatch({ type: "pin" });
+    else dispatch({ type: b.view === "thread" ? "openThread" : "open" });
+    let id = b.item;
+    try {
+      id = decodeURIComponent(b.item);
+    } catch {
+      // a malformed path: the composer takes focus
+    }
+    focusCard.current = id;
+  }, [itemView, dispatch, stateRef]);
+  useEffect(() => {
+    const id = focusCard.current;
+    if (!id || !open) return;
+    focusCard.current = null;
+    const card = [...(container?.querySelectorAll<HTMLElement>('[data-testid="agent-result-card"]') ?? [])].find((c) => c.dataset.itemId === id);
+    (card ?? inputRef.current)?.focus();
+  });
+
+  // useChrome re-measures on body transitionend: tell it the measured parts changed (open, pin, view, geometry), and
+  // again when a Motion layout or enter/exit animation settles (a rect read mid-FLIP is the old box).
+  const ping = useCallback(() => asideRef.current?.dispatchEvent(new Event("transitionend", { bubbles: true })), []);
+  const viewKey = `${state.view}:${rowsOf(making ? make!.value : ctl.draft)}`;
+  useEffect(() => {
+    const raf = requestAnimationFrame(ping);
+    return () => cancelAnimationFrame(raf);
+  }, [open, pinned, box, container, viewKey, ping]);
+
+  // Esc ladder and Mod+. (capture: they run before the aside stops propagation).
+  const text = making ? make!.value : ctl.draft;
+  const live = useRef({ text, busy: session.busy });
+  live.current = { text, busy: session.busy };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === ".") {
+        if (!live.current.busy) return;
+        e.preventDefault();
+        stop();
+        return;
+      }
+      if (e.key !== "Escape") return;
+      const at = document.activeElement;
+      const aside = asideRef.current;
+      if (!aside || !at || !aside.contains(at)) return;
+      // A popover in the dock (the cost confirm, the board picker) takes Esc first.
+      if (at.closest('[data-testid="estimate-confirm"], [data-testid="agent-save-picker"]')) return;
+      e.stopPropagation();
+      e.preventDefault();
+      apply(dispatch({ type: "esc" }));
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [dispatch, apply, stop]);
+
+  // A pointerdown outside the dock: S1 empty → S0, S3/S5 → S6 during a run (§8). Pinned ignores it.
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const s = stateRef.current;
+      if (s.pinned || (s.view !== "focus" && s.view !== "thread")) return;
+      const t = e.target;
+      if (!(t instanceof Element) || asideRef.current?.contains(t) || t.closest("[data-hotkey-boundary]")) return;
+      apply(dispatch({ type: "outside", draftEmpty: !live.current.text.trim() }), false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [dispatch, apply, stateRef]);
+
+  // The 390 sheet is a modal dialog with a Tab trap (S3/S5); over the item modal the dock holds Tab too.
+  const overTrap = useDockTrap(open && !!trapOver, trapOver);
+  const trap = open && (sheet || (!!trapOver && overTrap));
+  useFocusTrap(asideRef, trap && !!container, toggleRef);
+
+  // Declared after the trap: its cleanup returns focus to the opener first, then this moves it to the target.
+  useEffect(() => {
+    const p = pending.current;
+    if (!p) return;
+    const t = p.t;
+    const aside = asideRef.current;
+    const pick = (id: string) => aside?.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const el =
+      t === "composer" ? inputRef.current : t === "capsule" ? toggleRef.current : t === "open" ? (pick("agent-open") ?? pick("agent-stop")) : t === "stop" ? pick("agent-stop") : t === "view" ? pick("agent-view") : null;
+    if (el || --p.left <= 0) pending.current = null;
+    el?.focus({ preventScroll: true });
+  });
+
+  const drag = useSheetDrag(() => {
+    setInstantExit(true);
+    setFadeIn(true);
+    setDragGen((n) => n + 1);
+    apply(dispatch({ type: "esc" }));
+  }, reduced);
+  useEffect(() => {
+    if (!sheet) drag.y.set(0);
+  }, [sheet, drag.y]);
+
+  const activity = activityOf(session.turns);
+  const rows = rowsOf(text);
+  const view = state.view;
+  const pillKind = pinned || view === "focus" || view === "thread" ? "composer" : view === "working" ? "working" : view === "done" ? "done" : "capsule";
+  const panelShown = pinned || view === "focus" || view === "thread";
+  const panelTall = pinned || view === "thread";
+  // One animated mark at a time: while the thread shows its activity row, the pill's mark rests (review design/1d NIT 19).
+  const pattern: MarkPattern = state.view === "done" ? "done" : session.busy && !panelTall ? activity.pattern : "idle";
+
+  // Pin and unpin use the SIZE spring on one clock; panel growth uses the .35s ease-out.
+  const lastPinned = useRef(pinned);
+  const pinMoved = lastPinned.current !== pinned;
+  useEffect(() => {
+    lastPinned.current = pinned;
+  }, [pinned]);
+  const panelLayout = pinMoved ? pinLayout(reduced) : growLayout(reduced);
+  // The pill measures its layout on every render, so a re-render right after the pin would restart its move on the
+  // shell clock and leave it ~220px behind the panel. While a pin move runs it keeps the panel's clock and key until
+  // its own layout animation completes (review design/2y WARN 11).
+  const [pillPinMove, setPillPinMove] = useState(false);
+  if (pinMoved && !reduced && !pillPinMove) setPillPinMove(true);
+  // The thread slot's height lives here so unpin can set it before the layout FLIP measures (dock.md §12 Must 8): an
+  // animated height would still be "auto" at measure time, the FLIP would scale the panel from the wrong box, and the
+  // panel would jump past the top for one frame. Motion animates this same value for the grow and the fold.
+  const slotHeight = useMotionValue<number | string>("auto");
+  // The tray's measured height: the floating thread slot takes the rest of the panel height.
+  const [trayH, setTrayH] = useState(0);
+  const trayRo = useRef<ResizeObserver | null>(null);
+  const trayRef = useCallback((el: HTMLDivElement | null) => {
+    trayRo.current?.disconnect();
+    trayRo.current = null;
+    if (!el) return;
+    setTrayH(el.offsetHeight);
+    if (typeof ResizeObserver === "undefined") return;
+    trayRo.current = new ResizeObserver(() => setTrayH(el.offsetHeight));
+    trayRo.current.observe(el);
+  }, []);
+
+  if (!container || !box) return null;
+
+  const viewportH = box.height;
+  const threadH = Math.max(300, Math.min(viewportH * 0.68, 680) - 64);
+  const pillW = pinned ? "100%" : sheet ? "100%" : pillKind === "composer" ? (narrow ? "calc(100% - 16px)" : 520) : pillKind === "capsule" ? (narrow ? "calc(100% - 24px)" : 440) : "auto";
+  const pillH = pillKind === "composer" ? (rows > 1 ? undefined : 56) : 52;
+  const radius = sheet ? 0 : rows > 1 && pillKind === "composer" ? 20 : 28;
+  const swap = swapMotion(reduced);
+  const pv = sheet ? sheetMotion(reduced) : panelMotion(reduced, fadeIn ? "key" : state.via);
+  const panelVariants = {
+    initial: pv.initial || {},
+    animate: { ...pv.animate, transition: pv.transition },
+    exit: (instant: boolean) => (instant ? { opacity: 0, transition: { duration: 0 } } : { ...pv.exit, transition: pv.exitTransition }),
+  };
+  const scrimOn = !narrow && !pinned && (view === "focus" || view === "thread") && !hidden;
+  // Layout (FLIP) animation runs only when pin or sheet changes; the grow and fold are a real height tween (slot).
+  const layoutKey = `${pinned}:${sheet}`;
+  const fill = pinned || sheet;
+  const slot = slotMotion(reduced, narrow ? 56 : 44, fill ? "auto" : Math.max(0, threadH - trayH));
+  // Unpin: the final height at once. The value for motion (so it never writes "auto" back), and the DOM through
+  // SlotHeightNow below, whose layout effect runs before the panel's layout FLIP measures.
+  const unpinHeight = pinMoved && !fill ? (slot.animate.height as number) : null;
+  if (unpinHeight !== null && slotHeight.get() !== unpinHeight) slotHeight.jump(unpinHeight);
+  const header = panelTall ? (
+    <motion.div layout={reduced ? false : "position"} layoutDependency={layoutKey} transition={panelLayout} {...(sheet ? drag.handlers : {})} className={cn("shrink-0", sheet && "touch-none select-none")}>
+      {sheet ? <div aria-hidden className="mx-auto mt-2 mb-1 h-1 w-9 rounded-full bg-gray-700" /> : null}
+      <ThreadHeader
+        scope={scope}
+        title={title}
+        ctl={ctl}
+        onNew={() => {
+          resetSession(scope);
+          ctl.setView("thread");
+          inputRef.current?.focus();
+        }}
+        pin={canPin && !narrow ? { pinned, toggle: () => apply(dispatch({ type: pinned ? "unpin" : "pin" })) } : undefined}
+        onCollapse={pinned ? undefined : () => apply(dispatch({ type: "collapse" }))}
+      />
+    </motion.div>
+  ) : null;
+  const tray = (
+    <motion.div ref={trayRef} layout={!reduced} layoutDependency={layoutKey} transition={panelLayout} data-testid="agent-tray" className={cn("flex shrink-0 flex-col gap-1.5 px-2.5 py-2", panelTall && "border-t border-gray-800")}>
+      {visible.length || contextLine ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <Stubs stubs={visible} onExclude={exclude} reduced={reduced} />
+          {contextLine}
+        </div>
+      ) : null}
+      <div className="flex min-w-0 items-center gap-0.5">
+        {make ? (
+          <div role="group" aria-label="Mode" className="mr-1 flex rounded-full bg-gray-800/80 p-0.5 text-xs">
+            {(["ask", "make"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                data-testid={`agent-mode-${m}`}
+                aria-pressed={mode === m}
+                aria-label={m === "ask" ? "Ask the agent" : "Make an image"}
+                onClick={() => {
+                  setMode(m);
+                  inputRef.current?.focus({ preventScroll: true });
+                }}
+                className="h-7 rounded-full px-2.5 text-gray-400 aria-pressed:bg-gray-700 aria-pressed:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11 max-sm:min-w-11"
+              >
+                {m === "ask" ? "Ask" : "Make"}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {making ? null : (
+          <>
+            <ModelPicker scope={scope} ctl={ctl} />
+            <SpendSwitch scope={scope} ctl={ctl} />
+          </>
+        )}
+        <span className="flex-1" />
+        {!panelTall ? (
+          <button
+            type="button"
+            data-testid="agent-expand"
+            aria-label="Show the thread"
+            title="Show the thread"
+            onClick={() => apply(dispatch({ type: "expand" }))}
+            className="grid size-8 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:size-11"
+          >
+            <Maximize2 className="size-3.5" aria-hidden />
+          </button>
+        ) : null}
+      </div>
+    </motion.div>
+  );
+
+  return createPortal(
+    <MotionConfig reducedMotion="user">
+      <aside
+        ref={asideRef}
+        role={trap ? "dialog" : "complementary"}
+        aria-modal={trap ? true : undefined}
+        aria-label="Agent chat"
+        data-testid={open ? "agent-dock" : undefined}
+        data-dock-view={view}
+        data-pinned={pinned || undefined}
+        data-hotkey-boundary=""
+        tabIndex={-1}
+        onPointerDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+        style={{
+          position: "fixed",
+          top: box.top,
+          height: box.height,
+          left: pinned ? box.left + box.width - PIN_WIDTH : box.left,
+          width: pinned ? PIN_WIDTH : box.width,
+          zIndex: 60,
+          pointerEvents: pinned ? "auto" : "none",
+          visibility: hostSheetOpen ? "hidden" : undefined,
+        }}
+        className={cn("outline-none", pinned && "border-l border-gray-800 bg-gray-950")}
+      >
+        <AnimatePresence>
+          {scrimOn ? <Scrim key="scrim" origin={box} transition={scrimTransition(reduced)} /> : null}
+        </AnimatePresence>
+        <motion.div
+          className="pointer-events-none absolute inset-0"
+          animate={hidden ? (reduced ? { opacity: 0 } : { opacity: 0, y: 16 }) : reduced ? { opacity: 1 } : { opacity: 1, y: 0 }}
+          transition={reduced ? REDUCED : { duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
+          inert={hidden || undefined}
+        >
+          <motion.div
+            data-testid="agent-dock-stack"
+            style={{ bottom: pinned ? 0 : sheet ? kb : (narrow ? bottom.narrow : bottom.wide) + kb, y: sheet ? drag.y : 0 }}
+            className={cn(
+              "absolute inset-x-0 flex flex-col-reverse",
+              pinned ? "top-0 gap-3 px-3 pb-3" : sheet ? "items-stretch" : "items-center gap-2",
+            )}
+          >
+            {/* The pill shell: never unmounted, so the mark is one element in every state (§12 item 6). */}
+            <div className={cn("relative flex w-full justify-center", sheet && "after:absolute after:inset-x-0 after:top-full after:h-40 after:bg-[rgb(21_21_21)]")}>
+              {/* The cost confirm takes the tray's own width so its edges line up with the tray and the panel, with no
+                  tray or panel border showing at its sides (review design/1d WARN 16). */}
+              {confirm ? (
+                <div
+                  data-testid="agent-confirm-slot"
+                  style={pillW === "auto" ? undefined : { width: pillW }}
+                  className="pointer-events-auto absolute bottom-full left-1/2 z-10 mb-2 -translate-x-1/2 [&>[data-testid=estimate-confirm]]:w-full"
+                >
+                  {confirm}
+                </div>
+              ) : null}
+              <motion.div
+                layout={!reduced}
+                layoutDependency={pillPinMove ? layoutKey : undefined}
+                transition={pillPinMove ? growLayout(reduced) : shellLayout(reduced)}
+                onLayoutAnimationComplete={() => {
+                  setPillPinMove(false);
+                  ping();
+                }}
+                data-testid="agent-pill"
+                data-kind={pillKind}
+                onPointerEnter={() => view === "done" && setHold(true)}
+                onPointerLeave={() => setHold(false)}
+                onFocus={() => view === "done" && setHold(true)}
+                onBlur={() => setHold(false)}
+                style={{ borderRadius: radius, width: pillW, height: pillH, minWidth: pillKind === "working" ? 240 : undefined, maxWidth: pillKind === "working" || pillKind === "done" ? (narrow ? "calc(100% - 24px)" : 460) : undefined }}
+                className={cn(
+                  "pointer-events-auto relative flex min-h-[52px] items-center text-white",
+                  MATERIAL,
+                  // One focus ring on the pill's own outline for its main control (rest toggle, working Open, done View),
+                  // so it follows the capsule radius and never cuts text (review WARN 8). Stop keeps its own outline.
+                  "has-[[data-pill-ring]:focus-visible]:ring-2 has-[[data-pill-ring]:focus-visible]:ring-[rgb(255_255_255/.32)]",
+                  sheet && "pb-[env(safe-area-inset-bottom)] shadow-none",
+                  pinned && "bg-gray-900",
+                )}
+              >
+                <motion.span layout={reduced ? false : "position"} className="grid size-9 shrink-0 place-items-center self-center pl-2">
+                  <MatrixMark pattern={pattern} reduced={reduced} />
+                </motion.span>
+                {/* popLayout: the leaving content fades out of flow while the new one fades in, so the pill always shows
+                    text or controls next to the mark (§12 item 6, review BLOCK 6). */}
+                <AnimatePresence mode="popLayout" initial={false}>
+                <motion.div key={pillKind} layout={reduced ? false : "position"} initial={swap.initial} animate={swap.animate} exit={{ ...swap.exit, transition: swap.exitTransition }} transition={swap.transition} className="flex h-full min-w-0 flex-1 items-center">
+                  <LeavingSnapshot>
+                  {pillKind === "capsule" ? (
+                    <>
+                      <button
+                        ref={toggleRef}
+                        type="button"
+                        data-testid="agent-dock-toggle"
+                        aria-label="Open agent chat"
+                        title="Agent chat"
+                        aria-expanded={false}
+                        onClick={() => {
+                          setInstantExit(false);
+                          apply(dispatch({ type: "open", via: "pointer" }));
+                        }}
+                        data-pill-ring
+                        className="absolute inset-0 rounded-full outline-none"
+                      />
+                      <span className="pointer-events-none min-w-0 flex-1 truncate pl-1 text-sm text-gray-400">{text.trim() ? text : placeholder}</span>
+                      {countLabel ? <span className="pointer-events-none mr-1.5 shrink-0 rounded-full bg-gray-800 px-2 py-1 text-xs tabular-nums text-gray-300">{countLabel}</span> : null}
+                      {kbd && !narrow ? (
+                        <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-md border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd>
+                      ) : (
+                        <span className="w-3" />
+                      )}
+                    </>
+                  ) : pillKind === "working" ? (
+                    <WorkingPill activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={stop} />
+                  ) : pillKind === "done" ? (
+                    <DonePill
+                      placed={activity.placed}
+                      narrow={narrow}
+                      showsPlaced={!!onViewPlaced && activity.placedIds.length > 0}
+                      onView={() => {
+                        // With placements on the canvas, View shows them there (focus + highlight) and the dock rests;
+                        // otherwise it reopens the thread.
+                        if (onViewPlaced && activity.placedIds.length) {
+                          onViewPlaced(activity.placedIds);
+                          dispatch({ type: "doneTimeout" });
+                          apply("capsule");
+                        } else apply(dispatch({ type: "openThread" }));
+                      }}
+                    />
+                  ) : (
+                    <Composer
+                      mode={making ? "make" : "ask"}
+                      value={ctl.draft}
+                      setValue={ctl.setDraft}
+                      busy={session.busy}
+                      placeholder={placeholder}
+                      inputRef={inputRef}
+                      onSend={() => send()}
+                      onStop={stop}
+                      onEmptyBackspace={() => {
+                        const lastStub = visible.at(-1);
+                        if (lastStub) exclude(lastStub.id);
+                      }}
+                      onRecall={() => ctl.lastSent && ctl.setDraft(ctl.lastSent)}
+                      make={make}
+                      reduced={reduced}
+                    />
+                  )}
+                  </LeavingSnapshot>
+                </motion.div>
+                </AnimatePresence>
+              </motion.div>
+            </div>
+
+            <AnimatePresence
+              custom={instantExit}
+              onExitComplete={() => {
+                setInstantExit(false);
+                ping();
+              }}
+            >
+              {panelShown ? (
+                <motion.div
+                  key={`panel-${dragGen}`}
+                  custom={instantExit}
+                  onAnimationComplete={(def) => {
+                    if (def === "animate") setFadeIn(false);
+                    ping();
+                  }}
+                  variants={panelVariants}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  data-sheet={sheet || undefined}
+                  style={{ originX: 0.5, originY: 1 }}
+                  className={cn(
+                    "pointer-events-auto flex min-h-0 flex-col",
+                    pinned ? "min-h-0 w-full flex-1" : sheet ? "w-full" : narrow ? "w-[calc(100%-16px)]" : "w-[520px]",
+                  )}
+                >
+                  <motion.div
+                    layout={!reduced}
+                    layoutDependency={layoutKey}
+                    transition={panelLayout}
+                    onLayoutAnimationComplete={ping}
+                    data-testid="agent-panel"
+                    style={{ borderRadius: pinned ? 0 : sheet ? "20px 20px 0 0" : 20, height: pinned ? "100%" : sheet ? `min(max(52dvh, min(calc(88dvh - 56px), ${viewportH - kb - 56}px)), ${viewportH - kb - 56}px)` : undefined }}
+                    className={cn("flex min-h-0 flex-col overflow-hidden", pinned ? "" : MATERIAL, sheet && "shadow-none")}
+                  >
+                    <InertWhileLeaving>
+                      <AnimatePresence initial={false}>
+                        {panelTall ? (
+                          <motion.div
+                            key="slot"
+                            data-testid="agent-slot"
+                            // Its own box on the pin clock, like the tray's position: left to the panel's scale it
+                            // ran 24px over the tray on pin and left a 35px hole on unpin (review design/2y WARN 11).
+                            layout={!reduced}
+                            layoutDependency={layoutKey}
+                            transition={panelLayout}
+                            initial={slot.initial}
+                            animate={{ ...slot.animate, transition: fill || pinMoved ? { duration: 0 } : slot.transition }}
+                            exit={{ ...slot.exit, transition: slot.exitTransition }}
+                            style={{ height: slotHeight }}
+                            className={cn("flex min-h-0 flex-col overflow-hidden", fill ? "flex-1" : "shrink-0")}
+                          >
+                            <SlotHeightNow height={unpinHeight} />
+                            {header}
+                            <ThreadBody scope={scope} ctl={ctl} suggestions={suggestions} onSend={send} reduced={reduced} />
+                          </motion.div>
+                        ) : null}
+                      </AnimatePresence>
+                      {tray}
+                    </InertWhileLeaving>
+                  </motion.div>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+
+            {status ? <div className="pointer-events-auto flex justify-center">{status}</div> : null}
+          </motion.div>
+        </motion.div>
+        {/* Screen readers hear the finished answer once, not every streamed token. */}
+        <p className="sr-only" aria-live="polite" data-testid="agent-announce">
+          {announcement(session.turns[session.turns.length - 1])}
+        </p>
+      </aside>
+    </MotionConfig>,
+    container,
+  );
+}
+
+/** The panel that is animating out takes no focus or clicks (its controls belong to a state that is gone). */
+/**
+ * Writes the slot's height on its parent element during commit (slice 2G, dock.md §12 Must 8). A child's layout effect
+ * runs before its ancestors' commit work, so the panel's layout FLIP measures the final box and does not overshoot.
+ */
+function SlotHeightNow({ height }: { height: number | null }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const slot = ref.current?.parentElement;
+    if (slot && height !== null) slot.style.height = `${height}px`;
+  }, [height]);
+  return <span ref={ref} hidden />;
+}
+
+function InertWhileLeaving({ children }: { children: ReactNode }) {
+  const present = useIsPresent();
+  return (
+    <div inert={!present || undefined} className="contents">
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Pill content that is fading out: a static, inert picture of its last markup (controls become plain boxes; ids and
+ * test ids are removed), so the pill is never blank and the leaving state adds no second control or test id (§12 item 6).
+ */
+const ID_ATTRS = ["id", "for", "data-testid", "aria-labelledby", "aria-describedby", "aria-controls", "href", "tabindex"];
+function picture(root: HTMLElement): string {
+  const copy = root.cloneNode(true) as HTMLElement;
+  const live = root.querySelectorAll<HTMLElement>("*");
+  copy.querySelectorAll<HTMLElement>("*").forEach((el, i) => {
+    for (const a of ID_ATTRS) el.removeAttribute(a);
+    if (!/^(BUTTON|TEXTAREA|INPUT|SELECT|A)$/.test(el.tagName)) return;
+    const box = el.ownerDocument.createElement(el.tagName === "TEXTAREA" ? "div" : "span");
+    box.className = el.className;
+    if (el.getAttribute("style")) box.setAttribute("style", el.getAttribute("style")!);
+    const src = live[i];
+    if (src instanceof HTMLTextAreaElement || src instanceof HTMLInputElement) box.textContent = src.value || src.placeholder;
+    else box.append(...el.childNodes);
+    el.replaceWith(box);
+  });
+  return copy.innerHTML;
+}
+function LeavingSnapshot({ children }: { children: ReactNode }) {
+  const present = useIsPresent();
+  const ref = useRef<HTMLDivElement>(null);
+  const html = useRef("");
+  useLayoutEffect(() => {
+    if (present && ref.current) html.current = picture(ref.current);
+  });
+  if (!present) return <div aria-hidden inert className="contents" dangerouslySetInnerHTML={{ __html: html.current }} />;
+  return (
+    <div ref={ref} className="contents">
+      {children}
+    </div>
+  );
+}

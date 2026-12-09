@@ -1,0 +1,203 @@
+/**
+ * Entity checks for state that arrives from a peer (audit 2026-12-08, REVIEW.md #2). The sync server applies each
+ * incoming update to a scratch copy first and refuses the update when an entity it touched no longer parses, so
+ * one bad peer cannot break the canvas for everyone.
+ * Wave 3 keys (shot keys, `durationS`, `fps`, `device`, a layer's `anim` and `linkTo`) are checked by shape only, through
+ * the node schemas: a `linkTo` is any node-id string, never resolved here, so deleting a screen that another layer links
+ * to is never refused. The ops in maker-ops.ts check the target when a link is set.
+ */
+import { generateKeyBetween } from "fractional-indexing";
+import * as Y from "yjs";
+import { layerBindingProblem, type LayerSourceItem } from "./maker-ops.ts";
+import {
+  CanvasItemNodeSchema,
+  CanvasSectionSchema,
+  FRAME_CHILDREN_MAX,
+  LIVE_PANEL_NODE_TYPE,
+  LivePanelNodeSchema,
+  MAKER_NODE_SCHEMAS,
+  PlacedBoundsSchema,
+  isMakerNodeType,
+  isNativeNodeType,
+} from "@stash/schema";
+
+/** Why an `artboards` or `sections` entry is invalid, or null when it parses. `value` is the entry's JSON. */
+export function entityProblem(map: "artboards" | "sections", id: string, value: unknown): string | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return `${map}/${id}: not an object`;
+  if ((value as { id?: unknown }).id !== id) return `${map}/${id}: id does not match its key`;
+  const r =
+    map === "sections"
+      ? CanvasSectionSchema.and(PlacedBoundsSchema).safeParse(value)
+      : (value as { type?: unknown }).type === "item"
+        ? CanvasItemNodeSchema.and(PlacedBoundsSchema).safeParse(value)
+        : isMakerNodeType((value as { type?: unknown }).type)
+          ? MAKER_NODE_SCHEMAS[(value as { type: keyof typeof MAKER_NODE_SCHEMAS }).type].and(PlacedBoundsSchema).safeParse(value)
+          : (value as { type?: unknown }).type === LIVE_PANEL_NODE_TYPE
+            ? // Two parses, not `.and()`: an intersection drops the strict schema's unknown-key refusal.
+              ((a) => (a.success ? PlacedBoundsSchema.safeParse(value) : a))(LivePanelNodeSchema.safeParse(value))
+            : { success: false as const, error: { issues: [{ path: ["type"], message: "unknown node type" }] } };
+  if (r.success) {
+    // Editing makes the next key with generateKeyBetween, which throws on a malformed one (audit 2026-12-09 #65).
+    const v = value as { type?: unknown; orderIndex?: unknown };
+    if (map === "artboards" && (isMakerNodeType(v.type) || v.type === LIVE_PANEL_NODE_TYPE) && typeof v.orderIndex === "string") {
+      try {
+        generateKeyBetween(v.orderIndex, null);
+      } catch {
+        return `${map}/${id}: orderIndex is not a valid ordering key`;
+      }
+    }
+    return null;
+  }
+  const issue = r.error.issues[0];
+  return `${map}/${id}: ${issue?.path.join(".") || "(root)"} ${issue?.message ?? "invalid"}`;
+}
+
+export interface UpdateCheckOptions {
+  /**
+   * Finds the library or user item behind a layer. With it, every layer an update adds or whose item, part or media it
+   * changes must be bound to that item (layerBindingProblem; audit 2026-12-09 #77). A layer whose binding the update does
+   * not touch is not looked up, so canvases saved before the binding existed keep loading and keep working. Without it
+   * only the schema runs (safe media path). A lookup that throws refuses the update: fail closed.
+   */
+  resolveItem?: (itemId: string) => LayerSourceItem | null;
+}
+
+const bindingKey = (v: Record<string, unknown>) => JSON.stringify([v.itemId, v.itemKind, v.part ?? null, v.media, v.mediaKind]);
+
+/**
+ * Apply `update` to a scratch copy of `doc` and check every artboard and section entry it adds or changes.
+ * Returns the first problem, or null when the update is safe to apply. `doc` itself is never changed.
+ */
+export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckOptions = {}): string | null {
+  const scratch = new Y.Doc();
+  try {
+    Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
+    const touched: { map: "artboards" | "sections"; id: string }[] = [];
+    const deleted = new Set<string>();
+    const watch = (map: "artboards" | "sections") => {
+      const root = scratch.getMap(map);
+      const fn = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
+        for (const e of events) {
+          if (e.target === root) {
+            for (const k of (e as Y.YMapEvent<unknown>).keysChanged) {
+              if (root.has(k)) touched.push({ map, id: k });
+              else deleted.add(k);
+            }
+          } else if (typeof e.path[0] === "string") touched.push({ map, id: e.path[0] });
+        }
+      };
+      root.observeDeep(fn);
+      return fn;
+    };
+    watch("artboards");
+    watch("sections");
+    try {
+      Y.applyUpdate(scratch, update);
+    } catch {
+      return "update does not decode";
+    }
+    const seen = new Set<string>();
+    for (const t of touched) {
+      const key = `${t.map}/${t.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const entry = scratch.getMap(t.map).get(t.id);
+      if (entry === undefined) continue;
+      // Readers use Y.Map getters; a plain object that parses would still break them (audit 2026-12-09).
+      if (!(entry instanceof Y.Map)) return `${key}: not a Y.Map`;
+      const json = entry.toJSON();
+      const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json);
+      if (problem) return problem;
+      // A pinned panel's source, library, version and targets never change after the pin ("Settled design" 4).
+      const prior = t.map === "artboards" ? doc.getMap("artboards").get(t.id) : undefined;
+      if (prior instanceof Y.Map && prior.get("type") === LIVE_PANEL_NODE_TYPE) {
+        const was = prior.toJSON();
+        for (const k of ["type", "libraryId", "version", "source", "targetIds"] as const) {
+          if (JSON.stringify(was[k]) !== JSON.stringify(json[k])) return `${key}: ${k} of a pinned panel cannot change`;
+        }
+      }
+    }
+    // A frame may not grow past its child limit: peers each pass the insert check alone, and a reparent has none
+    // (audit 2026-12-09 #63, #66). A frame already over the limit may still shrink or stay as it is.
+    const grown = new Set<string>();
+    for (const key of seen) {
+      if (!key.startsWith("artboards/")) continue;
+      const e = scratch.getMap("artboards").get(key.slice("artboards/".length));
+      if (e instanceof Y.Map && isNativeNodeType(e.get("type")) && typeof e.get("parentId") === "string") grown.add(e.get("parentId") as string);
+    }
+    if (grown.size) {
+      const countIn = (d: Y.Doc) => {
+        const n = new Map<string, number>();
+        for (const [, e] of d.getMap("artboards")) {
+          if (e instanceof Y.Map && isNativeNodeType(e.get("type"))) n.set(e.get("parentId") as string, (n.get(e.get("parentId") as string) ?? 0) + 1);
+        }
+        return n;
+      };
+      const after = countIn(scratch);
+      const before = countIn(doc);
+      for (const fid of grown) {
+        const a = after.get(fid) ?? 0;
+        if (a > FRAME_CHILDREN_MAX && a > (before.get(fid) ?? 0)) return `artboards/${fid}: a frame holds at most ${FRAME_CHILDREN_MAX} nodes`;
+      }
+    }
+    // A removed frame or section must not leave entries pointing at it that the update did not also fix.
+    if (deleted.size) {
+      for (const [id, entry] of scratch.getMap("artboards")) {
+        if (seen.has(`artboards/${id}`) || !(entry instanceof Y.Map)) continue;
+        const pid = entry.get("parentId");
+        if (typeof pid === "string" && deleted.has(pid)) {
+          const problem = parentProblem(scratch, "artboards", id, entry.toJSON());
+          if (problem) return problem;
+        }
+      }
+    }
+    return null;
+  } finally {
+    scratch.destroy();
+  }
+}
+
+/**
+ * Maker layer structure: a native node (text, layer, shape, swatch) must sit in an existing frame, and a frame or a
+ * live panel may sit only in a section or at the root. Checked against the doc after the update (`scratch`).
+ */
+function parentProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, value: unknown): string | null {
+  if (map !== "artboards") return null;
+  const v = value as { type?: unknown; parentId?: unknown };
+  const parentOf = (pid: unknown) => {
+    const p = typeof pid === "string" ? doc.getMap("artboards").get(pid) : undefined;
+    return p instanceof Y.Map ? p.get("type") : undefined;
+  };
+  if (isNativeNodeType(v.type) && parentOf(v.parentId) !== "frame") return `${map}/${id}: parentId must be a frame`;
+  if (v.type === "frame" && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) return `${map}/${id}: a frame's parent must be a section`;
+  // A pinned generated panel sits at the root or in a section, like a frame (roadmap 2026-12-08 wave 0).
+  if (v.type === LIVE_PANEL_NODE_TYPE && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) {
+    return `${map}/${id}: a live panel's parent must be a section`;
+  }
+  // An item node sits in a section or is an attached part of another item node; a frame is never its parent and
+  // a parent that is gone is refused (audit 2026-12-09).
+  if (v.type === "item" && v.parentId != null && !doc.getMap("sections").has(v.parentId as string) && parentOf(v.parentId) !== "item") {
+    return `${map}/${id}: an item's parent must be a section or an item`;
+  }
+  return null;
+}
+
+/** A layer the update adds, or whose item, part or media it changes, must be bound to the item it names. */
+function bindingProblem(before: Y.Doc, opts: UpdateCheckOptions, map: "artboards" | "sections", id: string, value: unknown): string | null {
+  if (map !== "artboards" || !opts.resolveItem) return null;
+  const v = value as Record<string, unknown>;
+  if (v.type !== "layer") return null;
+  const prior = before.getMap("artboards").get(id);
+  if (prior instanceof Y.Map && prior.get("type") === "layer" && bindingKey(prior.toJSON() as Record<string, unknown>) === bindingKey(v)) return null;
+  let item: LayerSourceItem | null;
+  try {
+    item = opts.resolveItem(String(v.itemId));
+  } catch {
+    return `${map}/${id}: the item behind this layer could not be read`;
+  }
+  const problem = layerBindingProblem(
+    { itemId: String(v.itemId), itemKind: v.itemKind as never, part: (v.part as string | null) ?? null, media: v.media as never, mediaKind: v.mediaKind as never },
+    item,
+  );
+  return problem ? `${map}/${id}: ${problem}` : null;
+}

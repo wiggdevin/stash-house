@@ -1,0 +1,229 @@
+/**
+ * Agent-layer repository (owner: Agent-A): conversations and messages per scope (`canvas:<id>` | `library`),
+ * generation jobs and the daily spend ledger. Tables: AGENT_LAYER_SCHEMA in store.ts. Rows are parsed with the
+ * @stash/schema shapes on the way out, so a corrupt row fails loudly instead of reaching a client.
+ */
+import {
+  AgentContextSchema,
+  ChatEventSchema,
+  GenJobSchema,
+  isFinalGenStatus,
+  type AgentContext,
+  type ChatEvent,
+  type ChatMessage,
+  type Conversation,
+  type GenJob,
+  type GenProvider,
+} from "@stash/schema";
+import { z } from "zod";
+import type { Store } from "./store";
+
+type Row = Record<string, unknown>;
+
+const hex32 = () => crypto.randomUUID().replaceAll("-", "");
+/** Claude session ids are UUIDs; anything else never reaches `--resume`. */
+const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const AGENT_SESSION_RE = /^([a-z0-9][a-z0-9.-]{0,39})\|([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+const EventsSchema = z.array(ChatEventSchema);
+
+export class AgentStore {
+  constructor(readonly store: Store) {}
+
+
+  /** Runs `fn` in one write transaction (BEGIN IMMEDIATE: the cap check and the insert see the same ledger). */
+  private tx<T>(fn: () => T): T {
+    return this.store.transaction(fn);
+  }
+
+  private toConversation(r: Row): Conversation {
+    return {
+      id: r.id as string,
+      scope: r.scope as string,
+      title: r.title as string,
+      createdAt: r.created_at as string,
+      updatedAt: r.updated_at as string,
+    };
+  }
+
+  // --- conversations ---
+  createConversation(scope: string, title: string): Conversation {
+    const now = new Date().toISOString();
+    const id = `c_${hex32()}`;
+    const clean = title.replace(/\s+/g, " ").trim().slice(0, 80) || "Conversation";
+    this.store
+      .prepare("INSERT INTO agent_conversations (workspace_id, user_id, id, scope, title, claude_session, created_at, updated_at) VALUES (:workspace, :actor, ?, ?, ?, NULL, ?, ?)")
+      .run(id, scope, clean, now, now);
+    return { id, scope, title: clean, createdAt: now, updatedAt: now };
+  }
+
+  getConversation(id: string): Conversation | null {
+    const r = this.store.prepare("SELECT * FROM agent_conversations WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").get(id) as Row | undefined;
+    return r ? this.toConversation(r) : null;
+  }
+
+  /** Newest first. */
+  listConversations(scope: string, limit = 50): Conversation[] {
+    const n = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = this.store
+      .prepare("SELECT * FROM agent_conversations WHERE workspace_id = :workspace AND user_id = :actor AND scope = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?")
+      .all(scope, n) as Row[];
+    return rows.map((r) => this.toConversation(r));
+  }
+
+  /** Deletes the conversation and (ON DELETE CASCADE) its messages. */
+  deleteConversation(id: string): boolean {
+    return Number(this.store.prepare("DELETE FROM agent_conversations WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").run(id).changes) > 0;
+  }
+
+  /** The `claude` session id to `--resume`; only ids this server issued. */
+  claudeSession(conversationId: string): string | null {
+    const r = this.store.prepare("SELECT claude_session FROM agent_conversations WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").get(conversationId) as Row | undefined;
+    const s = r?.claude_session;
+    return typeof s === "string" && SESSION_RE.test(s) ? s : null;
+  }
+
+  /** Stores the session id (a UUID) or clears it with null (a resume that failed before init). */
+  setClaudeSession(conversationId: string, sessionId: string | null): void {
+    if (sessionId !== null && !SESSION_RE.test(sessionId)) throw new Error("invalid claude session id");
+    this.store.prepare("UPDATE agent_conversations SET claude_session = ? WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").run(sessionId, conversationId);
+  }
+
+  /**
+   * The session to resume and the model it belongs to. Stored as `<model>|<uuid>` in claude_session; a bare UUID from
+   * before the model choice is a Claude session (model null). Sessions of GPT (codex thread) and Gemini (agy
+   * conversation) are UUIDs too.
+   */
+  agentSession(conversationId: string): { model: string | null; sessionId: string } | null {
+    const r = this.store.prepare("SELECT claude_session FROM agent_conversations WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").get(conversationId) as Row | undefined;
+    const s = r?.claude_session;
+    if (typeof s !== "string") return null;
+    if (SESSION_RE.test(s)) return { model: null, sessionId: s };
+    const m = AGENT_SESSION_RE.exec(s);
+    return m ? { model: m[1]!, sessionId: m[2]! } : null;
+  }
+
+  /** Stores the session of `model`, or clears it with null. */
+  setAgentSession(conversationId: string, model: string, sessionId: string | null): void {
+    if (sessionId === null) return this.setClaudeSession(conversationId, null);
+    const value = `${model}|${sessionId}`;
+    if (!AGENT_SESSION_RE.test(value)) throw new Error("invalid agent session");
+    this.store.prepare("UPDATE agent_conversations SET claude_session = ? WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").run(value, conversationId);
+  }
+
+  // --- messages ---
+  appendMessage(m: { conversationId: string; role: "user" | "assistant"; text: string; events?: ChatEvent[]; context?: AgentContext | null }): ChatMessage {
+    const events = EventsSchema.parse(m.events ?? []);
+    // `visible` is per-request view state; stored history keeps the shape older builds parse (review 2z B6: a build
+    // from before slice 2G reads stored context with a strict schema and would answer 500 for the conversation).
+    const parsedContext = m.context == null ? null : AgentContextSchema.parse(m.context);
+    const context = parsedContext && "visible" in parsedContext ? (({ visible: _visible, ...rest }) => rest)(parsedContext) : parsedContext;
+    const id = `m_${hex32()}`;
+    const now = new Date().toISOString();
+    this.tx(() => {
+      const r = this.store
+        .prepare("INSERT INTO agent_messages (workspace_id, user_id, id, conversation_id, role, text, events, context, created_at) VALUES (:workspace, :actor, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, m.conversationId, m.role, m.text, JSON.stringify(events), context ? JSON.stringify(context) : null, now);
+      if (Number(r.changes) !== 1) throw new Error("message not stored");
+      this.store.prepare("UPDATE agent_conversations SET updated_at = ? WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").run(now, m.conversationId);
+    });
+    return { id, conversationId: m.conversationId, role: m.role, text: m.text, events, context, createdAt: now };
+  }
+
+  /** Oldest first. */
+  listMessages(conversationId: string): ChatMessage[] {
+    const rows = this.store
+      .prepare("SELECT * FROM agent_messages WHERE workspace_id = :workspace AND user_id = :actor AND conversation_id = ? ORDER BY created_at ASC, rowid ASC")
+      .all(conversationId) as Row[];
+    return rows.map((r) => ({
+      id: r.id as string,
+      conversationId: r.conversation_id as string,
+      role: r.role as "user" | "assistant",
+      text: r.text as string,
+      events: EventsSchema.parse(JSON.parse(r.events as string)),
+      context: r.context == null ? null : AgentContextSchema.parse(JSON.parse(r.context as string)),
+      createdAt: r.created_at as string,
+    }));
+  }
+
+  // --- generation jobs ---
+  /** Insert or replace a job (validated). */
+  putJob(job: GenJob): GenJob {
+    const j = GenJobSchema.parse(job);
+    if (this.store.prepare("SELECT 1 FROM generation_spend WHERE workspace_id=:workspace AND job_id=? AND requester_id<>:actor").get(j.id)) throw new Error("job belongs to another actor");
+    if (j.canvasId) this.store.assertCanvasReference(j.canvasId);
+    for (const source of j.sources) this.store.assertItemReference(source.itemId);
+    const result = this.store
+      .prepare(
+        `INSERT INTO generation_jobs (workspace_id, requester_id, id, status, item_id, canvas_id, json, created_at, updated_at) VALUES (:workspace, :actor, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, id) DO UPDATE SET status = excluded.status, item_id = excluded.item_id, canvas_id = excluded.canvas_id,
+           json = excluded.json, updated_at = excluded.updated_at WHERE requester_id = :actor`,
+      )
+      .run(j.id, j.status, j.itemId, j.canvasId ?? null, JSON.stringify(j), j.createdAt, j.updatedAt);
+    if (!result.changes) throw new Error("job belongs to another actor");
+    return j;
+  }
+
+  getJob(id: string): GenJob | null {
+    const r = this.store.prepare("SELECT json FROM generation_jobs WHERE workspace_id = :workspace AND requester_id = :actor AND id = ?").get(id) as Row | undefined;
+    return r ? GenJobSchema.parse(JSON.parse(r.json as string)) : null;
+  }
+
+  /** Jobs still initiated or in_progress (status index). A row that no longer parses is skipped, not fatal. */
+  listOpenJobs(): GenJob[] {
+    const rows = this.store
+      .prepare("SELECT json FROM generation_jobs WHERE workspace_id = :workspace AND requester_id = :actor AND status IN ('initiated', 'in_progress') ORDER BY created_at ASC")
+      .all() as Row[];
+    return rows.flatMap((r) => {
+      try {
+        const j = GenJobSchema.safeParse(JSON.parse(r.json as string));
+        return j.success && !isFinalGenStatus(j.data.status) ? [j.data] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  // --- spend ledger (provider credits) ---
+  /** Record the credits of a submitted job against `day` (YYYY-MM-DD, local time). */
+  recordSpend(jobId: string, provider: GenProvider, credits: number, day: string): void {
+    if (this.store.prepare("SELECT 1 FROM generation_jobs WHERE workspace_id=:workspace AND id=? AND requester_id<>:actor").get(jobId)) throw new Error("job belongs to another actor");
+    if (!DAY_RE.test(day)) throw new Error("day must be YYYY-MM-DD");
+    if (!Number.isFinite(credits) || credits < 0) throw new Error("credits must be a finite number >= 0");
+    this.store
+      .prepare("INSERT INTO generation_spend (workspace_id, requester_id, job_id, day, provider, credits, created_at) VALUES (:workspace, :actor, ?, ?, ?, ?, ?)")
+      .run(jobId, day, provider, credits, new Date().toISOString());
+  }
+
+  /**
+   * Check the daily cap and record the spend in one transaction. Returns false (and records nothing) when
+   * `spentOn(day) + credits` would pass `cap`. The cap counts every provider: it is one budget per day.
+   */
+  reserveSpend(jobId: string, provider: GenProvider, credits: number, day: string, cap: number): boolean {
+    return this.tx(() => {
+      if (!this.store.instanceCapAllows(day, credits, cap)) return false;
+      this.recordSpend(jobId, provider, credits, day);
+      return true;
+    });
+  }
+
+  /** Set a job's recorded credits to what the provider reports it charged: one statement, so no reader sees a gap. */
+  setSpend(jobId: string, credits: number): void {
+    if (!Number.isFinite(credits) || credits < 0) throw new Error("credits must be a finite number >= 0");
+    this.store.prepare("UPDATE generation_spend SET credits = ? WHERE workspace_id = :workspace AND requester_id = :actor AND job_id = ?").run(credits, jobId);
+  }
+
+  /** Remove a job's entry when the provider refused it before charging. */
+  refundSpend(jobId: string): void {
+    this.store.prepare("DELETE FROM generation_spend WHERE workspace_id = :workspace AND requester_id = :actor AND job_id = ?").run(jobId);
+  }
+
+  spentOn(day: string, provider?: GenProvider): number {
+    const r = (
+      provider
+        ? this.store.prepare("SELECT COALESCE(SUM(credits), 0) AS n FROM generation_spend WHERE workspace_id = :workspace AND day = ? AND provider = ?").get(day, provider)
+        : this.store.prepare("SELECT COALESCE(SUM(credits), 0) AS n FROM generation_spend WHERE workspace_id = :workspace AND day = ?").get(day)
+    ) as { n: number };
+    return Number(r.n);
+  }
+}

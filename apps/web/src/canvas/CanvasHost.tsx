@@ -1,0 +1,1358 @@
+"use client";
+/**
+ * The canvas at /canvas/[canvasId] (owner: C). A React rewrite of Morphic's Svelte canvas: one Y.Doc per canvas,
+ * synced through @hocuspocus/provider; pan and zoom; only nodes in view are mounted (cull.ts); every write goes
+ * through @stash/doc ops with origin `local-user` (UI) or `agent:window` (window.stash.canvas).
+ */
+import {
+  createUndoManager,
+  duplicate,
+  findFreeCentre,
+  frameAt,
+  getFrame,
+  setText,
+  toWorld,
+  LOCAL,
+  agentOrigin,
+  ops,
+  partBase,
+  placedSize,
+  setBounds,
+  setItemParts,
+  type ItemNode,
+  type OpOrigin,
+} from "@stash/doc";
+import { CANVAS_SPEC, ItemSummarySchema, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
+import { useQueryClient } from "@tanstack/react-query";
+import { motion, useReducedMotion } from "motion/react";
+import { Circle, Layers, Library, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import type * as Y from "yjs";
+import { CanvasAgentLayer } from "@/agent-ui/CanvasAgentLayer";
+import { PIN_WIDTH } from "@/agent-ui/dock/DockShell";
+import { ResultCardActionsContext, type ResultCardActions } from "@/agent-ui/thread/actions";
+import { EO, REDUCED } from "@/agent-ui/dock/motion";
+import { AGENT_DOCK_KEY, openAgentDock } from "@/library/hotkeys";
+import { installStashApi, type StashCanvasAgent } from "@/contracts";
+import { MakerPanelHost } from "@/maker/MakerPanelHost";
+import { MAKER_OVERLAYS, MAKER_PANELS } from "@/maker/registry";
+import { frameLocalBox } from "@/maker/node-css";
+import { dropIntoFrame } from "@/maker-canvas/drop";
+import { FrameLayer } from "@/maker-canvas/FrameLayer";
+import { insertIntoFrame, newFrame, type InsertKind } from "@/maker-canvas/insert";
+import { Inspector, NARROW_PX } from "@/maker-canvas/Inspector";
+import { NewFrameMenu } from "@/maker-canvas/NewFrameMenu";
+import { snapBox, type Guide, type SnapBox } from "@/maker-canvas/snap";
+import { useLibraryFonts } from "@/maker-canvas/useLibraryFonts";
+import { useMakerNodes } from "@/maker-canvas/useMakerNodes";
+import { KIND_RENDERERS } from "@/kinds/registry";
+import { LivePanelNode } from "@/genui/canvas/LivePanelNode";
+import { useLivePanels } from "@/genui/canvas/useLivePanels";
+import { pinFrameFor, registerPinHost } from "@/genui/canvas/pin";
+import { installLivePanelQa } from "@/genui/canvas/qa";
+import { clearFileIn, fileIn, onScreen } from "@/agent-ui/dock/fileIn";
+import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
+import { CanvasTray, STASH_ITEM_MIME } from "./CanvasTray";
+import { rememberCanvas } from "./recent";
+import { contentRect, cullNodes, revealViewport } from "./cull";
+import type { CanvasHostProps } from "./index";
+import { cacheFromSummary, summaryFromItem } from "./summary";
+import { dropOnTarget } from "@/maker/site/item-drop";
+import { useCanvasDoc, useItemNodes } from "./useCanvasDoc";
+import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, toolbarTransition } from "./layout";
+import { useChrome } from "./useChrome";
+import { beginGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
+import { Handles } from "./Handles";
+import { canvasEmpty, statusLabel } from "./status-label";
+import { partRatios } from "./part";
+import { fadeMask, useEdgeFade } from "./useEdgeFade";
+import { boundsFromBox, boundsOf, boxOf, groupLocksRatio, isMediaNode, resizeBox, resizeGroup, type Box, type Handle } from "./resize";
+import { centredViewport, clampZoom, fitInsets, fitViewport, screenToWorld, visibleWorldRect, zoomAt, type Rect, type Size, type Viewport } from "./viewport";
+
+const AGENT = agentOrigin("window");
+/** Tray v2 multi-drag (contract "Tray v2"): at most this many items per drag, placed this far apart. */
+/** True when a node (artboard or section) is locked. */
+function isLockedNode(doc: Y.Doc, id: string): boolean {
+  const n = (doc.getMap("artboards").get(id) ?? doc.getMap("sections").get(id)) as { get?: (k: string) => unknown } | undefined;
+  return n?.get?.("locked") === true;
+}
+
+export const TRAY_DRAG_MAX = 24;
+const TRAY_DROP_STEP = 440;
+
+export interface CanvasHostTestProps {
+  /** Use this doc and do not connect to the sync server (tests, storybook-style previews). */
+  doc?: Y.Doc;
+  /** Initial viewport; default centres world (0,0). */
+  initialViewport?: Viewport;
+  /** Fixed screen size; default measures the host. */
+  viewportSize?: Size;
+  /** Open the library tray on mount. */
+  trayOpen?: boolean;
+}
+
+function useHostSize(ref: React.RefObject<HTMLElement | null>, fixed?: Size): Size {
+  const [size, setSize] = useState<Size>(fixed ?? { width: 1280, height: 800 });
+  useLayoutEffect(() => {
+    if (fixed) return setSize(fixed);
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) setSize({ width: r.width, height: r.height });
+      else if (typeof window !== "undefined") setSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, fixed?.width, fixed?.height]); // eslint-disable-line react-hooks/exhaustive-deps
+  return size;
+}
+
+/**
+ * Every drag that writes ends its undo step with `end` (one gesture, one undo; audit #10). Each drag belongs to the
+ * pointer that started it (`pointerId`; a pinch to its two fingers): other pointers neither steer nor end it (review 1z W13).
+ */
+type Drag =
+  | { kind: "pan"; pointerId: number; x: number; y: number; vp: Viewport }
+  | { kind: "marquee"; pointerId: number; x: number; y: number; base: string[] }
+  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; snap?: { id: string; x0: number; y0: number; start: SnapBox } }
+  | { kind: "resize"; pointerId: number; x: number; y: number; id: string; handle: Handle; box: Box; end: () => void }
+  | { kind: "group"; pointerId: number; x: number; y: number; handle: Handle; bounds: Box; boxes: { id: string; box: Box }[]; allMedia: boolean; end: () => void }
+  | { kind: "pinch"; a: number; b: number; a0: Pt; b0: Pt; vp: Viewport };
+type Pt = { x: number; y: number };
+const owns = (d: Drag, pointerId: number) => (d.kind === "pinch" ? d.a === pointerId || d.b === pointerId : d.pointerId === pointerId);
+
+/** Elements a Space or middle-button pan starts over: the empty canvas and the nodes on it, not the chrome. */
+const PANNABLE = '[data-testid="canvas-world"]';
+
+/** Whether a pinned panel's scroll body can still move by `dy` (down when > 0). */
+/** Fields with their own text undo: Cmd+Z there edits the text, not the canvas. */
+const TEXT_ENTRY =
+  "textarea, [contenteditable]:not([contenteditable=false]), input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel], input[type=password], input[type=number]";
+
+export function panelCanScroll(el: HTMLElement | null, dy: number): boolean {
+  if (!el || el.scrollHeight <= el.clientHeight) return false;
+  return dy > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0;
+}
+
+export function CanvasHost({ canvasId, doc: injected, initialViewport, viewportSize, trayOpen = false }: CanvasHostProps & CanvasHostTestProps) {
+  const { doc, status } = useCanvasDoc(canvasId, injected);
+  const nodes = useItemNodes(doc);
+  /** Frames and their layers (Maker-A). Kept apart from `nodes`: the agent layer and the items chip count items only. */
+  const maker = useMakerNodes(doc);
+  /** Generated panels pinned from the chat (slice 2A): they select, move and resize like nodes, and are not maker nodes. */
+  const panels = useLivePanels(doc);
+  const panelById = useMemo(() => new Map(panels.map((p) => [p.id, p])), [panels]);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const size = useHostSize(hostRef, viewportSize);
+  const [vp, setVp] = useState<Viewport>(() => initialViewport ?? centredViewport(viewportSize ?? { width: 1280, height: 800 }));
+  const vpRef = useRef(vp);
+  vpRef.current = vp;
+  /** The doc this host shows now; async work checks it after an await (the canvas can change meanwhile). */
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  /** Ends a tray drag in progress; called on unmount so window listeners do not outlive the host. */
+  const trayStop = useRef<(() => void) | null>(null);
+  useEffect(() => () => trayStop.current?.(), []);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [tray, setTray] = useState(trayOpen);
+  const [trayWidth, setTrayWidth] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  /** A tray tile being dragged: drawn under the pointer until it is dropped. */
+  const [ghost, setGhost] = useState<{ s: ItemSummary; x: number; y: number; frameId: string | null } | null>(null);
+  /** The text layer being edited in place, and the snapping guides of the layer being dragged. */
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [guides, setGuides] = useState<Guide[]>([]);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const known = useRef(new Map<string, ItemSummary>());
+  const drag = useRef<Drag | null>(null);
+  /** Fingers down on the canvas, in host coordinates: two make a pinch (audit #5). */
+  const touches = useRef(new Map<number, Pt>());
+  /** Space held (hand tool), a pan in progress, and the marquee in screen coordinates (audit #2). */
+  const [spaceDown, setSpaceDown] = useState(false);
+  const spaceRef = useRef(false);
+  const [panning, setPanning] = useState(false);
+  const [marquee, setMarquee] = useState<Rect | null>(null);
+  /** Node ids the agent asked to highlight; cleared by the next press anywhere in the host (canvas, toolbar, tray). */
+  const [highlighted, setHighlighted] = useState<string[]>([]);
+  const queryClient = useQueryClient();
+  const undo = useMemo(() => (doc ? createUndoManager(doc, LOCAL) : null), [doc]);
+  useEffect(() => () => undo?.destroy(), [undo]);
+  useEffect(() => rememberCanvas(canvasId), [canvasId]);
+
+  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n as ItemNode])), [nodes]);
+  const visible = useMemo(() => cullNodes(nodes, vp, size), [nodes, vp, size]);
+  const visiblePanels = useMemo(() => cullNodes(panels, vp, size), [panels, vp, size]);
+  const sel = useMemo(() => selected.filter((id) => byId.has(id) || maker.byId.has(id) || panelById.has(id)), [selected, byId, maker, panelById]);
+  const selSet = useMemo(() => new Set(sel), [sel]);
+  const one = sel.length === 1 ? byId.get(sel[0]!) : undefined;
+  /** Unlocked ids to move; a layer whose frame also moves is left out (the frame carries it). */
+  const movableOf = useCallback(
+    (ids: string[]) =>
+      ids.filter((id) => {
+        if (byId.get(id)?.locked ?? maker.byId.get(id)?.locked ?? panelById.get(id)?.locked) return false;
+        const m = maker.byId.get(id);
+        return !(m && m.type !== "frame" && ids.includes(m.parentId));
+      }),
+    [byId, maker, panelById],
+  );
+  /** The frame the selection is in (a selected frame, or the parent of selected frame layers): inserts go here. */
+  const activeFrame = useMemo(() => {
+    for (const id of sel) {
+      const m = maker.byId.get(id);
+      if (m?.type === "frame") return m;
+      const f = m ? maker.byId.get(m.parentId ?? "") : undefined;
+      if (f?.type === "frame") return f;
+    }
+    return null;
+  }, [sel, maker]);
+  const activeKids = activeFrame ? (maker.children.get(activeFrame.id) ?? []) : [];
+  const oneMaker = sel.length === 1 ? maker.byId.get(sel[0]!) : undefined;
+  /** Two or more unlocked items and frames selected: one group box with its own handles (audit #4). */
+  const group = useMemo(() => {
+    const members = sel
+      .map((id) => byId.get(id) ?? panelById.get(id) ?? (maker.byId.get(id)?.type === "frame" ? maker.byId.get(id) : undefined))
+      .filter((n): n is NonNullable<typeof n> => !!n && !n.locked)
+      .map((n) => ({ id: n.id, box: boxOf(n), media: isMediaNode(n) }));
+    const bounds = members.length >= 2 ? boundsOf(members.map((m) => m.box)) : null;
+    return bounds ? { members, bounds, allMedia: members.every((m) => m.media) } : null;
+  }, [sel, byId, maker, panelById]);
+  const narrow = size.width < NARROW_PX;
+  const toolbarScroll = useEdgeFade<HTMLDivElement>();
+  const fonts = useLibraryFonts(maker.frames.length > 0);
+  /** One right-hand dock (audit #1): the inspector, holding the make panel, yields to the chat and the bottom chrome. */
+  const chromeM = useChrome(hostRef);
+  const layoutFor = (makeType: string | null, docked: boolean) =>
+    dockLayout(size, {
+      docked,
+      panel: !!makeType && makeType !== "board" && !!MAKER_PANELS[makeType as keyof typeof MAKER_PANELS],
+      chatWidth: narrow ? 0 : chromeM.chatWidth,
+      chrome: chromeM.chrome,
+    });
+  // The pinned agent dock and the Inspector share one right slot; the Inspector also yields when it would be squashed.
+  const [dockPinned, setDockPinned] = useState(false);
+  const [inspectWins, setInspectWins] = useState(false);
+  const [dockClose, setDockClose] = useState(0);
+  const onDockPinned = useCallback((p: boolean) => {
+    setDockPinned(p);
+    if (p) setInspectWins(false);
+  }, []);
+  const onDockOpen = useCallback((o: boolean) => {
+    if (o) setInspectWins(false);
+  }, []);
+  const dockedLayout = layoutFor(activeFrame?.makeType ?? null, !!activeFrame && !narrow);
+  const inspectorYielded = !!activeFrame && inspectorYields(size, dockedLayout, { narrow, pinned: dockPinned, inspectWins });
+  const layout = inspectorYielded ? layoutFor(activeFrame?.makeType ?? null, false) : dockedLayout;
+  // The Inspect chip sits left of the pinned column from the first frame (the measured chat width arrives a frame later).
+  const inspectorDock = inspectorYielded && dockPinned ? { ...layout, right: Math.max(layout.right, DOCK_GAP + PIN_WIDTH) } : layout;
+  // The status pill moves left of the Inspect chip while the chip shows (they share the top-right corner).
+  const statusRight = inspectorYielded ? inspectorDock.right + INSPECT_CHIP_WIDTH + DOCK_GAP : layout.statusRight;
+  const reduceMotion = useReducedMotion();
+  /** Chrome slides with the chat dock: duration-slide, ease-out-expo (DESIGN.md); instant under reduced motion. */
+  const slide = { duration: reduceMotion ? 0 : 0.35, ease: [0.16, 1, 0.3, 1] as const };
+  /** The toolbar centres in the space the pinned dock leaves, on the dock's own pin spring (instant under reduced motion). */
+  const toolbarMove = toolbarTransition(!!reduceMotion);
+  const toolbarLeft = (size.width - (narrow ? 0 : chromeM.chatWidth)) / 2;
+  // The New Frame menu opens above the bottom chrome band (toolbar and agent pill), not under the pill (3x seam). A tall
+  // open dock leaves too little room: then it keeps its own spot (80px up, on top).
+  const bandBottom = chromeM.chrome ? Math.round(size.height - chromeM.chrome.top + DOCK_GAP) : undefined;
+  const newFrameMenuBottom = bandBottom !== undefined && size.height - bandBottom - 56 >= 240 ? bandBottom : undefined;
+  /** Under 640px the open inspector is the one bottom sheet: the toolbar and prompt bar it would cover step aside. */
+  const sheetOpen = narrow && !!activeFrame && inspectorOpen;
+
+  const run = useCallback((what: string, fn: () => void) => {
+    try {
+      fn();
+      setError(null);
+    } catch (e) {
+      setError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, []);
+
+  const onSeen = useCallback((items: ItemSummary[]) => {
+    for (const s of items) known.current.set(s.id, s);
+  }, []);
+
+  // ---------- placing ----------
+  const place = useCallback(
+    (s: ItemSummary, at: { x: number; y: number }, origin: OpOrigin = LOCAL, opts?: { part?: string | null; display?: "card" | "sheet" }) => {
+      if (!doc) throw new Error("the canvas is not loaded yet");
+      known.current.set(s.id, s);
+      return ops.placeItem(
+        doc,
+        { itemId: s.id, itemKind: s.kind, x: at.x, y: at.y, cache: cacheFromSummary(s), part: opts?.part ?? null, display: opts?.display },
+        origin,
+      );
+    },
+    [doc],
+  );
+  const viewCentre = useCallback(() => screenToWorld(vpRef.current, { x: size.width / 2, y: size.height / 2 }), [size]);
+  /** Tray "Add" and agent places without a point: the free spot nearest the view centre (full bounds, no overlap). */
+  const placeFree = useCallback(
+    (s: ItemSummary, origin: OpOrigin = LOCAL, opts?: { part?: string | null; display?: "card" | "sheet" }) => {
+      if (!doc) throw new Error("the canvas is not loaded yet");
+      const at = findFreeCentre(doc, { near: viewCentre(), ...placedSize({ cache: cacheFromSummary(s) }) });
+      return place(s, at, origin, opts);
+    },
+    [doc, place, viewCentre],
+  );
+
+  /** Place on a pinned panel's result cards (an ItemGrid): the free spot nearest the view centre, then select it. */
+  const panelCardActions = useMemo(
+    (): ResultCardActions => ({
+      async place(card) {
+        const item = await fetchItem(card.itemId);
+        if (!item) throw new Error("the item no longer exists");
+        setSelected([placeFree(summaryFromItem(item))]);
+      },
+    }),
+    [placeFree],
+  );
+
+  // ---------- explode needs the item's part names ----------
+  const ensureParts = useCallback(
+    (n: ItemNode, item: StashItem | null | undefined, origin: OpOrigin) => {
+      if (!doc || n.parts?.length) return;
+      if (!item) throw new Error(`item ${n.itemId} is not loaded`);
+      setItemParts(doc, n.id, item.canvas.parts, origin);
+    },
+    [doc],
+  );
+  const explodeNode = useCallback(
+    async (id: string) => {
+      const n = byId.get(id);
+      if (!doc || !n) return;
+      try {
+        const item = await queryClient.fetchQuery({ queryKey: itemQueryKey(n.itemId), queryFn: () => fetchItem(n.itemId) });
+        // The host may show another canvas now, or the node may be gone: then there is nothing to explode.
+        if (docRef.current !== doc || !doc.getMap("artboards").has(id)) return;
+        run("Explode", () => {
+          ensureParts(n, item, LOCAL);
+          setSelected(ops.explode(doc, id, LOCAL, partRatios(item)));
+        });
+      } catch (e) {
+        setError(`Explode: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [byId, doc, ensureParts, queryClient, run],
+  );
+
+  // ---------- agent API ----------
+  useEffect(() => {
+    if (!doc) return;
+    const need = (id: string) => {
+      const n = doc.getMap<Y.Map<unknown>>("artboards").get(id);
+      if (!n || n.get("type") !== "item") throw new Error(`node ${id} not found`);
+      return n.toJSON() as ItemNode;
+    };
+    const canvas: StashCanvasAgent = {
+      canvasId: () => canvasId,
+      place(itemId, at, opts) {
+        const s = known.current.get(itemId) ?? cachedSummary(queryClient, itemId);
+        if (!s) throw new Error(`place: item ${itemId} is unknown here; add it from the library tray first (the canvas knows kinds only for items it has listed or loaded)`);
+        return at ? place(s, at, AGENT, opts) : placeFree(s, AGENT, opts);
+      },
+      move: (ids, dx, dy) => ops.moveNodes(doc, ids, dx, dy, AGENT),
+      setView: (id, view) => ops.setView(doc, id, view, AGENT),
+      explode(id) {
+        const n = need(id);
+        const item = queryClient.getQueryData<StashItem | null>(itemQueryKey(n.itemId));
+        ensureParts(n, item, AGENT);
+        return ops.explode(doc, id, AGENT, partRatios(item));
+      },
+      remove: (ids) => ops.deleteNodes(doc, ids, AGENT),
+      nodes: () =>
+        ops.listItemNodes(doc).map((n) => ({
+          id: n.id,
+          itemId: n.itemId,
+          itemKind: n.itemKind,
+          x: n.left,
+          y: n.top,
+          width: n.width * (n.scaleX || 1),
+          height: n.height * (n.scaleY || 1),
+        })),
+      viewport: () => ({ ...vpRef.current }),
+    };
+    installStashApi({ canvas });
+    return () => {
+      if (typeof window !== "undefined" && window.stash?.canvas === canvas) installStashApi({ canvas: undefined });
+    };
+  }, [canvasId, doc, ensureParts, place, placeFree, queryClient]);
+
+  // ---------- pinned panels: "Pin to canvas" targets this canvas while it is open (slice 2A) ----------
+  const activeFrameId = useRef<string | null>(null);
+  activeFrameId.current = activeFrame?.id ?? null;
+  const selRef = useRef(sel);
+  selRef.current = sel;
+  // The pinned dock column covers the right edge of the canvas: pins centre and reveal in the part left of it.
+  const pinColumn = dockPinned && !narrow ? PIN_WIDTH : 0;
+  const revealRef = useRef<(r: Rect) => void>(() => {});
+  // On a phone a pin opens at 100% (slice 2x request 10 d): below it a panel's 44px targets shrink on screen. Instant, no tween.
+  // A box wider than the inset band is centred there (360 at 390: x 15..375), so its resize handles stay on screen.
+  revealRef.current = (r) =>
+    setVp((v) => {
+      const at = narrow && v.zoom < 1 ? { ...v, zoom: 1 } : v;
+      const base = insets(false);
+      const side = narrow ? Math.max(0, Math.min(base.left, Math.floor((size.width - (r.right - r.left) * at.zoom) / 2))) : null;
+      const band = side === null ? base : { ...base, left: side, right: side };
+      // 3z WARN 7: an open (unpinned) chat panel covers the foot of the screen: frame the panel above it.
+      const dock = document.querySelector<HTMLElement>("[data-testid=agent-dock]:not([data-pinned]) [data-testid=agent-panel]")?.getBoundingClientRect();
+      const hostTop = hostRef.current?.getBoundingClientRect().top ?? 0;
+      const bottom = dock && dock.height > 0 ? Math.max(band.bottom, size.height - (dock.top - hostTop) + DOCK_GAP) : band.bottom;
+      return revealViewport(at, size, r, { ...band, bottom, right: Math.max(band.right, pinColumn + DOCK_GAP) });
+    });
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  const pinCentreRef = useRef(viewCentre);
+  pinCentreRef.current = () => screenToWorld(vpRef.current, { x: (size.width - pinColumn) / 2, y: size.height / 2 });
+  useEffect(() => {
+    if (!doc) return;
+    const host = hostRef.current;
+    const off = registerPinHost({
+      doc,
+      frameId: () => pinFrameFor(doc, activeFrameId.current, selRef.current),
+      viewCentre: () => pinCentreRef.current(),
+      select: setSelected,
+      nodeEl: (id) => host?.querySelector<HTMLElement>(`[data-live-panel-id="${CSS.escape(id)}"]`) ?? null,
+      reveal: (r) => revealRef.current(r),
+      narrow: () => narrowRef.current,
+    });
+    const offQa = installLivePanelQa(doc);
+    return () => {
+      off();
+      offQa();
+    };
+  }, [doc]);
+
+  // ---------- file-in: an item placed from a result card that is on screen flies in from it (dock.md) ----------
+  /** Item node ids this host has already shown; only the first appearance of an id flies (not undo, not hydrate). */
+  const shown = useRef<{ doc: Y.Doc | null; ids: Set<string> }>({ doc: null, ids: new Set() });
+  const ready = status === "synced" || status === "local";
+  useLayoutEffect(() => {
+    const s = shown.current;
+    if (s.doc !== doc) shown.current = { doc, ids: new Set(nodes.map((n) => n.id)) };
+    const seen = shown.current.ids;
+    for (const n of nodes) {
+      if (seen.has(n.id)) continue;
+      seen.add(n.id);
+      if (!ready) continue;
+      const card = document.querySelector<HTMLElement>(`[data-testid="agent-result-card"][data-item-id="${CSS.escape(n.itemId)}"]`);
+      const img = card?.querySelector("img");
+      const from = (img ?? card)?.getBoundingClientRect() ?? null;
+      const el = hostRef.current?.querySelector<HTMLElement>(`[data-testid="canvas-node-${CSS.escape(n.id)}"]`) ?? null;
+      if (!card || !el || !onScreen(from)) continue;
+      void fileIn({ from, node: el, thumb: img?.currentSrc || img?.src || null, label: n.cache.title });
+    }
+  }, [doc, nodes, ready]);
+  useEffect(() => () => clearFileIn(), []);
+
+  // ---------- wheel: ctrl/meta zooms at the pointer, otherwise pans ----------
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      // Let the tray, toolbar, open sheets and agent overlays (dock, cost confirm) scroll natively; ctrl/meta still zooms on the canvas.
+      const t = e.target as Element | null;
+      if (t?.closest?.("[data-hotkey-boundary]")) return;
+      if (!e.ctrlKey && !e.metaKey && t?.closest?.('[data-testid="canvas-tray"], [data-testid="canvas-toolbar"], [data-lod="sheet"]')) return;
+      // A pinned panel's body scrolls under the wheel while it can move that way (slice 2x request 10 d); at its end the canvas pans.
+      if (!e.ctrlKey && !e.metaKey && e.deltaY && panelCanScroll(t?.closest?.<HTMLElement>("[data-panel-scroll]") ?? null, e.deltaY)) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const at = { x: e.clientX - r.left, y: e.clientY - r.top };
+      setVp((v) =>
+        e.ctrlKey || e.metaKey ? zoomAt(v, v.zoom * Math.exp(-e.deltaY * 0.01), at) : { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY },
+      );
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // ---------- Space held: the hand tool (audit #2) ----------
+  useEffect(() => {
+    const set = (v: boolean) => {
+      spaceRef.current = v;
+      setSpaceDown(v);
+    };
+    const onDown = (e: KeyboardEvent) => {
+      if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as Element | null;
+      // Typing, controls and panels that own their keys keep Space.
+      if (t?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false]), button, a[href], [role=button], [role=menuitem], [role=option], [role=radio], [role=tab], [data-hotkey-boundary]")) return;
+      // Only when the canvas has focus or nothing does: never steal Space from the rest of the page.
+      const host = hostRef.current;
+      if (!host || !(t === document.body || host.contains(t))) return;
+      e.preventDefault();
+      if (!spaceRef.current) set(true);
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.key === " " && spaceRef.current) set(false);
+    };
+    const onBlur = () => spaceRef.current && set(false);
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
+  // ---------- `A` with nothing focused (first load): open the agent dock ----------
+  // The host's own onKeyDown takes `A` while the canvas has focus; this takes it while focus is on <body>.
+  // Not while a phone sheet is open: the dock is hidden under it.
+  useEffect(() => {
+    if (sheetOpen) return;
+    const onDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== AGENT_DOCK_KEY || e.target !== document.body) return;
+      if (openAgentDock()) e.preventDefault();
+    };
+    window.addEventListener("keydown", onDown);
+    return () => window.removeEventListener("keydown", onDown);
+  }, [sheetOpen]);
+
+  // ---------- Cmd+Z with nothing focused: undo the canvas ----------
+  // A panel control that disables itself on click (an app state button) drops focus to <body>, where the host's
+  // onKeyDown never fires (integrator 3x, request e).
+  useEffect(() => {
+    if (!undo) return;
+    const onDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z" || e.target !== document.body) return;
+      e.preventDefault();
+      if (e.shiftKey) undo.redo();
+      else undo.undo();
+    };
+    window.addEventListener("keydown", onDown);
+    return () => window.removeEventListener("keydown", onDown);
+  }, [undo]);
+
+  // ---------- pointer: empty canvas marquees (a finger pans), Space or the middle button pans, nodes move, handles resize ----------
+  const startPan = (e: ReactPointerEvent) => {
+    drag.current = { kind: "pan", pointerId: e.pointerId, x: e.clientX, y: e.clientY, vp: vpRef.current };
+    setPanning(true);
+    hostRef.current?.setPointerCapture?.(e.pointerId);
+  };
+  /** Space+drag and the middle button pan from anywhere on the canvas, over nodes too: caught before nodes see it. */
+  const hostPoint = (e: ReactPointerEvent): Pt => {
+    const r = hostRef.current?.getBoundingClientRect();
+    return { x: e.clientX - (r?.left ?? 0), y: e.clientY - (r?.top ?? 0) };
+  };
+  const onPointerDownCapture = (e: ReactPointerEvent) => {
+    if (highlighted.length) setHighlighted([]);
+    const t = e.target as Element;
+    const onCanvas = t === e.currentTarget || !!t.closest?.(PANNABLE);
+    if (e.pointerType === "touch" && onCanvas) {
+      touches.current.set(e.pointerId, hostPoint(e));
+      if (touches.current.size === 2) {
+        // A second finger turns whatever the first one started into a pinch: zoom about the fingers, and pan with them.
+        endGesture();
+        const [[a, a0], [b, b0]] = [...touches.current] as [[number, Pt], [number, Pt]];
+        drag.current = { kind: "pinch", a, b, a0, b0, vp: vpRef.current };
+        setPanning(false);
+        setMarquee(null);
+        hostRef.current?.setPointerCapture?.(e.pointerId);
+        e.stopPropagation();
+        e.preventDefault();
+        return;
+      }
+    }
+    // While a gesture runs, another pointer on the canvas starts nothing (review 1z W13). The same pointer pressing
+    // again means its release was lost: close that gesture first.
+    const live = drag.current;
+    if (live && onCanvas) {
+      if (!owns(live, e.pointerId)) {
+        e.stopPropagation();
+        e.preventDefault();
+        return;
+      }
+      endGesture();
+    }
+    if (!(e.button === 1 || (e.button === 0 && spaceRef.current))) return;
+    if (!onCanvas) return;
+    e.stopPropagation();
+    e.preventDefault();
+    startPan(e);
+  };
+  /** Empty canvas: a mouse or pen drag draws a marquee (Shift adds to the selection); a finger pans. */
+  const onBackgroundDown = (e: ReactPointerEvent) => {
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.button === 0 && e.pointerType !== "touch") {
+      // No native text selection while the marquee is drawn; the canvas still takes focus for its keys.
+      e.preventDefault();
+      hostRef.current?.focus({ preventScroll: true });
+      const base = e.shiftKey ? sel : [];
+      setSelected(base);
+      drag.current = { kind: "marquee", pointerId: e.pointerId, x: e.clientX, y: e.clientY, base };
+      hostRef.current?.setPointerCapture?.(e.pointerId);
+      return;
+    }
+    setSelected([]);
+    startPan(e);
+  };
+  const onNodeDown = useCallback(
+    (e: ReactPointerEvent, id: string) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement;
+      e.stopPropagation();
+      // Controls inside a sheet keep their own pointer handling (no select, no drag, no background pan).
+      if (target.closest("button, input, textarea, select, a, [contenteditable=true]") && target !== e.currentTarget) return;
+      const next = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]) : sel.includes(id) ? sel : [id];
+      setSelected(next);
+      // A finger on a pinned panel body that scrolls scrolls it (touch-pan-y); it selects the panel but does not drag it.
+      const scroller = e.pointerType === "touch" ? target.closest<HTMLElement>("[data-panel-scroll]") : null;
+      if (scroller && scroller.scrollHeight > scroller.clientHeight) return;
+      const movable = movableOf(next);
+      // A plain click on a member of a multi-selection narrows to that node on release (unless it was dragged).
+      const clicked = !e.shiftKey && sel.includes(id) && sel.length > 1 ? id : null;
+      // One frame layer moving alone snaps to its frame and siblings (Alt turns snapping off).
+      const lone = movable.length === 1 ? maker.byId.get(movable[0]!) : undefined;
+      const loneFrame = lone && lone.type !== "frame" ? maker.byId.get(lone.parentId) : undefined;
+      const snap = lone && loneFrame?.type === "frame" ? { id: lone.id, x0: e.clientX, y0: e.clientY, start: frameLocalBox(loneFrame, lone) } : undefined;
+      if (editingId && editingId !== id) setEditingId(null);
+      drag.current = { kind: "move", pointerId: e.pointerId, x: e.clientX, y: e.clientY, ids: movable, clicked, moved: false, snap, end: beginGesture(undo) };
+      hostRef.current?.setPointerCapture?.(e.pointerId);
+    },
+    [editingId, maker, movableOf, sel, undo],
+  );
+  /** Frame-layer handles (FrameLayer) pass no handle: they are south-east corners. */
+  const onResizeDown = useCallback(
+    (e: ReactPointerEvent, id: string, handle: Handle = "se") => {
+      e.stopPropagation();
+      const n = byId.get(id) ?? maker.byId.get(id) ?? panelById.get(id);
+      if (!n || n.locked) return;
+      drag.current = { kind: "resize", pointerId: e.pointerId, x: e.clientX, y: e.clientY, id, handle, box: boxOf(n), end: beginGesture(undo) };
+      hostRef.current?.setPointerCapture?.(e.pointerId);
+    },
+    [byId, maker, panelById, undo],
+  );
+  const onGroupResizeDown = (e: ReactPointerEvent, handle: Handle) => {
+    e.stopPropagation();
+    if (!group) return;
+    drag.current = { kind: "group", pointerId: e.pointerId, x: e.clientX, y: e.clientY, handle, bounds: group.bounds, boxes: group.members, allMedia: group.allMedia, end: beginGesture(undo) };
+    hostRef.current?.setPointerCapture?.(e.pointerId);
+  };
+  const onPointerMove = (e: ReactPointerEvent) => {
+    if (touches.current.has(e.pointerId)) touches.current.set(e.pointerId, hostPoint(e));
+    const d = drag.current;
+    if (d && !owns(d, e.pointerId)) return;
+    if (d?.kind === "pinch") {
+      const a1 = touches.current.get(d.a);
+      const b1 = touches.current.get(d.b);
+      if (a1 && b1) setVp(pinchViewport(d.vp, d.a0, d.b0, a1, b1));
+      return;
+    }
+    if (!d || !doc) return;
+    const z = vpRef.current.zoom;
+    if (d.kind === "pan") {
+      setVp({ ...d.vp, x: d.vp.x + e.clientX - d.x, y: d.vp.y + e.clientY - d.y });
+    } else if (d.kind === "marquee") {
+      const r = hostRef.current?.getBoundingClientRect();
+      const ox = r?.left ?? 0;
+      const oy = r?.top ?? 0;
+      const box = rectFrom({ x: d.x - ox, y: d.y - oy }, { x: e.clientX - ox, y: e.clientY - oy });
+      setMarquee(box);
+      const v = vpRef.current;
+      const a = screenToWorld(v, { x: box.left, y: box.top });
+      const b = screenToWorld(v, { x: box.right, y: box.bottom });
+      // Top-level things only: items, frames and pinned panels (a frame's layers are picked inside it).
+      const hits = marqueeHits({ left: a.x, top: a.y, right: b.x, bottom: b.y }, [...nodes, ...maker.frames, ...panels]);
+      setSelected(unionIds(d.base, hits));
+    } else if (d.kind === "move") {
+      const dx = (e.clientX - d.x) / z;
+      const dy = (e.clientY - d.y) / z;
+      if (!dx && !dy) return;
+      const lone = d.snap ? maker.byId.get(d.snap.id) : undefined;
+      const frame = lone && lone.type !== "frame" ? maker.byId.get(lone.parentId) : undefined;
+      if (d.snap && lone && frame?.type === "frame") {
+        // From the drag-start box, so snapping never drifts; the guides show what it snapped to.
+        const s = d.snap;
+        const raw = { ...s.start, left: s.start.left + (e.clientX - s.x0) / z, top: s.start.top + (e.clientY - s.y0) / z };
+        const others = (maker.children.get(frame.id) ?? []).filter((k) => k.id !== lone.id && k.visible !== false).map((k) => frameLocalBox(frame, k));
+        const snapped = e.altKey ? { box: raw, guides: [] } : snapBox(raw, { left: 0, top: 0, width: frame.width, height: frame.height }, others, z);
+        const b = snapped.box;
+        run("Move", () => setBounds(doc, lone.id, toWorld(frame, b.left, b.top, b.width, b.height), LOCAL));
+        const fx = frame.left - frame.width / 2;
+        const fy = frame.top - frame.height / 2;
+        setGuides(snapped.guides.map((g) => ({ axis: g.axis, at: g.at + (g.axis === "x" ? fx : fy) })));
+      } else run("Move", () => ops.moveNodes(doc, d.ids, dx, dy, LOCAL));
+      d.moved = true;
+      d.x = e.clientX;
+      d.y = e.clientY;
+    } else if (d.kind === "resize") {
+      // From the drag-start box, in one transaction; setBounds moves only this node (not its exploded parts).
+      const b = resizeBox(d.box, d.handle, (e.clientX - d.x) / z, (e.clientY - d.y) / z, { lock: e.shiftKey });
+      run("Resize", () => setBounds(doc, d.id, boundsFromBox(b), LOCAL));
+    } else {
+      // The group's bounds resize like one box; every member scales inside them by the same factors, stopping where
+      // the smallest member reaches the smallest edge (review 1z W11), all in one transaction. A corner drag on media
+      // only keeps the ratio unless Shift is held (design/1d WARN 12).
+      const lock = groupLocksRatio(d.handle, d.allMedia, e.shiftKey);
+      const out = resizeGroup(d.boxes.map((m) => m.box), d.handle, (e.clientX - d.x) / z, (e.clientY - d.y) / z, { lock });
+      run("Resize", () =>
+        doc.transact(() => {
+          d.boxes.forEach((m, i) => setBounds(doc, m.id, boundsFromBox(out[i]!), LOCAL));
+        }, LOCAL),
+      );
+    }
+  };
+  /** Caught before anything inside can stop it, so a lifted finger never lingers as half of a pinch. */
+  const onTouchEndCapture = (e: ReactPointerEvent) => {
+    touches.current.delete(e.pointerId);
+  };
+  /** The one place a gesture ends (up, cancel, lost capture, a pinch taking over): the undo step always closes. */
+  function endGesture() {
+    const d = drag.current;
+    drag.current = null;
+    if (d && "end" in d) d.end();
+    setPanning(false);
+    setMarquee(null);
+    setGuides((g) => (g.length ? [] : g));
+  }
+  /** pointerup, pointercancel and lostpointercapture: only the pointer that owns the gesture ends it. */
+  const onPointerEnd = (e: ReactPointerEvent) => {
+    const d = drag.current;
+    if (!d || !owns(d, e.pointerId)) return;
+    // Captures are set on the host; a lostpointercapture bubbling up from a node is that node's implicit (touch)
+    // capture moving to the host, not the end of the gesture.
+    if (e.type === "lostpointercapture" && e.target !== e.currentTarget) return;
+    if (e.type === "pointerup" && d.kind === "move" && d.clicked && !d.moved) setSelected([d.clicked]);
+    endGesture();
+  };
+
+  // ---------- keys ----------
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!doc) return;
+    const t = e.target as HTMLElement;
+    const mod = e.metaKey || e.ctrlKey;
+    // Cmd+Z inside the inspector and its maker panels undoes the canvas (integrator 3x, request e), except in a text
+    // field, which keeps its own undo. A slider, select or button has no undo of its own, so the canvas takes it.
+    const canvasUndo = mod && e.key.toLowerCase() === "z" && !!t.closest("[data-canvas-undo]") && !t.closest(TEXT_ENTRY);
+    // Text fields and other controls keep their own keys.
+    if (!canvasUndo && t.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
+    // Panels marked as a hotkey boundary own their keys, as they own the wheel (audit 2026-12-09).
+    if (!canvasUndo && t !== e.currentTarget && t.closest("[data-hotkey-boundary]")) return;
+    const onControl = !!t.closest("button, a[href], [role=button], [role=menuitem], [role=option], [role=radio], [role=tab]");
+    const navKey = e.key === "Delete" || e.key === "Backspace" || e.key === "Enter" || e.key === " " || e.key.startsWith("Arrow");
+    if (onControl && navKey) return;
+    if (mod && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      if (e.shiftKey) undo?.redo();
+      else undo?.undo();
+      // Undo can remove the panel that had focus; keep focus in the host so the next Cmd+Shift+Z still lands here.
+      if (canvasUndo) requestAnimationFrame(() => {
+        if (!document.activeElement || document.activeElement === document.body) hostRef.current?.focus();
+      });
+    } else if ((e.key === "Delete" || e.key === "Backspace") && sel.length) {
+      e.preventDefault();
+      // Locked nodes stay, as in the layer inspector (audit 2026-12-09).
+      const open = sel.filter((id) => !isLockedNode(doc, id));
+      if (open.length) run("Delete", () => ops.deleteNodes(doc, open, LOCAL));
+      setSelected([]);
+      // The focused node is gone: keep focus on the host so Cmd+Z still reaches this handler (audit QA 2026-12-08).
+      hostRef.current?.focus();
+    } else if (mod && e.key.toLowerCase() === "d" && sel.length) {
+      e.preventDefault();
+      run("Duplicate", () => setSelected(duplicate(doc, sel, LOCAL)));
+    } else if (e.key === "Escape") {
+      setSelected([]);
+    } else if (sel.length && e.key.startsWith("Arrow")) {
+      e.preventDefault();
+      const step = (e.shiftKey ? 50 : 10) / vp.zoom;
+      const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+      const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+      run("Move", () => ops.moveNodes(doc, movableOf(sel), dx, dy, LOCAL));
+    } else if (!mod && !e.shiftKey && !e.altKey && !e.repeat && !sheetOpen && e.key.toLowerCase() === AGENT_DOCK_KEY) {
+      // Agent dock seam (wave 0): does nothing until the dock subscribes (library/hotkeys.ts onOpenAgentDock).
+      if (openAgentDock()) e.preventDefault();
+    } else if (e.key === "Enter" && t.dataset.testid?.startsWith("canvas-node-")) {
+      setSelected([t.dataset.testid.slice("canvas-node-".length)]);
+    } else if (e.key === "Enter" && /^maker-(node|frame)-[^-]/.test(t.dataset.testid ?? "") && t.getAttribute("role") === "group") {
+      // Enter selects a focused frame or layer; on a selected text layer it starts editing.
+      e.preventDefault();
+      const id = t.dataset.testid!.replace(/^maker-(node|frame)-/, "");
+      const m = maker.byId.get(id);
+      if (m?.type === "text" && sel.length === 1 && sel[0] === id && !m.locked) setEditingId(id);
+      else setSelected([id]);
+    }
+  };
+
+  // ---------- drop into a frame (layer drop mode): fetch the full items, then one transaction of layers ----------
+  const dropInFrame = useCallback(
+    async (list: readonly ItemSummary[], frameId: string, at: { x: number; y: number }) => {
+      const d = docRef.current;
+      if (!d) return;
+      try {
+        const items = await Promise.all(list.map((s) => queryClient.fetchQuery({ queryKey: itemQueryKey(s.id), queryFn: () => fetchItem(s.id) })));
+        // The host may show another canvas now, or the frame may be gone or locked meanwhile.
+        const frame = docRef.current === d ? getFrame(d, frameId) : null;
+        if (!frame || frame.locked) return setError(frame ? "Drop into frame: the frame is locked" : null);
+        const found = items.filter((i): i is StashItem => !!i);
+        const r = dropIntoFrame(d, frameId, found, at);
+        if (r.ids.length) setSelected(r.ids);
+        const problems = r.skipped.map((x) => `${x.title}: ${x.reason}`);
+        if (found.length < list.length) problems.push(`${list.length - found.length} item(s) are no longer in the library`);
+        setError(problems.length ? `Drop into frame: ${problems.join("; ")}` : null);
+      } catch (e) {
+        setError(`Drop into frame: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [queryClient],
+  );
+  /** The unlocked frame under a client point, with the world point, or null. */
+  const frameUnder = useCallback((clientX: number, clientY: number) => {
+    const host = hostRef.current;
+    const d = docRef.current;
+    if (!host || !d) return null;
+    const r = host.getBoundingClientRect();
+    const at = screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
+    const frame = frameAt(d, at.x, at.y);
+    return frame ? { frame, at } : null;
+  }, []);
+
+  // ---------- drag from the tray (pointer events; works with mouse, pen and sideways touch drags) ----------
+  /** Drop a summary with its centre at a client point, unless the point is off the canvas or over the tray/toolbar. */
+  const dropAt = useCallback(
+    (list: readonly ItemSummary[], clientX: number, clientY: number) => {
+      const host = hostRef.current;
+      if (!host) return;
+      const r = host.getBoundingClientRect();
+      if (clientX < r.left || clientX >= r.right || clientY < r.top || clientY >= r.bottom) return;
+      const under = typeof document.elementFromPoint === "function" ? document.elementFromPoint(clientX, clientY) : null;
+      // A maker panel drop target (the site plan's sections) takes the items instead of the canvas.
+      if (dropOnTarget(under, list)) return;
+      if (under?.closest('[data-testid="canvas-tray"], [data-testid="canvas-toolbar"], [data-hotkey-boundary]')) return;
+      // Over a frame the items become layers in it (layer drop mode).
+      const hit = frameUnder(clientX, clientY);
+      if (hit) return void dropInFrame(list, hit.frame.id, hit.at);
+      // Multi-drag (tray v2): items land in a row from the drop point, TRAY_DROP_STEP world px apart.
+      const at = screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
+      run("Place", () => setSelected(list.map((s, i) => place(s, { x: at.x + i * TRAY_DROP_STEP, y: at.y }))));
+    },
+    [dropInFrame, frameUnder, place, run],
+  );
+  const startTrayDrag = useCallback(
+    (input: ItemSummary | readonly ItemSummary[], e: ReactPointerEvent) => {
+      if (e.button !== 0) return;
+      const list = (Array.isArray(input) ? input : [input]).slice(0, TRAY_DRAG_MAX) as ItemSummary[];
+      const s = list[0];
+      if (!s) return;
+      if (e.pointerType === "mouse") e.preventDefault(); // no text selection while dragging
+      const pointerId = e.pointerId;
+      const start = { x: e.clientX, y: e.clientY };
+      let active = false;
+      trayStop.current?.();
+      const stop = () => {
+        if (trayStop.current === stop) trayStop.current = null;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        setGhost(null);
+      };
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        if (!active && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 5) return;
+        active = true;
+        setGhost({ s, x: ev.clientX, y: ev.clientY, frameId: frameUnder(ev.clientX, ev.clientY)?.frame.id ?? null });
+      };
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        stop();
+        if (active) dropAt(list, ev.clientX, ev.clientY);
+      };
+      const onCancel = (ev: PointerEvent) => ev.pointerId === pointerId && stop();
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      trayStop.current = stop;
+    },
+    [dropAt, frameUnder],
+  );
+
+  // ---------- native drop (items dragged in from outside the canvas) ----------
+  const onDrop = (e: React.DragEvent) => {
+    const raw = e.dataTransfer.getData(STASH_ITEM_MIME);
+    if (!raw) return;
+    e.preventDefault();
+    const r = hostRef.current!.getBoundingClientRect();
+    run("Place", () => {
+      const parsed = ItemSummarySchema.safeParse(JSON.parse(raw));
+      if (!parsed.success) throw new Error("the dropped data is not a library item");
+      const s = parsed.data;
+      const hit = frameUnder(e.clientX, e.clientY);
+      if (hit) return void dropInFrame([s], hit.frame.id, hit.at);
+      const id = place(s, screenToWorld(vpRef.current, { x: e.clientX - r.left, y: e.clientY - r.top }));
+      setSelected([id]);
+    });
+  };
+
+  const zoomBy = (f: number) => setVp((v) => zoomAt(v, clampZoom(v.zoom * f), { x: size.width / 2, y: size.height / 2 }));
+  /** Fit insets keep content clear of the docked inspector and the chat (wide) or the inspector's bottom sheet (narrow). */
+  const insets = (withInspector: boolean, makeType: string | null = activeFrame?.makeType ?? null) => {
+    // Frames also clear the agent prompt bar above the toolbar.
+    const base = { ...fitInsets(size), bottom: Math.max(fitInsets(size).bottom, 150) };
+    return dockInsets(base, size, layoutFor(makeType, withInspector && !narrow && !inspectorYielded), narrow, withInspector && !inspectorYielded);
+  };
+  const allRect = (): Rect | null => {
+    const a = contentRect(nodes);
+    const b = contentRect(maker.frames as unknown as CanvasItemNode[]);
+    if (!a || !b) return a ?? b;
+    return { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) };
+  };
+  const fit = () => setVp(fitViewport(allRect(), size, insets(!!activeFrame && (!narrow || inspectorOpen))));
+  // Agent seams (roadmap 2026-12-08 wave 0) for the dock and generated panels. focusNodes selects the live ids among
+  // `ids` and fits the view to them; highlightNodeIds outlines items and frames until the next press anywhere in the host.
+  const focusNodes = (ids: readonly string[]) => {
+    const want = new Set(ids);
+    const found = [...nodes.filter((n) => want.has(n.id)), ...ids.flatMap((id) => maker.byId.get(id) ?? [])] as unknown as CanvasItemNode[];
+    if (!found.length) return;
+    setSelected(found.map((n) => n.id));
+    // One frame selected opens its inspector (a flow-map tile, a shot chip): fit it clear of the inspector.
+    const one = found.length === 1 ? maker.byId.get(found[0]!.id) : undefined;
+    const frame = one?.type === "frame" ? one : null;
+    setVp(fitViewport(contentRect(found), size, frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false)));
+  };
+  // Pinned panels are memoised: hand them one stable function that calls the latest focusNodes.
+  const focusRef = useRef(focusNodes);
+  focusRef.current = focusNodes;
+  const focusNodesStable = useCallback((ids: readonly string[]) => focusRef.current(ids), []);
+  /** Agent highlight (dock.md §8): a calm off-white outline on these items and frames; [] clears it. */
+  const highlightNodeIds = useCallback((ids: readonly string[]) => setHighlighted(ids.length ? [...new Set(ids)] : []), []);
+  const fitFrame = (id: string, withInspector: boolean) => {
+    const f = doc ? getFrame(doc, id) : null;
+    if (f) setVp(fitViewport({ left: f.left - f.width / 2, top: f.top - f.height / 2, right: f.left + f.width / 2, bottom: f.top + f.height / 2 }, size, insets(withInspector, f.makeType)));
+  };
+  const createFrame = (makeType: Parameters<typeof newFrame>[1], presetId: string) => {
+    if (!doc) return;
+    run("New frame", () => {
+      const id = newFrame(doc, makeType, presetId, viewCentre(), LOCAL);
+      setSelected([id]);
+      fitFrame(id, !narrow);
+    });
+  };
+  const insert = (kind: InsertKind) => {
+    if (!doc || !activeFrame) return;
+    run("Add", () => {
+      const id = insertIntoFrame(doc, activeFrame, kind, LOCAL);
+      setSelected([id]);
+      if (kind === "text") setEditingId(id);
+    });
+  };
+  const commitText = (id: string, text: string, measured: number) => {
+    setEditingId(null);
+    hostRef.current?.focus();
+    const n = maker.byId.get(id);
+    if (!doc || !n || n.type !== "text" || n.locked) return;
+    const frame = maker.byId.get(n.parentId);
+    run("Text", () =>
+      doc.transact(() => {
+        if (text !== n.text) setText(doc, id, text, LOCAL);
+        // Grow (never shrink) the box to fit what was typed, keeping its top-left.
+        if (frame?.type === "frame" && measured > n.height + 0.5) {
+          const b = frameLocalBox(frame, n);
+          setBounds(doc, id, { ...toWorld(frame, b.left, b.top, b.width, measured), height: measured }, LOCAL);
+        }
+      }, LOCAL),
+    );
+  };
+  const canExplode = !!one && one.part == null && CANVAS_SPEC[one.itemKind].explodable;
+  const canDetach =
+    !!one && one.part != null && !one.detachedFrom && CANVAS_SPEC[one.itemKind].detachable.includes(partBase(one.part));
+
+  return (
+    <div
+      ref={hostRef}
+      data-testid="canvas-host"
+      data-canvas-id={canvasId}
+      data-status={status}
+      role="application"
+      aria-label={`Canvas ${canvasId}`}
+      aria-roledescription="infinite canvas"
+      tabIndex={-1}
+      data-sheet-open={sheetOpen || undefined}
+      data-hand={panning ? "grabbing" : spaceDown ? "grab" : undefined}
+      className="relative h-dvh w-full touch-none overflow-clip bg-page outline-none data-sheet-open:[&_[data-testid=agent-layer]]:invisible data-[hand=grab]:cursor-grab data-[hand=grab]:[&_[data-testid=canvas-world]_*]:cursor-grab data-[hand=grabbing]:cursor-grabbing data-[hand=grabbing]:[&_*]:cursor-grabbing"
+      onPointerDownCapture={onPointerDownCapture}
+      onPointerUpCapture={onTouchEndCapture}
+      onPointerCancelCapture={onTouchEndCapture}
+      onPointerDown={onBackgroundDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      onLostPointerCapture={onPointerEnd}
+      onKeyDown={onKeyDown}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes(STASH_ITEM_MIME)) e.preventDefault();
+      }}
+      onDrop={onDrop}
+      style={{
+        backgroundImage: "radial-gradient(rgb(var(--gray-800)) 1px, transparent 1px)",
+        backgroundSize: `${24 * vp.zoom}px ${24 * vp.zoom}px`,
+        backgroundPosition: `${vp.x}px ${vp.y}px`,
+      }}
+    >
+      <div
+        data-testid="canvas-world"
+        className="absolute top-0 left-0 origin-top-left"
+        style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})` }}
+      >
+        {maker.frames.length ? (
+          <FrameLayer
+            frames={maker.frames}
+            childrenOf={maker.children}
+            selected={selSet}
+            zoom={vp.zoom}
+            view={visibleWorldRect(vp, size)}
+            editingId={editingId}
+            dropTargetId={ghost?.frameId ?? null}
+            guides={guides}
+            handles={!group}
+            onNodeDown={onNodeDown}
+            onResizeDown={onResizeDown}
+            onEditText={(id) => {
+              setSelected([id]);
+              setEditingId(id);
+            }}
+            onCommitText={commitText}
+            onCancelEdit={() => {
+              setEditingId(null);
+              hostRef.current?.focus();
+            }}
+          />
+        ) : null}
+        {doc && maker.frames.length
+          ? MAKER_OVERLAYS.map(({ id, Overlay }) =>
+              Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} /> : null,
+            )
+          : null}
+        {visible.map((n) => (
+          <CanvasNode
+            key={n.id}
+            node={n}
+            zoom={vp.zoom}
+            selected={sel.includes(n.id)}
+            handles={!group}
+            knownSummary={known.current.get(n.itemId)}
+            onPointerDown={onNodeDown}
+            onResizeDown={onResizeDown}
+            onViewChange={(id, view) => doc && run("View", () => ops.setView(doc, id, view, LOCAL))}
+          />
+        ))}
+        {doc ? (
+          <ResultCardActionsContext.Provider value={panelCardActions}>
+            {visiblePanels.map((p) => (
+              <LivePanelNode
+                key={p.id}
+                doc={doc}
+                canvasId={canvasId}
+                focusNodes={focusNodesStable}
+                panel={p}
+                frames={maker.byId}
+                zoom={vp.zoom}
+                selected={selSet.has(p.id)}
+                handles={!group}
+                onPointerDown={onNodeDown}
+                onResizeDown={onResizeDown}
+              />
+            ))}
+          </ResultCardActionsContext.Provider>
+        ) : null}
+        {group ? (
+          <div
+            data-testid="canvas-group-bounds"
+            className="pointer-events-none absolute"
+            style={{
+              left: group.bounds.x,
+              top: group.bounds.y,
+              width: group.bounds.w,
+              height: group.bounds.h,
+              boxShadow: `0 0 0 ${1 / vp.zoom}px rgb(var(--brand))`,
+            }}
+          >
+            <div className="pointer-events-auto">
+              <Handles
+                zoom={vp.zoom}
+                label={`Resize ${group.members.length} selected`}
+                testId={(h) => (h === "se" ? "canvas-group-resize" : `canvas-group-resize-${h}`)}
+                onDown={onGroupResizeDown}
+              />
+            </div>
+          </div>
+        ) : null}
+        {highlighted.map((id) => {
+          const n = byId.get(id) ?? panelById.get(id) ?? (maker.byId.get(id)?.type === "frame" ? maker.byId.get(id) : undefined);
+          if (!n) return null;
+          const b = boxOf(n);
+          // 6 screen px outside the node, so it reads apart from the brand selection ring the focus also draws.
+          const o = 6 / vp.zoom;
+          return (
+            <motion.div
+              key={id}
+              data-testid={`canvas-highlight-${id}`}
+              aria-hidden
+              className="pointer-events-none absolute z-10"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={reduceMotion ? REDUCED : { duration: 0.12, ease: EO }}
+              style={{
+                left: b.x - o,
+                top: b.y - o,
+                width: b.w + 2 * o,
+                height: b.h + 2 * o,
+                borderRadius: 6 / vp.zoom,
+                boxShadow: `0 0 0 ${1.5 / vp.zoom}px rgb(var(--white)), 0 0 0 ${5 / vp.zoom}px rgb(var(--white) / .14)`,
+              }}
+            />
+          );
+        })}
+      </div>
+
+      {marquee ? (
+        <div
+          data-testid="canvas-marquee"
+          aria-hidden
+          className="pointer-events-none absolute z-20 rounded-[2px] border border-brand bg-brand/10"
+          style={{ left: marquee.left, top: marquee.top, width: marquee.right - marquee.left, height: marquee.bottom - marquee.top }}
+        />
+      ) : null}
+
+      {fonts.css ? <style data-testid="maker-font-faces">{fonts.css}</style> : null}
+
+      {doc && canvasEmpty(nodes.length, maker.frames.length, panels.length) ? (
+        <div data-testid="canvas-empty" className="pointer-events-none absolute inset-0 grid place-items-center">
+          <p className="text-sm text-muted-foreground">Drag items from the library onto the canvas, or start a frame from the toolbar.</p>
+        </div>
+      ) : null}
+
+      {tray ? (
+        <CanvasTray
+          onAdd={(s) => run("Place", () => setSelected([placeFree(s)]))}
+          onDragStart={startTrayDrag}
+          onClose={() => setTray(false)}
+          onSeen={onSeen}
+          onWidthChange={setTrayWidth}
+        />
+      ) : null}
+
+      <CanvasAgentLayer
+        canvasId={canvasId}
+        doc={doc}
+        selectedNodeIds={sel}
+        nodes={nodes}
+        viewport={vp}
+        focusNodes={focusNodes}
+        highlightNodeIds={highlightNodeIds}
+        onPinnedChange={onDockPinned}
+        onOpenChange={onDockOpen}
+        closeRequest={dockClose}
+        trayWidth={tray ? trayWidth : 0}
+      />
+      {doc && activeFrame ? (
+        <Inspector
+          doc={doc}
+          frame={activeFrame}
+          kids={activeKids}
+          node={oneMaker && oneMaker.type !== "frame" ? oneMaker : null}
+          selectedIds={sel}
+          fonts={fonts}
+          narrow={narrow}
+          open={inspectorOpen}
+          yielded={inspectorYielded}
+          dock={inspectorDock}
+          onOpenChange={(o) => {
+            setInspectorOpen(o);
+            if (o && narrow) fitFrame(activeFrame.id, true);
+            // Wide: the Inspect chip swaps the agent dock out (unpin and close) and keeps the Inspector docked.
+            if (o && !narrow) {
+              setInspectWins(true);
+              setDockClose((n) => n + 1);
+            }
+          }}
+          act={run}
+          onSelect={setSelected}
+        />
+      ) : null}
+      {doc ? <MakerPanelHost canvasId={canvasId} doc={doc} selectedNodeIds={sel} focusNodes={focusNodesStable} /> : null}
+
+      {ghost ? (
+        <div
+          data-testid="canvas-drag-ghost"
+          aria-hidden
+          className="pointer-events-none fixed z-50 w-32 -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-grid opacity-80 shadow-2xl"
+          style={{ left: ghost.x, top: ghost.y }}
+        >
+          {(() => {
+            const Card = KIND_RENDERERS[ghost.s.kind].Card;
+            return <Card summary={ghost.s} size="small" inView={false} />;
+          })()}
+        </div>
+      ) : null}
+
+      <motion.div
+        data-testid="canvas-toolbar"
+        role="toolbar"
+        aria-label="Canvas tools"
+        onPointerDown={(e) => e.stopPropagation()}
+        initial={false}
+        animate={{ left: toolbarLeft }}
+        transition={toolbarMove}
+        style={{ left: toolbarLeft }}
+        hidden={sheetOpen}
+        className="absolute bottom-4 z-30 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-full bg-gray-900 p-1.5 shadow-xl sm:bottom-6"
+      >
+        {/* The tools scroll inside the capsule; a fade marks the side with more (review design/1d WARN 13). */}
+        <div
+          ref={toolbarScroll.ref}
+          data-testid="canvas-toolbar-scroll"
+          data-fade-start={toolbarScroll.fade.start || undefined}
+          data-fade-end={toolbarScroll.fade.end || undefined}
+          style={fadeMask(toolbarScroll.fade)}
+          className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] sm:gap-1 [&::-webkit-scrollbar]:hidden"
+        >
+        <Tool name="tray" label={tray ? "Hide library" : "Show library"} pressed={tray} onClick={() => setTray((t) => !t)}>
+          <Library className="size-4" aria-hidden />
+        </Tool>
+        <Sep />
+        <Tool name="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.25)}>
+          <Minus className="size-4" aria-hidden />
+        </Tool>
+        <button
+          type="button"
+          data-testid="canvas-tool-zoom"
+          aria-label={`Zoom ${Math.round(vp.zoom * 100)}%, fit to content`}
+          onClick={fit}
+          className="h-11 min-w-14 shrink-0 rounded-full px-2 text-xs text-foreground tabular-nums hover:bg-gray-800 sm:h-9"
+        >
+          {Math.round(vp.zoom * 100)}%
+        </button>
+        <Tool name="zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)}>
+          <Plus className="size-4" aria-hidden />
+        </Tool>
+        <Tool name="fit" label="Fit to content" onClick={fit}>
+          <Maximize2 className="size-4" aria-hidden />
+        </Tool>
+        <Sep />
+        <NewFrameMenu onCreate={createFrame} bottom={newFrameMenuBottom} />
+        {INSERTS.map(([kind, label, Icon]) => (
+          <Tool
+            key={kind}
+            name={`add-${kind}`}
+            label={activeFrame ? `Add ${label}` : `Add ${label} (select a frame first)`}
+            disabled={!activeFrame || activeFrame.locked}
+            hidden={narrow && (!activeFrame || activeFrame.locked)}
+            onClick={() => insert(kind)}
+          >
+            <Icon className="size-4" aria-hidden />
+          </Tool>
+        ))}
+        {narrow && !one && !sel.length ? null : <Sep />}
+        <Tool
+          name="display"
+          label={one?.display === "sheet" ? "Show as card" : "Open as sheet"}
+          pressed={one?.display === "sheet"}
+          disabled={!one}
+          hidden={narrow && !one}
+          onClick={() => one && doc && run("Display", () => ops.setDisplay(doc, one.id, one.display === "sheet" ? "card" : "sheet", LOCAL))}
+        >
+          <Layers className="size-4" aria-hidden />
+        </Tool>
+        <Tool name="explode" label="Explode into parts" disabled={!canExplode} hidden={narrow && !canExplode} onClick={() => one && void explodeNode(one.id)}>
+          <Scissors className="size-4" aria-hidden />
+        </Tool>
+        <Tool name="detach" label="Detach part" disabled={!canDetach} hidden={narrow && !canDetach} onClick={() => one && doc && run("Detach", () => ops.detach(doc, one.id, LOCAL))}>
+          <Unlink className="size-4" aria-hidden />
+        </Tool>
+        <Tool
+          name="delete"
+          label="Delete selection"
+          disabled={!sel.length}
+          hidden={narrow && !sel.length}
+          onClick={() => {
+            if (!doc) return;
+            const open = sel.filter((id) => !isLockedNode(doc, id));
+            if (open.length) run("Delete", () => ops.deleteNodes(doc, open, LOCAL));
+            setSelected([]);
+            // A click that did not move focus leaves it on a node this delete removes, then on body; keep Cmd+Z working.
+            const a = document.activeElement;
+            if (!a || !hostRef.current?.contains(a) || a.closest("[data-testid^=canvas-node-]")) hostRef.current?.focus();
+          }}
+        >
+          <Trash2 className="size-4" aria-hidden />
+        </Tool>
+        </div>
+      </motion.div>
+
+      <motion.div
+        className="pointer-events-none absolute top-3 z-30 flex flex-col items-end gap-2"
+        initial={false}
+        animate={{ right: statusRight }}
+        transition={slide}
+        style={{ right: statusRight }}
+      >
+        <span
+          data-testid="canvas-status"
+          role="status"
+          aria-label={`Sync ${status}`}
+          // A ring and shadow lift the pill off a pinned panel under it (same gray-900 fill as the panels).
+          className="rounded-full bg-gray-900 px-3 py-1 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800"
+        >
+          {statusLabel(status, nodes.length, maker.frames.length)}
+        </span>
+        {error ? (
+          <span data-testid="canvas-error" role="alert" className="max-w-80 rounded-grid bg-gray-900 px-3 py-2 text-xs text-[rgb(var(--destructive))]">
+            {error}
+          </span>
+        ) : null}
+      </motion.div>
+    </div>
+  );
+}
+
+function cachedSummary(qc: ReturnType<typeof useQueryClient>, itemId: string): ItemSummary | undefined {
+  const item = qc.getQueryData<StashItem | null>(itemQueryKey(itemId));
+  return item ? summaryFromItem(item) : undefined;
+}
+
+/** A toolbar button: a 44px target on phones (audit #5), 36px from `sm`. It never shrinks; the bar scrolls instead. */
+function Tool(props: { name: string; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; hidden?: boolean; children: ReactNode }) {
+  if (props.hidden) return null;
+  return (
+    <button
+      type="button"
+      data-testid={`canvas-tool-${props.name}`}
+      aria-label={props.label}
+      title={props.label}
+      aria-pressed={props.pressed}
+      disabled={props.disabled}
+      onClick={props.onClick}
+      className="grid size-11 shrink-0 place-items-center rounded-full text-foreground hover:bg-gray-800 disabled:opacity-35 disabled:hover:bg-transparent aria-pressed:bg-gray-800 aria-pressed:text-white sm:size-9"
+    >
+      {props.children}
+    </button>
+  );
+}
+
+const INSERTS: [InsertKind, string, typeof Type][] = [
+  ["text", "text", Type],
+  ["rect", "rectangle", Square],
+  ["ellipse", "ellipse", Circle],
+  ["line", "line", Slash],
+  ["swatch", "swatch", Pipette],
+];
+
+const Sep = () => <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-gray-800" />;
+
+export type { CanvasItemNode };
