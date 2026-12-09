@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { fixtureScope } from "../../fixture-store";
 /** Clip and recipe routes against a temp store, with real ffmpeg renders of lavfi media. */
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ClipStateResponseSchema, ApplyRecipeResponseSchema, RenderStateResponseSchema, clipLayout, type ClipTimelineInput } from "@stash/schema";
@@ -11,7 +11,7 @@ import { ctx, fakeOverlayLaunch, hasFfmpeg, makeMedia, probe, req } from "./help
 const dir = tempStore("clip-routes");
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-const { buildUserItem, getStore, MakeStore } = await import("@stash/data");
+const { buildUserItem, getIdentityStore, getStore, MakeStore } = await import("@stash/data");
 const clip = await import("@/app/api/makes/[makeId]/clip/route");
 const render = await import("@/app/api/makes/[makeId]/clip/render/route");
 const recipe = await import("@/app/api/makes/[makeId]/recipe/route");
@@ -23,9 +23,10 @@ let adMakeId = "";
 const ids = { video: "", image: "", recipe: "" };
 
 beforeAll(() => {
-  const storeDir = process.env.STASH_STORE_MEDIA!;
-  const media = makeMedia(storeDir);
+  const storeDir = join(process.env.STASH_STORE_MEDIA!, "workspaces","personal");
   const store = getStore(fixtureScope());
+  const media = makeMedia(storeDir);
+  for(const [kind,path] of Object.entries(media)) getIdentityStore().db.prepare("INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)").run(store.scope.workspaceId,path,path,store.scope.userId,kind,statSync(join(storeDir,path)).size,new Date().toISOString(),"ready");
   ids.video = store.putItem(buildUserItem({ kind: "video", title: "Test bars", owned: true, payload: { media: { root: "store", path: media.video }, width: 320, height: 240, durationS: 3 } })).id;
   ids.image = store.putItem(buildUserItem({ kind: "image", title: "Blue card", payload: { media: { root: "store", path: media.image }, width: 400, height: 300 } })).id;
   ids.recipe = store.putItem(
@@ -143,7 +144,7 @@ describe.skipIf(!hasFfmpeg)("clip render route (real ffmpeg)", () => {
     const state = RenderStateResponseSchema.parse(await json(await render.GET(req("GET", "/x"), ctx(makeId))));
     expect(state.job).toMatchObject({ id: first.job!.id, status: "done", progress: 1, error: null });
     expect(state.output!.url).toMatch(new RegExp(`^/media/store/makes/${makeId}/clip/clip-r5-[0-9a-f]{12}\\.mp4$`));
-    const file = join(process.env.STASH_STORE_MEDIA!, state.output!.media.root === "store" ? state.output!.media.path : "");
+    const file = join(process.env.STASH_STORE_MEDIA!, "workspaces", "personal", state.output!.media.root === "store" ? state.output!.media.path : "");
     expect(existsSync(file)).toBe(true);
     const p = probe(file);
     const expected = clipLayout({ segments: [{ durationS: 2, transition: "cut" }, { durationS: 1.5, transition: "fade" }] as never }).totalS;

@@ -2,7 +2,7 @@
  * User store: boards, saves, user-made items and kit memberships in SQLite (node:sqlite, no native build).
  * Library data is never written here or anywhere else.
  */
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
@@ -17,10 +17,10 @@ import {
   type StoreScope,
   StoreScopeSchema,
 } from "@stash/schema";
-import { assertOutsideDataHome, defaultStorePath } from "./config";
+import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./config";
 import { IDENTITY_SCHEMA } from "./auth-schema";
 import { getLibrary } from "./library";
-import { WORKSPACE_SCHEMA, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
+import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 
 const TX_DEPTH = new WeakMap<DatabaseSync, number>();
 
@@ -65,27 +65,41 @@ export const CREDENTIALS_SCHEMA = WORKSPACE_SCHEMA;
 export interface IdentityStore { readonly db: DatabaseSync }
 
 /** Raw identity/database initialization only. Content repositories always use a scoped Store. */
+function requireMarkers(db: DatabaseSync): string {
+  const marker = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
+  if (!marker || ![TABLES_PHASE_VERSION, STORE_PHASE_VERSION].every(version =>
+    db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(version))) {
+    throw new Error("unmigrated stash.db; apply tables and store migration phases before starting");
+  }
+  return String(db.prepare("SELECT receipt_digest FROM schema_migrations WHERE version=?").get(STORE_PHASE_VERSION)!.receipt_digest);
+}
+
 export function openIdentityStore(path: string): IdentityStore {
-  if (path !== ":memory:") {
+  const memory = path === ":memory:";
+  let fresh = true, layoutDigest:string=crypto.randomUUID();
+  if (!memory) {
     assertOutsideDataHome(path, "user store");
+    if (existsSync(path) && statSync(path).size > 0) {
+      const reader = new DatabaseSync(path,{readOnly:true});
+      try {
+        fresh = !reader.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get();
+        if (!fresh) layoutDigest=requireMarkers(reader);
+      } finally { reader.close(); }
+    }
+    requireMediaLayout(fresh,layoutDigest);
     mkdirSync(dirname(path), { recursive: true });
   }
   const db = new DatabaseSync(path);
   try {
     db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
-    runInTransaction(db, () => {
-      const hasTables = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get();
-      if (hasTables) {
-        const hasMarker = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
-        if (!hasMarker || !db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(TABLES_PHASE_VERSION)) {
-          throw new Error("unmigrated stash.db; run tools/workspaces/migrate.mjs --apply before starting");
-        }
-      } else {
-        db.exec(IDENTITY_SCHEMA);
-        db.exec(WORKSPACE_SCHEMA);
-        db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(TABLES_PHASE_VERSION,new Date().toISOString(),"fresh","");
-      }
+    if (fresh) runInTransaction(db, () => {
+      db.exec(IDENTITY_SCHEMA);
+      db.exec(WORKSPACE_SCHEMA);
+      db.exec(MEDIA_SCHEMA);
+      for (const version of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION])
+        db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(version,new Date().toISOString(),version===STORE_PHASE_VERSION?layoutDigest:"fresh","");
     });
+    requireMarkers(db);
     for (const [table,actor] of Object.entries(TENANT_TABLES)) {
       const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
       if (!["workspace_id",actor].every(name=>columns.some(c=>c.name===name && c.notnull===1))) {
@@ -112,10 +126,8 @@ export class Store {
     this.#db = typeof pathOrDb === "string" ? openIdentityStore(pathOrDb).db : pathOrDb;
     this.onClose = onClose;
     try {
-      const marker = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
-      if (!marker || !this.#db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(TABLES_PHASE_VERSION)) {
-        throw new Error("unmigrated stash.db; run tools/workspaces/migrate.mjs --apply before starting");
-      }
+      const digest=requireMarkers(this.#db);
+      if (typeof pathOrDb !== "string" && this.#db.location() !== null) requireMediaLayout(false,digest);
       this.assertActive();
     } catch (error) {
       if (typeof pathOrDb === "string") this.#db.close();
@@ -152,6 +164,29 @@ export class Store {
       all: (...args: SQLInputValue[]) => { this.assertActive(); return statement.all(bindings,...args); },
       run: (...args: SQLInputValue[]) => this.transaction(() => statement.run(bindings,...args)),
     };
+  }
+
+  ownsWebRefSet(id:string):boolean {
+    return !!this.prepare("SELECT 1 FROM web_ref_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?").get(id);
+  }
+
+  /** Returns true when a new registry row was inserted. A foreign set is indistinguishable from missing. */
+  registerWebRefSet(id:string,createdAt:string):boolean {
+    return this.transaction(()=>{
+      const row=this.prepare("SELECT user_id FROM web_ref_sets WHERE workspace_id=:workspace AND id=?").get(id);
+      if(row) {
+        if(row.user_id!==this.scope.userId) throw new StoreAccessError(404);
+        return false;
+      }
+      this.prepare("INSERT INTO web_ref_sets VALUES (:workspace,:actor,?,?)").run(id,createdAt);
+      return true;
+    });
+  }
+  listWebRefSetIds():string[] {
+    return this.prepare("SELECT id FROM web_ref_sets WHERE workspace_id=:workspace AND user_id=:actor ORDER BY created_at DESC,id DESC").all().map(r=>String(r.id));
+  }
+  deleteWebRefSet(id:string):void {
+    this.prepare("DELETE FROM web_ref_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?").run(id);
   }
 
   /** Instance-wide hard spend cap. This aggregate is not a tenant listing or a job detail. */
@@ -304,11 +339,9 @@ export class Store {
   removeSaves(saveIds: string[]): number {
     return this.transaction(() => {
       if (strictWorkspace()) {
-        for (const id of saveIds) {
-          const row = this.prepare("SELECT created_by FROM saves WHERE workspace_id=:workspace AND id=?").get(id);
-          if (!row) throw new StoreAccessError(404);
-          if (row.created_by !== this.scope.userId) throw new StoreAccessError(403);
-        }
+        const rows = saveIds.map(id=>this.prepare("SELECT created_by FROM saves WHERE workspace_id=:workspace AND id=?").get(id));
+        if(rows.some(row=>row && row.created_by!==this.scope.userId)) throw new StoreAccessError(403);
+        if(rows.some(row=>!row)) throw new StoreAccessError(404);
       }
       const del = this.prepare("DELETE FROM saves WHERE workspace_id=:workspace AND id=?");
       let n = 0;

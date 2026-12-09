@@ -6,7 +6,6 @@ import type { StoreScope } from "@stash/schema";
  * a dead process left queued or running are failed once, the first time a render route runs.
  */
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
 import {
   activeRenderJob,
   createRenderJob,
@@ -16,7 +15,7 @@ import {
   finishRenderJob,
   getStore,
   makePath,
-  makesHome,
+  MakeStore,
   setRenderProgress,
 } from "@stash/data";
 import type { Make, RenderJob } from "@stash/schema";
@@ -46,25 +45,20 @@ const SCRATCH = /^(\.frames-[0-9a-f]{12}|\.shot-[0-9a-f]{12}-\d{1,3}\.png|\.rend
  * and this process runs no render, so every scratch file is a dead render's. Only names that match SCRATCH, only
  * inside `<makes home>/<make>/{clip,motion,animatic}/`; a link is removed as a link, never followed.
  */
-function removeDeadScratch(): void {
-  const home = makesHome();
-  let makes: string[];
-  try {
-    makes = readdirSync(home);
-  } catch {
-    return;
-  }
+function removeDeadScratch(scope:StoreScope): void {
+  const makes = new MakeStore(getStore(scope)).list().map(m=>m.id);
   for (const m of makes) {
     if (!/^m_[0-9a-f]{32}$/.test(m)) continue;
     for (const kind of ["clip", "motion", "animatic"]) {
-      const d = join(home, m, kind);
       let names: string[];
       try {
-        names = readdirSync(d);
+        names = readdirSync(makePath(m,kind,scope).abs);
       } catch {
         continue;
       }
-      for (const n of names) if (SCRATCH.test(n)) rmSync(join(d, n), { recursive: true, force: true });
+      for (const n of names) if (SCRATCH.test(n)) {
+        try {rmSync(makePath(m,kind+"/"+n,scope).abs,{recursive:true,force:true});} catch { /* refuse unknown or linked scratch */ }
+      }
     }
   }
 }
@@ -76,7 +70,7 @@ export function sweepStaleJobs(storeScope: StoreScope): void {
   if (g.running.size > 0) return;
   recoverOutstandingRenders(getIdentityStore());
   g.swept = true;
-  if (process.env.STASH_AUTH_MODE === "open" && !activeRenderJob(getStore(storeScope))) removeDeadScratch();
+  if (process.env.STASH_AUTH_MODE === "open" && !activeRenderJob(getStore(storeScope))) removeDeadScratch(storeScope);
 }
 
 /** Paths never reach the UI: replace any absolute path in an error with its file name. */
@@ -102,16 +96,16 @@ export function startRender(storeScope: StoreScope, make: Make): RenderJob {
   const fonts = new Map<string, OverlayFont>();
   for (const o of t.overlays) {
     if (o.fontItemId && !fonts.has(o.fontItemId)) {
-      const f = loadOverlayFont(o.fontItemId,id=>findItem(id,store));
+      const f = loadOverlayFont(o.fontItemId,id=>findItem(id,store),store);
       if (f) fonts.set(o.fontItemId, f);
     }
   }
 
   // Paths first: a refused path must not leave a queued job row behind (audit 2026-12-09).
   const tag = hex();
-  const dir = makePath(make.id, "clip");
-  const tmp = makePath(make.id, `clip/.render-${tag}.tmp.mp4`);
-  const final = makePath(make.id, `clip/clip-r${make.rev}-${tag}.mp4`);
+  const dir = makePath(make.id, "clip",storeScope);
+  const tmp = makePath(make.id, `clip/.render-${tag}.tmp.mp4`,storeScope);
+  const final = makePath(make.id, `clip/clip-r${make.rev}-${tag}.mp4`,storeScope);
   const job = createRenderJob(store, make.id);
   const abort = new AbortController();
   let last = 0;

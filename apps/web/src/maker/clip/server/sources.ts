@@ -4,7 +4,7 @@
  * traversal, no symlink escape, known types only). Remote refs are refused: nothing is fetched for a clip.
  */
 import { readFileSync } from "node:fs";
-import { dataHome, MediaPathError, resolveMediaPath, storeMediaHome } from "@stash/data";
+import { dataHome, MediaPathError, resolveMediaPath, resolveAuthorizedStoreMedia, type Store } from "@stash/data";
 import { mediaUrl, type ClipSource, type MediaRef, type StashItem } from "@stash/schema";
 import type { OverlayFont } from "@stash/maker/clip";
 
@@ -52,7 +52,7 @@ export interface ResolvedClipSource {
 }
 
 /** Resolve one segment source; a string is the reason it cannot be used. */
-export function resolveClipSource(itemId: string, part: string | null, lookup: (id: string) => StashItem | null): ResolvedClipSource | string {
+export function resolveClipSource(itemId: string, part: string | null, lookup: (id: string) => StashItem | null,store:Store): ResolvedClipSource | string {
   const item = lookup(itemId);
   if (!item) return "item not found";
   const media = clipMediaFor(item, part);
@@ -60,7 +60,7 @@ export function resolveClipSource(itemId: string, part: string | null, lookup: (
   if (media.ref.root === "remote") return "remote media cannot go in a clip; save the file to the library first";
   let resolved: { path: string; mime: string };
   try {
-    resolved = resolveMediaPath(media.ref.root === "library" ? dataHome() : storeMediaHome(), media.ref.path);
+    resolved = media.ref.root === "library" ? resolveMediaPath(dataHome(),media.ref.path) : resolveAuthorizedStoreMedia(store,media.ref.path);
   } catch (e) {
     return e instanceof MediaPathError && e.status === 415 ? "file type not supported" : "file not found";
   }
@@ -88,14 +88,14 @@ const FONT_FORMAT: Record<string, OverlayFont["format"]> = { woff2: "woff2", wof
 const FONT_MAX_BYTES = 8 * 1024 * 1024;
 
 /** The regular (non-italic first) file of a font-family item, read from local media. Null when it has none. */
-export function loadOverlayFont(itemId: string, lookup: (id: string) => StashItem | null): OverlayFont | null {
+export function loadOverlayFont(itemId: string, lookup: (id: string) => StashItem | null,store:Store): OverlayFont | null {
   const item = lookup(itemId);
   if (!item || item.kind !== "font-family") return null;
   const files = (item.payload as { files?: { media: MediaRef; style: string; format: string }[] }).files ?? [];
   const pick = files.find((f) => f.style === "normal" && f.media.root !== "remote") ?? files.find((f) => f.media.root !== "remote");
   if (!pick || pick.media.root === "remote") return null;
   try {
-    const r = resolveMediaPath(pick.media.root === "library" ? dataHome() : storeMediaHome(), pick.media.path);
+    const r = pick.media.root === "library" ? resolveMediaPath(dataHome(),pick.media.path) : resolveAuthorizedStoreMedia(store,pick.media.path);
     if (!r.mime.startsWith("font/") || r.size > FONT_MAX_BYTES) return null;
     const format = FONT_FORMAT[pick.format];
     return format ? { bytes: readFileSync(r.path), format } : null;

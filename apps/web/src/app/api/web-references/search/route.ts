@@ -1,3 +1,4 @@
+import { requestStoreScope } from "@/lib/auth/context";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 /**
  * POST /api/web-references/search: the stash MCP server's search_web_references. Only a live chat run may call it
@@ -23,7 +24,7 @@ async function handlePOST(req: Request) {
     const parsed = WEB_REFERENCE_TOOL_INPUTS.search_web_references.safeParse(await readJson(req, 4 * 1024));
     if (!parsed.success) return badInput(parsed.error.issues);
     takeRunSearch(runId);
-    const set = await searchWebReferences(parsed.data);
+    const set = await searchWebReferences(parsed.data,requestStoreScope(req));
     return Response.json(set, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     return webRefError(e);

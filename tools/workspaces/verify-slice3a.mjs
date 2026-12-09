@@ -85,8 +85,8 @@ try{
   for(const path of ["google/start","google/callback","memberships"]){
     status("action-shaped POST to GET auth "+path,await call("/api/auth/"+path,{cookie,method:"POST",headers:{...json,"next-action":"fixture"},body:"{}"}),405);
   }
-  status("fenced upload",await call("/api/w/personal/uploads",{cookie,method:"POST",headers:json,body:"{}"}),403);
-  status("fenced store media",await call("/w/personal/media/store/fixture",{cookie}),403);
+  status("invalid multipart upload",await call("/api/w/personal/uploads",{cookie,method:"POST",headers:json,body:"{}"}),400);
+  status("missing store media",await call("/w/personal/media/store/fixture",{cookie}),404);
   status("fenced canvas",await call("/w/personal/canvas/fixture",{cookie}),403);
   const item=await call("/api/w/personal/items",{cookie,method:"POST",headers:json,body:JSON.stringify({kind:"prompt",title:"Built modal fixture",payload:{text:"Synthetic fixture"}})});
   status("modal fixture create",item,201);

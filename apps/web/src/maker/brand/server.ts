@@ -79,7 +79,7 @@ function needType(make: Make, type: Make["makeType"]): void {
 }
 
 function writeOutput(makes: MakeStore, makeId: string, rel: string, kind: "design-md" | "tokens-css", text: string) {
-  const { abs, mediaPath } = makePath(makeId, rel);
+  const { abs, mediaPath } = makePath(makeId, rel,makes.store.scope);
   mkdirSync(dirname(abs), { recursive: true });
   const bytes = Buffer.byteLength(text, "utf8");
   writeFileSync(abs, text, "utf8");

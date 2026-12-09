@@ -45,7 +45,7 @@ export function resolveSources(storeScope: StoreScope,t: ClipTimeline | null): R
   for (const s of t?.segments ?? []) {
     const part = s.part ?? null;
     const key = clipSourceKey(s);
-    if (!seen.has(key)) seen.set(key, resolveClipSource(s.itemId, part, id=>findItem(id,getStore(storeScope))));
+    if (!seen.has(key)) seen.set(key, resolveClipSource(s.itemId, part, id=>findItem(id,getStore(storeScope)),getStore(storeScope)));
     const r = seen.get(key)!;
     if (typeof r === "string") {
       if (!out.problems.some((p) => p.itemId === s.itemId && p.part === part)) out.problems.push({ itemId: s.itemId, part, reason: r });

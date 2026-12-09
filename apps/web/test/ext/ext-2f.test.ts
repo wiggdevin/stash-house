@@ -70,7 +70,7 @@ function tracked(m: Record<string, unknown>) {
   return { state, stream, ct };
 }
 const fresh = () => createCredential(getStore(fixtureScope()), { kind: "extension", name: "2f", browser: "chrome", scopes: ALL_SCOPES });
-const uploads = () => (existsSync(join(dir, "store", "uploads")) ? readdirSync(join(dir, "store", "uploads")).length : 0);
+const uploads = () => (existsSync(join(dir, "store", "workspaces", "personal", "uploads")) ? readdirSync(join(dir, "store", "workspaces", "personal", "uploads")).length : 0);
 const items = () => getStore(fixtureScope()).listItems().length;
 
 afterEach(() => vi.restoreAllMocks());

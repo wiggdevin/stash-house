@@ -90,7 +90,7 @@ export async function exportMake(storeScope: StoreScope, make: Make, input: Expo
   );
   if (result.bytes.byteLength === 0) throw new ExportLimitError("the export produced no bytes");
   const stamp = (deps.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
-  const { abs, mediaPath } = makePath(make.id, `export-${stamp}-${scale}x.${input.format}`);
+  const { abs, mediaPath } = makePath(make.id, `export-${stamp}-${scale}x.${input.format}`,storeScope);
   mkdirSync(dirname(abs), { recursive: true });
   deps.journal?.touch(abs);
   writeFileSync(abs, result.bytes);

@@ -1,3 +1,4 @@
+import { requestStoreScope } from "@/lib/auth/context";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 /**
  * GET /api/web-references/:setId/:index/thumb: the 440 px screenshot of one result, fetched from the Awwwards image
@@ -16,7 +17,7 @@ async function handleGET(req: Request, ctx: Ctx) {
   try {
     const p = await ctx.params;
     const { setId, index } = resultParams(safeDecode(p.setId), safeDecode(p.index));
-    const img = await webRefThumb(setId, index);
+    const img = await webRefThumb(setId, index,requestStoreScope(req));
     return new Response(Buffer.from(img.bytes), {
       headers: { "content-type": img.mime, "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'" },
     });

@@ -1,6 +1,6 @@
 import type { StoreScope } from "@stash/schema";
 /** Orphan upload cleanup for POST /api/uploads (REVIEW.md #29). */
-import { getIdentityStore, sweepOrphanUploads, allUploadPathsForMaintenance } from "@stash/data";
+import { getIdentityStore, sweepWorkspaceUploads } from "@stash/data";
 
 /** At most one orphan sweep per hour per process (REVIEW.md #29). */
 const SWEEP_EVERY_MS = 60 * 60 * 1000;
@@ -13,7 +13,7 @@ export function sweepUploadsSometimes(_storeScope: StoreScope, now = Date.now())
   if (g[SWEPT] !== undefined && now - g[SWEPT] < SWEEP_EVERY_MS) return;
   g[SWEPT] = now;
   try {
-    sweepOrphanUploads(allUploadPathsForMaintenance(getIdentityStore()), undefined, now);
+    sweepWorkspaceUploads(getIdentityStore(), now);
   } catch (e) {
     console.warn("upload sweep failed:", e instanceof Error ? e.message : e);
   }

@@ -16,20 +16,21 @@ it("keeps aged uploads referenced by either workspace, but removes an actual orp
   identity.db.prepare("INSERT INTO workspaces VALUES ('other','Other',0)").run();
   identity.db.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES ('other',?,'owner',0,0)").run(a.userId);
   const b={workspaceId:"other",userId:a.userId};
-  const abs=join(dir,"store","uploads");mkdirSync(abs,{recursive:true});
+  const paths=[a,b,a].map(scope=>join(dir,"store","workspaces",scope.workspaceId,"uploads"));
+  for(const abs of paths) mkdirSync(abs,{recursive:true});
   const names=["a","b","c"].map(c=>`u_${c.repeat(32)}.png`);
   const old=new Date(Date.now()-48*60*60*1000);
   const sweepKey=Symbol.for("stash.uploads.lastSweep"), g=globalThis as Record<symbol,unknown>;
   delete g[sweepKey];
   try {
-    for(const name of names){ const path=join(abs,name);writeFileSync(path,"synthetic upload");utimesSync(path,old,old); }
+    for(const [i,name] of names.entries()){ const path=join(paths[i]!,name);writeFileSync(path,"synthetic upload");utimesSync(path,old,old); identity.db.prepare("INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)").run(i===1?b.workspaceId:a.workspaceId,name,"uploads/"+name,a.userId,"image",16,old.toISOString(),"ready"); }
     [a,b].forEach((scope,i)=>{
       const media={root:"store" as const,path:`uploads/${names[i]!}`};
       getStore(scope).putItem({...FIXTURES.image,id:`u_${String(i+1).repeat(32)}`,cover:{media,width:1,height:1},payload:{media,width:1,height:1}} as never);
     });
     sweepUploadsSometimes(a);
-    expect(existsSync(join(abs,names[0]!))).toBe(true);
-    expect(existsSync(join(abs,names[1]!))).toBe(true);
-    expect(existsSync(join(abs,names[2]!))).toBe(false);
+    expect(existsSync(join(paths[0]!,names[0]!))).toBe(true);
+    expect(existsSync(join(paths[1]!,names[1]!))).toBe(true);
+    expect(existsSync(join(paths[2]!,names[2]!))).toBe(false);
   } finally { delete g[sweepKey];getStore(a).close();vi.unstubAllEnvs();rmSync(dir,{recursive:true,force:true}); }
 });

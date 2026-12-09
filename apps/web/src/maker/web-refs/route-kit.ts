@@ -6,7 +6,8 @@ import { WebRefError } from "./service";
 /** Path params of a result route, or a 404 error. */
 export function resultParams(setId: string, index: string): { setId: string; index: number } {
   const i = /^\d{1,2}$/.test(index) ? Number(index) : NaN;
-  if (!WEB_REF_SET_ID.test(setId) || !(i >= 0 && i < WEB_REF_MAX)) throw new WebRefError(404, "no such result");
+  if (!WEB_REF_SET_ID.test(setId)) throw new WebRefError(404, "unknown result set");
+  if (!(i >= 0 && i < WEB_REF_MAX)) throw new WebRefError(404, "no such result");
   return { setId, index: i };
 }
 

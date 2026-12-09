@@ -146,7 +146,7 @@ export function saveFromExtension(storeScope: StoreScope, cred: Credential, meta
   // From here a failure gives the bytes back and removes the file this call wrote (no orphan upload, no lost quota).
   let written: string | null = null;
   try {
-    const saved = saveUpload(file);
+    const saved = saveUpload(file, store);
     written = saved.path;
     const media = { root: "store" as const, path: saved.path };
     const size = { width: meta.width ?? null, height: meta.height ?? null };
@@ -156,7 +156,7 @@ export function saveFromExtension(storeScope: StoreScope, cred: Credential, meta
         : buildUserItem({ kind: "video", title, payload: { media, ...size } }, { now: iso, origin });
     return { item, saves: write(item), already: false };
   } catch (e) {
-    if (written) deleteUploads([written]);
+    if (written) deleteUploads([written], store);
     releaseCredentialBytes(store, cred.id, file.byteLength, new Date(now));
     if (e instanceof UploadError) throw new ExtSaveError(e.status, e.message);
     throw e;

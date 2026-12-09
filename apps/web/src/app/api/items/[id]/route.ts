@@ -1,6 +1,5 @@
 import { readAuthConfig } from "@/lib/auth/config";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
-import type { StoreScope } from "@stash/schema";
 import { getStore as scopedStore } from "@stash/data";
 import { requestStoreScope } from "@/lib/auth/context";
 /**
@@ -13,7 +12,7 @@ import { errorResponse } from "@/agent-server/errors";
 import { findItem } from "@/library/server/catalog";
 import { checkSiteRunItems } from "@/maker/site/route-kit";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
-import { containsStoreMedia, badInput, notFound, readJson, safeDecode, rejectForeignCaller, guarded } from "@/library/server/http";
+import { badInput, notFound, readJson, safeDecode, rejectForeignCaller, guarded } from "@/library/server/http";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -59,14 +58,13 @@ async function handlePATCH(req: Request, ctx: Ctx) {
     const kindProblem = uploadKindProblem(next.kind, next.payload);
     if (kindProblem) return badInput(kindProblem);
   }
-  if (readAuthConfig().mode === "google" && containsStoreMedia(next)) return Response.json({error:"forbidden"},{status:403});
   const before = new Set(uploadPathsOf(existing));
-  const missing = uploadPathsOf(next).filter((p) => !before.has(p) && !uploadExists(p));
-  if (missing.length) return badInput(`unknown upload: ${missing.join(", ")}`);
+  const missing = uploadPathsOf(next).filter((p) => !before.has(p) && !uploadExists(p,store));
+  if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
   store.putItem(next);
   // Files the item no longer points at are removed, unless another user item still uses them.
   const kept = new Set(uploadPathsOf(next));
-  if (readAuthConfig().mode === "open") cleanUploads(unshared(requestStoreScope(req), [...before].filter((p) => !kept.has(p)), id));
+  cleanUploads(store, [...before].filter((p)=>!kept.has(p)));
   return Response.json({ item: next });
 }
 
@@ -79,24 +77,17 @@ async function handleDELETE(req: Request, ctx: Ctx) {
   if (!existing) return getLibrary().summary(id) ? readOnly() : notFound();
   const res = store.deleteItem(id);
   if (!res) return notFound();
-  if (readAuthConfig().mode === "open") cleanUploads(unshared(requestStoreScope(req), uploadPathsOf(existing), id));
+  cleanUploads(store, uploadPathsOf(existing));
   return Response.json({ deleted: id, removedSaves: res.removedSaves });
 }
 
 /** File cleanup runs after the DB commit, so a failure here must not turn a done change into a 500. */
-function cleanUploads(paths: string[]): void {
+function cleanUploads(store: ReturnType<typeof getStore>, paths: string[]): void {
   try {
-    deleteUploads(paths);
+    deleteUploads(paths,store);
   } catch (e) {
     console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e);
   }
-}
-
-/** Upload paths not used by any other user item. */
-function unshared(storeScope: StoreScope, paths: string[], selfId: string): string[] {
-  if (paths.length === 0) return [];
-  const used = new Set(getStore(storeScope).listItems().filter((i) => i.id !== selfId).flatMap(uploadPathsOf));
-  return paths.filter((p) => !used.has(p));
 }
 
 const GET = guarded(handleGET);

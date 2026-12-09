@@ -1,7 +1,7 @@
 /** HTTP surface inventory. HEAD inherits GET. OPTIONS inherits GET/first policy unless the route is fenced.
  * The wrapper enforces the policy in each handler; the proxy routes and denies disabled surfaces.
  */
-export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "fenced-3b" | "fenced-4" | "fenced-5" | "fenced-6";
+export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "fenced-4" | "fenced-5" | "fenced-6";
 export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>> = {
   "/api/agent/chat": {POST: "fenced-4"},
   "/api/agent/connect/companion": {POST: "fenced-5"},
@@ -73,11 +73,11 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/api/saves/[id]": {GET: "shared", PATCH: "shared"},
   "/api/saves": {GET: "shared", POST: "shared", DELETE: "own"},
   "/api/searches/recent": {GET: "self", POST: "self", DELETE: "self"},
-  "/api/uploads": {POST: "fenced-3b"},
-  "/api/web-references/[setId]/[index]/save": {POST: "fenced-3b"},
-  "/api/web-references/[setId]/[index]/thumb": {GET: "fenced-3b"},
-  "/api/web-references/[setId]": {GET: "fenced-3b"},
-  "/api/web-references/search": {POST: "fenced-3b"},
+  "/api/uploads": {POST: "shared"},
+  "/api/web-references/[setId]/[index]/save": {POST: "operator"},
+  "/api/web-references/[setId]/[index]/thumb": {GET: "operator"},
+  "/api/web-references/[setId]": {GET: "self"},
+  "/api/web-references/search": {POST: "fenced-4"},
   "/auth/accept": {GET: "auth"},
   "/auth/account": {GET: "auth"},
   "/auth/sign-in": {GET: "auth"},
@@ -87,7 +87,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/export/storyboard/[canvasId]/[makeId]": {GET: "fenced-6"},
   "/makes/site/[makeId]/[rev]/[[...path]]": {GET: "fenced-6", HEAD: "fenced-6"},
   "/media/library/[...path]": {GET: "shared", HEAD: "shared"},
-  "/media/store/[...path]": {GET: "fenced-3b", HEAD: "fenced-3b"},
+  "/media/store/[...path]": {GET: "shared", HEAD: "shared"},
   "/api/auth/memberships/remove": {POST: "auth"},
   "/api/canvases": {POST: "shared", GET: "shared"},
 };

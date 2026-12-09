@@ -5,7 +5,7 @@ import { getStore as scopedStore } from "@stash/data";
  * library media (the read-only data home) and store media resolve, through resolveMediaPath (no traversal, no
  * symlink escape). Remote refs are refused: nothing is fetched on a source's behalf.
  */
-import { dataHome, MediaPathError, resolveMediaPath, storeMediaHome } from "@stash/data";
+import { dataHome, MediaPathError, resolveMediaPath, resolveAuthorizedStoreMedia, type Store } from "@stash/data";
 import type { GenSource, MediaRef, Rights, StashItem } from "@stash/schema";
 import { findItem } from "@/library/server/catalog";
 import { AgentHttpError } from "./errors";
@@ -44,18 +44,18 @@ export function resolveSource(storeScope: StoreScope, src: GenSource): ResolvedS
   const part = src.part ?? null;
   const item = findItem(src.itemId, scopedStore(storeScope));
   if (!item) throw new AgentHttpError(404, `source ${src.itemId} not found`, "source_not_found");
-  return resolveItemImage(item, part);
+  return resolveItemImage(item, part,scopedStore(storeScope));
 }
 
 /** The local image file behind an item (or part). view_items and generation share it, so one rule decides both. */
-export function resolveItemImage(item: StashItem, part: string | null): ResolvedSource {
+export function resolveItemImage(item: StashItem, part: string | null,store:Store): ResolvedSource {
   const src = { itemId: item.id };
   const ref = refFor(item, part);
   if (!ref) throw new AgentHttpError(422, `source ${src.itemId}${part ? ` part ${part}` : ""} has no image`, "source_not_image");
   if (ref.root === "remote") throw new AgentHttpError(422, `source ${src.itemId} is remote media; only library or store files can be sent`, "source_not_image");
   let resolved: { path: string; mime: string };
   try {
-    resolved = resolveMediaPath(ref.root === "library" ? dataHome() : storeMediaHome(), ref.path);
+    resolved = ref.root === "library" ? resolveMediaPath(dataHome(),ref.path) : resolveAuthorizedStoreMedia(store,ref.path);
   } catch (e) {
     if (e instanceof MediaPathError && e.status === 415) throw new AgentHttpError(422, `source ${src.itemId} is not an image`, "source_not_image");
     throw new AgentHttpError(404, `source ${src.itemId} file not found`, "source_not_found");

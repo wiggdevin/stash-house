@@ -5,7 +5,6 @@ import type { StoreScope } from "@stash/schema";
  * clamped by the parsers, stored as plain fields and never followed as an instruction.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { buildUserItem, deleteUploads, getStore, saveUpload } from "@stash/data";
 import { CreateItemInputSchema, HttpUrlSchema, WEB_REF_MAX, type Rights, type StashItem, type WEB_REFERENCE_TOOL_INPUTS, type WebRefCoverage, type WebRefSet } from "@stash/schema";
 import type { z } from "zod";
@@ -13,7 +12,7 @@ import { AwwwardsClient, BASE_URL, BlockedError, parseDetail, parseListing, type
 import { fetchScreenshot, ImageFetchError } from "./fetch-image";
 import { canonicalTags, inspoWords, searchInspo } from "./inspo";
 import { cardMatches, planSearch, rankCards } from "./query";
-import { newSetId, pruneSets, publicSet, readSet, thumbDirOf, withSetLock, writeSet, type StoredResult, type StoredSet } from "./sets";
+import { newSetId, pruneSets, publicSet, readSet, thumbDirOf, thumbFileOf, withSetLock, writeSet, type StoredResult, type StoredSet } from "./sets";
 
 /** What search_web_references takes (the tool schema; the route has already parsed it). */
 export type SearchInput = z.infer<(typeof WEB_REFERENCE_TOOL_INPUTS)["search_web_references"]>;
@@ -54,11 +53,11 @@ function upstream(e: unknown, what: string): WebRefError {
   return new WebRefError(502, `Awwwards could not be read for the ${what}`);
 }
 
-export function searchWebReferences(input: SearchInput, deps: WebRefDeps = {}): Promise<WebRefSet> {
-  return (input.source ?? SOURCE) === "inspo" ? Promise.resolve(searchInspoSet(input, deps)) : searchAwwwardsSet(input, deps);
+export function searchWebReferences(input: SearchInput, scope:StoreScope, deps: WebRefDeps = {}): Promise<WebRefSet> {
+  return (input.source ?? SOURCE) === "inspo" ? Promise.resolve(searchInspoSet(input, scope, deps)) : searchAwwwardsSet(input, scope, deps);
 }
 
-function finishSet(input: SearchInput, deps: WebRefDeps, source: StoredSet["source"], used: string, coverage: WebRefCoverage, results: StoredResult[]): WebRefSet {
+function finishSet(input: SearchInput, scope:StoreScope, deps: WebRefDeps, source: StoredSet["source"], used: string, coverage: WebRefCoverage, results: StoredResult[]): WebRefSet {
   const set: StoredSet = {
     id: newSetId(),
     source,
@@ -68,21 +67,22 @@ function finishSet(input: SearchInput, deps: WebRefDeps, source: StoredSet["sour
     coverage,
     results: results.map((r, index) => ({ ...r, index })),
   };
-  writeSet(set);
-  pruneSets();
+  writeSet(set,scope);
+  pruneSets(scope);
   return publicSet(set);
 }
 
 const limitOf = (input: SearchInput) => Math.min(Math.max(1, input.limit ?? DEFAULT_LIMIT), WEB_REF_MAX);
 
 /** The local catalogue: no page client, no fetch, no key. Awwwards-only fields are not applied (coverage says so). */
-function searchInspoSet(input: SearchInput, deps: WebRefDeps): WebRefSet {
+function searchInspoSet(input: SearchInput, scope:StoreScope, deps: WebRefDeps): WebRefSet {
   const answer = searchInspo(
     { words: inspoWords(input.q), kind: input.kind, tags: canonicalTags(input.tags), technology: input.technology ? canonicalTags([input.technology])[0] : undefined, color: input.color, award: input.award },
     limitOf(input),
   );
   return finishSet(
     input,
+    scope,
     deps,
     "inspo",
     answer.used,
@@ -91,7 +91,7 @@ function searchInspoSet(input: SearchInput, deps: WebRefDeps): WebRefSet {
   );
 }
 
-async function searchAwwwardsSet(input: SearchInput, deps: WebRefDeps): Promise<WebRefSet> {
+async function searchAwwwardsSet(input: SearchInput, scope:StoreScope, deps: WebRefDeps): Promise<WebRefSet> {
   const plan = planSearch(input.q, { award: input.award, tags: input.tags, color: input.color, technology: input.technology });
   // Awwwards has no components: a request for them is answered with sites and says so through the coverage.
   const unchecked = input.kind === "component" ? [...plan.unchecked, "kind component"] : plan.unchecked;
@@ -109,6 +109,7 @@ async function searchAwwwardsSet(input: SearchInput, deps: WebRefDeps): Promise<
   const coverage: WebRefCoverage = picked.length === 0 ? "none" : unchecked.length ? "approximate" : "exact";
   return finishSet(
     input,
+    scope,
     deps,
     "awwwards",
     unchecked.length ? `${plan.used} · not applied: ${unchecked.join(", ")}` : plan.used,
@@ -130,13 +131,13 @@ async function searchAwwwardsSet(input: SearchInput, deps: WebRefDeps): Promise<
   );
 }
 
-export function getWebRefSet(id: string): WebRefSet | null {
-  const set = readSet(id);
+export function getWebRefSet(id: string,scope:StoreScope): WebRefSet | null {
+  const set = readSet(id,scope);
   return set ? publicSet(set) : null;
 }
 
-function resultOf(setId: string, index: number): { set: StoredSet; result: StoredResult } {
-  const set = readSet(setId);
+function resultOf(setId: string, index: number,scope:StoreScope): { set: StoredSet; result: StoredResult } {
+  const set = readSet(setId,scope);
   if (!set) throw new WebRefError(404, "unknown result set");
   const result = set.results[index];
   if (!result) throw new WebRefError(404, "no such result in this set");
@@ -146,16 +147,16 @@ function resultOf(setId: string, index: number): { set: StoredSet; result: Store
 const MIME_OF = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" } as const;
 
 /** The small (440 px) screenshot of one result, fetched once and cached beside the set. */
-export async function webRefThumb(setId: string, index: number, deps: WebRefDeps = {}): Promise<{ bytes: Uint8Array; mime: string }> {
-  const { result } = resultOf(setId, index);
+export async function webRefThumb(setId: string, index: number, scope:StoreScope, deps: WebRefDeps = {}): Promise<{ bytes: Uint8Array; mime: string }> {
+  const { result } = resultOf(setId, index,scope);
   // Local catalogue results have no screenshot, and nothing here goes to a network for them.
   if (!result.thumbnailPath) throw new WebRefError(404, "this reference has no screenshot");
   const thumbPath = result.thumbnailPath;
-  const dir = thumbDirOf(setId);
+  const dir = thumbDirOf(scope,setId);
   const cached = existsSync(dir) ? readdirSync(dir).find((f) => f.startsWith(`${index}.`)) : undefined;
   if (cached) {
     const ext = cached.slice(cached.indexOf(".") + 1) as keyof typeof MIME_OF;
-    if (ext in MIME_OF) return { bytes: new Uint8Array(readFileSync(join(/*turbopackIgnore: true*/ dir, cached))), mime: MIME_OF[ext] };
+    if (ext in MIME_OF) return { bytes: new Uint8Array(readFileSync(thumbFileOf(scope,setId,cached))), mime: MIME_OF[ext] };
   }
   let img;
   try {
@@ -163,8 +164,9 @@ export async function webRefThumb(setId: string, index: number, deps: WebRefDeps
   } catch (e) {
     throw upstream(e, "screenshot");
   }
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(/*turbopackIgnore: true*/ dir, `${index}.${img.ext}`), img.bytes);
+  const path=thumbFileOf(scope,setId,`${index}.${img.ext}`);
+  mkdirSync(thumbDirOf(scope,setId), { recursive: true });
+  writeFileSync(path, img.bytes);
   return { bytes: img.bytes, mime: img.mime };
 }
 
@@ -189,13 +191,13 @@ const httpUrl = (u: string | null | undefined) => (u && HttpUrlSchema.safeParse(
  * screenshot as the cover, reference-only rights. Idempotent: a result saved before answers with that item.
  */
 export function saveWebReference(storeScope: StoreScope, setId: string, index: number, deps: WebRefDeps = {}): Promise<{ item: StashItem; already: boolean }> {
-  const first = resultOf(setId, index);
+  const first = resultOf(setId, index,storeScope);
   // Saving a local-catalogue pick is a later slice (cross-source save): it has no detail page or screenshot to read.
   if (first.set.source !== "awwwards" || !first.result.detailPath || !first.result.thumbnailPath) {
     throw new WebRefError(409, "this reference comes from the local catalogue; open its site instead, saving it is not available yet");
   }
-  return withSetLock(setId, async () => {
-    const { set, result: row } = resultOf(setId, index);
+  return withSetLock(storeScope,setId, async () => {
+    const { set, result: row } = resultOf(setId, index,storeScope);
     const result = { ...row, detailPath: row.detailPath!, thumbnailPath: row.thumbnailPath! };
     const store = getStore(storeScope);
     const existing = result.savedItemId ? store.getItem(result.savedItemId) : null;
@@ -216,7 +218,9 @@ export function saveWebReference(storeScope: StoreScope, setId: string, index: n
       throw upstream(e, "screenshot");
     }
 
-    const saved = saveUpload(img.bytes);
+    // Recheck ownership after network awaits, before any private write.
+    resultOf(setId,index,storeScope);
+    const saved = saveUpload(img.bytes, store);
     let stored: StashItem;
     try {
       const now = (deps.now?.() ?? new Date()).toISOString();
@@ -256,11 +260,11 @@ export function saveWebReference(storeScope: StoreScope, setId: string, index: n
       store.putItem(item);
       stored = item;
     } catch (e) {
-      deleteUploads([saved.path]);
+      deleteUploads([saved.path], store);
       throw e;
     }
     const results = set.results.map((r) => (r.index === index ? { ...r, savedItemId: stored.id } : r));
-    writeSet({ ...set, results });
+    writeSet({ ...set, results },storeScope);
     return { item: stored, already: false };
   });
 }

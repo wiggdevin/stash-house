@@ -3,11 +3,11 @@
  * A set keeps the thumbnail and detail paths the server parsed and checked, so a save names only { setId, index }
  * and never a URL. Store media is gitignored. The newest SET_KEEP sets stay; older ones are removed on write.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { z } from "zod";
-import { storeMediaHome } from "@stash/data";
-import { WEB_REF_SET_ID, WebRefResultSchema, WebRefSetSchema, type WebRefSet } from "@stash/schema";
+import { getStore, StoreAccessError, workspaceMediaPath } from "@stash/data";
+import { WEB_REF_SET_ID, WebRefResultSchema, WebRefSetSchema, type WebRefSet, type StoreScope } from "@stash/schema";
 import { DETAIL_PATH, THUMB_PATH } from "./awwwards";
 
 export const SET_KEEP = 100;
@@ -23,39 +23,57 @@ export type StoredResult = z.infer<typeof StoredResultSchema>;
 export type AwwwardsStoredResult = StoredResult & { thumbnailPath: string; detailPath: string };
 export type StoredSet = z.infer<typeof StoredSetSchema>;
 
-export function webRefsHome(): string {
-  return join(/*turbopackIgnore: true*/ storeMediaHome(), "web-refs");
-}
-
 export function newSetId(): string {
   return `wr_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
 }
 
-const fileOf = (id: string) => {
+function fileOf(scope:StoreScope,id:string,suffix=".json"):string {
   if (!WEB_REF_SET_ID.test(id)) throw new Error("bad set id");
-  return join(webRefsHome(), `${id}.json`);
-};
-
-export function thumbDirOf(id: string): string {
-  if (!WEB_REF_SET_ID.test(id)) throw new Error("bad set id");
-  return join(webRefsHome(), id);
+  return workspaceMediaPath(scope,`web-refs/${id}${suffix}`);
+}
+function ownsSet(scope:StoreScope,id:string):boolean {
+  return getStore(scope).ownsWebRefSet(id);
 }
 
-export function readSet(id: string): StoredSet | null {
-  if (!WEB_REF_SET_ID.test(id)) return null;
-  const file = fileOf(id);
-  if (!existsSync(file)) return null;
-  const parsed = StoredSetSchema.safeParse(JSON.parse(readFileSync(file, "utf8")));
-  return parsed.success ? parsed.data : null;
+export function thumbDirOf(scope:StoreScope,id:string):string {
+  if(!ownsSet(scope,id)) throw new StoreAccessError(404);
+  return fileOf(scope,id,"");
+}
+export function thumbFileOf(scope:StoreScope,id:string,name:string):string {
+  if(!ownsSet(scope,id) || !/^\d{1,2}\.(jpg|png|webp)$/.test(name)) throw new StoreAccessError(404);
+  return fileOf(scope,id,"/"+name);
 }
 
-export function writeSet(set: StoredSet): void {
-  const valid = StoredSetSchema.parse(set);
-  mkdirSync(webRefsHome(), { recursive: true });
-  const file = fileOf(valid.id);
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(valid, null, 2));
-  renameSync(tmp, file);
+export function readSet(id:string,scope:StoreScope):StoredSet|null {
+  if(!WEB_REF_SET_ID.test(id) || !ownsSet(scope,id)) return null;
+  try {
+    const file=fileOf(scope,id);
+    if(!existsSync(file)) return null;
+    const parsed=StoredSetSchema.safeParse(JSON.parse(readFileSync(file,"utf8")));
+    return parsed.success && parsed.data.id===id ? parsed.data : null;
+  } catch { return null; }
+}
+
+export function writeSet(set:StoredSet,scope:StoreScope):void {
+  const valid=StoredSetSchema.parse(set);
+  const store=getStore(scope);
+  let created=false, published=false, file:string|undefined,tmp:string|undefined;
+  try {
+    store.transaction(()=>{
+      created=store.registerWebRefSet(valid.id,valid.createdAt);
+      file=fileOf(scope,valid.id);
+      tmp=fileOf(scope,valid.id,`.json.${crypto.randomUUID()}.tmp`);
+      if(created && existsSync(file)) throw new Error("unregistered result set file");
+      mkdirSync(dirname(file),{recursive:true});
+      writeFileSync(tmp,JSON.stringify(valid,null,2),{flag:"wx"});
+      renameSync(tmp,file);
+      published=true;
+    });
+  } catch(error) {
+    if(tmp) rmSync(tmp,{force:true});
+    if(created && published && file) rmSync(file,{force:true});
+    throw error;
+  }
 }
 
 /** What the browser and the agent see: no internal paths. */
@@ -64,23 +82,24 @@ export function publicSet(set: StoredSet): WebRefSet {
 }
 
 /** Remove all but the newest `keep` sets (and their thumbnails). */
-export function pruneSets(keep = SET_KEEP): number {
-  const home = webRefsHome();
-  if (!existsSync(home)) return 0;
-  const sets = readdirSync(home)
-    .filter((f) => /^wr_[0-9a-f]{16}\.json$/.test(f))
-    .map((f) => ({ id: f.slice(0, -5), t: statSync(join(home, f)).mtimeMs }))
-    .sort((a, b) => b.t - a.t);
-  for (const s of sets.slice(keep)) {
-    rmSync(join(home, `${s.id}.json`), { force: true });
-    rmSync(join(home, s.id), { recursive: true, force: true });
-  }
-  return Math.max(0, sets.length - keep);
+export function pruneSets(scope:StoreScope,keep=SET_KEEP):number {
+  const store=getStore(scope);
+  return store.transaction(()=>{
+    const sets=store.listWebRefSetIds();
+    for(const id of sets.slice(keep)) {
+      const file=fileOf(scope,id),dir=fileOf(scope,id,"");
+      rmSync(file,{force:true});
+      rmSync(dir,{recursive:true,force:true});
+      store.deleteWebRefSet(id);
+    }
+    return Math.max(0,sets.length-keep);
+  });
 }
 
 /** One save at a time per set, so two clicks cannot make two items for one result. */
 const locks = new Map<string, Promise<unknown>>();
-export function withSetLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+export function withSetLock<T>(scope:StoreScope,id: string, fn: () => Promise<T>): Promise<T> {
+  id=JSON.stringify([scope.workspaceId,scope.userId,id]);
   const prev = locks.get(id) ?? Promise.resolve();
   const next = prev.then(fn, fn);
   const tail = next.catch(() => {});

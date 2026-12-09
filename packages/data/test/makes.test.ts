@@ -93,8 +93,8 @@ describe("makePath", () => {
     process.env.STASH_STORE_MEDIA = store;
     const id = `m_${"b".repeat(32)}`;
     const outside = tmp();
-    mkdirSync(join(store, "makes"), { recursive: true });
-    symlinkSync(outside, join(store, "makes", id));
-    expect(() => makePath(id, "r1/index.html")).toThrow(/through a link/);
+    mkdirSync(join(store, "workspaces", "personal", "makes"), { recursive: true });
+    symlinkSync(outside, join(store, "workspaces", "personal", "makes", id));
+    expect(() => makePath(id, "r1/index.html")).toThrow(/symlink/);
   });
 });

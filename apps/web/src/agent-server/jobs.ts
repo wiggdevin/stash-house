@@ -311,7 +311,7 @@ async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest,
 
     let saved: ReturnType<typeof saveUpload>;
     try {
-      saved = saveUpload(result.bytes);
+      saved = saveUpload(result.bytes, getStore(storeScope));
     } catch (e) {
       throw new ProviderError("bad_result", e instanceof UploadError ? "result is not an image" : "result could not be saved");
     }
@@ -368,7 +368,7 @@ async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest,
     // A result file that never became an item is not left in the store.
     if (savedPath && !itemStored) {
       try {
-        deleteUploads([savedPath]);
+        deleteUploads([savedPath], getStore(storeScope));
       } catch {
         /* best effort */
       }

@@ -79,7 +79,7 @@ describe("brand-kit route", () => {
     expect(res.status).toBe(200);
     const body = BrandKitWriteResponseSchema.parse(await res.json());
     expect(body.outputs.map((o) => o.kind)).toEqual(["design-md", "tokens-css"]);
-    const css = readFileSync(join(dir, "store", "makes", kitId, `rev-${body.rev}`, "tokens.css"), "utf8");
+    const css = readFileSync(join(dir, "store", "workspaces", "personal", "makes", kitId, `rev-${body.rev}`, "tokens.css"), "utf8");
     expect(css).toMatch(/@theme/);
     expect(makes.get(kitId)!.outputs.map((o) => o.kind)).toEqual(["design-md", "tokens-css"]);
     // madeFrom follows the written spec (audit #82): drop the assets and the written kit no longer claims them.

@@ -81,7 +81,7 @@ const fetcher = async (url: string) => {
 };
 const uploads = () => {
   try {
-    return readdirSync(join(dir, "store", "uploads")).length;
+    return readdirSync(join(dir, "store", "workspaces", "personal", "uploads")).length;
   } catch {
     return 0;
   }

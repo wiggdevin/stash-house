@@ -90,7 +90,7 @@ export async function viewItems(storeScope: StoreScope,
       continue;
     }
     try {
-      const src = resolveItemImage(item, part);
+      const src = resolveItemImage(item, part,scopedStore(storeScope));
       const jpeg = await shrink(src.file, signal);
       const info = inspectImage(jpeg);
       // The label says JPEG, so it must be one, inside the side cap.

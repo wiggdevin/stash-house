@@ -14,9 +14,9 @@ import { requestStoreScope } from "@/lib/auth/context";
  * CORS request, so the rev's own videos (and the runtime scripts) answer `Access-Control-Allow-Origin: *` like fonts do.
  */
 import { createReadStream, readFileSync, realpathSync, statSync } from "node:fs";
-import { extname, join, sep } from "node:path";
+import { extname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
-import { getStore, insideReal, makesHome, MakeStore, parseRange } from "@stash/data";
+import { getStore, insideReal, makesHome, MakeStore, parseRange, workspaceMediaPath, openMediaScope } from "@stash/data";
 import { addRuntimeIntegrity, injectPreviewScript, isScrollSiteDir, SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_FOLDER, revMediaNames, scrollRuntimeProblems, SITE_PREVIEW_CSP } from "@stash/maker/site";
 import { MakeIdSchema } from "@stash/schema";
 import { siteMediaDir, siteRevDir } from "./paths";
@@ -62,7 +62,9 @@ function containedFile(root: string, name: string): { path: string; size: number
     const realRoot = realpathSync(root);
     // The rev or media folder itself must not be a link out of the makes home (audit 2026-12-09).
     if (!insideReal(makesHome(), realRoot)) return null;
-    const real = realpathSync(join(realRoot, name));
+    const scope=openMediaScope();
+    const rel=relative(workspaceMediaPath(scope),join(root,name));
+    const real = realpathSync(workspaceMediaPath(scope,rel));
     if (!real.startsWith(realRoot + sep)) return null;
     const st = statSync(real);
     return st.isFile() ? { path: real, size: st.size } : null;

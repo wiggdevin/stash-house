@@ -277,6 +277,7 @@ describe("saves, boards, recent", () => {
   it("a repeated clientSaveId returns the same item", async () => {
     const m = meta({ boardId });
     const a = await (await postSave(token, m)).json();
+    expect(existsSync(join(dir,"store","workspaces","personal",a.item.payload.media.path))).toBe(true);
     const res = await postSave(token, m);
     expect(res.status).toBe(200);
     expect((await res.json()).item.id).toBe(a.item.id);
@@ -398,7 +399,7 @@ describe("upload limits (review B2)", () => {
 });
 
 describe("writes (review W6, W8)", () => {
-  const uploads = () => (existsSync(join(dir, "store", "uploads")) ? readdirSync(join(dir, "store", "uploads")).length : 0);
+  const uploads = () => (existsSync(join(dir, "store", "workspaces", "personal", "uploads")) ? readdirSync(join(dir, "store", "workspaces", "personal", "uploads")).length : 0);
   it("a token revoked while the body uploads → 401 and nothing is written", async () => {
     const made = freshToken();
     const framed = new Response(saveForm(meta()));

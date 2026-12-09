@@ -30,7 +30,7 @@ describe("credentials repository", () => {
     expect(verifyCredential(store, "", at(1))).toBeNull();
 
     // No file of the database (main, -wal, -shm) holds the raw token.
-    for (const f of readdirSync(dir)) expect(readFileSync(join(dir, f)).includes(Buffer.from(token))).toBe(false);
+    for (const f of readdirSync(dir).filter(f=>f.startsWith("store.sqlite"))) expect(readFileSync(join(dir, f)).includes(Buffer.from(token))).toBe(false);
 
     expect(revokeCredential(store, credential.id, at(2))).toBe(true);
     expect(revokeCredential(store, credential.id, at(3))).toBe(true);

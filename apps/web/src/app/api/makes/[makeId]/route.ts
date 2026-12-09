@@ -54,8 +54,10 @@ async function handleDELETE(req: Request, ctx: Ctx) {
   if (readAuthConfig().mode === "google" ? hasActiveRenderForMake(store,make.id) : isRenderActive(latestRenderJob(store, make.id))) {
     return Response.json({ error: "a render is running for this make; cancel it first" }, { status: 409 });
   }
+  const path=makePath(make.id,"",store.scope).abs;
   new MakeStore(store).delete(make.id);
-  if (readAuthConfig().mode === "open") rmSync(makePath(make.id).abs, { recursive: true, force: true });
+  try {rmSync(path, { recursive: true, force: true });}
+  catch {console.warn("make file cleanup failed");}
   return Response.json({ deleted: make.id });
 }
 

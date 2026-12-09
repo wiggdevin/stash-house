@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, rmSync, readdirSync, writeFileSync, existsSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, cpSync, rmSync, readdirSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { GenJobSchema, StashItemSchema } from "@stash/schema";
 import { Store } from "../src/store";
@@ -98,7 +98,7 @@ function success(r: ReturnType<typeof run>, label: string) {
   copyFileSync(r.receipt, join(evidence, `wave${r.wave}${r.journal==="rollback"?"":"-"+r.journal}-${label}.json`));
   return JSON.parse(readFileSync(r.receipt, "utf8"));
 }
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 describe.each([2, 3])("wave %i synthetic migration", wave => {
   it("dry run is immutable, applies, verifies every table and key, and re-applies as no-op", () => {
@@ -121,6 +121,9 @@ describe.each([2, 3])("wave %i synthetic migration", wave => {
     expect(directoryManifest(f.data)).toEqual(migratedFiles);
     expect(hash(f.path)).toBe(migrated);
     expect(hash(f.path)).toBe(migrated);
+    mkdirSync(join(f.data,"store"));
+    expect(storePhase(f,"--apply").status).toBe(0);
+    vi.stubEnv("STASH_STORE_MEDIA",join(f.data,"store"));
     const db = new DatabaseSync(f.path);
     db.exec("PRAGMA foreign_keys = ON;");
     try {
@@ -343,6 +346,8 @@ it("cleans only marked stale migration directories on restart",()=>{
   writeFileSync(join(stale,"legacy-copy"),"synthetic");
   writeFileSync(join(unrelated,"untouched"),"fixture");
   expect(run(f,"--dry-run").status).toBe(0);
+  expect(existsSync(stale)).toBe(true);
+  expect(run(f,"--apply").status).toBe(0);
   expect(existsSync(stale)).toBe(false);
   expect(readFileSync(join(unrelated,"untouched"),"utf8")).toBe("fixture");
 });
@@ -389,8 +394,11 @@ it("recovers a process interrupted between moving WAL sidecars and swapping the 
   `);
   expect(run(f,"--apply",[],preload).status).toBe(91);
   expect(readdirSync(f.data).some(n=>n.startsWith(".migration-"))).toBe(true);
-  expect(run(f,"--dry-run").status).toBe(0);
-  expect(directoryManifest(f.data)).toEqual(input);
+  const interrupted=directoryManifest(f.data);
+  expect(run(f,"--dry-run").status).not.toBe(0);
+  expect(directoryManifest(f.data)).toEqual(interrupted);
+  expect(run(f,"--apply").status).toBe(0);
+  expect(run(f,"--verify",["--before",f.before]).status).toBe(0);
 });
 
 it("reclaims a completed swap interrupted before the final receipt without replaying the old WAL",()=>{
@@ -466,4 +474,196 @@ it.each(["rollback","wal"] as const)("refuses --apply while another process hold
   }
   // With the holder gone the same source migrates.
   expect(run(f,"--apply").status,"apply after the holder exits").toBe(0);
+});
+
+function storePhase(f:ReturnType<typeof fixture>,action:string,extra:string[]=[],preload?:string) {
+  return spawnSync(process.execPath,[...(preload?["--import",preload]:[]),cli,action,"--phase","store","--data",f.data,...extra],{encoding:"utf8"});
+}
+function storeFixture(wave:number,journal:Journal="rollback"){
+  const f=fixture(wave,journal);
+  expect(run(f,"--apply").status).toBe(0);
+  const media=join(f.data,"store"), before=join(f.dir,"pre-store");
+  const file="u_"+"a".repeat(32)+".png", makeId="m_"+"c".repeat(32), setId="wr_"+"d".repeat(16);
+  const png=Buffer.from([137,80,78,71,0,0,0,0,73,69,78,68,174,66,96,130]);
+  const makeRel=`makes/${makeId}/export-fixture.png`;
+  mkdirSync(join(media,"uploads"),{recursive:true});
+  mkdirSync(join(media,"makes",makeId),{recursive:true});
+  mkdirSync(join(media,"web-refs",setId),{recursive:true});
+  writeFileSync(join(media,"uploads",file),png);
+  writeFileSync(join(media,makeRel),png);
+  writeFileSync(join(media,"web-refs",setId+".json"),JSON.stringify({id:setId,source:"inspo",q:"fixture",used:"fixture",coverage:"none",results:[],createdAt:"2026-12-08T00:00:00.000Z"}));
+  writeFileSync(join(media,"web-refs",setId,"0.png"),png);
+  const seed=new DatabaseSync(f.path);
+  seed.prepare("UPDATE items SET json=json_set(json,'$.cover',json(?))").run(JSON.stringify({media:{root:"store",path:"uploads/"+file},width:1,height:1}));
+  seed.prepare("UPDATE makes SET json=json(?)").run(JSON.stringify({outputs:[{kind:"png",media:{root:"store",path:makeRel},width:1,height:1,bytes:png.length,rev:1,createdAt:"2026-12-08T00:00:00.000Z"}],madeFrom:[],spec:null}));
+  seed.close();
+  if(journal==="wal-uncheckpointed") {
+    const walSeed=join(f.dir,"tables-wal.db");
+    copyFileSync(f.path,walSeed);
+    const db=new DatabaseSync(walSeed);
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE boards SET title=title||' WAL';");
+    copySnapshot(walSeed,f.data);
+    db.close();
+  }
+  mkdirSync(before);copySnapshot(f.path,before);
+  cpSync(media,join(before,"store"),{recursive:true});
+  return {...f,media,storeBefore:before,file};
+}
+describe.each([{wave:2,journal:"rollback" as const},{wave:3,journal:"wal-uncheckpointed" as const}])("store phase wave $wave",({wave,journal})=>{
+  it("publishes additive media and a marker, verifies, and reapplies without changes",()=>{
+    const f=storeFixture(wave,journal);
+    const input=directoryManifest(f.data), before=directoryManifest(f.storeBefore);
+    const dry=storePhase(f,"--dry-run");
+    expect(dry.status,dry.stderr).toBe(0);
+    expect(directoryManifest(f.data)).toEqual(input);
+    const applied=storePhase(f,"--apply");
+    expect(applied.status,applied.stderr).toBe(0);
+    expect(hash(join(f.media,"workspaces","personal","uploads",f.file))).toBe(hash(join(f.media,"uploads",f.file)));
+    const output=directoryManifest(f.data);
+    const verify=storePhase(f,"--verify",["--before",f.storeBefore]);
+    expect(verify.status,verify.stderr).toBe(0);
+    const reapply=storePhase(f,"--apply");
+    expect(reapply.status,reapply.stderr).toBe(0);
+    expect(JSON.parse(reapply.stdout).status).toBe("already-applied");
+    expect(JSON.parse(applied.stdout).registry).toEqual({uploads:1,sets:1,references:2,missingReferences:[]});
+    expect(directoryManifest(f.data)).toEqual(output);
+    expect(directoryManifest(f.storeBefore)).toEqual(before);
+    mkdirSync(evidence,{recursive:true});
+    writeFileSync(join(evidence,`store-wave${wave}.log`),dry.stdout+applied.stdout+verify.stdout+reapply.stdout);
+  });
+});
+
+describe("store phase recovery",()=>{
+  for(const phase of ["copy","space","publish","db-rename"] as const) it("caught "+phase+" failure leaves the input unchanged",()=>{
+    const f=storeFixture(2), input=directoryManifest(f.data);
+    const preload=join(f.dir,"fault.mjs");
+    writeFileSync(preload,`
+      import fs from "node:fs";
+      import {syncBuiltinESMExports} from "node:module";
+      const origCopy=fs.copyFileSync,origRename=fs.renameSync;let copied=0;
+      const phase=${JSON.stringify(phase)},publish=${JSON.stringify(join(f.media,"workspaces"))},db=${JSON.stringify(f.path)};
+      if(phase==="space") fs.statfsSync=()=>({bavail:0n,bsize:4096n});
+      fs.copyFileSync=(src,dest,...args)=>{
+        if(phase==="copy"&&String(dest).includes(".store-media-")&&++copied===2) throw Error("injected copy failure");
+        return origCopy(src,dest,...args);
+      };
+      fs.renameSync=(src,dest)=>{
+        if((phase==="publish"&&dest===publish)||(phase==="db-rename"&&dest===db)) throw Error("injected rename failure");
+        return origRename(src,dest);
+      };
+      syncBuiltinESMExports();
+    `);
+    const r=storePhase(f,"--apply",[],preload);
+    expect(r.status).not.toBe(0);
+    expect(directoryManifest(f.data)).toEqual(input);
+  });
+  for(const cut of ["before-publish","before-marker","after-marker"] as const) it("recovers a hard kill "+cut,()=>{
+    const f=storeFixture(3,"wal-uncheckpointed");
+    const preload=join(f.dir,"kill.mjs");
+    writeFileSync(preload,`
+      import fs from "node:fs";
+      import {syncBuiltinESMExports} from "node:module";
+      const rename=fs.renameSync,cut=${JSON.stringify(cut)},db=${JSON.stringify(f.path)},publish=${JSON.stringify(join(f.media,"workspaces"))};
+      fs.renameSync=(src,dest)=>{
+        if((cut==="before-publish"&&dest===publish)||(cut==="before-marker"&&dest===db)) process.kill(process.pid,"SIGKILL");
+        const value=rename(src,dest);
+        if(cut==="after-marker"&&dest===db) process.kill(process.pid,"SIGKILL");
+        return value;
+      };
+      syncBuiltinESMExports();
+    `);
+    const r=storePhase(f,"--apply",[],preload);
+    expect(r.signal).toBe("SIGKILL");
+    const interrupted=directoryManifest(f.data);
+    expect(storePhase(f,"--dry-run").status).not.toBe(0);
+    expect(directoryManifest(f.data)).toEqual(interrupted);
+    const resumed=storePhase(f,"--apply");
+    expect(resumed.status,resumed.stderr).toBe(0);
+    expect(storePhase(f,"--verify",["--before",f.storeBefore]).status).toBe(0);
+  });
+  it("refuses a database with an idle holder",()=>{
+    const f=storeFixture(2), db=new DatabaseSync(f.path), before=directoryManifest(f.data);
+    try {
+      const r=storePhase(f,"--apply");
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toMatch(/open in another process/);
+      expect(directoryManifest(f.data)).toEqual(before);
+    } finally {db.close();}
+  });
+});
+it("refuses unknown publication and unresolved rollback journal without changing inputs",()=>{
+  const f=storeFixture(2);
+  const workspace=join(f.media,"workspaces");mkdirSync(workspace);
+  writeFileSync(join(workspace,"unknown"),"fixture");
+  let input=directoryManifest(f.data);
+  expect(storePhase(f,"--apply").status).not.toBe(0);
+  expect(directoryManifest(f.data)).toEqual(input);
+  rmSync(workspace,{recursive:true});
+  writeFileSync(f.path+"-journal","synthetic pending rollback");
+  input=directoryManifest(f.data);
+  expect(storePhase(f,"--dry-run").status).not.toBe(0);
+  expect(storePhase(f,"--apply").status).not.toBe(0);
+  expect(directoryManifest(f.data)).toEqual(input);
+});
+it("rolls back store publication if writing the requested receipt fails",()=>{
+  const f=storeFixture(3,"wal-uncheckpointed"), input=directoryManifest(f.data);
+  const target=join(f.dir,"store-receipt.json"), preload=join(f.dir,"receipt-fault.mjs");
+  writeFileSync(preload,`
+    import fs from "node:fs";
+    import {syncBuiltinESMExports} from "node:module";
+    const rename=fs.renameSync;
+    fs.renameSync=(src,dest)=>{
+      if(dest===${JSON.stringify(target)}&&JSON.parse(fs.readFileSync(src,"utf8")).status==="applied") throw Error("injected receipt failure");
+      return rename(src,dest);
+    };
+    syncBuiltinESMExports();
+  `);
+  const r=storePhase(f,"--apply",["--receipt",target],preload);
+  expect(r.status).not.toBe(0);
+  expect(directoryManifest(f.data)).toEqual(input);
+  expect(JSON.parse(readFileSync(target,"utf8")).status).toBe("failed");
+});
+
+it("a killed store dry run leaves both input roots unchanged and can be rerun",()=>{
+  const f=storeFixture(3,"wal-uncheckpointed"), input=directoryManifest(f.data);
+  const temp=join(f.dir,"private-dry-runs");
+  mkdirSync(temp,{mode:0o700});
+  vi.stubEnv("TMPDIR",temp);
+  const preload=join(f.dir,"kill-dry-run.mjs");
+  writeFileSync(preload,`
+    import fs from "node:fs";
+    import {syncBuiltinESMExports} from "node:module";
+    const copy=fs.copyFileSync, root=${JSON.stringify(f.media+"/")};
+    let copied=0;
+    fs.copyFileSync=(src,dest,...args)=>{
+      const result=copy(src,dest,...args);
+      if(String(src).startsWith(root)&&++copied===2) process.kill(process.pid,"SIGKILL");
+      return result;
+    };
+    syncBuiltinESMExports();
+  `);
+  const killed=storePhase(f,"--dry-run",[],preload);
+  expect(killed.signal).toBe("SIGKILL");
+  expect(directoryManifest(f.data)).toEqual(input);
+  const dry=storePhase(f,"--dry-run");
+  expect(dry.status,dry.stderr).toBe(0);
+  expect(directoryManifest(f.data)).toEqual(input);
+  const applied=storePhase(f,"--apply");
+  expect(applied.status,applied.stderr).toBe(0);
+});
+
+it("names unmatched stage entries on apply and leaves them for the operator",()=>{
+  const f=storeFixture(2);
+  const mediaStage=join(f.media,".store-media-orphan"), dbStage=join(f.data,".store-db-orphan");
+  for(const dir of [mediaStage,dbStage]) {
+    mkdirSync(dir,{mode:0o700});
+    writeFileSync(join(dir,"fixture"),"retain me");
+  }
+  const input=directoryManifest(f.data), result=storePhase(f,"--apply");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain(mediaStage);
+  expect(result.stderr).toContain(dbStage);
+  expect(result.stderr).toContain("move the named entries to a recovery directory outside --data and --store");
+  expect(result.stderr).toContain("rerun the same --apply command");
+  expect(directoryManifest(f.data)).toEqual(input);
 });

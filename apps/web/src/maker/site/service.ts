@@ -218,7 +218,7 @@ export async function buildSiteRev(storeScope: StoreScope,
   const spec: SiteSpec = specIn.mode !== "scroll" && (opts.source ?? "spec") === "spec" && readSitePlan(makeId).mode === "scroll" ? { ...specIn, mode: "scroll" } : specIn;
   const failed: string[] = [];
   return writeRev(makeId, opts.expectRev, "build", store, async (stage) => {
-    const fonts = (d.resolveFonts ?? resolveSiteFonts)(spec.fontItemIds, id=>findItem(id,store));
+    const fonts = (d.resolveFonts ?? resolveSiteFonts)(spec.fontItemIds, id=>findItem(id,store),store);
     const fontFile = d.defaultFontFile === undefined ? defaultSiteFontFile() : d.defaultFontFile;
     let out: SiteBuildOutput;
     try {
@@ -226,7 +226,7 @@ export async function buildSiteRev(storeScope: StoreScope,
         spec,
         outDir: stage,
         mediaDir: siteMediaDir(makeId),
-        resolveMedia: (ref, slot) => (d.resolveMedia ?? resolveSiteMedia)(ref, id=>findItem(id,store), slot),
+        resolveMedia: (ref, slot) => (d.resolveMedia ?? resolveSiteMedia)(ref, id=>findItem(id,store),store, slot),
         fonts: fonts.fonts,
         defaultFont: fontFile && existsSync(fontFile) ? { family: "Inter Variable", file: fontFile } : null,
         tailwindDir: d.tailwindDir ?? siteTailwindDir(),
@@ -330,7 +330,7 @@ export async function rebuildSectionRev(storeScope: StoreScope, makeId: string, 
     const read = (f: string) => readFileSync(join(from, f), "utf8");
     const currentPages = current.pages.map((p) => ({ ...p, html: read(p.file) }));
     const oldBytes = currentPages.reduce((n, p) => n + Buffer.byteLength(p.html), 0) + (existsSync(join(from, "styles.css")) ? Buffer.byteLength(read("styles.css")) : 0);
-    const fonts = (deps.resolveFonts ?? resolveSiteFonts)(next.fontItemIds, id=>findItem(id,store));
+    const fonts = (deps.resolveFonts ?? resolveSiteFonts)(next.fontItemIds, id=>findItem(id,store),store);
     const fontFile = deps.defaultFontFile === undefined ? defaultSiteFontFile() : deps.defaultFontFile;
     let out: SiteBuildOutput;
     try {
@@ -340,7 +340,7 @@ export async function rebuildSectionRev(storeScope: StoreScope, makeId: string, 
         current: currentPages,
         outDir: stage,
         mediaDir: siteMediaDir(makeId),
-        resolveMedia: (ref, slot) => (deps.resolveMedia ?? resolveSiteMedia)(ref, id=>findItem(id,store), slot),
+        resolveMedia: (ref, slot) => (deps.resolveMedia ?? resolveSiteMedia)(ref, id=>findItem(id,store),store, slot),
         fonts: fonts.fonts,
         defaultFont: fontFile && existsSync(fontFile) ? { family: "Inter Variable", file: fontFile } : null,
         tailwindDir: deps.tailwindDir ?? siteTailwindDir(),

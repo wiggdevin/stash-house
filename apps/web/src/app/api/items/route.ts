@@ -10,7 +10,7 @@ import { CreateItemInputSchema, ListItemsQuerySchema, type ItemsPage } from "@st
 import { buildUserItem, getStore, uploadExists, uploadPathsOf } from "@stash/data";
 import { listItems, findBoard } from "@/library/server/catalog";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
-import { containsStoreMedia, badInput, notFound, readJson, rejectForeignCaller, firstParams, guarded } from "@/library/server/http";
+import { badInput, notFound, readJson, rejectForeignCaller, firstParams, guarded } from "@/library/server/http";
 
 async function handleGET(req: Request) {
   const denied = rejectForeignCaller(req);
@@ -38,9 +38,8 @@ async function handlePOST(req: Request) {
   if (kindProblem) return badInput(kindProblem);
 
   const item = buildUserItem(input);
-  if (readAuthConfig().mode === "google" && containsStoreMedia(item)) return Response.json({error:"forbidden"},{status:403});
-  const missing = uploadPathsOf(item).filter((p) => !uploadExists(p));
-  if (missing.length) return badInput(`unknown upload: ${missing.join(", ")}`);
+  const missing = uploadPathsOf(item).filter((p) => !uploadExists(p,store));
+  if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
 
   store.putItem(item);
   const saves = boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];

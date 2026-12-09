@@ -3,11 +3,11 @@
  * /media/store/...). The type comes from the file's magic bytes, never from the client's name or mime,
  * and the server picks the file name. Nothing here touches the read-only data home.
  */
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { UPLOAD_MAX_BYTES, UPLOAD_PATH_PATTERN, StashItemSchema, type StashItem } from "@stash/schema";
-import type { IdentityStore } from "./store";
-import { storeMediaHome, uploadsHome } from "./config";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { UPLOAD_MAX_BYTES, UPLOAD_PATH_PATTERN, StashItemSchema, GenJobSchema, ChatEventSchema, AgentContextSchema, type StashItem } from "@stash/schema";
+import { runInTransaction, type Store, type IdentityStore } from "./store";
+import { workspaceMediaPath, uploadsHome } from "./config";
 
 export type UploadExt = "jpg" | "png" | "webp" | "gif" | "avif" | "mp4" | "webm" | "mov";
 
@@ -116,19 +116,40 @@ export class UploadError extends Error {
 }
 
 /** Write one upload. Returns the store-relative path ("uploads/u_<hex>.<ext>"). */
-export function saveUpload(bytes: Uint8Array): { path: string; kind: "image" | "video"; mime: string; bytes: number } {
+export function saveUpload(bytes: Uint8Array, store: Store): { path: string; kind: "image" | "video"; mime: string; bytes: number } {
   if (bytes.length === 0) throw new UploadError("empty file", 400);
   if (bytes.length > UPLOAD_MAX_BYTES) throw new UploadError("file too large", 413);
   const type = sniffUpload(bytes);
   if (!type) throw new UploadError("only jpg, png, webp, gif, avif, mp4, webm and mov files", 415);
   const name = `u_${crypto.randomUUID().replaceAll("-", "")}.${type.ext}`;
-  mkdirSync(uploadsHome(), { recursive: true });
-  writeFileSync(join(uploadsHome(), name), bytes, { flag: "wx" });
-  return { path: `uploads/${name}`, kind: type.kind, mime: type.mime, bytes: bytes.length };
+  const path = `uploads/${name}`;
+  let abs:string|undefined;
+  // Check membership before disk, then register the staged file. Any insert/commit failure removes it.
+  let written = false;
+  try {
+    return store.transaction(() => {
+      abs=workspaceMediaPath(store.scope,path);
+      mkdirSync(dirname(abs), {recursive:true,mode:0o700});
+      const fd=openSync(abs,"wx",0o600);
+      written=true;
+      try {writeFileSync(fd,bytes);} finally {closeSync(fd);}
+      store.prepare("INSERT INTO uploads (workspace_id,id,path,uploader_id,kind,bytes,created_at,status) VALUES (:workspace,?,? ,:actor,?,?,?,'ready')")
+        .run(name,path,type.kind,bytes.length,new Date().toISOString());
+      return {path,kind:type.kind,mime:type.mime,bytes:bytes.length};
+    });
+  } catch (error) {
+    if (written && abs) rmSync(abs,{force:true});
+    throw error;
+  }
 }
 
-export function uploadExists(path: string): boolean {
-  return UPLOAD_PATH_PATTERN.test(path) && existsSync(join(storeMediaHome(), path));
+export function registeredUpload(store: Store,path:string): boolean {
+  return UPLOAD_PATH_PATTERN.test(path) &&
+    !!store.prepare("SELECT 1 FROM uploads WHERE workspace_id=:workspace AND path=? AND status='ready'").get(path);
+}
+export function uploadExists(path: string,store:Store): boolean {
+  if (!registeredUpload(store,path)) return false;
+  try { return lstatSync(workspaceMediaPath(store.scope,path)).isFile(); } catch { return false; }
 }
 
 /** Every uploads/ path an item points at (payload, cover, assets), found by walking its JSON. */
@@ -145,54 +166,91 @@ export function uploadPathsOf(item: StashItem): string[] {
   return [...out];
 }
 
-/** Instance-wide maintenance only: the old uploads directory is shared until the store migration phase.
- * A corrupt row aborts the sweep rather than risking deletion of a referenced file. This returns paths, not items.
- */
-export function allUploadPathsForMaintenance(identity: IdentityStore): Set<string> {
-  const paths = new Set<string>();
-  for (const row of identity.db.prepare("SELECT json FROM items").all()) {
-    for (const path of uploadPathsOf(StashItemSchema.parse(JSON.parse(row.json as string)))) paths.add(path);
+/** Read every reference-bearing JSON column; a failed parse prevents all deletion in that workspace. */
+function references(query:(sql:string)=>Record<string,unknown>[]):Set<string> {
+  const used = new Set<string>();
+  const walk = (v:unknown):void => {
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if(typeof v==="string") {
+      const path=/^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1];
+      if(path && UPLOAD_PATH_PATTERN.test(path)) used.add(path);
+      return;
+    }
+    if (!v || typeof v !== "object") return;
+    const o=v as Record<string,unknown>;
+    if(o.root==="store") {
+      if(typeof o.path!=="string") throw new Error("invalid media reference");
+      if(UPLOAD_PATH_PATTERN.test(o.path)) used.add(o.path);
+    }
+    Object.values(o).forEach(walk);
+  };
+  for(const row of query("SELECT json FROM items")) walk(StashItemSchema.parse(JSON.parse(String(row.json))));
+  for(const table of ["makes","make_versions"]) {
+    for(const row of query("SELECT json FROM "+table)) {
+      const value=JSON.parse(String(row.json));
+      if(!value || typeof value!=="object" || Array.isArray(value)) throw new Error("invalid make reference row");
+      walk(value);
+    }
   }
-  return paths;
+  for(const row of query("SELECT json FROM generation_jobs")) walk(GenJobSchema.parse(JSON.parse(String(row.json))));
+  for(const row of query("SELECT events,context FROM agent_messages")) {
+    walk(ChatEventSchema.array().parse(JSON.parse(String(row.events))));
+    if(row.context!==null) walk(AgentContextSchema.parse(JSON.parse(String(row.context))));
+  }
+  return used;
 }
 
-/** Remove upload files. Only paths matching the uploads pattern are touched. */
-export function deleteUploads(paths: string[]): number {
-  let n = 0;
-  for (const p of paths) {
-    if (!UPLOAD_PATH_PATTERN.test(p)) continue;
-    const abs = join(storeMediaHome(), p);
-    if (!existsSync(abs)) continue;
-    rmSync(abs, { force: true });
-    n++;
-  }
-  return n;
+/** Recheck references and registry inside a synchronous transaction before removing a file. */
+export function deleteUploads(paths: string[],store:Store): number {
+  return store.transaction(()=>{
+    const used=references(sql=>store.prepare(sql+" WHERE workspace_id=:workspace").all());
+    const candidates=paths.filter(p=>!used.has(p) && registeredUpload(store,p));
+    // Resolve all candidates before the first destructive operation.
+    const files=candidates.map(p=>({p,abs:workspaceMediaPath(store.scope,p)}));
+    let n=0;
+    for(const {p,abs} of files) {
+      if(existsSync(abs)) { rmSync(abs); n++; }
+      store.prepare("DELETE FROM uploads WHERE workspace_id=:workspace AND path=?").run(p);
+    }
+    return n;
+  });
 }
 
-/** Uploads younger than this are never swept: a /new draft may still be open. */
 export const ORPHAN_UPLOAD_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Delete upload files that no item points at and that are older than `minAgeMs` (REVIEW.md #29: a /new draft that was
- * abandoned leaves its upload behind). `used` is every uploads/ path any item references. Returns the paths removed.
- */
-export function sweepOrphanUploads(used: ReadonlySet<string>, minAgeMs = ORPHAN_UPLOAD_MIN_AGE_MS, now = Date.now()): string[] {
-  let names: string[];
-  try {
-    names = readdirSync(uploadsHome());
-  } catch {
-    return [];
-  }
-  const gone: string[] = [];
-  for (const name of names) {
-    const path = `uploads/${name}`;
-    if (!UPLOAD_PATH_PATTERN.test(path) || used.has(path)) continue;
+/** Maintenance is workspace-local. Unknown upload folder layout and corrupt reference rows fail closed. */
+export function sweepWorkspaceUploads(identity:IdentityStore,now=Date.now()):string[] {
+  const db=identity.db, gone:string[]=[];
+  for(const {id} of db.prepare("SELECT id FROM workspaces").all()) {
+    const scope={workspaceId:String(id)};
     try {
-      if (now - statSync(join(uploadsHome(), name)).mtimeMs < minAgeMs) continue;
-    } catch {
-      continue;
-    }
-    if (deleteUploads([path])) gone.push(path);
+      runInTransaction(db,()=>{
+        const used=references(sql=>db.prepare(sql+" WHERE workspace_id=?").all(scope.workspaceId));
+        const workspace=workspaceMediaPath(scope);
+        if(existsSync(workspace)) for(const name of readdirSync(workspace)) {
+          if(!["uploads","makes","web-refs"].includes(name) || !lstatSync(workspaceMediaPath(scope,name)).isDirectory()) throw new Error("unknown workspace media layout");
+        }
+        const root=uploadsHome(scope);
+        if(!existsSync(root)) return;
+        const rows=db.prepare("SELECT path,created_at,status FROM uploads WHERE workspace_id=?").all(scope.workspaceId);
+        for(const row of rows) {
+          if(!UPLOAD_PATH_PATTERN.test(String(row.path)) || !Number.isFinite(Date.parse(String(row.created_at)))) throw new Error("invalid upload row");
+        }
+        const registered=new Set(rows.map(r=>String(r.path)));
+        for(const name of readdirSync(root)) {
+          const path="uploads/"+name;
+          if(!UPLOAD_PATH_PATTERN.test(path) || !registered.has(path)) throw new Error("unknown uploads layout");
+          if(!lstatSync(workspaceMediaPath(scope,path)).isFile()) throw new Error("unknown uploads layout");
+        }
+        const candidates=rows.filter(r=>r.status==="ready" && !used.has(String(r.path)) && now-Date.parse(String(r.created_at))>=ORPHAN_UPLOAD_MIN_AGE_MS)
+          .map(r=>({path:String(r.path),abs:workspaceMediaPath(scope,String(r.path))}));
+        for(const {path,abs} of candidates) {
+          if(existsSync(abs)) rmSync(abs);
+          db.prepare("DELETE FROM uploads WHERE workspace_id=? AND path=?").run(scope.workspaceId,path);
+          gone.push(scope.workspaceId+"/"+path);
+        }
+      });
+    } catch(error) { console.warn("upload sweep skipped workspace",scope.workspaceId,error instanceof Error?error.message:error); }
   }
   return gone;
 }

@@ -1,13 +1,13 @@
 import react from "@vitejs/plugin-react";
 import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 
 // Tests never open the checkout's data/ (the live V2 data) or join a running sync service, whatever the shell exports
 // (2026-12-08: a release test run wrote two canvas documents to live through an exported sync URL).
-const testData = join(tmpdir(), `stash-vitest-${process.pid}`);
+const testData = join(process.env.STASH_DB ? dirname(process.env.STASH_DB) : tmpdir(), `stash-vitest-${process.pid}`);
 mkdirSync(join(testData, "store"), { recursive: true });
 
 // CI has no stash-library-data (third-party media, never in the repo): STASH_CI_NO_LIBRARY=1 leaves out the test
@@ -22,6 +22,7 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)), "@openuidev/devtools": fileURLToPath(new URL("./stubs/openui-devtools.ts", import.meta.url)) } },
   test: {
     environment: "jsdom",
+    setupFiles: ["./test/isolated-data.ts"],
     include: ["test/**/*.test.{ts,tsx}"],
     exclude: [...configDefaults.exclude, ...needsLibrary],
     // Agent layer: tests never spend. Mock image provider, no daily headroom surprises, and no real `claude` binary

@@ -77,7 +77,7 @@ describe.skipIf(!hasFfmpeg)("exportAnimatic", () => {
     });
     const media = done.output.media;
     if (media.root !== "store") throw new Error("the animatic must be a store file");
-    const file = join(process.env.STASH_STORE_MEDIA!, media.path);
+    const file = join(process.env.STASH_STORE_MEDIA!, "workspaces", "personal", media.path);
     const p = probe(file);
     expect(Math.abs(p.durationS - 6)).toBeLessThanOrEqual(durationTolerance(30));
     expect(p).toMatchObject({ width: 640, height: 360 });
@@ -116,7 +116,7 @@ describe.skipIf(!hasFfmpeg)("exportAnimatic", () => {
     });
     const media = done.output.media;
     if (media.root !== "store") throw new Error("the animatic must be a store file");
-    return { file: join(process.env.STASH_STORE_MEDIA!, media.path), sizes, done };
+    return { file: join(process.env.STASH_STORE_MEDIA!, "workspaces", "personal", media.path), sizes, done };
   }
 
   it("odd-sized frames (641 × 361): the last row and column of a later shot are that shot, not a background bar", async () => {

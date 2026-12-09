@@ -4,19 +4,26 @@
  * Server only; used by saveMake (audit 2026-12-09 #80: save-back is all or nothing).
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { workspaceMediaPath } from "@stash/data";
+import type { StoreScope } from "@stash/schema";
+import { relative } from "node:path";
 
 export class FileJournal {
+  constructor(private readonly scope:StoreScope) {}
   private readonly before = new Map<string, Buffer | null>();
 
   touch(abs: string): void {
-    if (this.before.has(abs)) return;
-    this.before.set(abs, existsSync(abs) ? readFileSync(abs) : null);
+    const rel=relative(workspaceMediaPath(this.scope),abs);
+    const file=workspaceMediaPath(this.scope,rel);
+    if (this.before.has(rel)) return;
+    this.before.set(rel, existsSync(file) ? readFileSync(file) : null);
   }
 
   /** Put every touched file back; never throws (a failed undo must not hide the error that caused it). */
   undo(): void {
-    for (const [abs, bytes] of this.before) {
+    for (const [rel, bytes] of this.before) {
       try {
+        const abs=workspaceMediaPath(this.scope,rel);
         if (bytes === null) rmSync(abs, { force: true });
         else writeFileSync(abs, bytes);
       } catch {
@@ -28,6 +35,6 @@ export class FileJournal {
 
   /** The files this journal saw (for tests). */
   get paths(): string[] {
-    return [...this.before.keys()];
+    return [...this.before.keys()].map(rel=>workspaceMediaPath(this.scope,rel));
   }
 }

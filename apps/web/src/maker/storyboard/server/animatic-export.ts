@@ -61,9 +61,9 @@ export async function exportAnimatic(storeScope: StoreScope, make: Make, origin:
   // Paths first: a refused path must not leave a queued job row behind (it would answer 429 to every later render).
   const tag = hex();
   const stamp = (deps.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
-  const stills = snaps.map((_, i) => makePath(make.id, `animatic/.shot-${tag}-${i + 1}.png`));
-  const tmp = makePath(make.id, `animatic/.render-${tag}.tmp.mp4`);
-  const final = makePath(make.id, `animatic/animatic-${stamp}.mp4`);
+  const stills = snaps.map((_, i) => makePath(make.id, `animatic/.shot-${tag}-${i + 1}.png`,storeScope));
+  const tmp = makePath(make.id, `animatic/.render-${tag}.tmp.mp4`,storeScope);
+  const final = makePath(make.id, `animatic/animatic-${stamp}.mp4`,storeScope);
   // The job row first: a row that fails (the make deleted meanwhile) leaves no timer or listener behind (verify R7).
   const job = createRenderJob(store, make.id);
   const budget = Math.min(deps.deadlineMs ?? CLIP_LIMITS.renderTimeoutMs, CLIP_LIMITS.renderTimeoutMs);
@@ -88,7 +88,7 @@ export async function exportAnimatic(storeScope: StoreScope, make: Make, origin:
     return ms;
   };
   try {
-    mkdirSync(makePath(make.id, "animatic").abs, { recursive: true });
+    mkdirSync(makePath(make.id, "animatic",storeScope).abs, { recursive: true });
     setRenderProgress(store, job.id, 0);
     // The PNGs are the frame at rest at its own size; the clip graph fits each into the animatic size.
     for (const [i, s] of snaps.entries()) {

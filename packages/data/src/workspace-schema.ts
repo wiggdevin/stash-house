@@ -2,6 +2,7 @@
  * Wave 4 tables phase. Shared by the staged migrator and (after repository cutover) the runtime.
  * The canvas and store phases must populate their registries before activating their respective runtimes.
  */
+export const STORE_PHASE_VERSION = "workspace-store-v1";
 export const TABLES_PHASE_VERSION = "workspace-tables-v1";
 
 export const TENANT_TABLES = {
@@ -185,5 +186,13 @@ CREATE TABLE IF NOT EXISTS uploads (
 );
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT PRIMARY KEY, applied_at TEXT NOT NULL, receipt_digest TEXT NOT NULL, owner_email TEXT NOT NULL
+);
+`;
+
+export const MEDIA_SCHEMA = `
+CREATE TABLE IF NOT EXISTS web_ref_sets (
+ workspace_id TEXT NOT NULL, user_id TEXT NOT NULL, id TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(workspace_id,id),
+ FOREIGN KEY(workspace_id,user_id) REFERENCES workspace_members(workspace_id,user_id)
 );
 `;

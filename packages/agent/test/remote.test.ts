@@ -27,6 +27,7 @@ it("scoped canvas MCP persists an agent-created frame across requests",async()=>
  const {tmpdir}=await import("node:os");const {join}=await import("node:path");
  const {startSyncServer}=await import("../../../apps/sync/src/server");
  const dir=mkdtempSync(join(tmpdir(),"stash-connect-test-"));
+ vi.stubEnv("STASH_DB",join(dir,"stash.db"));vi.stubEnv("STASH_STORE_MEDIA",join(dir,"store"));
  const {fixtureScope}=await import("../../data/test/fixture-store");
  const sync=await startSyncServer({scope:fixtureScope(),port:0,dbPath:join(dir,"canvas.db")});
  try{
@@ -41,5 +42,5 @@ it("scoped canvas MCP persists an agent-created frame across requests",async()=>
   expect(created).toContain("frameId");
   const read=await call("get_canvas",{});
   expect(read).toContain("My new frame");
- }finally{await sync.stop();rmSync(dir,{recursive:true,force:true});}
+ }finally{await sync.stop();vi.unstubAllEnvs();rmSync(dir,{recursive:true,force:true});}
 },20000);

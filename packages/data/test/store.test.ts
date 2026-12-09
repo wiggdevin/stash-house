@@ -111,6 +111,8 @@ describe("getStore (audit #10)", () => {
     const dir = mkdtempSync(join(tmpdir(), "stash-store-"));
     dirs.push(dir);
     const before = process.env.STASH_DB;
+    const beforeMedia=process.env.STASH_STORE_MEDIA;
+    process.env.STASH_STORE_MEDIA=join(dir,"store");
     process.env.STASH_DB = join(dir, "shared.db");
     try {
       const { getStore, getIdentityStore } = await import("../src/store");
@@ -125,6 +127,7 @@ describe("getStore (audit #10)", () => {
     } finally {
       if (before === undefined) delete process.env.STASH_DB;
       else process.env.STASH_DB = before;
+      if(beforeMedia===undefined) delete process.env.STASH_STORE_MEDIA; else process.env.STASH_STORE_MEDIA=beforeMedia;
     }
   });
 });

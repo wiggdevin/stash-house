@@ -98,7 +98,7 @@ describe("POST /api/uploads", () => {
   it("stores images and videos by their bytes and rejects other files", async () => {
     expect(pngPath).toMatch(/^uploads\/u_[0-9a-f]{32}\.png$/);
     expect(mp4Path).toMatch(/\.mp4$/);
-    expect(existsSync(join(dir, "store", pngPath))).toBe(true);
+    expect(existsSync(join(dir, "store", "workspaces", "personal", pngPath))).toBe(true);
     expect((await upload(new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>"), "x.png")).status).toBe(415);
     expect((await upload(new Uint8Array(), "x.png")).status).toBe(400);
     const noFile = await uploads.POST(new Request(base + "/api/uploads", { method: "POST", body: new FormData() }));
@@ -210,9 +210,9 @@ describe("PATCH and DELETE /api/items/:id", () => {
     const r1 = await item.DELETE(send(`/api/items/${image.id}`, "DELETE"), ctx(image.id));
     expect(r1.status).toBe(200);
     expect((await item.GET(new Request(`${base}/api/items/${image.id}`), ctx(image.id))).status).toBe(404);
-    expect(existsSync(join(dir, "store", pngPath))).toBe(true); // still the video's poster
+    expect(existsSync(join(dir, "store", "workspaces", "personal", pngPath))).toBe(true); // still the video's poster
     await item.DELETE(send(`/api/items/${video.id}`, "DELETE"), ctx(video.id));
-    expect(existsSync(join(dir, "store", pngPath))).toBe(false);
-    expect(existsSync(join(dir, "store", mp4Path))).toBe(false);
+    expect(existsSync(join(dir, "store", "workspaces", "personal", pngPath))).toBe(false);
+    expect(existsSync(join(dir, "store", "workspaces", "personal", mp4Path))).toBe(false);
   });
 });

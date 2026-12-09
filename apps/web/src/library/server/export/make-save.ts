@@ -9,7 +9,7 @@ import type { StoreScope } from "@stash/schema";
  * Rights: own work only when every resolvable source allows it (makeRights in buildMadeItem). Server only.
  */
 import { join } from "node:path";
-import { MakeStore, buildMadeItem, getStore, storeMediaHome, type Store } from "@stash/data";
+import { MakeStore, buildMadeItem, getStore, workspaceMediaPath, type Store } from "@stash/data";
 import { ExportUnavailableError } from "@stash/maker/export";
 import { MADE_BOARD_ID, MULTI_FRAME_MAKE_TYPES, animSettleS, isSheetOutput, type AnimStep, type MadeFrom, type Make, type MakeOutput, type NativeNode, type Rights, type StashItem } from "@stash/schema";
 import { findItem } from "../catalog";
@@ -165,7 +165,7 @@ export async function saveMake(storeScope: StoreScope, make: Make, input: SaveIn
   const store = deps.store ?? getStore(storeScope);
   const makes = deps.makes ?? new MakeStore(store);
   const before = makes.get(make.id) ?? make;
-  const journal = new FileJournal();
+  const journal = new FileJournal(storeScope);
   try {
     return await saveMakeSteps(storeScope, make, input, origin, { ...deps, store, makes, journal }, journal);
   } catch (e) {
@@ -237,10 +237,10 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
     const freshStill = make.makeType === "motion" ? (newestStill && motionPosterFresh(make, newestStill, snap) ? newestStill : null) : newestStill;
     // The poster sits next to the MP4 under a fixed name; remember an older one so a failed save can put it back.
     if (video.media.root === "remote") throw new MakeSaveError(`the ${what} is not a local file`, 409);
-    journal.touch(join(storeMediaHome(), video.media.path.replace(/\.mp4$/i, "-poster.jpg")));
+    journal.touch(workspaceMediaPath(storeScope, video.media.path.replace(/\.mp4$/i, "-poster.jpg")));
     // A motion graphic's grabbed thumbnail is taken once its entrances have ended (3z BLOCK 1), not near the start.
     const at = make.makeType === "motion" && snap ? animSettleS(snap.children.map((c) => (c as { anim?: AnimStep[] }).anim)) : undefined;
-    const grabbed = await (deps.poster ?? clipPoster)(video, at ? { at } : undefined);
+    const grabbed = await (deps.poster ? deps.poster(video, at ? { at } : undefined) : clipPoster(video,{at,scope:storeScope}));
     const still = make.makeType === "motion" && grabbed.poster ? null : freshStill;
     const cover = still ? { media: still.media, width: still.width, height: still.height } : grabbed.poster;
     item = buildMadeItem({

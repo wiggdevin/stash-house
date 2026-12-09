@@ -43,7 +43,7 @@ export async function exportFlowSheet(storeScope: StoreScope, make: Make, input:
   if (result.bytes.byteLength === 0) throw new ExportLimitError("the export produced no bytes");
   const provenance = sheetProvenance(frames);
   const stamp = (deps.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
-  const { abs, mediaPath } = makePath(make.id, `${SHEET_OUTPUT_PREFIX}${stamp}-${scale}x.${input.format}`);
+  const { abs, mediaPath } = makePath(make.id, `${SHEET_OUTPUT_PREFIX}${stamp}-${scale}x.${input.format}`,storeScope);
   mkdirSync(dirname(abs), { recursive: true });
   writeFileSync(abs, result.bytes);
   readyForOutput(makes, make);

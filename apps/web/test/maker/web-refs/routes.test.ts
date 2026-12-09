@@ -12,7 +12,7 @@ import { BASE, post, tempStore } from "../../agent/server/helpers";
 import { DETAIL, image, jpeg, LISTING } from "./helpers";
 
 const dir = tempStore("webrefs");
-const { getStore, storeMediaHome } = await import("@stash/data");
+const { getStore, workspaceMediaPath } = await import("@stash/data");
 const { agentGlobals } = await import("@/agent-server/state");
 const { BlockedError } = await import("@/maker/web-refs/awwwards");
 const search = await import("@/app/api/web-references/search/route");
@@ -71,7 +71,7 @@ describe("POST /api/web-references/search", () => {
     expect(set.results[2]!.pageUrl).toBe("https://www.awwwards.com/sites/leo-parpeix-portfolio-2026");
     expect(set.results.every((r) => r.savedItemId === null)).toBe(true);
     expect(JSON.stringify(set)).not.toContain("submissions/");
-    expect(existsSync(join(storeMediaHome(), "web-refs", `${set.id}.json`))).toBe(true);
+    expect(existsSync(join(workspaceMediaPath(fixtureScope()), "web-refs", `${set.id}.json`))).toBe(true);
   });
 
   it("caps searches per run and refuses a bad body", async () => {
@@ -114,7 +114,7 @@ describe("POST save", () => {
   it("refuses an agent run, then saves a site-template with the screenshot cover and reference-only rights", async () => {
     const set = await newSet("site of the day");
     vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => image(jpeg(880, 660))));
-    const uploads = () => (existsSync(join(storeMediaHome(), "uploads")) ? readdirSync(join(storeMediaHome(), "uploads")).length : 0);
+    const uploads = () => (existsSync(join(workspaceMediaPath(fixtureScope()), "uploads")) ? readdirSync(join(workspaceMediaPath(fixtureScope()), "uploads")).length : 0);
     const before = uploads();
     expect((await savePost(set.id, "0", H(liveRun()))).status).toBe(403);
     expect((await savePost(set.id, "0", { "x-stash-agent-run": "bad" })).status).toBe(403);
@@ -135,7 +135,7 @@ describe("POST save", () => {
     });
     expect(item.rights.note).toMatch(/Reference only, not for commercial use/);
     expect(item.cover).toMatchObject({ media: { root: "store", path: expect.stringMatching(/^uploads\/u_[0-9a-f]{32}\.jpg$/) }, width: 880, height: 660 });
-    expect(existsSync(join(storeMediaHome(), item.cover.media.path))).toBe(true);
+    expect(existsSync(join(workspaceMediaPath(fixtureScope()), item.cover.media.path))).toBe(true);
     expect(getStore(fixtureScope()).getItem(item.id)?.id).toBe(item.id);
 
     // Idempotent: the same pick answers with the same item and fetches nothing.

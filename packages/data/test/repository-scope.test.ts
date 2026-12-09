@@ -4,7 +4,7 @@ import { FIXTURES } from "@stash/schema/fixtures";
 import type { GenJob, StoreScope } from "@stash/schema";
 import * as data from "../src/index";
 import { IDENTITY_SCHEMA } from "../src/auth-schema";
-import { TENANT_TABLES, WORKSPACE_SCHEMA, TABLES_PHASE_VERSION } from "../src/workspace-schema";
+import { TENANT_TABLES, WORKSPACE_SCHEMA, TABLES_PHASE_VERSION, STORE_PHASE_VERSION, MEDIA_SCHEMA } from "../src/workspace-schema";
 
 const A = { workspaceId: "a", userId: "owner" } satisfies StoreScope;
 const B = { workspaceId: "b", userId: "owner" } satisfies StoreScope;
@@ -23,8 +23,8 @@ const job = (id: string, prompt: string): GenJob => ({
 beforeEach(() => {
   db = new DatabaseSync(":memory:");
   db.exec(IDENTITY_SCHEMA);
-  db.exec(WORKSPACE_SCHEMA);
-  db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(TABLES_PHASE_VERSION,now,"fixture","owner@example.test");
+  db.exec(WORKSPACE_SCHEMA+MEDIA_SCHEMA);
+  for(const marker of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION]) db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(marker,now,"fixture","owner@example.test");
   db.exec("INSERT INTO users(id,created_at) VALUES ('owner',0),('member',0); INSERT INTO workspaces VALUES ('a','A',0),('b','B',0); INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES ('a','owner','owner',0,0),('b','owner','owner',0,0),('a','member','member',0,0)");
   a = new data.Store(A, db); b = new data.Store(B, db); c = new data.Store(C, db);
 });

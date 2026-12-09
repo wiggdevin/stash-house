@@ -1,9 +1,11 @@
 import { ensurePersonalOwner, getIdentityStore, getStore, openIdentityStore, Store } from "../src/index";
+import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { StoreScope } from "@stash/schema";
 /** Test-only provisioning. Runtime repository calls never choose a workspace by default. */
 export type FixtureStore = Store & { db: DatabaseSync };
 export function fixtureStore(path: string = ":memory:"): FixtureStore {
+  if(path!==":memory:") process.env.STASH_STORE_MEDIA=join(dirname(path),"store");
   const identity = openIdentityStore(path);
   return Object.assign(new Store(ensurePersonalOwner(identity), identity.db),{db:identity.db});
 }

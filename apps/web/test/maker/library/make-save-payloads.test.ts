@@ -34,7 +34,7 @@ vi.mock("@stash/maker/export", async (orig) => {
   return { ...real, renderPage: async (req: { url: string }) => (renders.push(req.url), { bytes: PNG, contentType: "image/png", blocked: [] }) };
 });
 
-const { getStore, MakeStore, addMakeVersion, storeMediaHome } = await import("@stash/data");
+const { getStore, MakeStore, addMakeVersion, workspaceMediaPath } = await import("@stash/data");
 const { deriveBrandKit } = await import("@stash/maker/brand");
 const makesRoute = await import("@/app/api/makes/route");
 const saveRoute = await import("@/app/api/makes/[makeId]/save/route");
@@ -72,7 +72,7 @@ describe("save-back payloads", () => {
     expect(item.links.map((l) => l.label)).toEqual(["DESIGN.md", "tokens.css"]);
     expect(item.provenance.madeFrom).toContainEqual({ itemId: "savee-x", part: null, role: "reference" });
     const md = new MakeStore(getStore(fixtureScope())).get(m.id)!.outputs.find((o) => o.kind === "design-md")!;
-    const abs = md.media.root === "store" ? join(storeMediaHome(), md.media.path) : null;
+    const abs = md.media.root === "store" ? join(workspaceMediaPath(fixtureScope()), md.media.path) : null;
     expect(abs && existsSync(abs) && readFileSync(abs, "utf8")).toContain("Dune");
     const made = (await (await items.GET(new Request(`${base}/api/items?board=${MADE_BOARD_ID}`))).json()) as { items: { id: string }[] };
     expect(made.items.map((i) => i.id)).toContain(item.id);

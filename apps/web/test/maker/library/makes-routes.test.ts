@@ -120,7 +120,7 @@ describe("makes CRUD", () => {
     const other = createFrame(doc, { makeType: "ad", width: 100, height: 100, x: 2000, y: 0 }, "local-user");
     const m = MakeResponseSchema.parse(await (await create({ canvasId: "cv1", frameId: other, makeType: "ad", title: "Tmp" })).json()).make;
     await exportRoute.POST(send(`/api/makes/${m.id}/export`, "POST", { format: "png" }), mctx(m.id));
-    const folder = join(dir, "store", "makes", m.id);
+    const folder = join(dir, "store", "workspaces", "personal", "makes", m.id);
     expect(existsSync(folder)).toBe(true);
     expect((await makeRoute.DELETE(send(`/api/makes/${m.id}`, "DELETE"), mctx(m.id))).status).toBe(200);
     expect(existsSync(folder)).toBe(false);
@@ -170,7 +170,7 @@ describe("export and save-back", () => {
     expect(body.output).toMatchObject({ kind: "png", width: 1200, height: 800, bytes: PNG.byteLength, rev: 1 });
     expect(body.url).toMatch(new RegExp(`^/media/store/makes/${make.id}/export-.*-2x\\.png$`));
     const media = body.output.media as { root: "store"; path: string };
-    expect(readFileSync(join(dir, "store", media.path))).toEqual(PNG);
+    expect(readFileSync(join(dir, "store", "workspaces", "personal", media.path))).toEqual(PNG);
     expect(getFrame(docs.get("cv1")!, frameId)!.makeId).toBe(make.id);
     const second = await exportRoute.POST(send(`/api/makes/${make.id}/export`, "POST", { format: "jpg", quality: 80 }), mctx(make.id));
     expect(((await second.json()) as { make: Make }).make.outputs.map((o) => o.kind)).toEqual(["png", "jpg"]);

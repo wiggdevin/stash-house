@@ -197,11 +197,3 @@ export function firstParams(params: URLSearchParams): Record<string, string> {
   for (const [k, v] of params) if (!(k in out)) out[k] = v;
   return out;
 }
-
-
-/** Store media has no workspace ownership registry until 3b. Do not accept new references to it. */
-export function containsStoreMedia(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  if ("root" in value && value.root === "store") return true;
-  return Object.values(value).some(containsStoreMedia);
-}

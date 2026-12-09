@@ -6,14 +6,14 @@ import { fixtureScope } from "../../fixture-store";
  * over a real sync server, 402 at the daily cap, refunds on failure, 409 estimate_changed, remote remix sources
  * refused, and 403 for a foreign caller on every agent route.
  */
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { GenEstimateResponseSchema, GenJobResponseSchema, StashItemSchema, type GenJob } from "@stash/schema";
 import { BASE, post, tempStore } from "./helpers";
 
 const dir = tempStore("generate");
-const { dataHome, getStore } = await import("@stash/data");
+const { dataHome, getStore, registeredUpload } = await import("@stash/data");
 const { listItemNodes } = await import("@stash/doc");
 const { startSyncServer, withDoc } = await import("../../../../sync/src/server");
 const generate = await import("@/app/api/generate/route");
@@ -82,6 +82,9 @@ describe("generation jobs (mock provider)", () => {
     expect(done.status).toBe("success");
     const item = StashItemSchema.parse(getStore(fixtureScope()).getItem(job.itemId!));
     expect(item.kind).toBe("image");
+    if(item.kind!=="image" || item.payload.media.root!=="store") throw new Error("missing registered upload");
+    expect(registeredUpload(getStore(fixtureScope()),item.payload.media.path)).toBe(true);
+    expect(existsSync(join(dir,"store","workspaces","personal",item.payload.media.path))).toBe(true);
     expect(item.provenance.generation).toMatchObject({ jobId: job.id, mode: "generate", provider: "mock", prompt: "a red chair on grass", sourceItemIds: [] });
     expect(item.rights.commercialUse).toBe(true);
 

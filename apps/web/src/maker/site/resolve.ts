@@ -2,17 +2,17 @@
  * Library media and fonts for a site build (Maker-D). Only local files resolve (library data home or store media),
  * through resolveMediaPath: no traversal, no symlink escape, no remote fetch. Text from items is data.
  */
-import { dataHome, MediaPathError, resolveMediaPath, storeMediaHome } from "@stash/data";
+import { dataHome, MediaPathError, resolveMediaPath, resolveAuthorizedStoreMedia, type Store } from "@stash/data";
 import type { MediaRef as SiteMediaRef, MediaSlot, ResolvedMedia, SiteFontSource } from "@stash/maker/site";
 import { FontFamilyPayloadSchema, type MediaRef, type StashItem } from "@stash/schema";
 
 const SITE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "video/mp4", "video/webm"]);
 const PART_RE = /^([A-Za-z]+)(?:\[(\d+)\])?$/;
 
-function localFile(ref: MediaRef | null | undefined): { path: string; mime: string; size: number } | null {
+function localFile(ref: MediaRef | null | undefined,store:Store): { path: string; mime: string; size: number } | null {
   if (!ref || ref.root === "remote") return null;
   try {
-    return resolveMediaPath(ref.root === "library" ? dataHome() : storeMediaHome(), ref.path);
+    return ref.root === "library" ? resolveMediaPath(dataHome(),ref.path) : resolveAuthorizedStoreMedia(store,ref.path);
   } catch (e) {
     if (e instanceof MediaPathError) return null;
     throw e;
@@ -41,14 +41,14 @@ export function siteMediaRefOf(item: StashItem, part: string | null): MediaRef |
  * The local file for a `stash:` ref. In an image slot (img src, video poster) a video answers its poster: the asset's
  * poster for assets[n], else the item cover; with no image to show, null.
  */
-export function resolveSiteMedia(ref: SiteMediaRef, find: (id: string) => StashItem | null, slot: MediaSlot = "any"): ResolvedMedia | null {
+export function resolveSiteMedia(ref: SiteMediaRef, find: (id: string) => StashItem | null,store:Store, slot: MediaSlot = "any"): ResolvedMedia | null {
   const item = find(ref.itemId);
   if (!item) return null;
-  let file = localFile(siteMediaRefOf(item, ref.part));
+  let file = localFile(siteMediaRefOf(item, ref.part),store);
   if (slot === "image" && file?.mime.startsWith("video/")) {
     const m = ref.part ? PART_RE.exec(ref.part) : null;
     const poster = m?.[1] === "assets" && m[2] !== undefined ? (item.assets[Number(m[2])]?.poster ?? item.cover?.media) : item.cover?.media;
-    file = localFile(poster);
+    file = localFile(poster,store);
     if (!file?.mime.startsWith("image/")) return null;
   }
   if (!file || !SITE_MIMES.has(file.mime)) return null;
@@ -56,7 +56,7 @@ export function resolveSiteMedia(ref: SiteMediaRef, find: (id: string) => StashI
 }
 
 /** Font families with their local files, in the order given (unknown or non-font items are skipped with a warning). */
-export function resolveSiteFonts(ids: readonly string[], find: (id: string) => StashItem | null): { fonts: SiteFontSource[]; warnings: string[] } {
+export function resolveSiteFonts(ids: readonly string[], find: (id: string) => StashItem | null,store:Store): { fonts: SiteFontSource[]; warnings: string[] } {
   const fonts: SiteFontSource[] = [];
   const warnings: string[] = [];
   for (const id of ids.slice(0, 3)) {
@@ -68,7 +68,7 @@ export function resolveSiteFonts(ids: readonly string[], find: (id: string) => S
     }
     const files: SiteFontSource["files"] = [];
     for (const f of payload.data.files) {
-      const found = localFile(f.media);
+      const found = localFile(f.media,store);
       if (found?.mime.startsWith("font/")) files.push({ file: found.path, format: f.format, style: f.style, variable: f.variable });
     }
     fonts.push({ itemId: item.id, family: payload.data.cssFamily ?? payload.data.family, files });

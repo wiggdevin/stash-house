@@ -1,12 +1,21 @@
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
-import { storeMediaHome } from "@stash/data/config";
-import { existsSync } from "node:fs";
+import { getStore, authorizedStoreMedia, workspaceMediaPath, MediaPathError } from "@stash/data";
+import { requestStoreScope } from "@/lib/auth/context";
 import { serveMedia } from "@/library/server/serve-media";
 
 async function GET(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
-  const root = storeMediaHome();
-  if (!existsSync(root)) return new Response(null, { status: 404 });
-  return serveMedia(root, (await ctx.params).path, req);
+  const scope=requestStoreScope(req);
+  const segments=(await ctx.params).path;
+  // Catch-all params are already decoded; an encoded separator must not turn one segment into two.
+  if(segments.some(segment=>segment.includes("/"))) return new Response(null,{status:404});
+  try {
+    authorizedStoreMedia(getStore(scope),segments.join("/"));
+  } catch(error) {
+    if(error instanceof MediaPathError) return new Response(null,{status:error.status});
+    console.warn("store media read failed");
+    return new Response(null,{status:500});
+  }
+  return serveMedia(workspaceMediaPath(scope),segments,req);
 }
 const HEAD = GET;
 

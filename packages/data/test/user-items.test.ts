@@ -8,7 +8,7 @@ import { CREATE_INPUTS } from "@stash/schema/fixtures";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-useritems-"));
 process.env.STASH_STORE_MEDIA = join(dir, "store");
-const { applyItemPatch, buildUserItem, PatchError, Store, deleteUploads, saveUpload, sniffUpload, sweepOrphanUploads, uploadExists, uploadPathsOf, UploadError } =
+const { applyItemPatch, buildUserItem, PatchError, Store, deleteUploads, saveUpload, sniffUpload, sweepWorkspaceUploads, uploadExists, uploadPathsOf, UploadError } =
   await import("../src/index");
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -161,25 +161,28 @@ describe("uploads", () => {
   });
 
   it("saves under uploads/ with a server name and deletes only upload paths", () => {
-    const up = saveUpload(PNG);
+    const store=fixtureStore(join(dir,"a.db"));
+    const up = saveUpload(PNG,store);
     expect(up.path).toMatch(/^uploads\/u_[0-9a-f]{32}\.png$/);
-    expect(uploadExists(up.path)).toBe(true);
-    expect(existsSync(join(dir, "store", up.path))).toBe(true);
-    expect(deleteUploads(["../a.db", up.path])).toBe(1);
-    expect(uploadExists(up.path)).toBe(false);
+    expect(uploadExists(up.path,store)).toBe(true);
+    expect(existsSync(join(dir, "store","workspaces","personal", up.path))).toBe(true);
+    expect(deleteUploads(["../a.db", up.path],store)).toBe(1);
+    expect(uploadExists(up.path,store)).toBe(false);
     expect(existsSync(join(dir, "a.db"))).toBe(true);
-    expect(() => saveUpload(new Uint8Array())).toThrow(UploadError);
+    expect(() => saveUpload(new Uint8Array(),store)).toThrow(UploadError);
+    store.close();
   });
 
   it("sweeps day-old uploads that no item uses and keeps used or recent ones (REVIEW.md #29)", () => {
-    const used = saveUpload(PNG).path;
-    const orphan = saveUpload(PNG).path;
+    const store=fixtureStore(join(dir,"a.db"));
+    const used = saveUpload(PNG,store).path;
+    const orphan = saveUpload(PNG,store).path;
+    store.putItem(buildUserItem({kind:"image",title:"Reference",payload:{media:{root:"store",path:used},width:null,height:null}}));
     const day = 24 * 60 * 60 * 1000;
-    // Recent files stay, used or not.
-    expect(sweepOrphanUploads(new Set([used]))).toEqual([]);
-    // A day later the unused one goes; the used one stays.
-    expect(sweepOrphanUploads(new Set([used]), day, Date.now() + day + 1000)).toEqual([orphan]);
-    expect(uploadExists(used)).toBe(true);
-    expect(uploadExists(orphan)).toBe(false);
+    expect(sweepWorkspaceUploads({db:store.db})).toEqual([]);
+    expect(sweepWorkspaceUploads({db:store.db},Date.now()+day+1000)).toEqual(["personal/"+orphan]);
+    expect(uploadExists(used,store)).toBe(true);
+    expect(uploadExists(orphan,store)).toBe(false);
+    store.close();
   });
 });

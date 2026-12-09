@@ -90,10 +90,10 @@ export async function startMotionRender(storeScope: StoreScope, make: Make, orig
   if (g.running.size > 0 || activeRenderJob(store)) throw new AgentHttpError(429, "another render is running; wait for it to finish");
 
   const tag = hex();
-  const dir = makePath(make.id, "motion");
-  const framesDir = makePath(make.id, `motion/.frames-${tag}`);
-  const tmp = makePath(make.id, `motion/.render-${tag}.tmp.mp4`);
-  const final = makePath(make.id, `motion/motion-${fingerprint}-${tag}.mp4`);
+  const dir = makePath(make.id, "motion",storeScope);
+  const framesDir = makePath(make.id, `motion/.frames-${tag}`,storeScope);
+  const tmp = makePath(make.id, `motion/.render-${tag}.tmp.mp4`,storeScope);
+  const final = makePath(make.id, `motion/motion-${fingerprint}-${tag}.mp4`,storeScope);
   // The make can be deleted while the frame read awaits; its job row would then fail on the foreign key (verify R7).
   if (!makeStore(storeScope).get(make.id)) throw new AgentHttpError(404, "make not found");
   const job = createRenderJob(store, make.id);

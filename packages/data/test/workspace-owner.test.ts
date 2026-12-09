@@ -28,6 +28,8 @@ it("reuses an existing owner while a different SQLite handle holds the write loc
   const {openIdentityStore}=await import("../src/store");
   const root=dirname(process.env.STASH_DB!); mkdirSync(root,{recursive:true});
   const dir=mkdtempSync(join(root,"owner-lock-")), path=join(dir,"stash.db");
+  const media=process.env.STASH_STORE_MEDIA;
+  process.env.STASH_STORE_MEDIA=join(dir,"store");
   const first=openIdentityStore(path), second=openIdentityStore(path);
   try {
     const owner=auth.ensurePersonalOwner(first);
@@ -35,5 +37,5 @@ it("reuses an existing owner while a different SQLite handle holds the write loc
     first.db.exec("BEGIN IMMEDIATE");
     try { expect(auth.ensurePersonalOwner(second)).toEqual(owner); }
     finally { first.db.exec("ROLLBACK"); }
-  } finally {first.db.close();second.db.close();rmSync(dir,{recursive:true,force:true});}
+  } finally {first.db.close();second.db.close();rmSync(dir,{recursive:true,force:true});if(media===undefined) delete process.env.STASH_STORE_MEDIA; else process.env.STASH_STORE_MEDIA=media;}
 });

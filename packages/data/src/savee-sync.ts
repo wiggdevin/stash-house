@@ -311,7 +311,7 @@ async function firstOf(urls: string[], want: "image" | "video", fetcher: Fetcher
  * Download a save's media into the uploads folder. Full size first (original avif or jpg; original mp4 for video),
  * the w420 jpg last. A video whose mp4 is gone becomes an image of its poster. Null = nothing usable.
  */
-export async function fetchMedia(save: SaveeSave, fetcher: Fetcher): Promise<Fetched | null> {
+export async function fetchMedia(save: SaveeSave, fetcher: Fetcher, store:Store): Promise<Fetched | null> {
   const m = save.media.thumbnail.match(ASSET);
   if (!m) return null;
   const asset = m[2]!;
@@ -320,13 +320,13 @@ export async function fetchMedia(save: SaveeSave, fetcher: Fetcher): Promise<Fet
     const poster = await firstOf(stills("video"), "image", fetcher);
     const video = await firstOf([`${CDN}/asset-video/original/${asset}.mp4`], "video", fetcher);
     if (video) {
-      return { kind: "video", media: saveUpload(video.bytes).path, poster: poster ? saveUpload(poster.bytes).path : null, variant: `video original mp4, poster ${poster?.url ?? "none"}` };
+      return { kind: "video", media: saveUpload(video.bytes,store).path, poster: poster ? saveUpload(poster.bytes,store).path : null, variant: `video original mp4, poster ${poster?.url ?? "none"}` };
     }
-    if (poster) return { kind: "image", media: saveUpload(poster.bytes).path, poster: null, variant: `video unavailable, poster ${poster.url}` };
+    if (poster) return { kind: "image", media: saveUpload(poster.bytes,store).path, poster: null, variant: `video unavailable, poster ${poster.url}` };
     return null;
   }
   const still = await firstOf(stills("image"), "image", fetcher);
-  return still ? { kind: "image", media: saveUpload(still.bytes).path, poster: null, variant: still.url } : null;
+  return still ? { kind: "image", media: saveUpload(still.bytes,store).path, poster: null, variant: still.url } : null;
 }
 
 /** One Savee save as a store item (not yet written). */
@@ -398,12 +398,12 @@ export async function applySync(store: Store, plan: SyncPlan, opts: { fetcher?: 
     }
     let got: Fetched | null = null;
     try {
-      got = await fetchMedia(save, fetcher);
+      got = await fetchMedia(save, fetcher,store);
       if (!got) throw new Error("no usable media on the CDN");
       store.putItem(saveeItem(save, got, stamp()));
       report.itemsAdded++;
     } catch (e) {
-      if (got) deleteUploads(got.poster ? [got.media, got.poster] : [got.media]);
+      if (got) deleteUploads(got.poster ? [got.media, got.poster] : [got.media],store);
       const reason = e instanceof Error ? e.message : String(e);
       report.failed.push({ saveId: save.id, url: save.url, reason });
       log(`${save.url}: ${reason}`);

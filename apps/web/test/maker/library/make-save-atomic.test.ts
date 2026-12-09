@@ -37,7 +37,7 @@ afterAll(() => {
 
 const deps = () => ({ render, read: async () => snap as never, link: async () => undefined, lookup: () => null });
 const filesIn = (makeId: string): string[] => {
-  const root = join(dir, "store", "makes", makeId);
+  const root = join(dir, "store", "workspaces", "personal", "makes", makeId);
   return existsSync(root) ? readdirSync(root, { recursive: true }).map(String).sort() : [];
 };
 const view = (m: Make) => ({ status: m.status, itemId: m.itemId, rev: m.rev, title: m.title, outputs: m.outputs, madeFrom: m.madeFrom });

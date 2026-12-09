@@ -257,10 +257,10 @@ describe("pages and media", () => {
     expect(JSON.stringify(el)).toContain("logo");
   });
 
-  it("a store file named with a literal '%' is served, not a 500", async () => {
-    mkdirSync(join(dir, "store", "misc"), { recursive: true });
-    writeFileSync(join(dir, "store", "misc", "100%.png"), PNG);
+  it("an unregistered store file is refused, not a 500", async () => {
+    mkdirSync(join(dir, "store", "workspaces","personal","misc"), { recursive: true });
+    writeFileSync(join(dir, "store", "workspaces","personal","misc", "100%.png"), PNG);
     const res = await storeMedia.GET(new Request(`${base}/media/store/misc/100%25.png`), { params: Promise.resolve({ path: ["misc", "100%.png"] }) });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(404);
   });
 });

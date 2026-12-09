@@ -38,7 +38,7 @@ type Built = { payload: StashItem["payload"]; links: { label: string; url: strin
 const outputAt = (make: Make, kind: MakeOutput["kind"]) => [...make.outputs].reverse().find((o) => o.kind === kind && o.rev === make.rev) ?? null;
 
 function writeText(makes: MakeStore, makeId: string, rel: string, kind: "design-md" | "tokens-css", text: string, journal?: FileJournal): Make {
-  const { abs, mediaPath } = makePath(makeId, rel);
+  const { abs, mediaPath } = makePath(makeId, rel,makes.store.scope);
   mkdirSync(dirname(abs), { recursive: true });
   journal?.touch(abs);
   writeFileSync(abs, text, "utf8");
@@ -83,7 +83,7 @@ export async function siteSave(make: Make, origin: string, deps: SiteSaveDeps): 
     const url = new URL(`/makes/site/${encodeURIComponent(make.id)}/${make.rev}/${file.split("/").map(encodeURIComponent).join("/")}`, origin).toString();
     const shot = await (deps.render ?? renderPage)({ url, width: SITE_SHOT.width, height: SITE_SHOT.height, format: "png", scale: 1, javaScript: false });
     if (shot.bytes.byteLength === 0) throw new ExportLimitError("the site screenshot produced no bytes");
-    const { abs, mediaPath } = makePath(make.id, `shots/r${make.rev}-${stamp}-${i}.png`);
+    const { abs, mediaPath } = makePath(make.id, `shots/r${make.rev}-${stamp}-${i}.png`,deps.store.scope);
     mkdirSync(dirname(abs), { recursive: true });
     deps.journal?.touch(abs);
     writeFileSync(abs, shot.bytes);

@@ -79,3 +79,37 @@ export function parseRange(header: string | null, size: number): { start: number
   if (start > end || start >= size) return "invalid";
   return { start, end };
 }
+
+import { workspaceMediaPath } from "./config";
+import { registeredUpload } from "./uploads";
+import type { Store } from "./store";
+
+/** Require a registry row or a scoped make record before examining private bytes. */
+export function authorizedStoreMedia(store:Store,name:string):string {
+  let allowed=registeredUpload(store,name);
+  const makeId=/^makes\/(m_[0-9a-f]{32})\//.exec(name)?.[1];
+  if(makeId) {
+    // The make is shared; serve only explicitly recorded media rather than scratch or arbitrary files.
+    const row=store.prepare("SELECT json,item_id FROM makes WHERE workspace_id=:workspace AND id=?").get(makeId);
+    const matches=(value:unknown):boolean=>{
+      if(Array.isArray(value)) return value.some(matches);
+      if(!value || typeof value!=="object") return false;
+      const obj=value as Record<string,unknown>;
+      return (obj.root==="store" && obj.path===name) || Object.values(obj).some(matches);
+    };
+    if(row) {
+      allowed=matches(JSON.parse(String(row.json))) ||
+        store.prepare("SELECT json FROM make_versions WHERE workspace_id=:workspace AND make_id=?").all(makeId)
+          .some(r=>matches(JSON.parse(String(r.json)))) ||
+        (typeof row.item_id==="string" && matches(store.getItem(row.item_id)));
+    }
+  }
+  if(!allowed) throw new MediaPathError("not found",404);
+  try { return workspaceMediaPath(store.scope,name); }
+  catch { throw new MediaPathError("not found",404); }
+}
+
+export function resolveAuthorizedStoreMedia(store:Store,name:string) {
+  authorizedStoreMedia(store,name);
+  return resolveMediaPath(workspaceMediaPath(store.scope),name);
+}

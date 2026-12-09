@@ -76,8 +76,8 @@ it("reads only the selected workspace and checks destructive roles before resour
   expect(getStore({workspaceId:"personal",userId:ownerId}).getBoard(personal.id)).toEqual(personal);
   expect(getStore({workspaceId:"other",userId:ownerId}).getBoard(other.id)).toEqual(other);
 });
-it("fences store media at the handler",async()=>{
-  expect((await storeMedia.GET(req("/media/store/nonexistent",owner),{params:Promise.resolve({path:["nonexistent"]})})).status).toBe(403);
+it("refuses unregistered store media at the handler",async()=>{
+  expect((await storeMedia.GET(req("/media/store/nonexistent",owner),{params:Promise.resolve({path:["nonexistent"]})})).status).toBe(404);
 });
 it("denies component provider work to a member before input lookup",async()=>{
   expect((await component.POST(req("/api/inspo/components",member,"POST",{}))).status).toBe(403);
@@ -93,6 +93,7 @@ it("refuses an entire mixed-owner save deletion",async()=>{
   }
   const before = store.listSaves(board.id);
   expect((await saved.DELETE(req("/api/saves",member,"DELETE",{saveIds:["one","two"]}))).status).toBe(403);
+  expect((await saved.DELETE(req("/api/saves",member,"DELETE",{saveIds:["missing","one"]}))).status).toBe(403);
   expect(actor.listSaves(board.id)).toEqual(before);
 });
 it("allows owner removal only and rejects a removed member's next request",async()=>{
@@ -148,7 +149,7 @@ async function invoke(path:string, verb:string, request:Request) {
 }
 
 it("denies every fenced and operator route through its exported handler before data lookup",async()=>{
-  const {routePolicies,operatorFamilies}=await import("@/lib/auth/route-policy");
+  const {routePolicies}=await import("@/lib/auth/route-policy");
   const db=getIdentityStore().db;
   const a=getStore({workspaceId:"personal",userId:ownerId}).createBoard({title:"Personal sentinel"});
   const b=getStore({workspaceId:"other",userId:ownerId}).createBoard({title:"Other sentinel"});
@@ -173,8 +174,10 @@ it("denies every fenced and operator route through its exported handler before d
         expect((await invoke(path,verb,req(url,undefined,verb,verb==="GET"||verb==="HEAD"?undefined:{}))).status,path+" "+verb+" anonymous").toBe(401);
         expect(snapshot()).toEqual(before);
       }
-      if(policy?.startsWith("fenced") || operatorFamilies.includes(path as never)){
-        for(const [token,scope] of [[member,"personal"],[owner,"other"],[member,"third"],[owner,"third"]]){
+      if(policy?.startsWith("fenced") || policy==="operator"){
+        const actors=[[member,"personal"],[owner,"other"],[member,"third"],[owner,"third"]];
+        if(policy?.startsWith("fenced")) actors.push([owner,"personal"]);
+        for(const [token,scope] of actors){
           expect((await invoke(path,verb,req(url,token,verb,verb==="GET"||verb==="HEAD"?undefined:{q:"fixture"},scope))).status,path+" "+verb+" "+scope).toBe(403);
           expect(snapshot()).toEqual(before);
         }
@@ -386,4 +389,167 @@ it("authorizes cancellation against the live entry's workspace and requester",as
     expect(cancelRender("fixture-b",ownerScope)).toBe(true);
     expect(c.signal.aborted).toBe(true);
   }finally{running.delete(akey);running.delete(bkey);}
+});
+
+it("reads registered workspace uploads and never reveals other-workspace bytes",async()=>{
+  const dir=process.env.STASH_STORE_MEDIA!;
+  const path="uploads/u_"+"a".repeat(32)+".png";
+  const otherOnly="uploads/u_"+"b".repeat(32)+".png";
+  const db=getIdentityStore().db;
+  for(const [w,bytes,name] of [["personal","A",path],["other","BB",path],["other","CCC",otherOnly]]){
+    mkdirSync(join(dir,"workspaces",w!,"uploads"),{recursive:true});
+    writeFileSync(join(dir,"workspaces",w!,name!),bytes!);
+    db.prepare("INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)").run(w!,name!,name!,ownerId,"image",bytes!.length,"2026-12-08","ready");
+  }
+  const read=(w:string,p:string,method="GET",range?:string,token=owner)=>{
+    const request=req("/media/store/"+p,token,method,undefined,w);
+    if(range) request.headers.set("range",range);
+    return storeMedia[method as "GET"|"HEAD"](request,{params:Promise.resolve({path:p.split("/")})});
+  };
+  for(const [w,bytes] of [["personal","A"],["other","BB"]]){
+    const res=await read(w!,path);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(await res.text()).toBe(bytes);
+  }
+  expect((await read("other",path,"GET",undefined,member)).status).toBe(403);
+  for(const [method,range] of [["GET",undefined],["HEAD",undefined],["GET","bytes=0-0"]]){
+    const foreign=await read("personal",otherOnly,method,range);
+    const missing=await read("personal","uploads/u_"+"c".repeat(32)+".png",method,range);
+    expect(foreign.status).toBe(404);
+    expect(foreign.headers.get("cache-control")).toBe("private, no-store");
+    expect([...foreign.headers]).toEqual([...missing.headers]);
+    expect(await foreign.text()).toBe(await missing.text());
+  }
+  const head=await read("other",path,"HEAD");
+  expect(head.status).toBe(200);
+  expect(head.headers.get("content-length")).toBe("2");
+  expect(head.headers.get("cache-control")).toBe("private, no-store");
+  expect(await head.text()).toBe("");
+  const response=await read("other",path,"GET","bytes=0-0");
+  expect(response.status).toBe(206);
+  expect(await response.text()).toBe("B");
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+});
+it("registers a multipart upload under the requesting workspace",async()=>{
+  const {POST}=await import("@/app/api/uploads/route");
+  const form=new FormData();
+  form.append("file",new Blob([Uint8Array.from([137,80,78,71,0,0,0,0,73,69,78,68,174,66,96,130])]),"fixture.png");
+  const response=await POST(new Request(origin+"/api/uploads",{method:"POST",headers:{host:new URL(origin).host,origin,cookie:"__Host-stash_session="+owner,[header]:"other"},body:form}));
+  expect(response.status).toBe(201);
+  const json=await response.json();
+  expect(getIdentityStore().db.prepare("SELECT path FROM uploads WHERE workspace_id='other'").get()?.path).toBe(json.media.path);
+});
+it("reads a web-reference set only as its own user in its workspace",async()=>{
+  const setId="wr_"+"a".repeat(16);
+  const {writeSet}=await import("@/maker/web-refs/sets");
+  const set={id:setId,source:"inspo" as const,q:"fixture",used:"fixture",coverage:"none" as const,createdAt:"2026-12-08T00:00:00.000Z",results:[]};
+  writeSet(set,{workspaceId:"personal",userId:ownerId});
+  const route=await import("@/app/api/web-references/[setId]/route");
+  const ctx={params:Promise.resolve({setId})};
+  expect((await route.GET(req("/api/web-references/"+setId,owner),ctx)).status).toBe(200);
+  expect((await route.GET(req("/api/web-references/"+setId,member),ctx)).status).toBe(404);
+  expect((await route.GET(req("/api/web-references/"+setId,owner,"GET",undefined,"other"),ctx)).status).toBe(404);
+});
+
+it("allows registered upload item create and patch, rejects foreign upload names, and deletes only local unshared bytes",async()=>{
+  const {POST}=await import("@/app/api/uploads/route");
+  const items=await import("@/app/api/items/route");
+  const item=await import("@/app/api/items/[id]/route");
+  async function upload(scope:string) {
+    const form=new FormData();
+    form.append("file",new Blob([Uint8Array.from([137,80,78,71,0,0,0,0,73,69,78,68,174,66,96,130])]),"fixture.png");
+    const res=await POST(new Request(origin+"/api/uploads",{method:"POST",headers:{host:new URL(origin).host,origin,cookie:"__Host-stash_session="+owner,[header]:scope},body:form}));
+    expect(res.status).toBe(201);
+    return (await res.json()).media;
+  }
+  const a=await upload("personal"),b=await upload("other");
+  const payload=(media:unknown)=>({kind:"image",title:"Synthetic",payload:{media,width:1,height:1}});
+  const foreign=await items.POST(req("/api/items",owner,"POST",payload(b)));
+  const missing=await items.POST(req("/api/items",owner,"POST",payload({root:"store",path:"uploads/u_"+"f".repeat(32)+".png"})));
+  expect(foreign.status).toBe(404);
+  expect(await foreign.text()).toBe(await missing.text());
+  const made=await items.POST(req("/api/items",member,"POST",payload(a)));
+  expect(made.status).toBe(201);
+  const id=(await made.json()).item.id, ctx={params:Promise.resolve({id})};
+  expect((await item.PATCH(req("/api/items/"+id,member,"PATCH",{title:"Updated"}),ctx)).status).toBe(200);
+  expect((await item.PATCH(req("/api/items/"+id,member,"PATCH",{payload:{media:b,width:1,height:1}}),ctx)).status).toBe(404);
+  expect((await item.DELETE(req("/api/items/"+id,owner,"DELETE"),ctx)).status).toBe(200);
+  const db=getIdentityStore().db;
+  expect(db.prepare("SELECT path FROM uploads WHERE workspace_id='personal'").all()).toEqual([]);
+  expect(db.prepare("SELECT path FROM uploads WHERE workspace_id='other'").get()?.path).toBe(b.path);
+});
+
+it("serves only make output records in the selected workspace and deletes only the selected make",async()=>{
+  const {MakeStore}=await import("@stash/data");
+  const {existsSync}=await import("node:fs");
+  const a=getStore({workspaceId:"personal",userId:ownerId}), b=getStore({workspaceId:"other",userId:ownerId});
+  a.registerCanvas("media-fixture","Fixture");
+  b.registerCanvas("media-fixture","Fixture");
+  const ma=new MakeStore(a).ensure({canvasId:"media-fixture",frameId:"frame",makeType:"ad",title:"A"});
+  const mb=new MakeStore(b).ensure({canvasId:"media-fixture",frameId:"frame",makeType:"ad",title:"B"});
+  const name="makes/"+ma.id+"/recorded.png";
+  const root=process.env.STASH_STORE_MEDIA!;
+  for(const w of ["personal","other"]) {
+    mkdirSync(join(root,"workspaces",w,"makes",ma.id),{recursive:true});
+    writeFileSync(join(root,"workspaces",w,name),w);
+  }
+  new MakeStore(a).update(ma.id,{}, {bumpRev:true});
+  new MakeStore(a).addOutput(ma.id,{kind:"png",media:{root:"store",path:name},width:1,height:1,bytes:8});
+  const read=(w:string,p:string)=>storeMedia.GET(req("/media/store/"+p,owner,"GET",undefined,w),{params:Promise.resolve({path:p.split("/")})});
+  expect(await (await read("personal",name)).text()).toBe("personal");
+  expect((await read("other",name)).status).toBe(404);
+  const unknown="makes/"+ma.id+"/unrecorded.png";
+  writeFileSync(join(root,"workspaces","personal",unknown),"synthetic");
+  expect((await read("personal",unknown)).status).toBe(404);
+  const route=await import("@/app/api/makes/[makeId]/route");
+  expect((await route.DELETE(req("/api/makes/"+ma.id,owner,"DELETE"),{params:Promise.resolve({makeId:ma.id})})).status).toBe(200);
+  expect(existsSync(join(root,"workspaces","personal",name))).toBe(false);
+  expect(existsSync(join(root,"workspaces","other",name))).toBe(true);
+  expect(new MakeStore(b).get(mb.id)).not.toBeNull();
+});
+
+it("rejects invalid media path segments and linked upload directories like missing files",async()=>{
+  const {symlinkSync}=await import("node:fs");
+  const name="u_"+"a".repeat(32)+".png", missingName="u_"+"b".repeat(32)+".png";
+  const root=process.env.STASH_STORE_MEDIA!, workspace=join(root,"workspaces","personal");
+  const uploads=join(workspace,"uploads");
+  const outside=join(root,"synthetic-fixture");
+  mkdirSync(uploads,{recursive:true});
+  mkdirSync(outside);
+  writeFileSync(join(uploads,name),"registered fixture");
+  writeFileSync(join(outside,name),"linked fixture");
+  getIdentityStore().db.prepare("INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)")
+    .run("personal",name,"uploads/"+name,ownerId,"image",18,"2026-12-08","ready");
+  // Context parameters simulate Next's decoded segments. The encoded request target is kept separately.
+  const read=(url:string,segments:string[])=>storeMedia.GET(req("/media/store/"+url,owner),{params:Promise.resolve({path:segments})});
+  const signature=async(res:Response)=>({status:res.status,headers:[...res.headers],body:await res.text()});
+  const missing=await signature(await read("uploads/"+missingName,["uploads",missingName]));
+  expect(missing.status).toBe(404);
+  expect((await read("uploads/"+name,["uploads",name])).status).toBe(200);
+  for(const [encoded,segments] of [
+    ["..%2fuploads/"+name,["../uploads",name]],
+    ["%2e%2e/uploads/"+name,["..","uploads",name]],
+    ["uploads%2f"+name,["uploads/"+name]],
+  ] as const) {
+    expect(await signature(await read(encoded,[...segments])),encoded).toEqual(missing);
+  }
+  // The record remains valid, but a linked directory must not make its bytes readable.
+  const {rmSync}=await import("node:fs");
+  rmSync(uploads,{recursive:true});
+  symlinkSync(outside,uploads,"dir");
+  expect(await signature(await read("uploads/"+name,["uploads",name]))).toEqual(missing);
+});
+
+it("rejects a bad web-reference id on thumb and save exactly like a missing set",async()=>{
+  const thumb=await import("@/app/api/web-references/[setId]/[index]/thumb/route");
+  const save=await import("@/app/api/web-references/[setId]/[index]/save/route");
+  const validMissing="wr_"+"f".repeat(16), invalid="bad%2fid";
+  const signature=async(res:Response)=>({status:res.status,headers:[...res.headers],body:await res.text()});
+  for(const [method,suffix,handler] of [["GET","thumb",thumb.GET],["POST","save",save.POST]] as const) {
+    const call=(id:string)=>handler(req("/api/web-references/"+id+"/0/"+suffix,owner,method),{params:Promise.resolve({setId:id,index:"0"})});
+    const missing=await signature(await call(validMissing));
+    expect(missing.status).toBe(404);
+    expect(await signature(await call(invalid)),suffix).toEqual(missing);
+  }
 });

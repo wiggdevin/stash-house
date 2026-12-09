@@ -6,7 +6,7 @@ import { requestStoreScope } from "@/lib/auth/context";
  * The body is read through a counter and refused at the cap, whatever Content-Length says (or does not say).
  */
 import { UPLOAD_MAX_BYTES, type UploadResponse } from "@stash/schema";
-import { UploadError, saveUpload } from "@stash/data";
+import { UploadError, saveUpload, getStore } from "@stash/data";
 import { sweepUploadsSometimes } from "@/library/server/upload-sweep";
 import { badInput, readCapped, rejectForeignCaller, guarded } from "@/library/server/http";
 
@@ -33,7 +33,7 @@ async function handlePOST(req: Request) {
   if (file.size > UPLOAD_MAX_BYTES) return tooLarge();
   sweepUploadsSometimes(requestStoreScope(req));
   try {
-    const saved = saveUpload(new Uint8Array(await file.arrayBuffer()));
+    const saved = saveUpload(new Uint8Array(await file.arrayBuffer()), getStore(requestStoreScope(req)));
     const body: UploadResponse = { media: { root: "store", path: saved.path }, kind: saved.kind, bytes: saved.bytes, mime: saved.mime };
     return Response.json(body, { status: 201 });
   } catch (e) {

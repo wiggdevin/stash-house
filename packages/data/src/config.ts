@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, isAbsolute } from "node:path";
 import { homedir } from "node:os";
 
@@ -70,36 +70,59 @@ export function storeMediaHome(): string {
   );
 }
 
-/** User uploads (POST /api/uploads): `<store media>/uploads/`, served as /media/store/uploads/... (gitignored). */
-export function uploadsHome(): string {
-  return join(/*turbopackIgnore: true*/ storeMediaHome(), "uploads");
+/** Workspace path resolver. Reject links outright, including dangling links and links in a new leaf's parents. */
+export function workspaceMediaPath(scope: { workspaceId: string }, name = ""): string {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(scope.workspaceId)) throw new WritePathError("invalid workspace");
+  if (name && name.split("/").some(part => !part || part === "." || part === ".." || /[\\%\x00-\x1f]/.test(part))) {
+    throw new WritePathError("invalid media path");
+  }
+  const root = storeMediaHome();
+  let path = root;
+  for (const part of ["workspaces", scope.workspaceId, ...(name ? name.split("/") : [])]) {
+    path = join(/*turbopackIgnore: true*/ path, part);
+    try {
+      if (lstatSync(path).isSymbolicLink()) throw new WritePathError("media symlink refused");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  if (!insideReal(root,path)) throw new WritePathError("media outside store");
+  return assertOutsideDataHome(path,"workspace media");
 }
 
-/**
- * Maker layer files: `<store media>/makes/<makeId>/...`, served as /media/store/makes/... (never as HTML: sites are
- * served by their own CSP route). Gitignored with the rest of data/store.
- */
-export function makesHome(): string {
-  return join(/*turbopackIgnore: true*/ storeMediaHome(), "makes");
+/** Deferred maker/agent producers are reachable only in open mode. Never select personal in Google mode. */
+export function openMediaScope(): { workspaceId: string } {
+  if (process.env.STASH_AUTH_MODE === "google") throw new WritePathError("workspace media scope required");
+  return { workspaceId: "personal" };
+}
+
+export function uploadsHome(scope = openMediaScope()): string {
+  return workspaceMediaPath(scope,"uploads");
+}
+export function makesHome(scope = openMediaScope()): string {
+  return workspaceMediaPath(scope,"makes");
 }
 
 const MAKE_ID_RE = /^m_[0-9a-f]{32}$/;
 const MAKE_REL_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
 
-/**
- * Absolute path of `rel` inside one make's folder. Refuses a bad make id, absolute paths, `..`, and anything that
- * would land outside `<makesHome>/<makeId>/`. Returns the path and its store-relative media path.
- */
-export function makePath(makeId: string, rel = ""): { abs: string; mediaPath: string } {
-  if (!MAKE_ID_RE.test(makeId)) throw new WritePathError(`bad make id ${JSON.stringify(makeId)}`);
-  if (rel !== "" && (!MAKE_REL_RE.test(rel) || rel.split("/").some((p) => p === "." || p === ".."))) {
-    throw new WritePathError(`bad path inside make ${makeId}: ${JSON.stringify(rel)}`);
+export function makePath(makeId: string, rel = "", scope = openMediaScope()): { abs: string; mediaPath: string } {
+  if (!MAKE_ID_RE.test(makeId)) throw new WritePathError("bad make id");
+  if (rel !== "" && (!MAKE_REL_RE.test(rel) || rel.split("/").some(p => p === "." || p === ".."))) throw new WritePathError("bad make path");
+  const mediaPath = rel ? `makes/${makeId}/${rel}` : `makes/${makeId}`;
+  return {abs:workspaceMediaPath(scope,mediaPath),mediaPath};
+}
+
+export function requireMediaLayout(fresh: boolean, digest:string): void {
+  const root = storeMediaHome();
+  const personal = workspaceMediaPath({workspaceId:"personal"});
+  const marker=join(dirname(personal),".stash-store-layout");
+  if (fresh) {
+    if (existsSync(root) && readdirSync(root).length) throw new WritePathError("nonempty store requires migration");
+    mkdirSync(personal,{recursive:true,mode:0o700});
+    writeFileSync(marker,digest,{flag:"wx",mode:0o600});
+  } else if (!existsSync(personal) || !lstatSync(personal).isDirectory() || !existsSync(marker) ||
+      !lstatSync(marker).isFile() || lstatSync(marker).isSymbolicLink() || readFileSync(marker,"utf8")!==digest) {
+    throw new WritePathError("store marker without workspace media layout");
   }
-  const base = join(/*turbopackIgnore: true*/ makesHome(), makeId);
-  const abs = rel ? join(/*turbopackIgnore: true*/ base, rel) : base;
-  const back = relative(base, abs);
-  if (back.startsWith("..") || isAbsolute(back)) throw new WritePathError(`path escapes make ${makeId}`);
-  // A symlink anywhere on the way (make folder, rev or media dir) must not lead out of the makes home (audit 2026-12-09).
-  if (!insideReal(makesHome(), abs)) throw new WritePathError(`path escapes make ${makeId} through a link`);
-  return { abs, mediaPath: rel ? `makes/${makeId}/${rel}` : `makes/${makeId}` };
 }

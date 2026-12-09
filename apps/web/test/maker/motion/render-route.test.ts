@@ -58,7 +58,7 @@ const launch: Launch = async () => {
 let makeId = "";
 const json = async (r: Response) => r.json() as Promise<Record<string, any>>;
 const mp4s = () => {
-  const d = join(process.env.STASH_STORE_MEDIA!, "makes", makeId, "motion");
+  const d = join(process.env.STASH_STORE_MEDIA!, "workspaces", "personal", "makes", makeId, "motion");
   return existsSync(d) ? readdirSync(d, { withFileTypes: false }).map(String) : [];
 };
 
