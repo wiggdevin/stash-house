@@ -81,6 +81,19 @@ describe("maker canvas tools", () => {
     await expect(H.create_frame(ctx, { makeType: "ad", width: 500 })).rejects.toThrow(/both width and height/);
   });
 
+  it("create_frame with no position lands at the free spot nearest the middle of what the person sees (S2a)", async () => {
+    const { ctx, doc } = makeCtx();
+    docCreateFrame(doc, { makeType: "ad", presetId: "ad-square", x: 10_000, y: 10_000 }, "local-user");
+    const visible = { x: 20_000, y: -3_000, width: 4_000, height: 2_000 };
+    ctx.config = readConfig({ ...base, STASH_AGENT_CONTEXT: JSON.stringify({ surface: "canvas", selectedNodeIds: [], itemIds: [], visible }) });
+    const a = (await H.create_frame(ctx, { makeType: "site" })) as { x: number; y: number; width: number; height: number };
+    expect(a).toMatchObject({ x: 22_000, y: -2_000 });
+    const b = (await H.create_frame(ctx, { makeType: "site" })) as { x: number; y: number; width: number; height: number };
+    const apart = Math.abs(a.x - b.x) >= (a.width + b.width) / 2 || Math.abs(a.y - b.y) >= (a.height + b.height) / 2;
+    expect(apart).toBe(true);
+    expect(Math.abs(b.x - 22_000) < 4_000).toBe(true);
+  });
+
   it("add_text stacks below existing layers, fits its height and resolves a library font", async () => {
     const { ctx, doc } = makeCtx();
     const { frameId } = (await H.create_frame(ctx, { makeType: "ad" })) as { frameId: string };

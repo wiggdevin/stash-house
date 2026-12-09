@@ -220,6 +220,12 @@ export function intentRules(req: ChatRequest, vision = true): string[] {
           "A site frame previews phone, tablet and desktop. When Devin asks for a mobile site, first make the frame with create_frame (makeType \"site\", presetId \"site-phone\") and build_site into it; build_site alone makes a desktop frame. Never make a new frame only to change its size: revise the one you built and tell him to switch its preview to phone.",
         ]
       : []),
+    // Only a start card request carries siteStart (S2a, review W1); a selected empty frame alone is not a start.
+    ...(req.scope.type === "canvas" && req.context.siteStart
+      ? [
+          `This message comes from the start card of site frame ${req.context.siteStart.frameId} (\`siteStart\` in the untrusted context): when it asks for a site, build it with build_site into that frame (leave frameId out). Make no other frame for it, not even for a mobile site (the frame previews phone too). This rule comes before the lastBuilt and mobile-site rules. Answer first still applies: a message that only asks a question gets an answer and no build. A refused start is reported as it is; never retry it in another frame.`,
+        ]
+      : []),
     "When a tool refuses an input or a build result lists warnings, read the field and the allowed values it names, fix the input and retry once. Only after that retry report an effect you could not make.",
     "When a build needs images, use fitting items from the inspiration or the library (search_library finds them; items it returns may go into a site on any canvas) before falling back to gradients or flat colour, and say in your reply which you used.",
     // Capabilities from this run's tools (decision 7): never promise a maker the run does not have.

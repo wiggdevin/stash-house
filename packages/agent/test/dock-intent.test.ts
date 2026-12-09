@@ -140,6 +140,7 @@ describe("a failed build_site leaves nothing behind (decision 5, audit F3)", () 
   const MAKE = "m_" + "d".repeat(32);
   const NOW = "2026-12-07T00:00:00.000Z";
   const make = (frameId: string) => ({ id: MAKE, canvasId: "main", frameId, makeType: "site", title: "Drop", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: NOW, updatedAt: NOW });
+  const draft = (frameId: string) => ({ makeId: MAKE, title: "Drop", canvasId: "main", frameId, rev: 0, pages: [], versions: [], spec: null, lastExport: null });
   // Longer than the old 300-character cut, with the fix at the end.
   const LONG = `section "Hero": ${"x".repeat(320)} END: data-sc-stagger needs data-sc-in`;
   const pages = [{ path: "index", title: "Home", sections: [{ html: "<section><h1>Hi</h1></section>" }] }];
@@ -166,6 +167,8 @@ describe("a failed build_site leaves nothing behind (decision 5, audit F3)", () 
     const { ctx, calls, doc } = siteCtx({
       "POST /makes": () => [201, { make: make("f") }],
       [`POST /makes/${MAKE}/site/build`]: () => [422, { error: LONG }],
+      // B2: the delete runs only after a read shows the draft is still untouched (rev 0).
+      [`GET /makes/${MAKE}/site`]: () => [200, draft("f")],
       [`DELETE /makes/${MAKE}`]: () => [200, { ok: true }],
     });
     const err = await SITE.build_site(ctx, { title: "Drop", pages } as never).catch((e: Error) => e);
@@ -221,6 +224,7 @@ describe("a failed build_site leaves nothing behind (decision 5, audit F3)", () 
       {
         "POST /makes": () => [201, { make: make(site) }],
         [`POST /makes/${MAKE}/site/build`]: () => [422, { error: LONG }],
+        [`GET /makes/${MAKE}/site`]: () => [200, draft(site)],
         [`DELETE /makes/${MAKE}`]: () => [200, { ok: true }],
       },
       [],

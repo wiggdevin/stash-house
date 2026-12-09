@@ -1,12 +1,15 @@
 "use client";
 /**
  * Site state for the editor (Maker-D): one query per make; every write answers the new state, which replaces the
- * cache. A 409 reloads the state and says so. Writes run one at a time (`busy`), so a second click cannot race.
+ * cache. A 409 reloads the state and says so. Command state (pending, error, confirmation, last export) lives in the
+ * shared action controller (controller.ts, S2a), so the panel and the canvas frame bar see one state and a second
+ * press sends nothing.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { SiteEdit, SiteExportResponse, SiteState, SiteWriteResponse } from "@stash/schema";
-import { useCallback, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { SiteEdit } from "@stash/schema";
 import { SiteApiError, siteApi } from "./client";
+import { useSiteCommands } from "./controller";
+import { useFrameChatRunning } from "./start";
 
 export type SiteAction =
   | { kind: "build-canvas" }
@@ -29,54 +32,27 @@ export const siteQuery = (makeId: string) => ({
 });
 
 export function useSite(makeId: string) {
-  const qc = useQueryClient();
   const query = useQuery(siteQuery(makeId));
-  const [error, setError] = useState<string | null>(null);
-  const [lastExport, setLastExport] = useState<SiteExportResponse | null>(null);
-
-  const write = useMutation({
-    mutationFn: async (action: SiteAction): Promise<SiteWriteResponse> => {
-      const state = qc.getQueryData<SiteState>(siteKey(makeId));
-      const rev = state?.rev ?? 0;
-      if (action.kind === "build-canvas") return siteApi.build(makeId, { source: "canvas", expectRev: rev });
-      if (action.kind === "rebuild") {
-        if (!state?.spec) throw new SiteApiError(400, "There is no stored build to repeat. Build from frames instead.");
-        return siteApi.build(makeId, { source: "spec", spec: state.spec, expectRev: rev });
-      }
-      if (action.kind === "edit") return siteApi.edit(makeId, { rev, edits: action.edits });
-      return siteApi.restore(makeId, { rev, restoreRev: action.restoreRev });
-    },
-    onMutate: () => setError(null),
-    onSuccess: (res) => qc.setQueryData(siteKey(makeId), res.state),
-    onError: (e) => {
-      const err = e instanceof SiteApiError ? e : new SiteApiError(500, "Something went wrong.");
-      setError(err.conflict ? `${err.message}. The newest version is loaded now.` : err.message);
-      if (err.conflict) void qc.invalidateQueries({ queryKey: siteKey(makeId) });
-    },
-  });
-
-  const exporter = useMutation({
-    mutationFn: () => siteApi.export(makeId),
-    onMutate: () => setError(null),
-    onSuccess: (res) => {
-      setLastExport(res);
-      void qc.invalidateQueries({ queryKey: siteKey(makeId) });
-    },
-    onError: (e) => setError(e instanceof SiteApiError ? e.message : "The export failed."),
-  });
-
-  const run = useCallback((action: SiteAction) => (write.isPending ? Promise.resolve(null) : write.mutateAsync(action).catch(() => null)), [write]);
-
+  const cmd = useSiteCommands(makeId);
+  // A chat start building into this make's frame makes the whole site busy here too (review B5).
+  const chatRunning = useFrameChatRunning(query.data?.canvasId, query.data?.frameId);
+  const stored = query.data?.lastExport ?? null;
+  const session = cmd.lastExport;
   return {
     query,
     state: query.data ?? null,
-    busy: write.isPending || exporter.isPending,
-    pending: write.isPending ? (write.variables?.kind ?? null) : exporter.isPending ? "export" : null,
-    error,
-    clearError: () => setError(null),
-    run,
-    exportSite: () => (exporter.isPending ? Promise.resolve(null) : exporter.mutateAsync().catch(() => null)),
-    /** Newest export of this session, else the stored one: { rev, folder, files (count), bytes }. */
-    lastExport: lastExport ? { rev: lastExport.rev, folder: lastExport.folder, files: lastExport.files.length, bytes: lastExport.bytes } : (query.data?.lastExport ?? null),
+    busy: cmd.busy || chatRunning,
+    pending: cmd.pending,
+    error: cmd.error,
+    clearError: cmd.clearError,
+    run: cmd.run,
+    exportSite: cmd.exportSite,
+    /** The shared build press for the rev shown (request, or the yes of an open confirmation); see controller.ts. */
+    press: cmd.press,
+    confirm: cmd.confirm,
+    cancelConfirm: cmd.cancelConfirm,
+    /** The newest export, this session's or the stored one (review W3): { rev, folder, files (count), bytes }. */
+    lastExport:
+      session && (!stored || session.rev >= stored.rev) ? { rev: session.rev, folder: session.folder, files: session.files.length, bytes: session.bytes } : stored,
   };
 }

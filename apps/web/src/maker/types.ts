@@ -24,6 +24,8 @@ export type MakerOverlayProps = {
   childrenOf: ReadonlyMap<string, NativeNode[]>;
   selected: ReadonlySet<string>;
   zoom: number;
+  /** The world rect on screen; an overlay draws status only for frames in it (absent: everything is in view). */
+  view?: { left: number; top: number; right: number; bottom: number };
 };
 export type MakerOverlay = ComponentType<MakerOverlayProps>;
 

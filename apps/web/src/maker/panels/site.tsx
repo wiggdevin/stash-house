@@ -11,7 +11,8 @@ import { Globe, Loader2, Maximize2 } from "lucide-react";
 import Link from "@/lib/auth/scoped-link";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
-import { SiteApiError, siteApi } from "../site/client";
+import { useSiteStart } from "../site/controller";
+import { useFrameChatRunning } from "../site/start";
 import { SiteEditor } from "../site/SiteEditor";
 import type { MakerPanel, MakerPanelProps } from "../types";
 
@@ -20,8 +21,10 @@ const shell = "mx-2 my-2 flex flex-col rounded-[16px] border border-gray-800 bg-
 
 function SitePanel({ canvasId, doc, frame }: MakerPanelProps) {
   const [open, setOpen] = useState(true);
-  const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // The start is shared with the frame bar (one request per frame, see site/controller.ts).
+  const { pending: creating, error, start: startMake } = useSiteStart(canvasId, frame.id);
+  // The start card's chat run owns this frame until it ends (review B5).
+  const chatRunning = useFrameChatRunning(canvasId, frame.id);
   const pill = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(open);
 
@@ -30,19 +33,7 @@ function SitePanel({ canvasId, doc, frame }: MakerPanelProps) {
     wasOpen.current = open;
   }, [open]);
 
-  const start = async () => {
-    setCreating(true);
-    setError(null);
-    try {
-      const make = await siteApi.ensureMake({ canvasId, frameId: frame.id, title: frame.name.trim() || "Site" });
-      setFrameMake(doc, frame.id, make.id, "local-user");
-    } catch (e) {
-      const err = e instanceof SiteApiError ? e : null;
-      setError(err?.unavailable ? "Starting a site is not available in this build yet (the make service answers 501)." : (err?.message ?? "The site could not be started."));
-    } finally {
-      setCreating(false);
-    }
-  };
+  const start = () => startMake(frame.name.trim() || "Site", (makeId) => setFrameMake(doc, frame.id, makeId, "local-user"));
 
   if (!open)
     return (
@@ -96,7 +87,7 @@ function SitePanel({ canvasId, doc, frame }: MakerPanelProps) {
             <button
               type="button"
               onClick={() => void start()}
-              disabled={creating}
+              disabled={creating || chatRunning}
               className={cn("inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3.5 text-[14px] leading-5 font-medium text-black transition-colors duration-over hover:bg-gray-200 disabled:opacity-50")}
               data-testid="site-start"
             >

@@ -34,6 +34,7 @@ import {
 import { FRAME_PRESETS, MAKER_RUN_CAPS, framePreset, type FrameNode, type StylePatch } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
+import { bandOf } from "../placement";
 import type { ToolContext, ToolHandlers } from "../tools";
 
 type Names = "create_frame" | "add_text" | "add_layer" | "add_shape" | "set_style" | "apply_palette" | "layout_frame";
@@ -140,8 +141,12 @@ export const handlers: Pick<ToolHandlers, Names> = {
     let at: { x: number; y: number };
     if (input.x !== undefined && input.y !== undefined) at = { x: input.x, y: input.y };
     else {
+      // The middle of what the person can see when the browser sent it (S2a), else the middle of the content.
+      const band = bandOf(ctx.config.context.visible);
       const obs = obstacles(doc);
-      const near = obs.length
+      const near = band
+        ? { x: band.x + band.width / 2, y: band.y + band.height / 2 }
+        : obs.length
         ? { x: (Math.min(...obs.map((b) => b.left)) + Math.max(...obs.map((b) => b.left + b.width))) / 2, y: (Math.min(...obs.map((b) => b.top)) + Math.max(...obs.map((b) => b.top + b.height))) / 2 }
         : { x: 0, y: 0 };
       at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4 });

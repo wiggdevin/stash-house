@@ -10,6 +10,8 @@ import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-libr
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrameLayer } from "@/maker-canvas/FrameLayer";
+import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
+import { setFrameBarWidth, setFrameBuiltView } from "@/maker/site/frame-view";
 import { siteKey, useSite } from "@/maker/site/useSite";
 
 const MAKE = `m_${"b".repeat(32)}`;
@@ -185,10 +187,10 @@ describe("a site frame shows its latest build", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    // No make and rev 0: as before (the hint when selected), no iframe, no state note.
+    // No make and rev 0: no iframe, no state note, and no drop hint (S2a: the site overlay's start card takes its place).
     for (const f of [zero, nomake]) {
       expect(iframes(f.id)).toHaveLength(0);
-      expect(screen.getByTestId(`maker-frame-empty-${f.id}`)).toBeTruthy();
+      expect(screen.queryByTestId(`maker-frame-empty-${f.id}`)).toBeNull();
       expect(screen.queryByTestId(`maker-frame-site-state-${f.id}`)).toBeNull();
     }
     expect(ui.gets.filter((u) => !u.includes(MAKE))).toEqual([]);
@@ -424,5 +426,57 @@ describe("f: other make types draw the same DOM as before", () => {
     // Frames with no site make never query: they draw with no QueryClientProvider at all.
     const plain = render(layer([ad, adEmpty, kit, kitEmpty, siteNoMake], kids));
     expect(plain.container.querySelectorAll("[data-make-type]")).toHaveLength(5);
+  });
+
+  it("the label leaves room for the site bar, and hides when the bar leaves it under 24 px (low zoom)", () => {
+    const wide = frame("f-wide", "site");
+    const small = frame("f-small", "site", { left: 3000, width: 100, height: 60 });
+    act(() => (setFrameBarWidth(wide.id, 373), setFrameBarWidth(small.id, 73)));
+    render(layer([wide, small], new Map(), new Set([wide.id])));
+    // zoom 0.5: the wide label is 720 px, so it pads 373 + 8; the small one is 50 px, so the bar covers it: hidden.
+    expect(screen.getByTestId("maker-frame-label-f-wide").style.paddingRight).toBe("381px");
+    expect(screen.getByTestId("maker-frame-label-f-wide").style.visibility).toBe("");
+    expect(screen.getByTestId("maker-frame-label-f-small").style.visibility).toBe("hidden");
+    act(() => (setFrameBarWidth(wide.id, 0), setFrameBarWidth(small.id, 0)));
+    expect(screen.getByTestId("maker-frame-label-f-wide").style.paddingRight).toBe("");
+    expect(screen.getByTestId("maker-frame-label-f-small").style.visibility).toBe("");
+  });
+  it("W5: in Built view the layers under the drawn build leave the tab order (inert); Source brings them back; the doc is untouched", async () => {
+    const f = frame("f-site", "site", { makeId: MAKE });
+    const t = text("t-cov", f);
+    const kids = new Map([[f.id, [t]]]);
+    const { wrap } = setup(() => siteState(1));
+    render(layer([f], kids, new Set([f.id])), { wrapper: wrap });
+    const node = () => screen.getByTestId(`maker-node-${t.id}`);
+    expect(node().hasAttribute("inert")).toBe(false);
+    act(() => setFrameBuiltView(f.id, true));
+    await waitFor(() => expect(screen.getByTestId(`maker-frame-built-${f.id}`)).toBeTruthy());
+    expect(node().hasAttribute("inert")).toBe(true);
+    expect(node().textContent).toBe("Launch day");
+    expect(kids.get(f.id)).toEqual([t]);
+    act(() => setFrameBuiltView(f.id, false));
+    expect(node().hasAttribute("inert")).toBe(false);
+  });
+
+  it("W5: Built view with no build drawn (rev 0) keeps the layers reachable", async () => {
+    const f = frame("f-site", "site", { makeId: MAKE });
+    const t = text("t-cov0", f);
+    const { wrap } = setup(() => siteState(0));
+    render(layer([f], new Map([[f.id, [t]]]), new Set([f.id])), { wrapper: wrap });
+    act(() => setFrameBuiltView(f.id, true));
+    expect(screen.queryByTestId(`maker-frame-built-${f.id}`)).toBeNull();
+    expect(screen.getByTestId(`maker-node-${t.id}`).hasAttribute("inert")).toBe(false);
+    act(() => setFrameBuiltView(f.id, false));
+  });
+
+  it("W13: in Google mode (no site overlay) an empty selected site frame keeps the drop hint", () => {
+    const f = frame("f-g", "site");
+    render(
+      <AgentCapabilityProvider capabilities={{ agent: true, generation: false, authorityKey: "operator" }}>{layer([f], new Map(), new Set([f.id]))}</AgentCapabilityProvider>,
+    );
+    expect(screen.getByTestId(`maker-frame-empty-${f.id}`)).toBeTruthy();
+    cleanup();
+    render(layer([f], new Map(), new Set([f.id])));
+    expect(screen.queryByTestId(`maker-frame-empty-${f.id}`)).toBeNull();
   });
 });

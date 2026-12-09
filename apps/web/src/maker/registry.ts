@@ -14,6 +14,7 @@ import { Panel as site } from "./panels/site";
 import { Panel as storyboard } from "./panels/storyboard";
 import { Overlay as appOverlay } from "./app/overlay";
 import { Overlay as motionOverlay } from "./motion/overlay";
+import { Overlay as siteOverlay } from "./site/overlay";
 import { Overlay as storyboardOverlay } from "./storyboard/overlay";
 import type { MakerOverlay, MakerPanel } from "./types";
 
@@ -21,10 +22,12 @@ export const MAKER_PANELS: Record<MakeType, MakerPanel | null> = { ad, "brand-ki
 
 /**
  * Canvas overlays CanvasHost renders above the frames in world space, one entry per wave-3 builder: S1 shot cards
- * under shot frames, A1 flow arrows between linked screens, M1 the player over a motion frame. Null until built.
+ * under shot frames, A1 flow arrows between linked screens, M1 the player over a motion frame, S2a the site frame bar,
+ * start card and progress. Null until built.
  */
 export const MAKER_OVERLAYS: readonly { id: string; Overlay: MakerOverlay | null }[] = [
   { id: "storyboard", Overlay: storyboardOverlay },
   { id: "app-screen", Overlay: appOverlay },
   { id: "motion", Overlay: motionOverlay },
+  { id: "site", Overlay: siteOverlay },
 ];

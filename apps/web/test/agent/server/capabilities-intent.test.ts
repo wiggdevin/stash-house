@@ -34,3 +34,16 @@ describe("video capability lines follow allowedTools (decision 7)", () => {
     expect(rules).not.toMatch(/cannot generate new video or cut clips/i);
   });
 });
+
+describe("start in the frame (S2a, review W1)", () => {
+  it("only a start card request (context.siteStart) gets the start rule, with its frame and its precedence", () => {
+    const plain = systemRules({ ...req("canvas"), context: { surface: "canvas", selectedNodeIds: ["f1"], itemIds: [] } }, true);
+    expect(plain).not.toMatch(/siteStart/);
+    expect(plain).not.toMatch(/one empty site frame/);
+    const start = systemRules({ ...req("canvas"), context: { surface: "canvas", selectedNodeIds: ["f1"], itemIds: [], siteStart: { frameId: "f1", makeId: null } } }, true);
+    expect(start).toMatch(/frame f1[^\n]*siteStart[^\n]*build_site[^\n]*leave frameId out[^\n]*Make no other frame/);
+    expect(start).toMatch(/before the lastBuilt and mobile-site rules/);
+    expect(start).toMatch(/Answer first still applies/);
+    expect(systemRules(req("library"), true)).not.toMatch(/siteStart/);
+  });
+});

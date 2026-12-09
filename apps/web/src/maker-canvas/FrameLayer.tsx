@@ -8,10 +8,13 @@ import { ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
  */
 import { layerMediaCss, layerSrc, nodeCss, frameLocalBox, NO_FILL_CANVAS } from "@/maker/node-css";
 import { TEXT_NODE_MAX, type FrameNode, type NativeNode, type TextNode } from "@stash/schema";
-import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { coarseHit, Handles } from "@/canvas/Handles";
 import type { Handle as ResizeHandle } from "@/canvas/resize";
 import { frameDecor } from "./frame-decor";
+import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import { useBuiltCover } from "@/maker/site/binding";
+import { useFrameBarWidth } from "@/maker/site/frame-view";
 import { FrameSiteBuild } from "./FrameSiteBuild";
 import type { Guide } from "./snap";
 
@@ -100,8 +103,24 @@ const FrameView = memo(function FrameView({
   const label = `${f.name} · ${Math.round(f.width)} × ${Math.round(f.height)}`;
   const px = 1 / zoom;
   const decor = frameDecor(f);
+  // The site bar sits on the right of this label row (S2a): the name truncates before it, and when the bar leaves
+  // less than 24 px of text room (low zoom) the label hides rather than run under the bar.
+  const barRoom = useFrameBarWidth(f.id);
+  const labelHidden = barRoom > 0 && f.width * zoom - (barRoom + 8) < 24;
+  // An unlocked site frame shows the start card (maker/site/overlay.tsx, S2a) in place of the drop hint; Google mode
+  // mounts no site overlay (review W13), so the hint stays there.
+  const ownChat = useAgentCapabilities().authorityKey === null;
+  const siteCard = f.makeType === "site" && !f.locked && ownChat;
+  const layers = (covered: boolean) =>
+    kids.map((n) =>
+      editingId === n.id && n.type === "text" ? (
+        <TextEditor key={n.id} frame={f} node={n} onCommit={onCommitText} onCancel={onCancelEdit} />
+      ) : (
+        <NativeView key={n.id} frame={f} node={n} covered={covered} onNodeDown={onNodeDown} onEditText={onEditText} />
+      ),
+    );
   const hint =
-    !kids.length && frameSelected ? (
+    !kids.length && frameSelected && !siteCard ? (
       <p
         data-testid={`maker-frame-empty-${f.id}`}
         className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-muted-foreground"
@@ -138,6 +157,8 @@ const FrameView = memo(function FrameView({
         }
         style={{
           width: f.width * zoom,
+          paddingRight: barRoom && !labelHidden ? barRoom + 8 : undefined,
+          visibility: labelHidden ? "hidden" : undefined,
           transform: `scale(${px})`,
           transformOrigin: "bottom left",
         }}
@@ -164,12 +185,12 @@ const FrameView = memo(function FrameView({
           borderRadius: decor?.radius,
         }}
       >
-        {kids.map((n) =>
-          editingId === n.id && n.type === "text" ? (
-            <TextEditor key={n.id} frame={f} node={n} onCommit={onCommitText} onCancel={onCancelEdit} />
-          ) : (
-            <NativeView key={n.id} frame={f} node={n} onNodeDown={onNodeDown} onEditText={onEditText} />
-          ),
+        {f.makeType === "site" && f.makeId && f.visible !== false && kids.length ? (
+          <CoverableKids frameId={f.id} makeId={f.makeId}>
+            {layers}
+          </CoverableKids>
+        ) : (
+          layers(false)
         )}
         {f.makeType === "site" && f.makeId && f.visible !== false ? (
           <FrameSiteBuild frame={f} makeId={f.makeId} canvasId={canvasId} source={kids.length > 0} px={px} fallback={hint} />
@@ -270,6 +291,14 @@ const FrameView = memo(function FrameView({
   );
 });
 
+/**
+ * The layers of a built site source frame (review W5). In Built view the build is drawn over them, so they leave the
+ * tab order and the accessibility tree (inert) until Source brings them back; the document does not change.
+ */
+function CoverableKids({ frameId, makeId, children }: { frameId: string; makeId: string; children: (covered: boolean) => ReactNode }) {
+  return children(useBuiltCover(frameId, makeId, true));
+}
+
 function Handle({ id, label, px, onResizeDown }: { id: string; label: string; px: number; onResizeDown: (e: ReactPointerEvent, id: string) => void }) {
   const s = 12 * px;
   const coarse = coarseHit(12, px);
@@ -295,11 +324,14 @@ function Handle({ id, label, px, onResizeDown }: { id: string; label: string; px
 const NativeView = memo(function NativeView({
   frame,
   node: n,
+  covered = false,
   onNodeDown,
   onEditText,
 }: {
   frame: FrameNode;
   node: NativeNode;
+  /** Under a drawn site build (W5): out of the tab order and the accessibility tree. */
+  covered?: boolean;
   onNodeDown: FrameLayerProps["onNodeDown"];
   onEditText: (id: string) => void;
 }) {
@@ -313,6 +345,7 @@ const NativeView = memo(function NativeView({
       aria-roledescription={`${NODE_LABEL[n.type].toLowerCase()} layer`}
       aria-label={`${NODE_LABEL[n.type]}: ${name}`}
       tabIndex={0}
+      inert={covered || undefined}
       onPointerDown={(e) => !n.locked && onNodeDown(e, n.id)}
       onDoubleClick={n.type === "text" && !n.locked ? (e) => (e.stopPropagation(), onEditText(n.id)) : undefined}
       style={{

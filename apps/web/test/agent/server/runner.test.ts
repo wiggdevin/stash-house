@@ -115,6 +115,17 @@ describe("chat runner", () => {
     expect(resumed.slice(-4)).toEqual(["--model", "claude-opus-5-5", "--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
   });
 
+  it("hands a start card's siteStart to the MCP server and the context block unchanged (S2a, review B1)", async () => {
+    const siteStart = { frameId: "f1", makeId: null };
+    const res = await send("ok", { context: { ...CTX, siteStart } });
+    expect(res.status).toBe(200);
+    await all(res);
+    const run = runs().at(-1)!;
+    const mcp = JSON.parse(run.argv[run.argv.indexOf("--mcp-config") + 1]!);
+    expect(JSON.parse(mcp.mcpServers.stash.env.STASH_AGENT_CONTEXT).siteStart).toEqual(siteStart);
+    expect(run.stdin).toContain('"siteStart":{"frameId":"f1","makeId":null}');
+  });
+
   it("ends with tool_violation when init lists a non-stash tool, and forwards nothing after it", async () => {
     const events = await all(await send("violation"));
     expect(events.map((e) => e.type)).toEqual(["start", "error"]);

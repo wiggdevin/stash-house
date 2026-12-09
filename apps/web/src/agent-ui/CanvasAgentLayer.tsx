@@ -23,6 +23,7 @@ import { cacheFromSummary, summaryFromItem } from "@/canvas/summary";
 import { screenToWorld, type Viewport } from "@/canvas/viewport";
 import { getPicks } from "@/maker/picks";
 import { getSiteSelection } from "@/maker/site/selection-store";
+import { registerCanvasChat } from "@/maker/site/start";
 import { PanelCanvas } from "@/genui";
 import { selectedFrame } from "@/maker/MakerPanelHost";
 import {useAgentCapabilities} from "./capabilities";
@@ -173,6 +174,11 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
     },
     [canvasId],
   );
+
+  // The site start card in an empty frame sends through this chat with this context, narrowed to its frame (S2a).
+  // The start card sends only where this page has the canvas chat (W13): no dock, no registration.
+  const chatOn = capabilities.agent;
+  useEffect(() => (chatOn ? registerCanvasChat(canvasId, () => getContext(new Set())) : undefined), [chatOn, canvasId, getContext]);
 
   /** Where the server puts the placeholder: right of the remixed nodes, else the middle of the free canvas. */
   const target = (mode: "generate" | "remix") => {

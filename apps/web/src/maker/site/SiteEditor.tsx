@@ -10,7 +10,6 @@ import type { SiteEdit, SitePreviewMessage, SiteState } from "@stash/schema";
 import { AlertTriangle, Blocks, ExternalLink, FolderDown, Loader2, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
-import { showToast } from "@/library/Toast";
 import { previewUrl, SiteApiError } from "./client";
 import { DEVICES, DeviceFrames, type DeviceId } from "./DeviceFrames";
 import { Inspector } from "./Inspector";
@@ -20,6 +19,9 @@ import { BuildNotes, ExportCard, OutlineList } from "./SiteSide";
 import { SitePlanner } from "./SitePlanner";
 import { useSite } from "./useSite";
 import { VersionList } from "./VersionList";
+import { contentRev, editsSinceBuild, stepBackTarget } from "./versions";
+
+export { contentRev, editsSinceBuild, stepBackTarget };
 
 export const pill =
   "inline-flex h-6 shrink-0 items-center rounded-full px-3.5 text-[13px] leading-4 font-medium text-gray-300 transition-colors duration-over hover:text-white aria-pressed:bg-white/85 aria-pressed:text-black";
@@ -30,34 +32,6 @@ const primary =
 
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 const PENDING_LABEL = { "build-canvas": "Building from frames…", rebuild: "Rebuilding…", edit: "Saving the change…", restore: "Stepping back…", export: "Exporting…" } as const;
-
-/** The rev whose content a version shows: a restore stands for the rev it copied (followed through chains). */
-export function contentRev(state: SiteState, rev: number): number {
-  const byRev = new Map(state.versions.map((v) => [v.rev, v]));
-  let r = rev;
-  for (let i = 0; i < 50; i++) {
-    const v = byRev.get(r);
-    if (v?.kind !== "restore" || v.fromRev === null || v.fromRev >= r) break;
-    r = v.fromRev;
-  }
-  return r;
-}
-
-/** The rev a step back restores: the newest version older than what the current one shows, or null at the start. */
-export function stepBackTarget(state: SiteState): number | null {
-  if (state.rev < 1) return null;
-  const shown = contentRev(state, state.rev);
-  for (const v of state.versions) if (v.rev < shown && contentRev(state, v.rev) < shown) return v.rev;
-  return null;
-}
-
-/** Text edits the current version holds on top of the newest build: a rebuild replaces them, so the editor asks. */
-export function editsSinceBuild(state: SiteState): number {
-  const build = state.versions.find((v) => v.kind === "build");
-  if (!build) return 0;
-  const shown = contentRev(state, state.rev);
-  return state.versions.filter((v) => v.kind === "edit" && v.rev > build.rev && v.rev <= shown).length;
-}
 
 function useMedia(query: string): boolean {
   const [hit, setHit] = useState(false);
@@ -80,7 +54,6 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   /** Page variant on a wide screen: every device side by side ("all"), or one device large. */
   const [focus, setFocus] = useState<DeviceId | "all">("all");
   const [selection, setSelection] = useState<SiteSelection | null>(null);
-  const [confirmRebuild, setConfirmRebuild] = useState(false);
   const latestRev = useRef(0);
   const host = useRef<HTMLDivElement>(null);
   /** The rev the selection was picked on (or last edited to): an element id is only good for that rev (audit #90). */
@@ -130,19 +103,10 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   }, [makeId, liveRev, pageKey, selection]);
   useEffect(() => () => clearSiteSelection(makeId), [makeId]);
 
-  useEffect(() => {
-    if (!confirmRebuild) return;
-    const t = setTimeout(() => setConfirmRebuild(false), 5000);
-    return () => clearTimeout(t);
-  }, [confirmRebuild]);
-
-  const build = async () => {
-    if (pendingEdits > 0 && !confirmRebuild) return setConfirmRebuild(true);
-    setConfirmRebuild(false);
-    setSelection(null);
-    const res = await run(fromCanvas ? { kind: "build-canvas" } : { kind: "rebuild" });
-    if (res) showToast({ message: `${res.version.note}. Version ${res.version.rev} is live in the preview.` });
-  };
+  // The confirmation, the request and the toast live in the shared controller: the frame bar presses the same build.
+  const confirmRebuild = site.confirm > 0;
+  // The press is bound to the rev shown here; a second place pressing at once never confirms it (review B4).
+  const build = () => site.press(state?.rev ?? 0, () => setSelection(null));
 
   const apply = async (edits: SiteEdit[]) => {
     const res = await run({ kind: "edit", edits });
@@ -163,7 +127,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.stopPropagation();
-      if (confirmRebuild) setConfirmRebuild(false);
+      if (confirmRebuild) site.cancelConfirm();
       else if (selection) clear();
       else onClose?.();
     } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing(e.target)) {
@@ -214,7 +178,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
               {site.pending === "build-canvas" || site.pending === "rebuild" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Blocks className="size-4" aria-hidden />}
               {confirmRebuild ? `Replace ${pendingEdits} edit${pendingEdits === 1 ? "" : "s"}?` : fromCanvas ? "Rebuild from frames" : "Rebuild"}
             </button>
-            <button type="button" onClick={() => void site.exportSite()} disabled={site.busy} className={primary} data-testid="site-export">
+            <button type="button" onClick={() => void site.exportSite(state.rev)} disabled={site.busy} className={primary} data-testid="site-export">
               {site.pending === "export" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <FolderDown className="size-4" aria-hidden />}
               Export
             </button>

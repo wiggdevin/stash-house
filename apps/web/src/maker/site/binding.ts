@@ -1,0 +1,48 @@
+"use client";
+/**
+ * Whether a frame's make can be trusted (S1, shared with the S2a frame bar by review W6). One rule for every surface
+ * that reads a frame's site from the cache:
+ * - owned: the state is this make's, on this canvas, for this frame (the makes table owns a make by canvas and
+ *   frame);
+ * - gone: the make answered a definitive refusal (401, 403, 404, 410). The query keeps its old data after any error,
+ *   so a later transient error would bring a refused make back; it counts again only after a state answer newer
+ *   than the refusal. Kept per query client, outside components, so it survives culling and remounts.
+ */
+import type { SiteState } from "@stash/schema";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { SiteApiError } from "./client";
+import { useFrameBuiltView } from "./frame-view";
+import { siteQuery } from "./useSite";
+
+const GONE = new Set([401, 403, 404, 410]);
+const GONE_AT = new WeakMap<QueryClient, Map<string, number>>();
+
+export function owns(state: SiteState, makeId: string, canvasId: string | undefined, frameId: string): boolean {
+  return state.makeId === makeId && canvasId !== undefined && state.canvasId === canvasId && state.frameId === frameId;
+}
+
+/** The site query of a frame's make (none for null) and whether the make is gone. */
+export function useSiteBinding(makeId: string | null) {
+  const qc = useQueryClient();
+  const { data, error, dataUpdatedAt, errorUpdatedAt, isPending } = useQuery({ ...siteQuery(makeId ?? "none"), enabled: !!makeId });
+  const goneNow = !!makeId && error instanceof SiteApiError && GONE.has(error.status);
+  useEffect(() => {
+    if (!goneNow || !makeId) return;
+    const seen = GONE_AT.get(qc) ?? new Map<string, number>();
+    seen.set(makeId, errorUpdatedAt);
+    GONE_AT.set(qc, seen);
+  }, [qc, makeId, goneNow, errorUpdatedAt]);
+  const gone = goneNow || (!!makeId && (GONE_AT.get(qc)?.get(makeId) ?? -1) >= dataUpdatedAt);
+  return { data: makeId ? (data ?? null) : null, error: makeId ? error : null, gone, loading: !!makeId && isPending && !error };
+}
+
+/**
+ * Whether a source frame's layers sit under its drawn build now (Built view, review W5): the same cases in which
+ * FrameSiteBuild draws its opaque cover. Covered layers leave the tab order (inert); Source brings them back.
+ */
+export function useBuiltCover(frameId: string, makeId: string | null, source: boolean): boolean {
+  const on = useFrameBuiltView(frameId) && source && !!makeId;
+  const { data, error, gone } = useSiteBinding(on ? makeId : null);
+  return on && (gone || (!data && !!error) || (!!data && data.rev >= 1));
+}

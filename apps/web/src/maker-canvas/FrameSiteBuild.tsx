@@ -10,27 +10,21 @@
  * - No make, rev 0 or a first load draw as before (`fallback`). A transient refetch failure keeps the last good
  *   build with a small "may be out of date" mark; a definitive one (the make is gone or forbidden) drops it for the
  *   unreadable state, so a deleted make never stays on screen.
+ * - Built (S2a, the frame bar's Source / Built, local view state): a source frame draws the build over its layers
+ *   in an opaque cover; the layers stay in the document.
  * The iframe is the frame's own size in world units (the canvas transform scales it), `sandbox="allow-scripts"`
  * without allow-same-origin, no pointer events, inert and hidden from assistive tech (the frame carries a text
  * status instead), no tab stop and no message handler: the frame keeps select, drag, resize, wheel and marquee.
  */
-import type { FrameNode, SiteState } from "@stash/schema";
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect } from "react";
+import type { FrameNode } from "@stash/schema";
+import type { ReactNode } from "react";
 import { ScopedIframe } from "@/lib/auth/scoped-tags";
-import { previewUrl, SiteApiError } from "@/maker/site/client";
-import { siteQuery } from "@/maker/site/useSite";
+import { owns, useSiteBinding } from "@/maker/site/binding";
+import { previewUrl } from "@/maker/site/client";
+import { useFrameBuiltView } from "@/maker/site/frame-view";
 
 /** `pageFile("index")` in @stash/maker/site (not imported: that module is the server-side builder). */
 const INDEX_FILE = "index.html";
-/** Answers that mean the make is gone or not ours: the last build must not stay on screen. */
-const GONE = new Set([401, 403, 404, 410]);
-/**
- * When each make last answered "gone", per query client. The query keeps its old data after any error, so a later
- * transient error would bring a rejected build back. A build is admitted again only by a state answer newer than this.
- * Kept outside the component so it survives culling and remounts.
- */
-const GONE_AT = new WeakMap<QueryClient, Map<string, number>>();
 
 const NOTE = {
   unavailable: "Preview not available here. Open the site panel.",
@@ -57,27 +51,30 @@ export function FrameSiteBuild({
   px: number;
   fallback: ReactNode;
 }) {
-  const qc = useQueryClient();
-  const { data, error, dataUpdatedAt, errorUpdatedAt } = useQuery(siteQuery(makeId));
-  const goneNow = error instanceof SiteApiError && GONE.has(error.status);
-  useEffect(() => {
-    if (!goneNow) return;
-    const seen = GONE_AT.get(qc) ?? new Map<string, number>();
-    seen.set(makeId, errorUpdatedAt);
-    GONE_AT.set(qc, seen);
-  }, [qc, makeId, goneNow, errorUpdatedAt]);
-  const gone = goneNow || (GONE_AT.get(qc)?.get(makeId) ?? -1) >= dataUpdatedAt;
+  // A definitive refusal (the make is gone or not ours) drops the last build; see maker/site/binding.ts.
+  const { data, error, gone } = useSiteBinding(makeId);
   const stale = !!error && !gone;
-  if (source) {
+  const builtView = useFrameBuiltView(frame.id);
+  if (source && !builtView) {
     if (gone) return <Mark testid={`maker-frame-source-mark-${frame.id}`} state="unreadable" px={px} />;
     return data && data.rev >= 1 ? <Mark testid={`maker-frame-source-mark-${frame.id}`} state={stale ? "stale" : "ready"} px={px} /> : null;
   }
-  if (gone || (!data && error)) return <Note frame={frame} state="unreadable" px={px} />;
-  if (!data || data.rev < 1) return fallback;
+  // Built over a source frame (S2a, chosen on the frame bar): an opaque cover that takes the pointer, so a press
+  // selects the frame, never a layer hidden under the build. The layers stay in the document.
+  const cover = (body: ReactNode) =>
+    source ? (
+      <div data-testid={`maker-frame-built-${frame.id}`} className="absolute inset-0" style={{ background: frame.background ?? "#fff" }}>
+        {body}
+      </div>
+    ) : (
+      body
+    );
+  if (gone || (!data && error)) return cover(<Note frame={frame} state="unreadable" px={px} />);
+  if (!data || data.rev < 1) return source ? null : fallback;
   const index = owns(data, makeId, canvasId, frame.id) ? data.pages.find((p) => p.path === "index") : undefined;
-  if (!index || index.file !== INDEX_FILE) return <Note frame={frame} state="unavailable" px={px} />;
+  if (!index || index.file !== INDEX_FILE) return cover(<Note frame={frame} state="unavailable" px={px} />);
   const title = index.title || "Home";
-  return (
+  return cover(
     <>
       <ScopedIframe
         data-testid={`maker-frame-site-${frame.id}`}
@@ -103,12 +100,8 @@ export function FrameSiteBuild({
           Preview may be out of date
         </span>
       ) : null}
-    </>
+    </>,
   );
-}
-
-function owns(state: SiteState, makeId: string, canvasId: string | undefined, frameId: string): boolean {
-  return state.makeId === makeId && canvasId !== undefined && state.canvasId === canvasId && state.frameId === frameId;
 }
 
 function Mark({ testid, state, px }: { testid: string; state: keyof typeof MARK; px: number }) {

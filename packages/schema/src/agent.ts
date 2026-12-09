@@ -129,6 +129,12 @@ export const AgentContextSchema = z.strictObject({
       text: z.string().max(500),
     })
     .optional(),
+  /**
+   * A start from a site frame's start card (S2a): the one frame to build into, and what "empty" meant at send (no
+   * layers, unlocked, and no make or this rev-0 draft make). build_site checks it against the document and refuses
+   * when it changed; it never builds a start anywhere else.
+   */
+  siteStart: z.strictObject({ frameId: z.string().min(1).max(100), makeId: MakeIdSchema.nullable() }).optional(),
 });
 export type AgentContext = z.infer<typeof AgentContextSchema>;
 

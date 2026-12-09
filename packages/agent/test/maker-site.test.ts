@@ -1,10 +1,10 @@
 /** Site maker agent tools (Maker-D) against a stubbed loopback API and a real Y doc. Spends nothing. */
-import { LOCAL, createCanvasDoc, createFrame, getFrame, listFrames, setLocked } from "@stash/doc";
+import { LOCAL, addText, createCanvasDoc, createFrame, getFrame, listFrames, remove, setFrameMake, setLocked } from "@stash/doc";
 import { MAKER_RUN_CAPS, SITE_MAKER_PENDING, SITE_MAKER_TOOL_INPUTS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type { Doc } from "yjs";
 import { readConfig } from "../src/config";
-import { handlers as H } from "../src/maker/site";
+import { descriptions, handlers as H } from "../src/maker/site";
 import { UNTRUSTED_PREFIX, type ToolContext } from "../src/tools";
 
 const MAKE = "m_" + "d".repeat(32);
@@ -23,10 +23,11 @@ const state = (rev: number, canvasId = "main", frameId = "f") => ({ makeId: MAKE
 const make = (frameId: string) => ({ id: MAKE, canvasId: "main", frameId, makeType: "site", title: "Drop", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: NOW, updatedAt: NOW });
 
 type Call = { path: string; method: string; body: any };
-function makeCtx(opts: { canvas?: Doc; selected?: string[]; routes?: Record<string, (c: Call) => [number, unknown]> } = {}) {
+function makeCtx(opts: { canvas?: Doc; selected?: string[]; siteStart?: { frameId: string; makeId: string | null }; routes?: Record<string, (c: Call) => [number, unknown]> } = {}) {
   const calls: Call[] = [];
+  const context = { surface: "canvas", selectedNodeIds: opts.selected ?? [], itemIds: [], ...(opts.siteStart ? { siteStart: opts.siteStart } : {}) };
   const ctx: ToolContext = {
-    config: readConfig({ ...base, STASH_AGENT_CONTEXT: JSON.stringify({ surface: "canvas", selectedNodeIds: opts.selected ?? [], itemIds: [] }) }),
+    config: readConfig({ ...base, STASH_AGENT_CONTEXT: JSON.stringify(context) }),
     canvas: opts.canvas ?? createCanvasDoc(),
     budget: { generations: 0, removals: 0 },
     async api(path, init) {
@@ -49,6 +50,11 @@ const pages = [{ path: "index", title: "Home", sections: [{ html: '<section clas
 describe("site maker tools", () => {
   it("are no longer pending", () => {
     expect(SITE_MAKER_PENDING).toEqual([]);
+  });
+
+  it("build_site's description names the start frame and says when a frame is made (review W1)", () => {
+    expect(descriptions.build_site).toMatch(/context\.siteStart[^.]*that frame/);
+    expect(descriptions.build_site).toMatch(/Without frameId and without siteStart it creates a site frame/);
   });
 
   it("build_site creates a site frame, its make and the first version", async () => {
@@ -84,6 +90,149 @@ describe("site maker tools", () => {
     });
     await H.build_site(ctx, { title: "Drop", pages, mode: "scroll" } as never);
     expect(calls.find((c) => c.path.endsWith("/site/build"))!.body.spec.mode).toBe("scroll");
+  });
+
+  it("a start (context.siteStart) with no frameId builds into its frame and makes no other (S2a start card)", async () => {
+    const doc = createCanvasDoc();
+    const empty = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
+    const { ctx, calls } = makeCtx({
+      canvas: doc,
+      selected: [empty],
+      siteStart: { frameId: empty, makeId: null },
+      routes: {
+        "POST /makes": (c) => [201, { make: make(c.body.frameId) }],
+        [`POST /makes/${MAKE}/site/build`]: () => [200, { state: state(1, "main", empty), version: version(1) }],
+      },
+    });
+    const out = parse(await H.build_site(ctx, { title: "Drop", pages } as never));
+    expect(out).toMatchObject({ frameId: empty, frameCreated: false });
+    expect(listFrames(doc)).toHaveLength(1);
+    expect(getFrame(doc, empty)!.makeId).toBe(MAKE);
+    expect(calls.find((c) => c.path === "/makes")!.body.frameId).toBe(empty);
+    expect(calls.find((c) => c.path.endsWith("/site/build"))!.body.expectRev).toBe(0);
+  });
+
+  it("a start whose frame changed after send (locked, built, deleted, given a layer) is refused, never built into a new frame (review B1)", async () => {
+    const doc = createCanvasDoc();
+    const locked = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
+    setLocked(doc, [locked], true, LOCAL);
+    const built = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 3000, y: 0, makeId: `m_${"e".repeat(32)}` }, LOCAL);
+    const layered = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 6000, y: 0 }, LOCAL);
+    addText(doc, { frameId: layered, x: 10, y: 10, width: 200, height: 40, text: "Hi" }, LOCAL);
+    const deleted = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 9000, y: 0 }, LOCAL);
+    remove(doc, [deleted], LOCAL);
+    const before = listFrames(doc).length;
+    const routes = {
+      "POST /makes": (c: Call): [number, unknown] => [201, { make: make(c.body.frameId) }],
+      [`POST /makes/${MAKE}/site/build`]: (): [number, unknown] => [200, { state: state(1), version: version(1) }],
+    };
+    for (const [frameId, why] of [[locked, /locked/], [built, /has a site now/], [layered, /has layers now/], [deleted, /is gone/]] as const) {
+      const { ctx, calls } = makeCtx({ canvas: doc, selected: [frameId], siteStart: { frameId, makeId: null }, routes });
+      await expect(H.build_site(ctx, { title: "Drop", pages } as never)).rejects.toThrow(why);
+      expect(calls).toEqual([]);
+    }
+    expect(listFrames(doc)).toHaveLength(before);
+    expect(getFrame(doc, locked)!.makeId).toBeNull();
+  });
+
+  it("a start refuses a frameId other than its own frame (review B1)", async () => {
+    const doc = createCanvasDoc();
+    const a = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
+    const b = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 3000, y: 0 }, LOCAL);
+    const { ctx, calls } = makeCtx({ canvas: doc, selected: [a, b], siteStart: { frameId: a, makeId: null } });
+    await expect(H.build_site(ctx, { frameId: b, title: "Drop", pages } as never)).rejects.toThrow(/this start is for frame/);
+    expect(calls).toEqual([]);
+  });
+
+  it("with no start, a selected empty site frame is not a target: build_site makes a new frame (review W1)", async () => {
+    const doc = createCanvasDoc();
+    const empty = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
+    const { ctx } = makeCtx({ canvas: doc, selected: [empty], routes: { "POST /makes": (c) => [201, { make: make(c.body.frameId) }], [`POST /makes/${MAKE}/site/build`]: () => [200, { state: state(1), version: version(1) }] } });
+    const out = parse(await H.build_site(ctx, { title: "Drop", pages } as never));
+    expect(out.frameCreated).toBe(true);
+    expect(getFrame(doc, empty)!.makeId).toBeNull();
+  });
+
+  it("a start accepts the frame's rev-0 draft make (the inspector's Start site) and builds it at rev 0 (review B3)", async () => {
+    const doc = createCanvasDoc();
+    const f = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0, makeId: MAKE }, LOCAL);
+    const routes = {
+      [`GET /makes/${MAKE}/site`]: (): [number, unknown] => [200, { ...state(0, "main", f), versions: [], pages: [] }],
+      [`POST /makes/${MAKE}/site/build`]: (): [number, unknown] => [200, { state: state(1, "main", f), version: version(1) }],
+    };
+    const { ctx, calls } = makeCtx({ canvas: doc, selected: [f], siteStart: { frameId: f, makeId: MAKE }, routes });
+    const out = parse(await H.build_site(ctx, { title: "Drop", pages } as never));
+    expect(out).toMatchObject({ frameId: f, frameCreated: false, makeId: MAKE });
+    expect(calls.some((c) => c.path === "/makes")).toBe(false);
+    expect(calls.find((c) => c.path.endsWith("/site/build"))!.body.expectRev).toBe(0);
+    // Built since the send: refused, nothing posted.
+    const later = makeCtx({ canvas: doc, selected: [f], siteStart: { frameId: f, makeId: MAKE }, routes: { [`GET /makes/${MAKE}/site`]: () => [200, state(1, "main", f)] } });
+    await expect(H.build_site(later.ctx, { title: "Drop", pages } as never)).rejects.toThrow(/has a site now/);
+    expect(later.calls.some((c) => c.path.endsWith("/site/build"))).toBe(false);
+  });
+
+  it("a refused first build never deletes a make it did not create, nor one another writer built (review B2)", async () => {
+    const doc = createCanvasDoc();
+    const f = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
+    // The ensure answered 200: the make already existed (another writer's). The build is refused.
+    const existing = makeCtx({
+      canvas: doc,
+      selected: [f],
+      siteStart: { frameId: f, makeId: null },
+      routes: { "POST /makes": (c) => [200, { make: make(c.body.frameId) }], [`POST /makes/${MAKE}/site/build`]: () => [409, { error: "the site changed", rev: 1 }] },
+    });
+    await expect(H.build_site(existing.ctx, { title: "Drop", pages } as never)).rejects.toThrow(/site changed/);
+    expect(existing.calls.find((c) => c.path.endsWith("/site/build"))!.body.expectRev).toBe(0);
+    expect(existing.calls.some((c) => c.method === "DELETE")).toBe(false);
+    // Created here (201), but by the time of the refusal another writer built it (rev 1): kept.
+    const raced = makeCtx({
+      canvas: doc,
+      selected: [f],
+      siteStart: { frameId: f, makeId: null },
+      routes: { "POST /makes": (c) => [201, { make: make(c.body.frameId) }], [`POST /makes/${MAKE}/site/build`]: () => [409, { error: "the site changed", rev: 1 }], [`GET /makes/${MAKE}/site`]: () => [200, state(1, "main", f)] },
+    });
+    await expect(H.build_site(raced.ctx, { title: "Drop", pages } as never)).rejects.toThrow(/site changed/);
+    expect(raced.calls.some((c) => c.method === "DELETE")).toBe(false);
+    // Created here and still untouched at rev 0: deleted.
+    const own = makeCtx({
+      canvas: doc,
+      selected: [f],
+      siteStart: { frameId: f, makeId: null },
+      routes: { "POST /makes": (c) => [201, { make: make(c.body.frameId) }], [`POST /makes/${MAKE}/site/build`]: () => [422, { error: "bad html" }], [`GET /makes/${MAKE}/site`]: () => [200, { ...state(0, "main", f), versions: [], pages: [] }] },
+    });
+    await expect(H.build_site(own.ctx, { title: "Drop", pages } as never)).rejects.toThrow(/bad html/);
+    expect(own.calls.some((c) => c.method === "DELETE" && c.path === `/makes/${MAKE}`)).toBe(true);
+  });
+
+  it("the frame is checked again before linking: a make linked meanwhile is not replaced (review B2)", async () => {
+    const doc = createCanvasDoc();
+    const f = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
+    const other = `m_${"f".repeat(32)}`;
+    const { ctx } = makeCtx({
+      canvas: doc,
+      selected: [f],
+      siteStart: { frameId: f, makeId: null },
+      routes: {
+        "POST /makes": (c) => [201, { make: make(c.body.frameId) }],
+        [`POST /makes/${MAKE}/site/build`]: () => (setFrameMake(doc, f, other, LOCAL), [200, { state: state(1, "main", f), version: version(1) }]),
+      },
+    });
+    await expect(H.build_site(ctx, { title: "Drop", pages } as never)).rejects.toThrow(/another site was linked/);
+    expect(getFrame(doc, f)!.makeId).toBe(other);
+  });
+
+  it("build_site puts a new frame in the middle of what the person sees, clear of other frames", async () => {
+    const doc = createCanvasDoc();
+    createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 8000, y: 4000 }, LOCAL);
+    const { ctx } = makeCtx({ canvas: doc, routes: { "POST /makes": (c) => [201, { make: make(c.body.frameId) }], [`POST /makes/${MAKE}/site/build`]: () => [200, { state: state(1), version: version(1) }] } });
+    ctx.config = readConfig({ ...base, STASH_AGENT_CONTEXT: JSON.stringify({ surface: "canvas", selectedNodeIds: [], itemIds: [], visible: { x: 6000, y: 2000, width: 4000, height: 4000 } }) });
+    const out = parse(await H.build_site(ctx, { title: "Drop", pages } as never));
+    const f = getFrame(doc, out.frameId)!;
+    // Frame left/top are centres.
+    expect(Math.hypot(f.left - 8000, f.top - 4000)).toBeLessThan(3000);
+    const ad = listFrames(doc).find((x) => x.makeType === "ad")!;
+    const apart = Math.abs(f.left - ad.left) >= (f.width + ad.width) / 2 || Math.abs(f.top - ad.top) >= (f.height + ad.height) / 2;
+    expect(apart).toBe(true);
   });
 
   it("build_site refuses a frame the agent did not make and the user did not select, and non-site frames", async () => {

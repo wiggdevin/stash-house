@@ -1036,7 +1036,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         ) : null}
         {doc && maker.frames.length
           ? MAKER_OVERLAYS.map(({ id, Overlay }) =>
-              Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} /> : null,
+              Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} view={visibleWorldRect(vp, size)} /> : null,
             )
           : null}
         {visible.map((n) => (
