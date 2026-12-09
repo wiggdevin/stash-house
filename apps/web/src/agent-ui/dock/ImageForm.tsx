@@ -8,6 +8,8 @@
 import { Loader2, Shuffle } from "lucide-react";
 import { useId, type KeyboardEvent } from "react";
 import { cn } from "@/lib/cn";
+import { GenOptionsControls } from "../GenOptionsControls";
+import { storeChoice, useGenOptions, useStoredChoice, type GenChoice } from "../genOptions";
 import { rowsOf } from "./Composer";
 
 export interface MakeConfig {
@@ -19,6 +21,10 @@ export interface MakeConfig {
   busyMode: "generate" | "remix" | null;
   onGenerate: () => void;
   onRemix: () => void;
+  /** A deliberate close of the form (toggle, Esc, dock closed): drops an estimate not yet approved. */
+  onClose?: () => void;
+  /** The model or level changed in the form (an open cost confirm prices the new choice). */
+  onChoice?: (c: GenChoice) => void;
 }
 
 const action =
@@ -27,6 +33,10 @@ const action =
 export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: boolean }) {
   const id = useId();
   const empty = !make.value.trim();
+  // G1: the model and level for the next Generate or Remix (remembered; the cost confirm can still change them).
+  const options = useGenOptions();
+  const mode = make.canRemix ? "remix" : "generate";
+  const choice = useStoredChoice(options, mode);
   const submit = () => {
     if (make.busyMode || empty) return;
     if (make.canRemix) make.onRemix();
@@ -46,8 +56,9 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
         e.preventDefault();
         submit();
       }}
-      className="flex min-w-0 items-end gap-1.5 rounded-2xl bg-gray-800/60 py-1 pr-1 pl-3"
+      className="flex min-w-0 flex-col gap-1 rounded-2xl bg-gray-800/60 py-1 pr-1 pl-3"
     >
+      <div className="flex min-w-0 items-end gap-1.5">
       <label htmlFor={`${id}-image`} className="sr-only">
         Describe an image
       </label>
@@ -91,6 +102,15 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
         {make.busyMode === "generate" ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : null}
         Generate
       </button>
+      </div>
+      {options && choice ? (
+        <GenOptionsControls options={options} mode={mode} value={choice} disabled={!!make.busyMode} onChange={(c) => {
+            storeChoice(c);
+            make.onChoice?.(c);
+          }}
+          className="pr-2 pb-1"
+        />
+      ) : null}
     </form>
   );
 }

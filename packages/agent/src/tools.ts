@@ -275,6 +275,8 @@ async function submitGeneration(ctx: ToolContext, mode: "generate" | "remix", in
     prompt: input.prompt,
     sources: (input.sources ?? []).map((s) => ({ itemId: s.itemId, part: s.part ?? null })),
     ...(input.model ? { model: input.model } : {}),
+    ...(input.resolution ? { resolution: input.resolution } : {}),
+    ...(input.quality ? { quality: input.quality } : {}),
     ...(input.width ? { width: input.width } : {}),
     ...(input.height ? { height: input.height } : {}),
   };
@@ -282,7 +284,17 @@ async function submitGeneration(ctx: ToolContext, mode: "generate" | "remix", in
   if (!estimate.allowed) throw new ToolError(estimate.reason ?? "the daily cap is reached");
   const place = input.place !== false && ctx.config.scope.type === "canvas";
   const canvas = place && ctx.config.scope.type === "canvas" ? { canvasId: ctx.config.scope.canvasId, ...(input.x !== undefined ? { x: input.x } : {}), ...(input.y !== undefined ? { y: input.y } : {}) } : null;
-  const { job } = await call<{ job: GenJob }>(ctx, "/generate", post({ ...req, canvas, maxCredits: estimate.credits }));
+  // The run is bound to the whole estimate (Sol review WARN 1): the server refuses it when any field moved.
+  const approved = {
+    provider: estimate.provider,
+    model: estimate.model,
+    resolution: estimate.resolution ?? null,
+    quality: estimate.quality ?? null,
+    aspect: estimate.aspect,
+    sourceCount: estimate.sourceCount ?? req.sources.length,
+    credits: estimate.credits,
+  };
+  const { job } = await call<{ job: GenJob }>(ctx, "/generate", post({ ...req, canvas, provider: estimate.provider, maxCredits: estimate.credits, approved }));
   ctx.jobs?.add(job.id);
   return { job: jobOut(job), estimate: { credits: estimate.credits, spentToday: estimate.spentToday, dailyCap: estimate.dailyCap }, ...placeholderNote(job) };
 }
@@ -481,7 +493,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
     const { estimate } = await call<{ estimate: Json }>(
       ctx,
       "/generate/estimate",
-      post({ mode: input.mode, prompt: input.prompt, sources: (input.sources ?? []).map((s) => ({ itemId: s.itemId, part: s.part ?? null })), ...(input.model ? { model: input.model } : {}) }),
+      post({ mode: input.mode, prompt: input.prompt, sources: (input.sources ?? []).map((s) => ({ itemId: s.itemId, part: s.part ?? null })), ...(input.model ? { model: input.model } : {}), ...(input.resolution ? { resolution: input.resolution } : {}), ...(input.quality ? { quality: input.quality } : {}) }),
     );
     return untrusted({ estimate, allowGeneration: ctx.config.allowGeneration, generationsLeft: Math.max(0, ctx.config.maxGenerations - ctx.budget.generations) });
   },

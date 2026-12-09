@@ -1,15 +1,16 @@
 /**
  * Mock provider (owner: Agent-A). Spends nothing and makes no network call: returns a small solid-colour PNG built
- * with node:zlib, costs STASH_MOCK_GEN_CREDITS. Every automated test uses it.
+ * with node:zlib. It offers a table like a real provider (options.ts MOCK_TABLE) and records the choice. It costs
+ * STASH_MOCK_GEN_CREDITS (default 0: a free placeholder) times a step that rises with the level and the quality, so a
+ * test or an isolated QA run can see the price change. Every automated test uses it.
  * Test and QA knobs (read per call): STASH_MOCK_GEN_DELAY_MS waits before answering (honours the job signal);
  * STASH_MOCK_GEN_FAIL=<GenErrorCode> fails with that code (e.g. provider_error) after the delay.
  */
 import { crc32, deflateSync } from "node:zlib";
 import { GenErrorCodeSchema } from "@stash/schema";
 import { agentServerConfig } from "../config";
+import { MOCK_TABLE, mockCredits } from "./options";
 import { abortError, ProviderError, type ImageProvider } from "./types";
-
-const MODEL = "mock-image-1";
 const MAX_SIDE = 1024;
 
 function chunk(type: string, data: Buffer): Buffer {
@@ -67,9 +68,9 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 
 export const mockProvider: ImageProvider = {
   name: "mock",
-  defaultModel: () => MODEL,
+  table: MOCK_TABLE,
   acceptsReferences: () => true,
-  estimate: async () => ({ model: MODEL, credits: agentServerConfig().mockCredits }),
+  estimate: async (input) => ({ credits: mockCredits(agentServerConfig().mockCredits, input.choice) }),
   run: async (input) => {
     await wait(Number(process.env.STASH_MOCK_GEN_DELAY_MS) || 0, input.signal);
     const fail = GenErrorCodeSchema.safeParse(process.env.STASH_MOCK_GEN_FAIL);
@@ -77,6 +78,6 @@ export const mockProvider: ImageProvider = {
     // A remix keeps the aspect of a 4:5 card unless a size is asked for; a generate is square.
     const width = side(input.width, 512);
     const height = side(input.height, input.mode === "remix" ? 640 : 512);
-    return { bytes: solidPng(width, height, colourFor(input.prompt)), mime: "image/png", width, height, model: MODEL, credits: agentServerConfig().mockCredits };
+    return { bytes: solidPng(width, height, colourFor(input.prompt)), mime: "image/png", width, height, model: input.choice.model, credits: mockCredits(agentServerConfig().mockCredits, input.choice) };
   },
 };

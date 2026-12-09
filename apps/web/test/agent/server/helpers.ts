@@ -57,3 +57,21 @@ export function ndjson(res: Response) {
     },
   };
 }
+
+/**
+ * A POST /api/generate body as the app sends it (Sol review WARN 1): priced first, carrying the approved tuple of that
+ * estimate (the server refuses a run without one). The caller's maxCredits is kept, so a test can still approve less
+ * than the price. A body the estimate refuses gets a placeholder tuple for the configured provider: the run is refused
+ * for the same reason before the tuple is compared.
+ */
+export async function withApproval(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if ("approved" in body) return body;
+  const estimateRoute = await import("@/app/api/generate/estimate/route");
+  const { runBody } = await import("@/agent-ui/run-body");
+  const { maxCredits: _m, provider: _p, ...req } = body;
+  const res = await estimateRoute.POST(post("/api/generate/estimate", req));
+  const priced = res.status === 200 ? runBody(req as never, ((await res.json()) as { estimate: never }).estimate) : null;
+  const provider = process.env.STASH_GEN_PROVIDER ?? "mock";
+  const approved = priced?.approved ?? { provider, model: "unpriced", resolution: null, quality: null, aspect: "1:1", sourceCount: 0, credits: 0 };
+  return { ...body, approved };
+}

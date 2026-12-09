@@ -33,6 +33,8 @@ export default defineConfig({
       // No codex or agy run in tests either; and no sync server unless a test starts one, so canvas reads give up fast.
       STASH_CODEX_BIN: "/nonexistent/codex-disabled-in-tests",
       STASH_AGY_BIN: "/nonexistent/agy-disabled-in-tests",
+      // Never the real Higgsfield CLI: provider tests point it at a fake script of their own.
+      STASH_HIGGSFIELD_BIN: "/nonexistent/higgsfield-disabled-in-tests",
       STASH_AGENT_CANVAS_READ_MS: "200",
       STASH_DB: join(testData, "stash.db"), STASH_CANVAS_DB: join(testData, "canvas.db"), STASH_STORE_MEDIA: join(testData, "store"),
       // Port 9 (discard) has no listener: a test that wants a sync server starts its own and passes its URL.

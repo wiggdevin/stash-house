@@ -9,6 +9,7 @@ import type { GenEstimate, GenProvider, GenSource } from "@stash/schema";
 import { agentServerConfig } from "./config";
 import { AgentHttpError } from "./errors";
 import { getProvider, ProviderError } from "./providers";
+import { ChoiceError, normalizeChoice, type GenChoice } from "./providers/options";
 import { resolveSource, type ResolvedSource } from "./sources";
 
 export interface EstimateArgs {
@@ -16,25 +17,34 @@ export interface EstimateArgs {
   prompt: string;
   sources: GenSource[];
   model?: string;
+  resolution?: string;
+  quality?: string;
   width?: number;
   height?: number;
 }
 
-/** Estimate plus the resolved source files (the job runner sends exactly these). */
-export async function estimateWithSources(store: AgentStore, args: EstimateArgs): Promise<{ estimate: GenEstimate; sources: ResolvedSource[] }> {
+/**
+ * The full choice for a request, from the configured provider's table: defaults resolved once, anything the table does
+ * not offer refused (422) before any provider call or source lookup.
+ */
+export function choiceFor(args: Omit<EstimateArgs, "prompt" | "sources"> & { sourceCount: number }): GenChoice {
+  try {
+    return normalizeChoice(getProvider(agentServerConfig().provider).table, args.mode, args);
+  } catch (e) {
+    if (e instanceof ChoiceError) throw new AgentHttpError(422, e.message, "provider_rejected");
+    throw e;
+  }
+}
+
+/** Estimate plus the resolved choice and source files (the job runner sends exactly these). */
+export async function estimateWithSources(store: AgentStore, args: EstimateArgs): Promise<{ estimate: GenEstimate; sources: ResolvedSource[]; choice: GenChoice }> {
   const cfg = agentServerConfig();
+  const choice = choiceFor({ ...args, sourceCount: args.sources.length });
   const sources = args.sources.map(source=>resolveSource(store.store.scope,source));
   const provider = getProvider(cfg.provider);
-  let priced: { model: string; credits: number };
+  let priced: { credits: number };
   try {
-    priced = await provider.estimate({
-      mode: args.mode,
-      prompt: args.prompt,
-      model: args.model,
-      width: args.width,
-      height: args.height,
-      sourceCount: sources.length,
-    });
+    priced = await provider.estimate({ mode: args.mode, prompt: args.prompt, choice });
   } catch (e) {
     if (e instanceof ProviderError) {
       const status = e.code === "provider_auth" || e.code === "provider_credits" ? 503 : e.code === "provider_rejected" ? 422 : 502;
@@ -47,9 +57,15 @@ export async function estimateWithSources(store: AgentStore, args: EstimateArgs)
   const allowed = priced.credits === 0 || spentToday + priced.credits <= cfg.dailyCap;
   return {
     sources,
+    choice,
     estimate: {
       provider: cfg.provider,
-      model: priced.model,
+      model: choice.model,
+      resolution: choice.resolution,
+      quality: choice.quality,
+      aspect: choice.aspect,
+      sourceCount: choice.sourceCount,
+      livePrice: provider.table.livePrice,
       credits: priced.credits,
       spentToday,
       dailyCap: cfg.dailyCap,

@@ -14,7 +14,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ChatEvent } from "@stash/schema";
-import { FAKE, ndjson, post, tempStore } from "./helpers";
+import { FAKE, ndjson, post, tempStore, withApproval } from "./helpers";
 
 const dir = tempStore("dock-intent-e2e");
 const { createFrame, listFrames, remove } = await import("@stash/doc");
@@ -209,7 +209,7 @@ describe("items found with search_library are site sources (decision 6, audit F4
   });
 
   it.skipIf(noLibrary)("on a fresh canvas a found library image builds into the site; a found mock placeholder is refused", { timeout: 60_000 }, async () => {
-    const res = await generate.POST(post("/api/generate", { mode: "generate", prompt: "a mock chair", maxCredits: 1, sources: [] }));
+    const res = await generate.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "a mock chair", maxCredits: 1, sources: [] })));
     expect(res.status).toBe(202);
     const mockItem = ((await res.json()) as { job: { itemId: string } }).job.itemId;
     await settleJobs();

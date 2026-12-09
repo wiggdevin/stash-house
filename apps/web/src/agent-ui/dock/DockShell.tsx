@@ -363,12 +363,17 @@ export function DockShell(props: DockShellProps) {
 
   // Esc ladder and Mod+. (capture: they run before the aside stops propagation).
   const text = ctl.draft;
-  const live = useRef({ text, busy: session.busy, imageOpen });
-  live.current = { text, busy: session.busy, imageOpen };
+  const live = useRef({ text, busy: session.busy, imageOpen, make });
+  live.current = { text, busy: session.busy, imageOpen, make };
+  /** A deliberate close of the image form also drops its unapproved estimate (no stale Run after reopening). */
+  const closeImage = useCallback(() => {
+    setImageOpen(false);
+    live.current.make?.onClose?.();
+  }, []);
   // A closed dock forgets the image form, so reopening it never mounts the form over the composer (Neon WARN 7).
   useEffect(() => {
-    if (!open) setImageOpen(false);
-  }, [open]);
+    if (!open && live.current.imageOpen) closeImage();
+  }, [open, closeImage]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === ".") {
@@ -388,7 +393,7 @@ export function DockShell(props: DockShellProps) {
       // The image form closes before the dock wherever focus is in it (dock intent decision 1, Neon WARN 7); focus goes
       // back to its toggle.
       if (live.current.imageOpen) {
-        setImageOpen(false);
+        closeImage();
         aside.querySelector<HTMLElement>('[data-testid="agent-image-toggle"]')?.focus();
         return;
       }
@@ -396,7 +401,7 @@ export function DockShell(props: DockShellProps) {
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [dispatch, apply, stop]);
+  }, [dispatch, apply, stop, closeImage]);
 
   // A pointerdown outside the dock: S1 empty → S0, S3/S5 → S6 during a run (§8). Pinned ignores it.
   useEffect(() => {
@@ -405,7 +410,9 @@ export function DockShell(props: DockShellProps) {
       if (s.pinned || (s.view !== "focus" && s.view !== "thread")) return;
       const t = e.target;
       if (!(t instanceof Element) || asideRef.current?.contains(t) || t.closest("[data-hotkey-boundary]")) return;
-      apply(dispatch({ type: "outside", draftEmpty: !live.current.text.trim() }), false);
+      // An open image form with text counts as a draft too: an outside press never hides a prompt.
+      const imageDraft = live.current.imageOpen && !!live.current.make?.value.trim();
+      apply(dispatch({ type: "outside", draftEmpty: !live.current.text.trim() && !imageDraft }), false);
     };
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
@@ -534,7 +541,7 @@ export function DockShell(props: DockShellProps) {
             aria-label="Make an image"
             aria-expanded={imageOpen}
             title="Make an image (its own prompt and Generate)"
-            onClick={() => setImageOpen((v) => !v)}
+            onClick={() => (imageOpen ? closeImage() : setImageOpen(true))}
             className="mr-1 grid size-8 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-white aria-expanded:bg-gray-700 aria-expanded:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:size-11"
           >
             <ImagePlus className="size-3.5" aria-hidden />

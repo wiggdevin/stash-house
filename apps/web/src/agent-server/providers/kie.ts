@@ -13,7 +13,8 @@
  */
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
-import { ProviderError, RESULT_MAX_BYTES, abortError, asProviderError, inspectImage, nearestAspect, readBodyCapped, type ImageProvider } from "./types";
+import type { ProviderTable } from "./options";
+import { ProviderError, RESULT_MAX_BYTES, abortError, asProviderError, inspectImage, readBodyCapped, type ImageProvider } from "./types";
 
 export const KIE_BASE = "https://api.kie.ai/api/v1";
 export const KIE_UPLOAD_URL = "https://kieai.redpandaai.co/api/file-stream-upload";
@@ -25,6 +26,19 @@ export const KIE_CREDITS: Record<string, number> = { [KIE_GENERATE_MODEL]: 4, [K
 export const KIE_RESULT_HOSTS = new Set(["tempfile.aiquickdraw.com"]);
 const KIE_UPLOAD_HOSTS = new Set(["tempfile.redpandaai.co"]);
 const ASPECTS = ["1:1", "9:16", "16:9", "3:4", "4:3", "3:2", "2:3", "5:4", "4:5", "21:9"];
+/**
+ * One model per mode and no level (amendment G-A5): a wrong model or any level is refused by the normalizer. The price
+ * is a fixed number in code, not a live quote (livePrice false; the card says so).
+ */
+export const KIE_TABLE: ProviderTable = {
+  provider: "kie",
+  livePrice: false,
+  defaults: { generate: KIE_GENERATE_MODEL, remix: KIE_REMIX_MODEL },
+  models: [
+    { id: KIE_GENERATE_MODEL, label: "Nano Banana (Kie)", kind: "image", modes: ["generate"], resolution: null, quality: null, maxSources: 0, aspects: ASPECTS, fixed: {} },
+    { id: KIE_REMIX_MODEL, label: "Nano Banana edit (Kie)", kind: "image", modes: ["remix"], resolution: null, quality: null, maxSources: 4, aspects: ASPECTS, fixed: {} },
+  ],
+};
 const MAX_JSON = 1 << 20;
 /** Poll interval; a missing, empty, zero or negative setting means the default (a negative one would spin). */
 export function kiePollMs(raw = process.env.STASH_KIE_POLL_MS): number {
@@ -51,8 +65,7 @@ function key(): string {
   return k;
 }
 
-function modelFor(mode: "generate" | "remix", requested?: string): string {
-  const m = requested ?? (mode === "remix" ? KIE_REMIX_MODEL : KIE_GENERATE_MODEL);
+function modelFor(mode: "generate" | "remix", m: string): string {
   const ok = mode === "remix" ? m === KIE_REMIX_MODEL : m === KIE_GENERATE_MODEL;
   if (!ok) throw new ProviderError("provider_rejected", "unsupported Kie model for this mode");
   return m;
@@ -101,22 +114,21 @@ async function upload(file: string, auth: Record<string, string>, signal: AbortS
 
 export const kieProvider: ImageProvider = {
   name: "kie",
-  defaultModel: (mode) => (mode === "remix" ? KIE_REMIX_MODEL : KIE_GENERATE_MODEL),
+  table: KIE_TABLE,
   // The Kie text-to-image model takes no image input; only the remix model uploads sources.
   acceptsReferences: (mode) => mode === "remix",
   async estimate(input) {
-    const model = modelFor(input.mode, input.model);
-    return { model, credits: KIE_CREDITS[model]! };
+    return { credits: KIE_CREDITS[modelFor(input.mode, input.choice.model)]! };
   },
   async run(input) {
-    const model = modelFor(input.mode, input.model);
+    const model = modelFor(input.mode, input.choice.model);
     const signal = AbortSignal.any([input.signal, AbortSignal.timeout(TIMEOUT_MS)]);
     let submitted = false;
     try {
       const auth = { authorization: `Bearer ${key()}` };
       const kieInput: Record<string, unknown> = {
         prompt: input.prompt,
-        aspect_ratio: nearestAspect(input.width, input.height, ASPECTS),
+        aspect_ratio: input.choice.aspect,
         output_format: "png",
       };
       if (input.mode === "remix") {
@@ -165,7 +177,8 @@ export const kieProvider: ImageProvider = {
       const bytes = await readBodyCapped(res, RESULT_MAX_BYTES);
       const img = inspectImage(bytes);
       if (!img) throw new ProviderError("bad_result", "Kie result is not a complete PNG, JPEG or WebP");
-      return { bytes, ...img, model, credits: KIE_CREDITS[model]! };
+      // Kie reports no charge: NaN means "not reported", so the job keeps its reservation and stores no charge (WARN 3).
+      return { bytes, ...img, model, credits: NaN };
     } catch (e) {
       if (!(e instanceof ProviderError) && signal.aborted && !input.signal.aborted) throw new ProviderError("provider_timeout", "Kie took too long");
       const err = asProviderError(e, input.signal);

@@ -4,17 +4,19 @@
  * inside the data home or uploads (resolveMediaPath) and passes those.
  */
 import type { GenErrorCode, GenMode, GenProvider } from "@stash/schema";
+import type { GenChoice, ProviderTable } from "./options";
 
+/** A provider prices and runs exactly the normalized choice (normalizeChoice); it resolves no defaults of its own. */
 export interface ProviderEstimateInput {
   mode: GenMode;
   prompt: string;
-  model?: string;
-  width?: number;
-  height?: number;
-  sourceCount: number;
+  choice: GenChoice;
 }
 
 export interface ProviderRunInput extends ProviderEstimateInput {
+  /** The size asked for (the mock draws it; the real providers send only choice.aspect). */
+  width?: number;
+  height?: number;
   /** Absolute paths of local source images (remix sources or generate references), already checked to sit inside the data home or uploads. */
   sourceFiles: string[];
   signal: AbortSignal;
@@ -28,7 +30,7 @@ export interface ProviderResult {
   height: number;
   /** Model the provider really used. */
   model: string;
-  /** Credits the provider reports it charged (falls back to the estimate). */
+  /** Credits the provider reports it charged; NaN when it reported none (the job then keeps its reservation). */
   credits: number;
 }
 
@@ -38,6 +40,8 @@ export class ProviderError extends Error {
     message: string,
     /** True only when the failure surely came before the paid call was sent (the job's credits may go back). */
     readonly beforeSubmit = false,
+    /** Credits the provider reported it charged before this failure (a charged result that could not be used). */
+    readonly charged: number | null = null,
   ) {
     super(message);
   }
@@ -50,12 +54,12 @@ export function abortError(signal: AbortSignal | undefined): ProviderError {
 
 export interface ImageProvider {
   readonly name: GenProvider;
-  /** Default model per mode, e.g. higgsfield nano_banana_2. */
-  defaultModel(mode: GenMode): string;
+  /** The one allow list of models, levels, aspects and source counts (providers/options.ts). */
+  readonly table: ProviderTable;
   /** Whether a call in this mode can take reference images (remix always; generate only for some providers). */
   acceptsReferences(mode: GenMode): boolean;
-  /** Credits for one call. Spends nothing. */
-  estimate(input: ProviderEstimateInput): Promise<{ model: string; credits: number }>;
+  /** Credits for one call. Spends nothing and sends no file. */
+  estimate(input: ProviderEstimateInput): Promise<{ credits: number }>;
   /** Runs the generation; throws ProviderError. */
   run(input: ProviderRunInput): Promise<ProviderResult>;
 }
@@ -159,8 +163,9 @@ export async function readBodyCapped(res: Response, max: number): Promise<Uint8A
 }
 
 /** Map an abort to `canceled`/`provider_timeout`; keep our own ProviderErrors; anything else becomes `provider_error`. */
-export function asProviderError(e: unknown, signal: AbortSignal): ProviderError {
-  if (e instanceof ProviderError) return e;
+export function asProviderError(e: unknown, signal: AbortSignal, charged: number | null = null): ProviderError {
+  if (e instanceof ProviderError) return charged === null || e.charged !== null ? e : new ProviderError(e.code, e.message, e.beforeSubmit, charged);
+  if (charged !== null) return new ProviderError(signal.aborted ? abortError(signal).code : "provider_error", "provider call failed", false, charged);
   if (signal.aborted) return abortError(signal);
   return new ProviderError("provider_error", "provider call failed");
 }

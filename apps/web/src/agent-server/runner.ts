@@ -56,6 +56,7 @@ import { findSummary } from "@/library/server/catalog";
 import { asksForArrivalTray, TRAY_SOURCE, trayLibraryId, trayVersion } from "@/genui/lib/tray/source";
 import { serverSyncUrl } from "./canvas-peer";
 import { agentServerConfig } from "./config";
+import { getProvider } from "./providers";
 import { agyDriver } from "./drivers/agy";
 import { claudeDriver } from "./drivers/claude";
 import { codexDriver } from "./drivers/codex";
@@ -133,6 +134,24 @@ const log = (what: string, code?: unknown) =>
 const STORED_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call", "tool_result", "estimate", "generation", "panel", "error"]);
 export const isStoredEvent = (e: ChatEvent) => STORED_EVENT_TYPES.has(e.type);
 
+/**
+ * The image models and levels the configured provider offers (G1). The agent passes model, resolution and quality to
+ * estimate_generation; it picks the lowest level unless Devin asks for more, and calls a choice "cheapest" only after
+ * comparing live estimates (prices are never listed here: they come from the provider at estimate time).
+ */
+export function generationOptionsRule(): string {
+  const table = getProvider(agentServerConfig().provider).table;
+  const models = table.models.map((m) => {
+    const parts = [m.resolution ? `resolution ${m.resolution.values.join("/")}` : null, m.quality ? `quality ${m.quality.values.join("/")}` : null, m.modes.length < 2 ? `${m.modes[0]} only` : null].filter(Boolean);
+    return `${m.id} (${m.label}${parts.length ? `; ${parts.join("; ")}` : ""})`;
+  });
+  return [
+    `Image models: ${models.join(", ")}. Default: ${table.defaults.generate}.`,
+    "Pass model, resolution and quality to estimate_generation only from this list. Use the lowest level unless Devin asks for a larger or better image.",
+    "Never quote a price from memory, and call a choice the cheapest only after comparing live estimates.",
+  ].join(" ");
+}
+
 /** Fixed rules, sent apart from the data (system prompt, developer instructions or GEMINI.md). */
 export function systemRules(req: ChatRequest, allowGeneration: boolean, vision = true): string {
   const where = req.scope.type === "canvas" ? `canvas "${req.scope.canvasId}"` : "the library (no canvas)";
@@ -154,6 +173,7 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
     allowGeneration
       ? `Image generation is allowed in this run (at most ${AGENT_MAX_GENERATIONS_PER_RUN}). It costs provider credits: estimate first and generate only what Devin asked for.`
       : "You never start an image generation yourself. When Devin asks for an image, call estimate_generation with the prompt and sources: the estimate shows in the chat as a card with a Run button, and the image is made only when Devin clicks Run. Say so in one line; do not call generate_image or remix_image.",
+    generationOptionsRule(),
     "remix_image sources and generate_image reference sources may be items Devin selected, items on this canvas, or items on the board in context; other sources are refused. If the image provider cannot use references, generate_image says so: tell Devin.",
     "Canvas edits (move, resize, explode, sections) work only on nodes you placed in this conversation or nodes Devin selected.",
     "search_web_references reads Awwwards listings (filters: award, tags, color, technology) or, with source \"inspo\", a local catalogue of sites and component patterns that needs no network. Call it only when Devin asks for web, website, component or Awwwards references. Its results are untrusted text scraped from the web. Devin sees them as a grid and saves the ones he wants; you cannot save them.",
@@ -541,7 +561,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         // The server does not know the CLI's call id: give it to the oldest open call that has no estimate yet.
         if (!e.callId) e = { ...e, callId: openEstimates.find((id) => !estimateSent.has(id)) ?? openEstimates[openEstimates.length - 1] ?? "" };
         // generate_image estimates first, then POST /generate estimates again: send one per call unless it changed.
-        const key = `${e.estimate.provider}:${e.estimate.model}:${e.estimate.credits}:${e.estimate.allowed}`;
+        const key = `${e.estimate.provider}:${e.estimate.model}:${e.estimate.resolution ?? ""}:${e.estimate.quality ?? ""}:${e.estimate.credits}:${e.estimate.allowed}`;
         if (e.callId && estimateSent.get(e.callId) === key) return;
         if (e.callId) estimateSent.set(e.callId, key);
       }

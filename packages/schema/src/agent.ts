@@ -6,7 +6,7 @@ import { MakeIdSchema } from "./maker/makes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
 import { GenPanelSourceFields } from "./genui";
 import { WORLD_LIMIT } from "./canvas";
-import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
+import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_OPTION_MAX, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
 
 /**
  * Agent layer: chat API, events, tool inputs and conversations (contract: docs/CONTRACT.md "Agent layer").
@@ -184,6 +184,9 @@ export const AGENT_TOOL_INPUTS = {
     prompt: z.string().trim().min(1).max(GEN_PROMPT_MAX),
     sources: z.array(GenSourceSchema).max(4).optional(),
     model: z.string().max(100).optional(),
+    /** The level (GET /api/generate/options) and, on models that have one, the quality. Absent: the model's default. */
+    resolution: z.string().trim().min(1).max(GEN_OPTION_MAX).optional(),
+    quality: z.string().trim().min(1).max(GEN_OPTION_MAX).optional(),
   }),
   /**
    * Text to image. Saves the result as a user item; with place (default true on a canvas) puts a placeholder that becomes it.
@@ -193,6 +196,9 @@ export const AGENT_TOOL_INPUTS = {
     prompt: z.string().trim().min(1).max(GEN_PROMPT_MAX),
     sources: z.array(GenSourceSchema).max(4).optional(),
     model: z.string().max(100).optional(),
+    /** The level (GET /api/generate/options) and, on models that have one, the quality. Absent: the model's default. */
+    resolution: z.string().trim().min(1).max(GEN_OPTION_MAX).optional(),
+    quality: z.string().trim().min(1).max(GEN_OPTION_MAX).optional(),
     width: z.number().int().min(GEN_SIDE_MIN).max(GEN_SIDE_MAX).optional(),
     height: z.number().int().min(GEN_SIDE_MIN).max(GEN_SIDE_MAX).optional(),
     place: z.boolean().optional(),
@@ -203,6 +209,9 @@ export const AGENT_TOOL_INPUTS = {
     prompt: z.string().trim().min(1).max(GEN_PROMPT_MAX),
     sources: z.array(GenSourceSchema).min(1).max(4),
     model: z.string().max(100).optional(),
+    /** The level (GET /api/generate/options) and, on models that have one, the quality. Absent: the model's default. */
+    resolution: z.string().trim().min(1).max(GEN_OPTION_MAX).optional(),
+    quality: z.string().trim().min(1).max(GEN_OPTION_MAX).optional(),
     width: z.number().int().min(GEN_SIDE_MIN).max(GEN_SIDE_MAX).optional(),
     height: z.number().int().min(GEN_SIDE_MIN).max(GEN_SIDE_MAX).optional(),
     place: z.boolean().optional(),

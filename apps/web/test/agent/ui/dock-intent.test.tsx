@@ -205,7 +205,7 @@ describe("a mock result says it is a placeholder (decision 2)", () => {
   });
 
   it("the status pill says the mock result is a placeholder, not a ready image", () => {
-    render(<GenerationStatus flow={{ phase: "done", job: jobOf({ status: "success", provider: "mock" }) } as never} where="canvas" onDismiss={() => {}} />);
+    render(<GenerationStatus flow={{ phase: "done", job: jobOf({ status: "success", provider: "mock" }) } as never} where="canvas" onDismiss={() => {}} onClearHeld={() => {}} />);
     const pill = screen.getByTestId("generation-status");
     expect(pill.textContent).toContain("Placeholder");
     expect(pill.textContent).not.toContain("Ready on the canvas");
@@ -243,7 +243,8 @@ describe("the agent never starts a generation by itself (decision 1, no exceptio
       "POST /api/generate": () => json({ job: jobOf({ credits: 3, prompt: "a blue lamp" }) }, 202),
       "GET /api/generate/*": () => json({ job: jobOf({ status: "success", prompt: "a blue lamp" }) }),
     });
-    render(<Part part={{ kind: "estimate", callId: "call_1", estimate: estimateOf({ credits: 3, spentToday: 5, dailyCap: 20, sendsMedia: MEDIA }), request: REQ }} live={false} />);
+    // A card that streams in this session (live at mount) runs on its own estimate.
+    render(<Part part={{ kind: "estimate", callId: "call_1", estimate: estimateOf({ credits: 3, spentToday: 5, dailyCap: 20, sendsMedia: MEDIA }), request: REQ }} live />);
     const card = screen.getByTestId("agent-estimate-card");
     expect(card.textContent).toContain("mock · mock-image");
     expect(card.textContent).toContain("3 credits");
@@ -256,11 +257,14 @@ describe("the agent never starts a generation by itself (decision 1, no exceptio
     await waitFor(() => expect(within(card).getByTestId("agent-estimate-status").textContent).toMatch(/placeholder/i), { timeout: 4000 });
     const posts = f.find("POST", "/api/generate");
     expect(posts).toHaveLength(1);
-    expect(posts[0]!.body).toEqual({ ...REQ, maxCredits: 3 });
+    // Run sends the priced provider and model (G-A3) and the whole approved tuple (Sol review WARN 1).
+    const approved = { provider: "mock", model: "mock-image", resolution: null, quality: null, aspect: "1:1", sourceCount: 0, credits: 3 };
+    expect(posts[0]!.body).toEqual({ ...REQ, model: "mock-image", provider: "mock", maxCredits: 3, approved });
   });
 
   it("Run is disabled past the cap, and a card without its request has no Run", () => {
-    render(<Part part={{ kind: "estimate", callId: "a", estimate: estimateOf({ allowed: false, reason: "over the cap" }), request: REQ }} live={false} />);
+    // A live card's Run is held back by the cap (a history card's "Check price" is not: Sol review WARN 2).
+    render(<Part part={{ kind: "estimate", callId: "a", estimate: estimateOf({ allowed: false, reason: "over the cap" }), request: REQ }} live />);
     expect((screen.getByTestId("agent-estimate-run") as HTMLButtonElement).disabled).toBe(true);
     cleanup();
     render(<Part part={{ kind: "estimate", callId: "b", estimate: estimateOf() }} live={false} />);

@@ -11,7 +11,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { GenEstimateResponseSchema, GenJobResponseSchema, StashItemSchema, type GenJob } from "@stash/schema";
-import { BASE, post, tempStore } from "./helpers";
+import { BASE, post, tempStore, withApproval } from "./helpers";
 
 const dir = tempStore("generate");
 const { dataHome, getStore, registeredUpload } = await import("@stash/data");
@@ -48,7 +48,7 @@ afterAll(async () => {
 });
 
 const start = async (body: Record<string, unknown>) => {
-  const res = await generate.POST(post("/api/generate", { mode: "generate", prompt: "a red chair on grass", maxCredits: 1, ...body }));
+  const res = await generate.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "a red chair on grass", maxCredits: 1, ...body })));
   return { status: res.status, body: (await res.json()) as { job?: GenJob; error?: string; code?: string; estimate?: unknown } };
 };
 const getJob = async (id: string) => GenJobResponseSchema.parse(await (await jobRoute.GET(new Request(`${BASE}/api/generate/${id}`), { params: Promise.resolve({ jobId: id }) })).json()).job;
@@ -177,9 +177,9 @@ describe("generation jobs (mock provider)", () => {
   });
 
   it("refuses malformed run ids, runs that are not live, bad canvas ids and unknown jobs", async () => {
-    const bad = await generate.POST(post("/api/generate", { mode: "generate", prompt: "x", maxCredits: 1 }, { "x-stash-agent-run": "nope" }));
+    const bad = await generate.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "x", maxCredits: 1 }), { "x-stash-agent-run": "nope" }));
     expect(bad.status).toBe(403);
-    const gone = await generate.POST(post("/api/generate", { mode: "generate", prompt: "x", maxCredits: 1 }, { "x-stash-agent-run": "r_" + "0".repeat(32) }));
+    const gone = await generate.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "x", maxCredits: 1 }), { "x-stash-agent-run": "r_" + "0".repeat(32) }));
     expect(gone.status).toBe(403);
     expect((await start({ canvas: { canvasId: "../etc" } })).status).toBe(400);
     const res = await jobRoute.GET(new Request(`${BASE}/api/generate/g_x`), { params: Promise.resolve({ jobId: "g_x" }) });

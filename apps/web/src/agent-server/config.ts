@@ -19,6 +19,8 @@ import { GenProviderSchema, type GenProvider } from "@stash/schema";
 
 export interface AgentServerConfig {
   provider: GenProvider;
+  /** STASH_GEN_PAID_RUN=1 exactly: a paid (non-mock) provider may run. Anything else: paid Run is off. */
+  paidRunOptIn: boolean;
   dailyCap: number;
   mockCredits: number;
   claudeBin: string;
@@ -27,6 +29,9 @@ export interface AgentServerConfig {
   runTimeoutMs: number;
   canvasReadMs: number;
 }
+
+/** Whether a Run may start: always on mock; on a paid provider only with the opt-in. */
+export const paidRunAllowed = (c: Pick<AgentServerConfig, "provider" | "paidRunOptIn">): boolean => c.provider === "mock" || c.paidRunOptIn;
 
 /** A non-negative number, or `fallback` when unset, blank or invalid ("" must not become 0: audit 2026-12-08). */
 function num(value: string | undefined, fallback: number, min = 0): number {
@@ -42,6 +47,7 @@ export function agentServerConfig(settings: Record<string, string | undefined> =
   if (!provider.success) throw new Error(`STASH_GEN_PROVIDER must be mock, higgsfield or kie (got "${raw.slice(0, 40)}")`);
   return {
     provider: provider.data,
+    paidRunOptIn: settings.STASH_GEN_PAID_RUN === "1",
     dailyCap: num(settings.STASH_GEN_DAILY_CAP, 20),
     // The mock makes placeholders: it spends nothing and never counts against the daily cap (dock intent decision 2).
     mockCredits: num(settings.STASH_MOCK_GEN_CREDITS, 0),

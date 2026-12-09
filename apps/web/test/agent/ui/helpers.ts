@@ -6,6 +6,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { GenEstimate, GenJob } from "@stash/schema";
 import { vi } from "vitest";
+import { MOCK_TABLE, publicOptions } from "@/agent-server/providers/options";
+
+/** GET /api/generate/options as the mock provider answers it (every mockFetch serves it unless a test routes it). */
+export const MOCK_OPTIONS = publicOptions(MOCK_TABLE, true);
 
 /** Vitest runs from apps/web (jsdom rewrites import.meta.url, so resolve from the project root). */
 export const fixture = (name: string) => readFileSync(resolve(process.cwd(), "test/agent/ui/fixtures", name), "utf8");
@@ -70,6 +74,7 @@ export function mockFetch(routes: Record<string, Route>) {
     const call: Call = { url, method, body, signal: init?.signal ?? null };
     calls.push(call);
     const path = url.split("?")[0]!;
+    if (!routes[`${method} ${path}`] && method === "GET" && path === "/api/generate/options") return json({ options: MOCK_OPTIONS });
     const route = routes[`${method} ${path}`] ?? Object.entries(routes).find(([k]) => k.endsWith("*") && `${method} ${path}`.startsWith(k.slice(0, -1)))?.[1];
     if (!route) return json({ error: "not found" }, 404);
     return route(call);
@@ -86,6 +91,7 @@ export function estimateOf(over: Partial<GenEstimate> = {}): GenEstimate {
   return {
     provider: "mock",
     model: "mock-image",
+    aspect: "1:1",
     credits: 2,
     spentToday: 5,
     dailyCap: 20,
@@ -103,6 +109,7 @@ export function jobOf(over: Partial<GenJob> = {}): GenJob {
     mode: "generate",
     provider: "mock",
     model: "mock-image",
+    aspect: "1:1",
     prompt: "a red chair",
     sources: [],
     credits: 2,

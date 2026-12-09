@@ -16,6 +16,7 @@ import {
   ConversationResponseSchema,
   ConversationsResponseSchema,
   GenEstimateResponseSchema,
+  GenOptionsResponseSchema,
   GenJobResponseSchema,
   isFinalGenStatus,
   type AgentModelInfo,
@@ -26,6 +27,7 @@ import {
   type GenEstimate,
   type GenEstimateRequest,
   type GenJob,
+  type GenOptions,
   type GenerateRequest,
 } from "@stash/schema";
 import type { z } from "zod";
@@ -138,6 +140,11 @@ export async function* streamChat(req: ChatRequest, signal: AbortSignal): AsyncG
 export async function estimate(req: GenEstimateRequest, signal?: AbortSignal): Promise<GenEstimate> {
   const r = await request(appPath("/api/generate/estimate"), GenEstimateResponseSchema, { method: "POST", body: JSON.stringify(req), signal });
   return r.estimate;
+}
+
+/** GET /api/generate/options: the configured provider's image models and levels (no prices). */
+export async function generationOptions(signal?: AbortSignal): Promise<GenOptions> {
+  return (await request(appPath("/api/generate/options"), GenOptionsResponseSchema, { signal })).options;
 }
 
 /** POST /api/generate. 202 { job }. 409 estimate_changed and 402 cap_exceeded come back as AgentHttpError with `code`. */

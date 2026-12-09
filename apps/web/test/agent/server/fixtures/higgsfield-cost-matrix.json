@@ -1,0 +1,206 @@
+{
+ "source": "higgsfield generate cost --json (no spend)",
+ "date": "2026-12-08",
+ "prompt": "a red chair on grass",
+ "aspect_ratio": "1:1",
+ "rows": [
+  {
+   "model": "nano_banana_2",
+   "resolution": "1k",
+   "quality": null,
+   "credits": 2
+  },
+  {
+   "model": "nano_banana_2",
+   "resolution": "2k",
+   "quality": null,
+   "credits": 2
+  },
+  {
+   "model": "nano_banana_2",
+   "resolution": "4k",
+   "quality": null,
+   "credits": 4
+  },
+  {
+   "model": "nano_banana_2_lite",
+   "resolution": "1k",
+   "quality": null,
+   "credits": 1
+  },
+  {
+   "model": "nano_banana_3",
+   "resolution": "1k",
+   "quality": null,
+   "credits": 0.5
+  },
+  {
+   "model": "nano_banana_3",
+   "resolution": "2k",
+   "quality": null,
+   "credits": 0.75
+  },
+  {
+   "model": "nano_banana_3",
+   "resolution": "4k",
+   "quality": null,
+   "credits": 2
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "1k",
+   "quality": "low",
+   "credits": 0.5
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "1k",
+   "quality": "medium",
+   "credits": 1.25
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "1k",
+   "quality": "high",
+   "credits": 3.5
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "2k",
+   "quality": "low",
+   "credits": 0.5
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "2k",
+   "quality": "medium",
+   "credits": 2
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "2k",
+   "quality": "high",
+   "credits": 7
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "4k",
+   "quality": "low",
+   "credits": 0.75
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "4k",
+   "quality": "medium",
+   "credits": 3.5
+  },
+  {
+   "model": "gpt_image_2",
+   "resolution": "4k",
+   "quality": "high",
+   "credits": 12
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "1k",
+   "quality": "low",
+   "credits": 0.75
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "1k",
+   "quality": "medium",
+   "credits": 1
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "1k",
+   "quality": "high",
+   "credits": 1.25
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "1k",
+   "quality": "xhigh",
+   "credits": 2
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "1k",
+   "quality": "max",
+   "credits": 4.5
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "2k",
+   "quality": "low",
+   "credits": 1.25
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "2k",
+   "quality": "medium",
+   "credits": 1.75
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "2k",
+   "quality": "high",
+   "credits": 2
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "2k",
+   "quality": "xhigh",
+   "credits": 3.5
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "2k",
+   "quality": "max",
+   "credits": 7
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "4k",
+   "quality": "low",
+   "credits": 1.75
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "4k",
+   "quality": "medium",
+   "credits": 2.75
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "4k",
+   "quality": "high",
+   "credits": 3.25
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "4k",
+   "quality": "xhigh",
+   "credits": 5.5
+  },
+  {
+   "model": "gpt_image_2_6",
+   "resolution": "4k",
+   "quality": "max",
+   "credits": 12
+  },
+  {
+   "model": "text2image_soul_v2",
+   "resolution": null,
+   "quality": "1.5k",
+   "credits": 0.12
+  },
+  {
+   "model": "text2image_soul_v2",
+   "resolution": null,
+   "quality": "2k",
+   "credits": 0.12
+  }
+ ]
+}

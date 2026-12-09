@@ -60,8 +60,9 @@ describe("inspiration and references", () => {
 
   it("generate takes 0 to 4 reference sources; remix still needs 1 to 4", () => {
     const src = (n: number) => Array.from({ length: n }, (_, i) => ({ itemId: `i${i}` }));
-    const gen = (n: number) => GenerateRequestSchema.safeParse({ mode: "generate", prompt: "p", maxCredits: 1, sources: src(n) }).success;
-    const remix = (n: number) => GenerateRequestSchema.safeParse({ mode: "remix", prompt: "p", maxCredits: 1, sources: src(n) }).success;
+    const approved = { provider: "mock" as const, model: "m", resolution: null, quality: null, aspect: "1:1", sourceCount: 0, credits: 1 };
+    const gen = (n: number) => GenerateRequestSchema.safeParse({ mode: "generate", prompt: "p", maxCredits: 1, approved, sources: src(n) }).success;
+    const remix = (n: number) => GenerateRequestSchema.safeParse({ mode: "remix", prompt: "p", maxCredits: 1, approved, sources: src(n) }).success;
     expect([gen(0), gen(4), gen(5)]).toEqual([true, true, false]);
     expect([remix(0), remix(1), remix(4), remix(5)]).toEqual([false, true, true, false]);
     expect(AGENT_TOOL_INPUTS.generate_image.safeParse({ prompt: "p", maxCredits: 1, sources: src(5) }).success).toBe(false);

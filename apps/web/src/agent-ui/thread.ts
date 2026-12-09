@@ -8,6 +8,7 @@
 import {
   AGENT_MODEL_REGISTRY,
   AGENT_PROVIDER_LABELS,
+  PAID_RUN_OFF_MESSAGE,
   type AgentContext,
   type AgentInspiration,
   type AgentProvider,
@@ -165,6 +166,7 @@ export const GEN_ERROR_WORDS: Record<GenErrorCode, string> = {
   references_unsupported: "This image provider cannot use reference images",
   canceled: "Canceled",
   internal: "Something went wrong on this machine",
+  paid_run_off: PAID_RUN_OFF_MESSAGE.replace(/\.$/, ""), // words() adds the full stop
 };
 
 const ERROR_WORDS: Record<string, string> = {

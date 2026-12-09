@@ -42,6 +42,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/api/fonts": {GET: "shared"},
   "/api/generate/[jobId]": {GET: "fenced-4"},
   "/api/generate/estimate": {POST: "fenced-4"},
+  "/api/generate/options": {GET: "fenced-4"},
   "/api/generate": {POST: "fenced-4"},
   "/api/inspo/components": {POST: "operator"},
   "/api/inspo/direction": {POST: "shared"},

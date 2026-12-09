@@ -11,6 +11,7 @@ import { Loader2, Shuffle } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { EstimateConfirm } from "./EstimateConfirm";
+import { choiceFields, choiceOf, resolveChoice, storeChoice, storedChoice, useGenOptions } from "./genOptions";
 import { GenerationStatus } from "./GenerationStatus";
 import { useGeneration } from "./useGeneration";
 
@@ -21,6 +22,7 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
   const gen = useGeneration();
+  const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
   const qc = useQueryClient();
   const wrap = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
@@ -34,18 +36,18 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
     void qc.invalidateQueries({ queryKey: ["items"] });
   }, [doneJob, qc]);
 
-  const confirming = gen.flow.phase === "confirm" || gen.flow.phase === "starting";
+  const confirming = gen.flow.phase === "confirm" || gen.flow.phase === "starting" || gen.flow.phase === "stale";
   const estimating = gen.flow.phase === "estimating";
   const shown = open || confirming;
-  const resetRef = useRef(gen.reset);
-  resetRef.current = gen.reset;
+  const resetRef = useRef(gen.cancelPending);
+  resetRef.current = gen.cancelPending;
   const phaseRef = useRef(gen.flow.phase);
   phaseRef.current = gen.flow.phase;
 
   /** Close the prompt and any pending estimate (a started run keeps going and shows its status). */
   const closeAll = (focusButton: boolean) => {
     setOpen(false);
-    if (phaseRef.current === "confirm" || phaseRef.current === "estimating") resetRef.current();
+    resetRef.current(); // only an estimate not yet approved; a started run keeps going
     if (focusButton) btn.current?.focus({ preventScroll: true });
   };
   const closeRef = useRef(closeAll);
@@ -102,7 +104,8 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
             e.preventDefault();
             const text = prompt.trim();
             if (!text) return;
-            void gen.ask({ mode: "remix", prompt: text, sources });
+            const choice = genOptions ? choiceFields(resolveChoice(genOptions, "remix", storedChoice())) : {};
+            void gen.ask({ mode: "remix", prompt: text, sources, ...choice });
           }}
           className={cn(
             "absolute right-0 z-50 w-[min(360px,calc(100vw-1rem))] rounded-2xl border-[1.5px] border-white/10 bg-gray-950/90 p-3 text-sm text-white shadow-2xl backdrop-blur-[50px]",
@@ -151,12 +154,23 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
         </form>
       ) : null}
 
-      {gen.flow.phase === "confirm" || gen.flow.phase === "starting" ? (
+      {(gen.flow.phase === "confirm" || gen.flow.phase === "starting" || gen.flow.phase === "stale") && gen.flow.estimate ? (
         <EstimateConfirm
           estimate={gen.flow.estimate}
           title={`Remix ${n === 1 ? "1 image" : `${n} images`}`}
           note={gen.flow.phase === "confirm" ? gen.flow.note : null}
           busy={gen.flow.phase === "starting"}
+          stale={gen.flow.phase === "stale"}
+          error={gen.flow.phase === "stale" ? gen.flow.error : null}
+          options={genOptions}
+          mode="remix"
+          choice={choiceOf(gen.flow.req, gen.flow.phase === "stale" ? null : gen.flow.estimate)}
+          onChoice={(c) => {
+            const f = gen.flow;
+            if ((f.phase !== "confirm" && f.phase !== "stale") || !f.estimate) return;
+            storeChoice(c);
+            gen.change({ ...f.req, model: c.model, resolution: c.resolution ?? undefined, quality: c.quality ?? undefined }, f.estimate);
+          }}
           onRun={() => {
             setOpen(false);
             btn.current?.focus({ preventScroll: true });
@@ -168,7 +182,7 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
       ) : null}
 
       {!open && !confirming ? (
-        <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} className={cn("absolute right-0 z-50 w-max max-w-[min(360px,calc(100vw-1rem))]", pos)} />
+        <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} onClearHeld={gen.clearHeld} className={cn("absolute right-0 z-50 w-max max-w-[min(360px,calc(100vw-1rem))]", pos)} />
       ) : null}
     </div>
   );

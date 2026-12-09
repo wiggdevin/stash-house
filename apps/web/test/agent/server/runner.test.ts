@@ -8,7 +8,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { ChatEventSchema, ConversationResponseSchema, type ChatEvent } from "@stash/schema";
-import { BASE, FAKE, ndjson, post, tempStore } from "./helpers";
+import { BASE, FAKE, ndjson, post, tempStore, withApproval } from "./helpers";
 
 const dir = tempStore("runner");
 const chat = await import("@/app/api/agent/chat/route");
@@ -149,7 +149,7 @@ describe("chat runner", () => {
     expect(other.at(-1)).toMatchObject({ type: "done" });
 
     // Neon review BLOCK 2: the agent never starts a generation, even when the request body asks for it.
-    const job = await gen.POST(post("/api/generate", { mode: "generate", prompt: "a red chair", maxCredits: 1 }, { "x-stash-agent-run": start.runId }));
+    const job = await gen.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "a red chair", maxCredits: 1 }), { "x-stash-agent-run": start.runId }));
     expect(job.status).toBe(403);
     // An estimate asked with this run's id streams into the run with the request it priced (the card's Run posts it).
     const est = await estimateRoute.POST(post("/api/generate/estimate", { mode: "generate", prompt: "a red chair", sources: [] }, { "x-stash-agent-run": start.runId }));
@@ -161,7 +161,7 @@ describe("chat runner", () => {
     expect(await first.next()).toBeNull();
     expect(agentGlobals().busy.size).toBe(0);
     // The run is gone: its id no longer starts jobs.
-    const late = await gen.POST(post("/api/generate", { mode: "generate", prompt: "x", maxCredits: 1 }, { "x-stash-agent-run": start.runId }));
+    const late = await gen.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "x", maxCredits: 1 }), { "x-stash-agent-run": start.runId }));
     expect(late.status).toBe(403);
   });
 

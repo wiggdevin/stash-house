@@ -7,10 +7,10 @@ import { fixtureScope } from "../../fixture-store";
  * calls the web API over loopback HTTP, which here is a small node:http bridge to the route handlers.
  */
 import { createServer, type Server } from "node:http";
-import { rmSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ChatEvent } from "@stash/schema";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { GenJobSchema, type ChatEvent } from "@stash/schema";
 import { FAKE, ndjson, tempStore } from "./helpers";
 
 const dir = tempStore("e2e");
@@ -21,7 +21,33 @@ const chat = await import("@/app/api/agent/chat/route");
 const generate = await import("@/app/api/generate/route");
 const estimate = await import("@/app/api/generate/estimate/route");
 const jobRoute = await import("@/app/api/generate/[jobId]/route");
-const { settleJobs } = await import("@/agent-server/state");
+const { settleJobs, agentStore } = await import("@/agent-server/state");
+const { localDay } = await import("@/agent-server/costs");
+const { solidPng } = await import("@/agent-server/providers/mock");
+const { runBody } = await import("@/agent-ui/run-body");
+
+/** The vitest setting for STASH_HIGGSFIELD_BIN: a path that does not exist, so no test can reach the real CLI. */
+const NO_CLI = "/nonexistent/higgsfield-disabled-in-tests";
+const fakeBin = join(dir, "fake-higgsfield.mjs");
+const fakeLog = join(dir, "fake-higgsfield.log");
+/** The saved price for gpt_image_2 at 4k, low (fixtures/higgsfield-ref-price-matrix.json). */
+const PRICE = 0.75;
+
+// The CLI runs with a PATH/HOME-only environment, so the fake reads its paths from its own text, not from settings.
+writeFileSync(
+  fakeBin,
+  `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(fakeLog)}, JSON.stringify(args) + "\\n");
+const flag = (name) => (args.find((a) => a.startsWith("--" + name + "=")) ?? "").slice(name.length + 3) || null;
+const priced = args[2] === "gpt_image_2" && flag("resolution") === "4k" && flag("quality") === "low";
+if (args[1] === "cost") process.stdout.write(JSON.stringify({ credits: priced ? ${PRICE} : 99 }));
+else process.stdout.write(JSON.stringify([{ status: "completed", result_url: "https://d1.cloudfront.net/r.png", credits: priced ? ${PRICE} : 99 }]));
+`,
+);
+chmodSync(fakeBin, 0o755);
+const calls = (): string[][] => (existsSync(fakeLog) ? readFileSync(fakeLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 let sync: Awaited<ReturnType<typeof startSyncServer>>;
 let http: Server;
@@ -89,12 +115,14 @@ describe("chat -> MCP server -> sync and generate", () => {
     const ests = events.filter((e): e is Extract<ChatEvent, { type: "estimate" }> => e.type === "estimate");
     expect(ests).toEqual([expect.objectContaining({ callId: "toolu_3", estimate: expect.objectContaining({ provider: "mock", credits: 1 }) })]);
     const request = ests[0]!.request!;
-    expect(request).toEqual({ mode: "generate", prompt: "a blue lamp", sources: [], canvas: { canvasId: "e2e" } });
+    // The card carries the resolved choice (G-A3): Run sends exactly the model and level that were priced.
+    expect(request).toEqual({ mode: "generate", prompt: "a blue lamp", sources: [], canvas: { canvasId: "e2e" }, model: "mock-image-1", resolution: "1k" });
     // Each conversation is its own agent (audit 2026-12-08), so one chat cannot remove another chat's nodes.
     const me = `agent:chat.${(events[0] as { conversationId: string }).conversationId}`;
 
-    // Devin clicks Run on the card: the request as estimated, maxCredits = the estimate, no run header.
-    const run = await generate.POST(new Request(`${origin}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...request, maxCredits: ests[0]!.estimate.credits }) }));
+    // Devin clicks Run on the card: the app's own body (the request as estimated, maxCredits = the estimate, the
+    // approved tuple), no run header.
+    const run = await generate.POST(new Request(`${origin}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(runBody(request, ests[0]!.estimate)) }));
     expect(run.status).toBe(202);
     const { job } = (await run.json()) as { job: { itemId: string; requestedBy: string } };
     expect(job.requestedBy).not.toBe(me);
@@ -108,5 +136,74 @@ describe("chat -> MCP server -> sync and generate", () => {
     expect(nodes[0]).toMatchObject({ itemId: job.itemId });
     expect(nodes[0]!.genStatus ?? null).toBeNull();
     expect(nodes[0]!.cache?.cover).toMatch(/^\/media\/store\//);
+  });
+});
+
+/**
+ * G-A8 end to end (Sol review 2026-12-08): a fake claude (fake-claude/estimate-choice.mjs) calls estimate_generation
+ * through the real stash MCP server with a non-default choice; the owner's Run is built by the app's own runBody. The
+ * Higgsfield provider runs against a fake CLI that records its argv: `generate create` must get exactly the approved
+ * model, resolution, quality and aspect, and the ledger must hold the approved price. It shares this file's sync and
+ * HTTP servers: the repo has three isolated test ports, and a second file holding two more starves the others.
+ */
+describe("G-A8: agent estimate with a non-default choice -> card -> owner Run -> CLI", () => {
+  it("the CLI gets exactly the approved model, resolution, quality and aspect, and the ledger holds the approved price", { timeout: 30_000 }, async () => {
+    // Higgsfield only with the fake CLI in place; afterEach-style restore in finally, never unset.
+    process.env.STASH_GEN_DAILY_CAP = "20";
+    process.env.STASH_HIGGSFIELD_BIN = fakeBin;
+    if (!existsSync(fakeBin)) throw new Error("refusing: the fake higgsfield CLI is not in place");
+    process.env.STASH_GEN_PROVIDER = "higgsfield";
+    // Paid Run is opt-in (narrow 2026-12-08): this contract runs the paid path.
+    process.env.STASH_GEN_PAID_RUN = "1";
+    try {
+      process.env.STASH_CLAUDE_BIN = FAKE("estimate-choice");
+      const res = await chat.POST(
+        new Request(`${origin}/api/agent/chat`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope: { type: "canvas", canvasId: "e2e-choice" }, message: "price a lamp", context: { surface: "canvas" } }),
+        }),
+      );
+      const events = await ndjson(res).rest();
+      expect(events.at(-1)).toMatchObject({ type: "done", answer: "Priced a lamp." });
+      const ests = events.filter((e): e is Extract<ChatEvent, { type: "estimate" }> => e.type === "estimate");
+      expect(ests).toHaveLength(1);
+      const { estimate: est, request } = ests[0]!;
+      expect(est).toMatchObject({ provider: "higgsfield", model: "gpt_image_2", resolution: "4k", quality: "low", credits: PRICE, allowed: true });
+      expect(request).toMatchObject({ model: "gpt_image_2", resolution: "4k", quality: "low", canvas: { canvasId: "e2e-choice" } });
+      // The tool has no aspect input: the estimate resolves one, and the approval carries it.
+      expect(typeof est.aspect).toBe("string");
+      const aspect = est.aspect as string;
+      const [agentCost] = calls();
+      expect(agentCost).toEqual(["generate", "cost", "gpt_image_2", "--prompt=a blue lamp", `--aspect_ratio=${aspect}`, "--resolution=4k", "--quality=low", "--json"]);
+
+      // The owner clicks Run on the card: the app's own body builder, nothing else.
+      rmSync(fakeLog, { force: true });
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(solidPng(32, 32, [1, 2, 3])))));
+      const spent = () => agentStore(fixtureScope()).spentOn(localDay(new Date()));
+      const before = spent();
+      const body = runBody(request!, est)!;
+      expect(body.approved).toEqual({ provider: "higgsfield", model: "gpt_image_2", resolution: "4k", quality: "low", aspect, sourceCount: 0, credits: PRICE });
+      const run = await generate.POST(new Request(`${origin}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+      expect(run.status).toBe(202);
+      const { job: started } = (await run.json()) as { job: { id: string } };
+      await settleJobs();
+
+      const shared = ["gpt_image_2", "--prompt=a blue lamp", `--aspect_ratio=${aspect}`, "--resolution=4k", "--quality=low"];
+      expect(calls()).toEqual([
+        ["generate", "cost", ...shared, "--json"],
+        ["generate", "create", ...shared, "--wait", "--wait-timeout", "5m", "--json"],
+      ]);
+      const jr = await jobRoute.GET(new Request(`${origin}/api/generate/${started.id}`), { params: Promise.resolve({ jobId: started.id }) });
+      const job = GenJobSchema.parse(((await jr.json()) as { job: unknown }).job);
+      expect(job).toMatchObject({ status: "success", model: "gpt_image_2", resolution: "4k", quality: "low", credits: PRICE });
+      expect(spent() - before).toBe(PRICE);
+    } finally {
+      await settleJobs();
+      process.env.STASH_GEN_PROVIDER = "mock";
+      delete process.env.STASH_GEN_PAID_RUN;
+      process.env.STASH_HIGGSFIELD_BIN = NO_CLI;
+      vi.unstubAllGlobals();
+    }
   });
 });

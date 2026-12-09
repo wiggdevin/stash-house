@@ -11,7 +11,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ChatEvent } from "@stash/schema";
-import { FAKE, ndjson, post, tempStore } from "./helpers";
+import { FAKE, ndjson, post, tempStore, withApproval } from "./helpers";
 
 const dir = tempStore("dock-intent");
 const { placeItem } = await import("@stash/doc");
@@ -54,7 +54,7 @@ const send = (bin: string, body: Record<string, unknown>, signal?: AbortSignal) 
 
 /** A user-started mock generation, finished: returns its item id. */
 async function mockImage(prompt: string): Promise<string> {
-  const res = await generate.POST(post("/api/generate", { mode: "generate", prompt, maxCredits: 1, sources: [] }));
+  const res = await generate.POST(post("/api/generate", await withApproval({ mode: "generate", prompt, maxCredits: 1, sources: [] })));
   expect(res.status).toBe(202);
   const { job } = (await res.json()) as { job: { itemId: string; provider: string } };
   expect(job.provider).toBe("mock");
@@ -112,7 +112,7 @@ describe("a mock result is never a real image (decision 2)", () => {
     };
     agentGlobals().runs.set(runId, run as never);
     try {
-      const res = await generate.POST(post("/api/generate", { mode: "generate", prompt: "a green vase", maxCredits: 1, sources: [] }, { "x-stash-agent-run": runId }));
+      const res = await generate.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "a green vase", maxCredits: 1, sources: [] }), { "x-stash-agent-run": runId }));
       expect(res.status).toBe(202);
       const { job } = (await res.json()) as { job: { itemId: string; provider: string } };
       expect(job.provider).toBe("mock");
@@ -158,7 +158,7 @@ describe("a mock result is never a real image (decision 2)", () => {
       const spent = () => agentStore(fixtureScope()).spentOn(localDay(new Date()));
       const before = spent();
       process.env.STASH_GEN_DAILY_CAP = String(before);
-      const res = await generate.POST(post("/api/generate", { mode: "generate", prompt: "a blue lamp", maxCredits: 0, sources: [] }));
+      const res = await generate.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "a blue lamp", maxCredits: 0, sources: [] })));
       expect(res.status).toBe(202);
       await settleJobs();
       expect(spent()).toBe(before);
@@ -180,7 +180,7 @@ describe("a mock result is never a real image (decision 2)", () => {
       process.env.STASH_GEN_DAILY_CAP = "0";
       const est = await (await import("@/app/api/generate/estimate/route")).POST(post("/api/generate/estimate", { mode: "generate", prompt: "a blue lamp", sources: [] }));
       expect(((await est.json()) as { estimate: { allowed: boolean } }).estimate.allowed).toBe(true);
-      const res = await generate.POST(post("/api/generate", { mode: "generate", prompt: "a blue lamp", maxCredits: 0, sources: [] }));
+      const res = await generate.POST(post("/api/generate", await withApproval({ mode: "generate", prompt: "a blue lamp", maxCredits: 0, sources: [] })));
       expect(res.status).toBe(202);
       await settleJobs();
       expect(spent()).toBe(before);

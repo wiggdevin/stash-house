@@ -98,9 +98,10 @@ describe("generation calls", () => {
         (body as { maxCredits: number }).maxCredits < 2 ? json({ error: "estimate changed", code: "estimate_changed" }, 409) : json({ job: jobOf() }, 202),
     });
     const req = { mode: "generate" as const, prompt: "a red chair", sources: [] };
+    const approved = { provider: "mock" as const, model: "mock-image-1", resolution: "1k", quality: null, aspect: "1:1", sourceCount: 0, credits: 2 };
     expect((await estimate(req)).credits).toBe(2);
-    expect((await generate({ ...req, maxCredits: 2 })).id).toBe(jobOf().id);
-    const err = await generate({ ...req, maxCredits: 1 }).catch((e) => e);
+    expect((await generate({ ...req, maxCredits: 2, approved })).id).toBe(jobOf().id);
+    const err = await generate({ ...req, maxCredits: 1, approved: { ...approved, credits: 1 } }).catch((e) => e);
     expect(err).toBeInstanceOf(AgentHttpError);
     expect(err.code).toBe("estimate_changed");
     expect(f.find("POST", "/api/generate")).toHaveLength(2);

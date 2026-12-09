@@ -30,6 +30,7 @@ import { DockShell, PIN_WIDTH } from "./dock/DockShell";
 import { toolbarReserve, visibleBand } from "./dock/visibleBand";
 import type { Stub } from "./dock/Stubs";
 import { EstimateConfirm } from "./EstimateConfirm";
+import { cachedGenOptions, choiceFields, choiceOf, resolveChoice, storeChoice, storedChoice, useGenOptions } from "./genOptions";
 import { GenerationStatus } from "./GenerationStatus";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import type { ResultCardItem } from "./thread/ResultCard";
@@ -110,6 +111,10 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   const layerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const gen = useGeneration();
+  // Loaded by the image form when it opens (not on page load); read here at click time.
+  const genOptions = useGenOptions(gen.flow.phase !== "idle");
+  /** The image field the cost confirm returns focus to (set when Generate or Remix asks for the price). */
+  const promptField = useRef<HTMLElement | null>(null);
   const scope = useMemo(() => ({ type: "canvas" as const, canvasId }), [canvasId]);
 
   const selectedNodes = useMemo(() => {
@@ -186,16 +191,28 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
     const text = prompt.trim();
     if (!text) return inputRef.current?.focus();
     const sources: GenSource[] = mode === "remix" ? remixNodes.map((n) => ({ itemId: n.itemId, part: n.part ?? null })) : [];
-    const req: GenEstimateRequest = { mode, prompt: text, sources, canvas: target(mode) };
+    // The remembered model and level, checked against the table (no table yet: the server's defaults).
+    const table = cachedGenOptions();
+    const choice = table ? choiceFields(resolveChoice(table, mode, storedChoice())) : {};
+    const req: GenEstimateRequest = { mode, prompt: text, sources, canvas: target(mode), ...choice };
+    // The cost confirm's Cancel returns to this dock's image field, not to the button that opened it.
+    promptField.current = inputRef.current?.closest('[data-testid="agent-dock"]')?.querySelector<HTMLElement>('[data-testid="prompt-input"]') ?? null;
     void gen.ask(req);
   };
 
+  const flow = gen.flow;
+  const shown = flow.phase === "confirm" || flow.phase === "starting" ? flow.estimate : flow.phase === "stale" ? flow.estimate : null;
   const confirmTitle =
-    gen.flow.phase === "confirm" || gen.flow.phase === "starting"
-      ? gen.flow.req.mode === "remix"
-        ? `Remix ${gen.flow.req.sources.length} ${gen.flow.req.sources.length === 1 ? "image" : "images"}`
+    flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale"
+      ? flow.req.mode === "remix"
+        ? `Remix ${flow.req.sources.length} ${flow.req.sources.length === 1 ? "image" : "images"}`
         : "Generate an image"
       : "";
+  // A prompt edit while the cost confirm is open drops that estimate (G-A3): Generate prices the new text.
+  const pendingPrompt = flow.phase === "confirm" || flow.phase === "stale" ? flow.req.prompt : null;
+  useEffect(() => {
+    if (pendingPrompt !== null && prompt.trim() !== pendingPrompt) gen.cancelPending();
+  }, [prompt, pendingPrompt, gen.cancelPending]);
   // A finished run clears the prompt once (typing a new one afterwards is kept).
   const doneJob = gen.flow.phase === "done" && gen.flow.job.status === "success" ? gen.flow.job.id : null;
   useEffect(() => {
@@ -276,24 +293,43 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
             busyMode,
             onGenerate: () => start("generate"),
             onRemix: () => start("remix"),
+            onClose: gen.cancelPending,
+            // Any edit invalidates the shown estimate (G-A3): a new choice re-prices the open confirm.
+            onChoice: (c) => {
+              const f = gen.flow;
+              if ((f.phase !== "confirm" && f.phase !== "stale") || !f.estimate) return;
+              const r = genOptions ? resolveChoice(genOptions, f.req.mode, c) : c;
+              gen.change({ ...f.req, model: r.model, resolution: r.resolution ?? undefined, quality: r.quality ?? undefined }, f.estimate);
+            },
           }}
           confirm={
-            gen.flow.phase === "confirm" || gen.flow.phase === "starting" ? (
+            shown && (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale") ? (
               <EstimateConfirm
-                estimate={gen.flow.estimate}
+                estimate={shown}
                 title={confirmTitle}
-                note={gen.flow.phase === "confirm" ? gen.flow.note : null}
-                busy={gen.flow.phase === "starting"}
+                note={flow.phase === "confirm" ? flow.note : null}
+                busy={flow.phase === "starting"}
+                stale={flow.phase === "stale"}
+                error={flow.phase === "stale" ? flow.error : null}
+                options={genOptions}
+                mode={flow.req.mode}
+                choice={choiceOf(flow.req, flow.phase === "stale" ? null : shown)}
+                onChoice={(c) => {
+                  storeChoice(c);
+                  gen.change({ ...flow.req, model: c.model, resolution: c.resolution ?? undefined, quality: c.quality ?? undefined }, shown);
+                }}
+                returnRef={promptField}
                 onRun={() => void gen.run()}
                 onCancel={() => {
                   gen.reset();
-                  // Back to the image field the confirm came from; the chat composer only when it is gone (Neon NIT 3).
-                  (document.querySelector<HTMLElement>('[data-testid="prompt-input"]') ?? inputRef.current)?.focus();
+                  // Back to this dock's image field (the trap's cleanup also returns there, via returnRef); the chat
+                  // composer only when the field is gone (Neon NIT 3).
+                  (promptField.current?.isConnected ? promptField.current : inputRef.current)?.focus();
                 }}
               />
             ) : null
           }
-          status={<GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} />}
+          status={<GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} onClearHeld={gen.clearHeld} />}
         />
         {itemOpen ? null : <GetDirection itemIds={selectedItemIds(nodes, selectedNodeIds)} leftInset={trayWidth} />}
         </ResultCardActionsContext.Provider>

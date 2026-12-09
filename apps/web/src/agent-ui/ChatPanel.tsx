@@ -13,6 +13,7 @@ import {
   AGENT_DEFAULT_MODEL,
   AGENT_MODEL_REGISTRY,
   AgentModelSchema,
+  PAID_RUN_OFF_MESSAGE,
   scopeKey,
   type AgentModelInfo,
   type AgentScope,
@@ -33,9 +34,12 @@ import { cn } from "@/lib/cn";
 import { setIdOfSummary } from "@/maker/web-refs/client";
 import { WebRefGrid } from "@/maker/web-refs/WebRefGrid";
 import { AgentHttpError, getConversation, listConversations, listModels } from "./client";
-import { RightsChip } from "./EstimateConfirm";
+import { choiceLine, RightsChip } from "./EstimateConfirm";
+import { GenOptionsControls } from "./GenOptionsControls";
+import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { MatrixMark } from "./dock/MatrixMark";
 import { loadConversation, setModel, useChatSession } from "./store";
+import { ChargeNotice } from "./ChargeNotice";
 import { useGeneration } from "./useGeneration";
 import { ToolResultCards } from "./thread/actions";
 import { GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, TOOL_LABELS, toolSummaryText, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart } from "./thread";
@@ -604,7 +608,7 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
       );
     }
     case "estimate":
-      return <EstimateCard estimate={part.estimate} request={part.request} />;
+      return <EstimateCard estimate={part.estimate} request={part.request} live={live} />;
     case "generation":
       return <GenerationCard job={part.job} />;
     case "panel":
@@ -613,45 +617,81 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
 }
 
 /**
- * An estimate the agent asked for (Neon review BLOCK 2): provider, credits, cap headroom and the media that leave the
- * machine with their rights. The agent never starts a generation; Run posts the priced request with maxCredits = the
- * estimate, once (useGeneration holds a lock). A changed price estimates again and shows the new numbers.
+ * An estimate the agent asked for (Neon review BLOCK 2): provider, model and level, credits, cap headroom and the media
+ * that leave the machine with their rights. The agent never starts a generation; Run posts the priced request with
+ * maxCredits = the estimate, once (useGeneration holds a lock). A changed price estimates again and shows the new numbers.
+ * G1: the model menu and level sliders re-price the card (Run off until the new price lands). A card that streamed in
+ * this session runs on its own estimate; a card from history, or one whose re-price failed, prices again on the first
+ * click and runs on the second.
  */
-function EstimateCard({ estimate, request }: { estimate: GenEstimate; request?: GenEstimateRequest }) {
+function EstimateCard({ estimate, request, live = false }: { estimate: GenEstimate; request?: GenEstimateRequest; live?: boolean }) {
   const gen = useGeneration();
+  const options = useGenOptions();
   const { flow } = gen;
-  const e = flow.phase === "confirm" ? flow.estimate : estimate;
-  const idle = flow.phase === "idle" || flow.phase === "confirm" || flow.phase === "error";
+  // Set once: a card loaded from history never counts as live, even while a later turn runs.
+  // Once Run was pressed the card's own estimate is used up: after an error or a held start it prices again first.
+  const [fresh, setFresh] = useState(live);
+  const e = (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale" || flow.phase === "held") && flow.estimate ? flow.estimate : estimate;
+  const stale = flow.phase === "stale";
+  const idle = flow.phase === "idle" || flow.phase === "confirm" || flow.phase === "error" || stale;
   const job = flow.phase === "running" || flow.phase === "done" ? flow.job : null;
+  const req = flow.phase === "confirm" || flow.phase === "stale" || flow.phase === "starting" ? flow.req : request;
+  const mode = request?.mode ?? "generate";
   const status =
     flow.phase === "estimating"
       ? "Checking the price again"
       : flow.phase === "confirm"
         ? flow.note
-        : flow.phase === "starting"
-          ? "Starting"
-          : flow.phase === "error"
-            ? flow.message
-            : job
-              ? job.status === "success"
-                ? isMockJob(job)
-                  ? "Placeholder made (mock provider, not a real image)"
-                  : "Image ready"
-                : job.status === "failure"
-                  ? job.errorCode
-                    ? GEN_ERROR_WORDS[job.errorCode]
-                    : "Failed"
-                  : "Generating"
-              : null;
+        : stale
+          ? (flow.error ?? "Checking the price for this choice")
+          : flow.phase === "starting"
+            ? "Starting"
+            : flow.phase === "error" || flow.phase === "held"
+              ? flow.message
+              : job
+                ? job.status === "success"
+                  ? isMockJob(job)
+                    ? "Placeholder made (mock provider, not a real image)"
+                    : "Image ready"
+                  : job.status === "failure"
+                    ? job.errorCode
+                      ? GEN_ERROR_WORDS[job.errorCode]
+                      : "Failed"
+                    : "Generating"
+                : null;
+  // Run on the estimate on screen only when it is known good: a confirmed re-price, or this session's own estimate.
+  const onRun = () => {
+    if (!request) return;
+    if (flow.phase === "confirm") return void gen.run();
+    if (flow.phase === "idle" && fresh) {
+      setFresh(false);
+      return void gen.start(request, estimate);
+    }
+    void gen.ask(req ?? request);
+  };
+  const runs = flow.phase === "confirm" || (flow.phase === "idle" && fresh);
+  // Paid Run is off in this build: the price can still be checked, Run cannot be pressed.
+  const paidOff = options?.paidRun === false;
+  const runLabel = runs ? `Run · ${e.credits} ${e.credits === 1 ? "credit" : "credits"}` : "Check price";
   return (
     <div data-testid="agent-estimate-card" className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
-      <p className="text-gray-200">
+      <p data-stale={stale || undefined} className={cn("text-gray-200", stale && "opacity-50")}>
         Estimate · {e.credits} {e.credits === 1 ? "credit" : "credits"} · {e.spentToday} of {e.dailyCap} spent today, {Math.max(0, e.dailyCap - e.spentToday)} left
       </p>
-      <p className="mt-0.5 text-muted-foreground">
-        {e.provider} · {e.model}
+      <p data-testid="agent-estimate-choice" className="mt-0.5 text-muted-foreground">
+        {e.provider} · {choiceLine(e, options)}
+        {e.livePrice === false ? " · fixed price" : ""}
         {e.allowed ? "" : ` · not allowed: ${e.reason ?? "over the cap"}`}
       </p>
+      {request && options && req && idle ? (
+        <GenOptionsControls
+          options={options}
+          mode={mode}
+          value={resolveChoice(options, mode, choiceOf(req, stale || flow.phase === "error" ? null : e))}
+          onChange={(c) => gen.change({ ...req, model: c.model, resolution: c.resolution ?? undefined, quality: c.quality ?? undefined }, e)}
+          className="mt-2"
+        />
+      ) : null}
       {e.sendsMedia.length ? (
         <ul className="mt-2 flex flex-col gap-1">
           {e.sendsMedia.map((m) => (
@@ -662,14 +702,29 @@ function EstimateCard({ estimate, request }: { estimate: GenEstimate; request?: 
           ))}
         </ul>
       ) : null}
+      {request && paidOff && idle ? (
+        <p data-testid="paid-run-off" role="status" className="mt-2 text-muted-foreground">
+          {PAID_RUN_OFF_MESSAGE}
+        </p>
+      ) : null}
       {request ? (
         <div className="mt-2 flex items-center justify-end gap-2">
           {status ? (
-            <p data-testid="agent-estimate-status" role="status" className="min-w-0 flex-1 truncate text-muted-foreground">
+            <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" ? "text-amber-200" : "truncate")}>
               {status}
             </p>
           ) : null}
-          {job?.status === "success" ? (
+          {job ? <ChargeNotice job={job} className="shrink-0" /> : null}
+          {flow.phase === "held" ? (
+            <button
+              type="button"
+              data-testid="generation-held-clear"
+              onClick={gen.clearHeld}
+              className="inline-flex h-8 shrink-0 items-center rounded-full bg-gray-800 px-3 text-white hover:bg-gray-700 max-sm:h-11"
+            >
+              I checked
+            </button>
+          ) : job?.status === "success" ? (
             <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-full bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">
               Open
             </Link>
@@ -677,11 +732,11 @@ function EstimateCard({ estimate, request }: { estimate: GenEstimate; request?: 
             <button
               type="button"
               data-testid="agent-estimate-run"
-              disabled={!e.allowed}
-              onClick={() => void (flow.phase === "confirm" ? gen.run() : gen.start(request, e))}
+              disabled={stale || (runs && (!e.allowed || paidOff))}
+              onClick={onRun}
               className="inline-flex h-8 shrink-0 items-center rounded-full bg-white px-3 font-medium text-black transition-colors duration-over hover:bg-gray-200 disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-muted-foreground max-sm:h-11"
             >
-              Run · {e.credits} {e.credits === 1 ? "credit" : "credits"}
+              {runLabel}
             </button>
           ) : null}
         </div>
@@ -705,6 +760,8 @@ export function GenerationCard({ job }: { job: GenJob }) {
         <p className="truncate text-muted-foreground" title={job.prompt}>
           {job.prompt}
         </p>
+        {/* G-A6: the provider charged more than the approved estimate; the ledger counts the charge. */}
+        <ChargeNotice job={job} testId="agent-generation-charged" className="block" />
       </div>
       {job.status === "success" ? (
         <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-full bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">

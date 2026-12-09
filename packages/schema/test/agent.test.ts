@@ -94,8 +94,11 @@ describe("generation", () => {
     // generate takes up to 4 reference sources (2026-12-08); five is still refused.
     expect(GenEstimateRequestSchema.safeParse({ mode: "generate", prompt: "a fox", sources: [{ itemId: "x" }] }).success).toBe(true);
     expect(GenEstimateRequestSchema.safeParse({ mode: "generate", prompt: "a fox", sources: Array.from({ length: 5 }, () => ({ itemId: "x" })) }).success).toBe(false);
-    expect(GenerateRequestSchema.safeParse({ mode: "remix", prompt: "warmer", sources: [{ itemId: "x" }], maxCredits: 2 }).success).toBe(true);
-    expect(GenerateRequestSchema.safeParse({ mode: "remix", prompt: "warmer", sources: [{ itemId: "x" }] }).success).toBe(false);
+    // A Run carries the approved tuple (Sol review WARN 1); without it the request is refused.
+    const approved = { provider: "mock" as const, model: "m", resolution: null, quality: null, aspect: "1:1", sourceCount: 0, credits: 1 };
+    expect(GenerateRequestSchema.safeParse({ mode: "remix", prompt: "warmer", sources: [{ itemId: "x" }], maxCredits: 2, approved }).success).toBe(true);
+    expect(GenerateRequestSchema.safeParse({ mode: "remix", prompt: "warmer", sources: [{ itemId: "x" }], maxCredits: 2 }).success).toBe(false);
+    expect(GenerateRequestSchema.safeParse({ mode: "remix", prompt: "warmer", sources: [{ itemId: "x" }], approved }).success).toBe(false);
     expect(GenerateRequestSchema.safeParse({ mode: "generate", prompt: "x", maxCredits: 1, width: 10 }).success).toBe(false);
   });
 

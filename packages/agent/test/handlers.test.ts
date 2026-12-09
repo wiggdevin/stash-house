@@ -255,6 +255,19 @@ describe("generation tools", () => {
     await expect(H.get_generation(ctx, { jobId: "g_" + "f".repeat(32) })).rejects.toThrow(/did not start/);
   });
 
+  it("passes the model, level and quality to the estimate and binds the start to the priced provider (G1)", async () => {
+    const { ctx, calls } = makeCtx({
+      settings: { STASH_AGENT_ALLOW_GENERATE: "1" },
+      routes: { "POST /generate/estimate": () => [200, { estimate: { provider: "higgsfield", credits: 3, allowed: true, spentToday: 0, dailyCap: 20 } }] },
+    });
+    await H.estimate_generation(ctx, { mode: "generate", prompt: "a cat", model: "gpt_image_2", resolution: "1k", quality: "low" });
+    await H.generate_image(ctx, { prompt: "a cat", model: "gpt_image_2", resolution: "1k", quality: "low" });
+    const est = calls.filter((c) => c.path === "/generate/estimate").map((c) => c.body);
+    expect(est).toEqual([expect.objectContaining({ model: "gpt_image_2", resolution: "1k", quality: "low" }), expect.objectContaining({ model: "gpt_image_2", resolution: "1k", quality: "low" })]);
+    const start = calls.find((c) => c.method === "POST" && c.path === "/generate")!;
+    expect(start.body).toMatchObject({ model: "gpt_image_2", resolution: "1k", quality: "low", provider: "higgsfield", maxCredits: 3 });
+  });
+
   it("does not count a refused start against the run budget, and stops at the daily cap", async () => {
     const { ctx } = makeCtx({
       settings: { STASH_AGENT_ALLOW_GENERATE: "1" },

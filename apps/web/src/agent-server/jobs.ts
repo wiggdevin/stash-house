@@ -32,19 +32,22 @@ import {
   isFinalGenStatus,
   mediaUrl,
   StashItemSchema,
+  type GenApproval,
   type GenErrorCode,
   type GenEstimate,
   type GenEstimateRequest,
   type GenJob,
   type GenerateRequest,
+  PAID_RUN_OFF_MESSAGE,
 } from "@stash/schema";
 import { getStore } from "@stash/data";
 import { withCanvasPeer, openCanvasPeerGrant, openJobCanvasPeerGrant } from "./canvas-peer";
-import { agentServerConfig } from "./config";
+import { agentServerConfig, paidRunAllowed } from "./config";
 import { estimateWithSources, localDay } from "./costs";
 import { AgentHttpError } from "./errors";
 import { isPlaceholderItem } from "./placeholders";
 import { getProvider, ProviderError } from "./providers";
+import type { GenChoice } from "./providers/options";
 import type { ResolvedSource } from "./sources";
 import { agentGlobals, agentStore, liveRun, type LiveRun } from "./state";
 
@@ -181,24 +184,45 @@ export async function estimateForRequest(storeScope: StoreScope,
   const run = liveRun(runId);
   checkReferences(args);
   if (run) await checkRunSources(run, args.sources);
-  const { estimate } = await estimateWithSources(agentStore(storeScope), args);
-  run?.push({ type: "estimate", callId: "", estimate, ...cardRequest(run, args) });
+  const { estimate, choice } = await estimateWithSources(agentStore(storeScope), args);
+  run?.push({ type: "estimate", callId: "", estimate, ...cardRequest(run, args, choice) });
   return estimate;
 }
 
 /**
- * The request the chat card's Run posts (Neon review BLOCK 2): exactly what was priced, placed on the run's canvas
- * when the agent named no canvas. Absent when it does not validate.
+ * The request the chat card's Run posts (Neon review BLOCK 2): exactly what was priced, with the resolved model and
+ * level written out (G-A3), placed on the run's canvas when the agent named no canvas. Absent when it does not validate.
  */
-function cardRequest(run: LiveRun, args: unknown): { request?: GenEstimateRequest } {
+function cardRequest(run: LiveRun, args: unknown, choice: GenChoice): { request?: GenEstimateRequest } {
   const parsed = GenEstimateRequestSchema.safeParse(args);
   if (!parsed.success) return {};
+  const { resolution: _r, quality: _q, ...rest } = parsed.data;
+  const req: GenEstimateRequest = {
+    ...rest,
+    model: choice.model,
+    ...(choice.resolution ? { resolution: choice.resolution } : {}),
+    ...(choice.quality ? { quality: choice.quality } : {}),
+  };
   const canvasId = run.scope.startsWith("canvas:") ? run.scope.slice("canvas:".length) : null;
-  return { request: parsed.data.canvas || !canvasId ? parsed.data : { ...parsed.data, canvas: { canvasId } } };
+  return { request: req.canvas || !canvasId ? req : { ...req, canvas: { canvasId } } };
 }
 
 /** Generations that may run at once on this machine (each holds a provider call and up to 8 source files). */
 export const MAX_OPEN_JOBS = 4;
+
+/** The first field of the approved tuple that the fresh estimate no longer matches, or null (Sol review WARN 1). */
+export function approvalMismatch(a: GenApproval, e: GenEstimate): string | null {
+  const now: GenApproval = {
+    provider: e.provider,
+    model: e.model,
+    resolution: e.resolution ?? null,
+    quality: e.quality ?? null,
+    aspect: e.aspect ?? "",
+    sourceCount: e.sourceCount ?? 0,
+    credits: e.credits,
+  };
+  return (Object.keys(now) as (keyof GenApproval)[]).find((k) => now[k] !== a[k]) ?? null;
+}
 
 export async function startJob(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions): Promise<GenJob> {
   recoverOpenJobs(storeScope);
@@ -244,12 +268,23 @@ async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: 
   if (req.boardId && !getStore(storeScope).getBoard(req.boardId)) throw new AgentHttpError(404, "board not found");
 
   const store = agentStore(storeScope);
-  const { estimate, sources } = await estimateWithSources(store, req);
+  // The estimate the user approved was for this provider: a changed provider needs a new estimate and a new click.
+  const config = agentServerConfig();
+  const configured = config.provider;
+  if ((req.provider && req.provider !== configured) || req.approved.provider !== configured) {
+    throw new AgentHttpError(409, `the image provider changed to ${configured}; check the price again`, "estimate_changed");
+  }
+  // Paid Run is off unless the server opts in (narrow 2026-12-08): before any price, reservation or provider call.
+  if (!paidRunAllowed(config)) throw new AgentHttpError(403, PAID_RUN_OFF_MESSAGE, "paid_run_off");
+  // Defaults resolve once, here; the job runs with this choice (G-A3).
+  const { estimate, sources, choice } = await estimateWithSources(store, req);
   if (run?.closed) throw new AgentHttpError(409, "this agent run has ended");
   run?.push({ type: "estimate", callId: "", estimate });
   if (estimate.credits > req.maxCredits) {
     throw new AgentHttpError(409, `the estimate changed: ${estimate.credits} credits, more than the ${req.maxCredits} you approved`, "estimate_changed", { estimate });
   }
+  const moved = approvalMismatch(req.approved, estimate);
+  if (moved) throw new AgentHttpError(409, `the estimate changed (${moved}); check the price again`, "estimate_changed", { estimate });
   if (!estimate.allowed) throw new AgentHttpError(402, estimate.reason ?? "daily cap reached", "cap_exceeded", { estimate });
 
   const now = new Date().toISOString();
@@ -258,10 +293,15 @@ async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: 
     status: "initiated",
     mode: req.mode,
     provider: estimate.provider,
-    model: estimate.model,
+    model: choice.model,
+    resolution: choice.resolution,
+    quality: choice.quality,
+    aspect: choice.aspect,
     prompt: req.prompt,
     sources: sources.map((s) => ({ itemId: s.itemId, part: s.part })),
     credits: estimate.credits,
+    approvedCredits: req.maxCredits,
+    chargedCredits: null,
     itemId: `u_${hex32()}`,
     canvasId: req.canvas?.canvasId ?? null,
     nodeId: null,
@@ -303,12 +343,12 @@ async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: 
     run.push({ type: "generation", job });
   }
   const g = agentGlobals();
-  const done = finish(storeScope, job, req, sources, run?.runId).finally(() => g.jobs.delete(job.id));
+  const done = finish(storeScope, job, req, choice, sources, run?.runId).finally(() => g.jobs.delete(job.id));
   g.jobs.set(job.id, done);
   return job;
 }
 
-async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest, sources: ResolvedSource[], runId?: string): Promise<void> {
+async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest, choice: GenChoice, sources: ResolvedSource[], runId?: string): Promise<void> {
   const store = agentStore(storeScope);
   let current = job;
   let providerStarted = false;
@@ -332,15 +372,20 @@ async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest,
     const result = await provider.run({
       mode: job.mode,
       prompt: job.prompt,
-      model: job.model,
+      choice,
       width: req.width,
       height: req.height,
-      sourceCount: sources.length,
       sourceFiles: sources.map((s) => s.file),
       signal,
     }).catch((e) => {
       throw e instanceof ProviderError ? e : signal.aborted ? new ProviderError("provider_timeout", "timeout") : new ProviderError("provider_error", "provider failed");
     }).finally(() => clearTimeout(timer));
+    // The ledger keeps what the provider reports it charged, as soon as it reports it (before the result is saved, so a
+    // charge for a result that cannot be saved still counts). A charge above the estimate is counted in full, never
+    // clamped; the job keeps both numbers (G-A6).
+    const charged = Number.isFinite(result.credits) && result.credits >= 0 ? result.credits : null;
+    if (charged !== null && charged !== job.credits) store.setSpend(job.id, charged);
+    if (charged !== null) update({ chargedCredits: charged });
 
     let saved: ReturnType<typeof saveUpload>;
     try {
@@ -370,9 +415,18 @@ async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest,
           model: result.model || job.model,
           prompt: job.prompt,
           sourceItemIds: sources.map((s) => s.itemId),
+          resolution: choice.resolution,
+          quality: choice.quality,
         },
       },
-      rights: generatedRights({ setAt: now.slice(0, 10), provider: job.provider, model: result.model || job.model, sources: sources.map((s) => s.rights) }),
+      rights: generatedRights({
+        setAt: now.slice(0, 10),
+        provider: job.provider,
+        model: result.model || job.model,
+        sources: sources.map((s) => s.rights),
+        resolution: choice.resolution,
+        quality: choice.quality,
+      }),
     });
     getStore(storeScope).putItem(item);
     itemStored = true;
@@ -385,10 +439,7 @@ async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest,
       }
     }
 
-    // The ledger keeps what the provider reports it charged, when it reports a number (one UPDATE, no gap).
-    const charged = Number.isFinite(result.credits) && result.credits >= 0 ? result.credits : job.credits;
-    if (charged !== job.credits) store.setSpend(job.id, charged);
-    update({ status: "success", credits: charged, model: result.model || job.model });
+    update({ status: "success", model: result.model || job.model });
     if (current.canvasId) {
       await canvasWrite(current.canvasId, (doc) =>
         completeGeneration(doc, job.id, { title: item.title, cover: mediaUrl({ root: "store", path: saved.path }), width: result.width, height: result.height }, SERVER),
@@ -398,7 +449,12 @@ async function finish(storeScope: StoreScope, job: GenJob, req: GenerateRequest,
     const code: GenErrorCode = e instanceof ProviderError ? e.code : "internal";
     console.warn(`[generate] job failed: ${code}`);
     const beforeSubmit = e instanceof ProviderError && e.beforeSubmit;
-    if (!providerStarted || job.provider === "mock" || beforeSubmit || PRE_PROVIDER.has(code)) store.refundSpend(job.id);
+    // A provider that reported a charge before failing (a charged result it could not use) keeps that charge.
+    const reported = e instanceof ProviderError && e.charged !== null ? e.charged : null;
+    if (reported !== null) {
+      if (reported !== job.credits) store.setSpend(job.id, reported);
+      update({ chargedCredits: reported });
+    } else if (!providerStarted || job.provider === "mock" || beforeSubmit || PRE_PROVIDER.has(code)) store.refundSpend(job.id);
     // A result file that never became an item is not left in the store.
     if (savedPath && !itemStored) {
       try {
