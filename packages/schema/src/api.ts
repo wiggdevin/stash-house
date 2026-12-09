@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ItemKindSchema, ItemSummarySchema, StashItemSchema } from "./kinds";
+import { ItemKindSchema, ReferenceTypeSchema, ItemSummarySchema, StashItemSchema } from "./kinds";
 import { BoardSchema, SaveSchema, SORT_METHODS } from "./library";
 
 /**
@@ -15,6 +15,7 @@ export const ListItemsQuerySchema = z.object({
   board: z.string().max(200).optional(),
   q: z.string().max(500).optional(),
   kind: ItemKindSchema.optional(),
+  type: ReferenceTypeSchema.optional(),
   sort: z.enum(SORT_METHODS).optional(),
   /** "1": only favourites of the local user (agent layer phase, owner Agent-C). */
   favorite: z.literal("1").optional(),

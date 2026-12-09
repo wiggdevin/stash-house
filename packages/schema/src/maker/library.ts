@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ItemKindSchema } from "../kinds";
+import { ItemKindSchema, ReferenceTypeSchema } from "../kinds";
 import { HexSchema } from "../primitives";
 import { ExportFormatSchema, MakeIdSchema } from "./makes";
 import { nodeId } from "./shared";
@@ -58,6 +58,7 @@ export const UpdatePillInputSchema = z
 export const FacetsResponseSchema = z.object({
   total: z.number().int().nonnegative(),
   kinds: z.array(z.object({ kind: ItemKindSchema, count: z.number().int().nonnegative() })),
+  types: z.array(z.object({ type: ReferenceTypeSchema, count: z.number().int().nonnegative() })).default([]),
   sources: z.array(z.object({ source: z.string(), count: z.number().int().nonnegative() })),
   colors: z.array(z.object({ hex: HexSchema, count: z.number().int().nonnegative() })).max(24),
   boards: z.array(z.object({ boardId: z.string(), title: z.string(), count: z.number().int().nonnegative() })),

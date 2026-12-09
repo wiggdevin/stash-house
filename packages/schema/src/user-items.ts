@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { HexSchema, ItemRefSchema } from "./primitives";
-import { StashItemSchema } from "./kinds";
+import { ReferenceTypeSchema, StashItemSchema } from "./kinds";
 
 /**
  * User-made items: the input shapes of POST /api/items, PATCH /api/items/:id and POST /api/uploads.
@@ -158,6 +158,7 @@ const envelopeInput = {
   title: short,
   summary: opt(2000),
   tags: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+  referenceType: ReferenceTypeSchema.optional(),
   colors: z.array(HexSchema).max(16).optional(),
   /** true = the user made it (rights `use: "owned"`); otherwise rights are "unreviewed". */
   owned: z.boolean().optional(),
@@ -194,6 +195,7 @@ export const UpdateItemInputSchema = z
     title: short.optional(),
     summary: opt(2000),
     tags: envelopeInput.tags,
+    referenceType: ReferenceTypeSchema.nullable().optional(),
     colors: envelopeInput.colors,
     owned: z.boolean().optional(),
     payload: z.record(z.string(), z.unknown()).optional(),

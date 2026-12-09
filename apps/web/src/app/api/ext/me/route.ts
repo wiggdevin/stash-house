@@ -9,7 +9,7 @@ async function handleGET(req: Request) {
   const auth = authenticate(req, null);
   if ("response" in auth) return auth.response;
   const c = auth.credential;
-  return Response.json({ tokenId: c.id, name: c.name, browser: c.browser, scopes: c.scopes, expiresAt: c.expiresAt, server: "stash-house", apiVersion: 1 });
+  return Response.json({ tokenId: c.id, name: c.name, browser: c.browser, scopes: c.scopes, expiresAt: c.expiresAt, server: "stash-house", apiVersion: 1, capabilities: { referenceType: true } });
 }
 
 const GET = guarded(handleGET);

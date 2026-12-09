@@ -12,6 +12,7 @@ import {
   SavesResponseSchema,
   type Board,
   type ItemKind,
+  type ReferenceType,
   type ItemsPage,
   type Save,
   type SortMethod,
@@ -42,6 +43,7 @@ export interface ItemsQuery {
   board?: string;
   q?: string;
   kind?: ItemKind;
+  type?: ReferenceType;
   sort?: SortMethod;
   limit?: number;
   /** Maker-B filters: a pill slug, and comma lists of kinds, sources and colours (hex without #). */

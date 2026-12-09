@@ -1,15 +1,17 @@
 "use client";
 /** Pill row data: the pills (seeded server-side), unfiltered facet counts, and the pill mutations. Owner: Maker-B. */
+import { useEffect, useRef, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CreatePillInput, Pill, UpdatePillInput } from "@stash/schema";
+import type { ItemsQuery } from "../api-client";
 import { makerApi, makerKeys } from "../maker-api";
 
 export function usePills(initial?: Pill[]) {
   return useQuery({ queryKey: makerKeys.pills(), queryFn: ({ signal }) => makerApi.pills(signal), initialData: initial, staleTime: 30_000 });
 }
 
-export function useFacets() {
-  return useQuery({ queryKey: makerKeys.facets({}), queryFn: ({ signal }) => makerApi.facets({}, signal), staleTime: 60_000, retry: false });
+export function useFacets({ limit: _limit, ...query }: ItemsQuery = {}) {
+  return useQuery({ queryKey: makerKeys.facets(query), queryFn: ({ signal }) => makerApi.facets(query, signal), staleTime: 60_000, retry: false });
 }
 
 export function usePillMutations() {
@@ -34,4 +36,25 @@ export function pillCount(pill: Pill, facets: { total: number; kinds: { kind: st
   const kinds = pill.filter.kinds;
   if (pill.source === "builtin" && kinds?.length === 1 && Object.keys(pill.filter).length === 1) return facets.kinds.find((k) => k.kind === kinds[0])?.count ?? 0;
   return null;
+}
+
+/** Reveal the selected pill once after initial counts settle, and only when the selection changes.
+ * Scroll the strip itself: scrollIntoView could move the page when the user is reading the grid.
+ */
+export function useSelectedPillScroll(scroller: RefObject<HTMLDivElement | null>, selectedId: string | undefined, ready: boolean) {
+  const last = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!selectedId) { last.current = undefined; return; }
+    if (!ready || last.current === selectedId) return;
+    const strip = scroller.current;
+    const chip = strip?.querySelector<HTMLElement>(`[data-testid="${selectedId}"]`);
+    if (!strip || !chip) return;
+    const bounds = strip.getBoundingClientRect();
+    const rect = chip.getBoundingClientRect();
+    // The existing strip fades its last 32px. Align to the start if outside the visible area.
+    if (rect.left < bounds.left || rect.right > bounds.right - 32) {
+      strip.scrollLeft += rect.left - bounds.left;
+    }
+    last.current = selectedId;
+  }, [scroller, selectedId, ready]);
 }

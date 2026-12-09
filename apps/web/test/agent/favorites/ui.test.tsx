@@ -225,6 +225,18 @@ describe("search page filters", () => {
     expect(router.push).toHaveBeenLastCalledWith("/search?q=neon", { scroll: false });
   });
 
+  it("search Clear removes the type as well as the other filters and keeps q", () => {
+    const { ui } = wrap(<SearchFilters q="neon" filters={{ favorite: true, board: "motion", kind: "image" }} extra={{ type: "logo" }} boards={BOARDS} />);
+    const { rerender } = render(ui);
+    fireEvent.change(screen.getByTestId("search-filter-kind"), { target: { value: "video" } });
+    expect(router.push).toHaveBeenLastCalledWith("/search?q=neon&favorite=1&board=motion&kind=video&type=logo", { scroll: false });
+    fireEvent.click(screen.getByTestId("search-filter-clear"));
+    expect(router.push).toHaveBeenLastCalledWith("/search?q=neon", { scroll: false });
+    rerender(wrap(<SearchFilters q="neon" filters={{ favorite: false, board: null, kind: null }} extra={{ type: "logo" }} boards={BOARDS} />).ui);
+    fireEvent.click(screen.getByTestId("search-filter-clear"));
+    expect(router.push).toHaveBeenLastCalledWith("/search?q=neon", { scroll: false });
+  });
+
   it("keeps a board from the URL selectable when the list does not have it", () => {
     const { ui } = wrap(<SearchFilters q="" filters={{ favorite: false, board: "gone", kind: null }} boards={BOARDS} />);
     render(ui);

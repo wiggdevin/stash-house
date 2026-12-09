@@ -5,7 +5,7 @@ import type { StoreScope } from "@stash/schema";
  * provenance `source: "extension"` and rights `unreviewed` (reference only). Page titles and URLs from websites are
  * stored as data, never rendered as HTML and never read as instructions.
  */
-import { HttpUrlSchema, UPLOAD_MAX_BYTES, unreviewedRights, type StashItem } from "@stash/schema";
+import { HttpUrlSchema, ReferenceTypeSchema, UPLOAD_MAX_BYTES, unreviewedRights, type StashItem } from "@stash/schema";
 import { buildUserItem, credentialBytesToday, deleteUploads, getStore, releaseCredentialBytes, reserveCredentialBytes, saveUpload, sniffUpload, touchCredential, UploadError, type Credential, type Store } from "@stash/data";
 import { z } from "zod";
 
@@ -40,6 +40,7 @@ export const SAVE_METHODS = ["menu", "panel", "hover", "capture-visible", "captu
 /** `meta` of POST /api/ext/saves. */
 export const SaveMetaSchema = z.strictObject({
   kind: z.enum(["image", "video", "link"]),
+  referenceType: ReferenceTypeSchema.optional(),
   pageUrl: HttpUrlSchema,
   pageTitle: z.string().max(200),
   assetUrl: HttpUrlSchema.optional(),
@@ -132,7 +133,7 @@ export function saveFromExtension(storeScope: StoreScope, cred: Credential, meta
   if (meta.kind === "link") {
     if (file) throw new ExtSaveError(400, "a link save takes no file");
     stillLive();
-    const item = buildUserItem({ kind: "link", title, payload: { url: meta.assetUrl ?? meta.pageUrl } }, { now: iso, origin });
+    const item = buildUserItem({ kind: "link", title, referenceType: meta.referenceType, payload: { url: meta.assetUrl ?? meta.pageUrl } }, { now: iso, origin });
     return { item, saves: write(item), already: false };
   }
   if (!file || file.byteLength === 0) throw new ExtSaveError(400, `an ${meta.kind} save needs the file`);
@@ -152,8 +153,8 @@ export function saveFromExtension(storeScope: StoreScope, cred: Credential, meta
     const size = { width: meta.width ?? null, height: meta.height ?? null };
     const item =
       meta.kind === "image"
-        ? buildUserItem({ kind: "image", title, payload: { media, ...size } }, { now: iso, origin })
-        : buildUserItem({ kind: "video", title, payload: { media, ...size } }, { now: iso, origin });
+        ? buildUserItem({ kind: "image", title, referenceType: meta.referenceType, payload: { media, ...size } }, { now: iso, origin })
+        : buildUserItem({ kind: "video", title, referenceType: meta.referenceType, payload: { media, ...size } }, { now: iso, origin });
     return { item, saves: write(item), already: false };
   } catch (e) {
     if (written) deleteUploads([written], store);

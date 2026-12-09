@@ -15,7 +15,9 @@ import { badInput, notFound, readJson, rejectForeignCaller, firstParams, guarded
 async function handleGET(req: Request) {
   const denied = rejectForeignCaller(req);
   if (denied) return denied;
-  const parsed = ListItemsQuerySchema.safeParse(firstParams(new URL(req.url).searchParams));
+  const params = new URL(req.url).searchParams;
+  if (params.getAll("type").length > 1) return badInput("type must be a single value");
+  const parsed = ListItemsQuerySchema.safeParse(firstParams(params));
   if (!parsed.success) return badInput(parsed.error.issues);
   if (readAuthConfig().mode === "google" && parsed.data.board && !findBoard(parsed.data.board,scopedStore(requestStoreScope(req)))) return notFound();
   const page = listItems(parsed.data, scopedStore(requestStoreScope(req)));

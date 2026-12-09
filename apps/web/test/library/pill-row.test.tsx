@@ -2,7 +2,7 @@
  * Maker-B pill row UI: links and aria-current, hidden pills, facet counts, the create / rename / move / hide /
  * delete menu, and recent searches under the nav field. The API is a small in-memory fake behind fetch.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,6 +38,7 @@ const FACETS: FacetsResponse = {
     { kind: "image", count: 900 },
     { kind: "video", count: 12 },
   ],
+  types: [],
   sources: [],
   colors: [],
   boards: [],
@@ -90,11 +91,11 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   router.push.mockReset();
 });
 
-function wrap(node: ReactNode) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+function wrap(node: ReactNode, client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
   return <QueryClientProvider client={client}>{node}</QueryClientProvider>;
 }
 
@@ -119,6 +120,7 @@ describe("pill helpers", () => {
 
 describe("PillRow", () => {
   it("renders links, marks the active pill, leaves hidden pills out and shows counts", async () => {
+    const horizontal = vi.spyOn(Element.prototype, "scrollLeft", "set");
     render(wrap(<PillRow active="image" initial={pills} />));
     expect(screen.getByTestId("pill-all").getAttribute("href")).toBe("/");
     const image = screen.getByTestId("pill-image");
@@ -128,7 +130,8 @@ describe("PillRow", () => {
     expect(screen.queryByTestId("pill-video")).toBeNull();
     await waitFor(() => expect(screen.getByLabelText("12345 items")).toBeTruthy());
     expect(screen.getByLabelText("12345 items").textContent).toBe("12.3K");
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    await waitFor(() => expect(horizontal).toHaveBeenCalled());
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
   });
 
   it("leaves empty built-in kinds out of the row once counts load, unless active", async () => {
@@ -140,6 +143,93 @@ describe("PillRow", () => {
     render(wrap(<PillRow active="gif" initial={pills} />));
     await waitFor(() => expect(screen.getByLabelText("12345 items")).toBeTruthy());
     expect(screen.getByTestId("pill-gif")).toBeTruthy();
+  });
+
+  it("shows only positive type counts alongside the saved pills", async () => {
+    FACETS.types = [{ type: "logo", count: 3 }, { type: "photo", count: 0 }];
+    try {
+      render(wrap(<PillRow active="all" initial={pills} query={{}} />));
+      const logo = await screen.findByTestId("type-logo");
+      expect(logo.textContent).toBe("Logos3");
+      expect(within(logo).getByLabelText("3 items")).toBeTruthy();
+      expect(screen.queryByTestId("type-photo")).toBeNull();
+      expect(screen.getByTestId("pill-mood")).toBeTruthy();
+    } finally { FACETS.types = []; }
+  });
+
+  it("keeps a selected type visible at zero and can deselect it", async () => {
+    render(wrap(<PillRow active="all" initial={pills} query={{ type: "ui" }} />));
+    const chip = await screen.findByTestId("type-ui");
+    expect(chip.getAttribute("aria-current")).toBe("page");
+    expect(chip.getAttribute("href")).toBe("/");
+    expect(screen.getByTestId("pill-all").getAttribute("aria-current")).toBeNull();
+    await waitFor(() => expect(within(chip).getByLabelText("0 items")).toBeTruthy());
+  });
+
+  it("scrolls the selected type horizontally once after late initial kind counts remove earlier pills", async () => {
+    const horizontal = vi.spyOn(Element.prototype, "scrollLeft", "set");
+    const vertical = vi.spyOn(Element.prototype, "scrollTop", "set");
+    pills = [...pills, pill("gif", "a4")];
+    FACETS.types = [{ type: "logo", count: 2 }];
+    const fetchNow = globalThis.fetch;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/facets") await pending;
+      return fetchNow(url, init);
+    }));
+    try {
+      render(wrap(<PillRow active="all" initial={pills} query={{ type: "logo" }} />));
+      const chip = await screen.findByTestId("type-logo");
+      await waitFor(() => expect(within(chip).getByLabelText("2 items")).toBeTruthy());
+      expect(screen.getByTestId("pill-gif")).toBeTruthy();
+      expect(horizontal).not.toHaveBeenCalled();
+      release();
+      await waitFor(() => expect(screen.queryByTestId("pill-gif")).toBeNull());
+      await waitFor(() => expect(horizontal).toHaveBeenCalledTimes(1));
+      expect(horizontal.mock.contexts).toEqual([screen.getByRole("navigation", { name: "Library filters" })]);
+      expect(vertical).not.toHaveBeenCalled();
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    } finally { release(); FACETS.types = []; }
+  });
+
+  it("type links keep the other filters and reset paging; saved pill links leave the type", async () => {
+    FACETS.types = [{ type: "motion", count: 2 }];
+    try {
+      render(wrap(<PillRow active="mood" initial={pills} query={{ tab: "mood", type: "logo", q: "screen", kind: "video", board: "made", favorite: "1", limit: 60 }} />));
+      const chip = await screen.findByTestId("type-motion");
+      const params = new URL(chip.getAttribute("href")!, "http://localhost").searchParams;
+      expect(Object.fromEntries(params)).toEqual({ tab: "mood", type: "motion", q: "screen", kind: "video", board: "made", favorite: "1" });
+      expect(calls.some(c => c.url.startsWith("/api/facets?") && new URL(c.url, "http://localhost").searchParams.get("tab") === "mood")).toBe(true);
+      expect(screen.getByTestId("pill-image").getAttribute("href")).toBe("/?tab=image");
+      expect(screen.getByTestId("pill-mood").getAttribute("href")).toBe("/?tab=mood");
+      expect(screen.getByTestId("pill-all").getAttribute("href")).toBe("/");
+      expect(screen.getByTestId("pill-mood").getAttribute("aria-current")).toBe("page");
+    } finally { FACETS.types = []; }
+  });
+
+  it("never scrolls vertically or scrolls again on a same-selection facet refetch; scrolls on selection change", async () => {
+    const horizontal = vi.spyOn(Element.prototype, "scrollLeft", "set");
+    const vertical = vi.spyOn(Element.prototype, "scrollTop", "set");
+    const windowScroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    FACETS.types = [{ type: "logo", count: 2 }, { type: "photo", count: 1 }];
+    try {
+      const { rerender } = render(wrap(<PillRow active="all" initial={pills} query={{ type: "logo" }} />, client));
+      await waitFor(() => expect(within(screen.getByTestId("type-logo")).getByLabelText("2 items")).toBeTruthy());
+      await waitFor(() => expect(horizontal).toHaveBeenCalledTimes(1));
+      horizontal.mockClear();
+      FACETS.types = [{ type: "logo", count: 3 }, { type: "photo", count: 1 }];
+      await act(async () => { await client.invalidateQueries({ queryKey: ["facets"] }); });
+      await waitFor(() => expect(within(screen.getByTestId("type-logo")).getByLabelText("3 items")).toBeTruthy());
+      expect(horizontal).not.toHaveBeenCalled();
+      rerender(wrap(<PillRow active="all" initial={pills} query={{ type: "photo" }} />, client));
+      await waitFor(() => expect(within(screen.getByTestId("type-photo")).getByLabelText("1 items")).toBeTruthy());
+      await waitFor(() => expect(horizontal).toHaveBeenCalledTimes(1));
+      expect(vertical).not.toHaveBeenCalled();
+      expect(windowScroll).not.toHaveBeenCalled();
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    } finally { FACETS.types = []; }
   });
 
   it("creates a saved filter and opens its tab", async () => {

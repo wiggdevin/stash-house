@@ -37,12 +37,15 @@ function SelectChip({ children }: { children: ReactNode }) {
 export function LibraryFilters({
   value,
   onChange,
+  onClear,
   boards,
   testIdPrefix,
   className,
 }: {
   value: LibraryFilterValue;
   onChange: (next: LibraryFilterValue) => void;
+  /** Optional clear action for a filter owned by the caller, even when this group is empty. */
+  onClear?: () => void;
   /** Boards for the picker; user boards are listed first. */
   boards: readonly Board[];
   /** data-testid prefix: `${prefix}-favorite`, `${prefix}-board`, `${prefix}-kind`, `${prefix}-clear`. */
@@ -111,11 +114,11 @@ export function LibraryFilters({
           ))}
         </select>
       </SelectChip>
-      {hasFilters(value) ? (
+      {hasFilters(value) || onClear ? (
         <button
           type="button"
           data-testid={`${testIdPrefix}-clear`}
-          onClick={() => onChange(NO_FILTERS)}
+          onClick={onClear ?? (() => onChange(NO_FILTERS))}
           className="h-7 px-1.5 text-xs font-medium text-muted-foreground hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
         >
           Clear

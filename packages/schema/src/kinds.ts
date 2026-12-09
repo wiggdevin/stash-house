@@ -34,6 +34,11 @@ export const ITEM_KINDS = [
 export const ItemKindSchema = z.enum(ITEM_KINDS);
 export type ItemKind = z.infer<typeof ItemKindSchema>;
 
+/** What a reference is kept for, independent of its actual media kind. */
+export const REFERENCE_TYPES = ["logo", "typography", "ui", "web", "motion", "illustration", "photo", "icon", "palette", "3d", "packaging", "print"] as const;
+export const ReferenceTypeSchema = z.enum(REFERENCE_TYPES);
+export type ReferenceType = z.infer<typeof ReferenceTypeSchema>;
+
 // ---------------------------------------------------------------------------
 // Shared item envelope
 // ---------------------------------------------------------------------------
@@ -82,6 +87,7 @@ const envelope = {
   title: z.string(),
   summary: z.string().nullable(),
   tags: z.array(z.string()),
+  referenceType: ReferenceTypeSchema.optional(),
   colors: z.array(HexSchema),
   /** Board ids (library boards and user boards). */
   boards: z.array(z.string()),
@@ -398,6 +404,7 @@ export const ItemSummarySchema = z.object({
   title: z.string(),
   summary: z.string().nullable(),
   tags: z.array(z.string()),
+  referenceType: ReferenceTypeSchema.optional(),
   colors: z.array(HexSchema),
   boards: z.array(z.string()),
   /** Grid tile media: an image or poster, never a video file. */

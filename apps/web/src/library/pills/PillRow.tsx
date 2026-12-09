@@ -6,32 +6,32 @@
  * button at the end creates and manages pills; right-click (or Shift+F10) on a pill opens the same menu on it.
  */
 import { SlidersHorizontal } from "lucide-react";
-import Link from "@/lib/auth/scoped-link";
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useRef, useState, type MouseEvent } from "react";
 import type { Pill } from "@stash/schema";
 import { cn } from "@/lib/cn";
 import { Popover } from "../Popover";
 import { PillMenu } from "./PillMenu";
+import type { ItemsQuery } from "../api-client";
+import { FilterPill, pillScrollerClass } from "./FilterPill";
+import { ReferenceTypeChips } from "./ReferenceTypeChips";
 import { pillClass } from "./pill-style";
-import { pillCount, useFacets, usePills, visiblePills } from "./use-pills";
+import { pillCount, useFacets, usePills, useSelectedPillScroll, visiblePills } from "./use-pills";
 
 export const pillHref = (slug: string) => (slug === "all" ? "/" : `/?tab=${encodeURIComponent(slug)}`);
-const fmt = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
-export function PillRow({ active, initial }: { active: string; initial?: Pill[] }) {
+export function PillRow({ active, initial, query = {} }: { active: string; initial?: Pill[]; query?: ItemsQuery }) {
   const pills = usePills(initial);
   const facets = useFacets();
+  const typeFacets = useFacets(query);
   // Built-in kind pills with nothing in them stay out of the row (the menu still lists them); the active one stays.
   const row = visiblePills(pills.data ?? [], active).filter((p) => p.slug === active || pillCount(p, facets.data) !== 0);
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ focus: string | null } | null>(null);
   const close = useCallback(() => setMenu(null), []);
 
-  useEffect(() => {
-    const el = scroller.current?.querySelector<HTMLElement>('[aria-current="page"]');
-    // Inline "nearest" keeps the page from jumping vertically; only the row scrolls.
-    el?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [active, row.length]);
+  // Wait for initial counts to settle: removing empty kind pills changes the selected chip's offset.
+  useSelectedPillScroll(scroller, query.type ? `type-${query.type}` : `pill-${active}`,
+    !pills.isPending && !facets.isPending && !typeFacets.isPending);
 
   const openOn = (e: MouseEvent, id: string) => {
     e.preventDefault();
@@ -44,33 +44,28 @@ export function PillRow({ active, initial }: { active: string; initial?: Pill[] 
         ref={scroller}
         role="navigation"
         aria-label="Library filters"
-        className="flex min-w-0 flex-1 snap-x items-center gap-2 overflow-x-auto [mask-image:linear-gradient(to_right,#000_calc(100%-32px),transparent)] pr-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className={pillScrollerClass}
       >
         {row.map((p) => {
-          const on = p.slug === active;
+          const on = p.slug === active && (active !== "all" || !query.type);
           const n = pillCount(p, facets.data);
           return (
-            <Link
+            <FilterPill
               key={p.id}
               href={pillHref(p.slug)}
-              scroll={false}
               data-testid={`pill-${p.slug}`}
-              aria-current={on ? "page" : undefined}
+              selected={on}
+              hidden={p.hidden}
+              count={n}
+              label={p.label}
               onContextMenu={(e) => openOn(e, p.id)}
               onKeyDown={(e) => {
                 if (e.key === "F10" && e.shiftKey) openOn(e as unknown as MouseEvent, p.id);
               }}
-              className={cn(pillClass(on), "snap-start", p.hidden && "opacity-60")}
-            >
-              {p.label}
-              {n !== null && (
-                <span aria-label={`${n} items`} className={cn("text-[13px] tabular-nums", on ? "text-[#0e0e0e]/55" : "text-[#8a8a8a]")}>
-                  {fmt.format(n)}
-                </span>
-              )}
-            </Link>
+            />
           );
         })}
+        <ReferenceTypeChips query={query} path="/" facets={typeFacets.data} />
       </div>
       <div className="relative shrink-0">
         <button

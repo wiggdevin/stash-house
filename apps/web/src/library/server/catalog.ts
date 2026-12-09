@@ -5,6 +5,8 @@
 import { MakeStore, getBoardPrefs, getLibrary, listFavoriteIds, pillBySlug, seededShuffle, type Store } from "@stash/data";
 import {
   ITEM_KINDS,
+  REFERENCE_TYPES,
+  type ReferenceType,
   MADE_BOARD_ID,
   PAGE_SIZE_DEFAULT,
   type FacetsResponse,
@@ -36,6 +38,7 @@ export function summaryFromItem(item: StashItem): ItemSummary {
     title: item.title,
     summary: item.summary,
     tags: item.tags,
+    referenceType: item.referenceType,
     colors: item.colors,
     boards: item.boards,
     cover: item.cover,
@@ -193,6 +196,7 @@ export function facets(query: ListItemsQuery, store: Store): FacetsResponse {
   const ctx = filterContext(store);
   const rows = baseRows(query, store);
   const kinds = new Map<string, number>();
+  const types = new Map<ReferenceType, number>();
   const sources = new Map<string, number>();
   const colors = new Map<ColorBucket, number>();
   const boards = new Map<string, number>();
@@ -200,6 +204,7 @@ export function facets(query: ListItemsQuery, store: Store): FacetsResponse {
   let favorites = 0;
   const noFavorite = { ...f, favorite: false };
   for (const s of rows) {
+    if (s.referenceType && passes(s, f, ctx, "types")) types.set(s.referenceType, (types.get(s.referenceType) ?? 0) + 1);
     if (passes(s, f, ctx, "kinds")) kinds.set(s.kind, (kinds.get(s.kind) ?? 0) + 1);
     if (passes(s, f, ctx, "sources")) sources.set(s.source, (sources.get(s.source) ?? 0) + 1);
     if (passes(s, f, ctx, "colors")) {
@@ -221,6 +226,7 @@ export function facets(query: ListItemsQuery, store: Store): FacetsResponse {
   return {
     total,
     kinds: ITEM_KINDS.filter((k) => kinds.has(k)).map((kind) => ({ kind, count: kinds.get(kind)! })),
+    types: REFERENCE_TYPES.filter((type) => types.has(type)).map((type) => ({ type, count: types.get(type)! })),
     sources: [...sources].map(([source, count]) => ({ source, count })).sort(byCount),
     colors: [...colors].map(([b, count]) => ({ hex: BUCKET_SWATCH[b], count })).sort(byCount).slice(0, 24),
     boards: boardList,

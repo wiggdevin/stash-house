@@ -3,13 +3,14 @@
  * colours and boards. One predicate serves both the listing and the facet counts, so a count on a pill always equals
  * the rows the pill shows. Pure over summaries; the caller supplies board membership and favourites.
  */
-import { ITEM_KINDS, type ItemKind, type ItemSummary, type ListItemsQuery, type SavedFilter } from "@stash/schema";
+import { ITEM_KINDS, type ItemKind, type ItemSummary, type ListItemsQuery, type ReferenceType, type SavedFilter } from "@stash/schema";
 import { COLOR_BUCKETS, bucketOf, type ColorBucket } from "../color-filter";
 
 /** Everything a filtered listing narrows by. Empty sets mean "any". */
 export interface ItemFilter {
   q: string[];
   kinds: Set<ItemKind>;
+  referenceType?: ReferenceType;
   sources: Set<string>;
   colors: Set<ColorBucket>;
   boardIds: Set<string>;
@@ -18,7 +19,7 @@ export interface ItemFilter {
   impossible: boolean;
 }
 
-export type FilterDimension = "kinds" | "sources" | "colors" | "boards";
+export type FilterDimension = "kinds" | "types" | "sources" | "colors" | "boards";
 
 const KIND_SET = new Set<string>(ITEM_KINDS);
 
@@ -32,7 +33,7 @@ const terms = (q: string | undefined) => (q ?? "").toLowerCase().split(/\s+/).fi
 
 /** True when the query uses a Maker-B key; without one the old listing path runs unchanged. */
 export function usesMakerFilters(query: ListItemsQuery, pill: SavedFilter | null): boolean {
-  return !!(query.kinds || query.sources || query.colors || (pill && Object.keys(pill).length > 0));
+  return !!(query.type || query.kinds || query.sources || query.colors || (pill && Object.keys(pill).length > 0));
 }
 
 /** Query keys plus an expanded pill filter, combined with AND (each list is OR inside itself). */
@@ -63,6 +64,7 @@ export function resolveFilter(query: ListItemsQuery, pill: SavedFilter | null): 
   return {
     q: [...terms(query.q), ...terms(pill?.q)],
     kinds: mergedKinds,
+    referenceType: query.type,
     sources: mergedSources,
     colors: mergedColors,
     boardIds: new Set(pill?.boardIds ?? []),
@@ -82,6 +84,7 @@ const haystack = (s: ItemSummary) => [s.title, s.summary ?? "", s.source, s.kind
 /** Does the summary pass the filter? `skip` leaves one dimension out (facet counts for that dimension). */
 export function passes(s: ItemSummary, f: ItemFilter, ctx: FilterContext, skip?: FilterDimension): boolean {
   if (f.impossible && skip !== "kinds") return false;
+  if (skip !== "types" && f.referenceType && s.referenceType !== f.referenceType) return false;
   if (skip !== "kinds" && f.kinds.size > 0 && !f.kinds.has(s.kind)) return false;
   if (skip !== "sources" && f.sources.size > 0 && !f.sources.has(s.source.toLowerCase())) return false;
   if (skip !== "colors" && f.colors.size > 0 && !s.colors.some((hex) => f.colors.has(bucketOf(hex.slice(0, 7)) as ColorBucket))) return false;

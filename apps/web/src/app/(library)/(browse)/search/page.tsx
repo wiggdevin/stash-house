@@ -3,6 +3,7 @@ import { pageStoreScope } from "@/lib/auth/page-context";
 import type { Metadata } from "next";
 import { LibraryGrid } from "@/library/LibraryGrid";
 import { allBoards, listItems } from "@/library/server/catalog";
+import { SearchTypeRow } from "@/library/pills/ReferenceTypeChips";
 import { SearchFilters } from "./SearchFilters";
 import { emptyText, itemsQueryFor, parseSearchParams, type SearchParamsInput } from "./search-query";
 
@@ -36,9 +37,10 @@ export default async function SearchPage({ searchParams }: Props) {
           "Search the library"
         )}
       </h1>
-      <SearchFilters q={q} filters={filters} boards={allBoards(scopedStore(storeScope))} />
+      <SearchFilters q={q} filters={filters} boards={allBoards(scopedStore(storeScope))} extra={state.extra} />
+      <SearchTypeRow query={query} />
       <LibraryGrid
-        key={`${q}|${filters.kind ?? ""}|${filters.board ?? ""}|${filters.favorite ? "1" : ""}`}
+        key={JSON.stringify(query)}
         query={query}
         initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }}
         noun="results"
