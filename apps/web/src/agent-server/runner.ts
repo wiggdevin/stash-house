@@ -217,6 +217,7 @@ export function intentRules(req: ChatRequest, vision = true): string[] {
     ...(req.scope.type === "canvas"
       ? [
           "`lastBuilt` in the untrusted context, when present, is the site this conversation last built (frameId, makeId, rev). A follow-up about it (\"make it now\", \"on mobile\", \"change the hero\") updates it as a new revision: build_site with frameId = lastBuilt.frameId, or edit_site / rebuild_site_section with lastBuilt.makeId. Make a new frame only when Devin asks for another one or has selected another frame. Only sites are revised in place: for a follow-up about another kind of make, say that it is made again as a new one.",
+          'Site pages: build one page unless Devin asks for more or names pages, at most six. The home page is "index"; other paths are short lower-case words. Every section has a site-unique key. With more than one page, pass a shared header whose nav links to every page, and a shared footer (build_site header and footer), not copies inside sections. In-page links go only to id="anchor-..." targets that exist, placed on stable section containers.',
           "A site frame previews phone, tablet and desktop. When Devin asks for a mobile site, first make the frame with create_frame (makeType \"site\", presetId \"site-phone\") and build_site into it; build_site alone makes a desktop frame. Never make a new frame only to change its size: revise the one you built and tell him to switch its preview to phone.",
         ]
       : []),

@@ -24,7 +24,12 @@ export const SITE_ALLOWED_TAGS = [
   "h5", "h6", "ul", "ol", "li", "img", "video", "source", "figure", "figcaption", "blockquote", "strong", "em", "b",
   "i", "small", "br", "hr", "button", "picture",
 ] as const;
-export const SITE_ALLOWED_ATTRS = ["class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "poster", "aria-label", "role"] as const;
+export const SITE_ALLOWED_ATTRS = ["class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "poster", "aria-label", "role", "id"] as const;
+/**
+ * An author `id` is kept only in this namespace (S3a-1 decision 5): in-page link targets. Builder ids (section
+ * wrappers: a slug of the section name or `section-N`) never start with `anchor-`, so the two never meet.
+ */
+export const SITE_ANCHOR_ID = /^anchor-[a-z0-9][a-z0-9-]{0,31}$/;
 /**
  * Site mode (roadmap 2026-12-08 "Settled design" 8). "static": no client scripts in the output (unchanged).
  * "scroll": the builder adds the vendored, hash-pinned scrollcraft runtime (packages/maker/src/site/runtime) and the
@@ -113,6 +118,9 @@ export const SiteSectionInputSchema = z.strictObject({
   key: SiteSectionKeySchema.optional(),
 });
 
+/** The shared header or footer of a multi-page site: one fragment, sanitized like a section, on every page. */
+export const SiteSharedFragmentSchema = z.strictObject({ html: z.string().min(1).max(SITE_SECTION_HTML_MAX) });
+
 export const SitePageInputSchema = z.strictObject({
   /** "index" or a slug. */
   path: z.string().regex(/^(index|[a-z0-9][a-z0-9-]{0,39})$/),
@@ -129,8 +137,39 @@ export const SiteSpecSchema = z.strictObject({
   pages: z.array(SitePageInputSchema).min(1).max(SITE_PAGES_MAX),
   /** Absent on specs stored before scroll sites: static. */
   mode: SiteModeSchema.default("static"),
+  /** Shared header and footer, written on every page (absent on single-fragment and older specs). */
+  header: SiteSharedFragmentSchema.optional(),
+  footer: SiteSharedFragmentSchema.optional(),
 });
 export type SiteSpec = z.infer<typeof SiteSpecSchema>;
+
+/**
+ * Checks for NEW build input only (S3a-1 decision 4): unique paths, site-unique section keys, and at most
+ * SITE_SECTIONS_MAX sections per page counting the shared header and footer. Never a refinement of SiteSpecSchema:
+ * stored specs, restores and exports keep parsing as they did (decision 1). Returns plain refusal lines, or [].
+ */
+export function siteBuildInputProblems(spec: Pick<SiteSpec, "pages" | "header" | "footer">): string[] {
+  const out: string[] = [];
+  const paths = new Set<string>();
+  for (const p of spec.pages) {
+    if (paths.has(p.path)) out.push(`path "${p.path}" is used by two pages; give every page its own path`);
+    paths.add(p.path);
+  }
+  const keys = new Map<string, string>();
+  for (const p of spec.pages)
+    for (const s of p.sections) {
+      if (!s.key) continue;
+      const first = keys.get(s.key);
+      if (first === undefined) keys.set(s.key, p.path);
+      else if (first === p.path) out.push(`key "${s.key}" is used twice on page "${p.path}"; every section key must be unique in the site`);
+      else out.push(`key "${s.key}" is used on page "${first}" and page "${p.path}"; every section key must be unique in the site`);
+    }
+  const shared = (spec.header ? 1 : 0) + (spec.footer ? 1 : 0);
+  for (const p of spec.pages)
+    if (p.sections.length + shared > SITE_SECTIONS_MAX)
+      out.push(`page "${p.path}" has ${p.sections.length + shared} sections with the shared header and footer; at most ${SITE_SECTIONS_MAX}`);
+  return out;
+}
 
 /** One edit: element text, or a link/alt attribute. `stashId` names the element. */
 export const SiteEditSchema = z.discriminatedUnion("op", [
@@ -179,6 +218,9 @@ export const SITE_MAKER_TOOL_INPUTS = {
     fontItemIds: z.array(itemId).max(3).optional(),
     /** "scroll" adds the pinned scroll runtime; absent: scroll when a section marks up data-sc-act, else static. */
     mode: SiteModeSchema.optional(),
+    /** Shared header and footer on every page (S3a-1). */
+    header: SiteSharedFragmentSchema.optional(),
+    footer: SiteSharedFragmentSchema.optional(),
   }),
   /** Text or link edits to a built site; one new version per call; refused when rev is stale. */
   edit_site: z.strictObject({ makeId: MakeIdSchema, rev: z.number().int().min(1), edits: z.array(SiteEditSchema).min(1).max(50) }),
@@ -240,6 +282,15 @@ export const SiteVersionSchema = z.object({
   source: z.enum(["spec", "canvas"]).nullable().default(null),
 });
 export type SiteVersion = z.infer<typeof SiteVersionSchema>;
+
+/**
+ * Warnings of a restore that kept the current spec (the old version has no stored spec): the spec then no longer
+ * describes the pages, so section lists from it are not shown as the site's (fix batch, WARN).
+ */
+export const SITE_SPEC_KEPT_WARNINGS = [
+  "This version predates stored provenance; the current spec and sources were kept.",
+  "This version has no stored spec; the current spec was kept.",
+] as const;
 
 /** GET /api/makes/:makeId/site: what the editor needs to draw. `rev` 0 = nothing built yet. */
 export const SiteStateSchema = z.object({

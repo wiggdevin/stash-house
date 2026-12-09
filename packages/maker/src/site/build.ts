@@ -12,7 +12,7 @@ import { SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION
 import { pageDocument } from "./document";
 import { escAttr, pageFile, safeClassTokens } from "./html";
 import { idAllocator } from "./ids";
-import { parseStashRef, sanitizeFragment, type MediaRef, type MediaSlot } from "./sanitize";
+import { duplicateIdWarning, parseStashRef, sanitizeFragment, type MediaRef, type MediaSlot } from "./sanitize";
 import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./scroll";
 import { compileSiteCss, type SiteFontFace } from "./tailwind";
 
@@ -49,6 +49,8 @@ export interface SiteBuildInput {
    * uses, with its frame-0 poster, or null to copy the original. Called once per video before the pages are written.
    */
   encodeScrub?: (file: string) => Promise<{ video: string; poster: string } | null>;
+  /** "canvas": a build from canvas frames, whose wrapper ids keep the branch-point naming (decision 7). */
+  source?: "spec" | "canvas";
 }
 
 export interface SiteBuildOutput {
@@ -115,6 +117,7 @@ export function sectionMediaRefs(html: string): { refs: MediaRef[]; scrub: Media
 export function specMediaRefs(spec: SiteSpec): MediaRef[] {
   const refs = new Map<string, MediaRef>();
   for (const page of spec.pages) for (const s of page.sections) for (const r of sectionMediaRefs(s.html).refs) refs.set(refKey(r), r);
+  for (const shared of [spec.header, spec.footer]) if (shared) for (const r of sectionMediaRefs(shared.html).refs) refs.set(refKey(r), r);
   return [...refs.values()];
 }
 
@@ -175,15 +178,15 @@ function copyOnce(src: string, dir: string, name: string): number {
 }
 
 export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput> {
-  const { spec } = input;
+  // Checked before any media is resolved or encoded (decision 4).
+  const paths = input.spec.pages.map((p) => p.path);
+  if (new Set(paths).size !== paths.length) throw new SiteBuildError("two pages share one path");
+  const spec = canonicalSiteSpec(input.spec);
   const scroll = spec.mode === "scroll";
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   const authorized = authorizedResolver(spec, input.resolveMedia);
   const resolveMedia = scroll ? withScrub(authorized, await scrubFiles({ encodeScrub: input.encodeScrub, resolveMedia: authorized }, spec.pages.flatMap((p) => p.sections.map((s) => s.html)))) : authorized;
-  const paths = spec.pages.map((p) => p.path);
-  if (new Set(paths).size !== paths.length) throw new SiteBuildError("two pages share one path");
-  // The first page is the home page when none is called index.
-  const pagesOut = spec.pages.map((p, i) => ({ ...p, path: !paths.includes("index") && i === 0 ? "index" : p.path }));
+  const pagesOut = spec.pages;
   const pageSet = new Set(pagesOut.map((p) => p.path));
   mkdirSync(input.outDir, { recursive: true });
   mkdirSync(input.mediaDir, { recursive: true });
@@ -215,14 +218,156 @@ export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput>
   pagesOut.forEach((page, pi) => {
     const nextId = idAllocator(pi);
     const used = new Set<string>();
-    const body = page.sections.map((section, si) => renderSection(section, si, { nextId, pages: pageSet, media, used, classes, warnings, scroll }));
+    const ctx = { nextId, pages: pageSet, media, used, classes, warnings, scroll, canvas: input.source === "canvas" };
+    const body = page.sections.map((section, si) => renderSection(section, si, ctx));
+    // Shared fragments take their ids after the body, so a body keeps its ids with or without them (decision 6).
+    const header = spec.header ? renderShared("header", spec.header.html, page.path, ctx) : undefined;
+    const footer = spec.footer ? renderShared("footer", spec.footer.html, page.path, ctx) : undefined;
     const file = pageFile(page.path);
-    const html = pageDocument({ lang: spec.lang, siteTitle: spec.title, pageTitle: page.title, body: body.join("\n"), scroll });
+    const html = dedupeIds(pageDocument({ lang: spec.lang, siteTitle: spec.title, pageTitle: page.title, body: body.join("\n"), scroll, header, footer }), page.path, warnings);
     docs.push({ file, html, info: { path: page.path, title: page.title, file } });
   });
+  addWarnings(warnings, linkTargetWarnings(docs.map((d) => ({ path: d.info.path, html: d.html }))));
 
-  const done = await finishSite(input, classes, docs, bytes, warnings, sources);
+  const done = await finishSite({ ...input, spec }, classes, docs, bytes, warnings, sources);
   return { pages: docs.map((d) => d.info), bytes: done, warnings, sources: [...sources.values()] };
+}
+
+const addWarnings = (warnings: string[], more: readonly string[]) => {
+  for (const w of more) if (warnings.length < 50 && !warnings.includes(w)) warnings.push(w);
+};
+
+type Located = DefaultTreeAdapterMap["element"];
+const isEl = (n: ChildNode): n is Located => "tagName" in n;
+
+/** Every element of a parsed tree in document order. */
+function elementsInOrder(root: ChildNode): Located[] {
+  const out: Located[] = [];
+  const stack: ChildNode[] = [root];
+  while (stack.length) {
+    const n = stack.pop()!;
+    if (isEl(n)) out.push(n);
+    const kids = "childNodes" in n ? (n.childNodes as ChildNode[]) : [];
+    const content = isEl(n) && n.tagName === "template" ? [] : kids;
+    stack.push(...[...content].reverse());
+  }
+  return out;
+}
+
+const LOCAL_LINK = /^(?:\.?\/)?([a-z0-9][a-z0-9-]{0,39})(?:\.html)?(#[A-Za-z][A-Za-z0-9_-]{0,79})?$/;
+
+/** Rewrite local links to page `from` as links to index, splicing only the href attributes. */
+function relinkFragment(html: string, from: string): string {
+  const doc = parseFragment(html, { sourceCodeLocationInfo: true }) as unknown as ChildNode;
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const el of elementsInOrder(doc)) {
+    if (el.tagName !== "a") continue;
+    const href = el.attrs.find((a) => a.name === "href");
+    const loc = el.sourceCodeLocation?.attrs?.href;
+    const m = href ? LOCAL_LINK.exec(href.value.trim()) : null;
+    if (!m || m[1] !== from || !loc) continue;
+    edits.push({ start: loc.startOffset, end: loc.endOffset, text: `href="index${m[2] ?? ""}"` });
+  }
+  let out = html;
+  for (const e of edits.sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  return out;
+}
+
+/**
+ * The one canonical spec (decision 3): when no page is `index`, the first page becomes `index` and every local link
+ * to its old path (sections, shared header and footer, with or without a fragment) points at `index`. Page order is
+ * kept. A spec that has an index page is returned as it is.
+ */
+export function canonicalSiteSpec(spec: SiteSpec): SiteSpec {
+  if (!spec.pages.length || spec.pages.some((p) => p.path === "index")) return spec;
+  const from = spec.pages[0]!.path;
+  const shared = (f: SiteSpec["header"]) => (f ? { ...f, html: relinkFragment(f.html, from) } : f);
+  const out: SiteSpec = {
+    ...spec,
+    pages: spec.pages.map((p, i) => ({ ...p, path: i === 0 ? "index" : p.path, sections: p.sections.map((s) => ({ ...s, html: relinkFragment(s.html, from) })) })),
+  };
+  if (spec.header) out.header = shared(spec.header);
+  if (spec.footer) out.footer = shared(spec.footer);
+  return out;
+}
+
+/** Ids unique on a page (decision 5): the first use in document order stays, a later one is removed and named. */
+function dedupeIds(html: string, page: string, warnings: string[]): string {
+  const doc = parse(html, { sourceCodeLocationInfo: true }) as unknown as ChildNode;
+  const seen = new Set<string>();
+  const cuts: { start: number; end: number }[] = [];
+  for (const el of elementsInOrder(doc)) {
+    const id = el.attrs.find((a) => a.name === "id")?.value;
+    if (id === undefined) continue;
+    if (!seen.has(id)) {
+      seen.add(id);
+      continue;
+    }
+    const loc = el.sourceCodeLocation?.attrs?.id;
+    if (!loc) continue;
+    cuts.push({ start: /\s/.test(html[loc.startOffset - 1] ?? "") ? loc.startOffset - 1 : loc.startOffset, end: loc.endOffset });
+    addWarnings(warnings, [duplicateIdWarning(page, id)]);
+  }
+  let out = html;
+  for (const c of cuts.sort((a, b) => b.start - a.start)) out = out.slice(0, c.start) + out.slice(c.end);
+  return out;
+}
+
+/** The ids of a page, optionally leaving out the elements that start inside [skip.start, skip.end). */
+function pageIds(html: string, skip?: { start: number; end: number }): Set<string> {
+  const doc = parse(html, { sourceCodeLocationInfo: true }) as unknown as ChildNode;
+  const ids = new Set<string>();
+  for (const el of elementsInOrder(doc)) {
+    const at = el.sourceCodeLocation?.startOffset ?? -1;
+    if (skip && at >= skip.start && at < skip.end) continue;
+    const id = el.attrs.find((a) => a.name === "id")?.value;
+    if (id !== undefined) ids.add(id);
+  }
+  return ids;
+}
+
+/**
+ * In-page and cross-page link targets across the final pages: a `#x` or `page.html#x` link whose page has no element
+ * with id x is reported. The link is kept (decision 5).
+ */
+export function linkTargetWarnings(docs: readonly { path: string; html: string }[]): string[] {
+  const ids = new Map(docs.map((d) => [d.path, pageIds(d.html)]));
+  const out: string[] = [];
+  for (const d of docs) {
+    const doc = parse(d.html) as unknown as ChildNode;
+    for (const el of elementsInOrder(doc)) {
+      if (el.tagName !== "a") continue;
+      const href = el.attrs.find((a) => a.name === "href")?.value ?? "";
+      const m = /^(?:([a-z0-9][a-z0-9-]{0,39})\.html)?#(.+)$/.exec(href);
+      if (!m) continue;
+      const target = ids.get(m[1] ?? d.path);
+      if (!target || target.has(m[2]!)) continue;
+      const w = `page "${d.path}": link ${href} has no target`;
+      if (!out.includes(w)) out.push(w);
+    }
+  }
+  return out;
+}
+
+/**
+ * The shared header or footer for one page (decision 6): sanitized like a section but with no scroll motion, wrapped
+ * in a <header>/<footer> unless its single root already is one, with aria-current on the nav link to this page.
+ */
+function renderShared(kind: "header" | "footer", html: string, page: string, ctx: SectionCtx): string {
+  const top = parseFragment(html).childNodes.filter((n) => "tagName" in n || (n.nodeName === "#text" && (n as { value: string }).value.trim() !== ""));
+  const wrap = !(top.length === 1 && "tagName" in top[0]! && (top[0] as { tagName: string }).tagName === kind);
+  const wrapperId = wrap ? ctx.nextId() : null;
+  const r = sanitizeFragment(html, {
+    nextId: ctx.nextId,
+    pages: ctx.pages,
+    media: ctx.media,
+    scroll: false,
+    noScrollReason: "the shared header and footer carry no scroll motion",
+    currentPage: page,
+  });
+  r.classes.forEach((c) => ctx.classes.add(c));
+  addWarnings(ctx.warnings, r.warnings.map((w) => `${kind}: ${w}`));
+  return wrap ? `<${kind} data-stash-id="${wrapperId}">\n${r.html}\n</${kind}>` : r.html;
 }
 
 interface SectionCtx {
@@ -235,18 +380,24 @@ interface SectionCtx {
   warnings: string[];
   /** Scroll mode: keep allowed data-sc-* attributes. */
   scroll?: boolean;
+  /** Section rebuild: the author ids used outside the section on this page. */
+  ids?: { taken: Set<string>; page: string };
+  /** A canvas build: canvas HTML has no author ids, so wrapper ids keep the naming they had (decision 7). */
+  canvas?: boolean;
 }
 
 /** Sanitize one section; wrap it unless it is a single section/header/footer/nav; mark a keyed root. */
 function renderSection(section: SiteSpec["pages"][number]["sections"][number], si: number, ctx: SectionCtx): string {
   const wrap = !singleRoot(section.html);
   const wrapperId = wrap ? ctx.nextId() : null;
-  const r = sanitizeFragment(section.html, { nextId: ctx.nextId, pages: ctx.pages, media: ctx.media, scroll: ctx.scroll });
+  const r = sanitizeFragment(section.html, { nextId: ctx.nextId, pages: ctx.pages, media: ctx.media, scroll: ctx.scroll, ids: ctx.ids });
   r.classes.forEach((c) => ctx.classes.add(c));
   for (const w of r.warnings) if (ctx.warnings.length < 50 && !ctx.warnings.includes(`${section.name}: ${w}`)) ctx.warnings.push(`${section.name}: ${w}`);
   const mark = section.key ? ` ${SITE_SECTION_ATTR}="${escAttr(section.key)}"` : "";
   if (!wrap) return mark ? r.html.replace(/^(\s*)<([a-z]+)/, `$1<$2${mark}`) : r.html;
-  let anchor = slug(section.name) || `section-${si + 1}`;
+  // Builder ids never enter the author namespace (anchor-...), so the two never collide (decision 5).
+  let anchor = slug(section.name);
+  if (!anchor || (anchor.startsWith("anchor-") && !ctx.canvas)) anchor = `section-${si + 1}`;
   while (ctx.used.has(anchor)) anchor = `${anchor}-${si + 1}`;
   ctx.used.add(anchor);
   return `<section data-stash-id="${wrapperId}"${mark} id="${escAttr(anchor)}" aria-label="${escAttr(section.name)}">\n${r.html}\n</section>`;
@@ -379,8 +530,8 @@ export async function rebuildSiteSection(input: SiteSectionRebuildInput): Promis
     sources.set(`${ref.itemId}#${ref.part ?? ""}`, { itemId: ref.itemId, part: ref.part, role: "media" });
     return `media/${name}`;
   };
-  const outside = page.html.slice(0, range.start) + page.html.slice(range.end);
-  const used = new Set([...outside.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!));
+  // The real ids outside the section, read from the parsed page (header and footer included), never a text match.
+  const used = pageIds(page.html, range);
   const classes = new Set<string>();
   const html = renderSection(section, si, {
     nextId: idAllocator(pi, maxStashCounter(page.html, pi) + 1),
@@ -390,10 +541,12 @@ export async function rebuildSiteSection(input: SiteSectionRebuildInput): Promis
     classes,
     warnings,
     scroll,
+    ids: { taken: new Set([...used].filter((id) => id.startsWith("anchor-"))), page: page.path },
   });
   const docs = input.current.map((p, i) => ({ file: p.file, html: i === pi ? page.html.slice(0, range.start) + html + page.html.slice(range.end) : p.html }));
   // Every class of the final pages (escaped attribute values, so a quote never appears inside one).
   for (const d of docs) for (const m of d.html.matchAll(/\sclass="([^"]*)"/g)) safeClassTokens(m[1]!, 400).kept.forEach((c) => classes.add(c));
+  addWarnings(warnings, linkTargetWarnings(docs.map((d, i) => ({ path: input.current[i]!.path, html: d.html }))));
   const total = await finishSite(input, classes, docs, bytes, warnings, sources);
   return { pages: input.current.map((p) => ({ path: p.path, title: p.title, file: p.file })), bytes: total, warnings, sources: [...sources.values()] };
 }

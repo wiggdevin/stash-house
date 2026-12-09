@@ -384,10 +384,18 @@ export const TOOL_HANDLERS: ToolHandlers = {
       });
       // Frames and the layers, text, shapes and swatches inside them (audit 2026-12-09 #99, #100).
       const native = c.selectedNodeIds.filter((id) => !byId.has(id));
-      out.selectedFrames = native.flatMap((id) => {
-        const f = getFrame(ctx.canvas!, id);
-        return f ? [compactFrame(ctx.canvas!, f, me, 40)] : [];
-      });
+      out.selectedFrames = await Promise.all(
+        native.flatMap((id) => {
+          const f = getFrame(ctx.canvas!, id);
+          if (!f) return [];
+          const frame: Json = compactFrame(ctx.canvas!, f, me, 40);
+          if (f.makeType !== "site") return [frame];
+          // A selected site frame: its make id, rev, pages and section keys (S3a-1 decision 8) only for a verified
+          // binding; otherwise no make id at all (fix batch, BLOCK 2).
+          const { makeId: _unverified, ...bare } = frame;
+          return [makerSite.selectedSite(ctx, id).then((site) => (site ? { ...frame, makeId: site.makeId, site } : bare))];
+        }),
+      );
       const frameIds = new Set((out.selectedFrames as Json[]).map((f) => f.id));
       out.selectedLayers = native.flatMap((id) => {
         if (frameIds.has(id)) return [];
@@ -406,6 +414,13 @@ export const TOOL_HANDLERS: ToolHandlers = {
         ),
       )
     );
+    // The binding is checked once more after every fetch: a site frame rebound meanwhile shows no site and no make id.
+    if (Array.isArray(out.selectedFrames))
+      out.selectedFrames = (out.selectedFrames as Json[]).map((f) => {
+        if (!f.site || makerSite.boundSiteMake(ctx, f.id) === f.makeId) return f;
+        const { site: _site, makeId: _makeId, ...bare } = f;
+        return bare;
+      });
     return untrusted(out);
   },
 
@@ -563,7 +578,7 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   get_item: "Get one item (all fields; includeDoc adds its doc.md as data).",
   list_boards: "List library and user boards.",
   get_canvas: "List the item nodes and sections of this canvas (canvas scope only). The message's <untrusted_context> already has a digest of the canvas items; call this for positions, sizes and anything the digest left out.",
-  get_selection: "The user's selection and viewport when they sent the message, resolved to nodes and items.",
+  get_selection: "The user's selection and viewport when they sent the message, resolved to nodes and items. A selected site frame you may edit also shows site: its makeId, rev and pages (path, title, sections with key and name; sections is null when it cannot be checked, then rebuild the whole site). Any other site frame shows no makeId.",
   place_item: "Place an item (or one part) on this canvas. Without x/y it goes to the free spot nearest the middle.",
   move_nodes: "Move nodes by dx, dy (world units). Only nodes you placed or the user selected; locked nodes are refused.",
   resize_node: "Resize one node (world units). Only a node you placed or the user selected.",

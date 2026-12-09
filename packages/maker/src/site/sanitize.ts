@@ -5,7 +5,7 @@
  * turned into a local `media/...` file by the caller's resolver. Every element gets a stable `data-stash-id`.
  */
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
-import { scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, STASH_MEDIA_REF } from "@stash/schema";
+import { scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, SITE_ANCHOR_ID, STASH_MEDIA_REF } from "@stash/schema";
 import { escAttr, escText, safeClassTokens, safeHref } from "./html";
 import { scrollAttrRefusal, scrollAttrStatic, STAGGER_NEEDS_IN } from "./scroll-hints";
 
@@ -40,7 +40,19 @@ export interface SanitizeOptions {
   media: (ref: MediaRef, slot: MediaSlot) => string | null;
   /** Scroll-mode site: also keep `data-sc-*` attributes that pass `scrollAttrOk` (never a script, never a URL). */
   scroll?: boolean;
+  /** Why data-sc-* is refused when `scroll` is off (default: the site is not a scroll site). */
+  noScrollReason?: string;
+  /**
+   * Shared header or footer only: the page being drawn. A sanitized `<a>` inside a `<nav>` whose link is exactly that
+   * page's file gets `aria-current="page"` (never taken from input).
+   */
+  currentPage?: string;
+  /** Section rebuild: author ids already used on the page (outside the section). A second use is dropped and named. */
+  ids?: { taken: Set<string>; page: string };
 }
+
+/** The warning for an author id used twice on one page. */
+export const duplicateIdWarning = (page: string, id: string): string => `page "${page}": id "${id}" is already used on this page; removed the second one`;
 
 /** What a media attribute can show: an image only (img src, video poster), or any image or video. */
 export type MediaSlot = "image" | "any";
@@ -67,7 +79,7 @@ export function sanitizeFragment(html: string, opts: SanitizeOptions): SanitizeR
     if (out.warnings.length < 40 && !out.warnings.includes(w)) out.warnings.push(w);
   };
   let count = 0;
-  const walk = (nodes: Node[], depth: number): string => {
+  const walk = (nodes: Node[], depth: number, inNav = false): string => {
     let s = "";
     for (const n of nodes) {
       if (++count > MAX_NODES) {
@@ -90,14 +102,14 @@ export function sanitizeFragment(html: string, opts: SanitizeOptions): SanitizeR
       }
       if (!TAGS.has(tag)) {
         warn(`unwrapped <${tag}>`);
-        s += walk(n.childNodes, depth + 1);
+        s += walk(n.childNodes, depth + 1, inNav);
         continue;
       }
-      const attrs = element(n, tag, opts, out, warn);
+      const attrs = element(n, tag, opts, out, warn, inNav);
       if (attrs === null) continue;
       s += `<${tag}${attrs}>`;
       if (VOID.has(tag)) continue;
-      s += walk(n.childNodes, depth + 1);
+      s += walk(n.childNodes, depth + 1, inNav || tag === "nav");
       s += `</${tag}>`;
     }
     return s;
@@ -107,20 +119,22 @@ export function sanitizeFragment(html: string, opts: SanitizeOptions): SanitizeR
 }
 
 /** The attribute string of one kept element, or null to drop the element (an image without usable media). */
-function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeResult, warn: (w: string) => void): string | null {
+function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeResult, warn: (w: string) => void, inNav: boolean): string | null {
   const parts: string[] = [` data-stash-id="${opts.nextId()}"`];
   let hasSrc = false;
   let autoplay = false;
   let muted = false;
   const seen = new Set<string>();
   const scrollAttrs: string[] = [];
+  let id: string | null = null;
+  let href: string | null = null;
   for (const a of n.attrs) {
     const name = a.name.toLowerCase();
     if (seen.has(name)) continue;
     seen.add(name);
     if (!ATTRS.has(name)) {
       if (name.startsWith("data-sc-")) {
-        if (!opts.scroll) warn(scrollAttrStatic(name));
+        if (!opts.scroll) warn(opts.noScrollReason ? `removed ${name}: ${opts.noScrollReason}` : scrollAttrStatic(name));
         else if (!scrollAttrOk(name, a.value)) warn(scrollAttrRefusal(name, a.value));
         else scrollAttrs.push(a.value.trim() === "" ? ` ${name}` : ` ${name}="${escAttr(a.value.trim())}"`);
         continue;
@@ -128,14 +142,17 @@ function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeRe
       if (/^on/.test(name) || name === "style") warn(`removed ${name} attributes`);
       continue;
     }
-    if (name === "class") {
+    if (name === "id") {
+      // Decision 5: an author id is a link target in its own namespace, checked on the decoded value (parse5 decodes).
+      if (SITE_ANCHOR_ID.test(a.value)) id = a.value;
+    } else if (name === "class") {
       const { kept, dropped } = safeClassTokens(a.value);
       if (dropped) warn("removed unsafe class names");
       for (const k of kept) out.classes.add(k);
       if (kept.length) parts.push(` class="${escAttr(kept.join(" "))}"`);
     } else if (name === "href") {
       if (tag !== "a") continue;
-      const href = safeHref(a.value, opts.pages);
+      href = safeHref(a.value, opts.pages);
       if (!href) {
         warn("removed links that are not pages, anchors, mailto or http(s)");
         continue;
@@ -178,6 +195,14 @@ function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeRe
   }
   parts.push(...scrollAttrs);
   if (tag === "img" && !hasSrc) return null;
+  if (id && opts.ids) {
+    if (opts.ids.taken.has(id)) {
+      warn(duplicateIdWarning(opts.ids.page, id));
+      id = null;
+    } else opts.ids.taken.add(id);
+  }
+  if (id) parts.push(` id="${id}"`);
+  if (tag === "a" && inNav && opts.currentPage && href === `${opts.currentPage}.html`) parts.push(` aria-current="page"`);
   if (tag === "img" && !seen.has("alt")) parts.push(` alt=""`);
   if (tag === "video" && (autoplay || scrub) && !muted) parts.push(" muted");
   if (tag === "button") parts.push(` type="button"`);

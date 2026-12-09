@@ -12,6 +12,7 @@ import { commitMakeVersion, getStore, listMakeVersions, MakeRevConflict, MakeSto
 import {
   applySiteEdit,
   buildSite,
+  canonicalSiteSpec,
   copyScrollRuntime,
   encodeScrubVideo,
   exportSite,
@@ -27,6 +28,8 @@ import {
 } from "@stash/maker/site";
 import {
   MadeFromSchema,
+  SITE_SECTION_HTML_MAX,
+  SITE_SPEC_KEPT_WARNINGS,
   SiteSpecSchema,
   SiteVersionSchema,
   type Make,
@@ -92,6 +95,19 @@ function scrubEncoder(makeId: string, deps: SiteDeps, failed: string[]) {
 const scrubWarnings = (failed: readonly string[]) => (failed.length ? [SCRUB_FALLBACK_WARNING] : []);
 
 const LastExportSchema = z.object({ rev: z.number().int().min(1), folder: z.string(), files: z.number().int(), bytes: z.number().int() });
+
+/** JSON with sorted keys, so two parsed specs compare by content. */
+const stableJson = (v: unknown): string =>
+  JSON.stringify(v, (_k, x: unknown) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) : x));
+
+/**
+ * True when `spec` is the make's stored spec, unchanged (the frame bar's Build again resubmits it). Only new input
+ * must have unique paths and keys (decisions 1, 2, 4); a stored legacy spec keeps building.
+ */
+export function isStoredSiteSpec(make: Make, spec: SiteSpec): boolean {
+  const stored = SiteSpecSchema.safeParse(make.spec);
+  return stored.success && stableJson(stored.data) === stableJson(spec);
+}
 
 export function siteMake(makeId: string, store: Store): Make {
   const make = new MakeStore(store).get(makeId);
@@ -215,7 +231,10 @@ export async function buildSiteRev(storeScope: StoreScope,
   const store = d.store ?? getStore(storeScope);
   // An agent spec the site plan asks to scroll is marked scroll (never the other way); the build route reads the
   // plan for a canvas build itself.
-  const spec: SiteSpec = specIn.mode !== "scroll" && (opts.source ?? "spec") === "spec" && readSitePlan(makeId).mode === "scroll" ? { ...specIn, mode: "scroll" } : specIn;
+  const marked: SiteSpec = specIn.mode !== "scroll" && (opts.source ?? "spec") === "spec" && readSitePlan(makeId).mode === "scroll" ? { ...specIn, mode: "scroll" } : specIn;
+  // One canonical spec (decision 3): rendering, the stored spec, provenance and the tool result all use it.
+  const spec = canonicalSiteSpec(marked);
+  if (spec !== marked) refuseOversizedCanonical(marked, spec);
   const failed: string[] = [];
   return writeRev(makeId, opts.expectRev, "build", store, async (stage) => {
     const fonts = (d.resolveFonts ?? resolveSiteFonts)(spec.fontItemIds, id=>findItem(id,store),store);
@@ -231,6 +250,7 @@ export async function buildSiteRev(storeScope: StoreScope,
         defaultFont: fontFile && existsSync(fontFile) ? { family: "Inter Variable", file: fontFile } : null,
         tailwindDir: d.tailwindDir ?? siteTailwindDir(),
         encodeScrub: scrubEncoder(makeId, d, failed),
+        source: opts.source ?? "spec",
       });
     } catch (e) {
       if (e instanceof SiteBuildError || e instanceof SiteCssError) throw new SiteHttpError(422, e.message);
@@ -246,6 +266,25 @@ export async function buildSiteRev(storeScope: StoreScope,
       patch: { spec, madeFrom: out.sources },
     };
   });
+}
+
+/**
+ * Renaming the first page to index lengthens every link to it, which can push a section or a shared fragment past the
+ * stored spec's limit. Refused before anything is written, so no rev stores a spec that no longer parses (fix batch,
+ * BLOCK 3).
+ */
+function refuseOversizedCanonical(input: SiteSpec, spec: SiteSpec): void {
+  const parsed = SiteSpecSchema.safeParse(spec);
+  if (parsed.success) return;
+  const from = input.pages[0]!.path;
+  const tail = `is longer than ${SITE_SECTION_HTML_MAX} characters once its links to "${from}" point at "index"; shorten it`;
+  const [a, b, , d] = parsed.error.issues[0]!.path;
+  if ((a === "header" || a === "footer") && b === "html") throw new SiteHttpError(422, `the shared ${a} ${tail}`);
+  if (a === "pages" && typeof b === "number" && typeof d === "number") {
+    const page = input.pages[b]!;
+    throw new SiteHttpError(422, `section "${page.sections[d]!.name}" on page "${page.path}" ${tail}`);
+  }
+  throw new SiteHttpError(422, `the site cannot be stored once its links to "${from}" point at "index"`);
 }
 
 const PROVENANCE_FILE = "provenance.json";
@@ -316,6 +355,10 @@ export async function rebuildSectionRev(storeScope: StoreScope, makeId: string, 
     if (!current) throw new SiteHttpError(409, "the site has not been built yet");
     const spec = SiteSpecSchema.safeParse(make.spec);
     if (!spec.success) throw new SiteHttpError(409, "this version has no stored sections; build the whole site first");
+    // A stored spec from before keys had to be unique may use one key twice: that key cannot name one section.
+    const holders = spec.data.pages.flatMap((p) => p.sections.filter((sec) => sec.key === input.key).map(() => p.path));
+    if (holders.length > 1)
+      throw new SiteHttpError(409, `key "${input.key}" is used by ${holders.length} sections (pages ${[...new Set(holders)].map((p) => `"${p}"`).join(", ")}); rebuild the whole site to give each section its own key`);
     let name: string | null = null;
     const next: SiteSpec = {
       ...spec.data,
@@ -378,7 +421,8 @@ export async function restoreSiteRev(storeScope: StoreScope, makeId: string, inp
     const prov = readProvenance(siteRevDir(makeId, old.rev));
     // A rev from before provenance files keeps every source the make has listed so far: never fewer than it used.
     const patch = prov ? { ...(prov.spec ? { spec: prov.spec } : {}), madeFrom: prov.madeFrom } : undefined;
-    const warnings = prov ? [] : ["This version predates stored provenance; the current spec and sources were kept."];
+    // Without a stored spec the current one is kept; the warning tells the agent its sections no longer describe the pages.
+    const warnings = !prov ? [SITE_SPEC_KEPT_WARNINGS[0]] : prov.spec ? [] : [SITE_SPEC_KEPT_WARNINGS[1]];
     return { pages: old.pages, bytes: old.bytes, warnings, note: `Restored version ${old.rev}`, fromRev: old.rev, patch };
   });
 }

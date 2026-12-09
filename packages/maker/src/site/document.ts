@@ -11,6 +11,9 @@ export interface PageShell {
   pageTitle: string;
   body: string;
   scroll?: boolean;
+  /** The site's shared header and footer, already rendered for this page (absent: the page has only <main>). */
+  header?: string;
+  footer?: string;
 }
 
 export function pageDocument(p: PageShell): string {
@@ -25,10 +28,10 @@ export function pageDocument(p: PageShell): string {
 ${p.scroll ? `${SCROLL_HEAD_TAGS}\n` : ""}<link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<main>
+${p.header ? `${p.header}\n` : ""}<main>
 ${p.body}
 </main>
-${p.scroll ? `${SCROLL_BODY_TAGS}\n` : ""}</body>
+${p.footer ? `${p.footer}\n` : ""}${p.scroll ? `${SCROLL_BODY_TAGS}\n` : ""}</body>
 </html>
 `;
 }

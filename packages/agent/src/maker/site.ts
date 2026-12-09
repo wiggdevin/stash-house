@@ -15,7 +15,7 @@
  * the route splices it into the current rev and leaves every other section's bytes alone.
  */
 import { agentEditRefusal, createFrame, findFreeCentre, frameChildIds, getFrame, removeOwnNodes, setFrameMake, type OpOrigin } from "@stash/doc";
-import { framePreset, MakeResponseSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput } from "@stash/schema";
+import { framePreset, MakeIdSchema, MakeResponseSchema, SITE_SPEC_KEPT_WARNINGS, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteState } from "@stash/schema";
 import type { z } from "zod";
 import { ToolError } from "../errors";
 import { bandOf } from "../placement";
@@ -185,7 +185,16 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const now = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema).catch(() => null);
       if (now && now.rev === 0) await ctx.api(`/makes/${makeId}`, { method: "DELETE" }).catch(() => null);
     };
-    const spec = { title: input.title, lang: "en", palette: input.palette ?? [], fontItemIds: input.fontItemIds ?? [], pages: input.pages, mode: input.mode ?? siteModeOf(input.pages) };
+    const spec = {
+      title: input.title,
+      lang: "en",
+      palette: input.palette ?? [],
+      fontItemIds: input.fontItemIds ?? [],
+      pages: input.pages,
+      mode: input.mode ?? siteModeOf(input.pages),
+      ...(input.header ? { header: input.header } : {}),
+      ...(input.footer ? { footer: input.footer } : {}),
+    };
     let out;
     try {
       out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) });
@@ -212,7 +221,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       frameId: frame.id,
       frameCreated: frame.created,
       rev: out.version.rev,
-      pages: out.version.pages.map((p) => ({ path: p.path, title: p.title, preview: `/makes/site/${makeId}/${out.version.rev}/${p.file}` })),
+      // Pages and section keys from the stored spec: the one canonical spec the build used (decision 3).
+      pages: pagesOf(out.state).map((p, i) => ({ ...p, preview: `/makes/site/${makeId}/${out.version.rev}/${out.version.pages[i]?.file ?? `${p.path}.html`}` })),
       warnings: out.version.warnings,
       note: out.version.note,
     });
@@ -239,6 +249,68 @@ export const handlers: Pick<ToolHandlers, Names> = {
 };
 
 /**
+ * Each built page with its sections (key: null for a section that has none), in page order. Sections come from the
+ * stored spec page with the same path; null when they cannot be verified: the spec has no such page, or the current
+ * files come from a restore that kept a spec which does not describe them (fix batch, WARN).
+ */
+function pagesOf(state: SiteState): { path: string; title: string; sections: { key: string | null; name: string }[] | null }[] {
+  const trusted = specDescribesPages(state);
+  return state.pages.map((p) => {
+    const spec = trusted ? state.spec?.pages.find((s) => s.path === p.path) : undefined;
+    return { path: p.path, title: p.title, sections: spec ? spec.sections.map((s) => ({ key: s.key ?? null, name: s.name })) : null };
+  });
+}
+
+/**
+ * True when the stored spec describes the current rev's files. A build sets both; an edit or a section rebuild keeps
+ * what the rev before had; a restore brings back the copied rev's spec, unless it kept the current one.
+ */
+function specDescribesPages(state: SiteState): boolean {
+  let rev: number | null = state.rev;
+  for (let steps = 0; rev !== null && steps <= state.versions.length; steps++) {
+    const v = state.versions.find((x) => x.rev === rev);
+    if (!v) return false;
+    if (v.kind === "build") return true;
+    if (v.kind === "restore") {
+      if (v.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w))) return false;
+      rev = v.fromRev;
+    } else rev = rev - 1;
+  }
+  return false;
+}
+
+/**
+ * The make a selected site frame is bound to, or null: the selected id names a site frame whose own id matches, its
+ * make id is well formed, the agent may edit it, and the run is not in Google mode (no maker requests there). Checked
+ * before any request and again after every await (fix batch, BLOCK 1, 2).
+ */
+export function boundSiteMake(ctx: ToolContext, frameId: string): string | null {
+  if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return null;
+  const f = getFrame(ctx.canvas, frameId);
+  if (!f || f.id !== frameId || f.makeType !== "site" || !MakeIdSchema.safeParse(f.makeId).success) return null;
+  return agentEditRefusal(ctx.canvas, frameId, originOf(ctx), ctx.config.context.selectedNodeIds) ? null : f.makeId!;
+}
+
+/**
+ * The pages and sections of a selected site frame for get_selection (decision 8), or null. Shown only when the make,
+ * this run's canvas and the selected frame all match exactly and the frame is one the agent may edit; the binding is
+ * checked again after the answer. Any refusal or mismatch gives null and no text about the make.
+ */
+export async function selectedSite(ctx: ToolContext, frameId: string): Promise<{ makeId: string; rev: number; pages: ReturnType<typeof pagesOf> } | null> {
+  const makeId = boundSiteMake(ctx, frameId);
+  if (!makeId || ctx.config.scope.type !== "canvas") return null;
+  const canvasId = ctx.config.scope.canvasId;
+  let state: SiteState;
+  try {
+    state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);
+  } catch {
+    return null;
+  }
+  if (state.makeId !== makeId || state.canvasId !== canvasId || state.frameId !== frameId || boundSiteMake(ctx, frameId) !== makeId) return null;
+  return { makeId, rev: state.rev, pages: pagesOf(state) };
+}
+
+/**
  * Scroll mode when any section carries a data-sc-* attribute, for a build_site call that gives no mode: a static
  * site keeps none of them (audit F3).
  * The site's plan can also ask for scroll mode; the build route applies that.
@@ -249,8 +321,8 @@ export function siteModeOf(pages: readonly { sections: readonly { html: string }
 
 export const descriptions: Record<Names, string> = {
   build_site:
-    "Build a site from Tailwind-classed HTML sections (sanitized: no scripts, no inline handlers; media as stash:<itemId>#<part>). Give each section the key from the user's site plan when there is one (rebuild_site_section uses it). Uses frameId (a site frame you made or the user selected). A start card request (context.siteStart) builds into that frame only: leave frameId out; it is refused, never moved, when the frame changed. Without frameId and without siteStart it creates a site frame. Returns makeId and rev; the user sees it in desktop, tablet and phone frames. Scroll site: mark sections with data-sc-* attributes (any data-sc-* makes a scroll site) and the builder adds a pinned scroll runtime (you never write a script). Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 on a section with one child <div data-sc-stage class=\"sc-stage\">; a scrubbed video is <img class=\"sc-stage__poster\" src=stash:..> + <video data-sc-scrub src=stash:..> in the stage. Inside an act: data-sc-cue=\"from [to [rampIn [rampOut]]]\" (1-4 numbers 0..1; a later from reveals later, e.g. \"0.3 0.8\") + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at=\"from to\" (0..1, e.g. \"0.3 0.7\" for a delayed reveal), data-sc-parallax=-2..2, data-sc-pan=0..10, data-sc-dwell=0..1, data-sc-drift=#rrggbb. Count-up number: data-sc-count=\"from to\" (two numbers, commas allowed, e.g. \"0 3,500\"); outside an act it counts once on entry over data-sc-count-ms=0..10000, inside an act across data-sc-count-at=\"from to\" (0..1). Reveal on entry, anywhere: data-sc-in (no value). Staggered list: data-sc-in data-sc-stagger=0..2000 (ms, no unit) on the same parent element, e.g. <ul data-sc-in data-sc-stagger=\"60\">; its children need nothing. Ticker or marquee movement is not supported (no looping animation); data-sc-act=pan + data-sc-pan moves a row with the scroll instead. No URL attributes. Pass mode \"scroll\" when the user's site plan asks for a scroll site. A removed attribute comes back in warnings with its allowed values: fix it and retry once (build_site with the same frameId, or rebuild_site_section) before you tell Devin an effect is missing.",
+    "Build a site from Tailwind-classed HTML sections (sanitized: no scripts, no inline handlers; media as stash:<itemId>#<part>). Pages: one page unless the person asks for more or names pages; at most six. The home page is \"index\"; other paths are short lower-case words (\"programs\", \"contact\"). Every section has a site-unique key (from the user's site plan when there is one); build_site returns them as pages[].sections[].key and rebuild_site_section uses them. With more than one page, give a shared header (built on every page) whose <nav> links to every page by path, e.g. href=\"programs\" (the current page is marked for you), and a shared footer; pass them as header and footer, each {html}, and never repeat them inside page sections. In-page links go only to anchor ids that exist: put id=\"anchor-<word>\" on stable section containers and link href=\"#anchor-<word>\" or href=\"programs#anchor-<word>\"; any other id is removed. Uses frameId (a site frame you made or the user selected). A start card request (context.siteStart) builds into that frame only: leave frameId out; it is refused, never moved, when the frame changed. Without frameId and without siteStart it creates a site frame. Returns makeId and rev; the user sees it in desktop, tablet and phone frames. Scroll site: mark sections with data-sc-* attributes (any data-sc-* makes a scroll site) and the builder adds a pinned scroll runtime (you never write a script). Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 on a section with one child <div data-sc-stage class=\"sc-stage\">; a scrubbed video is <img class=\"sc-stage__poster\" src=stash:..> + <video data-sc-scrub src=stash:..> in the stage. Inside an act: data-sc-cue=\"from [to [rampIn [rampOut]]]\" (1-4 numbers 0..1; a later from reveals later, e.g. \"0.3 0.8\") + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at=\"from to\" (0..1, e.g. \"0.3 0.7\" for a delayed reveal), data-sc-parallax=-2..2, data-sc-pan=0..10, data-sc-dwell=0..1, data-sc-drift=#rrggbb. Count-up number: data-sc-count=\"from to\" (two numbers, commas allowed, e.g. \"0 3,500\"); outside an act it counts once on entry over data-sc-count-ms=0..10000, inside an act across data-sc-count-at=\"from to\" (0..1). Reveal on entry, anywhere: data-sc-in (no value). Staggered list: data-sc-in data-sc-stagger=0..2000 (ms, no unit) on the same parent element, e.g. <ul data-sc-in data-sc-stagger=\"60\">; its children need nothing. Ticker or marquee movement is not supported (no looping animation); data-sc-act=pan + data-sc-pan moves a row with the scroll instead. No URL attributes. Pass mode \"scroll\" when the user's site plan asks for a scroll site. A removed attribute comes back in warnings with its allowed values: fix it and retry once (build_site with the same frameId, or rebuild_site_section) before you tell Devin an effect is missing.",
   edit_site: "Edit text, links or alt text of a built site by data-stash-id. One new version per call; refused when rev is not current (the error names the current rev).",
   rebuild_site_section:
-    "Replace one section of a built site by its key (the section keys come from build_site's pages[].sections[].key). Same HTML rules as build_site. Every other section stays exactly as it is, text edits included. One new version per call; refused when rev is not current.",
+    "Replace one section of a built site by its key, on any page (the keys come from build_site's pages[].sections[].key, or from get_selection's site.pages for a selected site frame). Same HTML rules as build_site. Every other section, the shared header and footer, and every other page stay exactly as they are, text edits included. One new version per call; refused when rev is not current, or when an older site uses the key for two sections (then rebuild the whole site).",
 };
