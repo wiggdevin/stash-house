@@ -8,6 +8,7 @@ import { GEN_MAX_SOURCES, type ItemSummary, type ItemsPage, type StashItem } fro
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { MessageCircle } from "lucide-react";
 import { useMemo } from "react";
+import {useAgentCapabilities} from "./capabilities";
 import { RemixPopover } from "./RemixPopover";
 import { openLibraryDock } from "./store";
 
@@ -32,6 +33,7 @@ function knownKinds(qc: ReturnType<typeof useQueryClient>, ids: readonly string[
 }
 
 export function SelectionAgentActions({ itemIds }: { itemIds: readonly string[] }) {
+  const capabilities=useAgentCapabilities();
   const qc = useQueryClient();
   const remixable = useMemo(() => {
     if (itemIds.length < 1 || itemIds.length > GEN_MAX_SOURCES) return false;
@@ -42,6 +44,7 @@ export function SelectionAgentActions({ itemIds }: { itemIds: readonly string[] 
     });
   }, [qc, itemIds]);
 
+  if(!capabilities.agent)return null;
   return (
     <>
       <button
@@ -55,7 +58,7 @@ export function SelectionAgentActions({ itemIds }: { itemIds: readonly string[] 
         <MessageCircle className="size-4" aria-hidden />
         <span className="hidden sm:inline">Ask</span>
       </button>
-      {remixable ? <RemixPopover sources={itemIds.map((itemId) => ({ itemId, part: null }))} placement="up" /> : null}
+      {capabilities.generation&&remixable ? <RemixPopover sources={itemIds.map((itemId) => ({ itemId, part: null }))} placement="up" /> : null}
     </>
   );
 }

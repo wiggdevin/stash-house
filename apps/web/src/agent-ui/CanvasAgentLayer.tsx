@@ -25,6 +25,7 @@ import { getPicks } from "@/maker/picks";
 import { getSiteSelection } from "@/maker/site/selection-store";
 import { PanelCanvas } from "@/genui";
 import { selectedFrame } from "@/maker/MakerPanelHost";
+import {useAgentCapabilities} from "./capabilities";
 import { GetDirection, selectedItemIds } from "@/inspo/GetDirection";
 import { DockShell, PIN_WIDTH } from "./dock/DockShell";
 import { toolbarReserve, visibleBand } from "./dock/visibleBand";
@@ -96,6 +97,7 @@ export function clearOfDock(w: number, h: number, panel: Pick<DOMRect, "top" | "
 }
 
 export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0 }: CanvasAgentLayerProps) {
+  const capabilities=useAgentCapabilities();
   const [pinned, setPinnedState] = useState(false);
   // getContext is memoised on canvasId only; it reads the pin state through this ref (slice 2G request b).
   const pinnedRef = useRef(pinned);
@@ -112,7 +114,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const gen = useGeneration();
   // Loaded by the image form when it opens (not on page load); read here at click time.
-  const genOptions = useGenOptions(gen.flow.phase !== "idle");
+  const genOptions = useGenOptions(capabilities.generation&&gen.flow.phase !== "idle");
   /** The image field the cost confirm returns focus to (set when Generate or Remix asks for the price). */
   const promptField = useRef<HTMLElement | null>(null);
   const scope = useMemo(() => ({ type: "canvas" as const, canvasId }), [canvasId]);
@@ -262,7 +264,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
     <div data-testid="agent-layer" ref={layerRef} className="pointer-events-none absolute inset-0 z-30">
       <PanelCanvas.Provider value={{ doc, canvasId, frameId: doc ? chatFrameId(doc, selectedNodeIds) : null, focusNodes }}>
         <ResultCardActionsContext.Provider value={cardActions}>
-        <DockShell
+        {capabilities.agent?<DockShell
           scope={scope}
           title={`Canvas ${canvasId}`}
           getContext={getContext}
@@ -285,7 +287,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
           onPinnedChange={setPinned}
           onOpenChange={onOpenChange}
           closeRequest={closeRequest}
-          make={{
+          make={capabilities.generation?{
             value: prompt,
             setValue: setPrompt,
             canRemix,
@@ -301,9 +303,9 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
               const r = genOptions ? resolveChoice(genOptions, f.req.mode, c) : c;
               gen.change({ ...f.req, model: r.model, resolution: r.resolution ?? undefined, quality: r.quality ?? undefined }, f.estimate);
             },
-          }}
+          }:undefined}
           confirm={
-            shown && (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale") ? (
+            capabilities.generation && shown && (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale") ? (
               <EstimateConfirm
                 estimate={shown}
                 title={confirmTitle}
@@ -329,8 +331,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
               />
             ) : null
           }
-          status={<GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} onClearHeld={gen.clearHeld} />}
-        />
+          status={capabilities.generation?<GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} onClearHeld={gen.clearHeld} />:null}
+        />:null}
         {itemOpen ? null : <GetDirection itemIds={selectedItemIds(nodes, selectedNodeIds)} leftInset={trayWidth} />}
         </ResultCardActionsContext.Provider>
       </PanelCanvas.Provider>

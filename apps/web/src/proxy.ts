@@ -3,6 +3,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { isLoopbackHost } from "@/library/server/http";
 import { publicHostAllowed, readAuthConfig } from "@/lib/auth/config";
 import { actorMemberships, requestSession, resolveRequestContext, workspacePath, WORKSPACE_HEADER } from "@/lib/auth/context";
+import { runMarked, runOnlyPath } from "@/lib/auth/run-context";
+import { operatorAllowed } from "@/lib/auth/context";
 import { pathPolicy } from "@/lib/auth/route-policy";
 
 export function hostAllowed(host: string | null): boolean {
@@ -29,6 +31,11 @@ export function proxy(req: NextRequest): NextResponse {
   headers.delete(WORKSPACE_HEADER);
   const path = req.nextUrl.pathname;
   if (cfg.mode === "google") {
+    if (runMarked(req)) {
+      const result=resolveRequestContext(req);
+      if(!result.ok || result.context.credentialKind!=="run")return denied(403);
+      return privateResponse(NextResponse.next({request:{headers}}));
+    }
     if (!publicHostAllowed(req, cfg)) return denied(403);
     if (pathPolicy(path, req.method) === "auth") return privateResponse(NextResponse.next({request:{headers}}));
     if (safe(req.method) && staticAsset(path)) return NextResponse.next({request:{headers}});
@@ -48,7 +55,8 @@ export function proxy(req: NextRequest): NextResponse {
     const result = resolveRequestContext(req);
     if (!result.ok) return denied(result.status);
     const policy = pathPolicy(scoped.path, req.method);
-    if (!policy || policy === "auth" || policy.startsWith("fenced")) return denied(403);
+    if (!policy || policy === "auth" || policy.startsWith("fenced") || runOnlyPath(scoped.path)) return denied(403);
+    if (policy==="operator" && !operatorAllowed(result.context))return denied(403);
     headers.set(WORKSPACE_HEADER, result.context.workspaceId);
     const target = new URL(req.url);
     target.pathname = scoped.path;

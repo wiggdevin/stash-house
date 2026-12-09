@@ -21,7 +21,7 @@ it("Google grant independently requires live session, workspace membership, orig
   const {vi}=await import("vitest"),{createHash}=await import("node:crypto");
   const {randomAuthToken}=await import("@stash/data");
   const origin="https://grant.fixture.test",db=getIdentityStore().db,now=Date.now();
-  for(const [key,value] of Object.entries({STASH_AUTH_MODE:"google",STASH_PUBLIC_ORIGIN:origin,STASH_OWNER_EMAIL:"owner@example.test",STASH_GOOGLE_CLIENT_ID:"synthetic",STASH_GOOGLE_CLIENT_SECRET:"synthetic"}))vi.stubEnv(key,value);
+  for(const [key,value] of Object.entries({STASH_WEB_PORT:"5540", STASH_SYNC_URL:"ws://127.0.0.1:5541", STASH_AUTH_MODE:"google",STASH_PUBLIC_ORIGIN:origin,STASH_OWNER_EMAIL:"owner@example.test",STASH_GOOGLE_CLIENT_ID:"synthetic",STASH_GOOGLE_CLIENT_SECRET:"synthetic"}))vi.stubEnv(key,value);
   try{
     const token=randomAuthToken();
     db.prepare("INSERT INTO users(id,created_at) VALUES ('grant-user',?)").run(now);

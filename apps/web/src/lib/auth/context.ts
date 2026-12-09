@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { ensurePersonalOwner, getIdentityStore, listWorkspaceMemberships, isBoundOperator, PERSONAL_WORKSPACE_ID, readAuthSession, type AuthSession } from "@stash/data";
 import type { RequestContext, StoreScope, WorkspaceRole } from "@stash/schema";
 import { publicHostAllowed, readAuthConfig } from "./config";
+import { resolveRunContext, runMarked } from "./run-context";
 import { isLoopbackHost } from "@/library/server/http";
 
 export const SESSION_COOKIE = "__Host-stash_session";
@@ -16,6 +17,7 @@ export function cookieValue(req: Request, name: string): string | null {
 }
 
 export function requestSession(req: Request): AuthSession | null {
+  if(runMarked(req)||req.headers.has("authorization"))return null;
   const token = cookieValue(req, SESSION_COOKIE);
   return token ? readAuthSession(getIdentityStore(), token) : null;
 }
@@ -46,7 +48,12 @@ export function resolveRequestContext(req: Request, pathname = new URL(req.url).
 
 function resolveWorkspace(req: Request, workspaceId: string | undefined): ContextResult {
   const cfg = readAuthConfig();
-  if (cfg.mode !== "google" || !publicHostAllowed(req, cfg)) return { ok: false, status: 403 };
+  if (cfg.mode !== "google") return {ok:false,status:403};
+  if (runMarked(req)) {
+    const context=resolveRunContext(req,cfg);
+    return context ? {ok:true,context} : {ok:false,status:403};
+  }
+  if (!publicHostAllowed(req, cfg) || req.headers.has("authorization")) return { ok: false, status: 403 };
   const session = requestSession(req);
   if (!session) return { ok: false, status: 401 };
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers.get("origin") !== cfg.origin) {
@@ -74,8 +81,7 @@ export function requestStoreScope(req: Request): RoleScope {
     }
     return Object.freeze({...ensurePersonalOwner(getIdentityStore()), role: "owner"});
   }
-  const resolved = resolveWorkspace(req, req.headers.get(WORKSPACE_HEADER) ?? undefined);
-  if (!resolved.ok) throw new RequestScopeError(resolved.status);
+  const resolved = {context:requestContext(req)};
   return Object.freeze({ workspaceId: resolved.context.workspaceId, userId: resolved.context.userId, role: resolved.context.role });
 }
 
@@ -94,4 +100,11 @@ export function csrfMatches(req: Request, supplied: unknown): boolean {
   return typeof supplied === "string" && supplied.length === expected.length &&
     Buffer.byteLength(supplied) === Buffer.byteLength(expected) &&
     timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
+}
+
+/** Independently authorize the handler's request, including the private operation. */
+export function requestContext(req:Request):RequestContext {
+  const result=resolveWorkspace(req,req.headers.get(WORKSPACE_HEADER)??undefined);
+  if(!result.ok)throw new RequestScopeError(result.status);
+  return result.context;
 }

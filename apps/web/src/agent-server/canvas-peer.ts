@@ -7,7 +7,7 @@
  * imports @stash/agent and next.config.ts stays untouched). Node's global WebSocket sends no Origin header; the sync server requires a checked grant.
  */
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { ensurePersonalOwner,getIdentityStore,mintSyncGrant } from "@stash/data";
+import { ensurePersonalOwner,getIdentityStore,mintSyncGrant,liveAgentRun } from "@stash/data";
 import { canvasDocName, parseDocumentName, createCanvasDoc } from "@stash/doc";
 import type * as Y from "yjs";
 import type { StoreScope } from "@stash/schema";
@@ -16,6 +16,11 @@ const DEFAULT_SYNC_URL = "ws://127.0.0.1:5331";
 
 /** The sync server's URL; a non-loopback setting is ignored (canvas state never goes to another host). */
 export function serverSyncUrl(settings: Record<string, string | undefined> = process.env): string {
+  if(settings.STASH_AUTH_MODE==="google"){
+    const raw=settings.STASH_SYNC_URL,port=/^ws:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(raw??"")?.[1];
+    if(!port||Number(port)>65535)throw new CanvasPeerError("explicit loopback sync URL required");
+    return raw!;
+  }
   const raw = settings.STASH_SYNC_URL || settings.NEXT_PUBLIC_STASH_SYNC_URL || DEFAULT_SYNC_URL;
   try {
     const u = new URL(raw);
@@ -37,6 +42,14 @@ export function openCanvasPeerGrant(canvasId:string){
   const grant=mintSyncGrant(store,{...scope,canvasId,sessionId:null,purpose:"browser",jobId:null},"open");
   if(!grant)throw new CanvasPeerError("canvas grant refused");
   return {...grant,documentName:canvasDocName(scope.workspaceId,canvasId)};
+}
+/** Web-side inspection uses the same run authority as the MCP child. */
+export function runCanvasPeerGrant(runId:string,canvasId:string){
+  const store=getIdentityStore(),actor=liveAgentRun(store,runId);
+  if(!actor||actor.canvasId!==canvasId)throw new CanvasPeerError("canvas grant refused");
+  const grant=mintSyncGrant(store,{...actor,canvasId,jobId:null,purpose:"run"},"google");
+  if(!grant)throw new CanvasPeerError("canvas grant refused");
+  return {...grant,documentName:canvasDocName(actor.workspaceId,canvasId)};
 }
 /** Generation placeholders require the in-flight job's grant, never a browser grant. */
 export function openJobCanvasPeerGrant(scope:StoreScope,canvasId:string,jobId:string){

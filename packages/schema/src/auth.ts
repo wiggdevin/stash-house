@@ -17,11 +17,18 @@ export const WorkspaceMembershipSchema = z.object({
 export type WorkspaceMembership = z.infer<typeof WorkspaceMembershipSchema>;
 
 /** Only browser sessions in slice 1. Later slices add their own explicit credential kinds. */
-export const RequestContextSchema = z.object({
+export const SessionContextSchema = z.object({
   userId: z.string(),
   workspaceId: z.string(),
   role: WorkspaceRoleSchema,
   credentialKind: z.literal("session"),
   sessionId: z.string(),
 });
+export const RunContextSchema = z.object({
+  userId:z.string(), workspaceId:z.string(), role:z.literal("owner"),
+  credentialKind:z.literal("run"), sessionId:z.string(),
+  runId:z.string(), canvasId:z.string().nullable(), tools:z.array(z.string()), deadlineAt:z.number(),
+});
+export const RequestContextSchema=z.discriminatedUnion("credentialKind",[SessionContextSchema,RunContextSchema]);
 export type RequestContext = Readonly<z.infer<typeof RequestContextSchema>>;
+export type RunContext = Readonly<z.infer<typeof RunContextSchema>>;

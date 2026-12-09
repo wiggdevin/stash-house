@@ -52,6 +52,7 @@ export interface ToolContext {
   api(path: string, init?: RequestInit): Promise<Response>;
   /** The scoped canvas doc (a synced Hocuspocus peer), or null in library scope. */
   canvas: Doc | null;
+  workspaceId?:string;
   /** Wait until the sync server has every canvas write (set by mcp-main; absent in unit tests). */
   flush?: () => Promise<void>;
   /** Resolve once the canvas peer is in sync (again); every tool call waits for it (set by mcp-main). */
@@ -415,7 +416,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
     if (input.parentId && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
     // Same draw-before-load cache as the canvas UI (apps/web canvas/summary.ts cacheFromSummary). This goes to the doc,
     // not to the model: tool results still carry only /media URLs.
-    const cover = item.cover?.media ? mediaUrl(item.cover.media) : null;
+    const cover = item.cover?.media ? mediaUrl(item.cover.media,ctx.workspaceId?{workspaceId:ctx.workspaceId}:undefined,ctx.config.mode) : null;
     const cache = { title: item.title, cover, width: item.cover?.width ?? 400, height: item.cover?.height ?? 500, ...(item.colors?.length ? { colors: item.colors.slice(0, 5) } : {}) };
     // No position from the agent: the free spot inside what the person can see, clear of the open dock (slice 2G).
     const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;

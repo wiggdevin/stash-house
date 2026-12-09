@@ -31,6 +31,7 @@ type Check = { available: boolean; reason: string | null };
 
 export function runnerAvailability(runner: AgentModelEntry["runner"], cfg: AgentServerConfig = agentServerConfig(), home = homedir()): Check {
   const no = (reason: string): Check => ({ available: false, reason });
+  if(process.env.STASH_AUTH_MODE==="google"&&runner!=="claude-cli")return no("This CLI is not enabled for private run credentials.");
   if (runner === "claude-cli") return resolvesBin(cfg.claudeBin) ? { available: true, reason: null } : no("The Claude CLI is not installed.");
   if (runner === "codex-cli") {
     if (!resolvesBin(cfg.codexBin)) return no("The Codex CLI is not installed.");

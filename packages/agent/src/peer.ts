@@ -39,6 +39,7 @@ export class CanvasPeer {
     readonly doc: Y.Doc,
     readonly provider: HocuspocusProvider,
     private readonly timeoutMs: number,
+    readonly workspaceId:string,
   ) {}
 
   static async open(o: { url: string; canvasId: string; documentName:string; token:string; agentName: string; timeoutMs?: number }): Promise<CanvasPeer> {
@@ -69,7 +70,7 @@ export class CanvasPeer {
       });
     });
     provider.setAwarenessField("user", { name: o.agentName, kind: "agent" });
-    return new CanvasPeer(o.canvasId, doc, provider, timeoutMs);
+    return new CanvasPeer(o.canvasId, doc, provider, timeoutMs,identity.workspaceId);
   }
 
   /** In sync with the server (again, after a reconnect). */
@@ -99,4 +100,14 @@ export async function fetchOpenPeerGrant(api:string,canvasId:string):Promise<{do
   try{const raw:unknown=await response.json();if(!raw||typeof raw!=="object")throw new Error();grant=raw;}catch{throw new Error("canvas grant refused");}
   if(grant.documentName!==canvasDocName("personal",canvasId)||typeof grant.token!=="string"||! /^[A-Za-z0-9_-]{43}$/.test(grant.token))throw new Error("canvas grant refused");
   return {documentName:grant.documentName,token:grant.token};
+}
+
+/** Google-mode grants are returned only for the credential's own canvas. */
+export async function fetchRunPeerGrant(api:(path:string,init?:RequestInit)=>Promise<Response>,canvasId:string){
+  const response=await api(`/canvases/${encodeURIComponent(canvasId)}/sync-grant`,{method:"POST"});
+  if(!response.ok)throw new Error("canvas grant refused");
+  const grant=await response.json() as {documentName?:unknown;token?:unknown};
+  const identity=typeof grant.documentName==="string"?parseDocumentName(grant.documentName):null;
+  if(!identity||identity.canvasId!==canvasId||identity.subdocGuid!==null||typeof grant.token!=="string"||! /^[A-Za-z0-9_-]{43}$/.test(grant.token))throw new Error("canvas grant refused");
+  return {documentName:grant.documentName as string,token:grant.token};
 }

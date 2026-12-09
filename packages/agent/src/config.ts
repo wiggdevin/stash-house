@@ -2,7 +2,8 @@
  * Settings of the stash MCP server. apps/web/src/agent-server/runner.ts sets them per chat run; they hold no secrets.
  * The child process of `claude -p` gets an allowlisted environment, and this server gets only these keys plus PATH/HOME.
  */
-import { AgentContextSchema, AgentScopeSchema, type AgentContext, type AgentScope } from "@stash/schema";
+import { readFileSync,lstatSync } from "node:fs";
+import { MAKER_TOOL_INPUTS, AgentContextSchema, AgentScopeSchema, type AgentContext, type AgentScope } from "@stash/schema";
 
 export interface AgentMcpConfig {
   /** Loopback base of the web API, e.g. http://127.0.0.1:5330/api */
@@ -22,6 +23,8 @@ export interface AgentMcpConfig {
   tools?: ReadonlySet<string> | null;
   /** Tool calls the server answers in this run; later calls are refused. */
   maxCalls?: number;
+  mode?: "open"|"google";
+  credential?:string;
 }
 
 export const MCP_SETTING_KEYS = [
@@ -36,6 +39,8 @@ export const MCP_SETTING_KEYS = [
   "STASH_AGENT_MAX_REMOVE",
   "STASH_AGENT_TOOLS",
   "STASH_AGENT_MAX_CALLS",
+  "STASH_AGENT_AUTH_MODE",
+  "STASH_AGENT_CREDENTIAL_FILE",
 ] as const;
 
 type Settings = Record<string, string | undefined>;
@@ -58,7 +63,21 @@ export function readConfig(settings: Settings = process.env): AgentMcpConfig {
     const n = Number(settings[k] ?? d);
     return Number.isInteger(n) && n >= 0 ? n : d;
   };
+  const mode=settings.STASH_AGENT_AUTH_MODE??"open";
+  let credential:string|undefined;
+  if(mode==="google"){
+    if(!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/api$/.test(api)||!/^ws:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(sync)||
+      Number(new URL(api).port)>65535||Number(new URL(sync).port)>65535)throw new Error("invalid private MCP address");
+    const file=need("STASH_AGENT_CREDENTIAL_FILE");
+    try{
+      const stat=lstatSync(file);
+      if(!stat.isFile()||stat.mode%512!==0o600||stat.uid!==process.getuid?.())throw Error();
+      credential=readFileSync(file,"utf8");
+      if(!/^[A-Za-z0-9_-]{43}$/.test(credential))throw Error();
+    }catch{throw new Error("private run credential unavailable");}
+  }else if(mode!=="open"||settings.STASH_AGENT_CREDENTIAL_FILE)throw new Error("invalid MCP authority");
   return {
+    mode,credential,
     api,
     sync,
     agentName,
@@ -72,3 +91,6 @@ export function readConfig(settings: Settings = process.env): AgentMcpConfig {
     maxCalls: num("STASH_AGENT_MAX_CALLS", 60),
   };
 }
+
+const excludedGoogleTools=new Set(["estimate_generation","generate_image","remix_image","get_generation",...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references")]);
+export function googleToolAllowed(name:string):boolean {return !excludedGoogleTools.has(name);}

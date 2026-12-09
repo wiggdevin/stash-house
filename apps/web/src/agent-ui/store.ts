@@ -182,10 +182,11 @@ export async function sendChat(scope: AgentScope, message: string, context: Agen
   };
   try {
     for await (const e of streamAfterStop(key, req, ctl.signal)) {
+      if(controllers.get(key)!==ctl)return;
       if (e.type === "start" || e.type === "done") update(scope, (x) => ({ ...x, conversationId: e.conversationId }));
       updateRunning(scope, reply.id, (t) => applyEvent(t, e));
     }
-    updateRunning(scope, reply.id, (t) => finishTurn(t, ctl.signal.aborted ? "stopped" : "ended"));
+    if(controllers.get(key)===ctl)updateRunning(scope, reply.id, (t) => finishTurn(t, ctl.signal.aborted ? "stopped" : "ended"));
   } catch (err) {
     const msg = ctl.signal.aborted
       ? null
@@ -194,7 +195,7 @@ export async function sendChat(scope: AgentScope, message: string, context: Agen
           ? "The agent is not available yet."
           : err.message
         : "The agent could not be reached.";
-    updateRunning(scope, reply.id, (t) => finishTurn(t, msg === null ? "stopped" : { error: msg }));
+    if(controllers.get(key)===ctl)updateRunning(scope, reply.id, (t) => finishTurn(t, msg === null ? "stopped" : { error: msg }));
   } finally {
     if (controllers.get(key) === ctl) {
       controllers.delete(key);
@@ -203,8 +204,8 @@ export async function sendChat(scope: AgentScope, message: string, context: Agen
   }
 }
 
-/** Tests only: forget every session. */
-export function __resetAgentStores() {
+/** Actor/workspace changes invalidate every prior chat, selection and in-flight request. */
+export function resetAgentAuthority() {
   for (const c of controllers.values()) c.abort();
   controllers.clear();
   stoppedAt.clear();
@@ -213,6 +214,8 @@ export function __resetAgentStores() {
   libraryDock.set(DOCK_CLOSED);
   openItem.set(null);
 }
+
+export const __resetAgentStores=resetAgentAuthority;
 
 // ---------------------------------------------------------------------------
 // Library dock

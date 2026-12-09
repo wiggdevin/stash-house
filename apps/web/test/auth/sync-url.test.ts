@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 beforeEach(()=>{
   vi.stubEnv("STASH_AUTH_MODE","google");
+  vi.stubEnv("STASH_WEB_PORT","5540");
+  vi.stubEnv("STASH_SYNC_URL","ws://127.0.0.1:5541");
   vi.stubEnv("STASH_PUBLIC_ORIGIN","https://stash.example.test");
   vi.stubEnv("STASH_GOOGLE_CLIENT_ID","fixture");
   vi.stubEnv("STASH_GOOGLE_CLIENT_SECRET","fixture");

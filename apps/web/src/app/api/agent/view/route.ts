@@ -1,5 +1,5 @@
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
-import { requestStoreScope } from "@/lib/auth/context";
+import { requestStoreScope,requestContext,RequestScopeError } from "@/lib/auth/context";
 /**
  * POST /api/agent/view: the stash MCP server's view_items. Only a live chat run may call it (x-stash-agent-run).
  * Body { items: [{ itemId, part? }] } (1..6); answers { images: [{ itemId, part, title, width, height, mimeType, data }],
@@ -7,7 +7,8 @@ import { requestStoreScope } from "@/lib/auth/context";
  */
 import { z } from "zod";
 import { agentRunOf, AgentHttpError, errorResponse } from "@/agent-server/errors";
-import { liveRun } from "@/agent-server/state";
+import { readAuthConfig } from "@/lib/auth/config";
+import { liveRun,liveRunForContext } from "@/agent-server/state";
 import { VIEW_MAX_ITEMS, viewItems } from "@/agent-server/view";
 import { badInput, guarded, readJson, rejectForeignCaller } from "@/library/server/http";
 
@@ -23,10 +24,15 @@ async function handlePOST(req: Request) {
   try {
     const runId = agentRunOf(req);
     const run = liveRun(runId);
-    if (!run) throw new AgentHttpError(403, "only a live agent run may view items");
+    if (!run) {if(readAuthConfig().mode==="google")throw new RequestScopeError(403);throw new AgentHttpError(403, "only a live agent run may view items");}
     const parsed = BodySchema.safeParse(await readJson(req, 16 * 1024));
     if (!parsed.success) return badInput(parsed.error.issues);
-    return Response.json(await viewItems(requestStoreScope(req), run, parsed.data.items, undefined, req.signal), { headers: { "cache-control": "no-store" } });
+    const scope=requestStoreScope(req);
+    if(readAuthConfig().mode==="google"){
+      const actor=requestContext(req);
+      if(actor.credentialKind!=="run"||liveRunForContext(actor)!==run)throw new RequestScopeError(403);
+    }
+    return Response.json(await viewItems(scope, run, parsed.data.items, undefined, req.signal), { headers: { "cache-control": "no-store" } });
   } catch (e) {
     return errorResponse(e);
   }

@@ -3,7 +3,7 @@
  */
 export type RoutePolicy = "auth" | "shared" | "self" | "owner" | "own" | "operator" | "fenced-4" | "fenced-5" | "fenced-6";
 export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>> = {
-  "/api/agent/chat": {POST: "fenced-4"},
+  "/api/agent/chat": {POST: "operator"},
   "/api/agent/connect/companion": {POST: "fenced-5"},
   "/api/agent/connect/download": {GET: "fenced-5"},
   "/api/agent/connect/mcp": {POST: "fenced-5", GET: "fenced-5", DELETE: "fenced-5"},
@@ -11,7 +11,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/api/agent/conversations/[id]": {GET: "operator", DELETE: "operator"},
   "/api/agent/conversations": {GET: "operator"},
   "/api/agent/models": {GET: "operator"},
-  "/api/agent/view": {POST: "fenced-4"},
+  "/api/agent/view": {POST: "operator"},
   "/api/auth/google/callback": {GET: "auth"},
   "/api/auth/google/start": {GET: "auth"},
   "/api/auth/invitations/accept": {POST: "auth"},
@@ -78,7 +78,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/api/web-references/[setId]/[index]/save": {POST: "operator"},
   "/api/web-references/[setId]/[index]/thumb": {GET: "operator"},
   "/api/web-references/[setId]": {GET: "self"},
-  "/api/web-references/search": {POST: "fenced-4"},
+  "/api/web-references/search": {POST: "operator"},
   "/auth/accept": {GET: "auth"},
   "/auth/account": {GET: "auth"},
   "/auth/sign-in": {GET: "auth"},

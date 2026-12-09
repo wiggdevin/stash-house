@@ -11,6 +11,7 @@ import { PanelCanvas } from "@/genui";
 import { DirectionBlock } from "@/genui/lib/direction/DirectionBlock";
 import { directionProgram, directionSource, parseDirectionSource, structureLabel } from "@/genui/lib/direction/source";
 import { cardMotion, GetDirection, selectedItemIds } from "@/inspo/GetDirection";
+import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { componentQueryFor } from "@/inspo/ComponentSearch";
 
 const font = FIXTURES["font-family"];
@@ -182,4 +183,21 @@ describe("Get direction", () => {
     expect(cardMotion(true).initial).toEqual({ opacity: 0 });
     expect(JSON.stringify(cardMotion(true))).not.toContain('"y"');
   });
+});
+
+
+it("members can open direction but only agent-capable actors see ComponentSearch",async()=>{
+  const answer={direction,libraryId:"direction",version:1,source};
+  const fetchItems=vi.mocked(globalThis.fetch);
+  const post=vi.fn(async()=>Response.json(answer));
+  vi.stubGlobal("fetch",vi.fn((url:string,init?:RequestInit)=>init?.method==="POST"?post():fetchItems(url)));
+  const surface=(agent:boolean)=><AgentCapabilityProvider capabilities={{agent,generation:false,authorityKey:agent?"operator":"member"}}><GetDirection itemIds={[img.id,img2.id,font.id]}/></AgentCapabilityProvider>;
+  const mounted=render(surface(false));
+  fireEvent.click(screen.getByTestId("inspo-get-direction"));
+  expect(await screen.findByTestId("inspo-direction-card")).not.toBeNull();
+  expect(await screen.findAllByTestId("direction-swatch")).toHaveLength(3);
+  expect(screen.queryByTestId("inspo-components")).toBeNull();
+  mounted.rerender(surface(true));
+  expect(await screen.findByTestId("inspo-components")).not.toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
 });

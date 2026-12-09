@@ -15,7 +15,7 @@ import { ensurePersonalOwnerRow, PERSONAL_WORKSPACE_ID } from "../../packages/da
 import { IDENTITY_SCHEMA } from "../../packages/data/src/auth-schema.ts";
 import { IDENTITY_TABLES, STORE_PHASE_VERSION, MEDIA_SCHEMA, TABLES_PHASE_VERSION, TENANT_TABLES, WORKSPACE_SCHEMA } from "../../packages/data/src/workspace-schema.ts";
 
-import { CANVAS_PHASE_VERSION,CANVAS_UPDATE_SCHEMA,SYNC_GRANT_SCHEMA } from "../../packages/data/src/canvas-schema.ts";
+import { CANVAS_PHASE_VERSION,CANVAS_UPDATE_SCHEMA,SYNC_GRANT_SCHEMA,requireRunAuthorityShape } from "../../packages/data/src/canvas-schema.ts";
 import { canvasMigrationState } from "../../packages/doc/src/migration.ts";
 
 const tables = Object.keys(TENANT_TABLES);
@@ -615,13 +615,13 @@ function legacyDocuments(db) {
   return [...groups.values()];
 }
 function stashManifest(db) {
-  return Object.fromEntries(names(db).filter(t=>!["canvases","canvas_subdocs","sync_grants","schema_migrations"].includes(t)).map(t=>[
+  return Object.fromEntries(names(db).filter(t=>!["canvases","canvas_subdocs","sync_grants","agent_runs","schema_migrations"].includes(t)).map(t=>[
     t,{rows:rows(db,t,columns(db,t)),keys:t==="makes"?null:db.prepare(`PRAGMA foreign_key_list(${q(t)})`).all()},
   ]));
 }
 function schemaManifest(db) {
   return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name")
-    .all().filter(row=>!(row.type==="table"&&row.name==="makes")&&!row.name.startsWith("sync_grants"));
+    .all().filter(row=>!(row.type==="table"&&row.name==="makes")&&!row.name.startsWith("sync_grants")&&!row.name.startsWith("agent_runs"));
 }
 function rebuildMakesFk(db) {
   const sql=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='makes'").get().sql;
@@ -638,6 +638,7 @@ function rebuildMakesFk(db) {
   finally{db.exec("PRAGMA foreign_keys=ON");}
 }
 function verifyCanvasPair(oldStash,oldCanvas,newStash,newCanvas) {
+  requireRunAuthorityShape(newStash);
   for(const db of [oldStash,oldCanvas,newStash,newCanvas])integrity(db);
   const documents=legacyDocuments(oldCanvas);
   const before=canvasRows(oldCanvas),after=canvasRows(newCanvas);
@@ -709,7 +710,7 @@ function canvasRecovery(root,file,record,args,out){
     if(args.apply&&record.state==="complete"){
       const stash=openFrozenCanvas(paths["stash.db"]);
       let migrated;
-      try{migrated=stash.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION);}
+      try{requireRunAuthorityShape(stash);migrated=stash.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION);}
       finally{stash.close();}
       if(migrated){
         const body={phase:"canvas",status:"already-applied",message:"already migrated",input:record.input,output:record.output,backups,registry:record.registry};
@@ -748,6 +749,8 @@ function finishCanvasRecovery(root,file,record,args,out,stage,backups,current){
       const staged=join(stage,name);
       if(!lstatSync(staged).isFile()||realpathSync(staged)!==staged||fileHash(staged)!==record.output[name])throw new Error("canvas staged file changed; retaining originals");
     }
+    const candidate=openFrozenCanvas(pending.includes("stash.db")?join(stage,"stash.db"):join(root,"stash.db"));
+    try{requireRunAuthorityShape(candidate);}finally{candidate.close();}
     // Marker is already in the staged stash.db and only becomes visible at the last rename.
     for(const name of ["canvas.db","stash.db"]){
       if(!pending.includes(name))continue;

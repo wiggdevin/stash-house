@@ -16,7 +16,10 @@ import {
   type GenProvider,
 } from "@stash/schema";
 import { z } from "zod";
-import type { Store } from "./store";
+import { runInTransaction, type IdentityStore, type Store } from "./store";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { randomAuthToken, SESSION_IDLE_MS, isBoundOperator } from "./auth";
+import type { StoreScope } from "@stash/schema";
 
 type Row = Record<string, unknown>;
 
@@ -226,4 +229,64 @@ export class AgentStore {
     ) as { n: number };
     return Number(r.n);
   }
+}
+
+export type RunActor = StoreScope & {
+  runId: string;
+  sessionId: string | null;
+  canvasId: string | null;
+  tools: readonly string[];
+  deadlineAt: number;
+};
+const tokenShape = /^[A-Za-z0-9_-]{43}$/;
+const runShape = /^r_[a-f0-9]{32}$/;
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+
+/** This never touches the session idle clock. An expired or revoked row is not live. */
+export function liveAgentRun(store: IdentityStore, runId: string, now = Date.now()): RunActor | null {
+  try {
+    const row = store.db.prepare(`SELECT r.id runId,r.workspace_id workspaceId,r.user_id userId,r.session_id sessionId,
+      r.canvas_id canvasId,r.tools,r.deadline_at deadlineAt FROM agent_runs r
+      JOIN sessions s ON s.id=r.session_id AND s.user_id=r.user_id
+      WHERE r.id=? AND r.ended_at IS NULL AND r.deadline_at>? AND r.workspace_id='personal'
+        AND s.revoked_at IS NULL AND s.expires_at>? AND s.last_seen_at>?
+        AND (r.canvas_id IS NULL OR EXISTS(SELECT 1 FROM canvases c WHERE c.workspace_id=r.workspace_id AND c.id=r.canvas_id AND c.deleted_at IS NULL))`)
+      .get(runId,now,now,now-SESSION_IDLE_MS) as (Omit<RunActor,"tools"> & {tools:string}) | undefined;
+    if (!row || !isBoundOperator(store,row.userId)) return null;
+    const tools:unknown = JSON.parse(row.tools);
+    if (!Array.isArray(tools) || !tools.every(t=>typeof t==="string")) return null;
+    return {...row,tools};
+  } catch { return null; }
+}
+
+export function startAgentRun(store: IdentityStore, actor: Omit<RunActor,"deadlineAt">, maxMs: number, now=Date.now()) {
+  return runInTransaction(store.db,()=>{
+    const token=randomAuthToken();
+    const session = actor.sessionId && store.db.prepare("SELECT expires_at FROM sessions WHERE id=? AND user_id=?").get(actor.sessionId,actor.userId);
+    const deadlineAt=actor.sessionId ? Math.min(now+Math.min(maxMs,300_000),Number(session && session.expires_at)) : now+maxMs;
+    store.db.prepare(`INSERT INTO agent_runs(id,workspace_id,user_id,session_id,scope_kind,canvas_id,credential_hash,tools,created_at,deadline_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).run(actor.runId,actor.workspaceId,actor.userId,actor.sessionId,actor.canvasId===null?"library":"canvas",
+      actor.canvasId,digest(token),JSON.stringify(actor.tools),now,deadlineAt);
+    if (actor.sessionId && !liveAgentRun(store,actor.runId,now)) throw new Error("run authority refused");
+    return {token,deadlineAt};
+  });
+}
+export function verifyAgentRun(store: IdentityStore, runId: string, token: string, now=Date.now()): RunActor | null {
+  try {
+    if (!runShape.test(runId) || !tokenShape.test(token)) return null;
+    const row=store.db.prepare("SELECT credential_hash FROM agent_runs WHERE id=?").get(runId);
+    if (typeof row?.credential_hash!=="string" || !/^[a-f0-9]{64}$/.test(row.credential_hash) ||
+      !timingSafeEqual(Buffer.from(row.credential_hash,"hex"),Buffer.from(digest(token),"hex"))) return null;
+    return liveAgentRun(store,runId,now);
+  } catch { return null; }
+}
+export function endAgentRun(store: IdentityStore, runId: string, now=Date.now()) {
+  store.db.prepare("UPDATE agent_runs SET ended_at=?,web_searches=0 WHERE id=? AND ended_at IS NULL").run(now,runId);
+}
+export function endAbandonedAgentRuns(store: IdentityStore, now=Date.now()) {
+  store.db.prepare("UPDATE agent_runs SET ended_at=?,web_searches=0 WHERE ended_at IS NULL").run(now);
+}
+export function takeAgentRunSearch(store: IdentityStore, runId: string, max: number, now=Date.now()): boolean {
+  return runInTransaction(store.db,()=>!!liveAgentRun(store,runId,now) &&
+    store.db.prepare("UPDATE agent_runs SET web_searches=web_searches+1 WHERE id=? AND ended_at IS NULL AND web_searches<?").run(runId,max).changes===1);
 }

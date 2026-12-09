@@ -23,6 +23,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { DIRECTION_REFS_MAX } from "@stash/schema";
 import { Loader2, X } from "lucide-react";
 import { useRef, useState, type CSSProperties } from "react";
+import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { CLOSE, REDUCED, RISE } from "@/agent-ui/dock/motion";
 import { fadeMaskY, useEdgeFadeY } from "@/canvas/useEdgeFade";
 import { DirectionBlock, preloadDirectionRenderer } from "@/genui/lib/direction/DirectionBlock";
@@ -52,6 +53,7 @@ export function cardMotion(reduced: boolean) {
 }
 
 export function GetDirection({ itemIds, leftInset = 0 }: { itemIds: readonly string[]; /** Open tray width (px): the card sits 16px right of it on wide screens. */ leftInset?: number }) {
+  const capabilities=useAgentCapabilities();
   const reduced = useReducedMotion() ?? false;
   const [open, setOpen] = useState<DirectionAnswer | null>(null);
   const [busy, setBusy] = useState(false);
@@ -128,9 +130,9 @@ export function GetDirection({ itemIds, leftInset = 0 }: { itemIds: readonly str
               <div className="[&_header]:pr-8 max-sm:[&_header]:pr-12">
                 <DirectionBlock source={open.source} />
               </div>
-              <div className="mt-4">
+              {capabilities.agent ? <div className="mt-4">
                 <ComponentSearch initialQuery={componentQueryFor(open.direction.structure)} />
-              </div>
+              </div> : null}
             </div>
           </motion.aside>
         ) : null}

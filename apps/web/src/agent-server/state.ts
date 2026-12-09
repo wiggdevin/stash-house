@@ -1,4 +1,4 @@
-import type { StoreScope } from "@stash/schema";
+import type { RunContext,StoreScope } from "@stash/schema";
 /**
  * Process-wide agent-layer state (owner: Agent-A). Next can load a route module more than once (one instance per
  * route bundle), so everything that must be shared lives on globalThis: live chat runs, busy scopes, running jobs and
@@ -36,6 +36,8 @@ export interface LiveRun {
   tools?: ReadonlySet<string>;
   /** Set when the runner has accepted the end of the run: the bearer stops working before process cleanup. */
   closed?: boolean;
+  /** Terminate every process group belonging to this run during web shutdown. */
+  shutdown?: () => void;
   /** Push an event into the run's stream (estimate / generation from the generate routes). */
   push(event: ChatEvent): void;
 }
@@ -47,6 +49,7 @@ interface AgentGlobals {
   /** Generations past the cap check but not yet in `jobs` (they await the estimate first). */
   starting: number;
   recovered: boolean;
+  shuttingDown?: boolean;
 }
 
 const KEY = Symbol.for("stash.agent-layer");
@@ -72,4 +75,20 @@ export function agentStore(storeScope: StoreScope): AgentStore {
 export async function settleJobs(): Promise<void> {
   const g = agentGlobals();
   while (g.jobs.size) await Promise.allSettled([...g.jobs.values()]);
+}
+
+export function liveRunForContext(actor:RunContext):LiveRun|undefined {
+  const run=liveRun(actor.runId);
+  return run&&run.storeScope.userId===actor.userId&&run.storeScope.workspaceId===actor.workspaceId&&
+    run.scope===(actor.canvasId===null?"library":"canvas:"+actor.canvasId)&&
+    run.tools&&run.tools.size===actor.tools.length&&actor.tools.every(t=>run.tools!.has(t))?run:undefined;
+}
+
+/** Called synchronously before the web server drains connections and again on process exit. */
+export function stopAgentRunsForExit():void {
+  const g=agentGlobals();
+  g.shuttingDown=true;
+  for(const run of [...g.runs.values()]){
+    try{run.shutdown?.();}catch{/* Continue stopping the other runs. Startup revocation handles a failed DB write. */}
+  }
 }

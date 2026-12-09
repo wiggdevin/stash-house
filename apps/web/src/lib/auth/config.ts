@@ -4,6 +4,8 @@ export type GoogleAuthConfig = {
   clientId: string;
   clientSecret: string;
   ownerEmail: string;
+  webPort: string;
+  syncUrl: string;
   issuer: string;
   authorizeUrl: string;
   tokenUrl: string;
@@ -36,6 +38,11 @@ export function readAuthConfig(): AuthConfig {
     return { mode };
   }
   if (mode !== "google") throw new Error("STASH_AUTH_MODE must be google or open");
+  const webPort = required("STASH_WEB_PORT");
+  if (!/^[1-9][0-9]{0,4}$/.test(webPort) || Number(webPort)>65535) throw new Error("STASH_WEB_PORT must be a canonical port");
+  const privateSync = required("STASH_SYNC_URL");
+  const port = /^ws:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(privateSync)?.[1];
+  if (!port || Number(port)>65535) throw new Error("STASH_SYNC_URL must be an explicit loopback WebSocket address");
   const syncUrl = required("NEXT_PUBLIC_STASH_SYNC_URL");
   let sync: URL;
   try { sync = new URL(syncUrl); }
@@ -51,7 +58,7 @@ export function readAuthConfig(): AuthConfig {
   const ownerEmail = required("STASH_OWNER_EMAIL").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+$/.test(ownerEmail)) throw new Error("STASH_OWNER_EMAIL must be an email");
   return {
-    mode, origin: origin.origin, ownerEmail,
+    mode, origin: origin.origin, ownerEmail, webPort, syncUrl: privateSync,
     clientId: required("STASH_GOOGLE_CLIENT_ID"), clientSecret: required("STASH_GOOGLE_CLIENT_SECRET"),
     issuer,
     authorizeUrl: configuredUrl("STASH_GOOGLE_AUTHORIZE_URL", "https://accounts.google.com/o/oauth2/v2/auth").href,

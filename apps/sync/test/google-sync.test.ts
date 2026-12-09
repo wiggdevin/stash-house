@@ -6,7 +6,7 @@ import { HocuspocusProvider,HocuspocusProviderWebsocket } from "@hocuspocus/prov
 import WebSocket from "ws";
 import { createDecoder,readVarString,readVarUint } from "lib0/decoding";
 import * as Y from "yjs";
-import { openIdentityStore,mintSyncGrant,Store,checkSyncGrant } from "@stash/data";
+import { openIdentityStore,mintSyncGrant,Store,checkSyncGrant,signInGoogle,readAuthSession,startAgentRun,endAgentRun,endAbandonedAgentRuns } from "@stash/data";
 import { canvasDocName,createCanvasDoc,ops } from "@stash/doc";
 import { loadDocState } from "../src/store";
 import { startTestSync } from "./fixture";
@@ -330,4 +330,37 @@ it("after a stored job succeeds, both member and owner browser peers pass ordina
   expect(a.provider.isSynced&&b.provider.isSynced).toBe(true);
   expect(itemNode(f,first)?.itemId).toBe(pending.job.itemId);
   expect(itemNode(f,second)?.itemId).toBe(pending.job.itemId);
+});
+
+it.each(["end","restart","session","member","canvas"] as const)("closes a real run peer on %s and never re-admits it",async(reason)=>{
+  const identity=openIdentityStore(":memory:"),db=identity.db;
+  cleanups.push(()=>db.close());
+  const token=signInGoogle(identity,"fixture","fixture@example.test","fixture@example.test",null)!;
+  const session=readAuthSession(identity,token)!;
+  const scope={workspaceId:"personal",userId:session.userId};
+  const store=new Store(scope,db);
+  store.registerCanvas("one","One");store.registerCanvas("two","Two");
+  const runId="r_"+"a".repeat(32);
+  startAgentRun(identity,{...scope,runId,sessionId:session.id,canvasId:"one",tools:["get_canvas"]},300000);
+  const actor={...scope,runId,sessionId:session.id,canvasId:"one",purpose:"run" as const,jobId:null};
+  expect(mintSyncGrant(identity,{...actor,canvasId:"two"},"google")).toBeNull();
+  const grant=mintSyncGrant(identity,actor,"google")!;
+  const dir=mkdtempSync(join(dirname(process.env.STASH_CANVAS_DB!),"run-sync-"));
+  const server=await startTestSync({identity,mode:"google",canonicalOrigin:origin,dbPath:join(dir,"canvas.db")});
+  cleanups.push(()=>server.stop());
+  const docName=name("personal","one"),doc=createCanvasDoc();
+  const provider=new HocuspocusProvider({url:`ws://127.0.0.1:${server.port}`,name:docName,token:grant.token,document:doc});
+  cleanups.push(()=>{provider.destroy();doc.destroy();});
+  await until(()=>provider.isSynced);
+  switch(reason){
+    case "end":endAgentRun(identity,runId);break;
+    case "restart":endAbandonedAgentRuns(identity);break;
+    case "session":db.prepare("UPDATE sessions SET revoked_at=? WHERE id=?").run(Date.now(),session.id);break;
+    case "member":db.prepare("UPDATE workspace_members SET status='left' WHERE user_id=?").run(scope.userId);break;
+    case "canvas":db.prepare("UPDATE canvases SET deleted_at='fixture' WHERE id='one'").run();break;
+  }
+  await until(()=>!server.hocuspocus.documents.get(docName)?.getConnectionsCount(),5000);
+  expect(checkSyncGrant(identity,grant.token,"google")).toBeNull();
+  expect(mintSyncGrant(identity,actor,"google")).toBeNull();
+  expect(db.prepare("SELECT ended_at IS NOT NULL ended FROM agent_runs WHERE id=?").get(runId)?.ended).toBe(1);
 });

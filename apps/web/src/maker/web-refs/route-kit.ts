@@ -1,5 +1,6 @@
 /** Shared bits of the /api/web-references routes. */
 import { MAKER_RUN_CAPS, WEB_REF_MAX, WEB_REF_SET_ID } from "@stash/schema";
+import {getIdentityStore,takeAgentRunSearch} from "@stash/data";
 import { AgentHttpError, errorResponse } from "@/agent-server/errors";
 import { WebRefError } from "./service";
 
@@ -19,6 +20,10 @@ export function webRefError(e: unknown): Response {
 const COUNTS = Symbol.for("stash.web-refs.run-searches");
 /** Searches per live run, counted on the server as well as in the MCP server (a second gate). */
 export function takeRunSearch(runId: string): void {
+  if(process.env.STASH_AUTH_MODE==="google"){
+    if(!takeAgentRunSearch(getIdentityStore(),runId,MAKER_RUN_CAPS.webSearches))throw new AgentHttpError(429,"run search budget exhausted");
+    return;
+  }
   const g = globalThis as { [COUNTS]?: Map<string, number> };
   const counts = (g[COUNTS] ??= new Map());
   const used = counts.get(runId) ?? 0;

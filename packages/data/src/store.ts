@@ -20,7 +20,7 @@ import {
 import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./config";
 import { IDENTITY_SCHEMA } from "./auth-schema";
 import { getLibrary } from "./library";
-import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, withMakeCanvasForeignKey } from "./canvas-schema";
+import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireRunAuthorityShape, withMakeCanvasForeignKey } from "./canvas-schema";
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 
 const TX_DEPTH = new WeakMap<DatabaseSync, number>();
@@ -84,7 +84,12 @@ export function openIdentityStore(path: string): IdentityStore {
       const reader = new DatabaseSync(path,{readOnly:true});
       try {
         fresh = !reader.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get();
-        if (!fresh) layoutDigest=requireMarkers(reader);
+        if (!fresh) {
+          layoutDigest=requireMarkers(reader);
+          if (!reader.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION))
+            throw new Error("unmigrated stash.db; apply canvas migration phase");
+          requireRunAuthorityShape(reader);
+        }
       } finally { reader.close(); }
     }
     let freshCanvasPath:string|undefined;
@@ -118,6 +123,7 @@ export function openIdentityStore(path: string): IdentityStore {
     });
     if(fresh&&!memory)chmodSync(path,0o600);
     requireMarkers(db);
+    requireRunAuthorityShape(db);
     for (const [table,actor] of Object.entries(TENANT_TABLES)) {
       const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
       if (!["workspace_id",actor].every(name=>columns.some(c=>c.name===name && c.notnull===1))) {

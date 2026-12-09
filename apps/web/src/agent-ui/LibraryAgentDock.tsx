@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHotkey } from "@/library/hotkeys";
 import { placeItemOrThrow } from "@/library/PlaceOnCanvas";
 import { useSelection } from "@/library/stores";
+import {useAgentCapabilities} from "./capabilities";
 import { DockShell } from "./dock/DockShell";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import { clearPinnedContext, closeLibraryDock, libraryDock, openLibraryDock, useLibraryDock, useOpenItem } from "./store";
@@ -24,7 +25,8 @@ import { clearPinnedContext, closeLibraryDock, libraryDock, openLibraryDock, use
 const SCOPE = { type: "library" } as const;
 const SUGGESTIONS = ["Sort recent saves", "Find fonts that pair with my saved type", "What palettes do I have for a warm brand?", "Show me motion references for a product launch"];
 
-export function LibraryAgentDock() {
+export function LibraryAgentDock(){return useAgentCapabilities().agent?<EnabledLibraryAgentDock/>:null;}
+function EnabledLibraryAgentDock() {
   const dock = useLibraryDock();
   const selection = useSelection();
   const item = useOpenItem();

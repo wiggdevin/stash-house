@@ -1,6 +1,8 @@
 import { headers } from "next/headers";
 import { forbidden, unauthorized } from "next/navigation";
-import { requestStoreScope, RequestScopeError } from "./context";
+import { requestStoreScope,operatorAllowed, RequestScopeError } from "./context";
+import {readAuthConfig} from "./config";
+import type {AgentCapabilities} from "@/agent-ui/capabilities";
 import { enforcePolicy } from "./route-boundary";
 import type { RoutePolicy } from "./route-policy";
 import type { RoleScope } from "./context";
@@ -18,4 +20,10 @@ export async function pageStoreScope(policy: RoutePolicy = "shared"): Promise<Ro
     }
     throw e;
   }
+}
+
+export async function pageAgentCapabilities(scope?:RoleScope):Promise<AgentCapabilities>{
+  if(readAuthConfig().mode==="open")return {agent:true,generation:true,authorityKey:null};
+  const actor=scope??await pageStoreScope();
+  return {agent:operatorAllowed(actor),generation:false,authorityKey:JSON.stringify([actor.workspaceId,actor.userId])};
 }

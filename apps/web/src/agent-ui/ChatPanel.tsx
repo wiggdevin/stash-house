@@ -40,6 +40,7 @@ import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { MatrixMark } from "./dock/MatrixMark";
 import { loadConversation, setModel, useChatSession } from "./store";
 import { ChargeNotice } from "./ChargeNotice";
+import {useAgentCapabilities} from "./capabilities";
 import { useGeneration } from "./useGeneration";
 import { ToolResultCards } from "./thread/actions";
 import { GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, TOOL_LABELS, toolSummaryText, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart } from "./thread";
@@ -624,7 +625,14 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
  * this session runs on its own estimate; a card from history, or one whose re-price failed, prices again on the first
  * click and runs on the second.
  */
-function EstimateCard({ estimate, request, live = false }: { estimate: GenEstimate; request?: GenEstimateRequest; live?: boolean }) {
+function EstimateCard(props:{estimate:GenEstimate;request?:GenEstimateRequest;live?:boolean}){
+  const {generation}=useAgentCapabilities();
+  if(!generation)return <div data-testid="agent-estimate-card" className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
+    Estimate · {props.estimate.credits} credits · Image generation is unavailable in this mode.
+  </div>;
+  return <ActiveEstimateCard {...props}/>;
+}
+function ActiveEstimateCard({ estimate, request, live = false }: { estimate: GenEstimate; request?: GenEstimateRequest; live?: boolean }) {
   const gen = useGeneration();
   const options = useGenOptions();
   const { flow } = gen;

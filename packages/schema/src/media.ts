@@ -17,12 +17,15 @@ export function encodeMediaPath(path: string): string {
  *   /media/store/<path>    from the stash-studio store folder
  * Remote refs return their own URL.
  */
-export function mediaUrl(ref: MediaRef, scope?: Pick<StoreScope,"workspaceId">): string {
+export function mediaUrl(ref: MediaRef, scope?: Pick<StoreScope,"workspaceId">, mode?: "open"|"google"): string {
+  const scoped=(path:string)=>mode!==undefined
+    ? mode==="google"&&scope&&/^[A-Za-z0-9_-]{1,128}$/.test(scope.workspaceId)?"/w/"+scope.workspaceId+path:path
+    : appPath(path,scope&&process.env.STASH_AUTH_MODE==="google"?scope:undefined);
   switch (ref.root) {
     case "library":
-      return appPath(`/media/library/${encodeMediaPath(ref.path)}`,scope && process.env.STASH_AUTH_MODE === "google" ? scope : undefined);
+      return scoped(`/media/library/${encodeMediaPath(ref.path)}`);
     case "store":
-      return appPath(`/media/store/${encodeMediaPath(ref.path)}`,scope && process.env.STASH_AUTH_MODE === "google" ? scope : undefined);
+      return scoped(`/media/store/${encodeMediaPath(ref.path)}`);
     case "remote":
       return ref.url;
   }

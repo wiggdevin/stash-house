@@ -15,7 +15,7 @@ import { getStore as scopedStore } from "@stash/data";
 import { frameChildren, listFrames, listItemNodes } from "@stash/doc";
 import type { AgentInspiration, ChatRequest, ItemSummary } from "@stash/schema";
 import { findBoard, findSummary, listItems } from "@/library/server/catalog";
-import { withCanvasPeer, openCanvasPeerGrant } from "./canvas-peer";
+import { withCanvasPeer, openCanvasPeerGrant, runCanvasPeerGrant } from "./canvas-peer";
 import { realItems, realSourceSet } from "./placeholders";
 
 export const DIGEST_MAX_ROWS = 40;
@@ -33,9 +33,9 @@ export interface CanvasEntry {
 export type CanvasReader = (canvasId: string) => Promise<CanvasEntry[]>;
 
 export const readCanvasEntries =
-  (timeoutMs: number): CanvasReader =>
+  (timeoutMs: number, runId?:string): CanvasReader =>
   async (canvasId) => {
-    const grant=openCanvasPeerGrant(canvasId);
+    const grant=runId?runCanvasPeerGrant(runId,canvasId):openCanvasPeerGrant(canvasId);
     return withCanvasPeer(
       grant.documentName,
       (doc) => [

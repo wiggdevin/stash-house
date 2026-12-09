@@ -9,7 +9,7 @@
 import { getStore, MakeStore } from "@stash/data";
 import { getFrame, listFrames } from "@stash/doc";
 import type { ChatMessage, StoreScope } from "@stash/schema";
-import { withCanvasPeer, openCanvasPeerGrant } from "./canvas-peer";
+import { withCanvasPeer, openCanvasPeerGrant, runCanvasPeerGrant } from "./canvas-peer";
 
 export interface LastBuilt {
   frameId: string;
@@ -46,6 +46,7 @@ export async function readLastBuilt(
   messages: readonly ChatMessage[],
   selectedNodeIds: readonly string[],
   timeoutMs: number,
+  runId?:string,
 ): Promise<LastBuilt | null> {
   const makeId = lastMakeIdOf(messages);
   if (!makeId) return null;
@@ -53,7 +54,7 @@ export async function readLastBuilt(
     const make = new MakeStore(getStore(storeScope)).get(makeId);
     if (!make || make.canvasId !== canvasId || !make.frameId) return null;
     const frameId = make.frameId;
-    const grant = openCanvasPeerGrant(canvasId);
+    const grant=runId?runCanvasPeerGrant(runId,canvasId):openCanvasPeerGrant(canvasId);
     return await withCanvasPeer(
       grant.documentName,
       (doc) => {

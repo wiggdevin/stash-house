@@ -144,7 +144,7 @@ beforeEach(() => {
   const dir = mkdtempSync(join(root, "auth-"));
   for (const [key, value] of Object.entries({
     STASH_DB: join(dir, "stash.db"), STASH_CANVAS_DB: join(dir, "canvas.db"), STASH_STORE_MEDIA: join(dir, "store"),
-    STASH_AUTH_MODE: "google", STASH_PUBLIC_ORIGIN: origin, STASH_GOOGLE_CLIENT_ID: client,
+    STASH_WEB_PORT:"5540", STASH_SYNC_URL:"ws://127.0.0.1:5541", STASH_AUTH_MODE: "google", STASH_PUBLIC_ORIGIN: origin, STASH_GOOGLE_CLIENT_ID: client,
     STASH_GOOGLE_CLIENT_SECRET: "fixture-only", STASH_OWNER_EMAIL: email, STASH_GOOGLE_ISSUER: issuer,
     STASH_GOOGLE_AUTHORIZE_URL: issuer + "/authorize", STASH_GOOGLE_TOKEN_URL: issuer + "/token", STASH_GOOGLE_JWKS_URL: issuer + "/jwks",
   })) vi.stubEnv(key, value);

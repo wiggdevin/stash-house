@@ -30,7 +30,7 @@ beforeEach(() => {
   writeFileSync(join(dir,"library","library.json"),JSON.stringify({version:1,generated:"2026-12-08",boards:[],items:[]}));
   for (const [key,value] of Object.entries({
     STASH_DATA_HOME: join(dir,"library"), STASH_DB: join(dir,"stash.db"), STASH_CANVAS_DB: join(dir,"canvas.db"), STASH_STORE_MEDIA: join(dir,"store"),
-    STASH_AUTH_MODE: "google", STASH_PUBLIC_ORIGIN: origin, STASH_OWNER_EMAIL: ownerEmail,
+    STASH_WEB_PORT:"5540", STASH_SYNC_URL:"ws://127.0.0.1:5541", STASH_AUTH_MODE: "google", STASH_PUBLIC_ORIGIN: origin, STASH_OWNER_EMAIL: ownerEmail,
     STASH_GOOGLE_CLIENT_ID: "fixture", STASH_GOOGLE_CLIENT_SECRET: "fixture-only",
   })) vi.stubEnv(key,value);
   const store = getIdentityStore();

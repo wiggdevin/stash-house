@@ -1,4 +1,4 @@
-import { requestStoreScope } from "@/lib/auth/context";
+import { requestStoreScope,requestContext,RequestScopeError } from "@/lib/auth/context";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 /**
  * POST /api/web-references/search: the stash MCP server's search_web_references. Only a live chat run may call it
@@ -8,7 +8,8 @@ import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
  */
 import { WEB_REFERENCE_TOOL_INPUTS } from "@stash/schema";
 import { agentRunOf, AgentHttpError } from "@/agent-server/errors";
-import { liveRun } from "@/agent-server/state";
+import { readAuthConfig } from "@/lib/auth/config";
+import { liveRun,liveRunForContext } from "@/agent-server/state";
 import { searchWebReferences } from "@/maker/web-refs/service";
 import { takeRunSearch, webRefError } from "@/maker/web-refs/route-kit";
 import { badInput, guarded, readJson, rejectForeignCaller } from "@/library/server/http";
@@ -20,11 +21,22 @@ async function handlePOST(req: Request) {
   if (foreign) return foreign;
   try {
     const runId = agentRunOf(req);
-    if (!runId || !liveRun(runId)) throw new AgentHttpError(403, "only a live agent run may search web references");
+    if (!runId || !liveRun(runId)) {if(readAuthConfig().mode==="google")throw new RequestScopeError(403);throw new AgentHttpError(403, "only a live agent run may search web references");}
     const parsed = WEB_REFERENCE_TOOL_INPUTS.search_web_references.safeParse(await readJson(req, 4 * 1024));
     if (!parsed.success) return badInput(parsed.error.issues);
+    const scope=requestStoreScope(req);
+    if(readAuthConfig().mode==="google"){
+      const actor=requestContext(req);
+      if(actor.credentialKind!=="run"||!liveRunForContext(actor))throw new RequestScopeError(403);
+    }
     takeRunSearch(runId);
-    const set = await searchWebReferences(parsed.data,requestStoreScope(req));
+    // The set writer calls its clock immediately before the synchronous persistence step. Recheck then too.
+    const deps=readAuthConfig().mode==="google"?{now:()=>{
+      const actor=requestContext(req);
+      if(actor.credentialKind!=="run"||!liveRunForContext(actor))throw new RequestScopeError(403);
+      return new Date();
+    }}:undefined;
+    const set = await searchWebReferences(parsed.data,scope,deps);
     return Response.json(set, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     return webRefError(e);

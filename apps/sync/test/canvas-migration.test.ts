@@ -258,3 +258,16 @@ it("reports exact manual restore paths when interrupted recovery cannot roll for
   expect(result.stderr).toContain(".stash-canvas-migration.json");
   expect(f.hashes()).toEqual(changed);
 });
+it("completed re-apply checks authority shape, not business-data hashes",()=>{
+  const f=fixture("run-shape");
+  expect(f.run("--apply","first").status).toBe(0);
+  const db=new DatabaseSync(join(f.data,"stash.db"));
+  db.exec("UPDATE canvases SET title='Fixture edit'");
+  db.close();
+  expect(f.run("--apply","after-edit").status).toBe(0);
+  const old=new DatabaseSync(join(f.data,"stash.db"));
+  old.exec("DROP TRIGGER agent_runs_end");old.close();
+  const result=f.run("--apply","old-shape");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr.includes("rebuild from frozen input")).toBe(true);
+},15000);

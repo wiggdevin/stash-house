@@ -1,12 +1,19 @@
 import { StoreAccessError } from "@stash/data";
 import { readAuthConfig } from "./config";
-import { operatorAllowed, requestStoreScope } from "./context";
+import { operatorAllowed, requestContext } from "./context";
+import { runOnlyPath, runOperation } from "./run-context";
 import { RequestScopeError } from "./errors";
 import { policyForMethod, routePolicies, type RoutePolicy } from "./route-policy";
 
-export function enforcePolicy(req: Request, policy: RoutePolicy | undefined) {
+export function enforcePolicy(req: Request, policy: RoutePolicy | undefined, path?:string, method?:string) {
   if (readAuthConfig().mode === "open") return;
-  const scope = requestStoreScope(req);
+  const scope = requestContext(req);
+  if(scope.credentialKind==="run"){
+    const op=runOperation(req);
+    if(!op || op.route!==path || op.method!==method)throw new RequestScopeError(403);
+  } else if(scope.credentialKind==="session"){
+    if(runOnlyPath(path??new URL(req.url).pathname))throw new RequestScopeError(403);
+  } else throw new RequestScopeError(403);
   if (!policy || policy.startsWith("fenced")) throw new RequestScopeError(403);
   if (policy === "owner" && scope.role !== "owner") throw new RequestScopeError(403);
   if (policy === "operator" && !operatorAllowed(scope)) throw new RequestScopeError(403);
@@ -23,7 +30,7 @@ function finish(response: Response): Response {
 export function scopedRoute<A extends unknown[]>(path: string, method: string, handler: (req: Request, ...args: A) => Response | Promise<Response>) {
   return async (req: Request, ...args: A): Promise<Response> => {
     try {
-      enforcePolicy(req, policyForMethod(path, method));
+      enforcePolicy(req, policyForMethod(path, method),path,method);
       return finish(await handler(req, ...args));
     } catch (e) { return finish(responseForError(e)); }
   };
@@ -31,7 +38,7 @@ export function scopedRoute<A extends unknown[]>(path: string, method: string, h
 export function scopedSyncRoute<A extends unknown[]>(path: string, method: string, handler: (req: Request, ...args: A) => Response) {
   return (req: Request, ...args: A): Response => {
     try {
-      enforcePolicy(req, policyForMethod(path, method));
+      enforcePolicy(req, policyForMethod(path, method),path,method);
       return finish(handler(req, ...args));
     } catch (e) { return finish(responseForError(e)); }
   };
