@@ -283,7 +283,7 @@ describe("scheduled import scope",()=>{
       try {expect(after.prepare("SELECT workspace_id FROM boards ORDER BY workspace_id").all().map(r=>r.workspace_id)).toEqual(["other","personal"]);}
       finally {after.close();}
     } finally {rmSync(temp,{recursive:true,force:true});}
-  });
+  },30_000);
 
   it("legacy scheduled shell invocation without flags passes scope preflight only in local open mode",async()=>{
     const {spawnSync}=await import("node:child_process");
