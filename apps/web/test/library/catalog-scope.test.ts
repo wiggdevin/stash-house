@@ -1,17 +1,12 @@
-import { DatabaseSync } from "node:sqlite";
 import { describe, it, expect } from "vitest";
-import { Store, MakeStore, setFavorite, createPill } from "@stash/data";
+import { openIdentityStore,Store, MakeStore, setFavorite, createPill } from "@stash/data";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { facets, listItems, allBoards, boardsForItem, findItem, findSummary, findBoard, findSave, childBoards, madeBoard, boardSaves, itemExists } from "@/library/server/catalog";
-import { IDENTITY_SCHEMA } from "../../../../packages/data/src/auth-schema";
-import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION } from "../../../../packages/data/src/workspace-schema";
 
 describe("catalog scope",()=>{
   it("scopes searches, facets, counts and saved board joins while retaining the shared library",()=>{
-    const db=new DatabaseSync(":memory:");
+    const db=openIdentityStore(":memory:").db;
     try {
-      db.exec(IDENTITY_SCHEMA); db.exec(WORKSPACE_SCHEMA+MEDIA_SCHEMA);
-      for(const marker of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION]) db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(marker,"fixture","fixture","owner@example.test");
       db.exec("INSERT INTO users(id,created_at) VALUES ('owner',0); INSERT INTO workspaces VALUES ('a','A',0),('b','B',0); INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES ('a','owner','owner',0,0),('b','owner','owner',0,0)");
       const a=new Store({workspaceId:"a",userId:"owner"},db), b=new Store({workspaceId:"b",userId:"owner"},db);
       const id="u_"+"a".repeat(32);
@@ -38,6 +33,7 @@ describe("catalog scope",()=>{
       const pill=createPill(a,{label:"Alpha only",filter:{boardIds:[ab.id]}});
       expect(listItems({tab:pill.slug,q:"private alpha sentinel"},a).total).toBe(1);
       expect(facets({q:"private alpha sentinel"},a).boards).toEqual([{boardId:ab.id,title:ab.title,count:1}]);
+      a.registerCanvas("main","Fixture"); b.registerCanvas("main","Fixture");
       const am=new MakeStore(a), bm=new MakeStore(b);
       const maker={canvasId:"main",frameId:"frame",makeType:"ad" as const,title:"Fixture made"};
       const m=am.ensure(maker); bm.ensure(maker);

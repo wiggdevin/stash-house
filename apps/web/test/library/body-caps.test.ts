@@ -28,7 +28,7 @@ const animatic = await import("@/app/api/makes/[makeId]/storyboard/animatic/rout
 const motion = await import("@/app/api/makes/[makeId]/motion/render/route");
 const clip = await import("@/app/api/makes/[makeId]/clip/render/route");
 
-const makes = new MakeStore(getStore(fixtureScope()));
+const makes = new MakeStore(getStore(fixtureScope("c_w2")));
 const ids = {
   storyboard: makes.ensure({ canvasId: "c_w2", frameId: "f_sb", makeType: "storyboard", title: "Board" }).id,
   app: makes.ensure({ canvasId: "c_w2", frameId: "f_app", makeType: "app-screen", title: "App" }).id,

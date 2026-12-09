@@ -11,6 +11,7 @@ import * as Y from "yjs";
 import { layerBindingProblem, type LayerSourceItem } from "./maker-ops.ts";
 import {
   CanvasItemNodeSchema,
+  encodeMediaPath,
   CanvasSectionSchema,
   FRAME_CHILDREN_MAX,
   LIVE_PANEL_NODE_TYPE,
@@ -60,6 +61,10 @@ export interface UpdateCheckOptions {
    * only the schema runs (safe media path). A lookup that throws refuses the update: fail closed.
    */
   resolveItem?: (itemId: string) => LayerSourceItem | null;
+  /** A checked job may reserve exactly its own pending image id; never a media-bearing reference. */
+  allowMissingGeneratedItem?: (itemId:string)=>boolean;
+  subdocExists?: (guid: string) => boolean;
+  mediaPathPrefix?: string;
 }
 
 const bindingKey = (v: Record<string, unknown>) => JSON.stringify([v.itemId, v.itemKind, v.part ?? null, v.media, v.mediaKind]);
@@ -184,10 +189,33 @@ function parentProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, va
 
 /** A layer the update adds, or whose item, part or media it changes, must be bound to the item it names. */
 function bindingProblem(before: Y.Doc, opts: UpdateCheckOptions, map: "artboards" | "sections", id: string, value: unknown): string | null {
-  if (map !== "artboards" || !opts.resolveItem) return null;
+  if (map !== "artboards") return null;
   const v = value as Record<string, unknown>;
-  if (v.type !== "layer") return null;
   const prior = before.getMap("artboards").get(id);
+  const old = prior instanceof Y.Map ? prior.toJSON() as Record<string,unknown> : {};
+  if (opts.subdocExists && v.subdocGuid != null && old.subdocGuid !== v.subdocGuid &&
+    (typeof v.subdocGuid !== "string" || !opts.subdocExists(v.subdocGuid))) return `${map}/${id}: subdocument not registered`;
+  if (!opts.resolveItem) return null;
+  try {
+    if (typeof v.fontItemId === "string" && v.fontItemId !== old.fontItemId &&
+        opts.resolveItem(v.fontItemId)?.kind !== "font-family") return `${map}/${id}: font item not found`;
+    if (v.type === "item") {
+      const cover=(v.cache as {cover?:unknown})?.cover;
+      const oldCover=(old.cache as {cover?:unknown})?.cover;
+      if (old.type !== "item" || old.itemId !== v.itemId || old.itemKind !== v.itemKind || old.part !== v.part || oldCover !== cover) {
+        const item=opts.resolveItem(String(v.itemId));
+        if (!item && v.itemKind==="image" && v.part==null && cover==null && opts.allowMissingGeneratedItem?.(String(v.itemId))) return null;
+        if (!item || item.kind!==v.itemKind) return `${map}/${id}: item not found or wrong kind`;
+        if (cover!=null) {
+          const ref=item.cover?.media;
+          const expected=ref?.root==="remote" ? ref.url : ref ? `${opts.mediaPathPrefix ?? ""}/media/${ref.root}/${encodeMediaPath(ref.path)}` : null;
+          if (cover!==expected) return `${map}/${id}: cover does not belong to item`;
+        }
+      }
+      return null;
+    }
+  } catch { return `${map}/${id}: item reference could not be read`; }
+  if (v.type !== "layer") return null;
   if (prior instanceof Y.Map && prior.get("type") === "layer" && bindingKey(prior.toJSON() as Record<string, unknown>) === bindingKey(v)) return null;
   let item: LayerSourceItem | null;
   try {

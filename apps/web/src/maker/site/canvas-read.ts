@@ -4,7 +4,7 @@
  */
 import { frameChildren, listFrames } from "@stash/doc";
 import type { Make } from "@stash/schema";
-import { withCanvasPeer } from "@/agent-server/canvas-peer";
+import { withCanvasPeer, openCanvasPeerGrant } from "@/agent-server/canvas-peer";
 import type { SiteFrame } from "./from-canvas";
 
 export function siteFramesOf(doc: Parameters<typeof listFrames>[0], make: Pick<Make, "id" | "frameId">): SiteFrame[] {
@@ -14,5 +14,6 @@ export function siteFramesOf(doc: Parameters<typeof listFrames>[0], make: Pick<M
 }
 
 export function readSiteFrames(make: Make): Promise<SiteFrame[]> {
-  return withCanvasPeer(make.canvasId, (doc) => siteFramesOf(doc, make));
+  const grant=openCanvasPeerGrant(make.canvasId);
+  return withCanvasPeer(grant.documentName, (doc) => siteFramesOf(doc, make),{token:grant.token});
 }

@@ -3,7 +3,7 @@ import { canvasDocName, createCanvasDoc } from "../src";
 
 describe("@stash/doc contract", () => {
   it("names docs project:<id> and creates root maps", () => {
-    expect(canvasDocName("abc")).toBe("project:abc");
+    expect(canvasDocName("personal","abc")).toBe("workspace:personal:project:abc");
     const doc = createCanvasDoc();
     expect(doc.share.has("artboards")).toBe(true);
   });

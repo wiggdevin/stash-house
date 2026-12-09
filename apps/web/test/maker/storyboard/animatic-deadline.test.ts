@@ -22,7 +22,7 @@ const PNG = new Uint8Array(Buffer.from("89504e470d0a1a0a", "hex"));
 const ORIGIN = "http://127.0.0.1:5510";
 
 function setup(name: string, shots = 5) {
-  const makes = new MakeStore(getStore(fixtureScope()));
+  const makes = new MakeStore(getStore(fixtureScope("c_w5")));
   const make = makes.ensure({ canvasId: "c_w5", frameId: `f_${name}`, makeType: "storyboard", title: name });
   const doc = createCanvasDoc();
   for (let i = 0; i < shots; i++) {

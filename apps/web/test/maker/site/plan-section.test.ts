@@ -41,7 +41,7 @@ const SPEC = {
 
 let makeId = "";
 beforeAll(() => {
-  makeId = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: "c_plan", frameId: "f_plan", makeType: "site", title: "Studio" }).id;
+  makeId = new MakeStore(getStore(fixtureScope("c_plan"))).ensure({ canvasId: "c_plan", frameId: "f_plan", makeType: "site", title: "Studio" }).id;
 });
 
 describe("site plan route", () => {

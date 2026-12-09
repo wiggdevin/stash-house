@@ -1,10 +1,10 @@
 "use client";
 /**
- * One canvas doc per mounted host: a Y.Doc bound to `project:<canvasId>` on the sync server through
+ * One canvas doc per mounted host: a Y.Doc bound to its workspace-scoped name on the sync server through
  * @hocuspocus/provider, plus an external store that re-reads the item nodes after every doc update.
  * Tests inject a local doc (no provider).
  *
- * Edits made while the sync server is away live only in the Y.Doc. So the doc state is also kept in this browser's
+ * Edits made while the sync server is away live only in the Y.Doc. In open mode only, doc state is also kept in this browser's
  * localStorage (per canvas): it is written shortly after each update, on pagehide and on unmount, and applied before
  * the provider connects, so a reload or a closed tab does not drop offline edits. Yjs merges it with the server state.
  */
@@ -14,6 +14,7 @@ import type { CanvasItemNode } from "@stash/schema";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 import { SYNC_URL } from "./index";
+import { CanvasGrantRefused, fetchCanvasGrant, type CanvasAuthority } from "./sync-grant";
 
 export type SyncStatus = "local" | "connecting" | "connected" | "synced" | "disconnected";
 
@@ -32,7 +33,8 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 /** The cached state of a canvas in this browser, or null (no storage, nothing cached, or unreadable). */
-export function loadOfflineState(canvasId: string): Uint8Array | null {
+export function loadOfflineState(canvasId: string, mode: CanvasAuthority["mode"] = "open"): Uint8Array | null {
+  if (mode !== "open") return null;
   try {
     const raw = window.localStorage.getItem(OFFLINE_KEY(canvasId));
     if (!raw) return null;
@@ -42,7 +44,8 @@ export function loadOfflineState(canvasId: string): Uint8Array | null {
   }
 }
 
-export function saveOfflineState(canvasId: string, doc: Y.Doc): void {
+export function saveOfflineState(canvasId: string, doc: Y.Doc, mode: CanvasAuthority["mode"] = "open"): void {
+  if (mode !== "open") return;
   try {
     let state = Y.encodeStateAsUpdate(doc);
     // Another tab may have saved offline edits since this doc loaded. Merge snapshots
@@ -63,55 +66,81 @@ export function saveOfflineState(canvasId: string, doc: Y.Doc): void {
   }
 }
 
-export function useCanvasDoc(canvasId: string, injected?: Y.Doc): { doc: Y.Doc | null; status: SyncStatus } {
-  const [state, setState] = useState<{ doc: Y.Doc | null; status: SyncStatus }>(() =>
-    injected ? { doc: injected, status: "local" } : { doc: null, status: "connecting" },
-  );
-  useEffect(() => {
-    if (injected) {
-      setState({ doc: injected, status: "local" });
-      return;
-    }
-    const doc = createCanvasDoc();
-    const cached = loadOfflineState(canvasId);
+export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: CanvasAuthority): { doc: Y.Doc | null; status: SyncStatus } {
+  const {workspaceId,userId,mode}=authority ?? {};
+  const key=JSON.stringify([workspaceId,userId,canvasId,mode]);
+  const [state,setState]=useState<{key:string;doc:Y.Doc|null;status:SyncStatus}>({key,doc:null,status:"connecting"});
+  useEffect(()=>{
+    if (injected || !workspaceId || !userId || !mode) return;
+    const name=canvasDocName(workspaceId,canvasId);
+    const doc=createCanvasDoc(), abort=new AbortController();
+    const cached=loadOfflineState(name,mode);
     if (cached) {
-      try {
-        Y.applyUpdate(doc, cached, OFFLINE_ORIGIN);
-      } catch {
-        // a corrupt cache is ignored; the server state still loads
-      }
+      try { Y.applyUpdate(doc,cached,OFFLINE_ORIGIN); } catch { /* corrupt cache */ }
     }
-    let saveTimer: ReturnType<typeof setTimeout> | undefined;
-    const flush = () => {
+    let alive=true, saveTimer:ReturnType<typeof setTimeout>|undefined;
+    let provider:HocuspocusProvider|undefined;
+    let retryTimer:ReturnType<typeof setTimeout>|undefined,retryDelay=500;
+    let grantFailure:"refused"|"transient"|null=null;
+    let socketConnected=false;
+    const flush=()=>{
       clearTimeout(saveTimer);
-      saveTimer = undefined;
-      saveOfflineState(canvasId, doc);
+      saveTimer=undefined;
+      saveOfflineState(name,doc,mode);
     };
-    const onUpdate = () => {
-      if (saveTimer === undefined) saveTimer = setTimeout(flush, 400);
+    const onUpdate=()=>{if(saveTimer===undefined) saveTimer=setTimeout(flush,400);};
+    if (mode==="open") {
+      doc.on("update",onUpdate);
+      window.addEventListener("pagehide",flush);
+    }
+    const publish=(status:SyncStatus,visible=mode==="open" || status==="synced")=>{
+      if(alive) setState({key,status,doc:visible?doc:null});
     };
-    doc.on("update", onUpdate);
-    window.addEventListener("pagehide", flush);
-    let alive = true;
-    const set = (status: SyncStatus) => alive && setState((s) => (s.status === status && s.doc === doc ? s : { doc, status }));
-    setState({ doc, status: "connecting" });
-    const provider = new HocuspocusProvider({
-      url: syncUrl(),
-      name: canvasDocName(canvasId),
-      document: doc,
-      onStatus: ({ status }) => set(status === "connected" ? "connected" : status === "connecting" ? "connecting" : "disconnected"),
-      onSynced: ({ state: synced }) => synced && set("synced"),
-    });
-    return () => {
-      alive = false;
-      window.removeEventListener("pagehide", flush);
-      doc.off("update", onUpdate);
-      flush();
-      provider.destroy();
+    const dispose=(denied=false)=>{
+      if(!alive) return;
+      if(denied) setState({key,status:"disconnected",doc:null});
+      alive=false;
+      abort.abort();
+      clearTimeout(retryTimer);
+      if(mode==="open"){
+        window.removeEventListener("pagehide",flush);
+        doc.off("update",onUpdate);
+        flush();
+      }
+      provider?.destroy();
       doc.destroy();
     };
-  }, [canvasId, injected]);
-  return state;
+    const retry=()=>{
+      if(!alive||retryTimer!==undefined)return;
+      publish("disconnected");
+      provider?.disconnect(); // A token fetch failed on an already-open transport; connect alone would be a no-op.
+      retryTimer=setTimeout(()=>{
+        retryTimer=undefined;
+        if(!alive)return;
+        // A slow close can outlast the backoff; connect() returns early while the socket is still marked connected.
+        if(socketConnected)retry();
+        else void provider?.connect().catch(retry);
+      },retryDelay);
+      retryDelay=Math.min(retryDelay*2,8000);
+    };
+    publish("connecting");
+    provider=new HocuspocusProvider({
+      url:syncUrl(),name,document:doc,
+      token:async()=>{
+        grantFailure=null;
+        try{return await fetchCanvasGrant(canvasId,workspaceId,mode,abort.signal);}
+        catch(error){grantFailure=error instanceof CanvasGrantRefused?"refused":"transient";throw error;}
+      },
+      onStatus:({status})=>{socketConnected=status==="connected";publish(status==="connected"?"connected":status==="connecting"?"connecting":"disconnected");},
+      onSynced:({state:synced})=>{if(synced){retryDelay=500;publish("synced");}},
+      onAuthenticationFailed:()=>{if(grantFailure==="transient")retry();else dispose(true);},
+      onClose:({event})=>{if(event.reason==="Canvas authority ended")dispose(true);else publish("disconnected");},
+    });
+    return ()=>dispose();
+  },[canvasId,injected,workspaceId,userId,mode,key]);
+  if(injected)return {doc:injected,status:"local"};
+  // A previous actor's document is never returned during the render before effect cleanup.
+  return state.key===key?state:{doc:null,status:"connecting"};
 }
 
 /** Item nodes of the doc, re-read after each update (a canvas holds hundreds, not millions). */

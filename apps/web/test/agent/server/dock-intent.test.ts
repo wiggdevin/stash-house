@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { fixtureScope } from "../../fixture-store";
+import { startTestSync, withFixtureDoc } from "../../../../sync/test/fixture";
 /**
  * Dock intent (brief 2026-12-08), over a real sync server with fake CLIs and the mock image provider:
  * - decision 2: a mock result is not saved as a real image and never becomes an agent reference;
@@ -14,7 +15,6 @@ import { FAKE, ndjson, post, tempStore } from "./helpers";
 
 const dir = tempStore("dock-intent");
 const { placeItem } = await import("@stash/doc");
-const { startSyncServer, withDoc } = await import("../../../../sync/src/server");
 const chat = await import("@/app/api/agent/chat/route");
 const generate = await import("@/app/api/generate/route");
 const { settleJobs, agentStore } = await import("@/agent-server/state");
@@ -24,13 +24,14 @@ const { checkRunSources } = await import("@/agent-server/jobs");
 const { checkSiteRunItems } = await import("@/maker/site/route-kit");
 const { localDay } = await import("@/agent-server/costs");
 
-let sync: Awaited<ReturnType<typeof startSyncServer>>;
+let sync: Awaited<ReturnType<typeof startTestSync>>;
 
 beforeAll(async () => {
-  sync = await startSyncServer({ scope: fixtureScope(), port: 0, dbPath: join(dir, "canvas.db") });
+  // These canvas fixtures only use generated items; do not load a third-party library to resolve them.
+  sync = await startTestSync({ dbPath: join(dir, "canvas.db"), resolveItem: (id, scope) => getStore(scope).getItem(id) });
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
   process.env.STASH_GEN_DAILY_CAP = "20";
-});
+}, 35000); // Allow isolated-port acquisition.
 
 afterAll(async () => {
   await settleJobs();
@@ -71,7 +72,7 @@ describe("a mock result is never a real image (decision 2)", () => {
 
   beforeAll(async () => {
     mockItem = await mockImage("a red chair");
-    mockNode = await withDoc(sync.hocuspocus, `project:${CANVAS}`, (doc) => placeItem(doc, { itemId: mockItem, itemKind: "image", x: 0, y: 0 }, "local-user"));
+    mockNode = await withFixtureDoc(sync.hocuspocus, CANVAS, (doc) => placeItem(doc, { itemId: mockItem, itemKind: "image", x: 0, y: 0 }, "local-user"));
   });
 
   const body = (selectedNodeIds: string[], itemIds: string[]) => ({

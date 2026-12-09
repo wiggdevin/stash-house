@@ -1,4 +1,4 @@
-import { fixtureScope } from "../../fixture-store";
+import { startTestSync,fixtureGrant } from "../../../../sync/test/fixture";
 // @vitest-environment node
 /**
  * Slice 2A first gate: two peers through a real apps/sync server (port 0, temp SQLite file). Pin, move, state change
@@ -32,14 +32,14 @@ async function until(cond: () => boolean, what: string, ms = 5000) {
 }
 
 async function start(dbPath: string): Promise<SyncServerHandle> {
-  const s = await startSyncServer({ scope: fixtureScope(), port: 0, dbPath });
+  const s = await startTestSync({dbPath});
   cleanups.push(() => s.stop());
   return s;
 }
 
 async function peer(port: number, canvasId: string): Promise<{ doc: Y.Doc; p: HocuspocusProvider }> {
   const doc = createCanvasDoc();
-  const p = new HocuspocusProvider({ url: `ws://127.0.0.1:${port}`, name: canvasDocName(canvasId), document: doc });
+  const p = new HocuspocusProvider({ url: `ws://127.0.0.1:${port}`, name: canvasDocName("personal",canvasId),token:fixtureGrant(canvasId).token, document: doc });
   cleanups.push(() => p.destroy());
   await until(() => p.isSynced, "initial sync");
   return { doc, p };
@@ -114,5 +114,5 @@ describe("live panel through apps/sync (two peers)", () => {
     const after = panelJson(c.doc);
     expect(actOnLivePanel(c.doc, id, { kind: "apply_palette", swatches: ["#111111"] })).toBe("no-target");
     expect(panelJson(c.doc)).toBe(after);
-  });
+  }, 70000); // Two isolated-port leases; each state wait retains its own 5s deadline.
 });

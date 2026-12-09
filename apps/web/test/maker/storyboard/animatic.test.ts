@@ -60,7 +60,7 @@ describe("animaticTimeline", () => {
 
 describe.skipIf(!hasFfmpeg)("exportAnimatic", () => {
   it("2 s, 3 s, 1 s, all cuts → an MP4 of 6.0 s within durationTolerance(fps), recorded as an output", async () => {
-    const makes = new MakeStore(getStore(fixtureScope()));
+    const makes = new MakeStore(getStore(fixtureScope("c_sb")));
     const make = makes.ensure({ canvasId: "c_sb", frameId: "f_sb", makeType: "storyboard", title: "Three shots" });
     const snaps = board(make.id, [{ s: 2 }, { s: 3 }, { s: 1 }]);
     const colors = ["0xe53935", "0x43a047", "0x1e88e5"];
@@ -99,7 +99,7 @@ describe.skipIf(!hasFfmpeg)("exportAnimatic", () => {
   const rgbOf = (hex: string) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
   async function run(name: string, shots: { s: number; t?: "cut" | "fade" }[], size: { w: number; h: number }, colors: string[], fit?: "contain") {
-    const makes = new MakeStore(getStore(fixtureScope()));
+    const makes = new MakeStore(getStore(fixtureScope("c_sb")));
     const make = makes.ensure({ canvasId: "c_sb", frameId: `f_${name}`, makeType: "storyboard", title: name });
     const snaps = board(make.id, shots, size);
     const sizes: { width: number; height: number }[] = [];

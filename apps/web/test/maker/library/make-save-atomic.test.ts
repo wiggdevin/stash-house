@@ -25,6 +25,7 @@ let snap: { frame: NonNullable<ReturnType<typeof getFrame>>; children: ReturnTyp
 const store = () => getStore(fixtureScope());
 
 beforeAll(() => {
+  fixtureScope("cv1");
   const doc = createCanvasDoc();
   const frameId = createFrame(doc, { makeType: "ad", width: 600, height: 400, x: 0, y: 0, background: "#F4EFE6" }, "local-user");
   addText(doc, { frameId, x: 10, y: 10, width: 200, height: 40, text: "Hi" }, "local-user");

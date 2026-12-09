@@ -111,6 +111,8 @@ describe("getStore (audit #10)", () => {
     const dir = mkdtempSync(join(tmpdir(), "stash-store-"));
     dirs.push(dir);
     const before = process.env.STASH_DB;
+    const beforeCanvas=process.env.STASH_CANVAS_DB;
+    process.env.STASH_CANVAS_DB=join(dir,"canvas.db");
     const beforeMedia=process.env.STASH_STORE_MEDIA;
     process.env.STASH_STORE_MEDIA=join(dir,"store");
     process.env.STASH_DB = join(dir, "shared.db");
@@ -125,6 +127,7 @@ describe("getStore (audit #10)", () => {
       a.close();
       shared.delete(process.env.STASH_DB);
     } finally {
+      if(beforeCanvas===undefined)delete process.env.STASH_CANVAS_DB;else process.env.STASH_CANVAS_DB=beforeCanvas;
       if (before === undefined) delete process.env.STASH_DB;
       else process.env.STASH_DB = before;
       if(beforeMedia===undefined) delete process.env.STASH_STORE_MEDIA; else process.env.STASH_STORE_MEDIA=beforeMedia;

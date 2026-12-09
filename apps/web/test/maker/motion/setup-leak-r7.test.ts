@@ -23,7 +23,7 @@ const { dropSnapshot, heldCount, holdSnapshot, SNAPSHOT_MAX } = await import("@/
 const { exportAnimatic } = await import("@/maker/storyboard/server/animatic-export");
 
 const ORIGIN = "http://127.0.0.1:5560";
-const ms = () => new MakeStore(getStore(fixtureScope()));
+const ms = () => new MakeStore(getStore(fixtureScope("c_r7")));
 
 function motionMake(name: string) {
   const make = ms().ensure({ canvasId: "c_r7", frameId: `f_${name}`, makeType: "motion", title: name });

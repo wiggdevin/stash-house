@@ -17,6 +17,7 @@ function setup() {
   const dir = mkdtempSync(join(tmpdir(), "stash-versions-"));
   dirs.push(dir);
   const store = fixtureStore(join(dir, "stash.db"));
+  store.registerCanvas("c1","Fixture");
   const make = new MakeStore(store).ensure({ canvasId: "c1", frameId: "f1", makeType: "site", title: "Site" });
   return { store, make };
 }

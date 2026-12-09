@@ -46,7 +46,7 @@ const SPEC = {
 let makeId = "";
 let other = "";
 beforeAll(() => {
-  const makes = new MakeStore(getStore(fixtureScope()));
+  const makes = new MakeStore(getStore(fixtureScope("c_site")));
   makeId = makes.ensure({ canvasId: "c_site", frameId: "f_site", makeType: "site", title: "Field Notes" }).id;
   other = makes.ensure({ canvasId: "c_site", frameId: "f_ad", makeType: "ad", title: "Ad" }).id;
 });
@@ -230,7 +230,7 @@ describe("site service media", () => {
     writeFileSync(img, Buffer.from("89504e470d0a1a0a", "hex"));
     const spec = { ...SPEC, pages: [{ path: "index", title: "Home", sections: [{ name: "Pics", html: `<img src="stash:u_1#assets[0]" alt="a"><img src="stash:u_1#assets[0]" alt="b">` }] }] };
     const out = await buildSiteRev(fixtureScope(), makeId, spec, { deps: { resolveMedia: (r) => (r.itemId === "u_1" ? { file: img, bytes: 8 } : null) } });
-    const make = new MakeStore(getStore(fixtureScope())).get(makeId)!;
+    const make = new MakeStore(getStore(fixtureScope("c_site"))).get(makeId)!;
     expect(make.madeFrom).toEqual(expect.arrayContaining([{ itemId: "u_1", part: "assets[0]", role: "media" }]));
     const html = readFileSync(join(makePath(makeId, `site/r${out.version.rev}`).abs, "index.html"), "utf8");
     const srcs = [...html.matchAll(/src="(media\/m-[0-9a-f]{16}\.png)"/g)].map((m) => m[1]);

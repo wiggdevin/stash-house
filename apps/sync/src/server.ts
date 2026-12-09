@@ -1,17 +1,20 @@
 /**
  * Hocuspocus sync server (owner: builder C). Runs as its own process, never inside Next.
- * Persists each `project:<id>` doc as Yjs updates in SQLite (node:sqlite) at canvasDbPath().
+ * Persists each workspace-scoped canvas doc as Yjs updates in SQLite (node:sqlite) at canvasDbPath().
  * Port of morphic-studio-clone/server/src/sync.ts without the generation watcher.
  */
-import { Server, type Hocuspocus } from "@hocuspocus/server";
+import { Server, type Hocuspocus, type Connection, type Document } from "@hocuspocus/server";
 import * as Y from "yjs";
-import { initDoc, updateProblem, type LayerSourceItem } from "@stash/doc";
+import { initDoc, updateProblem, parseDocumentName, type DocumentIdentity, type LayerSourceItem } from "@stash/doc";
 import type { StoreScope } from "@stash/schema";
+import { checkSyncGrant, recheckSyncGrant, getIdentityStore, hasCanvasDocument, requireCanvasPhase, runInTransaction, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
 import { resolveItem as defaultResolveItem } from "./items";
 import { appendUpdate, compactDoc, loadDocState, openCanvasDb, type CanvasDb } from "./store";
 
 export interface SyncServerOptions {
-  scope: StoreScope;
+  identity?: IdentityStore;
+  mode?: SyncMode;
+  canonicalOrigin?: string;
   port: number;
   dbPath: string;
   /** Bind address. Loopback by default. */
@@ -19,7 +22,7 @@ export interface SyncServerOptions {
   /** Page origins allowed to open a socket; defaults to allowedOrigins() (STASH_SYNC_ORIGINS). */
   allowedOrigins?: string[];
   /** Finds the item behind a layer so the gate can check the layer's media against it. Defaults to the library and user store. */
-  resolveItem?: (itemId: string) => LayerSourceItem | null;
+  resolveItem?: (itemId: string, scope: StoreScope) => LayerSourceItem | null;
 }
 
 export interface SyncServerHandle {
@@ -29,10 +32,6 @@ export interface SyncServerHandle {
   hocuspocus: Hocuspocus;
   db: CanvasDb;
 }
-
-/** Canvas doc `project:<canvasId>`, or a canvas-owned text body `project:<canvasId>:doc:<guid>`. */
-export const DOC_NAME_RE = /^project:[A-Za-z0-9_-]{1,128}(?::doc:[A-Za-z0-9-]{8,64})?$/;
-const CANVAS_DOC_RE = /^project:[A-Za-z0-9_-]{1,128}$/;
 
 /** Largest single sync message a peer may send. Canvas docs hold refs, not media, so this is generous. */
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
@@ -77,85 +76,243 @@ export function hostAllowed(host: string | null | undefined): boolean {
   }
 }
 
-export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServerHandle> {
-  const db = openCanvasDb(opts.dbPath);
-  const origins = opts.allowedOrigins ?? allowedOrigins();
-  const resolveItem = opts.resolveItem ?? ((id: string)=>defaultResolveItem(opts.scope,id));
-  const server = new Server({
-    port: opts.port,
-    address: opts.address ?? "127.0.0.1",
-    quiet: true,
-    stopOnSignals: false,
-    debounce: 300,
-    maxDebounce: 2000,
-    // ws refuses frames over this size before they are buffered whole.
-    websocketOptions: { maxPayload: MAX_MESSAGE_BYTES + 64 * 1024 },
-    async onConnect({ documentName, requestHeaders }) {
-      if (!originAllowed(requestHeaders.get("origin"), origins)) throw new Error("foreign origin refused");
-      if (!hostAllowed(requestHeaders.get("host"))) throw new Error("foreign host refused");
-      if (!DOC_NAME_RE.test(documentName)) throw new Error(`bad document name ${documentName}: use project:<canvasId>`);
-    },
-    async beforeHandleMessage({ update }) {
-      if (update.byteLength > MAX_MESSAGE_BYTES) {
-        throw Object.assign(new Error("sync message too large"), { code: 1009, reason: "Message Too Big" });
-      }
-    },
-    async beforeSync({ type, payload, document, documentName }) {
-      // SyncStep2 (1) and Update (2) carry a Yjs update. Check it on a scratch copy and refuse it (the socket closes,
-      // nothing is applied or stored) when a node or section it touches no longer parses (REVIEW.md #2).
-      if (type !== 1 && type !== 2) return;
-      if (!CANVAS_DOC_RE.test(documentName)) return;
-      const problem = updateProblem(document as unknown as Y.Doc, payload, { resolveItem });
-      if (problem) {
-        console.warn(`refused sync update for ${documentName}: ${problem}`);
-        throw Object.assign(new Error(`invalid canvas update: ${problem}`), { code: 4400, reason: "Invalid canvas update" });
-      }
-    },
-    async onLoadDocument({ document, documentName }) {
-      const state = loadDocState(db, documentName);
-      if (state) Y.applyUpdate(document as unknown as Y.Doc, state, "server");
-      return undefined;
-    },
-    async afterLoadDocument({ document, documentName }) {
-      // The server peer seeds meta once per canvas doc, through the ops layer, as origin "server".
-      if (CANVAS_DOC_RE.test(documentName)) initDoc(document as unknown as Y.Doc, "server");
-    },
-    async onChange({ documentName, update }) {
-      appendUpdate(db, documentName, update);
-    },
-    async onStoreDocument({ document, documentName }) {
-      compactDoc(db, documentName, Y.encodeStateAsUpdate(document as unknown as Y.Doc));
-    },
-  });
-  try {
-    await server.listen();
-  } catch (e) {
-    db.close();
-    throw e;
+type Context = { grant: CheckedGrant; identity: DocumentIdentity };
+type Runtime = {
+  identity: IdentityStore;
+  mode: SyncMode;
+  db: CanvasDb;
+  gate: DocumentGate;
+  resolveItem: (id: string, scope: StoreScope) => LayerSourceItem | null;
+};
+const runtimes = new WeakMap<Hocuspocus,Runtime>();
+
+/** Serializes validation, durable append and application across logical connections, including direct writes. */
+class DocumentGate {
+  private tails = new Map<string,Promise<void>>();
+  async enter(name: string): Promise<()=>void> {
+    const prior = this.tails.get(name) ?? Promise.resolve();
+    let finish!: ()=>void;
+    const tail = new Promise<void>(resolve=>{finish=resolve;});
+    this.tails.set(name,tail);
+    await prior;
+    return ()=>{
+      finish();
+      if (this.tails.get(name)===tail) this.tails.delete(name);
+    };
   }
-  let stopped = false;
-  return {
-    port: server.address.port,
-    hocuspocus: server.hocuspocus,
-    db,
-    async stop() {
-      if (stopped) return;
-      stopped = true;
-      try {
-        await server.destroy();
-      } finally {
-        db.close();
-      }
-    },
-  };
+}
+function denied(): never { throw new Error("canvas authority refused"); }
+function checked(runtime: Runtime, context: Context | undefined, name: string): Context {
+  const parsed = parseDocumentName(name);
+  if (!context || !parsed || context.identity.name!==parsed.name ||
+      context.grant.workspaceId!==parsed.workspaceId || context.grant.canvasId!==parsed.canvasId ||
+      !recheckSyncGrant(runtime.identity,context.grant,runtime.mode) || !hasCanvasDocument(runtime.identity,parsed)) return denied();
+  return { grant:context.grant, identity:parsed };
+}
+function registry(runtime: Runtime, identity: DocumentIdentity) {
+  const canonical=parseDocumentName(identity.name);
+  if (!canonical || canonical.workspaceId!==identity.workspaceId || canonical.canvasId!==identity.canvasId ||
+      canonical.subdocGuid!==identity.subdocGuid || !hasCanvasDocument(runtime.identity,identity)) return denied();
+}
+/** A job's own reserved id is authoritative only while the exact stored job is in flight. */
+function pendingJobItem(runtime:Runtime,context:Context,itemId:string):boolean{
+  const g=context.grant;
+  return g.purpose==="job" && g.jobId!==null && !!runtime.identity.db.prepare(`SELECT 1 FROM generation_jobs
+    WHERE workspace_id=? AND requester_id=? AND canvas_id=? AND id=? AND item_id=?
+    AND status IN ('initiated','in_progress')`).get(g.workspaceId,g.userId,g.canvasId,g.jobId,itemId);
+}
+function append(runtime: Runtime, context: Context, update: Uint8Array, reservedItem?:string) {
+  // A membership/session revocation and this authorization/append serialize on the authority DB.
+  // The short lock wait makes inability to establish authority a refusal.
+  runInTransaction(runtime.identity.db,()=>{
+    checked(runtime,context,context.identity.name);
+    if(reservedItem && !pendingJobItem(runtime,context,reservedItem)) return denied();
+    appendUpdate(runtime.db,context.identity,update);
+  });
+}
+function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, update: Uint8Array) {
+  if (context.identity.subdocGuid!==null) {
+    const scratch=new Y.Doc();
+    try { Y.applyUpdate(scratch, Y.encodeStateAsUpdate(document));Y.applyUpdate(scratch,update); }
+    finally {scratch.destroy();}
+    return;
+  }
+  let reservedItem:string|undefined;
+  const problem = updateProblem(document,update,{
+    allowMissingGeneratedItem:id=>{if((reservedItem!==undefined&&reservedItem!==id)||!pendingJobItem(runtime,context,id))return false;reservedItem=id;return true;},
+    resolveItem:id=>runtime.resolveItem(id,context.grant),
+    mediaPathPrefix: runtime.mode==="google" ? "/w/"+context.identity.workspaceId : "",
+    subdocExists:guid=>hasCanvasDocument(runtime.identity,{...context.identity,subdocGuid:guid}),
+  });
+  if (problem) throw new Error("invalid canvas update: "+problem);
+  return reservedItem;
+}
+/** The authentication hook's complete admission decision, with no transport or document-load side effects. */
+export function admitCanvas(identity:IdentityStore,mode:SyncMode,origin:string|undefined,origins:string[],port:number,
+  documentName:string,token:string,requestHeaders:Headers):Context{
+  const doc=parseDocumentName(documentName);
+  const grant=checkSyncGrant(identity,token,mode);
+  if (!doc || !grant || grant.workspaceId!==doc.workspaceId || grant.canvasId!==doc.canvasId || !hasCanvasDocument(identity,doc)) return denied();
+  const host=requestHeaders.get("host"), pageOrigin=requestHeaders.get("origin");
+  if (mode==="google") {
+    if (grant.purpose==="browser") {
+      if (host!==new URL(origin!).host || pageOrigin!==origin) return denied();
+    } else if (pageOrigin!==null || !["127.0.0.1","localhost","[::1]"].some(h=>host===h+":"+port)) return denied();
+  } else if (!host || !hostAllowed(host) || !originAllowed(pageOrigin,origins)) return denied();
+  return {grant,identity:doc};
 }
 
-/** Run `fn` against a live doc as a server-side peer. Writes inside must use @stash/doc ops with origin "server". */
-export async function withDoc<T>(hocus: Hocuspocus, name: string, fn: (doc: Y.Doc) => Promise<T> | T): Promise<T> {
-  const conn = await hocus.openDirectConnection(name, { server: true });
-  try {
-    return await fn(conn.document as unknown as Y.Doc);
-  } finally {
-    await conn.disconnect();
+export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServerHandle> {
+  const mode=opts.mode ?? process.env.STASH_AUTH_MODE;
+  if (mode!=="open" && mode!=="google") throw new Error("STASH_AUTH_MODE must be open or google");
+  const identity=opts.identity ?? getIdentityStore();
+  requireCanvasPhase(identity);
+  identity.db.exec("PRAGMA busy_timeout=200;");
+  let origin:string|undefined;
+  if(mode==="google"){
+    let configured:URL;
+    try{configured=new URL(opts.canonicalOrigin ?? process.env.STASH_PUBLIC_ORIGIN ?? "");}
+    catch{throw new Error("canonical HTTPS origin required");}
+    if(configured.protocol!=="https:"||configured.pathname!=="/"||configured.username||configured.password||configured.search||configured.hash)
+      throw new Error("canonical HTTPS origin required");
+    origin=configured.origin;
   }
+  if (opts.address && opts.address!=="127.0.0.1") throw new Error("sync must bind loopback");
+  const db=openCanvasDb(opts.dbPath);
+  const runtime: Runtime={identity,mode,db,gate:new DocumentGate(),resolveItem:opts.resolveItem ?? ((id,scope)=>defaultResolveItem(identity,scope,id))};
+  const origins=opts.allowedOrigins ?? allowedOrigins();
+  const docIdentities=new WeakMap<Document,DocumentIdentity>();
+  const releases=new WeakMap<Connection,()=>void>();
+  const server:Server<Context>=new Server<Context>({
+    port:opts.port,address:"127.0.0.1",quiet:true,stopOnSignals:false,debounce:300,maxDebounce:2000,
+    websocketOptions:{maxPayload:MAX_MESSAGE_BYTES+64*1024},
+    async onAuthenticate({documentName,token,requestHeaders}) {
+      return admitCanvas(identity,mode,origin,origins,server.address.port,documentName,token,requestHeaders);
+    },
+    async beforeHandleMessage({update,documentName,connection,context}) {
+      if (update.byteLength>MAX_MESSAGE_BYTES) throw Object.assign(new Error("sync message too large"),{code:1009,reason:"Message Too Big"});
+      const release=await runtime.gate.enter(documentName);
+      try {
+        checked(runtime,context,documentName);
+        if (!connection.document.hasConnection(connection)) return denied();
+        releases.set(connection,release);
+      } catch (e) { release(); throw e; }
+    },
+    async afterHandleMessage({connection}) {
+      releases.get(connection)?.();
+      releases.delete(connection);
+    },
+    async beforeSync({type,payload,document,documentName,context,connection}) {
+      const actor=checked(runtime,context,documentName);
+      if (!document.hasConnection(connection)) return denied();
+      if (type!==1 && type!==2) return;
+      const reservedItem=verifyUpdate(runtime,actor,document as unknown as Y.Doc,payload);
+      // HP awaits beforeSync; the update is committed here, before the receiver applies/broadcasts/acks it.
+      append(runtime,actor,payload,reservedItem);
+    },
+    async onLoadDocument({document,documentName,context}) {
+      // Admission already happened. At the storage boundary recheck the server-owned identity.
+      const actor=checked(runtime,context,documentName);
+      docIdentities.set(document,actor.identity);
+      const state=loadDocState(db,documentName);
+      if (state) Y.applyUpdate(document as unknown as Y.Doc,state);
+      if (actor.identity.subdocGuid===null) {
+        const scratch=new Y.Doc();
+        try {
+          if (state) Y.applyUpdate(scratch,state);
+          const vector=Y.encodeStateVector(scratch);
+          initDoc(scratch,"server");
+          const delta=Y.encodeStateAsUpdate(scratch,vector);
+          if (delta.length>2) {
+            append(runtime,actor,delta);
+            Y.applyUpdate(document as unknown as Y.Doc,delta);
+          }
+        } finally { scratch.destroy(); }
+      }
+    },
+    async onStoreDocument({document}) {
+      const doc=docIdentities.get(document);
+      if (!doc) return denied();
+      const release=await runtime.gate.enter(doc.name);
+      try {
+        // Compact committed rows, never a live actor's uncommitted state.
+        registry(runtime,doc);
+        const state=loadDocState(db,doc.name);
+        if (state) compactDoc(db,doc,state);
+      } finally { release(); }
+    },
+  });
+  runtimes.set(server.hocuspocus,runtime);
+  try { await server.listen(); } catch(e) { db.close(); throw e; }
+  let stopped=false;
+  const closing=new WeakSet<Connection>();
+  const sweep=setInterval(()=>{
+    for (const document of server.hocuspocus.documents.values()) {
+      for(const connection of document.getConnections()) {
+        if(closing.has(connection))continue;
+        try { checked(runtime,connection.context,document.name); }
+        catch {
+          closing.add(connection);
+          // A message already durably admitted under this gate may finish before logical close.
+          // Never close the shared WebSocket or another editor's connection.
+          void runtime.gate.enter(document.name).then(release=>{
+            try{
+              if(!stopped&&document.hasConnection(connection))
+                connection.close({code:4403,reason:"Canvas authority ended"});
+            }finally{release();closing.delete(connection);}
+          });
+        }
+      }
+    }
+  },1000);
+  sweep.unref();
+  return {port:server.address.port,hocuspocus:server.hocuspocus,db,async stop(){
+    if(stopped) return;
+    stopped=true;
+    clearInterval(sweep);
+    try {await server.destroy();} finally {runtimes.delete(server.hocuspocus);db.close();}
+  }};
+}
+
+/** Direct callers must carry a verified grant, and work on a scratch doc until the checked durable append. */
+export async function withDoc<T>(hocus: Hocuspocus, name: string, grant: CheckedGrant, fn:(doc:Y.Doc)=>T): Promise<T> {
+  const runtime=runtimes.get(hocus), identity=parseDocumentName(name);
+  if (!runtime || !identity) return denied();
+  const context=checked(runtime,{grant,identity},name);
+  const conn=await hocus.openDirectConnection(name,context);
+  const release=await runtime.gate.enter(name);
+  const scratch=new Y.Doc();
+  try {
+    checked(runtime,context,name);
+    const live=conn.document as unknown as Y.Doc;
+    Y.applyUpdate(scratch,Y.encodeStateAsUpdate(live));
+    const vector=Y.encodeStateVector(scratch);
+    const value=fn(scratch);
+    if (value instanceof Promise) throw new Error("direct document callbacks must be synchronous");
+    const delta=Y.encodeStateAsUpdate(scratch,vector);
+    if(delta.length>2){
+      const reservedItem=verifyUpdate(runtime,context,live,delta);
+      append(runtime,context,delta,reservedItem);
+      await conn.transact(doc=>Y.applyUpdate(doc as unknown as Y.Doc,delta));
+    }
+    return value;
+  } finally {scratch.destroy();release();await conn.disconnect();}
+}
+
+
+/** Register and seed a new subdocument in the same checked operation. Never replace an existing target. */
+export async function registerSubdocCopy(hocus:Hocuspocus,sourceName:string,targetName:string,grant:CheckedGrant,state:Uint8Array):Promise<void>{
+  const runtime=runtimes.get(hocus),source=parseDocumentName(sourceName),target=parseDocumentName(targetName);
+  if(!runtime||!source?.subdocGuid||!target?.subdocGuid||sourceName===targetName||
+    source.canvasId!==target.canvasId||source.workspaceId!==target.workspaceId)return denied();
+  const sourceContext={grant,identity:source};
+  const release=await runtime.gate.enter(targetName);
+  try{
+    runInTransaction(runtime.identity.db,()=>{
+      checked(runtime,sourceContext,sourceName);
+      if(hasCanvasDocument(runtime.identity,target)||loadDocState(runtime.db,targetName)||hocus.documents.has(targetName))throw new Error("subdocument target already exists");
+      runtime.identity.db.prepare("INSERT INTO canvas_subdocs VALUES (?,?,?)").run(target.workspaceId,target.canvasId,target.subdocGuid);
+      append(runtime,{grant,identity:target},state);
+    });
+  }finally{release();}
 }

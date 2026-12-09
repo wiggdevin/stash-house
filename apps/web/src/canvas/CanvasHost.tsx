@@ -147,8 +147,8 @@ export function panelCanScroll(el: HTMLElement | null, dy: number): boolean {
   return dy > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0;
 }
 
-export function CanvasHost({ canvasId, doc: injected, initialViewport, viewportSize, trayOpen = false }: CanvasHostProps & CanvasHostTestProps) {
-  const { doc, status } = useCanvasDoc(canvasId, injected);
+export function CanvasHost({ canvasId, authority, doc: injected, initialViewport, viewportSize, trayOpen = false }: CanvasHostProps & CanvasHostTestProps) {
+  const { doc, status } = useCanvasDoc(canvasId, injected, authority);
   const nodes = useItemNodes(doc);
   /** Frames and their layers (Maker-A). Kept apart from `nodes`: the agent layer and the items chip count items only. */
   const maker = useMakerNodes(doc);
@@ -190,7 +190,7 @@ export function CanvasHost({ canvasId, doc: injected, initialViewport, viewportS
   const queryClient = useQueryClient();
   const undo = useMemo(() => (doc ? createUndoManager(doc, LOCAL) : null), [doc]);
   useEffect(() => () => undo?.destroy(), [undo]);
-  useEffect(() => rememberCanvas(canvasId), [canvasId]);
+  useEffect(() => { if (authority) rememberCanvas(canvasId,authority.workspaceId,authority.mode); }, [canvasId, authority]);
 
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n as ItemNode])), [nodes]);
   const visible = useMemo(() => cullNodes(nodes, vp, size), [nodes, vp, size]);

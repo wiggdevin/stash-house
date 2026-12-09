@@ -1,3 +1,4 @@
+import { startTestSync, withFixtureDoc } from "../../../../sync/test/fixture";
 // @vitest-environment node
 import { fixtureScope } from "../../fixture-store";
 /**
@@ -15,7 +16,7 @@ import { BASE, post, tempStore } from "./helpers";
 const dir = tempStore("generate");
 const { dataHome, getStore, registeredUpload } = await import("@stash/data");
 const { listItemNodes } = await import("@stash/doc");
-const { startSyncServer, withDoc } = await import("../../../../sync/src/server");
+const { startSyncServer } = await import("../../../../sync/src/server");
 const generate = await import("@/app/api/generate/route");
 const estimate = await import("@/app/api/generate/estimate/route");
 const jobRoute = await import("@/app/api/generate/[jobId]/route");
@@ -29,9 +30,10 @@ const { localDay } = await import("@/agent-server/costs");
 let sync: Awaited<ReturnType<typeof startSyncServer>>;
 
 beforeAll(async () => {
-  sync = await startSyncServer({ scope: fixtureScope(), port: 0, dbPath: join(dir, "canvas.db") });
+  sync = await startTestSync({ dbPath: join(dir, "canvas.db") });
+  fixtureScope("gen-a","gen-b");
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
-});
+},35000); // Allow bounded isolated-port acquisition.
 
 beforeEach(() => {
   process.env.STASH_GEN_DAILY_CAP = "20";
@@ -50,7 +52,7 @@ const start = async (body: Record<string, unknown>) => {
   return { status: res.status, body: (await res.json()) as { job?: GenJob; error?: string; code?: string; estimate?: unknown } };
 };
 const getJob = async (id: string) => GenJobResponseSchema.parse(await (await jobRoute.GET(new Request(`${BASE}/api/generate/${id}`), { params: Promise.resolve({ jobId: id }) })).json()).job;
-const nodesOf = (canvasId: string) => withDoc(sync.hocuspocus, `project:${canvasId}`, (doc) => listItemNodes(doc));
+const nodesOf = (canvasId: string) => withFixtureDoc(sync.hocuspocus, canvasId, (doc) => listItemNodes(doc));
 const spent = () => agentStore(fixtureScope()).spentOn(localDay(new Date()));
 
 /** Library items picked from the read-only catalog file: one local jpeg/png image, one remote-only image. */

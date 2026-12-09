@@ -89,6 +89,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/media/library/[...path]": {GET: "shared", HEAD: "shared"},
   "/media/store/[...path]": {GET: "shared", HEAD: "shared"},
   "/api/auth/memberships/remove": {POST: "auth"},
+  "/api/canvases/[canvasId]/sync-grant": {POST: "shared"},
   "/api/canvases": {POST: "shared", GET: "shared"},
 };
 export const pagePolicies: Record<string, RoutePolicy> = {
@@ -98,7 +99,8 @@ export const pagePolicies: Record<string, RoutePolicy> = {
   "/new": "shared",
   "/search": "shared",
   "/i/[itemId]": "shared",
-  "/canvas/[canvasId]": "fenced-4",
+  "/canvas": "shared",
+  "/canvas/[canvasId]": "shared",
   "/connect-agents": "fenced-5",
   "/connect-extension": "fenced-5",
   "/makes/site/[makeId]": "fenced-6",

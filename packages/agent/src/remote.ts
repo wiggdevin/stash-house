@@ -1,7 +1,7 @@
 /** Streamable HTTP adapter for authenticated, narrowly scoped Stash House connections. */
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { buildServer } from "./mcp-main";
-import { CanvasPeer } from "./peer";
+import { CanvasPeer, fetchOpenPeerGrant } from "./peer";
 import type { AgentMcpConfig } from "./config";
 import type { ToolContext } from "./tools";
 
@@ -9,7 +9,7 @@ export type RemoteBudget = ToolContext["budget"];
 
 export async function remoteMcp(req: Request, body: unknown, config: AgentMcpConfig, budget: RemoteBudget): Promise<Response> {
   const peer = config.scope.type === "canvas" && (body as {method?:unknown})?.method === "tools/call" ? await CanvasPeer.open({
-    url: config.sync, canvasId: config.scope.canvasId, agentName: config.agentName, timeoutMs: 5000,
+    url: config.sync, canvasId: config.scope.canvasId, ...await fetchOpenPeerGrant(config.api,config.scope.canvasId), agentName: config.agentName, timeoutMs: 5000,
   }) : null;
   const server = buildServer({
     config,

@@ -36,6 +36,14 @@ export function readAuthConfig(): AuthConfig {
     return { mode };
   }
   if (mode !== "google") throw new Error("STASH_AUTH_MODE must be google or open");
+  const syncUrl = required("NEXT_PUBLIC_STASH_SYNC_URL");
+  let sync: URL;
+  try { sync = new URL(syncUrl); }
+  catch { throw new Error("NEXT_PUBLIC_STASH_SYNC_URL must be a valid WebSocket URL"); }
+  if (sync.username || sync.password || sync.hash ||
+    (sync.protocol !== "wss:" && !(sync.protocol === "ws:" && ["127.0.0.1", "localhost", "[::1]"].includes(sync.hostname)))) {
+    throw new Error("NEXT_PUBLIC_STASH_SYNC_URL must use WSS (or loopback WS)");
+  }
   const origin = configuredUrl("STASH_PUBLIC_ORIGIN");
   if (origin.protocol !== "https:" || origin.pathname !== "/") throw new Error("STASH_PUBLIC_ORIGIN must be an HTTPS origin");
   const issuer = process.env.STASH_GOOGLE_ISSUER ?? "https://accounts.google.com";

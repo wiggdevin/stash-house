@@ -9,6 +9,7 @@ export function tempStore(name: string): string {
   const dir = mkdtempSync(join(tmpdir(), `stash-agent-${name}-`));
   process.env.STASH_DB = join(dir, "stash.db");
   process.env.STASH_STORE_MEDIA = join(dir, "store");
+  process.env.STASH_CANVAS_DB = join(dir,"canvas.db");
   return dir;
 }
 

@@ -67,7 +67,7 @@ beforeAll(() => {
   const p = join(dir, "frame.png");
   execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x3e46ff:s=64x36", "-frames:v", "1", p]);
   png = readFileSync(p);
-  makeId = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: "c_motion", frameId: "f_motion", makeType: "motion", title: "Promo" }).id;
+  makeId = new MakeStore(getStore(fixtureScope("c_motion"))).ensure({ canvasId: "c_motion", frameId: "f_motion", makeType: "motion", title: "Promo" }).id;
   motionTestHooks().deps = { launch, executablePath: "/fake/chromium" };
 });
 afterAll(() => {

@@ -11,12 +11,12 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { addLayer, addText, createFrame, setFrameMake } from "@stash/doc";
 import { getStore, MakeStore } from "@stash/data";
-import { withCanvasPeer } from "../../../src/agent-server/canvas-peer";
+import { withCanvasPeer,openCanvasPeerGrant } from "../../../src/agent-server/canvas-peer";
 
 const origin = process.argv[2] ?? "http://127.0.0.1:5454";
 const canvasId = process.argv[3] ?? "scrollqa";
 const media = process.env.STASH_STORE_MEDIA;
-if (!process.env.STASH_DB || !media || !media.includes(".tmp/data-")) throw new Error("set STASH_DB and STASH_STORE_MEDIA to a slice temp dir");
+if (!process.env.STASH_DB || !process.env.STASH_CANVAS_DB || !media || !media.includes(".tmp/data-")) throw new Error("set STASH_DB and STASH_STORE_MEDIA to a slice temp dir");
 const O = "local-user" as const;
 
 const work = join(media, "..", "seed");
@@ -48,7 +48,9 @@ const imageId = await item({ kind: "image", title: "Outro bars", owned: true, pa
 
 const head = (fontSize: number, color: string) => ({ fontSize, fontWeight: 600, lineHeight: 1.05, color });
 const body = (color: string) => ({ fontSize: 20, fontWeight: 400, lineHeight: 1.45, color });
-const ids = await withCanvasPeer(canvasId, (doc) => {
+fixtureScope(canvasId);
+const grant=openCanvasPeerGrant(canvasId);
+const ids = await withCanvasPeer(grant.documentName, (doc) => {
   const hero = createFrame(doc, { makeType: "site", presetId: "site-desktop", name: "Hero", background: "#151515", x: 0, y: 0 }, O);
   addText(doc, { frameId: hero, x: 96, y: 300, width: 900, height: 200, text: "A drive, one frame at a time.", style: head(80, "#fdfdfd") }, O);
   addText(doc, { frameId: hero, x: 96, y: 560, width: 600, height: 90, text: "Scroll to move the clip. The words arrive as you go.", style: body("#cfcfcf") }, O);
@@ -62,10 +64,10 @@ const ids = await withCanvasPeer(canvasId, (doc) => {
   addText(doc, { frameId: outro, x: 96, y: 320, width: 560, height: 120, text: "Pull over here.", style: head(56, "#fdfdfd") }, O);
   addLayer(doc, { frameId: outro, x: 800, y: 200, width: 480, height: 360, name: "Bars", itemId: imageId, itemKind: "image", media: s.media, mediaKind: "image", fit: "cover" }, O);
   return { hero, drive, words, outro };
-});
+},{token:grant.token});
 
 const make = new MakeStore(getStore(fixtureScope())).ensure({ canvasId, frameId: ids.hero, makeType: "site", title: "Night Drive" });
-await withCanvasPeer(canvasId, (doc) => {
+await withCanvasPeer(grant.documentName, (doc) => {
   for (const f of Object.values(ids)) setFrameMake(doc, f, make.id, O);
-});
+},{token:grant.token});
 console.log(JSON.stringify({ makeId: make.id, canvasId }));

@@ -1,3 +1,4 @@
+import { startTestSync, withFixtureDoc } from "../../../../sync/test/fixture";
 // @vitest-environment node
 import { fixtureScope, sharedFixtureStore } from "../../fixture-store";
 /**
@@ -12,9 +13,9 @@ import type { ChatEvent } from "@stash/schema";
 import { FAKE, ndjson, post, tempStore } from "./helpers";
 
 const dir = tempStore("inspiration");
-const { dataHome } = await import("@stash/data");
-const { addLayer, agentPlaceItem, createFrame, placeItem } = await import("@stash/doc");
-const { startSyncServer, withDoc } = await import("../../../../sync/src/server");
+const { dataHome,getLibrary } = await import("@stash/data");
+const { addLayer, agentPlaceItem, createFrame, placeItem,layerSourceFor } = await import("@stash/doc");
+const { startSyncServer } = await import("../../../../sync/src/server");
 const chat = await import("@/app/api/agent/chat/route");
 // Agent runs never start a generation (Neon review BLOCK 2): the allowed-source set is checked on the estimate route.
 const estimateRoute = await import("@/app/api/generate/estimate/route");
@@ -25,10 +26,10 @@ let sync: Awaited<ReturnType<typeof startSyncServer>>;
 const realHome = process.env.HOME;
 
 beforeAll(async () => {
-  sync = await startSyncServer({ scope: fixtureScope(), port: 0, dbPath: join(dir, "canvas.db") });
+  sync = await startTestSync({ dbPath: join(dir, "canvas.db") });
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
   process.env.STASH_GEN_DAILY_CAP = "20";
-});
+},35000); // Allow bounded isolated-port acquisition.
 
 afterAll(async () => {
   await settleJobs();
@@ -67,7 +68,7 @@ describe("canvas as inspiration", () => {
   let nodeA = "";
 
   beforeAll(async () => {
-    nodeA = await withDoc(sync.hocuspocus, `project:${CANVAS}`, (doc) => {
+    nodeA = await withFixtureDoc(sync.hocuspocus, CANVAS, (doc) => {
       const first = placeItem(doc, { itemId: A, itemKind: "image", x: 0, y: 0 }, "local-user");
       placeItem(doc, { itemId: B, itemKind: "image", x: 400, y: 0 }, "local-user");
       placeItem(doc, { itemId: C, itemKind: "image", x: 800, y: 0 }, "local-user");
@@ -122,7 +123,7 @@ describe("canvas as inspiration", () => {
     expect(outside.status).toBe(403);
 
     // A node this conversation's agent placed itself does not widen the set (no place-then-remix).
-    await withDoc(sync.hocuspocus, `project:${CANVAS}`, (doc) => agentPlaceItem(doc, { itemId: OUTSIDE, itemKind: "image", x: 1200, y: 0 }, `agent:chat.${start.conversationId}`));
+    await withFixtureDoc(sync.hocuspocus, CANVAS, (doc) => agentPlaceItem(doc, { itemId: OUTSIDE, itemKind: "image", x: 1200, y: 0 }, `agent:chat.${start.conversationId}`));
     const own = await estimateRoute.POST(post("/api/generate/estimate", { mode: "remix", prompt: "warmer", sources: [{ itemId: OUTSIDE }] }, { "x-stash-agent-run": start.runId }));
     expect(own.status).toBe(403);
     // generate_image references follow the same set.
@@ -135,9 +136,11 @@ describe("canvas as inspiration", () => {
 
 describe("frame layers count as items on the canvas", () => {
   it("a library image placed as a layer in a maker frame may be a remix source (QA 2026-12-09)", async () => {
-    await withDoc(sync.hocuspocus, "project:insp-layer", (doc) => {
+    await withFixtureDoc(sync.hocuspocus, "insp-layer", (doc) => {
       const frame = createFrame(doc, { makeType: "ad", presetId: "ad-portrait", x: 0, y: 0 }, "local-user");
-      addLayer(doc, { frameId: frame, width: 400, height: 300, itemId: A, itemKind: "image", part: null, media: { root: "library", path: "media/x.jpg" }, mediaKind: "image" }, "local-user");
+      const source=layerSourceFor(getLibrary().item(A)!);
+      if(typeof source==="string")throw new Error("fixture item has no drawable media");
+      addLayer(doc, { frameId: frame, width: 400, height: 300, itemId: A, itemKind: "image", part: null, media:source.media,mediaKind:source.mediaKind }, "local-user");
     });
     const stop = new AbortController();
     const stream = ndjson(await send("slow", { scope: { type: "canvas", canvasId: "insp-layer" }, context: { surface: "canvas", selectedNodeIds: [], itemIds: [] } }, stop.signal));

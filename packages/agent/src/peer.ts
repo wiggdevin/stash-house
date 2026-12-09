@@ -1,11 +1,11 @@
 /**
  * The MCP server's membership of its one canvas doc (port of morphic-studio-clone agent/src/session.ts, trimmed):
- * a Hocuspocus peer on `project:<canvasId>` with awareness (name, kind "agent"). Node's global WebSocket is used (no
- * `ws` package); it sends no Origin header, which the sync server's origin check lets through. `open` waits for
+ * a Hocuspocus peer on the granted workspace document with awareness (name, kind "agent"). Node's global WebSocket is used (no
+ * `ws` package); it sends no Origin header and needs an explicit grant. `open` waits for
  * onSynced; `flush` waits until the server has acknowledged every local update.
  */
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { canvasDocName, createCanvasDoc } from "@stash/doc";
+import { canvasDocName, parseDocumentName, createCanvasDoc } from "@stash/doc";
 import type * as Y from "yjs";
 import { ToolError } from "./errors";
 
@@ -41,7 +41,9 @@ export class CanvasPeer {
     private readonly timeoutMs: number,
   ) {}
 
-  static async open(o: { url: string; canvasId: string; agentName: string; timeoutMs?: number }): Promise<CanvasPeer> {
+  static async open(o: { url: string; canvasId: string; documentName:string; token:string; agentName: string; timeoutMs?: number }): Promise<CanvasPeer> {
+    const identity=parseDocumentName(o.documentName);
+    if(!identity||identity.canvasId!==o.canvasId||identity.subdocGuid!==null||!o.token)throw new Error("explicit canvas grant required");
     const timeoutMs = o.timeoutMs ?? 10_000;
     const doc = createCanvasDoc();
     let provider!: HocuspocusProvider;
@@ -55,7 +57,8 @@ export class CanvasPeer {
       const t = setTimeout(() => fail(new Error(`could not sync canvas ${o.canvasId} within ${timeoutMs} ms; is the sync server running?`)), timeoutMs);
       provider = new HocuspocusProvider({
         url: o.url,
-        name: canvasDocName(o.canvasId),
+        name: o.documentName,
+        token:o.token,
         document: doc,
         onSynced: ({ state }) => {
           if (!state) return;
@@ -83,4 +86,17 @@ export class CanvasPeer {
     this.provider.destroy();
     this.doc.destroy();
   }
+}
+
+
+/** Open-mode loopback web API is the authority; Google requests without a live session fail closed. */
+export async function fetchOpenPeerGrant(api:string,canvasId:string):Promise<{documentName:string;token:string}>{
+  const url=new URL(api);
+  if(!["127.0.0.1","localhost","[::1]"].includes(url.hostname)||url.protocol!=="http:"||url.username||url.password)throw new Error("loopback grant endpoint required");
+  const response=await fetch(api.replace(/\/$/,"")+`/canvases/${encodeURIComponent(canvasId)}/sync-grant`,{method:"POST",headers:{origin:url.origin},redirect:"error"});
+  if(!response.ok)throw new Error("canvas grant refused");
+  let grant:{documentName?:unknown;token?:unknown};
+  try{const raw:unknown=await response.json();if(!raw||typeof raw!=="object")throw new Error();grant=raw;}catch{throw new Error("canvas grant refused");}
+  if(grant.documentName!==canvasDocName("personal",canvasId)||typeof grant.token!=="string"||! /^[A-Za-z0-9_-]{43}$/.test(grant.token))throw new Error("canvas grant refused");
+  return {documentName:grant.documentName,token:grant.token};
 }

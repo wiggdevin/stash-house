@@ -15,6 +15,7 @@ import { Store } from "../src/store";
 
 function setup() {
   const store = fixtureStore(":memory:");
+  store.registerCanvas("c1","Fixture");
   const make = new MakeStore(store).ensure({ canvasId: "c1", frameId: "f1", makeType: "clip", title: "Clip" });
   return { store, make };
 }

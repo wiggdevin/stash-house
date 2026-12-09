@@ -34,7 +34,7 @@ it("refuses tables-only database before writing and refuses legacy media on fres
 it("marks a fresh database and requires the corresponding layout",()=>{
   const d=fixture();
   const db=data.openIdentityStore(join(d,"stash.db")).db;
-  expect(db.prepare("SELECT version FROM schema_migrations").all()).toHaveLength(2);
+  expect(db.prepare("SELECT version FROM schema_migrations").all()).toHaveLength(3);
   db.close();
   expect(existsSync(join(d,"store","workspaces","personal"))).toBe(true);
   rmSync(join(d,"store","workspaces"),{recursive:true});
@@ -124,4 +124,15 @@ it("sweeps an aged collision referenced only in the other workspace",()=>{
   expect(existsSync(join(dir,"store","workspaces","personal",refA.path))).toBe(true);
   expect(existsSync(join(dir,"store","workspaces","other",refB.path))).toBe(false);
   expect(db.prepare("SELECT workspace_id FROM uploads WHERE path=?").all(refA.path)).toEqual([{workspace_id:"personal"}]);
+});
+
+it("fresh stash bootstrap refuses a legacy canvas before producing a marker or media layout",()=>{
+  const d=fixture();
+  const canvas=join(d,"canvas.db");
+  const legacy=new DatabaseSync(canvas);
+  legacy.exec("CREATE TABLE doc_updates(seq INTEGER PRIMARY KEY,name TEXT,data BLOB,created_at INTEGER)");
+  legacy.close();
+  expect(()=>data.openIdentityStore(join(d,"stash.db"))).toThrow(/existing canvas.db/);
+  expect(existsSync(join(d,"stash.db"))).toBe(false);
+  expect(existsSync(join(d,"store","workspaces"))).toBe(false);
 });

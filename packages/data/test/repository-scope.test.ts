@@ -23,8 +23,8 @@ const job = (id: string, prompt: string): GenJob => ({
 beforeEach(() => {
   db = new DatabaseSync(":memory:");
   db.exec(IDENTITY_SCHEMA);
-  db.exec(WORKSPACE_SCHEMA+MEDIA_SCHEMA);
-  for(const marker of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION]) db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(marker,now,"fixture","owner@example.test");
+  db.exec(data.withMakeCanvasForeignKey(WORKSPACE_SCHEMA)+MEDIA_SCHEMA+data.SYNC_GRANT_SCHEMA);
+  for(const marker of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION,data.CANVAS_PHASE_VERSION]) db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(marker,now,"fixture","owner@example.test");
   db.exec("INSERT INTO users(id,created_at) VALUES ('owner',0),('member',0); INSERT INTO workspaces VALUES ('a','A',0),('b','B',0); INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES ('a','owner','owner',0,0),('b','owner','owner',0,0),('a','member','member',0,0)");
   a = new data.Store(A, db); b = new data.Store(B, db); c = new data.Store(C, db);
 });
@@ -140,6 +140,7 @@ describe("scoped repositories", () => {
   it("isolates make, frame, versions, saved counts and render-job detail",()=>{
     cover("makes","make_versions","render_jobs");
     const aa=new data.MakeStore(a), bb=new data.MakeStore(b);
+    a.registerCanvas("same","Fixture"); b.registerCanvas("same","Fixture");
     const create={canvasId:"same",frameId:"same",makeType:"site" as const,title:"A"};
     const ma=aa.ensure(create), mb=bb.ensure({...create,title:"B"});
     expect(ma.id).not.toBe(mb.id);

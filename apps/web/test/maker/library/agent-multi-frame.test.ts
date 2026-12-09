@@ -22,7 +22,8 @@ vi.mock("@/agent-server/canvas-peer", async (orig) => {
   const real = await orig<typeof import("@/agent-server/canvas-peer")>();
   return {
     ...real,
-    withCanvasPeer: async <T,>(canvasId: string, fn: (doc: Y.Doc) => T) => {
+    withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T) => {
+      const canvasId=name.replace(/^workspace:personal:project:/,"");
       if (!docs.has(canvasId)) docs.set(canvasId, createCanvasDoc());
       return fn(docs.get(canvasId)!);
     },
@@ -48,6 +49,7 @@ const saveRoute = await import("@/app/api/makes/[makeId]/save/route");
 const base = "http://127.0.0.1:5342";
 const A = "agent:chat" as const;
 const doc = createCanvasDoc();
+fixtureScope("cv");
 docs.set("cv", doc);
 
 /** The agent's loopback API, answered by the real route handlers. */

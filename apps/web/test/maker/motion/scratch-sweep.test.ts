@@ -34,7 +34,7 @@ function leftovers(makeId: string) {
 
 describe("3z W6: crash recovery removes render scratch", () => {
   it("removes the frame folders and temp MP4s a dead process left, keeps finished MP4s (3z W6)", () => {
-    const store = getStore(fixtureScope());
+    const store = getStore(fixtureScope("c_w6"));
     const make = new MakeStore(store).ensure({ canvasId: "c_w6", frameId: "f_w6", makeType: "motion", title: "Promo" });
     createRenderJob(store, make.id);
     const m = leftovers(make.id);
@@ -52,7 +52,7 @@ describe("3z W6: crash recovery removes render scratch", () => {
   });
 
   it("removes nothing while a render of this process is running", () => {
-    const make = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: "c_w6b", frameId: "f_w6b", makeType: "motion", title: "Live" });
+    const make = new MakeStore(getStore(fixtureScope("c_w6b"))).ensure({ canvasId: "c_w6b", frameId: "f_w6b", makeType: "motion", title: "Live" });
     const m = leftovers(make.id);
     const g = clipGlobals();
     g.swept = false;

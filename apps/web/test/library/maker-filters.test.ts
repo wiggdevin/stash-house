@@ -198,6 +198,7 @@ describe("board tools routes", () => {
 describe("Made board", () => {
   it("lists saved makes newest first and skips ids that no longer resolve", async () => {
     const store = getStore(fixtureScope());
+    store.registerCanvas("c_test","Fixture");
     const makes = new MakeStore(store);
     const make = makes.ensure({ canvasId: "c_test", frameId: "f_1", makeType: "ad", title: "Poster" });
     const madeItem = buildMadeItem({

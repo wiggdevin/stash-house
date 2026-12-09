@@ -34,7 +34,7 @@ let font: ItemSummary;
 
 beforeAll(() => {
   if (!existsSync(join(dataHome(), "library.json"))) throw new Error(`STASH data home missing at ${dataHome()}`);
-  makes = new MakeStore(getStore(fixtureScope()));
+  makes = new MakeStore(getStore(fixtureScope("c1")));
   kitId = makes.ensure({ canvasId: "c1", frameId: "f-kit", makeType: "brand-kit", title: "Kit" }).id;
   adId = makes.ensure({ canvasId: "c1", frameId: "f-ad", makeType: "ad", title: "Ad" }).id;
   const all = listItems({ limit: 2000 }, sharedFixtureStore()).items;

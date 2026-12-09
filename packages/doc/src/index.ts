@@ -3,7 +3,7 @@
  * (schema, ops, document, scene, ids) plus the `item` node type from docs/research/CANVAS-MODEL.md.
  *
  * Contract (do not change signatures without the integrator):
- * - One Y.Doc per canvas, document name `project:<canvasId>`.
+ * - One Y.Doc per canvas, workspace-scoped document name.
  * - Only functions in this package write to the doc, each inside `doc.transact(fn, origin)`.
  * - Item nodes live in the `artboards` Y.Map and parse with CanvasItemNodeSchema from @stash/schema.
  */
@@ -23,14 +23,7 @@ export * from "./agent-ops.ts";
 export * from "./validate.ts";
 export * from "./maker-ops.ts";
 
-export const DOC_NAME_PREFIX = "project:";
-export function canvasDocName(canvasId: string): string {
-  return `${DOC_NAME_PREFIX}${canvasId}`;
-}
-/** Canvas-owned text body of a node: `project:<canvasId>:doc:<subdocGuid>`. */
-export function subdocName(canvasId: string, subdocGuid: string): string {
-  return `${canvasDocName(canvasId)}:doc:${subdocGuid}`;
-}
+export * from "./names.ts";
 
 export interface Viewport {
   x: number;

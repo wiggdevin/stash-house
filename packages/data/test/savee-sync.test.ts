@@ -262,7 +262,7 @@ describe("scheduled import scope",()=>{
     const path=join(temp,"stash.db"), transcript=join(temp,"export.jsonl");
     const empty=board(9,"empty-synthetic",false,0);
     writeFileSync(transcript,stream([{name:"list_boards",input:{},result:{boards:[empty]}},{name:"list_board_saves",input:{board_id:empty.id,limit:100},result:{saves:[],next_cursor:null}},{name:"list_saves",input:{limit:100},result:{saves:[],next_cursor:null}}]));
-    const call=(mode:string,flags:string[]=[])=>spawnSync(join(root,"apps/sync/node_modules/.bin/tsx"),[join(root,"packages/data/src/savee-sync-cli.ts"),"--stream",transcript,"--boards",empty.id,...flags],{encoding:"utf8",env:{...process.env,STASH_AUTH_MODE:mode,STASH_DB:path,STASH_STORE_MEDIA:join(temp,"store")}});
+    const call=(mode:string,flags:string[]=[])=>spawnSync(join(root,"apps/sync/node_modules/.bin/tsx"),[join(root,"packages/data/src/savee-sync-cli.ts"),"--stream",transcript,"--boards",empty.id,...flags],{encoding:"utf8",env:{...process.env,STASH_AUTH_MODE:mode,STASH_DB:path,STASH_CANVAS_DB:join(temp,"canvas.db"),STASH_STORE_MEDIA:join(temp,"store")}});
     try {
       const first=call("open");
       expect(first.status,first.stderr).toBe(0);

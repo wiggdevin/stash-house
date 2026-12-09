@@ -1,13 +1,25 @@
 import { createCanvasDoc, LOCAL, listItemNodes, ops } from "@stash/doc";
 import { cleanup, render, screen } from "@testing-library/react";
 import { useLayoutEffect } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { loadOfflineState, saveOfflineState, useItemNodes } from "@/canvas/useCanvasDoc";
 
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+});
+
+it("Google mode never touches the browser canvas cache",()=>{
+  const get=vi.spyOn(Storage.prototype,"getItem");
+  const set=vi.spyOn(Storage.prototype,"setItem");
+  const doc=createCanvasDoc();
+  try {
+    expect(loadOfflineState("workspace:west:project:one","google")).toBeNull();
+    saveOfflineState("workspace:west:project:one",doc,"google");
+    expect(get).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+  } finally { get.mockRestore(); set.mockRestore(); doc.destroy(); }
 });
 
 describe("offline canvas state", () => {

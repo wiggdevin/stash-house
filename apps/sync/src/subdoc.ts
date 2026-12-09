@@ -5,7 +5,8 @@
 import * as Y from "yjs";
 import type { Hocuspocus } from "@hocuspocus/server";
 import { subdocName } from "@stash/doc";
-import { withDoc } from "./server";
+import type { CheckedGrant } from "@stash/data";
+import { registerSubdocCopy, withDoc } from "./server";
 
 export interface SubdocCopyRequest {
   from: string;
@@ -29,20 +30,19 @@ export function parseCopies(raw: unknown): SubdocCopyRequest[] {
 }
 
 /** Copy the live content of each source body into its new target (unsaved edits included). */
-export async function copySubdocs(hocus: Hocuspocus, canvasId: string, copies: SubdocCopyRequest[]): Promise<{ copied: number }> {
-  let copied = 0;
-  for (const r of copies) {
-    const state = await withDoc(hocus, subdocName(canvasId, r.from), (d) => Y.encodeStateAsUpdate(d));
-    await withDoc(hocus, subdocName(canvasId, r.to), (d) => {
-      Y.applyUpdate(d, state, "server");
-      const meta = d.getMap("meta");
-      if (meta.size)
-        d.transact(() => {
-          meta.set("subdocGuid", r.to);
-          if (r.artboardId) meta.set("id", r.artboardId);
-        }, "server");
-    });
+export async function copySubdocs(hocus: Hocuspocus, grant: CheckedGrant, copies: SubdocCopyRequest[]): Promise<{ copied: number }> {
+  let copied=0;
+  for(const r of copies){
+    const from=subdocName(grant.workspaceId,grant.canvasId,r.from),to=subdocName(grant.workspaceId,grant.canvasId,r.to);
+    const state=await withDoc(hocus,from,grant,d=>Y.encodeStateAsUpdate(d));
+    const target=new Y.Doc();
+    try{
+      Y.applyUpdate(target,state);
+      const meta=target.getMap("meta");
+      if(meta.size){meta.set("subdocGuid",r.to);if(r.artboardId)meta.set("id",r.artboardId);}
+      await registerSubdocCopy(hocus,from,to,grant,Y.encodeStateAsUpdate(target));
+    }finally{target.destroy();}
     copied++;
   }
-  return { copied };
+  return {copied};
 }

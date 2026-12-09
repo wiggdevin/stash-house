@@ -22,7 +22,8 @@ vi.mock("@/agent-server/canvas-peer", async (orig) => {
   const real = await orig<typeof import("@/agent-server/canvas-peer")>();
   return {
     ...real,
-    withCanvasPeer: async <T,>(canvasId: string, fn: (doc: Y.Doc) => T) => {
+    withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T) => {
+      const canvasId=name.replace(/^workspace:personal:project:/,"");
       if (canvasId === "down") throw new real.CanvasPeerError("the sync server did not answer");
       if (!docs.has(canvasId)) docs.set(canvasId, createCanvasDoc());
       return fn(docs.get(canvasId)!);
@@ -72,6 +73,7 @@ beforeAll(() => {
   if (!img || img.cover?.media.root !== "library") throw new Error("the data home has no local image item");
   imageItem = { id: img.id, path: img.cover.media.path };
   const doc = createCanvasDoc();
+  fixtureScope("cv1","down");
   docs.set("cv1", doc);
   frameId = createFrame(doc, { makeType: "ad", width: 600, height: 400, x: 0, y: 0, name: "Spring ad", background: "#F4EFE6" }, "local-user");
   addLayer(doc, { frameId, width: 600, height: 300, itemId: img.id, itemKind: "image", media: img.cover.media, mediaKind: "image", role: "background" }, "local-user");

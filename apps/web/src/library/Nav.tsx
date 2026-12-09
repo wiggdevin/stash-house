@@ -108,7 +108,7 @@ export function Nav() {
         >
           Boards
         </Link>
-        <Link href="/canvas/main" data-testid="nav-canvas" aria-label="Canvas" className={cn(link("/canvas", false), "hidden sm:inline-flex")}>
+        <Link href="/canvas" data-testid="nav-canvas" aria-label="Canvas" className={cn(link("/canvas", false), "hidden sm:inline-flex")}>
           <Shapes aria-hidden className="size-4 sm:hidden" />
           <span className="hidden sm:inline">Canvas</span>
         </Link>
@@ -130,7 +130,7 @@ export function Nav() {
           <Popover open={menu} onClose={closeMenu} label="Menu" testId="nav-menu-panel" className="mt-4 w-52 -mr-2">
             {[
               { href: "/boards", label: "Boards", Icon: LayoutGrid, on: pathname.startsWith("/boards") || pathname.startsWith("/b/") },
-              { href: "/canvas/main", label: "Canvas", Icon: Shapes, on: pathname.startsWith("/canvas") },
+              { href: "/canvas", label: "Canvas", Icon: Shapes, on: pathname.startsWith("/canvas") },
               { href: "/new", label: "New item", Icon: SquarePlus, on: pathname === "/new" },
             ].map(({ href, label, Icon, on }) => (
               <Link

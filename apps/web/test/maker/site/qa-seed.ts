@@ -8,14 +8,16 @@ import { fixtureScope } from "../../fixture-store";
  */
 import { addLayer, addText, createFrame, setFrameMake } from "@stash/doc";
 import { getStore, MakeStore } from "@stash/data";
-import { withCanvasPeer } from "../../../src/agent-server/canvas-peer";
+import { withCanvasPeer,openCanvasPeerGrant } from "../../../src/agent-server/canvas-peer";
 
 const canvasId = process.argv[2] ?? "siteqa";
-if (!process.env.STASH_DB || !process.env.STASH_STORE_MEDIA) throw new Error("set STASH_DB and STASH_STORE_MEDIA to a temp dir");
+if (!process.env.STASH_DB || !process.env.STASH_CANVAS_DB || !process.env.STASH_STORE_MEDIA) throw new Error("set STASH_DB and STASH_STORE_MEDIA to a temp dir");
 const lib = (path: string) => ({ root: "library" as const, path });
 const O = "local-user" as const;
 
-const ids = await withCanvasPeer(canvasId, (doc) => {
+fixtureScope(canvasId);
+const grant=openCanvasPeerGrant(canvasId);
+const ids = await withCanvasPeer(grant.documentName, (doc) => {
   const hero = createFrame(doc, { makeType: "site", presetId: "site-desktop", name: "Hero", background: "#151515", x: 720, y: 450 }, O);
   addLayer(doc, { frameId: hero, x: 720, y: 0, width: 720, height: 900, name: "Collage", itemId: "savee-CA6Y3Tw", itemKind: "image", media: lib("media/savee/CA6Y3Tw.jpg"), mediaKind: "image", fit: "cover" }, O);
   addText(doc, { frameId: hero, x: 72, y: 96, width: 560, height: 40, text: "REFERENCE ROOM", style: { fontSize: 14, fontWeight: 600, letterSpacing: 0.2, color: "#a3a3a3" } }, O);
@@ -26,11 +28,11 @@ const ids = await withCanvasPeer(canvasId, (doc) => {
   addText(doc, { frameId: notes, x: 760, y: 220, width: 560, height: 120, text: "Light from one side.", style: { fontSize: 48, fontWeight: 600, lineHeight: 1.1, color: "#151515", fontItemId: "fonts-instrument-sans", fontFamily: "Instrument Sans" } }, O);
   addText(doc, { frameId: notes, x: 760, y: 380, width: 520, height: 200, text: "Select any text in the preview to change it. Each change is a new version; step back at any time.", style: { fontSize: 20, fontWeight: 400, lineHeight: 1.5, color: "#3a3a3a" } }, O);
   return { hero, notes };
-});
+},{token:grant.token});
 
 const make = new MakeStore(getStore(fixtureScope())).ensure({ canvasId, frameId: ids.hero, makeType: "site", title: "Reference Room" });
-await withCanvasPeer(canvasId, (doc) => {
+await withCanvasPeer(grant.documentName, (doc) => {
   setFrameMake(doc, ids.hero, make.id, O);
   setFrameMake(doc, ids.notes, make.id, O);
-});
+},{token:grant.token});
 console.log(make.id);

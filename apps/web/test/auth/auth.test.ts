@@ -1,3 +1,4 @@
+import {reserveTestPort} from "../../../sync/test/fixture";
 // @vitest-environment node
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createServer, type Server } from "node:http";
@@ -12,7 +13,7 @@ import { proxy } from "@/proxy";
 const pageRequestHeaders=vi.hoisted(()=>({current:new Headers()}));
 vi.mock("next/headers",()=>({headers:async()=>pageRequestHeaders.current}));
 const origin = "https://stash.fixture.test";
-const issuer = "http://127.0.0.1:5542";
+let issuer:string,lease:Awaited<ReturnType<typeof reserveTestPort>>;
 const email = "owner@example.test";
 const member = "member@example.test";
 const client = "fixture-client";
@@ -132,9 +133,10 @@ beforeAll(async () => {
       sign("RSA-SHA256", Buffer.from(header + "." + payload), fixture.badSignature ? otherKey : privateKey).toString("base64url");
     return res.end(JSON.stringify({ id_token: header + "." + payload + "." + signature }));
   });
-  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(5542, "127.0.0.1", resolve); });
-});
-afterAll(async () => { if (server) await new Promise<void>(resolve => server.close(() => resolve())); vi.unstubAllEnvs(); });
+  lease=await reserveTestPort();issuer=`http://127.0.0.1:${lease.port}`;
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(lease.port, "127.0.0.1", resolve); });
+},35000); // Allow bounded isolated-port acquisition.
+afterAll(async () => { if (server) await new Promise<void>(resolve => server.close(() => resolve())); lease?.release(); vi.unstubAllEnvs(); });
 beforeEach(() => {
   vi.unstubAllEnvs();
   const root = resolve(process.cwd(), "../../.tmp/data-slice1");

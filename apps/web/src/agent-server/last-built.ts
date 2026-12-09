@@ -9,7 +9,7 @@
 import { getStore, MakeStore } from "@stash/data";
 import { getFrame, listFrames } from "@stash/doc";
 import type { ChatMessage, StoreScope } from "@stash/schema";
-import { withCanvasPeer } from "./canvas-peer";
+import { withCanvasPeer, openCanvasPeerGrant } from "./canvas-peer";
 
 export interface LastBuilt {
   frameId: string;
@@ -53,15 +53,16 @@ export async function readLastBuilt(
     const make = new MakeStore(getStore(storeScope)).get(makeId);
     if (!make || make.canvasId !== canvasId || !make.frameId) return null;
     const frameId = make.frameId;
+    const grant = openCanvasPeerGrant(canvasId);
     return await withCanvasPeer(
-      canvasId,
+      grant.documentName,
       (doc) => {
         if (getFrame(doc, frameId)?.makeId !== makeId) return null;
         const selected = new Set(selectedNodeIds);
         if (listFrames(doc).some((f) => f.id !== frameId && selected.has(f.id))) return null;
         return { frameId, makeId, makeType: make.makeType, rev: make.rev, title: make.title.slice(0, 80) };
       },
-      { timeoutMs },
+      { timeoutMs, token: grant.token },
     );
   } catch {
     return null;

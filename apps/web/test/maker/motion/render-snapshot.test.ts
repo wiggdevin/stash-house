@@ -22,7 +22,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const docs = new Map<string, Y.Doc>();
 vi.mock("@/agent-server/canvas-peer", async (orig) => {
   const real = await orig<typeof import("@/agent-server/canvas-peer")>();
-  return { ...real, withCanvasPeer: async <T,>(canvasId: string, fn: (doc: Y.Doc) => T) => fn(docs.get(canvasId)!) };
+  return { ...real, withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T) => fn(docs.get(name.replace(/^workspace:personal:project:/,""))!) };
 });
 
 const { getStore, MakeStore } = await import("@stash/data");
@@ -71,6 +71,7 @@ const launch: Launch = async () => {
 
 let makeId = "";
 beforeAll(() => {
+  fixtureScope("c_snap");
   if (!hasFfmpeg) return;
   const p = join(dir, "frame.png");
   execFileSync(FFMPEG, ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x3e46ff:s=64x36", "-frames:v", "1", p]);

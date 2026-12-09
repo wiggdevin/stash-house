@@ -1,3 +1,4 @@
+import { startTestSync, withFixtureDoc, fixtureGrant, reserveTestPort } from "../../../../sync/test/fixture";
 import { fixtureScope } from "../../fixture-store";
 // @vitest-environment node
 /**
@@ -14,6 +15,7 @@ import { FAKE, ndjson, tempStore } from "./helpers";
 
 const dir = tempStore("e2e");
 const { listItemNodes, root } = await import("@stash/doc");
+const { getStore } = await import("@stash/data");
 const { startSyncServer, withDoc } = await import("../../../../sync/src/server");
 const chat = await import("@/app/api/agent/chat/route");
 const generate = await import("@/app/api/generate/route");
@@ -25,8 +27,10 @@ let sync: Awaited<ReturnType<typeof startSyncServer>>;
 let http: Server;
 let origin = "";
 
+let httpLease:Awaited<ReturnType<typeof reserveTestPort>>;
 async function route(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
+  if (/^\/api\/canvases\/[^/]+\/sync-grant$/.test(path)) {const g=fixtureGrant(path.split("/")[3]!);return Response.json({token:g.token,documentName:g.name,expiresAt:g.expiresAt});}
   if (path === "/api/generate") return generate.POST(req);
   if (path === "/api/generate/estimate") return estimate.POST(req);
   const m = /^\/api\/generate\/([^/]+)$/.exec(path);
@@ -35,7 +39,8 @@ async function route(req: Request): Promise<Response> {
 }
 
 beforeAll(async () => {
-  sync = await startSyncServer({ scope: fixtureScope(), port: 0, dbPath: join(dir, "canvas.db") });
+  // These canvas fixtures only use generated items; do not load a third-party library to resolve them.
+  sync = await startTestSync({ dbPath: join(dir, "canvas.db"), resolveItem: (id, scope) => getStore(scope).getItem(id) });
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
   http = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -46,13 +51,15 @@ beforeAll(async () => {
     res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" });
     res.end(Buffer.from(await r.arrayBuffer()));
   });
-  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+  httpLease=await reserveTestPort();
+  await new Promise<void>((r) => http.listen(httpLease.port, "127.0.0.1", r));
   origin = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-});
+},65000); // Allow bounded isolated-port acquisition.
 
 afterAll(async () => {
   await settleJobs();
   await new Promise((r) => http.close(r));
+  httpLease?.release();
   await sync.stop();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -92,7 +99,7 @@ describe("chat -> MCP server -> sync and generate", () => {
     const { job } = (await run.json()) as { job: { itemId: string; requestedBy: string } };
     expect(job.requestedBy).not.toBe(me);
     await settleJobs();
-    const { nodes, sections } = await withDoc(sync.hocuspocus, "project:e2e", (doc) => ({
+    const { nodes, sections } = await withFixtureDoc(sync.hocuspocus, "e2e", (doc) => ({
       nodes: listItemNodes(doc),
       sections: [...root(doc, "sections").values()].map((s: { toJSON(): Record<string, unknown> }) => s.toJSON()),
     }));

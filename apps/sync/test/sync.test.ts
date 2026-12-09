@@ -1,4 +1,5 @@
 import { ensurePersonalOwner, getIdentityStore } from "@stash/data";
+import { fixtureGrant,startTestSync } from "./fixture";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +27,9 @@ function tempDb(): string {
 }
 
 async function start(dbPath: string): Promise<SyncServerHandle> {
-  const s = await startSyncServer({ scope: ensurePersonalOwner(getIdentityStore()), port: 0, dbPath });
+  const identity=getIdentityStore();
+  ensurePersonalOwner(identity);
+  const s=await startTestSync({identity,dbPath,resolveItem:id=>({id,kind:id==="font-geist"?"font-family":id==="brand-adobe"?"brand-guideline":"image"})});
   cleanups.push(() => s.stop());
   return s;
 }
@@ -41,14 +44,14 @@ async function until(cond: () => boolean, what: string, ms = 5000): Promise<void
 
 function connect(port: number, canvasId: string): { provider: HocuspocusProvider; doc: Y.Doc } {
   const doc = createCanvasDoc();
-  const provider = new HocuspocusProvider({ url: `ws://127.0.0.1:${port}`, name: canvasDocName(canvasId), document: doc });
+  const provider = new HocuspocusProvider({ url: `ws://127.0.0.1:${port}`, name: canvasDocName("personal",canvasId),token:fixtureGrant(canvasId).token, document: doc });
   cleanups.push(() => provider.destroy());
   return { provider, doc };
 }
 
 const settled = (p: HocuspocusProvider) => p.isSynced && p.unsyncedChanges === 0;
 
-describe("sync server", () => {
+describe("sync server", {timeout:70000}, () => {
   it("two providers converge on the same canvas doc", async () => {
     const server = await start(tempDb());
     const a = connect(server.port, "conv");
@@ -79,12 +82,12 @@ describe("sync server", () => {
     const parts = ops.explode(a.doc, id, "local-user");
     await until(() => settled(a.provider), "server acknowledged edits");
     // Updates are appended as they arrive, before any debounced store.
-    expect(updateCount(first.db, canvasDocName("persist"))).toBeGreaterThan(0);
+    expect(updateCount(first.db, canvasDocName("personal","persist"))).toBeGreaterThan(0);
     a.provider.destroy();
     await first.stop();
 
     const raw = openCanvasDb(dbPath);
-    const stored = loadDocState(raw, canvasDocName("persist"));
+    const stored = loadDocState(raw, canvasDocName("personal","persist"));
     raw.close();
     expect(stored).not.toBeNull();
 
@@ -138,7 +141,7 @@ describe("sync server", () => {
     const a = connect(server.port, "bad");
     await until(() => settled(a.provider), "initial sync");
     createSection(a.doc, { left: 0, top: 0, name: "ok" }, "local-user");
-    await until(() => server.hocuspocus.documents.get(canvasDocName("bad"))?.getMap("sections").size === 1, "valid section applied");
+    await until(() => server.hocuspocus.documents.get(canvasDocName("personal","bad"))?.getMap("sections").size === 1, "valid section applied");
     const id = [...a.doc.getMap("sections").keys()][0]!;
     // A raw write around the ops layer: a section with a non-finite size.
     a.doc.transact(() => (a.doc.getMap("sections").get(id) as Y.Map<unknown>).set("width", Number.POSITIVE_INFINITY), "local-user");
@@ -146,7 +149,7 @@ describe("sync server", () => {
     await server.stop();
     const db = openCanvasDb(dbPath);
     const stored = new Y.Doc();
-    Y.applyUpdate(stored, loadDocState(db, canvasDocName("bad"))!);
+    Y.applyUpdate(stored, loadDocState(db, canvasDocName("personal","bad"))!);
     db.close();
     const width = (stored.getMap("sections").get(id) as Y.Map<unknown>).get("width");
     expect(Number.isFinite(width)).toBe(true);
@@ -170,13 +173,13 @@ describe("sync server", () => {
       a.doc.getMap("artboards").set("orphan", m);
     }, "local-user");
     await new Promise((r) => setTimeout(r, 500));
-    expect(server.hocuspocus.documents.get(canvasDocName("maker"))?.getMap("artboards").has("orphan")).toBe(false);
+    expect(server.hocuspocus.documents.get(canvasDocName("personal","maker"))?.getMap("artboards").has("orphan")).toBe(false);
   });
 
   it("refuses a layer whose media is not its item's, and keeps a bound one (audit 2026-12-09 #77)", async () => {
     const item = { id: "img-1", kind: "image", title: "Photo", cover: null, assets: [], payload: { media: { root: "library", path: "media/a.jpg" }, width: 10, height: 10 } };
     const dbPath = tempDb();
-    const server = await startSyncServer({ scope: ensurePersonalOwner(getIdentityStore()), port: 0, dbPath, resolveItem: (id) => (id === "img-1" ? (item as never) : null) });
+    const server = await startTestSync({ identity:getIdentityStore(), dbPath, resolveItem: (id) => (id === "img-1" ? (item as never) : null) });
     cleanups.push(() => server.stop());
     const a = connect(server.port, "bind");
     await until(() => settled(a.provider), "initial sync");
@@ -184,7 +187,7 @@ describe("sync server", () => {
     const layer = (doc: Y.Doc, itemId: string, path: string) =>
       addLayer(doc, { frameId: f, width: 100, height: 100, itemId, itemKind: "image", media: { root: "library", path }, mediaKind: "image" }, "local-user");
     const good = layer(a.doc, "img-1", "media/a.jpg");
-    await until(() => server.hocuspocus.documents.get(canvasDocName("bind"))?.getMap("artboards").has(good) === true, "bound layer applied");
+    await until(() => server.hocuspocus.documents.get(canvasDocName("personal","bind"))?.getMap("artboards").has(good) === true, "bound layer applied");
     // A raw swap: the same item id with another path. The server closes the socket and applies nothing.
     const swapped = layer(a.doc, "img-1", "media/other.jpg");
     await new Promise((r) => setTimeout(r, 500));
@@ -196,7 +199,7 @@ describe("sync server", () => {
     await server.stop();
     const db = openCanvasDb(dbPath);
     const stored = new Y.Doc();
-    Y.applyUpdate(stored, loadDocState(db, canvasDocName("bind"))!);
+    Y.applyUpdate(stored, loadDocState(db, canvasDocName("personal","bind"))!);
     db.close();
     const art = stored.getMap("artboards");
     expect(art.has(good)).toBe(true);
@@ -221,7 +224,8 @@ describe("sync server", () => {
     };
     const foreign = new HocuspocusProvider({
       websocketProvider: socket("https://evil.example"),
-      name: canvasDocName("foreign"),
+      name: canvasDocName("personal","foreign"),
+      token:fixtureGrant("foreign").token,
       document: doc,
       onAuthenticationFailed: () => {
         failed = true;
@@ -234,7 +238,8 @@ describe("sync server", () => {
 
     const local = new HocuspocusProvider({
       websocketProvider: socket("http://127.0.0.1:5330"),
-      name: canvasDocName("local"),
+      name: canvasDocName("personal","local"),
+      token:fixtureGrant("local").token,
       document: createCanvasDoc(),
     });
     local.attach();
@@ -247,11 +252,11 @@ describe("sync server", () => {
     const server = await start(dbPath);
     const a = connect(server.port, "huge");
     await until(() => settled(a.provider), "initial sync");
-    const before = updateCount(server.db, canvasDocName("huge"));
+    const before = updateCount(server.db, canvasDocName("personal","huge"));
     a.doc.getText("blob").insert(0, "x".repeat(MAX_MESSAGE_BYTES + 1024));
     await new Promise((r) => setTimeout(r, 500));
-    const live = server.hocuspocus.documents.get(canvasDocName("huge"));
+    const live = server.hocuspocus.documents.get(canvasDocName("personal","huge"));
     expect(live?.getText("blob").length ?? 0).toBe(0);
-    expect(updateCount(server.db, canvasDocName("huge"))).toBe(before);
+    expect(updateCount(server.db, canvasDocName("personal","huge"))).toBe(before);
   });
 });

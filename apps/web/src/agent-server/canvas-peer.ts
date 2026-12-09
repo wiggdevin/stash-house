@@ -1,16 +1,16 @@
 /**
  * Server-side canvas peer (owner: Agent-A). The web server and the sync server are separate processes, so the job
- * runner writes placeholders and results as a Hocuspocus client: open `project:<canvasId>` on the sync URL
+ * runner writes placeholders and results as a Hocuspocus client: open the granted full document name on the sync URL
  * (STASH_SYNC_URL, else NEXT_PUBLIC_STASH_SYNC_URL, else ws://127.0.0.1:5331), wait for onSynced, run @stash/doc
  * agent ops inside `fn`, wait until the server acknowledges (no unsynced changes), disconnect.
  * Same pattern as src/canvas/place-on-canvas.ts; packages/agent/src has its own copy for the MCP server (web never
- * imports @stash/agent and next.config.ts stays untouched). Node's global WebSocket sends no Origin header, which the
- * sync server's origin check lets through.
+ * imports @stash/agent and next.config.ts stays untouched). Node's global WebSocket sends no Origin header; the sync server requires a checked grant.
  */
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { CANVAS_ID_PATTERN } from "@stash/schema";
-import { canvasDocName, createCanvasDoc } from "@stash/doc";
+import { ensurePersonalOwner,getIdentityStore,mintSyncGrant } from "@stash/data";
+import { canvasDocName, parseDocumentName, createCanvasDoc } from "@stash/doc";
 import type * as Y from "yjs";
+import type { StoreScope } from "@stash/schema";
 
 const DEFAULT_SYNC_URL = "ws://127.0.0.1:5331";
 
@@ -30,8 +30,24 @@ export function serverSyncUrl(settings: Record<string, string | undefined> = pro
 
 export class CanvasPeerError extends Error {}
 
-export async function withCanvasPeer<T>(canvasId: string, fn: (doc: Y.Doc) => T, opts: { timeoutMs?: number; syncUrl?: string } = {}): Promise<T> {
-  if (!CANVAS_ID_PATTERN.test(canvasId)) throw new CanvasPeerError("bad canvas id");
+/** Trusted loopback callers in open mode may explicitly request a sessionless personal grant. */
+export function openCanvasPeerGrant(canvasId:string){
+  if(process.env.STASH_AUTH_MODE!=="open")throw new CanvasPeerError("explicit authorized job grant required");
+  const store=getIdentityStore(),scope=ensurePersonalOwner(store);
+  const grant=mintSyncGrant(store,{...scope,canvasId,sessionId:null,purpose:"browser",jobId:null},"open");
+  if(!grant)throw new CanvasPeerError("canvas grant refused");
+  return {...grant,documentName:canvasDocName(scope.workspaceId,canvasId)};
+}
+/** Generation placeholders require the in-flight job's grant, never a browser grant. */
+export function openJobCanvasPeerGrant(scope:StoreScope,canvasId:string,jobId:string){
+  if(process.env.STASH_AUTH_MODE!=="open")throw new CanvasPeerError("generation canvas peer is fenced");
+  const grant=mintSyncGrant(getIdentityStore(),{...scope,canvasId,sessionId:null,purpose:"job",jobId},"open");
+  if(!grant)throw new CanvasPeerError("canvas job grant refused");
+  return {...grant,documentName:canvasDocName(scope.workspaceId,canvasId)};
+}
+export async function withCanvasPeer<T>(documentName: string, fn: (doc: Y.Doc) => T, opts: { token?:string; timeoutMs?: number; syncUrl?: string } = {}): Promise<T> {
+  const identity=parseDocumentName(documentName);
+  if(!identity||!opts.token||identity.subdocGuid!==null)throw new CanvasPeerError("explicit canvas grant and full document name required");
   const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
   const left = () => Math.max(0, deadline - Date.now());
   const doc = createCanvasDoc();
@@ -41,10 +57,12 @@ export async function withCanvasPeer<T>(canvasId: string, fn: (doc: Y.Doc) => T,
       new Promise<void>((resolve, reject) => {
         provider = new HocuspocusProvider({
           url: opts.syncUrl ?? serverSyncUrl(),
-          name: canvasDocName(canvasId),
+          name: documentName,
+          token:opts.token,
           document: doc,
           onSynced: ({ state }) => state && resolve(),
           onAuthenticationFailed: () => reject(new CanvasPeerError("the sync server refused the canvas")),
+          onClose: ({event})=>{if(event.reason)reject(new CanvasPeerError("canvas connection closed"));},
         });
       }),
       left(),
@@ -53,9 +71,13 @@ export async function withCanvasPeer<T>(canvasId: string, fn: (doc: Y.Doc) => T,
     const p = provider as unknown as HocuspocusProvider;
     const out = fn(doc);
     let check = () => {};
+    let closed=()=>{};
     try {
       await withTimeout(
-        new Promise<void>((resolve) => {
+        new Promise<void>((resolve,reject) => {
+          closed=()=>reject(new CanvasPeerError("canvas connection closed before acknowledgement"));
+          p.on("close",closed);
+          p.on("authenticationFailed",closed);
           check = () => {
             if (!p.hasUnsyncedChanges) resolve();
           };
@@ -67,6 +89,8 @@ export async function withCanvasPeer<T>(canvasId: string, fn: (doc: Y.Doc) => T,
       );
     } finally {
       p.off("unsyncedChanges", check);
+      p.off("close",closed);
+      p.off("authenticationFailed",closed);
     }
     return out;
   } finally {

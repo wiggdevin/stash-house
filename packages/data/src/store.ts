@@ -2,8 +2,8 @@
  * User store: boards, saves, user-made items and kit memberships in SQLite (node:sqlite, no native build).
  * Library data is never written here or anywhere else.
  */
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
@@ -20,6 +20,7 @@ import {
 import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./config";
 import { IDENTITY_SCHEMA } from "./auth-schema";
 import { getLibrary } from "./library";
+import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, withMakeCanvasForeignKey } from "./canvas-schema";
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 
 const TX_DEPTH = new WeakMap<DatabaseSync, number>();
@@ -86,7 +87,22 @@ export function openIdentityStore(path: string): IdentityStore {
         if (!fresh) layoutDigest=requireMarkers(reader);
       } finally { reader.close(); }
     }
+    let freshCanvasPath:string|undefined;
+    if (fresh) {
+      const canvasPath = assertOutsideDataHome(path === defaultStorePath() ? (process.env.STASH_CANVAS_DB ?? join(dirname(path),"canvas.db")) : join(dirname(path),"canvas.db"), "canvas db");
+      if(resolve(canvasPath)===resolve(path))throw new Error("stash.db and canvas.db must be separate files");
+      if (existsSync(canvasPath) && statSync(canvasPath).size > 0) throw new Error("existing canvas.db requires canvas migration");
+      if (["-wal","-shm","-journal"].some(s=>existsSync(canvasPath+s))) throw new Error("canvas.db sidecar requires offline migration");
+      freshCanvasPath=canvasPath;
+    }
     requireMediaLayout(fresh,layoutDigest);
+    if(freshCanvasPath){
+      mkdirSync(dirname(freshCanvasPath),{recursive:true});
+      // Publish the empty canvas schema before the stash marker, just as the migration publishes canvas first.
+      const canvas = new DatabaseSync(freshCanvasPath);
+      try { canvas.exec(CANVAS_UPDATE_SCHEMA); } finally { canvas.close(); }
+      chmodSync(freshCanvasPath,0o600);
+    }
     mkdirSync(dirname(path), { recursive: true });
   }
   const db = new DatabaseSync(path);
@@ -94,11 +110,13 @@ export function openIdentityStore(path: string): IdentityStore {
     db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
     if (fresh) runInTransaction(db, () => {
       db.exec(IDENTITY_SCHEMA);
-      db.exec(WORKSPACE_SCHEMA);
+      db.exec(withMakeCanvasForeignKey(WORKSPACE_SCHEMA));
+      db.exec(SYNC_GRANT_SCHEMA);
       db.exec(MEDIA_SCHEMA);
-      for (const version of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION])
+      for (const version of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION,CANVAS_PHASE_VERSION])
         db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(version,new Date().toISOString(),version===STORE_PHASE_VERSION?layoutDigest:"fresh","");
     });
+    if(fresh&&!memory)chmodSync(path,0o600);
     requireMarkers(db);
     for (const [table,actor] of Object.entries(TENANT_TABLES)) {
       const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
@@ -219,15 +237,21 @@ export class Store {
         !getLibrary().board(id)) throw new Error("board not in workspace");
   }
 
-  /** Slice 4 registers all canvases and adds the FK. Until then unregistered legacy canvas ids are permitted. */
+  private requireCanvasPhase():void {
+    if(!this.#db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION))
+      throw new Error("unmigrated stash.db; apply canvas migration phase");
+  }
+
+  /** Canvas references must point to a registered, live canvas. */
   assertCanvasReference(id: string): void {
+    this.requireCanvasPhase();
     this.assertActive();
     if (this.prepare("SELECT 1 FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL").get(id)) return;
-    if (strictWorkspace()) throw new StoreAccessError(404);
-    if (this.#db.prepare("SELECT 1 FROM canvases WHERE id=? LIMIT 1").get(id)) throw new Error("canvas not in workspace");
+    throw new StoreAccessError(404);
   }
 
   registerCanvas(id: string, title: string): void {
+    this.requireCanvasPhase();
     this.transaction(() => {
       this.prepare("INSERT INTO canvases(workspace_id,id,title,created_by,created_at) VALUES (:workspace,?,?,:actor,?) ON CONFLICT DO NOTHING")
         .run(id,title,new Date().toISOString());
@@ -236,6 +260,7 @@ export class Store {
   }
 
   listCanvases() {
+    this.requireCanvasPhase();
     return this.prepare("SELECT id,title FROM canvases WHERE workspace_id=:workspace AND deleted_at IS NULL ORDER BY id").all();
   }
 

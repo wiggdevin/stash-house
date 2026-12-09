@@ -21,7 +21,8 @@ vi.mock("@/agent-server/canvas-peer", async (orig) => {
   const real = await orig<typeof import("@/agent-server/canvas-peer")>();
   return {
     ...real,
-    withCanvasPeer: async <T,>(canvasId: string, fn: (doc: Y.Doc) => T) => {
+    withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T) => {
+      const canvasId=name.replace(/^workspace:personal:project:/,"");
       if (!docs.has(canvasId)) docs.set(canvasId, createCanvasDoc());
       return fn(docs.get(canvasId)!);
     },
@@ -44,6 +45,7 @@ const base = "http://127.0.0.1:5342";
 const post = (path: string, body: unknown) => new Request(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const mctx = (makeId: string) => ({ params: Promise.resolve({ makeId }) });
 const doc = createCanvasDoc();
+fixtureScope("cv");
 docs.set("cv", doc);
 
 async function make(makeType: "brand-kit" | "site" | "clip", x: number) {

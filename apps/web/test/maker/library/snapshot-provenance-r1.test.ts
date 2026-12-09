@@ -23,7 +23,7 @@ process.env.STASH_STORE_MEDIA = join(dir, "store");
 const docs = new Map<string, Y.Doc>();
 vi.mock("@/agent-server/canvas-peer", async (orig) => {
   const real = await orig<typeof import("@/agent-server/canvas-peer")>();
-  return { ...real, withCanvasPeer: async <T,>(canvasId: string, fn: (doc: Y.Doc) => T) => fn(docs.get(canvasId)!) };
+  return { ...real, withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T) => fn(docs.get(name.replace(/^workspace:personal:project:/,""))!) };
 });
 
 /** What the fake browser does around each page load: the edit before, the undo after. */
@@ -70,6 +70,7 @@ const base = "http://127.0.0.1:5342";
 const post = (path: string, body: unknown) => new Request(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const mctx = (makeId: string) => ({ params: Promise.resolve({ makeId }) });
 const doc = createCanvasDoc();
+fixtureScope("cv");
 docs.set("cv", doc);
 const ms = () => new MakeStore(getStore(fixtureScope()));
 

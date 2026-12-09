@@ -43,6 +43,7 @@ beforeAll(() => {
       },
     }),
   ).id;
+  store.registerCanvas("c_clip","Fixture");
   const ms = new MakeStore(store);
   makeId = ms.ensure({ canvasId: "c_clip", frameId: "f_clip", makeType: "clip", title: "Teaser" }).id;
   adMakeId = ms.ensure({ canvasId: "c_clip", frameId: "f_ad", makeType: "ad", title: "Ad" }).id;

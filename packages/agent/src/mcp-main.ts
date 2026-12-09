@@ -10,7 +10,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { AGENT_ACTIVE_TOOL_NAMES, AGENT_MCP_NAME, AGENT_TOOL_INPUTS, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, type AgentToolName } from "@stash/schema";
 import { readConfig } from "./config";
 import { ToolError } from "./errors";
-import { CanvasPeer } from "./peer";
+import { CanvasPeer, fetchOpenPeerGrant } from "./peer";
 import { ImageResult, TOOL_DESCRIPTIONS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
 
 /** Tools offered in a scope: canvas tools only when the run is scoped to a canvas; pending maker tools never. */
@@ -67,7 +67,7 @@ export async function main(): Promise<void> {
   const config = readConfig();
   const peer =
     config.scope.type === "canvas"
-      ? await CanvasPeer.open({ url: config.sync, canvasId: config.scope.canvasId, agentName: config.agentName })
+      ? await CanvasPeer.open({ url: config.sync, canvasId: config.scope.canvasId, ...await fetchOpenPeerGrant(config.api,config.scope.canvasId), agentName: config.agentName })
       : null;
   const ctx: ToolContext = {
     config,

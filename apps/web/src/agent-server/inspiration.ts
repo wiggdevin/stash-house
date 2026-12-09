@@ -15,7 +15,7 @@ import { getStore as scopedStore } from "@stash/data";
 import { frameChildren, listFrames, listItemNodes } from "@stash/doc";
 import type { AgentInspiration, ChatRequest, ItemSummary } from "@stash/schema";
 import { findBoard, findSummary, listItems } from "@/library/server/catalog";
-import { withCanvasPeer } from "./canvas-peer";
+import { withCanvasPeer, openCanvasPeerGrant } from "./canvas-peer";
 import { realItems, realSourceSet } from "./placeholders";
 
 export const DIGEST_MAX_ROWS = 40;
@@ -34,9 +34,10 @@ export type CanvasReader = (canvasId: string) => Promise<CanvasEntry[]>;
 
 export const readCanvasEntries =
   (timeoutMs: number): CanvasReader =>
-  (canvasId) =>
-    withCanvasPeer(
-      canvasId,
+  async (canvasId) => {
+    const grant=openCanvasPeerGrant(canvasId);
+    return withCanvasPeer(
+      grant.documentName,
       (doc) => [
         ...listItemNodes(doc)
           .filter((n) => !n.genStatus || n.genStatus === "success")
@@ -46,8 +47,9 @@ export const readCanvasEntries =
           frameChildren(doc, f.id).flatMap((n) => (n.type === "layer" ? [{ nodeId: n.id, itemId: n.itemId, createdBy: n.createdBy ?? null }] : [])),
         ),
       ],
-      { timeoutMs },
+      { timeoutMs, token:grant.token },
     );
+  };
 
 export interface DigestRow {
   id: string;

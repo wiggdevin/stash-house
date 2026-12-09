@@ -281,7 +281,7 @@ describe("deleteNodes / listItemNodes", () => {
 
 describe("doc", () => {
   it("names docs project:<id>", () => {
-    expect(canvasDocName("abc")).toBe("project:abc");
+    expect(canvasDocName("personal","abc")).toBe("workspace:personal:project:abc");
   });
 
   it("undo reverts only the tracked origin", () => {

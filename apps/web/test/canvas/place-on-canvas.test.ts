@@ -1,4 +1,4 @@
-import { fixtureScope } from "../fixture-store";
+import { startTestSync,fixtureGrant,reserveTestPort } from "../../../sync/test/fixture";
 // @vitest-environment node
 /** placeOnCanvas against a real sync server (apps/sync, port 0, temp SQLite file). */
 import { mkdtempSync, rmSync } from "node:fs";
@@ -19,14 +19,14 @@ afterEach(async () => {
 
 async function server(): Promise<SyncServerHandle> {
   const dir = mkdtempSync(join(tmpdir(), "stash-place-"));
-  const s = await startSyncServer({ scope: fixtureScope(), port: 0, dbPath: join(dir, "canvas.db") });
+  const s = await startTestSync({dbPath:join(dir,"canvas.db"),resolveItem:id=>id===kit.id?kit as never:id==="existing"?{id,kind:"image"}:null});
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => s.stop());
   return s;
 }
 
 async function read(port: number, canvasId: string) {
   const doc = createCanvasDoc();
-  const p = new HocuspocusProvider({ url: `ws://127.0.0.1:${port}`, name: canvasDocName(canvasId), document: doc });
+  const p = new HocuspocusProvider({ url: `ws://127.0.0.1:${port}`, name: canvasDocName("personal",canvasId),token:fixtureGrant(canvasId).token, document: doc });
   cleanups.push(() => p.destroy());
   const t0 = Date.now();
   while (!p.isSynced) {
@@ -40,11 +40,15 @@ const kit = FIXTURES["design-kit"];
 beforeEach(() => {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => (url === `/api/items/${kit.id}` ? Response.json({ item: kit }) : new Response("{}", { status: 404 }))),
+    vi.fn(async (url:string)=>{
+      if(url===`/api/items/${kit.id}`)return Response.json({item:kit});
+      if(/^\/api\/canvases\/[^/]+\/sync-grant$/.test(url)){const g=fixtureGrant(url.split("/")[3]!);return Response.json({token:g.token,documentName:g.name,expiresAt:g.expiresAt});}
+      return new Response("{}",{status:404});
+    }),
   );
 });
 
-describe("placeOnCanvas", () => {
+describe("placeOnCanvas", {timeout:40000}, () => {
   it("adds the item to the given canvas without overlapping what is there, and returns the canvas URL", async () => {
     const s = await server();
     const { doc: seed, p } = await read(s.port, "lib-place");
@@ -62,8 +66,10 @@ describe("placeOnCanvas", () => {
   });
 
   it("rejects an unknown item and a sync server that does not answer", async () => {
-    await expect(placeOnCanvas("nope", "x", { syncUrl: "ws://127.0.0.1:9" })).rejects.toThrow(/not found/);
-    await expect(placeOnCanvas(kit.id, "x", { syncUrl: "ws://127.0.0.1:9", timeoutMs: 300 })).rejects.toThrow(/did not answer/);
+    const lease=await reserveTestPort();cleanups.push(lease.release);
+    const url=`ws://127.0.0.1:${lease.port}`;
+    await expect(placeOnCanvas("nope","x",{syncUrl:url})).rejects.toThrow(/not found/);
+    await expect(placeOnCanvas(kit.id,"x",{syncUrl:url,timeoutMs:300})).rejects.toThrow(/did not answer/);
   });
 
   it("keeps one deadline across the item fetch and the sync", async () => {
@@ -89,8 +95,7 @@ describe("placeOnCanvas", () => {
     expect(Date.now() - t0).toBeLessThan(4000);
   });
 
-  it("falls back to the default canvas when no canvas was opened in this browser", async () => {
-    const s = await server();
-    expect(await placeOnCanvas(kit.id, undefined, { syncUrl: `ws://127.0.0.1:${s.port}` })).toBe("/canvas/main");
+  it("does not create a default canvas when no canvas was opened", async () => {
+    await expect(placeOnCanvas(kit.id)).rejects.toThrow(/Choose a canvas first/);
   });
 });

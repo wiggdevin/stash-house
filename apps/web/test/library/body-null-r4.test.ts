@@ -26,7 +26,7 @@ const sheet = await import("@/app/api/makes/[makeId]/storyboard/sheet/route");
 const flow = await import("@/app/api/makes/[makeId]/app/flow-sheet/route");
 const clip = await import("@/app/api/makes/[makeId]/clip/render/route");
 
-const makes = new MakeStore(getStore(fixtureScope()));
+const makes = new MakeStore(getStore(fixtureScope("c_r4")));
 type Handler = (req: Request, ctx: { params: Promise<{ makeId: string }> }) => Promise<Response>;
 const routes: [string, Handler, string][] = [
   ["storyboard sheet", sheet.POST as Handler, makes.ensure({ canvasId: "c_r4", frameId: "f_sb", makeType: "storyboard", title: "Board" }).id],

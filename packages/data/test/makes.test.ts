@@ -26,6 +26,7 @@ describe("maker layer schema", () => {
   it("creates its tables idempotently and keeps existing rows", () => {
     const path = join(tmp(), "stash.db");
     const a = fixtureStore(path);
+    a.registerCanvas("c1","Fixture");
     const make = new MakeStore(a).ensure({ canvasId: "c1", frameId: "f1", makeType: "ad", title: "Ad" });
     a.db.exec(MAKER_LAYER_SCHEMA);
     a.close();
@@ -40,6 +41,7 @@ describe("maker layer schema", () => {
 describe("MakeStore", () => {
   it("has one make per frame, checks revs and lists the Made board", () => {
     const store = fixtureStore(join(tmp(), "stash.db"));
+    store.registerCanvas("c1","Fixture");
     const makes = new MakeStore(store);
     const a = makes.ensure({ canvasId: "c1", frameId: "f1", makeType: "site", title: "Site" });
     expect(makes.ensure({ canvasId: "c1", frameId: "f1", makeType: "site", title: "Other" }).id).toBe(a.id);
@@ -63,6 +65,7 @@ describe("MakeStore", () => {
 
   it("builds a made item that is own work only when every source allows it", () => {
     const store = fixtureStore(join(tmp(), "stash.db"));
+    store.registerCanvas("c1","Fixture");
     const make = new MakeStore(store).ensure({ canvasId: "c1", frameId: "f1", makeType: "ad", title: "Spring ad" });
     const payload = { width: 1080, height: 1080, media: { root: "store" as const, path: `makes/${make.id}/ad.png` } };
     const owned = buildMadeItem({ make, payload: payload as never, cover: null, sources: [] });

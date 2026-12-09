@@ -39,7 +39,7 @@ import {
   type GenerateRequest,
 } from "@stash/schema";
 import { getStore } from "@stash/data";
-import { withCanvasPeer } from "./canvas-peer";
+import { withCanvasPeer, openCanvasPeerGrant, openJobCanvasPeerGrant } from "./canvas-peer";
 import { agentServerConfig } from "./config";
 import { estimateWithSources, localDay } from "./costs";
 import { AgentHttpError } from "./errors";
@@ -143,7 +143,7 @@ export function recoverOpenJobs(storeScope: StoreScope): void {
   if (g.recovered) return;
   const recovered = recoverOutstandingGeneration(getIdentityStore());
   g.recovered = true;
-  // The old canvas peer has no workspace grant. Never invoke it in Google mode.
+  // Canvas recovery remains open-only; Google job write ordering waits for 4b.
   if (process.env.STASH_AUTH_MODE === "open") {
     for (const {workspaceId, job} of recovered) {
       if (workspaceId === storeScope.workspaceId && job.canvasId) {
@@ -156,7 +156,8 @@ export function recoverOpenJobs(storeScope: StoreScope): void {
 /** Best-effort canvas write: a missing sync server must not fail the job (the item is in the library either way). */
 async function canvasWrite(canvasId: string, fn: Parameters<typeof withCanvasPeer>[1]): Promise<boolean> {
   try {
-    await withCanvasPeer(canvasId, fn);
+    const grant=openCanvasPeerGrant(canvasId);
+    await withCanvasPeer(grant.documentName, fn,{token:grant.token});
     return true;
   } catch (e) {
     console.warn("[generate] canvas write failed:", e instanceof Error ? e.name : "error");
@@ -281,8 +282,10 @@ async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: 
     const size = sizeFor(req);
     const canvas = req.canvas;
     try {
-      job.nodeId = await withCanvasPeer(canvas.canvasId, (doc) =>
+      const grant=openJobCanvasPeerGrant(storeScope,canvas.canvasId,job.id);
+      job.nodeId = await withCanvasPeer(grant.documentName, (doc) =>
         placeGenerationPlaceholder(doc, { itemId: job.itemId, jobId: job.id, name: nameFromPrompt(req.prompt), ...size, x: canvas.x, y: canvas.y }, origin),
+        {token:grant.token},
       );
     } catch {
       store.refundSpend(job.id);

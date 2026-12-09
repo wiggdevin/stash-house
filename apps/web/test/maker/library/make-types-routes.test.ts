@@ -21,7 +21,8 @@ vi.mock("@/agent-server/canvas-peer", async (orig) => {
   const real = await orig<typeof import("@/agent-server/canvas-peer")>();
   return {
     ...real,
-    withCanvasPeer: async <T,>(canvasId: string, fn: (doc: Y.Doc) => T) => {
+    withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T) => {
+      const canvasId=name.replace(/^workspace:personal:project:/,"");
       if (!docs.has(canvasId)) docs.set(canvasId, createCanvasDoc());
       return fn(docs.get(canvasId)!);
     },
@@ -52,6 +53,7 @@ const post = (path: string, body: unknown) => new Request(base + path, { method:
 const mctx = (makeId: string) => ({ params: Promise.resolve({ makeId }) });
 const pctx = (canvasId: string, nodeId: string) => ({ params: Promise.resolve({ canvasId, nodeId }) });
 const doc = createCanvasDoc();
+fixtureScope("cv");
 docs.set("cv", doc);
 
 type SavedItem = { id: string; kind: string; rights: { use: string; note: string }; provenance: { madeFrom: { itemId: string }[] }; payload: { media: MediaRef } };

@@ -6,7 +6,7 @@ import { getStore as scopedStore } from "@stash/data";
  */
 import { CANVAS_ID_PATTERN, type FontFamilyItem, type FrameNode, type LayerNode, type MediaRef, type NativeNode } from "@stash/schema";
 import { frameChildren, getFrame, makeFrames, setFrameMake } from "@stash/doc";
-import { withCanvasPeer } from "@/agent-server/canvas-peer";
+import { withCanvasPeer, openCanvasPeerGrant } from "@/agent-server/canvas-peer";
 import { findItem } from "../catalog";
 import { stableHash } from "@/maker/motion/fingerprint";
 
@@ -21,10 +21,11 @@ export const isCanvasId = (id: string) => CANVAS_ID_PATTERN.test(id);
 
 /** The frame and its children (back to front), or null when the canvas has no frame with that id. */
 export async function readFrame(canvasId: string, frameId: string): Promise<FrameSnapshot | null> {
-  return withCanvasPeer(canvasId, (doc) => {
+  const grant=openCanvasPeerGrant(canvasId);
+  return withCanvasPeer(grant.documentName, (doc) => {
     const frame = getFrame(doc, frameId);
     return frame ? { frame: structuredClone(frame), children: structuredClone(frameChildren(doc, frameId)) } : null;
-  });
+  },{token:grant.token});
 }
 
 /**
@@ -33,17 +34,19 @@ export async function readFrame(canvasId: string, frameId: string): Promise<Fram
  * need it too add `readFrame(make.frameId)`.
  */
 export async function readMakeFrames(canvasId: string, makeId: string): Promise<FrameSnapshot[]> {
-  return withCanvasPeer(canvasId, (doc) =>
+  const grant=openCanvasPeerGrant(canvasId);
+  return withCanvasPeer(grant.documentName, (doc) =>
     makeFrames(doc, makeId).map((frame) => ({ frame: structuredClone(frame), children: structuredClone(frameChildren(doc, frame.id)) })),
-  );
+    {token:grant.token});
 }
 
 /** Link the frame to its make record (first export or save). A frame that is gone is left alone. */
 export async function linkFrameToMake(canvasId: string, frameId: string, makeId: string): Promise<void> {
-  await withCanvasPeer(canvasId, (doc) => {
+  const grant=openCanvasPeerGrant(canvasId);
+  await withCanvasPeer(grant.documentName, (doc) => {
     const frame = getFrame(doc, frameId);
     if (frame && frame.makeId !== makeId) setFrameMake(doc, frameId, makeId, "server");
-  });
+  },{token:grant.token});
 }
 
 /** Library font-family items the frame's text nodes name, by item id. */

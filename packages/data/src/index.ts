@@ -19,3 +19,6 @@ export * from "./render-jobs";
 export * from "./credentials";
 export * from "./auth";
 export * from "./job-maintenance";
+
+export * from "./sync-grants";
+export * from "./canvas-schema";

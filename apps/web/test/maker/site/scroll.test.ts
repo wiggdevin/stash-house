@@ -60,7 +60,7 @@ beforeAll(() => {
   writeFileSync(VIDEO, "video");
   writeFileSync(ENCODED, "scrub-video");
   writeFileSync(POSTER, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-  const makes = new MakeStore(getStore(fixtureScope()));
+  const makes = new MakeStore(getStore(fixtureScope("c_scroll")));
   makeId = makes.ensure({ canvasId: "c_scroll", frameId: "f_scroll", makeType: "site", title: "Night Drive" }).id;
   staticId = makes.ensure({ canvasId: "c_scroll", frameId: "f_static", makeType: "site", title: "Plain" }).id;
 });
@@ -109,7 +109,7 @@ describe("scroll build service", () => {
   });
 
   it("restores a scroll rev with a fresh pinned runtime, even when the old copy was changed", async () => {
-    const current = new MakeStore(getStore(fixtureScope())).get(makeId)!.rev;
+    const current = new MakeStore(getStore(fixtureScope("c_scroll"))).get(makeId)!.rev;
     appendFileSync(join(revDir(makeId, 1), "runtime", "boot.js"), "\n/* changed */");
     const out = await restoreSiteRev(fixtureScope(), makeId, { rev: current, restoreRev: 1 });
     const runtime = join(revDir(makeId, out.version.rev), "runtime");
@@ -120,7 +120,7 @@ describe("scroll build service", () => {
   it("refuses to export a rev whose runtime was changed (422)", async () => {
     await expect(exportSiteRev(makeId, 1, sharedFixtureStore())).rejects.toThrow(SiteHttpError);
     await expect(exportSiteRev(makeId, 1, sharedFixtureStore())).rejects.toThrow(/runtime\/boot\.js was changed/);
-    const current = new MakeStore(getStore(fixtureScope())).get(makeId)!.rev;
+    const current = new MakeStore(getStore(fixtureScope("c_scroll"))).get(makeId)!.rev;
     const ok = await exportSiteRev(makeId, current, sharedFixtureStore());
     expect(ok.files).toEqual(expect.arrayContaining(["runtime/scrollcraft.js", "runtime/boot.js", "runtime/scrollcraft.css", "runtime/LICENSE"]));
   });
@@ -181,7 +181,7 @@ describe("scroll preview", () => {
     expect((await get(makeId, "2", ["runtime", "LICENSE"])).status).toBe(404);
     expect((await get(makeId, "2", ["runtime", "evil.js"])).status).toBe(404);
     expect((await get(makeId, "2", ["index.js"])).status).toBe(404);
-    const plainRev = String(new MakeStore(getStore(fixtureScope())).get(makeId)!.rev - 1);
+    const plainRev = String(new MakeStore(getStore(fixtureScope("c_scroll"))).get(makeId)!.rev - 1);
     expect((await get(makeId, plainRev, ["runtime", "scrollcraft.js"])).status).toBe(404);
     const page = await get(makeId, plainRev, ["index.html"]);
     expect(page.headers.get("content-security-policy")).toBe(SITE_PREVIEW_CSP);
@@ -228,7 +228,7 @@ describe("canvas frames in scroll mode", () => {
 
   it("builds into a scroll rev with every scroll attribute kept", async () => {
     const spec = siteSpecFromFrames({ title: "Night Drive", frames, mode: "scroll" });
-    const id = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: "c_scroll", frameId: "f_canvas", makeType: "site", title: "Canvas" }).id;
+    const id = new MakeStore(getStore(fixtureScope("c_scroll"))).ensure({ canvasId: "c_scroll", frameId: "f_canvas", makeType: "site", title: "Canvas" }).id;
     const out = await buildSiteRev(fixtureScope(), id, spec, { source: "canvas", deps });
     expect(out.version.warnings.filter((w) => /scroll attribute/.test(w))).toEqual([]);
     const html = readFileSync(join(revDir(id, out.version.rev), "index.html"), "utf8");
@@ -245,7 +245,7 @@ describe("plan scroll roles and rollback (review 2z)", () => {
   const sec = (key: string, scrollRole?: "scrub" | "pin" | "flow") => ({ key, type: "hero" as const, name: key, brief: "", refs: [], ...(scrollRole ? { scrollRole } : {}) });
 
   it("keeps plan.json in the shape an older build parses, and reads the scroll acts back", () => {
-    const makeId = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: "c_scroll", frameId: "f_roles", makeType: "site", title: "Roles" }).id;
+    const makeId = new MakeStore(getStore(fixtureScope("c_scroll"))).ensure({ canvasId: "c_scroll", frameId: "f_roles", makeType: "site", title: "Roles" }).id;
     const plan = { ...EMPTY_PLAN, mode: "scroll", sections: [sec("hero", "scrub"), sec("body")] } as SitePlan;
     expect(OldPlanSchema.safeParse(plan).success, "the old schema refuses an inline role").toBe(false);
     writeSitePlan(makeId, plan);
@@ -258,7 +258,7 @@ describe("plan scroll roles and rollback (review 2z)", () => {
   });
 
   it("ignores roles written for another plan.json: a crash between the two writes, or an older build's rewrite (verify N3)", () => {
-    const makeId = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: "c_scroll", frameId: "f_digest", makeType: "site", title: "Digest" }).id;
+    const makeId = new MakeStore(getStore(fixtureScope("c_scroll"))).ensure({ canvasId: "c_scroll", frameId: "f_digest", makeType: "site", title: "Digest" }).id;
     const planFile = makePath(makeId, "site/plan.json").abs;
     writeSitePlan(makeId, { ...EMPTY_PLAN, mode: "scroll", sections: [sec("hero", "scrub"), sec("body")] } as SitePlan);
     const oldText = readFileSync(planFile, "utf8");
@@ -274,7 +274,7 @@ describe("plan scroll roles and rollback (review 2z)", () => {
   });
 
   it("still reads a plan.json that holds roles inline", () => {
-    const makeId = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: "c_scroll", frameId: "f_inline", makeType: "site", title: "Inline" }).id;
+    const makeId = new MakeStore(getStore(fixtureScope("c_scroll"))).ensure({ canvasId: "c_scroll", frameId: "f_inline", makeType: "site", title: "Inline" }).id;
     const file = makePath(makeId, "site/plan.json").abs;
     writeSitePlan(makeId, EMPTY_PLAN);
     writeFileSync(file, JSON.stringify({ ...EMPTY_PLAN, sections: [sec("hero", "pin")] }));

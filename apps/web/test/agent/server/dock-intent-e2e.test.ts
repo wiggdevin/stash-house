@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { fixtureScope } from "../../fixture-store";
+import { startTestSync, withFixtureDoc, fixtureGrant, reserveTestPort } from "../../../../sync/test/fixture";
 /**
  * Dock intent (brief 2026-12-08, amendment after the Neon audit), end to end through the chat route, the real stash MCP
  * server and the site routes, over a loopback bridge like e2e.test.ts:
@@ -17,7 +18,6 @@ import { FAKE, ndjson, post, tempStore } from "./helpers";
 
 const dir = tempStore("dock-intent-e2e");
 const { createFrame, listFrames, remove } = await import("@stash/doc");
-const { startSyncServer, withDoc } = await import("../../../../sync/src/server");
 const { getStore, MakeStore } = await import("@stash/data");
 const chat = await import("@/app/api/agent/chat/route");
 const generate = await import("@/app/api/generate/route");
@@ -41,12 +41,17 @@ function realLocalImage(): string {
   return hit.id;
 }
 
-let sync: Awaited<ReturnType<typeof startSyncServer>>;
+let sync: Awaited<ReturnType<typeof startTestSync>>;
 let http: Server;
+let httpLease: Awaited<ReturnType<typeof reserveTestPort>>;
 let origin = "";
 
 async function route(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
+  if (/^\/api\/canvases\/[^/]+\/sync-grant$/.test(path)) {
+    const grant = fixtureGrant(path.split("/")[3]!);
+    return Response.json({ token: grant.token, documentName: grant.name, expiresAt: grant.expiresAt });
+  }
   const params = (makeId: string) => ({ params: Promise.resolve({ makeId }) });
   if (path === "/api/makes" && req.method === "POST") return makes.POST(req);
   let m = /^\/api\/makes\/([^/]+)$/.exec(path);
@@ -59,7 +64,7 @@ async function route(req: Request): Promise<Response> {
 }
 
 beforeAll(async () => {
-  sync = await startSyncServer({ scope: fixtureScope(), port: 0, dbPath: join(dir, "canvas.db") });
+  sync = await startTestSync({ dbPath: join(dir, "canvas.db") });
   process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
   http = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -70,13 +75,15 @@ beforeAll(async () => {
     res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" });
     res.end(Buffer.from(await r.arrayBuffer()));
   });
-  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+  httpLease = await reserveTestPort();
+  await new Promise<void>((r) => http.listen(httpLease.port, "127.0.0.1", r));
   origin = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
-});
+}, 70000); // Can wait for two isolated port leases.
 
 afterAll(async () => {
   await settleJobs();
   await new Promise((r) => http.close(r));
+  httpLease?.release();
   await sync.stop();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -89,6 +96,7 @@ const runs = () =>
 const block = (stdin: string) => JSON.parse(stdin.slice(stdin.indexOf("<untrusted_context>") + 19, stdin.indexOf("</untrusted_context>")).trim());
 
 function turn(bin: string, canvasId: string, opts: { conversationId?: string; selectedNodeIds?: string[]; message?: string } = {}, signal?: AbortSignal) {
+  fixtureScope(canvasId);
   process.env.STASH_CLAUDE_BIN = FAKE(bin);
   return chat.POST(
     new Request(`${origin}/api/agent/chat`, {
@@ -112,7 +120,7 @@ const buildOf = (events: ChatEvent[]) => {
   expect(r!.ok, r!.error ?? "").toBe(true);
   return r!;
 };
-const siteFrames = (canvasId: string) => withDoc(sync.hocuspocus, `project:${canvasId}`, (doc) => listFrames(doc).filter((f) => f.makeType === "site"));
+const siteFrames = (canvasId: string) => withFixtureDoc(sync.hocuspocus, canvasId, (doc) => listFrames(doc).filter((f) => f.makeType === "site"));
 const makeOf = (makeId: string) => new MakeStore(getStore(fixtureScope())).get(makeId)!;
 
 // CI has no stash-library-data (see tools/ci/needs-library-web.txt): the tests that read a real library item skip there.
@@ -167,7 +175,7 @@ describe("follow-ups revise the make this conversation built (decision 4, audit 
     const [built] = await siteFrames(CANVAS);
 
     // The user selects a different frame: the selection wins, so the run context names no last-built frame.
-    const other = await withDoc(sync.hocuspocus, `project:${CANVAS}`, (doc) => createFrame(doc, { makeType: "site", presetId: "site-phone", x: 3000, y: 0 }, "local-user"));
+    const other = await withFixtureDoc(sync.hocuspocus, CANVAS, (doc) => createFrame(doc, { makeType: "site", presetId: "site-phone", x: 3000, y: 0 }, "local-user"));
     await ndjson(await turn("ok", CANVAS, { conversationId, selectedNodeIds: [other] })).rest();
     expect(block(runs().at(-1)!.stdin).lastBuilt ?? null).toBeNull();
 
@@ -176,7 +184,7 @@ describe("follow-ups revise the make this conversation built (decision 4, audit 
     expect(block(runs().at(-1)!.stdin).lastBuilt).toMatchObject({ frameId: built!.id });
 
     // The built frame is deleted: nothing to revise.
-    await withDoc(sync.hocuspocus, `project:${CANVAS}`, (doc) => remove(doc, [built!.id], "local-user"));
+    await withFixtureDoc(sync.hocuspocus, CANVAS, (doc) => remove(doc, [built!.id], "local-user"));
     await ndjson(await turn("ok", CANVAS, { conversationId })).rest();
     expect(block(runs().at(-1)!.stdin).lastBuilt ?? null).toBeNull();
   });
@@ -207,7 +215,7 @@ describe("items found with search_library are site sources (decision 6, audit F4
     await settleJobs();
 
     const CANVAS = "intent-e2e-sources";
-    const make = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: CANVAS, frameId: "f_src", makeType: "site", title: "Sources" });
+    const make = new MakeStore(getStore(fixtureScope(CANVAS))).ensure({ canvasId: CANVAS, frameId: "f_src", makeType: "site", title: "Sources" });
     const stop = new AbortController();
     const image = realLocalImage();
     const stream = ndjson(await turn("search", CANVAS, { message: `find coffee images ids:${image},lib-item-ghost,${mockItem}` }, stop.signal));
@@ -236,7 +244,7 @@ describe("items found with search_library are site sources (decision 6, audit F4
 
   it.skipIf(noLibrary)("a library item found in an earlier turn of the conversation is still a site source (replay 2026-12-09)", { timeout: 60_000 }, async () => {
     const CANVAS = "intent-e2e-sources-2";
-    const make = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: CANVAS, frameId: "f_src2", makeType: "site", title: "Sources" });
+    const make = new MakeStore(getStore(fixtureScope(CANVAS))).ensure({ canvasId: CANVAS, frameId: "f_src2", makeType: "site", title: "Sources" });
     // A real library item: the stored tool_result keeps only ids the catalog resolves.
     const found = listItems({ limit: 50 } as never, getStore(fixtureScope())).items.find((i) => !isPlaceholderItem(fixtureScope(), i.id))!.id;
     const first = new AbortController();

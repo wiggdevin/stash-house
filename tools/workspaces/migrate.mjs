@@ -14,6 +14,9 @@ import { ensurePersonalOwnerRow, PERSONAL_WORKSPACE_ID } from "../../packages/da
 import { IDENTITY_SCHEMA } from "../../packages/data/src/auth-schema.ts";
 import { IDENTITY_TABLES, STORE_PHASE_VERSION, MEDIA_SCHEMA, TABLES_PHASE_VERSION, TENANT_TABLES, WORKSPACE_SCHEMA } from "../../packages/data/src/workspace-schema.ts";
 
+import { CANVAS_PHASE_VERSION,CANVAS_UPDATE_SCHEMA,SYNC_GRANT_SCHEMA } from "../../packages/data/src/canvas-schema.ts";
+import { canvasMigrationState } from "../../packages/doc/src/migration.ts";
+
 const tables = Object.keys(TENANT_TABLES);
 const personal = PERSONAL_WORKSPACE_ID;
 const dropped = new Set(["credentials", "credential_usage"]);
@@ -92,16 +95,18 @@ function snapshotFiles(path) {
  * A process that still holds the source open keeps writing to the old inode after the swap, and those writes are lost.
  * Byte hashes cannot see an idle holder, so --apply asks the OS. No answer from lsof is a refusal, never a pass.
  */
-function assertNoOpenHandles(path) {
+function assertNoOpenHandles(path, pair = false) {
+  const name = basename(path);
+  const databases = pair ? "stash.db and canvas.db" : name;
   const files = FILE_SUFFIXES.map(suffix => path + suffix).filter(file => existsSync(file));
   const found = spawnSync("lsof", ["-t", "--", ...files], { encoding: "utf8", env: { ...process.env, PATH: `${process.env.PATH ?? ""}:/usr/sbin:/usr/bin` } });
   // lsof exits 1 with no output when nothing holds the files.
   if (found.error || found.signal || (found.status !== 0 && !(found.status === 1 && !found.stdout.trim()))) {
-    throw new Error("cannot check for open handles on stash.db (lsof failed); refusing to replace it");
+    throw new Error(`cannot check for open handles on ${databases} (lsof failed for ${name}); refusing to replace it`);
   }
   const holders = [...new Set(found.stdout.split("\n").map(line => line.trim()).filter(Boolean))].filter(pid => pid !== String(process.pid));
   if (holders.length) {
-    throw new Error(`stash.db is open in another process (pid ${holders.join(", ")}); stop the web, sync and savee-sync services before --apply`);
+    throw new Error(`${name} is open in another process (pid ${holders.join(", ")}); stop the web, sync and savee-sync services and close ${databases} before --apply`);
   }
 }
 const sameFiles = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -563,14 +568,270 @@ async function storePhase(args) {
   }
 }
 
+const CANVAS_FILES=["stash.db","canvas.db"];
+const CANVAS_RECORD=".stash-canvas-migration.json";
+const CANVAS_FORMAT="stash-canvas-phase-v1";
+const legacyName=/^project:([A-Za-z0-9_-]{1,128})(?::doc:([A-Za-z0-9-]{8,64}))?$/;
+function offlineCanvasPaths(root) {
+  safePath(root,"data");
+  return Object.fromEntries(CANVAS_FILES.map(name=>{
+    const path=join(root,name);
+    if (!lstatSync(path).isFile() || realpathSync(path)!==path) throw new Error("invalid "+name);
+    if (["-wal","-shm","-journal"].some(s=>existsSync(path+s))) throw new Error(name+" has sidecars; checkpoint and close both databases");
+    assertNoOpenHandles(path,true);
+    return [name,path];
+  }));
+}
+function offlineCanvasPair(root) {
+  return Object.fromEntries(Object.entries(offlineCanvasPaths(root)).map(([name,path])=>[name,fileHash(path)]));
+}
+function durableRecord(file,record) {receipt(file,record);syncFile(file);syncFile(dirname(file));}
+function canvasRows(db) {
+  return db.prepare("SELECT seq,name,data,created_at FROM doc_updates ORDER BY seq").all();
+}
+function legacyDocuments(db) {
+  const groups=new Map();
+  for(const row of canvasRows(db)){
+    const match=legacyName.exec(row.name);
+    if(!match || match[0]!==row.name)throw new Error("unexpected legacy document name");
+    let group=groups.get(row.name);
+    if(!group){
+      group={name:"workspace:personal:"+row.name,canvasId:match[1],guid:match[2]??null,rows:[]};
+      groups.set(row.name,group);
+    }
+    group.rows.push(row);
+  }
+  const orphans=[...groups.values()].filter(g=>g.guid&&!groups.has("project:"+g.canvasId)).map(g=>({subdoc:g.name,canvasId:g.canvasId}));
+  if(orphans.length)throw Object.assign(new Error("orphan subdocuments"),{orphans});
+  return [...groups.values()];
+}
+function stashManifest(db) {
+  return Object.fromEntries(names(db).filter(t=>!["canvases","canvas_subdocs","sync_grants","schema_migrations"].includes(t)).map(t=>[
+    t,{rows:rows(db,t,columns(db,t)),keys:t==="makes"?null:db.prepare(`PRAGMA foreign_key_list(${q(t)})`).all()},
+  ]));
+}
+function schemaManifest(db) {
+  return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name")
+    .all().filter(row=>!(row.type==="table"&&row.name==="makes")&&!row.name.startsWith("sync_grants"));
+}
+function rebuildMakesFk(db) {
+  const sql=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='makes'").get().sql;
+  const start=sql.indexOf("("),end=sql.lastIndexOf(")");
+  const indexes=db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='makes' AND type IN ('index','trigger') AND sql IS NOT NULL").all();
+  const cols=columns(db,"makes").map(q).join(",");
+  db.exec("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;");
+  try {
+    db.exec("CREATE TABLE makes_canvas_phase "+sql.slice(start,end)+", FOREIGN KEY(workspace_id,canvas_id) REFERENCES canvases(workspace_id,id)"+sql.slice(end));
+    db.exec(`INSERT INTO makes_canvas_phase(${cols}) SELECT ${cols} FROM makes; DROP TABLE makes; ALTER TABLE makes_canvas_phase RENAME TO makes;`);
+    for(const index of indexes)db.exec(index.sql);
+    db.exec("COMMIT");
+  }catch(error){db.exec("ROLLBACK");throw error;}
+  finally{db.exec("PRAGMA foreign_keys=ON");}
+}
+function verifyCanvasPair(oldStash,oldCanvas,newStash,newCanvas) {
+  for(const db of [oldStash,oldCanvas,newStash,newCanvas])integrity(db);
+  const documents=legacyDocuments(oldCanvas);
+  const before=canvasRows(oldCanvas),after=canvasRows(newCanvas);
+  if(before.length!==after.length)throw new Error("canvas row count differs");
+  const scoped=newCanvas.prepare("SELECT workspace_id,canvas_id,subdoc_guid FROM doc_updates WHERE seq=?");
+  for(let i=0;i<before.length;i++){
+    const a=before[i],b=after[i],m=legacyName.exec(a.name),c=scoped.get(a.seq);
+    if(a.seq!==b.seq||a.created_at!==b.created_at||"workspace:personal:"+a.name!==b.name||
+      !Buffer.from(a.data).equals(Buffer.from(b.data))||c.workspace_id!=="personal"||c.canvas_id!==m[1]||c.subdoc_guid!==(m[2]??null)) throw new Error("canvas row differs");
+  }
+  for(const doc of documents){
+    const a=canvasMigrationState(doc.rows.map(r=>r.data)).merged;
+    const b=canvasMigrationState(after.filter(r=>r.name===doc.name).map(r=>r.data)).merged;
+    if(!Buffer.from(a).equals(Buffer.from(b)))throw new Error("merged document differs");
+    const registered=newStash.prepare("SELECT 1 FROM canvases WHERE workspace_id='personal' AND id=? AND deleted_at IS NULL").get(doc.canvasId);
+    if(!registered || doc.guid&&!newStash.prepare("SELECT 1 FROM canvas_subdocs WHERE workspace_id='personal' AND canvas_id=? AND guid=?").get(doc.canvasId,doc.guid))throw new Error("missing document registry");
+  }
+  if(!sameFiles(stashManifest(oldStash),stashManifest(newStash))||!sameFiles(schemaManifest(oldStash),schemaManifest(newStash)))throw new Error("unrelated stash rows or schema changed");
+  const oldMarkers=oldStash.prepare("SELECT * FROM schema_migrations ORDER BY version").all();
+  const newMarkers=newStash.prepare("SELECT * FROM schema_migrations WHERE version<>? ORDER BY version").all(CANVAS_PHASE_VERSION);
+  if(!sameFiles(oldMarkers,newMarkers))throw new Error("earlier markers changed");
+  const fk=newStash.prepare("PRAGMA foreign_key_list(makes)").all();
+  if(!fk.some(r=>r.table==="canvases"&&r.from==="workspace_id"&&r.to==="workspace_id")||
+     !fk.some(r=>r.table==="canvases"&&r.from==="canvas_id"&&r.to==="id"))throw new Error("makes canvas FK missing");
+  const oldKeys=oldStash.prepare("PRAGMA foreign_key_list(makes)").all().map(r=>[r.table,r.from,r.to,r.on_update,r.on_delete]);
+  const newKeys=fk.filter(r=>r.table!=="canvases").map(r=>[r.table,r.from,r.to,r.on_update,r.on_delete]);
+  if(!sameFiles(oldKeys,newKeys))throw new Error("unrelated makes foreign keys changed");
+  return {rows:before.length,documents:documents.length,roots:documents.filter(g=>!g.guid).length,subdocs:documents.filter(g=>g.guid).length};
+}
+function buildCanvasPair(oldStash,oldCanvas,newStash,newCanvas){
+  if(!markerFor(oldStash)||oldStash.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION))throw new Error("canvas phase requires tables and store markers, no canvas marker");
+  const owner=oldStash.prepare("SELECT user_id FROM workspace_members WHERE workspace_id='personal' AND role='owner' AND status='active'").get()?.user_id;
+  if(!owner)throw new Error("personal owner missing");
+  const documents=legacyDocuments(oldCanvas), roots=new Set(documents.filter(g=>!g.guid).map(g=>g.canvasId));
+  const orphans=oldStash.prepare("SELECT workspace_id,id,canvas_id FROM makes").all().filter(m=>m.workspace_id!=="personal"||!roots.has(m.canvas_id));
+  if(orphans.length)throw Object.assign(new Error("orphan makes"),{orphans});
+  newCanvas.exec(CANVAS_UPDATE_SCHEMA);
+  // The column list includes two identifiers, the exact legacy blob, and timestamp.
+  const insert=newCanvas.prepare("INSERT INTO doc_updates(seq,name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES (?,?,'personal',?,?,?,?)");
+  for(const doc of documents)for(const row of doc.rows)insert.run(row.seq,doc.name,doc.canvasId,doc.guid,row.data,row.created_at);
+  const oldSeq=oldCanvas.prepare("SELECT seq FROM sqlite_sequence WHERE name='doc_updates'").get()?.seq;
+  if(oldSeq!==undefined)newCanvas.prepare("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='doc_updates'").run(oldSeq);
+  const time=new Date().toISOString();
+  newStash.exec("PRAGMA foreign_keys=ON");
+  for(const doc of documents.filter(d=>!d.guid)){
+    const title=canvasMigrationState(doc.rows.map(r=>r.data)).title??doc.canvasId;
+    newStash.prepare("INSERT INTO canvases(workspace_id,id,title,created_by,created_at) VALUES ('personal',?,?,?,?) ON CONFLICT DO NOTHING").run(doc.canvasId,title,owner,time);
+  }
+  for(const doc of documents.filter(d=>d.guid))newStash.prepare("INSERT INTO canvas_subdocs VALUES ('personal',?,?) ON CONFLICT DO NOTHING").run(doc.canvasId,doc.guid);
+  rebuildMakesFk(newStash);
+  newStash.exec(SYNC_GRANT_SCHEMA);
+  return verifyCanvasPair(oldStash,oldCanvas,newStash,newCanvas);
+}
+function assertCanvasStages(root,record){
+  const known=new Set(record?[basename(record.stage),...Object.values(record.backups).map(path=>basename(path))]:[]);
+  const unmatched=readdirSync(root).filter(name=>(name.startsWith(".canvas-phase-")||/^(stash|canvas)\.db\.legacy-/.test(name))&&!known.has(name));
+  if(unmatched.length)throw new Error("unknown canvas migration artifacts; retaining originals: "+JSON.stringify(unmatched));
+}
+function canvasRecovery(root,file,record,args,out){
+  if(record.format!==CANVAS_FORMAT||record.root!==root||!/^\d{8}T\d{6}-[a-f0-9-]{36}$/.test(record.id)||
+     !["publishing","complete"].includes(record.state)||!Number.isSafeInteger(record.pid))throw new Error("unknown canvas recovery record");
+  if(record.state==="publishing"&&record.pid!==process.pid&&processExists(record.pid))throw new Error("another canvas migration is running");
+  const stage=join(root,".canvas-phase-"+record.id);
+  const backups=Object.fromEntries(CANVAS_FILES.map(name=>[name,join(root,name+".legacy-"+record.id)]));
+  if(!sameFiles(backups,record.backups)||record.stage!==stage)throw new Error("canvas recovery paths differ");
+  try {
+    assertCanvasStages(root,record);
+    const paths=offlineCanvasPaths(root);
+    if(args.apply&&record.state==="complete"){
+      const stash=new DatabaseSync(paths["stash.db"],{readOnly:true});
+      let migrated;
+      try{migrated=stash.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION);}
+      finally{stash.close();}
+      if(migrated){
+        const body={phase:"canvas",status:"already-applied",message:"already migrated",input:record.input,output:record.output,backups,registry:record.registry};
+        if(out){receipt(out,body);syncFile(out);syncFile(dirname(out));}
+        console.log(JSON.stringify(body));return;
+      }
+    }
+    const current=Object.fromEntries(Object.entries(paths).map(([name,path])=>[name,fileHash(path)]));
+    return finishCanvasRecovery(root,file,record,args,out,stage,backups,current);
+  }catch(error){
+    // Do not automatically roll back: a changed pair can contain edits made after publication.
+    const steps=[
+      "Manual restore (only if rollback is intended; keep any newer edits separately):",
+      "1. Stop all writers and close/checkpoint both databases; ensure no SQLite sidecars remain.",
+      ...CANVAS_FILES.map(name=>`2. Verify ${backups[name]} is a regular file with recorded SHA-256 ${record.input[name]}.`),
+      `3. Create a new recovery directory outside ${root}; move the current stash.db and canvas.db, ${file}, and the staging directory ${stage} (if present) into it, preserving them.`,
+      ...CANVAS_FILES.map(name=>`4. Copy ${backups[name]} to ${join(root,name)} without overwriting any existing file; then move that legacy backup into the recovery directory.`),
+      "5. Verify the restored pair against the recorded input hashes before restarting or retrying migration.",
+    ];
+    throw new Error(error.message+"\n"+steps.join("\n"));
+  }
+}
+function finishCanvasRecovery(root,file,record,args,out,stage,backups,current){
+  if(args.before&&!sameFiles(offlineCanvasPair(args.before),record.input))throw new Error("explicit before snapshot differs from recorded originals");
+  for(const name of CANVAS_FILES){
+    const backup=backups[name];
+    if(!lstatSync(backup).isFile()||realpathSync(backup)!==backup||fileHash(backup)!==record.input[name])throw new Error("canvas recovery original differs");
+    if(current[name]!==record.input[name]&&current[name]!==record.output[name])throw new Error("canvas recovery file changed; retaining originals");
+  }
+  const pending=CANVAS_FILES.filter(name=>current[name]!==record.output[name]);
+  if(record.state==="complete"&&pending.length)throw new Error("completed canvas output changed");
+  if(pending.length&&!args.apply)throw new Error("canvas publication interrupted; re-run --apply offline");
+  if(pending.length){
+    checkPrivateStage(stage);
+    for(const name of pending){
+      const staged=join(stage,name);
+      if(!lstatSync(staged).isFile()||realpathSync(staged)!==staged||fileHash(staged)!==record.output[name])throw new Error("canvas staged file changed; retaining originals");
+    }
+    // Marker is already in the staged stash.db and only becomes visible at the last rename.
+    for(const name of ["canvas.db","stash.db"]){
+      if(!pending.includes(name))continue;
+      renameSync(join(stage,name),join(root,name));syncFile(root);
+      if(name==="canvas.db"&&args["interrupt-at"]==="between")process.exit(75);
+    }
+  }
+  if(args["interrupt-at"]==="after-publish")process.exit(75);
+  if(!sameFiles(offlineCanvasPair(root),record.output))throw new Error("published canvas pair differs");
+  const dbs=[backups["stash.db"],backups["canvas.db"],join(root,"stash.db"),join(root,"canvas.db")].map(path=>new DatabaseSync(path,{readOnly:true}));
+  try{
+    const verified=verifyCanvasPair(...dbs);
+    if(!sameFiles(verified,record.registry)||!dbs[2].prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION))throw new Error("canvas publication verification differs");
+  }finally{for(const db of dbs)db.close();}
+  const status=args.verify?"verified":record.state==="complete"?"already-applied":"applied";
+  if(record.state!=="complete"){
+    record.state="complete";durableRecord(file,record);
+    if(existsSync(stage)){checkPrivateStage(stage);rmSync(stage,{recursive:true,force:true});syncFile(root);}
+  }
+  const body={phase:"canvas",status,input:record.input,output:record.output,backups,registry:record.registry};
+  if(out){receipt(out,body);syncFile(out);syncFile(dirname(out));}
+  console.log(JSON.stringify(body));
+}
+async function canvasPhase(args){
+  if(args.store)throw new Error("canvas phase does not modify the store");
+  if(args["interrupt-at"]&&(!args.apply||!["before-swap","between","after-publish"].includes(args["interrupt-at"])))throw new Error("invalid canvas interruption point");
+  const root=safePath(args.data,"data"),out=args.receipt?safePath(args.receipt,"receipt"):null;
+  const mediaRoot=process.env.STASH_STORE_MEDIA?resolve(process.env.STASH_STORE_MEDIA):null;
+  if(out&&(contains(root,out)||mediaRoot&&contains(mediaRoot,out)))throw new Error("receipt must be outside data and store roots");
+  const file=join(root,CANVAS_RECORD);
+  if(existsSync(file)){
+    if(!lstatSync(file).isFile()||lstatSync(file).isSymbolicLink())throw new Error("unsafe canvas recovery record");
+    return canvasRecovery(root,file,JSON.parse(readFileSync(file,"utf8")),args,out);
+  }
+  assertCanvasStages(root,null);
+  if(args.verify)throw new Error("canvas verification requires publication record");
+  if(args.before)throw new Error("--before only verifies against a recorded canvas publication");
+  const input=offlineCanvasPair(root),id=new Date().toISOString().replace(/[-:]/g,"").slice(0,15)+"-"+randomUUID();
+  const tempRoot=realpathSync(tmpdir());
+  if(!args.apply&&(contains(root,tempRoot)||mediaRoot&&contains(mediaRoot,tempRoot)||lstatSync(tempRoot).dev!==lstatSync(root).dev))throw new Error("set TMPDIR on data volume outside the data root");
+  const stage=args.apply?join(root,".canvas-phase-"+id):mkdtempSync(join(tempRoot,"stash-canvas-dry-run-"));
+  if(args.apply)mkdirSync(stage,{mode:0o700});
+  let publishing=false,oldStash,oldCanvas,newStash,newCanvas;
+  try{
+    // Checkpoint private snapshots; the offline originals remain byte-identical.
+    oldStash=openSnapshot(join(root,"stash.db"),{"stash.db":input["stash.db"]},join(stage,"old-stash"));
+    oldCanvas=openSnapshot(join(root,"canvas.db"),{"stash.db":input["canvas.db"]},join(stage,"old-canvas"));
+    integrity(oldStash);integrity(oldCanvas);
+    await backup(oldStash,join(stage,"stash.db"));
+    newStash=new DatabaseSync(join(stage,"stash.db"));newStash.exec("PRAGMA journal_mode=DELETE;");
+    newCanvas=new DatabaseSync(join(stage,"canvas.db"));
+    const registry=buildCanvasPair(oldStash,oldCanvas,newStash,newCanvas);
+    const ownerEmail=newStash.prepare("SELECT owner_email FROM schema_migrations WHERE version=?").get(TABLES_PHASE_VERSION).owner_email;
+    newStash.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(CANVAS_PHASE_VERSION,new Date().toISOString(),digest(JSON.stringify({input,registry})),ownerEmail);
+    verifyCanvasPair(oldStash,oldCanvas,newStash,newCanvas);
+    for(const db of [oldStash,oldCanvas,newStash,newCanvas])db.close();
+    oldStash=oldCanvas=newStash=newCanvas=null;
+    if(!sameFiles(offlineCanvasPair(root),input))throw new Error("canvas inputs changed");
+    const output=Object.fromEntries(CANVAS_FILES.map(name=>{chmodSync(join(stage,name),0o600);syncFile(join(stage,name));return [name,fileHash(join(stage,name))];}));
+    if(!args.apply){
+      const body={phase:"canvas",status:"dry-run",input,output,registry};
+      if(out)receipt(out,body);console.log(JSON.stringify(body));return;
+    }
+    for(const name of CANVAS_FILES){
+      const original=join(root,name+".legacy-"+id);
+      copyFileSync(join(root,name),original,1);chmodSync(original,0o600);syncFile(original);
+      if(fileHash(original)!==input[name])throw new Error("canvas original copy differs");
+    }
+    syncFile(stage);syncFile(root);
+    if(!sameFiles(offlineCanvasPair(root),input))throw new Error("canvas inputs changed before publication");
+    const record={format:CANVAS_FORMAT,state:"publishing",root,id,pid:process.pid,input,output,registry,stage,backups:Object.fromEntries(CANVAS_FILES.map(name=>[name,join(root,name+".legacy-"+id)]))};
+    durableRecord(file,record);publishing=true;
+    if(args["interrupt-at"]==="before-swap")process.exit(75);
+    return canvasRecovery(root,file,record,args,out);
+  }catch(error){
+    if(out&&!publishing)receipt(out,{phase:"canvas",status:"failed",input,orphans:error.orphans??[]});
+    throw error;
+  }finally{
+    for(const db of [oldStash,oldCanvas,newStash,newCanvas])db?.close();
+    if(!publishing)rmSync(stage,{recursive:true,force:true});
+  }
+}
+
 async function main() {
   const { values: args } = parseArgs({ options: {
     "dry-run": { type: "boolean" }, apply: { type: "boolean" }, verify: { type: "boolean" },
-    phase: { type: "string", default: "tables" }, store: {type:"string"}, data: { type: "string" }, before: { type: "string" },
+    phase: { type: "string", default: "tables" }, "interrupt-at": {type:"string"}, store: {type:"string"}, data: { type: "string" }, before: { type: "string" },
     "owner-provider": { type: "string" }, "owner-email": { type: "string" }, receipt: { type: "string" },
   }, strict: true });
-  if (!["tables","store"].includes(args.phase)) throw new Error("unknown migration phase");
+  if (!["tables","store","canvas"].includes(args.phase)) throw new Error("unknown migration phase");
   if ([args["dry-run"], args.apply, args.verify].filter(Boolean).length !== 1) throw new Error("choose exactly one of --dry-run, --apply, --verify");
+  if(args.phase==="canvas") return canvasPhase(args);
+  if(args["interrupt-at"]) throw new Error("interrupt injection is only for canvas phase");
   if(args.phase==="store") return storePhase(args);
   if(args.store) throw new Error("--store requires --phase store");
   let email = args["owner-email"]?.trim().toLowerCase();
