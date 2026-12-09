@@ -2,6 +2,7 @@ import { z } from "zod";
 import { HexSchema } from "../primitives";
 import { MakeIdSchema } from "./makes";
 import { PickSchema } from "./picks";
+import { SitePagePathSchema } from "./nodes";
 import { itemId, nodeId } from "./shared";
 
 /**
@@ -123,7 +124,7 @@ export const SiteSharedFragmentSchema = z.strictObject({ html: z.string().min(1)
 
 export const SitePageInputSchema = z.strictObject({
   /** "index" or a slug. */
-  path: z.string().regex(/^(index|[a-z0-9][a-z0-9-]{0,39})$/),
+  path: SitePagePathSchema,
   title: z.string().trim().min(1).max(120),
   sections: z.array(SiteSectionInputSchema).min(1).max(SITE_SECTIONS_MAX),
 });

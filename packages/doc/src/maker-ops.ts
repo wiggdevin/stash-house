@@ -23,6 +23,7 @@ import {
   StylePatchSchema,
   SwatchNodeSchema,
   TextNodeSchema,
+  WORLD_LIMIT,
   framePreset,
   type FrameNode,
   type LayerNode,
@@ -39,7 +40,7 @@ import {
   type TextNode,
 } from "@stash/schema";
 import { uuidv7 } from "./ids.ts";
-import { docInternals, frameChildIds, nextOrderIndex, type OpOrigin } from "./ops.ts";
+import { FRAME_DUPLICATE_GAP, docInternals, frameChildIds, isSitePageView, nextOrderIndex, obstacles, type OpOrigin } from "./ops.ts";
 
 const { tx, patch, get, put, values, touch } = docInternals;
 type Json = Record<string, any>;
@@ -59,6 +60,8 @@ export interface CreateFrameInput {
   parentId?: string | null;
   page?: number;
   makeId?: string | null;
+  /** A page view's page path (site frames only); see showSitePages. */
+  sitePage?: string;
 }
 
 /** A frame from a preset (its size) or a custom size. Returns the frame id. */
@@ -92,6 +95,7 @@ export function createFrame(doc: Y.Doc, input: CreateFrameInput, origin: OpOrigi
       background: input.background ?? FRAME_NEW_FILL,
       makeId: input.makeId ?? null,
       page: input.page ?? 0,
+      ...(input.sitePage !== undefined ? { sitePage: input.sitePage } : {}),
       ...(preset?.device ? { device: preset.device } : {}),
       ...stamp(origin),
     });
@@ -145,6 +149,7 @@ function addChild<T extends NativeNode>(
   return tx(doc, origin, () => {
     const frame = getFrame(doc, box.frameId);
     if (!frame) throw new Error(`frame ${box.frameId} not found`);
+    if (isSitePageView(frame)) throw new Error(`frame ${frame.id} is a page view; it takes no layers`);
     if (frameChildIds(doc, frame.id).length >= FRAME_CHILDREN_MAX) throw new Error(`frame ${frame.id} is full (${FRAME_CHILDREN_MAX} nodes)`);
     if (box.id !== undefined && (get(doc, "artboards", box.id) || get(doc, "sections", box.id))) throw new Error(`node ${box.id} already exists`);
     const at = toWorld(frame, box.x ?? 0, box.y ?? 0, box.width, box.height);
@@ -268,10 +273,75 @@ export function setStyle(doc: Y.Doc, ids: string[], style: StylePatch, origin: O
   });
 }
 
-/** Link a frame to its make record (set once on first export or save). */
+/**
+ * A refusal for acting on a page view. It names no owner frame: only the make's own record (SiteState.frameId) says
+ * which frame owns the site, and a refusal is made without reading it (fix batch W1).
+ */
+export function sitePageViewRefusal(view: Pick<FrameNode, "id">): string {
+  return `frame ${view.id} is a page view of a site, not the site's own frame: select or use the site's own frame`;
+}
+
+/**
+ * "Show all pages" (S3a-2a decision 2): one page-view frame for each page of the owner's site make that has none yet
+ * (index stays on the owner). Views go right of the owner, top-aligned, at its size, named by page title, each past
+ * every obstacle and the views before it. A path that already has a view of this make (from any client) is skipped.
+ * One transaction, so one local undo step; refused with nothing written when a view would leave the world.
+ * Returns the new frame ids.
+ */
+export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { path: string; title: string }[], origin: OpOrigin): string[] {
+  const owner = getFrame(doc, ownerId);
+  if (!owner) throw new Error(`frame ${ownerId} not found`);
+  if (isSitePageView(owner)) throw new Error(`frame ${ownerId} is a page view; select its site owner`);
+  if (owner.makeType !== "site" || !owner.makeId) throw new Error(`frame ${ownerId} has no site make`);
+  const shown = new Set(listFrames(doc).filter((f) => isSitePageView(f) && f.makeId === owner.makeId).map((f) => f.sitePage));
+  const missing = pages.filter((p, i) => p.path !== "index" && !shown.has(p.path) && pages.findIndex((q) => q.path === p.path) === i);
+  if (!missing.length) return [];
+  // The owner's own section is where the views go, not an obstacle.
+  const obs = obstacles(doc, owner.parentId ? [owner.parentId] : []);
+  const hit = (l: number, t: number) => (b: { left: number; top: number; width: number; height: number }) =>
+    l < b.left + b.width + FRAME_DUPLICATE_GAP && b.left < l + owner.width + FRAME_DUPLICATE_GAP && t < b.top + b.height && b.top < t + owner.height;
+  const top = owner.top - owner.height / 2;
+  let left = owner.left + owner.width / 2 + FRAME_DUPLICATE_GAP;
+  const spots = missing.map(() => {
+    for (let b = obs.find(hit(left, top)); b; b = obs.find(hit(left, top))) left = b.left + b.width + FRAME_DUPLICATE_GAP;
+    // The full box on all four sides (fix batch W5): the owner's centre is in the world, its edges may not be.
+    if (left < -WORLD_LIMIT || left + owner.width > WORLD_LIMIT || top < -WORLD_LIMIT || top + owner.height > WORLD_LIMIT) {
+      throw new Error("no room right of the site frame for its page views");
+    }
+    const spot = { left, top, width: owner.width, height: owner.height };
+    obs.push({ id: "", ...spot });
+    left += owner.width + FRAME_DUPLICATE_GAP;
+    return spot;
+  });
+  return tx(doc, origin, () =>
+    missing.map((p, i) =>
+      createFrame(
+        doc,
+        {
+          makeType: "site",
+          presetId: owner.presetId,
+          width: owner.width,
+          height: owner.height,
+          name: p.title.slice(0, 200),
+          background: owner.background,
+          x: spots[i]!.left + owner.width / 2,
+          y: owner.top,
+          parentId: owner.parentId,
+          makeId: owner.makeId,
+          sitePage: p.path,
+        },
+        origin,
+      ),
+    ),
+  );
+}
+
+/** Link a frame to its make record (set once on first export or save). A page view is never rebound (S3a-2a B1). */
 export function setFrameMake(doc: Y.Doc, frameId: string, makeId: string, origin: OpOrigin): void {
   tx(doc, origin, () => {
-    if (!getFrame(doc, frameId)) throw new Error(`frame ${frameId} not found`);
+    const frame = getFrame(doc, frameId);
+    if (!frame) throw new Error(`frame ${frameId} not found`);
+    if (isSitePageView(frame)) throw new Error(`frame ${frameId} is a page view; it links to no make`);
     patch(doc, "artboards", frameId, { makeId });
     touch(doc);
   });

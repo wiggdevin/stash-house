@@ -12,6 +12,8 @@ import { Overlay } from "@/maker/site/overlay";
 import { getSiteSelection, setSiteSelection } from "@/maker/site/selection-store";
 import { __resetFrameStarts } from "@/maker/site/start";
 import { siteKey } from "@/maker/site/useSite";
+import * as toast from "@/library/Toast";
+import * as Y from "yjs";
 
 const MAKE = `m_${"a".repeat(32)}`;
 const MAKE2 = `m_${"b".repeat(32)}`;
@@ -29,6 +31,12 @@ function show(frames: FrameNode[], selected: string[], seeds: SiteState[]) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, refetchInterval: false, staleTime: Infinity } } });
   for (const s of seeds) qc.setQueryData(siteKey(s.makeId), s);
   const doc = createCanvasDoc();
+  // The document holds the same frames as the props (the canvas draws from it); Interact undo reads it live.
+  for (const f of frames) {
+    const m = new Y.Map<unknown>();
+    for (const [k, v] of Object.entries(f)) if (v !== undefined) m.set(k, v);
+    doc.getMap<Y.Map<unknown>>("artboards").set(f.id, m);
+  }
   const select = vi.fn();
   const ui = (sel: string[], view?: View, zoom = 0.5) => (
     <QueryClientProvider client={qc}>
@@ -40,7 +48,7 @@ function show(frames: FrameNode[], selected: string[], seeds: SiteState[]) {
     </QueryClientProvider>
   );
   const view = render(ui(selected));
-  return { qc, select, rerender: (sel: string[], v?: View, zoom?: number) => view.rerender(ui(sel, v, zoom)) };
+  return { qc, doc, select, rerender: (sel: string[], v?: View, zoom?: number) => view.rerender(ui(sel, v, zoom)) };
 }
 
 afterEach(() => {
@@ -322,6 +330,22 @@ describe("site overlay, undo and a new Interact", () => {
     undoFrom(el);
     await new Promise((r) => setTimeout(r, 20));
     expect(posts()).toHaveLength(0);
+  });
+
+  it("undo refuses with a message when the frame is locked after entering Interact (fix batch W4)", async () => {
+    const spy = vi.spyOn(toast, "showToast").mockImplementation(() => undefined as never);
+    const { doc } = show([frame("f1")], ["f1"], [withHistory()]);
+    fireEvent.click(screen.getByTestId("site-bar-devices-f1"));
+    fireEvent.click(screen.getByTestId("site-device-label-phone-f1"));
+    const el = screen.getByTestId("site-device-preview-phone-f1") as HTMLIFrameElement;
+    expect(getActivePreview()).toMatchObject({ frameId: "f1", device: "phone" });
+    // A peer locks the frame; this page's props have not caught up yet.
+    doc.getMap<Y.Map<unknown>>("artboards").get("f1")!.set("locked", true);
+    undoFrom(el);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posts()).toHaveLength(0);
+    expect(spy).toHaveBeenCalledWith({ message: expect.stringMatching(/locked/i) });
+    spy.mockRestore();
   });
 
   it("when the active view loads its page, focus goes out and back so keys reach the new document", () => {

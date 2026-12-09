@@ -8,7 +8,8 @@
  *   so a later transient error would bring a refused make back; it counts again only after a state answer newer
  *   than the refusal. Kept per query client, outside components, so it survives culling and remounts.
  */
-import type { SitePageInfo, SiteState } from "@stash/schema";
+import { isSitePageView } from "@stash/doc";
+import type { FrameNode, SitePageInfo, SiteState } from "@stash/schema";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { SiteApiError } from "./client";
@@ -68,4 +69,37 @@ export function shownPage(state: SiteState | null, makeId: string, canvasId: str
   if (!state || state.rev < 1 || !owns(state, makeId, canvasId, frameId)) return null;
   const page = state.pages.find((p) => p.path === chosen) ?? state.pages.find((p) => p.path === "index");
   return page && page.file === `${page.path}.html` ? page : null;
+}
+
+/** Why a frame draws no page: no build here (owner), its page left the site, or its site's owner frame is not here. */
+export type FramePageProblem = "unavailable" | "page-gone" | "owner-gone";
+export type FramePage = { page: SitePageInfo } | { problem: FramePageProblem };
+
+/**
+ * The one page rule (S3a-2a decision 11) for the frame body, device views, the bar and Interact. An owner frame keeps
+ * `shownPage`. A page view (presentation only) draws its own `sitePage` from a built state of its make on this canvas,
+ * and only while the state's owner frame is here: a site frame, not a view, of the same make. A page that left the
+ * site is named, never replaced by the home page.
+ */
+export function resolveFramePage(
+  state: SiteState,
+  frame: FrameNode,
+  canvasId: string | undefined,
+  chosen: string,
+  ownerOf: (frameId: string) => FrameNode | undefined,
+): FramePage {
+  if (!isSitePageView(frame)) {
+    const page = frame.makeId ? shownPage(state, frame.makeId, canvasId, frame.id, chosen) : null;
+    return page ? { page } : { problem: "unavailable" };
+  }
+  if (!viewOwner(state, frame, canvasId, ownerOf)) return { problem: "owner-gone" };
+  const page = state.rev >= 1 ? state.pages.find((p) => p.path === frame.sitePage) : undefined;
+  return page && page.file === `${page.path}.html` ? { page } : { problem: "page-gone" };
+}
+
+/** A page view's verified owner frame: the state's frame on this canvas, a site frame (not a view) of the same make. */
+export function viewOwner(state: SiteState, frame: FrameNode, canvasId: string | undefined, ownerOf: (frameId: string) => FrameNode | undefined): FrameNode | null {
+  if (!frame.makeId || state.makeId !== frame.makeId || canvasId === undefined || state.canvasId !== canvasId) return null;
+  const own = ownerOf(state.frameId);
+  return own && own.makeType === "site" && !isSitePageView(own) && own.makeId === frame.makeId ? own : null;
 }

@@ -131,7 +131,8 @@ export class SiteFromCanvasError extends Error {}
 /** One page per frame `page` number; one section per frame. Font items of text nodes become f1..f3 in first-use order. */
 export function siteSpecFromFrames(input: { title: string; frames: readonly SiteFrame[]; palette?: readonly string[]; mode?: SiteMode }): SiteSpec {
   const scroll = input.mode === "scroll";
-  const frames = input.frames.filter((f) => f.frame.makeType === "site" && f.frame.visible !== false);
+  // A page view (S3a-2a decision 7: a `sitePage`) draws a built page; it is never a section source.
+  const frames = input.frames.filter((f) => f.frame.makeType === "site" && f.frame.visible !== false && typeof f.frame.sitePage !== "string");
   if (!frames.length) throw new SiteFromCanvasError("the make has no site frames on the canvas");
   const fontIds: string[] = [];
   const fontSlot = (id: string | null) => {

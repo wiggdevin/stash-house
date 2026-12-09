@@ -8,11 +8,12 @@ import { ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
  */
 import { layerMediaCss, layerSrc, nodeCss, frameLocalBox, NO_FILL_CANVAS } from "@/maker/node-css";
 import { TEXT_NODE_MAX, type FrameNode, type NativeNode, type TextNode } from "@stash/schema";
-import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useLayoutEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { coarseHit, Handles } from "@/canvas/Handles";
 import type { Handle as ResizeHandle } from "@/canvas/resize";
 import { frameDecor } from "./frame-decor";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import { isSitePageView } from "@stash/doc";
 import { useBuiltCover } from "@/maker/site/binding";
 import { useFrameBarWidth } from "@/maker/site/frame-view";
 import { FrameSiteBuild } from "./FrameSiteBuild";
@@ -48,6 +49,10 @@ export interface FrameLayerProps {
 }
 
 export function FrameLayer(p: FrameLayerProps) {
+  // A page view's owner lookup (S3a-2a): every frame of this canvas, culled or not. Only views receive it, so other
+  // frames keep their memo when a frame moves.
+  const byId = useMemo(() => new Map(p.frames.map((f) => [f.id, f])), [p.frames]);
+  const ownerOf = useCallback((id: string) => byId.get(id), [byId]);
   const margin = 200 / Math.max(p.zoom, 0.01);
   const inView = (f: FrameNode) =>
     f.left + f.width / 2 > p.view.left - margin &&
@@ -62,6 +67,7 @@ export function FrameLayer(p: FrameLayerProps) {
           frame={f}
           canvasId={p.canvasId}
           kids={p.childrenOf.get(f.id) ?? EMPTY}
+          ownerOf={isSitePageView(f) ? ownerOf : NO_OWNER}
           selected={p.selected}
           zoom={p.zoom}
           editingId={p.editingId}
@@ -79,13 +85,20 @@ export function FrameLayer(p: FrameLayerProps) {
   );
 }
 const EMPTY: NativeNode[] = [];
+const NO_OWNER = (): FrameNode | undefined => undefined;
 
-type FrameViewProps = Omit<FrameLayerProps, "frames" | "childrenOf" | "view" | "dropTargetId"> & { frame: FrameNode; kids: NativeNode[]; dropTarget: boolean };
+type FrameViewProps = Omit<FrameLayerProps, "frames" | "childrenOf" | "view" | "dropTargetId"> & {
+  frame: FrameNode;
+  kids: NativeNode[];
+  dropTarget: boolean;
+  ownerOf: (frameId: string) => FrameNode | undefined;
+};
 
 const FrameView = memo(function FrameView({
   frame: f,
   canvasId,
   kids,
+  ownerOf,
   selected,
   zoom,
   editingId,
@@ -120,7 +133,7 @@ const FrameView = memo(function FrameView({
       ),
     );
   const hint =
-    !kids.length && frameSelected && !siteCard ? (
+    !kids.length && frameSelected && !siteCard && !isSitePageView(f) ? (
       <p
         data-testid={`maker-frame-empty-${f.id}`}
         className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-muted-foreground"
@@ -156,8 +169,9 @@ const FrameView = memo(function FrameView({
           "absolute bottom-full left-0 truncate pb-1.5 text-[11px] leading-none whitespace-nowrap " + (frameSelected ? "text-white" : "text-muted-foreground")
         }
         style={{
-          width: f.width * zoom,
-          paddingRight: barRoom && !labelHidden ? barRoom + 8 : undefined,
+          // The box itself ends before the bar: overflow clips at the padding edge, so a right padding let the
+          // size text run under a compact bar (fix batch W7).
+          width: barRoom && !labelHidden ? f.width * zoom - (barRoom + 8) : f.width * zoom,
           visibility: labelHidden ? "hidden" : undefined,
           transform: `scale(${px})`,
           transformOrigin: "bottom left",
@@ -192,8 +206,8 @@ const FrameView = memo(function FrameView({
         ) : (
           layers(false)
         )}
-        {f.makeType === "site" && f.makeId && f.visible !== false ? (
-          <FrameSiteBuild frame={f} makeId={f.makeId} canvasId={canvasId} source={kids.length > 0} px={px} fallback={hint} />
+        {f.makeType === "site" && (f.makeId || isSitePageView(f)) && f.visible !== false ? (
+          <FrameSiteBuild frame={f} makeId={f.makeId} canvasId={canvasId} source={kids.length > 0} px={px} fallback={hint} ownerOf={ownerOf} />
         ) : (
           hint
         )}

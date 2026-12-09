@@ -6,13 +6,14 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
  * keyboard and focus rules. Results and errors are announced in a polite live region with a link to the file or item.
  * Values: DESIGN.md "Maker layer patterns" (panel rows 34px, pill buttons, off-white primary, 100ms standard).
  */
+import { getFrame } from "@stash/doc";
 import type { FrameNode } from "@stash/schema";
 import { Loader2 } from "lucide-react";
 import Link from "@/lib/auth/scoped-link";
 import { useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import { InSlot } from "@/maker-canvas/panel-slot";
-import { MakeActionError, makeActionsApi } from "./make-actions-api";
+import { MakeActionError, assertLiveFrame, makeActionsApi } from "./make-actions-api";
 import { getMotionFreshness, onMotionFreshness, requestMotionRender } from "./motion/render-request";
 
 const EXPORTS = new Set<FrameNode["makeType"]>(["ad", "board"]);
@@ -51,8 +52,14 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
   const run = async (what: "export" | "save") => {
     setBusy(what);
     setResult(null);
+    // Only the export call's 503 means the Chromium shell is missing; a 503 from make creation carries its own text.
+    let ensured = false;
     try {
-      const make = await makeActionsApi.ensure(canvasId, frame);
+      const live = () => getFrame(doc, frame.id);
+      const make = await makeActionsApi.ensure(canvasId, frame, live);
+      ensured = true;
+      // B2: the frame again, right before the request (a peer may have turned it into a page view).
+      assertLiveFrame(live);
       if (what === "export") {
         const done = await makeActionsApi.exportPng(make.id, 1, frame.id);
         setResult({ kind: "export", url: done.url, size: `${done.output.width}×${done.output.height}` });
@@ -61,7 +68,7 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
         setResult({ kind: "save", itemId: done.item.id, title: done.item.title });
       }
     } catch (e) {
-      const text = e instanceof MakeActionError ? (e.status === 503 ? "Export needs the local Chromium shell, which is missing." : e.status === 429 ? "An export is already running. Try again in a moment." : e.message) : "The request failed.";
+      const text = e instanceof MakeActionError ? (e.status === 503 && ensured ? "Export needs the local Chromium shell, which is missing." : e.status === 429 ? "An export is already running. Try again in a moment." : e.message) : "The request failed.";
       setResult({ kind: "error", text, renderAgain: staleRender(frame, e) });
     } finally {
       setBusy(null);

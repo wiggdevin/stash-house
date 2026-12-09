@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
-import { createCanvasDoc, createFrame } from "@stash/doc";
+import { createCanvasDoc, createFrame, getFrame, listFrames, setFrameMake, showSitePages } from "@stash/doc";
 import { MakeResponseSchema, MADE_BOARD_ID } from "@stash/schema";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-save-payloads-"));
@@ -97,6 +97,32 @@ describe("save-back payloads", () => {
     expect(item.provenance.madeFrom).toContainEqual({ itemId: "savee-y", part: null, role: "media" });
   });
 
+  it("site: page views change nothing in Save to Made (S3a-2a decision 10)", async () => {
+    const m = await make("site", 12000);
+    if (getFrame(doc, m.frameId)?.makeId !== m.id) setFrameMake(doc, m.frameId, m.id, "local-user");
+    const ms = new MakeStore(getStore(fixtureScope()));
+    ms.update(m.id, { madeFrom: [{ itemId: "savee-v", part: null, role: "media" }] }, { bumpRev: true });
+    addMakeVersion(getStore(fixtureScope()), m.id, 1, "build", { rev: 1, kind: "build", createdAt: new Date().toISOString(), note: "Built 3 pages", pages: [{ path: "/", title: "Home", file: "index.html" }, { path: "/programs", title: "Programs", file: "programs.html" }, { path: "/contact", title: "Contact", file: "contact.html" }], bytes: 10, fromRev: null, warnings: [] });
+    type Saved = { item: { kind: string; payload: { pages: { name: string }[] }; colors: string[]; provenance: { madeFrom: unknown[]; sourceMeta: Record<string, unknown> } } };
+    const pick = ({ item }: Saved) => ({ kind: item.kind, pages: item.payload.pages.map((p) => p.name), colors: item.colors, madeFrom: item.provenance.madeFrom, sourceMeta: item.provenance.sourceMeta });
+    renders.length = 0;
+    const before = (await save(m.id)) as Response;
+    expect(before.status).toBe(201);
+    const without = pick((await before.json()) as Saved);
+    const rendersWithout = [...renders];
+
+    const views = showSitePages(doc, m.frameId, [{ path: "index", title: "Home" }, { path: "programs", title: "Programs" }, { path: "contact", title: "Contact" }], "local-user");
+    expect(views).toHaveLength(2);
+    expect(listFrames(doc).filter((f) => f.makeId === m.id)).toHaveLength(3);
+    renders.length = 0;
+    const after = (await save(m.id)) as Response;
+    expect(after.status).toBe(201);
+    const withViews = pick((await after.json()) as Saved);
+    expect(withViews).toEqual(without);
+    expect(withViews.sourceMeta.frameId).toBe(m.frameId);
+    expect(renders).toEqual(rendersWithout);
+  });
+
   it("clip: the timeline's items and overlay fonts become madeFrom", async () => {
     const m = await make("clip", 6000);
     const timeline = {
@@ -120,6 +146,23 @@ describe("save-back payloads", () => {
     ms.addOutput(m.id, { kind: "mp4", media: { root: "store", path: `makes/${m.id}/clip.mp4` }, width: 1920, height: 1080, bytes: 10 });
     ms.update(m.id, { spec: { timeline: { segments: [] } } }, { bumpRev: true });
     expect((await save(m.id)).status).toBe(409);
+  });
+});
+
+describe("POST /api/makes refuses a page view (fix batch B1)", () => {
+  it("a view frame gets no make of any type; an ordinary site frame still gets its draft", async () => {
+    const owner = await make("site", 20000);
+    setFrameMake(doc, owner.frameId, owner.id, "local-user");
+    showSitePages(doc, owner.frameId, [{ path: "index", title: "Home" }, { path: "about", title: "About" }], "local-user");
+    const view = listFrames(doc).find((f) => f.sitePage === "about" && f.makeId === owner.id)!;
+    for (const makeType of ["site", "clip"] as const) {
+      const res = await makesRoute.POST(post("/api/makes", { canvasId: "cv", frameId: view.id, makeType, title: "x" }));
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(/page view/);
+    }
+    expect(new MakeStore(getStore(fixtureScope())).byFrame("cv", view.id)).toBeFalsy();
+    const plain = await make("site", 30000);
+    expect(plain.makeType).toBe("site");
   });
 });
 

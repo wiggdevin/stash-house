@@ -18,12 +18,15 @@
  * S2b: it shows the page chosen on the frame bar (frame-view.ts, else the home page), and it is the desktop view that
  * Interact can make the one active preview (CanvasPreview, interact.ts). In Google mode there is no site overlay and no
  * Interact: the frame keeps the S2a iframe exactly (home page, no view registration, no message to the frame).
+ * S3a-2a: a page view (presentation only) draws its own page through the shared resolver (binding.ts), only while its
+ * site's owner frame is on the canvas; otherwise a named state. Google mode draws no view (the unavailable note).
  */
 import type { FrameNode } from "@stash/schema";
 import type { ReactNode } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { ScopedIframe } from "@/lib/auth/scoped-tags";
-import { shownPage, useSiteBinding } from "@/maker/site/binding";
+import { isSitePageView } from "@stash/doc";
+import { resolveFramePage, useSiteBinding, viewOwner } from "@/maker/site/binding";
 import { CanvasPreview } from "@/maker/site/CanvasPreview";
 import { previewUrl } from "@/maker/site/client";
 import { useFrameBuiltView, useFramePage } from "@/maker/site/frame-view";
@@ -31,6 +34,9 @@ import { useFrameBuiltView, useFramePage } from "@/maker/site/frame-view";
 const NOTE = {
   unavailable: "Preview not available here. Open the site panel.",
   unreadable: "Preview could not load. Open the site panel.",
+  "page-gone": "Page no longer available",
+  "owner-gone": "Site owner unavailable",
+  unbuilt: "Site not built yet",
 } as const;
 const MARK = {
   ready: "Build ready, source view",
@@ -45,13 +51,16 @@ export function FrameSiteBuild({
   source,
   px,
   fallback,
+  ownerOf,
 }: {
   frame: FrameNode;
-  makeId: string;
+  makeId: string | null;
   canvasId: string | undefined;
   source: boolean;
   px: number;
   fallback: ReactNode;
+  /** The frame on this canvas with an id (a page view's owner lookup). */
+  ownerOf: (frameId: string) => FrameNode | undefined;
 }) {
   // A definitive refusal (the make is gone or not ours) drops the last build; see maker/site/binding.ts.
   const { data, error, gone } = useSiteBinding(makeId);
@@ -74,10 +83,18 @@ export function FrameSiteBuild({
     ) : (
       body
     );
-  if (gone || (!data && error)) return cover(<Note frame={frame} state="unreadable" px={px} />);
-  if (!data || data.rev < 1) return source ? null : fallback;
-  const page = shownPage(data, makeId, canvasId, frame.id, chosen);
-  if (!page || !canvasId) return cover(<Note frame={frame} state="unavailable" px={px} />);
+  // A view has no site panel: a make it cannot read is a site owner it cannot reach (decision 4).
+  if (gone || (!data && error)) return cover(<Note frame={frame} state={isSitePageView(frame) ? "owner-gone" : "unreadable"} px={px} />);
+  // A view never falls back to a blank frame (fix batch W3): Google mode draws no view; no make or no verified owner is
+  // an owner it cannot reach; a verified owner with no build yet is named too.
+  if (isSitePageView(frame) && google && (!makeId || data)) return <Note frame={frame} state="unavailable" px={px} />;
+  if (isSitePageView(frame) && !makeId) return <Note frame={frame} state="owner-gone" px={px} />;
+  if (isSitePageView(frame) && data && data.rev < 1)
+    return <Note frame={frame} state={viewOwner(data, frame, canvasId, ownerOf) ? "unbuilt" : "owner-gone"} px={px} />;
+  if (!data || data.rev < 1 || !makeId) return source ? null : fallback;
+  const shown = resolveFramePage(data, frame, canvasId, chosen, ownerOf);
+  if ("problem" in shown || !canvasId) return cover(<Note frame={frame} state={"problem" in shown ? shown.problem : "unavailable"} px={px} />);
+  const page = shown.page;
   const title = page.title || "Home";
   return cover(
     <>

@@ -9,6 +9,7 @@
 import { generateKeyBetween } from "fractional-indexing";
 import * as Y from "yjs";
 import { layerBindingProblem, type LayerSourceItem } from "./maker-ops.ts";
+import { isSitePageView } from "./ops.ts";
 import {
   CanvasItemNodeSchema,
   encodeMediaPath,
@@ -111,7 +112,7 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
       // Readers use Y.Map getters; a plain object that parses would still break them (audit 2026-12-09).
       if (!(entry instanceof Y.Map)) return `${key}: not a Y.Map`;
       const json = entry.toJSON();
-      const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json);
+      const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json) ?? viewProblem(scratch, t.map, t.id, json);
       if (problem) return problem;
       // A pinned panel's source, library, version and targets never change after the pin ("Settled design" 4).
       const prior = t.map === "artboards" ? doc.getMap("artboards").get(t.id) : undefined;
@@ -174,6 +175,10 @@ function parentProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, va
     return p instanceof Y.Map ? p.get("type") : undefined;
   };
   if (isNativeNodeType(v.type) && parentOf(v.parentId) !== "frame") return `${map}/${id}: parentId must be a frame`;
+  // A page view (S3a-2a) is presentation only and takes no layers.
+  if (isNativeNodeType(v.type) && isSitePageView((doc.getMap("artboards").get(v.parentId as string) as Y.Map<unknown>).toJSON())) {
+    return `${map}/${id}: parent ${String(v.parentId)} is a page view; it takes no layers`;
+  }
   if (v.type === "frame" && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) return `${map}/${id}: a frame's parent must be a section`;
   // A pinned generated panel sits at the root or in a section, like a frame (roadmap 2026-12-08 wave 0).
   if (v.type === LIVE_PANEL_NODE_TYPE && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) {
@@ -183,6 +188,20 @@ function parentProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, va
   // a parent that is gone is refused (audit 2026-12-09).
   if (v.type === "item" && v.parentId != null && !doc.getMap("sections").has(v.parentId as string) && parentOf(v.parentId) !== "item") {
     return `${map}/${id}: an item's parent must be a section or an item`;
+  }
+  return null;
+}
+
+/**
+ * S3a-2a B4: `sitePage` belongs only on a site frame, and a frame that is a page view after the update holds no
+ * layers, including the ones it had before a peer turned it into a view.
+ */
+function viewProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, value: unknown): string | null {
+  const v = value as { type?: unknown; makeType?: unknown; sitePage?: unknown };
+  if (map !== "artboards" || v.type !== "frame" || v.sitePage === undefined) return null;
+  if (v.makeType !== "site") return `${map}/${id}: sitePage is allowed only on a site frame`;
+  for (const [, e] of doc.getMap("artboards")) {
+    if (e instanceof Y.Map && isNativeNodeType(e.get("type")) && e.get("parentId") === id) return `${map}/${id}: a page view takes no layers`;
   }
   return null;
 }

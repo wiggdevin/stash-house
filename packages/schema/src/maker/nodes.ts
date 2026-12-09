@@ -69,6 +69,9 @@ export const APP_DEVICES = ["iphone", "android", "tablet", "desktop"] as const;
 export const AppDeviceSchema = z.enum(APP_DEVICES);
 export type AppDevice = z.infer<typeof AppDeviceSchema>;
 
+/** A site page path: "index" or a slug. The page builder and page-view frames share it. */
+export const SitePagePathSchema = z.string().regex(/^(index|[a-z0-9][a-z0-9-]{0,39})$/);
+
 const frameWave3Keys = {
   ...ShotKeysSchema.partial().shape,
   /** Motion frame length (s) and frame rate; unset reads MOTION_DEFAULTS. */
@@ -115,6 +118,11 @@ export const FrameNodeSchema = z
     makeId: z.string().regex(/^m_[0-9a-f]{32}$/).nullable(),
     /** Order inside a multi-frame make (brand-kit pages, storyboard shots, app screens); 0 otherwise. */
     page: z.number().int().min(0).max(99),
+    /**
+     * Page view (S3a-2a): this site frame shows one page of the site make named by makeId, owned by another frame.
+     * Presentation only: never a build source, never a make owner, no layers. Cleared with makeId on copy.
+     */
+    sitePage: SitePagePathSchema.optional(),
     ...frameWave3Keys,
   })
   .catchall(z.unknown());

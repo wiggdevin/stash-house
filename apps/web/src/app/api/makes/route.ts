@@ -8,7 +8,9 @@ import { requestStoreScope } from "@/lib/auth/context";
 import { z } from "zod";
 import { MakeStore, getStore } from "@stash/data";
 import { CANVAS_ID_PATTERN, CreateMakeInputSchema, MakeResponseSchema, MakeStatusSchema, MakesResponseSchema } from "@stash/schema";
+import { isSitePageView } from "@stash/doc";
 import { badInput, firstParams, guarded, readJson, rejectForeignCaller } from "@/library/server/http";
+import { readFrame } from "@/library/server/export/frame-source";
 
 const ListQuerySchema = z.strictObject({
   canvasId: z.string().regex(CANVAS_ID_PATTERN).optional(),
@@ -32,6 +34,18 @@ async function handlePOST(req: Request) {
   if (!parsed.success) return badInput(parsed.error.issues);
   const store = getStore(requestStoreScope(req));
   if (readAuthConfig().mode === "google") store.assertCanvasReference(parsed.data.canvasId);
+  // S3a-2a B1: a page view never gets a make. Open mode reads the frame through the server canvas peer (the
+  // document it trusts); a failed read refuses. Google mode has no server canvas grant for a browser request: there
+  // setFrameMake and the client callers refuse a view. A frame not yet on the sync server is not known to be a view.
+  if (readAuthConfig().mode === "open") {
+    let snap: Awaited<ReturnType<typeof readFrame>>;
+    try {
+      snap = await readFrame(parsed.data.canvasId, parsed.data.frameId);
+    } catch {
+      return Response.json({ error: "could not read the canvas to check the frame" }, { status: 503 });
+    }
+    if (snap && isSitePageView(snap.frame)) return Response.json({ error: "this frame is a page view; select its site owner" }, { status: 409 });
+  }
   const makes = new MakeStore(store);
   const existed = makes.byFrame(parsed.data.canvasId, parsed.data.frameId);
   if (existed && existed.makeType !== parsed.data.makeType) {

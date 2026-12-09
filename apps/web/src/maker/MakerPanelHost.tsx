@@ -6,11 +6,13 @@
  * inspector's panel slot (InSlot), so the inspector is the one right-hand dock: no panel floats over the frame, the
  * toolbar, the prompt bar or another panel, and under 640px there is one bottom sheet (canvas audit 2026-12-07, #1).
  */
-import { get as getEntity, getFrame } from "@stash/doc";
+import { get as getEntity, getFrame, isSitePageView } from "@stash/doc";
 import type { FrameNode, MakeType } from "@stash/schema";
 import type * as Y from "yjs";
+import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { InSlot } from "@/maker-canvas/panel-slot";
 import { MakeActions } from "./MakeActions";
+import { PageViewPanel } from "./site/PageViewPanel";
 import { MAKER_PANELS } from "./registry";
 import type { MakerPanel } from "./types";
 
@@ -36,8 +38,17 @@ export function MakerPanelHost({
   focusNodes?: (ids: readonly string[]) => void;
   panels?: Record<MakeType, MakerPanel | null>;
 }) {
+  const google = useAgentCapabilities().authorityKey !== null;
   const frame = selectedFrame(doc, selectedNodeIds);
   if (!frame) return null;
+  // A page view (S3a-2a) never gets Save, Export, Start or an editor: they would mint or act on a make for it. In
+  // Google mode nothing new mounts for it (decision 13, fix batch B5).
+  if (isSitePageView(frame))
+    return google ? null : (
+      <InSlot doc={doc}>
+        <PageViewPanel key={frame.id} canvasId={canvasId} doc={doc} frame={frame} focusNodes={focusNodes} />
+      </InSlot>
+    );
   const Panel = panels[frame.makeType];
   return (
     <>

@@ -65,6 +65,10 @@ export async function exportMake(storeScope: StoreScope, make: Make, input: Expo
   const frameId = input.frameId ?? make.frameId;
   const snap = await (deps.read ?? readFrame)(make.canvasId, frameId);
   if (!snap) throw new MakeExportError("the make's frame is no longer on its canvas", 404);
+  // A page view (S3a-2a decision 10) has no layers: its PNG would be blank. The site export covers every page.
+  if (snap.frame.makeType === "site" && typeof snap.frame.sitePage === "string") {
+    throw new MakeExportError("that frame is a page view of a site; export the site from its own frame", 409);
+  }
   if (frameId !== make.frameId && snap.frame.makeId !== make.id) throw new MakeExportError("that frame is not part of this make", 404);
   // A further frame of a multi-frame make (shot 2) that got a make of its own must not be relinked away from its board.
   const owner = snap.frame.makeId && snap.frame.makeId !== make.id ? makes.get(snap.frame.makeId) : null;

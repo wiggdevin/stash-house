@@ -49,6 +49,14 @@ describe("MakeActions", () => {
     await waitFor(() => expect(screen.getByTestId("make-actions-error").textContent).toBe("build the site before saving it"));
   });
 
+  it("a 503 from make creation shows its own reason, not the missing Chromium text (S3a-2a verify round)", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: "could not read the canvas to check the frame" }), { status: 503 }));
+    const { doc, frame } = setup("ad");
+    render(<MakeActions canvasId="c" doc={doc} frame={frame} />);
+    fireEvent.click(screen.getByTestId("make-save"));
+    await waitFor(() => expect(screen.getByTestId("make-actions-error").textContent).toBe("could not read the canvas to check the frame"));
+  });
+
   it("ensure on a selected second shot returns the make its node names; a gone or foreign make falls back to POST", async () => {
     const doc = createCanvasDoc();
     const shot2 = getFrame(doc, createFrame(doc, { makeType: "storyboard", presetId: "sb-wide", x: 0, y: 0, makeId: make.id, page: 1 }, LOCAL))!;

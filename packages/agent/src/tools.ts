@@ -393,6 +393,8 @@ export const TOOL_HANDLERS: ToolHandlers = {
           // A selected site frame: its make id, rev, pages and section keys (S3a-1 decision 8) only for a verified
           // binding; otherwise no make id at all (fix batch, BLOCK 2).
           const { makeId: _unverified, ...bare } = frame;
+          // A page view (S3a-2a decision 16): its page and verified owner id only, as data; no make id when unverified.
+          if (typeof f.sitePage === "string") return [makerSite.selectedPageView(ctx, id).then((v) => (v ? { ...bare, ...v } : bare))];
           return [makerSite.selectedSite(ctx, id).then((site) => (site ? { ...frame, makeId: site.makeId, site } : bare))];
         }),
       );
@@ -417,6 +419,10 @@ export const TOOL_HANDLERS: ToolHandlers = {
     // The binding is checked once more after every fetch: a site frame rebound meanwhile shows no site and no make id.
     if (Array.isArray(out.selectedFrames))
       out.selectedFrames = (out.selectedFrames as Json[]).map((f) => {
+        if (f.pageView && !makerSite.pageViewHolds(ctx, f.id, f as never)) {
+          const { pageView: _view, makeId: _makeId, ...bare } = f;
+          return bare;
+        }
         if (!f.site || makerSite.boundSiteMake(ctx, f.id) === f.makeId) return f;
         const { site: _site, makeId: _makeId, ...bare } = f;
         return bare;

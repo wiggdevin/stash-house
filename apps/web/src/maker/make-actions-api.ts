@@ -42,16 +42,35 @@ async function linkedMake(canvasId: string, frameId: string, makeId: string, mak
   return make.canvasId === canvasId && make.makeType === makeType && ownFrame ? make : null;
 }
 
+type FrameView = Pick<FrameNode, "makeType" | "sitePage">;
+const VIEW_REFUSAL = "This frame is a page view of a site. Save and export the site from its own frame.";
+
+/**
+ * The frame read again from the live document after an await (fix batch B2): a frame that is gone, or that a peer
+ * turned into a page view meanwhile, refuses. No getter: nothing to read (callers whose frames are never site frames).
+ */
+export function assertLiveFrame(live?: () => FrameView | null | undefined): void {
+  if (!live) return;
+  const now = live();
+  if (!now) throw new MakeActionError(404, "This frame is gone from the canvas.");
+  if (now.makeType === "site" && typeof now.sitePage === "string") throw new MakeActionError(409, VIEW_REFUSAL);
+}
+
 export const makeActionsApi = {
   /**
    * The frame's make. A frame whose node names a make (shot 2 or screen 2 of a multi-frame make, or any frame after its
    * first export) gets that make; otherwise create one or get the one that exists (the route is idempotent on
    * canvas + frame).
    */
-  ensure: async (canvasId: string, frame: Pick<FrameNode, "id" | "makeType" | "name" | "makeId">) => {
+  ensure: async (canvasId: string, frame: Pick<FrameNode, "id" | "makeType" | "name" | "makeId" | "sitePage">, live?: () => FrameView | null | undefined) => {
+    // A page view (S3a-2a decision 9) never mints or rebinds a make. `live` reads the frame again after each await (B2).
+    assertLiveFrame(() => frame);
     const linked = frame.makeId ? await linkedMake(canvasId, frame.id, frame.makeId, frame.makeType) : null;
+    assertLiveFrame(live);
     if (linked) return linked;
-    return call(appPath("/api/makes"), MakeResponseSchema, { canvasId, frameId: frame.id, makeType: frame.makeType, title: frame.name || frame.makeType }).then((r) => r.make);
+    const made = (await call(appPath("/api/makes"), MakeResponseSchema, { canvasId, frameId: frame.id, makeType: frame.makeType, title: frame.name || frame.makeType })).make;
+    assertLiveFrame(live);
+    return made;
   },
   /** `frameId`: which frame of the make to export (default the make's own frame). */
   exportPng: (makeId: string, scale: 1 | 2 = 1, frameId?: string) =>

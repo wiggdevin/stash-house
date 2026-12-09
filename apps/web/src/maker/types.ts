@@ -28,6 +28,8 @@ export type MakerOverlayProps = {
   view?: { left: number; top: number; right: number; bottom: number };
   /** Selects these canvas nodes (CanvasHost's selection). A view drawn beside a frame selects the frame with it. */
   select?: (ids: string[]) => void;
+  /** The canvas's undo manager (CanvasHost): an overlay command that writes is one undo step (`beginGesture`). */
+  undo?: Y.UndoManager | null;
 };
 export type MakerOverlay = ComponentType<MakerOverlayProps>;
 

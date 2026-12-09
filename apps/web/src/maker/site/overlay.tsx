@@ -28,13 +28,16 @@
  * S2b adds to the bar, for a frame that shows its build: Interact (Exit while a view of the frame is active), Devices
  * (tablet and phone beside the frame, interact-layer.tsx) and, with more than one page, a page menu. Interact itself
  * lives in interact.ts and interact-layer.tsx.
+ * S3a-2a: "Show all pages" on the owner's bar creates the missing page-view frames (one undo step). A page view's bar
+ * offers Interact, Open full (its page) and "Select site owner" only; a view gets no start card and no status.
  */
-import { setFrameMake } from "@stash/doc";
+import { isSitePageView, setFrameMake, showSitePages } from "@stash/doc";
 import type { FrameNode, NativeNode } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Blocks, ChevronDown, FolderDown, Loader2, Lock, LogOut, Maximize2, MessageSquare, MonitorSmartphone, MoreHorizontal, MousePointerClick, Sparkles, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import { beginGesture } from "@/canvas/gesture";
 import type * as Y from "yjs";
 import type { AssistantTurn } from "@/agent-ui/thread";
 import { useChatSession } from "@/agent-ui/store";
@@ -43,7 +46,8 @@ import { cn } from "@/lib/cn";
 import { openAgentDock } from "@/library/hotkeys";
 import { showToast } from "@/library/Toast";
 import type { MakerOverlay, MakerOverlayProps } from "../types";
-import { owns, shownPage, useSiteBinding } from "./binding";
+import { owns, resolveFramePage, shownPage, useSiteBinding, viewOwner } from "./binding";
+import { previewUrl } from "./client";
 import { siteController, useSiteCommands, useSiteStart, type SitePending } from "./controller";
 import { setFrameBarWidth, setFrameBuiltView, setFrameDevices, setFramePage, useDevicesFrame, useFrameBuiltView, useFramePage } from "./frame-view";
 import { enterInteract, exitInteract, useActivePreview } from "./interact";
@@ -119,12 +123,13 @@ export const Overlay: MakerOverlay = function SiteOverlay(props) {
   return useAgentCapabilities().authorityKey === null ? <SiteFrames {...props} /> : null;
 };
 
-function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view, select }: MakerOverlayProps) {
+function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view, select, undo }: MakerOverlayProps) {
   const px = 1 / Math.max(zoom, 0.01);
   const starts = useCanvasStarts(canvasId);
   const devicesFrame = useDevicesFrame();
   const sites = frames.filter((f) => f.makeType === "site" && f.visible !== false);
-  if (!sites.length) return <InteractLayer canvasId={canvasId} frames={frames} childrenOf={childrenOf} selected={selected} zoom={zoom} view={view} select={select} />;
+  const ownerOf = (id: string) => frames.find((f) => f.id === id);
+  if (!sites.length) return <InteractLayer canvasId={canvasId} doc={doc} frames={frames} childrenOf={childrenOf} selected={selected} zoom={zoom} view={view} select={select} />;
   const withDevices = devicesFrame ? sites.find((f) => f.id === devicesFrame) : undefined;
   const only = selected.size === 1 ? sites.find((f) => selected.has(f.id)) : undefined;
   const onlyKids = only ? (childrenOf.get(only.id) ?? []) : [];
@@ -133,17 +138,19 @@ function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view, s
   const others = only ? frames.filter((f) => f.id !== only.id && f.visible !== false).map(rectOf) : [];
   return (
     <div data-testid="site-frame-overlay" className="pointer-events-none absolute top-0 left-0" style={{ width: 0, height: 0 }}>
-      <InteractLayer canvasId={canvasId} frames={frames} childrenOf={childrenOf} selected={selected} zoom={zoom} view={view} select={select} />
+      <InteractLayer canvasId={canvasId} doc={doc} frames={frames} childrenOf={childrenOf} selected={selected} zoom={zoom} view={view} select={select} />
       {withDevices ? (
         <FrameDevices key={`devices-${withDevices.id}`} canvasId={canvasId} frame={withDevices} kids={childrenOf.get(withDevices.id)?.length ?? 0} zoom={zoom} view={view} select={select} />
       ) : null}
       {sites.map((f) =>
-        inView(f) || starts.has(f.id) ? (
+        !isSitePageView(f) && (inView(f) || starts.has(f.id)) ? (
           <FrameStatus key={f.id} canvasId={canvasId} frame={f} empty={!childrenOf.get(f.id)?.length} zoom={zoom} px={px} start={starts.get(f.id) ?? null} shown={inView(f)} />
         ) : null,
       )}
-      {only && !only.locked && !onlyKids.length ? <StartCard key={`start-${only.id}`} canvasId={canvasId} frame={only} zoom={zoom} px={px} /> : null}
-      {only ? <FrameBar key={`bar-${only.id}`} canvasId={canvasId} doc={doc} frame={only} kids={onlyKids} zoom={zoom} px={px} others={others} view={viewBox} /> : null}
+      {only && !only.locked && !onlyKids.length && !isSitePageView(only) ? <StartCard key={`start-${only.id}`} canvasId={canvasId} frame={only} zoom={zoom} px={px} /> : null}
+      {only && (only.makeId || !isSitePageView(only)) ? (
+        <FrameBar key={`bar-${only.id}`} canvasId={canvasId} doc={doc} frame={only} kids={onlyKids} zoom={zoom} px={px} others={others} view={viewBox} ownerOf={ownerOf} select={select} undo={undo} />
+      ) : null}
     </div>
   );
 }
@@ -157,6 +164,9 @@ function FrameBar({
   px,
   others,
   view,
+  ownerOf,
+  select,
+  undo,
 }: {
   canvasId: string;
   doc: Y.Doc;
@@ -167,6 +177,10 @@ function FrameBar({
   others: readonly Box[];
   /** The visible canvas in world units, when known: the open menu stays inside it. */
   view: Box | null;
+  /** The frame on this canvas with an id (a page view's owner lookup). */
+  ownerOf: (frameId: string) => FrameNode | undefined;
+  select?: (ids: string[]) => void;
+  undo?: Y.UndoManager | null;
 }) {
   const qc = useQueryClient();
   const makeId = frame.makeId;
@@ -187,30 +201,60 @@ function FrameBar({
   const menuRef = useRef<HTMLDivElement>(null);
   // W6: a make is trusted only when its state is this canvas's and this frame's; a definitive refusal or a state that
   // belongs elsewhere makes it unavailable. Until the state answers, commands stay off.
-  const state = !binding.gone && binding.data && makeId && owns(binding.data, makeId, canvasId, frame.id) ? binding.data : null;
-  const unavailable = !!makeId && (binding.gone || (!!binding.data && !state));
+  // S3a-2a: a page view is never a make owner, even when the make record names it (B3); it reads its site through
+  // the presentation rule (binding.ts).
+  const pageView = isSitePageView(frame);
+  const state = !pageView && !binding.gone && binding.data && makeId && owns(binding.data, makeId, canvasId, frame.id) ? binding.data : null;
+  const viewState = pageView && !binding.gone ? binding.data : null;
+  const viewPage = viewState ? resolveFramePage(viewState, frame, canvasId, chosenPage, ownerOf) : null;
+  const siteOwner = viewState ? viewOwner(viewState, frame, canvasId, ownerOf) : null;
+  const unavailable = !pageView && !!makeId && (binding.gone || (!!binding.data && !state));
   const ready = !makeId || !!state;
   const rev = state?.rev ?? 0;
   const busy = cmd.busy || starter.pending || chatRunning;
   const compact = narrow || frame.width * zoom < BAR_FULL_MIN;
   const building = cmd.pending === "build-canvas" || cmd.pending === "rebuild" || starter.pending;
-  const canBuild = !frame.locked && !unavailable && (makeId ? true : kids.length > 0);
+  const canBuild = !pageView && !frame.locked && !unavailable && (makeId ? true : kids.length > 0);
   const r = rectOf(frame);
   const name = frame.name || "Untitled";
   // S2b: the build drawn on the frame now (Built view or a frame without layers), at the page chosen here.
-  const showing = state && makeId && (!kids.length || built) ? shownPage(state, makeId, canvasId, frame.id, chosenPage) : null;
+  // A page view: its own page (S3a-2a).
+  const showing = pageView
+    ? viewPage && "page" in viewPage
+      ? viewPage.page
+      : null
+    : state && makeId && (!kids.length || built)
+      ? shownPage(state, makeId, canvasId, frame.id, chosenPage)
+      : null;
+  const shownState = pageView ? viewState : state;
   const interacting = active?.canvasId === canvasId && active.frameId === frame.id;
   const interact = () => {
     if (interacting) return exitInteract("bar");
-    if (!showing || !state || !makeId) return;
+    if (!showing || !shownState || !makeId) return;
     setOpen(false);
-    enterInteract({ canvasId, frameId: frame.id, makeId, page: showing.path, rev: state.rev, device: "desktop" });
+    enterInteract({ canvasId, frameId: frame.id, makeId, page: showing.path, rev: shownState.rev, device: "desktop" });
   };
   const pickPage = (path: string) => {
     // A pick on another page is not an element of this one (decision 13): the canvas selection of this frame goes.
     setFramePage(frame.id, path);
     const picked = getSiteSelectionEntry();
     if (picked && picked.owner.surface === "canvas" && picked.owner.frameId === frame.id) clearSiteSelection(picked.seq);
+  };
+
+  // Decision 2: views for every other page, in one undo step; the owner goes back to its home page. The canvas's
+  // gesture boundary keeps that step apart from a local edit just before or after (fix batch W2).
+  const showAll = () => {
+    if (!state) return;
+    const end = beginGesture(undo);
+    try {
+      const made = showSitePages(doc, frame.id, state.pages, "local-user");
+      pickPage("index");
+      if (!made.length) showToast({ message: "Every page already has a frame." });
+    } catch (e) {
+      showToast({ message: e instanceof Error ? e.message : "Could not show the pages." });
+    } finally {
+      end();
+    }
   };
 
   const build = async () => {
@@ -272,13 +316,54 @@ function FrameBar({
         Unavailable
       </span>,
     );
-  if (!frame.locked)
+  if (!frame.locked && !pageView)
     actions.push(
       <button key="ask" type="button" className={btn} onClick={ask} aria-label={`Ask the canvas chat about ${name}`} data-testid={`site-bar-ask-${frame.id}`}>
         <MessageSquare className="size-3.5" aria-hidden />
         Ask
       </button>,
     );
+  const interactControl =
+    interacting ? (
+      <button key="interact" type="button" className={btnPrimary} onClick={interact} aria-keyshortcuts="Escape" data-site-interact-control="" data-testid={`site-bar-exit-${frame.id}`}>
+        <LogOut className="size-3.5" aria-hidden />
+        Exit
+      </button>
+    ) : (
+      <button key="interact" type="button" className={btn} onClick={interact} aria-label={`Interact with the page in ${name}`} data-site-interact-control="" data-testid={`site-bar-interact-${frame.id}`}>
+        <MousePointerClick className="size-3.5" aria-hidden />
+        Interact
+      </button>
+    );
+  if (pageView && makeId && viewState) {
+    if (showing)
+      actions.push(
+        interactControl,
+        <Link
+          key="open"
+          href={previewUrl(makeId, viewState.rev, showing.file)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={btn}
+          aria-label={`Open the ${showing.title || showing.path} page in a new tab`}
+          data-testid={`site-bar-open-${frame.id}`}
+        >
+          <Maximize2 className="size-3.5" aria-hidden />
+          Open full
+        </Link>,
+      );
+    actions.push(
+      siteOwner ? (
+        <button key="owner" type="button" className={seg} onClick={() => select?.([siteOwner.id])} data-testid={`site-bar-select-owner-${frame.id}`}>
+          Select site owner
+        </button>
+      ) : (
+        <span key="owner" className="inline-flex h-7 items-center gap-1 px-2 text-[12px] leading-4 text-[#d4d4d4]" data-testid={`site-bar-owner-gone-${frame.id}`}>
+          Site owner unavailable
+        </span>
+      ),
+    );
+  }
   if (showing && state) {
     actions.push(
       interacting ? (
@@ -328,6 +413,12 @@ function FrameBar({
         </span>,
       );
   }
+  if (state && rev > 0 && state.pages.length > 1)
+    actions.push(
+      <button key="show-pages" type="button" className={seg} onClick={showAll} title="A frame for every page, right of this one" data-testid={`site-bar-show-pages-${frame.id}`}>
+        Show all pages
+      </button>,
+    );
   // A gone make has no usable rev; the toggle stays while Built is shown so the person can get back to Source.
   if (kids.length && makeId && (rev > 0 || built))
     actions.push(

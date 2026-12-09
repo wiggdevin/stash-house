@@ -8,7 +8,6 @@ import {
   createUndoManager,
   duplicate,
   findFreeCentre,
-  frameAt,
   getFrame,
   setText,
   toWorld,
@@ -68,6 +67,7 @@ import { contentRect, cullNodes, revealViewport } from "./cull";
 import type { CanvasHostProps } from "./index";
 import { cacheFromSummary, summaryFromItem } from "./summary";
 import { dropOnTarget } from "@/maker/site/item-drop";
+import { frameDropTarget } from "@/maker/site/page-view";
 import { useCanvasDoc, useItemNodes } from "./useCanvasDoc";
 import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, toolbarTransition } from "./layout";
 import { useChrome } from "./useChrome";
@@ -815,15 +815,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     },
     [queryClient],
   );
-  /** The unlocked frame under a client point, with the world point, or null. */
+  /** The unlocked frame under a client point with the world point, a spot beside a page view under it, or null. */
   const frameUnder = useCallback((clientX: number, clientY: number) => {
     const host = hostRef.current;
     const d = docRef.current;
     if (!host || !d) return null;
     const r = host.getBoundingClientRect();
     const at = screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
-    const frame = frameAt(d, at.x, at.y);
-    return frame ? { frame, at } : null;
+    return frameDropTarget(d, at);
   }, []);
 
   // ---------- drag from the tray (pointer events; works with mouse, pen and sideways touch drags) ----------
@@ -840,9 +839,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (under?.closest('[data-testid="canvas-tray"], [data-testid="canvas-toolbar"], [data-hotkey-boundary]')) return;
       // Over a frame the items become layers in it (layer drop mode).
       const hit = frameUnder(clientX, clientY);
-      if (hit) return void dropInFrame(list, hit.frame.id, hit.at);
-      // Multi-drag (tray v2): items land in a row from the drop point, TRAY_DROP_STEP world px apart.
-      const at = screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
+      if (hit && "frame" in hit) return void dropInFrame(list, hit.frame.id, hit.at);
+      // Multi-drag (tray v2): items land in a row from the drop point, TRAY_DROP_STEP world px apart. Over a page view
+      // the row starts beside it (S3a-2a decision 8).
+      const at = hit && "beside" in hit ? hit.beside : screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
       run("Place", () => setSelected(list.map((s, i) => place(s, { x: at.x + i * TRAY_DROP_STEP, y: at.y }))));
     },
     [dropInFrame, frameUnder, place, run],
@@ -869,7 +869,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (ev.pointerId !== pointerId) return;
         if (!active && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 5) return;
         active = true;
-        setGhost({ s, x: ev.clientX, y: ev.clientY, frameId: frameUnder(ev.clientX, ev.clientY)?.frame.id ?? null });
+        const hit = frameUnder(ev.clientX, ev.clientY);
+        setGhost({ s, x: ev.clientX, y: ev.clientY, frameId: hit && "frame" in hit ? hit.frame.id : null });
       };
       const onUp = (ev: PointerEvent) => {
         if (ev.pointerId !== pointerId) return;
@@ -896,8 +897,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (!parsed.success) throw new Error("the dropped data is not a library item");
       const s = parsed.data;
       const hit = frameUnder(e.clientX, e.clientY);
-      if (hit) return void dropInFrame([s], hit.frame.id, hit.at);
-      const id = place(s, screenToWorld(vpRef.current, { x: e.clientX - r.left, y: e.clientY - r.top }));
+      if (hit && "frame" in hit) return void dropInFrame([s], hit.frame.id, hit.at);
+      const id = place(s, hit && "beside" in hit ? hit.beside : screenToWorld(vpRef.current, { x: e.clientX - r.left, y: e.clientY - r.top }));
       setSelected([id]);
     });
   };
@@ -1039,7 +1040,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         ) : null}
         {doc && maker.frames.length
           ? MAKER_OVERLAYS.map(({ id, Overlay }) =>
-              Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} view={visibleWorldRect(vp, size)} select={setSelected} /> : null,
+              Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} view={visibleWorldRect(vp, size)} select={setSelected} undo={undo} /> : null,
             )
           : null}
         {visible.map((n) => (

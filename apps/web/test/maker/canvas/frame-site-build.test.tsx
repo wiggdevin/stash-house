@@ -434,12 +434,12 @@ describe("f: other make types draw the same DOM as before", () => {
     const small = frame("f-small", "site", { left: 3000, width: 100, height: 60 });
     act(() => (setFrameBarWidth(wide.id, 373), setFrameBarWidth(small.id, 73)));
     render(layer([wide, small], new Map(), new Set([wide.id])));
-    // zoom 0.5: the wide label is 720 px, so it pads 373 + 8; the small one is 50 px, so the bar covers it: hidden.
-    expect(screen.getByTestId("maker-frame-label-f-wide").style.paddingRight).toBe("381px");
+    // zoom 0.5: the wide label is 720 px, so it ends 373 + 8 short; the small one is 50 px, so the bar covers it: hidden.
+    expect(screen.getByTestId("maker-frame-label-f-wide").style.width).toBe("339px");
     expect(screen.getByTestId("maker-frame-label-f-wide").style.visibility).toBe("");
     expect(screen.getByTestId("maker-frame-label-f-small").style.visibility).toBe("hidden");
     act(() => (setFrameBarWidth(wide.id, 0), setFrameBarWidth(small.id, 0)));
-    expect(screen.getByTestId("maker-frame-label-f-wide").style.paddingRight).toBe("");
+    expect(screen.getByTestId("maker-frame-label-f-wide").style.width).toBe("720px");
     expect(screen.getByTestId("maker-frame-label-f-small").style.visibility).toBe("");
   });
   it("W5: in Built view the layers under the drawn build leave the tab order (inert); Source brings them back; the doc is untouched", async () => {

@@ -8,7 +8,7 @@
  * - A frame that already carries a `makeId` (shot 2 of a storyboard, a further app screen or brand-kit page) acts on
  *   that make; a new make is created only when the frame has none, or its make is gone or does not fit.
  */
-import { agentEditRefusal, getFrame, type OpOrigin } from "@stash/doc";
+import { agentEditRefusal, getFrame, isSitePageView, sitePageViewRefusal, type OpOrigin } from "@stash/doc";
 import { MULTI_FRAME_MAKE_TYPES, type Make } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
@@ -41,9 +41,19 @@ function canvasOf(ctx: ToolContext): { doc: Doc; canvasId: string } {
 function allowedFrame(ctx: ToolContext, doc: Doc, frameId: string) {
   const frame = getFrame(doc, frameId);
   if (!frame) throw new ToolError(`frame ${frameId} not found`);
+  // A page view (S3a-2a decision 9) is never exported or saved on its own and never gets a make.
+  if (isSitePageView(frame)) throw new ToolError(sitePageViewRefusal(frame));
   const why = agentEditRefusal(doc, frameId, origin(ctx), ctx.config.context.selectedNodeIds);
   if (why) throw new ToolError(why);
   return frame;
+}
+
+/** The frame read again from the live doc after an await (fix batch B2): gone or now a page view refuses. */
+export function liveFrame(ctx: ToolContext, frameId: string) {
+  const now = ctx.canvas ? getFrame(ctx.canvas, frameId) : null;
+  if (!now) throw new ToolError(`frame ${frameId} is gone from the canvas`);
+  if (isSitePageView(now)) throw new ToolError(sitePageViewRefusal(now));
+  return now;
 }
 
 type FrameRef = { id: string; name: string; makeType: Make["makeType"]; makeId: string | null };
@@ -70,6 +80,7 @@ async function frameMake(ctx: ToolContext, canvasId: string, frame: FrameRef): P
 /** The frame's make: the one its node names, else the frame's own make, created on first use. */
 export async function ensureMake(ctx: ToolContext, canvasId: string, frame: FrameRef): Promise<Make> {
   const linked = await frameMake(ctx, canvasId, frame);
+  liveFrame(ctx, frame.id);
   if (linked) return linked;
   const title = frame.name.trim().slice(0, 200) || `Untitled ${frame.makeType}`;
   return (await call<{ make: Make }>(ctx, "/makes", post({ canvasId, frameId: frame.id, makeType: frame.makeType, title }))).make;
@@ -106,7 +117,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const frame = allowedFrame(ctx, doc, input.frameId);
     return withExportUnit(ctx, async () => {
       await ctx.flush?.();
+      liveFrame(ctx, frame.id);
       const make = await ensureMake(ctx, canvasId, frame);
+      liveFrame(ctx, frame.id);
       const out = await call(ctx, `/makes/${make.id}/export`, post({ format: input.format, scale: input.scale ?? 1, frameId: frame.id }));
       return untrusted({
         makeId: make.id,
@@ -134,7 +147,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const frame = allowedFrame(ctx, doc, frameId!);
     const save = async () => {
       await ctx.flush?.();
+      liveFrame(ctx, frame.id);
       const make = await ensureMake(ctx, canvasId, frame);
+      liveFrame(ctx, frame.id);
       const out = await call(ctx, `/makes/${make.id}/save`, post(input.title ? { title: input.title } : {}));
       return untrusted({
         makeId: make.id,

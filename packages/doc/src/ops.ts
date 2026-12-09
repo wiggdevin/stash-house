@@ -241,6 +241,15 @@ export const FRAME_DUPLICATE_GAP = 80;
 const NATIVE = new Set(["text", "layer", "shape", "swatch"]);
 const isNative = (n: Record<string, unknown> | undefined) => !!n && NATIVE.has(n.type as string);
 /** True when `id` is a frame (an `artboards` entry of type "frame"). */
+/**
+ * A page view (S3a-2a): a site frame with a `sitePage`. It shows one page of a site make another frame owns and is
+ * presentation only. Fails closed: a copy that kept `sitePage` but lost its makeId is still a view (and shows
+ * "Site owner unavailable"), never an owner or a build source.
+ */
+export function isSitePageView(frame: { readonly makeType?: unknown; readonly sitePage?: unknown; readonly [k: string]: unknown } | null | undefined): boolean {
+  return !!frame && frame.makeType === "site" && typeof frame.sitePage === "string";
+}
+
 function isMakerParent(doc: Y.Doc, id: string): boolean {
   return (root(doc, "artboards").get(id) as Y.Map<unknown> | undefined)?.get("type") === "frame";
 }
@@ -615,6 +624,7 @@ export function setParent(doc: Y.Doc, ids: string[], parentId: string | null, or
     const native = isNative(get<Entity>(doc, "artboards", id));
     if (native !== toFrame) throw new Error(native ? `${id} is a frame layer; its parent must be a frame` : `${id} cannot go inside a frame`);
   }
+  if (toFrame && isSitePageView(get<Json>(doc, "artboards", parentId!))) throw new Error(`frame ${parentId} is a page view; it takes no layers`);
   return tx(doc, origin, () => {
     const changed: string[] = [];
     for (const id of ids) {
@@ -684,6 +694,8 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
       const frameShift = copy.type === "frame" ? e.width + FRAME_DUPLICATE_GAP - BEHAVIOUR.duplicateOffset : 0;
       if (copy.type === "frame") {
         copy.makeId = null;
+        // A copy of a page view is a plain frame (S3a-2a decision 3).
+        delete copy.sitePage;
         copy.left = e.left + e.width + FRAME_DUPLICATE_GAP;
         copy.top = e.top;
       }
@@ -942,7 +954,10 @@ export function paste(doc: Y.Doc, clip: Clipboard, dx: number, dy: number, origi
       const n: Json = { ...e, id: fresh(e.id), left: clampWorld(e.left + dx), top: clampWorld(e.top + dy), orderIndex: nextOrderIndex(doc) };
       if (n.parentId) n.parentId = ref(n.parentId);
       // Maker layer: a pasted frame is a new make.
-      if (n.type === "frame") n.makeId = null;
+      if (n.type === "frame") {
+        n.makeId = null;
+        delete n.sitePage;
+      }
       // A frame layer copied without its frame has nowhere to go.
       if (isNative(n) && !n.parentId) continue;
       withoutAgentKeys(n);

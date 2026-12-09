@@ -7,11 +7,13 @@
  * The read is async, so the send confirms afterwards (`confirm`) that the same entry is still the current one and the
  * synchronous checks still hold, and then sends exactly the selection that was checked. Anything changed in between:
  * nothing is sent and the draft stays.
+ * S3a-2a: a pick made in a page view keeps the view as its owner; the fresh state must pass the presentation rule for
+ * that view (its make's owner frame is on this canvas, binding.ts) and give exactly the picked page.
  */
-import { getFrame } from "@stash/doc";
+import { getFrame, isSitePageView } from "@stash/doc";
 import type { SiteState } from "@stash/schema";
 import type * as Y from "yjs";
-import { owns } from "./binding";
+import { owns, resolveFramePage } from "./binding";
 import { clearSiteSelection, getSiteSelectionEntry, type SelectionEntry, type SiteSelectionContext } from "./selection-store";
 
 export const STALE_SELECTION = "The selected element changed. Pick it again.";
@@ -44,16 +46,24 @@ export function recheckSiteSelection(input: RecheckInput): null | Promise<SendCh
   const stale = (): SendCheck => (drop(entry), { ok: false, line: STALE_SELECTION });
   if (!holds(entry, input)) return Promise.resolve(stale());
   const { owner, selection } = entry;
+  const fits = (state: SiteState) => {
+    const frame = input.doc && owner.frameId ? getFrame(input.doc, owner.frameId) : null;
+    if (!frame || !isSitePageView(frame)) return owns(state, selection.makeId, input.canvasId, owner.frameId!) && state.pages.some((p) => p.path === selection.page);
+    const doc = input.doc!;
+    const shown = resolveFramePage(state, frame, input.canvasId, selection.page, (id) => getFrame(doc, id) ?? undefined);
+    return "page" in shown && shown.page.path === selection.page;
+  };
   return input.readState(selection.makeId).then(
     (state) =>
-      owns(state, selection.makeId, input.canvasId, owner.frameId!) && state.rev === selection.rev && state.pages.some((p) => p.path === selection.page)
+      fits(state) && state.rev === selection.rev
         ? {
             ok: true as const,
             selection,
             // A newer pick stays. The checked entry that stopped holding is dropped, so the next send goes without it.
             confirm: () => {
               if (getSiteSelectionEntry() !== entry) return CHANGED_DURING_SEND;
-              if (holds(entry, input)) return null;
+              // B6: the doc may have moved during the read (owner deleted, the view's page changed): both rules again.
+              if (holds(entry, input) && fits(state)) return null;
               drop(entry);
               return CHANGED_DURING_SEND;
             },

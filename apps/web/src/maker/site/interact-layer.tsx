@@ -15,7 +15,10 @@ import type { FrameNode, NativeNode, SiteState } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import { cn } from "@/lib/cn";
-import { drawableState, shownPage, useSiteBinding } from "./binding";
+import { getFrame, isSitePageView } from "@stash/doc";
+import type * as Y from "yjs";
+import { showToast } from "@/library/Toast";
+import { drawableState, owns, resolveFramePage, useSiteBinding, viewOwner } from "./binding";
 import { siteController } from "./controller";
 import { CanvasPreview } from "./CanvasPreview";
 import { getDevicesFrame, getFrameBuiltView, getFramePage, useDevicesFrame, useFrameBuiltView, useFramePage } from "./frame-view";
@@ -64,13 +67,16 @@ export function liveView(input: {
   devicesFrame: string | null;
   view: View;
   device: ViewDevice;
+  /** A page view's owner lookup (S3a-2a): the frame on this canvas with an id. */
+  ownerOf: (frameId: string) => FrameNode | undefined;
 }): Live {
-  const { canvasId, frame, kids, builtView, state, page, devicesFrame, view, device } = input;
+  const { canvasId, frame, kids, builtView, state, page, devicesFrame, view, device, ownerOf } = input;
   if (!frame || frame.visible === false) return { gone: true };
   if (!frame.makeId || (kids > 0 && !builtView)) return null;
-  if (device !== "desktop" && devicesFrame !== frame.id) return null;
-  const shown = shownPage(state, frame.makeId, canvasId, frame.id, page);
-  if (!shown || !state) return null;
+  if (device !== "desktop" && (devicesFrame !== frame.id || isSitePageView(frame))) return null;
+  const resolved = state ? resolveFramePage(state, frame, canvasId, page, ownerOf) : null;
+  if (!resolved || !("page" in resolved) || !state) return null;
+  const shown = resolved.page;
   if (view && !overlaps(viewRect(frame, device), { l: view.left, t: view.top, r: view.right, b: view.bottom })) return { culled: true };
   return {
     target: { canvasId, frameId: frame.id, makeId: frame.makeId, page: shown.path, rev: state.rev, device },
@@ -78,6 +84,8 @@ export function liveView(input: {
     title: shown.title || "Home",
   };
 }
+
+const NO_OWNER = (): FrameNode | undefined => undefined;
 
 /** Entry used by the device labels and views (set by the mounted InteractLayer). */
 const enterRef: { current: ((frameId: string, device: ViewDevice) => void) | null } = { current: null };
@@ -93,6 +101,7 @@ export function InteractLayer({
   zoom,
   view,
   select,
+  doc,
 }: {
   canvasId: string;
   frames: readonly FrameNode[];
@@ -101,6 +110,8 @@ export function InteractLayer({
   zoom: number;
   view: View;
   select?: (ids: string[]) => void;
+  /** The canvas document: Interact undo reads the live lock from it. */
+  doc: Y.Doc;
 }) {
   const qc = useQueryClient();
   const active = useActivePreview();
@@ -112,8 +123,8 @@ export function InteractLayer({
   useDevicesFrame();
   const entry = useSiteSelectionEntry();
 
-  const props = useRef({ canvasId, frames, childrenOf, selected, view, select });
-  props.current = { canvasId, frames, childrenOf, selected, view, select };
+  const props = useRef({ canvasId, frames, childrenOf, selected, view, select, doc });
+  props.current = { canvasId, frames, childrenOf, selected, view, select, doc };
   const live = useCallback(
     (frameId: string, device: ViewDevice): Live => {
       const p = props.current;
@@ -129,6 +140,7 @@ export function InteractLayer({
         devicesFrame: getDevicesFrame(),
         view: p.view,
         device,
+        ownerOf: (id) => p.frames.find((f) => f.id === id),
       });
     },
     [qc],
@@ -173,11 +185,21 @@ export function InteractLayer({
         return;
       }
       if (got.key === "Escape" || got.key === "zoom-exit") return exitInteract("frame");
-      // undo: the site steps back one version on an unlocked frame; a locked frame takes no change.
-      const frame = props.current.frames.find((f) => f.id === a.frameId);
+      // undo: the site steps back one version on an unlocked frame; a locked frame takes no change. From a page view
+      // the lock that counts is the site owner frame's (S3a-2a decision 15); no verified owner, no change.
+      // Read the frames live from the document, not from the last render: a peer may have locked one since.
+      const doc = props.current.doc;
+      const read = (id: string) => getFrame(doc, id) ?? undefined;
+      const shown = read(a.frameId);
       const state = qc.getQueryData<SiteState>(siteKey(a.makeId));
+      // The live frame must still carry the active make; an ordinary frame counts only as the make's recorded owner.
+      const bound = shown && state && shown.makeId === a.makeId ? shown : null;
+      const frame = !bound || !state ? null : isSitePageView(bound) ? viewOwner(state, bound, a.canvasId, read) : owns(state, a.makeId, a.canvasId, bound.id) ? bound : null;
       const back = state ? stepBackTarget(state) : null;
-      if (frame && !frame.locked && back !== null) void siteController(qc).run(a.makeId, { kind: "restore", restoreRev: back });
+      if (back === null) return;
+      if (!frame) return showToast({ message: "Site owner unavailable. Nothing was undone." });
+      if (frame.locked) return showToast({ message: "The site's frame is locked. Nothing was undone." });
+      void siteController(qc).run(a.makeId, { kind: "restore", restoreRev: back });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -314,7 +336,7 @@ export function FrameDevices({
   return (
     <>
       {SIDE_DEVICES.map((d) => {
-        const now = liveView({ canvasId, frame, kids, builtView, state: binding.gone ? null : binding.data, page, devicesFrame, view, device: d.id });
+        const now = liveView({ canvasId, frame, kids, builtView, state: binding.gone ? null : binding.data, page, devicesFrame, view, device: d.id, ownerOf: NO_OWNER });
         if (!now || !("target" in now)) return null;
         const r = viewRect(frame, d.id);
         const on = active?.canvasId === canvasId && active.frameId === frame.id && active.device === d.id;

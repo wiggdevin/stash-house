@@ -14,7 +14,7 @@
  * rebuild_site_section: spends one siteEdits unit, same authority as edit_site, then posts one keyed section's new HTML;
  * the route splices it into the current rev and leaves every other section's bytes alone.
  */
-import { agentEditRefusal, createFrame, findFreeCentre, frameChildIds, getFrame, removeOwnNodes, setFrameMake, type OpOrigin } from "@stash/doc";
+import { agentEditRefusal, createFrame, findFreeCentre, frameChildIds, getFrame, isSitePageView, removeOwnNodes, setFrameMake, sitePageViewRefusal, type OpOrigin } from "@stash/doc";
 import { framePreset, MakeIdSchema, MakeResponseSchema, SITE_SPEC_KEPT_WARNINGS, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteState } from "@stash/schema";
 import type { z } from "zod";
 import { ToolError } from "../errors";
@@ -75,7 +75,7 @@ function startFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id
   const start = ctx.config.context.siteStart!;
   if (input.frameId && input.frameId !== start.frameId) throw new ToolError(`this start is for frame ${start.frameId}; build into it (leave frameId out).`);
   const frame = getFrame(doc, start.frameId);
-  if (!frame || frame.makeType !== "site") throw new ToolError(`The frame this site was started from is gone. ${START_AGAIN}`);
+  if (!frame || frame.makeType !== "site" || isSitePageView(frame)) throw new ToolError(`The frame this site was started from is gone. ${START_AGAIN}`);
   const why = agentEditRefusal(doc, frame.id, originOf(ctx), ctx.config.context.selectedNodeIds);
   if (why) throw new ToolError(`The frame this site was started from changed: ${why}. ${START_AGAIN}`);
   if (frame.makeId !== start.makeId) throw new ToolError(`The frame this site was started from has a site now. ${START_AGAIN}`);
@@ -92,6 +92,8 @@ function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id:
   if (ctx.config.context.siteStart) return startFrame(ctx, input);
   const frameId = input.frameId;
   if (frameId) {
+    const view = getFrame(doc, frameId);
+    if (view && isSitePageView(view)) throw new ToolError(`${sitePageViewRefusal(view)}. Nothing was built.`);
     const why = agentEditRefusal(doc, frameId, originOf(ctx), ctx.config.context.selectedNodeIds);
     if (why) throw new ToolError(`${why}. Build into a frame you made or the user selected, or leave frameId out.`);
     const frame = getFrame(doc, frameId);
@@ -118,10 +120,11 @@ async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Prom
   const { doc, canvasId } = canvasOf(ctx);
   const state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);
   if (state.canvasId !== canvasId) throw new ToolError(`make ${makeId} is not on this canvas`);
+  // The make's own frame (S3a-2a decision 15): a page view never stands in for it, so one recorded as the owner is refused.
   const frame = getFrame(doc, state.frameId);
-  if (!frame || frame.makeId !== makeId) throw new ToolError(`make ${makeId} has no frame on this canvas`);
+  if (!frame || frame.makeId !== makeId || frame.makeType !== "site" || isSitePageView(frame)) throw new ToolError(`make ${makeId} has no frame on this canvas`);
   const why = agentEditRefusal(doc, frame.id, originOf(ctx), ctx.config.context.selectedNodeIds);
-  if (why) throw new ToolError(`${why}. ${hint}`);
+  if (why) throw new ToolError(`${why}. The site's own frame is "${frame.name.slice(0, 80)}" (${frame.id}); a selected page view does not count. ${hint}`);
 }
 
 export const handlers: Pick<ToolHandlers, Names> = {
@@ -174,6 +177,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const link = async () => {
       const now = getFrame(doc, frame!.id);
       if (!now) throw new Error("gone");
+      // Fix batch B2: a peer may have turned the frame into a page view during the build; a view is never linked.
+      if (isSitePageView(now)) throw new ToolError(`the site was built (make ${makeId}) but frame ${frame!.id} became a page view meanwhile; ${sitePageViewRefusal(now)}`);
       if (now.makeId === makeId) return;
       if (now.makeId) throw new LinkTaken(now.makeId);
       setFrameMake(doc, frame!.id, makeId, originOf(ctx));
@@ -195,6 +200,13 @@ export const handlers: Pick<ToolHandlers, Names> = {
       ...(input.header ? { header: input.header } : {}),
       ...(input.footer ? { footer: input.footer } : {}),
     };
+    // Fix batch B2: the frame again after the make request; gone or now a page view builds nothing.
+    const now = getFrame(doc, frame.id);
+    if (!now || isSitePageView(now)) {
+      await undo();
+      await dropOwnDraft();
+      throw new ToolError(now ? `${sitePageViewRefusal(now)}. Nothing was built.` : `frame ${frame.id} is gone from the canvas. Nothing was built.`);
+    }
     let out;
     try {
       out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) });
@@ -213,6 +225,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     try {
       await link();
     } catch (e) {
+      if (e instanceof ToolError) throw e;
       if (e instanceof LinkTaken) throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but another site was linked to frame ${frame.id} meanwhile (make ${e.makeId}); the frame keeps that one`);
       throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but frame ${frame.id} is gone from the canvas`);
     }
@@ -287,7 +300,7 @@ function specDescribesPages(state: SiteState): boolean {
 export function boundSiteMake(ctx: ToolContext, frameId: string): string | null {
   if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return null;
   const f = getFrame(ctx.canvas, frameId);
-  if (!f || f.id !== frameId || f.makeType !== "site" || !MakeIdSchema.safeParse(f.makeId).success) return null;
+  if (!f || f.id !== frameId || f.makeType !== "site" || isSitePageView(f) || !MakeIdSchema.safeParse(f.makeId).success) return null;
   return agentEditRefusal(ctx.canvas, frameId, originOf(ctx), ctx.config.context.selectedNodeIds) ? null : f.makeId!;
 }
 
@@ -308,6 +321,42 @@ export async function selectedSite(ctx: ToolContext, frameId: string): Promise<{
   }
   if (state.makeId !== makeId || state.canvasId !== canvasId || state.frameId !== frameId || boundSiteMake(ctx, frameId) !== makeId) return null;
   return { makeId, rev: state.rev, pages: pagesOf(state) };
+}
+
+/**
+ * A selected page view for get_selection (S3a-2a decision 16): its page path and the verified owner frame id, or null.
+ * Verified: not Google mode, the view is a site page view with a well formed make id, the make's answer is for that
+ * make on this canvas, its owner frame is on this canvas with the same make id and is not a view, and the page is in the
+ * current built revision with its canonical file (the presentation rule). Checked again after the answer. Grants nothing: site writes check the owner on their own.
+ */
+export async function selectedPageView(ctx: ToolContext, frameId: string): Promise<{ makeId: string; pageView: { path: string; ownerFrameId: string } } | null> {
+  if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return null;
+  const canvasId = ctx.config.scope.canvasId;
+  const view = getFrame(ctx.canvas, frameId);
+  if (!view || !isSitePageView(view) || !MakeIdSchema.safeParse(view.makeId).success) return null;
+  const makeId = view.makeId!;
+  let state: SiteState;
+  try {
+    state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);
+  } catch {
+    return null;
+  }
+  const out = { makeId, pageView: { path: view.sitePage!, ownerFrameId: state.frameId } };
+  // The presentation rule (binding.ts resolveFramePage, fix batch W6): a built rev and the page's canonical file.
+  const page = state.pages.find((p) => p.path === view.sitePage);
+  if (state.makeId !== makeId || state.canvasId !== canvasId || state.rev < 1 || !page || page.file !== `${page.path}.html`) return null;
+  return pageViewHolds(ctx, frameId, out) ? out : null;
+}
+
+/** The view and its owner still match a verified selectedPageView answer (checked again after every await). */
+export function pageViewHolds(ctx: ToolContext, frameId: string, v: { makeId: string; pageView: { path: string; ownerFrameId: string } }): boolean {
+  if (ctx.config.mode === "google" || !ctx.canvas) return false;
+  const view = getFrame(ctx.canvas, frameId);
+  const owner = getFrame(ctx.canvas, v.pageView.ownerFrameId);
+  return (
+    !!view && isSitePageView(view) && view.makeId === v.makeId && view.sitePage === v.pageView.path &&
+    !!owner && owner.makeType === "site" && !isSitePageView(owner) && owner.makeId === v.makeId
+  );
 }
 
 /**
