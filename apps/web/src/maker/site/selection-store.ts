@@ -1,30 +1,60 @@
 /**
- * The site element Devin clicked in a site preview, shared with the canvas agent layer, which sends it as
- * `context.siteSelection` so a chat message can edit that element (edit_site). One value per tab; the site editor
- * sets it on click and clears it when the selection goes away or the editor unmounts.
+ * The site element picked in a site preview, shared with the canvas agent layer, which sends it as
+ * `context.siteSelection` so a chat message can edit that element (edit_site). One value per tab: a newer pick from
+ * the panel (SiteEditor) or the canvas (Interact, S2b) replaces the older one.
+ * The store keeps the owner with the selection (S2b, brief decision 11): the surface, canvas and frame it was picked
+ * on, and its make, page and rev. Each stored selection gets a new sequence number, and `clearSiteSelection` takes the
+ * number of the entry it means: it clears only that entry, so an unmount of the panel never clears a canvas pick, the
+ * reverse, or a newer pick of the same surface. The owner stays local: only the schema's
+ * `siteSelection` fields go to the chat.
  */
 import { AgentContextSchema, type AgentContext } from "@stash/schema";
+import { useSyncExternalStore } from "react";
 
 export type SiteSelectionContext = NonNullable<AgentContext["siteSelection"]>;
+/** Where a selection was picked. canvasId and frameId are null for the workspace page's editor. */
+export type SelectionSurface = { surface: "canvas" | "panel"; canvasId: string | null; frameId: string | null };
+export type SelectionOwner = SelectionSurface & { makeId: string; page: string; rev: number };
+export type SelectionEntry = { selection: SiteSelectionContext; owner: SelectionOwner; seq: number };
 
 const Schema = AgentContextSchema.shape.siteSelection.unwrap();
-let current: SiteSelectionContext | null = null;
+let current: SelectionEntry | null = null;
+let seq = 0;
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((l) => l());
+const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.delete(l));
 
 export function getSiteSelection(): SiteSelectionContext | null {
+  return current?.selection ?? null;
+}
+
+export function getSiteSelectionEntry(): SelectionEntry | null {
   return current;
 }
 
-/** Stores a valid selection (text cut to the schema cap); anything invalid clears it. */
-export function setSiteSelection(next: SiteSelectionContext | null): void {
-  if (!next) {
-    current = null;
-    return;
-  }
-  const parsed = Schema.safeParse({ ...next, text: next.text.slice(0, 500) });
-  current = parsed.success ? parsed.data : null;
+/** The current entry, for components that follow it (the panel drops its pick when the canvas makes a newer one). */
+export function useSiteSelectionEntry(): SelectionEntry | null {
+  return useSyncExternalStore(subscribe, getSiteSelectionEntry, () => null);
 }
 
-/** Clears the selection only when it still belongs to this make (another editor may have set a newer one). */
-export function clearSiteSelection(makeId: string): void {
-  if (current?.makeId === makeId) current = null;
+/** Stores a valid selection (text cut to the schema cap) with its owner; anything invalid, or null, clears it. */
+export function setSiteSelection(next: SiteSelectionContext | null, surface?: SelectionSurface): void {
+  const parsed = next && surface ? Schema.safeParse({ ...next, text: next.text.slice(0, 500) }) : null;
+  const prev = current;
+  current =
+    parsed?.success && surface
+      ? {
+          selection: parsed.data,
+          owner: { surface: surface.surface, canvasId: surface.canvasId, frameId: surface.frameId, makeId: parsed.data.makeId, page: parsed.data.page, rev: parsed.data.rev },
+          seq: ++seq,
+        }
+      : null;
+  if (prev !== current) notify();
+}
+
+/** Clears the selection only when the entry with this sequence number is still the current one. */
+export function clearSiteSelection(entrySeq: number): void {
+  if (!current || current.seq !== entrySeq) return;
+  current = null;
+  notify();
 }

@@ -64,7 +64,7 @@ function SitePanel({ canvasId, doc, frame }: MakerPanelProps) {
         <div className="flex flex-col gap-4">
         {frame.makeId ? (
           <>
-            <SiteEditor makeId={frame.makeId} variant="panel" title={frame.name} onClose={() => setOpen(false)} />
+            <SiteEditor key={frame.makeId} makeId={frame.makeId} variant="panel" title={frame.name} onClose={() => setOpen(false)} />
             <Link
               href={`/makes/site/${frame.makeId}`}
               className="inline-flex h-8 items-center justify-center gap-1.5 self-start rounded-full border border-gray-800 px-3 text-[14px] leading-5 text-gray-200 transition-colors duration-over hover:border-white/30 hover:text-white"

@@ -25,11 +25,14 @@
  * - the compact control sits in free space next to its frame with a tie line, and its menu stays off the resize
  *   handles (W8, W9, place.ts); the bar's buttons follow the frame in the Tab order (W10);
  * - nothing is mounted in Google mode, where the canvas chat is not the person's own (W13).
+ * S2b adds to the bar, for a frame that shows its build: Interact (Exit while a view of the frame is active), Devices
+ * (tablet and phone beside the frame, interact-layer.tsx) and, with more than one page, a page menu. Interact itself
+ * lives in interact.ts and interact-layer.tsx.
  */
 import { setFrameMake } from "@stash/doc";
 import type { FrameNode, NativeNode } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Blocks, FolderDown, Loader2, Lock, Maximize2, MessageSquare, MoreHorizontal, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Blocks, ChevronDown, FolderDown, Loader2, Lock, LogOut, Maximize2, MessageSquare, MonitorSmartphone, MoreHorizontal, MousePointerClick, Sparkles, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import type * as Y from "yjs";
@@ -40,11 +43,13 @@ import { cn } from "@/lib/cn";
 import { openAgentDock } from "@/library/hotkeys";
 import { showToast } from "@/library/Toast";
 import type { MakerOverlay, MakerOverlayProps } from "../types";
-import { owns, useSiteBinding } from "./binding";
+import { owns, shownPage, useSiteBinding } from "./binding";
 import { siteController, useSiteCommands, useSiteStart, type SitePending } from "./controller";
-import { setFrameBarWidth, setFrameBuiltView, useFrameBuiltView } from "./frame-view";
+import { setFrameBarWidth, setFrameBuiltView, setFrameDevices, setFramePage, useDevicesFrame, useFrameBuiltView, useFramePage } from "./frame-view";
+import { enterInteract, exitInteract, useActivePreview } from "./interact";
+import { FrameDevices, InteractLayer } from "./interact-layer";
 import { CARD_W, cardVariant, overlaps, placeCompact, placeMenu, type Box, type Size } from "./place";
-import { clearSiteSelection, getSiteSelection } from "./selection-store";
+import { clearSiteSelection, getSiteSelectionEntry } from "./selection-store";
 import { runLabel } from "./SitePlanner";
 import { canvasScope, clearFrameStart, startInFrame, startOutcome, useCanvasStarts, useFrameChatRunning, type FrameStart } from "./start";
 import { siteKey } from "./useSite";
@@ -114,11 +119,13 @@ export const Overlay: MakerOverlay = function SiteOverlay(props) {
   return useAgentCapabilities().authorityKey === null ? <SiteFrames {...props} /> : null;
 };
 
-function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view }: MakerOverlayProps) {
+function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view, select }: MakerOverlayProps) {
   const px = 1 / Math.max(zoom, 0.01);
   const starts = useCanvasStarts(canvasId);
+  const devicesFrame = useDevicesFrame();
   const sites = frames.filter((f) => f.makeType === "site" && f.visible !== false);
-  if (!sites.length) return null;
+  if (!sites.length) return <InteractLayer canvasId={canvasId} frames={frames} childrenOf={childrenOf} selected={selected} zoom={zoom} view={view} select={select} />;
+  const withDevices = devicesFrame ? sites.find((f) => f.id === devicesFrame) : undefined;
   const only = selected.size === 1 ? sites.find((f) => selected.has(f.id)) : undefined;
   const onlyKids = only ? (childrenOf.get(only.id) ?? []) : [];
   const viewBox = view ? { l: view.left, t: view.top, r: view.right, b: view.bottom } : null;
@@ -126,6 +133,10 @@ function SiteFrames({ canvasId, doc, frames, childrenOf, selected, zoom, view }:
   const others = only ? frames.filter((f) => f.id !== only.id && f.visible !== false).map(rectOf) : [];
   return (
     <div data-testid="site-frame-overlay" className="pointer-events-none absolute top-0 left-0" style={{ width: 0, height: 0 }}>
+      <InteractLayer canvasId={canvasId} frames={frames} childrenOf={childrenOf} selected={selected} zoom={zoom} view={view} select={select} />
+      {withDevices ? (
+        <FrameDevices key={`devices-${withDevices.id}`} canvasId={canvasId} frame={withDevices} kids={childrenOf.get(withDevices.id)?.length ?? 0} zoom={zoom} view={view} select={select} />
+      ) : null}
       {sites.map((f) =>
         inView(f) || starts.has(f.id) ? (
           <FrameStatus key={f.id} canvasId={canvasId} frame={f} empty={!childrenOf.get(f.id)?.length} zoom={zoom} px={px} start={starts.get(f.id) ?? null} shown={inView(f)} />
@@ -164,6 +175,9 @@ function FrameBar({
   const chatRunning = useFrameChatRunning(canvasId, frame.id);
   const binding = useSiteBinding(makeId);
   const built = useFrameBuiltView(frame.id);
+  const chosenPage = useFramePage(frame.id);
+  const devicesOn = useDevicesFrame() === frame.id;
+  const active = useActivePreview();
   const narrow = useNarrow();
   const [open, setOpen] = useState(false);
   const [pill, setPill] = useState<Size>(PILL_EST);
@@ -183,6 +197,21 @@ function FrameBar({
   const canBuild = !frame.locked && !unavailable && (makeId ? true : kids.length > 0);
   const r = rectOf(frame);
   const name = frame.name || "Untitled";
+  // S2b: the build drawn on the frame now (Built view or a frame without layers), at the page chosen here.
+  const showing = state && makeId && (!kids.length || built) ? shownPage(state, makeId, canvasId, frame.id, chosenPage) : null;
+  const interacting = active?.canvasId === canvasId && active.frameId === frame.id;
+  const interact = () => {
+    if (interacting) return exitInteract("bar");
+    if (!showing || !state || !makeId) return;
+    setOpen(false);
+    enterInteract({ canvasId, frameId: frame.id, makeId, page: showing.path, rev: state.rev, device: "desktop" });
+  };
+  const pickPage = (path: string) => {
+    // A pick on another page is not an element of this one (decision 13): the canvas selection of this frame goes.
+    setFramePage(frame.id, path);
+    const picked = getSiteSelectionEntry();
+    if (picked && picked.owner.surface === "canvas" && picked.owner.frameId === frame.id) clearSiteSelection(picked.seq);
+  };
 
   const build = async () => {
     // Build asks; a second press on the same revision confirms (B4). The panel's Build makes the same press.
@@ -203,8 +232,8 @@ function FrameBar({
   };
   const ask = () => {
     // Ask is about this frame: a site element picked in another make's preview is not sent with it.
-    const picked = getSiteSelection();
-    if (picked && picked.makeId !== makeId) clearSiteSelection(picked.makeId);
+    const picked = getSiteSelectionEntry();
+    if (picked && picked.owner.makeId !== makeId) clearSiteSelection(picked.seq);
     setOpen(false);
     openAgentDock();
   };
@@ -250,11 +279,60 @@ function FrameBar({
         Ask
       </button>,
     );
+  if (showing && state) {
+    actions.push(
+      interacting ? (
+        <button key="interact" type="button" className={btnPrimary} onClick={interact} aria-keyshortcuts="Escape" data-site-interact-control="" data-testid={`site-bar-exit-${frame.id}`}>
+          <LogOut className="size-3.5" aria-hidden />
+          Exit
+        </button>
+      ) : (
+        <button key="interact" type="button" className={btn} onClick={interact} aria-label={`Interact with the page in ${name}`} data-site-interact-control="" data-testid={`site-bar-interact-${frame.id}`}>
+          <MousePointerClick className="size-3.5" aria-hidden />
+          Interact
+        </button>
+      ),
+      <button
+        key="devices"
+        type="button"
+        className={cn(btn, "aria-pressed:bg-[#fdfdfd]/85 aria-pressed:text-[#0e0e0e]")}
+        aria-pressed={devicesOn}
+        onClick={() => setFrameDevices(frame.id, !devicesOn)}
+        title="Tablet and phone beside the frame"
+        data-testid={`site-bar-devices-${frame.id}`}
+      >
+        <MonitorSmartphone className="size-3.5" aria-hidden />
+        Devices
+      </button>,
+    );
+    if (state.pages.length > 1)
+      actions.push(
+        <span key="page" className="relative inline-flex shrink-0 items-center">
+          <label className="sr-only" htmlFor={`site-bar-page-${frame.id}`}>
+            Page shown in {name}
+          </label>
+          <select
+            id={`site-bar-page-${frame.id}`}
+            value={showing.path}
+            onChange={(e) => pickPage(e.target.value)}
+            className={cn(btn, "max-w-[160px] cursor-pointer appearance-none truncate bg-[#151515] pr-6")}
+            data-testid={`site-bar-page-${frame.id}`}
+          >
+            {state.pages.map((p) => (
+              <option key={p.path} value={p.path}>
+                {p.title || p.path}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-[#a3a3a3]" aria-hidden />
+        </span>,
+      );
+  }
   // A gone make has no usable rev; the toggle stays while Built is shown so the person can get back to Source.
   if (kids.length && makeId && (rev > 0 || built))
     actions.push(
       <div key="view" role="group" aria-label="Frame view" className="inline-flex items-center gap-0.5 rounded-full bg-[#fdfdfd]/5 p-0.5">
-        <button type="button" className={seg} aria-pressed={!built} onClick={() => setFrameBuiltView(frame.id, false)} data-testid={`site-bar-source-${frame.id}`}>
+        <button type="button" className={seg} aria-pressed={!built} onClick={() => (setFrameBuiltView(frame.id, false), setFrameDevices(frame.id, false))} data-testid={`site-bar-source-${frame.id}`}>
           Source
         </button>
         <button type="button" className={seg} aria-pressed={built} onClick={() => setFrameBuiltView(frame.id, true)} data-testid={`site-bar-built-${frame.id}`}>
@@ -270,20 +348,22 @@ function FrameBar({
       </span>,
     );
   const shown = actions.length > 0;
+  const side = compact ? placeCompact(r, pill, px, others).side : null;
   // Publish the bar's screen width (it is scaled by 1/zoom, so its layout width is screen px) for the label row. The
-  // compact control sits beside the frame, off the label row, so it publishes nothing and measures itself instead.
+  // compact control measures itself; it publishes its width only when it sits above the frame's right end (on the
+  // label row, S2b: Exit widens it), and hides the label when it sits above the left end.
   useLayoutEffect(() => {
     const el = barRef.current;
     if (!el) return;
     const publish = () => {
       if (compact && el.offsetWidth) setPill((p) => (el.offsetWidth !== p.w || el.offsetHeight !== p.h ? { w: el.offsetWidth, h: el.offsetHeight } : p));
-      setFrameBarWidth(frame.id, compact ? 0 : el.offsetWidth);
+      setFrameBarWidth(frame.id, !compact || side === "above" ? el.offsetWidth : side === "above-start" ? Number.MAX_SAFE_INTEGER : 0);
     };
     publish();
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(publish) : null;
     ro?.observe(el);
     return () => (ro?.disconnect(), setFrameBarWidth(frame.id, 0));
-  }, [frame.id, shown, compact]);
+  }, [frame.id, shown, compact, side]);
   useLayoutEffect(() => {
     const el = menuRef.current;
     if (!open || !el || !el.offsetWidth) return;
@@ -377,6 +457,12 @@ function FrameBar({
             {building || cmd.pending === "export" || chatRunning ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <MoreHorizontal className="size-3.5" aria-hidden />}
             Site
           </button>
+          {interacting && !open ? (
+            <button type="button" className={btnPrimary} onClick={interact} aria-keyshortcuts="Escape" data-site-interact-control="" data-testid={`site-bar-exit-${frame.id}`}>
+              <LogOut className="size-3.5" aria-hidden />
+              Exit
+            </button>
+          ) : null}
           {open ? (
             // W9: placed off the frame's resize handles (place.ts), over the fewest other frames.
             <div

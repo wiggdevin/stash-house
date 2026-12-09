@@ -6,14 +6,14 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
  * Keys: Escape drops the selection (then closes the panel) and returns focus to the preview host; Cmd/Ctrl+Z steps
  * back one version when focus is not in a text field. Used by the canvas panel ("panel") and the workspace ("page").
  */
-import type { SiteEdit, SitePreviewMessage, SiteState } from "@stash/schema";
+import type { SiteEdit, SitePreviewKeyMessage, SitePreviewMessage, SiteState } from "@stash/schema";
 import { AlertTriangle, Blocks, ExternalLink, FolderDown, Loader2, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { previewUrl, SiteApiError } from "./client";
 import { DEVICES, DeviceFrames, type DeviceId } from "./DeviceFrames";
 import { Inspector } from "./Inspector";
-import { clearSiteSelection, setSiteSelection } from "./selection-store";
+import { clearSiteSelection, getSiteSelectionEntry, setSiteSelection, useSiteSelectionEntry, type SelectionSurface } from "./selection-store";
 import type { SiteSelection } from "./outline";
 import { BuildNotes, ExportCard, OutlineList } from "./SiteSide";
 import { SitePlanner } from "./SitePlanner";
@@ -22,6 +22,8 @@ import { VersionList } from "./VersionList";
 import { contentRev, editsSinceBuild, stepBackTarget } from "./versions";
 
 export { contentRev, editsSinceBuild, stepBackTarget };
+
+const getSeq = () => getSiteSelectionEntry()?.seq ?? 0;
 
 export const pill =
   "inline-flex h-6 shrink-0 items-center rounded-full px-3.5 text-[13px] leading-4 font-medium text-gray-300 transition-colors duration-over hover:text-white aria-pressed:bg-white/85 aria-pressed:text-black";
@@ -79,8 +81,10 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
     void run({ kind: "restore", restoreRev: backTo });
   }, [backTo, busy, run]);
   const onPreviewKey = useCallback(
-    (key: "Escape" | "undo") => {
+    (key: SitePreviewKeyMessage["key"]) => {
       if (key === "undo") return stepBack();
+      // A modifier wheel in a preview asks the canvas to leave Interact (S2b); the panel has nothing to leave.
+      if (key !== "Escape") return;
       if (selection) clear();
       else if (onClose) onClose();
       else host.current?.focus();
@@ -92,16 +96,36 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   const liveRev = state?.rev ?? 0;
   latestRev.current = liveRev;
   const pageKey = page?.path ?? null;
+  // The store keeps one selection per tab with its owner (S2b): this panel, on its make's own canvas and frame.
+  const ownCanvas = variant === "panel" ? (state?.canvasId ?? null) : null;
+  const ownFrame = variant === "panel" ? (state?.frameId ?? null) : null;
+  /** The store entry this panel published last: a newer one from the canvas replaces the panel's pick. */
+  const published = useRef(0);
+  const entry = useSiteSelectionEntry();
+  useEffect(() => {
+    // A newer pick on the canvas replaces this one: drop the local pick and never take ownership back.
+    if (published.current && entry?.seq !== published.current) {
+      published.current = 0;
+      setSelection(null);
+    }
+  }, [entry]);
   useEffect(() => {
     // Another writer (the agent, a restore) moved the site on: the picked element may not be the same element now.
     if (selection && liveRev !== selectedRev.current) {
       setSelection(null);
       return;
     }
-    if (selection && liveRev > 0 && pageKey) setSiteSelection({ makeId, rev: liveRev, page: pageKey, stashId: selection.stashId, tag: selection.tag, text: selection.text ?? "" });
-    else clearSiteSelection(makeId);
-  }, [makeId, liveRev, pageKey, selection]);
-  useEffect(() => () => clearSiteSelection(makeId), [makeId]);
+    const surface: SelectionSurface = { surface: "panel", canvasId: ownCanvas, frameId: ownFrame };
+    if (selection && liveRev > 0 && pageKey) {
+      setSiteSelection({ makeId, rev: liveRev, page: pageKey, stashId: selection.stashId, tag: selection.tag, text: selection.text ?? "" }, surface);
+      published.current = getSeq();
+    } else {
+      clearSiteSelection(published.current);
+      published.current = 0;
+    }
+  }, [makeId, liveRev, pageKey, selection, ownCanvas, ownFrame]);
+  // On unmount the panel takes back only its own last pick (the panel is keyed by make: a new make is a new panel).
+  useEffect(() => () => clearSiteSelection(published.current), []);
 
   // The confirmation, the request and the toast live in the shared controller: the frame bar presses the same build.
   const confirmRebuild = site.confirm > 0;

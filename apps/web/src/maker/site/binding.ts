@@ -8,18 +8,30 @@
  *   so a later transient error would bring a refused make back; it counts again only after a state answer newer
  *   than the refusal. Kept per query client, outside components, so it survives culling and remounts.
  */
-import type { SiteState } from "@stash/schema";
+import type { SitePageInfo, SiteState } from "@stash/schema";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { SiteApiError } from "./client";
 import { useFrameBuiltView } from "./frame-view";
-import { siteQuery } from "./useSite";
+import { siteKey, siteQuery } from "./useSite";
 
 const GONE = new Set([401, 403, 404, 410]);
 const GONE_AT = new WeakMap<QueryClient, Map<string, number>>();
 
 export function owns(state: SiteState, makeId: string, canvasId: string | undefined, frameId: string): boolean {
   return state.makeId === makeId && canvasId !== undefined && state.canvasId === canvasId && state.frameId === frameId;
+}
+
+/** Whether a make counts as gone now, read from the cache outside render (the Interact gate). Same rule as below. */
+export function siteGone(qc: QueryClient, makeId: string): boolean {
+  const s = qc.getQueryState(siteKey(makeId));
+  const now = s?.error instanceof SiteApiError && GONE.has(s.error.status);
+  return now || (GONE_AT.get(qc)?.get(makeId) ?? -1) >= (s?.dataUpdatedAt ?? 0);
+}
+
+/** The cached state a frame may draw: null while the make is gone (what FrameSiteBuild and the device views draw). */
+export function drawableState(qc: QueryClient, makeId: string): SiteState | null {
+  return siteGone(qc, makeId) ? null : (qc.getQueryData<SiteState>(siteKey(makeId)) ?? null);
 }
 
 /** The site query of a frame's make (none for null) and whether the make is gone. */
@@ -45,4 +57,15 @@ export function useBuiltCover(frameId: string, makeId: string | null, source: bo
   const on = useFrameBuiltView(frameId) && source && !!makeId;
   const { data, error, gone } = useSiteBinding(on ? makeId : null);
   return on && (gone || (!data && !!error) || (!!data && data.rev >= 1));
+}
+
+/**
+ * The page a frame's build shows now (S2b): the frame's chosen page (frame-view.ts), else the home page, only from a
+ * state this canvas and frame own with a built rev, and only when the page has its canonical file. Null: nothing is
+ * drawn. FrameSiteBuild, the device views and the Interact gate share this rule.
+ */
+export function shownPage(state: SiteState | null, makeId: string, canvasId: string | undefined, frameId: string, chosen: string): SitePageInfo | null {
+  if (!state || state.rev < 1 || !owns(state, makeId, canvasId, frameId)) return null;
+  const page = state.pages.find((p) => p.path === chosen) ?? state.pages.find((p) => p.path === "index");
+  return page && page.file === `${page.path}.html` ? page : null;
 }

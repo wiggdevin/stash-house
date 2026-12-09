@@ -26,6 +26,8 @@ export type MakerOverlayProps = {
   zoom: number;
   /** The world rect on screen; an overlay draws status only for frames in it (absent: everything is in view). */
   view?: { left: number; top: number; right: number; bottom: number };
+  /** Selects these canvas nodes (CanvasHost's selection). A view drawn beside a frame selects the frame with it. */
+  select?: (ids: string[]) => void;
 };
 export type MakerOverlay = ComponentType<MakerOverlayProps>;
 

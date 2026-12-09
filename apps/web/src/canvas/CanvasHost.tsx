@@ -45,6 +45,7 @@ import { AGENT_DOCK_KEY, openAgentDock } from "@/library/hotkeys";
 import { installStashApi, type StashCanvasAgent } from "@/contracts";
 import { MakerPanelHost } from "@/maker/MakerPanelHost";
 import { MAKER_OVERLAYS, MAKER_PANELS } from "@/maker/registry";
+import { isInteracting } from "@/maker/site/interact";
 import { frameLocalBox } from "@/maker/node-css";
 import { dropIntoFrame } from "@/maker-canvas/drop";
 import { FrameLayer } from "@/maker-canvas/FrameLayer";
@@ -531,7 +532,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   useEffect(() => {
     if (!undo) return;
     const onDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z" || e.target !== document.body) return;
+      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z" || e.target !== document.body || isInteracting()) return;
       e.preventDefault();
       if (e.shiftKey) undo.redo();
       else undo.undo();
@@ -750,6 +751,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (onControl && navKey) return;
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
+      // A site preview taking input (S2b Interact) owns undo; the canvas does not undo under it.
+      if (isInteracting()) return;
       if (e.shiftKey) undo?.redo();
       else undo?.undo();
       // Undo can remove the panel that had focus; keep focus in the host so the next Cmd+Shift+Z still lands here.
@@ -1036,7 +1039,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         ) : null}
         {doc && maker.frames.length
           ? MAKER_OVERLAYS.map(({ id, Overlay }) =>
-              Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} view={visibleWorldRect(vp, size)} /> : null,
+              Overlay ? <Overlay key={id} canvasId={canvasId} doc={doc} frames={maker.frames} childrenOf={maker.children} selected={selSet} zoom={vp.zoom} view={visibleWorldRect(vp, size)} select={setSelected} /> : null,
             )
           : null}
         {visible.map((n) => (

@@ -15,16 +15,18 @@
  * The iframe is the frame's own size in world units (the canvas transform scales it), `sandbox="allow-scripts"`
  * without allow-same-origin, no pointer events, inert and hidden from assistive tech (the frame carries a text
  * status instead), no tab stop and no message handler: the frame keeps select, drag, resize, wheel and marquee.
+ * S2b: it shows the page chosen on the frame bar (frame-view.ts, else the home page), and it is the desktop view that
+ * Interact can make the one active preview (CanvasPreview, interact.ts). In Google mode there is no site overlay and no
+ * Interact: the frame keeps the S2a iframe exactly (home page, no view registration, no message to the frame).
  */
 import type { FrameNode } from "@stash/schema";
 import type { ReactNode } from "react";
+import { useAgentCapabilities } from "@/agent-ui/capabilities";
 import { ScopedIframe } from "@/lib/auth/scoped-tags";
-import { owns, useSiteBinding } from "@/maker/site/binding";
+import { shownPage, useSiteBinding } from "@/maker/site/binding";
+import { CanvasPreview } from "@/maker/site/CanvasPreview";
 import { previewUrl } from "@/maker/site/client";
-import { useFrameBuiltView } from "@/maker/site/frame-view";
-
-/** `pageFile("index")` in @stash/maker/site (not imported: that module is the server-side builder). */
-const INDEX_FILE = "index.html";
+import { useFrameBuiltView, useFramePage } from "@/maker/site/frame-view";
 
 const NOTE = {
   unavailable: "Preview not available here. Open the site panel.",
@@ -55,6 +57,9 @@ export function FrameSiteBuild({
   const { data, error, gone } = useSiteBinding(makeId);
   const stale = !!error && !gone;
   const builtView = useFrameBuiltView(frame.id);
+  const framePage = useFramePage(frame.id);
+  const google = useAgentCapabilities().authorityKey !== null;
+  const chosen = google ? "index" : framePage;
   if (source && !builtView) {
     if (gone) return <Mark testid={`maker-frame-source-mark-${frame.id}`} state="unreadable" px={px} />;
     return data && data.rev >= 1 ? <Mark testid={`maker-frame-source-mark-${frame.id}`} state={stale ? "stale" : "ready"} px={px} /> : null;
@@ -71,23 +76,34 @@ export function FrameSiteBuild({
     );
   if (gone || (!data && error)) return cover(<Note frame={frame} state="unreadable" px={px} />);
   if (!data || data.rev < 1) return source ? null : fallback;
-  const index = owns(data, makeId, canvasId, frame.id) ? data.pages.find((p) => p.path === "index") : undefined;
-  if (!index || index.file !== INDEX_FILE) return cover(<Note frame={frame} state="unavailable" px={px} />);
-  const title = index.title || "Home";
+  const page = shownPage(data, makeId, canvasId, frame.id, chosen);
+  if (!page || !canvasId) return cover(<Note frame={frame} state="unavailable" px={px} />);
+  const title = page.title || "Home";
   return cover(
     <>
-      <ScopedIframe
-        data-testid={`maker-frame-site-${frame.id}`}
-        src={previewUrl(makeId, data.rev, index.file)}
-        title={`Site preview: ${title}`}
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-        tabIndex={-1}
-        inert
-        aria-hidden="true"
-        className="absolute top-0 left-0 block border-0"
-        style={{ width: frame.width, height: frame.height, pointerEvents: "none" }}
-      />
+      {google ? (
+        <ScopedIframe
+          data-testid={`maker-frame-site-${frame.id}`}
+          src={previewUrl(makeId, data.rev, page.file)}
+          title={`Site preview: ${title}`}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          tabIndex={-1}
+          inert
+          aria-hidden="true"
+          className="absolute top-0 left-0 block border-0"
+          style={{ width: frame.width, height: frame.height, pointerEvents: "none" }}
+        />
+      ) : (
+        <CanvasPreview
+          target={{ canvasId, frameId: frame.id, makeId, page: page.path, rev: data.rev, device: "desktop" }}
+          file={page.file}
+          title={`Site preview: ${title}`}
+          width={frame.width}
+          height={frame.height}
+          testid={`maker-frame-site-${frame.id}`}
+        />
+      )}
       <span data-testid={`maker-frame-site-status-${frame.id}`} className="sr-only">
         {`Site preview: ${title}, revision ${data.rev}`}
       </span>

@@ -22,7 +22,11 @@ import { fetchItem } from "@/canvas/CanvasNode";
 import { cacheFromSummary, summaryFromItem } from "@/canvas/summary";
 import { screenToWorld, type Viewport } from "@/canvas/viewport";
 import { getPicks } from "@/maker/picks";
-import { getSiteSelection } from "@/maker/site/selection-store";
+import { getSiteSelection, type SiteSelectionContext } from "@/maker/site/selection-store";
+import { siteApi } from "@/maker/site/client";
+import { recheckSiteSelection } from "@/maker/site/recheck";
+import { siteKey } from "@/maker/site/useSite";
+import { useQueryClient } from "@tanstack/react-query";
 import { registerCanvasChat } from "@/maker/site/start";
 import { PanelCanvas } from "@/genui";
 import { selectedFrame } from "@/maker/MakerPanelHost";
@@ -150,12 +154,13 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   const live = useRef({ selectedNodes, selectedNodeIds, viewport });
   live.current = { selectedNodes, selectedNodeIds, viewport };
   const getContext = useCallback(
-    (excluded: ReadonlySet<string>): AgentContext => {
+    (excluded: ReadonlySet<string>, checked?: SiteSelectionContext | null): AgentContext => {
       const { selectedNodes: sel, selectedNodeIds: ids, viewport: vp } = live.current;
       const usable = sel.filter((n) => !n.genStatus && !excluded.has(n.itemId));
       const dropped = new Set(sel.filter((n) => excluded.has(n.itemId)).map((n) => n.id));
       const picks = getPicks(canvasId);
-      const siteSelection = getSiteSelection();
+      // After the send check, exactly the selection it validated (or none); otherwise the store's.
+      const siteSelection = checked === undefined ? getSiteSelection() : checked;
       // The world band the person can see clear of the open dock and the pinned column: place_item lands in it.
       const w = window.innerWidth - (pinnedRef.current && window.innerWidth >= 640 ? PIN_WIDTH : 0);
       const panel = layerRef.current?.querySelector<HTMLElement>('[data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
@@ -173,6 +178,19 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
       };
     },
     [canvasId],
+  );
+
+  // S2b: a picked site element goes with a message only if it still holds at send (recheck.ts, a fresh state read).
+  const qc = useQueryClient();
+  const checkSend = useCallback(
+    () =>
+      recheckSiteSelection({
+        canvasId,
+        doc,
+        selectedNodeIds: () => live.current.selectedNodeIds,
+        readState: (makeId) => siteApi.state(makeId).then((s) => (qc.setQueryData(siteKey(makeId), s), s)),
+      }),
+    [canvasId, doc, qc],
   );
 
   // The site start card in an empty frame sends through this chat with this context, narrowed to its frame (S2a).
@@ -272,6 +290,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
         <ResultCardActionsContext.Provider value={cardActions}>
         {capabilities.agent?<DockShell
           scope={scope}
+          checkSend={checkSend}
           title={`Canvas ${canvasId}`}
           getContext={getContext}
           suggestions={SUGGESTIONS}

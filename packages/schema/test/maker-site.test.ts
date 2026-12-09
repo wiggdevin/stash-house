@@ -17,6 +17,8 @@ describe("site maker schemas", () => {
     expect(SitePreviewMessageSchema.safeParse({ ...msg, stashId: "x\"]" }).success).toBe(false);
     expect(SitePreviewMessageSchema.safeParse({ ...msg, tag: "<img>" }).success).toBe(false);
     expect(SitePreviewKeyMessageSchema.safeParse({ type: "stash-site-key", key: "undo" }).success).toBe(true);
+    expect(SitePreviewKeyMessageSchema.safeParse({ type: "stash-site-key", key: "zoom-exit" }).success).toBe(true);
+    expect(SitePreviewKeyMessageSchema.safeParse({ type: "stash-site-key", key: "zoom-exit", deltaY: 4 }).success).toBe(false);
     expect(SitePreviewKeyMessageSchema.safeParse({ type: "stash-site-key", key: "Enter" }).success).toBe(false);
     expect(SiteHostMessageSchema.safeParse({ type: "stash-site-highlight", stashId: null }).success).toBe(true);
   });

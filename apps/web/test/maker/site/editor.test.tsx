@@ -1,5 +1,5 @@
 /** Site maker editor and panel (Maker-D): states, sandboxed preview, keyboard, step back, rebuild confirm, export. */
-import { LOCAL, createCanvasDoc, createFrame, getFrame } from "@stash/doc";
+import { LOCAL, createCanvasDoc, createFrame, getFrame, setFrameMake } from "@stash/doc";
 import type { SiteState, SiteVersion } from "@stash/schema";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -7,6 +7,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { contentRev, editsSinceBuild, SiteEditor, stepBackTarget } from "@/maker/site/SiteEditor";
 import { Panel } from "@/maker/panels/site";
+import { getSiteSelectionEntry, setSiteSelection } from "@/maker/site/selection-store";
+import { siteKey } from "@/maker/site/useSite";
 
 const MAKE = `m_${"a".repeat(32)}`;
 const PAGE = { path: "index", title: "Home", file: "index.html" };
@@ -178,6 +180,37 @@ describe("step back", () => {
   });
 });
 
+describe("site panel and the canvas selection (S2b)", () => {
+  it("ignores zoom-exit, and a panel pick and a canvas pick replace each other; closing the panel keeps a canvas pick", async () => {
+    const now = state(2, [version(2, "edit"), version(1, "build")]);
+    mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
+    const onClose = vi.fn();
+    const view = wrap(<SiteEditor makeId={MAKE} variant="panel" onClose={onClose} />);
+    const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
+    const post = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data, source: frame.contentWindow })));
+    const pick = { type: "stash-site-select", stashId: "sh1", rect: { x: 0, y: 0, width: 1, height: 1 }, text: "Hello there", tag: "h1", editable: true, href: null, alt: null };
+    post(pick);
+    expect(await screen.findByTestId("site-inspector")).toBeTruthy();
+    expect(getSiteSelectionEntry()?.owner.surface).toBe("panel");
+    post({ type: "stash-site-key", key: "zoom-exit" });
+    expect(screen.getByTestId("site-inspector")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
+    const canvasPick = { makeId: MAKE, rev: 2, page: "index", stashId: "sp1", tag: "p", text: "Body copy" };
+    act(() => setSiteSelection(canvasPick, { surface: "canvas", canvasId: "c1", frameId: "f1" }));
+    await waitFor(() => expect(screen.queryByTestId("site-inspector")).toBeNull());
+    expect(getSiteSelectionEntry()?.owner.surface).toBe("canvas");
+
+    post(pick);
+    await waitFor(() => expect(getSiteSelectionEntry()?.owner.surface).toBe("panel"));
+
+    act(() => setSiteSelection(canvasPick, { surface: "canvas", canvasId: "c1", frameId: "f1" }));
+    view.unmount();
+    expect(getSiteSelectionEntry()?.selection.stashId).toBe("sp1");
+    setSiteSelection(null);
+  });
+});
+
 describe("site panel", () => {
   it("starts a site for a frame with no make, and says so when the make service is not built", async () => {
     const doc = createCanvasDoc();
@@ -208,6 +241,36 @@ describe("site panel", () => {
     fireEvent.wheel(screen.getByTestId("site-start"));
     expect(outer.down).not.toHaveBeenCalled();
     expect(outer.wheel).not.toHaveBeenCalled();
+  });
+
+  it("a new make on the frame is a new editor: the old make's panel pick does not carry over at the same rev", async () => {
+    const MAKE2 = `m_${"b".repeat(32)}`;
+    const doc = createCanvasDoc();
+    const id = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
+    setFrameMake(doc, id, MAKE, LOCAL);
+    const of = (makeId: string) => ({ ...state(2, [version(2, "edit"), version(1, "build")]), makeId, frameId: id });
+    mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: of(c.url.includes(MAKE2) ? MAKE2 : MAKE) }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // The new make's state is already cached (another frame showed it): no loading gap clears the pick by chance.
+    qc.setQueryData(siteKey(MAKE2), of(MAKE2));
+    const P = Panel!;
+    const ui = () => (
+      <QueryClientProvider client={qc}>
+        <P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} />
+      </QueryClientProvider>
+    );
+    const view = render(ui());
+    const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
+    const pick = { type: "stash-site-select", stashId: "sh1", rect: { x: 0, y: 0, width: 1, height: 1 }, text: "Hello there", tag: "h1", editable: true, href: null, alt: null };
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: pick, source: frame.contentWindow })));
+    expect(await screen.findByTestId("site-inspector")).toBeTruthy();
+    expect(getSiteSelectionEntry()?.selection.makeId).toBe(MAKE);
+
+    setFrameMake(doc, id, MAKE2, LOCAL);
+    view.rerender(ui());
+    await waitFor(() => expect((screen.getByTitle(/Home/) as HTMLIFrameElement).src).toContain(MAKE2));
+    expect(screen.queryByTestId("site-inspector")).toBeNull();
+    expect(getSiteSelectionEntry()).toBeNull();
   });
 
   it("links the frame to the new make, and Escape collapses to a pill that takes focus", async () => {

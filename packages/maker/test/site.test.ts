@@ -224,6 +224,8 @@ describe("preview", () => {
     // Escape and Cmd/Ctrl+Z pressed inside the preview reach the editor.
     expect(SELECTION_SCRIPT).toContain('type:"stash-site-key",key:"Escape"');
     expect(SELECTION_SCRIPT).toContain('type:"stash-site-key",key:"undo"');
+    expect(SELECTION_SCRIPT).toContain('type:"stash-site-key",key:"zoom-exit"');
+    expect(SELECTION_SCRIPT).toContain("{passive:false,capture:true}");
     expect(SITE_PREVIEW_CSP).toBe(
       `default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self'; script-src '${SELECTION_SCRIPT_HASH}'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts`,
     );

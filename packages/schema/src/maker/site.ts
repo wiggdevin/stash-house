@@ -162,8 +162,11 @@ export const SitePreviewMessageSchema = z.strictObject({
   alt: z.string().max(2048).nullable(),
 });
 export type SitePreviewMessage = z.infer<typeof SitePreviewMessageSchema>;
-/** postMessage from the preview when a key the editor handles is pressed while focus is inside the iframe. */
-export const SitePreviewKeyMessageSchema = z.strictObject({ type: z.literal("stash-site-key"), key: z.enum(["Escape", "undo"]) });
+/**
+ * postMessage from the preview when a key the editor handles is pressed while focus is inside the iframe, or
+ * "zoom-exit" for a Cmd/Ctrl wheel or a pinch over it (S2b: canvas zoom, never page zoom; the canvas leaves Interact).
+ */
+export const SitePreviewKeyMessageSchema = z.strictObject({ type: z.literal("stash-site-key"), key: z.enum(["Escape", "undo", "zoom-exit"]) });
 export type SitePreviewKeyMessage = z.infer<typeof SitePreviewKeyMessageSchema>;
 
 export const SITE_MAKER_TOOL_INPUTS = {

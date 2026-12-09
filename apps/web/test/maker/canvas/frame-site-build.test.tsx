@@ -11,7 +11,8 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrameLayer } from "@/maker-canvas/FrameLayer";
 import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
-import { setFrameBarWidth, setFrameBuiltView } from "@/maker/site/frame-view";
+import { setFrameBarWidth, setFrameBuiltView, setFramePage, __resetFrameViews } from "@/maker/site/frame-view";
+import { __resetInteract, postHighlights } from "@/maker/site/interact";
 import { siteKey, useSite } from "@/maker/site/useSite";
 
 const MAKE = `m_${"b".repeat(32)}`;
@@ -467,6 +468,32 @@ describe("f: other make types draw the same DOM as before", () => {
     expect(screen.queryByTestId(`maker-frame-built-${f.id}`)).toBeNull();
     expect(screen.getByTestId(`maker-node-${t.id}`).hasAttribute("inert")).toBe(false);
     act(() => setFrameBuiltView(f.id, false));
+  });
+
+  it("Google mode draws the S2a iframe: home page, passive, no view registration and no message to the frame", async () => {
+    const f = frame("f-site", "site", { makeId: MAKE });
+    const { wrap } = setup(() => siteState(2));
+    setFramePage(f.id, "page-1"); // a page chosen in an earlier canvas session counts for nothing here
+    const post = vi.fn();
+    const win = vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue({ postMessage: post, focus: vi.fn() } as unknown as Window);
+    render(
+      <AgentCapabilityProvider capabilities={{ agent: true, generation: false, authorityKey: "operator" }}>{layer([f], new Map(), new Set([f.id]))}</AgentCapabilityProvider>,
+      { wrapper: wrap },
+    );
+    await waitFor(() => expect(iframes(f.id)).toHaveLength(1));
+    const el = iframes(f.id)[0]!;
+    expect(el.getAttribute("src")).toBe(`/makes/site/${MAKE}/2/index.html`);
+    expect(el.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(el.getAttribute("tabindex")).toBe("-1");
+    expect(el.hasAttribute("inert")).toBe(true);
+    expect(el.getAttribute("aria-hidden")).toBe("true");
+    expect(el.hasAttribute("data-interact")).toBe(false);
+    act(() => void el.dispatchEvent(new Event("load")));
+    postHighlights({ makeId: MAKE, page: "index", rev: 2, stashId: "s1" });
+    expect(post).not.toHaveBeenCalled();
+    win.mockRestore();
+    __resetFrameViews();
+    __resetInteract();
   });
 
   it("W13: in Google mode (no site overlay) an empty selected site frame keeps the drop hint", () => {

@@ -40,12 +40,22 @@ export const PIN_WIDTH = 400;
 export const NARROW = 640;
 export const DONE_MS = 6000;
 
+type SiteSelectionContext = NonNullable<AgentContext["siteSelection"]>;
+/** The answer of a send check: send nothing and show the line, or send exactly `selection` once `confirm` answers null. */
+export type SendCheck = { ok: false; line: string } | { ok: true; selection: SiteSelectionContext; confirm: () => string | null };
+
 export interface DockShellProps {
   scope: AgentScope;
   /** Header scope stub: "Canvas main", "Library". */
   title: string;
   /** Context at send time, minus the stubs excluded from this message. */
-  getContext: (excluded: ReadonlySet<string>) => AgentContext;
+  getContext: (excluded: ReadonlySet<string>, checkedSiteSelection?: SiteSelectionContext | null) => AgentContext;
+  /**
+   * Runs before a send, before the draft is cleared (canvas: the site selection recheck). Null: send now, with no site
+   * selection. A promise: a line keeps the draft, shows the line in the tray and sends nothing; ok sends exactly the
+   * checked selection, once `confirm` (run after the wait) answers null.
+   */
+  checkSend?: () => null | Promise<SendCheck>;
   suggestions?: readonly string[];
   stubs?: readonly Stub[];
   /** The `agent-context` line in the tray. */
@@ -159,6 +169,7 @@ export function DockShell(props: DockShellProps) {
     scope,
     title,
     getContext,
+    checkSend,
     suggestions = [],
     stubs = [],
     contextLine,
@@ -239,12 +250,30 @@ export function DockShell(props: DockShellProps) {
   const stubSig = stubs.map((s) => s.id).join("|");
   useEffect(() => setExcluded(new Set()), [stubSig]);
 
+  const [notice, setNotice] = useState<string | null>(null);
+  const checking = useRef(false);
   const send = (text = ctl.draft) => {
-    if (!text.trim() || session.busy) return;
+    if (!text.trim() || session.busy || checking.current) return;
+    if (!checkSend) return sendNow(text);
+    const check = checkSend();
+    if (!check) return sendNow(text, null);
+    checking.current = true;
+    void check.then(
+      (r) => {
+        checking.current = false;
+        const line = r.ok ? r.confirm() : r.line;
+        if (line) setNotice(line);
+        else if (r.ok) sendNow(text, r.selection);
+      },
+      () => (checking.current = false),
+    );
+  };
+  const sendNow = (text: string, checked?: SiteSelectionContext | null) => {
+    setNotice(null);
     ctl.setDraft("");
     ctl.setView("thread");
     apply(dispatch({ type: "send" }));
-    void sendChat(scope, text, getContext(excluded));
+    void sendChat(scope, text, getContext(excluded, checked));
     setExcluded(new Set());
   };
   const stop = useCallback(() => {
@@ -531,6 +560,11 @@ export function DockShell(props: DockShellProps) {
           <Stubs stubs={visible} onExclude={exclude} reduced={reduced} />
           {contextLine}
         </div>
+      ) : null}
+      {notice ? (
+        <p role="status" className="px-1 text-[13px] leading-[18px] text-amber-200" data-testid="agent-send-notice">
+          {notice}
+        </p>
       ) : null}
       {make && imageOpen ? <ImageForm make={make} autoFocus /> : null}
       <div className="flex min-w-0 items-center gap-0.5">
