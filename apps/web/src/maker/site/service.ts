@@ -19,6 +19,7 @@ import {
   exportSite,
   isScrollSiteDir,
   mediaBindingKey,
+  pageFile,
   ScrollRuntimeError,
   ScrubEncodeError,
   SITE_NEEDS_REBUILD,
@@ -27,7 +28,6 @@ import {
   SiteExportError,
   SiteWriteError,
   scrubVideoRefs,
-  specMediaUses,
   writeSiteChange,
   type SiteMediaUse,
   type SiteBindings,
@@ -36,6 +36,11 @@ import {
   type SiteWriteOp,
 } from "@stash/maker/site";
 import {
+  allocateSiteKey,
+  walkTargetedChanges,
+  SiteChangeRequestSchema,
+  SitePagePathSchema,
+  type SiteChangeRequest,
   MadeFromSchema,
   SITE_MEDIA_MAX,
   SITE_SECTION_HTML_MAX,
@@ -85,6 +90,8 @@ export interface SiteDeps {
    * resolved again when a bound file is gone, or resolved fresh as fonts the rev does not bind (S3b-1 rulings 4, 5).
    */
   authorized?: readonly string[];
+  /** Route authorization under the writer guard, against only the final verified candidate. */
+  authorizeItems?: (ids: readonly string[]) => Promise<void>;
 }
 
 /** The warning a rev carries when a scrub encode failed and the source video was used. */
@@ -159,8 +166,6 @@ export function isStoredSiteSpec(make: Make, spec: SiteSpec): boolean {
   return stableJson(strip(stored.data, incoming)) === stableJson(strip(incoming, incoming));
 }
 
-const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36).replace(/-+$/, "");
-
 /** S3b-1 decision 3: every section gets a site-unique key; anchors come only from the stored spec. */
 function withBuilderKeys(spec: SiteSpec, keepAnchors: boolean): SiteSpec {
   const used = new Set(spec.pages.flatMap((p) => p.sections.flatMap((s) => (s.key ? [s.key] : []))));
@@ -172,11 +177,7 @@ function withBuilderKeys(spec: SiteSpec, keepAnchors: boolean): SiteSpec {
         const { anchor, ...rest } = sec;
         const out = keepAnchors && anchor ? { ...rest, anchor } : rest;
         if (out.key) return out;
-        const base = slug(sec.name) || "section";
-        let key = base;
-        for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
-        used.add(key);
-        return { ...out, key };
+        return { ...out, key: allocateSiteKey(sec.name, used) };
       }),
     })),
   };
@@ -228,10 +229,9 @@ function writeResolver(deps: SiteDeps, store: Store, files: Map<string, Set<stri
 }
 
 /**
- * The item ids a write must authorize (checkSiteRunItems) before anything is resolved (decision 5, rulings 4 and 5):
- * refs it adds that the rev does not bind; bound refs whose file is gone from media/ (a bound ref is never resolved
- * again silently); and the font items, unless the rev binds fonts whose files are all still there. A rev without
- * bindings (an older one) takes its media from its own pages, so only its fonts count.
+ * The item ids a write must authorize before anything is resolved: added uses without an exact binding,
+ * surviving bound files that are gone, and unbound/missing fonts. A targeted write passes the verified/lifted
+ * binding map and all its final uses as added, so removed and discarded uses never need a grant.
  */
 export function itemsToAuthorize(makeId: string, bindings: SiteBindings | null, uses: { added: readonly SiteMediaUse[]; kept: readonly SiteMediaUse[] }, fontItemIds: readonly string[]): string[] {
   const media = siteMediaDir(makeId);
@@ -243,12 +243,6 @@ export function itemsToAuthorize(makeId: string, bindings: SiteBindings | null, 
     : [];
   const fonts = bindings?.fonts && boundFontsOnDisk(bindings.fonts, media) ? [] : fontItemIds;
   return [...new Set([...unboundUses(uses.added, bindings), ...gone].map((u) => u.ref.itemId).concat(fonts))];
-}
-
-/** What a targeted write at `rev` must authorize: the uses it adds, gone bound files of the stored spec, unbound fonts. */
-export function targetedWriteItems(makeId: string, rev: number, store: Store, added: readonly SiteMediaUse[]): string[] {
-  const spec = SiteStoredSpecSchema.safeParse(siteMake(makeId, store).spec);
-  return itemsToAuthorize(makeId, revBindings(makeId, rev), { added, kept: spec.success ? specMediaUses(spec.data) : [] }, spec.success ? spec.data.fontItemIds : []);
 }
 
 /** Fonts a write would resolve fresh that the caller did not authorize: refused, never resolved (ruling 5). */
@@ -275,21 +269,18 @@ export const agentRebuildRefusal = (n: number) =>
 function targetedChangesAt(store: Store, makeId: string, rev: number): number {
   const incomplete = () =>
     new SiteHttpError(409, "This site's version history is incomplete, so a full build from a different description could replace targeted changes. Use edit_site or rebuild_site_section; the person can replace the whole site from the site's own actions.", { rev, code: "history_incomplete" });
-  let count = 0;
-  for (let r = rev; r > 0; ) {
-    const row = getMakeVersion(store, makeId, r);
-    const v = row ? SiteVersionSchema.safeParse(row.json) : null;
-    if (!v?.success || v.data.rev !== r) throw incomplete();
-    if (v.data.kind === "build") return count;
-    if (v.data.kind === "restore") {
-      if (v.data.fromRev === null || v.data.fromRev >= r) throw incomplete();
-      r = v.data.fromRev;
-      continue;
+  const count = walkTargetedChanges(rev, (r) => {
+    try {
+      const row = getMakeVersion(store, makeId, r);
+      const v = row ? SiteVersionSchema.safeParse(row.json) : null;
+      return v?.success && row?.kind === v.data.kind && row.rev === r ? v.data : undefined;
+    } catch (e) {
+      if (e instanceof SyntaxError) return undefined;
+      throw e;
     }
-    count++;
-    r -= 1;
-  }
-  throw incomplete();
+  });
+  if (count === null) throw incomplete();
+  return count;
 }
 
 export function siteMake(makeId: string, store: Store): Make {
@@ -300,9 +291,10 @@ export function siteMake(makeId: string, store: Store): Make {
 }
 
 function versionsOf(store: Store, makeId: string): SiteVersion[] {
-  return listMakeVersions(store, makeId)
-    .map((r) => SiteVersionSchema.safeParse(r.json))
-    .flatMap((r) => (r.success ? [r.data] : []));
+  return listMakeVersions(store, makeId, 200, { skipInvalidJson: true }).flatMap(row => {
+    const parsed = SiteVersionSchema.safeParse(row.json);
+    return parsed.success && parsed.data.rev === row.rev && parsed.data.kind === row.kind ? [parsed.data] : [];
+  });
 }
 
 export function siteState(makeId: string, store: Store): SiteState {
@@ -443,9 +435,9 @@ function adoptNewMedia(from: string, to: string): void {
 const missingMedia = (e: BoundMediaMissing) => new SiteHttpError(409, e.message, { code: "media_missing", items: e.itemIds });
 
 /** A refused targeted change as an HTTP answer; the named state carries its code and action (decision 11). */
-function writeError(e: SiteWriteError): SiteHttpError {
+function writeError(e: SiteWriteError, batch = false): SiteHttpError {
   const status = e.code === "not_found" || e.code === "no_section" ? 404 : e.code === "needs_rebuild" || e.code === "duplicate_key" ? 409 : e.code === "structure" || e.code === "collision" || e.code === "invalid_spec" ? 422 : 400;
-  return new SiteHttpError(status, e.message, e.code === "needs_rebuild" ? { code: e.code, state: SITE_NEEDS_REBUILD.message, action: SITE_NEEDS_REBUILD.action } : { code: e.code });
+  return new SiteHttpError(status, batch && e.opIndex !== null ? `operation ${e.opIndex}: ${e.message}` : e.message, { code: e.code, ...(e.code === "needs_rebuild" ? { state: SITE_NEEDS_REBUILD.message, action: SITE_NEEDS_REBUILD.action } : {}), ...(batch ? { opIndex: e.opIndex } : {}) });
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -603,30 +595,37 @@ function copyRev(from: string, to: string): void {
   }
 }
 
+/** Load the pinned current rev for verification. Caller holds withMakeLock; no live resolver or writes. */
+export function loadSiteBase(make: Make, store: Store) {
+  const makeId = make.id;
+  const current = versionsOf(store, makeId).find((v) => v.rev === make.rev);
+  if (!current) throw new SiteHttpError(409, "the site has not been built yet");
+  const from = siteRevDir(makeId, make.rev);
+  if (!existsSync(from)) throw new SiteHttpError(404, "that version's files are gone");
+  const prov = readProvenance(from);
+  // A restore that kept another version's spec has no description of its own pages (decision 11: the named state).
+  const kept = current.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w));
+  const parsed = SiteStoredSpecSchema.safeParse(make.spec);
+  const spec = kept || !parsed.success ? null : parsed.data;
+  if (current.pages.some(p => !SitePagePathSchema.safeParse(p.path).success || p.file !== pageFile(p.path))) {
+    throw writeError(new SiteWriteError(`${SITE_NEEDS_REBUILD.message}: its page list is invalid. ${SITE_NEEDS_REBUILD.detail}`, "needs_rebuild"));
+  }
+  const pages = current.pages.map((p) => ({ ...p, html: existsSync(join(from, p.file)) ? readFileSync(join(from, p.file), "utf8") : "" }));
+  return { current, spec, pages, prov, bindings: prov?.bindings ?? null };
+}
+
 /**
  * A targeted change (S3b-1): text, href, alt or one keyed section, made to the spec first and drawn again with the
  * ids the pages already have (writeSiteChange). One rev, or none when nothing changes.
  */
-async function changeSiteRev(storeScope: StoreScope, makeId: string, rev: number, kind: "edit" | "section", ops: SiteWriteOp[], note: string, deps: SiteDeps): Promise<SiteWriteResponse> {
+async function targetedWriteRev(storeScope: StoreScope, makeId: string, rev: number, kind: "edit" | "section", ops: SiteWriteOp[], note: string, deps: SiteDeps, batch = false): Promise<SiteWriteResponse> {
   const store = deps.store ?? getStore(storeScope);
   const failed: string[] = [];
   const files = new Map<string, Set<string>>();
   return writeRev(makeId, rev, kind, store, async (stage, make, newMedia) => {
-    const current = versionsOf(store, makeId).find((v) => v.rev === make.rev);
-    if (!current) throw new SiteHttpError(409, "the site has not been built yet");
-    const from = siteRevDir(makeId, make.rev);
-    if (!existsSync(from)) throw new SiteHttpError(404, "that version's files are gone");
-    const prov = readProvenance(from);
-    // A restore that kept another version's spec has no description of its own pages (decision 11: the named state).
-    const kept = current.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w));
-    const parsed = SiteStoredSpecSchema.safeParse(make.spec);
-    const spec = kept || !parsed.success ? null : parsed.data;
-    const pages = current.pages.map((p) => ({ ...p, html: existsSync(join(from, p.file)) ? readFileSync(join(from, p.file), "utf8") : "" }));
-    const authorized = new Set(deps.authorized ?? []);
-    const { bindings, freshFonts } = bindingsForWrite(makeId, prov?.bindings ?? null);
-    // Fonts the rev does not bind (an older rev, or files gone) are read only once the caller allowed them (ruling 5).
-    if (freshFonts && spec) refuseUnauthorizedFonts(spec.fontItemIds, authorized);
-    const fonts = freshFonts && spec ? (deps.resolveFonts ?? resolveSiteFonts)(spec.fontItemIds, id=>findItem(id,store),store) : { fonts: [], warnings: [] };
+    const { spec, pages, prov } = loadSiteBase(make, store);
+    let bindings = prov?.bindings ?? null;
+    let fonts: ReturnType<typeof resolveSiteFonts> = { fonts: [], warnings: [] };
     const fontFile = deps.defaultFontFile === undefined ? defaultSiteFontFile() : deps.defaultFontFile;
     let out;
     try {
@@ -638,15 +637,42 @@ async function changeSiteRev(storeScope: StoreScope, makeId: string, rev: number
         outDir: stage,
         mediaDir: siteMediaDir(makeId),
         resolveMedia: writeResolver(deps, store, files),
-        fonts: fonts.fonts,
+        fonts: [],
+        prepareResources: async (candidate, pinned, uses) => {
+          const needed = itemsToAuthorize(makeId, pinned, { added: uses, kept: [] }, candidate.fontItemIds);
+          if (deps.authorizeItems) await deps.authorizeItems(needed);
+          else if (deps.authorized) {
+            const denied = unboundUses(uses, pinned).map(u => u.ref.itemId).filter(id => !deps.authorized!.includes(id));
+            if (denied.length) throw new SiteHttpError(403, `media ${denied[0]} must be allowed before it is read`, { code: "needs_authorization", items: [...new Set(denied)] });
+          }
+          const authorized = new Set(deps.authorizeItems ? needed : deps.authorized ?? []);
+          const missing = uses.filter(u => {
+            const name = pinned.media[mediaBindingKey(u.ref, u.slot)];
+            return name && !existsSync(join(siteMediaDir(makeId), name)) && !authorized.has(u.ref.itemId);
+          }).map(u => u.ref.itemId);
+          if (missing.length) throw new BoundMediaMissing([...new Set(missing)]);
+          const currentRev = siteMake(makeId, store).rev;
+          if (currentRev !== make.rev) throw conflict(currentRev);
+          const prepared = bindingsForWrite(makeId, pinned);
+          bindings = prepared.bindings;
+          if (prepared.freshFonts) {
+            refuseUnauthorizedFonts(candidate.fontItemIds, authorized);
+            fonts = (deps.resolveFonts ?? resolveSiteFonts)(candidate.fontItemIds, id => findItem(id, store), store);
+          }
+          return {
+            bindings: bindings ?? { media: {} },
+            resolveMedia: writeResolver({ ...deps, authorized: deps.authorizeItems ? [...authorized] : deps.authorized }, store, files),
+            fonts: fonts.fonts,
+            rebind: authorized,
+          };
+        },
         defaultFont: fontFile && existsSync(fontFile) ? { family: "Inter Variable", file: fontFile } : null,
         tailwindDir: deps.tailwindDir ?? siteTailwindDir(),
         encodeScrub: scrubEncoder(makeId, deps, failed),
         newMediaDir: newMedia,
-        rebind: authorized,
       });
     } catch (e) {
-      if (e instanceof SiteWriteError) throw writeError(e);
+      if (e instanceof SiteWriteError) throw writeError(e, batch);
       if (e instanceof BoundMediaMissing) throw missingMedia(e);
       if (e instanceof SiteBuildError || e instanceof SiteCssError) throw new SiteHttpError(422, e.message);
       throw e;
@@ -664,7 +690,7 @@ async function changeSiteRev(storeScope: StoreScope, makeId: string, rev: number
     return {
       pages: out.pages,
       bytes: out.bytes,
-      warnings: [...new Set([...siteWarnings, ...out.warnings])],
+      warnings: boundedWarnings([...out.newLinkWarnings, ...siteWarnings, ...out.warnings]),
       note: `${note}${lifted}`,
       fromRev: null,
       patch: { spec: out.spec, madeFrom },
@@ -676,11 +702,37 @@ async function changeSiteRev(storeScope: StoreScope, makeId: string, rev: number
   });
 }
 
-export async function editSiteRev(storeScope: StoreScope, makeId: string, input: { rev: number; edits: SiteEdit[] }, deps: SiteDeps = {}): Promise<SiteWriteResponse> {
+/** New batch route, one legacy edit version regardless of its operation count. */
+export function parseSiteChangeRequest(input: unknown): SiteChangeRequest {
+  const parsed = SiteChangeRequestSchema.safeParse(input);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    const opIndex = issue.path[0] === "ops" && typeof issue.path[1] === "number" ? issue.path[1] : null;
+    throw new SiteHttpError(400, opIndex === null ? "bad input" : `bad input at operation ${opIndex}`, { detail: parsed.error.issues, opIndex });
+  }
+  return parsed.data;
+}
+
+export async function changeSiteRev(storeScope: StoreScope, makeId: string, raw: SiteChangeRequest, deps: SiteDeps = {}): Promise<SiteWriteResponse> {
+  const input = parseSiteChangeRequest(raw);
+  try {
+    return await targetedWriteRev(storeScope, makeId, input.expectRev, "edit", input.ops, `Changed ${plural(input.ops.length, "operation")}`, deps, true);
+  } catch (e) {
+    if (e instanceof SiteHttpError) throw new SiteHttpError(e.status, e.message, { opIndex: null, ...e.extra });
+    throw e;
+  }
+}
+
+function boundedWarnings(warnings: readonly string[]): string[] {
+  const unique = [...new Set(warnings)];
+  return unique.length <= 50 ? unique : [...unique.slice(0, 49), `${unique.length - 49} more warnings omitted`];
+}
+
+export async function editSiteRev(storeScope: StoreScope, makeId: string, input: { rev: number; edits: SiteEdit[]; }, deps: SiteDeps = {}): Promise<SiteWriteResponse> {
   const textEdits = input.edits.filter((e) => e.op === "text").length;
   const links = input.edits.length - textEdits;
   const note = [textEdits ? plural(textEdits, "text") : null, links ? plural(links, "attribute") : null].filter(Boolean).join(", ");
-  return changeSiteRev(storeScope, makeId, input.rev, "edit", input.edits, `Edited ${note}`, deps);
+  return targetedWriteRev(storeScope, makeId, input.rev, "edit", input.edits, `Edited ${note}`, deps);
 }
 
 /**
@@ -691,7 +743,7 @@ export async function rebuildSectionRev(storeScope: StoreScope, makeId: string, 
   const store = deps.store ?? getStore(storeScope);
   const spec = SiteStoredSpecSchema.safeParse(siteMake(makeId, store).spec);
   const name = input.name ?? (spec.success ? spec.data.pages.flatMap((p) => p.sections).find((s) => s.key === input.key)?.name : undefined) ?? input.key;
-  return changeSiteRev(storeScope, makeId, input.rev, "section", [{ op: "section", key: input.key, html: input.html, ...(input.name ? { name: input.name } : {}) }], `Rebuilt section ${name}`, deps);
+  return targetedWriteRev(storeScope, makeId, input.rev, "section", [{ op: "section", key: input.key, html: input.html, ...(input.name ? { name: input.name } : {}) }], `Rebuilt section ${name}`, deps);
 }
 
 /** Step back: copy an older rev's files into a new rev. */

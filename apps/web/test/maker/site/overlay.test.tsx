@@ -165,7 +165,8 @@ describe("site overlay", () => {
     mockFetch((c) =>
       c.method === "POST" ? { status: 409, body: { error: "Someone changed this site first" } } : { body: built(1) },
     );
-    show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed: built(1), kids: { f1: [kid(frame("f1"))] } });
+    const seed = { ...built(1), versions: [{ rev: 1, kind: "build" as const, createdAt: "2026-12-09", note: "Built", pages: [], bytes: 0, fromRev: null, source: null, warnings: [] }] };
+    show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed, kids: { f1: [kid(frame("f1"))] } });
     await act(async () => {
       fireEvent.click(screen.getByTestId("site-bar-build-f1"));
     });

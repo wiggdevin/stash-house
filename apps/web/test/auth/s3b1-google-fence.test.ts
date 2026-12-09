@@ -71,3 +71,11 @@ describe("S3b-1 decision 15: Google mode fence", () => {
     expect((await makeRoute.GET(req(`/api/makes/${MAKE}`), ctx)).status).toBe(404);
   });
 });
+
+it("2a-9: the batch change route is fenced in Google mode", async () => {
+  expect(routePolicies["/api/makes/[makeId]/site/change"]?.POST).toBe("fenced-6");
+  const { POST } = await import("@/app/api/makes/[makeId]/site/change/route");
+  const res = await POST(req(`/api/makes/${MAKE}/site/change`, {expectRev:1,ops:[{op:"remove_section",key:"hero"}]}),ctx);
+  expect(res.status).toBe(403);
+  expect(await res.json()).toMatchObject({opIndex:null});
+});

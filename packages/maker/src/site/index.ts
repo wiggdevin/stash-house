@@ -29,7 +29,7 @@ export {
   type SiteFontSource,
   type SiteSectionRebuildInput,
 } from "./build";
-export { SITE_NEEDS_REBUILD, SiteWriteError, writeSiteChange, type SiteRevPage, type SiteWriteErrorCode, type SiteWriteInput, type SiteWriteOp, type SiteWriteResult } from "./write";
+export { SITE_NEEDS_REBUILD, SiteWriteError, verifySiteBase, writeSiteChange, type SiteBaseInput, type SiteRevPage, type SiteWriteErrorCode, type SiteWriteInput, type SiteWriteOp, type SiteWriteResult } from "./write";
 export { applySiteEdit, elementText, findByStashId, SiteEditError } from "./edit";
 export { cssMediaNames, exportSite, htmlProblems, pageMediaNames, revMediaNames, SiteExportError, type SiteExportResult } from "./export";
 export { escAttr, escText, pageFile, safeClassTokens, safeHref } from "./html";

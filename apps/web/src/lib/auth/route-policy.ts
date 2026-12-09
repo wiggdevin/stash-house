@@ -59,6 +59,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/api/makes/[makeId]": {GET: "shared", PATCH: "shared", DELETE: "owner"},
   "/api/makes/[makeId]/save": {POST: "fenced-6"},
   "/api/makes/[makeId]/site/build": {POST: "fenced-6"},
+  "/api/makes/[makeId]/site/change": {POST: "fenced-6"},
   "/api/makes/[makeId]/site/edit": {POST: "fenced-6"},
   "/api/makes/[makeId]/site/export": {POST: "fenced-6"},
   "/api/makes/[makeId]/site/plan": {GET: "fenced-6", PUT: "fenced-6"},

@@ -25,8 +25,15 @@ export function addMakeVersion(store: Store, makeId: string, rev: number, kind: 
 }
 
 /** Newest first. */
-export function listMakeVersions(store: Store, makeId: string, limit = 200): MakeVersionRow[] {
-  return (store.prepare("SELECT * FROM make_versions WHERE workspace_id = :workspace AND make_id = ? ORDER BY rev DESC LIMIT ?").all(makeId, limit) as Row[]).map(toRow);
+export function listMakeVersions(store: Store, makeId: string, limit = 200, options: { skipInvalidJson?: boolean } = {}): MakeVersionRow[] {
+  const rows = store.prepare("SELECT * FROM make_versions WHERE workspace_id = :workspace AND make_id = ? ORDER BY rev DESC LIMIT ?").all(makeId, limit) as Row[];
+  return rows.flatMap(row => {
+    try { return [toRow(row)]; }
+    catch (e) {
+      if (options.skipInvalidJson && e instanceof SyntaxError) return [];
+      throw e;
+    }
+  });
 }
 
 export function getMakeVersion(store: Store, makeId: string, rev: number): MakeVersionRow | null {

@@ -221,6 +221,16 @@ function singleRoot(html: string): boolean {
   return ["section", "header", "footer", "nav"].includes(root.tagName) && !root.attrs.some((a) => a.name === "data-sc-act");
 }
 
+/** The wrapper/anchor decision shared by the renderer and structural-write anchor reservation. */
+export function allocateSectionWrapperAnchor(section: SiteSpec["pages"][number]["sections"][number], si: number, canvas: boolean, used: Set<string>): string | null {
+  if (singleRoot(section.html) && !section.anchor) return null;
+  let anchor = section.anchor ?? slug(section.name);
+  if (!anchor || (anchor.startsWith("anchor-") && !canvas && !section.anchor)) anchor = `section-${si + 1}`;
+  while (used.has(anchor)) anchor = `${anchor}-${si + 1}`;
+  used.add(anchor);
+  return anchor;
+}
+
 function copyOnce(src: string, dir: string, name: string, newDir?: string): number {
   const shared = join(dir, name);
   if (existsSync(shared)) return statSync(shared).size;
@@ -293,12 +303,10 @@ export function siteMediaSink(opts: {
       return `media/${pinned}`;
     }
     if (pinned && !opts.rebind?.has(ref.itemId)) throw new BoundMediaMissing([ref.itemId]);
-    if (copied.size >= SITE_MEDIA_MAX) {
-      if (opts.refuseOverCap) throw overCap();
-      return (bound[key] = null);
-    }
+    if (copied.size >= SITE_MEDIA_MAX && !opts.refuseOverCap) return (bound[key] = null);
     const found = opts.resolveMedia(ref, slot);
     if (!found) return (bound[key] = null);
+    if (copied.size >= SITE_MEDIA_MAX) throw overCap();
     // Check the size before the hash and the copy: an oversized source must not stay behind in the shared media folder (audit #27).
     if (bytes + statSync(found.file).size > opts.maxBytes) throw tooLarge();
     const name = mediaFileName(ref, found.file);
@@ -447,7 +455,7 @@ export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput>
 }
 
 const addWarnings = (warnings: string[], more: readonly string[]) => {
-  for (const w of more) if (warnings.length < 50 && !warnings.includes(w)) warnings.push(w);
+  for (const w of more) if (!warnings.includes(w)) warnings.push(w);
 };
 
 type Located = DefaultTreeAdapterMap["element"];
@@ -607,20 +615,14 @@ function renderShared(kind: "header" | "footer", html: string, page: string, nex
 /** Sanitize one section; wrap it unless it is a single section/header/footer/nav; mark a keyed root. */
 function renderSection(section: SiteSpec["pages"][number]["sections"][number], si: number, nextId: () => string, env: RenderEnv, used: Set<string>, ids?: { taken: Set<string>; page: string }): RenderedFragment {
   // A section that owns a stored anchor keeps its generated wrapper, so its link target survives new html (WARN 1).
-  const wrap = !singleRoot(section.html) || !!section.anchor;
-  const wrapperId = wrap ? nextId() : null;
+  const anchor = allocateSectionWrapperAnchor(section, si, env.canvas, used);
+  const wrapperId = anchor !== null ? nextId() : null;
   const map = new Map<string, ElementSource | null>();
   const r = sanitizeFragment(section.html, { nextId, pages: env.pages, media: env.media, scroll: env.scroll, ids, map });
   const warnings = r.warnings.map((w) => `${section.name}: ${w}`);
   const mark = section.key ? ` ${SITE_SECTION_ATTR}="${escAttr(section.key)}"` : "";
   const base = { classes: r.classes, warnings, map };
-  if (!wrap) return { ...base, html: mark ? r.html.replace(/^(\s*)<([a-z]+)/, `$1<$2${mark}`) : r.html, ids: r.ids, wrapper: null, anchor: null };
-  // Builder ids never enter the author namespace (anchor-...), so the two never collide (decision 5). A stored anchor
-  // (S3b-1 decision 3) stays the section's link target when its name or html changes.
-  let anchor = section.anchor ?? slug(section.name);
-  if (!anchor || (anchor.startsWith("anchor-") && !env.canvas && !section.anchor)) anchor = `section-${si + 1}`;
-  while (used.has(anchor)) anchor = `${anchor}-${si + 1}`;
-  used.add(anchor);
+  if (anchor === null) return { ...base, html: mark ? r.html.replace(/^(\s*)<([a-z]+)/, `$1<$2${mark}`) : r.html, ids: r.ids, wrapper: null, anchor: null };
   return { ...base, html: `<section data-stash-id="${wrapperId}"${mark} id="${escAttr(anchor)}" aria-label="${escAttr(section.name)}">\n${r.html}\n</section>`, ids: [wrapperId!, ...r.ids], wrapper: wrapperId, anchor };
 }
 

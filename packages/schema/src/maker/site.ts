@@ -201,6 +201,36 @@ export const SiteEditSchema = z.discriminatedUnion("op", [
 ]);
 export type SiteEdit = z.infer<typeof SiteEditSchema>;
 
+/** Structural positions refer to the verified base, or an earlier insertion's batch-local label. */
+export const SitePositionSchema = z.union([
+  z.strictObject({ after: SiteSectionKeySchema }),
+  z.strictObject({ before: SiteSectionKeySchema }),
+  z.strictObject({ at: z.enum(["start", "end"]) }),
+  z.strictObject({ afterLabel: SiteSectionKeySchema }),
+  z.strictObject({ beforeLabel: SiteSectionKeySchema }),
+]);
+export const SiteWriteOpSchema = z.discriminatedUnion("op", [
+  ...SiteEditSchema.options,
+  z.strictObject({ op: z.literal("section"), key: SiteSectionKeySchema, html: z.string().min(1).max(SITE_SECTION_HTML_MAX), name: z.string().trim().min(1).max(80).optional() }),
+  z.strictObject({ op: z.literal("insert"), page: SitePagePathSchema, html: z.string().min(1).max(SITE_SECTION_HTML_MAX), name: z.string().trim().min(1).max(80).optional(), label: SiteSectionKeySchema.optional(), position: SitePositionSchema }),
+  z.strictObject({ op: z.literal("remove_section"), key: SiteSectionKeySchema }),
+  z.strictObject({ op: z.literal("move"), key: SiteSectionKeySchema, position: SitePositionSchema }),
+  z.strictObject({ op: z.literal("remove_element"), page: z.string().max(40), stashId: z.string().regex(STASH_ID_PATTERN) }),
+]);
+export type SiteWriteOp = z.infer<typeof SiteWriteOpSchema>;
+export type SitePosition = z.infer<typeof SitePositionSchema>;
+export const SiteChangeRequestSchema = z.strictObject({ expectRev: z.number().int().min(1), ops: z.array(SiteWriteOpSchema).min(1).max(50) });
+export type SiteChangeRequest = z.infer<typeof SiteChangeRequestSchema>;
+
+/** The same bounded, deterministic key allocator used by builds and insertions. */
+export function allocateSiteKey(name: string, used: Set<string>): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36).replace(/-+$/, "") || "section";
+  let key = base;
+  for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+  used.add(key);
+  return key;
+}
+
 /** POST /api/makes/:makeId/site/edit. 409 when `rev` is not the make's current rev. */
 export const SiteEditInputSchema = z.strictObject({ rev: z.number().int().min(1), edits: z.array(SiteEditSchema).min(1).max(50) });
 
@@ -318,25 +348,31 @@ export const SITE_NEEDS_REBUILD = {
  * Null when the walk cannot finish on these rows (a predecessor is not among them, as past the listed 200): the
  * count is unknown, and a caller treats it as having targeted changes (verify R1).
  */
-export function targetedChangesSinceBuild(versions: readonly Pick<SiteVersion, "rev" | "kind" | "fromRev">[], rev: number): number | null {
-  const byRev = new Map(versions.map((v) => [v.rev, v]));
+type CountVersion = Pick<SiteVersion, "rev" | "kind" | "fromRev">;
+
+/** Same guarded traversal for the bounded UI list and the server's row-by-row lookup. */
+export function walkTargetedChanges(rev: number, lookup: (rev: number) => CountVersion | undefined): number | null {
+  if (rev === 0) return 0;
   let count = 0;
   let r = rev;
-  for (let i = 0; ; i++) {
-    if (i === 500) return null;
-    const v = byRev.get(r);
-    // A predecessor of the walk that is not among the rows: unknown. (The current rev is always listed.)
-    if (!v) return r >= 1 && r !== rev ? null : count;
-    if (v.kind === "build") break;
+  for (let i = 0; i < 500 && r > 0; i++) {
+    const v = lookup(r);
+    if (!v || v.rev !== r) return null;
+    if (v.kind === "build") return count;
     if (v.kind === "restore") {
-      if (v.fromRev === null || v.fromRev >= r) break;
-      r = v.fromRev;
-      continue;
-    }
-    count++;
-    r -= 1;
+      if (!Number.isInteger(v.fromRev) || v.fromRev! < 1 || v.fromRev! >= r) return null;
+      r = v.fromRev!;
+    } else if (v.kind === "edit" || v.kind === "section") {
+      count++;
+      r--;
+    } else return null;
   }
-  return count;
+  return null;
+}
+
+export function targetedChangesSinceBuild(versions: readonly CountVersion[], rev: number): number | null {
+  const byRev = new Map(versions.map((v) => [v.rev, v]));
+  return walkTargetedChanges(rev, (r) => byRev.get(r));
 }
 
 /**
