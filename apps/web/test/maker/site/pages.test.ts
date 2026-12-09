@@ -11,6 +11,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { tempStore } from "../../agent/server/helpers";
 
 const dir = tempStore("site-pages");
+// A fixture data home, so the route's media lookup works where the real library folder is absent (CI).
+mkdirSync(join(dir, "library"));
+writeFileSync(join(dir, "library", "library.json"), JSON.stringify({ version: 1, generated: "2026-12-09", boards: [], items: [] }));
+process.env.STASH_DATA_HOME = join(dir, "library");
 const { buildUserItem, commitMakeVersion, getIdentityStore, getStore, MakeStore, makePath } = await import("@stash/data");
 const { createCanvasDoc, createFrame, setFrameMake } = await import("@stash/doc");
 const { TOOL_HANDLERS, UNTRUSTED_PREFIX } = await import("@stash/agent/tools");
