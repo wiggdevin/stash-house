@@ -61,6 +61,9 @@ async function mockImage(prompt: string): Promise<string> {
   return job.itemId;
 }
 
+// CI has no stash-library-data (see tools/ci/needs-library-web.txt): the tests that read a real library item skip there.
+const noLibrary = process.env.STASH_CI_NO_LIBRARY === "1";
+
 describe("a mock result is never a real image (decision 2)", () => {
   const CANVAS = "intent-mock";
   let mockItem = "";
@@ -131,7 +134,7 @@ describe("a mock result is never a real image (decision 2)", () => {
   });
 
   // Neon review NIT 1: a board's chip and digest totals leave placeholders out.
-  it("a board's inspiration totals do not count mock placeholders", async () => {
+  it.skipIf(noLibrary)("a board's inspiration totals do not count mock placeholders", async () => {
     const { buildInspiration } = await import("@/agent-server/inspiration");
     const { listItems } = await import("@/library/server/catalog");
     const store = getStore(fixtureScope());

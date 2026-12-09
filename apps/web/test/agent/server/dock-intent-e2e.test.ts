@@ -115,6 +115,9 @@ const buildOf = (events: ChatEvent[]) => {
 const siteFrames = (canvasId: string) => withDoc(sync.hocuspocus, `project:${canvasId}`, (doc) => listFrames(doc).filter((f) => f.makeType === "site"));
 const makeOf = (makeId: string) => new MakeStore(getStore(fixtureScope())).get(makeId)!;
 
+// CI has no stash-library-data (see tools/ci/needs-library-web.txt): the tests that read a real library item skip there.
+const noLibrary = process.env.STASH_CI_NO_LIBRARY === "1";
+
 describe("follow-ups revise the make this conversation built (decision 4, audit F2)", () => {
   it("a resumed turn names frameId, makeId and rev, and build_site writes rev 2 into the same frame", { timeout: 60_000 }, async () => {
     const CANVAS = "intent-e2e-follow";
@@ -197,7 +200,7 @@ describe("items found with search_library are site sources (decision 6, audit F4
     expect(set.has("lib-x52")).toBe(false);
   });
 
-  it("on a fresh canvas a found library image builds into the site; a found mock placeholder is refused", { timeout: 60_000 }, async () => {
+  it.skipIf(noLibrary)("on a fresh canvas a found library image builds into the site; a found mock placeholder is refused", { timeout: 60_000 }, async () => {
     const res = await generate.POST(post("/api/generate", { mode: "generate", prompt: "a mock chair", maxCredits: 1, sources: [] }));
     expect(res.status).toBe(202);
     const mockItem = ((await res.json()) as { job: { itemId: string } }).job.itemId;
@@ -231,7 +234,7 @@ describe("items found with search_library are site sources (decision 6, audit F4
     await stream.rest();
   });
 
-  it("a library item found in an earlier turn of the conversation is still a site source (replay 2026-12-09)", { timeout: 60_000 }, async () => {
+  it.skipIf(noLibrary)("a library item found in an earlier turn of the conversation is still a site source (replay 2026-12-09)", { timeout: 60_000 }, async () => {
     const CANVAS = "intent-e2e-sources-2";
     const make = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: CANVAS, frameId: "f_src2", makeType: "site", title: "Sources" });
     // A real library item: the stored tool_result keeps only ids the catalog resolves.
