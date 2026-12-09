@@ -44,7 +44,7 @@ describe("3z WARN 8: motion render freshness before Save", () => {
   it("no render yet: the badge says so; Save is disabled with the reason and a Render MP4 action", async () => {
     setup(() => ({ job: null, output: null, fingerprint: null }) as never);
     await waitFor(() => expect(screen.getByTestId("motion-render-freshness").textContent).toBe("No render yet"));
-    expect(save().disabled).toBe(true);
+    await waitFor(() => expect(save().disabled).toBe(true)); // the panel publishes freshness in an effect; Save reads it one tick later
     expect(screen.getByTestId("make-save-waits").textContent).toBe("Render an MP4 before saving.");
     expect(save().getAttribute("aria-describedby")).toBe(screen.getByTestId("make-save-waits").id);
     expect(screen.getByTestId("make-render-first").textContent).toBe("Render MP4");
@@ -55,14 +55,14 @@ describe("3z WARN 8: motion render freshness before Save", () => {
     await waitFor(() => expect(screen.getByTestId("motion-render-freshness").textContent).toBe("Render is out of date"));
     expect(screen.getByText("Previous render")).toBeTruthy();
     expect(screen.getByTestId("motion-output-download").textContent).toContain("Download previous MP4");
-    expect(save().disabled).toBe(true);
+    await waitFor(() => expect(save().disabled).toBe(true)); // the panel publishes freshness in an effect; Save reads it one tick later
     expect(screen.getByTestId("make-render-first").textContent).toBe("Render again");
   });
 
   it("a legacy MP4 with no fingerprint is not current", async () => {
     setup(() => ({ job: null, output: OUT, fingerprint: null }) as never);
     await waitFor(() => expect(screen.getByTestId("motion-render-freshness").textContent).toBe("Render is out of date"));
-    expect(save().disabled).toBe(true);
+    await waitFor(() => expect(save().disabled).toBe(true)); // the panel publishes freshness in an effect; Save reads it one tick later
   });
 
   it("a current render: the badge says so and Save is on", async () => {
