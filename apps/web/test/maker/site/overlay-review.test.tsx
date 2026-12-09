@@ -12,6 +12,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentCapabilityProvider, type AgentCapabilities } from "@/agent-ui/capabilities";
 import { __resetAgentStores } from "@/agent-ui/store";
+import { setFrameBuiltView } from "@/maker/site/frame-view";
 import { Overlay } from "@/maker/site/overlay";
 import { __resetFrameStarts, frameStart, registerCanvasChat } from "@/maker/site/start";
 import { siteKey } from "@/maker/site/useSite";
@@ -185,6 +186,18 @@ describe("site overlay, review fixes", () => {
     expect(screen.queryByTestId("site-bar-build-f1")).toBeNull();
     expect(screen.queryByTestId("site-bar-open-f1")).toBeNull();
     expect(screen.queryByTestId("site-bar-export-f1")).toBeNull();
+
+    // A frame with layers that shows Built when the refusal comes: the toggle stays, so Source is one press away.
+    cleanup();
+    stubFetch(() => ({ status: 404, body: { error: "not found" } }));
+    const layered = show([frame("f1", { makeId: MAKE })], { selected: ["f1"], seed: site(2), kids: { f1: [kid(frame("f1"))] } });
+    fireEvent.click(screen.getByTestId("site-bar-built-f1"));
+    void layered.qc.refetchQueries({ queryKey: siteKey(MAKE) });
+    await screen.findByTestId("site-bar-unavailable-f1");
+    expect(screen.getByTestId("site-bar-built-f1").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByTestId("site-bar-source-f1"));
+    expect(screen.queryByTestId("site-bar-built-f1")).toBeNull(); // Source again; a gone make offers no Built view
+    setFrameBuiltView("f1", false);
   });
 
   it("W7: an error is drawn only while its frame is in view, and as a small marker that opens it when the frame is small", async () => {
