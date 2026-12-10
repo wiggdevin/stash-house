@@ -32,7 +32,7 @@ import {
 import { appPath, CANVAS_SPEC, FRAME_EDGE_MAX, ItemSummarySchema, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -54,6 +54,7 @@ import { MakerPanelHost } from "@/maker/MakerPanelHost";
 import { MAKER_OVERLAYS, MAKER_PANELS } from "@/maker/registry";
 import { isInteracting } from "@/maker/site/interact";
 import { frameLocalBox } from "@/maker/node-css";
+import { cardToMotion, motionBlock } from "@/maker-canvas/card-to-motion";
 import { dropIntoFrame } from "@/maker-canvas/drop";
 import { layersOutside, membershipItemIds, membershipNodes, moveTargetFor, settleFrameMove } from "@/maker-canvas/frame-move";
 import { DragOutPreview, FrameLayer } from "@/maker-canvas/FrameLayer";
@@ -507,6 +508,46 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     // A lock removes the node's resize handles: focus on one would fall to body and the unlock key would be lost.
     if (document.activeElement?.closest("[data-testid^=canvas-node-resize-]")) hostRef.current?.focus();
     step(allLocked ? "Unlock" : "Lock", () => setLocked(doc, lockable.map((n) => n.id), !allLocked, LOCAL));
+  };
+  /** Make motion (N3): exactly one image or video card, unlocked and not a generation placeholder. */
+  const motionWhy = sel.length === 1 ? motionBlock(one) : "select one image or video card";
+  /** One Make motion at a time per host: true while its item read runs (the button shows it is busy). */
+  const motionBusy = useRef(false);
+  const [motionReading, setMotionReading] = useState(false);
+  /**
+   * The card's item is read fresh from the server first (the layer binds to it; a cached item may be gone since), then
+   * frame and layer are written as one guarded step. Nothing happens while a move, resize or pinch is held or an undo
+   * reads its items (N1a gate), before or after the read. After the read the action is authorised again against the
+   * current state: still exactly that card selected, still a canvas item, still allowed; otherwise nothing is written
+   * and the selection is left alone. The new layer is selected, not the frame: the motion presets skip a layer that
+   * covers its frame unless that layer is selected. On a narrow screen the inspector sheet opens on it.
+   */
+  const makeMotion = async () => {
+    const n = one;
+    if (!doc || !n || motionWhy || motionBusy.current || undoBusy.current || ownsCapture(drag.current)) return;
+    motionBusy.current = true;
+    setMotionReading(true);
+    try {
+      // Its own read, never the shared item query: that could join a GET started before the click, or cache a refused reply.
+      const item = await fetchItem(n.itemId);
+      if (docRef.current !== doc || doc.isDestroyed || undoBusy.current || ownsCapture(drag.current)) return;
+      const cur = selRef.current;
+      const now = doc.getMap<Y.Map<unknown>>("artboards").get(n.id)?.toJSON() as ItemNode | undefined;
+      const attached = now?.parentId != null && !doc.getMap("sections").has(now.parentId);
+      if (cur.length !== 1 || cur[0] !== n.id || now?.type !== "item" || attached || motionBlock(now)) return;
+      if (!item) return setError("Make motion: the item is no longer in the library");
+      step("Make motion", () => {
+        const { frameId, layerId } = cardToMotion(doc, now, item);
+        setSelected([layerId]);
+        if (narrowRef.current) setInspectorOpen(true);
+        fitFrame(frameId, true);
+      });
+    } catch (e) {
+      if (docRef.current === doc) setError(`Make motion: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      motionBusy.current = false;
+      if (mounted.current) setMotionReading(false);
+    }
   };
   /**
    * `]` forward, `[` backward, Cmd/Ctrl+`]` to front, Cmd/Ctrl+`[` to back, Cmd/Ctrl+Shift+L lock or unlock. True (and
@@ -1963,6 +2004,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         </Tool>
         <Tool name="detach" label="Detach part" disabled={!canDetach} hidden={narrow && !canDetach} onClick={() => one && doc && run("Detach", () => ops.detach(doc, one.id, LOCAL))}>
           <Unlink className="size-4" aria-hidden />
+        </Tool>
+        <Tool
+          name="motion"
+          label={motionWhy ? `Make motion (${motionWhy})` : motionReading ? "Make motion (reading the item…)" : "Make motion"}
+          disabled={!!motionWhy || motionReading}
+          hidden={narrow && !!motionWhy}
+          onClick={() => void makeMotion()}
+        >
+          <Film className="size-4" aria-hidden />
         </Tool>
         {/* Lock and stack order for the selection (N2a), with the inspector's icons. */}
         <Tool
