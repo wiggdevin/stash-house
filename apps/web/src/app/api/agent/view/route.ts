@@ -4,19 +4,25 @@ import { requestStoreScope,requestContext,RequestScopeError } from "@/lib/auth/c
  * POST /api/agent/view: the stash MCP server's view_items. Only a live chat run may call it (x-stash-agent-run).
  * Body { items: [{ itemId, part? }] } (1..6); answers { images: [{ itemId, part, title, width, height, mimeType, data }],
  * skipped: [{ itemId, part, reason }] }. Local media only, downscaled (agent-server/view.ts). Owner: Agent-A.
+ * Body { frames: [frameId] } (1..3, view_frame): frames of the run's own canvas, rendered; answers { images: [{ frameId,
+ * name, width, height, mimeType, data }], skipped: [{ frameId, reason }] }.
  */
 import { z } from "zod";
 import { agentRunOf, AgentHttpError, errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
 import { liveRun,liveRunForContext } from "@/agent-server/state";
-import { VIEW_MAX_ITEMS, viewItems } from "@/agent-server/view";
+import { VIEW_MAX_FRAMES, VIEW_MAX_ITEMS, viewFrames, viewItems } from "@/agent-server/view";
+import { ownOrigin } from "@/library/server/export/errors";
 import { badInput, guarded, readJson, rejectForeignCaller } from "@/library/server/http";
 
 export const dynamic = "force-dynamic";
 
-const BodySchema = z.strictObject({
-  items: z.array(z.strictObject({ itemId: z.string().min(1).max(200), part: z.string().max(100).nullable().optional() })).min(1).max(VIEW_MAX_ITEMS),
-});
+const BodySchema = z.union([
+  z.strictObject({
+    items: z.array(z.strictObject({ itemId: z.string().min(1).max(200), part: z.string().max(100).nullable().optional() })).min(1).max(VIEW_MAX_ITEMS),
+  }),
+  z.strictObject({ frames: z.array(z.string().min(1).max(100)).min(1).max(VIEW_MAX_FRAMES) }),
+]);
 
 async function handlePOST(req: Request) {
   const foreign = rejectForeignCaller(req);
@@ -32,7 +38,9 @@ async function handlePOST(req: Request) {
       const actor=requestContext(req);
       if(actor.credentialKind!=="run"||liveRunForContext(actor)!==run)throw new RequestScopeError(403);
     }
-    return Response.json(await viewItems(scope, run, parsed.data.items, undefined, req.signal), { headers: { "cache-control": "no-store" } });
+    const body = parsed.data;
+    const result = "frames" in body ? await viewFrames(run, body.frames, ownOrigin(req), {}, req.signal) : await viewItems(scope, run, body.items, undefined, req.signal);
+    return Response.json(result, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     return errorResponse(e);
   }

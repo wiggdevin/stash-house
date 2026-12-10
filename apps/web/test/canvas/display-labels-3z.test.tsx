@@ -47,7 +47,7 @@ describe("3z WARN 12: display names, stored ids unchanged", () => {
   it("tool lines and summaries say layers, not nodes", () => {
     expect(TOOL_LABELS.animate_nodes).toBe("Animate layers");
     expect(Object.values(TOOL_LABELS).join(" ")).not.toMatch(/\bnodes\b/);
-    expect(summarize("get_canvas", JSON.stringify({ nodes: [1, 2, 3], sections: [] }))).toBe("3 layers, 0 sections");
+    expect(summarize("get_canvas", JSON.stringify({ nodes: [1, 2, 3], sections: [] }))).toBe("0 frames, 3 items, 0 sections");
     expect(summarize("get_selection", JSON.stringify({ selectedNodes: [1], items: [1] }))).not.toMatch(/nodes/);
   });
 

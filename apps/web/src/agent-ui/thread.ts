@@ -86,6 +86,7 @@ const LABELS: Record<UiToolName, string> = {
   remix_image: "Remix image",
   get_generation: "Check generation",
   view_items: "View items",
+  view_frame: "Look at frames",
   get_board: "Read board",
   // Maker layer
   create_frame: "Create frame",

@@ -92,5 +92,5 @@ export function readConfig(settings: Settings = process.env): AgentMcpConfig {
   };
 }
 
-const excludedGoogleTools=new Set(["estimate_generation","generate_image","remix_image","get_generation",...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references")]);
+const excludedGoogleTools=new Set(["estimate_generation","generate_image","remix_image","get_generation","view_frame",...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references")]);
 export function googleToolAllowed(name:string):boolean {return !excludedGoogleTools.has(name);}

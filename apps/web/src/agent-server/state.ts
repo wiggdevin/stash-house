@@ -36,6 +36,8 @@ export interface LiveRun {
   tools?: ReadonlySet<string>;
   /** Set when the runner has accepted the end of the run: the bearer stops working before process cleanup. */
   closed?: boolean;
+  /** Aborted when the run closes: work a tool started for this run (a frame render) stops with it. */
+  ended?: AbortController;
   /** Terminate every process group belonging to this run during web shutdown. */
   shutdown?: () => void;
   /** Push an event into the run's stream (estimate / generation from the generate routes). */
@@ -58,6 +60,12 @@ type G = typeof globalThis & { [KEY]?: AgentGlobals };
 export function agentGlobals(): AgentGlobals {
   const g = globalThis as G;
   return (g[KEY] ??= { runs: new Map(), busy: new Set(), jobs: new Map(), starting: 0, recovered: false });
+}
+
+/** Close a run: its bearer stops working and work it started (a frame render) is aborted. */
+export function closeRun(run: LiveRun): void {
+  run.closed = true;
+  run.ended?.abort();
 }
 
 /** A live run for a bearer (x-stash-agent-run): undefined once the runner has finished it, even while it cleans up. */

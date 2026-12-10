@@ -10,7 +10,9 @@ import type { GenSource, MediaRef, Rights, StashItem } from "@stash/schema";
 import { findItem } from "@/library/server/catalog";
 import { AgentHttpError } from "./errors";
 
-const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
+/** view_items only: sips turns these into a JPEG on the server, so nothing in another format leaves it. */
+export const VIEW_IMAGE_MIMES: ReadonlySet<string> = new Set([...IMAGE_MIMES, "image/avif"]);
 const PART_RE = /^([A-Za-z]+)(?:\[(\d+)\])?$/;
 
 export interface ResolvedSource {
@@ -48,7 +50,7 @@ export function resolveSource(storeScope: StoreScope, src: GenSource): ResolvedS
 }
 
 /** The local image file behind an item (or part). view_items and generation share it, so one rule decides both. */
-export function resolveItemImage(item: StashItem, part: string | null,store:Store): ResolvedSource {
+export function resolveItemImage(item: StashItem, part: string | null,store:Store, mimes: ReadonlySet<string> = IMAGE_MIMES): ResolvedSource {
   const src = { itemId: item.id };
   const ref = refFor(item, part);
   if (!ref) throw new AgentHttpError(422, `source ${src.itemId}${part ? ` part ${part}` : ""} has no image`, "source_not_image");
@@ -60,6 +62,9 @@ export function resolveItemImage(item: StashItem, part: string | null,store:Stor
     if (e instanceof MediaPathError && e.status === 415) throw new AgentHttpError(422, `source ${src.itemId} is not an image`, "source_not_image");
     throw new AgentHttpError(404, `source ${src.itemId} file not found`, "source_not_found");
   }
-  if (!IMAGE_MIMES.has(resolved.mime)) throw new AgentHttpError(422, `source ${src.itemId} is not a png, jpeg or webp image`, "source_not_image");
+  if (!mimes.has(resolved.mime)) {
+    const kinds = mimes === IMAGE_MIMES ? "png, jpeg or webp" : [...mimes].map((m) => m.slice("image/".length)).join(", ");
+    throw new AgentHttpError(422, `source ${src.itemId} is not a ${kinds} image`, "source_not_image");
+  }
   return { itemId: item.id, part, title: item.title, rights: item.rights, file: resolved.path, mime: resolved.mime };
 }

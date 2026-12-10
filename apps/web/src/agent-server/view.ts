@@ -1,27 +1,39 @@
-import type { StoreScope } from "@stash/schema";
-import { getStore as scopedStore,getIdentityStore,liveAgentRun } from "@stash/data";
+import type { MediaRef, StoreScope } from "@stash/schema";
+import { getStore as scopedStore,getIdentityStore,liveAgentRun,dataHome,resolveMediaPath,workspaceMediaPath } from "@stash/data";
 /**
  * view_items on the server (owner: Agent-A): an item (or part) to a small JPEG the model can look at.
  * The file comes from resolveItemImage, the same rule as generation sources (library or store media only, no
  * traversal, remote refs refused). It is downscaled to VIEW_MAX_SIDE px with macOS `sips` (execFile, fixed argv, no
  * shell, temp folder, timeout). sharp is not a dependency of apps/web, so it is not used. Caps: VIEW_MAX_ITEMS per
- * call, VIEW_MAX_BYTES per call, VIEW_MAX_CALLS per run.
+ * call, VIEW_MAX_BYTES per call, VIEW_MAX_CALLS per run (view_items and view_frame together). AVIF is read here too
+ * (sips writes a JPEG), not as a generation source.
+ * view_frame: a frame of the run's own canvas rendered by the export path (export page + headless Chromium, scripts
+ * off) as a JPEG of at most VIEW_MAX_SIDE px. No content or media is written (reading the frame mints the usual
+ * short-lived canvas peer grant). Work is bounded before the render (children, local media bytes) and by a per-call
+ * deadline and tighter render limits; a frame that cannot be rendered is skipped with a reason the model must repeat.
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ExportBusyError, ExportLimitError, ExportUnavailableError, renderPage } from "@stash/maker/export";
 import { findItem } from "@/library/server/catalog";
+import { posterLookup, readFrame, type FrameSnapshot } from "@/library/server/export/frame-source";
+import { framePageUrl } from "@/library/server/export/make-export";
+import { holdSnapshot, SnapshotLimitError, withHeld } from "@/maker/motion/server/snapshots";
+import { isSitePageView } from "@stash/doc";
+import { EXPORT_LIMITS } from "@stash/schema";
 import {RequestScopeError} from "@/lib/auth/errors";
 import { AgentHttpError } from "./errors";
 import { inspectImage } from "./providers/types";
-import { resolveItemImage } from "./sources";
+import { VIEW_IMAGE_MIMES, resolveItemImage } from "./sources";
 import type { LiveRun } from "./state";
 
 export const VIEW_MAX_ITEMS = 6;
 export const VIEW_MAX_SIDE = 1024;
 export const VIEW_MAX_BYTES = 1_500_000;
 export const VIEW_MAX_CALLS = 8;
+export const VIEW_MAX_FRAMES = 3;
 const SIPS = "/usr/bin/sips";
 const SIPS_TIMEOUT_MS = 15_000;
 /** Source files larger than this are skipped before sips decodes them. */
@@ -79,8 +91,7 @@ export async function viewItems(storeScope: StoreScope,
   if(!authority())throw new RequestScopeError(403);
   // A run whose model has no vision never gets view_items; this is checked here too, not only by the CLI.
   if (run.tools && !run.tools.has("view_items")) throw new AgentHttpError(403, "this run has no view_items tool");
-  if ((run.views ?? 0) >= VIEW_MAX_CALLS) throw new AgentHttpError(429, `this run may call view_items at most ${VIEW_MAX_CALLS} times`);
-  run.views = (run.views ?? 0) + 1;
+  countView(run);
   const out: ViewResult = { images: [], skipped: [] };
   let bytes = 0;
   for (const it of items.slice(0, VIEW_MAX_ITEMS)) {
@@ -94,7 +105,7 @@ export async function viewItems(storeScope: StoreScope,
       continue;
     }
     try {
-      const src = resolveItemImage(item, part,scopedStore(storeScope));
+      const src = resolveItemImage(item, part,scopedStore(storeScope), VIEW_IMAGE_MIMES);
       const jpeg = await shrink(src.file, signal);
       if(!authority())throw new RequestScopeError(403);
       const info = inspectImage(jpeg);
@@ -114,6 +125,175 @@ export async function viewItems(storeScope: StoreScope,
       if (signal?.aborted) throw new AgentHttpError(409, "the run has ended");
       skip(reasonOf(e));
     }
+  }
+  return out;
+}
+
+function countView(run: LiveRun) {
+  if ((run.views ?? 0) >= VIEW_MAX_CALLS) throw new AgentHttpError(429, `this run may view images at most ${VIEW_MAX_CALLS} times`);
+  run.views = (run.views ?? 0) + 1;
+}
+
+export interface ViewedFrame {
+  frameId: string;
+  name: string;
+  width: number;
+  height: number;
+  mimeType: "image/jpeg";
+  data: string;
+}
+
+export interface FrameViewResult {
+  images: ViewedFrame[];
+  skipped: { frameId: string; reason: string }[];
+}
+
+export interface FrameViewDeps {
+  read?: (canvasId: string, frameId: string) => Promise<FrameSnapshot | null>;
+  render?: typeof renderPage;
+  /** Bytes of the local media files a frame's layers load (distinct files; a missing file counts 0). */
+  mediaBytes?: (run: LiveRun, snap: FrameSnapshot) => number;
+}
+
+/** Children a frame may have for view_frame (the schema allows 400). */
+export const VIEW_FRAME_MAX_CHILDREN = 200;
+/** Local media one frame render may load, summed over distinct files (a video with a poster counts its poster, as the page loads it). */
+export const VIEW_FRAME_MAX_MEDIA_BYTES = 150 * 1024 * 1024;
+/** Whole view_frame call, all frames. */
+export const VIEW_FRAME_CALL_MS = 40_000;
+/** Render limits for a chat read: shorter than a user export, and a small output (the JPEG is at most 1024 px). */
+export const VIEW_FRAME_LIMITS = { ...EXPORT_LIMITS, timeoutMs: 20_000, loadTimeoutMs: 12_000, maxBytes: 8 * 1024 * 1024 };
+
+const NOT_SEEN = "you did not see it";
+/** Site reasons stay within the 200 characters view_frame passes on (SKIP_REASON_MAX). */
+const SITE_PREVIEW = `a live preview this renderer cannot draw, so ${NOT_SEEN}.`;
+const SITE_READ = "only if Devin selected the site frame or you built it; else ask him to select it";
+
+/** Sum the sizes of the distinct local files the frame page loads for its layers (frame-html.ts: a video with a poster shows the poster). */
+export function frameMediaBytes(run: LiveRun, snap: FrameSnapshot, posterOf = posterLookup(run.storeScope)): number {
+  const files = new Set<string>();
+  let total = 0;
+  for (const n of snap.children) {
+    if (n.type !== "layer") continue;
+    let media: MediaRef = n.media;
+    if (n.mediaKind === "video") {
+      try {
+        media = posterOf(n) ?? n.media;
+      } catch {
+        // No readable item: the page loads the video itself.
+      }
+    }
+    if (media.root === "remote") continue;
+    const key = `${media.root}:${media.path}`;
+    if (files.has(key)) continue;
+    files.add(key);
+    try {
+      const root = media.root === "library" ? dataHome() : workspaceMediaPath(run.storeScope);
+      total += resolveMediaPath(root, media.path).size;
+    } catch {
+      // A missing or refused file loads nothing.
+    }
+  }
+  return total;
+}
+
+/** Why a site frame cannot be drawn by the frame export page, or null when its layers can be (make-export.ts rule). */
+function siteSkip(snap: FrameSnapshot): string | null {
+  if (snap.frame.makeType !== "site") return null;
+  if (isSitePageView(snap.frame)) return `a site page view: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`;
+  // A built site shows its live pages, which this renderer does not draw; its source layers are not the site (Sol verify W-new).
+  if (snap.frame.makeId) return `a built site: ${SITE_PREVIEW} read_site gives text, not a picture, ${SITE_READ}`;
+  if (snap.children.length) return null;
+  return "an empty site frame: nothing is built or placed in it yet";
+}
+
+/** Render frames of the run's canvas (never a canvas named by the caller) to JPEGs, inside the view caps. */
+export async function viewFrames(
+  run: LiveRun,
+  frameIds: readonly string[],
+  origin: string,
+  deps: FrameViewDeps = {},
+  signal?: AbortSignal,
+): Promise<FrameViewResult> {
+  if (process.env.STASH_AUTH_MODE === "google") throw new RequestScopeError(403);
+  if (!run.tools?.has("view_frame")) throw new AgentHttpError(403, "this run has no view_frame tool");
+  const canvasId = run.scope.startsWith("canvas:") ? run.scope.slice("canvas:".length) : null;
+  if (!canvasId) throw new AgentHttpError(403, "view_frame works only in a canvas chat");
+  countView(run);
+  const deadline = AbortSignal.timeout(VIEW_FRAME_CALL_MS);
+  const stop = AbortSignal.any([deadline, ...(signal ? [signal] : []), ...(run.ended ? [run.ended.signal] : [])]);
+  const ended = () => {
+    if (signal?.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");
+  };
+  const out: FrameViewResult = { images: [], skipped: [] };
+  let bytes = 0;
+  for (const frameId of [...new Set(frameIds)].slice(0, VIEW_MAX_FRAMES)) {
+    ended();
+    const skip = (reason: string) => out.skipped.push({ frameId, reason });
+    if (deadline.aborted) {
+      skip(`this call ran out of time before this frame, so ${NOT_SEEN}; view it in another call`);
+      continue;
+    }
+    let snap: FrameSnapshot | null;
+    try {
+      snap = await (deps.read ?? readFrame)(canvasId, frameId);
+    } catch {
+      ended();
+      skip(`the canvas could not be read for this frame, so ${NOT_SEEN}`);
+      continue;
+    }
+    ended();
+    if (!snap) {
+      skip("frame not found on this canvas");
+      continue;
+    }
+    const site = siteSkip(snap);
+    if (site) {
+      skip(site);
+      continue;
+    }
+    if (snap.children.length > VIEW_FRAME_MAX_CHILDREN) {
+      skip(`it has ${snap.children.length} layers, more than ${VIEW_FRAME_MAX_CHILDREN} this view renders, so ${NOT_SEEN}`);
+      continue;
+    }
+    if ((deps.mediaBytes ?? frameMediaBytes)(run, snap) > VIEW_FRAME_MAX_MEDIA_BYTES) {
+      skip(`its media files are larger than this view loads (${VIEW_FRAME_MAX_MEDIA_BYTES / 1024 / 1024} MB), so ${NOT_SEEN}`);
+      continue;
+    }
+    const width = Math.round(snap.frame.width);
+    const height = Math.round(snap.frame.height);
+    const scale = Math.min(1, VIEW_MAX_SIDE / Math.max(width, height));
+    let jpeg: Uint8Array;
+    try {
+      const token = holdSnapshot(canvasId, frameId, snap);
+      const result = await withHeld(token, () =>
+        (deps.render ?? renderPage)(
+          { url: framePageUrl(origin, canvasId, frameId, undefined, token), width, height, format: "jpg", scale, quality: 70, javaScript: false },
+          { signal: stop, limits: VIEW_FRAME_LIMITS },
+        ),
+      );
+      jpeg = new Uint8Array(result.bytes);
+    } catch (e) {
+      ended();
+      if (e instanceof ExportUnavailableError) throw new AgentHttpError(503, "no headless browser on this machine to render frames");
+      if (e instanceof ExportBusyError || e instanceof SnapshotLimitError) skip(`the renderer is busy, so ${NOT_SEEN}; try again in a moment`);
+      else if (deadline.aborted) skip(`the render ran out of time, so ${NOT_SEEN}`);
+      else if (e instanceof ExportLimitError) skip(`it could not be rendered (${e.message.slice(0, 120)}), so ${NOT_SEEN}`);
+      else skip(`it could not be rendered, so ${NOT_SEEN}`);
+      continue;
+    }
+    ended();
+    const info = inspectImage(jpeg);
+    if (!info || info.mime !== "image/jpeg" || Math.max(info.width, info.height) > VIEW_MAX_SIDE + 1) {
+      skip(`the render came back empty or invalid, so ${NOT_SEEN}`);
+      continue;
+    }
+    if (bytes + jpeg.byteLength > VIEW_MAX_BYTES) {
+      skip(`the byte cap for one call is reached, so ${NOT_SEEN}; view it in another call`);
+      continue;
+    }
+    bytes += jpeg.byteLength;
+    out.images.push({ frameId, name: snap.frame.name, width: info.width, height: info.height, mimeType: "image/jpeg", data: Buffer.from(jpeg).toString("base64") });
   }
   return out;
 }

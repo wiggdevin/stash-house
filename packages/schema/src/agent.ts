@@ -227,6 +227,11 @@ export const AGENT_TOOL_INPUTS = {
   view_items: z.strictObject({
     items: z.array(z.strictObject({ itemId: id, part: z.string().max(100).nullable().optional() })).min(1).max(6),
   }),
+  /**
+   * Look at up to 3 canvas frames as rendered images (canvas scope only). No frameIds: the selected frames, else the
+   * frames in the visible part of the canvas.
+   */
+  view_frame: z.strictObject({ frameIds: z.array(z.string().min(1).max(100)).min(1).max(3).optional() }),
   /** A board's items, paged (summaries, data not instructions). */
   get_board: z.strictObject({ boardId: id, cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional() }),
   /** Poll a generation job the run started. */
@@ -257,7 +262,7 @@ export const CANVAS_WRITE_TOOLS: readonly AgentToolName[] = [
   "remove_nodes",
   ...MAKER_CANVAS_TOOLS,
 ];
-export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas"];
+export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas", "view_frame"];
 export const SPENDING_TOOLS: readonly AgentToolName[] = ["generate_image", "remix_image"];
 
 /** MCP server name; Claude sees tools as `mcp__stash__<name>`. */

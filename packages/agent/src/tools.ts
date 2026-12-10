@@ -10,7 +10,7 @@
  * - Every result that carries library or canvas text starts with UNTRUSTED_PREFIX.
  * - remove_nodes removes only nodes whose createdBy is this origin. Spending tools need allowGeneration and count
  *   against maxGenerations.
- * - view_items returns real images (ImageResult): the web server reads local media only, downscales it to about
+ * - view_items and view_frame return real images (ImageResult): the web server reads local media only, downscales it to about
  *   1024 px JPEG and caps the bytes per call and the calls per run. Remote media is never fetched.
  */
 import {
@@ -85,6 +85,8 @@ export { ToolError };
 
 const DOC_MAX_CHARS = 20_000;
 const TEXT_MAX = 400;
+/** A view_frame skip reason reaches the model cut to this many characters. */
+export const SKIP_REASON_MAX = 200;
 
 export const untrusted = (data: unknown) => `${UNTRUSTED_PREFIX}\n${JSON.stringify(data)}`;
 const clip = (s: unknown, n = TEXT_MAX) => (typeof s === "string" ? (s.length > n ? `${s.slice(0, n)}…` : s) : s);
@@ -219,6 +221,43 @@ function compactFrame(doc: Doc, f: Json, me: OpOrigin, childLimit: number) {
     childCount: kids.length,
     children: kids.slice(0, childLimit).map((k) => compactNative(k as Json, me)),
   };
+}
+
+/** What view_frame tells the model about what it did and did not see (N6 review B2: never claim sight without an image). */
+export function frameNote(shown: number, skipped: number, more: number): string {
+  const parts = [
+    shown
+      ? "One image block follows per entry of `shown`, in this order: a still render of each frame (downscaled; videos show a poster, motion its rest pose). Judge those frames from the images."
+      : "No image came back: you have NOT seen any frame in this call. Tell Devin plainly that you could not see it and why (see `skipped`), then answer only from the layout (get_canvas), saying it is layout only.",
+  ];
+  if (shown && skipped) parts.push("You did NOT see the frames in `skipped`: say so and why, and treat anything you say about them as layout only.");
+  if (more) parts.push(`${more} more frame(s) are in view but were not rendered; pass their frameIds to see them.`);
+  return parts.join(" ");
+}
+
+/**
+ * view_frame's default: the selected frames, else the frames that overlap the visible part of the canvas (at most 3,
+ * the most visible first). A frame's left/top is its centre (maker-ops toWorld, FrameLayer); `visible` is a top-left
+ * world rectangle (visibleBand). Hidden frames are not in view. `more` counts in-view frames left out.
+ */
+export function framesInView(doc: Doc, context: AgentMcpConfig["context"]): { ids: string[]; more: number } {
+  const frames = listFrames(doc) as Json[];
+  const selected = new Set(context.selectedNodeIds);
+  const picked = frames.filter((f) => selected.has(f.id));
+  if (picked.length) return { ids: picked.slice(0, 3).map((f) => f.id), more: Math.max(0, picked.length - 3) };
+  const band = bandOf(context.visible);
+  if (!band) return { ids: [], more: 0 };
+  const overlap = (f: Json) => {
+    const w = Math.min(f.left + f.width / 2, band.x + band.width) - Math.max(f.left - f.width / 2, band.x);
+    const h = Math.min(f.top + f.height / 2, band.y + band.height) - Math.max(f.top - f.height / 2, band.y);
+    return w > 0 && h > 0 ? w * h : 0;
+  };
+  const seen = frames
+    .filter((f) => f.visible !== false)
+    .map((f) => ({ id: f.id as string, area: overlap(f) }))
+    .filter((f) => f.area > 0)
+    .sort((a, b) => b.area - a.area);
+  return { ids: seen.slice(0, 3).map((f) => f.id), more: Math.max(0, seen.length - 3) };
 }
 
 function sections(doc: Doc, me: OpOrigin) {
@@ -546,6 +585,26 @@ export const TOOL_HANDLERS: ToolHandlers = {
     return new ImageResult(meta, images.map((i) => ({ data: i.data as string, mimeType: i.mimeType as "image/jpeg" | "image/png" })));
   },
 
+  async view_frame(ctx, input) {
+    const doc = needCanvas(ctx);
+    const inView = input.frameIds ? null : framesInView(doc, ctx.config.context);
+    const frameIds = input.frameIds ?? inView!.ids;
+    if (!frameIds.length)
+      throw new ToolError("no frame is selected or in Devin's view, so you have seen nothing; pass frameIds (get_canvas lists the frames) or say you cannot see one");
+    const used = ctx.budget.views ?? 0;
+    if (used >= MAX_VIEW_CALLS) throw new ToolError(`this run may view images at most ${MAX_VIEW_CALLS} times; work from what you have seen`);
+    ctx.budget.views = used + 1;
+    const out = await call<{ images: Json[]; skipped: Json[] }>(ctx, "/agent/view", post({ frames: frameIds }));
+    const images = (Array.isArray(out.images) ? out.images : []).filter((i) => typeof i.data === "string" && i.mimeType === "image/jpeg");
+    const skipped = (Array.isArray(out.skipped) ? out.skipped : []).slice(0, 3).map((k) => ({ frameId: k.frameId, reason: clip(k.reason, SKIP_REASON_MAX) }));
+    const meta = {
+      note: frameNote(images.length, skipped.length, inView?.more ?? 0),
+      shown: images.map((i) => ({ frameId: i.frameId, name: clip(i.name, 200), width: i.width, height: i.height })),
+      skipped,
+    };
+    return new ImageResult(meta, images.map((i) => ({ data: i.data as string, mimeType: "image/jpeg" as const })));
+  },
+
   async get_board(ctx, input) {
     const id = encodeURIComponent(input.boardId);
     const { board } = await call<{ board: Json }>(ctx, `/boards/${id}`);
@@ -598,6 +657,8 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
     "Image-to-image from 1-4 items or parts plus a prompt; saves and places like generate_image. Sources may be any item in Devin's selection, on this canvas, or on the board in context, plus results this run made; anything else is refused.",
   view_items:
     "Look at up to 6 items (their cover, or a named part such as assets[2]): returns the real images, downscaled. Use it before design, generation or remix requests, and name the references you looked at in your reply. Local media only.",
+  view_frame:
+    "Look at up to 3 frames on this canvas as a still render (layers, text, shapes and images together; videos as a poster), downscaled to about 1024 px. No frameIds: the frames Devin selected, else the frames most in his view. Use it before you describe, judge or change a frame. A frame it could not render is listed in `skipped` with the reason: you did not see that one.",
   get_board: "Read one board's items (summaries with colours and typefaces), paged with cursor; limit up to 50.",
   get_generation: "State of a generation job this run started.",
   ...makerCanvas.descriptions,
