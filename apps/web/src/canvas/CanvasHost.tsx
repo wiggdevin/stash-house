@@ -72,6 +72,21 @@ import { installLivePanelQa } from "@/genui/canvas/qa";
 import { clearFileIn, fileIn, onScreen } from "@/agent-ui/dock/fileIn";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { CanvasTray, STASH_ITEM_MIME } from "./CanvasTray";
+import {
+  currentRequestScope,
+  droppedFiles,
+  dropNotice,
+  hasFiles,
+  ingestFiles,
+  installFileDropGuard,
+  placeDropped,
+  recheckCreated,
+  splitDroppedFiles,
+  type CreatedBatch,
+  type DropFailure,
+  type DropTarget,
+} from "./file-drop";
+import type { RequestScope } from "@/app/(library)/(browse)/new/_lib/client";
 import { rememberCanvas } from "./recent";
 import { contentRect, cullNodes, revealViewport } from "./cull";
 import type { CanvasHostProps } from "./index";
@@ -250,6 +265,24 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   /** Node ids the agent asked to highlight; cleared by the next press anywhere in the host (canvas, toolbar, tray). */
   const [highlighted, setHighlighted] = useState<string[]>([]);
   const queryClient = useQueryClient();
+  /** Files dropped from the desktop not yet placed, per drop: uploading, or created and waiting to place (N1a). Local state only. */
+  const [uploading, setUploading] = useState<{ id: number; files: number; waiting: boolean }[]>([]);
+  const dropSeq = useRef(0);
+  /** File drops whose items are created and read back, waiting to be placed (held while a gesture or an undo runs; N1a). */
+  const held = useRef<FileDropJob[]>([]);
+  /** The read-backs in flight: stopped when the doc goes. */
+  const dropReads = useRef(new Set<AbortController>());
+  /** Counts each start and end of a move, resize, group resize, pinch or membership undo/redo: a drop read before a change is read again. */
+  const ownerGen = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    const off = installFileDropGuard(window);
+    return () => {
+      mounted.current = false;
+      off();
+    };
+  }, []);
   const undo = useMemo(() => (doc ? createUndoManager(doc, LOCAL) : null), [doc]);
   useEffect(() => () => undo?.destroy(), [undo]);
   useEffect(() => (undo ? trackMembership(undo) : undefined), [undo]);
@@ -281,6 +314,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const ids = undoStepItemIds(doc, undo, dir);
       if (!ids.length) return take({});
       undoBusy.current = true;
+      ownerGen.current++;
       fetchItems(ids)
         .then(
           (items) =>
@@ -295,6 +329,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         )
         .finally(() => {
           undoBusy.current = false;
+          ownerGen.current++;
+          // File drops that came while this undo read its items are placed now (N1a fix B3).
+          drainDropsRef.current();
         });
     },
     [doc, undo, fetchItems, queryClient],
@@ -317,6 +354,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (host?.hasPointerCapture?.(id)) host.releasePointerCapture(id);
       touches.current.clear();
       trayStop.current?.();
+      // File drops begun on the old doc are dropped; their items stay in the library (N1a). Their reads stop now.
+      for (const ctl of dropReads.current) ctl.abort();
+      dropReads.current.clear();
+      held.current = [];
+      setUploading([]);
       setDragOut([]);
       setPanning(false);
       setMarquee(null);
@@ -823,6 +865,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         endGesture();
         const [[a, a0], [b, b0]] = [...touches.current] as [[number, Pt], [number, Pt]];
         drag.current = { kind: "pinch", a, b, a0, b0, vp: vpRef.current };
+        ownerGen.current++;
         setPanning(false);
         setMarquee(null);
         hostRef.current?.setPointerCapture?.(e.pointerId);
@@ -894,6 +937,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (editingId && editingId !== id) setEditingId(null);
       const frames = !!doc && !!membershipNodes(doc, movable);
       const g = doc ? beginMoveGesture(doc, undo, LOCAL, [doc.getMap("artboards"), doc.getMap("sections")]) : { end: beginGesture(undo), takeBack: () => {} };
+      ownerGen.current++;
       drag.current = { kind: "move", pointerId: e.pointerId, x: e.clientX, y: e.clientY, ids: movable, clicked, moved: false, snap, frames, end: g.end, takeBack: g.takeBack, x0: e.clientX, y0: e.clientY, z0: vpRef.current.zoom, raw0: { x: 0, y: 0 }, alt: e.altKey, on: false, applied: { x: 0, y: 0 } };
       watchPeers(drag.current);
       hostRef.current?.setPointerCapture?.(e.pointerId);
@@ -959,6 +1003,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const n = byId.get(id) ?? maker.byId.get(id) ?? panelById.get(id);
       if (!n || n.locked) return;
       const g = resizeGesture();
+      ownerGen.current++;
       drag.current = { kind: "resize", pointerId: e.pointerId, x: e.clientX, y: e.clientY, id, handle, box: boxOf(n), end: g.end, takeBack: g.takeBack };
       watchPeers(drag.current);
       hostRef.current?.setPointerCapture?.(e.pointerId);
@@ -969,6 +1014,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     e.stopPropagation();
     if (!group) return;
     const g = resizeGesture();
+    ownerGen.current++;
     drag.current = { kind: "group", pointerId: e.pointerId, x: e.clientX, y: e.clientY, handle, bounds: group.bounds, boxes: group.members, allMedia: group.allMedia, end: g.end, takeBack: g.takeBack };
     hostRef.current?.setPointerCapture?.(e.pointerId);
   };
@@ -1138,6 +1184,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       }
     }
     if (d && "end" in d) d.end();
+    if (ownsCapture(d)) ownerGen.current++;
+    // File drops held for this gesture: after it, and after a pinch that takes over in the same event.
+    if (held.current.length) queueMicrotask(() => drainDropsRef.current());
     setDragOut((cur) => (cur.length ? [] : cur));
     setPanning(false);
     setMarquee(null);
@@ -1405,10 +1454,95 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     [dropAt, frameUnder],
   );
 
+  // ---------- files dropped from the desktop (N1a) ----------
+  /** A drop's placement is held while a move, resize, group resize or pinch owns the undo capture, or an undo reads its items. */
+  const dropBlocked = () => undoBusy.current || ownsCapture(drag.current);
+  /** Still the canvas, doc and workspace the drop was made on: otherwise nothing is placed (the items stay in the library). */
+  const dropAlive = (job: FileDropJob) => mounted.current && docRef.current === job.doc && !job.doc.isDestroyed && currentRequestScope().workspaceId === job.scope.workspaceId;
+  const dropDone = (id: number) => setUploading((u) => u.filter((x) => x.id !== id));
+  /**
+   * Read one drop's items again (one deleted since its create is named, not placed; B1), outside the write drain so a
+   * slow read holds back only its own drop. Then it waits in the drain for its write.
+   */
+  const readDrop = async (job: FileDropJob) => {
+    if (!dropAlive(job)) return dropDone(job.id);
+    const ctl = new AbortController();
+    dropReads.current.add(ctl);
+    const gen = ownerGen.current;
+    const fresh = await recheckCreated(job.batch, (id, signal) => fetchItem(id, signal, job.scope), { signal: ctl.signal });
+    dropReads.current.delete(ctl);
+    if (ctl.signal.aborted || !dropAlive(job)) return dropDone(job.id);
+    held.current.push({ ...job, batch: fresh, failed: [...job.failed, ...fresh.failed], readGen: gen });
+    held.current.sort((a, b) => a.id - b.id);
+    drainDropsRef.current();
+  };
+  /** Write one read drop in one undo step. */
+  const writeDrop = (job: FileDropJob) => {
+    dropDone(job.id);
+    if (!job.batch.created.length) return setError(dropNotice(job.refused, job.failed));
+    const end = beginGesture(undo);
+    try {
+      const r = placeDropped(job.doc, job.batch.created, job.target);
+      if (r.ids.length) setSelected(r.ids);
+      setError(dropNotice(job.refused, job.failed, r.skipped));
+    } catch (err) {
+      setError(`Drop: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      end();
+    }
+  };
+  /**
+   * The one drain for every hold (gesture, undo): each read drop is written once, unless a gesture or an undo began or
+   * ended since its read started; then it is read again first (at most three times, then written with the last read:
+   * the refusal recovery is the backstop).
+   */
+  const drainDropsRef = useRef(() => {});
+  drainDropsRef.current = () => {
+    while (held.current.length && !dropBlocked()) {
+      const job = held.current.shift()!;
+      if (!dropAlive(job)) dropDone(job.id);
+      else if (job.readGen !== ownerGen.current && job.rereads < 3) void readDrop({ ...job, rereads: job.rereads + 1 });
+      else writeDrop(job);
+    }
+  };
+  const onFileDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const d = docRef.current;
+    const host = hostRef.current;
+    if (!d || d.isDestroyed || !host) return;
+    // Read everything now: the DataTransfer is empty after this event, and the view may move before the uploads end.
+    const files = droppedFiles(e.dataTransfer);
+    if (!files.length) return;
+    if ((e.target as Element | null)?.closest?.('[data-testid="canvas-tray"], [data-testid="canvas-toolbar"], [data-hotkey-boundary]')) {
+      return setError("Drop: drop files on the canvas, not on a panel");
+    }
+    const r = host.getBoundingClientRect();
+    const hit = frameUnder(e.clientX, e.clientY);
+    const target: DropTarget = {
+      at: hit && "frame" in hit ? hit.at : hit && "beside" in hit ? hit.beside : screenToWorld(vpRef.current, { x: e.clientX - r.left, y: e.clientY - r.top }),
+      frameId: hit && "frame" in hit ? hit.frame.id : null,
+    };
+    const { ok, refused } = splitDroppedFiles(files);
+    if (!ok.length) return setError(dropNotice(refused, []));
+    const id = ++dropSeq.current;
+    // Every request of this drop goes to the workspace it was dropped in (B2).
+    const scope = currentRequestScope();
+    setUploading((u) => [...u, { id, files: ok.length, waiting: false }]);
+    void ingestFiles(ok, undefined, scope).then(({ created, names, failed }) => {
+      // Another address by now: nothing more, not even a refresh (it would read the new address; B2).
+      if (!mounted.current || currentRequestScope().workspaceId !== scope.workspaceId) return dropDone(id);
+      // The open tray and the library lists show the new items (W1): once per drop.
+      if (created.length) for (const queryKey of [["canvas-tray"], ["items"], ["facets"]]) void queryClient.invalidateQueries({ queryKey });
+      if (docRef.current !== d || d.isDestroyed) return dropDone(id);
+      setUploading((u) => u.map((x) => (x.id === id ? { ...x, waiting: true } : x)));
+      void readDrop({ id, doc: d, batch: { created, names }, failed, refused, target, scope, readGen: ownerGen.current, rereads: 0 });
+    });
+  };
+
   // ---------- native drop (items dragged in from outside the canvas) ----------
   const onDrop = (e: React.DragEvent) => {
     const raw = e.dataTransfer.getData(STASH_ITEM_MIME);
-    if (!raw) return;
+    if (!raw) return hasFiles(e.dataTransfer) ? onFileDrop(e) : undefined;
     e.preventDefault();
     const r = hostRef.current!.getBoundingClientRect();
     run("Place", () => {
@@ -1520,7 +1654,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       onLostPointerCapture={onPointerEnd}
       onKeyDown={onKeyDown}
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes(STASH_ITEM_MIME)) e.preventDefault();
+        if (e.dataTransfer.types.includes(STASH_ITEM_MIME) || hasFiles(e.dataTransfer)) e.preventDefault();
       }}
       onDrop={onDrop}
       style={{
@@ -1885,6 +2019,18 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             {REFUSED_STOPPED_MESSAGE}
           </span>
         ) : null}
+        {uploading.length ? (
+          <span data-testid="canvas-file-uploading" role="status" className="rounded-full bg-gray-900 px-3 py-1 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800">
+            {[
+              [false, "Uploading"],
+              [true, "Waiting to place"],
+            ]
+              .map(([waiting, label]) => [label, uploading.filter((u) => u.waiting === waiting).reduce((n, u) => n + u.files, 0)] as const)
+              .filter(([, n]) => n > 0)
+              .map(([label, n]) => `${label} ${n} file(s)…`)
+              .join(" ")}
+          </span>
+        ) : null}
         {error ? (
           <span data-testid="canvas-error" role="alert" className="max-w-80 rounded-grid bg-gray-900 px-3 py-2 text-xs text-[rgb(var(--destructive))]">
             {error}
@@ -1893,6 +2039,25 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       </motion.div>
     </div>
   );
+}
+
+/** One file drop whose items are created, waiting to be placed (N1a). */
+interface FileDropJob {
+  id: number;
+  doc: Y.Doc;
+  batch: CreatedBatch;
+  failed: DropFailure[];
+  refused: string[];
+  target: DropTarget;
+  scope: RequestScope;
+  /** `ownerGen` when its last read started, and how many reads came after the first. */
+  readGen: number;
+  rereads: number;
+}
+
+/** A gesture that owns the undo capture: a drop waits for it. */
+function ownsCapture(d: { kind: string } | null): boolean {
+  return !!d && (d.kind === "move" || d.kind === "resize" || d.kind === "group" || d.kind === "pinch");
 }
 
 function cachedSummary(qc: ReturnType<typeof useQueryClient>, itemId: string): ItemSummary | undefined {

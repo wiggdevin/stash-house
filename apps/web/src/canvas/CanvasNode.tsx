@@ -27,8 +27,9 @@ import { summaryFromItem } from "./summary";
 export const itemQueryKey = (itemId: string) => ["canvas-item", itemId] as const;
 
 /** GET /api/items/:id, parsed. null when the item is gone (the node keeps drawing from its cache). */
-export async function fetchItem(itemId: string, signal?: AbortSignal): Promise<StashItem | null> {
-  const res = await fetch(appPath(`/api/items/${encodeURIComponent(itemId)}`), signal ? { signal } : undefined);
+/** `scope` fixes the workspace (`""`: unscoped) instead of reading it from the address at request time. */
+export async function fetchItem(itemId: string, signal?: AbortSignal, scope?: { workspaceId: string }): Promise<StashItem | null> {
+  const res = await fetch(appPath(`/api/items/${encodeURIComponent(itemId)}`, scope), signal ? { signal } : undefined);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`GET /api/items/${itemId} failed: ${res.status}`);
   const parsed = ItemResponseSchema.safeParse(await res.json());

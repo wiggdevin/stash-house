@@ -98,10 +98,16 @@ async function errorOf(res: Response): Promise<string> {
   return body?.error ?? `${res.status} ${res.statusText}`;
 }
 
-async function upload(file: File): Promise<MediaRef> {
+/**
+ * The workspace a request goes to. Left out (as /new does), the address at the time of each request decides. Given,
+ * it is fixed for the whole job: `""` is the unscoped (personal) API, whatever the address says by then.
+ */
+export type RequestScope = { readonly workspaceId: string };
+
+async function upload(file: File, scope?: RequestScope): Promise<MediaRef> {
   const form = new FormData();
   form.set("file", file);
-  const res = await fetch(appPath("/api/uploads"), { method: "POST", body: form });
+  const res = await fetch(appPath("/api/uploads", scope), { method: "POST", body: form });
   if (!res.ok) throw new Error(`Upload failed: ${await errorOf(res)}`);
   return UploadResponseSchema.parse(await res.json()).media;
 }
@@ -111,15 +117,20 @@ async function upload(file: File): Promise<MediaRef> {
  * A draft abandoned after its uploads leaves those files in the store (no server-side sweep yet).
  */
 const uploaded = new WeakMap<File, MediaRef>();
+/** The same, for an explicit scope: an upload is reused only in the workspace it went to. */
+const uploadedIn = new WeakMap<File, Map<string, MediaRef>>();
 
 /** Upload the files the item references (each once per page), then create the item (and its save) in one request. */
-export async function saveDraft(kind: CreatableKind, draft: Draft, boardId: string | null): Promise<StashItem> {
+export async function saveDraft(kind: CreatableKind, draft: Draft, boardId: string | null, scope?: RequestScope): Promise<StashItem> {
   const refs = new Map<File, MediaRef>();
   for (const f of uploadsOf(kind, draft)) {
-    let ref = uploaded.get(f);
+    const inScope = scope === undefined ? null : (uploadedIn.get(f) ?? uploadedIn.set(f, new Map()).get(f)!);
+    const key = scope?.workspaceId ?? "";
+    let ref = inScope ? inScope.get(key) : uploaded.get(f);
     if (!ref) {
-      ref = await upload(f);
-      uploaded.set(f, ref);
+      ref = await upload(f, scope);
+      if (inScope) inScope.set(key, ref);
+      else uploaded.set(f, ref);
     }
     refs.set(f, ref);
   }
@@ -129,7 +140,7 @@ export async function saveDraft(kind: CreatableKind, draft: Draft, boardId: stri
     if (!ref) throw new Error("file was not uploaded");
     return ref;
   };
-  const res = await fetch(appPath("/api/items"), {
+  const res = await fetch(appPath("/api/items", scope), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(toCreateInput(kind, draft, resolve, boardId)),
