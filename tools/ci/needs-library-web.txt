@@ -22,3 +22,4 @@ test/maker/library/make-types-routes.test.ts
 test/maker/library/makes-routes.test.ts
 test/maker/library/snapshot-provenance-r1.test.ts
 test/maker/picks-allowed.test.ts
+test/canvas/file-drop-sync-n1a.test.ts
