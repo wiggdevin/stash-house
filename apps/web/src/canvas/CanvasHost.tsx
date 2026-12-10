@@ -21,6 +21,7 @@ import {
   setBounds,
   setLocked,
   lockedPartOf,
+  get as getEntity,
   setItemParts,
   markMembershipStep,
   membershipUndoProblem,
@@ -92,7 +93,7 @@ import { rememberCanvas } from "./recent";
 import { contentRect, cullNodes, revealViewport } from "./cull";
 import type { CanvasHostProps } from "./index";
 import { cacheFromSummary, summaryFromItem } from "./summary";
-import { dropOnTarget } from "@/maker/site/item-drop";
+import { dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-drop";
 import { frameDropTarget } from "@/maker/site/page-view";
 import { REFUSED_MESSAGE, REFUSED_PENDING_MESSAGE, REFUSED_STOPPED_MESSAGE, useCanvasDoc, useItemNodes } from "./useCanvasDoc";
 import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, toolbarTransition } from "./layout";
@@ -168,7 +169,7 @@ type Drag =
   // (review BLOCK 2). `applied`: the offset written so far, so each move writes only the difference to its snapped
   // place and a peer's move meanwhile still adds (N5). `alt`, `on`: the last Alt state and whether that move snapped.
   // `peer`: a peer edited the canvas during this gesture; it snaps no more (verify BLOCK 1; watchPeers).
-  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean }
+  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean; hold?: string[] }
   // A press on a locked node: it selects, and the drag moves nothing; the first move says why (review B5). A plain
   // click on it inside a multi-selection still narrows the selection to it (`clicked`, as for a move; WARN 1).
   | { kind: "locked"; pointerId: number; x: number; y: number; name: string; told: boolean; clicked: string | null; moved: boolean }
@@ -217,6 +218,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const trayStop = useRef<(() => void) | null>(null);
   useEffect(() => () => trayStop.current?.(), []);
   const [selected, setSelected] = useState<string[]>([]);
+  /**
+   * N11: while a card is dragged from a selected site frame, the Inspector and the make panel keep showing that frame
+   * (its plan stays open for a release over a section row). Only those two read it; every key and tool uses `sel`.
+   */
+  const [hold, setHold] = useState<string[] | null>(null);
   const [tray, setTray] = useState(trayOpen);
   const [trayWidth, setTrayWidth] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -350,6 +356,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const d = drag.current;
       drag.current = null;
       if (d && "end" in d) d.end();
+      setHold(null);
       const host = hostRef.current;
       for (const id of d ? (d.kind === "pinch" ? [d.a, d.b] : [d.pointerId]) : [])
         if (host?.hasPointerCapture?.(id)) host.releasePointerCapture(id);
@@ -375,6 +382,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const visible = useMemo(() => cullNodes(nodes, vp, size), [nodes, vp, size]);
   const visiblePanels = useMemo(() => cullNodes(panels, vp, size), [panels, vp, size]);
   const sel = useMemo(() => selected.filter((id) => byId.has(id) || maker.byId.has(id) || panelById.has(id)), [selected, byId, maker, panelById]);
+  const panelSel = useMemo(() => (hold ? hold.filter((id) => maker.byId.has(id)) : sel), [hold, sel, maker]);
   const selSet = useMemo(() => new Set(sel), [sel]);
   const one = sel.length === 1 ? byId.get(sel[0]!) : undefined;
   /** Unlocked ids to move; a layer whose frame also moves is left out (the frame carries it). */
@@ -388,17 +396,20 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     [byId, maker, panelById],
   );
   /** The frame the selection is in (a selected frame, or the parent of selected frame layers): inserts go here. */
-  const activeFrame = useMemo(() => {
-    for (const id of sel) {
+  const frameOf = useCallback((ids: string[]) => {
+    for (const id of ids) {
       const m = maker.byId.get(id);
       if (m?.type === "frame") return m;
       const f = m ? maker.byId.get(m.parentId ?? "") : undefined;
       if (f?.type === "frame") return f;
     }
     return null;
-  }, [sel, maker]);
-  const activeKids = activeFrame ? (maker.children.get(activeFrame.id) ?? []) : [];
-  const oneMaker = sel.length === 1 ? maker.byId.get(sel[0]!) : undefined;
+  }, [maker]);
+  const activeFrame = useMemo(() => frameOf(sel), [frameOf, sel]);
+  /** The frame the Inspector shows: the active one, or the held one during an N11 card drag. */
+  const panelFrame = useMemo(() => (hold ? frameOf(panelSel) : activeFrame), [hold, frameOf, panelSel, activeFrame]);
+  const panelKids = panelFrame ? (maker.children.get(panelFrame.id) ?? []) : [];
+  const oneMaker = panelSel.length === 1 ? maker.byId.get(panelSel[0]!) : undefined;
   /** Two or more unlocked items and frames selected: one group box with its own handles (audit #4). */
   const group = useMemo(() => {
     const members = sel
@@ -431,9 +442,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const onDockOpen = useCallback((o: boolean) => {
     if (o) setInspectWins(false);
   }, []);
-  const dockedLayout = layoutFor(activeFrame?.makeType ?? null, !!activeFrame && !narrow);
-  const inspectorYielded = !!activeFrame && inspectorYields(size, dockedLayout, { narrow, pinned: dockPinned, inspectWins });
-  const layout = inspectorYielded ? layoutFor(activeFrame?.makeType ?? null, false) : dockedLayout;
+  const dockedLayout = layoutFor(panelFrame?.makeType ?? null, !!panelFrame && !narrow);
+  const inspectorYielded = !!panelFrame && inspectorYields(size, dockedLayout, { narrow, pinned: dockPinned, inspectWins });
+  const layout = inspectorYielded ? layoutFor(panelFrame?.makeType ?? null, false) : dockedLayout;
   // The Inspect chip sits left of the pinned column from the first frame (the measured chat width arrives a frame later).
   const inspectorDock = inspectorYielded && dockPinned ? { ...layout, right: Math.max(layout.right, DOCK_GAP + PIN_WIDTH) } : layout;
   // The status pill moves left of the Inspect chip while the chip shows (they share the top-right corner).
@@ -449,7 +460,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const bandBottom = chromeM.chrome ? Math.round(size.height - chromeM.chrome.top + DOCK_GAP) : undefined;
   const newFrameMenuBottom = bandBottom !== undefined && size.height - bandBottom - 56 >= 240 ? bandBottom : undefined;
   /** Under 640px the open inspector is the one bottom sheet: the toolbar and prompt bar it would cover step aside. */
-  const sheetOpen = narrow && !!activeFrame && inspectorOpen;
+  const sheetOpen = narrow && !!panelFrame && inspectorOpen;
+  /** N11: the Inspector is open and shows a drop row (a collapsed or yielded one keeps its rows mounted but hidden). */
+  const dropRowsShown = useCallback(() => {
+    if (narrow ? !inspectorOpen : inspectorYielded) return false;
+    return [...(hostRef.current?.querySelectorAll(`[${ITEM_DROP_ATTR}]`) ?? [])].some((el) => !el.closest("[hidden]"));
+  }, [narrow, inspectorOpen, inspectorYielded]);
 
   const run = useCallback((what: string, fn: () => void) => {
     try {
@@ -956,6 +972,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // Controls inside a sheet keep their own pointer handling (no select, no drag, no background pan).
       if (target.closest("button, input, textarea, select, a, [contenteditable=true]") && target !== e.currentTarget) return;
       const next = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]) : sel.includes(id) ? sel : [id];
+      // N11: a plain press on an unselected card while one frame shows its drop rows (the site plan) holds that frame
+      // in the Inspector until the gesture ends, so a release can land on a section. The selection itself moves as ever.
+      const card = byId.get(id);
+      const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey;
+      const keep = plain && !sel.includes(id) && !!card && !card.locked && sel.length === 1 && maker.byId.get(sel[0]!)?.type === "frame" && dropRowsShown() ? sel : undefined;
       setSelected(next);
       // A finger on a pinned panel body that scrolls scrolls it (touch-pan-y); it selects the panel but does not drag it.
       const scroller = e.pointerType === "touch" ? target.closest<HTMLElement>("[data-panel-scroll]") : null;
@@ -979,11 +1000,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const frames = !!doc && !!membershipNodes(doc, movable);
       const g = doc ? beginMoveGesture(doc, undo, LOCAL, [doc.getMap("artboards"), doc.getMap("sections")]) : { end: beginGesture(undo), takeBack: () => {} };
       ownerGen.current++;
-      drag.current = { kind: "move", pointerId: e.pointerId, x: e.clientX, y: e.clientY, ids: movable, clicked, moved: false, snap, frames, end: g.end, takeBack: g.takeBack, x0: e.clientX, y0: e.clientY, z0: vpRef.current.zoom, raw0: { x: 0, y: 0 }, alt: e.altKey, on: false, applied: { x: 0, y: 0 } };
+      drag.current = { kind: "move", pointerId: e.pointerId, x: e.clientX, y: e.clientY, ids: movable, clicked, moved: false, snap, frames, end: g.end, takeBack: g.takeBack, x0: e.clientX, y0: e.clientY, z0: vpRef.current.zoom, raw0: { x: 0, y: 0 }, alt: e.altKey, on: false, applied: { x: 0, y: 0 }, hold: keep };
+      if (keep) setHold(keep);
       watchPeers(drag.current);
       hostRef.current?.setPointerCapture?.(e.pointerId);
     },
-    [byId, doc, editingId, maker, movableOf, panelById, sel, undo],
+    [byId, doc, dropRowsShown, editingId, maker, movableOf, panelById, sel, undo],
   );
   /**
    * A peer's edit to the canvas while a move or resize is held (verify BLOCK 1): the guides may no longer touch what
@@ -1225,6 +1247,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       }
     }
     if (d && "end" in d) d.end();
+    if (d?.kind === "move" && d.hold) setHold(null);
     if (ownsCapture(d)) ownerGen.current++;
     // File drops held for this gesture: after it, and after a pinch that takes over in the same event.
     if (held.current.length) queueMicrotask(() => drainDropsRef.current());
@@ -1404,6 +1427,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const releaseMove = (d: Extract<Drag, { kind: "move" }>, clientX: number, clientY: number) => {
     const t = releaseTarget(clientX, clientY);
     if (!doc || !t) return endGesture(false);
+    if (handOver(d, clientX, clientY)) return;
     if (!d.frames) return endGesture(true);
     const need = membershipItemIds(doc, d.ids, t.at, t.frameId);
     // Nothing to read: a move that keeps every node's kind, or one refused whatever its items say.
@@ -1419,6 +1443,47 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         endGesture(false);
       },
     );
+  };
+  /**
+   * N11: a move released over a maker drop target (a site plan section row) gives its cards' library items to it as a
+   * tray drop does (dropOnTarget, same event and limit), and the nodes go back whole: no move, no undo step, no frame
+   * membership change. Frames, layers, panels and generation placeholders are not given; with no card it is a move.
+   * Items not in the query cache are read first; when one is gone nothing is given and the reason shows.
+   */
+  const handOver = (d: Extract<Drag, { kind: "move" }>, clientX: number, clientY: number): boolean => {
+    const under = typeof document.elementFromPoint === "function" ? document.elementFromPoint(clientX, clientY) : null;
+    const target = under?.closest(`[${ITEM_DROP_ATTR}]`);
+    if (!target || !doc) return false;
+    // Read now, not at the press: a peer may have locked or removed a card meanwhile (it is then left out).
+    const ids = [...new Set(d.ids.flatMap((id) => {
+      const n = getEntity<ItemNode>(doc, "artboards", id);
+      return n?.type === "item" && !n.locked && !n.genJobId ? [n.itemId] : [];
+    }))].slice(0, TRAY_DRAG_MAX);
+    if (!ids.length) return false;
+    endGesture(false);
+    // The held frame is selected again (when it is still there), so its plan stays open for the next card.
+    const back = d.hold?.filter((id) => getEntity(doc, "artboards", id));
+    if (back?.length) setSelected(back);
+    const known = new Map(ids.map((id) => [id, cachedSummary(queryClient, id)]));
+    const give = (list: ItemSummary[]) => void dropOnTarget(target, list);
+    const need = ids.filter((id) => !known.get(id));
+    if (!need.length) {
+      give(ids.map((id) => known.get(id)!));
+      return true;
+    }
+    const current = () => docRef.current === doc && !doc.isDestroyed && target.isConnected;
+    fetchItems(need).then(
+      (items) => {
+        if (!current()) return;
+        const gone = need.filter((id) => !items.get(id));
+        if (gone.length) return setError(`Add to section: ${gone.length} item(s) are no longer in the library`);
+        give(ids.map((id) => known.get(id) ?? summaryFromItem(items.get(id)!)));
+      },
+      (err: unknown) => {
+        if (current()) setError(`Add to section: the library could not be read (${err instanceof Error ? err.message : String(err)})`);
+      },
+    );
+    return true;
   };
   /** Settle a released move's frame membership; false when it must go back whole (refused). */
   const settleMove = (d: Extract<Drag, { kind: "move" }>, t: { at: Pt; frameId: string | null }, itemOf: (itemId: string) => StashItem | null | undefined): boolean => {
@@ -1880,13 +1945,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         closeRequest={dockClose}
         trayWidth={tray ? trayWidth : 0}
       />
-      {doc && activeFrame ? (
+      {doc && panelFrame ? (
         <Inspector
           doc={doc}
-          frame={activeFrame}
-          kids={activeKids}
+          frame={panelFrame}
+          kids={panelKids}
           node={oneMaker && oneMaker.type !== "frame" ? oneMaker : null}
-          selectedIds={sel}
+          selectedIds={panelSel}
           fonts={fonts}
           narrow={narrow}
           open={inspectorOpen}
@@ -1894,7 +1959,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           dock={inspectorDock}
           onOpenChange={(o) => {
             setInspectorOpen(o);
-            if (o && narrow) fitFrame(activeFrame.id, true);
+            if (o && narrow) fitFrame(panelFrame.id, true);
             // Wide: the Inspect chip swaps the agent dock out (unpin and close) and keeps the Inspector docked.
             if (o && !narrow) {
               setInspectWins(true);
@@ -1908,7 +1973,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           onLock={toggleLock}
         />
       ) : null}
-      {doc ? <MakerPanelHost canvasId={canvasId} doc={doc} selectedNodeIds={sel} focusNodes={focusNodesStable} /> : null}
+      {doc ? <MakerPanelHost canvasId={canvasId} doc={doc} selectedNodeIds={panelSel} focusNodes={focusNodesStable} /> : null}
 
       {ghost ? (
         <div
