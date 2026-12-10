@@ -31,6 +31,7 @@ pnpm -r test        # needs stash-library-data (STASH_DATA_HOME)
 | `STASH_DB` | `data/stash.db` |
 | `STASH_CANVAS_DB` | `data/canvas.db` |
 | `STASH_SYNC_PORT` / `NEXT_PUBLIC_STASH_SYNC_URL` | `5341` / `ws://127.0.0.1:5341` |
+| `STASH_POSTHOG_HOST` / `STASH_POSTHOG_KEY` | Unset: usage telemetry off. Both set (read per request): PostHog events and session replay through the app's own `/ingest` route. Replay also needs session replay turned on in the PostHog project settings. Replay masks all text and inputs; events carry route templates only; nothing is sent on `/connect-extension` or `/connect-agents`. Turning it off takes effect on the next full page load: an open tab keeps its loaded SDK, and `/ingest` answers 404 to it |
 
 In `google` mode, set the canonical HTTPS `STASH_PUBLIC_ORIGIN`, `STASH_GOOGLE_CLIENT_ID`,
 `STASH_GOOGLE_CLIENT_SECRET` (environment only), and `STASH_OWNER_EMAIL`. The Google endpoints default to

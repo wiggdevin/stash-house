@@ -5,6 +5,8 @@ import "./globals.css";
 import { Providers } from "./providers";
 import { pageStoreScope } from "@/lib/auth/page-context";
 import { readAuthConfig, runtimeCanvasSyncPolicy } from "@/lib/auth/config";
+import { readTelemetryConfig } from "@/lib/telemetry/config";
+import { Telemetry } from "@/lib/telemetry/Telemetry";
 
 export const metadata: Metadata = {
   title: { default: "Stash House", template: "%s · Stash House" },
@@ -18,6 +20,11 @@ export default async function RootLayout({ children, modal }: { children: ReactN
   const cfg = readAuthConfig();
   const workspaceId = cfg.mode === "google" ? (await pageStoreScope()).workspaceId : null;
   const syncPolicy = runtimeCanvasSyncPolicy(cfg);
+  // Usage telemetry (N7): read per request, off unless both env values are set. In Google mode only a workspace
+  // page reports, through its scoped ingest path (the proxy refuses an unscoped POST).
+  const telemetry = readTelemetryConfig();
+  const ingest = cfg.mode !== "google" ? "/ingest" : workspaceId ? `/w/${workspaceId}/ingest` : null;
+  const privateOrigins = [syncPolicy?.remoteOrigin, syncPolicy?.remoteSyncHost && "https://" + syncPolicy.remoteSyncHost].filter((o): o is string => !!o);
   return (
     <html lang="en" className="theme-dark" data-stash-canvas-sync={syncPolicy === undefined ? undefined : JSON.stringify(syncPolicy)}>
       <body>
@@ -25,6 +32,7 @@ export default async function RootLayout({ children, modal }: { children: ReactN
           {children}
           {modal}
         </Providers>
+        {telemetry && ingest ? <Telemetry token={telemetry.key} apiHost={ingest} privateOrigins={privateOrigins} /> : null}
       </body>
     </html>
   );

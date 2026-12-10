@@ -94,6 +94,8 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/api/auth/memberships/remove": {POST: "auth"},
   "/api/canvases/[canvasId]/sync-grant": {POST: "shared"},
   "/api/canvases": {POST: "shared", GET: "shared"},
+  // First-party PostHog ingest (N7): whoever may open a page may send its usage events. 404 while telemetry is off.
+  "/ingest/[...path]": {GET: "shared", POST: "shared"},
 };
 export const pagePolicies: Record<string, RoutePolicy> = {
   "/": "shared",
