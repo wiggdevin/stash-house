@@ -3,7 +3,7 @@
  * section buttons send. The messages carry Devin's own words (section names, notes) and item ids only; item titles and
  * other library text reach the agent as data through its tools, never in the message.
  */
-import { AGENT_MESSAGE_MAX, PICKS_MAX, SITE_PLAN_REFS_MAX, SITE_SECTION_TYPES, SITE_SECTIONS_MAX, type AgentContext, type Pick, type SitePlan, type SitePlanSection, type SiteSectionType } from "@stash/schema";
+import { AGENT_MESSAGE_MAX, PICKS_MAX, SITE_DIRECTION_REFS_MAX, SITE_PLAN_REFS_MAX, SITE_SECTION_TYPES, SITE_SECTIONS_MAX, type AgentContext, type Pick, type SitePlan, type SitePlanSection, type SiteSectionType } from "@stash/schema";
 
 export const typeLabel = (t: SiteSectionType) => SITE_SECTION_TYPES.find((x) => x.id === t)?.label ?? t;
 
@@ -125,19 +125,44 @@ export const PLAN_SECTIONS_HEAD = "Sections, top to bottom:";
 export const PLAN_REBUILD_TAIL = ". Leave every other section exactly as it is.";
 const BUILD_CLOSING = "Then say in one or two sentences what you built and which references you used, and that the site was not checked.";
 const REBUILD_CLOSING = "Then say in one sentence what changed, and that it was not checked.";
-/** `scrollWords`: a scroll plan's section lines name their scroll act and the build call says mode "scroll". */
-export type PlanVersion = { readonly rules: readonly string[]; readonly scrollRules: readonly string[]; readonly scrollWords: boolean; readonly buildClosing: string; readonly rebuildClosing: string };
+/**
+ * `scrollWords`: a scroll plan's section lines name their scroll act and the build call says mode "scroll".
+ * `directionWords` (S4a-2): the build call line asks for a direction naming every referenced item (directionStep).
+ */
+export type PlanVersion = { readonly rules: readonly string[]; readonly scrollRules: readonly string[]; readonly scrollWords: boolean; readonly directionWords: boolean; readonly buildClosing: string; readonly rebuildClosing: string };
 const OLD_BUILD_CLOSING = "Then say in one or two sentences what you built and which references you used.";
 const OLD_REBUILD_CLOSING = "Then say in one sentence what changed.";
 export const PLAN_VERSIONS: readonly PlanVersion[] = [
   // 663f4d3 and 85f20b7: the first two rules; scroll plans (85f20b7) carry the scroll rules but no scroll words.
-  { rules: RULES.slice(0, 2), scrollRules: SCROLL_RULES, scrollWords: false, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
+  { rules: RULES.slice(0, 2), scrollRules: SCROLL_RULES, scrollWords: false, directionWords: false, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
   // 45ec485 to 88420e0 (before S4a-1)
-  { rules: RULES.slice(0, 2), scrollRules: SCROLL_RULES, scrollWords: true, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
+  { rules: RULES.slice(0, 2), scrollRules: SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
   // S4a-1 (decisions 2 and 10)
-  { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  // S4a-2 (decision 8): the build call asks for a direction; the closing lines stay those of S4a-1 (decision 10).
+  { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, directionWords: true, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
 ];
 export const PLAN_CLOSING_LINES: readonly string[] = [...new Set(PLAN_VERSIONS.flatMap((v) => [v.buildClosing, v.rebuildClosing]))];
+
+/**
+ * S4a-2 decision 8 (fix B1): the ids build_site's coverage requires, in its order. planContext selects the section
+ * references, then the palette item, then the font items; build_site keeps the first 20 after dedupe and needs no
+ * entry for a font item. Shared by buildMessage and the message rebuilder (plan-message.ts).
+ */
+export function directionIds(refIds: readonly string[], paletteItemId: string | null, fontIds: readonly string[]): string[] {
+  const visual = new Set([...refIds, ...(paletteItemId ? [paletteItemId] : [])]);
+  return [...new Set([...visual, ...fontIds])].slice(0, SITE_DIRECTION_REFS_MAX).filter((id) => visual.has(id));
+}
+
+/**
+ * S4a-2 decision 8: what the build call line adds so build_site's coverage passes. `ids`: directionIds. `given`: the
+ * plan has a palette, kept as given (NIT 1: also with no item). Nothing when no item is referenced and no palette given.
+ */
+export function directionStep(ids: readonly string[], given: boolean): string {
+  const rest = `${given ? ', palette.source "given"' : ""}, typePair, spacing and one pattern per section key.`;
+  if (ids.length) return ` Pass direction with refs naming each of ${ids.join(", ")} (takes, or skip with a reason; no other item needs one)${rest}`;
+  return given ? ` Pass direction with refs []${rest}` : "";
+}
 
 /** The Build message: every section in order with its key, then the steps (view_items, then build_site). */
 export function buildMessage(plan: SitePlan, site: { frameId: string; title: string }): string {
@@ -145,6 +170,8 @@ export function buildMessage(plan: SitePlan, site: { frameId: string; title: str
     (s, i) => `${i + 1}. key ${s.key} · ${typeLabel(s.type)} · name ${quote(s.name)}${s.brief.trim() ? ` · notes ${quote(s.brief)}` : ""}${plan.mode === "scroll" && s.scrollRole ? ` · scroll act ${s.scrollRole}` : ""} · references: ${refLine(s.refs)}`,
   );
   const refs = [...new Set(plan.sections.flatMap((s) => s.refs.map((r) => r.itemId)))];
+  const given = !!plan.palette?.hexes.length;
+  const direction = directionStep(directionIds(refs, given ? plan.palette!.itemId : null, plan.fontItemIds), given);
   return [
     `${PLAN_BUILD_HEAD[0]}${site.frameId}${PLAN_BUILD_HEAD[1]}`,
     `Title: ${quote(site.title)}.`,
@@ -154,7 +181,7 @@ export function buildMessage(plan: SitePlan, site: { frameId: string; title: str
     ...RULES,
     ...(plan.mode === "scroll" ? SCROLL_RULES : []),
     refs.length ? `Steps: 1) call view_items on ${refs.join(", ")} and look at them. 2) call build_site once` : "Steps: call build_site once",
-    `with frameId ${site.frameId}${plan.mode === "scroll" ? ', mode "scroll"' : ""}, one page "index", and one section per plan section in this order, each with its key and name.`,
+    `with frameId ${site.frameId}${plan.mode === "scroll" ? ', mode "scroll"' : ""}, one page "index", and one section per plan section in this order, each with its key and name.${direction}`,
     BUILD_CLOSING,
   ].join("\n");
 }
@@ -180,7 +207,8 @@ export function planContext(plan: SitePlan, frameId: string, only?: string): Age
   const sections = only ? plan.sections.filter((s) => s.key === only) : plan.sections;
   const picks: Pick[] = [];
   for (const s of sections) for (const r of s.refs) if (!picks.some((p) => sameRef(p, r))) picks.push(r);
-  const itemIds = [...new Set([...picks.map((p) => p.itemId), ...(plan.palette?.itemId ? [plan.palette.itemId] : []), ...plan.fontItemIds])];
+  // A palette item with no colours is not selected: the message cannot name it (fix B1).
+  const itemIds = [...new Set([...picks.map((p) => p.itemId), ...(plan.palette?.itemId && plan.palette.hexes.length ? [plan.palette.itemId] : []), ...plan.fontItemIds])];
   return {
     surface: "canvas",
     selectedNodeIds: [frameId],

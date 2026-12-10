@@ -331,8 +331,16 @@ export type SiteReadFragment = z.infer<typeof SiteReadFragmentSchema>;
 export const SiteReadThemeSchema = z.strictObject({
   palette: z.array(HexSchema).max(12),
   fonts: z.array(z.strictObject({ itemId, role: z.enum(["display", "body", "extra"]) })).max(3),
-  /** `unverified`: some use of the colour sits where a recolor refuses it (a shadow fallback, a color-mix): never map it. */
-  colors: z.array(z.strictObject({ rgb: z.string().regex(/^#[0-9A-F]{6}$/), count: z.number().int().min(1), unverified: z.literal(true).optional() })).max(24),
+  /**
+   * `unverified`: some use of the colour sits where a recolor refuses it (a shadow fallback, a color-mix): never map it.
+   * `translucent` (S4a-2): every use carries alpha below ff or an opacity modifier other than /100; a recolor still maps it.
+   */
+  colors: z.array(z.strictObject({ rgb: z.string().regex(/^#[0-9A-F]{6}$/), count: z.number().int().min(1), unverified: z.literal(true).optional(), translucent: z.literal(true).optional() })).max(24),
+  /**
+   * S4a-2, for the palette copy check only: the 0-based `palette` indexes whose every compiled colour-token use
+   * (`bg-p1/50`) is translucent. Absent when there is none. An entry that is declared but never used is not listed.
+   */
+  translucentPalette: z.array(z.number().int().min(0).max(11)).min(1).max(12).optional(),
   named: z
     .array(
       z.strictObject({
@@ -384,6 +392,38 @@ export const SiteReadQuerySchema = z.strictObject({
 });
 export type SiteReadQuery = z.infer<typeof SiteReadQuerySchema>;
 
+/**
+ * S4a decision 8: build_site's `direction`, not stored. When present every field is required. These are the rules the
+ * input alone decides; build_site checks the rest against the selection and the pages (coverage, palette.from, sections).
+ */
+export const SITE_DIRECTION_REFS_MAX = 20;
+export const SiteDirectionTakeSchema = z.enum(["palette", "type", "layout", "imagery", "mood"]);
+export const SiteDirectionRefSchema = z
+  .strictObject({
+    itemId,
+    takes: z.array(SiteDirectionTakeSchema).max(5).optional(),
+    skip: z.string().max(200).optional(),
+  })
+  .superRefine((r, c) => {
+    const takes = (r.takes?.length ?? 0) > 0;
+    if (r.skip !== undefined) {
+      const why = r.skip.trim();
+      if (why.length < 1 || why.length > 80) c.addIssue({ code: "custom", path: ["skip"], message: "skip needs a reason of 1 to 80 characters" });
+      if (takes) c.addIssue({ code: "custom", path: ["skip"], message: "a ref has takes or skip, never both" });
+    } else if (!takes) c.addIssue({ code: "custom", path: ["takes"], message: "a ref needs takes (at least one) or skip with a reason" });
+  });
+export const SiteDirectionSchema = z.strictObject({
+  refs: z
+    .array(SiteDirectionRefSchema)
+    .max(SITE_DIRECTION_REFS_MAX)
+    .refine((refs) => new Set(refs.map((r) => r.itemId)).size === refs.length, "every refs[].itemId must be unique"),
+  palette: z.strictObject({ source: z.enum(["derived", "exact", "given", "default"]), from: itemId.optional() }),
+  typePair: z.strictObject({ display: z.string().trim().min(1).max(60), body: z.string().trim().min(1).max(60) }),
+  spacing: z.enum(["tight", "regular", "airy"]),
+  sections: z.array(z.strictObject({ key: SiteSectionKeySchema, pattern: z.string().trim().min(1).max(40) })).min(1).max(SITE_PAGES_MAX * SITE_SECTIONS_MAX),
+});
+export type SiteDirection = z.infer<typeof SiteDirectionSchema>;
+
 export const SITE_MAKER_TOOL_INPUTS = {
   /** Build a static site from Tailwind-classed HTML sections (sanitized, no scripts). New make + site frame. */
   build_site: z.strictObject({
@@ -397,6 +437,8 @@ export const SITE_MAKER_TOOL_INPUTS = {
     /** Shared header and footer on every page (S3a-1). */
     header: SiteSharedFragmentSchema.optional(),
     footer: SiteSharedFragmentSchema.optional(),
+    /** S4a decision 8: how each selected reference is used; required when the selection holds references. */
+    direction: SiteDirectionSchema.optional(),
   }),
   /** Text or link edits to a built site; one new version per call; refused when rev is stale. */
   edit_site: z.strictObject({ makeId: MakeIdSchema, rev: z.number().int().min(1), edits: z.array(SiteEditSchema).min(1).max(50) }),

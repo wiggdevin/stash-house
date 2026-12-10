@@ -33,6 +33,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/ext/pair/decide": "POST",
   "/api/ext/pair/poll": "POST",
   "/api/ext/pair/start": "POST",
+  "/api/ext/saves/[id]/cover": "GET",
   "/api/ext/saves/recent": "GET",
   "/api/ext/saves": "POST",
   "/api/ext/tokens/[id]/revoke": "POST",

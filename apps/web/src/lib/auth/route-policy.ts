@@ -32,6 +32,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/api/ext/pair/decide": {POST: "fenced-5"},
   "/api/ext/pair/poll": {POST: "fenced-5"},
   "/api/ext/pair/start": {POST: "fenced-5"},
+  "/api/ext/saves/[id]/cover": {GET: "fenced-5"},
   "/api/ext/saves/recent": {GET: "fenced-5"},
   "/api/ext/saves": {POST: "fenced-5"},
   "/api/ext/tokens/[id]/revoke": {POST: "fenced-5"},

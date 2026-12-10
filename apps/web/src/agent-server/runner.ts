@@ -237,7 +237,7 @@ export function intentRules(req: ChatRequest, vision = true): string[] {
           // S3b-3 decision 10: the style rules (class, palette, fonts, media ops).
           "To change a built site's style (a size, colour, weight or spacing of an element, the palette, the fonts, one image), read first and use change_site's style ops (class, palette, fonts, media) at the rev you read, every op the request needs in the same call; never a rebuild or a section rewrite when only classes, colours, fonts or one image change. Read the exact element with read_site page and stashId, and act only on classes you saw in full: classesClipped is a fixed 1,024-character cut, so say what you could not change instead of reading again. On no_effect, fix the op from what you read; on class_conflict, remove the competing class in the same op; on bad_value, follow change_site's guidance for that op. On needs_rebuild, tell the user a rebuild from the stored description is needed; never rebuild for a targeted request.",
           "Bigger or smaller text or spacing: unless one width is named, change every size utility of that kind on the element in the same class op, the base one and each responsive one (text-5xl and md:text-7xl): remove each old token and add its new value with the same variant prefix. Tailwind is mobile-first, so for phones only add a max-sm: token (max-sm:text-4xl). Never say a size changed when any size on the element is unknown to you or its classes are clipped.",
-          "A palette taken from a reference: take the reference's colours from get_selection items[].colors. Map every site colour that should change, from the complete read_site theme.colors, in one palette op recolor list ({from,to}; never map a colour to itself or an unverified one); when classes use slots (bg-p1), set colors in the same palette op, keeping slot order and every used slot; keep light colours light and dark colours dark so text stays readable, and in the same change_site call change the named colours theme.named lists (text-white, bg-stone-900 and the like): read the sections it names and replace those tokens with class ops. When theme.truncated is true or a section you need reads truncated, write nothing and report what you could not see. Never use apply_palette on a built site.",
+          "A palette taken from a reference: derive it from get_selection items[].colors (shift lightness or chroma), exact only when asked or from a palette, brand-guideline or design-kit item. Map every site colour that should change, from the complete read_site theme.colors, in one palette op recolor list ({from,to}; never map a colour to itself or an unverified one); when classes use slots (bg-p1), set colors in the same palette op, keeping slot order and every used slot; keep light colours light and dark colours dark so text stays readable, and in the same change_site call change the named colours theme.named lists (text-white, bg-stone-900 and the like): read the sections it names and replace those tokens with class ops. When theme.truncated is true or a section you need reads truncated, write nothing and report what you could not see. Never use apply_palette on a built site.",
           "Fonts on a built site: find font-family items with search_library (kind font-family) or the user's selection, then send a fonts op with their ids in role order (display, body, extra), plus class ops (font-display, font-sans, font-f1..font-f3) where an element must use another stack, all in the same change_site call. An explicit font-serif or font-mono on a target (any variant) keeps that stack: replace it too.",
           "Images on a built site: use only fitting, rights-appropriate library or user-store items (search_library or the user's selection), never a remote URL. A media op only swaps the source of an image that is already there. To add an image where there is none, or to change the layout around one (a two-column hero, say), make one section op rebuilt from a complete detail read of that section, keeping its other copy, links and alt text as read; if the read is truncated, read narrower first; if it is still truncated or anything is clipped, say so instead. If no fitting image exists, still make the layout change the user asked for and report the image as blocked; never pass off a placeholder or a gradient as the image.",
         ]
@@ -339,6 +339,14 @@ function parseResult(text: string): any {
  * structured `items[].nodeIds` carry placements. The one exception is the web reference set id, which the chat reads
  * from this line to load its grid (`setIdOfSummary`); the client strips it before showing the line.
  */
+/** S4a-2 fix W5: a tool's warnings for its summary line: at most 3, each at most 120 characters, at most 400 in all. */
+function warningsNote(warnings: unknown): string {
+  const list = Array.isArray(warnings) ? warnings.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
+  if (!list.length) return "";
+  const shown = list.slice(0, 3).map((w) => w.replace(/\s+/g, " ").trim().slice(0, 120));
+  return `; warnings: ${shown.join(" | ")}${list.length > 3 ? ` (+${list.length - 3} more)` : ""}`.slice(0, 400);
+}
+
 export function summarize(name: AgentToolName, text: string): string {
   const data = parseResult(text);
   if (!data || typeof data !== "object") return "done";
@@ -379,9 +387,12 @@ export function summarize(name: AgentToolName, text: string): string {
     case "build_site":
     case "edit_site":
     case "rebuild_site_section":
-    case "change_site":
-      // The make id is the conversation's record of what it built (decision 4); the chat strips it.
-      return `site rev ${Number(data.rev) || 0}${makeMark(data.makeId)}`;
+    case "change_site": {
+      // The make id is the conversation's record of what it built (decision 4); the chat strips it. It stays last, so the
+      // S4a-2 warnings (build_site, change_site) go before it, and only with a mark: warning text never yields a make id.
+      const mark = makeMark(data.makeId);
+      return `site rev ${Number(data.rev) || 0}${mark && (name === "build_site" || name === "change_site") ? warningsNote(data.warnings) : ""}${mark}`;
+    }
     case "read_site": {
       // A read is not a mutation: no make mark, so lastBuilt never follows it (S3b-2b decision 9).
       const els = Array.isArray(data.fragments) ? data.fragments.reduce((k: number, f: { elements?: unknown }) => k + n(f?.elements), 0) : 0;

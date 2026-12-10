@@ -17,6 +17,34 @@ export interface ColourToken {
   literals: Literal[];
   supported: boolean;
   named: boolean;
+  /** The Tailwind opacity modifier after the value (`50`, `[0.4]`), or null when there is none. */
+  opacity?: string | null;
+}
+
+/**
+ * A use that is not fully opaque (S4a-2 copy check): alpha below ff, or an opacity modifier whose value is below full.
+ * The modifier is judged by value: `/100`, `/[1]`, `/[1.0]`, `/[100%]`, `/[100.0%]` are opaque. A modifier with no
+ * number (`/[var(--a)]`) counts as translucent.
+ */
+export function translucentUse(literal: { alpha: string }, opacity: string | null | undefined): boolean {
+  return (literal.alpha !== "" && literal.alpha.toLowerCase() !== "ff") || (opacity != null && !(opacityValue(opacity) >= 1));
+}
+
+/** The modifier as a fraction: a bare number and a bracketed percent are percent, a bracketed number is a fraction; NaN when it has no number. */
+function opacityValue(opacity: string): number {
+  const inner = /^\[(.*)\]$/.exec(opacity)?.[1];
+  if (inner === undefined) return /^\d+(?:\.\d+)?$/.test(opacity) ? Number(opacity) / 100 : NaN;
+  const m = /^(\d*\.?\d+)(%?)$/.exec(inner.trim());
+  return m ? Number(m[1]) / (m[2] ? 100 : 1) : NaN;
+}
+
+/** A palette utility (`bg-p1`, `text-p2/50`): its 0-based palette index and opacity modifier, or null (S4a-2 copy check). */
+export function paletteToken(token: string): { index: number; opacity: string | null } | null {
+  const base = classSegments(token).at(-1)!.replace(/^!|!$/g, "");
+  const m = /^(.+)-p(\d{1,2})(?:\/(\d+(?:\.\d+)?|\[[^\]]+\]))?$/.exec(base);
+  if (!m || !COLOR_PREFIX.test(m[1]!)) return null;
+  const n = Number(m[2]);
+  return n >= 1 && n <= 12 ? { index: n - 1, opacity: m[3] ?? null } : null;
 }
 
 /** No selector variants, marker names, content strings, or identifiers are treated as colours. */
@@ -74,7 +102,8 @@ export function colourToken(token: string): ColourToken {
     literals.push({rgb: normalizedRgb(m[0]), alpha, start:offset+i, end:offset+i+m[0].length,safe});
     i += m[0].length-1;
   }
-  return {literals, supported:literals.length>0 && literals.every(l=>l.safe), named: false};
+  const opacity = /^\/(\d+(?:\.\d+)?|\[[^\]]+\])$/.exec(base.slice(close+1))?.[1] ?? null;
+  return {literals, supported:literals.length>0 && literals.every(l=>l.safe), named: false, opacity};
 }
 
 /**

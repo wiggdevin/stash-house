@@ -70,7 +70,9 @@ test("worker: content messages get only the narrow list; page address and title 
   assert.match(sw, /sender\.tab && !sender\.url\?\.startsWith\(`chrome-extension:/);
   assert.match(sw, /pageUrl: tab\.url, pageTitle: tab\.title \?\? "", boardId: s\.defaultBoardId, method: "hover"/);
   assert.match(sw, /if \(!\(await hoverWanted\(\)\)\) throw new Error\("Hover stashing is off"\)/);
-  assert.match(sw, /case "unpair":[\s\S]*?reconcileHover\(\)/, "unpair removes the content script");
+  // Fix 2 item 4: Unpair and a 401 on status share forgetPairing, which reconciles the registration.
+  assert.match(sw, /case "unpair":[\s\S]*?forgetPairing\(s\)/, "unpair forgets through forgetPairing");
+  assert.match(sw, /async function forgetPairing[\s\S]*?reconcileHover\(\)/, "unpair removes the content script");
   assert.match(sw, /onStartup\.addListener\(\(\) => void reconcileHover/);
 });
 test("panel: the permission prompt is asked in the click, before any await", () => {

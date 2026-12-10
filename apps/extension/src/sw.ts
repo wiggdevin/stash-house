@@ -7,7 +7,7 @@
  * and back. The other tab got no grant. So the icon click opens the panel itself, and a scan of a tab that was never
  * clicked asks the person to click the icon there.
  */
-import { ApiError, Client, normalServerUrl, type SaveMeta, type SaveMethod, type SavedItem } from "./api";
+import { ApiError, checkServer, Client, normalServerUrl, type SaveMeta, type SaveMethod, type SavedItem } from "./api";
 import { cropRect, encodeUnder, maxDocHeight, planFrames, stitchPlan, waitBeforeCapture, type ENCODE_STEPS } from "./capture.ts";
 import { cancelPick, captureStep, pickRegion, type PageMetrics } from "./capture-page.ts";
 import {
@@ -27,6 +27,24 @@ import {
 } from "./hover-logic.ts";
 import { PanelScanJobs } from "./jobs";
 import { Pairing } from "./pairing.ts";
+import {
+  accessMissing,
+  accessMissingPending,
+  assertServerAccess,
+  hasServerAccess,
+  onPairedServer,
+  OWN_PAGE,
+  PAIR_AGAIN,
+  PAIRING_CHANGED,
+  releaseServer,
+  ServerAccessError,
+  serverPattern,
+  TAB_UNSEEN,
+  unpairFirst,
+  withRelease,
+  type AccessDeps,
+  type Release,
+} from "./server-access.ts";
 import { guardedGrab, guardedPick, tabGuard, tabWatch, type TabFacts, type TabGuard } from "./tab-guard.ts";
 import { dropLine, type ScanVerdict } from "./scan-life.ts";
 import { MEDIA_THUMB_MAX_BYTES, MEDIA_TIMEOUT_MS, MediaError, fallbackAllowed, lengthMatched, mediaMaxFor, mediaUrlAllowed, readMedia, type MediaKind } from "./media";
@@ -41,25 +59,110 @@ const VERSION = chrome.runtime.getManifest().version;
 const scanJobs = new PanelScanJobs();
 
 interface Stored {
+  /** The address field's last server (the panel's prefill). Never used to call a server: see tokenOrigin, pair.origin. */
   serverUrl?: string;
   token?: string;
   tokenId?: string;
   expiresAt?: string;
+  /** The checked origin that issued the token: every call with the token goes there (fix 1 BLOCK 1). */
+  tokenOrigin?: string;
   defaultBoardId?: string;
-  pair?: { pairId: string; verifier: string; userCode: string; expiresAt: string };
+  /** A pending attempt, bound to the checked origin it was started on. */
+  pair?: { pairId: string; verifier: string; userCode: string; expiresAt: string; origin?: string };
   /** The hover Save button is on (it also needs the optional host permission and a pairing). */
   hover?: boolean;
   /** QA only: content scripts report per-frame samples of the hover button (docs/qa/design-companion/2f). */
   hoverProbe?: boolean;
   hoverProbeLog?: unknown[];
 }
-const load = async (): Promise<Stored> => (await chrome.storage.local.get(null)) as Stored;
-const serverOf = (s: Stored) => s.serverUrl ?? DEFAULT_SERVER;
-async function client(): Promise<Client> {
-  const s = await load();
-  if (!s.token) throw new ApiError(401, "Not paired");
-  return new Client(serverOf(s), s.token);
+/**
+ * Upgrade: a Saver before fix 1 stored the token and a pending attempt with no bound origin; both were made against
+ * `serverUrl` (or the default server). That origin is bound to them on read; migrate() writes it once, in the queue.
+ */
+const legacyOrigin = (s: Stored) => normalServerUrl(s.serverUrl ?? DEFAULT_SERVER) ?? undefined;
+function bindOrigins(s: Stored): Stored {
+  const out = { ...s };
+  if (out.token && !out.tokenOrigin) out.tokenOrigin = legacyOrigin(s);
+  if (out.pair && !out.pair.origin) out.pair = { ...out.pair, origin: legacyOrigin(s) };
+  return out;
 }
+const load = async (): Promise<Stored> => bindOrigins((await chrome.storage.local.get(null)) as Stored);
+/** A stored origin is used only when it is still a checked server address (else: pair again; nothing is called). */
+function checkedOrigin(origin: string | undefined): string {
+  if (!origin || normalServerUrl(origin) !== origin) throw new Error(PAIR_AGAIN);
+  return origin;
+}
+/** Host access to an https server (server-access.ts); a loopback server is covered by the manifest. */
+const access: AccessDeps = {
+  contains: (origins) => chrome.permissions.contains({ origins }),
+  remove: (origins) => chrome.permissions.remove({ origins }),
+};
+/** The credential and the origin bound to it, checked: a valid address that Chrome lets the Saver reach. */
+async function bound(s?: Stored): Promise<{ origin: string; token: string; tokenId?: string }> {
+  s ??= await load();
+  if (!s.token) throw new ApiError(401, "Not paired");
+  const origin = checkedOrigin(s.tokenOrigin);
+  await assertServerAccess(origin, access, accessMissing);
+  return { origin, token: s.token, tokenId: s.tokenId };
+}
+async function client(): Promise<Client> {
+  const b = await bound();
+  return new Client(b.origin, b.token);
+}
+type Bound = Awaited<ReturnType<typeof bound>>;
+/** True while the stored credential is still `at`: same token, token id and bound origin. */
+const samePairing = (s: Stored, at: Bound) => s.token === at.token && s.tokenId === at.tokenId && s.tokenOrigin === at.origin;
+class PairingChanged extends Error {}
+/**
+ * A batch's client (fix 2 item 1): each save checks, right before it is sent and after its file was prepared, that the
+ * pairing the batch started with is still the stored one. Else nothing is sent.
+ */
+class BatchClient extends Client {
+  private readonly at: Bound;
+  constructor(at: Bound) {
+    super(at.origin, at.token);
+    this.at = at;
+  }
+  override async save(meta: SaveMeta, file: Blob | null): Promise<SavedItem> {
+    if (!samePairing(await load(), this.at)) throw new PairingChanged(PAIRING_CHANGED);
+    return super.save(meta, file);
+  }
+}
+/** The https origin this browser is bound to (its credential's, else its pending attempt's); null on loopback. */
+function boundHttps(s: Stored): string | null {
+  const o = s.token ? s.tokenOrigin : s.pair?.origin;
+  return o?.startsWith("https://") ? o : null;
+}
+/** The address of a tab's top document, asked from the document when Chrome hides the tab's; undefined when neither answers. */
+async function docAddressOf(tabId: number): Promise<string | undefined> {
+  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: docAddress }).catch(() => [] as { result?: unknown }[]);
+  return typeof r?.result === "string" && r.result ? r.result : undefined;
+}
+/**
+ * The paired https app's own pages are not stashed from (fix 1 BLOCK 3): checked here, in the worker, against the
+ * tab's real address, or its document's own when Chrome hides the tab's. When neither can be read, the work is refused
+ * (fix 2 item 2: fail closed). Exact origin (onPairedServer); the hover exclusion is host-wide because Chrome match
+ * patterns carry no port. Loopback: unchanged (the media policy). Returns the pairing it decided on: the operation
+ * builds its client from that same snapshot.
+ */
+async function refuseOwnPage(tabId: number): Promise<Stored> {
+  const s = await load();
+  const own = boundHttps(s);
+  if (!own) return s;
+  const url = (await chrome.tabs.get(tabId).catch(() => undefined))?.url || (await docAddressOf(tabId));
+  if (url === undefined) throw new Error(TAB_UNSEEN);
+  if (onPairedServer(url, own)) throw new Error(OWN_PAGE);
+  return s;
+}
+/** The hover script never runs on the paired https server (the Stash House app's own pages), as on loopback http. */
+const hoverExclude = (s: Stored): string[] => {
+  try {
+    const p = serverPattern(boundHttps(s) ?? "");
+    return p ? [p] : [];
+  } catch {
+    return [];
+  }
+};
 
 // --- Panel opening: the click itself opens it, with no await before (a user gesture is needed).
 chrome.action.onClicked.addListener((tab) => {
@@ -83,13 +186,22 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     // The clicked frame: a video is checked and read there (review B1).
     const where = (tabId: number): Target => ({ tabId, frameId: info.frameId ?? 0 });
     try {
+      const own = boundHttps(s);
+      const seen = [tab?.url, info.pageUrl, info.frameUrl];
+      // No page address in the click or the tab: the document is asked; when it cannot answer, refused (fix 2 item 2).
+      if (own && !tab?.url && !info.pageUrl) seen.push(tab?.id === undefined ? undefined : await docAddressOf(tab.id));
+      if (own && !seen.some(Boolean)) throw new Error(TAB_UNSEEN);
+      if (seen.some((u) => onPairedServer(u, own))) throw new Error(OWN_PAGE);
+      // The client comes from the same snapshot as the decision above.
+      const b = await bound(s);
+      const cl = new Client(b.origin, b.token);
       if (info.menuItemId === "save-image" && info.srcUrl && tab?.id !== undefined) {
-        await saveOne(where(tab.id), { url: info.srcUrl, kind: "image", w: 0, h: 0, alt: "", ...(info.linkUrl ? { link: info.linkUrl } : {}) }, base);
+        await saveOne(where(tab.id), { url: info.srcUrl, kind: "image", w: 0, h: 0, alt: "", ...(info.linkUrl ? { link: info.linkUrl } : {}) }, base, cl);
       } else if (info.menuItemId === "save-video") {
         if (!info.srcUrl || tab?.id === undefined) throw new Error("No video address");
-        await saveOne(where(tab.id), { url: info.srcUrl, kind: "video", w: 0, h: 0, alt: "", ...(info.linkUrl ? { link: info.linkUrl } : {}) }, base);
+        await saveOne(where(tab.id), { url: info.srcUrl, kind: "video", w: 0, h: 0, alt: "", ...(info.linkUrl ? { link: info.linkUrl } : {}) }, base, cl);
       } else {
-        await (await client()).save({ ...sent(base), kind: "link", assetUrl: info.linkUrl, clientSaveId: crypto.randomUUID(), extVersion: VERSION }, null);
+        await cl.save({ ...sent(base), kind: "link", assetUrl: info.linkUrl, clientSaveId: crypto.randomUUID(), extVersion: VERSION }, null);
       }
       await badge(tab?.id, "✓", "#1d9e55");
     } catch (e) {
@@ -116,6 +228,8 @@ async function badge(tabId: number | undefined, text: string, color: string, why
 type Target = { tabId: number; frameId?: number; documentId?: string };
 const injectAt = (t: Target) => (t.documentId ? { tabId: t.tabId, documentIds: [t.documentId] } : { tabId: t.tabId, frameIds: [t.frameId ?? 0] });
 async function bytesOf(t: Target, url: string, kind: MediaKind, max = mediaMaxFor(kind), signal?: AbortSignal, timeoutMs = MEDIA_TIMEOUT_MS): Promise<Blob> {
+  // A file of the paired https server itself is not read (on loopback the media policy refuses it already).
+  if (onPairedServer(url, boundHttps(await load()))) throw new MediaError(OWN_FILE, true);
   return readMedia(url, {
     kind,
     max,
@@ -127,6 +241,8 @@ async function bytesOf(t: Target, url: string, kind: MediaKind, max = mediaMaxFo
     },
   });
 }
+
+const OWN_FILE = "Refused: this file is on your own Stash House";
 
 /** One video in memory at a time, whatever asked for it (panel, menu or hover; review W7). */
 let videoTail: Promise<unknown> = Promise.resolve();
@@ -354,21 +470,22 @@ async function drawSvg(t: Target, source: SvgSource, size: (w: number, h: number
   return { blob: new Blob([buf], { type: "image/png" }), w: want.w, h: want.h };
 }
 /** Stash an inline <svg> as a PNG (the server accepts no SVG). It has no file address: the page is its source. */
-async function saveSvg(t: Target, s: { index: number; hash: number; w: number; h: number; link?: string }, base: Base): Promise<SavedItem> {
-  const c0 = await client();
+async function saveSvg(t: Target, s: { index: number; hash: number; w: number; h: number; link?: string }, base: Base, cl?: Client): Promise<SavedItem> {
+  const c0 = cl ?? (await client());
   const png = await svgPng(t, { index: s.index, hash: s.hash }, rasterSize);
   const meta: SaveMeta = { kind: "image", ...sent(base), pageUrl: pageFor(base, s.link), width: png.w, height: png.h, clientSaveId: crypto.randomUUID(), extVersion: VERSION };
   return c0.save(meta, png.blob);
 }
 const looksSvg = async (b: Blob) => /svg/i.test(b.type) || /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(await b.slice(0, 512).text());
 
-async function saveOne(t: Target, c: Candidate, base: Base): Promise<SavedItem> {
+/** `cl`: the client a batch is bound to (fix 1 BLOCK 1); else the current pairing's. */
+async function saveOne(t: Target, c: Candidate, base: Base, cl?: Client): Promise<SavedItem> {
   const kind = c.kind === "video" ? "video" : "image";
   if (c.blocked) throw new MediaError(c.blocked, true);
-  if (c.svg) return saveSvg(t, { ...c.svg, w: c.w, h: c.h, link: c.link }, base);
+  if (c.svg) return saveSvg(t, { ...c.svg, w: c.w, h: c.h, link: c.link }, base, cl);
   // A streamed address (blob:, MediaSource, an HLS or DASH manifest) from the menu or a hover: named, not fetched.
   if (kind === "video" && (/^(blob|mediasource):/i.test(c.url) || /\.(m3u8|mpd)(?:$|[?#])/i.test(c.url))) throw new MediaError(STREAMED_VIDEO, true);
-  const c0 = await client();
+  const c0 = cl ?? (await client());
   const pageUrl = pageFor(base, c.link);
   const meta: SaveMeta = { kind, ...sent(base), pageUrl, assetUrl: c.url, alt: c.alt || undefined, width: c.w || undefined, height: c.h || undefined, clientSaveId: crypto.randomUUID(), extVersion: VERSION };
   if (kind === "image") {
@@ -526,7 +643,8 @@ async function captureRegion(tabId: number, windowId: number, guard: TabGuard): 
 }
 /** Capture and save. Null when the person cancelled a region. */
 async function captureAndSave(tabId: number, kind: CaptureKind, boardId?: string): Promise<({ item: SavedItem } & Omit<Captured, "blob">) | null> {
-  const c0 = await client();
+  const b = await bound(await refuseOwnPage(tabId));
+  const c0 = new Client(b.origin, b.token);
   const tab = await chrome.tabs.get(tabId);
   let shot: Captured | null;
   try {
@@ -537,7 +655,7 @@ async function captureAndSave(tabId: number, kind: CaptureKind, boardId?: string
       guard.release();
     }
   } catch (e) {
-    if (e instanceof Error && /activeTab|permission|Cannot access/i.test(e.message)) throw new Error("Saver cannot see this tab yet. Click the Saver icon in the toolbar while this tab is open, then try again.");
+    if (e instanceof Error && /activeTab|permission|Cannot access/i.test(e.message)) throw new Error(TAB_UNSEEN);
     throw e;
   }
   if (!shot) return null;
@@ -553,14 +671,16 @@ chrome.commands.onCommand.addListener((command, tab) => {
     try {
       const out = await captureAndSave(tabId, "region", (await load()).defaultBoardId);
       if (out) await badge(tabId, "✓", "#1d9e55");
-    } catch {
-      await badge(tabId, "!", "#e5484d");
+    } catch (e) {
+      await badge(tabId, "!", "#e5484d", e instanceof Error && e.message === OWN_PAGE ? OWN_PAGE : undefined);
     }
   })();
 });
 
 // --- Hover Save button (slice 2F). Registered as a content script only while it is on, permitted and paired; with it
-// off nothing is registered and open tabs are told to remove theirs. Reconciled on startup, install and unpair.
+// off nothing is registered and open tabs are told to remove theirs. Reconciled on startup, install, pair and unpair,
+// one change at a time. Scripts already injected in open tabs are not torn down on a new pairing: the worker refuses
+// the paired app's own pages (refuseOwnPage, handleContent) instead.
 async function hoverRegistered(): Promise<boolean> {
   return (await chrome.scripting.getRegisteredContentScripts({ ids: [HOVER_SCRIPT_ID] })).length > 0;
 }
@@ -573,14 +693,29 @@ async function tearDownOpenTabs() {
     if (t.id !== undefined) await chrome.tabs.sendMessage(t.id, { type: "stash-hover-teardown" }).catch(() => undefined);
   }
 }
-async function reconcileHover(): Promise<{ on: boolean }> {
+let hoverTail: Promise<unknown> = Promise.resolve();
+/** One registration change at a time (fix 1 WARN 3): two reconciles at once must not both register. */
+function reconcileHover(): Promise<{ on: boolean }> {
+  const run = hoverTail.then(reconcileHoverNow, reconcileHoverNow);
+  hoverTail = run.catch(() => undefined);
+  return run;
+}
+async function reconcileHoverNow(): Promise<{ on: boolean }> {
   const want = await hoverWanted();
-  const step = reconcile(want, await hoverRegistered());
+  const [cur] = await chrome.scripting.getRegisteredContentScripts({ ids: [HOVER_SCRIPT_ID] });
+  const step = reconcile(want, !!cur);
+  const s = await load();
+  const exclude = hoverExclude(s);
+  if (step === "none" && want && cur && ((cur.excludeMatches ?? []).join() !== exclude.join() || cur.persistAcrossSessions === false)) {
+    // The exclusion follows the bound server. persistAcrossSessions is always sent: an update that leaves it out
+    // turns it off in Chrome (review WARN 3).
+    await chrome.scripting.updateContentScripts([{ id: HOVER_SCRIPT_ID, excludeMatches: exclude, persistAcrossSessions: true }]);
+  }
   if (step === "register") {
-    await chrome.scripting.registerContentScripts([{ id: HOVER_SCRIPT_ID, js: ["hover.js"], matches: HOVER_ORIGINS, runAt: "document_idle", allFrames: false, persistAcrossSessions: true }]);
-    // Tabs already open get it too (errors: pages Chrome does not let extensions touch).
+    await chrome.scripting.registerContentScripts([{ id: HOVER_SCRIPT_ID, js: ["hover.js"], matches: HOVER_ORIGINS, ...(exclude.length ? { excludeMatches: exclude } : {}), runAt: "document_idle", allFrames: false, persistAcrossSessions: true }]);
+    // Tabs already open get it too (errors: pages Chrome does not let extensions touch), except the paired server's.
     for (const t of await chrome.tabs.query({ url: HOVER_ORIGINS })) {
-      if (t.id !== undefined) await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["hover.js"] }).catch(() => undefined);
+      if (t.id !== undefined && !onPairedServer(t.url, boundHttps(s))) await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["hover.js"] }).catch(() => undefined);
     }
   } else if (step === "unregister") {
     await chrome.scripting.unregisterContentScripts({ ids: [HOVER_SCRIPT_ID] });
@@ -607,11 +742,17 @@ async function handleContent(msg: unknown, tab: chrome.tabs.Tab, sender: chrome.
   if (!save && !svg) throw new Error("Unknown message");
   if (!(await hoverWanted())) throw new Error("Hover stashing is off");
   if (tab.id === undefined || !tab.url || !/^https?:/.test(tab.url)) throw new Error("No page");
+  const own = boundHttps(s);
+  // The frame's address is needed for the own-page check on an https pairing (fix 2 item 2: fail closed).
+  if (own && !sender.url) throw new Error(TAB_UNSEEN);
+  if (onPairedServer(tab.url, own) || onPairedServer(sender.url, own)) throw new Error(OWN_PAGE);
+  const b = await bound(s);
+  const cl = new Client(b.origin, b.token);
   const at: Target = { tabId: tab.id, frameId: sender.frameId ?? 0, documentId: sender.documentId };
   const base: Base = { pageUrl: tab.url, pageTitle: tab.title ?? "", boardId: s.defaultBoardId, method: "hover", docUrl: sender.url };
-  if (svg) return saveSvg(at, svg, base);
+  if (svg) return saveSvg(at, svg, base, cl);
   if (!save) throw new Error("Unknown message");
-  return saveOne(at, { url: save.url, kind: save.kind, w: save.w, h: save.h, alt: save.alt, ...(save.best ? { best: save.best } : {}), ...(save.link ? { link: save.link } : {}) }, base);
+  return saveOne(at, { url: save.url, kind: save.kind, w: save.w, h: save.h, alt: save.alt, ...(save.best ? { best: save.best } : {}), ...(save.link ? { link: save.link } : {}) }, base, cl);
 }
 
 /** The panel's stash of picked items (at most 20); each result carries its item's index (review W8). */
@@ -619,6 +760,10 @@ async function stashItems(msg: { tabId: number; windowId?: number; documentId?: 
   const out: { index: number; url: string; item?: SavedItem; error?: string; needsAccess?: string }[] = [];
   // Only a row with a link needs its document's address; no in-page read otherwise (the video slice's rule).
   const items = msg.items.slice(0, 20);
+  // The batch is bound to the pairing it started with (fix 1 BLOCK 1), the one the own-page check used: each row is
+  // checked again right before it is sent (fix 2 item 1), and the batch stops at the first row that finds it changed.
+  const at = await bound(await refuseOwnPage(msg.tabId));
+  const cl = new BatchClient(at);
   // A stash from a scan whose page was reloaded, replaced or left, or is no longer in front: refused whole, before
   // anything is read or sent. A panel save without a document id or window is refused too (review NIT 1).
   // Batch policy (lead's ruling): this check runs once, at acceptance. A batch the worker accepted runs to the end;
@@ -628,57 +773,165 @@ async function stashItems(msg: { tabId: number; windowId?: number; documentId?: 
   const docUrl = items.some((c) => c.link) ? await scannedDocUrl(msg.tabId, msg.documentId) : undefined;
   for (const [index, c] of items.entries()) {
     try {
-      out.push({ index, url: c.url, item: await saveOne({ tabId: msg.tabId, documentId: typeof msg.documentId === "string" ? msg.documentId : undefined }, c, { pageUrl: msg.pageUrl, pageTitle: msg.pageTitle, boardId: msg.boardId, method: "panel", docUrl }) });
+      if (!samePairing(await load(), at)) throw new PairingChanged(PAIRING_CHANGED);
+      out.push({ index, url: c.url, item: await saveOne({ tabId: msg.tabId, documentId: typeof msg.documentId === "string" ? msg.documentId : undefined }, c, { pageUrl: msg.pageUrl, pageTitle: msg.pageTitle, boardId: msg.boardId, method: "panel", docUrl }, cl) });
     } catch (e) {
+      if (e instanceof PairingChanged) {
+        // This row and every row after it: not sent, not prepared.
+        for (const [i, rest] of items.entries()) if (i >= index) out.push({ index: i, url: rest.url, error: PAIRING_CHANGED });
+        break;
+      }
       // Gap 3: the panel can ask for this one site in the person's click and retry.
       out.push({ index, url: c.url, error: e instanceof Error ? e.message : "Stash failed", ...(e instanceof AccessError ? { needsAccess: e.origin } : {}) });
     }
   }
-  if (msg.boardId) await chrome.storage.local.set({ defaultBoardId: msg.boardId });
+  // The board choice is stored for the pairing the batch ran with, in the pairing queue so Unpair cannot interleave.
+  if (msg.boardId) await pairing.run(async () => void (samePairing(await load(), at) && (await chrome.storage.local.set({ defaultBoardId: msg.boardId }))));
   return out;
 }
 
 // --- Pairing (the panel drives the polling while it is open).
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 async function startPair(serverRaw: string) {
-  const server = normalServerUrl(serverRaw);
-  if (!server) throw new Error("Server must be http://127.0.0.1:<port> or http://localhost:<port>");
+  const checked = checkServer(serverRaw);
+  if ("error" in checked) throw new Error(checked.error);
+  const server = checked.origin;
+  const s = await load();
+  // One credential per browser (fix 1 BLOCK 1): a stale panel's Start is refused, and the grant its click asked for
+  // is given back unless the paired server or the pending attempt uses the same host.
+  if (s.token) {
+    const r = await releaseServer(server, [s.tokenOrigin, s.pair?.origin], access);
+    throw new Error(withRelease(unpairFirst(s.tokenOrigin ?? DEFAULT_SERVER), r, server));
+  }
+  // An https server: the panel asked Chrome for its host in the Pair click; without it nothing is sent.
+  await assertServerAccess(server, access);
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  const p = await new Client(server, null).pairStart(challenge);
-  await chrome.storage.local.set({ serverUrl: server, pair: { pairId: p.pairId, verifier, userCode: p.userCode, expiresAt: p.expiresAt } });
-  // Open the app's approval page on the same server it answered from.
-  const approve = new URL(p.approveUrl);
-  await chrome.tabs.create({ url: `${server}${approve.pathname}` });
+  let p: Awaited<ReturnType<Client["pairStart"]>>;
+  try {
+    // Checked before anything is stored (asPairStart): a malformed answer leaves no attempt (BLOCK 4).
+    p = await new Client(server, null).pairStart(challenge);
+  } catch (e) {
+    const r = await releaseServer(server, [s.pair?.origin], access);
+    if (e instanceof Error) e.message = withRelease(e.message, r, server);
+    throw e;
+  }
+  await chrome.storage.local.set({ serverUrl: server, pair: { pairId: p.pairId, verifier, userCode: p.userCode, expiresAt: p.expiresAt, origin: server } });
+  // A replaced attempt or an earlier server on another host: its grant is given back.
+  for (const old of new Set([s.pair?.origin, s.serverUrl])) await releaseServer(old, [server], access);
+  // The app's fixed approval page on the checked origin; the server's approveUrl is not used (BLOCK 4).
+  await chrome.tabs.create({ url: `${server}/connect-extension` });
   return { userCode: p.userCode, expiresAt: p.expiresAt };
 }
-/** Poll, Cancel and Start run one at a time; a token that arrives after a Cancel is revoked (review 2z W2). */
-const pairing = new Pairing<NonNullable<Stored["pair"]>>({
+type Pair = NonNullable<Stored["pair"]>;
+/** Forgets an attempt and gives back its grant unless the credential's server uses the same host (WARN 2). */
+async function dropAttempt(pair: Pair | null): Promise<Release> {
+  await chrome.storage.local.remove("pair");
+  const s = await load();
+  return releaseServer(pair?.origin, [s.token ? s.tokenOrigin : null], access);
+}
+/** Poll, Cancel, Start and Unpair run one at a time; a token that arrives after a Cancel is revoked (review 2z W2). */
+const pairing = new Pairing<Pair>({
   pending: async () => {
     const s = await load();
     return { pair: s.pair ?? null, paired: !!s.token };
   },
   poll: async (pair) => {
+    const origin = checkedOrigin(pair.origin);
+    await assertServerAccess(origin, access, accessMissingPending);
     try {
-      return await new Client(serverOf(await load()), null).pairPoll(pair.pairId, pair.verifier);
+      return await new Client(origin, null).pairPoll(pair.pairId, pair.verifier);
     } catch (e) {
       if (e instanceof ApiError && [403, 404, 410].includes(e.status)) return "closed";
       throw e;
     }
   },
-  keep: async (got) => {
-    await chrome.storage.local.set({ token: got.token, tokenId: got.tokenId, expiresAt: got.expiresAt });
+  keep: async (got, pair) => {
+    const origin = checkedOrigin(pair.origin);
+    await chrome.storage.local.set({ token: got.token, tokenId: got.tokenId, expiresAt: got.expiresAt, tokenOrigin: origin, serverUrl: origin });
     await chrome.storage.local.remove("pair");
+    await reconcileHover().catch(() => undefined);
   },
   forget: async (got) => {
     if ((await load()).tokenId === got.tokenId) await chrome.storage.local.remove(["token", "tokenId", "expiresAt"]);
   },
-  drop: () => chrome.storage.local.remove("pair"),
-  revoke: async (got) => new Client(serverOf(await load()), got.token).revokeSelf(),
+  drop: dropAttempt,
+  revoke: async (got, pair) => new Client(checkedOrigin(pair.origin), got.token).revokeSelf(),
   // End the request on the server too (review fix 7), so the approval page can no longer approve it; whatever the
-  // server says, this browser forgets the attempt. An older server without the cancel route lets it expire.
-  cancelOnServer: async (pair) => new Client(serverOf(await load()), null).pairCancel(pair.pairId, pair.verifier),
+  // server says, this browser forgets the attempt. An older server without the cancel route lets it expire. Without
+  // access to the server nothing is sent.
+  cancelOnServer: async (pair) => {
+    const origin = checkedOrigin(pair.origin);
+    return (await hasServerAccess(origin, access)) && new Client(origin, null).pairCancel(pair.pairId, pair.verifier);
+  },
 });
+/** Writes the upgrade binding (bindOrigins) once, inside the pairing queue so it cannot overwrite a newer pairing. */
+const migrate = () =>
+  pairing.run(async () => {
+    const raw = (await chrome.storage.local.get(null)) as Stored;
+    const next = bindOrigins(raw);
+    const patch: Partial<Stored> = {};
+    if (raw.token && !raw.tokenOrigin && next.tokenOrigin) patch.tokenOrigin = next.tokenOrigin;
+    if (raw.pair && !raw.pair.origin && next.pair?.origin) patch.pair = next.pair;
+    if (Object.keys(patch).length) await chrome.storage.local.set(patch);
+  });
+chrome.runtime.onStartup.addListener(() => void migrate().catch(() => undefined));
+chrome.runtime.onInstalled.addListener(() => void migrate().catch(() => undefined));
+
+/**
+ * The panel's view of the pairing. `ask`: the credential is checked with the server. A 401 that belonged to a
+ * credential which is no longer the stored one is answered with the status read again after the check, without a
+ * second call (fix 2 item 3); never with the old state.
+ */
+async function status(ask = true): Promise<object> {
+  void migrate().catch(() => undefined);
+  let s = await load();
+  // An attempt that expired while the panel was closed: forgotten, and its grant given back (WARN 2).
+  const stale = s.pair && !(Date.parse(s.pair.expiresAt) > Date.now()) ? s.pair : null;
+  if (stale) {
+    await pairing.run(async () => {
+      if ((await load()).pair?.pairId === stale.pairId) await dropAttempt(stale);
+    });
+    s = await load();
+  }
+  const server = (s.token ? s.tokenOrigin : s.pair?.origin) ?? s.serverUrl ?? DEFAULT_SERVER;
+  const base = { server, defaultBoardId: s.defaultBoardId ?? null, pairing: s.pair ? { userCode: s.pair.userCode, expiresAt: s.pair.expiresAt } : null, hover: s.hover === true && (await hoverRegistered().catch(() => false)) };
+  if (!s.token) {
+    // A pending https attempt without access: named, and the panel offers Allow again or Cancel (WARN 1).
+    if (s.pair?.origin && !(await hasServerAccess(s.pair.origin, access))) return { ...base, paired: false, noAccess: true, note: accessMissingPending(s.pair.origin) };
+    return { ...base, paired: false };
+  }
+  if (!s.tokenOrigin || normalServerUrl(s.tokenOrigin) !== s.tokenOrigin) return { ...base, paired: true, offline: true, note: PAIR_AGAIN };
+  // An https server whose host access Chrome no longer holds (hover off takes every https grant, or site
+  // settings): said so, and the panel asks again in a click. No call that would fail on CORS.
+  if (!(await hasServerAccess(s.tokenOrigin, access))) return { ...base, paired: true, noAccess: true, note: accessMissing(s.tokenOrigin) };
+  if (!ask) return { ...base, paired: true };
+  const checked: Bound = { origin: s.tokenOrigin, token: s.token, tokenId: s.tokenId };
+  try {
+    const me = await new Client(checked.origin, checked.token).me();
+    return { ...base, paired: true, expiresAt: me.expiresAt };
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 401)) return { ...base, paired: true, offline: true };
+    // Only the credential that was checked is forgotten, as Unpair forgets it (fix 2 item 4); a newer one stored
+    // meanwhile (another token, token id or origin) stays (BLOCK 1).
+    const released = await pairing.run(async () => {
+      const now = await load();
+      return samePairing(now, checked) ? forgetPairing(now) : null;
+    });
+    if (released === null) return status(false);
+    return { ...(await status(false)), note: withRelease("This browser's pairing ended (revoked or expired). Pair again.", released, checked.origin) };
+  }
+}
+/**
+ * Forgets this browser's credential, its pending attempt and its board choice, sets the hover registration to match,
+ * and gives back the servers' host access (Unpair, and a 401 on status). Runs inside the pairing queue.
+ */
+async function forgetPairing(s: Stored): Promise<Release> {
+  await chrome.storage.local.remove(["token", "tokenId", "expiresAt", "tokenOrigin", "pair", "defaultBoardId"]);
+  await reconcileHover().catch(() => undefined);
+  const released = [await releaseServer(s.tokenOrigin, [], access), await releaseServer(s.pair?.origin, [], access)];
+  return released.includes("failed") ? "failed" : released[0]!;
+}
 
 // --- Messages from the panel (only this extension's own pages).
 type Msg =
@@ -698,46 +951,36 @@ type Msg =
   | { type: "capture"; tabId: number; kind: CaptureKind; boardId?: string }
   | { type: "setHover"; on: boolean }
   | { type: "recent" }
-  | { type: "recentThumb"; path: string }
+  | { type: "recentThumb"; itemId: string }
   | { type: "cancelPair" };
 
 async function handle(msg: Msg): Promise<unknown> {
   switch (msg.type) {
-    case "status": {
-      const s = await load();
-      const base = { server: serverOf(s), defaultBoardId: s.defaultBoardId ?? null, pairing: s.pair ? { userCode: s.pair.userCode, expiresAt: s.pair.expiresAt } : null, hover: s.hover === true && (await hoverRegistered().catch(() => false)) };
-      if (!s.token) return { ...base, paired: false };
-      try {
-        const me = await new Client(serverOf(s), s.token).me();
-        return { ...base, paired: true, expiresAt: me.expiresAt };
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 401) {
-          await chrome.storage.local.remove(["token", "tokenId", "expiresAt"]);
-          return { ...base, paired: false, note: "This browser's pairing ended (revoked or expired). Pair again." };
-        }
-        return { ...base, paired: true, offline: true };
-      }
-    }
+    case "status":
+      return status();
     case "pair":
       return pairing.run(() => startPair(msg.server));
     case "pollPair":
       return pairing.poll();
-    case "unpair": {
-      // Revoke on the server first; whatever happens there, this browser forgets the token (review 1z W7).
-      const s = await load();
-      let revoked = !s.token;
-      if (s.token) {
-        try {
-          await new Client(serverOf(s), s.token).revokeSelf();
-          revoked = true;
-        } catch (e) {
-          revoked = e instanceof ApiError && e.status === 401; // already revoked or expired
+    case "unpair":
+      // In the pairing queue (BLOCK 1): a poll that is out finishes first, so a token it brings back is revoked here.
+      return pairing.run(async () => {
+        // Revoke on the server first, at the origin bound to the token; whatever happens there (no access, offline),
+        // this browser forgets the token (review 1z W7).
+        const s = await load();
+        let revoked = !s.token;
+        if (s.token) {
+          try {
+            const b = await bound(s);
+            await new Client(b.origin, b.token).revokeSelf();
+            revoked = true;
+          } catch (e) {
+            revoked = e instanceof ApiError && e.status === 401; // already revoked or expired
+          }
         }
-      }
-      await chrome.storage.local.remove(["token", "tokenId", "expiresAt", "pair", "defaultBoardId"]);
-      await reconcileHover().catch(() => undefined);
-      return { ok: true, revoked };
-    }
+        // After the revoke (it needs the access): the server's host permission is given back, and a pending attempt's.
+        return { ok: true, revoked, released: await forgetPairing(s) };
+      });
     case "boards":
       return (await client()).boards(msg.q ?? "");
     case "createBoard":
@@ -746,6 +989,14 @@ async function handle(msg: Msg): Promise<unknown> {
       await chrome.storage.local.set({ defaultBoardId: msg.boardId });
       return { ok: true };
     case "scan": {
+      // Before the try: its catch reads every failure as "click the icon". A tab the Saver cannot see on an https
+      // pairing is not scanned; the panel asks for the icon click, as for a scan Chrome refused (fix 2 item 2).
+      try {
+        await refuseOwnPage(msg.tabId);
+      } catch (e) {
+        if (e instanceof Error && e.message === TAB_UNSEEN) return { needsClick: true };
+        throw e;
+      }
       try {
         const cap = msg.cap === 300 ? 300 : 60;
         const [r] = await chrome.scripting.executeScript({ target: { tabId: msg.tabId }, func: scanPage, args: [null as unknown as undefined, cap] }); // Chrome refuses undefined args; scanPage reads null as "no check"
@@ -758,6 +1009,7 @@ async function handle(msg: Msg): Promise<unknown> {
     case "scrollStep": {
       // "Scan more" (capture 2): only from the panel's click, in the scanned document.
       if (!["begin", "step", "restore"].includes(msg.step)) throw new Error("Unknown step");
+      await refuseOwnPage(msg.tabId);
       const target = typeof msg.documentId === "string" ? { tabId: msg.tabId, documentIds: [msg.documentId] } : { tabId: msg.tabId };
       const [r] = await chrome.scripting.executeScript({ target, func: scrollStep, args: [msg.step, Number(msg.y) || 0] });
       // Last batch W5: no number from the page is a failure, never 0 (0 would pass as "back" for a page at the top).
@@ -766,6 +1018,7 @@ async function handle(msg: Msg): Promise<unknown> {
       return y;
     }
     case "thumb":
+      await refuseOwnPage(msg.tabId);
       // The panel shows page images only through here (same policy, no redirects), never by loading the URL itself.
       // A small re-encoded thumbnail, not the file (review fix 1); a newer scan cancels this download (fix 2).
       // A video's thumbnail is its poster image, asked here by the poster's own address. An inline SVG's is drawn from
@@ -806,7 +1059,7 @@ async function handle(msg: Msg): Promise<unknown> {
       return (await client()).recent(12);
     case "recentThumb":
       // A recent save's cover from the paired server itself, as a data: URL (the panel loads no URL of its own).
-      return thumbDataUrl(await (await client()).media(msg.path, MEDIA_THUMB_MAX_BYTES));
+      return thumbDataUrl(await (await client()).cover(msg.itemId, MEDIA_THUMB_MAX_BYTES));
     case "cancelPair":
       return pairing.cancel();
   }
@@ -825,7 +1078,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`)) return;
   handle(msg as Msg).then(
     (data) => sendResponse({ ok: true, data }),
-    (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e), status: e instanceof ApiError ? e.status : 0 }),
+    (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e), status: e instanceof ApiError ? e.status : 0, ...(e instanceof ServerAccessError ? { noServerAccess: true } : {}) }),
   );
   return true;
 });

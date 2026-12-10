@@ -30,7 +30,7 @@ export interface SavedItem {
   createdAt: string;
   rights: { basis: string };
   sourceUrl: string | null;
-  /** A same-server `/media/library|store/...` path for the item's cover, or null. The panel gets it as a data: URL from the worker. */
+  /** Local cover availability (path or null), not a download address. The worker fetches by item id. */
   cover: string | null;
 }
 
@@ -54,6 +54,8 @@ export function asPairStart(v: unknown): PairStart {
   if (!isObj(v)) throw new ApiError(0, "bad response");
   const out = { pairId: str(v, "pairId"), userCode: str(v, "userCode"), approveUrl: str(v, "approveUrl"), expiresAt: str(v, "expiresAt") };
   if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(out.userCode)) throw new ApiError(0, "bad response: userCode");
+  if (!out.pairId) throw new ApiError(0, "bad response: pairId");
+  if (!Number.isFinite(Date.parse(out.expiresAt))) throw new ApiError(0, "bad response: expiresAt");
   return out;
 }
 
@@ -123,15 +125,45 @@ export function asRecent(v: unknown): SavedItem[] {
   return v.items.map(asItem);
 }
 
-/** Only a local Stash House: http on 127.0.0.1 or localhost (the manifest's host permissions). */
-export function normalServerUrl(raw: string): string | null {
+export const SERVER_FORMS = "http://127.0.0.1:<port>, http://localhost:<port> or https://<your server>";
+export const BAD_SERVER = `Server must be ${SERVER_FORMS}`;
+export const SERVER_IP = "Use your server's name, not an IP address: an https team address is a name.";
+export const SERVER_LOCALHOST = "Use your server's name, not localhost: an https team address is a name. For this computer, use http://localhost.";
+export const SERVER_DOT = "Remove the dot at the end of the address.";
+export const SERVER_PORT = "The port must be 1 to 65535.";
+/** A host name made of DNS labels (letters, digits, hyphens inside; punycode for other scripts), after URL parsing. */
+const DNS_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+/**
+ * The paired server's origin: a local Stash House (http on 127.0.0.1 or localhost, the manifest's host permissions), or
+ * https on a host name the person typed (a team server behind an https proxy; its host permission is optional and asked
+ * for in the Pair click, server-access.ts). The https host becomes a Chrome match pattern, so only a literal name is
+ * accepted: no wildcard, no IP address, no empty label, no trailing dot, port 1 to 65535. Plain http to any other host,
+ * credentials and other schemes are refused.
+ */
+export function checkServer(raw: string): { origin: string } | { error: string } {
+  let u: URL;
   try {
-    const u = new URL(raw.trim());
-    if (u.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(u.hostname) || u.username || u.password) return null;
-    return u.origin;
+    u = new URL(raw.trim());
   } catch {
-    return null;
+    return { error: BAD_SERVER };
   }
+  if (u.username || u.password) return { error: BAD_SERVER };
+  if (u.protocol === "http:" && ["127.0.0.1", "localhost"].includes(u.hostname)) return { origin: u.origin };
+  if (u.protocol !== "https:") return { error: BAD_SERVER };
+  const host = u.hostname;
+  if (host.startsWith("[") || /^[0-9.]+$/.test(host)) return { error: SERVER_IP };
+  // The server refuses a localhost name as a remote origin, like an IP literal (fix 2 W4).
+  if (host === "localhost" || host.endsWith(".localhost")) return { error: SERVER_LOCALHOST };
+  if (host.endsWith(".")) return { error: SERVER_DOT };
+  if (u.port === "0") return { error: SERVER_PORT };
+  if (!DNS_NAME.test(host)) return { error: BAD_SERVER };
+  return { origin: u.origin };
+}
+
+export function normalServerUrl(raw: string): string | null {
+  const c = checkServer(raw);
+  return "origin" in c ? c.origin : null;
 }
 
 /** How a save was made (server SAVE_METHODS). Captures are sent as `kind: "image"`. */
@@ -237,14 +269,20 @@ export class Client {
   async revokeSelf(): Promise<void> {
     await this.ok("/api/ext/me/revoke", { method: "POST" });
   }
-  /** A cover image from this server (`coverPath` paths only), with no token, no redirects and a byte cap. */
-  async media(path: string, max: number): Promise<Blob> {
-    if (!/^\/media\/(library|store)\//.test(path)) throw new ApiError(0, "Not a media path");
+  /** Read a cover by item id on the paired server; the server resolves and authorizes the stored file. */
+  async cover(itemId: string, max: number): Promise<Blob> {
+    if (typeof itemId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(itemId)) throw new ApiError(0, "Not an item id");
+    if (!this.token) throw new ApiError(401, "Not paired");
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 30_000);
     try {
-      const res = await fetch(this.server + path, { credentials: "omit", cache: "no-store", redirect: "error", signal: ctl.signal });
+      const res = await fetch(this.server + `/api/ext/saves/${itemId}/cover`, { headers: { authorization: `Bearer ${this.token}` }, credentials: "omit", cache: "no-store", redirect: "error", signal: ctl.signal });
       if (!res.ok) throw new ApiError(res.status, `HTTP ${res.status}`);
+      if (!/^image\/(jpeg|png|webp|gif|avif)$/i.test(res.headers.get("content-type") ?? "")) {
+        ctl.abort();
+        await res.body?.cancel().catch(() => undefined);
+        throw new ApiError(0, "Not a cover image");
+      }
       // The same capped stream reader as page media: nothing past `max` is read (no res.blob() first).
       return await readCapped(res, max, ctl);
     } catch (e) {

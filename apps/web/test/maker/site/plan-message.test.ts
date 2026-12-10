@@ -2,7 +2,7 @@
  * S4a-1 decision 1 (done checks 2 to 5): the chat shows the person's short line for a site planner message, never the
  * internal prompt. Matched only by the complete structure of a shipped template version; every other text is shown
  * unchanged. Frozen fixtures in `fixtures/plan-messages`: `85f20b7.json` (scroll plans before the act and mode words),
- * `88420e0.json` (the texts before S4a-1) and `s4a1.json`.
+ * `88420e0.json` (the texts before S4a-1), `s4a1.json` and `s4a2.json` (the build call asks for a direction).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { sitePlanLine } from "@/maker/site/plan-message";
 import { beatSheetMessage, userMessageLine } from "@/maker/storyboard/beat-sheet-message";
 
 const fixture = (name: string) => JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "plan-messages", `${name}.json`), "utf8")) as Record<"build" | "rebuild" | "scrollBuild" | "scrollRebuild", string>;
-const FROZEN = ["85f20b7", "88420e0", "s4a1"] as const;
+const FROZEN = ["85f20b7", "88420e0", "s4a1", "s4a2"] as const;
 
 // The plans the frozen fixtures were made from (one normal, one scroll).
 const normal = SitePlanSchema.parse({
@@ -56,8 +56,8 @@ describe("S4a-1 check 2: chat line, current templates", () => {
     for (const name of FROZEN) for (const text of Object.values(fixture(name))) expect(PLAN_CLOSING_LINES).toContain(text.split("\n").at(-1));
   });
 
-  it("the S4a-1 fixture is exactly what the current templates produce", () => {
-    expect(current()).toEqual(fixture("s4a1"));
+  it("the S4a-2 fixture is exactly what the current templates produce", () => {
+    expect(current()).toEqual(fixture("s4a2"));
   });
 });
 

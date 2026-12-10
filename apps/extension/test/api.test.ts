@@ -7,7 +7,7 @@ import { asPairStart, asPairToken, asRecent, fitMeta, normalServerUrl, type Save
 const item = { id: "u_1", kind: "image", title: "T", createdAt: "2026-12-08T00:00:00Z", rights: { basis: "unreviewed" }, provenance: { sourceUrl: "https://x.example/a.png" } };
 
 test("pair start: a well-formed answer passes, a bad user code throws", () => {
-  const ok = { pairId: "pr_1", userCode: "ABCD-EF23", approveUrl: "http://127.0.0.1:5356/connect-extension", expiresAt: "x" };
+  const ok = { pairId: "pr_1", userCode: "ABCD-EF23", approveUrl: "http://127.0.0.1:5356/connect-extension", expiresAt: "2027-01-01T00:00:00Z" };
   assert.equal(asPairStart(ok).userCode, "ABCD-EF23");
   assert.throws(() => asPairStart({ ...ok, userCode: "<b>hi</b>" }));
   assert.throws(() => asPairStart(null));
@@ -26,12 +26,21 @@ test("recent: items need rights.basis", () => {
   assert.throws(() => asRecent({}));
 });
 
-test("server url: only local http", () => {
+test("server url: loopback http, or an https origin the person typed", () => {
   assert.equal(normalServerUrl("http://127.0.0.1:5356/x"), "http://127.0.0.1:5356");
   assert.equal(normalServerUrl("http://localhost:5340"), "http://localhost:5340");
-  assert.equal(normalServerUrl("https://evil.example"), null);
-  assert.equal(normalServerUrl("http://user@127.0.0.1:5356"), null);
+  assert.equal(normalServerUrl(" https://stash.example.test:5690/connect-extension?x=1#y "), "https://stash.example.test:5690", "origin only");
+  assert.equal(normalServerUrl("https://stash.example.test"), "https://stash.example.test");
+  assert.equal(normalServerUrl("HTTPS://Stash.Example.Test:443/"), "https://stash.example.test", "default port dropped, host lower-cased");
+  assert.equal(normalServerUrl("http://stash.example.test:5690"), null, "plain http to a non-loopback host");
   assert.equal(normalServerUrl("http://127.0.0.1.evil.example"), null);
+  assert.equal(normalServerUrl("http://user@127.0.0.1:5356"), null);
+  assert.equal(normalServerUrl("https://user@stash.example.test"), null, "credentials in the address");
+  assert.equal(normalServerUrl("https://user:pw@stash.example.test"), null);
+  assert.equal(normalServerUrl("https://:pw@stash.example.test"), null);
+  for (const other of ["ftp://stash.example.test", "ws://127.0.0.1:5341", "wss://stash.example.test", "file:///tmp/x", "chrome-extension://abc/", "javascript:alert(1)", "data:text/plain,x", "stash.example.test", ""]) {
+    assert.equal(normalServerUrl(other), null, other);
+  }
 });
 
 test("fitMeta cuts page text to the server's limits and drops bad sizes", () => {

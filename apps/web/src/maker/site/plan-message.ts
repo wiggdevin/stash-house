@@ -18,7 +18,7 @@
  * delimiter, a palette id holding a newline) was never made by a generator and returns null: it shows as typed.
  */
 import { PickRoleSchema, SITE_SECTION_TYPES, SiteScrollRoleSchema } from "@stash/schema";
-import { PLAN_BUILD_HEAD, PLAN_REBUILD_TAIL, PLAN_SECTIONS_HEAD, PLAN_VERSIONS, type PlanVersion } from "./plan";
+import { directionIds, directionStep, PLAN_BUILD_HEAD, PLAN_REBUILD_TAIL, PLAN_SECTIONS_HEAD, PLAN_VERSIONS, type PlanVersion } from "./plan";
 
 const LINE_MAX = 80;
 const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
@@ -117,6 +117,13 @@ function steps(sections: readonly Section[], call: string): string {
 
 const rules = (v: PlanVersion, scroll: boolean) => [...v.rules, ...(scroll ? v.scrollRules : [])];
 
+/** The direction words of the build call line (S4a-2 versions), from the same calculation as buildMessage. */
+function direction(v: PlanVersion, sections: readonly Section[], st: Style): string {
+  if (!v.directionWords) return "";
+  const refs = [...new Set(sections.flatMap((s) => s.refs.map((r) => r.id)))];
+  return directionStep(directionIds(refs, st.palette?.itemId ?? null, st.fonts), st.palette !== null);
+}
+
 function buildLine(message: string, lines: readonly string[], v: PlanVersion): string | null {
   const frame = BUILD_HEAD.exec(lines[0]!)?.[1];
   const title = str(TITLE.exec(lines[1] ?? "")?.[1]);
@@ -140,7 +147,7 @@ function buildLine(message: string, lines: readonly string[], v: PlanVersion): s
       ...styleLines(style),
       ...rules(v, scroll),
       steps(sections, "build_site once"),
-      `with frameId ${frame}${v.scrollWords && scroll ? ', mode "scroll"' : ""}, one page "index", and one section per plan section in this order, each with its key and name.`,
+      `with frameId ${frame}${v.scrollWords && scroll ? ', mode "scroll"' : ""}, one page "index", and one section per plan section in this order, each with its key and name.${direction(v, sections, style)}`,
       v.buildClosing,
     ].join("\n");
     if (made !== message) continue;

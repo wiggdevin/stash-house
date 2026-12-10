@@ -24,7 +24,7 @@ test("recent saves carry a same-server cover path: the item cover, then a cover 
   assert.equal(asRecent({ items: [item] })[0]!.cover, "/media/store/x.png");
 });
 
-test("a cover is fetched from the paired server only for /media paths, with no token and no redirects", async () => {
+test("a cover is fetched from the paired server by item id, with its token and no redirects", async () => {
   const seen: { url: string; init: RequestInit }[] = [];
   const real = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -32,21 +32,22 @@ test("a cover is fetched from the paired server only for /media paths, with no t
     return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } });
   }) as typeof fetch;
   try {
-    const c = new Client("http://127.0.0.1:5374", "shx_secret");
-    assert.equal((await c.media("/media/store/x.png", 10)).size, 3);
-    await assert.rejects(c.media("/api/ext/me", 10));
-    await assert.rejects(c.media("/media/store/x.png", 2), /too large/);
-    assert.equal(seen[0]!.url, "http://127.0.0.1:5374/media/store/x.png");
+    const token = "shx_" + "a".repeat(43);
+    const c = new Client("http://127.0.0.1:5374", token);
+    assert.equal((await c.cover("u_1", 10)).size, 3);
+    await assert.rejects(c.cover("/api/ext/me", 10));
+    await assert.rejects(c.cover("u_1", 2), /too large/);
+    assert.equal(seen[0]!.url, "http://127.0.0.1:5374/api/ext/saves/u_1/cover");
     assert.equal(seen[0]!.init.credentials, "omit");
     assert.equal(seen[0]!.init.redirect, "error");
-    assert.equal(new Headers(seen[0]!.init.headers).get("authorization"), null);
+    assert.equal(new Headers(seen[0]!.init.headers).get("authorization"), `Bearer ${token}`);
   } finally {
     globalThis.fetch = real;
   }
 });
 
 test("recent rows show a worker thumbnail and the save time; the panel loads no URL itself", () => {
-  assert.match(panel, /type: "recentThumb"/);
+  assert.match(panel, /type: "recentThumb", itemId: r\.id/);
   assert.match(sw, /case "recentThumb":[\s\S]*?thumbDataUrl\(/); // a small re-encoded data: URL (2F fix 1; thumb.ts ends in mediaDataUrl)
   assert.match(panel, /el\("time", \{[^}]*dateTime: r\.createdAt/);
   assert.match(css, /\.recent \.thumb \{[^}]*width: 40px/);
@@ -69,5 +70,7 @@ test("a disabled primary button is quiet (no bright gray), small images are neve
 test("the pairing screen has a Cancel that forgets the attempt", () => {
   assert.match(panel, /id: "cancel-pair"[\s\S]*?type: "cancelPair"/);
   assert.match(sw, /case "cancelPair":\s*return pairing\.cancel\(\)/); // pairing.ts drops the attempt (review 2z W2)
-  assert.match(sw, /drop: \(\) => chrome\.storage\.local\.remove\("pair"\)/);
+  // Fix 1 WARN 2: the drop also gives back the attempt's host grant.
+  assert.match(sw, /drop: dropAttempt,/);
+  assert.match(sw, /async function dropAttempt\([^)]*\)[^{]*\{\s*await chrome\.storage\.local\.remove\("pair"\)/);
 });

@@ -3,7 +3,7 @@ import { remoteRouteAllowed } from "./remote-routes";
 
 /** These are extension-worker endpoints, not the browser's approval/list/revoke endpoints. */
 function saverWorker(path: string): boolean {
-  return /^\/api\/ext\/(?:boards|me(?:\/revoke)?|pair\/(?:start|poll|cancel)|saves(?:\/recent)?)(?:\/)?$/.test(path);
+  return /^\/api\/ext\/(?:boards|me(?:\/revoke)?|pair\/(?:start|poll|cancel)|saves(?:\/(?:recent|[^/]+\/cover))?)(?:\/)?$/.test(path);
 }
 
 /** Page navigations may omit Origin. Same-origin requests to API/media and other data routes may not

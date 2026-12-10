@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import * as api from "../src/api.ts";
 import * as hoverLogic from "../src/hover-logic.ts";
 import * as scan from "../src/scan.ts";
 
@@ -133,7 +134,7 @@ function inPage<T>(fn: (...a: any[]) => T, body: El, args: unknown[] = [], extra
 
 // ---------------------------------------------------------------------------------------------------------------------
 // 1. Wording: no user-visible "Save" left in the built extension.
-const ALLOWED = new Set(["save", "save-image", "save-video", "save-link", "hover-save", "hover-save-svg", "#save", "/api/ext/saves", "saves", "save-id", "x-stash-client-save-id", "/api/ext/saves/recent?limit=${limit}"]);
+const ALLOWED = new Set(["save", "save-image", "save-video", "save-link", "hover-save", "hover-save-svg", "#save", "/api/ext/saves", "saves", "save-id", "x-stash-client-save-id", "/api/ext/saves/recent?limit=${limit}", "/api/ext/saves/${itemId}/cover"]);
 /** String literals and template parts of a bundle (esbuild drops comments). */
 function literals(code: string): string[] {
   const out: string[] = [];
@@ -964,14 +965,16 @@ test("fix W5: the scan stops reading images once the cap is reached", () => {
 const SITE = "https://cdn.other.example/*";
 const OTHER = { url: "https://cdn.other.example/logos/a.png", kind: "image", w: 0, h: 0, alt: "" };
 const noHover = () => ({ serverUrl: SERVER, token: "tok", defaultBoardId: "b1", hover: false });
-test("last B1: only the hover toggle removes a permission, and only the broad hover patterns; the grant bookkeeping is gone", () => {
+// Saver remote pair: the worker's server access (server-access.ts releaseServer) also gives back the host of an https
+// server it no longer uses, on unpair or a new pairing; that is its only other remove (test/remote-pair.test.ts).
+test("last B1: only the hover toggle (the broad hover patterns) and the server-access release remove a permission; the grant bookkeeping is gone", () => {
   assert.equal(existsSync(join(here, "../src/grants.ts")), false, "src/grants.ts is deleted");
   const hits: string[] = [];
   for (const f of readdirSync(join(here, "../src"), { recursive: true }) as string[]) {
     if (!/\.ts$/.test(f)) continue;
     for (const line of src(`src/${f}`).split("\n")) if (/permissions\.remove/.test(line)) hits.push(`${f}: ${line.trim()}`);
   }
-  assert.deepEqual(hits, ["sw.ts: release: () => chrome.permissions.remove({ origins: HOVER_ORIGINS }),"]);
+  assert.deepEqual(hits, ["sw.ts: remove: (origins) => chrome.permissions.remove({ origins }),", "sw.ts: release: () => chrome.permissions.remove({ origins: HOVER_ORIGINS }),"]);
   const sw = src("src/sw.ts");
   for (const gone of [/grantStart/, /grantDenied/, /stashWithGrant/, /grantErrors/, /\bgrants\./, /from "\.\/grants"/]) assert.doesNotMatch(sw, gone);
   const panel = src("src/panel/panel.ts");
@@ -1621,8 +1624,11 @@ test("live fix 1: no pattern hover asks for or removes covers a manifest host pe
   const manifest = JSON.parse(src("manifest.json"));
   for (const o of hoverLogic.HOVER_ORIGINS) for (const h of manifest.host_permissions as string[]) assert.equal(covers(o, h), false, `${o} covers ${h}`);
   assert.deepEqual(manifest.host_permissions, LOOPBACK);
-  // The paired server can only be loopback http (api.ts normalServerUrl), so these cover every paired origin.
-  assert.match(src("src/api.ts"), /Only a local Stash House: http on 127\.0\.0\.1 or localhost/);
+  // A loopback paired server is covered by these. An https one (Saver remote pair) holds its own host permission, and
+  // hover off taking it is named by status and asked again from the panel (test/remote-pair.test.ts).
+  // The only http servers accepted are the loopback hosts these patterns cover.
+  for (const s of ["http://127.0.0.1:5340", "http://localhost:5341"]) assert.ok((manifest.host_permissions as string[]).some((h) => covers(h, `http://${new URL(api.normalServerUrl(s)!).hostname}/*`)), s);
+  for (const s of ["http://stash.example.test", "http://192.0.2.1:5340"]) assert.equal(api.normalServerUrl(s), null, s);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

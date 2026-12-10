@@ -193,20 +193,20 @@ test("fix 3: a recent cover is read through the capped reader, never res.blob()"
     },
     async () => {
       const c = new Client("http://127.0.0.1:5458", "shx_" + "a".repeat(43));
-      await assert.rejects(c.media("/media/store/a.png", 1000), /Cover is too large/);
-      assert.equal((await c.media("/media/store/a.png", 2000)).size, 1200);
+      await assert.rejects(c.cover("u_1", 1000), /Cover is too large/);
+      assert.equal((await c.cover("u_1", 2000)).size, 1200);
     },
   );
 });
 
 test("fix 5: every authenticated call and the cover fetch refuse redirects", async () => {
   await withFetch(
-    (u) => (u.includes("/media/") ? new Response(new Uint8Array(4), { headers: { "content-type": "image/png" } }) : Response.json({ items: [], expiresAt: "x" })),
+    (u) => (u.endsWith("/cover") ? new Response(new Uint8Array(4), { headers: { "content-type": "image/png" } }) : Response.json({ items: [], expiresAt: "x" })),
     async (calls) => {
       const c = new Client("http://127.0.0.1:5458", "shx_" + "a".repeat(43));
       await c.me();
       await c.recent(3);
-      await c.media("/media/store/a.png", 100);
+      await c.cover("u_1", 100);
       assert.equal(calls.length, 3);
       for (const k of calls) assert.equal(k.init.redirect, "error", k.url);
     },

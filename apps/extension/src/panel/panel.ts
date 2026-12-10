@@ -11,12 +11,24 @@ import { scanMore, scanMoreNote } from "../scan-more";
 import { SCAN_NO_ACCESS, SCAN_STALE, ScanLife, dropLine, type ScanDrop, type ScanVerdict } from "../scan-life.ts";
 import { fillCache, keepOnly, ThumbQueue } from "./cache";
 import { blockedRows, type StashResult } from "./results";
+import { onPairedServer, pairClick, releaseFailed, serverHost, serverPattern, SERVER_FORMS } from "../server-access.ts";
 
-type Reply<T> = { ok: true; data: T } | { ok: false; error: string; status: number };
+type Reply<T> = { ok: true; data: T } | { ok: false; error: string; status: number; noServerAccess?: boolean };
 async function ask<T>(msg: unknown): Promise<T> {
   const r = await chrome.runtime.sendMessage<Reply<T>>(msg);
-  if (!r.ok) throw new Error(r.error);
+  if (!r.ok) {
+    if (r.noServerAccess) accessLost();
+    throw new Error(r.error);
+  }
   return r.data;
+}
+/** A refresh started because Chrome took the server's access away while the panel was open (fix 2 item 5). */
+let accessRefresh = false;
+/** Reads the status again, once per loss, so the Allow row appears in the open panel; a read inside it adds none. */
+function accessLost() {
+  if (accessRefresh) return;
+  accessRefresh = true;
+  void refresh().finally(() => (accessRefresh = false));
 }
 
 interface Status {
@@ -25,6 +37,8 @@ interface Status {
   defaultBoardId: string | null;
   pairing: { userCode: string; expiresAt: string } | null;
   offline?: boolean;
+  /** Paired with an https server whose host access Chrome no longer holds. */
+  noAccess?: boolean;
   note?: string;
   /** The hover Save button is on and registered. */
   hover?: boolean;
@@ -72,6 +86,8 @@ let message = "";
 let pageNote: { text: string; bad: boolean } | null = null;
 let error = "";
 let busy = false;
+/** The address the person typed: kept through Chrome's dialog, a denial and a failure (fix 2 item 7). */
+let draftServer: string | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 /** Candidates kept per scan (capture 2: Scan more can find many on a lazy page). */
@@ -86,6 +102,8 @@ let more: { stop: boolean } | null = null;
  * that one site from a click here; the permission is removed again afterwards unless the hover button is on.
  */
 let blockedBy: { origin: string; items: Candidate[] }[] = [];
+/** A file on the paired https server itself. */
+const ownFile = (url: string) => !!status && onPairedServer(url, status.server);
 const host = (origin: string) => origin.replace(/^https?:\/\//, "").replace(/\/\*$/, "");
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -93,17 +111,24 @@ async function refresh() {
   try {
     status = await ask<Status>({ type: "status" });
     if (status.note) error = status.note;
-    if (status.paired && !status.offline) {
+    // No data calls while Chrome withholds the server's access: the access row asks for it again (fix 1 WARN 1).
+    if (status.paired && !status.offline && !status.noAccess) {
       boards = await ask<BoardRef[]>({ type: "boards" });
       boardId ??= status.defaultBoardId && boards.some((b) => b.id === status!.defaultBoardId) ? status.defaultBoardId : (boards[0]?.id ?? null);
       recent = await ask<SavedItem[]>({ type: "recent" });
       void loadRecentThumbs(recent);
     }
-    if (status.pairing) startPolling();
+    if (status.pairing && !status.noAccess) startPolling();
+    else stopPolling();
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
   render();
+}
+
+function stopPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
 }
 
 function startPolling() {
@@ -147,28 +172,37 @@ async function currentTab(): Promise<{ tabId: number; windowId: number }> {
 const currentTabId = async () => (await currentTab()).tabId;
 
 function pairView(s: Status): Node {
-  const server = el("input", { type: "url", value: s.server, ariaLabel: "Stash House address", id: "server" });
+  const server = el("input", { type: "url", value: draftServer ?? s.server, placeholder: SERVER_FORMS, title: SERVER_FORMS, ariaLabel: "Stash House address", id: "server" });
+  server.oninput = () => (draftServer = server.value);
   const sec = el("section", {}, el("h2", {}, "Pair with Stash House"));
   if (s.pairing) {
     sec.append(
       el("p", { className: "muted" }, "Check that the Stash House page shows this code, then Approve there."),
       el("p", { className: "code", dataset: { testid: "user-code" } }, s.pairing.userCode),
-      el("p", { className: "muted" }, "Waiting for approval…"),
+      // Without access to the server the attempt cannot be polled: Allow again, or Cancel (fix 1 WARN 1).
+      s.noAccess ? serverAccessRow(s.server) : el("p", { className: "muted" }, "Waiting for approval…"),
       el("div", { className: "row", style: "margin-top:8px" }, el("button", { id: "cancel-pair", disabled: busy, onclick: () => run(async () => {
-        if (pollTimer) clearInterval(pollTimer);
-        pollTimer = null;
-        await ask({ type: "cancelPair" });
+        stopPolling();
+        const r = await ask<{ released?: string }>({ type: "cancelPair" });
         await refresh();
+        if (r.released === "failed") throw new Error(releaseFailed(s.server));
       }) }, "Cancel")),
     );
   } else {
     sec.append(
       el("p", { className: "muted" }, "Saver sends the image or video you choose, its address, the page address and title to your Stash House server. Nothing else, nowhere else."),
       server,
-      el("div", { className: "row", style: "margin-top:8px" }, el("button", { className: "primary", disabled: busy, id: "pair", onclick: () => run(async () => {
-        await ask({ type: "pair", server: server.value });
-        await refresh();
-      }) }, "Pair")),
+      el("p", { className: "muted note" }, "An https server: Chrome asks you to let Saver reach it. Chrome's permission covers the whole host, on every port."),
+      el("div", { className: "row", style: "margin-top:8px" }, el("button", { className: "primary", disabled: busy, id: "pair", onclick: () => {
+        // An https server's host is asked for here, in the click (nothing awaited first); loopback asks nothing.
+        const asked = pairClick(server.value, { request: (origins) => chrome.permissions.request({ origins }), pair: (to) => ask({ type: "pair", server: to }) });
+        draftServer = server.value;
+        void run(async () => {
+          await asked;
+          draftServer = null; // started: the pending view shows the attempt's own server
+          await refresh();
+        });
+      } }, "Pair")),
     );
   }
   return sec;
@@ -287,8 +321,9 @@ function pageView(): Node {
         continue;
       }
       // A local or private address is never loaded here and cannot be picked (media.ts policy; review 1z B1).
-      if (!c.svg && !mediaUrlAllowed(c.url)) {
-        grid.append(el("button", { className: "cell blocked", disabled: true, title: "Local or private address: not stashed", dataset: { url: c.url, blocked: "1" } }, el("span", {}, "Blocked")));
+      // A file of the paired https server itself (the Stash House app's own page) is blocked the same way.
+      if (!c.svg && (!mediaUrlAllowed(c.url) || ownFile(c.url))) {
+        grid.append(el("button", { className: "cell blocked", disabled: true, title: ownFile(c.url) ? "Your own Stash House: not stashed" : "Local or private address: not stashed", dataset: { url: c.url, blocked: "1" } }, el("span", {}, "Blocked")));
         continue;
       }
       // The panel never loads c.url itself (an <img> would follow a redirect to loopback): only the worker's data: URL.
@@ -503,10 +538,10 @@ const thumbQueue = new ThumbQueue<{ c: Candidate; s: ScanRef }>({
 });
 function loadThumbs(s: ScanRef) {
   // A video's thumbnail is its poster (an image, through the worker like any other); a video with none keeps a plain tile.
-  const hasPoster = (c: Candidate) => !!c.poster && mediaUrlAllowed(c.poster);
+  const hasPoster = (c: Candidate) => !!c.poster && mediaUrlAllowed(c.poster) && !ownFile(c.poster);
   const rows = s.items.slice(0, shown);
   for (const c of rows) if (c.kind === "video" && !c.blocked && !hasPoster(c)) thumbs.set(rowKey(c), "");
-  thumbQueue.add(rows.filter((c) => !c.blocked && (c.svg || mediaUrlAllowed(c.url)) && (c.kind !== "video" || hasPoster(c))).map((c) => ({ c, s })));
+  thumbQueue.add(rows.filter((c) => !c.blocked && (c.svg || (mediaUrlAllowed(c.url) && !ownFile(c.url))) && (c.kind !== "video" || hasPoster(c))).map((c) => ({ c, s })));
 }
 
 /** Fetch recent-save covers through the service worker; covers of saves no longer listed are evicted. */
@@ -518,7 +553,7 @@ async function loadRecentThumbs(items: SavedItem[]) {
     key: (r) => r.id,
     cache: recentThumbs,
     isCurrent: () => gen === recentGen,
-    get: (r) => ask<string>({ type: "recentThumb", path: r.cover! }),
+    get: (r) => ask<string>({ type: "recentThumb", itemId: r.id }),
     show: (r) => [...app.querySelectorAll<HTMLElement>(".recent .thumb")].find((n) => n.dataset.itemId === r.id)?.replaceChildren(recentThumbView(r)),
     workers: 2,
   });
@@ -563,8 +598,28 @@ function hoverView(): Node {
     {},
     el("h2", {}, "Hover button"),
     el("div", { className: "row", style: "justify-content:space-between" }, el("span", {}, "Show Stash on images and videos on https pages"), toggle),
-    el("p", { className: "muted note" }, on ? `On. Hover an image or video of at least ${HOVER_MIN} px and click Stash.` : "Off. No script runs on the pages you visit."),
+    el("p", { className: "muted note" }, on ? `On. Hover an image or video of at least ${HOVER_MIN} px and click Stash.${hoverOffNote()}` : "Off. No script runs on the pages you visit."),
   );
+}
+
+/** Hover off gives back every https grant, the https server's too (Chrome removes what `https://*\/*` covers). */
+function hoverOffNote(): string {
+  if (!status?.server.startsWith("https://")) return "";
+  return ` Turning it off also removes Saver's access to ${serverHost(status.server)}: Saver will ask for it again.`;
+}
+
+/**
+ * Paired with an https server, but Chrome no longer lets the Saver reach it (turning hover off takes every https
+ * grant, or it was removed in Chrome settings): ask for it again in the click, like the access row above.
+ */
+function serverAccessRow(server: string): Node {
+  return el("div", { className: "row", style: "margin-top:8px" }, el("button", { className: "access", disabled: busy, dataset: { origin: server }, onclick: () => {
+    const asked = chrome.permissions.request({ origins: [serverPattern(server)!] });
+    void run(async () => {
+      if (!(await asked)) throw new Error(`Chrome did not allow Saver to reach ${serverHost(server)}.`);
+      await refresh();
+    });
+  } }, `Allow Saver to reach ${serverHost(server)}`));
 }
 
 function recentView(server: string): Node {
@@ -586,9 +641,11 @@ function recentView(server: string): Node {
 
 function render() {
   const kids: Node[] = [el("div", { className: "row", style: "justify-content:space-between" }, el("h1", {}, "Stash House Saver"), status?.paired ? el("button", { onclick: () => run(async () => {
-    const out = await ask<{ revoked: boolean }>({ type: "unpair" });
+    const server = status?.server ?? "";
+    const out = await ask<{ revoked: boolean; released?: string }>({ type: "unpair" });
     if (out.revoked) message = "Unpaired. The token is revoked.";
-    else error = `Unpaired here, but Stash House did not answer: the token stays valid until you revoke it on ${status?.server ?? "your server"}/connect-extension.`;
+    else error = `Unpaired here, but Stash House did not answer: the token stays valid until you revoke it on ${server || "your server"}/connect-extension.`;
+    if (out.released === "failed") error = `${error} ${releaseFailed(server)}`.trim();
     boards = [];
     recent = [];
     life.end();
@@ -601,6 +658,7 @@ function render() {
   if (error) kids.push(el("p", { className: "error", role: "alert" }, error));
   if (!status) kids.push(el("p", { className: "muted" }, "Loading…"));
   else if (!status.paired) kids.push(pairView(status));
+  else if (status.noAccess) kids.push(serverAccessRow(status.server));
   else if (status.offline) kids.push(el("p", { className: "error" }, `Stash House at ${status.server} is not answering.`));
   else kids.push(boardsView(), pageView(), hoverView(), recentView(status.server));
   app.replaceChildren(...kids);

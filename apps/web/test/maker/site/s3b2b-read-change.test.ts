@@ -600,7 +600,9 @@ describe("S3b-2b done check 18: budget and follow-up", () => {
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
     expect(siteState(s.id, store()).rev).toBe(2);
     const changeLine = summarize("change_site", raw);
-    expect(changeLine).toBe(`site rev 2, make ${s.id}`);
+    // S4a-2 fix W5: the build and change summaries carry the warnings, before the make mark.
+    const warned = `site rev 2; warnings: page "index": link #anchor-work has no target | page "about": link #anchor-work has no target`;
+    expect(changeLine).toBe(`${warned}, make ${s.id}`);
     const readLine = summarize("read_site", String(await T.read_site(ctx, { frameId: s.frame })));
     expect(readLine).toMatch(/^read site rev 2: \d+ elements$/);
     const ev = (name: string, summary: string) => ({ type: "tool_result", name, ok: true, summary });
@@ -608,7 +610,7 @@ describe("S3b-2b done check 18: budget and follow-up", () => {
     expect(lastMakeIdOf([msg([ev("change_site", changeLine)])])).toBe(s.id);
     expect(lastMakeIdOf([msg([ev("read_site", readLine)])])).toBeNull();
     expect(lastMakeIdOf([msg([ev("change_site", changeLine), ev("read_site", readLine)])])).toBe(s.id);
-    expect(toolSummaryText({ name: "change_site", summary: changeLine, error: undefined, items: undefined } as never)).toBe("site rev 2");
+    expect(toolSummaryText({ name: "change_site", summary: changeLine, error: undefined, items: undefined } as never)).toBe(warned);
     expect(tally).toEqual({ accepted: 1, refused: 0 });
   });
 

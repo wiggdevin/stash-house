@@ -70,7 +70,7 @@ export function titleFor(meta: SaveMeta): string {
   return t || new URL(meta.pageUrl).hostname;
 }
 
-const fromToken = (item: StashItem, tokenId: string) => item.provenance.source === EXT_SOURCE && item.provenance.sourceMeta.tokenId === tokenId;
+export const fromToken = (item: StashItem, tokenId: string) => item.provenance.source === EXT_SOURCE && item.provenance.sourceMeta.tokenId === tokenId;
 
 /** The item this token already made for `clientSaveId` in the last 24 hours, or null (the replay of a save). */
 export function findBySaveId(storeScope: StoreScope, tokenId: string, clientSaveId: string, now = Date.now()): StashItem | null {

@@ -22,7 +22,7 @@ import {
   type SiteSpec,
 } from "@stash/schema";
 import { mediaBindingKey, type FragmentSlot, type RenderedSite, type SiteBindings } from "./build";
-import { colourToken } from "./colors";
+import { colourToken, paletteToken, translucentUse } from "./colors";
 import { elementText } from "./edit";
 import { safeClassTokens } from "./html";
 import { utilityHeads } from "./tailwind";
@@ -137,6 +137,10 @@ export function siteTheme(spec: SiteSpec, site: RenderedSite, css: string | null
   const compiled = css === null ? null : utilityHeads(css); // not compiler output: not the built stylesheet
   const colors = new Map<string, number>();
   const unverified = new Set<string>();
+  const opaque = new Set<string>(); // S4a-2: a colour with at least one fully opaque use
+  // S4a-2 fix 2: palette indexes with a compiled token use, and those with an opaque one (`bg-p1` vs `bg-p1/50`).
+  const paletteUsed = new Set<number>();
+  const paletteOpaque = new Set<number>();
   const named = new Map<string, { count: number; places: { page: string; section: string | null }[] }>();
   let truncated = false;
   spec.pages.forEach((page, pi) => {
@@ -148,10 +152,16 @@ export function siteTheme(spec: SiteSpec, site: RenderedSite, css: string | null
         const mapped = !!frag.map.get(id); // no source: a recolor refuses it as ambiguous
         for (const token of safeClassTokens(attr(el, "class") ?? "").kept) {
           if (compiled && !compiled.has(token)) continue;
+          const p = compiled ? paletteToken(token) : null;
+          if (p && p.index < spec.palette.length) {
+            paletteUsed.add(p.index);
+            if (!translucentUse({ alpha: "" }, p.opacity)) paletteOpaque.add(p.index);
+          }
           const c = colourToken(token);
           for (const l of c.literals) {
             colors.set(l.rgb, (colors.get(l.rgb) ?? 0) + 1);
             if (!l.safe || !compiled || !mapped) unverified.add(l.rgb);
+            if (!translucentUse(l, c.opacity)) opaque.add(l.rgb);
           }
           if (!c.named || !compiled) continue;
           const n = named.get(token) ?? named.set(token, { count: 0, places: [] }).get(token)!;
@@ -168,12 +178,14 @@ export function siteTheme(spec: SiteSpec, site: RenderedSite, css: string | null
   const theme: SiteReadTheme = {
     palette: [...spec.palette],
     fonts: spec.fontItemIds.slice(0, 3).map((itemId, i) => ({ itemId, role: ROLES[i]! })),
-    colors: colorList.slice(0, THEME_COLORS).map(([rgb, { count }]) => ({ rgb, count, ...(unverified.has(rgb) ? { unverified: true as const } : {}) })),
+    colors: colorList.slice(0, THEME_COLORS).map(([rgb, { count }]) => ({ rgb, count, ...(unverified.has(rgb) ? { unverified: true as const } : {}), ...(opaque.has(rgb) ? {} : { translucent: true as const }) })),
     named: namedList.slice(0, THEME_NAMED).map(([token, n]) => {
       if (n.places.length > THEME_PLACES) truncated = true;
       return { token, count: n.count, places: n.places.slice(0, THEME_PLACES) };
     }),
   };
+  const translucentPalette = [...paletteUsed].filter((i) => !paletteOpaque.has(i)).sort((a, b) => a - b);
+  if (translucentPalette.length) theme.translucentPalette = translucentPalette;
   // The 2 KB bound (review W1): drop whole records from the end, named first, then colours, then fonts, then palette
   // entries. Ids are never shortened; any drop marks the record truncated.
   const fits = () => jsonBytes(truncated ? { ...theme, truncated: true } : theme) <= SITE_READ_THEME_MAX_BYTES;
@@ -182,6 +194,12 @@ export function siteTheme(spec: SiteSpec, site: RenderedSite, css: string | null
     if (!list) break;
     list.pop();
     truncated = true;
+  }
+  // An index past a dropped palette entry names nothing.
+  if (theme.translucentPalette) {
+    const kept = theme.translucentPalette.filter((i) => i < theme.palette.length);
+    if (kept.length) theme.translucentPalette = kept;
+    else delete theme.translucentPalette;
   }
   return truncated ? { ...theme, truncated: true } : theme;
 }

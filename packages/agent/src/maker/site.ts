@@ -18,11 +18,12 @@
  * change_site (S3b-2b decision 6): spends one siteEdits unit before work and never gives it back; the exact owner
  * frame's make (selectedSite), the 1 MiB body cap, then one POST to the batch route with the caller's expectRev.
  */
-import { agentEditRefusal, createFrame, findFreeCentre, frameChildIds, getFrame, isSitePageView, removeOwnNodes, setFrameMake, sitePageViewRefusal, type OpOrigin } from "@stash/doc";
-import { framePreset, MakeIdSchema, MakeResponseSchema, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
-import type { z } from "zod";
+import { agentEditRefusal, createFrame, findFreeCentre, frameChildIds, getFrame, isSitePageView, listItemNodes, removeOwnNodes, setFrameMake, sitePageViewRefusal, type OpOrigin } from "@stash/doc";
+import { framePreset, ItemKindSchema, MakeIdSchema, MakeResponseSchema, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
+import { z } from "zod";
 import { ToolError } from "../errors";
 import { bandOf } from "../placement";
+import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import { refundMakerBudget, takeMakerBudget, untrusted, type ToolContext, type ToolHandlers } from "../tools";
 
 type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site";
@@ -147,8 +148,108 @@ async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Prom
   if (why) throw new ToolError(`${why}. The site's own frame is "${frame.name.slice(0, 80)}" (${frame.id}); a selected page view does not count. ${hint}`);
 }
 
+/** S4a decision 8: the item kinds that count as visual references (font-family items go to fontItemIds). */
+const REFERENCE_KINDS: readonly string[] = ["image", "gif", "video", "link", "site-template", "design-kit", "brand-guideline", "palette"];
+const ItemAnswerSchema = z.object({ item: z.object({ kind: ItemKindSchema, colors: z.array(z.string()).optional() }) });
+type Reference = { id: string; kind: string; colors: string[] };
+
+/**
+ * The selected references, as get_selection lists items (tools.ts get_selection): the context item ids and the items
+ * behind selected canvas nodes, deduped and clipped to 20; each looked up by its kind. A missing item (404) is not a
+ * reference; any other failure to learn an item's kind throws (fix W1). No request when the selection holds no item.
+ */
+async function selectedReferences(ctx: ToolContext): Promise<{ ids: string[]; refs: Reference[] }> {
+  const c = ctx.config.context;
+  const byId = ctx.canvas ? new Map(listItemNodes(ctx.canvas).map((n) => [n.id, n.itemId])) : new Map<string, string>();
+  const nodeItems = c.selectedNodeIds.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+  const ids = [...new Set([...c.itemIds, ...nodeItems])].slice(0, 20);
+  const found = await Promise.all(ids.map((id) => selectedItem(ctx, id)));
+  return { ids, refs: found.filter((r): r is Reference => r !== null && REFERENCE_KINDS.includes(r.kind)) };
+}
+
+/** One selected item, or null when it is gone (404). A 5xx, a network failure or an unreadable answer is a named, retryable error. */
+async function selectedItem(ctx: ToolContext, id: string): Promise<Reference | null> {
+  const fail = (why: string) => new ToolError(`could not read selected item ${id} (${why}), so its kind is unknown; try again. Nothing was built.`);
+  let res: Response;
+  try {
+    res = await ctx.api(`/items/${encodeURIComponent(id)}`);
+  } catch {
+    throw fail("the Stash House web API is not reachable");
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw fail(`HTTP ${res.status}`);
+  const parsed = ItemAnswerSchema.safeParse(await res.json().catch(() => null));
+  if (!parsed.success) throw fail("its answer could not be read");
+  return { id, kind: parsed.data.item.kind, colors: parsed.data.item.colors ?? [] };
+}
+
+/**
+ * S4a decision 8: build_site's direction against the selection and the pages, before any side effect. Returns the
+ * warning for an all-skipped direction. The schema already holds each ref to takes or skip and the ids to unique.
+ */
+function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[]; refs: Reference[] }): string[] {
+  const d = input.direction;
+  const nothing = "Nothing was built.";
+  if (!d) {
+    if (sel.refs.length) throw new ToolError(`direction is required: the selection holds the references ${sel.refs.map((r) => r.id).join(", ")}; pass direction with one refs entry for each (takes, or skip with a reason). ${nothing}`);
+    return [];
+  }
+  const outside = d.refs.filter((r) => !sel.ids.includes(r.itemId)).map((r) => r.itemId);
+  if (outside.length) throw new ToolError(`direction.refs names ${outside.join(", ")}, not in the selection; name only selected items. ${nothing}`);
+  const missing = sel.refs.filter((r) => !d.refs.some((x) => x.itemId === r.id)).map((r) => r.id);
+  if (missing.length) throw new ToolError(`direction.refs leaves out the selected references ${missing.join(", ")}; account for each (takes, or skip with a reason). ${nothing}`);
+  const palette = d.refs.filter((r) => r.takes?.includes("palette"));
+  if (palette.length > 1) throw new ToolError(`direction.refs: at most one ref takes palette (${palette.map((r) => r.itemId).join(", ")}). ${nothing}`);
+  if ((d.palette.source === "derived" || d.palette.source === "exact") && !d.palette.from)
+    throw new ToolError(`direction.palette.from is required for source "${d.palette.source}": the ref whose takes holds palette. ${nothing}`);
+  if (d.palette.from !== undefined && palette[0]?.itemId !== d.palette.from) throw new ToolError(`direction.palette.from (${d.palette.from}) must name the ref whose takes holds palette. ${nothing}`);
+  const keys = input.pages.flatMap((p) => p.sections.map((s) => s.key));
+  if (keys.some((k) => k === undefined)) throw new ToolError(`direction.sections: give every section a key. ${nothing}`);
+  const named = d.sections.map((s) => s.key);
+  const dup = named.filter((k, i) => named.indexOf(k) !== i);
+  const absent = keys.filter((k) => !named.includes(k!));
+  const extra = named.filter((k) => !keys.includes(k));
+  if (dup.length || absent.length || extra.length)
+    throw new ToolError(`direction.sections must name every section key once${absent.length ? `; missing ${absent.join(", ")}` : ""}${extra.length ? `; not a section: ${extra.join(", ")}` : ""}${dup.length ? `; twice: ${[...new Set(dup)].join(", ")}` : ""}. ${nothing}`);
+  const need = Math.min(3, keys.length);
+  const patterns = new Set(d.sections.map((s) => s.pattern.trim().toLowerCase())).size;
+  if (patterns < need) throw new ToolError(`direction.sections: use at least ${need} different patterns (${patterns} now). ${nothing}`);
+  // Fix W2: judged on the visual references only; an entry for a selected font or motion item does not hide it.
+  const visual = d.refs.filter((r) => sel.refs.some((s) => s.id === r.itemId));
+  if (visual.length && visual.every((r) => r.skip !== undefined)) return [`every selected reference was skipped: ${visual.map((r) => r.skip!.trim()).join("; ")}`.slice(0, 300)];
+  return [];
+}
+
+/**
+ * S4a decision 8 (W5): copy warnings for the site's final emitted theme (the stored palette and every literal colour its
+ * classes emit with at least one opaque use, from the read view) against the selected references. No request when no
+ * reference could match. Never throws: the rev it checks is already written.
+ */
+async function copyWarnings(ctx: ToolContext, makeId: string, rev: number, refs: readonly Reference[]): Promise<string[]> {
+  // Only a reference with two or more chromatic colours can be copied (it matches itself).
+  const candidates = refs.filter((r) => !EXACT_PALETTE_KINDS.includes(r.kind) && paletteCopies(r.colors, r.colors).length);
+  if (!candidates.length) return [];
+  let read: SiteReadThemed;
+  try {
+    read = await api(ctx, `/makes/${makeId}/site?view=read`, SiteReadThemedSchema);
+  } catch {
+    return ["palette copy check skipped: the site's theme could not be read"];
+  }
+  // Fix W3: the read view is the current rev; another rev (or make) is not the one this call wrote.
+  if (read.makeId !== makeId || read.rev !== rev) return ["palette copy check skipped: the site changed"];
+  const { theme } = read;
+  // An entry or colour counts when it has an opaque use; a declared palette entry with no use counts too.
+  const palette = theme.palette.filter((_, i) => !theme.translucentPalette?.includes(i));
+  const copied = paletteCopyWarnings([...palette, ...theme.colors.filter((c) => !c.translucent).map((c) => c.rgb)], candidates);
+  return theme.truncated ? [...copied, "palette copy check incomplete: the site's theme was cut to fit"] : copied;
+}
+
 export const handlers: Pick<ToolHandlers, Names> = {
   async build_site(ctx, input) {
+    // S4a decision 8: the direction is checked before any side effect (no unit spent, no frame or draft made).
+    canvasOf(ctx);
+    const sel = await selectedReferences(ctx);
+    const directionWarnings = checkDirection(input, sel);
     takeMakerBudget(ctx, "siteBuilds");
     let frame: ReturnType<typeof siteFrame> | undefined;
     // Undo for a call that wrote no rev: the build back, and a frame this call made removed (and its node back).
@@ -252,6 +353,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (e instanceof LinkTaken) throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but another site was linked to frame ${frame.id} meanwhile (make ${e.makeId}); the frame keeps that one`);
       throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but frame ${frame.id} is gone from the canvas`);
     }
+    const source = input.direction?.palette.source;
+    const copied = source === "exact" || source === "given" ? [] : await copyWarnings(ctx, makeId, out.version.rev, sel.refs);
     return untrusted({
       makeId,
       frameId: frame.id,
@@ -259,8 +362,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
       rev: out.version.rev,
       // Pages and section keys from the stored spec: the one canonical spec the build used (decision 3).
       pages: pagesOf(out.state).map((p, i) => ({ ...p, preview: `/makes/site/${makeId}/${out.version.rev}/${out.version.pages[i]?.file ?? `${p.path}.html`}` })),
-      warnings: out.version.warnings,
+      warnings: [...out.version.warnings, ...directionWarnings, ...copied],
       note: out.version.note,
+      ...(input.direction ? { direction: input.direction } : {}),
     });
   },
 
@@ -317,7 +421,15 @@ export const handlers: Pick<ToolHandlers, Names> = {
     // selectedSite checked the binding after its answer; nothing was awaited since. Check once more before the POST.
     if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
     const out = await api(ctx, `/makes/${site.makeId}/site/change`, SiteWriteResponseSchema, body);
-    return untrusted({ makeId: site.makeId, rev: out.version.rev, note: out.version.note, warnings: out.version.warnings, ...(out.unchanged ? { unchanged: true } : {}) });
+    // S4a decision 8: a palette op is checked against the selected references' colours (the final theme, after the write).
+    const copied =
+      !out.unchanged && input.ops.some((o) => o.op === "palette")
+        ? await selectedReferences(ctx).then(
+            (sel) => copyWarnings(ctx, site.makeId, out.version.rev, sel.refs),
+            () => ["palette copy check skipped: a selected item could not be read"],
+          )
+        : [];
+    return untrusted({ makeId: site.makeId, rev: out.version.rev, note: out.version.note, warnings: [...out.version.warnings, ...copied], ...(out.unchanged ? { unchanged: true } : {}) });
   },
 };
 
@@ -491,7 +603,7 @@ export function siteModeOf(pages: readonly { sections: readonly { html: string }
 
 export const descriptions: Record<Names, string> = {
   build_site:
-    "Build a site from Tailwind-classed HTML sections (sanitized: no scripts, no inline handlers; media as stash:<itemId>#<part>). Pages: one page unless the person asks for more or names pages; at most six. The home page is \"index\"; other paths are short lower-case words (\"programs\", \"contact\"). Every section has a site-unique key (from the user's site plan when there is one); build_site returns them as pages[].sections[].key and rebuild_site_section uses them. With more than one page, give a shared header (built on every page) whose <nav> links to every page by path, e.g. href=\"programs\" (the current page is marked for you), and a shared footer; pass them as header and footer, each {html}, and never repeat them inside page sections. In-page links go only to anchor ids that exist: put id=\"anchor-<word>\" on stable section containers and link href=\"#anchor-<word>\" or href=\"programs#anchor-<word>\"; any other id is removed. Forms: never a form tag; never replace a form with a mailto: link, and never invent an email address (a mailto: link to an address the person gave is fine). Draw a form as a visual-only block: one <div role=\"group\" aria-label=\"<purpose> (form preview, not connected)\"> with the visible line <p>Form preview: not connected yet.</p>, each field a <span> label and a <div> box holding a <span> hint (never a bracket), and one <button>. Header: the brand and a <nav> in one wrapping row: header class \"flex flex-wrap items-center justify-between gap-x-6 gap-y-2\", nav class \"flex flex-wrap gap-x-4 gap-y-1\" (more than five links: one \"overflow-x-auto whitespace-nowrap\" row). A nav link is never hidden at base width (no hidden md:flex nav); a call-to-action button may wrap to its own line. Uses frameId (a site frame you made or the user selected). A start card request (context.siteStart) builds into that frame only: leave frameId out; it is refused, never moved, when the frame changed. Without frameId and without siteStart it creates a site frame. Returns makeId and rev; the user sees it in desktop, tablet and phone frames. Scroll site: mark sections with data-sc-* attributes (any data-sc-* makes a scroll site) and the builder adds a pinned scroll runtime (you never write a script). Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 on a section with one child <div data-sc-stage class=\"sc-stage\">; a scrubbed video is <img class=\"sc-stage__poster\" src=stash:..> + <video data-sc-scrub src=stash:..> in the stage. Inside an act: data-sc-cue=\"from [to [rampIn [rampOut]]]\" (1-4 numbers 0..1; a later from reveals later, e.g. \"0.3 0.8\") + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at=\"from to\" (0..1, e.g. \"0.3 0.7\" for a delayed reveal), data-sc-parallax=-2..2, data-sc-pan=0..10, data-sc-dwell=0..1, data-sc-drift=#rrggbb. Count-up number: data-sc-count=\"from to\" (two numbers, commas allowed, e.g. \"0 3,500\"); outside an act it counts once on entry over data-sc-count-ms=0..10000, inside an act across data-sc-count-at=\"from to\" (0..1). Reveal on entry, anywhere: data-sc-in (no value). Staggered list: data-sc-in data-sc-stagger=0..2000 (ms, no unit) on the same parent element, e.g. <ul data-sc-in data-sc-stagger=\"60\">; its children need nothing. Ticker or marquee movement is not supported (no looping animation); data-sc-act=pan + data-sc-pan moves a row with the scroll instead. No URL attributes. Pass mode \"scroll\" when the user's site plan asks for a scroll site. A removed attribute comes back in warnings with its allowed values: fix it and retry once (build_site with the same frameId, or rebuild_site_section) before you tell Devin an effect is missing.",
+    "Build a site from Tailwind-classed HTML sections (sanitized: no scripts, no inline handlers; media as stash:<itemId>#<part>). Pages: one page unless the person asks for more or names pages; at most six. The home page is \"index\"; other paths are short lower-case words (\"programs\", \"contact\"). Every section has a site-unique key (from the user's site plan when there is one); build_site returns them as pages[].sections[].key and rebuild_site_section uses them. With more than one page, give a shared header (built on every page) whose <nav> links to every page by path, e.g. href=\"programs\" (the current page is marked), and a shared footer; pass them as header and footer, each {html}, and never repeat them inside page sections. In-page links go only to anchor ids that exist: put id=\"anchor-<word>\" on stable section containers and link href=\"#anchor-<word>\" or href=\"programs#anchor-<word>\"; any other id is removed. Forms: never a form tag; never replace a form with a mailto: link, and never invent an email address (a mailto: link to an address the person gave is fine). Draw a form as a visual-only block: one <div role=\"group\" aria-label=\"<purpose> (form preview, not connected)\"> with the visible line <p>Form preview: not connected yet.</p>, each field a <span> label and a <div> box holding a <span> hint (never a bracket), and one <button>. Header: the brand and a <nav> in one wrapping row: header class \"flex flex-wrap items-center justify-between gap-x-6 gap-y-2\", nav class \"flex flex-wrap gap-x-4 gap-y-1\" (over five links: one \"overflow-x-auto whitespace-nowrap\" row). A nav link is never hidden at base width (no hidden md:flex nav); a call-to-action button may wrap to its own line. Uses frameId (a site frame you made or the user selected). A start card request (context.siteStart) builds into that frame only: leave frameId out; it is refused, never moved, when the frame changed. Without frameId and without siteStart it creates a site frame. Selected items need direction (not font-family, motion, recipe, prompt, editing-tactic): refs, one each {itemId, takes:[palette|type|layout|imagery|mood]|skip:\"why\"}; palette {source:derived|exact|given|default, from: palette ref (derived/exact)}; typePair {display, body}; spacing tight|regular|airy; sections [{key, pattern}] each, 3 distinct patterns, or one per section when fewer. Scroll site: mark sections with data-sc-* attributes (any data-sc-* makes a scroll site) and the builder adds a pinned scroll runtime (you never write a script). Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 on a section with one child <div data-sc-stage class=\"sc-stage\">; a scrubbed video is <img class=\"sc-stage__poster\" src=stash:..> + <video data-sc-scrub src=stash:..> in the stage. Inside an act: data-sc-cue=\"from [to [rampIn [rampOut]]]\" (1-4 numbers 0..1; a later from reveals later, e.g. \"0.3 0.8\") + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at=\"from to\" (0..1, e.g. \"0.3 0.7\" for a delayed reveal), data-sc-parallax=-2..2, data-sc-pan=0..10, data-sc-dwell=0..1, data-sc-drift=#rrggbb. Count-up number: data-sc-count=\"from to\" (two numbers, commas allowed, e.g. \"0 3,500\"); outside an act it counts once on entry over data-sc-count-ms=0..10000, inside an act across data-sc-count-at=\"from to\" (0..1). Reveal on entry, anywhere: data-sc-in (no value). Staggered list: data-sc-in data-sc-stagger=0..2000 (ms, no unit) on the same parent element, e.g. <ul data-sc-in data-sc-stagger=\"60\">; its children need nothing. Ticker or marquee movement is not supported (no looping animation); data-sc-act=pan + data-sc-pan moves a row with the scroll instead. No URL attributes. Pass mode \"scroll\" when the user's site plan asks for a scroll site. A removed attribute comes back in warnings with its allowed values: fix it and retry once (build_site with the same frameId, or rebuild_site_section) before you tell Devin an effect is missing.",
   read_site:
     "Read the built site of a site frame (frameId: its own frame, one you made or the user selected; not a page view). Returns rev, pages with their ordered section keys and names, and per page each fragment in document order (the page's copy of the shared header, its sections, the footer copy) with the elements an operation may address: page, stashId, tag, text (plain text of a text-only element, which a text op can replace; null otherwise), href (links), alt (images) and removable:false on an authored root that remove_element refuses (it is listed for its text, classes or attribute only). A listed element can still be refused in context, for example when its removal would empty its section: the error says why. The shared header and footer carry page-specific ids on every page: address them with that page's path. Filters: page (exact path); with page, either section (a key on that page, or @header / @footer) or stashId (one element of that page); never section and stashId together, and never section or stashId without page (refused: pass page as well). Detail read (section or stashId): every element also has classes (its kept class tokens; classesClipped:true and clipped:true when the list was cut at 1,024 characters, the same in every detail read: a re-read shows no more, so report that limit and never claim a style change you could not see in full) and every image has media (its stash:<itemId>#<part> reference, null when it has none, e.g. a placeholder). A stashId read returns just that element's record with its fragment, even in a long section (pages[].sectionsOmitted counts section summaries left out to keep it, clipped:true marks long text, href or alt cut); an unknown, wrapper or ambiguous id is refused as change_site would refuse it. Page and whole-site reads have no classes. Every read carries theme: palette (the site's palette colours; class names bg-p1, text-p2 … use them), fonts ({itemId, role: display|body|extra} in the order of the fonts op), colors (up to 24 {rgb,count} literal colours used in classes, most used first, shared header and footer counted once; unverified:true marks known-unsafe colours (best effort): never map them) and named (up to 12 named Tailwind colour tokens such as text-white with count and up to 6 places {page, section key, @header, @footer or null}); theme.truncated:true when some were left out. The result is capped at 20,000 bytes: when truncated is true, read again narrowed to a page, section or stashId before acting, and never guess an address you did not read. Read before a structural, copy or style change; it changes nothing and spends no edit unit.",
   change_site:

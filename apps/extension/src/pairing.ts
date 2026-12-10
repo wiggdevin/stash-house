@@ -17,14 +17,14 @@ export interface PairDeps<P> {
   pending(): Promise<{ pair: P | null; paired: boolean }>;
   /** Asks the server: a token, null while pending, "closed" when denied, expired or used. */
   poll(pair: P): Promise<PairToken | null | "closed">;
-  /** Stores the token and forgets the attempt. */
-  keep(token: PairToken): Promise<void>;
+  /** Stores the token, bound to the attempt it came from, and forgets the attempt. */
+  keep(token: PairToken, pair: P): Promise<void>;
   /** Removes a token `keep` stored (only when it is still the stored one). */
   forget(token: PairToken): Promise<void>;
-  /** Forgets the attempt. */
-  drop(): Promise<void>;
-  /** Revokes a token on the server. */
-  revoke(token: PairToken): Promise<void>;
+  /** Forgets the attempt; what it returns (the release of its host grant) is passed on as `released`. */
+  drop(pair: P | null): Promise<unknown>;
+  /** Revokes a token on the server of the attempt that collected it. */
+  revoke(token: PairToken, pair: P): Promise<void>;
   /** Ends the attempt on the server; true when the server closed it. */
   cancelOnServer(pair: P): Promise<boolean>;
 }
@@ -45,7 +45,7 @@ export class Pairing<P> {
     return next;
   }
 
-  poll(): Promise<{ state: PollState; revoked?: boolean }> {
+  poll(): Promise<{ state: PollState; revoked?: boolean; released?: unknown }> {
     const asked = this.cancels;
     return this.run(async () => {
       if (asked !== this.cancels) return { state: "closed" as const };
@@ -53,37 +53,36 @@ export class Pairing<P> {
       if (!pair) return { state: paired ? ("paired" as const) : ("closed" as const) };
       const got = await this.deps.poll(pair);
       if (got === null) return { state: "pending" as const };
-      if (got === "closed") {
-        await this.deps.drop();
-        return { state: "closed" as const };
-      }
+      if (got === "closed") return { state: "closed" as const, ...released(await this.deps.drop(pair)) };
       // Cancelled while this poll was out: the credential it collected must not stay valid.
-      if (asked !== this.cancels) return { state: "closed" as const, revoked: await this.revoke(got) };
-      await this.deps.keep(got);
+      if (asked !== this.cancels) return { state: "closed" as const, revoked: await this.revoke(got, pair) };
+      await this.deps.keep(got, pair);
       // Cancelled while the token was being stored (verify round): take it back out and revoke it.
       if (asked !== this.cancels) {
         await this.deps.forget(got).catch(() => undefined);
-        return { state: "closed" as const, revoked: await this.revoke(got) };
+        return { state: "closed" as const, revoked: await this.revoke(got, pair) };
       }
       return { state: "paired" as const };
     });
   }
 
-  private revoke(got: PairToken): Promise<boolean> {
-    return this.deps.revoke(got).then(
+  private revoke(got: PairToken, pair: P): Promise<boolean> {
+    return this.deps.revoke(got, pair).then(
       () => true,
       () => false,
     );
   }
 
-  cancel(): Promise<{ ok: true; serverClosed: boolean }> {
+  cancel(): Promise<{ ok: true; serverClosed: boolean; released?: unknown }> {
     this.cancels++;
     return this.run(async () => {
       const { pair } = await this.deps.pending();
       let serverClosed = false;
       if (pair) serverClosed = await this.deps.cancelOnServer(pair).catch(() => false);
-      await this.deps.drop();
-      return { ok: true as const, serverClosed };
+      return { ok: true as const, serverClosed, ...released(await this.deps.drop(pair)) };
     });
   }
 }
+
+/** `released` only when drop gave one (the fakes in the tests give none). */
+const released = (r: unknown) => (r === undefined ? {} : { released: r });

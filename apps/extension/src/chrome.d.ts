@@ -100,6 +100,7 @@ declare namespace chrome {
       id: string;
       js?: string[];
       matches?: string[];
+      excludeMatches?: string[];
       runAt?: "document_start" | "document_end" | "document_idle";
       allFrames?: boolean;
       persistAcrossSessions?: boolean;
@@ -107,6 +108,7 @@ declare namespace chrome {
     function registerContentScripts(s: RegisteredContentScript[]): Promise<void>;
     function unregisterContentScripts(f?: { ids?: string[] }): Promise<void>;
     function getRegisteredContentScripts(f?: { ids?: string[] }): Promise<RegisteredContentScript[]>;
+    function updateContentScripts(s: (Partial<RegisteredContentScript> & { id: string })[]): Promise<void>;
   }
   namespace permissions {
     function contains(p: { origins?: string[] }): Promise<boolean>;
