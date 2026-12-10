@@ -14,6 +14,9 @@ function renderHost(doc = createCanvasDoc()) {
       <CanvasHost canvasId="test" doc={doc} viewportSize={SIZE} initialViewport={{ x: 500, y: 400, zoom: 1 }} />
     </QueryClientProvider>,
   );
+  // The host has its real size: a release outside it takes the move back (N4 fix 1).
+  const host = screen.getByTestId("canvas-host");
+  host.getBoundingClientRect = () => ({ left: 0, top: 0, right: SIZE.width, bottom: SIZE.height, width: SIZE.width, height: SIZE.height, x: 0, y: 0, toJSON: () => ({}) });
   return doc;
 }
 
@@ -83,7 +86,7 @@ describe("CanvasHost gestures", () => {
     // Without Space a drag on the node moves it again.
     fireEvent.pointerDown(screen.getByTestId(`canvas-node-${a}`), { button: 0, clientX: 560, clientY: 430, pointerId: 2 });
     fireEvent.pointerMove(host, { clientX: 580, clientY: 430, pointerId: 2 });
-    fireEvent.pointerUp(host, { pointerId: 2 });
+    fireEvent.pointerUp(host, { clientX: 580, clientY: 430, pointerId: 2 });
     expect(ops.listItemNodes(doc)[0]!.left).toBe(20);
   });
 
@@ -112,7 +115,7 @@ describe("CanvasHost gestures", () => {
     const host = screen.getByTestId("canvas-host");
     fireEvent.pointerDown(screen.getByTestId(`canvas-node-${a}`), { button: 0, clientX: 500, clientY: 400, pointerId: 1 });
     for (const x of [510, 530, 560]) fireEvent.pointerMove(host, { clientX: x, clientY: 400, pointerId: 1 });
-    fireEvent.pointerUp(host, { pointerId: 1 });
+    fireEvent.pointerUp(host, { clientX: 560, clientY: 400, pointerId: 1 });
     expect(ops.listItemNodes(doc)[0]!.left).toBe(60);
     // An arrow nudge right after the drag (well inside the 500ms capture window) is its own step.
     fireEvent.keyDown(host, { key: "ArrowRight" });

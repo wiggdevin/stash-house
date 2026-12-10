@@ -1,11 +1,13 @@
 /** The canvas as a maker surface (Maker-A): frames and their layers drawn, edited, inspected and dropped into. */
-import { addLayer, addShape, addSwatch, addText, createCanvasDoc, createFrame, frameChildren, getFrame, LOCAL, ops } from "@stash/doc";
+import { addLayer, addShape, addSwatch, addText, createCanvasDoc, createFrame, frameChildren, getFrame, LOCAL, ops, remove, setLocked, updateProblem } from "@stash/doc";
+import * as Y from "yjs";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { TextNode } from "@stash/schema";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { itemQueryKey } from "@/canvas/CanvasNode";
 import { summaryFromItem } from "@/canvas/summary";
 import { NewFrameMenu } from "@/maker-canvas/NewFrameMenu";
 
@@ -150,6 +152,22 @@ describe("frames on the canvas", () => {
     expect(screen.getByTestId("maker-inspector-title").textContent).toBe("Block");
   });
 
+  it("dragging a locked layer selects it and moves neither the layer nor its frame (N4, UX baseline row 15)", () => {
+    const { doc, frame, shape } = seeded();
+    renderHost(doc);
+    fireEvent.pointerDown(screen.getByTestId(`maker-frame-${frame}`), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
+    fireEvent.click(screen.getByTestId(`maker-layer-lock-${shape}`));
+    const f0 = getFrame(doc, frame)!;
+    const s0 = frameChildren(doc, frame).find((k) => k.id === shape)!;
+    fireEvent.pointerDown(screen.getByTestId(`maker-node-${shape}`), { button: 0, clientX: 100, clientY: 100, pointerId: 2 });
+    fireEvent.pointerMove(screen.getByTestId("canvas-host"), { clientX: 300, clientY: 250, pointerId: 2 });
+    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { clientX: 300, clientY: 250, pointerId: 2 });
+    expect(getFrame(doc, frame)).toMatchObject({ left: f0.left, top: f0.top });
+    expect(frameChildren(doc, frame).find((k) => k.id === shape)).toMatchObject({ left: s0.left, top: s0.top, locked: true });
+    expect(screen.getByTestId("maker-inspector-title").textContent).toBe("Block");
+  });
+
   it("opens the New frame menu above the measured bottom chrome, else 80px up (3x seam: no row under the agent pill)", () => {
     const { unmount } = render(<NewFrameMenu onCreate={() => {}} bottom={148} />);
     fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
@@ -195,16 +213,31 @@ describe("frames on the canvas", () => {
     const { doc, frame, shape } = seeded();
     renderHost(doc, { initialViewport: { x: 600, y: 400, zoom: 0.25 } });
     const node = screen.getByTestId(`maker-node-${shape}`);
-    fireEvent.pointerDown(node, { button: 0, clientX: 100, clientY: 100, pointerId: 1 });
+    // Pointer points over the frame (screen 300..900 x 200..600 at this viewport): the release stays inside it (N4).
+    fireEvent.pointerDown(node, { button: 0, clientX: 800, clientY: 300, pointerId: 1 });
     // The 300px shape starts at frame-local x 900; 223 screen px left = 892 world px puts it at 8 (centre 158). The
     // threshold is 6 / 0.25 = 24 world px: the swatch centre (160) is nearer than the frame edge (0), so it wins.
-    fireEvent.pointerMove(screen.getByTestId("canvas-host"), { clientX: 100 - 223, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(screen.getByTestId("canvas-host"), { clientX: 800 - 223, clientY: 300, pointerId: 1 });
     expect(screen.getAllByTestId("maker-guide").length).toBeGreaterThan(0);
-    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
+    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { clientX: 800 - 223, clientY: 300, pointerId: 1 });
     expect(screen.queryAllByTestId("maker-guide")).toHaveLength(0);
     const f = getFrame(doc, frame)!;
     const n = frameChildren(doc, frame).find((k) => k.id === shape)!;
     expect(n.left - n.width / 2 - (f.left - f.width / 2)).toBe(10);
+  });
+
+  it("stops snapping once the pointer leaves the layer's frame, so it follows the pointer (N4)", () => {
+    const { doc, frame, shape } = seeded();
+    renderHost(doc, { initialViewport: { x: 600, y: 400, zoom: 0.25 } });
+    fireEvent.pointerDown(screen.getByTestId(`maker-node-${shape}`), { button: 0, clientX: 800, clientY: 300, pointerId: 1 });
+    // 373 screen px right = 1492 world px: the shape's left edge lands at frame-local 2392, 8 px from the frame's right
+    // edge (2400), which would snap inside the frame. The pointer (x 1173) is outside the frame (screen 300..900).
+    fireEvent.pointerMove(screen.getByTestId("canvas-host"), { clientX: 800 + 373, clientY: 300, pointerId: 1 });
+    expect(screen.queryAllByTestId("maker-guide")).toHaveLength(0);
+    const f = getFrame(doc, frame)!;
+    const n = frameChildren(doc, frame).find((k) => k.id === shape)!;
+    expect(n.left - n.width / 2 - (f.left - f.width / 2)).toBe(2392);
+    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
   });
 
   it("keeps the frame clear at phone width: the inspector starts as a chip", () => {
@@ -264,5 +297,466 @@ describe("tray drops into a frame (layer drop mode)", () => {
     const layer = frameChildren(doc, frame)[0]!;
     expect(layer.type === "layer" && layer.itemId).toBe(image.id);
     expect(ops.listItemNodes(doc)).toHaveLength(0);
+  });
+});
+
+/**
+ * N4 fix 1 (review of 21390cd): a move ends where the pointer is released, goes back whole when it does not end in a
+ * release on the canvas, never starts on a locked node, and keeps the layer's id when it leaves its frame.
+ */
+describe("moving layers in and out of frames (N4 fix 1)", () => {
+  const VP = { initialViewport: { x: 600, y: 400, zoom: 0.25 } };
+  const host = () => screen.getByTestId("canvas-host");
+  const nodeOf = (doc: ReturnType<typeof createCanvasDoc>, id: string) => (doc.getMap("artboards").get(id) as { toJSON(): Record<string, unknown> }).toJSON();
+  const undoKey = () => {
+    host().focus();
+    fireEvent.keyDown(host(), { key: "z", metaKey: true });
+  };
+  /** The server's item GET answers these items (a release that changes a card or layer reads them; BLOCK 3). */
+  const serve = (...items: { id: string }[]) =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => {
+        const hit = items.find((i) => String(url).includes(`/api/items/${i.id}`));
+        return hit ? new Response(JSON.stringify({ item: hit }), { status: 200 }) : new Response("{}", { status: 404 });
+      }),
+    );
+  /** The Photo layer (centre at screen 750,325 at VP) dragged to a client point and released there. */
+  const dragPhoto = (layer: string, x: number, y: number, up = true) => {
+    fireEvent.pointerDown(screen.getByTestId(`maker-node-${layer}`), { button: 0, clientX: 750, clientY: 325, pointerId: 1 });
+    fireEvent.pointerMove(host(), { clientX: x, clientY: y, pointerId: 1, altKey: true });
+    if (up) fireEvent.pointerUp(host(), { clientX: x, clientY: y, pointerId: 1, altKey: true });
+  };
+
+  it("a press on a locked layer moves nothing even with its frame selected, says why, and adds no undo step (B5)", () => {
+    const { doc, frame, shape } = seeded();
+    renderHost(doc);
+    fireEvent.pointerDown(screen.getByTestId(`maker-frame-${frame}`), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerUp(host(), { clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.click(screen.getByTestId(`maker-layer-lock-${shape}`));
+    const before = JSON.stringify(doc.getMap("artboards").toJSON());
+    // Shift keeps the frame in the selection: the press is still on the locked layer.
+    fireEvent.pointerDown(screen.getByTestId(`maker-node-${shape}`), { button: 0, shiftKey: true, clientX: 100, clientY: 100, pointerId: 2 });
+    fireEvent.pointerMove(host(), { clientX: 300, clientY: 250, pointerId: 2 });
+    fireEvent.pointerUp(host(), { clientX: 300, clientY: 250, pointerId: 2 });
+    expect(JSON.stringify(doc.getMap("artboards").toJSON())).toBe(before);
+    expect(screen.getByTestId("canvas-error").textContent).toContain("is locked; unlock it to move it");
+    // The newest undo step is still the lock itself.
+    undoKey();
+    expect(frameChildren(doc, frame).find((k) => k.id === shape)!.locked).not.toBe(true);
+  });
+
+  it("the release point's own delta is applied (W1): moved to 700, released at 701", () => {
+    const doc = createCanvasDoc();
+    const c = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0, width: 100, height: 100, cache: { title: "A" } }, LOCAL);
+    renderHost(doc);
+    fireEvent.pointerDown(screen.getByTestId(`canvas-node-${c}`), { button: 0, clientX: 600, clientY: 400, pointerId: 1 });
+    fireEvent.pointerMove(host(), { clientX: 700, clientY: 400, pointerId: 1 });
+    fireEvent.pointerUp(host(), { clientX: 701, clientY: 400, pointerId: 1 });
+    expect(nodeOf(doc, c)).toMatchObject({ left: 101, top: 0 });
+  });
+
+  for (const [name, end] of [
+    ["pointercancel", () => fireEvent.pointerCancel(host(), { pointerId: 1 })],
+    ["lost capture", () => fireEvent.lostPointerCapture(host(), { pointerId: 1 })],
+    ["a release outside the host", () => fireEvent.pointerUp(host(), { clientX: 1300, clientY: 400, pointerId: 1 })],
+  ] as const) {
+    it(`${name} puts the move back whole and leaves no undo step (W2)`, () => {
+      const doc = createCanvasDoc();
+      const c = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0, width: 100, height: 100, cache: { title: "A" } }, LOCAL);
+      renderHost(doc);
+      // An earlier step to tell the stacks apart: a nudge of 10.
+      fireEvent.pointerDown(screen.getByTestId(`canvas-node-${c}`), { button: 0, clientX: 600, clientY: 400, pointerId: 9 });
+      fireEvent.pointerUp(host(), { clientX: 600, clientY: 400, pointerId: 9 });
+      host().focus();
+      fireEvent.keyDown(host(), { key: "ArrowRight" });
+      expect(nodeOf(doc, c).left).toBe(10);
+      fireEvent.pointerDown(screen.getByTestId(`canvas-node-${c}`), { button: 0, clientX: 610, clientY: 400, pointerId: 1 });
+      fireEvent.pointerMove(host(), { clientX: 810, clientY: 500, pointerId: 1 });
+      expect(nodeOf(doc, c)).toMatchObject({ left: 210, top: 100 });
+      end();
+      expect(nodeOf(doc, c)).toMatchObject({ left: 10, top: 0 });
+      undoKey();
+      expect(nodeOf(doc, c)).toMatchObject({ left: 0, top: 0 });
+    });
+  }
+
+  it("a cancelled move a peer fully overwrote takes back no older step (W2)", () => {
+    const doc = createCanvasDoc();
+    const a = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0, width: 100, height: 100, cache: { title: "A" } }, LOCAL);
+    const b = ops.placeItem(doc, { itemId: "y", itemKind: "image", x: 300, y: 0, width: 100, height: 100, cache: { title: "B" } }, LOCAL);
+    renderHost(doc);
+    fireEvent.pointerDown(screen.getByTestId(`canvas-node-${b}`), { button: 0, clientX: 900, clientY: 400, pointerId: 9 });
+    fireEvent.pointerUp(host(), { clientX: 900, clientY: 400, pointerId: 9 });
+    host().focus();
+    fireEvent.keyDown(host(), { key: "ArrowRight" });
+    expect(nodeOf(doc, b).left).toBe(310);
+    fireEvent.pointerDown(screen.getByTestId(`canvas-node-${a}`), { button: 0, clientX: 600, clientY: 400, pointerId: 1 });
+    fireEvent.pointerMove(host(), { clientX: 700, clientY: 400, pointerId: 1 });
+    act(() => ops.moveNodes(doc, [a], 5, 5, "server"));
+    fireEvent.pointerCancel(host(), { pointerId: 1 });
+    expect(nodeOf(doc, a)).toMatchObject({ left: 105, top: 5 });
+    expect(nodeOf(doc, b).left).toBe(310);
+  });
+
+  it("a second finger turns a touch move into a pinch and puts the move back whole (W2)", () => {
+    const doc = createCanvasDoc();
+    const c = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0, width: 100, height: 100, cache: { title: "A" } }, LOCAL);
+    renderHost(doc);
+    const t = { pointerType: "touch", button: 0 };
+    fireEvent.pointerDown(screen.getByTestId(`canvas-node-${c}`), { ...t, pointerId: 1, clientX: 600, clientY: 400 });
+    fireEvent.pointerMove(host(), { ...t, pointerId: 1, clientX: 650, clientY: 400 });
+    expect(nodeOf(doc, c).left).toBe(50);
+    fireEvent.pointerDown(screen.getByTestId("canvas-world"), { ...t, pointerId: 2, clientX: 900, clientY: 400 });
+    expect(nodeOf(doc, c).left).toBe(0);
+    undoKey();
+    expect(nodeOf(doc, c).left).toBe(0);
+  });
+
+  it("a layer dragged out of its frame is drawn unclipped while dragged, with no write before release (W6)", async () => {
+    const { doc, frame, layer } = seeded();
+    serve(FIXTURES.image);
+    const { client } = renderHost(doc, VP);
+    client.setQueryData(itemQueryKey("fx-image"), FIXTURES.image);
+    dragPhoto(layer, 1000, 325, false);
+    expect(screen.getByTestId(`maker-drag-preview-${layer}`)).toBeTruthy();
+    expect(nodeOf(doc, layer)).toMatchObject({ type: "layer", parentId: frame });
+    expect(screen.getByTestId(`maker-frame-clip-${frame}`).className).toContain("overflow-hidden");
+    // Back inside its frame: no preview.
+    fireEvent.pointerMove(host(), { clientX: 760, clientY: 325, pointerId: 1, altKey: true });
+    expect(screen.queryByTestId(`maker-drag-preview-${layer}`)).toBeNull();
+    fireEvent.pointerMove(host(), { clientX: 1000, clientY: 325, pointerId: 1, altKey: true });
+    fireEvent.pointerUp(host(), { clientX: 1000, clientY: 325, pointerId: 1, altKey: true });
+    await waitFor(() => expect(screen.queryByTestId(`maker-drag-preview-${layer}`)).toBeNull());
+    expect(nodeOf(doc, layer)).toMatchObject({ type: "item", itemId: "fx-image", parentId: null, left: 1600, top: -300 });
+  });
+
+  it("a text layer dragged out is refused with the reason and goes back (B7)", () => {
+    const { doc, frame, text } = seeded();
+    renderHost(doc, VP);
+    const before = nodeOf(doc, text);
+    fireEvent.pointerDown(screen.getByTestId(`maker-node-${text}`), { button: 0, clientX: 400, clientY: 230, pointerId: 1 });
+    fireEvent.pointerMove(host(), { clientX: 1000, clientY: 230, pointerId: 1, altKey: true });
+    fireEvent.pointerUp(host(), { clientX: 1000, clientY: 230, pointerId: 1, altKey: true });
+    expect(nodeOf(doc, text)).toEqual(before);
+    expect(frameChildren(doc, frame).some((k) => k.id === text)).toBe(true);
+    expect(screen.getByTestId("canvas-error").textContent).toContain("a text layer has no library item, so it stays in a frame");
+  });
+
+  it("undo of a layer-out after a peer deleted the frame keeps the card and says why (B2)", async () => {
+    const { doc, frame, layer } = seeded();
+    serve(FIXTURES.image);
+    const { client } = renderHost(doc, VP);
+    client.setQueryData(itemQueryKey("fx-image"), FIXTURES.image);
+    dragPhoto(layer, 1000, 325);
+    await waitFor(() => expect(nodeOf(doc, layer).type).toBe("item"));
+    act(() => remove(doc, [frame], "server"));
+    expect(getFrame(doc, frame)).toBeFalsy();
+    undoKey();
+    await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toContain("its frame was deleted, so it stays a card"));
+    expect(nodeOf(doc, layer)).toMatchObject({ type: "item", parentId: null });
+  });
+});
+
+/**
+ * N4 fix 2 (Sol verify of 04e5fca): a move that does not settle is put back by writing its start values (no undo on
+ * the live document), undo judges the real step, a release reads its items from the server, and the locked, mark,
+ * message and preview details.
+ */
+describe("moving layers in and out of frames (N4 fix 2)", () => {
+  const VP = { initialViewport: { x: 600, y: 400, zoom: 0.25 } };
+  const host = () => screen.getByTestId("canvas-host");
+  const nodeOf = (doc: Y.Doc, id: string) => (doc.getMap("artboards").get(id) as { toJSON(): Record<string, unknown> } | undefined)?.toJSON();
+  const world = (doc: Y.Doc) => JSON.stringify(doc.getMap("artboards").toJSON());
+  const key = (k: string, extra: Record<string, unknown> = {}) => {
+    host().focus();
+    fireEvent.keyDown(host(), { key: k, ...extra });
+  };
+  const serve = (...items: { id: string }[]) =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => {
+        const hit = items.find((i) => String(url).includes(`/api/items/${i.id}`));
+        return hit ? new Response(JSON.stringify({ item: hit }), { status: 200 }) : new Response("{}", { status: 404 });
+      }),
+    );
+  const fork = (d: Y.Doc, id: number) => {
+    const v = createCanvasDoc();
+    v.clientID = id;
+    Y.applyUpdate(v, Y.encodeStateAsUpdate(d));
+    return v;
+  };
+  const delta = (d: Y.Doc, base: Y.Doc) => Y.encodeStateAsUpdate(d, Y.encodeStateVector(base));
+  /**
+   * The server takes both updates in the given order and relays the peer's to us as it lands (Hocuspocus relays each
+   * update when it is applied, encoded after Yjs collects, so a write that lost to ours on the server comes collected).
+   */
+  const relay = (server: Y.Doc, us: Y.Doc, peer: Y.Doc, first: string) => {
+    if (first === "us") expect(gate(server, us)).toBeNull();
+    expect(gate(server, peer)).toBeNull();
+    const out = delta(server, us);
+    if (first !== "us") expect(gate(server, us)).toBeNull();
+    return out;
+  };
+  /** The sync server's gate: a peer's update is applied only when valid. */
+  const gate = (server: Y.Doc, from: Y.Doc) => {
+    const p = updateProblem(server, delta(from, server));
+    if (!p) Y.applyUpdate(server, delta(from, server));
+    return p;
+  };
+  const place = (doc: Y.Doc, itemId: string, itemKind: string, x: number) =>
+    ops.placeItem(doc, { itemId, itemKind: itemKind as never, x, y: 0, width: 250, height: 100, cache: { title: itemId } }, LOCAL);
+  const press = (id: string, x: number, y = 400, extra: Record<string, unknown> = {}) => fireEvent.pointerDown(screen.getByTestId(id), { button: 0, clientX: x, clientY: y, pointerId: 1, ...extra });
+  const moveTo = (x: number, y = 400) => fireEvent.pointerMove(host(), { clientX: x, clientY: y, pointerId: 1, altKey: true });
+  const release = (x: number, y = 400, extra: Record<string, unknown> = {}) => fireEvent.pointerUp(host(), { clientX: x, clientY: y, pointerId: 1, altKey: true, ...extra });
+
+  // Yjs gives a concurrent map write to the higher client id, whatever the order: with us 222 our write wins the key.
+  // The sync server collects a losing write before it relays it, so when it got ours first the peer's value is gone and
+  // the start value comes back; in every other case the peer's value does. The document is valid in all four.
+  it.each([
+    [222, 111, "peer", "peer"],
+    [222, 111, "us", "start"],
+    [111, 222, "peer", "peer"],
+    [111, 222, "us", "peer"],
+  ])("a cancelled move a peer moved at the same time stays valid, no key emptied (BLOCK 4; us %i, peer %i, server gets %s first: %s place)", (us, them, first, ends) => {
+    const seed = createCanvasDoc();
+    const c = place(seed, "fx-image", "image", 1400);
+    const top0 = nodeOf(seed, c)?.top as number;
+    const a = fork(seed, us),
+      b = fork(seed, them),
+      server = fork(seed, 333);
+    renderHost(a, VP);
+    press(`canvas-node-${c}`, 950);
+    moveTo(1000);
+    expect(nodeOf(a, c)?.left).toBe(1600);
+    ops.moveNodes(b, [c], 100, 25, LOCAL);
+    act(() => Y.applyUpdate(a, relay(server, a, b, first)));
+    fireEvent.pointerCancel(host(), { pointerId: 1 });
+    expect(updateProblem(server, delta(a, server))).toBeNull();
+    // Only the peer moved top, so its top always stands; left is the key both wrote.
+    const want = { left: ends === "peer" ? 1500 : 1400, top: top0 + 25 };
+    expect(nodeOf(a, c)).toMatchObject(want);
+    // Both peers end in the same place.
+    Y.applyUpdate(server, delta(a, server));
+    Y.applyUpdate(b, delta(server, b));
+    expect(nodeOf(b, c)).toMatchObject(want);
+  });
+
+  it.each([
+    [222, 111, "peer", "peer"],
+    [222, 111, "us", "start"],
+    [111, 222, "peer", "peer"],
+    [111, 222, "us", "peer"],
+  ])("a refused move a peer moved at the same time stays valid (BLOCK 4; us %i, peer %i, server gets %s first: %s place)", (us, them, first, ends) => {
+    const seed = createCanvasDoc();
+    createFrame(seed, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, LOCAL);
+    const c = place(seed, "fx-palette", "palette", 1400);
+    const top0 = nodeOf(seed, c)?.top as number;
+    const a = fork(seed, us),
+      b = fork(seed, them),
+      server = fork(seed, 333);
+    renderHost(a, VP);
+    press(`canvas-node-${c}`, 950);
+    moveTo(800);
+    ops.moveNodes(b, [c], 70, 33, LOCAL);
+    act(() => Y.applyUpdate(a, relay(server, a, b, first)));
+    release(800);
+    expect(screen.getByTestId("canvas-error").textContent).toMatch(/palette card stays a card/);
+    expect(updateProblem(server, delta(a, server))).toBeNull();
+    // Only the peer moved top, so its top always stands; left is the key both wrote.
+    expect(nodeOf(a, c)).toMatchObject({ left: ends === "peer" ? 1470 : 1400, top: top0 + 33 });
+  });
+
+  it("a cancelled move leaves no undo step and keeps the redo step from before it (WARN 5)", () => {
+    const doc = createCanvasDoc();
+    const c = place(doc, "x", "image", 0);
+    renderHost(doc);
+    press(`canvas-node-${c}`, 600);
+    release(600);
+    key("ArrowRight");
+    expect(nodeOf(doc, c)?.left).toBe(10);
+    key("z", { metaKey: true });
+    expect(nodeOf(doc, c)?.left).toBe(0);
+    press(`canvas-node-${c}`, 600);
+    moveTo(700);
+    expect(nodeOf(doc, c)?.left).toBe(100);
+    fireEvent.pointerCancel(host(), { pointerId: 1 });
+    expect(nodeOf(doc, c)?.left).toBe(0);
+    key("z", { metaKey: true, shiftKey: true });
+    expect(nodeOf(doc, c)?.left).toBe(10);
+    key("z", { metaKey: true });
+    expect(nodeOf(doc, c)?.left).toBe(0);
+  });
+
+  it("a refused undo keeps the stack: pressing undo again refuses again and changes nothing (BLOCK 2)", async () => {
+    const { doc, frame, layer } = seeded();
+    serve(FIXTURES.image);
+    const { client } = renderHost(doc, VP);
+    client.setQueryData(itemQueryKey("fx-image"), FIXTURES.image);
+    press(`maker-node-${layer}`, 750, 325);
+    moveTo(1000, 325);
+    release(1000, 325);
+    await waitFor(() => expect(nodeOf(doc, layer)?.type).toBe("item"));
+    act(() => remove(doc, [frame], "server"));
+    const before = world(doc);
+    for (let i = 0; i < 2; i++) {
+      fireEvent.pointerDown(host(), { button: 0, clientX: 1150, clientY: 50, pointerId: 5 });
+      fireEvent.pointerUp(host(), { clientX: 1150, clientY: 50, pointerId: 5 });
+      key("z", { metaKey: true });
+      await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toContain("its frame was deleted, so it stays a card"));
+      expect(world(doc)).toBe(before);
+    }
+  });
+
+  it("a release reads the item from the server: a cached item the server no longer has is refused (BLOCK 3)", async () => {
+    const { doc, frame, layer } = seeded();
+    const { client } = renderHost(doc, VP);
+    client.setQueryData(itemQueryKey("fx-image"), FIXTURES.image);
+    const before = world(doc);
+    press(`maker-node-${layer}`, 750, 325);
+    moveTo(1000, 325);
+    release(1000, 325);
+    await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toMatch(/fx-image|Photo/));
+    expect(screen.getByTestId("canvas-error").textContent).toContain("its library item is gone");
+    expect(world(doc)).toBe(before);
+    expect(nodeOf(doc, layer)).toMatchObject({ type: "layer", parentId: frame });
+  });
+
+  it("a layer whose item never loaded leaves its frame on the first try (BLOCK 3, WARN 3)", async () => {
+    const { doc, layer } = seeded();
+    serve(FIXTURES.image);
+    renderHost(doc, VP);
+    press(`maker-node-${layer}`, 750, 325);
+    moveTo(1000, 325);
+    release(1000, 325);
+    await waitFor(() => expect(nodeOf(doc, layer)).toMatchObject({ type: "item", parentId: null }));
+    expect(screen.queryByTestId("canvas-error")).toBeNull();
+  });
+
+  it("undo of a layer-out whose item is gone now is refused and changes nothing (BLOCK 3)", async () => {
+    const { doc, layer } = seeded();
+    serve(FIXTURES.image);
+    const { client } = renderHost(doc, VP);
+    client.setQueryData(itemQueryKey("fx-image"), FIXTURES.image);
+    press(`maker-node-${layer}`, 750, 325);
+    moveTo(1000, 325);
+    release(1000, 325);
+    await waitFor(() => expect(nodeOf(doc, layer)?.type).toBe("item"));
+    serve();
+    const before = world(doc);
+    key("z", { metaKey: true });
+    await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toContain("library item is gone"));
+    expect(world(doc)).toBe(before);
+  });
+
+  const down500 = () => vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+
+  it("a release whose items cannot be read (server error) writes nothing and says why (BLOCK 3)", async () => {
+    const { doc, frame, layer } = seeded();
+    down500();
+    renderHost(doc, VP);
+    const before = world(doc);
+    press(`maker-node-${layer}`, 750, 325);
+    moveTo(1000, 325);
+    release(1000, 325);
+    await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toContain("the library could not be read"));
+    expect(world(doc)).toBe(before);
+    expect(nodeOf(doc, layer)).toMatchObject({ type: "layer", parentId: frame });
+  });
+
+  it("an undo whose items cannot be read (server error) changes nothing, and undo works again once the server answers (BLOCK 3)", async () => {
+    const { doc, layer } = seeded();
+    serve(FIXTURES.image);
+    renderHost(doc, VP);
+    press(`maker-node-${layer}`, 750, 325);
+    moveTo(1000, 325);
+    release(1000, 325);
+    await waitFor(() => expect(nodeOf(doc, layer)?.type).toBe("item"));
+    down500();
+    const before = world(doc);
+    key("z", { metaKey: true });
+    await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toContain("Undo: the library could not be read"));
+    expect(world(doc)).toBe(before);
+    // The seeded layer's media is uploads/a.jpg: the item the server answers with now carries the same media.
+    serve({ ...FIXTURES.image, payload: { ...FIXTURES.image.payload, media: { root: "store", path: "uploads/a.jpg" } } } as typeof FIXTURES.image);
+    key("z", { metaKey: true });
+    await waitFor(() => expect(nodeOf(doc, layer)?.type).toBe("layer"));
+  });
+
+  it("a card joining a frame is refused when the server no longer has its item, even with a cached copy (BLOCK 3)", async () => {
+    const doc = createCanvasDoc();
+    createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, LOCAL);
+    const c = place(doc, "fx-image", "image", 1400);
+    serve();
+    const { client } = renderHost(doc, VP);
+    client.setQueryData(itemQueryKey("fx-image"), FIXTURES.image);
+    const before = world(doc);
+    press(`canvas-node-${c}`, 950);
+    moveTo(800);
+    expect(screen.getByText("Drop as layer")).toBeTruthy();
+    release(800);
+    await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toContain("its library item is gone"));
+    expect(world(doc)).toBe(before);
+    expect(nodeOf(doc, c)?.type).toBe("item");
+  });
+
+  it("a plain click on a locked selected layer narrows the selection; an arrow key during a locked press moves nothing (WARN 1)", () => {
+    const { doc, frame, shape } = seeded();
+    setLocked(doc, [shape], true, LOCAL);
+    renderHost(doc);
+    press(`maker-frame-${frame}`, 10, 10);
+    release(10, 10);
+    press(`maker-node-${shape}`, 100, 100, { shiftKey: true });
+    release(100, 100, { shiftKey: true });
+    expect(screen.getByTestId(`maker-frame-${frame}`).hasAttribute("data-selected")).toBe(true);
+    // Pressed, not yet released: an arrow key moves nothing.
+    const before = world(doc);
+    press(`maker-node-${shape}`, 100, 100);
+    key("ArrowRight");
+    expect(world(doc)).toBe(before);
+    release(100, 100);
+    // The plain click narrowed the selection to the locked layer, so the frame no longer moves either.
+    expect(screen.getByTestId(`maker-frame-${frame}`).hasAttribute("data-selected")).toBe(false);
+    key("ArrowRight");
+    expect(world(doc)).toBe(before);
+  });
+
+  it("no drop mark for a card the frame will refuse, and the reason clears on the next canvas press (WARN 6)", () => {
+    const doc = createCanvasDoc();
+    createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, LOCAL);
+    const p = place(doc, "fx-palette", "palette", 1400);
+    const img = place(doc, "fx-image", "image", 1400 + 600);
+    const before = world(doc);
+    const { client } = renderHost(doc, VP);
+    client.setQueryData(itemQueryKey("fx-image"), FIXTURES.image);
+    press(`canvas-node-${p}`, 950);
+    moveTo(800);
+    expect(screen.queryByText("Drop as layer")).toBeNull();
+    release(800);
+    expect(world(doc)).toBe(before);
+    expect(screen.getByTestId("canvas-error").textContent).toMatch(/palette card stays a card/);
+    fireEvent.pointerDown(host(), { button: 0, clientX: 1150, clientY: 50, pointerId: 2 });
+    fireEvent.pointerUp(host(), { clientX: 1150, clientY: 50, pointerId: 2 });
+    expect(screen.queryByTestId("canvas-error")).toBeNull();
+    // An image card the frame takes still shows the mark.
+    press(`canvas-node-${img}`, 1100);
+    moveTo(800);
+    expect(screen.getByText("Drop as layer")).toBeTruthy();
+    fireEvent.pointerCancel(host(), { pointerId: 1 });
+  });
+
+  it("a layer dragged out draws only its preview: its own copy is hidden with its media unmounted (NIT)", () => {
+    const { doc, layer } = seeded();
+    renderHost(doc, VP);
+    const own = () => screen.getByTestId(`maker-node-${layer}`);
+    expect(own().querySelector("img")).toBeTruthy();
+    press(`maker-node-${layer}`, 750, 325);
+    moveTo(1000, 325);
+    expect(screen.getByTestId(`maker-drag-preview-${layer}`).querySelector("img")).toBeTruthy();
+    expect(own().querySelector("img")).toBeNull();
+    expect(own().style.visibility).toBe("hidden");
+    moveTo(760, 325);
+    expect(own().querySelector("img")).toBeTruthy();
+    fireEvent.pointerCancel(host(), { pointerId: 1 });
   });
 });

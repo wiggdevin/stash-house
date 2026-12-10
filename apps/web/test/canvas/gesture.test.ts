@@ -1,7 +1,7 @@
 /** Canvas audit #2 and #10: marquee hit testing, and one undo step per gesture even with a slow drag. */
 import { createCanvasDoc, createUndoManager, get, LOCAL, ops } from "@stash/doc";
-import { describe, expect, it } from "vitest";
-import { beginGesture, marqueeHits, rectFrom, unionIds } from "@/canvas/gesture";
+import { describe, expect, it, vi } from "vitest";
+import { beginGesture, beginMoveGesture, marqueeHits, rectFrom, unionIds } from "@/canvas/gesture";
 
 // Yjs reads the clock through lib0's `getUnixTime = Date.now`, bound at import, so fake timers do not reach it: the
 // pause is real.
@@ -46,6 +46,23 @@ describe("beginGesture", () => {
 
   it("is a no-op without an undo manager", () => {
     expect(() => beginGesture(null)()).not.toThrow();
+  });
+});
+
+describe("beginMoveGesture", () => {
+  it("takes back and ends without a Yjs error (each stops observing once)", () => {
+    const doc = createCanvasDoc();
+    const id = ops.placeItem(doc, { itemId: "a", itemKind: "image", x: 0, y: 0, cache: { width: 400, height: 500 } }, LOCAL);
+    const um = createUndoManager(doc, LOCAL);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const g = beginMoveGesture(doc, um, LOCAL, [doc.getMap("artboards"), doc.getMap("sections")]);
+    ops.moveNodes(doc, [id], 10, 0, LOCAL);
+    g.takeBack();
+    g.end();
+    expect(leftOf(doc, id)).toBe(0);
+    expect(um.undoStack.length).toBe(0);
+    expect(err).not.toHaveBeenCalled();
+    err.mockRestore();
   });
 });
 

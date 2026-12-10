@@ -22,6 +22,7 @@ export * from "./scene.ts";
 export * from "./agent-ops.ts";
 export * from "./validate.ts";
 export * from "./maker-ops.ts";
+export * from "./membership.ts";
 
 export * from "./names.ts";
 

@@ -17,6 +17,9 @@ function renderHost(doc = createCanvasDoc(), extra: Partial<Parameters<typeof Ca
       <CanvasHost canvasId="test" doc={doc} viewportSize={SIZE} initialViewport={{ x: 500, y: 400, zoom: 1 }} {...extra} />
     </QueryClientProvider>,
   );
+  // The host has its real size: a release outside it takes the move back (N4 fix 1).
+  const host = screen.getByTestId("canvas-host");
+  host.getBoundingClientRect = () => ({ left: 0, top: 0, right: SIZE.width, bottom: SIZE.height, width: SIZE.width, height: SIZE.height, x: 0, y: 0, toJSON: () => ({}) });
   return { ...utils, doc, client };
 }
 
@@ -156,7 +159,7 @@ describe("CanvasHost", () => {
     const node = screen.getByTestId(`canvas-node-${id}`);
     fireEvent.pointerDown(node, { button: 0, clientX: 100, clientY: 100, pointerId: 1 });
     fireEvent.pointerMove(screen.getByTestId("canvas-host"), { clientX: 150, clientY: 120, pointerId: 1 });
-    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
+    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { clientX: 150, clientY: 120, pointerId: 1 });
     const n = ops.listItemNodes(doc)[0]!;
     expect([n.left, n.top]).toEqual([100, 40]);
   });

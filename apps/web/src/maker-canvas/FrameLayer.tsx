@@ -38,6 +38,8 @@ export interface FrameLayerProps {
   editingId: string | null;
   /** The frame a tray drag would drop into (layer mode). */
   dropTargetId: string | null;
+  /** Layers drawn by DragOutPreview while dragged out of their frame: their own copy draws nothing meanwhile. */
+  draggedOut?: ReadonlySet<string>;
   guides: Guide[];
   /** False while a group selection owns the handles (review 1z W12): no frame or layer shows its own. */
   handles?: boolean;
@@ -72,6 +74,7 @@ export function FrameLayer(p: FrameLayerProps) {
           zoom={p.zoom}
           editingId={p.editingId}
           dropTarget={p.dropTargetId === f.id}
+          draggedOut={p.draggedOut ?? NO_IDS}
           guides={p.guides}
           handles={p.handles ?? true}
           onNodeDown={p.onNodeDown}
@@ -86,6 +89,7 @@ export function FrameLayer(p: FrameLayerProps) {
 }
 const EMPTY: NativeNode[] = [];
 const NO_OWNER = (): FrameNode | undefined => undefined;
+const NO_IDS: ReadonlySet<string> = new Set();
 
 type FrameViewProps = Omit<FrameLayerProps, "frames" | "childrenOf" | "view" | "dropTargetId"> & {
   frame: FrameNode;
@@ -103,6 +107,7 @@ const FrameView = memo(function FrameView({
   zoom,
   editingId,
   dropTarget,
+  draggedOut,
   guides,
   handles,
   onNodeDown,
@@ -129,7 +134,7 @@ const FrameView = memo(function FrameView({
       editingId === n.id && n.type === "text" ? (
         <TextEditor key={n.id} frame={f} node={n} onCommit={onCommitText} onCancel={onCancelEdit} />
       ) : (
-        <NativeView key={n.id} frame={f} node={n} covered={covered} onNodeDown={onNodeDown} onEditText={onEditText} />
+        <NativeView key={n.id} frame={f} node={n} covered={covered} out={draggedOut?.has(n.id)} onNodeDown={onNodeDown} onEditText={onEditText} />
       ),
     );
   const hint =
@@ -339,6 +344,7 @@ const NativeView = memo(function NativeView({
   frame,
   node: n,
   covered = false,
+  out = false,
   onNodeDown,
   onEditText,
 }: {
@@ -346,6 +352,8 @@ const NativeView = memo(function NativeView({
   node: NativeNode;
   /** Under a drawn site build (W5): out of the tab order and the accessibility tree. */
   covered?: boolean;
+  /** Drawn by the drag preview instead (review NIT): hidden, and its media unmounted, so nothing draws or plays twice. */
+  out?: boolean;
   onNodeDown: FrameLayerProps["onNodeDown"];
   onEditText: (id: string) => void;
 }) {
@@ -360,27 +368,64 @@ const NativeView = memo(function NativeView({
       aria-label={`${NODE_LABEL[n.type]}: ${name}`}
       tabIndex={0}
       inert={covered || undefined}
-      onPointerDown={(e) => !n.locked && onNodeDown(e, n.id)}
+      // A locked layer takes the press too: it selects (so the inspector can unlock it) and the host moves nothing,
+      // where a press passing through to the frame used to drag the whole frame (N4, UX baseline row 15).
+      onPointerDown={(e) => onNodeDown(e, n.id)}
       onDoubleClick={n.type === "text" && !n.locked ? (e) => (e.stopPropagation(), onEditText(n.id)) : undefined}
+      data-dragged-out={out || undefined}
       style={{
         ...(css as CSSProperties),
-        cursor: n.locked ? undefined : n.type === "text" ? "text" : "grab",
-        pointerEvents: n.locked ? "none" : undefined,
+        cursor: n.locked ? "default" : n.type === "text" ? "text" : "grab",
+        ...(out ? { visibility: "hidden" } : null),
       }}
     >
-      {n.type === "text" ? n.text : null}
-      {n.type === "layer" ? (
-        n.mediaKind === "video" ? (
-          // A hidden layer does not mount its video, so it neither loads nor plays (audit 2026-12-09).
-          n.visible === false ? null : <ScopedVideo src={layerSrc(n)} muted loop playsInline autoPlay preload="metadata" style={layerMediaCss(n) as CSSProperties} />
-        ) : (
-          // eslint-disable-next-line @next/next/no-img-element
-          <ScopedImg src={layerSrc(n)} alt="" draggable={false} style={layerMediaCss(n) as CSSProperties} />
-        )
-      ) : null}
+      {out ? null : <NodeBody node={n} />}
     </div>
   );
 });
+
+/** What a native node draws inside its box: its text, or its image or video. */
+function NodeBody({ node: n }: { node: NativeNode }) {
+  if (n.type === "text") return <>{n.text}</>;
+  if (n.type !== "layer") return null;
+  return n.mediaKind === "video" ? (
+    // A hidden layer does not mount its video, so it neither loads nor plays (audit 2026-12-09).
+    n.visible === false ? null : <ScopedVideo src={layerSrc(n)} muted loop playsInline autoPlay preload="metadata" style={layerMediaCss(n) as CSSProperties} />
+  ) : (
+    // eslint-disable-next-line @next/next/no-img-element
+    <ScopedImg src={layerSrc(n)} alt="" draggable={false} style={layerMediaCss(n) as CSSProperties} />
+  );
+}
+
+/**
+ * Layers being dragged out of their own frame (review W6): drawn again over the canvas without the frame's clip, so
+ * they stay visible all the way to the release. Local only: it writes nothing, takes no pointer, and never changes
+ * the frame's own overflow.
+ */
+export function DragOutPreview({ ids, byId }: { ids: readonly string[]; byId: ReadonlyMap<string, FrameNode | NativeNode> }) {
+  return (
+    <>
+      {ids.map((id) => {
+        const n = byId.get(id);
+        const f = n && n.type !== "frame" ? byId.get(n.parentId) : undefined;
+        if (!n || n.type === "frame" || f?.type !== "frame") return null;
+        return (
+          <div
+            key={id}
+            data-testid={`maker-drag-preview-${id}`}
+            aria-hidden
+            className="pointer-events-none absolute"
+            style={{ left: f.left - f.width / 2, top: f.top - f.height / 2, width: f.width, height: f.height }}
+          >
+            <div style={nodeCss(f, n).css as CSSProperties}>
+              <NodeBody node={n} />
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
 
 /** In-place text editing: same box and type as the node; commit on blur or Cmd/Ctrl+Enter, Escape cancels. */
 function TextEditor({

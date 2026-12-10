@@ -2,7 +2,7 @@
  * Gesture helpers for the canvas host (pure, except `beginGesture`, which tunes the undo manager): one undo step per
  * gesture and marquee hit testing. Canvas audit 2026-12-07, frictions 2 and 10.
  */
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { clampZoom, type Rect, type Viewport } from "./viewport";
 
 /**
@@ -21,6 +21,136 @@ export function beginGesture(um: Y.UndoManager | null | undefined): () => void {
     done = true;
     um.captureTimeout = timeout;
     um.stopCapturing();
+  };
+}
+
+/** A move gesture: one undo step while it runs; `takeBack` puts it back when it does not settle. */
+export interface MoveGesture {
+  /** Close the undo step (as `beginGesture`'s end). */
+  end: () => void;
+  /**
+   * Put back every key this gesture wrote (review of 04e5fca, BLOCK 4): its start value is written again, except where
+   * a peer wrote the key since (the peer's value stays). No undo runs on the live document, so a peer's concurrent
+   * write to the same key can never leave it empty. The gesture leaves no undo step, older steps stay undoable, and
+   * the redo history from before the gesture comes back (WARN 5). Call before `end`.
+   */
+  takeBack: () => void;
+}
+
+type DeleteSet = Parameters<typeof Y.mergeDeleteSets>[0][number];
+type StackItem = { insertions: DeleteSet; deletions: DeleteSet };
+type Written = { map: Y.Map<unknown>; key: string; had: boolean; start: unknown; item: unknown; peer?: { value: unknown } };
+/** The Yjs item that holds a map key's value now: which write the key shows (internal, stable since Yjs 13). */
+const itemAt = (map: Y.Map<unknown>, key: string) => (map as unknown as { _map: Map<string, unknown> })._map.get(key);
+const isGone = (map: Y.Map<unknown>) => !!(map as unknown as { _item: { deleted: boolean } | null })._item?.deleted;
+/**
+ * A peer's latest write to a map key in a remote transaction, whether it won the key or lost it to a concurrent write
+ * of ours. A losing write is integrated left of the winner and deleted, but its content is still there while observers
+ * run (Yjs collects it after them), so its value can be read. Null when its value is gone: a write that already lost
+ * to ours on the sync server reaches us collected (the server's doc collects before it relays), and Yjs keeps nothing.
+ */
+function peerWrite(map: Y.Map<unknown>, key: string, tr: Y.Transaction, self: number): { value: unknown } | null {
+  for (let it = itemAt(map, key) as Y.Item | null; it; it = it.left as Y.Item | null) {
+    if (!(it instanceof Y.Item) || it.id.client === self || it.id.clock < (tr.beforeState.get(it.id.client) ?? 0)) continue;
+    return it.content instanceof Y.ContentDeleted ? null : { value: it.content.getContent().at(-1) };
+  }
+  return null;
+}
+
+/**
+ * `beginGesture` for a move, plus a record of what it writes: for each node key the gesture writes (with `origin`, in
+ * `roots`), the value before its first write and the write that is the gesture's last.
+ */
+export function beginMoveGesture(doc: Y.Doc, um: Y.UndoManager | null | undefined, origin: unknown, roots: readonly Y.Map<unknown>[]): MoveGesture {
+  const stack = um?.undoStack.length ?? 0;
+  const redo = um ? um.redoStack.slice() : [];
+  const end = beginGesture(um);
+  const written = new Map<string, Written>();
+  const ids = new WeakMap<Y.Map<unknown>, number>();
+  let next = 0;
+  const watch = (events: Y.YEvent<any>[], tr: Y.Transaction) => {
+    if (!tr.local) {
+      // A peer's write to a key this gesture wrote: its value is the one the take-back keeps (BLOCK 4).
+      for (const e of events) {
+        const map = e.target;
+        if (!(e instanceof Y.YMapEvent) || !(map instanceof Y.Map) || !ids.has(map)) continue;
+        for (const key of e.keysChanged) {
+          const w = written.get(`${ids.get(map)}:${key}`);
+          const peer = w && peerWrite(map, w.key, tr, doc.clientID);
+          if (w && peer) w.peer = peer;
+        }
+      }
+      return;
+    }
+    if (tr.origin !== origin) return;
+    for (const e of events) {
+      const map = e.target;
+      if (!(map instanceof Y.Map) || roots.includes(map)) continue;
+      if (!ids.has(map)) ids.set(map, next++);
+      for (const [key, ch] of e.changes.keys) {
+        const k = `${ids.get(map)}:${key}`;
+        let w = written.get(k);
+        if (!w) written.set(k, (w = { map, key, had: ch.action !== "add", start: ch.oldValue, item: null }));
+        w.item = itemAt(map, key);
+      }
+    }
+  };
+  for (const r of roots) r.observeDeep(watch);
+  let watching = true;
+  const stop = () => {
+    // takeBack and then end both stop; Yjs logs an error for a second unobserve.
+    if (watching) for (const r of roots) r.unobserveDeep(watch);
+    watching = false;
+  };
+  let done = false;
+  return {
+    end: () => {
+      stop();
+      end();
+    },
+    takeBack: () => {
+      if (done) return;
+      done = true;
+      stop();
+      // Only keys whose value is still this gesture's write (a peer's winning write stays as it is). Where a peer wrote
+      // the key during the gesture but our write won it, or we wrote over it later, the peer's value is put back; when
+      // that value reached us already collected, the start value is (the document stays valid either way).
+      const back = [...written.values()].filter((w) => !isGone(w.map) && itemAt(w.map, w.key) === w.item);
+      if (back.length) {
+        doc.transact(() => {
+          for (const w of back) {
+            if (w.peer) w.map.set(w.key, w.peer.value);
+            else if (w.had) w.map.set(w.key, w.start);
+            else w.map.delete(w.key);
+          }
+        }, origin);
+      }
+      if (!um) return;
+      // The gesture's step (its writes and the restoring ones, one capture) leaves the stack. Its items are folded
+      // into the neighbouring steps instead of dropped: Yjs refuses to restore a key past a write no step knows, so
+      // without this the older step (and the kept redo step) could no longer take that key back.
+      if (um.undoStack.length === stack + 1) {
+        const g = um.undoStack.pop() as unknown as StackItem;
+        const fold = (s: StackItem | undefined) => {
+          if (!s) return;
+          s.insertions = Y.mergeDeleteSets([s.insertions, g.insertions]);
+          s.deletions = Y.mergeDeleteSets([s.deletions, g.deletions]);
+        };
+        fold(um.undoStack.at(-1) as unknown as StackItem | undefined);
+        fold(redo.at(-1) as unknown as StackItem | undefined);
+      }
+      // The gesture's first write cleared the redo history and let its items be collected; bring both back.
+      if (redo.length && !um.redoStack.length) {
+        um.redoStack = redo;
+        doc.transact((tr) => {
+          for (const s of redo as unknown as StackItem[]) {
+            Y.iterateDeletedStructs(tr, s.deletions, (item) => {
+              if (item instanceof Y.Item) item.keep = true;
+            });
+          }
+        });
+      }
+    },
   };
 }
 
