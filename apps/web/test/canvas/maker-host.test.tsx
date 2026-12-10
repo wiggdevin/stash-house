@@ -226,17 +226,27 @@ describe("frames on the canvas", () => {
     expect(n.left - n.width / 2 - (f.left - f.width / 2)).toBe(10);
   });
 
-  it("stops snapping once the pointer leaves the layer's frame, so it follows the pointer (N4)", () => {
+  it("once the pointer leaves the layer's frame, snaps it to open-canvas neighbours, not inside the frame (N4, N5)", () => {
     const { doc, frame, shape } = seeded();
     renderHost(doc, { initialViewport: { x: 600, y: 400, zoom: 0.25 } });
     fireEvent.pointerDown(screen.getByTestId(`maker-node-${shape}`), { button: 0, clientX: 800, clientY: 300, pointerId: 1 });
     // 373 screen px right = 1492 world px: the shape's left edge lands at frame-local 2392, 8 px from the frame's right
-    // edge (2400), which would snap inside the frame. The pointer (x 1173) is outside the frame (screen 300..900).
+    // edge (2400). The pointer (x 1173) is outside the frame (screen 300..900), so no in-frame guide: the frame is now
+    // an open-canvas neighbour, and the shape's left edge snaps to its outside right edge (N5; before N5 it followed
+    // the pointer to 2392).
     fireEvent.pointerMove(screen.getByTestId("canvas-host"), { clientX: 800 + 373, clientY: 300, pointerId: 1 });
     expect(screen.queryAllByTestId("maker-guide")).toHaveLength(0);
+    expect(screen.getAllByTestId("canvas-guide").length).toBeGreaterThan(0);
     const f = getFrame(doc, frame)!;
-    const n = frameChildren(doc, frame).find((k) => k.id === shape)!;
-    expect(n.left - n.width / 2 - (f.left - f.width / 2)).toBe(2392);
+    const at = () => {
+      const n = frameChildren(doc, frame).find((k) => k.id === shape)!;
+      return n.left - n.width / 2 - (f.left - f.width / 2);
+    };
+    expect(at()).toBe(2400);
+    // Alt held: it follows the pointer exactly, as before N5.
+    fireEvent.pointerMove(screen.getByTestId("canvas-host"), { clientX: 800 + 373, clientY: 301, pointerId: 1, altKey: true });
+    expect(at()).toBe(2392);
+    expect(screen.queryAllByTestId("canvas-guide")).toHaveLength(0);
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
   });
 

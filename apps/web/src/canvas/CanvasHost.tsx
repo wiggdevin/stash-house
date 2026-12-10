@@ -25,10 +25,10 @@ import {
   type ItemNode,
   type OpOrigin,
 } from "@stash/doc";
-import { appPath, CANVAS_SPEC, ItemSummarySchema, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
+import { appPath, CANVAS_SPEC, FRAME_EDGE_MAX, ItemSummarySchema, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
-import { Circle, Layers, Library, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
+import { Circle, Layers, Library, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -56,7 +56,7 @@ import { DragOutPreview, FrameLayer } from "@/maker-canvas/FrameLayer";
 import { insertIntoFrame, newFrame, type InsertKind } from "@/maker-canvas/insert";
 import { Inspector, NARROW_PX } from "@/maker-canvas/Inspector";
 import { NewFrameMenu } from "@/maker-canvas/NewFrameMenu";
-import { snapBox, type Guide, type SnapBox } from "@/maker-canvas/snap";
+import { nearTargets, sameGuides, snapActive, snapBox, snapMove, snapResize, snapThreshold, unionBox, worldBox, type Guide, type SnapBox } from "@/maker-canvas/snap";
 import { useLibraryFonts } from "@/maker-canvas/useLibraryFonts";
 import { useMakerNodes } from "@/maker-canvas/useMakerNodes";
 import { KIND_RENDERERS } from "@/kinds/registry";
@@ -93,6 +93,10 @@ function isLockedNode(doc: Y.Doc, id: string): boolean {
 }
 
 export const TRAY_DRAG_MAX = 24;
+/** Snapping on or off, per browser (N5): not in the shared doc. Alt held inverts it for one drag. */
+export const SNAP_STORAGE_KEY = "stash:canvas-snap";
+/** The snapping toggle key: free on the canvas (A opens the dock), never while typing in a field. */
+export const SNAP_KEY = "s";
 const TRAY_DROP_STEP = 440;
 
 export interface CanvasHostTestProps {
@@ -136,12 +140,18 @@ type Drag =
   // `takeBack` puts a refused or cancelled move back whole and leaves no step (beginMoveGesture). `frames`: whether
   // the move may change frame membership at all (no frame, panel or empty move; review W5), decided once at the press.
   // `settling`: released, waiting for its library items before it changes frame membership (review BLOCK 3).
-  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; x0: number; y0: number; start: SnapBox }; frames: boolean; settling?: boolean }
+  // `raw0` + (pointer - `x0`, `y0`) / `z0`: the pointer's world offset from the press, rebased when the zoom changes
+  // (review BLOCK 2). `applied`: the offset written so far, so each move writes only the difference to its snapped
+  // place and a peer's move meanwhile still adds (N5). `alt`, `on`: the last Alt state and whether that move snapped.
+  // `peer`: a peer edited the canvas during this gesture; it snaps no more (verify BLOCK 1; watchPeers).
+  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean }
   // A press on a locked node: it selects, and the drag moves nothing; the first move says why (review B5). A plain
   // click on it inside a multi-selection still narrows the selection to it (`clicked`, as for a move; WARN 1).
   | { kind: "locked"; pointerId: number; x: number; y: number; name: string; told: boolean; clicked: string | null; moved: boolean }
-  | { kind: "resize"; pointerId: number; x: number; y: number; id: string; handle: Handle; box: Box; end: () => void }
-  | { kind: "group"; pointerId: number; x: number; y: number; handle: Handle; bounds: Box; boxes: { id: string; box: Box }[]; allMedia: boolean; end: () => void }
+  // `takeBack` (resize and group): Escape puts the start values back (N5).
+  // `last`: the last pointer move, so a snap change with the pointer still re-snaps the resize (review BLOCK 5).
+  | { kind: "resize"; pointerId: number; x: number; y: number; id: string; handle: Handle; box: Box; end: () => void; takeBack: () => void; last?: { x: number; y: number; shift: boolean; alt: boolean; on: boolean }; peer?: boolean }
+  | { kind: "group"; pointerId: number; x: number; y: number; handle: Handle; bounds: Box; boxes: { id: string; box: Box }[]; allMedia: boolean; end: () => void; takeBack: () => void }
   | { kind: "pinch"; a: number; b: number; a0: Pt; b0: Pt; vp: Viewport };
 type Pt = { x: number; y: number };
 /** What a call on a canvas whose doc went (a refusal reloaded it, or another canvas opened) reports. */
@@ -196,6 +206,27 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   /** The text layer being edited in place, and the snapping guides of the layer being dragged. */
   const [editingId, setEditingId] = useState<string | null>(null);
   const [guides, setGuides] = useState<Guide[]>([]);
+  /** New guides only when they draw other lines: a held snap does not re-render the host (review WARN 1). */
+  const showGuides = useCallback((next: Guide[]) => setGuides((g) => (sameGuides(g, next) ? g : next)), []);
+  /** Snapping on (N5): remembered per browser; read after mount (the page is server-rendered). */
+  const [snapOn, setSnapOn] = useState(true);
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(SNAP_STORAGE_KEY) === "off") setSnapOn(false);
+    } catch {
+      // Storage blocked: snapping stays on for this page.
+    }
+  }, []);
+  const toggleSnap = useCallback(() => {
+    setSnapOn((on) => {
+      try {
+        window.localStorage.setItem(SNAP_STORAGE_KEY, on ? "off" : "on");
+      } catch {
+        // Storage blocked: the toggle holds for this page only.
+      }
+      return !on;
+    });
+  }, []);
   /** The frame a card or layer being moved would join on release (N4): marked like a tray drop target. */
   const [moveTarget, setMoveTarget] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -631,6 +662,51 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     return () => window.removeEventListener("keydown", onDown);
   }, [sheetOpen]);
 
+  // ---------- `S` with nothing focused: snapping on or off (N5); the host's onKeyDown takes it while the canvas has focus ----------
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      // Not while an IME composes (review BLOCK 7).
+      if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+      if (e.key.toLowerCase() !== SNAP_KEY || e.target !== document.body) return;
+      e.preventDefault();
+      toggleSnap();
+    };
+    window.addEventListener("keydown", onDown);
+    return () => window.removeEventListener("keydown", onDown);
+  }, [toggleSnap]);
+
+  // ---------- Escape during a move or resize: put it back (N5) ----------
+  // Caught before the host's own Escape (which clears the selection): it only cancels the gesture.
+  const cancelRef = useRef<() => boolean>(() => false);
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !cancelRef.current()) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onDown, true);
+    return () => window.removeEventListener("keydown", onDown, true);
+  }, []);
+
+  // ---------- snapping turned on or off while a drag is held: the toggle, S, or Alt with the pointer still (N5) ----------
+  // The drag re-snaps where it is; losing window focus drops the guides (the next move shows them again; review BLOCK 5).
+  const resnapRef = useRef<(alt?: boolean) => void>(() => {});
+  useEffect(() => resnapRef.current(), [snapOn]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Alt" && !e.repeat) resnapRef.current(e.type === "keydown");
+    };
+    const onBlur = () => showGuides([]);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKey);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [showGuides]);
+
   // ---------- Cmd+Z with nothing focused: undo the canvas ----------
   // A panel control that disables itself on click (an app state button) drops focus to <body>, where the host's
   // onKeyDown never fires (integrator 3x, request e).
@@ -736,30 +812,86 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // One frame layer moving alone snaps to its frame and siblings (Alt turns snapping off).
       const lone = movable.length === 1 ? maker.byId.get(movable[0]!) : undefined;
       const loneFrame = lone && lone.type !== "frame" ? maker.byId.get(lone.parentId) : undefined;
-      const snap = lone && loneFrame?.type === "frame" ? { id: lone.id, x0: e.clientX, y0: e.clientY, start: frameLocalBox(loneFrame, lone) } : undefined;
+      const snap = lone && loneFrame?.type === "frame" ? { id: lone.id, start: frameLocalBox(loneFrame, lone) } : undefined;
       if (editingId && editingId !== id) setEditingId(null);
       const frames = !!doc && !!membershipNodes(doc, movable);
       const g = doc ? beginMoveGesture(doc, undo, LOCAL, [doc.getMap("artboards"), doc.getMap("sections")]) : { end: beginGesture(undo), takeBack: () => {} };
-      drag.current = { kind: "move", pointerId: e.pointerId, x: e.clientX, y: e.clientY, ids: movable, clicked, moved: false, snap, frames, end: g.end, takeBack: g.takeBack };
+      drag.current = { kind: "move", pointerId: e.pointerId, x: e.clientX, y: e.clientY, ids: movable, clicked, moved: false, snap, frames, end: g.end, takeBack: g.takeBack, x0: e.clientX, y0: e.clientY, z0: vpRef.current.zoom, raw0: { x: 0, y: 0 }, alt: e.altKey, on: false, applied: { x: 0, y: 0 } };
+      watchPeers(drag.current);
       hostRef.current?.setPointerCapture?.(e.pointerId);
     },
     [byId, doc, editingId, maker, movableOf, panelById, sel, undo],
   );
+  /**
+   * A peer's edit to the canvas while a move or resize is held (verify BLOCK 1): the guides may no longer touch what
+   * moved, or what it snapped to, so they go at once and the rest of the gesture runs raw (no snap, no guide). Writes
+   * nothing. This tab's own writes (the gesture, undo) are local transactions and do not count. The watch ends with
+   * the gesture: `end` runs at every gesture end and at the doc swap.
+   */
+  function watchPeers(d: Extract<Drag, { kind: "move" | "resize" }>) {
+    if (!doc) return;
+    const maps = [doc.getMap("artboards"), doc.getMap("sections")];
+    const onChange = (_: unknown, tr: Y.Transaction) => {
+      if (tr.local || d.peer) return;
+      d.peer = true;
+      showGuides([]);
+    };
+    maps.forEach((m) => m.observeDeep(onChange));
+    const end = d.end;
+    d.end = () => {
+      maps.forEach((m) => m.unobserveDeep(onChange));
+      end();
+    };
+  }
+  /** One undo step for a resize; its take-back is for Escape only (a lost pointer keeps the resize, as before). */
+  function resizeGesture() {
+    return doc ? beginMoveGesture(doc, undo, LOCAL, [doc.getMap("artboards"), doc.getMap("sections")]) : { end: beginGesture(undo), takeBack: () => {} };
+  }
+  /** Snapping for this drag: the toggle, inverted while Alt is held (N5). */
+  const snapping = (altKey: boolean) => snapActive(snapOn, altKey);
+  /**
+   * What a box moving or resizing snaps to (N5): inside `frameId` the frame and its visible layers; on the open canvas
+   * the visible top-level cards, frames and pinned panels that reach into the view (nearTargets bounds the search).
+   * Never the moving nodes or anything they carry.
+   */
+  const snapTargets = (moving: readonly string[], frameId: string | null): SnapBox[] => {
+    const skip = new Set(moving);
+    const shown = (n: { visible?: boolean }) => n.visible !== false;
+    if (frameId) {
+      const f = maker.byId.get(frameId);
+      if (f?.type !== "frame") return [];
+      return [worldBox(f), ...(maker.children.get(frameId) ?? []).filter((k) => !skip.has(k.id) && shown(k)).map(worldBox)];
+    }
+    // Exploded parts move with their card (moveBy carries children).
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const n of nodes)
+        if (n.parentId && skip.has(n.parentId) && !skip.has(n.id)) {
+          skip.add(n.id);
+          grew = true;
+        }
+    }
+    const all = [...nodes, ...maker.frames, ...panels].filter((n) => !skip.has(n.id) && shown(n as { visible?: boolean })).map(worldBox);
+    return nearTargets(all, visibleWorldRect(vpRef.current, size), snapThreshold(vpRef.current.zoom));
+  };
   /** Frame-layer handles (FrameLayer) pass no handle: they are south-east corners. */
   const onResizeDown = useCallback(
     (e: ReactPointerEvent, id: string, handle: Handle = "se") => {
       e.stopPropagation();
       const n = byId.get(id) ?? maker.byId.get(id) ?? panelById.get(id);
       if (!n || n.locked) return;
-      drag.current = { kind: "resize", pointerId: e.pointerId, x: e.clientX, y: e.clientY, id, handle, box: boxOf(n), end: beginGesture(undo) };
+      const g = resizeGesture();
+      drag.current = { kind: "resize", pointerId: e.pointerId, x: e.clientX, y: e.clientY, id, handle, box: boxOf(n), end: g.end, takeBack: g.takeBack };
+      watchPeers(drag.current);
       hostRef.current?.setPointerCapture?.(e.pointerId);
     },
-    [byId, maker, panelById, undo],
+    [byId, doc, maker, panelById, undo], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const onGroupResizeDown = (e: ReactPointerEvent, handle: Handle) => {
     e.stopPropagation();
     if (!group) return;
-    drag.current = { kind: "group", pointerId: e.pointerId, x: e.clientX, y: e.clientY, handle, bounds: group.bounds, boxes: group.members, allMedia: group.allMedia, end: beginGesture(undo) };
+    const g = resizeGesture();
+    drag.current = { kind: "group", pointerId: e.pointerId, x: e.clientX, y: e.clientY, handle, bounds: group.bounds, boxes: group.members, allMedia: group.allMedia, end: g.end, takeBack: g.takeBack };
     hostRef.current?.setPointerCapture?.(e.pointerId);
   };
   const onPointerMove = (e: ReactPointerEvent) => {
@@ -796,9 +928,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (!d.told) setError(`Move: ${d.name} is locked; unlock it to move it`);
       d.told = true;
     } else if (d.kind === "resize") {
-      // From the drag-start box, in one transaction; setBounds moves only this node (not its exploded parts).
-      const b = resizeBox(d.box, d.handle, (e.clientX - d.x) / z, (e.clientY - d.y) / z, { lock: e.shiftKey });
-      run("Resize", () => setBounds(doc, d.id, boundsFromBox(b), LOCAL));
+      resizeTo(d, e.clientX, e.clientY, e.shiftKey, e.altKey);
     } else {
       // The group's bounds resize like one box; every member scales inside them by the same factors, stopping where
       // the smallest member reaches the smallest edge (review 1z W11), all in one transaction. A corner drag on media
@@ -812,35 +942,98 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       );
     }
   };
-  /** Carry a move to the client point (pointermove, and pointerup with its own final delta; review W1). */
-  function moveTo(d: Extract<Drag, { kind: "move" }>, clientX: number, clientY: number, altKey: boolean) {
+  /** Carry a resize to the client point: from the drag-start box, in one transaction; setBounds moves only this node. */
+  function resizeTo(d: Extract<Drag, { kind: "resize" }>, clientX: number, clientY: number, shiftKey: boolean, altKey: boolean) {
     if (!doc || doc.isDestroyed) return;
+    const on = !d.peer && snapping(altKey);
+    const l = d.last;
+    if (l && l.x === clientX && l.y === clientY && l.shift === shiftKey && l.on === on) return;
+    d.last = { x: clientX, y: clientY, shift: shiftKey, alt: altKey, on };
     const z = vpRef.current.zoom;
     const dx = (clientX - d.x) / z;
     const dy = (clientY - d.y) / z;
-    if (!dx && !dy) return;
+    let b = resizeBox(d.box, d.handle, dx, dy, { lock: shiftKey });
+    if (on) {
+      // A layer snaps inside its frame; a card, frame or panel to its open-canvas neighbours (N5), never past the
+      // largest edge the node may have (review BLOCK 4).
+      const m = maker.byId.get(d.id);
+      const max = m?.type === "frame" ? FRAME_EDGE_MAX : WORLD_LIMIT;
+      const s = snapResize({ left: d.box.x, top: d.box.y, width: d.box.w, height: d.box.h }, d.handle, dx, dy, snapTargets([d.id], m && m.type !== "frame" ? m.parentId : null), z, shiftKey, max);
+      b = { x: s.box.left, y: s.box.top, w: s.box.width, h: s.box.height };
+      showGuides(s.guides);
+    } else showGuides([]);
+    run("Resize", () => setBounds(doc, d.id, boundsFromBox(b), LOCAL));
+  }
+  /** The moving nodes' bounds as the document has them now: a peer may have moved, resized, deleted or locked one (review BLOCK 1). */
+  const currentBox = (ids: readonly string[]): SnapBox | null => {
+    if (!doc) return null;
+    const boxes: SnapBox[] = [];
+    for (const id of ids) {
+      const n = (doc.getMap("artboards").get(id) ?? doc.getMap("sections").get(id)) as Y.Map<unknown> | undefined;
+      if (n && !n.get("locked")) boxes.push(worldBox(n.toJSON() as { left: number; top: number; width: number; height: number }));
+    }
+    return unionBox(boxes);
+  };
+  /** Carry a move to the client point (pointermove, and pointerup with its own final delta; review W1). */
+  function moveTo(d: Extract<Drag, { kind: "move" }>, clientX: number, clientY: number, altKey: boolean) {
+    if (!doc || doc.isDestroyed) return;
+    const on = !d.peer && snapping(altKey);
+    d.alt = altKey;
+    // No motion: nothing, unless snapping turned on or off during a drag (a click stays a click; review BLOCK 5).
+    if (clientX === d.x && clientY === d.y && (!d.moved || on === d.on)) return;
+    d.on = on;
+    // A zoom since the last move: the offset so far is kept and the rest runs at the new zoom (review BLOCK 2).
+    const z = vpRef.current.zoom;
+    if (z !== d.z0) {
+      d.raw0 = { x: d.raw0.x + (d.x - d.x0) / d.z0, y: d.raw0.y + (d.y - d.y0) / d.z0 };
+      d.x0 = d.x;
+      d.y0 = d.y;
+      d.z0 = z;
+    }
+    const total = { x: d.raw0.x + (clientX - d.x0) / z, y: d.raw0.y + (clientY - d.y0) / z };
     const t = d.frames ? releaseTarget(clientX, clientY) : null;
+    // The frame this move would join on release (N4); planned from the pointer, not from where the nodes are.
+    const next = d.frames && t ? moveTargetFor(doc, d.ids, t.at, t.frameId, (id) => queryClient.getQueryData<StashItem | null>(itemQueryKey(id))) : null;
     const lone = d.snap ? maker.byId.get(d.snap.id) : undefined;
     const frame = lone && lone.type !== "frame" ? maker.byId.get(lone.parentId) : undefined;
-    if (d.snap && lone && frame?.type === "frame") {
-      // A layer leaving its frame follows the pointer exactly (N4): it will land there as a card or in another frame.
-      const inside = !t || (Math.abs(t.at.x - frame.left) <= frame.width / 2 && Math.abs(t.at.y - frame.top) <= frame.height / 2);
+    const inFrame = (f: { left: number; top: number; width: number; height: number }) => !t || (Math.abs(t.at.x - f.left) <= f.width / 2 && Math.abs(t.at.y - f.top) <= f.height / 2);
+    if (d.snap && lone && frame?.type === "frame" && inFrame(frame)) {
       // From the drag-start box, so snapping never drifts; the guides show what it snapped to.
       const s = d.snap;
-      const raw = { ...s.start, left: s.start.left + (clientX - s.x0) / z, top: s.start.top + (clientY - s.y0) / z };
+      const raw = { ...s.start, left: s.start.left + total.x, top: s.start.top + total.y };
       const others = (maker.children.get(frame.id) ?? []).filter((k) => k.id !== lone.id && k.visible !== false).map((k) => frameLocalBox(frame, k));
-      const snapped = altKey || !inside ? { box: raw, guides: [] } : snapBox(raw, { left: 0, top: 0, width: frame.width, height: frame.height }, others, z);
+      const snapped = !on ? { box: raw, guides: [] } : snapBox(raw, { left: 0, top: 0, width: frame.width, height: frame.height }, others, z);
       const b = snapped.box;
       run("Move", () => setBounds(doc, lone.id, toWorld(frame, b.left, b.top, b.width, b.height), LOCAL));
+      d.applied = { x: b.left - s.start.left, y: b.top - s.start.top };
       const fx = frame.left - frame.width / 2;
       const fy = frame.top - frame.height / 2;
-      setGuides(snapped.guides.map((g) => ({ axis: g.axis, at: g.at + (g.axis === "x" ? fx : fy) })));
-    } else run("Move", () => ops.moveNodes(doc, d.ids, dx, dy, LOCAL));
+      showGuides(snapped.guides.map((g) => ({ axis: g.axis, at: g.at + (g.axis === "x" ? fx : fy) })));
+    } else {
+      // Snapped as one box (N5): into the frame it would join, inside the frame its layers stay in, or to the open
+      // canvas. A layer leaving its frame snaps to where it is going. The box is where the nodes are now, moved by the
+      // pointer's offset not yet written, so the guides touch the real geometry after a peer's edit (review BLOCK 1).
+      let mx = total.x - d.applied.x;
+      let my = total.y - d.applied.y;
+      let lines: Guide[] = [];
+      const cur = on ? currentBox(d.ids) : null;
+      if (cur) {
+        const parents = new Set(d.ids.map((id) => maker.byId.get(id)).map((m) => (m && m.type !== "frame" ? m.parentId : null)));
+        const own = parents.size === 1 ? maker.byId.get([...parents][0] ?? "") : undefined;
+        const ctx = next ?? (own?.type === "frame" && t && inFrame(own) ? own.id : null);
+        const r = snapMove({ ...cur, left: cur.left + mx, top: cur.top + my }, snapTargets(d.ids, ctx), z);
+        mx = r.box.left - cur.left;
+        my = r.box.top - cur.top;
+        lines = r.guides;
+      }
+      if (mx || my) run("Move", () => ops.moveNodes(doc, d.ids, mx, my, LOCAL));
+      d.applied = { x: d.applied.x + mx, y: d.applied.y + my };
+      showGuides(lines);
+    }
     d.moved = true;
     d.x = clientX;
     d.y = clientY;
     if (!d.frames) return;
-    const next = t ? moveTargetFor(doc, d.ids, t.at, t.frameId, (id) => queryClient.getQueryData<StashItem | null>(itemQueryKey(id))) : null;
     setMoveTarget((cur) => (cur === next ? cur : next));
     const out = t ? layersOutside(doc, d.ids, t.at) : [];
     setDragOut((cur) => (cur.join() === out.join() ? cur : out));
@@ -857,7 +1050,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   function endGesture(keep = false) {
     const d = drag.current;
     drag.current = null;
-    if (d?.kind === "move" && !keep) {
+    // A gesture on a doc that went (destroyed, or swapped out before this render caught up) writes nothing (BLOCK 6).
+    if (d?.kind === "move" && !keep && live()) {
       // Not run(): that clears the message, and a refused move must keep its reason on screen.
       try {
         d.takeBack();
@@ -869,9 +1063,30 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     setDragOut((cur) => (cur.length ? [] : cur));
     setPanning(false);
     setMarquee(null);
-    setGuides((g) => (g.length ? [] : g));
+    showGuides([]);
     setMoveTarget(null);
   }
+  const live = () => !!doc && !doc.isDestroyed && docRef.current === doc;
+  /** Escape: a move, resize or group resize goes back to its start values and leaves no step (N5); false when none runs. */
+  cancelRef.current = () => {
+    const d = drag.current;
+    if (!d || !(d.kind === "move" || d.kind === "resize" || d.kind === "group")) return false;
+    if (d.kind !== "move" && live()) {
+      try {
+        d.takeBack();
+      } catch (err) {
+        setError(`Resize: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    endGesture(false);
+    if (hostRef.current?.hasPointerCapture?.(d.pointerId)) hostRef.current.releasePointerCapture(d.pointerId);
+    return true;
+  };
+  resnapRef.current = (alt) => {
+    const d = drag.current;
+    if (d?.kind === "move" && d.moved && !d.settling) moveTo(d, d.x, d.y, alt ?? d.alt);
+    else if (d?.kind === "resize" && d.last) resizeTo(d, d.last.x, d.last.y, d.last.shift, alt ?? d.last.alt);
+  };
   /** pointerup, pointercancel and lostpointercapture: only the pointer that owns the gesture ends it. */
   const onPointerEnd = (e: ReactPointerEvent) => {
     const d = drag.current;
@@ -888,8 +1103,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     // inside the same gesture, so it is one undo step (N4; review W1). Off the canvas, or refused, it goes back whole.
     if (e.type === "pointerup" && d.kind === "move" && d.moved && doc) {
       moveTo(d, e.clientX, e.clientY, e.altKey);
+      // The guides go at release, not when the frame membership settles (review BLOCK 5).
+      showGuides([]);
       return releaseMove(d, e.clientX, e.clientY);
     }
+    // A started resize released with another snap mode (Alt on the release alone) ends where that mode puts it; a
+    // plain click on a handle (no `last`) still writes nothing (verify WARN).
+    if (e.type === "pointerup" && d.kind === "resize" && d.last && !d.peer && snapping(e.altKey) !== d.last.on) resizeTo(d, e.clientX, e.clientY, e.shiftKey, e.altKey);
     endGesture(e.type === "pointerup");
   };
 
@@ -938,6 +1158,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
       const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
       run("Move", () => ops.moveNodes(doc, movableOf(sel), dx, dy, LOCAL));
+    } else if (!mod && !e.shiftKey && !e.altKey && !e.repeat && !e.nativeEvent.isComposing && e.keyCode !== 229 && e.key.toLowerCase() === SNAP_KEY) {
+      e.preventDefault();
+      toggleSnap();
     } else if (!mod && !e.shiftKey && !e.altKey && !e.repeat && !sheetOpen && e.key.toLowerCase() === AGENT_DOCK_KEY) {
       // Agent dock seam (wave 0): does nothing until the dock subscribes (library/hotkeys.ts onOpenAgentDock).
       if (openAgentDock()) e.preventDefault();
@@ -1189,6 +1412,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       }, LOCAL),
     );
   };
+  /** In-frame layer guides span their frame (FrameLayer); every other guide is drawn over the canvas with its extent. */
+  const frameGuides = guides.filter((g) => g.from === undefined);
   const canExplode = !!one && one.part == null && CANVAS_SPEC[one.itemKind].explodable;
   const canDetach =
     !!one && one.part != null && !one.detachedFrom && CANVAS_SPEC[one.itemKind].detachable.includes(partBase(one.part));
@@ -1241,7 +1466,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             editingId={editingId}
             dropTargetId={ghost?.frameId ?? moveTarget}
             draggedOut={dragOutSet}
-            guides={guides}
+            guides={frameGuides}
             handles={!group}
             onNodeDown={onNodeDown}
             onResizeDown={onResizeDown}
@@ -1294,6 +1519,23 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             ))}
           </ResultCardActionsContext.Provider>
         ) : null}
+        {guides.map((g, i) =>
+          g.from === undefined || g.to === undefined ? null : (
+            <div
+              key={i}
+              data-testid="canvas-guide"
+              data-axis={g.axis}
+              data-at={g.at}
+              aria-hidden
+              className="pointer-events-none absolute z-20 bg-[rgb(var(--like))]"
+              style={
+                g.axis === "x"
+                  ? { left: g.at - 0.5 / vp.zoom, top: g.from, width: 1 / vp.zoom, height: g.to - g.from }
+                  : { top: g.at - 0.5 / vp.zoom, left: g.from, height: 1 / vp.zoom, width: g.to - g.from }
+              }
+            />
+          ),
+        )}
         {group ? (
           <div
             data-testid="canvas-group-bounds"
@@ -1467,6 +1709,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         </Tool>
         <Tool name="fit" label="Fit to content" onClick={fit}>
           <Maximize2 className="size-4" aria-hidden />
+        </Tool>
+        <Tool name="snap" label={snapOn ? "Snapping on (S; hold Alt to drag without)" : "Snapping off (S; hold Alt to snap)"} pressed={snapOn} onClick={toggleSnap}>
+          {/* Off: the magnet is struck through, so the state shows without the pressed fill (review NIT 1). */}
+          <span className="relative grid place-items-center" aria-hidden>
+            <Magnet className="size-4" />
+            {!snapOn && <Slash data-testid="canvas-snap-off-mark" className="absolute size-4" />}
+          </span>
         </Tool>
         <Sep />
         <NewFrameMenu onCreate={createFrame} bottom={newFrameMenuBottom} />
