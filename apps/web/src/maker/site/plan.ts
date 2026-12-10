@@ -3,7 +3,7 @@
  * section buttons send. The messages carry Devin's own words (section names, notes) and item ids only; item titles and
  * other library text reach the agent as data through its tools, never in the message.
  */
-import { AGENT_MESSAGE_MAX, PICKS_MAX, SITE_DIRECTION_REFS_MAX, SITE_PLAN_REFS_MAX, SITE_SECTION_TYPES, SITE_SECTIONS_MAX, type AgentContext, type Pick, type SitePlan, type SitePlanSection, type SiteSectionType } from "@stash/schema";
+import { AGENT_MESSAGE_MAX, PICKS_MAX, SITE_DIRECTION_REFS_MAX, SITE_PLAN_REFS_MAX, SITE_SECTION_TYPES, SITE_SECTIONS_MAX, SITE_SPEC_KEPT_WARNINGS, SiteScrollRoleSchema, type AgentContext, type Pick, type SitePlan, type SitePlanSection, type SiteScrollRole, type SiteSectionType, type SiteState } from "@stash/schema";
 
 export const typeLabel = (t: SiteSectionType) => SITE_SECTION_TYPES.find((x) => x.id === t)?.label ?? t;
 
@@ -57,6 +57,110 @@ export function restoreSection(plan: SitePlan, removed: { section: SitePlanSecti
   if (plan.sections.some((s) => s.key === removed.section.key)) return plan;
   const at = Math.min(removed.index, plan.sections.length);
   return { ...plan, sections: [...plan.sections.slice(0, at), removed.section, ...plan.sections.slice(at)] };
+}
+
+/** N11c: the palette title of colours carried over from the built site. */
+export const BUILT_PALETTE_TITLE = "From the built site";
+const TYPE_IDS = new Set<string>(SITE_SECTION_TYPES.map((t) => t.id));
+
+/** N11c: a built section has no type. The type is read from a key in the newKey form (`hero`, `text-2`); else "text". */
+export function typeFromKey(key: string): SiteSectionType {
+  const m = /^([a-z]+)(?:-\d+)?$/.exec(key);
+  return m && TYPE_IDS.has(m[1]!) ? (m[1] as SiteSectionType) : "text";
+}
+
+/**
+ * N11c: the keyed sections of the built page "index" that have no row in the plan, in built order (no unkeyed legacy
+ * section, no repeat of a key; the shared header and footer are not sections). `fit`: how many of them the list has
+ * room for (SITE_SECTIONS_MAX).
+ */
+export function builtWithoutRows(plan: SitePlan, spec: SiteState["spec"]): { missing: { key: string; name: string }[]; fit: number } {
+  const seen = new Set(plan.sections.map((s) => s.key));
+  const missing: { key: string; name: string }[] = [];
+  for (const s of spec?.pages.find((p) => p.path === "index")?.sections ?? []) {
+    if (!s.key || seen.has(s.key)) continue;
+    seen.add(s.key);
+    missing.push({ key: s.key, name: s.name.trim().slice(0, 80) || s.key });
+  }
+  return { missing, fit: Math.min(missing.length, Math.max(0, SITE_SECTIONS_MAX - plan.sections.length)) };
+}
+
+/**
+ * N11c fix 1 (BLOCK 2): true when the stored spec describes the shown rev's files, so its sections are the site's. A
+ * build sets both; an edit or a section rebuild keeps what the rev before had; a restore brings back the copied rev's
+ * spec, unless it kept the current one (a kept-spec warning). Mirrors `specDescribesPages` in
+ * packages/agent/src/maker/site.ts (not exported there); keep the two the same.
+ */
+export function specDescribesPages(state: SiteState): boolean {
+  let rev: number | null = state.rev;
+  for (let steps = 0; rev !== null && steps <= state.versions.length; steps++) {
+    const v = state.versions.find((x) => x.rev === rev);
+    if (!v) return false;
+    if (v.kind === "build") return true;
+    if (v.kind === "restore") {
+      if (v.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w))) return false;
+      rev = v.fromRev;
+    } else rev = rev - 1;
+  }
+  return false;
+}
+
+const TAG = /<!--[\s\S]*?-->|<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+const ATTR = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+
+/** The `data-sc-act` values on one opening tag's attributes (a quoted value of another attribute is never read as one). */
+function actsOf(attrs: string): string[] {
+  return [...attrs.matchAll(ATTR)].filter((m) => m[1] === "data-sc-act").map((m) => (m[2] ?? m[3] ?? m[4] ?? "").trim());
+}
+
+/**
+ * N11c fix 1 (WARN 2): the scroll act of a built section, read from its fragment: the root element (the first tag,
+ * after comments and white space) carries the only `data-sc-act` of the fragment and its value is one a plan row can
+ * hold (scrub, pin, flow), spelled as the site builder accepts it (case-sensitive). Anything else: null. Reads tags
+ * only: text and quoted attribute values that merely contain the words are not acts.
+ */
+export function builtScrollRole(html: string): SiteScrollRole | null {
+  let root: string[] | null = null;
+  let others = 0;
+  let at = 0;
+  let lead = true; // still before the root tag: only comments and white space so far
+  for (const m of html.matchAll(TAG)) {
+    if (lead && html.slice(at, m.index).trim() !== "") return null;
+    at = m.index + m[0].length;
+    if (m[1] === undefined) continue; // a comment
+    const acts = actsOf(m[2] ?? "");
+    if (lead) {
+      root = acts;
+      lead = false;
+    } else others += acts.length;
+  }
+  if (!root || root.length !== 1 || others !== 0) return null;
+  const role = SiteScrollRoleSchema.safeParse(root[0]);
+  return role.success ? role.data : null;
+}
+
+/**
+ * N11c "Add them": one row per built section of page "index" without one (builtWithoutRows), appended in built order;
+ * existing rows stay as they are. A scroll-built section's act comes along when it is unambiguous (builtScrollRole). The built style comes along only where the plan has none: the palette when the plan
+ * has none, the fonts when it has none, the mode only when the list had no row. Returns the same plan when no row fits.
+ */
+export function adoptBuiltSections(plan: SitePlan, spec: SiteState["spec"]): SitePlan {
+  const { missing, fit } = builtWithoutRows(plan, spec);
+  if (!spec || fit === 0) return plan;
+  // The first section with a key wins, as in builtWithoutRows.
+  const html = new Map<string, string>();
+  for (const s of spec.pages.find((p) => p.path === "index")?.sections ?? []) if (s.key && !html.has(s.key)) html.set(s.key, s.html);
+  const rows: SitePlanSection[] = missing.slice(0, fit).map((m) => {
+    const role = spec.mode === "scroll" ? builtScrollRole(html.get(m.key) ?? "") : null;
+    return { key: m.key, type: typeFromKey(m.key), name: m.name, brief: "", refs: [], ...(role ? { scrollRole: role } : {}) };
+  });
+  return {
+    ...plan,
+    sections: [...plan.sections, ...rows],
+    palette: plan.palette ?? (spec.palette.length ? { itemId: null, title: BUILT_PALETTE_TITLE, hexes: spec.palette.slice(0, 12) } : null),
+    fontItemIds: plan.fontItemIds.length ? plan.fontItemIds : spec.fontItemIds.slice(0, 3),
+    mode: plan.sections.length ? plan.mode : (spec.mode ?? plan.mode),
+  };
 }
 
 const sameRef = (a: Pick, b: Pick) => a.itemId === b.itemId && (a.part ?? null) === (b.part ?? null);

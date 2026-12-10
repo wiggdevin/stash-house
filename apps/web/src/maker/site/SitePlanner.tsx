@@ -36,9 +36,11 @@ import { Group, PillChoice } from "../brand/ui";
 import { usePicks } from "../picks";
 import { droppedItems, ITEM_DROP_ATTR, ITEM_DROP_EVENT } from "./item-drop";
 import {
+  adoptBuiltSections,
   addRefs,
   addSection,
   buildMessage,
+  builtWithoutRows,
   duplicateSection,
   moveSection,
   planContext,
@@ -48,6 +50,7 @@ import {
   removeSection,
   restoreSection,
   setRefRole,
+  specDescribesPages,
   typeLabel,
   updateSection,
 } from "./plan";
@@ -58,7 +61,7 @@ import { useFramePage } from "./frame-view";
 import { sectionAtPick } from "./section-at-pick";
 import { useSiteSelectionEntry } from "./selection-store";
 import { siteKey } from "./useSite";
-import { usePlan } from "./usePlan";
+import { planKey, usePlan } from "./usePlan";
 import { canvasSourced } from "./versions";
 
 const SECTION_MIME = "application/x-stash-site-section";
@@ -91,6 +94,18 @@ const FLASH_MS = 1600;
  * once when the list shows.
  */
 const ANSWERED = new Map<string, number>();
+/**
+ * N11c fix 1 (BLOCK 1): a stale full-build press asks again for the cached rev. SiteEditor mounts another planner when
+ * the site goes from rev 0 to built, so the question is kept here per make for the next mount at that rev. Only that
+ * rev-0 press writes it, and it is good for a few seconds only: a planner that goes away before the remount must not
+ * leave an open question for a later visit. The next rev change or mount of a planner for the make removes it.
+ */
+const ASK_AGAIN = new Map<string, { rev: number; at: number }>();
+const ASK_AGAIN_MS = 5000;
+const askedAgain = (makeId: string, rev: number) => {
+  const e = ASK_AGAIN.get(makeId);
+  return !!e && e.rev === rev && rev > 0 && Date.now() - e.at < ASK_AGAIN_MS;
+};
 
 /** The nearest ancestor that scrolls up and down (overflow-y auto or scroll); never the page itself. */
 function scroller(el: HTMLElement): HTMLElement | null {
@@ -193,6 +208,30 @@ export function SitePlanner({
   const [note, setNote] = useState<string | null>(null);
   const [removed, setRemoved] = useState<{ section: SitePlanSection; index: number } | null>(null);
   const [adding, setAdding] = useState(false);
+  /**
+   * N11c: "Build from plan" on a built site waits for this inline confirm (it replaces the whole site). Fix 1 (BLOCK 1):
+   * the confirm belongs to the make and the rev it was shown for; it never carries over to another one.
+   */
+  const [confirm, setConfirm] = useState<{ makeId: string; rev: number } | null>(() =>
+    askedAgain(makeId, state.rev) ? { makeId, rev: state.rev } : null,
+  );
+  const buildButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  /** N11c fix 1 (WARN 3): after "Add them", the first added row's name field takes focus. */
+  const focusRow = useRef<string | null>(null);
+  const adoptId = useId();
+  // N11c (lead fix): the built-sections line compares the polled site with the plan, and the plan query does not poll.
+  // A new site version reads the plan again, so a plan changed in another tab cannot give a wrong count or let
+  // "Add them" write old rows back. It waits for a running or failed save (the change on screen stays).
+  const planFor = useRef({ makeId, rev: state.rev, due: false });
+  useEffect(() => {
+    const p = planFor.current;
+    if (p.makeId !== makeId) planFor.current = { makeId, rev: state.rev, due: false };
+    else if (p.rev !== state.rev) planFor.current = { makeId, rev: state.rev, due: true };
+    if (!planFor.current.due || saving || saveError) return;
+    planFor.current.due = false;
+    void qc.invalidateQueries({ queryKey: planKey(makeId) });
+  }, [makeId, state.rev, saving, saveError, qc]);
   const builtKeys = useMemo(() => new Set(state.spec?.pages.flatMap((p) => p.sections.flatMap((s) => (s.key ? [s.key] : []))) ?? []), [state.spec]);
   const vision = agentModelEntry(chat.model).vision;
   const turn = lastReply(chat.turns);
@@ -301,6 +340,52 @@ export function SitePlanner({
 
   // A plan build replaces the whole site, and the server refuses it over targeted changes (S3b-1 review W7).
   const build = () => void send("build", null);
+  // N11c fix 1 (BLOCK 1): a new rev, another make, or targeted changes (count unknown or > 0) end an open confirm; it
+  // never comes back armed when the count returns to 0.
+  const blocked = pendingEdits === null || pendingEdits > 0;
+  useEffect(() => {
+    ASK_AGAIN.delete(makeId);
+    setConfirm((c) => (c && (c.makeId !== makeId || c.rev !== state.rev) ? null : c));
+  }, [makeId, state.rev]);
+  useEffect(() => {
+    if (blocked) setConfirm(null);
+  }, [blocked]);
+  const confirming = !!confirm && confirm.makeId === makeId && confirm.rev === state.rev && !blocked;
+  useEffect(() => {
+    if (confirming) cancelButton.current?.focus();
+  }, [confirming, confirm]);
+  /** The rev in the site cache at the press; the rendered rev when the cache holds none. */
+  const cachedRev = () => qc.getQueryData<SiteState>(siteKey(makeId))?.rev ?? state.rev;
+  /**
+   * A full build is pressed (first press, or "Rebuild site"). Eligibility is checked again here, not only in the
+   * markup. When the site cache moved past the rendered rev, nothing is sent: the question is asked again for the
+   * fresh state (a cached rev 0 asks nothing).
+   */
+  const pressBuild = (go: boolean) => {
+    if (!plan || locked || blocked || plan.sections.length === 0) return;
+    const now = cachedRev();
+    if (now !== state.rev) {
+      if (now > 0 && state.rev === 0) ASK_AGAIN.set(makeId, { rev: now, at: Date.now() });
+      return setConfirm(now > 0 ? { makeId, rev: now } : null);
+    }
+    if (state.rev === 0) return build();
+    if (!go || !confirming) return setConfirm({ makeId, rev: state.rev });
+    setConfirm(null);
+    build();
+  };
+  const cancelConfirm = () => {
+    setConfirm(null);
+    requestAnimationFrame(() => buildButton.current?.focus());
+  };
+  // N11c fix 1 (WARN 3): focus moves only after the explicit "Add them" press, once the first added row is drawn.
+  useEffect(() => {
+    const key = focusRow.current;
+    if (!key || !root.current) return;
+    const field = [...root.current.querySelectorAll<HTMLInputElement>("[data-testid^='site-plan-name-']")].find((el) => el.dataset.testid === `site-plan-name-${key}`);
+    if (!field) return;
+    focusRow.current = null;
+    field.focus();
+  });
 
   const remove = (key: string) => {
     if (!plan) return;
@@ -329,6 +414,19 @@ export function SitePlanner({
 
   const running = run !== null;
   const locked = running || busy || chat.busy;
+  // N11c: built sections of page "index" with no row; one click adds them (and the built style the plan lacks). Fix 1
+  // (BLOCK 2): only when the stored spec describes the shown files (not after a restore that kept another spec).
+  const adopt = state.rev > 0 && specDescribesPages(state) ? builtWithoutRows(plan, state.spec) : null;
+  const missing = adopt?.missing.length ?? 0;
+  const addBuilt = () => {
+    // Fix 1 (WARN 1): the press acts on the rendered rev only; a site cache that moved on writes nothing (the fresh
+    // state draws, and the person presses again).
+    if (!adopt || adopt.fit === 0 || locked || query.isFetching || cachedRev() !== state.rev) return;
+    const first = adopt.missing[0]?.key ?? null;
+    const spec = state.spec;
+    focusRow.current = first;
+    change((p) => adoptBuiltSections(p, spec));
+  };
   const status = running ? runLabel(turn, run.kind) : chat.busy ? "The canvas chat is answering. Build waits for it." : saving ? "Saving the plan…" : null;
 
   return (
@@ -385,7 +483,41 @@ export function SitePlanner({
             ))}
           </div>
         ) : null}
-        {plan.sections.length === 0 ? (
+        {/* Fix 1 (WARN 3): the count lives in a status region that stays mounted, so a count that arrives with a poll is
+            announced; the button is described by it. */}
+        <div
+          className={adopt && missing > 0 ? "mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[10px] border border-[#2f2f2f] bg-[#151515] px-3 py-2" : undefined}
+          data-testid={adopt && missing > 0 ? "site-plan-adopt" : undefined}
+        >
+          <div role="status" aria-live="polite" className="min-w-0 flex-1 basis-[12rem]" data-testid="site-plan-adopt-status">
+            {adopt && missing > 0 ? (
+              <p id={adoptId} className="text-[14px] leading-5 text-[#fdfdfd]" data-testid="site-plan-adopt-text">
+                {missing === 1 ? "1 built section is not in this list." : `${missing} built sections are not in this list.`}
+                {adopt.fit < missing ? (
+                  <span className="block text-[13px] leading-4 text-[#a3a3a3]" data-testid="site-plan-adopt-left">
+                    {adopt.fit === 0
+                      ? `The list is full (at most ${SITE_SECTIONS_MAX} sections).`
+                      : `Only ${adopt.fit} fit (at most ${SITE_SECTIONS_MAX} sections); ${missing - adopt.fit} will be left out.`}
+                  </span>
+                ) : null}
+              </p>
+            ) : null}
+          </div>
+          {adopt && missing > 0 ? (
+            <button
+              type="button"
+              className={ghost}
+              disabled={locked || query.isFetching || adopt.fit === 0}
+              aria-describedby={adoptId}
+              onClick={addBuilt}
+              data-testid="site-plan-adopt-add"
+            >
+              <Plus className="size-4" aria-hidden />
+              {adopt.fit === 1 ? "Add it" : "Add them"}
+            </button>
+          ) : null}
+        </div>
+        {plan.sections.length === 0 && missing > 0 ? null : plan.sections.length === 0 ? (
           <p className="rounded-[16px] border border-dashed border-[#2f2f2f] p-4 text-[14px] leading-5 text-[#a3a3a3]" data-testid="site-plan-empty">
             {state.rev > 0
               ? "This site is built from your frames. To plan it by sections instead, add one with the + button."
@@ -439,13 +571,41 @@ export function SitePlanner({
           </p>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          {pendingEdits === null || pendingEdits > 0 ? (
+          {blocked ? (
             <p className="w-full text-[13px] leading-4 text-amber-200" data-testid="site-plan-targeted">
               {pendingEdits === null ? "This site has targeted changes" : `This site has ${pendingEdits} targeted change${pendingEdits === 1 ? "" : "s"}`} since its last build. To keep them, rebuild sections one at a time
               {canvasSourced(state) ? "; to start over from the frames, use Replace from canvas on the frame." : "."}
             </p>
+          ) : confirming ? (
+            <div
+              role="group"
+              aria-label="Rebuild the whole site"
+              className="flex w-full flex-col gap-2 rounded-[10px] border border-[#2f2f2f] bg-[#151515] px-3 py-2"
+              onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), cancelConfirm())}
+              data-testid="site-plan-build-confirm"
+            >
+              <p className="text-[14px] leading-5 text-[#fdfdfd]" data-testid="site-plan-build-confirm-text">
+                The site is rebuilt as one page from this list. Sections not in the list, other pages and a shared header or footer are not kept.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className={primary} onClick={() => pressBuild(true)} disabled={locked || plan.sections.length === 0} data-testid="site-plan-build-confirm-go">
+                  <Sparkles className="size-4" aria-hidden />
+                  Rebuild site
+                </button>
+                <button ref={cancelButton} type="button" className={ghost} onClick={cancelConfirm} data-testid="site-plan-build-confirm-cancel">
+                  Cancel
+                </button>
+              </div>
+            </div>
           ) : (
-            <button type="button" className={primary} onClick={build} disabled={locked || plan.sections.length === 0} data-testid="site-plan-build">
+            <button
+              ref={buildButton}
+              type="button"
+              className={primary}
+              onClick={() => pressBuild(false)}
+              disabled={locked || plan.sections.length === 0}
+              data-testid="site-plan-build"
+            >
               {run?.kind === "build" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Sparkles className="size-4" aria-hidden />}
               {state.rev > 0 ? "Build from plan" : "Build"}
             </button>
@@ -609,9 +769,25 @@ function SectionRow({
           className={cn(field, "h-[30px] min-w-0 flex-1 px-2 text-[14px] leading-5")}
           data-testid={`site-plan-name-${s.key}`}
         />
-        <span className="hidden shrink-0 px-1 text-[12px] leading-4 text-[#737373] sm:inline" data-testid={`site-plan-type-${s.key}`}>
-          {typeLabel(s.type)}
-        </span>
+        {/* N11c: the type of a row made from a built section is a guess from its key, so every row can change it. */}
+        <select
+          value={s.type}
+          disabled={locked}
+          onChange={(e) => {
+            const type = SITE_SECTION_TYPES.find((t) => t.id === e.target.value)?.id;
+            if (type && type !== s.type) change((p) => updateSection(p, s.key, { type }));
+          }}
+          aria-label={`Type of ${s.name}`}
+          title={typeLabel(s.type)}
+          className="h-[30px] w-[6.5rem] shrink-0 truncate rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-1.5 text-[13px] text-[#d4d4d4] focus:border-[#737373] focus:outline-none disabled:opacity-40"
+          data-testid={`site-plan-type-${s.key}`}
+        >
+          {SITE_SECTION_TYPES.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label}
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           className={icon}
