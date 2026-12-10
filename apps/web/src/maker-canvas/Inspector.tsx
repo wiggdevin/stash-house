@@ -60,7 +60,15 @@ export interface InspectorProps {
   /** Wide screens: the right slot is taken (pinned agent dock) or too short; show the Inspect chip instead. */
   yielded?: boolean;
   act: (what: string, fn: () => void) => void;
+  /**
+   * The host's guarded path for the layer Arrange buttons and the row Lock only (N2a fix 2): one undo step each, and
+   * ignored while a move, resize, group resize or pinch owns the undo capture. Every other edit uses `act`.
+   */
+  guarded: (what: string, fn: () => void) => void;
   onSelect: (ids: string[]) => void;
+  /** Stack order and lock for the selected frame (N2a): the host's actions, one undo step each. */
+  onArrange?: (where: "front" | "forward" | "backward" | "back") => void;
+  onLock?: () => void;
 }
 
 export function Inspector(p: InspectorProps) {
@@ -144,6 +152,7 @@ export function Inspector(p: InspectorProps) {
           </p>
         ) : null}
         {!node ? slotFirst ? <FrameSettings key={frame.id} {...p} /> : <FrameSections {...p} /> : null}
+        {!node && p.selectedIds.length === 1 && p.selectedIds[0] === frame.id ? <FrameArrange {...p} /> : null}
         {slotFirst ? null : (
           <>
             <div ref={slotRef} data-testid="maker-panel-slot" />
@@ -263,6 +272,40 @@ function FrameSections({ doc, frame, act }: InspectorProps) {
         />
       </Section>
     </>
+  );
+}
+
+/** The frame's stack place among frames and its lock (N2a): the layer Arrange row's buttons, plus Lock. Never behind "Frame settings". */
+function FrameArrange({ frame, onArrange, onLock }: InspectorProps) {
+  const dis = frame.locked || !onArrange;
+  const go = (where: "front" | "forward" | "backward" | "back") => () => onArrange?.(where);
+  return (
+    <Section title="Arrange" testid="maker-inspector-frame-arrange">
+      <div className="flex flex-wrap items-center gap-0.5">
+        <IconButton testid="maker-frame-arrange-front" label="Bring frame to front" disabled={dis} onClick={go("front")}>
+          <ArrowUpToLine className="size-4" aria-hidden />
+        </IconButton>
+        <IconButton testid="maker-frame-arrange-forward" label="Bring frame forward" disabled={dis} onClick={go("forward")}>
+          <ArrowUp className="size-4" aria-hidden />
+        </IconButton>
+        <IconButton testid="maker-frame-arrange-backward" label="Send frame backward" disabled={dis} onClick={go("backward")}>
+          <ArrowDown className="size-4" aria-hidden />
+        </IconButton>
+        <IconButton testid="maker-frame-arrange-back" label="Send frame to back" disabled={dis} onClick={go("back")}>
+          <ArrowDownToLine className="size-4" aria-hidden />
+        </IconButton>
+        <span className="mx-1 h-4 w-px bg-gray-900" aria-hidden />
+        <IconButton
+          testid="maker-frame-lock"
+          label={frame.locked ? `Unlock ${frame.name}` : `Lock ${frame.name}`}
+          pressed={frame.locked}
+          disabled={!onLock}
+          onClick={() => onLock?.()}
+        >
+          {frame.locked ? <Lock className="size-4" aria-hidden /> : <LockOpen className="size-4" aria-hidden />}
+        </IconButton>
+      </div>
+    </Section>
   );
 }
 
@@ -536,7 +579,7 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
             testid="maker-arrange-front"
             label="Bring to front"
             disabled={dis}
-            onClick={() => act("Arrange", () => reorderInFrame(doc, n.id, "front", LOCAL))}
+            onClick={() => p.guarded("Arrange", () => reorderInFrame(doc, n.id, "front", LOCAL))}
           >
             <ArrowUpToLine className="size-4" aria-hidden />
           </IconButton>
@@ -544,7 +587,7 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
             testid="maker-arrange-forward"
             label="Bring forward"
             disabled={dis}
-            onClick={() => act("Arrange", () => reorderInFrame(doc, n.id, "forward", LOCAL))}
+            onClick={() => p.guarded("Arrange", () => reorderInFrame(doc, n.id, "forward", LOCAL))}
           >
             <ArrowUp className="size-4" aria-hidden />
           </IconButton>
@@ -552,7 +595,7 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
             testid="maker-arrange-backward"
             label="Send backward"
             disabled={dis}
-            onClick={() => act("Arrange", () => reorderInFrame(doc, n.id, "backward", LOCAL))}
+            onClick={() => p.guarded("Arrange", () => reorderInFrame(doc, n.id, "backward", LOCAL))}
           >
             <ArrowDown className="size-4" aria-hidden />
           </IconButton>
@@ -560,7 +603,7 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
             testid="maker-arrange-back"
             label="Send to back"
             disabled={dis}
-            onClick={() => act("Arrange", () => reorderInFrame(doc, n.id, "back", LOCAL))}
+            onClick={() => p.guarded("Arrange", () => reorderInFrame(doc, n.id, "back", LOCAL))}
           >
             <ArrowDownToLine className="size-4" aria-hidden />
           </IconButton>
@@ -589,7 +632,7 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
 
 // ---------- layers ----------
 
-function LayersList({ doc, frame, kids, selectedIds, act, onSelect }: InspectorProps) {
+function LayersList({ doc, frame, kids, selectedIds, act, guarded, onSelect }: InspectorProps) {
   const rows = [...kids].reverse(); // front-most first, as in every design tool
   return (
     <Section title={`Layers · ${kids.length}`} testid="maker-layers">
@@ -609,7 +652,7 @@ function LayersList({ doc, frame, kids, selectedIds, act, onSelect }: InspectorP
                 testid={`maker-layer-lock-${k.id}`}
                 label={k.locked ? `Unlock ${layerLabel(k.name)}` : `Lock ${layerLabel(k.name)}`}
                 pressed={k.locked}
-                onClick={() => act("Lock", () => setLocked(doc, [k.id], !k.locked, LOCAL))}
+                onClick={() => guarded("Lock", () => setLocked(doc, [k.id], !k.locked, LOCAL))}
               >
                 {k.locked ? <Lock className="size-3.5" aria-hidden /> : <LockOpen className="size-3.5" aria-hidden />}
               </IconButton>

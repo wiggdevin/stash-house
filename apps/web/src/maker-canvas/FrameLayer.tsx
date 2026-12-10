@@ -10,6 +10,7 @@ import { layerMediaCss, layerSrc, nodeCss, frameLocalBox, NO_FILL_CANVAS } from 
 import { TEXT_NODE_MAX, type FrameNode, type NativeNode, type TextNode } from "@stash/schema";
 import { memo, useCallback, useEffect, useMemo, useLayoutEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { coarseHit, Handles } from "@/canvas/Handles";
+import { LockMark } from "@/canvas/LockMark";
 import type { Handle as ResizeHandle } from "@/canvas/resize";
 import { frameDecor } from "./frame-decor";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
@@ -157,7 +158,7 @@ const FrameView = memo(function FrameView({
       aria-label={`Frame ${f.name}, ${Math.round(f.width)} by ${Math.round(f.height)}`}
       tabIndex={0}
       onPointerDown={(e) => onNodeDown(e, f.id)}
-      className="absolute select-none focus-visible:outline-none"
+      className={`${f.locked ? "group/lock " : ""}absolute select-none focus-visible:outline-none`}
       style={{
         left: f.left - f.width / 2,
         top: f.top - f.height / 2,
@@ -270,6 +271,7 @@ const FrameView = memo(function FrameView({
               </div>
             );
           })}
+        {f.locked ? <LockMark testId={`maker-frame-lock-mark-${f.id}`} zoom={zoom} shown={frameSelected} /> : null}
         {handles && frameSelected && !f.locked ? (
           // Eight handles, as on canvas items (canvas audit #4); the south-east one keeps the old test id and the keyboard.
           <div className="pointer-events-auto">

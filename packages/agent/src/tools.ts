@@ -547,7 +547,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
     const out = removeOwnNodes(doc, input.nodeIds, origin(ctx));
     // Attached parts go with their node and count against the cap too.
     ctx.budget.removals += out.removed.length + out.cascaded.length;
-    return flushed(ctx, { ...out, note: out.refused.length ? "refused: not found, locked, or not created by this agent" : undefined });
+    return flushed(ctx, { ...out, note: out.refused.length ? "refused: not found, locked, with a locked attached part, or not created by this agent" : undefined });
   },
 
   async estimate_generation(ctx, input) {

@@ -19,6 +19,7 @@ import type { SheetProps } from "@/contracts";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { LOD_PLAY_PX, lodFor, screenWidthOf, tileSizeFor } from "./cull";
 import { Handles } from "./Handles";
+import { LockMark } from "./LockMark";
 import { PartBody, partCaption, partCaptionText } from "./part";
 import type { Handle } from "./resize";
 import { summaryFromItem } from "./summary";
@@ -113,7 +114,7 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
       aria-roledescription="canvas item"
       tabIndex={0}
       onPointerDown={(e) => onPointerDown(e, node.id)}
-      className="absolute select-none focus-visible:outline-none"
+      className={`${node.locked ? "group/lock " : ""}absolute select-none focus-visible:outline-none`}
       style={{
         left: node.left - w / 2,
         top: node.top - h / 2,
@@ -160,6 +161,7 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
           placeholder
         </span>
       ) : null}
+      {node.locked && (lod !== "dot" || selected) ? <LockMark testId={`canvas-node-lock-${node.id}`} zoom={zoom} shown={selected} /> : null}
       {selected && handles && !node.locked ? (
         <Handles
           zoom={zoom}
@@ -173,3 +175,4 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
 }
 
 export const CanvasNode = memo(CanvasNodeImpl);
+

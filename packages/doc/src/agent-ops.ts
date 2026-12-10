@@ -12,6 +12,7 @@ import {
   frameChildIds,
   listItemNodes,
   obstacles,
+  lockedPartOf,
   partsOf,
   placeItem,
   placedSize,
@@ -103,7 +104,7 @@ export function createdByOrigin(node: Pick<CanvasItemNode, "createdBy"> | { crea
 
 /**
  * Removes the ids this origin created; returns what it removed, the attached parts that went with them, and what it
- * refused (not found, not its own, or locked by a person).
+ * refused (not found, not its own, locked by a person, or with a locked attached part).
  */
 export function removeOwnNodes(
   doc: Y.Doc,
@@ -118,7 +119,8 @@ export function removeOwnNodes(
       // A frame takes its layers with it, so every layer must be this agent's own and unlocked too (audit 2026-12-09).
       const kids = n?.type === "frame" ? frameChildIds(doc, id).map((c) => get<Json>(doc, "artboards", c)) : [];
       const kidsOk = kids.every((k) => k && createdByOrigin(k, origin) && k.locked !== true);
-      if (n && createdByOrigin(n, origin) && n.locked !== true && kidsOk) removed.push(id);
+      // An item takes its attached parts with it: a locked part keeps the item (remove() skips it too; N2a).
+      if (n && createdByOrigin(n, origin) && n.locked !== true && kidsOk && !lockedPartOf(doc, id)) removed.push(id);
       else refused.push(id);
     }
     const gone = new Set(removed);

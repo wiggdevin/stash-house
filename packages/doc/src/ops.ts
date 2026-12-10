@@ -306,11 +306,15 @@ export function setView(doc: Y.Doc, id: string, view: Record<`view${string}`, un
 /** Smallest sheet width in world units: a sheet shows the item's own layout. */
 export const SHEET_MIN_WIDTH = 480;
 
-/** Card or sheet. A sheet grows the node (keeping aspect) to at least SHEET_MIN_WIDTH; a card returns to card size. */
+/**
+ * Card or sheet. A sheet grows the node (keeping aspect) to at least SHEET_MIN_WIDTH; a card returns to card size.
+ * A locked node keeps its display and size (N2a: lock blocks resize).
+ */
 export function setDisplay(doc: Y.Doc, id: string, display: "card" | "sheet", origin: OpOrigin): void {
   if (display !== "card" && display !== "sheet") throw new Error(`setDisplay: bad display ${JSON.stringify(display)}`);
   assertOrigin(origin);
   const n = itemNode(doc, id);
+  if (n.locked) throw new Error(`${id} is locked`);
   tx(doc, origin, () => {
     if (n.display === display) return;
     let { width, height } = n;
@@ -589,6 +593,15 @@ export function setLocked(doc: Y.Doc, ids: string[], locked: boolean, origin: Op
 }
 
 /**
+ * The first locked attached part of item node `id` (it would go with the node on delete), or null. Only an item node
+ * takes its parts with it: a section that holds a part just dissolves, so it never counts.
+ */
+export function lockedPartOf(doc: Y.Doc, id: string): ItemNode | null {
+  if (get<ItemNode>(doc, "artboards", id)?.type !== "item") return null;
+  return partsOf(doc, id).find((p) => p.locked) ?? null;
+}
+
+/**
  * Delete nodes. An item node takes its attached parts with it (detached parts stay). Deleting a section only clears
  * its members' parentId, as in Morphic.
  */
@@ -597,6 +610,8 @@ export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
     for (const id of ids) {
       // A locked node stays (the inspector greys out Delete for it; the keyboard and the agent must agree).
       if (get<Json>(doc, "artboards", id)?.locked === true || get<Json>(doc, "sections", id)?.locked === true) continue;
+      // So does a node with a locked attached part: it would take the part with it, and a part needs its parent (N2a).
+      if (lockedPartOf(doc, id)) continue;
       if (root(doc, "sections").has(id)) {
         root(doc, "sections").delete(id);
         for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) patch(doc, "artboards", a.id, { parentId: null });
@@ -719,22 +734,52 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
   return out;
 }
 
+/**
+ * The stack a top-level node is drawn in. The canvas draws every frame, then every card (exploded parts included),
+ * then every pinned panel, so each type is its own band; a step passes the next node of the same band (N2a).
+ */
+function stackBand(n: TopNode): string | null {
+  if (n.kind === "section") return "section";
+  const t = (n as { type?: unknown }).type;
+  return t === "item" || t === "frame" || t === LIVE_PANEL_NODE_TYPE ? String(t) : null;
+}
+
+/**
+ * Move a card, frame, pinned panel or section within its own band: to the front or back of it, or one step past the
+ * next node of the band. The new key sits between global neighbours, so it never ties with a node of another band.
+ * A locked node does not move (as reorderInFrame); frame layers go through reorderInFrame. An end-of-band step writes nothing.
+ */
 export function reorder(doc: Y.Doc, id: string, where: "front" | "back" | "forward" | "backward", origin: OpOrigin): void {
+  const all = topLevel(doc);
+  const me = all.find((n) => n.id === id);
+  if (!me) return;
+  const band = stackBand(me);
+  if (!band) throw new Error(`${id} is a frame layer; reorder it within its frame`);
+  if (me.locked) throw new Error(`${id} is locked`);
+  const stack = all.filter((n) => stackBand(n) === band);
+  const i = stack.indexOf(me);
+  const rest = stack.filter((n) => n !== me);
+  const target =
+    where === "front" ? rest.length : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, rest.length) : Math.max(i - 1, 0);
+  if (target === i || !rest.length) return;
+  // Every other node in global order; the moved node lands right before `rest[target]`, or right after the band's last.
+  const others = all.filter((n) => n !== me);
+  const at = target < rest.length ? others.indexOf(rest[target]!) : others.indexOf(rest[target - 1]!) + 1;
+  // No neighbour is an open end (null); a neighbour without a usable key (a legacy or broken snapshot) forces the rewrite.
+  const keyOf = (n: TopNode | undefined) => (n === undefined ? null : typeof n.orderIndex === "string" && n.orderIndex ? n.orderIndex : undefined);
+  const lo = keyOf(others[at - 1]);
+  const hi = keyOf(others[at]);
+  let key: string | null = null;
+  try {
+    key = lo !== undefined && hi !== undefined ? generateKeyBetween(lo, hi) : null;
+  } catch {
+    key = null;
+  }
   tx(doc, origin, () => {
-    const all = topLevel(doc);
-    const i = all.findIndex((n) => n.id === id);
-    if (i < 0) return;
-    const rest = all.filter((n) => n.id !== id);
-    const target =
-      where === "front" ? rest.length : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, rest.length) : Math.max(i - 1, 0);
-    const strictlyIncreasing = rest.every((n, k) => !!n.orderIndex && (k === 0 || rest[k - 1]!.orderIndex < n.orderIndex));
-    if (strictlyIncreasing) {
-      const before = rest[target - 1]?.orderIndex ?? null;
-      const after = rest[target]?.orderIndex ?? null;
-      patch(doc, nodeMap(doc, id), id, { orderIndex: generateKeyBetween(before, after) });
-    } else {
+    if (key) patch(doc, nodeMap(doc, id), id, { orderIndex: key });
+    else {
       // Two peers can mint the same key offline. Rewrite the whole stack so every key is unique again.
-      const order = [...rest.slice(0, target), all[i]!, ...rest.slice(target)];
+      const order = [...others.slice(0, at), me, ...others.slice(at)];
       const keys = generateNKeysBetween(null, null, order.length);
       order.forEach((n, k) => {
         if (n.orderIndex !== keys[k]) patch(doc, nodeMap(doc, n.id), n.id, { orderIndex: keys[k] });

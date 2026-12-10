@@ -16,7 +16,11 @@ import {
   ops,
   partBase,
   placedSize,
+  reorder,
+  reorderInFrame,
   setBounds,
+  setLocked,
+  lockedPartOf,
   setItemParts,
   markMembershipStep,
   membershipUndoProblem,
@@ -28,7 +32,7 @@ import {
 import { appPath, CANVAS_SPEC, FRAME_EDGE_MAX, ItemSummarySchema, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
-import { Circle, Layers, Library, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -55,6 +59,7 @@ import { layersOutside, membershipItemIds, membershipNodes, moveTargetFor, settl
 import { DragOutPreview, FrameLayer } from "@/maker-canvas/FrameLayer";
 import { insertIntoFrame, newFrame, type InsertKind } from "@/maker-canvas/insert";
 import { Inspector, NARROW_PX } from "@/maker-canvas/Inspector";
+import { layerLabel } from "@/maker-canvas/layer-label";
 import { NewFrameMenu } from "@/maker-canvas/NewFrameMenu";
 import { nearTargets, sameGuides, snapActive, snapBox, snapMove, snapResize, snapThreshold, unionBox, worldBox, type Guide, type SnapBox } from "@/maker-canvas/snap";
 import { useLibraryFonts } from "@/maker-canvas/useLibraryFonts";
@@ -79,7 +84,7 @@ import { useChrome } from "./useChrome";
 import { beginGesture, beginMoveGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
 import { Handles } from "./Handles";
 import { canvasEmpty, statusLabel } from "./status-label";
-import { partRatios } from "./part";
+import { partCaption, partCaptionText, partRatios } from "./part";
 import { fadeMask, useEdgeFade } from "./useEdgeFade";
 import { boundsFromBox, boundsOf, boxOf, groupLocksRatio, isMediaNode, resizeBox, resizeGroup, type Box, type Handle } from "./resize";
 import { centredViewport, clampZoom, fitInsets, fitViewport, screenToWorld, visibleWorldRect, zoomAt, type Rect, type Size, type Viewport } from "./viewport";
@@ -97,6 +102,9 @@ export const TRAY_DRAG_MAX = 24;
 export const SNAP_STORAGE_KEY = "stash:canvas-snap";
 /** The snapping toggle key: free on the canvas (A opens the dock), never while typing in a field. */
 export const SNAP_KEY = "s";
+/** Stack order and lock keys (N2a): `]` / `[` with Cmd or Ctrl for front / back; L with Cmd or Ctrl and Shift. */
+export const ARRANGE_KEYS = { forward: "]", backward: "[", lock: "l" } as const;
+type ArrangeWhere = "front" | "back" | "forward" | "backward";
 const TRAY_DROP_STEP = 440;
 
 export interface CanvasHostTestProps {
@@ -408,6 +416,76 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       setError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }, []);
+
+  // ---------- arrange and lock (N2a): one path for the toolbar, the frame and layer inspector and the keys ----------
+  /**
+   * One undo step per action: the undo manager would merge two actions less than 500 ms apart. Not while a move,
+   * resize, group resize or pinch runs (a released move included, while its frame membership settles): that gesture
+   * owns the undo capture, and its Escape or take-back would undo this action with it (N2a review B2). Ignored, no write.
+   */
+  const step = (what: string, fn: () => void) => {
+    const d = drag.current;
+    if (d && (d.kind === "move" || d.kind === "resize" || d.kind === "group" || d.kind === "pinch")) return;
+    const end = beginGesture(undo);
+    run(what, fn);
+    end();
+  };
+  /** The one selected card, frame or frame layer that can change its stack place (pinned panels are left out). */
+  const arrangeable = sel.length === 1 ? (byId.get(sel[0]!) ?? maker.byId.get(sel[0]!) ?? null) : null;
+  /** Cards, frames and frame layers in the selection: what Lock acts on. */
+  const lockable = sel.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? []);
+  const allLocked = lockable.length > 0 && lockable.every((n) => n.locked);
+  const arrange = (where: ArrangeWhere) => {
+    const n = arrangeable;
+    if (!doc || !n) return;
+    if (n.locked) {
+      const name = n.type === "item" ? n.cache.title : n.type === "frame" ? n.name : layerLabel(n.name);
+      return setError(`Arrange: ${name || "this node"} is locked; unlock it first`);
+    }
+    step("Arrange", () => (n.type === "item" || n.type === "frame" ? reorder(doc, n.id, where, LOCAL) : reorderInFrame(doc, n.id, where, LOCAL)));
+  };
+  /**
+   * Delete and Backspace and the toolbar Delete: locked nodes stay, and stay selected (audit 2026-12-09; N2a review W4).
+   * So does a card with a locked attached part (it would take the part with it), with a notice naming it (review B4).
+   */
+  const canDelete = !!doc && sel.some((id) => !isLockedNode(doc, id));
+  const deleteSelection = () => {
+    if (!doc) return;
+    const blockedBy = sel.find((id) => !isLockedNode(doc, id) && lockedPartOf(doc, id));
+    const open = sel.filter((id) => !isLockedNode(doc, id) && !lockedPartOf(doc, id));
+    if (open.length) run("Delete", () => ops.deleteNodes(doc, open, LOCAL));
+    if (blockedBy) {
+      const part = partCaptionText(partCaption(null, lockedPartOf(doc, blockedBy)!.part ?? ""));
+      setError(`Delete: the ${part} part of ${byId.get(blockedBy)?.cache.title || "this card"} is locked; unlock it first`);
+    }
+    setSelected(sel.filter((id) => !open.includes(id)));
+  };
+  const toggleLock = () => {
+    if (!doc || !lockable.length) return;
+    // A lock removes the node's resize handles: focus on one would fall to body and the unlock key would be lost.
+    if (document.activeElement?.closest("[data-testid^=canvas-node-resize-]")) hostRef.current?.focus();
+    step(allLocked ? "Unlock" : "Lock", () => setLocked(doc, lockable.map((n) => n.id), !allLocked, LOCAL));
+  };
+  /**
+   * `]` forward, `[` backward, Cmd/Ctrl+`]` to front, Cmd/Ctrl+`[` to back, Cmd/Ctrl+Shift+L lock or unlock. True (and
+   * the default prevented) only when the selection is one the action applies to; otherwise the browser keeps the key
+   * (Cmd+[ / Cmd+] stay Back / Forward; N2a review B3). The caller decides focus, by the Delete and nudge keys' rule.
+   */
+  const arrangeKey = (e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "repeat" | "isComposing" | "keyCode" | "preventDefault">) => {
+    if (e.altKey || e.isComposing || e.keyCode === 229) return false;
+    const mod = e.metaKey || e.ctrlKey;
+    if ((e.key === "]" || e.key === "[") && !e.shiftKey && arrangeable) {
+      e.preventDefault();
+      arrange(e.key === "]" ? (mod ? "front" : "forward") : mod ? "back" : "backward");
+      return true;
+    }
+    if (mod && e.shiftKey && e.key.toLowerCase() === ARRANGE_KEYS.lock && lockable.length) {
+      e.preventDefault();
+      if (!e.repeat) toggleLock();
+      return true;
+    }
+    return false;
+  };
 
   const onSeen = useCallback((items: ItemSummary[]) => {
     for (const s of items) known.current.set(s.id, s);
@@ -1128,6 +1206,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const onControl = !!t.closest("button, a[href], [role=button], [role=menuitem], [role=option], [role=radio], [role=tab]");
     const navKey = e.key === "Delete" || e.key === "Backspace" || e.key === "Enter" || e.key === " " || e.key.startsWith("Arrow");
     if (onControl && navKey) return;
+    // The arrange and lock keys act in the canvas, not in a field or a hotkey boundary panel (N2a review B3). Unlike
+    // Delete and the nudge keys they also act with focus on a canvas control (a resize handle after a resize, a toolbar
+    // button after a click): a button has no use for them, and Cmd+[ must not reach the browser as Back.
+    if (arrangeKey(e.nativeEvent)) return;
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
       // A site preview taking input (S2b Interact) owns undo; the canvas does not undo under it.
@@ -1139,10 +1221,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       });
     } else if ((e.key === "Delete" || e.key === "Backspace") && sel.length) {
       e.preventDefault();
-      // Locked nodes stay, as in the layer inspector (audit 2026-12-09).
-      const open = sel.filter((id) => !isLockedNode(doc, id));
-      if (open.length) run("Delete", () => ops.deleteNodes(doc, open, LOCAL));
-      setSelected([]);
+      deleteSelection();
       // The focused node is gone: keep focus on the host so Cmd+Z still reaches this handler (audit QA 2026-12-08).
       hostRef.current?.focus();
     } else if (mod && e.key.toLowerCase() === "d" && sel.length) {
@@ -1648,7 +1727,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             }
           }}
           act={run}
+          guarded={step}
           onSelect={setSelected}
+          onArrange={arrange}
+          onLock={toggleLock}
         />
       ) : null}
       {doc ? <MakerPanelHost canvasId={canvasId} doc={doc} selectedNodeIds={sel} focusNodes={focusNodesStable} /> : null}
@@ -1734,9 +1816,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         {narrow && !one && !sel.length ? null : <Sep />}
         <Tool
           name="display"
-          label={one?.display === "sheet" ? "Show as card" : "Open as sheet"}
+          label={one?.locked ? "Display (locked: unlock it first)" : one?.display === "sheet" ? "Show as card" : "Open as sheet"}
           pressed={one?.display === "sheet"}
-          disabled={!one}
+          disabled={!one || one.locked}
           hidden={narrow && !one}
           onClick={() => one && doc && run("Display", () => ops.setDisplay(doc, one.id, one.display === "sheet" ? "card" : "sheet", LOCAL))}
         >
@@ -1748,16 +1830,30 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         <Tool name="detach" label="Detach part" disabled={!canDetach} hidden={narrow && !canDetach} onClick={() => one && doc && run("Detach", () => ops.detach(doc, one.id, LOCAL))}>
           <Unlink className="size-4" aria-hidden />
         </Tool>
+        {/* Lock and stack order for the selection (N2a), with the inspector's icons. */}
+        <Tool
+          name="lock"
+          label={allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)"}
+          pressed={allLocked}
+          disabled={!lockable.length}
+          hidden={narrow && !lockable.length}
+          onClick={toggleLock}
+        >
+          {allLocked ? <Lock className="size-4" aria-hidden /> : <LockOpen className="size-4" aria-hidden />}
+        </Tool>
+        {ARRANGE_TOOLS.map(([where, label, Icon]) => (
+          <Tool key={where} name={`arrange-${where}`} label={label} disabled={!arrangeable || arrangeable.locked} hidden={narrow && (!arrangeable || arrangeable.locked)} onClick={() => arrange(where)}>
+            <Icon className="size-4" aria-hidden />
+          </Tool>
+        ))}
         <Tool
           name="delete"
           label="Delete selection"
-          disabled={!sel.length}
-          hidden={narrow && !sel.length}
+          disabled={!canDelete}
+          hidden={narrow && !canDelete}
           onClick={() => {
             if (!doc) return;
-            const open = sel.filter((id) => !isLockedNode(doc, id));
-            if (open.length) run("Delete", () => ops.deleteNodes(doc, open, LOCAL));
-            setSelected([]);
+            deleteSelection();
             // A click that did not move focus leaves it on a node this delete removes, then on body; keep Cmd+Z working.
             const a = document.activeElement;
             if (!a || !hostRef.current?.contains(a) || a.closest("[data-testid^=canvas-node-]")) hostRef.current?.focus();
@@ -1829,6 +1925,13 @@ const INSERTS: [InsertKind, string, typeof Type][] = [
   ["ellipse", "ellipse", Circle],
   ["line", "line", Slash],
   ["swatch", "swatch", Pipette],
+];
+
+const ARRANGE_TOOLS: [ArrangeWhere, string, typeof Type][] = [
+  ["front", "Bring to front (Cmd+])", ArrowUpToLine],
+  ["forward", "Bring forward (])", ArrowUp],
+  ["backward", "Send backward ([)", ArrowDown],
+  ["back", "Send to back (Cmd+[)", ArrowDownToLine],
 ];
 
 const Sep = () => <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-gray-800" />;
