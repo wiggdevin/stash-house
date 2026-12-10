@@ -16,3 +16,6 @@ export function subdocName(workspaceId: string, canvasId: string, subdocGuid: st
   if (!parseDocumentName(name)) throw new Error("invalid subdocument name");
   return name;
 }
+/** Close reason the sync server sends when its validator refuses a peer's update (code 4400). Hocuspocus 4 passes
+ * only the reason string on a document-level close, so the browser tab matches on it to drop its refused state. */
+export const UPDATE_REFUSED_REASON = "Canvas update refused";

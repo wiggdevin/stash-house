@@ -5,7 +5,7 @@
  */
 import { Server, type Hocuspocus, type Connection, type Document } from "@hocuspocus/server";
 import * as Y from "yjs";
-import { initDoc, updateProblem, parseDocumentName, type DocumentIdentity, type LayerSourceItem } from "@stash/doc";
+import { initDoc, updateProblem, parseDocumentName, UPDATE_REFUSED_REASON, type DocumentIdentity, type LayerSourceItem } from "@stash/doc";
 import { allowedWsOrigin, loopbackHostHeader, openPlaceProblem, readRemoteOpen, type RemoteOpen, type StoreScope } from "@stash/schema";
 import { checkSyncGrant, recheckSyncGrant, getIdentityStore, hasCanvasDocument, requireCanvasPhase, runInTransaction, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
 import { resolveItem as defaultResolveItem } from "./items";
@@ -116,6 +116,11 @@ function append(runtime: Runtime, context: Context, update: Uint8Array, reserved
     appendUpdate(runtime.db,context.identity,update);
   });
 }
+/** The validator's refusal. Hocuspocus closes the peer's document with this code and reason; the tab drops its
+ * refused state and resyncs on the reason (useCanvasDoc). */
+function refused(problem: string): never {
+  throw Object.assign(new Error("invalid canvas update: "+problem),{code:4400,reason:UPDATE_REFUSED_REASON});
+}
 function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, update: Uint8Array) {
   if (context.identity.subdocGuid!==null) {
     const scratch=new Y.Doc();
@@ -130,7 +135,7 @@ function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, updat
     mediaPathPrefix: runtime.mode==="google" ? "/w/"+context.identity.workspaceId : "",
     subdocExists:guid=>hasCanvasDocument(runtime.identity,{...context.identity,subdocGuid:guid}),
   });
-  if (problem) throw new Error("invalid canvas update: "+problem);
+  if (problem) refused(problem);
   return reservedItem;
 }
 /** The authentication hook's complete admission decision, with no transport or document-load side effects. */

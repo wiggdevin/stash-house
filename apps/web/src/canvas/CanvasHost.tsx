@@ -73,7 +73,7 @@ import type { CanvasHostProps } from "./index";
 import { cacheFromSummary, summaryFromItem } from "./summary";
 import { dropOnTarget } from "@/maker/site/item-drop";
 import { frameDropTarget } from "@/maker/site/page-view";
-import { useCanvasDoc, useItemNodes } from "./useCanvasDoc";
+import { REFUSED_MESSAGE, REFUSED_PENDING_MESSAGE, REFUSED_STOPPED_MESSAGE, useCanvasDoc, useItemNodes } from "./useCanvasDoc";
 import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, toolbarTransition } from "./layout";
 import { useChrome } from "./useChrome";
 import { beginGesture, beginMoveGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
@@ -144,6 +144,8 @@ type Drag =
   | { kind: "group"; pointerId: number; x: number; y: number; handle: Handle; bounds: Box; boxes: { id: string; box: Box }[]; allMedia: boolean; end: () => void }
   | { kind: "pinch"; a: number; b: number; a0: Pt; b0: Pt; vp: Viewport };
 type Pt = { x: number; y: number };
+/** What a call on a canvas whose doc went (a refusal reloaded it, or another canvas opened) reports. */
+const STALE_CANVAS = "this canvas was reloaded; the change was not made (read window.stash.canvas again)";
 const owns = (d: Drag, pointerId: number) => (d.kind === "pinch" ? d.a === pointerId || d.b === pointerId : d.pointerId === pointerId);
 
 /** The path prefix this page's media URLs carry (a Google-mode workspace), as the sync server checks card covers. */
@@ -162,7 +164,7 @@ export function panelCanScroll(el: HTMLElement | null, dy: number): boolean {
 }
 
 export function CanvasHost({ canvasId, authority, doc: injected, initialViewport, viewportSize, trayOpen = false }: CanvasHostProps & CanvasHostTestProps) {
-  const { doc, status } = useCanvasDoc(canvasId, injected, authority);
+  const { doc, status, refusal } = useCanvasDoc(canvasId, injected, authority);
   const nodes = useItemNodes(doc);
   /** Frames and their layers (Maker-A). Kept apart from `nodes`: the agent layer and the items chip count items only. */
   const maker = useMakerNodes(doc);
@@ -184,6 +186,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const [tray, setTray] = useState(trayOpen);
   const [trayWidth, setTrayWidth] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  // The server refused this tab's changes: say so in the error line, first while the canvas reloads, then once the
+  // saved version shows. A stopped tab shows its own persistent notice instead (below), which a press does not clear.
+  useEffect(() => {
+    if (refusal) setError(refusal.stopped ? null : refusal.recovered ? REFUSED_MESSAGE : REFUSED_PENDING_MESSAGE);
+  }, [refusal]);
   /** A tray tile being dragged: drawn under the pointer until it is dropped. */
   const [ghost, setGhost] = useState<{ s: ItemSummary; x: number; y: number; frameId: string | null } | null>(null);
   /** The text layer being edited in place, and the snapping guides of the layer being dragged. */
@@ -242,7 +249,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
               resolveItem: (id) => (items.has(id) ? items.get(id)! : (queryClient.getQueryData<StashItem | null>(itemQueryKey(id)) ?? null)),
               mediaPathPrefix: MEDIA_PREFIX(),
             }),
-          (err: unknown) => setError(`${dir === "undo" ? "Undo" : "Redo"}: the library could not be read (${err instanceof Error ? err.message : String(err)})`),
+          // After a doc swap the message line is the new doc's (a refusal notice): say nothing.
+          (err: unknown) => {
+            if (docRef.current === doc) setError(`${dir === "undo" ? "Undo" : "Redo"}: the library could not be read (${err instanceof Error ? err.message : String(err)})`);
+          },
         )
         .finally(() => {
           undoBusy.current = false;
@@ -253,6 +263,30 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   /** Layers dragged outside their own frame: drawn unclipped over the canvas until release (review W6). */
   const [dragOut, setDragOut] = useState<string[]>([]);
   const dragOutSet = useMemo(() => new Set(dragOut), [dragOut]);
+  /**
+   * The doc changed (a refusal reloads it, or another canvas opens): a gesture, settle or tray drag begun on the old doc
+   * ends here and writes nothing (no take-back: the old doc is destroyed). Its pointer is released, so the rest of that
+   * press reaches no doc; a new press starts again. Layout cleanup: before any event can see the new doc.
+   */
+  useLayoutEffect(
+    () => () => {
+      const d = drag.current;
+      drag.current = null;
+      if (d && "end" in d) d.end();
+      const host = hostRef.current;
+      for (const id of d ? (d.kind === "pinch" ? [d.a, d.b] : [d.pointerId]) : [])
+        if (host?.hasPointerCapture?.(id)) host.releasePointerCapture(id);
+      touches.current.clear();
+      trayStop.current?.();
+      setDragOut([]);
+      setPanning(false);
+      setMarquee(null);
+      setGuides([]);
+      setMoveTarget(null);
+      setEditingId(null);
+    },
+    [doc],
+  );
   useEffect(() => { if (authority) rememberCanvas(canvasId,authority.workspaceId,authority.mode); }, [canvasId, authority]);
 
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n as ItemNode])), [nodes]);
@@ -352,6 +386,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const place = useCallback(
     (s: ItemSummary, at: { x: number; y: number }, origin: OpOrigin = LOCAL, opts?: { part?: string | null; display?: "card" | "sheet" }) => {
       if (!doc) throw new Error("the canvas is not loaded yet");
+      if (doc.isDestroyed) throw new Error(STALE_CANVAS);
       known.current.set(s.id, s);
       return ops.placeItem(
         doc,
@@ -366,6 +401,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const placeFree = useCallback(
     (s: ItemSummary, origin: OpOrigin = LOCAL, opts?: { part?: string | null; display?: "card" | "sheet" }) => {
       if (!doc) throw new Error("the canvas is not loaded yet");
+      if (doc.isDestroyed) throw new Error(STALE_CANVAS);
       const at = findFreeCentre(doc, { near: viewCentre(), ...placedSize({ cache: cacheFromSummary(s) }) });
       return place(s, at, origin, opts);
     },
@@ -406,7 +442,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           setSelected(ops.explode(doc, id, LOCAL, partRatios(item)));
         });
       } catch (e) {
-        setError(`Explode: ${e instanceof Error ? e.message : String(e)}`);
+        if (docRef.current === doc) setError(`Explode: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
     [byId, doc, ensureParts, queryClient, run],
@@ -415,6 +451,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   // ---------- agent API ----------
   useEffect(() => {
     if (!doc) return;
+    // A handle kept after this doc went (refusal, another canvas) reports so and changes nothing (BLOCK 2).
+    let live = true;
+    const fresh = <A extends unknown[], R>(fn: (...a: A) => R) => (...a: A): R => {
+      if (!live || doc.isDestroyed) throw new Error(STALE_CANVAS);
+      return fn(...a);
+    };
     const need = (id: string) => {
       const n = doc.getMap<Y.Map<unknown>>("artboards").get(id);
       if (!n || n.get("type") !== "item") throw new Error(`node ${id} not found`);
@@ -422,21 +464,21 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     };
     const canvas: StashCanvasAgent = {
       canvasId: () => canvasId,
-      place(itemId, at, opts) {
+      place: fresh((itemId: string, at?: { x: number; y: number }, opts?: { part?: string | null; display?: "card" | "sheet" }) => {
         const s = known.current.get(itemId) ?? cachedSummary(queryClient, itemId);
         if (!s) throw new Error(`place: item ${itemId} is unknown here; add it from the library tray first (the canvas knows kinds only for items it has listed or loaded)`);
         return at ? place(s, at, AGENT, opts) : placeFree(s, AGENT, opts);
-      },
-      move: (ids, dx, dy) => ops.moveNodes(doc, ids, dx, dy, AGENT),
-      setView: (id, view) => ops.setView(doc, id, view, AGENT),
-      explode(id) {
+      }),
+      move: fresh((ids: string[], dx: number, dy: number) => ops.moveNodes(doc, ids, dx, dy, AGENT)),
+      setView: fresh((id: string, view: Parameters<typeof ops.setView>[2]) => ops.setView(doc, id, view, AGENT)),
+      explode: fresh((id: string) => {
         const n = need(id);
         const item = queryClient.getQueryData<StashItem | null>(itemQueryKey(n.itemId));
         ensureParts(n, item, AGENT);
         return ops.explode(doc, id, AGENT, partRatios(item));
-      },
-      remove: (ids) => ops.deleteNodes(doc, ids, AGENT),
-      nodes: () =>
+      }),
+      remove: fresh((ids: string[]) => ops.deleteNodes(doc, ids, AGENT)),
+      nodes: fresh(() =>
         ops.listItemNodes(doc).map((n) => ({
           id: n.id,
           itemId: n.itemId,
@@ -445,11 +487,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           y: n.top,
           width: n.width * (n.scaleX || 1),
           height: n.height * (n.scaleY || 1),
-        })),
-      viewport: () => ({ ...vpRef.current }),
+        }))),
+      viewport: fresh(() => ({ ...vpRef.current })),
     };
     installStashApi({ canvas });
     return () => {
+      live = false;
       if (typeof window !== "undefined" && window.stash?.canvas === canvas) installStashApi({ canvas: undefined });
     };
   }, [canvasId, doc, ensureParts, place, placeFree, queryClient]);
@@ -729,7 +772,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (a1 && b1) setVp(pinchViewport(d.vp, d.a0, d.b0, a1, b1));
       return;
     }
-    if (!d || !doc) return;
+    if (!d || !doc || doc.isDestroyed) return;
     const z = vpRef.current.zoom;
     if (d.kind === "pan") {
       setVp({ ...d.vp, x: d.vp.x + e.clientX - d.x, y: d.vp.y + e.clientY - d.y });
@@ -771,7 +814,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   /** Carry a move to the client point (pointermove, and pointerup with its own final delta; review W1). */
   function moveTo(d: Extract<Drag, { kind: "move" }>, clientX: number, clientY: number, altKey: boolean) {
-    if (!doc) return;
+    if (!doc || doc.isDestroyed) return;
     const z = vpRef.current.zoom;
     const dx = (clientX - d.x) / z;
     const dy = (clientY - d.y) / z;
@@ -833,6 +876,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const onPointerEnd = (e: ReactPointerEvent) => {
     const d = drag.current;
     if (!d || !owns(d, e.pointerId)) return;
+    // The doc went before this render caught up: the doc-change cleanup above ends the gesture, writing nothing.
+    if (doc?.isDestroyed) return;
     // Captures are set on the host; a lostpointercapture bubbling up from a node is that node's implicit (touch)
     // capture moving to the host, not the end of the gesture.
     if (e.type === "lostpointercapture" && e.target !== e.currentTarget) return;
@@ -915,8 +960,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (!d) return;
       try {
         const items = await Promise.all(list.map((s) => queryClient.fetchQuery({ queryKey: itemQueryKey(s.id), queryFn: () => fetchItem(s.id) })));
-        // The host may show another canvas now, or the frame may be gone or locked meanwhile.
-        const frame = docRef.current === d ? getFrame(d, frameId) : null;
+        // The host may show another canvas now (then nothing is said: the message line is that canvas's), or the
+        // frame may be gone or locked meanwhile.
+        if (docRef.current !== d || d.isDestroyed) return;
+        const frame = getFrame(d, frameId);
         if (!frame || frame.locked) return setError(frame ? "Drop into frame: the frame is locked" : null);
         const found = items.filter((i): i is StashItem => !!i);
         const r = dropIntoFrame(d, frameId, found, at);
@@ -925,7 +972,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (found.length < list.length) problems.push(`${list.length - found.length} item(s) are no longer in the library`);
         setError(problems.length ? `Drop into frame: ${problems.join("; ")}` : null);
       } catch (e) {
-        setError(`Drop into frame: ${e instanceof Error ? e.message : String(e)}`);
+        if (docRef.current === d) setError(`Drop into frame: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
     [queryClient],
@@ -972,10 +1019,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     d.settling = true;
     fetchItems(need).then(
       (items) => {
-        if (drag.current === d) endGesture(settleMove(d, t, (id) => items.get(id)));
+        if (drag.current === d && docRef.current === doc && !doc.isDestroyed) endGesture(settleMove(d, t, (id) => items.get(id)));
       },
       (err: unknown) => {
-        if (drag.current !== d) return;
+        if (drag.current !== d || docRef.current !== doc || doc.isDestroyed) return;
         setError(`Move: the library could not be read (${err instanceof Error ? err.message : String(err)})`);
         endGesture(false);
       },
@@ -1488,6 +1535,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         >
           {statusLabel(status, nodes.length, maker.frames.length)}
         </span>
+        {refusal?.stopped ? (
+          <span data-testid="canvas-sync-stopped" role="alert" className="max-w-80 rounded-grid bg-gray-900 px-3 py-2 text-xs text-[rgb(var(--destructive))]">
+            {REFUSED_STOPPED_MESSAGE}
+          </span>
+        ) : null}
         {error ? (
           <span data-testid="canvas-error" role="alert" className="max-w-80 rounded-grid bg-gray-900 px-3 py-2 text-xs text-[rgb(var(--destructive))]">
             {error}

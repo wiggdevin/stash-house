@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import WebSocket from "ws";
-import { addLayer, addText, canvasDocName, createCanvasDoc, createFrame, createSection, frameChildren, listFrames, ops } from "@stash/doc";
+import { UPDATE_REFUSED_REASON, addLayer, addText, canvasDocName, createCanvasDoc, createFrame, createSection, frameChildren, listFrames, ops } from "@stash/doc";
 import { DEFAULT_ALLOWED_ORIGINS, MAX_MESSAGE_BYTES, allowedOrigins, hostAllowed, originAllowed, startSyncServer, type SyncServerHandle } from "../src/server";
 import { loadDocState, openCanvasDb, updateCount } from "../src/store";
 
@@ -153,6 +153,22 @@ describe("sync server", {timeout:70000}, () => {
     db.close();
     const width = (stored.getMap("sections").get(id) as Y.Map<unknown>).get("width");
     expect(Number.isFinite(width)).toBe(true);
+  });
+
+  it("tells the refused peer why its document closed, and keeps serving the other peer", async () => {
+    const server = await start(tempDb());
+    const a = connect(server.port, "told");
+    const b = connect(server.port, "told");
+    const reasons: string[] = [];
+    a.provider.on("close", ({ event }: { event: { reason: string } }) => reasons.push(event.reason));
+    await until(() => settled(a.provider) && settled(b.provider), "initial sync");
+    const id = createSection(a.doc, { left: 0, top: 0, name: "ok" }, "local-user");
+    await until(() => b.doc.getMap("sections").has(id), "valid section at B");
+    a.doc.transact(() => (a.doc.getMap("sections").get(id) as Y.Map<unknown>).set("width", Number.POSITIVE_INFINITY), "local-user");
+    await until(() => reasons.length > 0, "close at A");
+    expect(reasons).toEqual([UPDATE_REFUSED_REASON]);
+    const next = createSection(b.doc, { left: 900, top: 0, name: "next" }, "local-user");
+    await until(() => settled(b.provider) && server.hocuspocus.documents.get(canvasDocName("personal","told"))!.getMap("sections").has(next), "B still saves");
   });
 
   it("syncs a maker frame with a text node and refuses an orphan frame layer (maker layer)", async () => {
