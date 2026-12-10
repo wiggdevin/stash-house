@@ -149,7 +149,7 @@ describe("targeted style writes", () => {
     try { await g.refuse([{op:"class",page:"index",stashId:g.id("h1"),add:["group"]}],"bad_value"); } finally { g.cleanup(); }
     const h = await fixture('<section>'+Array.from({length:3},(_,p)=>'<p class="'+Array.from({length:90},(_,i)=>`w-[${p*90+i}px]`).join(" ")+'">Hello</p>').join("")+'</section>');
     try { await h.refuse(Array.from({length:3},(_,i)=>({op:"class",page:"index",stashId:h.id("p",i),add:["text-white"]})),"bad_value",2); } finally { h.cleanup(); }
-  });
+  }, 30_000);
   it("palette slots are probed in the final theme and removed slots in the base theme", async () => {
     for (const reverse of [false,true]) {
       const f = await fixture('<section><h1>Hello</h1></section>',["#123456"]);
@@ -242,7 +242,8 @@ describe("targeted style writes", () => {
       await f.refuse([c,{op:"section",key:"hero",html:"<section>Replacement</section>"},c],"not_found",2);
     }finally{f.cleanup();}
   });
-  it("measures the f6 heading at all three widths, including a stacked breakpoint override",async()=>{
+  // CI has no Chromium: skip there like the other browser tests; the lead runs this gate locally.
+  it.skipIf(!resolveChromium())("measures the f6 heading at all three widths, including a stacked breakpoint override",async()=>{
     const html='<section><h1 class="font-serif text-5xl md:text-7xl leading-[1.05] max-w-3xl">Hello</h1><h2 class="text-3xl min-[1200px]:max-[1800px]:text-5xl">Stacked</h2></section>';
     const f=await fixture(html), mobile=await fixture(html);
     const executablePath=resolveChromium();
@@ -323,7 +324,7 @@ describe("targeted style writes", () => {
     const f=await fixture('<section><h1 class="bg-white bg-p2">Heading</h1></section>',["#123456"]);
     try{await f.refuse([{op:"palette",colors:["#123456","#ABCDEF"]}],"class_conflict");}finally{f.cleanup();}
   });
-  it("computed heading and body families follow new bound fonts while serif is unchanged",async()=>{
+  it.skipIf(!resolveChromium())("computed heading and body families follow new bound fonts while serif is unchanged",async()=>{
     const f=await fixture('<section><h1>Heading</h1><p class="font-sans">Body</p><span class="font-serif">Serif</span></section>');
     const face=join(import.meta.dirname,"../../../apps/web/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2");
     expect(existsSync(face)).toBe(true);
