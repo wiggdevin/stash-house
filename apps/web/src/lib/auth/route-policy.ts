@@ -139,11 +139,18 @@ function matches(pattern: string, path: string): boolean {
   return parts.length === actual.length;
 }
 
+export function matchingRoute(path: string): string | undefined {
+  return Object.keys(routePolicies).find(p => p === path) ?? Object.keys(routePolicies).find(p => matches(p,path));
+}
+
+export function matchingPage(path: string): string | undefined {
+  return Object.keys(pagePolicies).find(p => p === path) ?? Object.keys(pagePolicies).find(p => matches(p,path));
+}
+
 export function pathPolicy(path: string, method: string): RoutePolicy | undefined {
-  const route = Object.keys(routePolicies).find(p => p === path) ??
-    Object.keys(routePolicies).find(p => matches(p,path));
+  const route = matchingRoute(path);
   if (route) return policyForMethod(route, method) ?? policyForMethod(route, "OPTIONS");
-  const page = Object.keys(pagePolicies).find(p => matches(p,path));
+  const page = matchingPage(path);
   return page ? pagePolicies[page] : undefined;
 }
 

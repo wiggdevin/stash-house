@@ -20,7 +20,7 @@ import { syncUrl } from "./useCanvasDoc";
 export interface PlaceOnCanvasOptions {
   /** Give up when the whole call (item fetch, sync, acknowledged write) takes longer than this many ms (default 10000). */
   timeoutMs?: number;
-  /** Sync server URL; default NEXT_PUBLIC_STASH_SYNC_URL, else ws://127.0.0.1:5331. */
+  /** Legacy/test sync URL override; ignored when a runtime remote-open policy is present. */
   syncUrl?: string;
 }
 
@@ -28,7 +28,8 @@ export async function placeOnCanvas(itemId: string, canvasId?: string, opts: Pla
   const base=appPath("/");
   const workspaceId=base==="/"?"personal":base.slice(3);
   const mode=base==="/"?"open":"google";
-  const url=opts.syncUrl ?? syncUrl();
+  const url=syncUrl(opts.syncUrl);
+  if(!url)throw new Error("Canvas sync is not available on this page origin");
   const deadline=Date.now()+(opts.timeoutMs ?? 10_000);
   const left=()=>Math.max(0,deadline-Date.now());
   const abort=new AbortController();

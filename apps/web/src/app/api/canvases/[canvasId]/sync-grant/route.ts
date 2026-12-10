@@ -1,3 +1,4 @@
+import { openPlaceProblem } from "@stash/schema";
 import { getIdentityStore, getStore, mintSyncGrant, requireCanvasPhase, type GrantActor } from "@stash/data";
 import { canvasDocName } from "@stash/doc/names";
 import { requestContext, requestStoreScope, RequestScopeError } from "@/lib/auth/context";
@@ -6,11 +7,10 @@ import { readAuthConfig } from "@/lib/auth/config";
 
 const path="/api/canvases/[canvasId]/sync-grant";
 const grantHandler=scopedRoute(path,"POST",async (req:Request,{params}:{params:Promise<{canvasId:string}>})=>{
-  const mode=readAuthConfig().mode;
+  const cfg=readAuthConfig(),mode=cfg.mode;
   const scope=requestStoreScope(req);
   if (mode==="open") {
-    const host=req.headers.get("host");
-    if (!host || req.headers.get("origin")!==`http://${host}`) throw new RequestScopeError(403);
+    if (openPlaceProblem(cfg.remote ?? {}, {headers:req.headers,method:req.method},"grant")) throw new RequestScopeError(403);
   }
   const identity=getIdentityStore();
   requireCanvasPhase(identity);

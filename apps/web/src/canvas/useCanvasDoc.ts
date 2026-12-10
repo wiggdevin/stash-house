@@ -14,12 +14,18 @@ import type { CanvasItemNode } from "@stash/schema";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 import { SYNC_URL } from "./index";
+import { CANVAS_SYNC_ATTRIBUTE, chooseCanvasSyncUrl } from "./sync-address";
 import { CanvasGrantRefused, fetchCanvasGrant, type CanvasAuthority } from "./sync-grant";
 
 export type SyncStatus = "local" | "connecting" | "connected" | "synced" | "disconnected";
 
-/** NEXT_PUBLIC_STASH_SYNC_URL, else the SYNC_URL default (the local sync server on 5331). */
-export const syncUrl = (): string => SYNC_URL;
+/** Legacy builds use their public URL unchanged. A runtime remote-open policy chooses by page origin;
+ * caller overrides are only for the legacy path (e.g. isolated placement tests). */
+export function syncUrl(legacyOverride?: string): string | null {
+  if (typeof document === "undefined" || typeof window === "undefined") return legacyOverride ?? SYNC_URL;
+  const policy = document.documentElement.getAttribute(CANVAS_SYNC_ATTRIBUTE);
+  return chooseCanvasSyncUrl(window.location.origin, policy, policy === null ? legacyOverride ?? SYNC_URL : SYNC_URL);
+}
 
 const OFFLINE_KEY = (canvasId: string) => `stash:canvas-state:${canvasId}`;
 /** Bigger states are not cached (localStorage holds about 5 MB per origin). */
@@ -72,6 +78,8 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
   const [state,setState]=useState<{key:string;doc:Y.Doc|null;status:SyncStatus}>({key,doc:null,status:"connecting"});
   useEffect(()=>{
     if (injected || !workspaceId || !userId || !mode) return;
+    const url=syncUrl();
+    if (!url) { setState({key,doc:null,status:"disconnected"}); return; }
     const name=canvasDocName(workspaceId,canvasId);
     const doc=createCanvasDoc(), abort=new AbortController();
     const cached=loadOfflineState(name,mode);
@@ -125,7 +133,7 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
     };
     publish("connecting");
     provider=new HocuspocusProvider({
-      url:syncUrl(),name,document:doc,
+      url,name,document:doc,
       token:async()=>{
         grantFailure=null;
         try{return await fetchCanvasGrant(canvasId,workspaceId,mode,abort.signal);}

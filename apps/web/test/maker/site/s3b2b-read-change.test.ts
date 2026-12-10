@@ -30,7 +30,7 @@ writeFileSync(join(dir, "library", "library.json"), JSON.stringify({ version: 1,
 process.env.STASH_DATA_HOME = join(dir, "library");
 const { commitMakeVersion, getStore, MakeStore, makePath } = await import("@stash/data");
 const { createCanvasDoc, createFrame, getFrame, listFrames, LOCAL, setFrameMake, setLocked, showSitePages } = await import("@stash/doc");
-const { SITE_READ_MAX_BYTES, SiteReadSchema } = await import("@stash/schema");
+const { SITE_READ_MAX_BYTES, SiteReadSchema, SiteReadThemedSchema } = await import("@stash/schema");
 const { buildSiteRev, siteState } = await import("@/maker/site/service");
 const { buildSite } = await import("@stash/maker/site");
 const { siteTailwindDir } = await import("@/maker/site/paths");
@@ -269,8 +269,8 @@ describe("S3b-2b done check 7: read_site", () => {
     expect(new MakeStore(store()).list()).toHaveLength(makes);
 
     // Strict: nothing but the projection's fields; no raw spec, HTML, offsets, bindings, paths or anchors.
-    SiteReadSchema.parse({ makeId: after.makeId, rev: after.rev, title: after.title, pages: after.pages, fragments: after.fragments });
-    expect(Object.keys(after).sort()).toEqual(["fragments", "makeId", "pages", "rev", "title", "truncated"]);
+    SiteReadThemedSchema.parse({ makeId: after.makeId, rev: after.rev, title: after.title, pages: after.pages, fragments: after.fragments, theme: after.theme });
+    expect(Object.keys(after).sort()).toEqual(["fragments", "makeId", "pages", "rev", "theme", "title", "truncated"]);
     const text = JSON.stringify(after);
     for (const bad of ["anchor", "bindings", "provenance", "canvasId", "frameId", "lastExport", "media/", "<", dir, "\"file\"", "start", "\"html\""]) expect(text).not.toContain(bad);
     expect(tally).toEqual({ accepted: 1, refused: 0 });

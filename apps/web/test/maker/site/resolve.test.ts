@@ -60,6 +60,27 @@ describe("resolveSiteMedia in an image slot", () => {
   });
 });
 
+describe("strict targeted media resolution", () => {
+  it("allows actual local image items/parts, not a cover or poster of another item or a non-image part", () => {
+    const image = items.img as { assets: unknown[] };
+    image.assets = [{kind:"image",media:media("uploads/"+imageName)},{kind:"video",media:media("uploads/"+videoName),poster:media("uploads/"+imageName)}];
+    const font = items.font as {cover?: unknown};
+    font.cover = {media:media("uploads/"+imageName)};
+    const strict = (itemId:string,part:string|null=null) => resolveSiteMedia({itemId,part},find,repository,"image",true);
+    expect(strict("img")?.file).toMatch(/\.png$/);
+    expect(strict("img","assets[0]")?.file).toMatch(/\.png$/);
+    expect(strict("img","assets[1]")).toBeNull();
+    expect(strict("img","assets[2]")).toBeNull();
+    expect(strict("img","cover[0]")).toBeNull();
+    expect(strict("clip")).toBeNull();
+    expect(strict("clip","assets[0]")).toBeNull();
+    expect(strict("font")).toBeNull();
+    expect(strict("remote")).toBeNull();
+    expect(strict("nope")).toBeNull();
+    expect(strict("link")).toBeNull();
+  });
+});
+
 describe("resolveSiteFonts", () => {
   it("returns font families with their local files and warns on the rest", () => {
     const r = resolveSiteFonts(["font", "img"], find, repository);

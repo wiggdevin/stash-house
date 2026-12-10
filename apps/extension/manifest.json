@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Stash House Saver",
   "short_name": "Saver",
-  "description": "Save images and pages you choose to your own Stash House.",
+  "description": "Stash images, videos and pages you choose to your own Stash House.",
   "version": "0.1.0",
   "minimum_chrome_version": "121",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuIGypnSZjPYSBOWZ0bpNHecawDoyf0eXoW22aexOkHLcUEkMPBSXhVBOttqj7q11/0nnAYL/jTXrmczq7yrBb0v7i0556NEqgIV3waLUWi+mgAIIe0ECh0Jp80QzE9g5zbtFECFYfE53dMTdVzqdIkR6acwK6vBC3zKBtVF7N2vGnUR31dZXa1xyEdyL+1Ea4sF5L+RfAmvzm0PpfkmUE2Ap74EOvvTF3F+kPHpKLOwRSTI/v5dqrfcBh0vKOyP//yKSdaVwbfrQ90baj965RLFvTLe9/sLIo1FfJJRwoIIGhrUGtmzp43LYAptHW7CKvxr4bApQE2LJMy39WboUUQIDAQAB",

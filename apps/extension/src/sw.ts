@@ -10,13 +10,30 @@
 import { ApiError, Client, normalServerUrl, type SaveMeta, type SaveMethod, type SavedItem } from "./api";
 import { cropRect, encodeUnder, maxDocHeight, planFrames, stitchPlan, waitBeforeCapture, type ENCODE_STEPS } from "./capture.ts";
 import { cancelPick, captureStep, pickRegion, type PageMetrics } from "./capture-page.ts";
-import { asHoverSave, HOVER_ORIGINS, HOVER_SCRIPT_ID, reconcile, setHover } from "./hover-logic.ts";
+import {
+  asHoverSave,
+  asHoverSvg,
+  HOVER_ORIGINS,
+  HOVER_SCRIPT_ID,
+  PROTECTED_VIDEO,
+  rasterSize,
+  reconcile,
+  setHover,
+  sourcePage,
+  STREAMED_VIDEO,
+  svgRefusal,
+  SVG_REFUSED,
+  unwrapNext,
+} from "./hover-logic.ts";
 import { PanelScanJobs } from "./jobs";
 import { Pairing } from "./pairing.ts";
 import { guardedGrab, guardedPick, tabGuard, tabWatch, type TabFacts, type TabGuard } from "./tab-guard.ts";
-import { fetchMedia, MEDIA_MAX_BYTES, MEDIA_THUMB_MAX_BYTES, MEDIA_TIMEOUT_MS, MediaError, mediaUrlAllowed } from "./media";
-import { fetchInPage, scanPage, type Candidate, type ScanResult } from "./scan";
-import { thumbDataUrl } from "./thumb";
+import { dropLine, type ScanVerdict } from "./scan-life.ts";
+import { MEDIA_THUMB_MAX_BYTES, MEDIA_TIMEOUT_MS, MediaError, fallbackAllowed, lengthMatched, mediaMaxFor, mediaUrlAllowed, readMedia, type MediaKind } from "./media";
+import { docAddress, fetchInPage, scanPage, scrollStep, svgToPng, type Candidate, type ScanResult } from "./scan";
+import { rebuildSvg } from "./svg-rebuild";
+import { imageSize, thumbDataUrl } from "./thumb";
+import { checkVideoFile, type VideoFileVerdict } from "./video-file";
 
 const DEFAULT_SERVER = "http://127.0.0.1:5340";
 const VERSION = chrome.runtime.getManifest().version;
@@ -50,62 +67,355 @@ chrome.action.onClicked.addListener((tab) => {
 });
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => undefined);
 
-// --- Context menu: right-click an image → save it to the default board.
+// --- Context menu: right-click an image or a video → stash it to the default board.
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.contextMenus.removeAll().then(() => {
-    chrome.contextMenus.create({ id: "save-image", title: "Save image to Stash House", contexts: ["image"] });
-    chrome.contextMenus.create({ id: "save-link", title: "Save page to Stash House", contexts: ["page", "link"] });
+    chrome.contextMenus.create({ id: "save-image", title: "Stash image to Stash House", contexts: ["image"] });
+    chrome.contextMenus.create({ id: "save-video", title: "Stash video to Stash House", contexts: ["video"] });
+    chrome.contextMenus.create({ id: "save-link", title: "Stash page to Stash House", contexts: ["page", "link"] });
   });
 });
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   void (async () => {
     const s = await load();
     const pageUrl = info.pageUrl ?? tab?.url ?? "";
-    const base = { pageUrl, pageTitle: tab?.title ?? "", boardId: s.defaultBoardId, method: "menu" as const };
+    const base = { pageUrl, pageTitle: tab?.title ?? "", boardId: s.defaultBoardId, method: "menu" as const, docUrl: info.frameUrl ?? info.pageUrl };
+    // The clicked frame: a video is checked and read there (review B1).
+    const where = (tabId: number): Target => ({ tabId, frameId: info.frameId ?? 0 });
     try {
       if (info.menuItemId === "save-image" && info.srcUrl && tab?.id !== undefined) {
-        await saveOne(tab.id, { url: info.srcUrl, kind: "image", w: 0, h: 0, alt: "" }, base);
+        await saveOne(where(tab.id), { url: info.srcUrl, kind: "image", w: 0, h: 0, alt: "", ...(info.linkUrl ? { link: info.linkUrl } : {}) }, base);
+      } else if (info.menuItemId === "save-video") {
+        if (!info.srcUrl || tab?.id === undefined) throw new Error("No video address");
+        await saveOne(where(tab.id), { url: info.srcUrl, kind: "video", w: 0, h: 0, alt: "", ...(info.linkUrl ? { link: info.linkUrl } : {}) }, base);
       } else {
-        await (await client()).save({ ...base, kind: "link", assetUrl: info.linkUrl, clientSaveId: crypto.randomUUID(), extVersion: VERSION }, null);
+        await (await client()).save({ ...sent(base), kind: "link", assetUrl: info.linkUrl, clientSaveId: crypto.randomUUID(), extVersion: VERSION }, null);
       }
       await badge(tab?.id, "✓", "#1d9e55");
-    } catch {
-      await badge(tab?.id, "!", "#e5484d");
+    } catch (e) {
+      // The reason is the icon's tooltip while the badge shows (review W1).
+      await badge(tab?.id, "!", "#e5484d", e instanceof AccessError ? e.menuMessage : e instanceof Error ? e.message : "Stash failed");
     }
   })();
 });
-async function badge(tabId: number | undefined, text: string, color: string) {
+async function badge(tabId: number | undefined, text: string, color: string, why?: string) {
   if (tabId === undefined) return;
   await chrome.action.setBadgeBackgroundColor({ color, tabId });
   await chrome.action.setBadgeText({ text, tabId });
-  setTimeout(() => void chrome.action.setBadgeText({ text: "", tabId }), 3000);
+  if (why) await chrome.action.setTitle({ title: `Stash House Saver: ${why.slice(0, 200)}`, tabId });
+  setTimeout(() => {
+    void chrome.action.setBadgeText({ text: "", tabId });
+    if (why) void chrome.action.setTitle({ title: chrome.runtime.getManifest().action?.default_title ?? "Stash House Saver", tabId });
+  }, 3000);
 }
 
-// --- Bytes: page-supplied URLs go only through fetchMedia (media.ts: destination policy, no token, no redirects).
-// A policy refusal is final; only a network failure (mostly CORS) falls back to a fetch from inside the page.
-async function bytesOf(tabId: number, url: string, max = MEDIA_MAX_BYTES, signal?: AbortSignal): Promise<Blob> {
-  if (!mediaUrlAllowed(url)) throw new MediaError("Refused: the image address is local or private", true);
+// --- Bytes: page-supplied URLs go only through readMedia (media.ts: destination policy, no token, no redirects).
+// A policy, size or cancel refusal is final; only a network failure (mostly CORS) falls back to a fetch from inside the
+// page, which is capped at IN_PAGE_MAX_BYTES (25 MB) for any kind.
+/** Where a save's page lives: the scanned document, the clicked frame, or the hover script's document. */
+type Target = { tabId: number; frameId?: number; documentId?: string };
+const injectAt = (t: Target) => (t.documentId ? { tabId: t.tabId, documentIds: [t.documentId] } : { tabId: t.tabId, frameIds: [t.frameId ?? 0] });
+async function bytesOf(t: Target, url: string, kind: MediaKind, max = mediaMaxFor(kind), signal?: AbortSignal, timeoutMs = MEDIA_TIMEOUT_MS): Promise<Blob> {
+  return readMedia(url, {
+    kind,
+    max,
+    signal,
+    timeoutMs,
+    inPage: async (u, pageMax, left) => {
+      const [r] = await chrome.scripting.executeScript({ target: injectAt(t), func: fetchInPage, args: [u, pageMax, left, kind === "video"] });
+      return r?.result ?? { error: "no result" };
+    },
+  });
+}
+
+/** One video in memory at a time, whatever asked for it (panel, menu or hover; review W7). */
+let videoTail: Promise<unknown> = Promise.resolve();
+function oneVideoAtATime<T>(f: () => Promise<T>): Promise<T> {
+  const run = videoTail.then(f, f);
+  videoTail = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * Just before a video is read (review B1): the page is asked again what the video at `url` is now, in the same
+ * document or frame. Every video there whose chosen address is `url` (verify V1) must still give it: one that is now
+ * protected or streamed refuses with that reason, and none, a different one, or no answer refuses too.
+ */
+async function checkOnPage(t: Target, url: string): Promise<void> {
+  let found: Candidate[];
   try {
-    return await fetchMedia(url, { max, signal });
-  } catch (e) {
-    if (e instanceof MediaError && e.refused) throw e;
+    const [r] = await chrome.scripting.executeScript({ target: injectAt(t), func: scanPage, args: [url] });
+    found = (r?.result as ScanResult | undefined)?.items ?? [];
+  } catch {
+    throw new MediaError("Could not check the video on the page: scan again", true);
   }
-  if (signal?.aborted) throw new MediaError("Cancelled", true);
-  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: fetchInPage, args: [url, max, MEDIA_TIMEOUT_MS] });
-  const got = r?.result;
-  if (!got || "error" in got) throw new Error(`Could not read the image${got && "error" in got ? ` (${got.error})` : ""}`);
-  const bin = atob(got.b64);
+  const blocked = found.find((v) => v.blocked);
+  if (blocked?.blocked) throw new MediaError(blocked.blocked, true);
+  if (!found.length || found.some((v) => v.url !== url)) throw new MediaError("The video is no longer on the page: scan again", true);
+}
+const VERDICT: Record<Exclude<VideoFileVerdict, "clear">, string> = {
+  protected: PROTECTED_VIDEO,
+  streamed: STREAMED_VIDEO,
+  incomplete: "Video download was incomplete",
+  unconfirmed: "Could not confirm the whole video arrived",
+  unsupported: "Unsupported video encoding",
+  unknown: "Not a whole mp4, webm or mov file",
+};
+
+/** `docUrl`: the address of the document the candidate came from, as recorded then; none means "never use the link". */
+type Base = { pageUrl: string; pageTitle: string; boardId?: string; method: SaveMethod; docUrl?: string };
+
+/**
+ * The page a stash names as its source (capture 2, review W2): the media's nearest link when sourcePage accepts it
+ * against the address of the document the media came from (the hover sender's document, the menu's frame, the panel
+ * scan's document, recorded by the worker), else the page address it had. A later chrome.tabs.get is never compared.
+ */
+/** The fields of Base the server gets (docUrl stays in the worker). */
+const sent = ({ docUrl: _doc, ...rest }: Base) => rest;
+function pageFor(base: Base, link: string | undefined): string {
+  if (!link || !base.docUrl) return base.pageUrl;
+  const page = sourcePage(link, base.docUrl);
+  return page === base.docUrl ? base.pageUrl : page;
+}
+
+/**
+ * The scanned document of each tab and its address, recorded by the worker at the scan (review W2). Kept in
+ * chrome.storage.session (verify BLOCK 3): an MV3 worker stops after ~30 s idle, and a fresh one must still know which
+ * document the panel's rows came from. One record per tab, at most SCAN_TABS_MAX tabs, cleared on navigation and close.
+ */
+const SCAN_KEY = "scanDocs";
+const SCAN_TABS_MAX = 64;
+type ScanDoc = { documentId: string; url: string; at: number };
+async function scanDocs(): Promise<Record<string, ScanDoc>> {
+  const got = (await chrome.storage.session.get(SCAN_KEY).catch(() => ({}) as Record<string, unknown>))[SCAN_KEY];
+  return got && typeof got === "object" ? (got as Record<string, ScanDoc>) : {};
+}
+let scanEdits: Promise<void> = Promise.resolve();
+/** Edits run one after another, so two scans or a scan and a navigation do not overwrite each other. */
+function editScanDocs(f: (m: Record<string, ScanDoc>) => void): Promise<void> {
+  scanEdits = scanEdits
+    .then(async () => {
+      const m = await scanDocs();
+      f(m);
+      await chrome.storage.session.set({ [SCAN_KEY]: m });
+    })
+    .catch(() => undefined);
+  return scanEdits;
+}
+function recordScan(tabId: number, documentId: string | undefined, url: unknown): Promise<void> {
+  if (!documentId || typeof url !== "string" || url.length > 2048) return Promise.resolve();
+  return editScanDocs((m) => {
+    m[String(tabId)] = { documentId, url, at: Date.now() };
+    const old = Object.keys(m).sort((a, b) => m[a]!.at - m[b]!.at);
+    while (old.length > SCAN_TABS_MAX) delete m[old.shift()!];
+  });
+}
+const forgetScan = (tabId: number) => editScanDocs((m) => void delete m[String(tabId)]);
+chrome.tabs.onRemoved.addListener((tabId) => void forgetScan(tabId));
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url !== undefined || change.status === "loading") void forgetScan(tabId);
+});
+/**
+ * The scanned document's address, or undefined. With a record for this document: its address while the tab is still
+ * there. With none (cleared by an in-page address change, or a worker that never saw the scan): the document itself is
+ * asked, by its id; a document that is gone cannot answer, and then the link is not used.
+ */
+async function scannedDocUrl(tabId: number, documentId: unknown): Promise<string | undefined> {
+  if (typeof documentId !== "string") return undefined;
+  const rec = (await scanDocs())[String(tabId)];
+  if (rec?.documentId === documentId) {
+    const now = (await chrome.tabs.get(tabId).catch(() => undefined))?.url;
+    return now === rec.url ? rec.url : undefined;
+  }
+  try {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId, documentIds: [documentId] }, func: docAddress });
+    const url = r?.result;
+    return typeof url === "string" && /^https?:\/\//i.test(url) && url.length <= 2048 ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Live-test fix 2 and its review: is the scanned document still what the person sees? Events are not trusted here
+ * (one can be missed), so the worker checks for itself:
+ * - the tab still exists, is in the scanned window and is that window's active tab (review BLOCK 2);
+ * - a no-op (it reads nothing) run in the tab's CURRENT main frame answers `true` from frame 0 with the scanned
+ *   document id. A reload or navigation makes a new document; a replaced tab id is gone (review WARN 2).
+ * When the main frame cannot be reached, the scanned document is asked by its id, only to name the reason: Chrome's
+ * "No document with id" means it is gone ("stale"); any other refusal means the Saver lost access ("noAccess";
+ * review WARN 3). Both refuse the stash. The error texts are Chrome's; this split was not checked in a browser.
+ * Both probes inject immediately: by default Chrome waits until the document is idle, and a slow new page would hold
+ * the verdict (and the stale grid) until it finished parsing.
+ */
+function docAlive(): boolean {
+  return true;
+}
+async function scanVerdict(tabId: number, windowId: unknown, documentId: unknown): Promise<ScanVerdict> {
+  if (typeof documentId !== "string" || !documentId || typeof windowId !== "number") return "stale";
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (!tab || tab.active !== true || tab.windowId !== windowId) return "stale";
+  let main: chrome.scripting.InjectionResult<boolean>[];
+  try {
+    main = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: docAlive, injectImmediately: true });
+  } catch {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId, documentIds: [documentId] }, func: docAlive, injectImmediately: true });
+      return "stale"; // the scanned document answers, but it is not the tab's main document any more
+    } catch (e) {
+      return /no document with id/i.test(e instanceof Error ? e.message : String(e)) ? "stale" : "noAccess";
+    }
+  }
+  const [top] = main;
+  if (!(main.length === 1 && top?.frameId === 0 && top.documentId === documentId && top.result === true)) return "stale";
+  // Read again after the probe (verify V1): a switch while the probe ran leaves the first read out of date.
+  const after = await chrome.tabs.get(tabId).catch(() => undefined);
+  return after?.active === true && after.windowId === windowId ? "ok" : "stale";
+}
+
+/** The origin pattern a cross-origin read needs (`https://cdn.example.com/*`), for the panel to ask for (gap 3). */
+const originPattern = (url: string) => {
+  const u = new URL(url);
+  return `${u.protocol}//${u.hostname}/*`;
+};
+/** A read that neither the worker nor the page could make (no CORS answer) on a site the Saver may not read yet. */
+class AccessError extends Error {
+  readonly menuMessage: string;
+  constructor(
+    readonly origin: string,
+    host: string,
+  ) {
+    super(`Chrome blocked reading this file from ${host}. Use "Always allow Saver to read ${host}" to retry.`);
+    this.menuMessage = `Chrome blocked reading this file from ${host}. Stash it from the Saver panel to allow that site.`;
+  }
+}
+/** True for a read that failed on the network in both legs (mostly CORS), not on policy, size or an HTTP status. */
+const networkFailure = (e: unknown) => e instanceof Error && !(e instanceof MediaError) && /^Could not read the \w+ \((?!HTTP )/.test(e.message);
+
+/** Every SVG is rebuilt and drawn through here (review B1, B2): one at a time, 5 s, abortable, the PNG checked. */
+const SVG_RENDER_MS = 5000;
+const SVG_MAX_SIDE = 4096;
+const SVG_MAX_FILE = 1_000_000;
+const PNG_MAX_BYTES = 25 * 1024 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+let svgTail: Promise<void> = Promise.resolve();
+const svgRefused = () => new MediaError(SVG_REFUSED, true);
+type SvgSource = { index: number; hash: number } | { text: string };
+/**
+ * Rebuild an SVG in the page (svg-rebuild.ts: budget, allow-list, references, size) and draw it there to a PNG of
+ * `size(w, h)` (the worker cannot decode SVG). Renders queue one behind the other; each has 5 s from its start, after
+ * which its result is dropped, it is refused and the next one starts. `signal` (a panel preview of an old scan)
+ * stops the wait at once. The PNG must carry the PNG signature, the asked size and at most 25 MB.
+ */
+async function svgPng(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }, signal?: AbortSignal): Promise<{ blob: Blob; w: number; h: number }> {
+  const prev = svgTail;
+  let release!: () => void;
+  svgTail = new Promise<void>((r) => (release = r));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new MediaError("Cancelled: a newer scan", true));
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  cancelled.catch(() => undefined);
+  try {
+    await Promise.race([prev, cancelled]);
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(svgRefused()), SVG_RENDER_MS)));
+    late.catch(() => undefined);
+    const work = drawSvg(t, source, size);
+    work.catch(() => undefined);
+    return await Promise.race([work, late, cancelled]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    release();
+  }
+}
+async function drawSvg(t: Target, source: SvgSource, size: (w: number, h: number) => { w: number; h: number }): Promise<{ blob: Blob; w: number; h: number }> {
+  const args: [number, number, string | null] = "text" in source ? [-1, 0, source.text] : [source.index, source.hash, null];
+  const [r] = await chrome.scripting.executeScript({ target: injectAt(t), func: rebuildSvg, args });
+  const got = r?.result as { svg: string; w: number; h: number } | { refused: string } | { error: string } | undefined;
+  if (!got) throw new MediaError("Could not read the SVG: scan again", true);
+  if ("error" in got) throw new MediaError(got.error, true);
+  if ("refused" in got || svgRefusal(got.svg)) throw svgRefused();
+  if (!(got.w > 0 && got.h > 0) || got.w > SVG_MAX_SIDE || got.h > SVG_MAX_SIDE) throw svgRefused();
+  const want = size(got.w, got.h);
+  if (want.w > 2048 || want.h > 2048) throw svgRefused();
+  const [p] = await chrome.scripting.executeScript({ target: injectAt(t), func: svgToPng, args: [got.svg, want.w, want.h] });
+  const png = p?.result as { b64: string; w: number; h: number } | { error: string } | undefined;
+  if (!png || "error" in png) throw new MediaError(png?.error ?? "Could not draw the SVG", true);
+  if (typeof png.b64 !== "string" || png.b64.length > Math.ceil(PNG_MAX_BYTES / 3) * 4) throw svgRefused();
+  const bin = atob(png.b64);
   const buf = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-  return new Blob([buf], { type: got.type });
+  const dims = imageSize(buf);
+  if (buf.length > PNG_MAX_BYTES || PNG_SIGNATURE.some((b, i) => buf[i] !== b) || !dims || dims.w !== want.w || dims.h !== want.h) throw svgRefused();
+  return { blob: new Blob([buf], { type: "image/png" }), w: want.w, h: want.h };
 }
-
-type Base = { pageUrl: string; pageTitle: string; boardId?: string; method: SaveMethod };
-async function saveOne(tabId: number, c: Candidate, base: Base): Promise<SavedItem> {
+/** Stash an inline <svg> as a PNG (the server accepts no SVG). It has no file address: the page is its source. */
+async function saveSvg(t: Target, s: { index: number; hash: number; w: number; h: number; link?: string }, base: Base): Promise<SavedItem> {
   const c0 = await client();
-  const file = await bytesOf(tabId, c.url);
-  const meta: SaveMeta = { kind: "image", ...base, assetUrl: c.url, alt: c.alt || undefined, width: c.w || undefined, height: c.h || undefined, clientSaveId: crypto.randomUUID(), extVersion: VERSION };
-  return c0.save(meta, file);
+  const png = await svgPng(t, { index: s.index, hash: s.hash }, rasterSize);
+  const meta: SaveMeta = { kind: "image", ...sent(base), pageUrl: pageFor(base, s.link), width: png.w, height: png.h, clientSaveId: crypto.randomUUID(), extVersion: VERSION };
+  return c0.save(meta, png.blob);
+}
+const looksSvg = async (b: Blob) => /svg/i.test(b.type) || /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(await b.slice(0, 512).text());
+
+async function saveOne(t: Target, c: Candidate, base: Base): Promise<SavedItem> {
+  const kind = c.kind === "video" ? "video" : "image";
+  if (c.blocked) throw new MediaError(c.blocked, true);
+  if (c.svg) return saveSvg(t, { ...c.svg, w: c.w, h: c.h, link: c.link }, base);
+  // A streamed address (blob:, MediaSource, an HLS or DASH manifest) from the menu or a hover: named, not fetched.
+  if (kind === "video" && (/^(blob|mediasource):/i.test(c.url) || /\.(m3u8|mpd)(?:$|[?#])/i.test(c.url))) throw new MediaError(STREAMED_VIDEO, true);
+  const c0 = await client();
+  const pageUrl = pageFor(base, c.link);
+  const meta: SaveMeta = { kind, ...sent(base), pageUrl, assetUrl: c.url, alt: c.alt || undefined, width: c.w || undefined, height: c.h || undefined, clientSaveId: crypto.randomUUID(), extVersion: VERSION };
+  if (kind === "image") {
+    // Best source (capture 2): the largest srcset or <picture> file, a Next.js optimiser address unwrapped when the
+    // inner address passes the policy; when that read fails with a 404, a 410 or on the network, once the address the
+    // page showed. Both reads share one deadline (review W1).
+    const first = unwrapNext(c.best ?? c.url, mediaUrlAllowed);
+    const deadline = Date.now() + MEDIA_TIMEOUT_MS;
+    const left = () => {
+      const ms = deadline - Date.now();
+      if (ms <= 0) throw new MediaError("Image download timed out", true);
+      return ms;
+    };
+    let used = first;
+    let file: Blob;
+    try {
+      try {
+        file = await bytesOf(t, first, kind, undefined, undefined, left());
+      } catch (e) {
+        if (first === c.url || !fallbackAllowed(e)) throw e;
+        used = c.url;
+        file = await bytesOf(t, c.url, kind, undefined, undefined, left());
+      }
+    } catch (e) {
+      if (networkFailure(e) && !(await chrome.permissions.contains({ origins: [originPattern(used)] }).catch(() => true))) throw new AccessError(originPattern(used), new URL(used).hostname);
+      throw e;
+    }
+    meta.assetUrl = used;
+    if (used !== c.url) {
+      meta.width = undefined;
+      meta.height = undefined;
+    }
+    if (await looksSvg(file)) {
+      // An SVG file: checked, then drawn to a PNG (the server accepts no SVG). The asset address stays the SVG's.
+      if (file.size > SVG_MAX_FILE || c.w > SVG_MAX_SIDE || c.h > SVG_MAX_SIDE) throw svgRefused();
+      const png = await svgPng(t, { text: await file.text() }, (w, h) => (c.w && c.h ? rasterSize(c.w, c.h) : rasterSize(w, h)));
+      return c0.save({ ...meta, width: png.w, height: png.h }, png.blob);
+    }
+    return c0.save(meta, file);
+  }
+  return oneVideoAtATime(async () => {
+    await checkOnPage(t, c.url);
+    const file = await bytesOf(t, c.url, kind);
+    const verdict = await checkVideoFile(file, { lengthVerified: lengthMatched(file) });
+    if (verdict !== "clear") throw new MediaError(VERDICT[verdict], true);
+    return c0.save(meta, file);
+  });
 }
 
 // --- Captures (extension.md slice 6): visible area, full page, region. They need the activeTab grant of an icon click
@@ -283,7 +593,7 @@ chrome.runtime.onInstalled.addListener(() => void reconcileHover().catch(() => u
 chrome.permissions.onRemoved.addListener(() => void reconcileHover().catch(() => undefined));
 
 /** Messages from the hover content script: one narrow allow-list, the page facts taken from the sender tab. */
-async function handleContent(msg: unknown, tab: chrome.tabs.Tab): Promise<unknown> {
+async function handleContent(msg: unknown, tab: chrome.tabs.Tab, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const type = (msg as { type?: unknown } | null)?.type;
   const s = await load();
   if (type === "hover-probe-on") return s.hoverProbe === true;
@@ -293,10 +603,39 @@ async function handleContent(msg: unknown, tab: chrome.tabs.Tab): Promise<unknow
     return true;
   }
   const save = asHoverSave(msg);
-  if (!save) throw new Error("Unknown message");
-  if (!(await hoverWanted())) throw new Error("Hover saving is off");
+  const svg = save ? null : asHoverSvg(msg);
+  if (!save && !svg) throw new Error("Unknown message");
+  if (!(await hoverWanted())) throw new Error("Hover stashing is off");
   if (tab.id === undefined || !tab.url || !/^https?:/.test(tab.url)) throw new Error("No page");
-  return saveOne(tab.id, { url: save.url, kind: "image", w: save.w, h: save.h, alt: save.alt }, { pageUrl: tab.url, pageTitle: tab.title ?? "", boardId: s.defaultBoardId, method: "hover" });
+  const at: Target = { tabId: tab.id, frameId: sender.frameId ?? 0, documentId: sender.documentId };
+  const base: Base = { pageUrl: tab.url, pageTitle: tab.title ?? "", boardId: s.defaultBoardId, method: "hover", docUrl: sender.url };
+  if (svg) return saveSvg(at, svg, base);
+  if (!save) throw new Error("Unknown message");
+  return saveOne(at, { url: save.url, kind: save.kind, w: save.w, h: save.h, alt: save.alt, ...(save.best ? { best: save.best } : {}), ...(save.link ? { link: save.link } : {}) }, base);
+}
+
+/** The panel's stash of picked items (at most 20); each result carries its item's index (review W8). */
+async function stashItems(msg: { tabId: number; windowId?: number; documentId?: string; items: Candidate[]; pageUrl: string; pageTitle: string; boardId?: string }) {
+  const out: { index: number; url: string; item?: SavedItem; error?: string; needsAccess?: string }[] = [];
+  // Only a row with a link needs its document's address; no in-page read otherwise (the video slice's rule).
+  const items = msg.items.slice(0, 20);
+  // A stash from a scan whose page was reloaded, replaced or left, or is no longer in front: refused whole, before
+  // anything is read or sent. A panel save without a document id or window is refused too (review NIT 1).
+  // Batch policy (lead's ruling): this check runs once, at acceptance. A batch the worker accepted runs to the end;
+  // a later switch or navigation does not stop the rows still to come, and nothing already stashed is undone.
+  const verdict = await scanVerdict(msg.tabId, msg.windowId, msg.documentId);
+  if (verdict !== "ok") throw new Error(dropLine(verdict));
+  const docUrl = items.some((c) => c.link) ? await scannedDocUrl(msg.tabId, msg.documentId) : undefined;
+  for (const [index, c] of items.entries()) {
+    try {
+      out.push({ index, url: c.url, item: await saveOne({ tabId: msg.tabId, documentId: typeof msg.documentId === "string" ? msg.documentId : undefined }, c, { pageUrl: msg.pageUrl, pageTitle: msg.pageTitle, boardId: msg.boardId, method: "panel", docUrl }) });
+    } catch (e) {
+      // Gap 3: the panel can ask for this one site in the person's click and retry.
+      out.push({ index, url: c.url, error: e instanceof Error ? e.message : "Stash failed", ...(e instanceof AccessError ? { needsAccess: e.origin } : {}) });
+    }
+  }
+  if (msg.boardId) await chrome.storage.local.set({ defaultBoardId: msg.boardId });
+  return out;
 }
 
 // --- Pairing (the panel drives the polling while it is open).
@@ -350,10 +689,12 @@ type Msg =
   | { type: "boards"; q?: string }
   | { type: "createBoard"; title: string }
   | { type: "setDefaultBoard"; boardId: string }
-  | { type: "scan"; tabId: number }
-  | { type: "thumb"; tabId: number; url: string; panel: string; scanId: number }
+  | { type: "scan"; tabId: number; cap?: number }
+  | { type: "scrollStep"; tabId: number; documentId?: string; step: "begin" | "step" | "restore"; y: number }
+  | { type: "thumb"; tabId: number; url: string; panel: string; scanId: number; documentId?: string; svg?: { index: number; hash: number } }
   | { type: "cancelThumbs"; panel: string; scanId: number }
-  | { type: "save"; tabId: number; items: Candidate[]; pageUrl: string; pageTitle: string; boardId?: string }
+  | { type: "save"; tabId: number; windowId?: number; documentId?: string; items: Candidate[]; pageUrl: string; pageTitle: string; boardId?: string }
+  | { type: "alive"; tabId: number; windowId?: number; documentId?: string }
   | { type: "capture"; tabId: number; kind: CaptureKind; boardId?: string }
   | { type: "setHover"; on: boolean }
   | { type: "recent" }
@@ -406,45 +747,61 @@ async function handle(msg: Msg): Promise<unknown> {
       return { ok: true };
     case "scan": {
       try {
-        const [r] = await chrome.scripting.executeScript({ target: { tabId: msg.tabId }, func: scanPage });
-        return r?.result as ScanResult;
+        const cap = msg.cap === 300 ? 300 : 60;
+        const [r] = await chrome.scripting.executeScript({ target: { tabId: msg.tabId }, func: scanPage, args: [null as unknown as undefined, cap] }); // Chrome refuses undefined args; scanPage reads null as "no check"
+        await recordScan(msg.tabId, r?.documentId, (r?.result as ScanResult | undefined)?.pageUrl);
+        return { ...(r?.result as ScanResult), documentId: r?.documentId };
       } catch {
         return { needsClick: true };
       }
     }
+    case "scrollStep": {
+      // "Scan more" (capture 2): only from the panel's click, in the scanned document.
+      if (!["begin", "step", "restore"].includes(msg.step)) throw new Error("Unknown step");
+      const target = typeof msg.documentId === "string" ? { tabId: msg.tabId, documentIds: [msg.documentId] } : { tabId: msg.tabId };
+      const [r] = await chrome.scripting.executeScript({ target, func: scrollStep, args: [msg.step, Number(msg.y) || 0] });
+      // Last batch W5: no number from the page is a failure, never 0 (0 would pass as "back" for a page at the top).
+      const y = r?.result;
+      if (typeof y !== "number" || !Number.isFinite(y)) throw new Error("The page gave no scroll position");
+      return y;
+    }
     case "thumb":
       // The panel shows page images only through here (same policy, no redirects), never by loading the URL itself.
       // A small re-encoded thumbnail, not the file (review fix 1); a newer scan cancels this download (fix 2).
-      return thumbDataUrl(await bytesOf(msg.tabId, msg.url, MEDIA_THUMB_MAX_BYTES, scanJobs.of(msg.panel).signal(msg.scanId)));
+      // A video's thumbnail is its poster image, asked here by the poster's own address. An inline SVG's is drawn from
+      // its checked markup, small.
+      if (msg.svg) {
+        const at: Target = { tabId: msg.tabId, documentId: typeof msg.documentId === "string" ? msg.documentId : undefined };
+        const small = (w: number, h: number) => {
+          const scale = Math.min(2, 256 / Math.max(w, h, 1));
+          return { w: Math.max(1, Math.round(w * scale)), h: Math.max(1, Math.round(h * scale)) };
+        };
+        return thumbDataUrl((await svgPng(at, msg.svg, small, scanJobs.of(msg.panel).signal(msg.scanId))).blob);
+      }
+      return thumbDataUrl(await bytesOf({ tabId: msg.tabId }, msg.url, "image", MEDIA_THUMB_MAX_BYTES, scanJobs.of(msg.panel).signal(msg.scanId)));
     case "cancelThumbs":
       scanJobs.of(msg.panel).cancelBefore(msg.scanId);
       return { ok: true };
-    case "save": {
-      const out: { url: string; item?: SavedItem; error?: string }[] = [];
-      for (const c of msg.items.slice(0, 20)) {
-        try {
-          out.push({ url: c.url, item: await saveOne(msg.tabId, c, { pageUrl: msg.pageUrl, pageTitle: msg.pageTitle, boardId: msg.boardId, method: "panel" }) });
-        } catch (e) {
-          out.push({ url: c.url, error: e instanceof Error ? e.message : "Save failed" });
-        }
-      }
-      if (msg.boardId) await chrome.storage.local.set({ defaultBoardId: msg.boardId });
-      return out;
-    }
+    case "save":
+      return stashItems(msg);
+    case "alive":
+      return scanVerdict(msg.tabId, msg.windowId, msg.documentId);
     case "capture": {
       if (!["visible", "full", "region"].includes(msg.kind)) throw new Error("Unknown capture");
       const out = await captureAndSave(msg.tabId, msg.kind, msg.boardId);
       if (out && msg.boardId) await chrome.storage.local.set({ defaultBoardId: msg.boardId });
       return out;
     }
-    case "setHover":
+    case "setHover": {
       // Turning it on: the panel asked for the host permission in its click handler (a user gesture) first.
       // Off gives the broad host permission back (review 2z W4).
-      return setHover(msg.on === true, {
+      const out = await setHover(msg.on === true, {
         save: (on) => chrome.storage.local.set({ hover: on }),
         reconcile: reconcileHover,
         release: () => chrome.permissions.remove({ origins: HOVER_ORIGINS }),
       });
+      return out;
+    }
     case "recent":
       return (await client()).recent(12);
     case "recentThumb":
@@ -459,7 +816,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // The hover content script (this extension's own, in a web page tab): only its narrow message list.
   if (sender.id === chrome.runtime.id && sender.tab && !sender.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`)) {
     const tab = sender.tab;
-    handleContent(msg, tab).then(
+    handleContent(msg, tab, sender).then(
       (data) => sendResponse({ ok: true, data }),
       (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }),
     );

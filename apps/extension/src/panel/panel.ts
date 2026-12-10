@@ -1,13 +1,16 @@
 /**
- * Saver side panel: pair, pick a board, scan the current tab, save the chosen images, see recent saves.
+ * Saver side panel: pair, pick a board, scan the current tab, save the chosen images and videos, see recent saves.
  * Plain DOM with textContent only (page titles, alt text and board names are data, never HTML).
  * Every save starts from a click here; nothing saves on its own.
  */
 import type { BoardRef, SavedItem } from "../api";
 import { mediaUrlAllowed } from "../media";
 import type { Candidate, ScanResult } from "../scan";
-import { HOVER_ORIGINS, HOVER_RELEASE_FAILED } from "../hover-logic.ts";
-import { fillCache, keepOnly } from "./cache";
+import { HOVER_MIN, HOVER_ORIGINS, HOVER_RELEASE_FAILED, SVG_REFUSED } from "../hover-logic.ts";
+import { scanMore, scanMoreNote } from "../scan-more";
+import { SCAN_NO_ACCESS, SCAN_STALE, ScanLife, dropLine, type ScanDrop, type ScanVerdict } from "../scan-life.ts";
+import { fillCache, keepOnly, ThumbQueue } from "./cache";
+import { blockedRows, type StashResult } from "./results";
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string; status: number };
 async function ask<T>(msg: unknown): Promise<T> {
@@ -41,15 +44,25 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string,
 let status: Status | null = null;
 let boards: BoardRef[] = [];
 let boardId: string | null = null;
-let scan: (ScanResult & { tabId: number; scanId: number }) | null = null;
+/** The shown scan: its tab, window and document, its thumbnail number and its watch generation (live-fix review). */
+let scan: (ScanResult & { documentId: string; tabId: number; windowId: number; scanId: number; gen: number }) | null = null;
+/** Live-test fix 2: the scan is dropped when its page reloads or navigates, its tab closes or another tab is active. */
+const life = new ScanLife(chrome.tabs, markStale);
 /** This panel instance: its scan numbers are its own (one panel per window; review 2z W3). */
 const PANEL_ID = crypto.randomUUID();
 /** Each scan's number: the worker cancels thumbnail downloads of older scans (review fix 2). */
 let scanSeq = 0;
+/** The newest scan's watch, and the last watch dropped with its reason (verify V2). */
+let scanGen = 0;
+let lastDrop: { gen: number; why: ScanDrop } | null = null;
 /** Bumped by every recent-list load, so an older load's covers never enter the cache. */
 let recentGen = 0;
+/** A row's key: kind and address, so an image and a video with the same address are two rows (review W6). */
+const rowKey = (c: Candidate) => `${c.kind} ${c.url}`;
 const picked = new Set<string>();
-/** Thumbnails by page URL: a data: URL from the service worker, or "" when there is none. */
+/** Inline SVG rows whose preview was refused (review B1, B2): no preview, and they cannot be picked. */
+const refusedSvg = new Set<string>();
+/** Thumbnails by row key: a data: URL from the service worker, or "" when there is none. */
 const thumbs = new Map<string, string>();
 let recent: SavedItem[] = [];
 /** Recent-save covers by item id: a data: URL from the service worker, or "" when there is none. */
@@ -60,6 +73,21 @@ let pageNote: { text: string; bad: boolean } | null = null;
 let error = "";
 let busy = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Candidates kept per scan (capture 2: Scan more can find many on a lazy page). */
+const CAP = 300;
+/** Rows shown per page of the list; "Show more" adds a page. */
+const PAGE_SIZE = 60;
+let shown = PAGE_SIZE;
+/** A Scan more run in progress, and whether the person pressed Stop. */
+let more: { stop: boolean } | null = null;
+/**
+ * Gap 3: items Chrome would not let the Saver read from another site (no CORS answer, hover off). The person can allow
+ * that one site from a click here; the permission is removed again afterwards unless the hover button is on.
+ */
+let blockedBy: { origin: string; items: Candidate[] }[] = [];
+const host = (origin: string) => origin.replace(/^https?:\/\//, "").replace(/\/\*$/, "");
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 async function refresh() {
   try {
@@ -111,11 +139,12 @@ async function run(fn: () => Promise<void>) {
   }
 }
 
-async function currentTabId(): Promise<number> {
+async function currentTab(): Promise<{ tabId: number; windowId: number }> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) throw new Error("No tab to scan");
-  return tab.id;
+  return { tabId: tab.id, windowId: tab.windowId };
 }
+const currentTabId = async () => (await currentTab()).tabId;
 
 function pairView(s: Status): Node {
   const server = el("input", { type: "url", value: s.server, ariaLabel: "Stash House address", id: "server" });
@@ -191,7 +220,7 @@ function captureRow(): Node {
         return;
       }
       const what = kind === "full" ? "Full page" : kind === "region" ? "Region" : "Visible area";
-      pageNote = { text: `${what} saved to ${board?.title ?? "your library"} (${out.width} × ${out.height})${out.cut ? ", cut at the canvas limit" : ""}.`, bad: false };
+      pageNote = { text: `${what} stashed to ${board?.title ?? "your library"} (${out.width} × ${out.height})${out.cut ? ", cut at the canvas limit" : ""}.`, bad: false };
       recent = await ask<SavedItem[]>({ type: "recent" });
       void loadRecentThumbs(recent);
     });
@@ -207,60 +236,228 @@ function captureRow(): Node {
 function pageView(): Node {
   const sec = el("section", {}, el("h2", {}, "On this page"), captureRow());
   sec.append(el("button", { disabled: busy, id: "scan", onclick: () => run(async () => {
-    const tabId = await currentTabId();
+    const { tabId, windowId } = await currentTab();
     const scanId = ++scanSeq;
+    // The old grid goes when the new scan begins: its watch ends here, and it is never left on screen unwatched (verify V2).
+    dropScan(null);
     void ask({ type: "cancelThumbs", panel: PANEL_ID, scanId }).catch(() => undefined);
-    const r = await ask<ScanResult | { needsClick: true }>({ type: "scan", tabId });
-    picked.clear();
-    pageNote = null;
+    // Watched from before the request: a switch during the scan is seen (live-fix review BLOCK 1).
+    const gen = life.begin(tabId, windowId);
+    scanGen = gen;
+    let r: ScanResult | { needsClick: true };
+    try {
+      r = await ask<ScanResult | { needsClick: true }>({ type: "scan", tabId, cap: CAP });
+    } catch (e) {
+      dropScan(null); // the older scan's watch already ended: it is not left on screen unwatched
+      throw e;
+    }
     if ("needsClick" in r) {
-      scan = null;
+      dropScan(null);
       throw new Error("Saver cannot see this tab yet. Click the Saver icon in the toolbar while this tab is open, then Scan again.");
     }
-    scan = { ...r, tabId, scanId };
+    // A scan must name its document (review NIT 1): every later check and stash is pinned to it.
+    const documentId = r.documentId;
+    if (typeof documentId !== "string" || !documentId) return dropScan(SCAN_STALE);
+    life.ready(gen, () => ask<ScanVerdict>({ type: "alive", tabId, windowId, documentId }));
+    // Checked before it is shown: the tab must still be in front, on the scanned document.
+    const v = await life.verify(gen);
+    if (v !== "ok") return dropScan(dropLine(v));
+    // Another check may have dropped this watch while the ok was on its way (verify V2): shown only if still watched.
+    if (gen !== scanGen) return;
+    if (!life.live(gen)) return dropScan(dropLine(lastDrop?.gen === gen ? lastDrop.why : "stale"));
+    picked.clear();
+    refusedSvg.clear();
+    pageNote = null;
+    blockedBy = [];
+    shown = PAGE_SIZE;
+    scan = { ...r, documentId, tabId, windowId, scanId, gen };
+    thumbQueue.reset();
     thumbs.clear();
     void loadThumbs(scan);
-    if (!r.items.length) pageNote = { text: "No images of at least 100 px found on this page.", bad: false };
-  }) }, scan ? "Scan again" : "Scan this page"));
+    if (!r.items.length) pageNote = { text: `No images or videos of at least ${HOVER_MIN} px found on this page. A lazy page may show more after Scan more.`, bad: false };
+  }) }, scan || pageNote?.text === SCAN_STALE || pageNote?.text === SCAN_NO_ACCESS ? "Scan again" : "Scan this page"));
+  if (scan) sec.append(scanMoreRow());
   if (scan) {
     const grid = el("div", { className: "grid" });
-    for (const c of scan.items) {
+    for (const c of scan.items.slice(0, shown)) {
+      // A streamed or protected video: shown, with the reason, but it cannot be picked.
+      const why = c.blocked ?? (refusedSvg.has(rowKey(c)) ? SVG_REFUSED : undefined);
+      if (why) {
+        grid.append(el("button", { className: "cell blocked", disabled: true, title: why, dataset: { url: c.url, blocked: "1" } }, el("span", {}, why)));
+        continue;
+      }
       // A local or private address is never loaded here and cannot be picked (media.ts policy; review 1z B1).
-      if (!mediaUrlAllowed(c.url)) {
-        grid.append(el("button", { className: "cell blocked", disabled: true, title: "Local or private address: not saved", dataset: { url: c.url, blocked: "1" } }, el("span", {}, "Blocked")));
+      if (!c.svg && !mediaUrlAllowed(c.url)) {
+        grid.append(el("button", { className: "cell blocked", disabled: true, title: "Local or private address: not stashed", dataset: { url: c.url, blocked: "1" } }, el("span", {}, "Blocked")));
         continue;
       }
       // The panel never loads c.url itself (an <img> would follow a redirect to loopback): only the worker's data: URL.
-      const cell = el("button", { className: "cell", ariaPressed: String(picked.has(c.url)), title: c.alt || c.url, dataset: { url: c.url }, onclick: () => {
-        if (picked.has(c.url)) picked.delete(c.url);
-        else picked.add(c.url);
+      const key = rowKey(c);
+      const cell = el("button", { className: "cell", ariaPressed: String(picked.has(key)), title: c.alt || c.url, dataset: { url: c.url, key }, onclick: () => {
+        if (picked.has(key)) picked.delete(key);
+        else picked.add(key);
         render();
-      } }, thumbView(c));
+      } }, ...cellView(c));
       grid.append(cell);
     }
     sec.append(grid);
+    const left = scan.items.length - shown;
+    if (left > 0) sec.append(el("button", { id: "show-more", style: "margin-top:8px", onclick: () => {
+      shown += PAGE_SIZE;
+      render();
+      void loadThumbs(scan!);
+    } }, `Show ${Math.min(left, PAGE_SIZE)} more of ${scan.items.length}`));
     const board = boards.find((b) => b.id === boardId);
     const n = picked.size;
-    sec.append(el("div", { className: "row", style: "margin-top:8px" }, el("button", { className: "primary", id: "save", disabled: busy || n === 0, onclick: () => run(async () => {
-      const items: Candidate[] = scan!.items.filter((c) => picked.has(c.url));
-      const out = await ask<{ url: string; item?: SavedItem; error?: string }[]>({ type: "save", tabId: scan!.tabId, items, pageUrl: scan!.pageUrl, pageTitle: scan!.pageTitle, boardId: boardId ?? undefined });
-      const bad = out.filter((o) => o.error);
+    sec.append(el("div", { className: "row", style: "margin-top:8px" }, el("button", { className: "primary stash", id: "save", disabled: busy || n === 0, onclick: () => run(async () => {
+      const items: Candidate[] = scan!.items.filter((c) => picked.has(rowKey(c)));
       picked.clear();
-      const saved = `Saved ${out.length - bad.length} to ${board?.title ?? "your library"}.`;
-      pageNote = bad.length ? { text: `${saved} ${bad.map((b) => b.error).join("; ")}`, bad: true } : { text: saved, bad: false };
-      recent = await ask<SavedItem[]>({ type: "recent" });
-      void loadRecentThumbs(recent);
-      boards = await ask<BoardRef[]>({ type: "boards" });
-    }) }, n ? `Save ${n} to ${board?.title ?? "library"}` : "Pick images to save")));
+      await stashItems(items);
+    }) }, n ? `Stash ${n} to ${board?.title ?? "library"}` : "Pick items to stash")));
+    for (const b of blockedBy) sec.append(accessRow(b));
   }
   // Always present once a scan exists (one line high), so a result appearing never moves the panel.
   if (scan || pageNote) sec.append(el("p", { className: pageNote?.bad ? "note error" : "note muted", role: "status", id: "page-note" }, pageNote?.text ?? ""));
   return sec;
 }
 
+/** Send the chosen items; items Chrome would not let the Saver read are kept for one Allow-and-retry per site. */
+type StashOut = (StashResult & { item?: SavedItem })[];
+async function stashItems(items: Candidate[]) {
+  // The board is the one shown at the click.
+  const chosen = boardId;
+  const board = boards.find((b) => b.id === chosen);
+  // Live-test fix 2: never a stash from a scan of a page that is gone or not in front (checked again at send time).
+  const s = scan;
+  if (!s) return;
+  // A dropped check has already shown its line (markStale).
+  if ((await life.verify(s.gen)) !== "ok" || scan !== s) return;
+  let out: StashOut;
+  try {
+    out = await ask<StashOut>({ type: "save", tabId: s.tabId, windowId: s.windowId, documentId: s.documentId, items, pageUrl: s.pageUrl, pageTitle: s.pageTitle, boardId: chosen ?? undefined });
+  } catch (e) {
+    // The worker refused: the scanned document is gone, not in front, or the Saver lost access to it.
+    if (e instanceof Error && (e.message === SCAN_STALE || e.message === SCAN_NO_ACCESS)) return void (scan === s && dropScan(e.message));
+    throw e;
+  }
+  const bad = out.filter((o) => o.error);
+  const done = `Stashed ${out.length - bad.length} to ${board?.title ?? "your library"}.`;
+  // The scan went stale while the worker ran the batch (review WARN 4): its line stays; the outcome is said apart.
+  // The library is refreshed either way (verify V3).
+  if (scan !== s) message = done;
+  else {
+    blockedBy = blockedRows(items, out);
+    pageNote = bad.length ? { text: `${done} ${bad.map((b) => b.error).join("; ")}`, bad: true } : { text: done, bad: false };
+  }
+  recent = await ask<SavedItem[]>({ type: "recent" });
+  void loadRecentThumbs(recent);
+  boards = await ask<BoardRef[]>({ type: "boards" });
+}
+
+/** Live-test fix 2: the scan of watch `gen` changed or is not in front. Only that scan is dropped (review WARN 1). */
+function markStale(gen: number, why: ScanDrop) {
+  lastDrop = { gen, why }; // a scan not shown yet shows this line when its answer comes (verify V2)
+  if (scan?.gen === gen) dropScan(dropLine(why));
+}
+/**
+ * Drop the shown scan (if any) and show `line`. Only that scan's thumbnails are cancelled: scan numbers after it
+ * belong to a newer scan, maybe still in flight, and are left alone (review WARN 1).
+ */
+function dropScan(line: string | null) {
+  life.end();
+  if (scan) void ask({ type: "cancelThumbs", panel: PANEL_ID, scanId: scan.scanId + 1 }).catch(() => undefined);
+  scan = null;
+  picked.clear();
+  refusedSvg.clear();
+  blockedBy = [];
+  shown = PAGE_SIZE;
+  thumbQueue.reset();
+  thumbs.clear();
+  if (more) more.stop = true;
+  pageNote = line ? { text: line, bad: false } : null;
+  render();
+}
+
+/**
+ * Gap 3: ask Chrome for this one site in the click itself (a permission prompt needs the user gesture, so nothing is
+ * awaited before it). The grant is a standing one (last batch B1), but turning hover off removes https://*\/*, and
+ * Chrome's remove also takes every site grant that pattern covers (live-fix review P1), so the note promises no more
+ * than that. A denial leaves the rows blocked.
+ */
+function accessRow(b: { origin: string; items: Candidate[] }): Node {
+  const name = host(b.origin);
+  const standing = "Allowed until you turn hover off or remove it in Chrome settings.";
+  return el(
+    "div",
+    {},
+    el("div", { className: "row", style: "margin-top:8px" }, el("button", { className: "access", disabled: busy, title: standing, dataset: { origin: b.origin }, onclick: () => {
+      const asked = chrome.permissions.request({ origins: [b.origin] });
+      void run(async () => {
+        if (!(await asked)) throw new Error(`Chrome did not allow reading ${name}. Nothing was stashed from it.`);
+        await stashItems(b.items);
+      });
+    } }, `Always allow Saver to read ${name}`)),
+    el("p", { className: "muted note" }, standing),
+  );
+}
+
+/**
+ * "Scan more" (capture 2): scroll the page one screen at a time so a lazy page loads its images, collect what
+ * appears, then scroll back. Only from this click. Stop stays clickable while it runs.
+ */
+function scanMoreRow(): Node {
+  if (more) {
+    const run0 = more;
+    return el("div", { className: "row", style: "margin-top:8px" }, el("span", { className: "muted" }, run0.stop ? "Stopping…" : `Scanning more… ${scan?.items.length ?? 0} found`), el("button", { id: "scan-stop", disabled: run0.stop, onclick: () => {
+      run0.stop = true;
+      render();
+    } }, "Stop"));
+  }
+  return el("div", { className: "row", style: "margin-top:8px" }, el("button", { id: "scan-more", disabled: busy || (scan?.items.length ?? 0) >= CAP, onclick: () => run(async () => {
+    const s = scan!;
+    const at = { tabId: s.tabId, documentId: s.documentId };
+    const ctl = { stop: false };
+    more = ctl;
+    render();
+    try {
+      const end = await scanMore({
+        begin: () => ask<number>({ type: "scrollStep", ...at, step: "begin", y: 0 }),
+        step: () => ask<number>({ type: "scrollStep", ...at, step: "step", y: 0 }),
+        wait: () => sleep(700),
+        collect: async (isLive) => {
+          const r = await ask<ScanResult | { needsClick: true }>({ type: "scan", tabId: s.tabId, cap: CAP });
+          if ("needsClick" in r || r.documentId !== s.documentId) throw new Error("The page changed or closed");
+          if (scan !== s) throw new Error("A new scan replaced this one");
+          if (!isLive()) return 0; // the step ran out of time: a late answer is not merged
+          const have = new Set(s.items.map(rowKey));
+          const fresh = r.items.filter((c) => !have.has(rowKey(c))).slice(0, Math.max(0, CAP - s.items.length));
+          s.items.push(...fresh);
+          render();
+          void loadThumbs(s);
+          if (s.items.length >= CAP) ctl.stop = true;
+          return fresh.length;
+        },
+        restore: (y) => ask<number>({ type: "scrollStep", ...at, step: "restore", y }),
+        stopped: () => ctl.stop,
+      });
+      if (scan === s) pageNote = { text: scanMoreNote(end, s.items.length, CAP), bad: end.reason === "failed" || !end.back };
+    } finally {
+      more = null;
+    }
+  }) }, "Scan more"));
+}
+
 function thumbView(c: Candidate): Node {
-  const thumb = thumbs.get(c.url);
-  return thumb ? el("img", { src: thumb, alt: c.alt, onload: noUpscale }) : el("span", { className: "muted" }, thumb === "" ? "No preview" : "…");
+  const thumb = thumbs.get(rowKey(c));
+  return thumb ? el("img", { src: thumb, alt: c.alt, onload: noUpscale }) : el("span", { className: "muted" }, thumb === "" ? (c.kind === "video" ? "No poster" : "No preview") : "…");
+}
+/** A cell's content: the thumbnail, and for a video a small "Video" mark with its length when the page knows it. */
+function cellView(c: Candidate): Node[] {
+  if (c.kind !== "video") return [thumbView(c)];
+  const d = c.duration;
+  const t = Math.round(d ?? 0);
+  const length = d ? ` ${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}` : "";
+  return [thumbView(c), el("span", { className: "mark" }, "Video", length)];
 }
 /** An image smaller than its cell is shown at its own size, never blown up into a blurry tile. */
 function noUpscale(e: Event) {
@@ -268,24 +465,48 @@ function noUpscale(e: Event) {
   if (img.naturalWidth < img.clientWidth || img.naturalHeight < img.clientHeight) img.classList.add("small");
 }
 /** Put one arrived thumbnail into its cell, without rebuilding the panel (inputs keep their text and focus). */
+/** A refused inline SVG (review B1, B2): its cell becomes a disabled row with the reason; a pick of it is dropped. */
+function refuseSvg(c: Candidate) {
+  const key = rowKey(c);
+  refusedSvg.add(key);
+  if (picked.delete(key)) return render();
+  const cell = [...app.querySelectorAll<HTMLElement>(".grid .cell")].find((n) => n.dataset.key === key && !n.dataset.blocked);
+  cell?.replaceWith(el("button", { className: "cell blocked", disabled: true, title: SVG_REFUSED, dataset: { url: c.url, blocked: "1" } }, el("span", {}, SVG_REFUSED)));
+}
 function showThumb(c: Candidate) {
-  const cell = [...app.querySelectorAll<HTMLElement>(".grid .cell")].find((n) => n.dataset.url === c.url && !n.dataset.blocked);
-  cell?.replaceChildren(thumbView(c));
+  const cell = [...app.querySelectorAll<HTMLElement>(".grid .cell")].find((n) => n.dataset.key === rowKey(c) && !n.dataset.blocked);
+  cell?.replaceChildren(...cellView(c));
 }
 
 /**
  * Fetch thumbnails through the service worker, a few at a time. A newer scan stops this one: no new downloads, and a
  * result that arrives late never enters the cache (the worker also aborts the old scan's downloads).
  */
-async function loadThumbs(s: ScanResult & { tabId: number; scanId: number }) {
-  await fillCache({
-    items: s.items.filter((c) => mediaUrlAllowed(c.url)),
-    key: (c) => c.url,
-    cache: thumbs,
-    isCurrent: () => scan === s,
-    get: (c) => ask<string>({ type: "thumb", tabId: s.tabId, url: c.url, panel: PANEL_ID, scanId: s.scanId }),
-    show: (c) => showThumb(c),
-  });
+type ScanRef = ScanResult & { tabId: number; scanId: number };
+/** One thumbnail queue for this panel (review W5): at most 3 downloads, none twice; a new scan resets it. */
+const thumbQueue = new ThumbQueue<{ c: Candidate; s: ScanRef }>({
+  key: (t) => rowKey(t.c),
+  cache: thumbs,
+  get: ({ c, s }) =>
+    scan !== s
+      ? Promise.resolve("")
+      : c.svg
+      ? ask<string>({ type: "thumb", tabId: s.tabId, documentId: s.documentId, url: c.url, svg: c.svg, panel: PANEL_ID, scanId: s.scanId }).catch((e: unknown) => {
+          // A refused SVG (not a failed one): the row shows no preview and cannot be picked.
+          if (scan === s && e instanceof Error && e.message === SVG_REFUSED) refuseSvg(c);
+          throw e;
+        })
+      : c.kind === "video"
+      ? ask<string>({ type: "thumb", tabId: s.tabId, url: c.poster, panel: PANEL_ID, scanId: s.scanId })
+      : ask<string>({ type: "thumb", tabId: s.tabId, url: c.url, panel: PANEL_ID, scanId: s.scanId }),
+  show: ({ c, s }) => void (scan === s && showThumb(c)),
+});
+function loadThumbs(s: ScanRef) {
+  // A video's thumbnail is its poster (an image, through the worker like any other); a video with none keeps a plain tile.
+  const hasPoster = (c: Candidate) => !!c.poster && mediaUrlAllowed(c.poster);
+  const rows = s.items.slice(0, shown);
+  for (const c of rows) if (c.kind === "video" && !c.blocked && !hasPoster(c)) thumbs.set(rowKey(c), "");
+  thumbQueue.add(rows.filter((c) => !c.blocked && (c.svg || mediaUrlAllowed(c.url)) && (c.kind !== "video" || hasPoster(c))).map((c) => ({ c, s })));
 }
 
 /** Fetch recent-save covers through the service worker; covers of saves no longer listed are evicted. */
@@ -341,8 +562,8 @@ function hoverView(): Node {
     "section",
     {},
     el("h2", {}, "Hover button"),
-    el("div", { className: "row", style: "justify-content:space-between" }, el("span", {}, "Show Save on images on secure (HTTPS) pages"), toggle),
-    el("p", { className: "muted note" }, on ? "On for https pages. Hover an image of at least 160 px and click Save." : "Off. No script runs on the pages you visit."),
+    el("div", { className: "row", style: "justify-content:space-between" }, el("span", {}, "Show Stash on images and videos on https pages"), toggle),
+    el("p", { className: "muted note" }, on ? `On. Hover an image or video of at least ${HOVER_MIN} px and click Stash.` : "Off. No script runs on the pages you visit."),
   );
 }
 
@@ -359,8 +580,8 @@ function recentView(server: string): Node {
       ),
     );
   }
-  if (!recent.length) list.append(el("li", { className: "muted" }, "Nothing saved from this browser yet."));
-  return el("section", {}, el("h2", {}, "Recent saves"), list);
+  if (!recent.length) list.append(el("li", { className: "muted" }, "Nothing stashed from this browser yet."));
+  return el("section", {}, el("h2", {}, "Recent stashes"), list);
 }
 
 function render() {
@@ -370,6 +591,7 @@ function render() {
     else error = `Unpaired here, but Stash House did not answer: the token stays valid until you revoke it on ${status?.server ?? "your server"}/connect-extension.`;
     boards = [];
     recent = [];
+    life.end();
     scan = null;
     boardId = null;
     pageNote = null;

@@ -1,3 +1,5 @@
+/* Familjen Grotesk 700 (SIL OFL 1.1, fonts/OFL-FamiljenGrotesk.txt): the primary Stash action label only (capture 2). */
+@font-face { font-family: "Familjen Grotesk"; src: url("familjen-grotesk-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: block; }
 /* Saver panel: the dock's dark slab look (DOCK-SPEC section 2), plain CSS. */
 :root { color-scheme: dark; --bg: #0e0e0e; --slab: #151515; --line: #2f2f2f; --muted: #a3a3a3; --text: #fdfdfd; --brand: #3e46ff; --bad: #f43f5e; }
 * { box-sizing: border-box; }
@@ -10,6 +12,7 @@ input[type=text], input[type=search], input[type=url] { width: 100%; height: 36p
 button { height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
 button.primary { background: var(--text); color: #0a0a0a; border-color: var(--text); font-weight: 600; }
 button:disabled { color: var(--muted); cursor: default; }
+button.primary.stash { font-family: "Familjen Grotesk", system-ui, -apple-system, sans-serif; font-weight: 700; letter-spacing: -0.01em; font-size: 14px; }
 button.primary:disabled { background: transparent; border-color: var(--line); color: var(--muted); font-weight: 500; }
 button:focus-visible, input:focus-visible { outline: 2px solid rgba(255,255,255,.6); outline-offset: 1px; }
 .row { display: flex; gap: 8px; align-items: center; }
@@ -35,6 +38,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid rgba(255,255,255,
 .note { margin: 8px 0 0; min-height: 1.4em; font-size: 12px; }
 .recent a { color: var(--text); }
 .cell.blocked { font-size: 11px; opacity: .6; cursor: not-allowed; }
+.cell .mark { position: absolute; left: 4px; bottom: 4px; padding: 1px 6px; border-radius: 999px; background: var(--bg); color: var(--text); font-size: 11px; line-height: 16px; }
+.cell.blocked span { padding: 6px; }
 .capture { margin-bottom: 8px; }
 .capture button { flex: 1; }
 .switch { width: 44px; height: 26px; padding: 0; position: relative; flex: none; }

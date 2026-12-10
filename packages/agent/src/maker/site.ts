@@ -19,7 +19,7 @@
  * frame's make (selectedSite), the 1 MiB body cap, then one POST to the batch route with the caller's expectRev.
  */
 import { agentEditRefusal, createFrame, findFreeCentre, frameChildIds, getFrame, isSitePageView, removeOwnNodes, setFrameMake, sitePageViewRefusal, type OpOrigin } from "@stash/doc";
-import { framePreset, MakeIdSchema, MakeResponseSchema, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteReadSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteRead, type SiteReadFragment, type SiteState } from "@stash/schema";
+import { framePreset, MakeIdSchema, MakeResponseSchema, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import type { z } from "zod";
 import { ToolError } from "../errors";
 import { bandOf } from "../placement";
@@ -32,8 +32,20 @@ const PRESET = "site-desktop";
 
 const originOf = (ctx: ToolContext): OpOrigin => `agent:${ctx.config.agentName}`;
 
-/** The web API answered with a non-2xx status: a clear refusal. A transport or parse fault is a plain ToolError. */
-class SiteRefusal extends ToolError {}
+/**
+ * The web API answered with a non-2xx status: a clear refusal. A transport or parse fault is a plain ToolError. The
+ * route's refusal code and op index ride on the error and, since the agent sees only the message, at its end too
+ * (review W6): "… [code class_conflict, operation 0]".
+ */
+class SiteRefusal extends ToolError {
+  constructor(
+    message: string,
+    readonly code: string | null = null,
+    readonly opIndex: number | null = null,
+  ) {
+    super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message);
+  }
+}
 /** The frame got another make while this call built. */
 class LinkTaken extends Error {
   constructor(readonly makeId: string) {
@@ -57,7 +69,9 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
     // Up to 2000 characters: a refused build names every removed attribute and its fix (dock intent decision 5).
     const msg = typeof o.error === "string" && o.error ? o.error.slice(0, 2000) : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
-    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg);
+    const code = typeof o.code === "string" ? o.code : null;
+    const opIndex = typeof o.opIndex === "number" ? o.opIndex : null;
+    throw new SiteRefusal(typeof o.rev === "number" ? `${msg} (current rev ${o.rev})` : msg, code, opIndex);
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new ToolError("the Stash House web API sent an answer the site tools cannot read");
@@ -271,19 +285,26 @@ export const handlers: Pick<ToolHandlers, Names> = {
 
   async read_site(ctx, input) {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
+    if (input.stashId !== undefined && input.page === undefined) throw new ToolError("a stashId filter needs its page: pass page as well");
+    if (input.section !== undefined && input.stashId !== undefined) throw new ToolError("narrow a read with section or stashId, not both");
     const site = await selectedSite(ctx, input.frameId);
     if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"));
-    const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}) });
-    let read: SiteRead;
+    const q = new URLSearchParams({
+      view: "read",
+      ...(input.page ? { page: input.page } : {}),
+      ...(input.section ? { section: input.section } : {}),
+      ...(input.stashId ? { stashId: input.stashId } : {}),
+    });
+    let read: SiteReadThemed;
     try {
-      read = await api(ctx, `/makes/${site.makeId}/site?${q}`, SiteReadSchema);
+      read = await api(ctx, `/makes/${site.makeId}/site?${q}`, SiteReadThemedSchema);
     } catch (e) {
       // Our own bound make's refusal (unknown filter, not built, needs rebuild); never another make's data.
       if (e instanceof SiteRefusal && boundSiteMake(ctx, input.frameId) === site.makeId) throw new ToolError(`read_site: ${e.message}`);
       throw new ToolError(`the site of frame ${input.frameId} could not be read. Nothing was read.`);
     }
     if (read.makeId !== site.makeId || boundSiteMake(ctx, input.frameId) !== site.makeId) throw new ToolError(`the site of frame ${input.frameId} changed while it was read. Nothing was read.`);
-    return cappedRead(read);
+    return cappedRead(read, input.stashId !== undefined);
   },
 
   async change_site(ctx, input) {
@@ -304,18 +325,22 @@ const notOwner = (frameId: string, nothing: string) =>
   `frame ${frameId} is not the unlocked own frame of a built site you made or the user selected (a page view does not count). ${nothing}.`;
 
 /**
- * The read as tool text within SITE_READ_MAX_BYTES (UTF-8, prefix included): page summaries, then each fragment and
- * its elements, in order, as whole records. A cut fragment is marked incomplete; the note says to narrow the read.
+ * The read as tool text within SITE_READ_MAX_BYTES (UTF-8, prefix included): the theme record always (it is at most
+ * SITE_READ_THEME_MAX_BYTES), then page summaries, then each fragment and its elements, in order, as whole records. A
+ * stashId read (`exact`) puts its one fragment and element ahead of the page summaries, so the record survives the cap.
+ * A cut fragment is marked incomplete; the note says to narrow the read.
  */
-export function cappedRead(read: SiteRead): string {
+export function cappedRead(read: SiteReadThemed, exact = false): string {
   type Rec = { kind: "page"; i: number } | { kind: "frag"; f: number } | { kind: "el"; f: number; e: number };
-  const recs: Rec[] = [...read.pages.map((_, i) => ({ kind: "page" as const, i }))];
+  const pageRecs: Rec[] = read.pages.map((_, i) => ({ kind: "page" as const, i }));
+  const fragRecs: Rec[] = [];
   read.fragments.forEach((frag, f) => {
-    recs.push({ kind: "frag", f });
-    frag.elements.forEach((_, e) => recs.push({ kind: "el", f, e }));
+    fragRecs.push({ kind: "frag", f });
+    frag.elements.forEach((_, e) => fragRecs.push({ kind: "el", f, e }));
   });
+  const recs = exact ? [...fragRecs, ...pageRecs] : [...pageRecs, ...fragRecs];
   const shown = (k: number): string => {
-    const pages: SiteRead["pages"] = [];
+    const pages: SiteReadThemed["pages"] = [];
     const fragments: SiteReadFragment[] = [];
     let lastF = -1;
     for (const r of recs.slice(0, k)) {
@@ -338,10 +363,11 @@ export function cappedRead(read: SiteRead): string {
       title: read.title,
       truncated,
       ...(truncated
-        ? { note: `Cut at the ${SITE_READ_MAX_BYTES}-byte read limit: ${shownEls} of ${allEls} elements and ${fragments.length} of ${allFrags} fragments shown. Before acting, read again narrowed to one page (and one section, @header or @footer); never guess an address you did not read.` }
+        ? { note: `Cut at the ${SITE_READ_MAX_BYTES}-byte read limit: ${shownEls} of ${allEls} elements and ${fragments.length} of ${allFrags} fragments shown. Before acting, read again narrowed to one page (and one section, @header or @footer, or one stashId); never guess an address you did not read.` }
         : {}),
       pages,
       fragments,
+      theme: read.theme,
     });
   };
   const fits = (k: number) => Buffer.byteLength(shown(k)) <= SITE_READ_MAX_BYTES;
@@ -467,9 +493,9 @@ export const descriptions: Record<Names, string> = {
   build_site:
     "Build a site from Tailwind-classed HTML sections (sanitized: no scripts, no inline handlers; media as stash:<itemId>#<part>). Pages: one page unless the person asks for more or names pages; at most six. The home page is \"index\"; other paths are short lower-case words (\"programs\", \"contact\"). Every section has a site-unique key (from the user's site plan when there is one); build_site returns them as pages[].sections[].key and rebuild_site_section uses them. With more than one page, give a shared header (built on every page) whose <nav> links to every page by path, e.g. href=\"programs\" (the current page is marked for you), and a shared footer; pass them as header and footer, each {html}, and never repeat them inside page sections. In-page links go only to anchor ids that exist: put id=\"anchor-<word>\" on stable section containers and link href=\"#anchor-<word>\" or href=\"programs#anchor-<word>\"; any other id is removed. Uses frameId (a site frame you made or the user selected). A start card request (context.siteStart) builds into that frame only: leave frameId out; it is refused, never moved, when the frame changed. Without frameId and without siteStart it creates a site frame. Returns makeId and rev; the user sees it in desktop, tablet and phone frames. Scroll site: mark sections with data-sc-* attributes (any data-sc-* makes a scroll site) and the builder adds a pinned scroll runtime (you never write a script). Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 on a section with one child <div data-sc-stage class=\"sc-stage\">; a scrubbed video is <img class=\"sc-stage__poster\" src=stash:..> + <video data-sc-scrub src=stash:..> in the stage. Inside an act: data-sc-cue=\"from [to [rampIn [rampOut]]]\" (1-4 numbers 0..1; a later from reveals later, e.g. \"0.3 0.8\") + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at=\"from to\" (0..1, e.g. \"0.3 0.7\" for a delayed reveal), data-sc-parallax=-2..2, data-sc-pan=0..10, data-sc-dwell=0..1, data-sc-drift=#rrggbb. Count-up number: data-sc-count=\"from to\" (two numbers, commas allowed, e.g. \"0 3,500\"); outside an act it counts once on entry over data-sc-count-ms=0..10000, inside an act across data-sc-count-at=\"from to\" (0..1). Reveal on entry, anywhere: data-sc-in (no value). Staggered list: data-sc-in data-sc-stagger=0..2000 (ms, no unit) on the same parent element, e.g. <ul data-sc-in data-sc-stagger=\"60\">; its children need nothing. Ticker or marquee movement is not supported (no looping animation); data-sc-act=pan + data-sc-pan moves a row with the scroll instead. No URL attributes. Pass mode \"scroll\" when the user's site plan asks for a scroll site. A removed attribute comes back in warnings with its allowed values: fix it and retry once (build_site with the same frameId, or rebuild_site_section) before you tell Devin an effect is missing.",
   read_site:
-    "Read the built site of a site frame (frameId: its own frame, one you made or the user selected; not a page view). Returns rev, pages with their ordered section keys and names, and per page each fragment in document order (the page's copy of the shared header, its sections, the footer copy) with the elements an operation may address: page, stashId, tag, text (plain text of a text-only element, which a text op can replace; null otherwise), href (links), alt (images) and removable:false on an authored root that remove_element refuses (it is listed for its text or attribute only). A listed element can still be refused in context, for example when its removal would empty its section: the error says why. The shared header and footer carry page-specific ids on every page: address them with that page's path. Filter with page (exact path) and section (a key on that page, or @header / @footer). The result is capped at 20,000 bytes: when truncated is true, read again narrowed to a page or section before acting, and never guess an address you did not read. Read before a structural or copy change; it changes nothing and spends no edit unit.",
+    "Read the built site of a site frame (frameId: its own frame, one you made or the user selected; not a page view). Returns rev, pages with their ordered section keys and names, and per page each fragment in document order (the page's copy of the shared header, its sections, the footer copy) with the elements an operation may address: page, stashId, tag, text (plain text of a text-only element, which a text op can replace; null otherwise), href (links), alt (images) and removable:false on an authored root that remove_element refuses (it is listed for its text, classes or attribute only). A listed element can still be refused in context, for example when its removal would empty its section: the error says why. The shared header and footer carry page-specific ids on every page: address them with that page's path. Filters: page (exact path); with page, either section (a key on that page, or @header / @footer) or stashId (one element of that page); never section and stashId together, and never section or stashId without page (refused: pass page as well). Detail read (section or stashId): every element also has classes (its kept class tokens; classesClipped:true and clipped:true when the list was cut at 1,024 characters, the same in every detail read: a re-read shows no more, so report that limit and never claim a style change you could not see in full) and every image has media (its stash:<itemId>#<part> reference, null when it has none, e.g. a placeholder). A stashId read returns just that element's record with its fragment, even in a long section (pages[].sectionsOmitted counts section summaries left out to keep it, clipped:true marks long text, href or alt cut); an unknown, wrapper or ambiguous id is refused as change_site would refuse it. Page and whole-site reads have no classes. Every read carries theme: palette (the site's palette colours; class names bg-p1, text-p2 … use them), fonts ({itemId, role: display|body|extra} in the order of the fonts op), colors (up to 24 {rgb,count} literal colours used in classes, most used first, shared header and footer counted once; unverified:true marks known-unsafe colours (best effort): never map them) and named (up to 12 named Tailwind colour tokens such as text-white with count and up to 6 places {page, section key, @header, @footer or null}); theme.truncated:true when some were left out. The result is capped at 20,000 bytes: when truncated is true, read again narrowed to a page, section or stashId before acting, and never guess an address you did not read. Read before a structural, copy or style change; it changes nothing and spends no edit unit.",
   change_site:
-    "Change the built site of a site frame in one call: frameId (its own frame, as for read_site), expectRev (the rev you read) and ops, an ordered list of 1..50 of: {op:\"text\",page,stashId,text}, {op:\"attr\",page,stashId,name:\"href\"|\"alt\",value}, {op:\"section\",key,html,name?} (replace a section), {op:\"insert\",page,html,name?,label?,position}, {op:\"remove_section\",key}, {op:\"move\",key,position} (same page) and {op:\"remove_element\",page,stashId}. position is one of {after:key}, {before:key}, {at:\"start\"|\"end\"}, {afterLabel}, {beforeLabel} (an earlier insert's label on the same page). Addresses refer to the rev you read; same HTML rules as build_site. All ops make exactly one new version, or none: a refused op refuses the whole call and its error names the operation index (operation 2 is the third op). Refused when expectRev is not current (the error names the current rev): read again before retrying. Spends one edit unit per call.",
+    "Change the built site of a site frame in one call: frameId (its own frame, as for read_site), expectRev (the rev you read) and ops, an ordered list of 1..50 of: {op:\"text\",page,stashId,text}, {op:\"attr\",page,stashId,name:\"href\"|\"alt\",value}, {op:\"section\",key,html,name?} (replace a section), {op:\"insert\",page,html,name?,label?,position}, {op:\"remove_section\",key}, {op:\"move\",key,position} (same page), {op:\"remove_element\",page,stashId}, and the style ops: {op:\"class\",page,stashId,add?,remove?} (up to 16 Tailwind tokens each, at least one; the change to one element's classes, e.g. a size, colour, weight or spacing, instead of a section rewrite), {op:\"palette\",colors?,recolor?} (colors: 1..12 #rrggbb as the new palette p1..p12; recolor: 1..24 {from,to} #rrggbb pairs that replace a literal colour everywhere it is used in classes, header and footer included; at least one of them), {op:\"fonts\",itemIds} (1..3 font-family library item ids, in role order display, body, extra; the site's whole font list) and {op:\"media\",page,stashId,src} (swaps the source of one existing <img>, src a stash:<itemId>#<part> library or user-store reference, never a URL; to add an image or change the layout around it, replace its section with a section op; a media op on anything but an image, or on a scroll stage poster, is refused with bad_value). position is one of {after:key}, {before:key}, {at:\"start\"|\"end\"}, {afterLabel}, {beforeLabel} (an earlier insert's label on the same page). Addresses refer to the rev you read; same HTML rules as build_site. Use a style op instead of a rebuild or section rewrite when only classes, colours, fonts or one image change: it keeps every other byte. All ops make exactly one new version, or none: a refused op refuses the whole call. Errors with a code end with [code <code>, operation <n>] (operation 2 is the third op); a whole-call refusal has no operation. Refusals and what to do: stale expectRev (the error names the current rev): read again before retrying. needs_rebuild: the site's files no longer match its stored description: tell the user a rebuild from that description is needed (it drops hand edits); never rebuild for a targeted change. no_effect: the op changes nothing (a token already present or absent, an unchanged class list, a class that makes no CSS on this site, the same image reference, an unchanged font list, an unchanged palette list with no effective recolor, a recolor colour not used by any class, or a palette or font list that drops a pN or font slot a class still uses: remove or replace that class in the same batch); fix the op from a fresh read, do not resend it. class_conflict: a token sets the same property at the same variant as one already there (text-6xl beside text-5xl; p-4 with px-6, or text-5xl with md:text-7xl, is fine): remove the competing class in the same op; a recolor that would leave two equal classes on one element (e.g. text-[#111111] and text-[#222222] both mapped to one colour) is refused too: fix that element with a class op in the same call. bad_value: class: a token the sanitizer would not keep; media or fonts: use a valid image or font-family item this run may use, not a section rewrite; recolor: the colour sits where it cannot be rewritten (unverified or not): leave it out; tell the user it stays and a full change is incomplete; too many class changes: tell the user. Never rebuild or silently change part. collision: a second palette or fonts op in one call, or a second class or media op on one element (repeated text/attr ops: last wins): merge them into one. A media or fonts item that is not in the library or the user's store, or that this run may not use, is refused: take ids only from search_library or get_selection. An op on an element a later remove_element deletes is still checked and can refuse. Spends one edit unit per call, refused or not; read_site is free.",
   edit_site: "Edit text, links or alt text of a built site by data-stash-id. One new version per call; refused when rev is not current (the error names the current rev).",
   rebuild_site_section:
     "Replace one section of a built site by its key, on any page (the keys come from build_site's pages[].sections[].key, or from get_selection's site.pages for a selected site frame). Same HTML rules as build_site. Every other section, the shared header and footer, and every other page stay exactly as they are, text edits included. One new version per call; refused when rev is not current, or when an older site uses the key for two sections (then rebuild the whole site).",

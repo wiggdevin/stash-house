@@ -3,7 +3,7 @@ import { fixtureScope } from "../../fixture-store";
 /** Site maker routes (Maker-D): build, edit, restore, export, state, and the CSP preview route. */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { tempStore } from "../../agent/server/helpers";
 
 const dir = tempStore("site-routes");
@@ -178,6 +178,22 @@ describe("site preview route", () => {
     const bare = await get("1");
     expect(bare.status).toBe(308);
     expect(bare.headers.get("location")).toBe(`/makes/site/${makeId}/1/index.html`);
+  });
+
+  it("serves an opaque remote iframe and its styles with the existing CSP and containment", async () => {
+    const host = "team-host.example:5692";
+    vi.stubEnv("STASH_OPEN_REMOTE_ORIGIN","https://" + host);
+    vi.stubEnv("STASH_OPEN_REMOTE_SYNC_HOST","team-host.example:5693");
+    try {
+      const opaque = {host,origin:"null","sec-fetch-site":"cross-site"};
+      const r = await get("1",["index.html"],opaque);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-security-policy")).toBe(SITE_PREVIEW_CSP);
+      expect(await r.text()).toContain("Field Notes");
+      expect((await get("1",["styles.css"],opaque)).status).toBe(200);
+      expect((await get("1",["nope.html"],opaque)).status).toBe(404);
+      expect((await get("1",["index.html"],{...opaque,host:"foreign.example"})).status).toBe(403);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("answers HEAD with the same headers and no body", async () => {

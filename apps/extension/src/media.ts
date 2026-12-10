@@ -93,6 +93,8 @@ export interface MediaFetchOptions {
   timeoutMs?: number;
   /** Cancels the download (a newer scan replaced the one that asked). A cancel is final: no fallback retries it. */
   signal?: AbortSignal;
+  /** What is fetched, for the messages ("Video is larger than …"). Default image. */
+  kind?: MediaKind;
 }
 
 /** Thrown by readCapped when a body is (or declares itself) larger than its cap. */
@@ -129,6 +131,15 @@ export async function readCapped(res: Response, max: number, ctl?: AbortControll
   return new Blob(chunks as BlobPart[], { type: res.headers.get("content-type") ?? "" });
 }
 export const MEDIA_MAX_BYTES = 25 * 1024 * 1024;
+/**
+ * Largest video the Saver sends: 100 MB, under the server's 200 MB (`EXT_LIMITS.videoMax`). The worker holds the whole
+ * file in memory and saves one video at a time (sw.ts), so this is also its media memory ceiling (review W7).
+ */
+export const VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+/** Largest body read by the in-page fallback: it returns base64 through a script result (about 1.33 × in memory). */
+export const IN_PAGE_MAX_BYTES = 25 * 1024 * 1024;
+export type MediaKind = "image" | "video";
+export const mediaMaxFor = (kind: MediaKind) => (kind === "video" ? VIDEO_MAX_BYTES : MEDIA_MAX_BYTES);
 export const MEDIA_TIMEOUT_MS = 30_000;
 /** Largest image the panel shows as a thumbnail (it travels to the panel as a data: URL). */
 export const MEDIA_THUMB_MAX_BYTES = 4 * 1024 * 1024;
@@ -151,7 +162,8 @@ export async function mediaDataUrl(blob: Blob): Promise<string> {
  * Throws MediaError: `refused` for policy and redirect refusals (callers must not retry those another way).
  */
 export async function fetchMedia(url: string, opts: MediaFetchOptions = {}): Promise<Blob> {
-  if (!mediaUrlAllowed(url)) throw new MediaError("Refused: the image address is local or private", true);
+  const what = opts.kind ?? "image";
+  if (!mediaUrlAllowed(url)) throw new MediaError(`Refused: the ${what} address is local or private`, true);
   const doFetch = opts.fetch ?? fetch;
   const max = opts.max ?? MEDIA_MAX_BYTES;
   // One deadline for the whole download: it stays armed until the last body byte is read (review 1z B3).
@@ -170,21 +182,123 @@ export async function fetchMedia(url: string, opts: MediaFetchOptions = {}): Pro
   opts.signal?.addEventListener("abort", onCancel, { once: true });
   try {
     const res = await doFetch(url, { credentials: "omit", redirect: "manual", referrerPolicy: "no-referrer", cache: "no-store", signal: ctl.signal });
-    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) throw new MediaError("Refused: the image address redirects", true);
-    if (res.redirected || (res.url && res.url !== url && !mediaUrlAllowed(res.url))) throw new MediaError("Refused: the image address redirects", true);
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) throw new MediaError(`Refused: the ${what} address redirects`, true);
+    if (res.redirected || (res.url && res.url !== url && !mediaUrlAllowed(res.url))) throw new MediaError(`Refused: the ${what} address redirects`, true);
     if (!res.ok) throw new MediaError(`HTTP ${res.status}`, false);
+    // Part of a file is never a file (review B2): a 206 or a Content-Range answer is refused, and so is a video body
+    // that ends before its declared length. Not when an encoding shows (Content-Length is then the compressed size),
+    // and not for images, whose reads stay as they were.
+    if (res.status === 206 || res.headers.get("content-range") !== null) {
+      ctl.abort();
+      await res.body?.cancel().catch(() => undefined);
+      throw incomplete(what);
+    }
+    const declared = Number(res.headers.get("content-length") ?? NaN);
+    let blob: Blob;
     try {
-      return await readCapped(res, max, ctl);
+      blob = await readCapped(res, max, ctl);
     } catch (e) {
-      if (e instanceof BodyTooLarge) throw new MediaError(`Image is larger than ${Math.round(max / (1024 * 1024))} MB`, true);
+      if (e instanceof BodyTooLarge) throw tooLarge(what, max);
       throw e;
     }
+    if (what === "video" && identity(res) && Number.isFinite(declared) && blob.size < declared) throw incomplete(what);
+    if (identity(res) && res.headers.get("content-length") !== null && blob.size === declared) whole.add(blob);
+    return blob;
   } catch (e) {
     if (opts.signal?.aborted) throw cancelled();
-    if (timedOut) throw new MediaError("Image download timed out", false);
+    // The deadline is one budget for the whole read (review W8): a timeout is final, never retried in the page.
+    if (timedOut) throw new MediaError(`${title(what)} download timed out`, true);
     throw e;
   } finally {
     clearTimeout(timer);
     opts.signal?.removeEventListener("abort", onCancel);
   }
+}
+
+/**
+ * Bodies that equalled a readable Content-Length with no Content-Encoding showing, in either reader (verify VB): the
+ * whole HTTP answer arrived. video-file.ts needs this when the container does not prove its own extent.
+ */
+const whole = new WeakSet<Blob>();
+export const lengthMatched = (b: Blob) => whole.has(b);
+/** No Content-Encoding (or identity) that this response shows. */
+const identity = (res: Response) => /^(identity)?$/i.test((res.headers.get("content-encoding") ?? "").trim());
+const title = (k: MediaKind) => (k === "video" ? "Video" : "Image");
+const tooLarge = (k: MediaKind, max: number) => new MediaError(`${title(k)} is larger than ${Math.round(max / (1024 * 1024))} MB`, true);
+const incomplete = (k: MediaKind) => new MediaError(`${title(k)} download was incomplete`, true);
+
+/** Neither leg could read the address; `directStatus` is the worker's own HTTP answer, when it got one. */
+export class ReadFailure extends Error {
+  readonly directStatus?: number;
+  constructor(message: string, directStatus?: number) {
+    super(message);
+    if (directStatus !== undefined) this.directStatus = directStatus;
+  }
+}
+
+/**
+ * Whether a failed read of a preferred address (the largest srcset file) may fall back to the address the page showed
+ * (review W1): only on a 404, a 410 or a network failure. A policy or redirect refusal, a size refusal, a timeout, a
+ * cancel or any other HTTP status is final.
+ */
+export function fallbackAllowed(e: unknown): boolean {
+  if (!(e instanceof Error) || e instanceof MediaError) return false;
+  const m = /^Could not read the \w+ \((.*)\)$/s.exec(e.message);
+  if (!m) return false;
+  const direct = (e as { directStatus?: unknown }).directStatus;
+  if (typeof direct === "number" && direct !== 404 && direct !== 410) return false;
+  const http = /^HTTP (\d+)$/.exec(m[1]!);
+  if (http) return http[1] === "404" || http[1] === "410";
+  return !/^(too large|partial|timed out)$/.test(m[1]!);
+}
+
+/** The in-page read: `timeoutMs` is what is left of the read's one deadline. */
+export type InPageRead = (url: string, max: number, timeoutMs: number) => Promise<{ b64: string; type: string; exact?: boolean } | { error: string }>;
+export interface ReadMediaOptions extends Omit<MediaFetchOptions, "kind"> {
+  kind: MediaKind;
+  /** The in-page fallback (`scan.ts` fetchInPage through chrome.scripting), asked only after a network failure. */
+  inPage: InPageRead;
+}
+
+/**
+ * The bytes of one page-supplied image or video for a save or a thumbnail: the worker's own fetch under the policy
+ * (`fetchMedia`), and only when that fails on the network (mostly CORS) a fetch from inside the page. A refusal by
+ * policy, size or cancel is final. The in-page read is capped at IN_PAGE_MAX_BYTES whatever the kind, since its body
+ * crosses as base64: a video over that which only the page can read fails as too large, never as a partial file.
+ */
+export async function readMedia(url: string, opts: ReadMediaOptions): Promise<Blob> {
+  const { kind, inPage, ...rest } = opts;
+  const max = rest.max ?? mediaMaxFor(kind);
+  if (!mediaUrlAllowed(url)) throw new MediaError(`Refused: the ${kind} address is local or private`, true);
+  // One deadline for both legs (review W8): the in-page read gets only what the direct fetch left.
+  const deadline = Date.now() + (rest.timeoutMs ?? MEDIA_TIMEOUT_MS);
+  let directStatus: number | undefined;
+  try {
+    return await fetchMedia(url, { ...rest, max, kind });
+  } catch (e) {
+    if (e instanceof MediaError && e.refused) throw e;
+    const http = e instanceof MediaError ? /^HTTP (\d+)$/.exec(e.message) : null;
+    if (http) directStatus = Number(http[1]);
+  }
+  if (rest.signal?.aborted) throw new MediaError("Cancelled", true);
+  const left = deadline - Date.now();
+  if (left <= 0) throw new MediaError(`${title(kind)} download timed out`, true);
+  const pageMax = Math.min(max, IN_PAGE_MAX_BYTES);
+  const got = await inPage(url, pageMax, left);
+  if (rest.signal?.aborted) throw new MediaError("Cancelled", true);
+  // The deadline holds for the result too (V8): a read that ends after it is refused, not used.
+  if (Date.now() > deadline) throw new MediaError(`${title(kind)} download timed out`, true);
+  if ("error" in got) {
+    if (got.error === "too large") throw tooLarge(kind, pageMax);
+    if (got.error === "partial") throw incomplete(kind);
+    if (got.error === "timed out") throw new MediaError(`${title(kind)} download timed out`, true);
+    throw new ReadFailure(`Could not read the ${kind} (${got.error})`, directStatus);
+  }
+  if (got.b64.length > Math.ceil(pageMax / 3) * 4) throw tooLarge(kind, pageMax);
+  const bin = atob(got.b64);
+  const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  const blob = new Blob([buf], { type: got.type });
+  if (got.exact === true) whole.add(blob);
+  return blob;
 }

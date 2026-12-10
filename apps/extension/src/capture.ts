@@ -85,7 +85,7 @@ export async function encodeUnder(encode: (s: (typeof ENCODE_STEPS)[number]) => 
     const blob = await encode(step);
     if (blob.size <= max) return { blob, step };
   }
-  throw new Error("The capture is too large to save");
+  throw new Error("The capture is too large to stash");
 }
 
 /** Milliseconds to wait before the next captureVisibleTab call. */

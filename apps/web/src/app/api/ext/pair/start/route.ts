@@ -1,3 +1,4 @@
+import { readAuthConfig } from "@/lib/auth/config";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 /** POST /api/ext/pair/start: the Saver asks to pair. `{clientName, browser, challenge=sha256(verifier) base64url}` →
  * `{pairId, userCode, approveUrl, expiresAt}` (201). The person approves on /connect-extension. 5 starts a minute. */
@@ -21,7 +22,9 @@ async function handlePOST(req: Request) {
   const out = startPair(parsed.data);
   if (!out.ok) return Response.json({ error: "too many pairing requests; wait a minute" }, { status: 429 });
   const { pair } = out;
-  const approveUrl = new URL("/connect-extension", req.url).toString();
+  const cfg = readAuthConfig();
+  const base = cfg.mode === "open" && cfg.remote?.host === req.headers.get("host") ? cfg.remote.origin! : req.url;
+  const approveUrl = new URL("/connect-extension", base).toString();
   return Response.json({ pairId: pair.id, userCode: pair.userCode, approveUrl, expiresAt: new Date(pair.expiresAt).toISOString() }, { status: 201 });
 }
 

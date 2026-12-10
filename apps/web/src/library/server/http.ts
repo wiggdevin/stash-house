@@ -1,3 +1,5 @@
+import { openPlaceProblem } from "@stash/schema";
+export { isLoopbackHost } from "@stash/schema";
 import { StoreAccessError } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
 import { requestStoreScope } from "@/lib/auth/context";
@@ -78,76 +80,27 @@ export function safeDecode(s: string): string {
   }
 }
 
-const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
-
-/** Hostname of a Host header or an Origin URL, lower case, without the port. Null when it cannot be read. */
-function hostnameOf(value: string, isOrigin: boolean): string | null {
-  // "evil.com@127.0.0.1" would parse with 127.0.0.1 as the hostname; a Host or Origin never carries userinfo.
-  if (value.includes("@")) return null;
-  try {
-    return new URL(isOrigin ? value : `http://${value}`).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-/** host:port of an Origin URL (default port filled in), lower case; null when it cannot be read. */
-function originHost(origin: string): string | null {
-  if (origin.includes("@")) return null;
-  try {
-    const u = new URL(origin);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-    return `${u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}`.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-/** host:port of a Host header (port 80 when absent), lower case. */
-function hostHeaderHost(host: string): string | null {
-  if (host.includes("@")) return null;
-  try {
-    const u = new URL(`http://${host}`);
-    return `${u.hostname}:${u.port || "80"}`.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-export function isLoopbackHost(hostname: string | null): boolean {
-  return hostname !== null && LOOPBACK.has(hostname);
-}
-
 /**
  * Caller check for every route that changes data (local single-user app; finding 2026-12-07 #1).
- * - Host, when sent, must be a loopback name (blocks LAN clients and DNS-rebinding pages).
+ * - Host must be loopback or the one configured remote-open host.
  * - Origin, when sent, must be this app's own origin: a loopback http(s) origin whose host and port equal the Host
- *   header (a page on another localhost port is another origin; audit 2026-12-08).
+ *   header (a page on another localhost port is another origin; audit 2026-12-08). Remote open requires exact HTTPS
+ *   Origin on writes; a normal same-origin GET/HEAD fetch omits Origin but carries Fetch Metadata.
  * - Sec-Fetch-Site, when sent, must be same-origin or none ("same-site" covers every localhost port and
  *   *.localhost name, so it is refused).
- * Requests with none of these headers (curl, tests, server code) pass. Returns a 403 response, or null to go on.
+ * Headerless loopback callers (curl, tests, server code) retain their prior behavior. Returns a 403 response, or null to go on.
  */
 export function rejectForeignCaller(req: Request): Response | null {
-  if (readAuthConfig().mode === "google") {
+  const cfg = readAuthConfig();
+  if (cfg.mode === "google") {
     try { requestStoreScope(req); return null; }
     catch (e) {
       if (e instanceof RequestScopeError || e instanceof StoreAccessError) return Response.json({error:e.message},{status:e.status});
       throw e;
     }
   }
-  const forbid = (why: string) => Response.json({ error: `forbidden: ${why}` }, { status: 403 });
-  const host = req.headers.get("host");
-  if (host !== null && !isLoopbackHost(hostnameOf(host, false))) return forbid("host is not loopback");
-  const origin = req.headers.get("origin");
-  if (origin !== null) {
-    if (!isLoopbackHost(hostnameOf(origin, true))) return forbid("cross-site request");
-    const own = host !== null ? hostHeaderHost(host) : null;
-    const from = originHost(origin);
-    if (from === null || (own !== null && from !== own)) return forbid("cross-origin request");
-  }
-  const site = req.headers.get("sec-fetch-site");
-  if (site !== null && site !== "same-origin" && site !== "none") return forbid("cross-site request");
-  return null;
+  const problem = openPlaceProblem(cfg.remote ?? {}, {headers:req.headers,method:req.method}, "http");
+  return problem ? Response.json({error:"forbidden: " + problem},{status:403}) : null;
 }
 
 /** The whole body, or null once it passes `max` bytes (the rest is not read). */

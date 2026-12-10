@@ -178,6 +178,20 @@ describe("export and save-back", () => {
     expect(((await second.json()) as { make: Make }).make.outputs.map((o) => o.kind)).toEqual(["png", "jpg"]);
   });
 
+  it("remote frame export renders via the configured private web origin and returns a relative download", async () => {
+    const host = "team-host.example:5692", origin = "https://" + host;
+    vi.stubEnv("STASH_OPEN_REMOTE_ORIGIN",origin);
+    vi.stubEnv("STASH_OPEN_REMOTE_SYNC_HOST","team-host.example:5693");
+    vi.stubEnv("STASH_WEB_PORT","5694");
+    try {
+      renders.length = 0;
+      const r = new Request(origin + `/api/makes/${make.id}/export`, {method:"POST",headers:{host,origin,"sec-fetch-site":"same-origin","content-type":"application/json"},body:JSON.stringify({format:"png"})});
+      const res = await exportRoute.POST(r,mctx(make.id));
+      expect(res.status).toBe(201);
+      expect(renders[0]?.url).toBe(`http://127.0.0.1:5694/export/frame/cv1/${frameId}`);
+      expect((await res.json()).url).toMatch(/^\/media\/store\/makes\//);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("refuses bad input (400) and answers 503 when Chromium is missing", async () => {
     expect((await exportRoute.POST(send(`/api/makes/${make.id}/export`, "POST", { format: "gif" }), mctx(make.id))).status).toBe(400);
     expect((await exportRoute.POST(send(`/api/makes/${make.id}/export`, "POST", { format: "png", scale: 3 }), mctx(make.id))).status).toBe(400);

@@ -20,5 +20,7 @@ await build({
 const manifest = JSON.parse(readFileSync(join(here, "manifest.json"), "utf8"));
 manifest.version = JSON.parse(readFileSync(join(here, "package.json"), "utf8")).version;
 writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
-for (const f of ["panel.html", "panel.css"]) cpSync(join(here, "src/panel", f), join(out, f));
+for (const f of ["panel.html", "panel.css", "familjen-grotesk-700.woff2"]) cpSync(join(here, "src/panel", f), join(out, f));
+// The panel's font licence travels with the font (SIL OFL 1.1).
+cpSync(join(here, "fonts/OFL-FamiljenGrotesk.txt"), join(out, "OFL-FamiljenGrotesk.txt"));
 console.log(`built ${out}`);

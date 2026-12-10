@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HexSchema } from "../primitives";
+import { HexSchema, Hex6Schema } from "../primitives";
 import { MakeIdSchema } from "./makes";
 import { PickSchema } from "./picks";
 import { SitePagePathSchema } from "./nodes";
@@ -209,8 +209,23 @@ export const SitePositionSchema = z.union([
   z.strictObject({ afterLabel: SiteSectionKeySchema }),
   z.strictObject({ beforeLabel: SiteSectionKeySchema }),
 ]);
+export const SiteClassOpSchema = z.strictObject({
+  op: z.literal("class"), page: z.string().max(40), stashId: z.string().regex(STASH_ID_PATTERN),
+  add: z.array(z.string()).max(16).optional(), remove: z.array(z.string()).max(16).optional(),
+}).refine(op => (op.add?.length ?? 0) + (op.remove?.length ?? 0) > 0, "send at least one class token");
+export const SitePaletteOpSchema = z.strictObject({
+  op: z.literal("palette"), colors: z.array(Hex6Schema).min(1).max(12).optional(),
+  recolor: z.array(z.strictObject({from: Hex6Schema, to: Hex6Schema})).min(1).max(24).optional(),
+}).refine(op => op.colors !== undefined || op.recolor !== undefined, "send colors or recolor");
+export const SiteMediaOpSchema = z.strictObject({
+  op: z.literal("media"), page: z.string().max(40), stashId: z.string().regex(STASH_ID_PATTERN), src: z.string().max(2048),
+});
+export const SiteFontsOpSchema = z.strictObject({
+  op: z.literal("fonts"), itemIds: z.array(itemId).min(1).max(3),
+});
 export const SiteWriteOpSchema = z.discriminatedUnion("op", [
   ...SiteEditSchema.options,
+  SiteClassOpSchema, SitePaletteOpSchema, SiteMediaOpSchema, SiteFontsOpSchema,
   z.strictObject({ op: z.literal("section"), key: SiteSectionKeySchema, html: z.string().min(1).max(SITE_SECTION_HTML_MAX), name: z.string().trim().min(1).max(80).optional() }),
   z.strictObject({ op: z.literal("insert"), page: SitePagePathSchema, html: z.string().min(1).max(SITE_SECTION_HTML_MAX), name: z.string().trim().min(1).max(80).optional(), label: SiteSectionKeySchema.optional(), position: SitePositionSchema }),
   z.strictObject({ op: z.literal("remove_section"), key: SiteSectionKeySchema }),
@@ -263,6 +278,10 @@ export type SitePreviewKeyMessage = z.infer<typeof SitePreviewKeyMessageSchema>;
 export const SITE_READ_MAX_BYTES = 20_000;
 /** read_site's leaf text limit: the edit limit of a `text` op. */
 export const SITE_READ_TEXT_MAX = 5000;
+/** A detail read's class list is cut at a token boundary at this many characters (S3b-3b decision 9). */
+export const SITE_READ_CLASSES_MAX = 1024;
+/** The theme record of every read stays within this many UTF-8 bytes of JSON (S3b-3b decision 9). */
+export const SITE_READ_THEME_MAX_BYTES = 2048;
 /** A read filter inside one page: a body section's key, or the page's copy of the shared header or footer. */
 export const SiteReadSectionFilterSchema = z.union([SiteSectionKeySchema, z.enum(["@header", "@footer"])]);
 /**
@@ -279,6 +298,15 @@ export const SiteReadElementSchema = z.strictObject({
   alt: z.string().max(2048).nullable(),
   clipped: z.literal(true).optional(),
   removable: z.literal(false).optional(),
+  /**
+   * S3b-3b decision 9, detail reads only (a section or stashId filter): the element's sanitizer-kept class tokens in
+   * order, space-separated ("" when it has none), cut at a token boundary at SITE_READ_CLASSES_MAX characters.
+   */
+  classes: z.string().max(SITE_READ_CLASSES_MAX).optional(),
+  /** Set (with `clipped`) when `classes` was cut: it is not the complete class list. */
+  classesClipped: z.literal(true).optional(),
+  /** Detail reads, img only: the image's canonical source ref (stash:<itemId> or stash:<itemId>#<part>), or null. */
+  media: z.string().max(2048).regex(/^stash:/).nullable().optional(),
 });
 export type SiteReadElement = z.infer<typeof SiteReadElementSchema>;
 /** One fragment of one page in document order: the page's header copy, a section, or its footer copy. */
@@ -293,10 +321,36 @@ export const SiteReadFragmentSchema = z.strictObject({
   incomplete: z.literal(true).optional(),
 });
 export type SiteReadFragment = z.infer<typeof SiteReadFragmentSchema>;
+/**
+ * S3b-3b decision 9: the whole site's theme, on every read (filtered or not). `palette` is the stored list; `fonts` the
+ * stored font item ids in order with their roles; `colors` the distinct #RRGGBB values of emitted colour utilities
+ * (shared header and footer counted once), most used first; `named` the named colour tokens (bg-white, hover:text-black)
+ * with use counts and up to 6 places (page + section key, "@header" / "@footer", or null for a legacy unkeyed section).
+ * `truncated` is set when any colour, named token, place or record was left out by a limit.
+ */
+export const SiteReadThemeSchema = z.strictObject({
+  palette: z.array(HexSchema).max(12),
+  fonts: z.array(z.strictObject({ itemId, role: z.enum(["display", "body", "extra"]) })).max(3),
+  /** `unverified`: some use of the colour sits where a recolor refuses it (a shadow fallback, a color-mix): never map it. */
+  colors: z.array(z.strictObject({ rgb: z.string().regex(/^#[0-9A-F]{6}$/), count: z.number().int().min(1), unverified: z.literal(true).optional() })).max(24),
+  named: z
+    .array(
+      z.strictObject({
+        token: z.string().min(1).max(160),
+        count: z.number().int().min(1),
+        places: z.array(z.strictObject({ page: SitePagePathSchema, section: z.union([SiteSectionKeySchema, z.enum(["@header", "@footer"])]).nullable() })).max(6),
+      }),
+    )
+    .max(12),
+  truncated: z.literal(true).optional(),
+}).refine((t) => new TextEncoder().encode(JSON.stringify(t)).length <= SITE_READ_THEME_MAX_BYTES, `the theme record is over ${SITE_READ_THEME_MAX_BYTES} bytes`);
+export type SiteReadTheme = z.infer<typeof SiteReadThemeSchema>;
 export const SiteReadPageSchema = z.strictObject({
   path: SitePagePathSchema,
   title: z.string().max(200),
   sections: z.array(z.strictObject({ key: SiteSectionKeySchema.nullable(), name: z.string().max(80) })).max(SITE_SECTIONS_MAX),
+  /** An exact stashId read that left out this many trailing section summaries to keep its element (review B1). */
+  sectionsOmitted: z.number().int().min(1).optional(),
 });
 /** GET /api/makes/:makeId/site?view=read[&page=][&section=]: the read projection of the pinned current rev. */
 export const SiteReadSchema = z.strictObject({
@@ -308,10 +362,26 @@ export const SiteReadSchema = z.strictObject({
   /** Set when the projection stopped keeping records at its byte budget; `total` then counts what the read matched. */
   truncated: z.literal(true).optional(),
   total: z.strictObject({ fragments: z.number().int().min(0), elements: z.number().int().min(0) }).optional(),
+  /**
+   * S3b-3b: the whole site's theme record. The server sends it on every read (SiteReadThemedSchema); it is optional
+   * here only so the canvas frame bar, which does not use it, keeps parsing reads it already understands.
+   */
+  theme: SiteReadThemeSchema.optional(),
 });
 export type SiteRead = z.infer<typeof SiteReadSchema>;
-/** The query of the read projection; `section` needs `page`. Anything else refuses. */
-export const SiteReadQuerySchema = z.strictObject({ view: z.literal("read"), page: SitePagePathSchema.optional(), section: SiteReadSectionFilterSchema.optional() });
+/** The read as the server answers it and read_site forwards it: the theme record is always present. */
+export const SiteReadThemedSchema = SiteReadSchema.extend({ theme: SiteReadThemeSchema });
+export type SiteReadThemed = z.infer<typeof SiteReadThemedSchema>;
+/**
+ * The query of the read projection; `section` and `stashId` each need `page`, and a read takes one or the other
+ * (checked by the route with a clear message). Anything else refuses.
+ */
+export const SiteReadQuerySchema = z.strictObject({
+  view: z.literal("read"),
+  page: SitePagePathSchema.optional(),
+  section: SiteReadSectionFilterSchema.optional(),
+  stashId: z.string().regex(STASH_ID_PATTERN).optional(),
+});
 export type SiteReadQuery = z.infer<typeof SiteReadQuerySchema>;
 
 export const SITE_MAKER_TOOL_INPUTS = {
@@ -339,7 +409,7 @@ export const SITE_MAKER_TOOL_INPUTS = {
     name: z.string().trim().min(1).max(80).optional(),
   }),
   /** S3b-2b decision 7: read the site of an owner frame: pages, sections and the elements operations can address. */
-  read_site: z.strictObject({ frameId: nodeId, page: SitePagePathSchema.optional(), section: SiteReadSectionFilterSchema.optional() }),
+  read_site: z.strictObject({ frameId: nodeId, page: SitePagePathSchema.optional(), section: SiteReadSectionFilterSchema.optional(), stashId: z.string().regex(STASH_ID_PATTERN).optional() }),
   /** S3b-2b decision 6: one ordered batch of 1..50 operations on the site of an owner frame; one new version. */
   change_site: z.strictObject({ frameId: nodeId, expectRev: z.number().int().min(1), ops: z.array(SiteWriteOpSchema).min(1).max(50) }),
 } as const;

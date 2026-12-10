@@ -6,7 +6,7 @@ import { requestStoreScope, requestContext,operatorAllowed, RequestScopeError } 
  * one NDJSON error event. A client disconnect (request.signal) or a cancelled stream kills the run.
  */
 import {StoreAccessError} from "@stash/data";
-import {readAuthConfig} from "@/lib/auth/config";
+import {privateRequestOrigin,readAuthConfig} from "@/lib/auth/config";
 import { ChatRequestSchema, type ChatEvent } from "@stash/schema";
 import { ChatRefused, runChat } from "@/agent-server/runner";
 import { isJsonRequest, readCapped, rejectForeignCaller } from "@/library/server/http";
@@ -50,7 +50,7 @@ async function POST(req: Request) {
     const scope=requestStoreScope(req);
     const actor=cfg.mode==="google"?requestContext(req):null;
     if(actor&&(actor.credentialKind!=="session"||!operatorAllowed(scope)))throw new RequestScopeError(403);
-    events = runChat(scope, parsed.data, { apiBase:cfg.mode==="google"?"http://127.0.0.1:"+cfg.webPort:new URL(req.url).origin, signal: stop.signal,sessionId:actor?.sessionId })[Symbol.asyncIterator]();
+    events = runChat(scope, parsed.data, { apiBase:privateRequestOrigin(req), signal: stop.signal,sessionId:actor?.sessionId })[Symbol.asyncIterator]();
   } catch (e) {
     req.signal.removeEventListener("abort", onAbort);
     if (e instanceof RequestScopeError || e instanceof StoreAccessError) return Response.json({ error: e.message }, { status: e.status });

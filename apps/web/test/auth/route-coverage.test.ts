@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { expect, it } from "vitest";
+import { remoteRouteDecisions, remoteModalDecisions, remoteTemplateDecision } from "@/lib/auth/remote-routes";
 import { metadataPolicies, modalPolicies, pagePolicies, policyForMethod, routePolicies } from "@/lib/auth/route-policy";
 
 const app = resolve("src/app");
@@ -89,4 +90,21 @@ it("client code does not contain bare data-route literals",()=>{
     visit(tree);
   }
   expect(failures).toEqual([]);
+});
+
+it("explicitly classifies each route, exported method, implicit HEAD/OPTIONS and page/modal for remote open",()=>{
+  expect(Object.keys(remoteRouteDecisions).sort()).toEqual([...Object.keys(routePolicies),...Object.keys(pagePolicies)].sort());
+  expect(Object.keys(remoteModalDecisions).sort()).toEqual(Object.keys(modalPolicies).sort());
+  for(const [path,methods] of Object.entries(routePolicies)){
+    const verbs=Object.keys(methods);
+    // Explicit decisions are not inferred from a generic role: even a new method on an existing route must be reviewed.
+    expect(remoteRouteDecisions[path]?.split(" ").map(v=>v.replace(/^!/,"")).sort(),path).toEqual(verbs.sort());
+    for(const verb of [...verbs,"OPTIONS",...(verbs.includes("GET")?["HEAD"]:[])])
+      expect(["allow","deny"],path+" "+verb).toContain(remoteTemplateDecision(path,verb));
+  }
+  for(const path of Object.keys(pagePolicies)){
+    expect(remoteRouteDecisions[path]?.replace(/^!/,""),path).toBe("GET");
+    for(const verb of ["GET","HEAD"])expect(["allow","deny"],path+" "+verb).toContain(remoteTemplateDecision(path,verb));
+  }
+  for(const decision of Object.values(remoteModalDecisions))expect(["allow","deny"]).toContain(decision);
 });

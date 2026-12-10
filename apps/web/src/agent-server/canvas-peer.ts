@@ -14,9 +14,9 @@ import type { StoreScope } from "@stash/schema";
 
 const DEFAULT_SYNC_URL = "ws://127.0.0.1:5331";
 
-/** The sync server's URL; a non-loopback setting is ignored (canvas state never goes to another host). */
+/** The sync server's URL; remote-open and Google require explicit private WS, never the browser WSS URL. */
 export function serverSyncUrl(settings: Record<string, string | undefined> = process.env): string {
-  if(settings.STASH_AUTH_MODE==="google"){
+  if(settings.STASH_AUTH_MODE==="google" || settings.STASH_OPEN_REMOTE_ORIGIN !== undefined || settings.STASH_OPEN_REMOTE_SYNC_HOST !== undefined){
     const raw=settings.STASH_SYNC_URL,port=/^ws:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(raw??"")?.[1];
     if(!port||Number(port)>65535)throw new CanvasPeerError("explicit loopback sync URL required");
     return raw!;

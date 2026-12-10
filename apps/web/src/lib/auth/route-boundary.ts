@@ -1,12 +1,17 @@
 import { StoreAccessError } from "@stash/data";
 import { readAuthConfig } from "./config";
+import { remoteWebProblem } from "./remote-open";
 import { operatorAllowed, requestContext } from "./context";
 import { runOnlyPath, runOperation } from "./run-context";
 import { RequestScopeError } from "./errors";
 import { policyForMethod, routePolicies, type RoutePolicy } from "./route-policy";
 
 export function enforcePolicy(req: Request, policy: RoutePolicy | undefined, path?:string, method?:string) {
-  if (readAuthConfig().mode === "open") return;
+  const cfg = readAuthConfig();
+  if (cfg.mode === "open") {
+    if (remoteWebProblem(req,cfg.remote ?? {},path ?? new URL(req.url).pathname,path !== undefined)) throw new RequestScopeError(403);
+    return;
+  }
   const scope = requestContext(req);
   if(scope.credentialKind==="run"){
     const op=runOperation(req);

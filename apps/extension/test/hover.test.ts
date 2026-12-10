@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { asHoverSave, eligible, enterAnimation, exitAnimation, HOVER_BTN, HOVER_ORIGINS, placeButton, reconcile, springEasing } from "../src/hover-logic.ts";
 
-test("only media of at least 160 × 160 that is on screen qualifies", () => {
-  assert.equal(eligible({ left: 0, top: 0, width: 160, height: 160 }, 1280, 800), true);
-  assert.equal(eligible({ left: 0, top: 0, width: 159, height: 400 }, 1280, 800), false);
+// Capture 2: the minimum is 48 px on the shorter side (was 160 × 160).
+test("only media of at least 48 × 48 that is on screen qualifies", () => {
+  assert.equal(eligible({ left: 0, top: 0, width: 48, height: 48 }, 1280, 800), true);
+  assert.equal(eligible({ left: 0, top: 0, width: 47, height: 400 }, 1280, 800), false);
   assert.equal(eligible({ left: 0, top: 900, width: 400, height: 400 }, 1280, 800), false, "below the fold");
 });
 
@@ -50,7 +51,7 @@ test("registration follows the setting", () => {
   assert.equal(reconcile(false, true), "unregister");
   assert.equal(reconcile(false, false), "none");
   assert.equal(reconcile(true, true), "none");
-  assert.deepEqual(HOVER_ORIGINS, ["https://*/*"]);
+  assert.deepEqual(HOVER_ORIGINS, ["https://*/*"], "live fix 1: https only, so removing it never covers the loopback app");
 });
 
 const hover = readFileSync(new URL("../src/hover.ts", import.meta.url), "utf8");
@@ -68,7 +69,7 @@ test("content script: closed shadow root, fixed 0 × 0 host moved by transform, 
 test("worker: content messages get only the narrow list; page address and title come from the sender tab", () => {
   assert.match(sw, /sender\.tab && !sender\.url\?\.startsWith\(`chrome-extension:/);
   assert.match(sw, /pageUrl: tab\.url, pageTitle: tab\.title \?\? "", boardId: s\.defaultBoardId, method: "hover"/);
-  assert.match(sw, /if \(!\(await hoverWanted\(\)\)\) throw new Error\("Hover saving is off"\)/);
+  assert.match(sw, /if \(!\(await hoverWanted\(\)\)\) throw new Error\("Hover stashing is off"\)/);
   assert.match(sw, /case "unpair":[\s\S]*?reconcileHover\(\)/, "unpair removes the content script");
   assert.match(sw, /onStartup\.addListener\(\(\) => void reconcileHover/);
 });

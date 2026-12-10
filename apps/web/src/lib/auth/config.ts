@@ -1,3 +1,6 @@
+import { isLoopbackHost, readRemoteOpen, type RemoteOpen } from "@stash/schema";
+import type { RuntimeCanvasSyncPolicy } from "@/canvas/sync-address";
+
 export type GoogleAuthConfig = {
   mode: "google";
   origin: string;
@@ -11,7 +14,9 @@ export type GoogleAuthConfig = {
   tokenUrl: string;
   jwksUrl: string;
 };
-export type AuthConfig = { mode: "open" } | GoogleAuthConfig;
+export type AuthConfig = { mode: "open"; remote?: RemoteOpen } | GoogleAuthConfig;
+
+const openWebPort = () => process.env.STASH_WEB_PORT ?? "5340";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -33,8 +38,13 @@ function configuredUrl(name: string, fallback?: string): URL {
 /** Called by next.config at startup, and on the server for each auth boundary; no default-open. */
 export function readAuthConfig(): AuthConfig {
   const mode = process.env.STASH_AUTH_MODE;
+  const remote = readRemoteOpen(mode, process.env);
   if (mode === "open") {
     if (process.env.STASH_PUBLIC_ORIGIN !== undefined) throw new Error("STASH_PUBLIC_ORIGIN is incompatible with open auth");
+    if (remote.origin || remote.syncHost) {
+      if (!/^[1-9][0-9]{0,4}$/.test(openWebPort()) || Number(openWebPort()) > 65535) throw new Error("STASH_WEB_PORT must be a canonical port");
+      return { mode, remote };
+    }
     return { mode };
   }
   if (mode !== "google") throw new Error("STASH_AUTH_MODE must be google or open");
@@ -71,4 +81,30 @@ export function publicHostAllowed(req: Request, cfg: GoogleAuthConfig): boolean 
   const host = req.headers.get("host")?.toLowerCase();
   const expected = new URL(cfg.origin);
   return host === expected.host || (!expected.port && host === expected.hostname + ":443");
+}
+
+/** Browser-facing requests never select the internal callback or renderer address. */
+export function privateRequestOrigin(req: Request): string {
+  const cfg = readAuthConfig();
+  if (cfg.mode === "google") return "http://127.0.0.1:" + cfg.webPort;
+  if (cfg.remote?.host && req.headers.get("host") === cfg.remote.host) {
+    return "http://127.0.0.1:" + openWebPort();
+  }
+  return new URL(req.url).origin;
+}
+
+/** Server-generated per-document policy. Never expose a remote address in the legacy unset/Google path. */
+export function runtimeCanvasSyncPolicy(cfg = readAuthConfig()): RuntimeCanvasSyncPolicy | undefined {
+  if (cfg.mode !== "open" || !cfg.remote) return undefined;
+  const localOrigins = new Set(["127.0.0.1", "localhost", "[::1]"].map(host =>
+    new URL("http://" + host + ":" + openWebPort()).origin));
+  // An explicitly allowed loopback page origin may be an owner tunnel with a different local port.
+  for (const value of (process.env.STASH_SYNC_ORIGINS ?? "").split(",")) {
+    const origin = value.trim().replace(/\/+$/, "").toLowerCase();
+    try {
+      const url = new URL(origin);
+      if (url.origin === origin && url.protocol === "http:" && isLoopbackHost(url.hostname)) localOrigins.add(origin);
+    } catch { /* not a loopback page origin */ }
+  }
+  return { localOrigins: [...localOrigins], remoteOrigin: cfg.remote.origin, remoteSyncHost: cfg.remote.syncHost };
 }

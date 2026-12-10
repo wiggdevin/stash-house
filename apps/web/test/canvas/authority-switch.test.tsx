@@ -1,9 +1,9 @@
 import {act,cleanup,renderHook} from "@testing-library/react";
 import {afterEach,expect,it,vi} from "vitest";
-import {useCanvasDoc} from "@/canvas/useCanvasDoc";
+import {syncUrl,useCanvasDoc} from "@/canvas/useCanvasDoc";
 
 type ProviderOptions={
-  name:string;document:import("yjs").Doc;token:()=>Promise<string>;
+  url:string;name:string;document:import("yjs").Doc;token:()=>Promise<string>;
   onSynced:(value:{state:boolean})=>void;onAuthenticationFailed:()=>void;
   onStatus:(value:{status:"connecting"|"connected"|"disconnected"})=>void
 };
@@ -16,7 +16,7 @@ vi.mock("@hocuspocus/provider",()=>({
     constructor(options:ProviderOptions){peers.push({options,destroy:this.destroy,connect:this.connect,disconnect:this.disconnect});}
   }
 }));
-afterEach(()=>{cleanup();peers.length=0;vi.unstubAllGlobals();vi.useRealTimers();localStorage.clear();});
+afterEach(()=>{cleanup();peers.length=0;vi.unstubAllGlobals();vi.useRealTimers();localStorage.clear();document.documentElement.removeAttribute("data-stash-canvas-sync");});
 
 it("an old same-id workspace grant is canceled and a denied new grant exposes no document or offline state",async()=>{
   let deliver!:(response:Response)=>void;
@@ -101,4 +101,17 @@ it("waits for the failed socket to actually disconnect before retrying its grant
   await expect(p.options.token()).resolves.toHaveLength(43);
   act(()=>p.options.onSynced({state:true}));
   expect(result.current).toMatchObject({doc,status:"synced"});
+});
+
+it("an unmatched page origin never constructs a canvas provider or obtains a grant",()=>{
+  document.documentElement.setAttribute("data-stash-canvas-sync",JSON.stringify({
+    localOrigins:["http://127.0.0.1:5694"],remoteOrigin:"https://fixture.example:5696",remoteSyncHost:"fixture.example:5697"
+  }));
+  const fetcher=vi.fn();vi.stubGlobal("fetch",fetcher);
+  const {result}=renderHook(()=>useCanvasDoc("unmatched",undefined,openAuthority));
+  expect(result.current).toMatchObject({doc:null,status:"disconnected"});
+  expect(peers).toHaveLength(0);
+  expect(fetcher).not.toHaveBeenCalled();
+  // The non-mounted library placement override cannot bypass runtime selection either.
+  expect(syncUrl("ws://127.0.0.1:5695")).toBeNull();
 });

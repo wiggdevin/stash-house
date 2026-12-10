@@ -41,9 +41,17 @@ export function siteMediaRefOf(item: StashItem, part: string | null): MediaRef |
  * The local file for a `stash:` ref. In an image slot (img src, video poster) a video answers its poster: the asset's
  * poster for assets[n], else the item cover; with no image to show, null.
  */
-export function resolveSiteMedia(ref: SiteMediaRef, find: (id: string) => StashItem | null,store:Store, slot: MediaSlot = "any"): ResolvedMedia | null {
+export function resolveSiteMedia(ref: SiteMediaRef, find: (id: string) => StashItem | null,store:Store, slot: MediaSlot = "any", strictImage = false): ResolvedMedia | null {
   const item = find(ref.itemId);
   if (!item) return null;
+  if (strictImage) {
+    if (item.kind !== "image") return null;
+    const asset = ref.part && /^assets\[(\d+)\]$/.exec(ref.part);
+    if (ref.part && ref.part !== "cover" && !asset) return null;
+    if (asset && item.assets[Number(asset[1])]?.kind !== "image") return null;
+    const file = localFile(siteMediaRefOf(item,ref.part),store);
+    return file && SITE_MIMES.has(file.mime) && file.mime.startsWith("image/") ? {file:file.path,bytes:file.size} : null;
+  }
   let file = localFile(siteMediaRefOf(item, ref.part),store);
   if (slot === "image" && file?.mime.startsWith("video/")) {
     const m = ref.part ? PART_RE.exec(ref.part) : null;

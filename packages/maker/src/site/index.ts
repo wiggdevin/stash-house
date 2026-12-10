@@ -29,7 +29,7 @@ export {
   type SiteFontSource,
   type SiteSectionRebuildInput,
 } from "./build";
-export { SITE_NEEDS_REBUILD, SiteWriteError, verifySiteBase, writeSiteChange, type SiteBaseInput, type SiteRevPage, type SiteWriteErrorCode, type SiteWriteInput, type SiteWriteOp, type SiteWriteResult } from "./write";
+export { cssMatchesBase, SITE_NEEDS_REBUILD, SiteWriteError, verifySiteBase, writeSiteChange, type SiteBaseInput, type SiteRevPage, type SiteWriteErrorCode, type SiteWriteInput, type SiteWriteOp, type SiteWriteResult } from "./write";
 export { readSiteBase, type SiteReadBody, type SiteReadFilter } from "./read";
 export { applySiteEdit, elementText, findByStashId, SiteEditError } from "./edit";
 export { cssMediaNames, exportSite, htmlProblems, pageMediaNames, revMediaNames, SiteExportError, type SiteExportResult } from "./export";
@@ -57,3 +57,4 @@ export {
 export { SCROLL_RUNTIME_HASHES, SCROLL_RUNTIME_VERSION } from "./runtime/hashes";
 /** Scrub-ready video encode (owned by the scroll-site slice; lives with the clip tools that run ffmpeg). */
 export { encodeScrubVideo, ScrubEncodeError, scrubEncodeArgs, scrubPosterArgs, SCRUB_MAX_SECONDS, SCRUB_PRESET, type ScrubEncoded } from "../clip/scrub-encode";
+export { colourToken, normalizedRgb } from "./colors";

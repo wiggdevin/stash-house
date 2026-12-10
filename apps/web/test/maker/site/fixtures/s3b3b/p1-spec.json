@@ -1,0 +1,51 @@
+{
+ "title": "Ember & Oak — Small-batch coffee",
+ "lang": "en",
+ "palette": [
+  "#1C1410",
+  "#F5EDE3",
+  "#C2562B",
+  "#8A6A4F",
+  "#2A1E17"
+ ],
+ "fontItemIds": [],
+ "pages": [
+  {
+   "path": "index",
+   "title": "Ember & Oak — Small-batch coffee roasters",
+   "sections": [
+    {
+     "name": "Hero",
+     "html": "<section class=\"relative overflow-hidden bg-[#1C1410] text-[#F5EDE3]\"><div class=\"absolute inset-0 bg-[radial-gradient(ellipse_at_70%_30%,#C2562B55,transparent_60%)]\"></div><nav class=\"relative max-w-6xl mx-auto flex items-center justify-between px-6 py-6\"><span class=\"font-serif text-xl tracking-wide\">Ember &amp; Oak</span><div class=\"hidden md:flex gap-8 text-sm text-[#F5EDE3]/80\"><a href=\"#coffees\">Coffees</a><a href=\"#why\">Our roast</a><a href=\"#signup\">Subscribe</a></div><a href=\"#coffees\" class=\"rounded-full border border-[#F5EDE3]/40 px-4 py-2 text-sm\">Shop</a></nav><div class=\"relative max-w-6xl mx-auto px-6 pt-20 pb-32 md:pt-32 md:pb-44\"><p class=\"uppercase tracking-[0.3em] text-xs text-[#C2562B] mb-6\">Small-batch coffee roasters</p><h1 class=\"font-serif text-5xl md:text-7xl leading-[1.05] max-w-3xl\">Roasted slow over real fire, in batches small enough to taste the difference.</h1><p class=\"mt-8 max-w-xl text-lg text-[#F5EDE3]/75\">We roast a few kilos at a time, every week, and ship within 48 hours of the roast. [Short brand line — replace with your own.]</p><div class=\"mt-10 flex flex-wrap gap-4\"><a href=\"#coffees\" class=\"rounded-full bg-[#C2562B] px-7 py-3 font-medium text-white\">Shop this week's roast</a><a href=\"#why\" class=\"rounded-full border border-[#F5EDE3]/40 px-7 py-3\">How we roast</a></div></div></section>",
+     "key": "hero"
+    },
+    {
+     "name": "Three reasons",
+     "html": "<section id=\"why\" class=\"bg-[#F5EDE3] text-[#1C1410] py-24\"><div class=\"max-w-6xl mx-auto px-6\"><h2 class=\"font-serif text-4xl md:text-5xl max-w-2xl\">Why it tastes like this</h2><div class=\"mt-14 grid gap-10 md:grid-cols-3\"><div class=\"border-t-2 border-[#C2562B] pt-6\"><p class=\"font-serif text-3xl text-[#C2562B]\">01</p><h3 class=\"mt-3 text-xl font-semibold\">Tiny batches</h3><p class=\"mt-3 text-[#1C1410]/70\">Every batch is [12] kg or less, so each roast gets watched, tasted and adjusted by hand.</p></div><div class=\"border-t-2 border-[#C2562B] pt-6\"><p class=\"font-serif text-3xl text-[#C2562B]\">02</p><h3 class=\"mt-3 text-xl font-semibold\">Direct from the farm</h3><p class=\"mt-3 text-[#1C1410]/70\">We buy green coffee from a handful of growers we know by name, and pay above fair-trade prices.</p></div><div class=\"border-t-2 border-[#C2562B] pt-6\"><p class=\"font-serif text-3xl text-[#C2562B]\">03</p><h3 class=\"mt-3 text-xl font-semibold\">Shipped fresh</h3><p class=\"mt-3 text-[#1C1410]/70\">Roasted Monday, at your door by Thursday. The roast date is printed on every bag.</p></div></div></div></section>",
+     "key": "reasons"
+    },
+    {
+     "name": "Product row",
+     "html": "<section id=\"coffees\" class=\"bg-[#F5EDE3] text-[#1C1410] pb-24\"><div class=\"max-w-6xl mx-auto px-6\"><div class=\"flex items-end justify-between gap-6 border-t border-[#1C1410]/15 pt-16\"><h2 class=\"font-serif text-4xl md:text-5xl\">This week's roasts</h2><a href=\"#coffees\" class=\"text-sm underline underline-offset-4\">See all coffees</a></div><div class=\"mt-12 grid gap-8 sm:grid-cols-2 lg:grid-cols-3\"><article class=\"rounded-2xl bg-white p-6 shadow-sm\"><div class=\"aspect-[4/5] rounded-xl bg-gradient-to-br from-[#C2562B] to-[#5A2A14] flex items-end p-5\"><span class=\"font-serif text-2xl text-[#F5EDE3]\">Hearth</span></div><h3 class=\"mt-5 text-lg font-semibold\">Hearth — House Blend</h3><p class=\"mt-1 text-sm text-[#1C1410]/60\">Dark chocolate, toasted almond, molasses</p><div class=\"mt-5 flex items-center justify-between\"><span class=\"text-xl font-semibold\">$[18] <span class=\"text-sm font-normal text-[#1C1410]/50\">/ 340g</span></span><a href=\"#signup\" class=\"rounded-full bg-[#1C1410] px-5 py-2 text-sm text-[#F5EDE3]\">Add to bag</a></div></article><article class=\"rounded-2xl bg-white p-6 shadow-sm\"><div class=\"aspect-[4/5] rounded-xl bg-gradient-to-br from-[#D9A066] to-[#8A6A4F] flex items-end p-5\"><span class=\"font-serif text-2xl text-[#1C1410]\">Sunrise</span></div><h3 class=\"mt-5 text-lg font-semibold\">Sunrise — Ethiopia</h3><p class=\"mt-1 text-sm text-[#1C1410]/60\">Jasmine, bergamot, stone fruit</p><div class=\"mt-5 flex items-center justify-between\"><span class=\"text-xl font-semibold\">$[22] <span class=\"text-sm font-normal text-[#1C1410]/50\">/ 340g</span></span><a href=\"#signup\" class=\"rounded-full bg-[#1C1410] px-5 py-2 text-sm text-[#F5EDE3]\">Add to bag</a></div></article><article class=\"rounded-2xl bg-white p-6 shadow-sm\"><div class=\"aspect-[4/5] rounded-xl bg-gradient-to-br from-[#2A1E17] to-[#6B4A35] flex items-end p-5\"><span class=\"font-serif text-2xl text-[#F5EDE3]\">Charwood</span></div><h3 class=\"mt-5 text-lg font-semibold\">Charwood — Espresso</h3><p class=\"mt-1 text-sm text-[#1C1410]/60\">Caramel, cherry, smoky finish</p><div class=\"mt-5 flex items-center justify-between\"><span class=\"text-xl font-semibold\">$[20] <span class=\"text-sm font-normal text-[#1C1410]/50\">/ 340g</span></span><a href=\"#signup\" class=\"rounded-full bg-[#1C1410] px-5 py-2 text-sm text-[#F5EDE3]\">Add to bag</a></div></article></div></div></section>",
+     "key": "products"
+    },
+    {
+     "name": "Customer quote",
+     "html": "<section class=\"bg-[#2A1E17] text-[#F5EDE3] py-24\"><figure class=\"max-w-4xl mx-auto px-6 text-center\"><p class=\"font-serif text-6xl text-[#C2562B] leading-none\">“</p><blockquote class=\"font-serif text-3xl md:text-4xl leading-snug\">[Customer quote] — I've tried every subscription out there. Ember &amp; Oak is the only one I've never paused.</blockquote><figcaption class=\"mt-8 text-sm uppercase tracking-[0.25em] text-[#F5EDE3]/60\">[Customer name], [City] · subscriber since [year]</figcaption></figure></section>",
+     "key": "quote"
+    },
+    {
+     "name": "Signup",
+     "html": "<section id=\"signup\" class=\"bg-[#C2562B] text-white py-20\"><div class=\"max-w-6xl mx-auto px-6 grid gap-10 md:grid-cols-2 md:items-center\"><div><h2 class=\"font-serif text-4xl md:text-5xl\">First to know about each new roast</h2><p class=\"mt-4 text-white/85 max-w-md\">One short email when a new small batch comes out of the roaster. Plus [10]% off your first bag.</p></div><div class=\"flex flex-col sm:flex-row gap-3\"><div class=\"flex-1 rounded-full bg-white/95 px-6 py-4 text-[#1C1410]/40\">you@example.com</div><a href=\"mailto:hello@example.com?subject=Sign%20me%20up\" class=\"rounded-full bg-[#1C1410] px-8 py-4 font-medium text-[#F5EDE3] text-center\">Sign up</a></div></div></section>",
+     "key": "signup"
+    },
+    {
+     "name": "Footer",
+     "html": "<footer class=\"bg-[#1C1410] text-[#F5EDE3]/70 py-14\"><div class=\"max-w-6xl mx-auto px-6 grid gap-10 md:grid-cols-4 text-sm\"><div class=\"md:col-span-2\"><p class=\"font-serif text-2xl text-[#F5EDE3]\">Ember &amp; Oak</p><p class=\"mt-3 max-w-xs\">Small-batch coffee, roasted by hand at [address, city].</p></div><div class=\"space-y-2\"><p class=\"text-[#F5EDE3] font-medium\">Shop</p><a href=\"#coffees\" class=\"block\">Coffees</a><a href=\"#signup\" class=\"block\">Subscriptions</a><a href=\"#coffees\" class=\"block\">Gift cards</a></div><div class=\"space-y-2\"><p class=\"text-[#F5EDE3] font-medium\">Say hello</p><a href=\"mailto:hello@example.com\" class=\"block\">[hello@emberandoak.com]</a><a href=\"https://instagram.com\" class=\"block\">Instagram</a><a href=\"mailto:hello@example.com?subject=Wholesale\" class=\"block\">Wholesale</a></div></div><div class=\"max-w-6xl mx-auto px-6 mt-12 pt-6 border-t border-[#F5EDE3]/10 text-xs text-[#F5EDE3]/50\">© 2026 Ember &amp; Oak Coffee Roasters</div></footer>",
+     "key": "footer"
+    }
+   ]
+  }
+ ],
+ "mode": "static"
+}

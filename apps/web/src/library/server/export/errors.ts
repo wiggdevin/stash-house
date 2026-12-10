@@ -1,4 +1,5 @@
 /** One mapping from make/export failures to HTTP answers for the makes routes. Unknown errors rethrow (500). */
+import { privateRequestOrigin, readAuthConfig } from "@/lib/auth/config";
 import { MakeRevConflict } from "@stash/data";
 import { ExportBusyError, ExportLimitError, ExportUnavailableError } from "@stash/maker/export";
 import { CanvasPeerError } from "@/agent-server/canvas-peer";
@@ -17,7 +18,8 @@ export function makeErrorResponse(e: unknown): Response {
   throw e;
 }
 
-/** This app's own origin for the export page (the caller check already limited Host to loopback names). */
+/** Private renderer origin; remote clients cannot select Chromium's internal destination. */
 export function ownOrigin(req: Request): string {
-  return new URL(req.url).origin;
+  if (readAuthConfig().mode === "google") return new URL(req.url).origin;
+  return privateRequestOrigin(req);
 }

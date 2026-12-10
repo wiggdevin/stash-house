@@ -6,7 +6,7 @@
 import { Server, type Hocuspocus, type Connection, type Document } from "@hocuspocus/server";
 import * as Y from "yjs";
 import { initDoc, updateProblem, parseDocumentName, type DocumentIdentity, type LayerSourceItem } from "@stash/doc";
-import type { StoreScope } from "@stash/schema";
+import { allowedWsOrigin, loopbackHostHeader, openPlaceProblem, readRemoteOpen, type RemoteOpen, type StoreScope } from "@stash/schema";
 import { checkSyncGrant, recheckSyncGrant, getIdentityStore, hasCanvasDocument, requireCanvasPhase, runInTransaction, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
 import { resolveItem as defaultResolveItem } from "./items";
 import { appendUpdate, compactDoc, loadDocState, openCanvasDb, type CanvasDb } from "./store";
@@ -54,26 +54,12 @@ export function allowedOrigins(env: string | undefined = process.env.STASH_SYNC_
  * handshake, so a missing Origin means a non-browser local peer (tests, the web server's agent peer) and passes.
  */
 export function originAllowed(origin: string | null | undefined, allowed: string[] = allowedOrigins()): boolean {
-  if (origin == null || origin === "") return true;
-  if (origin.includes("@")) return false;
-  try {
-    const u = new URL(origin);
-    return allowed.includes(`${u.protocol}//${u.host}`.toLowerCase());
-  } catch {
-    return false;
-  }
+  return allowedWsOrigin(origin,allowed);
 }
 
 /** The Host header must name a loopback host (blocks DNS-rebinding pages). A missing Host passes (non-HTTP peers). */
 export function hostAllowed(host: string | null | undefined): boolean {
-  if (host == null || host === "") return true;
-  if (host.includes("@")) return false;
-  try {
-    const name = new URL(`ws://${host}`).hostname.toLowerCase();
-    return name === "127.0.0.1" || name === "localhost" || name === "[::1]" || name === "::1";
-  } catch {
-    return false;
-  }
+  return host === "" || loopbackHostHeader(host);
 }
 
 type Context = { grant: CheckedGrant; identity: DocumentIdentity };
@@ -149,7 +135,7 @@ function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, updat
 }
 /** The authentication hook's complete admission decision, with no transport or document-load side effects. */
 export function admitCanvas(identity:IdentityStore,mode:SyncMode,origin:string|undefined,origins:string[],port:number,
-  documentName:string,token:string,requestHeaders:Headers):Context{
+  documentName:string,token:string,requestHeaders:Headers,remote:RemoteOpen=readRemoteOpen(mode,process.env)):Context{
   const doc=parseDocumentName(documentName);
   const grant=checkSyncGrant(identity,token,mode);
   if (!doc || !grant || grant.workspaceId!==doc.workspaceId || grant.canvasId!==doc.canvasId || !hasCanvasDocument(identity,doc)) return denied();
@@ -158,13 +144,17 @@ export function admitCanvas(identity:IdentityStore,mode:SyncMode,origin:string|u
     if (grant.purpose==="browser") {
       if (host!==new URL(origin!).host || pageOrigin!==origin) return denied();
     } else if (pageOrigin!==null || !["127.0.0.1","localhost","[::1]"].some(h=>host===h+":"+port)) return denied();
-  } else if (!host || !hostAllowed(host) || !originAllowed(pageOrigin,origins)) return denied();
+  } else {
+    if (openPlaceProblem(remote,{headers:requestHeaders,allowedOrigins:origins},
+      (remote.origin || remote.syncHost) && grant.purpose !== "browser" ? "internal-ws" : "browser-ws")) return denied();
+  }
   return {grant,identity:doc};
 }
 
 export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServerHandle> {
   const mode=opts.mode ?? process.env.STASH_AUTH_MODE;
   if (mode!=="open" && mode!=="google") throw new Error("STASH_AUTH_MODE must be open or google");
+  const remote = readRemoteOpen(mode,process.env);
   const identity=opts.identity ?? getIdentityStore();
   requireCanvasPhase(identity);
   identity.db.exec("PRAGMA busy_timeout=200;");
@@ -187,7 +177,7 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
     port:opts.port,address:"127.0.0.1",quiet:true,stopOnSignals:false,debounce:300,maxDebounce:2000,
     websocketOptions:{maxPayload:MAX_MESSAGE_BYTES+64*1024},
     async onAuthenticate({documentName,token,requestHeaders}) {
-      return admitCanvas(identity,mode,origin,origins,server.address.port,documentName,token,requestHeaders);
+      return admitCanvas(identity,mode,origin,origins,server.address.port,documentName,token,requestHeaders,remote);
     },
     async beforeHandleMessage({update,documentName,connection,context}) {
       if (update.byteLength>MAX_MESSAGE_BYTES) throw Object.assign(new Error("sync message too large"),{code:1009,reason:"Message Too Big"});

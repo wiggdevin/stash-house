@@ -1,17 +1,15 @@
 /** All paths pass through this routing boundary. Handlers independently authorize. */
 import { NextResponse, type NextRequest } from "next/server";
-import { isLoopbackHost } from "@/library/server/http";
+import { loopbackHostHeader } from "@stash/schema";
+import { remoteWebProblem } from "@/lib/auth/remote-open";
 import { publicHostAllowed, readAuthConfig } from "@/lib/auth/config";
 import { actorMemberships, requestSession, resolveRequestContext, workspacePath, WORKSPACE_HEADER } from "@/lib/auth/context";
 import { runMarked, runOnlyPath } from "@/lib/auth/run-context";
 import { operatorAllowed } from "@/lib/auth/context";
-import { pathPolicy } from "@/lib/auth/route-policy";
+import { matchingPage, pathPolicy } from "@/lib/auth/route-policy";
 
 export function hostAllowed(host: string | null): boolean {
-  if (host === null) return true;
-  if (host.includes("@")) return false;
-  try { return isLoopbackHost(new URL(`http://${host}`).hostname.toLowerCase()); }
-  catch { return false; }
+  return loopbackHostHeader(host);
 }
 
 function privateResponse(res: NextResponse): NextResponse {
@@ -24,6 +22,17 @@ const denied = (status: 401 | 403) => privateResponse(NextResponse.json({
 const safe = (method: string) => ["GET", "HEAD"].includes(method);
 const dataPath = (path: string) => /^\/(?:api|media|export|_next)(?:\/|$)/.test(path);
 const staticAsset = (path: string) => /^\/_next\/static\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|css|woff2?|ttf|png|svg|ico)$/.test(path);
+
+function framePage(res: NextResponse, path: string): NextResponse {
+  if (path === "/connect-extension" || path.startsWith("/connect-extension/")) {
+    res.headers.set("content-security-policy", "frame-ancestors 'none'");
+    res.headers.set("x-frame-options", "DENY");
+  } else if (matchingPage(path)) {
+    res.headers.set("content-security-policy", "frame-ancestors 'self'");
+    res.headers.set("x-frame-options", "SAMEORIGIN");
+  }
+  return res;
+}
 
 export function proxy(req: NextRequest): NextResponse {
   const cfg = readAuthConfig();
@@ -60,13 +69,11 @@ export function proxy(req: NextRequest): NextResponse {
     headers.set(WORKSPACE_HEADER, result.context.workspaceId);
     const target = new URL(req.url);
     target.pathname = scoped.path;
-    return privateResponse(NextResponse.rewrite(target, {request:{headers}}));
+    return framePage(privateResponse(NextResponse.rewrite(target, {request:{headers}})), scoped.path);
   }
-  if (!hostAllowed(req.headers.get("host"))) return new NextResponse("forbidden: host is not loopback", {status:403});
-  const res = NextResponse.next({request:{headers}});
-  if (path === "/connect-extension" || path.startsWith("/connect-extension/")) {
-    res.headers.set("content-security-policy", "frame-ancestors 'none'");
-    res.headers.set("x-frame-options", "DENY");
+  if (remoteWebProblem(req, cfg.remote ?? {}, path)) {
+    if (!cfg.remote?.host || req.headers.get("host") !== cfg.remote.host) return new NextResponse("forbidden: host is not loopback", {status:403});
+    return denied(403);
   }
-  return res;
+  return framePage(NextResponse.next({request:{headers}}),path);
 }

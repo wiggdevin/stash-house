@@ -42,12 +42,13 @@ export function safeHref(raw: string, pages: ReadonlySet<string>): string | null
  */
 const CLASS_TOKEN = /^[A-Za-z0-9_\-:/.[\]#%(),!*&>+~=@']{1,160}$/;
 const CLASS_FORBIDDEN = /url\(|image\(|image-set|src\(|\/\/|@import|expression|\\/i;
+export const safeClassToken = (token: string): boolean => CLASS_TOKEN.test(token) && !CLASS_FORBIDDEN.test(token);
 export function safeClassTokens(value: string, max = 120): { kept: string[]; dropped: number } {
   const kept: string[] = [];
   let dropped = 0;
   for (const t of value.split(/\s+/)) {
     if (!t) continue;
-    if (kept.length < max && CLASS_TOKEN.test(t) && !CLASS_FORBIDDEN.test(t) && !kept.includes(t)) kept.push(t);
+    if (kept.length < max && safeClassToken(t) && !kept.includes(t)) kept.push(t);
     else dropped++;
   }
   return { kept, dropped };

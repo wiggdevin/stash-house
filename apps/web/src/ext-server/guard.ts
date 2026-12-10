@@ -8,11 +8,12 @@ import { requestStoreScope } from "@/lib/auth/context";
  * - Sec-Fetch-Site, when sent, must be `none` (every web page sends same-origin, same-site or cross-site).
  * - A Cookie header is refused: the extension sends none (`credentials: "omit"`), so a cookie means a page or a
  *   browser session is riding along.
- * - Host, when sent, must be loopback (proxy.ts checks it too).
+ * - Host must be loopback or the configured remote open host (proxy.ts checks it too).
  * The bearer token is the real gate on GET, where no Origin is sent.
  */
 import { touchCredential, verifyCredential, getStore, type Credential } from "@stash/data";
-import { isLoopbackHost } from "@/library/server/http";
+import { openPlaceProblem } from "@stash/schema";
+import { readAuthConfig } from "@/lib/auth/config";
 
 /** The unpacked Saver's id, fixed by the manifest `key` (CONTRACT "Credentials"; confirmed in Chrome 2026-12-08). */
 export const DEFAULT_EXT_ID = "omfligbknbaighjgoaldjeoojnmficbm";
@@ -32,19 +33,10 @@ const unauthorized = () => Response.json({ error: "unauthorized" }, { status: 40
 
 /** Refuse any caller that is not the allow-listed extension (or a header-less local client). Null to go on. */
 export function rejectNonExtension(req: Request): Response | null {
-  const host = req.headers.get("host");
-  if (host !== null) {
-    let name: string | null = null;
-    if (!host.includes("@")) {
-      try {
-        name = new URL(`http://${host}`).hostname.toLowerCase();
-      } catch {
-        name = null;
-      }
-    }
-    if (!isLoopbackHost(name)) return forbid("host is not loopback");
-  }
+  const cfg = readAuthConfig();
+  if (openPlaceProblem(cfg.mode === "open" ? cfg.remote ?? {} : {}, {headers:req.headers},"host")) return forbid("host is not loopback");
   const origin = req.headers.get("origin");
+  if (cfg.mode === "open" && cfg.remote?.host === req.headers.get("host") && req.method !== "GET" && req.method !== "HEAD" && origin === null) return forbid("extension Origin is required");
   if (origin !== null) {
     const m = /^chrome-extension:\/\/([a-p]{32})$/.exec(origin);
     if (!m || !allowedExtIds().has(m[1]!)) return forbid("origin is not the Stash House Saver");

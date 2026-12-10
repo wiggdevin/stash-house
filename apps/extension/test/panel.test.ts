@@ -20,7 +20,8 @@ test("every <img> in the panel takes its src from a service-worker thumbnail (da
 });
 
 test("an arriving thumbnail updates only its own cell, not the whole panel (typing in the board fields is kept)", () => {
-  const body = /async function loadThumbs[\s\S]*?\n}\n/.exec(src)?.[0];
+  // Review W5: the thumbnails go through the panel's one ThumbQueue; its definition and loadThumbs together.
+  const body = /const thumbQueue = new ThumbQueue[\s\S]*?\nfunction loadThumbs[\s\S]*?\n}\n/.exec(src)?.[0];
   assert.ok(body, "loadThumbs exists");
   assert.doesNotMatch(body, /\brender\(\)/, "loadThumbs must not re-render the panel");
   assert.match(body, /showThumb\(/, "loadThumbs fills the one cell");

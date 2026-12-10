@@ -8,7 +8,7 @@
  * media; it must equal the stored pages byte for byte), or lift older hand edits (text, href, alt) into the spec and
  * verify again; resolve every op to a source range through the element map; apply; redraw; check; write.
  */
-import { parse, type DefaultTreeAdapterMap } from "parse5";
+import { parse, parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { allocateSiteKey, SITE_BUILD_MAX_BYTES, SITE_MEDIA_MAX, SITE_SECTIONS_MAX, SITE_NEEDS_REBUILD, SiteStoredSpecSchema, SiteWriteOpSchema, type MadeFrom, type SiteEdit, type SiteSpec, type SitePosition, type SiteWriteOp } from "@stash/schema";
@@ -24,9 +24,12 @@ import {
   type RenderedFragment,
   boundElsewhere,
   finishSite,
+  planSiteFonts,
+  preparedFontBytes,
   fragmentIdCounts,
   maxStashCounter,
   mediaBindingKey,
+  mediaFileName,
   renderSitePages,
   scrubVideoRefs,
   siteMediaSink,
@@ -37,14 +40,19 @@ import {
   type SiteBuildInput,
 } from "./build";
 import { elementText, findByStashId } from "./edit";
-import { escAttr, escText, safeHref } from "./html";
+import { escAttr, escText, safeHref, safeClassToken, safeClassTokens } from "./html";
 import { idAllocator } from "./ids";
-import type { ElementSource } from "./sanitize";
+import { utilityProbes, competing, ruleIdentity, isClassMarker, TooManyProbes } from "./style-effects";
+import { SCROLL_FALLBACK_CSS } from "./scroll";
+import { compileSiteCss, type SiteTheme } from "./tailwind";
+import { targetFontPlan, prepareTargetFonts, FontBundleError } from "./target-fonts";
+import { normalizedRgb, rewriteColourToken, colourBearingRules, colourToken, hexLiterals } from "./colors";
+import { parseStashRef, type ElementSource, type MediaRef } from "./sanitize";
 
 type Node = DefaultTreeAdapterMap["node"];
 type Element = DefaultTreeAdapterMap["element"];
 
-export type SiteWriteErrorCode = "not_found" | "not_text" | "bad_value" | "bad_page" | "ambiguous" | "wrapper" | "collision" | "structure" | "no_section" | "duplicate_key" | "needs_rebuild" | "invalid_spec";
+export type SiteWriteErrorCode = "not_found" | "not_text" | "bad_value" | "bad_page" | "ambiguous" | "wrapper" | "collision" | "structure" | "no_section" | "duplicate_key" | "needs_rebuild" | "invalid_spec" | "no_effect" | "class_conflict";
 
 export class SiteWriteError extends Error {
   constructor(
@@ -78,8 +86,10 @@ export interface SiteWriteInput extends Pick<SiteBuildInput, "outDir" | "mediaDi
   bindings: SiteBindings | null;
   current: readonly SiteRevPage[];
   ops: readonly SiteWriteOp[];
+  /** The current rev stylesheet when the caller loads it; null means it is missing. */
+  currentCss?: string | null;
   /** Runs only against the verified, final candidate, before resolving media or fonts. */
-  prepareResources?: (spec: SiteSpec, bindings: SiteBindings, uses: readonly SiteMediaUse[]) => Promise<Pick<SiteBuildInput, "resolveMedia" | "fonts" | "rebind"> & { bindings: SiteBindings }>;
+  prepareResources?: (spec: SiteSpec, bindings: SiteBindings, uses: readonly SiteMediaUse[], requirements: { strictImages: ReadonlySet<string>; freshFontIds: readonly string[] | null }) => Promise<Pick<SiteBuildInput, "resolveMedia" | "fonts" | "rebind"> & { bindings: SiteBindings }>;
 }
 
 export type SiteWriteResult =
@@ -196,6 +206,9 @@ interface SourceEdit {
   start: number;
   end: number;
   text: string;
+  classEdit?: { value: string; before: string[]; add: string[]; remove: string[]; index: number; start: number };
+  mediaEdit?: {ref: MediaRef; index: number};
+
 }
 
 const fragKey = (pi: number, frag: FragmentSlot) => (frag === "header" || frag === "footer" ? frag : `${pi}:${frag}`);
@@ -211,9 +224,55 @@ function attrEdit(at: Located, name: string, value: string, source: string): Sou
   const attr = `${name}="${escAttr(value)}"`;
   const loc = at.src.attrs[name];
   if (loc) return { key: `${frag}@${at.src.start}#${name}`, frag, start: loc.start, end: loc.end, text: attr };
-  // Insert before the start tag's ">" (after a "/" of a self-closing tag the attribute still parses).
-  const end = at.src.startTagEnd - 1;
-  return { key: `${frag}@${at.src.start}#${name}`, frag, start: end, end, text: `${/\s/.test(source[end - 1] ?? "") ? "" : " "}${attr}` };
+  // Insert before a real self-close slash, but after a slash belonging to an unquoted attribute value.
+  const close = at.src.startTagEnd - 1;
+  const selfClose = source[close - 1] === "/" && !Object.values(at.src.attrs).some(a => a.end > close - 1);
+  const end = selfClose ? close - 1 : close;
+  return { key: `${frag}@${at.src.start}#${name}`, frag, start: end, end, text: ` ${attr}` };
+}
+
+/** Reject duplicate attributes instead of trusting parse5's location for the discarded copy. */
+function assertEditableTag(at: Located, source: string): void {
+  let duplicate = false;
+  parseFragment(source.slice(at.src.start, at.src.startTagEnd), {
+    onParseError: e => { if (e.code === "duplicate-attribute") duplicate = true; },
+  });
+  if (duplicate) throw new SiteWriteError("the element has duplicate source attributes; rewrite the section instead", "ambiguous");
+}
+
+const attrValue = (el: Element, name: string) => el.attrs.find(a => a.name === name)?.value;
+const classList = (el: Element) => safeClassTokens(attrValue(el, "class") ?? "").kept;
+
+function classToSource(at: Located, el: Element, source: string, op: Extract<SiteWriteOp, { op: "class" }>, index: number): SourceEdit {
+  const add = op.add ?? [], remove = op.remove ?? [];
+  const requested = [...add, ...remove];
+  for (const token of requested) {
+    if (!safeClassToken(token) || requested.filter(t => t === token).length > 1)
+      throw new SiteWriteError(`invalid or duplicate class token "${token}"`, "bad_value");
+  }
+  for (const token of requested) if (token.startsWith("sc-"))
+    throw new SiteWriteError("change a scroll stage with a section op", "bad_value");
+  const before = classList(el);
+  const after = [...before.filter(t => !remove.includes(t)), ...add];
+  if (after.length > 120) throw new SiteWriteError("an element may hold at most 120 classes", "bad_value");
+  for (const token of add) if (before.includes(token)) throw new SiteWriteError(`"${token}" is already present`, "no_effect");
+  for (const token of remove) if (!before.includes(token)) throw new SiteWriteError(`"${token}" is already absent`, "no_effect");
+  assertEditableTag(at, source);
+  const value = after.join(" ");
+  return { ...attrEdit(at, "class", value, source), classEdit: {value, before, add, remove, index, start:at.src.start} };
+}
+
+function mediaToSource(at: Located, el: Element, source: string, op: Extract<SiteWriteOp, {op:"media"}>, index: number): SourceEdit {
+  if (el.tagName !== "img") throw new SiteWriteError("only images can be swapped with a media op", "bad_value");
+  if (classList(el).includes("sc-stage__poster")) throw new SiteWriteError("change a scroll stage with a section op", "bad_value");
+  const ref = parseStashRef(op.src);
+  if (!ref) throw new SiteWriteError("media must be a stash:<itemId> or stash:<itemId>#<part> reference", "bad_value");
+  assertEditableTag(at,source);
+  const tag = parseFragment(source.slice(at.src.start,at.src.startTagEnd)).childNodes.find(isEl);
+  const prior = tag && parseStashRef(attrValue(tag,"src") ?? "");
+  if (prior && mediaBindingKey(prior,"image") === mediaBindingKey(ref,"image"))
+    throw new SiteWriteError("this image already uses that reference", "no_effect");
+  return {...attrEdit(at,"src",`stash:${ref.itemId}${ref.part ? "#"+ref.part : ""}`,source), mediaEdit:{ref,index}};
 }
 
 const fragSource = (spec: SiteSpec, frag: string): string => {
@@ -430,6 +489,8 @@ interface FragmentChange {
   fresh: boolean;
   /** The insertion or last replacement operation, for anchor allocation/refusal attribution. */
   opIndex?: number;
+  /** Recolor edits are based on the intermediate candidate, not the base source offsets. */
+  recolors?: Map<number, { edit: SourceEdit; before: string[]; after: string[]; pairs: { before: string; after: string; supported: boolean }[] }>;
 }
 
 function indexed<T>(i: number, fn: () => T): T {
@@ -515,6 +576,8 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
   const usedAnchors = base.site.fragments.map(f => new Set(fragmentIdCounts(f).keys()));
   const labels = new Map<string, FragmentChange>();
   const seenLabels = new Set<string>();
+  let fonts: {op:Extract<SiteWriteOp,{op:"fonts"}>; index:number} | undefined;
+  let palette: { op: Extract<SiteWriteOp,{op:"palette"}>; index: number; mapping: Map<string,string> } | undefined;
   const find = (key: string) => {
     const holders = [...fragments.values()].filter(f => f.section?.key === key);
     if (holders.length > 1) {
@@ -558,6 +621,25 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
     const parsed = SiteWriteOpSchema.safeParse(raw);
     if (!parsed.success) throw new SiteWriteError(parsed.error.issues[0]!.message, "bad_value");
     const op = parsed.data;
+    if (op.op === "fonts") {
+      if (fonts) throw new SiteWriteError("two fonts operations", "collision");
+      fonts = {op,index:i};
+      if (new Set(op.itemIds).size !== op.itemIds.length) throw new SiteWriteError("font ids must be distinct","bad_value");
+      if (stableJson(op.itemIds) === stableJson(base.spec.fontItemIds)) throw new SiteWriteError("the font list is unchanged","no_effect");
+      return () => {spec.fontItemIds=op.itemIds;};
+    }
+    if (op.op === "palette") {
+      if (palette) throw new SiteWriteError("two palette operations", "collision");
+      const mapping = new Map<string,string>();
+      for (const {from,to} of op.recolor ?? []) {
+        const rgb = normalizedRgb(from);
+        if (mapping.has(rgb)) throw new SiteWriteError(`duplicate recolor from "${from}"`, "bad_value");
+        if (rgb === normalizedRgb(to)) throw new SiteWriteError(`"${from}" already equals "${to}"`, "no_effect");
+        mapping.set(rgb,to);
+      }
+      palette = {op,index:i,mapping};
+      return () => { if (op.colors) spec.palette = op.colors; };
+    }
     if (op.op === "insert") {
       const pi = pageIndex(op.page);
       const pos = position(op.position, pi);
@@ -595,15 +677,22 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
     const at = op.op === "remove_element" ? locateRemovable(base.site, pi, op.stashId) : locate(base.site, pi, op.stashId);
     const f = fragments.get(fragKey(pi, at.frag))!;
     const original = fragSource(base.spec, f.id);
-    let edit: SourceEdit;
+    let edit: SourceEdit | undefined;
     if (op.op === "remove_element") {
       edit = { key: `${f.id}@${at.src.start}#remove`, frag: f.id, start: at.src.start, end: at.src.end, text: "" };
       // Prove this source range describes the selected subtree, including each shared alias, at resolution time.
       const deletion = { ...f, edits: new Map([[edit.key, edit]]) };
       for (const page of typeof at.frag === "number" ? [b] : base.site.fragments) keptIds(deletion, page.get(at.frag)!);
-    } else edit = editToSource(at, input.current, base.spec, op, pages);
+    } else if (op.op === "text" || op.op === "attr") edit = editToSource(at, input.current, base.spec, op, pages);
     return () => {
       if (f.removed || f.replaced || deletions(f).some(e => within(at.src, e))) throw invalidated();
+      if (op.op === "class" || op.op === "media") {
+        const key = `${f.id}@${at.src.start}#${op.op === "class" ? "class" : "src"}`;
+        if (f.edits.has(key)) throw new SiteWriteError(`two ${op.op} operations address the same source element`, "collision");
+        const el = findByStashId(input.current[pi]!.html,op.stashId)!;
+        edit = op.op === "class" ? classToSource(at,el,original,op,i) : mediaToSource(at,el,original,op,i);
+      }
+      if (!edit) throw structural();
       if (op.op === "remove_element") {
         for (const [k, e] of f.edits) if (within(e, edit)) f.edits.delete(k);
       }
@@ -648,7 +737,92 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
     ...order[pi]!.map((f, si) => [si, f] as const),
     ...(["header", "footer"] as const).flatMap(slot => fragments.has(slot) ? [[slot, fragments.get(slot)!] as const] : []),
   ]));
-  return { spec, correspondence, assignedAnchors };
+  return { spec, correspondence, assignedAnchors, palette, fonts };
+}
+
+const shifted = (start: number, edits: Iterable<SourceEdit>) => start + [...edits].filter(e => e.end <= start).reduce((n,e) => n + e.text.length - (e.end - e.start), 0);
+const recolorEdits = (f: FragmentChange) => [...(f.recolors?.values() ?? [])].map(r => r.edit);
+type PaletteChange = NonNullable<ReturnType<typeof prepareCandidate>["palette"]>;
+
+/** Recolor the intermediate rendered sources once, on every final fragment (shared source only once). */
+/** Recolor refusals say what the agent text says (review V5): leave the colour out, never rebuild for it. */
+const LEAVE_COLOUR = "leave that colour out of the recolor and tell the user it stays";
+
+async function applyRecolor(spec: SiteSpec, site: RenderedSite, correspondence: Map<FragmentSlot, FragmentChange>[], palette: PaletteChange, probe: ReturnType<typeof utilityProbes>) {
+  const used = new Set<string>();
+  for (const [pi, fragments] of correspondence.entries()) for (const [slot,f] of fragments) {
+    if (typeof slot !== "number" && pi !== 0) continue;
+    const fragment = site.fragments[pi]!.get(slot)!;
+    const source = typeof slot === "number" ? spec.pages[pi]!.sections[slot]!.html : spec[slot]!.html;
+    const label = typeof slot === "number" ? spec.pages[pi]!.sections[slot]!.key : `@${slot}`;
+    for (const [id,{el}] of elementRecords(fragment.html)) {
+      const before = classList(el);
+      const pairs: (ReturnType<typeof rewriteColourToken> & {before:string})[] = [];
+      for (const t of before) {
+        const p = rewriteColourToken(t,palette.mapping);
+        const rules = p.matches.length ? await probe(t) : [];
+        if (rules.length) {
+          // Review B3: a matched colour in emitted CSS that is not a colour property (a shadow fallback) refuses, never skips.
+          if (!p.supported || !colourBearingRules(rules).length) throw new SiteWriteError(`cannot safely recolor "${t}" in ${label}; ${LEAVE_COLOUR}`,"bad_value");
+          pairs.push({before:t,...p});
+        }
+        // Review V2: a mapped colour the token still holds after the rewrite (a shadow, a selector, text) refuses the call.
+        const rewritten = new Set(rules.length ? colourToken(t).literals.filter(l => palette.mapping.has(l.rgb)).map(l => l.start) : []);
+        const kept = hexLiterals(t).find(h => palette.mapping.has(h.rgb) && !rewritten.has(h.start));
+        if (kept) throw new SiteWriteError(`cannot safely recolor ${kept.rgb} in "${t}" in ${label}; ${LEAVE_COLOUR}`,"bad_value");
+      }
+      if (!pairs.length) continue;
+      const at = fragment.map.get(id);
+      if (!at) throw new SiteWriteError(`colour in ${label} has ambiguous source; ${LEAVE_COLOUR}`, "ambiguous");
+      const located = {frag:slot, pi, src:at};
+      assertEditableTag(located,source);
+      const after = before.map(t => pairs.find(p=>p.before===t)?.token ?? t);
+      for (const t of after) if (!safeClassToken(t)) throw new SiteWriteError(`invalid rewritten class "${t}" in ${label}`, "bad_value");
+      if (new Set(after).size !== after.length) throw new SiteWriteError(`recolor would collapse duplicate classes in ${label}`, "class_conflict");
+      for (const p of pairs) p.matches.forEach(x=>used.add(x));
+      (f.recolors ??= new Map()).set(at.start, { edit: attrEdit(located,"class",after.join(" "),source), before, after, pairs:pairs.map(p=>({before:p.before,after:p.token,supported:p.supported})) });
+    }
+    if (f.recolors?.size) {
+      const html = applyFragmentEdits(source,recolorEdits(f));
+      if (typeof slot === "number") spec.pages[pi]!.sections[slot]!.html = html;
+      else spec[slot]!.html = html;
+    }
+  }
+  for (const from of palette.mapping.keys()) if (!used.has(from)) throw new SiteWriteError(`recolor "${from}" is not used by any colour class`, "no_effect");
+}
+
+function verifyRecolor(f: FragmentChange, a: RenderedFragment) {
+  if (!f.recolors?.size) return;
+  const records = elementRecords(a.html);
+  for (const [start,r] of f.recolors) {
+    const finalStart = shifted(start,recolorEdits(f));
+    const id = [...a.map].find(([,src])=>src?.start===finalStart)?.[0];
+    if (!id || classList(records.get(id)!.el).join(" ") !== r.after.join(" "))
+      throw structural("the recolored source does not emit the expected class list");
+  }
+}
+
+/** Recolor is an attribute-only pass even on newly inserted or replaced fragments. */
+function verifyRecolorPass(before: RenderedSite, after: RenderedSite, correspondence: Map<FragmentSlot,FragmentChange>[]) {
+  for (const [pi,fragments] of correspondence.entries()) for (const [slot,f] of fragments) {
+    const b=before.fragments[pi]!.get(slot)!, a=after.fragments[pi]!.get(slot)!;
+    if (!f.recolors?.size) {
+      if (before.finals[pi]!.get(slot)! !== after.finals[pi]!.get(slot)!) throw structural("recolor altered an unrelated fragment");
+      continue;
+    }
+    if (b.ids.join(",") !== a.ids.join(",") || b.wrapper!==a.wrapper) throw structural("recolor changed the fragment's identity");
+    const old=elementRecords(before.finals[pi]!.get(slot)!), next=elementRecords(after.finals[pi]!.get(slot)!);
+    for (const id of b.ids) {
+      const x=old.get(id), y=next.get(id), src=b.map.get(id), now=a.map.get(id);
+      if (!x || !y || x.parent!==y.parent || x.el.tagName!==y.el.tagName) throw structural();
+      const changed=src && f.recolors.get(src.start);
+      const attrs=(el:Element)=>el.attrs.filter(attr=>!(changed && attr.name==="class"));
+      const directText=(el:Element)=>kids(el).map(c=>c.nodeName==="#text" && "value" in c ? c.value : "").join("");
+      if (stableJson(attrs(x.el))!==stableJson(attrs(y.el)) || directText(x.el)!==directText(y.el))
+        throw structural("recolor changed an unrequested attribute or text");
+      if (Boolean(src)!==Boolean(now) || (src && now && now.start!==shifted(src.start,recolorEdits(f)))) throw structural();
+    }
+  }
 }
 
 /**
@@ -656,7 +830,7 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
  * Compare final parsed parents, tags, anchors and unrequested attributes/text too. Unmapped survivors in a
  * deletion's fragment cannot be proved by their source ranges, so fail closed rather than reassign ids.
  */
-function verifyKept(f: FragmentChange, b: RenderedFragment, a: RenderedFragment, before: string, after: string) {
+function verifyKept(f: FragmentChange, b: RenderedFragment, a: RenderedFragment, before: string, after: string, media: RenderEnv["media"]) {
   const ids = keptIds(f, b);
   if (ids.join(",") !== a.ids.join(",") || b.wrapper !== a.wrapper) throw structural();
   const old = elementRecords(before);
@@ -670,20 +844,133 @@ function verifyKept(f: FragmentChange, b: RenderedFragment, a: RenderedFragment,
     if (anchor(x.el) !== anchor(y.el)) throw structural("the change would alter other sections of the page; rebuild the whole site");
     const src = b.map.get(id), now = a.map.get(id);
     const edited = (property: string) => src && f.edits.has(`${f.id}@${src.start}#${property}`);
-    const attrs = (el: Element) => el.attrs.filter(attr => !(edited("href") && ["href", "rel", "aria-current"].includes(attr.name)) && !(edited("alt") && attr.name === "alt"));
+    const expectedClass = src ? f.edits.get(`${f.id}@${src.start}#class`)?.classEdit : undefined;
+    const recolored = src ? f.recolors?.get(shifted(src.start, edits)) : undefined;
+    const classValue = recolored?.after.join(" ") ?? expectedClass?.value;
+    if (classValue !== undefined && (attrValue(y.el, "class") ?? "") !== classValue) throw structural("the emitted class list differs from the requested classes");
+    const swap = src ? f.edits.get(`${f.id}@${src.start}#src`)?.mediaEdit : undefined;
+    if (swap && (attrValue(y.el,"src") !== media(swap.ref,"image") || classList(y.el).includes("sc-stage__poster")))
+      throw new SiteWriteError("the image swap does not emit the expected source or targets a scroll stage","bad_value",swap.index);
+    const attrs = (el: Element) => el.attrs.filter(attr => !(swap && attr.name === "src") && !(classValue !== undefined && attr.name === "class") && !(edited("href") && ["href", "rel", "aria-current"].includes(attr.name)) && !(edited("alt") && attr.name === "alt"));
     const directText = (el: Element) => kids(el).map(c => c.nodeName === "#text" && "value" in c ? c.value : "").join("");
     if (stableJson(attrs(x.el)) !== stableJson(attrs(y.el)) || (!edited("text") && directText(x.el) !== directText(y.el))) throw structural();
     if (!src || !now) {
       if (Boolean(src) !== Boolean(now) || (id !== b.wrapper && deletions(f).length)) throw structural();
       continue;
     }
-    const start = src.start + edits.filter(e => e.end <= src.start).reduce((n, e) => n + e.text.length - (e.end - e.start), 0);
+    const start = shifted(shifted(src.start, edits), recolorEdits(f));
     if (now.start !== start) throw structural();
   }
   if (deletions(f).length && ids.length === (b.wrapper ? 1 : 0)) {
     const root = b.wrapper ? next.get(b.wrapper)?.el : undefined;
     if (!root || !kids(root).some(n => n.nodeName === "#text" && "value" in n && n.value.trim())) throw structural("the fragment must not become empty");
   }
+}
+
+const themeOf = (spec: SiteSpec, bindings: SiteBindings): SiteTheme => ({
+  palette: spec.palette, families: bindings.fonts?.families ?? [], faces: bindings.fonts?.faces ?? [],
+  defaultFamily: bindings.fonts?.defaultFamily ?? "Inter Variable",
+});
+
+async function checkStyle(index: number, fn: () => Promise<void>) {
+  try { await fn(); }
+  catch (e) {
+    if (e instanceof TooManyProbes) throw new SiteWriteError("too many class changes in one call", "bad_value", index);
+    if (e instanceof SiteWriteError) throw new SiteWriteError(e.message, e.code, index);
+    throw e;
+  }
+}
+
+/** Test only surviving changes, after final resource authorization. */
+async function verifyStyleEffects(
+  base: ReturnType<typeof prepareBase>, baseTheme: SiteTheme, finalTheme: SiteTheme,
+  correspondence: Map<FragmentSlot, FragmentChange>[], site: RenderedSite, palette: PaletteChange | undefined, fontIndex: number | undefined,
+  probe: ReturnType<typeof utilityProbes>, tailwindDir?: string,
+) {
+  const classes=site.classes;
+  let removedPaletteSlot = false;
+  const paletteUtility = (t:string) => /(?:^|[-:])p(?:[1-9]|1[0-2])(?:\/|!|$)/.test(t);
+  const sameTokens = (before:string[],after:string[]) => before.length === after.length && before.every(t=>after.includes(t));
+  const conflict = async (t: string, other: string, prior: string[], from: string, otherFrom: string) => {
+    if (!competing(t,await probe(t),other,await probe(other))) return;
+    if (prior.includes(from) && prior.includes(otherFrom) && competing(from,await probe(from,"base"),otherFrom,await probe(otherFrom,"base"))) return;
+    throw new SiteWriteError(`"${t}" conflicts with "${other}"; remove the competing class explicitly`, "class_conflict");
+  };
+  for (const [pi, fragments] of correspondence.entries()) for (const [slot, f] of fragments) {
+    if (typeof slot !== "number" && pi !== 0) continue;
+    for (const edit of f.edits.values()) {
+      const c = edit.classEdit;
+      if (!c) continue;
+      const r = f.recolors?.get(shifted(c.start,f.edits.values()));
+      const tokens = r?.after ?? c.value.split(/\s+/).filter(Boolean);
+      const rewrite = (t:string) => r?.pairs.find(p=>p.before===t)?.after ?? t;
+      await checkStyle(c.index, async () => {
+        if (sameTokens(c.before,tokens)) throw new SiteWriteError("the final class list is unchanged","no_effect");
+        for (const t of c.add) if (!isClassMarker(t) && !(await probe(rewrite(t))).length)
+          throw new SiteWriteError(`"${t}" makes no CSS on this site`, "no_effect");
+        for (const t of c.remove) {
+          if (isClassMarker(t)) continue;
+          const prior = await probe(t,"base"), later = await probe(t);
+          if (!prior.length && !later.length) throw new SiteWriteError(`"${t}" makes no CSS on this site`, "no_effect");
+          if (palette && paletteUtility(t) && prior.length && !later.length) removedPaletteSlot = true;
+        }
+        for (const t of c.add) for (const other of tokens) if (other !== rewrite(t))
+          await conflict(rewrite(t),other,[],t,other);
+      });
+    }
+    for (const r of f.recolors?.values() ?? []) await checkStyle(palette!.index,async () => {
+      for (const p of r.pairs) {
+        const before = colourBearingRules(await probe(p.before));
+        const after = colourBearingRules(await probe(p.after));
+        if (!before.length || !p.supported || !after.length ||
+            stableJson(before.map(r=>ruleIdentity(p.before,r)).sort()) !== stableJson(after.map(r=>ruleIdentity(p.after,r)).sort()))
+          throw new SiteWriteError(`cannot safely recolor "${p.before}" in ${f.section?.key ?? f.id}; ${LEAVE_COLOUR}`, "bad_value");
+        for (const other of r.after) if (other !== p.after)
+          await conflict(p.after,other,r.before,p.before,r.pairs.find(x=>x.after===other)?.before ?? other);
+      }
+    });
+  }
+  // A newly enabled slot can compete with an already effective utility even if no class op addressed that element.
+  const checkThemeCompetitors = async (matches:(t:string)=>boolean) => {
+    for (const [pi,fragments] of site.fragments.entries()) for (const [slot,fragment] of fragments) {
+      if (typeof slot !== "number" && pi!==0) continue;
+      for (const {el} of elementRecords(fragment.html).values()) {
+        const tokens=classList(el);
+        for (const t of tokens) if (matches(t) && !(await probe(t,"base")).length && (await probe(t)).length)
+          for (const other of tokens) if (other!==t) await conflict(t,other,[],t,other);
+      }
+    }
+  };
+  const fontUtility = (t:string) => /(?:^|:)!?font-f[1-3](?:!|$)/.test(t);
+  if (fontIndex !== undefined) await checkStyle(fontIndex,async () => {
+    await checkThemeCompetitors(fontUtility);
+    const before = await compileSiteCss(classes,{...baseTheme,palette:finalTheme.palette},tailwindDir);
+    const after = await compileSiteCss(classes,finalTheme,tailwindDir);
+    if (before===after) throw new SiteWriteError("the requested font bundle produces no CSS change","no_effect");
+    for (const t of classes) if (fontUtility(t) && (await probe(t,"base")).length && !(await probe(t)).length)
+      throw new SiteWriteError(`"${t}" would lose its font slot; remove or replace it in this batch`,"no_effect");
+  });
+  if (palette) await checkStyle(palette.index,async () => {
+    const same = stableJson(base.spec.palette.map(t=>t.toUpperCase())) === stableJson(finalTheme.palette.map(t=>t.toUpperCase()));
+    await checkThemeCompetitors(paletteUtility);
+    if (palette.mapping.size && !correspondence.some(arr=>[...arr.values()].some(f=>[...(f.recolors?.values() ?? [])].some(r=>!sameTokens(r.before,r.after)))))
+      throw new SiteWriteError("recolor did not change the emitted colour token sets","no_effect");
+    if (!palette.mapping.size) {
+      if (same) throw new SiteWriteError("the palette is already set to these colours", "no_effect");
+      const before = await compileSiteCss(classes,{...finalTheme,palette:base.spec.palette},tailwindDir);
+      const after = await compileSiteCss(classes,finalTheme,tailwindDir);
+      // A related removal of a now-unavailable palette-slot utility is the explicit slot-shrink exception.
+      if (before === after && !removedPaletteSlot) throw new SiteWriteError("this site uses literal colours; send recolor with the colours read_site lists", "no_effect");
+    }
+    for (const t of classes) if (paletteUtility(t) && (await probe(t,"base")).length && !(await probe(t)).length)
+      throw new SiteWriteError(`"${t}" would lose its palette colour; remove or replace it in this batch`, "no_effect");
+  });
+}
+
+/** The rev's stylesheet is exactly what the verified base compiles to (the writer's drift check, shared with the read). */
+export async function cssMatchesBase(base: ReturnType<typeof verifySiteBase>, css: string | null, scroll: boolean, tailwindDir?: string): Promise<boolean> {
+  const expected = await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir);
+  return css === expected + (scroll ? SCROLL_FALLBACK_CSS : "");
 }
 
 /** Resolve, apply, redraw, check, write; one engine for old edits and structural batches. */
@@ -698,8 +985,11 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
     throw needsRebuild("its stored description has unkeyed sections");
   }
   const envBase = { pages, scroll, canvas: base.canvas };
+  if (input.currentCss !== undefined && base.bindings.fonts && input.ops.some(op=>["class","palette","fonts","media"].includes(op.op))) {
+    if (!(await cssMatchesBase(base, input.currentCss, scroll, input.tailwindDir))) throw needsRebuild("its stylesheet differs from the verified bound theme");
+  }
   if (!input.ops.length || input.ops.length > 50) throw new SiteWriteError("send 1 to 50 operations", "bad_value");
-  const { spec, correspondence, assignedAnchors } = prepareCandidate(base, input, pages);
+  const { spec, correspondence, assignedAnchors, palette, fonts } = prepareCandidate(base, input, pages);
   checkStoredSpec(spec);
   const shared = Number(!!spec.header) + Number(!!spec.footer);
   if (spec.pages.some(p => p.sections.length + shared > SITE_SECTIONS_MAX)) throw new SiteWriteError(`a page may hold at most ${SITE_SECTIONS_MAX} sections including header and footer`, "invalid_spec");
@@ -709,7 +999,7 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
     [...arr].every(([slot, f]) => !f.fresh && f.slot === slot &&
       stableJson(typeof slot === "number" ? { ...spec.pages[pi]!.sections[slot], anchor: base.spec.pages[pi]!.sections[slot]?.anchor } : spec[slot]) ===
       stableJson(typeof slot === "number" ? base.spec.pages[pi]!.sections[slot] : base.spec[slot])));
-  if (unchanged) return { unchanged: true };
+  if (unchanged && !palette && !fonts) return { unchanged: true };
 
   const draw = (media: RenderEnv["media"]) => {
     const fresh = input.current.map((p, pi) => ({ next: idAllocator(pi, maxStashCounter(p.html, pi) + 1) }));
@@ -723,7 +1013,7 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
       throw e;
     }
   };
-  const verify = (next: RenderedSite) => {
+  const verify = (next: RenderedSite, media: RenderEnv["media"]) => {
     for (let pi = 0; pi < spec.pages.length; pi++) {
       const before = base.site.fragments[pi]!, after = next.fragments[pi]!;
       // Only anchors allocated by this batch are subject to this new invariant. Do not reject an unrelated
@@ -746,12 +1036,14 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
       for (const [id, n] of fragmentIdCounts(after))
         if (n > 1 && n > (was.get(id) ?? 0)) throw new SiteWriteError(`id "${id}" is already used on page "${spec.pages[pi]!.path}"; choose another anchor id`, "collision");
       for (const [slot, f] of correspondence[pi]!) {
+        const a = after.get(slot)!;
+        if (palette) indexed(palette.index, () => verifyRecolor(f,a));
         if (f.fresh || f.replaced) continue;
-        const b = before.get(f.slot)!, a = after.get(slot)!;
+        const b = before.get(f.slot)!;
         const oldFinal = base.site.finals[pi]!.get(f.slot)!, newFinal = next.finals[pi]!.get(slot)!;
-        if (!f.edits.size) {
+        if (!f.edits.size && !f.recolors?.size) {
           if (a.html !== b.html || oldFinal !== newFinal) throw structural("the change would alter other sections of the page; rebuild the whole site");
-        } else verifyKept(f, b, a, oldFinal, newFinal);
+        } else verifyKept(f, b, a, oldFinal, newFinal, media);
       }
       const oldPage = elementRecords(input.current[pi]!.html);
       const newPage = elementRecords(next.docs[pi]!.html);
@@ -767,12 +1059,30 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
     }
   };
   // Preflight catches known structural refusals (including cap-hidden nodes) before any resolver or scrub encoder.
-  const probe = draw((ref, slot) => {
+  const swaps = new Map<string, NonNullable<SourceEdit["mediaEdit"]>>();
+  for (const arr of correspondence) for (const f of arr.values()) for (const e of f.edits.values()) {
+    if (e.mediaEdit) {
+      const key=mediaBindingKey(e.mediaEdit.ref,"image");
+      if (!swaps.has(key) || swaps.get(key)!.index > e.mediaEdit.index) swaps.set(key,e.mediaEdit);
+    }
+  }
+  const requireImage = (file: string | null | undefined, key: string) => {
+    const swap = swaps.get(key);
+    if (swap && (!file || !/\.(png|jpe?g|webp|gif|avif)$/i.test(file)))
+      throw new SiteWriteError(`"${swap.ref.itemId}${swap.ref.part ? "#"+swap.ref.part : ""}" is not an available local image`,"bad_value",swap.index);
+  };
+  for (const [key] of swaps) {
+    const pinned = base.bindings.media[key];
+    if (pinned !== undefined) requireImage(pinned,key);
+  }
+  const placeholderMedia: RenderEnv["media"] = (ref, slot) => {
     const pinned = base.bindings.media[mediaBindingKey(ref, slot)];
     return pinned === undefined ? "media/ref-probe" : pinned ? `media/${pinned}` : null;
-  });
-  verify(probe);
-  const htmlBytes = probe.docs.reduce((n, d) => n + Buffer.byteLength(d.html), 0);
+  };
+
+  const preflight = draw(placeholderMedia);
+  verify(preflight, placeholderMedia);
+  const htmlBytes = preflight.docs.reduce((n, d) => n + Buffer.byteLength(d.html), 0);
   if (htmlBytes > max) throw new SiteBuildError("the site is larger than its byte limit");
   const uses = specMediaUses(spec);
   const pinnedFiles = uses.flatMap(({ ref, slot }) => {
@@ -780,12 +1090,27 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
     return name && existsSync(join(input.mediaDir, name)) ? [join(input.mediaDir, name)] : [];
   });
   if (pinnedFiles.length > SITE_MEDIA_MAX) throw new SiteBuildError(`the change would use more than ${SITE_MEDIA_MAX} media files; remove one first`);
-  const boundFontBytes = (base.bindings.fonts?.faces ?? []).reduce((n, f) => {
+  const boundFontBytes = (fonts ? [] : base.bindings.fonts?.faces ?? []).reduce((n, f) => {
     const file = join(input.mediaDir, f.src.slice("media/".length));
     return n + (existsSync(file) ? statSync(file).size : 0);
   }, 0);
   if (htmlBytes + boundFontBytes + pinnedFiles.reduce((n, file) => n + statSync(file).size, 0) > max) throw new SiteBuildError("the site is larger than its byte limit");
-  const resources = input.prepareResources ? await input.prepareResources(spec, base.bindings, uses) : { resolveMedia: input.resolveMedia, fonts: input.fonts, rebind: input.rebind, bindings: base.bindings };
+  let fontPlan: ReturnType<typeof targetFontPlan> | null = null;
+  if (fonts) {
+    try { fontPlan = targetFontPlan(base.spec.fontItemIds,spec.fontItemIds,base.bindings.fonts,input.mediaDir); }
+    catch (e) { if (e instanceof FontBundleError) throw new SiteWriteError(needsRebuild(e.message).message,"needs_rebuild",fonts.index); throw e; }
+  }
+  const resources = input.prepareResources ? await input.prepareResources(spec, base.bindings, uses, {strictImages:new Set(swaps.keys()),freshFontIds:fontPlan?.freshIds ?? null}) : { resolveMedia: input.resolveMedia, fonts: input.fonts, rebind: input.rebind, bindings: base.bindings };
+  let preparedFonts: ReturnType<typeof planSiteFonts>;
+  try {
+    preparedFonts = fontPlan ? prepareTargetFonts(fontPlan,resources.fonts,input)
+      : planSiteFonts({...input,fonts:resources.fonts,bindings:resources.bindings});
+  } catch (e) {
+    if (e instanceof FontBundleError) throw new SiteWriteError(e.message,"bad_value",fonts!.index);
+    throw e;
+  }
+  const fontBytes = preparedFontBytes(preparedFonts,input.mediaDir);
+  if (htmlBytes + fontBytes > max) throw new SiteBuildError("the site is larger than its byte limit");
   const bindingInput = { bindings: resources.bindings, mediaDir: input.mediaDir, rebind: resources.rebind };
   // Resolve only final exact slots, after authorization, and count before running any scrub encoder.
   const missing = uses.filter(({ ref, slot }) => {
@@ -795,16 +1120,21 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   if (missing.length) throw new BoundMediaMissing([...new Set(missing)]);
   const resolved = new Map<string, ResolvedMedia | null>();
   const scrubRefs = new Set(scroll && input.encodeScrub ? spec.pages.flatMap(p => p.sections).flatMap(sec => scrubVideoRefs(sec.html)).map(ref => `${ref.itemId}#${ref.part ?? ""}`) : []);
-  let count = 0, bytes = htmlBytes + boundFontBytes;
+  let count = 0, bytes = htmlBytes + fontBytes;
   for (const { ref, slot } of uses) {
     const key = mediaBindingKey(ref, slot);
     const name = resources.bindings.media[key];
-    if (name === null) continue;
+    if (name === null) { requireImage(name,key); continue; }
     if (name && existsSync(join(input.mediaDir, name))) {
+      requireImage(name,key);
+      if (swaps.has(key) && !statSync(join(input.mediaDir,name)).isFile()) throw new SiteWriteError("the requested image file is missing","bad_value",swaps.get(key)!.index);
       count++; bytes += statSync(join(input.mediaDir, name)).size;
     } else {
       if (name && !resources.rebind?.has(ref.itemId)) throw new BoundMediaMissing([ref.itemId]);
       const found = resources.resolveMedia(ref, slot);
+      requireImage(found?.file,key);
+      if (swaps.has(key) && (!found || !existsSync(found.file) || !statSync(found.file).isFile()))
+        throw new SiteWriteError("the requested image file is missing","bad_value",swaps.get(key)!.index);
       resolved.set(key, found);
       if (found) {
         count++;
@@ -837,10 +1167,45 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
       return file ? { file, bytes: statSync(file).size } : raw(ref, slot);
     };
   }
+  // Compute the exact final media names without copying. Recolor and utility effects must see the actual
+  // surviving emitted elements, not placeholder images that a section resolver might drop.
+  const finalMedia = new Map<string,string | null>();
+  let finalMediaBytes = 0;
+  for (const {ref,slot} of uses) {
+    const key = mediaBindingKey(ref,slot), pinned = resources.bindings.media[key];
+    if (pinned === null || (pinned && existsSync(join(input.mediaDir,pinned)))) {
+      if (pinned) finalMediaBytes += statSync(join(input.mediaDir,pinned)).size;
+      finalMedia.set(key,pinned);
+    }
+    else {
+      const found = resolveMedia(ref,slot);
+      if (found) finalMediaBytes += statSync(found.file).size;
+      if (htmlBytes + fontBytes + finalMediaBytes > max) throw new SiteBuildError("the site is larger than its byte limit");
+      finalMedia.set(key,found ? mediaFileName(ref,found.file) : null);
+    }
+  }
+  const plannedMedia: RenderEnv["media"] = (ref,slot) => {
+    const name=finalMedia.get(mediaBindingKey(ref,slot));
+    return name ? `media/${name}` : null;
+  };
+  const beforeRecolor = draw(plannedMedia);
+  verify(beforeRecolor, plannedMedia);
+  const baseTheme = themeOf(base.spec,base.bindings.fonts || fonts ? base.bindings : {...base.bindings,fonts:preparedFonts.fonts});
+  const finalTheme = themeOf(spec,{...resources.bindings,fonts:preparedFonts.fonts});
+  const utilityProbe = utilityProbes(baseTheme,finalTheme,input.tailwindDir);
+  if (palette?.mapping.size) await checkStyle(palette.index,() => applyRecolor(spec,beforeRecolor,correspondence,palette,utilityProbe));
+  checkStoredSpec(spec);
+  const planned = draw(plannedMedia);
+  if (palette?.mapping.size) indexed(palette.index,()=>verifyRecolorPass(beforeRecolor,planned,correspondence));
+  verify(planned,plannedMedia);
+  if (planned.docs.reduce((n,d)=>n+Buffer.byteLength(d.html),0) + fontBytes + finalMediaBytes > max)
+    throw new SiteBuildError("the site is larger than its byte limit");
+  await verifyStyleEffects(base, baseTheme, finalTheme, correspondence, planned, palette, fonts?.index, utilityProbe, input.tailwindDir);
   const sink = siteMediaSink({ resolveMedia, mediaDir: input.mediaDir, maxBytes: max, bindings: resources.bindings, newMediaDir: input.newMediaDir, rebind: resources.rebind, refuseOverCap: true });
   const next = draw(sink.media);
-  verify(next);
-  if (next.docs.every((d, i) => d.html === input.current[i]!.html)) return { unchanged: true };
+  verify(next, plannedMedia);
+  if (!samePages(next,planned.docs)) throw structural("the final draw differs from the verified candidate");
+  if (!palette && !fonts && !swaps.size && next.docs.every((d, i) => d.html === input.current[i]!.html)) return { unchanged: true };
   // Preserve the actual verified legacy anchor; newly wrapped replacements acquire their rendered anchor.
   spec.pages.forEach((p, pi) => p.sections.forEach((sec, si) => {
     const a = next.fragments[pi]!.get(si)!.anchor;
@@ -853,6 +1218,6 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   const warnings = [...new Set([...linkWarnings, ...next.warnings])];
   const oldLinks = new Set(linkTargetWarnings(base.site.docs));
   const newLinkWarnings = linkWarnings.filter(w => !oldLinks.has(w));
-  const done = await finishSite({ ...input, spec, fonts: resources.fonts, bindings: resources.bindings }, next.classes, next.docs, sink.bytes(), warnings, sources);
+  const done = await finishSite({ ...input, spec, fonts: resources.fonts, bindings: resources.bindings, preparedFonts }, next.classes, next.docs, sink.bytes(), warnings, sources);
   return { unchanged: false, spec, bindings: { media: sink.bound, fonts: done.fonts }, pages: next.docs.map(({ path, title, file }) => ({ path, title, file })), bytes: done.bytes, warnings, newLinkWarnings, sources: [...sources.values()], lifted: base.lifted };
 }

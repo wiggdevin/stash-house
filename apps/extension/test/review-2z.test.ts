@@ -239,7 +239,7 @@ test("W4: turning Hover off gives back the broad host permission, after the scri
   // A failed release is not an error, but the answer says so.
   assert.deepEqual(await setHover(false, { ...deps, release: async () => Promise.reject(new Error("gone")) }), { on: false, released: false });
   assert.match(sw, /release: \(\) => chrome\.permissions\.remove\(\{ origins: HOVER_ORIGINS \}\)/);
-  assert.deepEqual(HOVER_ORIGINS, ["https://*/*"]);
+  assert.deepEqual(HOVER_ORIGINS, ["https://*/*"], "live fix 1: https only, so removing it never covers the loopback app");
 });
 
 test("W4 verify: the permission is released even when the teardown throws, and a refused release reaches the panel", async () => {

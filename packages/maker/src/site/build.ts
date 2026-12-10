@@ -626,9 +626,51 @@ function renderSection(section: SiteSpec["pages"][number]["sections"][number], s
   return { ...base, html: `<section data-stash-id="${wrapperId}"${mark} id="${escAttr(anchor)}" aria-label="${escAttr(section.name)}">\n${r.html}\n</section>`, ids: [wrapperId!, ...r.ids], wrapper: wrapperId, anchor };
 }
 
+/** A face plan holds source paths until the final byte/utility checks pass. */
+export interface PreparedFonts {
+  fonts: SiteBoundFonts;
+  copies: Map<string,string>;
+}
+type FontInput = Pick<SiteBuildInput,"fonts"|"defaultFont"|"mediaDir"|"bindings">;
+
+/** The existing build font selection, without copying files yet. */
+export function planSiteFonts(input: FontInput): PreparedFonts {
+  const bound = input.bindings?.fonts;
+  if (bound) {
+    if (!boundFontsOnDisk(bound,input.mediaDir)) throw new BoundMediaMissing(bound.itemIds.length ? bound.itemIds : ["fonts"]);
+    return {fonts:bound,copies:new Map()};
+  }
+  const faces: SiteFontFace[] = [], itemIds: string[] = [], families: string[] = [], warnings: string[] = [];
+  const copies = new Map<string,string>();
+  const addFace = (family: string, file: string, format: keyof typeof FORMAT, style: "normal" | "italic", weight: string) => {
+    if (faces.length >= SITE_FONT_FILES_MAX) return;
+    const name = `f-${hash(file)}.${format}`;
+    copies.set(name,file);
+    faces.push({family,src:`media/${name}`,format:FORMAT[format],style,weight});
+  };
+  if (input.defaultFont) addFace(input.defaultFont.family,input.defaultFont.file,"woff2","normal","100 900");
+  for (const f of input.fonts.slice(0,3)) {
+    if (!f.files.length) {
+      warnings.push(`font ${f.family} has no font files; the default font is used`);
+      families.push(input.defaultFont?.family ?? "Inter Variable");
+      continue;
+    }
+    families.push(f.family); itemIds.push(f.itemId);
+    for (const file of f.files.slice(0,4)) addFace(f.family,file.file,file.format,file.style,file.variable ? "100 900" : String(file.weight ?? 400));
+  }
+  return {fonts:{families,faces,defaultFamily:input.defaultFont?.family ?? "Inter Variable",itemIds,...(warnings.length ? {warnings} : {})},copies};
+}
+
+export function preparedFontBytes(plan: PreparedFonts, mediaDir: string): number {
+  return plan.fonts.faces.reduce((n,f) => {
+    const name = f.src.slice("media/".length), pinned = join(mediaDir,name);
+    return n + statSync(existsSync(pinned) ? pinned : plan.copies.get(name) ?? pinned).size;
+  },0);
+}
+
 /** Fonts (copied into media, or the bound faces), the compiled CSS and every page file. Returns the new byte total. */
 export async function finishSite(
-  input: Pick<SiteBuildInput, "spec" | "outDir" | "mediaDir" | "fonts" | "defaultFont" | "tailwindDir" | "maxBytes" | "bindings" | "newMediaDir">,
+  input: Pick<SiteBuildInput, "spec" | "outDir" | "mediaDir" | "fonts" | "defaultFont" | "tailwindDir" | "maxBytes" | "bindings" | "newMediaDir"> & {preparedFonts?: PreparedFonts},
   classes: ReadonlySet<string>,
   docs: readonly { file: string; html: string }[],
   bytesSoFar: number,
@@ -637,49 +679,15 @@ export async function finishSite(
 ): Promise<{ bytes: number; fonts: SiteBoundFonts }> {
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
   let bytes = bytesSoFar;
-  let fonts: SiteBoundFonts;
-  const bound = input.bindings?.fonts;
-  // Bound faces whose files are gone are never swapped for fresh ones here: the caller drops the font binding only
-  // after it authorized the font items again (ruling 4).
-  if (bound && !boundFontsOnDisk(bound, input.mediaDir)) throw new BoundMediaMissing(bound.itemIds.length ? bound.itemIds : ["fonts"]);
-  if (bound) {
-    // Bound fonts: the same faces and family slots, never resolved again (S3b-1 decision 5).
-    for (const f of bound.faces) bytes += statSync(join(input.mediaDir, f.src.slice("media/".length))).size;
-    for (const id of bound.itemIds) sources.set(`${id}#font`, { itemId: id, part: null, role: "font" });
-    for (const w of bound.warnings ?? []) warnings.push(w);
-    fonts = bound;
-  } else {
-    // Fonts: the default text font, then the spec's families (f1 display, f2 text, f3).
-    const faces: SiteFontFace[] = [];
-    const itemIds: string[] = [];
-    let fontFiles = 0;
-    const addFace = (family: string, file: string, format: keyof typeof FORMAT, style: "normal" | "italic", weight: string) => {
-      if (fontFiles >= SITE_FONT_FILES_MAX) return;
-      const name = `f-${hash(file)}.${format}`;
-      bytes += copyOnce(file, input.mediaDir, name, input.newMediaDir);
-      fontFiles++;
-      faces.push({ family, src: `media/${name}`, format: FORMAT[format], style, weight });
-    };
-    if (input.defaultFont) addFace(input.defaultFont.family, input.defaultFont.file, "woff2", "normal", "100 900");
-    const families: string[] = [];
-    const fontWarnings: string[] = [];
-    for (const f of input.fonts.slice(0, 3)) {
-      if (!f.files.length) {
-        // Keep the slot so font-f2 still means the second family the spec named.
-        const w = `font ${f.family} has no font files; the default font is used`;
-        warnings.push(w);
-        fontWarnings.push(w);
-        families.push(input.defaultFont?.family ?? "Inter Variable");
-        continue;
-      }
-      families.push(f.family);
-      itemIds.push(f.itemId);
-      sources.set(`${f.itemId}#font`, { itemId: f.itemId, part: null, role: "font" });
-      for (const file of f.files.slice(0, 4)) addFace(f.family, file.file, file.format, file.style, file.variable ? "100 900" : String(file.weight ?? 400));
-    }
-    fonts = { families, faces, defaultFamily: input.defaultFont?.family ?? "Inter Variable", itemIds, ...(fontWarnings.length ? { warnings: fontWarnings } : {}) };
+  const plan = input.preparedFonts ?? planSiteFonts(input);
+  const fonts = plan.fonts;
+  if (bytes + preparedFontBytes(plan,input.mediaDir) > max) throw new SiteBuildError(`the site is larger than ${Math.round(max / 1048576)} MB`);
+  for (const face of fonts.faces) {
+    const name = face.src.slice("media/".length), file = plan.copies.get(name);
+    bytes += file ? copyOnce(file,input.mediaDir,name,input.newMediaDir) : statSync(join(input.mediaDir,name)).size;
   }
-  if (bytes > max) throw new SiteBuildError(`the site is larger than ${Math.round(max / 1048576)} MB`);
+  for (const id of fonts.itemIds) sources.set(`${id}#font`,{itemId:id,part:null,role:"font"});
+  warnings.push(...(fonts.warnings ?? []));
 
   const scroll = input.spec.mode === "scroll";
   const compiled = await compileSiteCss(classes, { palette: input.spec.palette, families: fonts.families, faces: fonts.faces, defaultFamily: fonts.defaultFamily }, input.tailwindDir);

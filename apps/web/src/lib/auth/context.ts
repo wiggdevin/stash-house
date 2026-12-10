@@ -5,7 +5,7 @@ import { ensurePersonalOwner, getIdentityStore, listWorkspaceMemberships, isBoun
 import type { RequestContext, StoreScope, WorkspaceRole } from "@stash/schema";
 import { publicHostAllowed, readAuthConfig } from "./config";
 import { resolveRunContext, runMarked } from "./run-context";
-import { isLoopbackHost } from "@/library/server/http";
+import { remoteWebProblem } from "./remote-open";
 
 export const SESSION_COOKIE = "__Host-stash_session";
 export const FLOW_COOKIE = "__Host-stash_google_flow";
@@ -70,15 +70,9 @@ function resolveWorkspace(req: Request, workspaceId: string | undefined): Contex
 
 /** Re-resolve the actor in the workspace selected by the verified routing boundary. */
 export function requestStoreScope(req: Request): RoleScope {
-  if (readAuthConfig().mode === "open") {
-    const host = req.headers.get("host");
-    if (host !== null) {
-      try {
-        if (host.includes("@") || !isLoopbackHost(new URL(`http://${host}`).hostname.toLowerCase())) {
-          throw new RequestScopeError(403);
-        }
-      } catch { throw new RequestScopeError(403); }
-    }
+  const cfg = readAuthConfig();
+  if (cfg.mode === "open") {
+    if (remoteWebProblem(req,cfg.remote ?? {})) throw new RequestScopeError(403);
     return Object.freeze({...ensurePersonalOwner(getIdentityStore()), role: "owner"});
   }
   const resolved = {context:requestContext(req)};

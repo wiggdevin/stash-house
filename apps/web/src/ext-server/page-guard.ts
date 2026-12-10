@@ -1,6 +1,6 @@
 /**
  * Approve, deny and revoke come only from the /connect-extension page itself: a same-origin POST from the app's own
- * loopback origin (roadmap "Settled design" 5: the loopback caller check, no browserOwner cookie). Browsers always send
+ * loopback or configured HTTPS origin (roadmap "Settled design" 5: the loopback caller check, no browserOwner cookie). Browsers always send
  * Origin on POST, so a missing Origin is refused too: that blocks the extension (whose Origin is chrome-extension://)
  * and header-less callers from approving a pair.
  */

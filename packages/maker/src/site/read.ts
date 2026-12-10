@@ -2,16 +2,32 @@
  * The read projection of a verified site base (S3b-2b decision 7): pages, ordered sections and the emitted elements
  * an operation can address, per page and fragment in document order. Pure: no files, resolver or writes.
  * Eligibility is the targeted writer's own (`locate`, `locateRemovable`, `NEVER_TEXT`): wrappers and repaired or
- * ambiguous sources are never listed; an authored fragment root is listed only for its text or attribute, marked
- * `removable: false` (fix batch WARN 2). Whole-batch checks can still refuse a listed address in context.
+ * ambiguous sources are never listed. A page or whole-site read lists an authored fragment root only for its text or
+ * attribute, marked `removable: false` (fix batch WARN 2); a detail read lists textless roots too, for class ops.
+ * Whole-batch checks can still refuse a listed address in context.
  * Bounded where it is built (fix batch WARN 1): records stop at `maxBytes` of JSON, the last kept fragment is marked
- * incomplete, and `truncated` with `total` says how much the read matched. The agent cuts the final tool text exactly.
+ * incomplete, and `truncated` with `total` says how much the read matched. An exact stashId read always keeps its
+ * element (review B1): trailing section summaries go first (`sectionsOmitted`), then long text, href and alt are cut
+ * by UTF-8 bytes (`clipped`); ids and classes never are. The agent cuts the final tool text exactly.
  */
-import { parse, type DefaultTreeAdapterMap } from "parse5";
-import { SITE_READ_MAX_BYTES, SITE_READ_TEXT_MAX, type SiteReadElement, type SiteReadFragment, type SiteSpec } from "@stash/schema";
-import type { FragmentSlot, RenderedSite } from "./build";
+import { parse, parseFragment, type DefaultTreeAdapterMap } from "parse5";
+import {
+  SITE_READ_CLASSES_MAX,
+  SITE_READ_MAX_BYTES,
+  SITE_READ_TEXT_MAX,
+  SITE_READ_THEME_MAX_BYTES,
+  type SiteReadElement,
+  type SiteReadFragment,
+  type SiteReadTheme,
+  type SiteSpec,
+} from "@stash/schema";
+import { mediaBindingKey, type FragmentSlot, type RenderedSite, type SiteBindings } from "./build";
+import { colourToken } from "./colors";
 import { elementText } from "./edit";
-import { elementRecords, locate, locateRemovable, NEVER_TEXT, SiteWriteError, type SiteRevPage } from "./write";
+import { safeClassTokens } from "./html";
+import { utilityHeads } from "./tailwind";
+import { parseStashRef } from "./sanitize";
+import { elementRecords, locate, locateRemovable, NEVER_TEXT, SiteWriteError, type Located, type SiteRevPage } from "./write";
 
 type Node = DefaultTreeAdapterMap["node"];
 type Element = DefaultTreeAdapterMap["element"];
@@ -37,31 +53,179 @@ function elementsById(html: string): Map<string, Element> {
 
 const clip = (v: string | null, max: number): [string | null, boolean] => (v !== null && v.length > max ? [v.slice(0, max), true] : [v, false]);
 
+/** The longest prefix of `v` within `max` UTF-8 bytes, cut at a code point. */
+function clipBytes(v: string, max: number): string {
+  let out = "";
+  let n = 0;
+  for (const ch of v) {
+    n += Buffer.byteLength(ch);
+    if (n > max) break;
+    out += ch;
+  }
+  return out;
+}
+
+/** Room an exact read leaves for the agent's envelope (make id, rev, title, prefix) inside the same tool limit. */
+const EXACT_ENVELOPE_BYTES = 2048;
+
+/** The candidates a compiled stylesheet generates utility rules for (review V3); empty when it is not compiler output. */
+export function compiledClasses(css: string): Set<string> {
+  return utilityHeads(css) ?? new Set();
+}
+
 export interface SiteReadFilter {
   page?: string;
   /** A body section key, or "@header" / "@footer" for the page's copy of the shared fragment. Needs `page`. */
   section?: string;
+  /** One exact element of `page` (S3b-3b decision 9). Needs `page`; never with `section`. */
+  stashId?: string;
 }
 
 export interface SiteReadBody {
   title: string;
-  pages: { path: string; title: string; sections: { key: string | null; name: string }[] }[];
+  pages: { path: string; title: string; sections: { key: string | null; name: string }[]; sectionsOmitted?: number }[];
   fragments: SiteReadFragment[];
   truncated?: true;
   total?: { fragments: number; elements: number };
+  theme: SiteReadTheme;
 }
 
 const jsonBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 
-/** The projection of a verified base. Unknown filters refuse (`bad_page`, `no_section`). */
-export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite }, current: readonly SiteRevPage[], filter: SiteReadFilter = {}, maxBytes = SITE_READ_MAX_BYTES): SiteReadBody {
+/** The kept class tokens, as the writer's class op sees them, cut at a token boundary (S3b-3b decision 9). */
+function classesOf(el: Element): { classes: string; clipped: boolean } {
+  const kept = safeClassTokens(attr(el, "class") ?? "").kept;
+  let classes = "";
+  for (const t of kept) {
+    const next = classes ? `${classes} ${t}` : t;
+    if (next.length > SITE_READ_CLASSES_MAX) return { classes, clipped: true };
+    classes = next;
+  }
+  return { classes, clipped: false };
+}
+
+const fragSource = (spec: SiteSpec, pi: number, slot: FragmentSlot): string =>
+  slot === "header" || slot === "footer" ? spec[slot]!.html : spec.pages[pi]!.sections[slot]!.html;
+
+/**
+ * An img's canonical stash ref: the mapped source's own src, kept only when the rev's image-slot binding names a file
+ * and the emitted img shows exactly that file. Otherwise null. Never a file name.
+ */
+function mediaOf(spec: SiteSpec, bindings: SiteBindings | null, at: Located, el: Element): string | null {
+  const source = fragSource(spec, at.pi, at.frag);
+  const tag = parseFragment(source.slice(at.src.start, at.src.startTagEnd)).childNodes.find(isEl);
+  const ref = tag ? parseStashRef(attr(tag, "src") ?? "") : null;
+  if (!ref) return null;
+  const name = bindings?.media[mediaBindingKey(ref, "image")];
+  if (typeof name !== "string" || attr(el, "src") !== `media/${name}`) return null;
+  return `stash:${ref.itemId}${ref.part ? `#${ref.part}` : ""}`;
+}
+
+const THEME_COLORS = 24;
+const THEME_NAMED = 12;
+const THEME_PLACES = 6;
+const ROLES = ["display", "body", "extra"] as const;
+
+/**
+ * The whole site's theme record (S3b-3b decision 9): every emitted element's kept classes, with the shared header and
+ * footer counted once (their first page's copy), including elements no op can address. Hex literals come from the
+ * writer's own colour recognition (`colourToken`); offsets never leave this function. Only tokens the rev's compiled
+ * CSS defines count (review B2); a colour with any use a recolor refuses (an unsafe expression, an element without a
+ * mapped source), or any colour when the CSS is missing or not compiler output, is marked `unverified`; then no named token is listed.
+ */
+export function siteTheme(spec: SiteSpec, site: RenderedSite, css: string | null): SiteReadTheme {
+  const compiled = css === null ? null : utilityHeads(css); // not compiler output: not the built stylesheet
+  const colors = new Map<string, number>();
+  const unverified = new Set<string>();
+  const named = new Map<string, { count: number; places: { page: string; section: string | null }[] }>();
+  let truncated = false;
+  spec.pages.forEach((page, pi) => {
+    const slots: FragmentSlot[] = [...(spec.header && pi === 0 ? (["header"] as const) : []), ...page.sections.map((_, si) => si), ...(spec.footer && pi === 0 ? (["footer"] as const) : [])];
+    for (const slot of slots) {
+      const frag = site.fragments[pi]!.get(slot)!;
+      const section = slot === "header" || slot === "footer" ? `@${slot}` : (page.sections[slot]!.key ?? null);
+      for (const [id, { el }] of elementRecords(frag.html)) {
+        const mapped = !!frag.map.get(id); // no source: a recolor refuses it as ambiguous
+        for (const token of safeClassTokens(attr(el, "class") ?? "").kept) {
+          if (compiled && !compiled.has(token)) continue;
+          const c = colourToken(token);
+          for (const l of c.literals) {
+            colors.set(l.rgb, (colors.get(l.rgb) ?? 0) + 1);
+            if (!l.safe || !compiled || !mapped) unverified.add(l.rgb);
+          }
+          if (!c.named || !compiled) continue;
+          const n = named.get(token) ?? named.set(token, { count: 0, places: [] }).get(token)!;
+          n.count++;
+          if (!n.places.some((p) => p.page === page.path && p.section === section)) n.places.push({ page: page.path, section });
+        }
+      }
+    }
+  });
+  const byCount = <T extends { count: number }>(a: [string, T], b: [string, T]) => b[1].count - a[1].count || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const colorList = [...colors].map(([rgb, count]) => [rgb, { count }] as [string, { count: number }]).sort(byCount);
+  const namedList = [...named].sort(byCount);
+  if (colorList.length > THEME_COLORS || namedList.length > THEME_NAMED) truncated = true;
+  const theme: SiteReadTheme = {
+    palette: [...spec.palette],
+    fonts: spec.fontItemIds.slice(0, 3).map((itemId, i) => ({ itemId, role: ROLES[i]! })),
+    colors: colorList.slice(0, THEME_COLORS).map(([rgb, { count }]) => ({ rgb, count, ...(unverified.has(rgb) ? { unverified: true as const } : {}) })),
+    named: namedList.slice(0, THEME_NAMED).map(([token, n]) => {
+      if (n.places.length > THEME_PLACES) truncated = true;
+      return { token, count: n.count, places: n.places.slice(0, THEME_PLACES) };
+    }),
+  };
+  // The 2 KB bound (review W1): drop whole records from the end, named first, then colours, then fonts, then palette
+  // entries. Ids are never shortened; any drop marks the record truncated.
+  const fits = () => jsonBytes(truncated ? { ...theme, truncated: true } : theme) <= SITE_READ_THEME_MAX_BYTES;
+  while (!fits()) {
+    const list = [theme.named, theme.colors, theme.fonts, theme.palette].find((l) => l.length);
+    if (!list) break;
+    list.pop();
+    truncated = true;
+  }
+  return truncated ? { ...theme, truncated: true } : theme;
+}
+
+/**
+ * Fit an exact read in `budget` bytes without dropping its element (review B1): trailing section summaries first, then
+ * text, href and alt cut by UTF-8 bytes. The id, tag and classes are never cut.
+ */
+function fitExact(pages: SiteReadBody["pages"], frag: SiteReadFragment, theme: SiteReadTheme, budget: number): void {
+  const over = () => jsonBytes({ pages, fragments: [frag], theme }) - budget;
+  const page = pages[0]!;
+  while (over() > 0 && page.sections.length) {
+    page.sections.pop();
+    page.sectionsOmitted = (page.sectionsOmitted ?? 0) + 1;
+  }
+  const rec = frag.elements[0];
+  for (const k of ["text", "href", "alt"] as const) {
+    const v = rec?.[k];
+    if (!rec || over() <= 0) return;
+    if (v === null || v === undefined) continue;
+    rec.clipped = true; // the marker counts against the budget too
+    rec[k] = clipBytes(v, Math.max(0, Buffer.byteLength(v) - over()));
+  }
+}
+
+/**
+ * The projection of a verified base. Unknown filters refuse (`bad_page`, `no_section`); a stashId read refuses as the
+ * writer's `locate` does (`not_found`, `wrapper`, `ambiguous`). A section or stashId read is a detail read: every
+ * mapped element `locate` accepts, with its `classes` and, for an img, its `media` ref. Every read carries `theme`.
+ */
+export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite; bindings?: SiteBindings | null; css: string | null }, current: readonly SiteRevPage[], filter: SiteReadFilter = {}, maxBytes = SITE_READ_MAX_BYTES): SiteReadBody {
   const { spec, site } = base;
-  if (filter.section !== undefined && filter.page === undefined) throw new SiteWriteError("a section filter needs its page", "bad_page");
+  if (filter.section !== undefined && filter.page === undefined) throw new SiteWriteError("a section filter needs its page: pass page as well", "bad_page");
+  if (filter.stashId !== undefined && filter.page === undefined) throw new SiteWriteError("a stashId filter needs its page: pass page as well", "bad_page");
+  if (filter.stashId !== undefined && filter.section !== undefined) throw new SiteWriteError("narrow a read with section or stashId, not both", "bad_value");
+  const detail = filter.section !== undefined || filter.stashId !== undefined;
   const pis = spec.pages.map((_, pi) => pi).filter((pi) => filter.page === undefined || spec.pages[pi]!.path === filter.page);
   if (!pis.length) throw new SiteWriteError(`no page "${filter.page}" in this site`, "bad_page");
+  // The exact element of a stashId read, located the writer's way before anything is projected.
+  const exact = filter.stashId !== undefined ? locate(site, pis[0]!, filter.stashId) : null;
+  const theme = siteTheme(spec, site, base.css);
   const pages = pis.map((pi) => ({ path: spec.pages[pi]!.path, title: spec.pages[pi]!.title, sections: spec.pages[pi]!.sections.map((s) => ({ key: s.key ?? null, name: s.name })) }));
   const fragments: SiteReadFragment[] = [];
-  let used = jsonBytes(pages);
+  let used = jsonBytes(pages) + jsonBytes(theme);
   let full = false;
   let totalFragments = 0;
   let totalElements = 0;
@@ -69,6 +233,7 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite }, curre
     const page = spec.pages[pi]!;
     const slots: FragmentSlot[] = [...(spec.header ? (["header"] as const) : []), ...page.sections.map((_, si) => si), ...(spec.footer ? (["footer"] as const) : [])];
     const wanted = slots.filter((slot) => {
+      if (exact) return slot === exact.frag;
       if (filter.section === undefined) return true;
       if (slot === "header" || slot === "footer") return filter.section === `@${slot}`;
       return page.sections[slot]!.key === filter.section;
@@ -85,14 +250,14 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite }, curre
       let kept: SiteReadFragment | null = null;
       if (!full) {
         const cost = jsonBytes({ ...head, elements: [], incomplete: true }) + 1;
-        if (used + cost > maxBytes) full = true;
+        if (!exact && used + cost > maxBytes) full = true;
         else {
           used += cost;
           kept = { ...head, elements: [] };
           fragments.push(kept);
         }
       }
-      for (const stashId of f.ids) {
+      for (const stashId of exact ? [filter.stashId!] : f.ids) {
         let at;
         try {
           at = locate(site, pi, stashId);
@@ -114,13 +279,26 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite }, curre
           if (!(e instanceof SiteWriteError)) throw e;
           removable = false;
         }
-        // Nothing an operation can do to it: no text or attribute to change, and remove_element refuses it.
-        if (!removable && text === null && href === null && alt === null) continue;
+        // Nothing an operation can do to it: no text or attribute to change, and remove_element refuses it. A detail
+        // read lists it anyway: a class op can still address it.
+        if (!detail && !removable && text === null && href === null && alt === null) continue;
         totalElements++;
         if (!kept || full) continue;
-        const rec: SiteReadElement = { stashId, tag, text, href, alt, ...(t || h || a ? { clipped: true as const } : {}), ...(removable ? {} : { removable: false as const }) };
+        const c = detail ? classesOf(el) : null;
+        const rec: SiteReadElement = {
+          stashId,
+          tag,
+          text,
+          href,
+          alt,
+          ...(t || h || a || c?.clipped ? { clipped: true as const } : {}),
+          ...(removable ? {} : { removable: false as const }),
+          ...(c ? { classes: c.classes } : {}),
+          ...(c?.clipped ? { classesClipped: true as const } : {}),
+          ...(detail && tag === "img" ? { media: mediaOf(spec, base.bindings ?? null, at, el) } : {}),
+        };
         const cost = jsonBytes(rec) + 1;
-        if (used + cost > maxBytes) {
+        if (!exact && used + cost > maxBytes) {
           full = true;
           kept.incomplete = true;
           continue;
@@ -130,5 +308,6 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite }, curre
       }
     }
   }
-  return { title: spec.title, pages, fragments, ...(full ? { truncated: true as const, total: { fragments: totalFragments, elements: totalElements } } : {}) };
+  if (exact) fitExact(pages, fragments[0]!, theme, maxBytes - EXACT_ENVELOPE_BYTES);
+  return { title: spec.title, pages, fragments, ...(full ? { truncated: true as const, total: { fragments: totalFragments, elements: totalElements } } : {}), theme };
 }

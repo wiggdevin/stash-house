@@ -1,6 +1,6 @@
 /** read_site / change_site (S3b-2b) against a stubbed loopback API and a real Y doc: authority, caps, budget, size. */
 import { LOCAL, createCanvasDoc, createFrame, setFrameMake, setLocked, showSitePages } from "@stash/doc";
-import { AGENT_ACTIVE_TOOL_NAMES, MAKER_RUN_CAPS, SITE_MAKER_TOOL_INPUTS, SITE_READ_MAX_BYTES, type SiteRead } from "@stash/schema";
+import { AGENT_ACTIVE_TOOL_NAMES, MAKER_RUN_CAPS, SITE_MAKER_TOOL_INPUTS, SITE_READ_MAX_BYTES, type SiteReadThemed as SiteRead } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type { Doc } from "yjs";
 import { readConfig, type AgentMcpConfig } from "../src/config";
@@ -21,12 +21,19 @@ const base = {
 const page = { path: "index", title: "Home", file: "index.html" };
 const version = (rev: number) => ({ rev, kind: "edit", createdAt: NOW, note: "Changed the site", pages: [page], bytes: 10, fromRev: null, warnings: [], source: null });
 const state = (rev: number, frameId: string, makeId = MAKE) => ({ makeId, title: "Drop", canvasId: "main", frameId, rev, pages: [page], versions: [version(rev)], spec: null, lastExport: null });
+const THEME: SiteRead["theme"] = {
+  palette: ["#101010"],
+  fonts: [{ itemId: "font_a", role: "display" }],
+  colors: [{ rgb: "#1C1410", count: 5 }, { rgb: "#F5EDE3", count: 3 }],
+  named: [{ token: "text-white", count: 2, places: [{ page: "index", section: "hero" }] }],
+};
 const read = (over: Partial<SiteRead> = {}): SiteRead => ({
   makeId: MAKE,
   rev: 3,
   title: "Drop",
   pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero" }] }],
   fragments: [{ page: "index", part: "section", key: "hero", name: "Hero", elements: [{ stashId: "s0001", tag: "h1", text: "Hi", href: null, alt: null }] }],
+  theme: THEME,
   ...over,
 });
 
@@ -218,7 +225,7 @@ describe("cappedRead", () => {
     expect(out.truncated).toBe(true);
     const shown = out.fragments.reduce((n: number, f: { elements: unknown[] }) => n + f.elements.length, 0);
     expect(out.note).toBe(
-      `Cut at the ${SITE_READ_MAX_BYTES}-byte read limit: ${shown} of 1200 elements and ${out.fragments.length} of 20 fragments shown. Before acting, read again narrowed to one page (and one section, @header or @footer); never guess an address you did not read.`,
+      `Cut at the ${SITE_READ_MAX_BYTES}-byte read limit: ${shown} of 1200 elements and ${out.fragments.length} of 20 fragments shown. Before acting, read again narrowed to one page (and one section, @header or @footer, or one stashId); never guess an address you did not read.`,
     );
     expect(out.fragments.map((f: { key: string }) => f.key)).toEqual(fragments.slice(0, out.fragments.length).map((f) => f.key));
     out.fragments.slice(0, -1).forEach((f: { elements: unknown[]; incomplete?: boolean }) => {

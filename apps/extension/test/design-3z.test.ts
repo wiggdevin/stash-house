@@ -17,10 +17,10 @@ test("a failed hover save names the next step and keeps the worker's reason (3z 
   const f = hoverFailure!({ ok: false, error: "Not paired with Stash House." });
   assert.equal(f.label, "Failed · Try the side panel");
   assert.equal(f.reason, "Not paired with Stash House.");
-  assert.equal(f.aria, "Save failed: Not paired with Stash House. Try the side panel.");
+  assert.equal(f.aria, "Stash failed: Not paired with Stash House. Try the side panel.");
   const blank = hoverFailure!(undefined);
-  assert.equal(blank.reason, "The save did not reach Stash House.");
-  assert.match(blank.aria, /^Save failed: The save did not reach Stash House\. Try the side panel\.$/);
+  assert.equal(blank.reason, "The stash did not reach Stash House.");
+  assert.match(blank.aria, /^Stash failed: The stash did not reach Stash House\. Try the side panel\.$/);
   // The pill shows it: the label, a tooltip and the accessible name, wide enough for the words, held longer.
   assert.match(hover, /label\.textContent = f\.label;/);
   assert.match(hover, /btn\.title = f\.reason;/);
@@ -28,11 +28,12 @@ test("a failed hover save names the next step and keeps the worker's reason (3z 
   assert.match(hover, /button\[data-state="error"\] \{[^}]*width: auto;/);
   assert.match(hover, /=== "error" \? 3200 : 1200/);
   // A new hover starts clean.
-  assert.match(hover, /btn\.removeAttribute\("title"\);\s*btn\.setAttribute\("aria-label", "Save to Stash House"\);/);
+  assert.match(hover, /btn\.removeAttribute\("title"\);[\s\S]*?say\("stash"\);/);
+  assert.match(hover, /w === "stash" \? "Stash to Stash House"/);
 });
 
 test("the hover setting says it works on secure (HTTPS) pages (3z WARN 14)", () => {
-  assert.match(panel, /"Show Save on images on secure \(HTTPS\) pages"/);
+  assert.match(panel, /"Show Stash on images and videos on https pages"/);
   assert.doesNotMatch(panel, /as you browse/);
 });
 

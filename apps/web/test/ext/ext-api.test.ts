@@ -434,14 +434,15 @@ describe("writes (review W6, W8)", () => {
 });
 
 describe("/connect-extension cannot be framed (review W5)", () => {
-  it("the proxy sends frame-ancestors 'none' and X-Frame-Options DENY on the page (twin: not on /)", async () => {
+  it("the approval page retains DENY while ordinary pages allow only same-origin frames", async () => {
     const { proxy } = await import("@/proxy");
     const { NextRequest } = await import("next/server");
     const res = proxy(new NextRequest(base + "/connect-extension", { headers: { host: "127.0.0.1:5356" } }));
     expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     expect(res.headers.get("x-frame-options")).toBe("DENY");
     const home = proxy(new NextRequest(base + "/", { headers: { host: "127.0.0.1:5356" } }));
-    expect(home.headers.get("x-frame-options")).toBeNull();
+    expect(home.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+    expect(home.headers.get("content-security-policy")).toBe("frame-ancestors 'self'");
   });
 });
 

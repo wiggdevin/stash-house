@@ -28,6 +28,7 @@ import {
   SiteExportError,
   SiteWriteError,
   readSiteBase,
+  cssMatchesBase,
   scrubVideoRefs,
   verifySiteBase,
   writeSiteChange,
@@ -39,8 +40,8 @@ import {
 } from "@stash/maker/site";
 import {
   allocateSiteKey,
-  SiteReadSchema,
-  type SiteRead,
+  SiteReadThemedSchema,
+  type SiteReadThemed,
   type SiteReadQuery,
   walkTargetedChanges,
   SiteChangeRequestSchema,
@@ -219,9 +220,12 @@ function markedSiteSpec(makeId: string, spec: SiteSpec, source: "spec" | "canvas
  * outside it is refused before the library is touched (fix batch, BLOCK 3); scrub encodes only ever see files this
  * resolver answered.
  */
-function writeResolver(deps: SiteDeps, store: Store, files: Map<string, Set<string>>): SiteBuildInput["resolveMedia"] {
+function writeResolver(deps: SiteDeps, store: Store, files: Map<string, Set<string>>, strictImages?: ReadonlySet<string>): SiteBuildInput["resolveMedia"] {
   const read: SiteBuildInput["resolveMedia"] = (ref, slot) => {
-    const found = (deps.resolveMedia ?? resolveSiteMedia)(ref, (id) => findItem(id, store), store, slot);
+    const resolve = deps.resolveMedia ?? resolveSiteMedia;
+    const find = (id: string) => findItem(id,store);
+    const found = strictImages?.has(mediaBindingKey(ref,slot ?? "any"))
+      ? resolve(ref,find,store,slot,true) : resolve(ref,find,store,slot);
     if (found) files.set(found.file, (files.get(found.file) ?? new Set<string>()).add(`${ref.itemId}#${ref.part ?? ""}`));
     return found;
   };
@@ -441,7 +445,7 @@ const missingMedia = (e: BoundMediaMissing) => new SiteHttpError(409, e.message,
 
 /** A refused targeted change as an HTTP answer; the named state carries its code and action (decision 11). */
 function writeError(e: SiteWriteError, batch = false): SiteHttpError {
-  const status = e.code === "not_found" || e.code === "no_section" ? 404 : e.code === "needs_rebuild" || e.code === "duplicate_key" ? 409 : e.code === "structure" || e.code === "collision" || e.code === "invalid_spec" ? 422 : 400;
+  const status = e.code === "not_found" || e.code === "no_section" ? 404 : e.code === "needs_rebuild" || e.code === "duplicate_key" ? 409 : e.code === "structure" || e.code === "collision" || e.code === "invalid_spec" || e.code === "no_effect" || e.code === "class_conflict" ? 422 : 400;
   return new SiteHttpError(status, batch && e.opIndex !== null ? `operation ${e.opIndex}: ${e.message}` : e.message, { code: e.code, ...(e.code === "needs_rebuild" ? { state: SITE_NEEDS_REBUILD.message, action: SITE_NEEDS_REBUILD.action } : {}), ...(batch ? { opIndex: e.opIndex } : {}) });
 }
 
@@ -623,13 +627,17 @@ export function loadSiteBase(make: Make, store: Store) {
  * The read projection of the pinned current rev (S3b-2b decision 7): loaded and verified under the writer guard, so a
  * commit cannot overlap it. A legacy lift is used for this read only; nothing is written and specSync is not marked.
  */
-export async function readSiteRev(makeId: string, store: Store, query: SiteReadQuery): Promise<SiteRead> {
+export async function readSiteRev(makeId: string, store: Store, query: SiteReadQuery): Promise<SiteReadThemed> {
   return withMakeLock(makeId, async () => {
     const make = siteMake(makeId, store);
     const { spec, pages, bindings } = loadSiteBase(make, store);
     try {
-      const base = verifySiteBase({ spec, bindings, current: pages });
-      return SiteReadSchema.parse({ makeId, rev: make.rev, ...readSiteBase(base, pages, { page: query.page, section: query.section }) });
+      const cssPath = join(siteRevDir(makeId, make.rev), "styles.css");
+      const verified = verifySiteBase({ spec, bindings, current: pages });
+      const css = existsSync(cssPath) ? readFileSync(cssPath, "utf8") : null;
+      // Review V3: a stylesheet that differs from the verified base proves no use (the writer's own check, same rule).
+      const base = { ...verified, css: verified.bindings.fonts && !(await cssMatchesBase(verified, css, spec?.mode === "scroll", siteTailwindDir())) ? null : css };
+      return SiteReadThemedSchema.parse({ makeId, rev: make.rev, ...readSiteBase(base, pages, { page: query.page, section: query.section, stashId: query.stashId }) });
     } catch (e) {
       if (e instanceof SiteWriteError) throw writeError(e);
       throw e;
@@ -651,18 +659,23 @@ async function targetedWriteRev(storeScope: StoreScope, makeId: string, rev: num
     let fonts: ReturnType<typeof resolveSiteFonts> = { fonts: [], warnings: [] };
     const fontFile = deps.defaultFontFile === undefined ? defaultSiteFontFile() : deps.defaultFontFile;
     let out;
+    const cssPath=join(siteRevDir(makeId,make.rev),"styles.css");
+    const verifiesTheme=ops.some(op=>["class","palette","fonts","media"].includes(op.op));
     try {
       out = await writeSiteChange({
         spec,
         bindings,
         current: pages,
         ops,
+        currentCss: verifiesTheme ? existsSync(cssPath) ? readFileSync(cssPath,"utf8") : null : undefined,
         outDir: stage,
         mediaDir: siteMediaDir(makeId),
         resolveMedia: writeResolver(deps, store, files),
         fonts: [],
-        prepareResources: async (candidate, pinned, uses) => {
-          const needed = itemsToAuthorize(makeId, pinned, { added: uses, kept: [] }, candidate.fontItemIds);
+        prepareResources: async (candidate, pinned, uses, requirements) => {
+          const needed = requirements.freshFontIds === null
+            ? itemsToAuthorize(makeId, pinned, { added: uses, kept: [] }, candidate.fontItemIds)
+            : [...new Set([...itemsToAuthorize(makeId,pinned,{added:uses,kept:[]},[]), ...requirements.freshFontIds])];
           if (deps.authorizeItems) await deps.authorizeItems(needed);
           else if (deps.authorized) {
             const denied = unboundUses(uses, pinned).map(u => u.ref.itemId).filter(id => !deps.authorized!.includes(id));
@@ -677,14 +690,15 @@ async function targetedWriteRev(storeScope: StoreScope, makeId: string, rev: num
           const currentRev = siteMake(makeId, store).rev;
           if (currentRev !== make.rev) throw conflict(currentRev);
           const prepared = bindingsForWrite(makeId, pinned);
-          bindings = prepared.bindings;
-          if (prepared.freshFonts) {
-            refuseUnauthorizedFonts(candidate.fontItemIds, authorized);
-            fonts = (deps.resolveFonts ?? resolveSiteFonts)(candidate.fontItemIds, id => findItem(id, store), store);
+          bindings = requirements.freshFontIds === null ? prepared.bindings : {media:pinned.media};
+          const fresh = requirements.freshFontIds ?? (prepared.freshFonts ? candidate.fontItemIds : []);
+          if (fresh.length || (requirements.freshFontIds === null && prepared.freshFonts)) {
+            refuseUnauthorizedFonts(fresh, authorized);
+            fonts = (deps.resolveFonts ?? resolveSiteFonts)(fresh, id => findItem(id, store), store);
           }
           return {
             bindings: bindings ?? { media: {} },
-            resolveMedia: writeResolver({ ...deps, authorized: deps.authorizeItems ? [...authorized] : deps.authorized }, store, files),
+            resolveMedia: writeResolver({ ...deps, authorized: deps.authorizeItems ? [...authorized] : deps.authorized }, store, files, requirements.strictImages),
             fonts: fonts.fonts,
             rebind: authorized,
           };
