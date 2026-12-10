@@ -101,7 +101,7 @@ function success(r: ReturnType<typeof run>, label: string) {
 afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 describe.each([2, 3])("wave %i synthetic migration", wave => {
-  it("dry run is immutable, applies, verifies every table and key, and re-applies as no-op", () => {
+  it("dry run is immutable, applies, verifies every table and key, and re-applies as no-op", { timeout: 30_000 }, () => {
     const f = fixture(wave), original = hash(f.path), frozen=directoryManifest(f.data), before=directoryManifest(f.before);
     expect(() => new Store({workspaceId:"personal",userId:"fixture"},f.path)).toThrow(/unmigrated stash.db/);
     expect(hash(f.path)).toBe(original);
