@@ -5,6 +5,7 @@
  */
 import { STORYBOARD_MAKER_TOOL_INPUTS } from "@stash/schema";
 import type { z } from "zod";
+import { sitePlanLine } from "@/maker/site/plan-message";
 
 /** A beat sheet approves captions and shot keys only (no cover items, no text nodes), as the BeatSheet props allow. */
 export const BeatSheetInput = STORYBOARD_MAKER_TOOL_INPUTS.make_storyboard.refine(
@@ -36,8 +37,11 @@ export function beatSheetFromMessage(text: string): BeatSheetInput | null {
   }
 }
 
-/** What the person's chat bubble shows for a message: a plain line for a beat sheet, else the text itself. */
+/**
+ * What the person's chat bubble shows for a message: a plain line for a beat sheet or a site planner message (S4a-1
+ * decision 1), else the text itself.
+ */
 export function userMessageLine(text: string): string {
   const b = beatSheetFromMessage(text);
-  return b ? `Make storyboard: ${b.title}, ${b.shots.length} ${b.shots.length === 1 ? "shot" : "shots"}` : text;
+  return b ? `Make storyboard: ${b.title}, ${b.shots.length} ${b.shots.length === 1 ? "shot" : "shots"}` : (sitePlanLine(text) ?? text);
 }

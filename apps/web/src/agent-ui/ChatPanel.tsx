@@ -28,7 +28,7 @@ import Link from "@/lib/auth/scoped-link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useMoreBelow } from "@/canvas/useEdgeFade";
 import { Markdown } from "@/kinds/shared/ui";
-import { beatSheetFromMessage, userMessageLine } from "@/maker/storyboard/beat-sheet-message";
+import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
 import { GeneratedBlock, PanelAnswer } from "@/genui";
 import { cn } from "@/lib/cn";
 import { setIdOfSummary } from "@/maker/web-refs/client";
@@ -142,7 +142,7 @@ export function useChatController(scope: AgentScope, active: boolean): ChatContr
   );
 
   // Recall brings back the last typed message; a beat sheet message is data for the agent, not text to edit (3z W8).
-  const lastSent = [...session.turns].reverse().flatMap((t) => (t.role === "user" && !beatSheetFromMessage(t.text) ? [t.text] : []))[0] ?? null;
+  const lastSent = [...session.turns].reverse().flatMap((t) => (t.role === "user" && userMessageLine(t.text) === t.text ? [t.text] : []))[0] ?? null;
   return { session, draft, setDraft, view, setView, convs, historyNote, models, loadList, openConversation, lastSent };
 }
 

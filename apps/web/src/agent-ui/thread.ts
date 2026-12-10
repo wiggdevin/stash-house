@@ -28,7 +28,7 @@ export type TurnPart =
   | {
       kind: "tool";
       callId: string;
-      name: AgentToolName;
+      name: UiToolName;
       status: "running" | "ok" | "error";
       summary: string;
       error: string | null;
@@ -61,8 +61,15 @@ export interface AssistantTurn {
 }
 export type Turn = UserTurn | AssistantTurn;
 
-/** Present-tense label per tool for the muted tool line. */
-export const TOOL_LABELS: Record<AgentToolName, string> = {
+/**
+ * The UI name of a tool this release does not know (a stored event of a later one, S4a-1 decision 7). Never an
+ * AgentToolName, so a stored name never indexes TOOL_LABELS; the real name is in the line's summary (review B2).
+ */
+export const OTHER_TOOL = "(other tool)";
+export type UiToolName = AgentToolName | typeof OTHER_TOOL;
+
+const LABELS: Record<UiToolName, string> = {
+  [OTHER_TOOL]: "Other tool",
   search_library: "Search library",
   get_item: "Read item",
   list_boards: "List boards",
@@ -109,6 +116,8 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   animate_nodes: "Animate layers",
   render_motion: "Render motion",
 };
+/** Present-tense label per tool for the muted tool line (no prototype, so no inherited key reads as a label). */
+export const TOOL_LABELS: Readonly<Record<UiToolName, string>> = Object.assign(Object.create(null) as Record<UiToolName, string>, LABELS);
 
 /** Our own failure codes, in words (GEN_ERROR_CODES; never provider text). */
 type ToolPart = Extract<TurnPart, { kind: "tool" }>;
@@ -261,6 +270,22 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
         error: e.error,
         ...(e.items?.length ? { items: e.items } : {}),
       };
+      if (i < 0) return { ...turn, parts: [...closeText(parts), line] };
+      return { ...turn, parts: parts.map((p, j) => (j === i ? line : p)) };
+    }
+    case "tool_other": {
+      // S4a-1 decision 7: a tool this release does not know (a stored event of a later one). A finished neutral line,
+      // never running, labelled "Other tool"; its own name is only in the summary words.
+      if (e.phase === "call") return turn;
+      const line: TurnPart = {
+        kind: "tool",
+        callId: e.callId,
+        name: OTHER_TOOL,
+        status: e.ok === false ? "error" : "ok",
+        summary: `Used a tool (${e.name})${e.summary ? `: ${e.summary}` : ""}`,
+        error: null,
+      };
+      const i = parts.findIndex((p) => p.kind === "tool" && p.callId === e.callId);
       if (i < 0) return { ...turn, parts: [...closeText(parts), line] };
       return { ...turn, parts: parts.map((p, j) => (j === i ? line : p)) };
     }

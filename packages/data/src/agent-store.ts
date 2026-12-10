@@ -8,6 +8,7 @@ import {
   ChatEventSchema,
   GenJobSchema,
   isFinalGenStatus,
+  readStoredEvents,
   type AgentContext,
   type ChatEvent,
   type ChatMessage,
@@ -28,7 +29,8 @@ const hex32 = () => crypto.randomUUID().replaceAll("-", "");
 const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const AGENT_SESSION_RE = /^([a-z0-9][a-z0-9.-]{0,39})\|([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
-const EventsSchema = z.array(ChatEventSchema);
+/** The write path stays strict: known tool names only, and never the read-only tool_other (S4a-1 decision 7). */
+const EventsSchema = z.array(ChatEventSchema).refine((es) => es.every((e) => e.type !== "tool_other"), "tool_other is read-only");
 
 export class AgentStore {
   constructor(readonly store: Store) {}
@@ -143,7 +145,7 @@ export class AgentStore {
       conversationId: r.conversation_id as string,
       role: r.role as "user" | "assistant",
       text: r.text as string,
-      events: EventsSchema.parse(JSON.parse(r.events as string)),
+      events: readStoredEvents(JSON.parse(r.events as string)),
       context: r.context == null ? null : AgentContextSchema.parse(JSON.parse(r.context as string)),
       createdAt: r.created_at as string,
     }));

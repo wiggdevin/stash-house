@@ -5,7 +5,7 @@
  */
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { UPLOAD_MAX_BYTES, UPLOAD_PATH_PATTERN, StashItemSchema, GenJobSchema, ChatEventSchema, AgentContextSchema, type StashItem } from "@stash/schema";
+import { UPLOAD_MAX_BYTES, UPLOAD_PATH_PATTERN, StashItemSchema, GenJobSchema, AGENT_TOOL_NAMES, ChatEventSchema, AgentContextSchema, type StashItem } from "@stash/schema";
 import { runInTransaction, type Store, type IdentityStore } from "./store";
 import { workspaceMediaPath, uploadsHome } from "./config";
 
@@ -166,6 +166,12 @@ export function uploadPathsOf(item: StashItem): string[] {
   return [...out];
 }
 
+/** A tool_call or tool_result whose name is not a tool of this release (readStoredEvents reads it as tool_other). */
+function unknownToolEvent(e:unknown):boolean {
+  const o=typeof e==="object" && e!==null ? e as Record<string,unknown> : null;
+  return !!o && (o.type==="tool_call" || o.type==="tool_result") && typeof o.name==="string" && !(AGENT_TOOL_NAMES as readonly string[]).includes(o.name);
+}
+
 /** Read every reference-bearing JSON column; a failed parse prevents all deletion in that workspace. */
 function references(query:(sql:string)=>Record<string,unknown>[]):Set<string> {
   const used = new Set<string>();
@@ -193,8 +199,21 @@ function references(query:(sql:string)=>Record<string,unknown>[]):Set<string> {
     }
   }
   for(const row of query("SELECT json FROM generation_jobs")) walk(GenJobSchema.parse(JSON.parse(String(row.json))));
+  // An event of a tool this release does not know (S4a-1 review W1, B3) has no shape to walk: every registered upload
+  // whose id, file stem or path occurs anywhere in its JSON text is kept. A false keep is fine; a false delete is not.
+  const uploads=query("SELECT id,path FROM uploads").map(r=>{
+    const path=String(r.path);
+    return {path,marks:[String(r.id),path,path.replace(/^.*\//,"").replace(/\.[^.]*$/,"")]};
+  });
   for(const row of query("SELECT events,context FROM agent_messages")) {
-    walk(ChatEventSchema.array().parse(JSON.parse(String(row.events))));
+    const events=JSON.parse(String(row.events));
+    if(!Array.isArray(events)) throw new Error("invalid agent events row");
+    for(const e of events) {
+      if(unknownToolEvent(e)) {
+        const text=JSON.stringify(e);
+        for(const u of uploads) if(u.marks.some(m=>text.includes(m))) used.add(u.path);
+      } else walk(ChatEventSchema.parse(e));
+    }
     if(row.context!==null) walk(AgentContextSchema.parse(JSON.parse(String(row.context))));
   }
   return used;

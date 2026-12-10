@@ -589,6 +589,37 @@ export function linkTargetWarnings(docs: readonly { path: string; html: string }
   return out;
 }
 
+/** S4a-1 decision 5: a warning only; every write redraws the header, so it never blocks. */
+const NAV_HIDDEN_PHONE = "nav_hidden_phone: the header hides every nav link at phone width; use a wrapping or scrolling link row";
+const HIDDEN_AT_BASE = new Set(["hidden", "invisible", "sr-only"]);
+// Known limits (review N1): exact unprefixed tokens only, so `max-md:hidden`, `hidden max-md:flex`, `invisible visible`
+// and `sr-only not-sr-only` are misread. Exact visibility is S4a-3's measure.
+
+/**
+ * True when the sanitized header has two or more links inside <nav> elements and none is visible at base width: the
+ * link or an ancestor inside the header has an unprefixed hidden, invisible or sr-only. Other header links (the brand,
+ * a call to action) do not count; a header with no <nav> is left to the measured check.
+ */
+function navHiddenAtPhone(html: string): boolean {
+  let links = 0;
+  let visible = 0;
+  const walk = (nodes: readonly DefaultTreeAdapterMap["node"][], inNav: boolean, hidden: boolean) => {
+    for (const n of nodes) {
+      if (!("tagName" in n)) continue;
+      const cls = n.attrs.find((a) => a.name === "class")?.value.split(/\s+/) ?? [];
+      const h = hidden || cls.some((c) => HIDDEN_AT_BASE.has(c));
+      const nav = inNav || n.tagName === "nav";
+      if (nav && n.tagName === "a") {
+        links++;
+        if (!h) visible++;
+      }
+      walk(n.childNodes, nav, h);
+    }
+  };
+  walk(parseFragment(html).childNodes, false, false);
+  return links >= 2 && visible === 0;
+}
+
 /**
  * The shared header or footer for one page (decision 6): sanitized like a section but with no scroll motion, wrapped
  * in a <header>/<footer> unless its single root already is one, with aria-current on the nav link to this page.
@@ -608,6 +639,7 @@ function renderShared(kind: "header" | "footer", html: string, page: string, nex
     map,
   });
   const warnings = r.warnings.map((w) => `${kind}: ${w}`);
+  if (kind === "header" && navHiddenAtPhone(r.html)) warnings.push(NAV_HIDDEN_PHONE);
   const ids = wrapperId ? [wrapperId, ...r.ids] : r.ids;
   return { html: wrap ? `<${kind} data-stash-id="${wrapperId}">\n${r.html}\n</${kind}>` : r.html, ids, wrapper: wrapperId, classes: r.classes, warnings, anchor: null, map };
 }

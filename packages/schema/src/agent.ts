@@ -343,8 +343,51 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     message: z.string(),
     code: z.enum(["busy", "bad_input", "not_found", "tool_violation", "agent_error", "timeout", "stopped", "spawn_failed", "too_large"]).nullable(),
   }),
+  /**
+   * Read-only (S4a-1 decision 7): a stored tool_call or tool_result for a tool this release does not know, as
+   * readStoredEvents gives it. The runner never emits it, and the store never writes it.
+   */
+  z.object({
+    type: z.literal("tool_other"),
+    callId: z.string(),
+    name: z.string().min(1).max(64),
+    phase: z.enum(["call", "result"]),
+    ok: z.boolean().optional(),
+    summary: z.string().max(200).optional(),
+  }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEventSchema>;
+
+/**
+ * The envelope of a stored tool event whose name this release does not know (S4a-1 decision 7, review W4): every
+ * field a tool event always has is checked; only the name may be outside AGENT_TOOL_NAMES. `input` and `items` belong
+ * to the later release and are not judged here.
+ */
+const UnknownToolEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("tool_call"), callId: z.string(), name: z.string().min(1), input: z.unknown() }),
+  z.object({ type: z.literal("tool_result"), callId: z.string(), name: z.string().min(1), ok: z.boolean(), summary: z.string(), error: z.string().nullable(), items: z.unknown().optional() }),
+]);
+
+/**
+ * Stored chat events, read item by item (S4a-1 decision 7): a tool_call or tool_result whose name is a string outside
+ * AGENT_TOOL_NAMES (a tool of a later release) becomes tool_other, so a rollback keeps the conversation readable.
+ * Every other invalid item, and an unknown tool's event with a malformed envelope, still throws.
+ */
+export function readStoredEvents(raw: unknown): ChatEvent[] {
+  return z.array(z.unknown()).parse(raw).map((item) => {
+    const o = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : null;
+    if (o && (o.type === "tool_call" || o.type === "tool_result") && typeof o.name === "string" && !(AGENT_TOOL_NAMES as readonly string[]).includes(o.name)) {
+      const e = UnknownToolEventSchema.parse(o);
+      return ChatEventSchema.parse({
+        type: "tool_other",
+        callId: e.callId,
+        name: e.name.slice(0, 64),
+        ...(e.type === "tool_call" ? { phase: "call" } : { phase: "result", ok: e.ok, summary: e.summary.slice(0, 200) }),
+      });
+    }
+    return ChatEventSchema.parse(item);
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Conversations (SQLite, per canvas or per library)

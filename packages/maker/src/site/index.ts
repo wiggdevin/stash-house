@@ -36,6 +36,7 @@ export { cssMediaNames, exportSite, htmlProblems, pageMediaNames, revMediaNames,
 export { escAttr, escText, pageFile, safeClassTokens, safeHref } from "./html";
 export { idAllocator } from "./ids";
 export { injectPreviewScript, SELECTION_SCRIPT, SELECTION_SCRIPT_HASH, SITE_PREVIEW_CSP } from "./preview";
+export { placeholderHits, newPlaceholderHits } from "./placeholders";
 export { duplicateIdWarning, parseStashRef, sanitizeFragment, type MediaRef, type MediaSlot, type SanitizeResult } from "./sanitize";
 export { compileSiteCss, cssProblems, defaultTailwindDir, SiteCssError, themeCss, type SiteFontFace, type SiteTheme } from "./tailwind";
 export {

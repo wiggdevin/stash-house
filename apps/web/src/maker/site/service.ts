@@ -20,6 +20,7 @@ import {
   isScrollSiteDir,
   mediaBindingKey,
   pageFile,
+  newPlaceholderHits,
   ScrollRuntimeError,
   ScrubEncodeError,
   SITE_NEEDS_REBUILD,
@@ -349,6 +350,34 @@ interface Produced {
   scrubFallback?: string[];
   /** S3b-1 decision 11: the rev's spec and bindings describe its pages. */
   specSync?: boolean;
+  /** S4a-1 decision 2: false for a source-spec rebuild of the unchanged stored spec, which adds no new text. */
+  placeholderScan?: boolean;
+}
+
+/**
+ * S4a-1 decision 2: one `placeholder_text` warning for placeholder hits the new rev's pages show that the base rev's
+ * same page did not (counted per text, so an unrelated change on a site that already holds one adds no warning).
+ * Names the first page with new hits and at most 5 hits; never blocks, and a failed scan gives no warning.
+ */
+function placeholderWarning(stage: string, base: string | null, pages: readonly SitePageInfo[]): string | null {
+  try {
+    const fresh: { path: string; count: number; samples: string[] }[] = [];
+    for (const p of pages) {
+      const file = join(stage, p.file);
+      if (!existsSync(file)) continue;
+      const old = base ? join(base, p.file) : null;
+      const hits = newPlaceholderHits(readFileSync(file, "utf8"), old && existsSync(old) ? readFileSync(old, "utf8") : null);
+      if (hits.count) fresh.push({ path: p.path, ...hits });
+    }
+    if (!fresh.length) return null;
+    const first = fresh[0]!;
+    const named = first.samples.slice(0, 5);
+    const more = fresh.reduce((n, f) => n + f.count, 0) - named.length;
+    const w = `placeholder_text: page "${first.path}" shows ${named.map((h) => JSON.stringify(h)).join(", ")}${more > 0 ? ` (+${more} more)` : ""}`;
+    return w.length <= 300 ? w : `${w.slice(0, 299)}…`;
+  } catch {
+    return null;
+  }
 }
 
 function conflict(current: number): SiteHttpError {
@@ -386,6 +415,9 @@ async function writeRev(
       }
       // The spec the rev stores, in make.spec and in its provenance, must parse (fix batch, BLOCK 1): no rev, no file.
       if (out.patch?.spec && !SiteStoredSpecSchema.safeParse(out.patch.spec).success) throw new SiteHttpError(422, "the change would make the stored description invalid; make it shorter");
+      // First in the list, so the cap below never cuts it (S4a-1 decision 2).
+      const placeholder = kind !== "restore" && out.placeholderScan !== false ? placeholderWarning(stage, make.rev > 0 ? siteRevDir(makeId, make.rev) : null, out.pages) : null;
+      const warnings = placeholder ? [placeholder, ...out.warnings] : out.warnings;
       // Each rev keeps the spec and sources it was made from, so a restore brings them back with the files (audit
       // 2026-12-09). Never served (not a page type) and never exported (export copies pages and styles.css only).
       writeFileSync(
@@ -417,7 +449,7 @@ async function writeRev(
               bytes: out.bytes,
               fromRev: out.fromRev,
               source: out.source ?? null,
-              warnings: out.warnings.slice(0, 50).map((w) => w.slice(0, 300)),
+              warnings: warnings.slice(0, 50).map((w) => w.slice(0, 300)),
               ...(out.specSync ? { specSync: true } : {}),
             })),
         });
@@ -524,6 +556,7 @@ export async function buildSiteRev(storeScope: StoreScope,
       siteWarnings,
       scrubFallback,
       specSync: true,
+      placeholderScan: !(stored && (opts.source ?? "spec") === "spec"),
     };
   });
 }
