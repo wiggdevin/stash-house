@@ -52,7 +52,11 @@ import {
   updateSection,
 } from "./plan";
 import { STASH_ITEM_MIME } from "@/canvas/CanvasTray";
+import { shownPage, useSiteBinding } from "./binding";
 import { siteApi } from "./client";
+import { useFramePage } from "./frame-view";
+import { sectionAtPick } from "./section-at-pick";
+import { useSiteSelectionEntry } from "./selection-store";
 import { siteKey } from "./useSite";
 import { usePlan } from "./usePlan";
 import { canvasSourced } from "./versions";
@@ -77,6 +81,41 @@ export function runLabel(turn: AssistantTurn | null, kind: "build" | "section"):
     return `${TOOL_LABELS[tool.name]}…`;
   }
   return kind === "build" ? "The agent is planning the page…" : "The agent is planning the section…";
+}
+
+/** N11b: how long the row of a newly picked section keeps its highlight. */
+const FLASH_MS = 1600;
+/**
+ * N11b: the newest pick each make's list has answered. Kept outside the component: reselecting the frame mounts the
+ * list again and must not answer the same pick twice, while a pick made with the panel or the sheet closed is answered
+ * once when the list shows.
+ */
+const ANSWERED = new Map<string, number>();
+
+/** The nearest ancestor that scrolls up and down (overflow-y auto or scroll); never the page itself. */
+function scroller(el: HTMLElement): HTMLElement | null {
+  for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if (o === "auto" || o === "scroll") return p;
+  }
+  return null;
+}
+
+/**
+ * Scrolls only the list's own scroll container so the row is in view below the pinned strip (`top` px), by the
+ * nearest edge. Never the page or the canvas (no scrollIntoView: it also moves overflow-hidden ancestors), never focus.
+ */
+function revealRow(row: HTMLElement, top: number) {
+  const box = scroller(row);
+  const r = row.getBoundingClientRect();
+  if (!box || (!r.width && !r.height)) return;
+  const b = box.getBoundingClientRect();
+  const from = b.top + top;
+  const to = b.bottom - 8;
+  const delta = r.top < from ? r.top - from : r.bottom > to ? Math.min(r.bottom - to, r.top - from) : 0;
+  if (!delta) return;
+  const reduce = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  box.scrollTo({ top: box.scrollTop + delta, behavior: reduce ? "auto" : "smooth" });
 }
 
 /** The newest assistant turn of a session, or null. */
@@ -130,7 +169,20 @@ function usePalettes(source: "library" | "made", q: string, enabled: boolean) {
   });
 }
 
-export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: string; state: SiteState; busy: boolean; pendingEdits: number | null }) {
+export function SitePlanner({
+  makeId,
+  state,
+  busy,
+  pendingEdits,
+  canvasPick = true,
+}: {
+  makeId: string;
+  state: SiteState;
+  busy: boolean;
+  pendingEdits: number | null;
+  /** N11b: name a canvas pick here (the canvas panel). The workspace page shows no canvas, so it passes false. */
+  canvasPick?: boolean;
+}) {
   const qc = useQueryClient();
   const { query, plan, change, saving, saveError } = usePlan(makeId);
   const scope = useMemo<AgentScope>(() => ({ type: "canvas", canvasId: state.canvasId }), [state.canvasId]);
@@ -144,6 +196,72 @@ export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: str
   const builtKeys = useMemo(() => new Set(state.spec?.pages.flatMap((p) => p.sections.flatMap((s) => (s.key ? [s.key] : []))) ?? []), [state.spec]);
   const vision = agentModelEntry(chat.model).vision;
   const turn = lastReply(chat.turns);
+
+  // N11b: a canvas pick in this site's owner frame names its section here, and the row of a new pick comes into view.
+  const entry = useSiteSelectionEntry();
+  const chosenPage = useFramePage(state.frameId);
+  // A make that answered a definitive refusal keeps its old state in the cache: it names no pick (the frame bar's rule).
+  const { gone } = useSiteBinding(canvasPick ? makeId : null);
+  const at = canvasPick && !gone ? sectionAtPick({ entry, state, showing: shownPage(state, makeId, state.canvasId, state.frameId, chosenPage)?.path ?? null }) : null;
+  const pickSeq = at?.seq ?? null;
+  const pickKey = at?.kind === "section" ? at.key : null;
+  const root = useRef<HTMLElement>(null);
+  const strip = useRef<HTMLParagraphElement>(null);
+  /** A pick waits here while the list has no box (panel closed, narrow sheet closed). */
+  const waiting = useRef(false);
+  /** Ends the short settling watch of the last reveal. */
+  const settle = useRef<(() => void) | null>(null);
+  const [shown, setShown] = useState(0);
+  const [flash, setFlash] = useState<{ key: string; n: number } | null>(null);
+  const loaded = !!plan;
+  useEffect(() => {
+    // Once per new pick, never on a plan save, poll or redraw. The row comes into view, or the strip when the section
+    // has no row. While a field of this list has focus nothing moves. Focus never moves (that would end Interact).
+    if (pickSeq === null || !loaded || pickSeq <= (ANSWERED.get(makeId) ?? 0)) return;
+    const list = root.current;
+    if (!list) return;
+    const row = pickKey ? [...list.querySelectorAll<HTMLElement>(`[${ITEM_DROP_ATTR}]`)].find((el) => el.getAttribute(ITEM_DROP_ATTR) === pickKey) : undefined;
+    const target = row ?? strip.current;
+    const box = target?.getBoundingClientRect();
+    if (!target || !box || (!box.width && !box.height)) {
+      waiting.current = true;
+      return;
+    }
+    waiting.current = false;
+    ANSWERED.set(makeId, pickSeq);
+    if (list.contains(document.activeElement)) return;
+    const top = row ? (strip.current?.offsetHeight ?? 0) + 8 : 0;
+    revealRow(target, top);
+    if (row && pickKey) setFlash((f) => ({ key: pickKey, n: (f?.n ?? 0) + 1 }));
+    // A panel that just opened is still laying out (the preview above the list grows): for a moment, a change of the
+    // scroll content's size brings the same target into view again. The watch ends itself after 1.5 s (no unmount
+    // cleanup: a development double mount would end it at once, and a detached target scrolls nothing).
+    settle.current?.();
+    const pane = scroller(target);
+    if (!pane || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      // Never while a field or button of this list has focus (opening a row's details resizes the content).
+      if (!list.contains(document.activeElement)) revealRow(target, top);
+    });
+    for (const child of pane.children) ro.observe(child);
+    const t = setTimeout(() => ro.disconnect(), 1500);
+    settle.current = () => (ro.disconnect(), clearTimeout(t));
+  }, [pickSeq, pickKey, loaded, makeId, shown]);
+  useEffect(() => {
+    // The list got a box (the panel or the sheet opened): a waiting pick is answered now.
+    const list = root.current;
+    if (!list || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (waiting.current) setShown((n) => n + 1);
+    });
+    ro.observe(list);
+    return () => ro.disconnect();
+  }, [loaded]);
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), FLASH_MS);
+    return () => clearTimeout(t);
+  }, [flash]);
 
   useEffect(() => {
     if (!removed) return;
@@ -214,7 +332,7 @@ export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: str
   const status = running ? runLabel(turn, run.kind) : chat.busy ? "The canvas chat is answering. Build waits for it." : saving ? "Saving the plan…" : null;
 
   return (
-    <section aria-label="Site plan" className="flex min-w-0 flex-col" data-testid="site-plan">
+    <section ref={root} aria-label="Site plan" className="flex min-w-0 flex-col" data-testid="site-plan">
       <Group
         label="Sections"
         aside={
@@ -232,6 +350,26 @@ export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: str
           </button>
         }
       >
+        {at ? (
+          <p
+            ref={strip}
+            role="status"
+            className="sticky top-0 z-[1] mb-2 flex min-w-0 flex-col rounded-[10px] border border-[#2f2f2f] bg-[#151515] px-3 py-1.5 text-[14px] leading-5 text-[#fdfdfd]"
+            data-testid="site-plan-picked"
+          >
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <span className="shrink-0 text-[#a3a3a3]">Picked:</span>
+              <span className="min-w-0 truncate font-medium" data-testid="site-plan-picked-name">
+                {at.kind === "shared" ? (at.part === "header" ? "Shared header" : "Shared footer") : at.name}
+              </span>
+            </span>
+            {at.kind === "section" && !plan.sections.some((s) => s.key === at.key) ? (
+              <span className="text-[13px] leading-4 text-[#a3a3a3]" data-testid="site-plan-picked-no-row">
+                not in the sections list yet
+              </span>
+            ) : null}
+          </p>
+        ) : null}
         {adding ? (
           <div id="site-plan-add-menu" role="group" aria-label="Section type" className="mb-3 flex flex-wrap gap-1.5" data-testid="site-plan-add-menu">
             {SITE_SECTION_TYPES.map((t) => (
@@ -264,6 +402,7 @@ export function SitePlanner({ makeId, state, busy, pendingEdits }: { makeId: str
                 canvasId={state.canvasId}
                 picks={picks}
                 built={builtKeys.has(s.key) && state.rev > 0}
+                flash={flash?.key === s.key}
                 locked={locked}
                 rebuilding={run?.kind === "section" && run.key === s.key}
                 change={change}
@@ -340,6 +479,7 @@ function SectionRow({
   canvasId,
   picks,
   built,
+  flash,
   locked,
   rebuilding,
   change,
@@ -352,6 +492,8 @@ function SectionRow({
   canvasId: string;
   picks: readonly Pick[];
   built: boolean;
+  /** N11b: the row of a newly picked section, highlighted for a moment. */
+  flash: boolean;
   locked: boolean;
   rebuilding: boolean;
   change: Change;
@@ -401,6 +543,7 @@ function SectionRow({
     <li
       ref={row}
       {...{ [ITEM_DROP_ATTR]: s.key }}
+      data-flash={flash || undefined}
       aria-labelledby={nameId}
       onDragOver={(e) => {
         const types = e.dataTransfer.types;
@@ -426,7 +569,8 @@ function SectionRow({
       }}
       className={cn(
         "rounded-[16px] border bg-[#151515] p-2 transition-colors duration-100",
-        over === "refs" ? "border-white/40" : over === "move" ? "border-white/25 border-dashed" : "border-[#2f2f2f]",
+        over === "refs" || flash ? "border-white/40" : over === "move" ? "border-white/25 border-dashed" : "border-[#2f2f2f]",
+        flash && "ring-2 ring-white/40",
       )}
       data-testid={`site-plan-section-${s.key}`}
     >
@@ -491,7 +635,7 @@ function SectionRow({
             onRemove={() => change((p) => removeRef(p, s.key, r))}
           />
         ))}
-        {s.refs.length === 0 ? <span className="text-[13px] leading-4 text-[#737373]">Drop items from the tray here</span> : null}
+        {s.refs.length === 0 ? <span className="text-[13px] leading-4 text-[#737373]">Drop items from the tray or the canvas here</span> : null}
         <button
           type="button"
           className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[13px] leading-4 text-[#a3a3a3] transition-colors duration-150 hover:bg-white/[.08] hover:text-white disabled:pointer-events-none disabled:opacity-40"

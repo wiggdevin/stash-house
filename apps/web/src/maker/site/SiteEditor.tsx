@@ -293,7 +293,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
           </div>
           <aside className={cn("flex shrink-0 flex-col gap-5", variant === "page" && "xl:w-[340px]")} aria-label="Site editing">
             {selection ? <Inspector key={selection.stashId} selection={selection} page={page?.path ?? "index"} busy={site.busy} onApply={(edits) => void apply(edits)} onClear={clear} /> : <OutlineList src={src} onSelect={(sel) => (selectedRev.current = latestRev.current, setSelection(sel))} />}
-            <SitePlanner makeId={makeId} state={state} busy={site.busy} pendingEdits={pendingEdits} />
+            <SitePlanner makeId={makeId} state={state} busy={site.busy} pendingEdits={pendingEdits} canvasPick={variant === "panel"} />
             <BuildNotes version={current} />
             <ExportCard result={site.lastExport} scroll={state.spec?.mode === "scroll"} />
             <VersionList versions={state.versions} current={state.rev} busy={site.busy} onRestore={(rev) => (setSelection(null), void run({ kind: "restore", restoreRev: rev }))} />
