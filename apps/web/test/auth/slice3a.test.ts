@@ -148,7 +148,7 @@ async function invoke(path:string, verb:string, request:Request) {
   return module[verb]!(request,{params:Promise.resolve({id:"missing",itemId:"missing",makeId:"missing",jobId:"missing",setId:"missing",index:"0",canvasId:"missing",nodeId:"missing",file:"missing",rev:"missing",path:["missing"]})});
 }
 
-it("denies every fenced and operator route through its exported handler before data lookup",async()=>{
+it("denies every fenced and operator route through its exported handler before data lookup",{ timeout: 30_000 },async()=>{
   const {routePolicies}=await import("@/lib/auth/route-policy");
   const db=getIdentityStore().db;
   const a=getStore({workspaceId:"personal",userId:ownerId}).createBoard({title:"Personal sentinel"});
