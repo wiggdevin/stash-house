@@ -193,6 +193,10 @@ export const AGENT_TOOL_INPUTS = {
     /** The level (GET /api/generate/options) and, on models that have one, the quality. Absent: the model's default. */
     resolution: z.string().trim().min(1).max(GEN_OPTION_MAX).optional(),
     quality: z.string().trim().min(1).max(GEN_OPTION_MAX).optional(),
+    /** The frame the picture lands in (a storyboard shot or a frame with no make), one estimate per shot. */
+    frameId: z.string().min(1).max(100).optional(),
+    /** True: a loose picture beside the work, asked for while this canvas has frames the picture could land in. */
+    loose: z.boolean().optional(),
   }),
   /**
    * Text to image. Saves the result as a user item; with place (default true on a canvas) puts a placeholder that becomes it.
@@ -273,9 +277,31 @@ export const agentToolFullName = (n: AgentToolName) => `mcp__${AGENT_MCP_NAME}__
 // Chat events (one JSON object per NDJSON line)
 // ---------------------------------------------------------------------------
 
+/** At most this many frames are named in a chip's scope; `frameCount` holds the full count (W1-D). */
+export const SCOPE_FRAMES_MAX = 8;
+
+/**
+ * The canvas selection as the chip names it (W1-D, additive: absent on older records and on library chats). `frames`
+ * are the explicitly selected frames, or the one frame the talk is about when it is reached through a selected child
+ * (`via: "child"`) or a pinned panel (`via: "panel"`); `others` counts the selected nodes that are not frames. With
+ * `via: "child"`, `inside` counts the selected layers of the context frame and `others` the selected nodes outside it
+ * (fix batch 1; absent on older records, where `others` counted both).
+ */
+export const AgentFocusScopeSchema = z.object({
+  frames: z
+    .array(z.object({ id: z.string().max(100), name: z.string().max(200), makeType: z.string().max(40), layers: z.number().int().min(0) }))
+    .max(SCOPE_FRAMES_MAX),
+  frameCount: z.number().int().min(0),
+  via: z.enum(["selected", "child", "panel"]).nullable(),
+  others: z.number().int().min(0),
+  inside: z.number().int().min(0).optional(),
+});
+export type AgentFocusScope = z.infer<typeof AgentFocusScopeSchema>;
+
 /**
  * What the run was given as inspiration (the chat chip): the selected items, the canvas's items, a board, or the
- * library selection. `count` items went into the digest, `total` were in focus.
+ * library selection. `count` items went into the digest, `total` were in focus. `scope` is set whenever the canvas
+ * selection is not empty.
  */
 export const AgentInspirationSchema = z.object({
   source: z.enum(["selection", "canvas", "board", "items", "none"]),
@@ -283,6 +309,7 @@ export const AgentInspirationSchema = z.object({
   total: z.number().int().min(0),
   boardId: z.string().nullable().optional(),
   boardTitle: z.string().nullable().optional(),
+  scope: AgentFocusScopeSchema.optional(),
 });
 export type AgentInspiration = z.infer<typeof AgentInspirationSchema>;
 
@@ -333,8 +360,16 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
   /**
    * A spending tool's estimate, before the job starts. `request` is the exact request that was priced (absent on events
    * stored before the dock intent fix batch): the chat card's Run posts it with maxCredits = the estimate's credits.
+   * A frame estimate (W1-B1 fix batch 1, B-06) keeps no `request`: its request, with the frame, is in `frameRequest`,
+   * which a release before W1-B1 drops when it reads the event, so its card has nothing to run.
    */
-  z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional() }),
+  z.object({
+    type: z.literal("estimate"),
+    callId: z.string(),
+    estimate: GenEstimateSchema,
+    request: GenEstimateRequestSchema.optional(),
+    frameRequest: GenEstimateRequestSchema.optional(),
+  }),
   /** A job the run started changed state. */
   z.object({ type: z.literal("generation"), job: GenJobSchema }),
   /**

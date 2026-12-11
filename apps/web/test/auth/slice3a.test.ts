@@ -352,12 +352,12 @@ it("keeps conversations operator-only and shared fonts/media accessible to membe
   const foreign=other.createConversation("library","Other conversation");
   const ctx=(id:string)=>({params:Promise.resolve({id})});
   expect((await list.GET(req("/api/agent/conversations?scope=library",owner))).status).toBe(200);
-  expect((await detail.GET(req("/api/agent/conversations/"+conversation.id,owner),ctx(conversation.id))).status).toBe(200);
-  const f=await detail.GET(req("/api/agent/conversations/"+foreign.id,owner),ctx(foreign.id));
-  const m=await detail.GET(req("/api/agent/conversations/missing",owner),ctx("missing"));
+  expect((await detail.GET(req("/api/agent/conversations/"+conversation.id+"?scope=library",owner),ctx(conversation.id))).status).toBe(200);
+  const f=await detail.GET(req("/api/agent/conversations/"+foreign.id+"?scope=library",owner),ctx(foreign.id));
+  const m=await detail.GET(req("/api/agent/conversations/missing?scope=library",owner),ctx("missing"));
   expect(f.status).toBe(404);expect(await f.text()).toBe(await m.text());
-  expect((await detail.DELETE(req("/api/agent/conversations/"+conversation.id,member,"DELETE"),ctx(conversation.id))).status).toBe(403);
-  expect((await detail.DELETE(req("/api/agent/conversations/"+conversation.id,owner,"DELETE"),ctx(conversation.id))).status).toBe(204);
+  expect((await detail.DELETE(req("/api/agent/conversations/"+conversation.id+"?scope=library",member,"DELETE"),ctx(conversation.id))).status).toBe(403);
+  expect((await detail.DELETE(req("/api/agent/conversations/"+conversation.id+"?scope=library",owner,"DELETE"),ctx(conversation.id))).status).toBe(204);
   expect((await fonts.GET(req("/api/fonts",member))).status).toBe(200);
   writeFileSync(join(process.env.STASH_DATA_HOME!,"fixture.png"),Buffer.from([1,2,3]));
   const params={params:Promise.resolve({path:["fixture.png"]})};

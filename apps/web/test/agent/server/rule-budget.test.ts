@@ -9,13 +9,15 @@ import { describe, expect, it } from "vitest";
 import { tempStore } from "./helpers";
 
 tempStore("rule-budget");
-const { intentRules } = await import("@/agent-server/runner");
+const { intentRules, systemRules } = await import("@/agent-server/runner");
 const { TOOL_DESCRIPTIONS } = await import("@stash/agent/tools");
 
 const CEILING = 9_900;
 // Measured at 88420e0 (unchanged at 0299ebd) with the requests below. The siteStart value depends on the frame id
 // length: "fr_s" gives 7,653 B (the brief's 7,651 B used a two-character id).
 const AT_88420E0 = { canvas: 7_157, siteStart: 7_653 } as const;
+// W1-B1: the counts at 967c12ea (its base); the generation rules change by replacement only.
+const AT_967C12EA = { canvas: 7_099, siteStart: 7_595 } as const;
 
 const req = (siteStart: boolean) =>
   ({
@@ -37,6 +39,37 @@ describe("S4a-1 check 11: rule budget", () => {
     const n = bytes(siteStart, vision);
     expect(n).toBeLessThanOrEqual(CEILING);
     expect(n).toBeLessThanOrEqual(siteStart ? AT_88420E0.siteStart : AT_88420E0.canvas);
+  });
+
+  it("W1-B1: intentRules at or under 967c12ea (counts printed)", () => {
+    const counts = {
+      canvas: bytes(false, true),
+      canvasNoVision: bytes(false, false),
+      siteStart: bytes(true, true),
+      siteStartNoVision: bytes(true, false),
+      systemRules: Buffer.byteLength(systemRules(req(false), false), "utf8"),
+      estimateDescription: TOOL_DESCRIPTIONS.estimate_generation.length,
+    };
+    console.log(`[rule-budget] ${JSON.stringify(counts)}`);
+    // All four intentRules counts against both ceilings (fix batch 1 NIT); vision off is never larger than vision on.
+    for (const [name, n, base] of [
+      ["canvas", counts.canvas, AT_967C12EA.canvas],
+      ["canvasNoVision", counts.canvasNoVision, AT_967C12EA.canvas],
+      ["siteStart", counts.siteStart, AT_967C12EA.siteStart],
+      ["siteStartNoVision", counts.siteStartNoVision, AT_967C12EA.siteStart],
+    ] as const) {
+      expect(n, name).toBeLessThanOrEqual(CEILING);
+      expect(n, name).toBeLessThanOrEqual(base);
+    }
+  });
+
+  it("W1-B2: to fill a board the chat estimates every shot in one turn, each with its frameId, and names Run all (by replacement)", () => {
+    const gen = systemRules(req(false), false);
+    expect(gen).toMatch(/every shot in this turn, each with its frameId/);
+    expect(gen).toMatch(/Run all/);
+    expect(gen).toMatch(/never start an image generation yourself/);
+    // By replacement: the system rules do not grow past their size before W1-B2.
+    expect(Buffer.byteLength(gen, "utf8")).toBeLessThanOrEqual(11975);
   });
 
   it("every tool description is at most 4,000 characters", () => {

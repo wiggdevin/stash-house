@@ -837,6 +837,36 @@ export function setShot(doc: Y.Doc, frameId: string, shot: ShotPatch, origin: Op
   });
 }
 
+/** Keys a call may have written on a frame and `restoreFrameMake` may put back (undefined = the key was unset). */
+export type FrameMakeFields = Partial<Pick<FrameNode, "makeId" | "page"> & ShotPatch>;
+const RESTORABLE = ["makeId", "page", "shotCaption", "shotType", "shotCamera", "shotDurationS", "shotTransition"] as const;
+
+/**
+ * Undo a failed call's writes on a frame it did not create (W1-A: an agent made a selected frame shot 1, then a later
+ * step failed). Only the keys in `wrote`, and each only while the frame still holds what the call wrote: a key another
+ * client changed since keeps that value. A key whose value in `prev` is undefined is deleted. It only undoes the call's
+ * own writes, so it does not refuse a frame locked meanwhile. Returns the keys it kept; a frame that is gone: none.
+ */
+export function restoreFrameMake(doc: Y.Doc, frameId: string, wrote: FrameMakeFields, prev: FrameMakeFields, origin: OpOrigin): string[] {
+  const frame = getFrame(doc, frameId);
+  if (!frame) return [];
+  const back: Record<string, unknown> = {};
+  const kept: string[] = [];
+  for (const k of RESTORABLE) {
+    if (!(k in wrote)) continue;
+    if (frame[k] === wrote[k]) back[k] = prev[k];
+    else kept.push(k);
+  }
+  if (Object.keys(back).length) {
+    FrameNodeSchema.parse({ ...frame, ...back });
+    tx(doc, origin, () => {
+      patch(doc, "artboards", frameId, back);
+      touch(doc);
+    });
+  }
+  return kept;
+}
+
 /**
  * Reorder a multi-frame make: `frameIds` is every frame of one make, in the new order; each gets page = its index.
  * One transaction, so one undo step.

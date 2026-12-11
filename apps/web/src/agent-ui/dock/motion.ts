@@ -39,10 +39,14 @@ export function panelMotion(reduced: boolean, via: "pointer" | "key" = "pointer"
   };
 }
 
-/** The 390 sheet: slides up from its own height, welded to the pill (no overshoot). */
+/**
+ * The 390 sheet: slides up from its own height, welded to the pill (no overshoot). Its target also holds the panel's
+ * opacity and scale (no-ops on a sheet open): a restore that lands while the focus panel still grows swaps these
+ * variants in, and a value left out of the target would stop at its half-grown size (W1-C).
+ */
 export function sheetMotion(reduced: boolean): Variant {
   if (reduced) return { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: REDUCED, exitTransition: REDUCED };
-  return { initial: { y: "100%" }, animate: { y: 0 }, exit: { y: "100%" }, transition: SHEET, exitTransition: CLOSE };
+  return { initial: { y: "100%" }, animate: { opacity: 1, scale: 1, y: 0 }, exit: { y: "100%" }, transition: SHEET, exitTransition: CLOSE };
 }
 
 /** Content that swaps inside the pill (capsule ↔ composer ↔ working): a zero-delay crossfade (§12 item 6). */

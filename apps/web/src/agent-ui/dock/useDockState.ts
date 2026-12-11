@@ -20,7 +20,7 @@ export interface DockState {
 }
 
 export type DockEvent =
-  | { type: "open"; via?: "pointer" | "key" }
+  | { type: "open"; via?: "pointer" | "key"; /** The session has a thread to show (W1-C): open on it. */ thread?: boolean }
   | { type: "expand" }
   | { type: "collapse" }
   | { type: "esc" }
@@ -43,8 +43,8 @@ export function dockReducer(s: DockState, e: DockEvent): DockState {
   switch (e.type) {
     case "open":
       if (s.pinned) return s;
-      // Opening while a run goes on shows the thread it belongs to.
-      return { ...s, view: s.busy || s.view === "working" || s.view === "thread" ? "thread" : "focus", via: e.via ?? "pointer" };
+      // Opening while a run goes on, or with a thread to show, lands on the thread.
+      return { ...s, view: e.thread || s.busy || s.view === "working" || s.view === "thread" ? "thread" : "focus", via: e.via ?? "pointer" };
     case "expand":
       return s.pinned ? s : { ...s, view: "thread" };
     case "collapse":

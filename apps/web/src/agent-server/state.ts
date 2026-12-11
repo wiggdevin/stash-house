@@ -23,6 +23,8 @@ export interface LiveRun {
    * (inspiration.ts), plus results this run generated.
    */
   sourceItemIds: Set<string>;
+  /** Nodes Devin selected for this turn: with the agent's own nodes, the only frames its estimates may target (B-02). */
+  selectedNodeIds?: readonly string[];
   /**
    * Library items this conversation found with search_library, in this run or an earlier turn (placeholders skipped). Allowed in a site only (dock intent
    * decision 6): a site shows the stored image as it is and sends nothing to a provider.

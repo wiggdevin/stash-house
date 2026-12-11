@@ -264,33 +264,15 @@ describe("chat estimate card", () => {
     expect(f.find("POST", "/api/generate")[0]!.body).toMatchObject({ resolution: "2k", provider: "mock", maxCredits: 2 });
   });
 
-  it("a card from history prices again on the first click and runs on the second", async () => {
-    const f = mockFetch({
-      "POST /api/generate/estimate": (c) => json({ estimate: priced(c.body as Body, { credits: 2 }) }),
-      "POST /api/generate": () => json({ job: jobOf() }, 202),
-      "GET /api/generate/*": () => json({ job: jobOf({ status: "success" }) }),
-    });
-    render(<Part part={{ kind: "estimate", callId: "c1", estimate: priced({ resolution: "1k" }), request: REQ }} live={false} />);
-    const run = () => within(screen.getByTestId("agent-estimate-card")).getByTestId("agent-estimate-run");
-    expect(run().textContent).toBe("Check price");
-    expect(f.find("POST", "/api/generate/estimate")).toHaveLength(0); // no re-price on mount
-    fireEvent.click(run());
-    await waitFor(() => expect(run().textContent).toBe("Run · 2 credits"));
-    expect(f.find("POST", "/api/generate")).toHaveLength(0);
-    fireEvent.click(run());
-    await waitFor(() => expect(f.find("POST", "/api/generate")).toHaveLength(1));
-    expect(f.find("POST", "/api/generate")[0]!.body).toMatchObject({ maxCredits: 2 });
-  });
-
-  it("an old card (estimate and request from before levels) still shows and prices again before it runs", async () => {
-    const f = mockFetch({ "POST /api/generate/estimate": (c) => json({ estimate: priced(c.body as Body) }) });
-    const old = estimateOf({ model: "mock-image", credits: 1 }); // no resolution, quality or livePrice
+  it("an old card (estimate and request from before levels and keys) still shows, and is expired: nothing to press, nothing posted", async () => {
+    const f = mockFetch({});
+    const old = estimateOf({ model: "mock-image", credits: 1 }); // no resolution, quality, livePrice or approval key
     render(<Part part={{ kind: "estimate", callId: "c1", estimate: old, request: { mode: "generate", prompt: "p", sources: [] } }} live={false} />);
     const card = screen.getByTestId("agent-estimate-card");
     expect(within(card).getByTestId("agent-estimate-choice").textContent).toBe("mock · mock-image");
-    fireEvent.click(within(card).getByTestId("agent-estimate-run"));
-    await waitFor(() => expect(f.find("POST", "/api/generate/estimate")).toHaveLength(1));
-    expect(f.find("POST", "/api/generate/estimate")[0]!.body).toEqual({ mode: "generate", prompt: "p", sources: [] });
+    expect(within(card).getByTestId("agent-estimate-status").textContent).toBe("This estimate expired. Ask for a new one in the chat.");
+    expect(within(card).queryByTestId("agent-estimate-run")).toBeNull();
+    expect(f.calls.filter((c) => c.method === "POST")).toHaveLength(0);
   });
 
   it("after a failed Run the card prices again instead of running on the old estimate", async () => {

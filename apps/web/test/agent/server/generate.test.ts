@@ -123,7 +123,13 @@ describe("generation jobs (mock provider)", () => {
     const before = spent();
     const est = GenEstimateResponseSchema.parse(await (await estimate.POST(post("/api/generate/estimate", { mode: "generate", prompt: "a cat" }))).json()).estimate;
     expect(est).toMatchObject({ provider: "mock", credits: 1, dailyCap: 20, allowed: true, sendsMedia: [] });
-    const changed = await start({ maxCredits: 0 });
+    // A keyed Run is held to its quote before anything is priced again (fix batch 1, B-01): 409, no fresh price.
+    const keyed = await start({ maxCredits: 0 });
+    expect(keyed.status).toBe(409);
+    expect(keyed.body.code).toBe("estimate_changed");
+    // A keyless Run (no frame) is priced again, and its 409 carries the fresh price.
+    const { key: _k, ...approved } = (await withApproval({ mode: "generate", prompt: "a red chair on grass", maxCredits: 1 })).approved as Record<string, unknown>;
+    const changed = await start({ maxCredits: 0, approved });
     expect(changed.status).toBe(409);
     expect(changed.body.code).toBe("estimate_changed");
     expect(changed.body.estimate).toMatchObject({ credits: 1 });

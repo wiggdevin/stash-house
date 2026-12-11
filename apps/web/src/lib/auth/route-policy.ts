@@ -8,7 +8,7 @@ export const routePolicies: Record<string, Partial<Record<string, RoutePolicy>>>
   "/api/agent/connect/download": {GET: "fenced-5"},
   "/api/agent/connect/mcp": {POST: "fenced-5", GET: "fenced-5", DELETE: "fenced-5"},
   "/api/agent/connect": {GET: "fenced-5", POST: "fenced-5"},
-  "/api/agent/conversations/[id]": {GET: "operator", DELETE: "operator"},
+  "/api/agent/conversations/[id]": {GET: "operator", PATCH: "operator", DELETE: "operator"},
   "/api/agent/conversations": {GET: "operator"},
   "/api/agent/models": {GET: "operator"},
   "/api/agent/view": {POST: "operator"},

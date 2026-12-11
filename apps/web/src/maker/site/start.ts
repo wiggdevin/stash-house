@@ -15,7 +15,7 @@
 import type { AgentContext, AgentScope, SiteState } from "@stash/schema";
 import type { AssistantTurn } from "@/agent-ui/thread";
 import { useSyncExternalStore } from "react";
-import { getSession, sendChat, useChatSession } from "@/agent-ui/store";
+import { getSession, sendBlocked, sendChat, useChatSession } from "@/agent-ui/store";
 
 const readers = new Map<string, () => AgentContext>();
 
@@ -93,7 +93,8 @@ export function startInFrame(input: { canvasId: string; frameId: string; makeId?
   const read = readers.get(input.canvasId);
   if (!read) return "no-chat";
   const scope = canvasScope(input.canvasId);
-  if (getSession(scope).busy) return "busy";
+  // A run, a pending thread operation or a failed load refuses the send (fix batch 2): answer busy before it is tried.
+  if (getSession(scope).busy || sendBlocked(getSession(scope))) return "busy";
   const makeId = input.makeId ?? null;
   const context = startContext(read(), input.frameId, makeId);
   void sendChat(scope, text, context);

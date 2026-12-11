@@ -161,10 +161,13 @@ it("one cap is shared across the local and remote generation clients",async()=>{
   await settleJobs();
   const remoteEstimate=await estimate(req("/api/generate/estimate","POST",{},input));
   expect(remoteEstimate.status).toBe(200);
-  expect((await remoteEstimate.json()).estimate.spentToday).toBe(1);
-  expect((await generate(req("/api/generate","POST",{},body))).status).toBe(202);
+  const remotePrice=(await remoteEstimate.json()).estimate;
+  expect(remotePrice.spentToday).toBe(1);
+  // One approval key starts one job (W1-B1): each run takes its own estimate.
+  expect((await generate(req("/api/generate","POST",{},runBody(input,remotePrice)))).status).toBe(202);
   await settleJobs();
-  const blocked=await generate(req("/api/generate","POST",local,body));
+  const last=await estimate(req("/api/generate/estimate","POST",local,input));
+  const blocked=await generate(req("/api/generate","POST",local,runBody(input,(await last.json()).estimate)));
   expect(blocked.status).toBe(402);
   expect((await blocked.json()).code).toBe("cap_exceeded");
 });

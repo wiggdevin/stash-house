@@ -84,7 +84,7 @@ describe("tool_result items through the chat route", () => {
 
     const start = events[0] as Extract<ChatEvent, { type: "start" }>;
     const got = ConversationResponseSchema.parse(
-      await (await conv.GET(new Request(`${BASE}/api/agent/conversations/x`), { params: Promise.resolve({ id: start.conversationId }) })).json(),
+      await (await conv.GET(new Request(`${BASE}/api/agent/conversations/x?scope=canvas%3Acards`), { params: Promise.resolve({ id: start.conversationId }) })).json(),
     );
     const stored = got.messages[1]!.events.filter((e): e is Result => e.type === "tool_result");
     expect(stored.map((e) => e.items)).toEqual(results.map((e) => e.items));

@@ -124,7 +124,7 @@ async function onePanel(bin: string, message: string, at?: object) {
   const streamed = new Set(events.filter((e) => e.type === "panel").map((e) => JSON.stringify(e)));
   expect(streamed.size).toBe(1);
   const id = (events[0] as Extract<ChatEvent, { type: "start" }>).conversationId;
-  const got = ConversationResponseSchema.parse(await (await conv.GET(new Request(`${BASE}/api/agent/conversations/${id}`), { params: Promise.resolve({ id }) })).json());
+  const got = ConversationResponseSchema.parse(await (await conv.GET(new Request(`${BASE}/api/agent/conversations/${id}?scope=${at ? "canvas%3Ac2x" : "library"}`), { params: Promise.resolve({ id }) })).json());
   const stored = got.messages.flatMap((m) => m.events ?? []).filter((e) => e.type === "panel");
   expect(stored).toHaveLength(1);
   expect(JSON.stringify(stored[0])).toBe([...streamed][0]);

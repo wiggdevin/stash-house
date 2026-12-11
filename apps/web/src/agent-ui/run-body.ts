@@ -23,6 +23,8 @@ export function runBody(req: GenEstimateRequest, estimate: GenEstimate): Generat
       aspect: estimate.aspect,
       sourceCount: estimate.sourceCount ?? req.sources.length,
       credits: estimate.credits,
+      ...(estimate.approvalKey ? { key: estimate.approvalKey } : {}),
     },
   };
 }
+

@@ -26,7 +26,9 @@ import { onOpenAgentDock } from "@/library/hotkeys";
 import { cn } from "@/lib/cn";
 import { activityOf, announcement, ModelPicker, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
 import { useDockTrap } from "../Dock";
-import { resetSession, sendChat, stopChat } from "../store";
+import { getSession, resetSession, sendBlocked, sendTarget, startChat, stopChat, type SendTarget, type ThreadOpKind } from "../store";
+import { turnText } from "../thread";
+import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
 import { Composer, rowsOf } from "./Composer";
 import { ImageForm, type MakeConfig } from "./ImageForm";
 import { MatrixMark, type MarkPattern } from "./MatrixMark";
@@ -39,6 +41,9 @@ import { DonePill, WorkingPill } from "./WorkingPill";
 export const PIN_WIDTH = 400;
 export const NARROW = 640;
 export const DONE_MS = 6000;
+
+/** The tray line while a thread operation is pending (Send waits). */
+const PENDING_LINE: Record<ThreadOpKind, string> = { restore: "Loading your last chat…", open: "Opening chat…", delete: "Deleting chat…", rename: "Renaming chat…" };
 
 type SiteSelectionContext = NonNullable<AgentContext["siteSelection"]>;
 /** The answer of a send check: send nothing and show the line, or send exactly `selection` once `confirm` answers null. */
@@ -200,6 +205,8 @@ export function DockShell(props: DockShellProps) {
   }, [open]);
   const ctl = useChatController(scope, everOpened || open);
   const { session } = ctl;
+  // W1-C: a dock opened on a session with turns lands on its thread (read at the moment of the open).
+  const hasThread = useCallback(() => getSession(scope).turns.length > 0, [scope]);
   const [imageOpen, setImageOpen] = useState(false);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
   const [instantExit, setInstantExit] = useState(false);
@@ -250,41 +257,107 @@ export function DockShell(props: DockShellProps) {
   const stubSig = stubs.map((s) => s.id).join("|");
   useEffect(() => setExcluded(new Set()), [stubSig]);
 
-  const [notice, setNotice] = useState<string | null>(null);
+  const { notice, setNotice } = ctl;
+  const blocked = sendBlocked(session);
   const checking = useRef(false);
+  // A send waiting for its selection check is aimed at the thread shown when Send was pressed (fix batch 1, BLOCK 1).
+  // While it waits a second Send is refused (the text stays); New chat and Stop cancel it.
+  const waitingRef = useRef<SendTarget | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const cancelWaiting = useCallback(() => {
+    waitingRef.current = null;
+    checking.current = false;
+    setWaiting(false);
+  }, []);
   const send = (text = ctl.draft) => {
-    if (!text.trim() || session.busy || checking.current) return;
-    if (!checkSend) return sendNow(text);
+    if (!text.trim() || session.busy || checking.current || sendBlocked(getSession(scope))) return;
+    const target = sendTarget(scope);
+    if (!checkSend) return sendNow(text, undefined, target);
     const check = checkSend();
-    if (!check) return sendNow(text, null);
+    if (!check) return sendNow(text, null, target);
     checking.current = true;
+    waitingRef.current = target;
+    setWaiting(true);
+    const done = () => {
+      if (waitingRef.current !== target) return false;
+      cancelWaiting();
+      return true;
+    };
     void check.then(
       (r) => {
-        checking.current = false;
+        if (!done()) return;
         const line = r.ok ? r.confirm() : r.line;
         if (line) setNotice(line);
-        else if (r.ok) sendNow(text, r.selection);
+        else if (r.ok) sendNow(text, r.selection, target);
       },
-      () => (checking.current = false),
+      () => void done(),
     );
   };
-  const sendNow = (text: string, checked?: SiteSelectionContext | null) => {
+  /**
+   * The draft clears only when the send starts. A send the server hands back (busy, gone) goes back into the composer
+   * and leaves the thread only when the composer is empty; with another draft there, its turn and error stay in the
+   * thread (fix batch 2, B5).
+   */
+  const sendNow = (text: string, checked: SiteSelectionContext | null | undefined, target: SendTarget) => {
+    const run = startChat(scope, text, getContext(excluded, checked), target);
+    if (!run) {
+      setNotice("Not sent: the chat changed. Your message is still here.");
+      return;
+    }
     setNotice(null);
-    ctl.setDraft("");
+    ctl.setDraft((d) => (d === text ? "" : d));
     ctl.setView("thread");
     apply(dispatch({ type: "send" }));
-    void sendChat(scope, text, getContext(excluded, checked));
     setExcluded(new Set());
+    void run.then(({ end, withdraw }) => {
+      if (end === "ended") return;
+      const back = !live.current.text.trim();
+      if (back) {
+        withdraw();
+        ctl.setDraft(text);
+      }
+      setNotice(end === "busy" ? "This canvas is answering in another tab." : back ? "That chat was deleted in another tab. This is a new chat; your message is back." : "That chat was deleted in another tab. This is a new chat.");
+    });
+  };
+  // Deleting the open thread puts focus in the composer (fix batch 2, W4); the list places it for the other cases.
+  const threadCtl = {
+    ...ctl,
+    deleteConversation: async (id: string) => {
+      const open = getSession(scope).conversationId === id;
+      const ok = await ctl.deleteConversation(id);
+      if (ok && open) apply("composer");
+      return ok;
+    },
+  };
+  const newChat = () => {
+    cancelWaiting();
+    setNotice(null);
+    resetSession(scope);
+    ctl.setView("thread");
+    inputRef.current?.focus();
   };
   const stop = useCallback(() => {
+    cancelWaiting();
     stopChat(scope);
     dispatch({ type: "stop" });
-  }, [scope, dispatch]);
+  }, [scope, dispatch, cancelWaiting]);
 
   // The session drives busy: S3 stays, S0 shows the working capsule, S6 turns into the done capsule.
   useEffect(() => {
     apply(dispatch({ type: "busy", busy: session.busy }), false);
   }, [session.busy, dispatch, apply]);
+
+  // W1-C: the first open shows the composer while the thread restores; when it lands, the dock opens on it unless the
+  // person already typed or moved on.
+  /** The answer that streamed in this page (the only one the live region reads out). */
+  const liveTurn = useRef<string | null>(null);
+  const lastThread = useRef(session.thread);
+  useEffect(() => {
+    const was = lastThread.current;
+    lastThread.current = session.thread;
+    // Only a thread with turns opens the tall panel (fix batch 1, NIT 2), like a normal reopen.
+    if (was === "loading" && session.thread === "ready" && session.turns.length > 0 && stateRef.current.view === "focus" && !live.current.text.trim()) apply(dispatch({ type: "openThread" }), false);
+  }, [session.thread, session.turns.length, dispatch, apply, stateRef]);
 
   // Done capsule: 6s, paused while hovered or focused.
   useEffect(() => {
@@ -301,13 +374,13 @@ export function DockShell(props: DockShellProps) {
   useEffect(() => {
     if (openRequest === lastRequest.current) return;
     lastRequest.current = openRequest;
-    if (openRequest) apply(dispatch({ type: "open" }));
+    if (openRequest) apply(dispatch({ type: "open", thread: hasThread() }));
   }, [openRequest, dispatch, apply]);
   useEffect(() => {
     if (!hotkey) return;
     return onOpenAgentDock(() => {
       setInstantExit(false);
-      apply(dispatch({ type: "open", via: "key" }));
+      apply(dispatch({ type: "open", via: "key", thread: hasThread() }));
     });
   }, [hotkey, dispatch, apply]);
   // Layout effects: the host swaps the Inspector out in the same frame the column appears (no frame with both).
@@ -364,7 +437,7 @@ export function DockShell(props: DockShellProps) {
     if (!b) return;
     beforeItem.current = null;
     if (b.pinned) dispatch({ type: "pin" });
-    else dispatch({ type: b.view === "thread" ? "openThread" : "open" });
+    else dispatch(b.view === "thread" ? { type: "openThread" } : { type: "open", thread: hasThread() });
     let id = b.item;
     try {
       id = decodeURIComponent(b.item);
@@ -392,8 +465,8 @@ export function DockShell(props: DockShellProps) {
 
   // Esc ladder and Mod+. (capture: they run before the aside stops propagation).
   const text = ctl.draft;
-  const live = useRef({ text, busy: session.busy, imageOpen, make });
-  live.current = { text, busy: session.busy, imageOpen, make };
+  const live = useRef({ text, busy: session.busy || waiting, imageOpen, make });
+  live.current = { text, busy: session.busy || waiting, imageOpen, make };
   /** A deliberate close of the image form also drops its unapproved estimate (no stale Run after reopening). */
   const closeImage = useCallback(() => {
     setImageOpen(false);
@@ -416,7 +489,7 @@ export function DockShell(props: DockShellProps) {
       const aside = asideRef.current;
       if (!aside || !at || !aside.contains(at)) return;
       // A popover in the dock (the cost confirm, the board picker) takes Esc first.
-      if (at.closest('[data-testid="estimate-confirm"], [data-testid="agent-save-picker"]')) return;
+      if (at.closest('[data-testid="estimate-confirm"], [data-testid="agent-save-picker"], [data-testid="agent-thread-rename"], [data-testid="agent-delete-confirm"]')) return;
       e.stopPropagation();
       e.preventDefault();
       // The image form closes before the dock wherever focus is in it (dock intent decision 1, Neon WARN 7); focus goes
@@ -481,6 +554,13 @@ export function DockShell(props: DockShellProps) {
   const pillKind = pinned || view === "focus" || view === "thread" ? "composer" : view === "working" ? "working" : view === "done" ? "done" : "capsule";
   const panelShown = pinned || view === "focus" || view === "thread";
   const panelTall = pinned || view === "thread";
+  // W1-C: the folded dock names its thread: title, last line, Show thread.
+  const lastTurn = session.turns.at(-1);
+  if (session.busy) liveTurn.current = lastTurn?.id ?? null;
+  const threadLine =
+    view === "focus" && !panelTall && lastTurn
+      ? { last: (lastTurn.role === "user" ? userMessageLine(lastTurn.text) : turnText(lastTurn)).replace(/\s+/g, " ").trim().slice(0, 140) }
+      : null;
   // One animated mark at a time: while the thread shows its activity row, the pill's mark rests (review design/1d NIT 19).
   const pattern: MarkPattern = state.view === "done" ? "done" : session.busy && !panelTall ? activity.pattern : "idle";
 
@@ -543,11 +623,7 @@ export function DockShell(props: DockShellProps) {
         scope={scope}
         title={title}
         ctl={ctl}
-        onNew={() => {
-          resetSession(scope);
-          ctl.setView("thread");
-          inputRef.current?.focus();
-        }}
+        onNew={newChat}
         pin={canPin && !narrow ? { pinned, toggle: () => apply(dispatch({ type: pinned ? "unpin" : "pin" })) } : undefined}
         onCollapse={pinned ? undefined : () => apply(dispatch({ type: "collapse" }))}
       />
@@ -559,6 +635,32 @@ export function DockShell(props: DockShellProps) {
         <div className="flex min-w-0 items-center gap-2">
           <Stubs stubs={visible} onExclude={exclude} reduced={reduced} />
           {contextLine}
+        </div>
+      ) : null}
+      {blocked === "failed" ? (
+        <div role="alert" className="flex min-w-0 items-center gap-2 px-1 text-[13px] leading-[18px] text-amber-200" data-testid="agent-thread-failed">
+          <span className="min-w-0 flex-1">{session.threadsNote ?? "Chat history could not be loaded."} Send waits until it loads.</span>
+          <button type="button" data-testid="agent-thread-retry" onClick={() => void ctl.retry()} className="h-8 shrink-0 rounded-full px-2.5 text-xs text-white hover:bg-gray-800 focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11">
+            Retry
+          </button>
+          <button type="button" data-testid="agent-thread-new" onClick={newChat} className="h-8 shrink-0 rounded-full px-2.5 text-xs text-gray-300 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11">
+            New chat
+          </button>
+        </div>
+      ) : blocked ? (
+        <p role="status" className="px-1 text-[13px] leading-[18px] text-gray-400" data-testid="agent-thread-pending">
+          {PENDING_LINE[blocked]}
+        </p>
+      ) : null}
+      {threadLine ? (
+        <div className="flex min-w-0 items-center gap-2 px-1 text-[13px] leading-[18px]" data-testid="agent-thread-line">
+          <p className="min-w-0 flex-1 truncate text-gray-400">
+            <span className="text-gray-200">{ctl.threadTitle}</span>
+            {threadLine.last ? <span> · {threadLine.last}</span> : null}
+          </p>
+          <button type="button" data-testid="agent-show-thread" onClick={() => apply(dispatch({ type: "expand" }))} className="h-8 shrink-0 rounded-full px-2.5 text-xs text-gray-300 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11">
+            Show thread
+          </button>
         </div>
       ) : null}
       {notice ? (
@@ -608,6 +710,7 @@ export function DockShell(props: DockShellProps) {
         aria-label="Agent chat"
         data-testid={open ? "agent-dock" : undefined}
         data-dock-view={view}
+        data-thread={session.thread}
         data-pinned={pinned || undefined}
         data-hotkey-boundary=""
         tabIndex={-1}
@@ -699,7 +802,7 @@ export function DockShell(props: DockShellProps) {
                         aria-expanded={false}
                         onClick={() => {
                           setInstantExit(false);
-                          apply(dispatch({ type: "open", via: "pointer" }));
+                          apply(dispatch({ type: "open", via: "pointer", thread: hasThread() }));
                         }}
                         data-pill-ring
                         className="absolute inset-0 rounded-full outline-none"
@@ -733,7 +836,8 @@ export function DockShell(props: DockShellProps) {
                     <Composer
                       value={ctl.draft}
                       setValue={ctl.setDraft}
-                      busy={session.busy}
+                      busy={session.busy || waiting}
+                      blocked={!!blocked}
                       placeholder={placeholder}
                       inputRef={inputRef}
                       onSend={() => send()}
@@ -806,7 +910,7 @@ export function DockShell(props: DockShellProps) {
                           >
                             <SlotHeightNow height={unpinHeight} />
                             {header}
-                            <ThreadBody scope={scope} ctl={ctl} suggestions={suggestions} onSend={send} reduced={reduced} />
+                            <ThreadBody scope={scope} ctl={threadCtl} suggestions={suggestions} onSend={send} reduced={reduced} />
                           </motion.div>
                         ) : null}
                       </AnimatePresence>
@@ -820,9 +924,9 @@ export function DockShell(props: DockShellProps) {
             {status ? <div className="pointer-events-auto flex justify-center">{status}</div> : null}
           </motion.div>
         </motion.div>
-        {/* Screen readers hear the finished answer once, not every streamed token. */}
+        {/* Screen readers hear the finished answer once, not every streamed token, and never a restored one (W1-C). */}
         <p className="sr-only" aria-live="polite" data-testid="agent-announce">
-          {announcement(session.turns[session.turns.length - 1])}
+          {lastTurn && lastTurn.id === liveTurn.current ? announcement(lastTurn) : ""}
         </p>
       </aside>
     </MotionConfig>,

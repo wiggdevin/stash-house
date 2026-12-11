@@ -20,6 +20,7 @@ export function Composer({
   value,
   setValue,
   busy,
+  blocked = false,
   placeholder,
   inputRef,
   onSend,
@@ -31,6 +32,8 @@ export function Composer({
   value: string;
   setValue: (v: string) => void;
   busy: boolean;
+  /** A chat is loading, opening or failed to load: Enter and Send do nothing and the text stays (fix batch 1). */
+  blocked?: boolean;
   placeholder: string;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onSend: () => void;
@@ -42,7 +45,9 @@ export function Composer({
   const id = useId();
   const text = value;
   const set = setValue;
-  const submit = onSend;
+  const submit = () => {
+    if (!blocked) onSend();
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -96,7 +101,7 @@ export function Composer({
           data-testid="agent-send"
           aria-label="Send"
           title="Send (Enter)"
-          disabled={!value.trim()}
+          disabled={blocked || !value.trim()}
           className={cn(round, "bg-white text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-gray-400")}
         >
           <motion.span key="send" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={swap} className="grid place-items-center">

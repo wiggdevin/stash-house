@@ -183,7 +183,7 @@ describe("G-A8: agent estimate with a non-default choice -> card -> owner Run ->
       const spent = () => agentStore(fixtureScope()).spentOn(localDay(new Date()));
       const before = spent();
       const body = runBody(request!, est)!;
-      expect(body.approved).toEqual({ provider: "higgsfield", model: "gpt_image_2", resolution: "4k", quality: "low", aspect, sourceCount: 0, credits: PRICE });
+      expect(body.approved).toEqual({ provider: "higgsfield", model: "gpt_image_2", resolution: "4k", quality: "low", aspect, sourceCount: 0, credits: PRICE, key: est.approvalKey });
       const run = await generate.POST(new Request(`${origin}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
       expect(run.status).toBe(202);
       const { job: started } = (await run.json()) as { job: { id: string } };

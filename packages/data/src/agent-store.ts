@@ -21,10 +21,13 @@ import { runInTransaction, type IdentityStore, type Store } from "./store";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomAuthToken, SESSION_IDLE_MS, isBoundOperator } from "./auth";
 import type { StoreScope } from "@stash/schema";
+import { cleanTitle } from "./title";
 
 type Row = Record<string, unknown>;
 
 const hex32 = () => crypto.randomUUID().replaceAll("-", "");
+/** Conversation titles: the shared cleaner (one line, at most 80 characters), never empty here. */
+const storedTitle = (title: string) => cleanTitle(title) || "Conversation";
 /** Claude session ids are UUIDs; anything else never reaches `--resume`. */
 const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -55,7 +58,7 @@ export class AgentStore {
   createConversation(scope: string, title: string): Conversation {
     const now = new Date().toISOString();
     const id = `c_${hex32()}`;
-    const clean = title.replace(/\s+/g, " ").trim().slice(0, 80) || "Conversation";
+    const clean = storedTitle(title);
     this.store
       .prepare("INSERT INTO agent_conversations (workspace_id, user_id, id, scope, title, claude_session, created_at, updated_at) VALUES (:workspace, :actor, ?, ?, ?, NULL, ?, ?)")
       .run(id, scope, clean, now, now);
@@ -74,6 +77,12 @@ export class AgentStore {
       .prepare("SELECT * FROM agent_conversations WHERE workspace_id = :workspace AND user_id = :actor AND scope = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?")
       .all(scope, n) as Row[];
     return rows.map((r) => this.toConversation(r));
+  }
+
+  /** Renames with the create rules. Not activity: updated_at (list order) and the stored session stay. */
+  renameConversation(id: string, title: string): Conversation | null {
+    this.store.prepare("UPDATE agent_conversations SET title = ? WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").run(storedTitle(title), id);
+    return this.getConversation(id);
   }
 
   /** Deletes the conversation and (ON DELETE CASCADE) its messages. */
@@ -171,6 +180,14 @@ export class AgentStore {
 
   getJob(id: string): GenJob | null {
     const r = this.store.prepare("SELECT json FROM generation_jobs WHERE workspace_id = :workspace AND requester_id = :actor AND id = ?").get(id) as Row | undefined;
+    return r ? GenJobSchema.parse(JSON.parse(r.json as string)) : null;
+  }
+
+  /** The job started from one approval (W1-B1 `approvalKey`), or null. Read only; no index or column is added. */
+  findJobByApprovalKey(key: string): GenJob | null {
+    const r = this.store
+      .prepare("SELECT json FROM generation_jobs WHERE workspace_id = :workspace AND requester_id = :actor AND json_extract(json, '$.approvalKey') = ? ORDER BY created_at ASC LIMIT 1")
+      .get(key) as Row | undefined;
     return r ? GenJobSchema.parse(JSON.parse(r.json as string)) : null;
   }
 

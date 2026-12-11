@@ -194,7 +194,8 @@ describe("a site frame shows its latest build", () => {
       expect(screen.queryByTestId(`maker-frame-empty-${f.id}`)).toBeNull();
       expect(screen.queryByTestId(`maker-frame-site-state-${f.id}`)).toBeNull();
     }
-    expect(ui.gets.filter((u) => !u.includes(MAKE))).toEqual([]);
+    // The canvas's one read of its open frame jobs (W1-B2 fix batch 1) is not a site query.
+    expect(ui.gets.filter((u) => !u.includes(MAKE) && !u.startsWith("/api/generate/options?canvas="))).toEqual([]);
     cleanup();
     // Unreadable: the state fetch fails and nothing is cached.
     ui = setup(() => null);
@@ -379,7 +380,7 @@ describe("a site frame shows its latest build", () => {
     });
     expect(iframes(hidden.id)).toHaveLength(0);
     expect(screen.queryByTestId(`maker-frame-${away.id}`)).toBeNull();
-    expect(gets).toEqual([]);
+    expect(gets.filter((u) => !u.startsWith("/api/generate/options?canvas="))).toEqual([]);
     expect(qc.getQueryCache().find({ queryKey: siteKey(MAKE) })).toBeUndefined();
   });
 

@@ -324,7 +324,9 @@ export function SitePlanner({
       const hadRefs = (only ? plan.sections.filter((s) => s.key === only) : plan.sections).some((s) => s.refs.length > 0);
       setRun({ kind, key });
       try {
-        await sendChat(scope, message, planContext(plan, state.frameId, only));
+        const end = await sendChat(scope, message, planContext(plan, state.frameId, only));
+        // Refused (fix batch 2): the chat is loading or opening a thread, or the thread failed to load. Nothing was sent.
+        if (end === "refused") return setError("The canvas chat is not ready. Wait for it to load, then try again.");
         // Read the site again (the run wrote through the API, not through this page).
         const after = (await qc.fetchQuery({ queryKey: siteKey(makeId), queryFn: () => siteApi.state(makeId), staleTime: 0 }).catch(() => null))?.rev ?? before;
         const out = runOutcome(lastReply(getSession(scope).turns), before, after, hadRefs);

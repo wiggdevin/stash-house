@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CLIP_LIMITS } from "./clip";
 import { FramePresetIdSchema } from "./makes";
 import { ShotCameraSchema, ShotDurationSchema, ShotTypeSchema } from "./nodes";
-import { itemId } from "./shared";
+import { itemId, nodeId } from "./shared";
 
 /**
  * Storyboard (wave 3, make-types spec section 2). Owner: integrator (W3-0); S1 may empty STORYBOARD_MAKER_PENDING.
@@ -30,6 +30,8 @@ export const STORYBOARD_MAKER_TOOL_INPUTS = {
   make_storyboard: z.strictObject({
     title: z.string().trim().min(1).max(200),
     presetId: FramePresetIdSchema.refine((p) => (STORYBOARD_PRESET_IDS as readonly string[]).includes(p), "use sb-wide, sb-scope, sb-vertical or sb-square"),
+    /** An empty storyboard frame to use as shot 1 (own or selected; W1-A). Unset: one selected such frame is used. */
+    frameId: nodeId.optional(),
     shots: z
       .array(
         z.strictObject({

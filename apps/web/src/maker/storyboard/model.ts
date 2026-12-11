@@ -32,7 +32,7 @@ import {
   type LayerSourceItem,
   type OpOrigin,
 } from "@stash/doc";
-import { clipLayout, SHOT_DEFAULTS, STORYBOARD_LIMITS, WORLD_LIMIT, type ClipTimeline, type FrameNode, type ShotPatch } from "@stash/schema";
+import { clipLayout, SHOT_CAPTION_BAND, SHOT_DEFAULTS, STORYBOARD_FILL, STORYBOARD_LIMITS, WORLD_LIMIT, type ClipTimeline, type FrameNode, type ShotPatch } from "@stash/schema";
 import type * as Y from "yjs";
 
 export interface Shot {
@@ -137,11 +137,8 @@ const planned = (ordered: readonly Pick<FrameNode, "width" | "height">[], slots:
   ordered.map((f, i) => ({ left: slots[i]!.x, top: slots[i]!.y, width: f.width, height: f.height }));
 const NO_ROOM = "The shots do not fit in a row here. Move them apart and try again.";
 
-/**
- * World px under each shot kept for its card (the overlay draws it there) and kept free of other work. A panel pinned
- * to the shots sits below it (pin.ts). 3z BLOCK 2.
- */
-export const SHOT_CAPTION_BAND = 180;
+/** World px under each shot kept for its card; one number, in @stash/schema (the agent's row check uses it too). */
+export { SHOT_CAPTION_BAND };
 
 type Box = { left: number; top: number; width: number; height: number };
 const touches = (a: Box, b: Box) =>
@@ -297,7 +294,7 @@ export function addShot(doc: Y.Doc, makeId: string, afterId: string, mode: "blan
     if (mode === "duplicate") {
       newId = duplicate(doc, [src.id], origin)[0]!;
     } else {
-      newId = createFrame(doc, { makeType: "storyboard", presetId: src.frame.presetId, ...size, x: slots[at + 1]!.x, y: slots[at + 1]!.y, name: `Shot ${at + 2}` }, origin);
+      newId = createFrame(doc, { makeType: "storyboard", presetId: src.frame.presetId, ...size, x: slots[at + 1]!.x, y: slots[at + 1]!.y, name: `Shot ${at + 2}`, background: STORYBOARD_FILL }, origin);
     }
     joinMake(doc, newId, makeId, at + 1, origin);
     const order = [...frames.slice(0, at + 1).map((f) => f.id), newId, ...frames.slice(at + 1).map((f) => f.id)];
@@ -366,40 +363,8 @@ export function editShot(doc: Y.Doc, makeId: string, frameId: string, patch: Sho
   return { ok: true, ids: [frameId] };
 }
 
-/** The still layer's slot name: make_storyboard's cover layer and the ShotStillPicker's layer share it. */
-export const STILL_SLOT = "sb.still";
-
-/**
- * A library item as the shot's still: the unlocked `sb.still` layer is replaced by a layer of the item that covers the
- * frame, sent to the back so captions and text stay on top. One LOCAL transaction (one undo step). Same slot rule and
- * stable ids as `applyPlan` (`slotNodes`, `slotPlanIds`), without its frame-background write: a shot keeps its own
- * background. A locked still is kept and nothing is added.
- */
-export function setShotStill(doc: Y.Doc, makeId: string, frameId: string, item: LayerSourceItem, part: string | null = null, origin: OpOrigin = LOCAL): EditResult {
-  const n = readShots(doc, makeId).findIndex((s) => s.id === frameId);
-  if (n < 0) return no("That shot is no longer on the board.");
-  const frame = makeFrames(doc, makeId)[n]!;
-  if (frame.locked) return no("This shot is locked. Unlock it first.");
-  const own = slotNodes(doc, frameId, STILL_SLOT);
-  if (own.some((x) => x.locked)) return no("This shot's still is locked. Unlock it first.");
-  const src = layerSourceFor(item, part);
-  if (typeof src === "string") return no(`That item cannot be a still: ${src}.`);
-  // Checked before the transaction: addLayer throwing after the remove would leave the shot without its still.
-  const bound = layerBindingProblem({ itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind }, item);
-  if (bound) return no(`That item cannot be a still: ${bound}.`);
-  const stale = own.map((x) => x.id);
-  const [id] = slotPlanIds(doc, frameId, [{ slot: STILL_SLOT }] as never, new Set(stale));
-  doc.transact(() => {
-    if (stale.length) remove(doc, stale, origin);
-    addLayer(
-      doc,
-      { id, frameId, itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, fit: "cover", role: "background", x: 0, y: 0, width: frame.width, height: frame.height, name: STILL_SLOT },
-      origin,
-    );
-    reorderInFrame(doc, id!, "back", origin);
-  }, origin);
-  return { ok: true, ids: [id!] };
-}
+/** Moved to @stash/doc (W1-B1) so a generation job writes a shot's still the same way; re-exported for the web. */
+export { STILL_SLOT, setShotStill } from "@stash/doc";
 
 /** True when no two frames' boxes overlap (frames are centre-anchored). */
 export function framesOverlap(frames: readonly Pick<FrameNode, "left" | "top" | "width" | "height">[]): boolean {

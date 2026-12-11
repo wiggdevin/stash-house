@@ -14,10 +14,12 @@ import {
   AgentModelsResponseSchema,
   ChatEventSchema,
   ConversationResponseSchema,
+  ConversationSchema,
   ConversationsResponseSchema,
   GenEstimateResponseSchema,
   GenOptionsResponseSchema,
   GenJobResponseSchema,
+  GenKeyStatusResponseSchema,
   isFinalGenStatus,
   type AgentModelInfo,
   type ChatEvent,
@@ -26,11 +28,13 @@ import {
   type Conversation,
   type GenEstimate,
   type GenEstimateRequest,
+  type GenKeyStatus,
   type GenJob,
+  type GenCap,
   type GenOptions,
   type GenerateRequest,
 } from "@stash/schema";
-import type { z } from "zod";
+import { z } from "zod";
 
 export class AgentHttpError extends Error {
   constructor(
@@ -137,14 +141,32 @@ export async function* streamChat(req: ChatRequest, signal: AbortSignal): AsyncG
 }
 
 /** POST /api/generate/estimate. Spends nothing. */
-export async function estimate(req: GenEstimateRequest, signal?: AbortSignal): Promise<GenEstimate> {
-  const r = await request(appPath("/api/generate/estimate"), GenEstimateResponseSchema, { method: "POST", body: JSON.stringify(req), signal });
+/** POST /api/generate/estimate. `replaces`: the approval key of the card this prices again (B-05); the server retires it. */
+export async function estimate(req: GenEstimateRequest, signal?: AbortSignal, replaces?: string): Promise<GenEstimate> {
+  const body = replaces ? { ...req, replaces } : req;
+  const r = await request(appPath("/api/generate/estimate"), GenEstimateResponseSchema, { method: "POST", body: JSON.stringify(body), signal });
   return r.estimate;
+}
+
+/** GET /api/generate/:approvalKey: the job that key started, or whether it is unused, replaced or unknown (B-05). */
+export async function keyStatus(key: string, signal?: AbortSignal): Promise<GenKeyStatus> {
+  return (await request(appPath(`/api/generate/${encodeURIComponent(key)}`), GenKeyStatusResponseSchema, { signal, cache: "no-store" })).key;
 }
 
 /** GET /api/generate/options: the configured provider's image models and levels (no prices). */
 export async function generationOptions(signal?: AbortSignal): Promise<GenOptions> {
   return (await request(appPath("/api/generate/options"), GenOptionsResponseSchema, { signal })).options;
+}
+
+/** GET /api/generate/options, read fresh: what is spent today and the daily cap (W1-B2). null from a server that has no cap. */
+export async function generationCap(signal?: AbortSignal): Promise<GenCap | null> {
+  return (await request(appPath("/api/generate/options"), GenOptionsResponseSchema, { signal, cache: "no-store" })).cap ?? null;
+}
+
+/** GET /api/generate/options?canvas=: this canvas's open frame jobs (W1-B2 fix batch 1), read once when it loads. */
+export async function openFrameJobs(canvasId: string, signal?: AbortSignal): Promise<GenJob[]> {
+  const url = appPath(`/api/generate/options?canvas=${encodeURIComponent(canvasId)}`);
+  return (await request(url, GenOptionsResponseSchema, { signal, cache: "no-store" })).open ?? [];
 }
 
 /** POST /api/generate. 202 { job }. 409 estimate_changed and 402 cap_exceeded come back as AgentHttpError with `code`. */
@@ -196,12 +218,22 @@ export async function listConversations(scope: string, signal?: AbortSignal): Pr
   return r.conversations;
 }
 
-export async function getConversation(id: string, signal?: AbortSignal): Promise<{ conversation: Conversation; messages: ChatMessage[] }> {
-  return request(appPath(`/api/agent/conversations/${encodeURIComponent(id)}`), ConversationResponseSchema, { signal });
+/** Thread routes take the scope the dock shows (W1-C fix batch 1): the server answers 404 for a thread of another scope. */
+const threadUrl = (id: string, scope: string) => appPath(`/api/agent/conversations/${encodeURIComponent(id)}?scope=${encodeURIComponent(scope)}`);
+
+export async function getConversation(id: string, scope: string, signal?: AbortSignal): Promise<{ conversation: Conversation; messages: ChatMessage[] }> {
+  return request(threadUrl(id, scope), ConversationResponseSchema, { signal });
 }
 
-export async function deleteConversation(id: string): Promise<void> {
-  const res = await fetch(appPath(`/api/agent/conversations/${encodeURIComponent(id)}`), { method: "DELETE" }).catch(() => null);
+const RenamedSchema = z.object({ conversation: ConversationSchema });
+/** PATCH /api/agent/conversations/:id {title}: the stored conversation with its cleaned title. */
+export async function renameConversation(id: string, scope: string, title: string): Promise<Conversation> {
+  const r = await request(threadUrl(id, scope), RenamedSchema, { method: "PATCH", body: JSON.stringify({ title }) });
+  return r.conversation;
+}
+
+export async function deleteConversation(id: string, scope: string): Promise<void> {
+  const res = await fetch(threadUrl(id, scope), { method: "DELETE" }).catch(() => null);
   if (!res) throw new AgentHttpError(0, "The local server did not answer.");
   if (!res.ok && res.status !== 404) throw await errorFrom(res);
 }

@@ -9,7 +9,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/agent/connect/download": "!GET",
   "/api/agent/connect/mcp": "!POST !GET !DELETE",
   "/api/agent/connect": "!GET !POST",
-  "/api/agent/conversations/[id]": "GET DELETE",
+  "/api/agent/conversations/[id]": "GET PATCH DELETE",
   "/api/agent/conversations": "GET",
   "/api/agent/models": "GET",
   "/api/agent/view": "!POST",

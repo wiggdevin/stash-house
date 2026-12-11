@@ -105,7 +105,7 @@ it("unchanged session routes keep their allowed and refused fixture calls",async
     expect((await handler(r(path,"GET",undefined,session))).status).toBe(200);
     expect((await handler(r(path,"GET",undefined,member))).status).toBe(403);
   }
-  const ctx={params:Promise.resolve({id:conversation.id})},conversationPath="/api/agent/conversations/"+conversation.id;
+  const ctx={params:Promise.resolve({id:conversation.id})},conversationPath="/api/agent/conversations/"+conversation.id+"?scope=library";
   expect((await conv.GET(r(conversationPath,"GET",undefined,session),ctx)).status).toBe(200);
   expect((await conv.GET(r(conversationPath,"GET",undefined,member),ctx)).status).toBe(403);
   const ids=["u_"+"a".repeat(32),"u_"+"b".repeat(32)];

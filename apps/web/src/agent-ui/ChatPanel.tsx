@@ -5,7 +5,8 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
  * morphic-studio-clone ChatPanel.svelte + CopilotThread.svelte: streaming text, one muted line per tool call, small
  * cards for estimates (with Run: the agent never starts a generation itself) and generations, the model picker
  * (GET /api/agent/models; a model that cannot run here is disabled with its reason; kept per scope), the model and
- * inspiration chip on each answer, and the conversation list of the scope. Agent text is Markdown rendered as data
+ * inspiration chip on each answer, and the conversation list of the scope (W1-C: the header's thread switcher opens it;
+ * each row opens, renames or deletes its thread). Agent text is Markdown rendered as data
  * (no raw HTML). The dock shell (dock/DockShell.tsx) lays these out; the activity row (matrix mark + verb) is the last
  * row of the thread while a run goes on (dock.md §4).
  */
@@ -22,10 +23,10 @@ import {
   type GenEstimateRequest,
   type GenJob,
 } from "@stash/schema";
-import { Cable, Check, ChevronDown, History, Loader2, MessageSquarePlus, Pin, PinOff, TriangleAlert } from "lucide-react";
+import { Cable, Check, ChevronDown, History, Loader2, MessageSquarePlus, Pencil, Pin, PinOff, Trash2, TriangleAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "@/lib/auth/scoped-link";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useMoreBelow } from "@/canvas/useEdgeFade";
 import { Markdown } from "@/kinds/shared/ui";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
@@ -33,17 +34,21 @@ import { GeneratedBlock, PanelAnswer } from "@/genui";
 import { cn } from "@/lib/cn";
 import { setIdOfSummary } from "@/maker/web-refs/client";
 import { WebRefGrid } from "@/maker/web-refs/WebRefGrid";
-import { AgentHttpError, getConversation, listConversations, listModels } from "./client";
+import { listModels } from "./client";
 import { choiceLine, RightsChip } from "./EstimateConfirm";
 import { GenOptionsControls } from "./GenOptionsControls";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { MatrixMark } from "./dock/MatrixMark";
-import { loadConversation, setModel, useChatSession } from "./store";
+import { cleanTitle } from "@stash/data/title";
+import { deleteThread, getSession, openThread, pendingOp, refreshThreads, renameThread, restoreThread, setModel, useChatSession } from "./store";
 import { ChargeNotice } from "./ChargeNotice";
 import {useAgentCapabilities} from "./capabilities";
 import { useGeneration } from "./useGeneration";
+import { startKey, useKeyState } from "./key-state";
+import { publishCard, runAll, stopRunAll, useRunAll } from "./run-all";
+import { runBody } from "./run-body";
 import { ToolResultCards } from "./thread/actions";
-import { GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, TOOL_LABELS, toolSummaryText, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart } from "./thread";
+import { GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, TOOL_LABELS, toolSummaryText, type AssistantTurn, type Turn, type TurnPart } from "./thread";
 
 /** Until GET /api/agent/models answers (or when it cannot), the registry is shown with every model enabled. */
 const REGISTRY_FALLBACK: AgentModelInfo[] = AGENT_MODEL_REGISTRY.map((m) => ({
@@ -60,51 +65,51 @@ const REGISTRY_FALLBACK: AgentModelInfo[] = AGENT_MODEL_REGISTRY.map((m) => ({
 export interface ChatController {
   session: ReturnType<typeof useChatSession>;
   draft: string;
-  setDraft: (v: string) => void;
+  setDraft: Dispatch<SetStateAction<string>>;
+  /** A short line over the composer: a refused or returned send, a chat that could not be opened. */
+  notice: string | null;
+  setNotice: (v: string | null) => void;
   view: "thread" | "history";
   setView: (v: "thread" | "history") => void;
   convs: Conversation[] | null;
   historyNote: string | null;
   models: AgentModelInfo[];
-  loadList: (signal?: AbortSignal) => Promise<void>;
+  loadList: () => Promise<void>;
   openConversation: (c: Conversation) => Promise<void>;
+  renameConversation: (id: string, title: string) => Promise<void>;
+  /** True when the server removed it. */
+  deleteConversation: (id: string) => Promise<boolean>;
+  /** After a failed load: read the failed thread again, or restore when the list itself failed. */
+  retry: () => Promise<void>;
+  /** The open thread's title, else what the dock shows: loading, failed, or "New chat". */
+  threadTitle: string;
   /** The last thing the person sent in this scope (↑ in an empty composer recalls it). */
   lastSent: string | null;
 }
 
 /**
  * Chat state of one scope for the dock (owner: Agent-B). Nothing is fetched until `active` turns true (the dock opened
- * once): then the conversation list of the scope, and which models can run here.
+ * once): then the conversation list of the scope (on a canvas also the thread to restore, W1-C), and which models can
+ * run here. The list and the thread state live in the session store, so they outlive the dock.
  */
 export function useChatController(scope: AgentScope, active: boolean): ChatController {
   const session = useChatSession(scope);
-  const key = scopeKey(scope);
   const [draft, setDraft] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<"thread" | "history">("thread");
-  const [convs, setConvs] = useState<Conversation[] | null>(null);
-  const [historyNote, setHistoryNote] = useState<string | null>(null);
   const [models, setModels] = useState<AgentModelInfo[]>(REGISTRY_FALLBACK);
 
   // Conversations of this scope: loaded when the panel opens (never on page mount), quiet while the route is missing.
-  const loadList = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const list = await listConversations(key, signal);
-      if (!signal?.aborted) {
-        setConvs(list);
-        setHistoryNote(null);
-      }
-    } catch (e) {
-      if (signal?.aborted) return;
-      setConvs([]);
-      setHistoryNote(e instanceof AgentHttpError && e.unavailable ? "Chat history is not available yet." : "Chat history could not be loaded.");
-    }
-  }, [key]);
+  const loadList = useCallback(() => refreshThreads(scope), [scope]);
+  const first = useRef(true);
   useEffect(() => {
     if (!active) return;
-    const c = new AbortController();
-    void loadList(c.signal);
-    return () => c.abort();
-  }, [loadList, active]);
+    // The first open restores (the list comes with it); a later mount of the panel only refreshes the list.
+    if (first.current && session.thread === "idle") void restoreThread(scope);
+    else void refreshThreads(scope);
+    first.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the panel turns active, not on each state change
+  }, [scope, active]);
   // A finished run may have created a conversation: refresh the list once it ends.
   const wasBusy = useRef(session.busy);
   useEffect(() => {
@@ -122,28 +127,65 @@ export function useChatController(scope: AgentScope, active: boolean): ChatContr
     return () => c.abort();
   }, [active]);
 
-  // Only the newest click may load: a slow answer for an earlier conversation must not replace a later one.
-  const opening = useRef(0);
+  // One thread operation at a time (fix batch 2): an open asked for while another is pending is refused (`stale`).
+  // A failed open goes back to the thread that was open (its draft untouched) and says why (fix batch 1, BLOCK 2).
   const openConversation = useCallback(
     async (c: Conversation) => {
-      if (session.busy) return;
-      const ticket = ++opening.current;
-      try {
-        const r = await getConversation(c.id);
-        if (ticket !== opening.current) return;
-        loadConversation(scope, c.id, turnsFromMessages(r.messages));
-        setView("thread");
-      } catch (e) {
-        if (ticket !== opening.current) return;
-        setHistoryNote(e instanceof AgentHttpError ? e.message : "That chat could not be opened.");
-      }
+      const r = await openThread(scope, c.id);
+      if (r === "stale") return;
+      setView("thread");
+      // A failed session says why in the tray (Retry, New chat); a thread that stays open says it over the composer.
+      const s = getSession(scope);
+      setNotice(r === "failed" && s.thread !== "failed" ? s.threadsNote : null);
     },
-    [scope, session.busy],
+    [scope],
   );
+  const renameConversation = useCallback((id: string, title: string) => renameThread(scope, id, title), [scope]);
+  // Deleting the open thread shows New chat; the draft stays in the composer (fix batch 1, WARN 6).
+  const deleteConversation = useCallback(
+    async (id: string) => {
+      const open = getSession(scope).conversationId === id;
+      const ok = await deleteThread(scope, id);
+      if (ok && open) setView("thread");
+      return ok;
+    },
+    [scope],
+  );
+  const retry = useCallback(async () => {
+    const id = getSession(scope).conversationId;
+    if (id) await openThread(scope, id);
+    else await restoreThread(scope);
+  }, [scope]);
+  const threadTitle =
+    session.thread === "failed"
+      ? "Chat not loaded"
+      : session.conversationId
+        ? session.threads?.find((c) => c.id === session.conversationId)?.title || "This chat"
+        : session.thread === "loading"
+          ? "Loading chat…"
+          : "New chat";
 
   // Recall brings back the last typed message; a beat sheet message is data for the agent, not text to edit (3z W8).
   const lastSent = [...session.turns].reverse().flatMap((t) => (t.role === "user" && userMessageLine(t.text) === t.text ? [t.text] : []))[0] ?? null;
-  return { session, draft, setDraft, view, setView, convs, historyNote, models, loadList, openConversation, lastSent };
+  return {
+    session,
+    draft,
+    setDraft,
+    notice,
+    setNotice,
+    view,
+    setView,
+    convs: session.threads,
+    historyNote: session.threadsNote,
+    models,
+    loadList,
+    openConversation,
+    renameConversation,
+    deleteConversation,
+    retry,
+    threadTitle,
+    lastSent,
+  };
 }
 
 const iconBtn =
@@ -169,8 +211,23 @@ export function ThreadHeader({
   const ids = useId();
   return (
     <header className="flex h-11 shrink-0 items-center gap-1 border-b border-gray-800 pr-1.5 pl-3 max-sm:h-14">
-      <h2 className="min-w-0 flex-1 truncate text-xs font-medium text-gray-300" id={`${ids}-title`} data-testid="agent-scope">
-        {title}
+      <h2 className="min-w-0 flex-1 text-xs font-medium text-gray-300" id={`${ids}-title`} data-testid="agent-scope">
+        {/* The thread switcher (W1-C): the open thread's title; it opens the list of this scope's threads. */}
+        <button
+          type="button"
+          data-testid="agent-thread-title"
+          aria-label={`${ctl.threadTitle}, ${title}: ${ctl.view === "history" ? "back to chat" : "switch chat"}`}
+          title={ctl.view === "history" ? "Back to chat" : "Switch chat"}
+          aria-expanded={ctl.view === "history"}
+          onClick={() => {
+            ctl.setView(ctl.view === "history" ? "thread" : "history");
+            void ctl.loadList();
+          }}
+          className="-ml-1.5 flex max-w-full min-w-0 items-center gap-1 rounded-full px-1.5 py-1 text-left hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:min-h-11"
+        >
+          <span className="min-w-0 truncate">{ctl.threadTitle}</span>
+          <ChevronDown className={cn("size-3.5 shrink-0 text-gray-500 transition-transform duration-over", ctl.view === "history" && "rotate-180")} aria-hidden />
+        </button>
       </h2>
       <button
         type="button"
@@ -242,7 +299,15 @@ export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope
         data-scope={scopeKey(scope)}
       >
         {view === "history" ? (
-          <ConversationList convs={ctl.convs} note={ctl.historyNote} activeId={session.conversationId} busy={session.busy} onOpen={(c) => void ctl.openConversation(c)} />
+          <ConversationList
+            convs={ctl.convs}
+            note={ctl.historyNote}
+            activeId={session.conversationId}
+            busy={session.busy || !!pendingOp(session)}
+            onOpen={(c) => void ctl.openConversation(c)}
+            onRename={(id, t) => void ctl.renameConversation(id, t)}
+            onDelete={ctl.deleteConversation}
+          />
         ) : session.turns.length ? (
           <PanelAnswer.Provider value={session.busy ? null : send}>
             <ol className="flex flex-col gap-5 py-4" aria-busy={session.busy || undefined} data-testid="agent-thread" role="log">
@@ -258,7 +323,7 @@ export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope
             </ol>
           </PanelAnswer.Provider>
         ) : (
-          <Empty convs={ctl.convs} suggestions={suggestions} onSuggest={(s) => send(s)} onOpen={(c) => void ctl.openConversation(c)} busy={session.busy} />
+          <Empty convs={ctl.convs} suggestions={suggestions} onSuggest={(s) => send(s)} onOpen={(c) => void ctl.openConversation(c)} busy={session.busy || !!pendingOp(session)} />
         )}
       </div>
       {above ? <div aria-hidden data-testid="agent-messages-fade-top" className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-[rgb(21_21_21)] to-transparent" /> : null}
@@ -444,6 +509,8 @@ function ConversationList({
   activeId,
   busy,
   onOpen,
+  onRename,
+  onDelete,
   compact = false,
 }: {
   convs: Conversation[] | null;
@@ -451,31 +518,148 @@ function ConversationList({
   activeId: string | null;
   busy: boolean;
   onOpen: (c: Conversation) => void;
+  /** Full list only: rename and delete per row (W1-C). */
+  onRename?: (id: string, title: string) => void;
+  /** Resolves true when the thread was deleted. */
+  onDelete?: (id: string) => Promise<boolean>;
   compact?: boolean;
 }) {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  // Keyboard (fix batch 1, WARN 5): ending a rename or a delete confirm puts focus back on the row's button.
+  const listRef = useRef<HTMLUListElement>(null);
+  const [refocus, setRefocus] = useState<{ id: string; testId: string } | null>(null);
+  useEffect(() => {
+    if (!refocus) return;
+    const el = listRef.current?.querySelector<HTMLButtonElement>(`[data-conversation-id="${refocus.id}"] [data-testid="${refocus.testId}"]`);
+    if (el?.disabled) return; // a pending operation disables the row: focus lands when it ends (fix batch 2)
+    el?.focus();
+    setRefocus(null);
+  }, [refocus, busy]);
+  const endRename = (id: string) => {
+    setRenaming(null);
+    setRefocus({ id, testId: "agent-conversation-rename" });
+  };
+  const endConfirm = (id: string) => {
+    setConfirming(null);
+    setRefocus({ id, testId: "agent-conversation-delete" });
+  };
   if (!convs) return <p className="py-5 text-xs text-muted-foreground">Loading chats…</p>;
   if (!convs.length) return <p className="py-5 text-xs text-muted-foreground" data-testid="agent-history-empty">{note ?? "No earlier chats here."}</p>;
+  const rowBtn =
+    "grid size-8 shrink-0 place-items-center rounded-full text-gray-500 transition-colors duration-over hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] disabled:opacity-35 max-sm:size-11";
   return (
-    <ul className={cn("flex flex-col", !compact && "py-3")} data-testid="agent-conversations">
-      {convs.map((c) => (
-        <li key={c.id}>
-          <button
-            type="button"
-            data-testid="agent-conversation"
-            data-conversation-id={c.id}
-            disabled={busy}
-            aria-current={c.id === activeId || undefined}
-            onClick={() => onOpen(c)}
-            className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2 text-left text-sm max-sm:min-h-11 text-gray-200 transition-colors duration-over hover:bg-gray-900 disabled:opacity-50 aria-[current]:bg-gray-900"
-          >
-            <span className="min-w-0 truncate">{c.title || "Untitled chat"}</span>
-            <time className="shrink-0 text-xs text-muted-foreground" dateTime={c.updatedAt}>
-              {shortDate(c.updatedAt)}
-            </time>
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      {note && !compact ? (
+        <p role="status" className="pt-3 text-xs text-muted-foreground" data-testid="agent-history-note">
+          {note}
+        </p>
+      ) : null}
+      <ul ref={listRef} className={cn("flex flex-col", !compact && "py-3")} data-testid="agent-conversations">
+        {convs.map((c) => (
+          <li key={c.id} className="group flex items-center gap-0.5" data-testid="agent-conversation-row" data-conversation-id={c.id}>
+            {renaming === c.id ? (
+              <input
+                data-testid="agent-thread-rename"
+                aria-label="Chat name"
+                defaultValue={c.title}
+                maxLength={80}
+                autoFocus
+                onFocus={(e) => e.currentTarget.select()}
+                onBlur={() => setRenaming(null)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    endRename(c.id);
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    // The server's cleaner: a name with nothing visible left is ignored.
+                    const t = cleanTitle(e.currentTarget.value);
+                    endRename(c.id);
+                    if (t && t !== c.title) onRename?.(c.id, t);
+                  }
+                }}
+                className="min-w-0 flex-1 rounded-lg bg-gray-900 px-2 py-2 text-sm text-white outline-none focus-visible:ring-2 focus-visible:ring-[rgb(255_255_255/.32)] max-sm:min-h-11"
+              />
+            ) : confirming === c.id ? (
+              <div
+                role="group"
+                data-testid="agent-delete-confirm"
+                aria-label={`Delete ${c.title || "this chat"}?`}
+                onKeyDown={(e) => {
+                  // Esc cancels the confirm first; the dock's own Esc skips this group.
+                  if (e.key !== "Escape") return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  endConfirm(c.id);
+                }}
+                className="flex min-w-0 flex-1 items-center gap-0.5"
+              >
+                <p className="min-w-0 flex-1 px-2 py-1 text-xs leading-4 text-gray-300">Delete this chat and its messages? Canvas items stay.</p>
+                <button
+                  type="button"
+                  data-testid="agent-conversation-delete-confirm"
+                  aria-label={`Delete ${c.title || "this chat"} for good`}
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirming(null);
+                    // Focus after the answer (fix batch 2, W4): a failed delete goes back to its Delete; another thread's
+                    // delete goes to the nearest remaining row. The open thread's delete focuses the composer (the dock).
+                    const i = convs.findIndex((x) => x.id === c.id);
+                    const near = convs[i + 1]?.id ?? convs[i - 1]?.id;
+                    const wasOpen = c.id === activeId;
+                    void onDelete?.(c.id).then((ok) => {
+                      if (!ok) setRefocus({ id: c.id, testId: "agent-conversation-delete" });
+                      else if (!wasOpen && near) setRefocus({ id: near, testId: "agent-conversation" });
+                    });
+                  }}
+                  className="h-8 shrink-0 rounded-full px-2.5 text-xs text-red-300 hover:bg-gray-800 focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11"
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  data-testid="agent-conversation-keep"
+                  aria-label="Keep this chat"
+                  autoFocus
+                  onClick={() => endConfirm(c.id)}
+                  className="h-8 shrink-0 rounded-full px-2.5 text-xs text-gray-400 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11"
+                >
+                  Keep
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  data-testid="agent-conversation"
+                  data-conversation-id={c.id}
+                  disabled={busy}
+                  aria-current={c.id === activeId || undefined}
+                  onClick={() => onOpen(c)}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2 py-2 text-left text-sm max-sm:min-h-11 text-gray-200 transition-colors duration-over hover:bg-gray-900 disabled:opacity-50 aria-[current]:bg-gray-900"
+                >
+                  <span className="min-w-0 truncate">{c.title || "Untitled chat"}</span>
+                  <time className="shrink-0 text-xs text-muted-foreground" dateTime={c.updatedAt}>
+                    {shortDate(c.updatedAt)}
+                  </time>
+                </button>
+                {compact ? null : (
+                  <>
+                    <button type="button" data-testid="agent-conversation-rename" aria-label={`Rename ${c.title || "this chat"}`} title="Rename" disabled={busy} onClick={() => setRenaming(c.id)} className={rowBtn}>
+                      <Pencil className="size-3.5" aria-hidden />
+                    </button>
+                    <button type="button" data-testid="agent-conversation-delete" aria-label={`Delete ${c.title || "this chat"}`} title="Delete" disabled={busy} onClick={() => setConfirming(c.id)} className={rowBtn}>
+                      <Trash2 className="size-3.5" aria-hidden />
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -522,6 +706,7 @@ function AssistantView({ turn }: { turn: AssistantTurn }) {
       {turn.parts.map((p, i) => p.kind === "panel" && (turn.status === "error" || turn.status === "stopped") ? null : (
         <Part key={partKey(p, i)} part={p} live={turn.status === "running" && (p.kind === "panel" || i === turn.parts.length - 1)} hideCards={repeats.has(i)} />
       ))}
+      <RunAllControl parts={turn.parts} />
       {turn.status === "running" && empty && turn.parts.at(-1)?.kind !== "tool" ? <span className="sr-only">Thinking…</span> : null}
       {turn.error ? (
         <p
@@ -531,6 +716,71 @@ function AssistantView({ turn }: { turn: AssistantTurn }) {
         >
           {turn.error}
         </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Run all (W1-B2): with two or more frame estimate cards in the turn that can run now, one click starts every one of
+ * them through its own key (run-all.ts), at most four at a time. The cards stay as they are and keep their own Run.
+ * Over what is left of today's cap it starts none and says why; Stop starts no more; once the set settles it says the
+ * result in one line. A run is named by the turn's first card key, the same live and from history.
+ */
+function RunAllControl({ parts }: { parts: readonly TurnPart[] }) {
+  const keys = parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : []));
+  if (keys.length < 2) return null;
+  return <RunAllRow keys={keys} />;
+}
+
+function RunAllRow({ keys }: { keys: string[] }) {
+  const id = `run:${keys[0]}`;
+  const { cards, state } = useRunAll(id, keys);
+  const running = state.phase === "running";
+  const offer = !running && cards.length >= 2;
+  if (!offer && state.phase === "idle") return null;
+  const credits = cards.reduce((n, c) => n + c.estimate.credits, 0);
+  const pictures = `${cards.length} ${cards.length === 1 ? "picture" : "pictures"}`;
+  return (
+    <div data-testid="agent-run-all" data-phase={state.phase} className="flex flex-col gap-1.5 rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
+      {state.phase === "running" ? (
+        <div className="flex items-center gap-2">
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden />
+          <p role="status" className="min-w-0 flex-1 truncate text-gray-200">
+            {state.stopping ? "Stopping: open pictures finish" : `Generating ${state.total} pictures${state.waiting ? ` · ${state.waiting} waiting` : ""}`}
+          </p>
+          {!state.stopping && state.waiting ? (
+            <button
+              type="button"
+              data-testid="agent-run-all-stop"
+              onClick={() => stopRunAll(id)}
+              className="inline-flex h-8 shrink-0 items-center rounded-full bg-gray-800 px-3 text-white hover:bg-gray-700 max-sm:h-11"
+            >
+              Stop
+            </button>
+          ) : null}
+        </div>
+      ) : state.phase === "refused" ? (
+        <p role="status" data-testid="agent-run-all-refused" className="text-amber-200">
+          {state.message}
+        </p>
+      ) : state.phase === "done" ? (
+        <p role="status" data-testid="agent-run-all-summary" className="text-gray-200">
+          {state.summary}
+        </p>
+      ) : null}
+      {offer ? (
+        <div className="flex items-center justify-end gap-2">
+          <p className="min-w-0 flex-1 truncate text-muted-foreground">{pictures}</p>
+          <button
+            type="button"
+            data-testid="agent-run-all-button"
+            onClick={() => void runAll(id, cards)}
+            className="inline-flex h-8 shrink-0 items-center rounded-full bg-white px-3 font-medium text-black transition-colors duration-over hover:bg-gray-200 max-sm:h-11"
+          >
+            Run all · {credits} {credits === 1 ? "credit" : "credits"}
+          </button>
+        </div>
       ) : null}
     </div>
   );
@@ -609,7 +859,7 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
       );
     }
     case "estimate":
-      return <EstimateCard estimate={part.estimate} request={part.request} live={live} />;
+      return <EstimateCard estimate={part.estimate} request={part.frameRequest ?? part.request} live={live} />;
     case "generation":
       return <GenerationCard job={part.job} />;
     case "panel":
@@ -624,7 +874,18 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
  * G1: the model menu and level sliders re-price the card (Run off until the new price lands). A card that streamed in
  * this session runs on its own estimate; a card from history, or one whose re-price failed, prices again on the first
  * click and runs on the second.
+ * W1-B1 (B-05, narrowed): one card has at most one runnable key in its life, or none. A card from history (or another
+ * tab) asks the server what its key did and shows one of: the job it started (no Run), Run for an unused key, or
+ * expired (nothing to press) for any other key or a card with no key. A new picture is a new ask in the chat. A re-price
+ * in this tab names the key it replaces. A frame card's request is `frameRequest` (B-06).
+ * W1-B2 fix batch 1: what a key did lives in the page's one key record (key-state.ts), shared with Run all: the card
+ * reads it and starts through the same `startKey`. A start whose answer was lost and whose key could not be read says
+ * "Not confirmed" and the page keeps asking; a job another tab started from a re-price of this card shows here.
  */
+const EXPIRED_MESSAGE = "This estimate expired. Ask for a new one in the chat.";
+// Fix batch 1 (BLOCK 1): a start or a poll that lost its answer is not a failure; the page keeps asking by key.
+const NOT_CONFIRMED_MESSAGE = "Not confirmed. It may have started. Checking…";
+const LOST_POLL_MESSAGE = "Not confirmed. It may still be generating. Checking…";
 function EstimateCard(props:{estimate:GenEstimate;request?:GenEstimateRequest;live?:boolean}){
   const {generation}=useAgentCapabilities();
   if(!generation)return <div data-testid="agent-estimate-card" className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
@@ -636,50 +897,90 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
   const gen = useGeneration();
   const options = useGenOptions();
   const { flow } = gen;
-  // Set once: a card loaded from history never counts as live, even while a later turn runs.
-  // Once Run was pressed the card's own estimate is used up: after an error or a held start it prices again first.
+  // Read once, at mount: `live` turns false on this card when the turn goes on, and that is not a reload. A card that
+  // did not stream in this session asks the server what its key did (B-05).
+  const [fromHistory] = useState(!live);
+  // A card with no key (an old estimate): it runs its own estimate once, then prices again first.
   const [fresh, setFresh] = useState(live);
-  const e = (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale" || flow.phase === "held") && flow.estimate ? flow.estimate : estimate;
+  const cardKey = estimate.approvalKey;
+  const shown = (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale" || flow.phase === "held") && flow.estimate ? flow.estimate : estimate;
+  // The key on screen (a re-price's new key, else the card's own) and its state in the page's one record (key-state.ts),
+  // shared with Run all and every other card: this card keeps no copy of it.
+  const key = shown.approvalKey ?? undefined;
+  const rec = useKeyState(request ? key : undefined, fromHistory && key === cardKey ? "read" : "unused");
   const stale = flow.phase === "stale";
   const idle = flow.phase === "idle" || flow.phase === "confirm" || flow.phase === "error" || stale;
-  const job = flow.phase === "running" || flow.phase === "done" ? flow.job : null;
+  const flowJob = flow.phase === "running" || flow.phase === "done" ? flow.job : null;
+  const recJob = rec?.state === "job" || rec?.state === "unconfirmed" ? rec.job : undefined;
+  const job = flowJob ?? recJob ?? null;
+  // Once a job exists the card shows what the job was made with, not the first estimate (W1-B2 item 8).
+  const e = job ? withJob(shown, job) : shown;
   const req = flow.phase === "confirm" || flow.phase === "stale" || flow.phase === "starting" ? flow.req : request;
   const mode = request?.mode ?? "generate";
+  const expired = (fromHistory && !!request && !cardKey) || rec?.state === "expired";
+  const note = rec?.state === "unused" ? rec.note : undefined;
   const status =
-    flow.phase === "estimating"
-      ? "Checking the price again"
-      : flow.phase === "confirm"
-        ? flow.note
-        : stale
-          ? (flow.error ?? "Checking the price for this choice")
-          : flow.phase === "starting"
-            ? "Starting"
-            : flow.phase === "error" || flow.phase === "held"
-              ? flow.message
-              : job
-                ? job.status === "success"
-                  ? isMockJob(job)
-                    ? "Placeholder made (mock provider, not a real image)"
-                    : "Image ready"
-                  : job.status === "failure"
-                    ? job.errorCode
-                      ? GEN_ERROR_WORDS[job.errorCode]
-                      : "Failed"
-                    : "Generating"
-                : null;
-  // Run on the estimate on screen only when it is known good: a confirmed re-price, or this session's own estimate.
+    rec?.state === "starting"
+      ? rec.sent
+        ? "Starting"
+        : "Waiting to start"
+      : rec?.state === "unconfirmed"
+        ? rec.job
+          ? LOST_POLL_MESSAGE
+          : NOT_CONFIRMED_MESSAGE
+        : rec?.state === "job"
+          ? jobStatus(rec.job)
+          : expired
+            ? EXPIRED_MESSAGE
+            : rec?.state === "checking" && flow.phase === "idle"
+              ? "Checking this estimate"
+              : flow.phase === "estimating"
+                ? "Checking the price again"
+                : note && (flow.phase === "idle" || flow.phase === "confirm")
+                  ? note
+                  : flow.phase === "confirm"
+                    ? flow.note
+                    : stale
+                      ? (flow.error ?? "Checking the price for this choice")
+                      : flow.phase === "starting"
+                        ? "Starting"
+                        : flow.phase === "error" || flow.phase === "held"
+                          ? flow.message
+                          : flowJob
+                            ? jobStatus(flowJob)
+                            : null;
+  // Run on the estimate on screen only when it is known good: a confirmed re-price, or an unused key whose last start
+  // did not fail. After a refusal the card prices again first.
+  const runs = rec ? !note && (flow.phase === "confirm" || (flow.phase === "idle" && rec.state === "unused")) : flow.phase === "confirm" || (flow.phase === "idle" && fresh);
   const onRun = () => {
     if (!request) return;
-    if (flow.phase === "confirm") return void gen.run();
-    if (flow.phase === "idle" && fresh) {
+    if (!runs) return void gen.ask(req ?? request, null, cardKey);
+    const runReq = flow.phase === "confirm" ? flow.req : request;
+    const runEst = flow.phase === "confirm" ? flow.estimate : estimate;
+    if (!runEst.approvalKey) {
+      if (flow.phase === "confirm") return void gen.run();
       setFresh(false);
       return void gen.start(request, estimate);
     }
-    void gen.ask(req ?? request);
+    // An estimate from before G1 has no approved tuple to send: price it again; the owner runs the new one.
+    if (!runBody(runReq, runEst)) return void gen.ask(runReq, "Check the price again before you run it.", cardKey);
+    // The same start as Run all: the record says what happened. A changed price on an unused key asks again.
+    void startKey({ key: runEst.approvalKey, req: runReq, estimate: runEst }).then((s) => {
+      // The card's own key is named: a refusal then records what it learns under it too (the flow names its newest key).
+      if (s.state === "unused" && s.changed) void gen.reprice(runReq, cardKey);
+    });
   };
-  const runs = flow.phase === "confirm" || (flow.phase === "idle" && fresh);
+  // Run or Check price only when the key allows it: never on a key that is starting, has a job, is not confirmed or expired.
+  const offers = idle && !expired && (!rec || rec.state === "unused");
   // Paid Run is off in this build: the price can still be checked, Run cannot be pressed.
   const paidOff = options?.paidRun === false;
+  // What Run all may start for this card: exactly what its own Run would, and only a frame card that can run now.
+  const runReq = req ?? request;
+  const canRun = !!request && !!rec && offers && runs && !stale && shown.allowed && !paidOff && !!runReq?.canvas?.frameId && !!key;
+  useEffect(() => {
+    if (cardKey) publishCard(cardKey, canRun && runReq && key ? { key, req: runReq, estimate: shown } : null);
+  }, [cardKey, canRun, runReq, shown, key]);
+  useEffect(() => () => void (cardKey && publishCard(cardKey, null)), [cardKey]);
   const runLabel = runs ? `Run · ${e.credits} ${e.credits === 1 ? "credit" : "credits"}` : "Check price";
   return (
     <div data-testid="agent-estimate-card" className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
@@ -688,15 +989,22 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
       </p>
       <p data-testid="agent-estimate-choice" className="mt-0.5 text-muted-foreground">
         {e.provider} · {choiceLine(e, options)}
+        {e.aspect && e.width && e.height ? ` · ${e.aspect} · ${e.provider === "mock" ? "" : "about "}${e.width} × ${e.height} px` : ""}
         {e.livePrice === false ? " · fixed price" : ""}
         {e.allowed ? "" : ` · not allowed: ${e.reason ?? "over the cap"}`}
       </p>
-      {request && options && req && idle ? (
+      {e.frame ? (
+        <p data-testid="agent-estimate-frame" className="mt-0.5 text-muted-foreground">
+          Lands in {e.frame.name ?? "the frame"} ({e.frame.width} × {e.frame.height}){e.frame.crop ? `, cropped: the picture is ${e.aspect} and the frame is not` : ""}
+          {e.frame.smaller ? ", smaller than the frame" : ""}.
+        </p>
+      ) : null}
+      {request && options && req && offers ? (
         <GenOptionsControls
           options={options}
           mode={mode}
           value={resolveChoice(options, mode, choiceOf(req, stale || flow.phase === "error" ? null : e))}
-          onChange={(c) => gen.change({ ...req, model: c.model, resolution: c.resolution ?? undefined, quality: c.quality ?? undefined }, e)}
+          onChange={(c) => gen.change({ ...req, model: c.model, resolution: c.resolution ?? undefined, quality: c.quality ?? undefined }, e, cardKey)}
           className="mt-2"
         />
       ) : null}
@@ -718,7 +1026,7 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
       {request ? (
         <div className="mt-2 flex items-center justify-end gap-2">
           {status ? (
-            <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" ? "text-amber-200" : "truncate")}>
+            <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" || rec?.state === "unconfirmed" ? "text-amber-200" : job?.landing?.placed === false ? "" : "truncate")}>
               {status}
             </p>
           ) : null}
@@ -736,7 +1044,8 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
             <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-full bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">
               Open
             </Link>
-          ) : idle ? (
+          ) : null}
+          {flow.phase !== "held" && job?.status !== "success" && offers ? (
             <button
               type="button"
               data-testid="agent-estimate-run"
@@ -751,6 +1060,48 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
       ) : null}
     </div>
   );
+}
+
+/** The card's line for a job it shows. */
+function jobStatus(job: GenJob): string {
+  if (job.status === "success") {
+    if (job.landing)
+      return job.landing.placed
+        ? isMockJob(job)
+          ? "Placed in the frame (mock provider: a placeholder, not a real image)"
+          : `Placed in the frame${sizeWords(job)}`
+        : `${notPlaced(job.landing.reason)}. It is in the library.`;
+    return isMockJob(job) ? "Placeholder made (mock provider, not a real image)" : `Image ready${sizeWords(job)}`;
+  }
+  if (job.status === "failure") return job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "Failed";
+  return "Generating";
+}
+
+/** The estimate as the job ran it: the job's provider, model, level, quality, aspect, size and credits (item 8). */
+function withJob(e: GenEstimate, job: GenJob): GenEstimate {
+  return {
+    ...e,
+    provider: job.provider,
+    model: job.model,
+    credits: job.credits,
+    resolution: job.resolution === undefined ? e.resolution : job.resolution,
+    quality: job.quality === undefined ? e.quality : job.quality,
+    aspect: job.aspect ?? e.aspect,
+    width: job.width ?? e.width,
+    height: job.height ?? e.height,
+  };
+}
+
+/** A frame job's "made, not placed" line: the server's reason already starts with those words (W-01). */
+/** The provider's real size when it is not the size asked (W-04). */
+function sizeWords(job: GenJob): string {
+  return job.sizeNote ? ` (${job.sizeNote})` : "";
+}
+
+function notPlaced(reason: string | null): string {
+  const r = reason ?? "the frame changed";
+  const text = /^made, not placed/i.test(r) ? r : `made, not placed: ${r}`;
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 export function GenerationCard({ job }: { job: GenJob }) {

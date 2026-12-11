@@ -4,14 +4,15 @@
  * STASH_MOCK_GEN_CREDITS (default 0: a free placeholder) times a step that rises with the level and the quality, so a
  * test or an isolated QA run can see the price change. Every automated test uses it.
  * Test and QA knobs (read per call): STASH_MOCK_GEN_DELAY_MS waits before answering (honours the job signal);
- * STASH_MOCK_GEN_FAIL=<GenErrorCode> fails with that code (e.g. provider_error) after the delay.
+ * STASH_MOCK_GEN_FAIL=<GenErrorCode> fails with that code (e.g. provider_error) after the delay; with
+ * STASH_MOCK_GEN_FAIL_MATCH=<text> set, only a prompt that contains that text fails (W1-B2: one shot of a set). It returns the size it is
+ * asked for, up to GEN_SIDE_MAX.
  */
 import { crc32, deflateSync } from "node:zlib";
-import { GenErrorCodeSchema } from "@stash/schema";
+import { GEN_SIDE_MAX, GenErrorCodeSchema } from "@stash/schema";
 import { agentServerConfig } from "../config";
 import { MOCK_TABLE, mockCredits } from "./options";
 import { abortError, ProviderError, type ImageProvider } from "./types";
-const MAX_SIDE = 1024;
 
 function chunk(type: string, data: Buffer): Buffer {
   const head = Buffer.alloc(8);
@@ -47,7 +48,7 @@ function colourFor(prompt: string): [number, number, number] {
   return [h & 0xff, (h >>> 8) & 0xff, (h >>> 16) & 0xff];
 }
 
-const side = (n: number | undefined, fallback: number) => Math.max(16, Math.min(MAX_SIDE, Math.round(n ?? fallback)));
+const side = (n: number | undefined, fallback: number) => Math.max(16, Math.min(GEN_SIDE_MAX, Math.round(n ?? fallback)));
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -74,7 +75,8 @@ export const mockProvider: ImageProvider = {
   run: async (input) => {
     await wait(Number(process.env.STASH_MOCK_GEN_DELAY_MS) || 0, input.signal);
     const fail = GenErrorCodeSchema.safeParse(process.env.STASH_MOCK_GEN_FAIL);
-    if (fail.success) throw new ProviderError(fail.data, "mock failure");
+    const only = process.env.STASH_MOCK_GEN_FAIL_MATCH;
+    if (fail.success && (!only || input.prompt.includes(only))) throw new ProviderError(fail.data, "mock failure");
     // A remix keeps the aspect of a 4:5 card unless a size is asked for; a generate is square.
     const width = side(input.width, 512);
     const height = side(input.height, input.mode === "remix" ? 640 : 512);

@@ -58,11 +58,17 @@ export const GenSourceSchema = z.strictObject({
 });
 export type GenSource = z.infer<typeof GenSourceSchema>;
 
-/** Where the result goes on a canvas. Omit x/y for the free spot nearest the middle (findFreeCentre). */
+/**
+ * Where the result goes on a canvas. Omit x/y for the free spot nearest the middle (findFreeCentre). With `frameId`
+ * the result lands as a layer in that frame (a storyboard shot or a frame with no make) and nowhere else (W1-B1).
+ */
 export const GenCanvasTargetSchema = z.strictObject({
   canvasId: z.string().min(1).max(100),
   x: z.number().finite().optional(),
   y: z.number().finite().optional(),
+  frameId: z.string().min(1).max(100).optional(),
+  /** "left": x is the result's left edge, not its centre (a result placed beside the selection). */
+  align: z.literal("left").optional(),
 });
 export type GenCanvasTarget = z.infer<typeof GenCanvasTargetSchema>;
 
@@ -110,6 +116,8 @@ export const GenApprovalSchema = z.strictObject({
   aspect: z.string().trim().min(1).max(GEN_OPTION_MAX),
   sourceCount: z.number().int().min(0).max(GEN_MAX_SOURCES),
   credits: z.number().nonnegative().max(10_000),
+  /** The estimate's `approvalKey`: binds the run to that estimate's target frame; one job per key. */
+  key: z.string().regex(/^a_[0-9a-f]{32}$/).optional(),
 });
 export type GenApproval = z.infer<typeof GenApprovalSchema>;
 
@@ -159,6 +167,13 @@ export const GenEstimateSchema = z.object({
   sourceCount: z.number().int().nonnegative().optional(),
   /** false when the price is a fixed number in code, not a live quote from the provider (Kie). */
   livePrice: z.boolean().optional(),
+  /** The pixel size the picture is made at (the level's long side at `aspect`). */
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  /** The target frame: its size, and whether the picture is cropped to it (other shape) or smaller than it. */
+  frame: z.object({ id: z.string(), width: z.number(), height: z.number(), crop: z.boolean(), smaller: z.boolean(), name: z.string().optional() }).optional(),
+  /** Sent back as `approved.key` on Run: the server holds this estimate's quote under it (one job per key). */
+  approvalKey: z.string().optional(),
 });
 export type GenEstimate = z.infer<typeof GenEstimateSchema>;
 export const GenEstimateResponseSchema = z.object({ estimate: GenEstimateSchema });
@@ -186,8 +201,20 @@ export const GenJobSchema = z.object({
   /** Pre-allocated user item id (`u_<hex>`). The item exists only once status is success. */
   itemId: z.string().regex(/^u_[0-9a-f]{32}$/),
   canvasId: z.string().nullable(),
-  /** The placeholder item node on the canvas; it becomes the result in place. */
+  /** The placeholder item node on the canvas; it becomes the result in place. null for a job with a target frame. */
   nodeId: z.string().nullable(),
+  /** The target frame (W1-B1) and the approval key the job was started with (one job per key). */
+  frameId: z.string().nullable().optional(),
+  approvalKey: z.string().nullable().optional(),
+  /** The pixel size asked of the provider. */
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  /** The pixel size the provider returned (set on success), and a note when it is not the size asked. */
+  resultWidth: z.number().int().positive().optional(),
+  resultHeight: z.number().int().positive().optional(),
+  sizeNote: z.string().optional(),
+  /** Set when a frame job ends: placed in the frame, or "made, not placed" with the reason. */
+  landing: z.object({ placed: z.boolean(), reason: z.string().nullable(), layerId: z.string().optional() }).optional(),
   requestedBy: z.string(), // "user" | "agent:<name>"
   errorCode: GenErrorCodeSchema.nullable(),
   createdAt: z.string(),
@@ -195,6 +222,20 @@ export const GenJobSchema = z.object({
 });
 export type GenJob = z.infer<typeof GenJobSchema>;
 export const GenJobResponseSchema = z.object({ job: GenJobSchema });
+
+/**
+ * GET /api/generate/:approvalKey (fix batch 1, B-05): what an estimate card may offer. `job`: the key started this job
+ * (show it, never Run again). `unused`: Run is open. `replaced`: the card was priced again elsewhere. `unknown`: the
+ * estimate expired (a restart, or too old); price it again.
+ */
+export const GenKeyStatusSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("job"), job: GenJobSchema }),
+  z.object({ status: z.literal("unused") }),
+  z.object({ status: z.literal("replaced") }),
+  z.object({ status: z.literal("unknown") }),
+]);
+export type GenKeyStatus = z.infer<typeof GenKeyStatusSchema>;
+export const GenKeyStatusResponseSchema = z.object({ key: GenKeyStatusSchema });
 
 /** Typed generation block on a generated item's provenance (null/absent on every other item). */
 export const GenerationProvenanceSchema = z.object({
@@ -204,9 +245,17 @@ export const GenerationProvenanceSchema = z.object({
   model: z.string(),
   prompt: z.string(),
   sourceItemIds: z.array(z.string()),
+  /** Each source with its part (fix batch 1, W-05); absent on older items. */
+  sources: z.array(z.object({ itemId: z.string(), part: z.string().nullable() })).optional(),
   /** The requested level and quality (absent on items made before generation options). */
   resolution: z.string().nullable().optional(),
   quality: z.string().nullable().optional(),
+  /** The full request record (W1-B1); absent on older items. */
+  aspect: z.string().optional(),
+  canvasId: z.string().nullable().optional(),
+  frameId: z.string().nullable().optional(),
+  quotedCredits: z.number().nonnegative().optional(),
+  chargedCredits: z.number().nonnegative().nullable().optional(),
 });
 export type GenerationProvenance = z.infer<typeof GenerationProvenanceSchema>;
 
@@ -283,4 +332,8 @@ export const GenOptionsSchema = z.object({
   paidRun: z.boolean().default(false),
 });
 export type GenOptions = z.infer<typeof GenOptionsSchema>;
-export const GenOptionsResponseSchema = z.object({ options: GenOptionsSchema });
+/** What today's ledger has spent and the daily cap, read when the options are (W1-B2: Run all checks its total first). */
+export const GenCapSchema = z.object({ spentToday: z.number().nonnegative(), dailyCap: z.number().nonnegative() });
+export type GenCap = z.infer<typeof GenCapSchema>;
+/** `open` (W1-B2 fix batch 1): with `?canvas=`, that canvas's open frame jobs of this requester, so a reload shows their marks. */
+export const GenOptionsResponseSchema = z.object({ options: GenOptionsSchema, cap: GenCapSchema.optional(), open: z.array(GenJobSchema).optional() });

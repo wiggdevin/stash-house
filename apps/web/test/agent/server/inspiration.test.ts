@@ -14,7 +14,7 @@ import { FAKE, ndjson, post, tempStore } from "./helpers";
 
 const dir = tempStore("inspiration");
 const { dataHome,getLibrary } = await import("@stash/data");
-const { addLayer, agentPlaceItem, createFrame, placeItem,layerSourceFor } = await import("@stash/doc");
+const { addLayer, addText, agentPlaceItem, createFrame, placeItem,layerSourceFor } = await import("@stash/doc");
 const { startSyncServer } = await import("../../../../sync/src/server");
 const chat = await import("@/app/api/agent/chat/route");
 // Agent runs never start a generation (Neon review BLOCK 2): the allowed-source set is checked on the estimate route.
@@ -152,6 +152,45 @@ describe("frame layers count as items on the canvas", () => {
     stop.abort();
     await stream.rest();
     await settleJobs();
+  });
+});
+
+describe("a selected frame is the focus, with real library rows inside and outside it (W1-D fix batch 1, WARN 7)", () => {
+  const ids = { F: "", E: "", T: "" };
+  beforeAll(async () => {
+    await withFixtureDoc(sync.hocuspocus, "insp-frames", (doc) => {
+      placeItem(doc, { itemId: B, itemKind: "image", x: 0, y: 3000 }, "local-user");
+      placeItem(doc, { itemId: C, itemKind: "image", x: 600, y: 3000 }, "local-user");
+      ids.F = createFrame(doc, { makeType: "ad", presetId: "ad-portrait", x: 0, y: 0 }, "local-user");
+      const source = layerSourceFor(getLibrary().item(A)!);
+      if (typeof source === "string") throw new Error("fixture item has no drawable media");
+      addLayer(doc, { frameId: ids.F, width: 400, height: 300, itemId: A, itemKind: "image", part: null, media: source.media, mediaKind: source.mediaKind }, "local-user");
+      ids.E = createFrame(doc, { makeType: "ad", presetId: "ad-portrait", x: 3000, y: 0 }, "local-user");
+      ids.T = createFrame(doc, { makeType: "ad", presetId: "ad-portrait", x: 6000, y: 0 }, "local-user");
+      addText(doc, { frameId: ids.T, width: 300, height: 60, text: "Only words" }, "local-user");
+    });
+  });
+
+  const focusOf = async (selectedNodeIds: string[]) => {
+    const events = await ndjson(await send("ok", { scope: { type: "canvas", canvasId: "insp-frames" }, context: { surface: "canvas", selectedNodeIds, itemIds: [] } })).rest();
+    return { start: events[0] as Extract<ChatEvent, { type: "start" }>, data: block(runs().at(-1)!.stdin) };
+  };
+
+  it("a frame with an image layer: only that layer's item, not the cards beside it", async () => {
+    const { start, data } = await focusOf([ids.F]);
+    expect(start.inspiration).toMatchObject({ source: "selection", count: 1, total: 1 });
+    expect(data.inspiration.items.map((i: { id: string }) => i.id)).toEqual([A]);
+  });
+
+  it.each([
+    ["an empty frame", "E"],
+    ["a text-only frame", "T"],
+  ] as const)("%s: the frame alone is the focus, no whole-canvas fallback", async (_n, k) => {
+    const { start, data } = await focusOf([ids[k]]);
+    expect(start.inspiration).toMatchObject({ source: "none", count: 0, total: 0, scope: { via: "selected", frameCount: 1 } });
+    expect(data.inspiration.items).toEqual([]);
+    expect(JSON.stringify(data.inspiration)).not.toContain(B);
+    expect(JSON.stringify(data.inspiration)).not.toContain(C);
   });
 });
 

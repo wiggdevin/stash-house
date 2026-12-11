@@ -10,7 +10,8 @@ import { TrayBlock } from "@/genui/lib/tray/TrayBlock";
 import { groupByDay, trayEntry } from "@/genui/lib/tray/model";
 import { asksForArrivalTray, TRAY_SOURCE, trayProgram } from "@/genui/lib/tray/source";
 
-const now = new Date();
+// Noon today: with the real clock, "half an hour ago" is yesterday in the first half hour after midnight (Gate 1 check, 00:02).
+const now = new Date(new Date().setHours(12, 0, 0, 0));
 const hoursAgo = (h: number) => new Date(now.getTime() - h * 3600_000).toISOString();
 const ext = (id: string, title: string, createdAt: string, basis: string, method: string) => ({
   ...FIXTURES.image,

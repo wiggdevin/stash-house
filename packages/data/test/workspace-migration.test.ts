@@ -13,6 +13,12 @@ import { ensurePersonalOwner, signInGoogle, readAuthSession } from "../src/auth"
 import { IDENTITY_SCHEMA } from "../src/auth-schema";
 import { TENANT_TABLES } from "../src/workspace-schema";
 
+// Every test here runs the migration CLI in child processes. Alone the file takes 34 s and a hard-kill test 2 s; beside
+// the other data files one took 26 s and the file 89 s (Gate 1 check, 2026-12-11). The pause lets the worker report:
+// spawnSync blocks its loop and vitest fails the run with "Timeout calling onTaskUpdate" after 60 s.
+vi.setConfig({ testTimeout: 60_000 });
+afterEach(() => new Promise<void>((r) => setTimeout(r, 20)));
+
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const dataRoot = join(root, ".tmp/data-slice2");
 const cli = join(root, "tools/workspaces/migrate.mjs");

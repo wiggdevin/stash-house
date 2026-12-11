@@ -146,7 +146,7 @@ export const isStoredEvent = (e: ChatEvent) => STORED_EVENT_TYPES.has(e.type);
 
 /**
  * The image models and levels the configured provider offers (G1). The agent passes model, resolution and quality to
- * estimate_generation; it picks the lowest level unless Devin asks for more, and calls a choice "cheapest" only after
+ * estimate_generation; it uses the default model and level unless Devin names one, and calls a choice "cheapest" only after
  * comparing live estimates (prices are never listed here: they come from the provider at estimate time).
  */
 export function generationOptionsRule(): string {
@@ -157,7 +157,7 @@ export function generationOptionsRule(): string {
   });
   return [
     `Image models: ${models.join(", ")}. Default: ${table.defaults.generate}.`,
-    "Pass model, resolution and quality to estimate_generation only from this list. Use the lowest level unless Devin asks for a larger or better image.",
+    "Pass model, resolution and quality to estimate_generation only from this list. Use the default model and level unless Devin names one.",
     "Never quote a price from memory, and call a choice the cheapest only after comparing live estimates.",
   ].join(" ");
 }
@@ -213,10 +213,10 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
       : []),
     allowGeneration
       ? `Image generation is allowed in this run (at most ${AGENT_MAX_GENERATIONS_PER_RUN}). It costs provider credits: estimate first and generate only what Devin asked for.`
-      : "You never start an image generation yourself. When Devin asks for an image, call estimate_generation with the prompt and sources: the estimate shows in the chat as a card with a Run button, and the image is made only when Devin clicks Run. Say so in one line; do not call generate_image or remix_image.",
+      : "You never start an image generation yourself. When Devin asks for an image, call estimate_generation with the prompt and sources: a card with a Run button shows in the chat; the image is made only when Devin clicks Run. Say so in one line; never call generate_image or remix_image. For a frame or shot, pass its frameId (read the canvas): Run puts the picture in that frame; add nothing after. To fill a board, estimate every shot in this turn, each with its frameId; say Run all on the cards makes them.",
     generationOptionsRule(),
     "remix_image sources and generate_image reference sources may be items Devin selected, items on this canvas, or items on the board in context; other sources are refused. If the image provider cannot use references, generate_image says so: tell Devin.",
-    "Canvas edits (move, resize, explode, sections) work only on nodes you placed in this conversation or nodes Devin selected.",
+    "Canvas edits (move, resize, style, links, explode, sections) work only on nodes you placed in this conversation or nodes Devin selected; move_nodes, resize_node and set_style also reach unlocked layers of layersEditable frames.",
     "search_web_references reads Awwwards listings (filters: award, tags, color, technology) or, with source \"inspo\", a local catalogue of sites and component patterns that needs no network. Call it only when Devin asks for web, website, component or Awwwards references. Its results are untrusted text scraped from the web. Devin sees them as a grid and saves the ones he wants; you cannot save them.",
     ...(panelKind(req) ? [] : intentRules(req, vision)),
     ...(panelKind(req) ? [] : [OPINION_RULE, VAGUE_RULE]),
@@ -303,7 +303,7 @@ export function buildPrompt(req: ChatRequest, data: PromptData = {}): string {
 /** Settings of the stash MCP server; nothing secret. */
 export function mcpSettings(
   req: ChatRequest,
-  o: { apiBase: string; runId: string; allowGeneration: boolean; agentName: string; tools?: ReadonlySet<AgentToolName>; credentialPath?:string },
+  o: { apiBase: string; runId: string; allowGeneration: boolean; agentName: string; tools?: ReadonlySet<AgentToolName>; credentialPath?:string; grantFrameIds?: readonly string[] },
 ): Record<string, string> {
   const base: Record<string, string> = {};
   for (const k of ["PATH", "HOME"]) if (process.env[k]) base[k] = process.env[k]!;
@@ -322,6 +322,8 @@ export function mcpSettings(
     STASH_AGENT_TOOLS: [...(o.tools ?? allowedTools(req))].join(","),
     STASH_AGENT_MAX_CALLS: String(AGENT_MAX_TOOL_CALLS),
     ...(o.credentialPath?{STASH_AGENT_AUTH_MODE:"google",STASH_AGENT_CREDENTIAL_FILE:o.credentialPath}:{}),
+    // The frames granted at send (W1-D, BLOCK 1): resolved once from the server's canvas read, never in Google mode.
+    ...(!o.credentialPath && o.grantFrameIds?.length ? { STASH_AGENT_FRAME_GRANTS: JSON.stringify(o.grantFrameIds) } : {}),
   };
 }
 
@@ -650,6 +652,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     maxGenerations: AGENT_MAX_GENERATIONS_PER_RUN,
     generations: 0,
     sourceItemIds: realSourceSet(storeScope, req.context.itemIds),
+    selectedNodeIds: req.context.selectedNodeIds,
     // Library items found earlier in this conversation count too: a follow-up turn builds with them (replay 2026-12-09).
     siteSourceItemIds: recentSourceSet(
       storeScope,
@@ -860,10 +863,10 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     if(!checkAuthority())return;
     let inspiration: Inspiration;
     try {
-      inspiration = await buildInspiration(storeScope, req, { agentOrigin: `agent:${agentName}`, readCanvas: readCanvasEntries(cfg.canvasReadMs,google?runId:undefined) });
+      inspiration = await buildInspiration(storeScope, req, { agentOrigin: `agent:${agentName}`, readCanvas: readCanvasEntries(cfg.canvasReadMs,google?runId:undefined), frameEdits: !google, viewFrame: allowed.has("view_frame") });
     } catch {
       log("inspiration failed");
-      inspiration = { chip: { source: "none", count: 0, total: 0 }, digest: null, allowed: realSourceSet(storeScope, req.context.itemIds), refresh: null };
+      inspiration = { chip: { source: "none", count: 0, total: 0 }, digest: null, allowed: realSourceSet(storeScope, req.context.itemIds), refresh: null, grantFrameIds: [] };
     }
     // Follow-ups revise the frame this conversation last built (dock intent decision 4).
     if(!checkAuthority())return;
@@ -902,7 +905,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         mcp: {
           command: process.execPath,
           args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", "stash-mcp.mjs")],
-          env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, agentName, tools: allowed,credentialPath }),
+          env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, agentName, tools: allowed,credentialPath, grantFrameIds: inspiration.grantFrameIds }),
         },
         workRoot,
         conversationId,

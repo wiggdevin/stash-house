@@ -9,7 +9,7 @@ import type { GenEstimate, GenProvider, GenSource } from "@stash/schema";
 import { agentServerConfig } from "./config";
 import { AgentHttpError } from "./errors";
 import { getProvider, ProviderError } from "./providers";
-import { ChoiceError, normalizeChoice, type GenChoice } from "./providers/options";
+import { ChoiceError, frameFit, normalizeChoice, pixelSize, type GenChoice } from "./providers/options";
 import { resolveSource, type ResolvedSource } from "./sources";
 
 export interface EstimateArgs {
@@ -21,6 +21,8 @@ export interface EstimateArgs {
   quality?: string;
   width?: number;
   height?: number;
+  /** The target frame read from the canvas (W1-B1): it sets the aspect and can raise the default level. */
+  frame?: { id: string; width: number; height: number; name?: string };
 }
 
 /**
@@ -66,6 +68,10 @@ export async function estimateWithSources(store: AgentStore, args: EstimateArgs)
       aspect: choice.aspect,
       sourceCount: choice.sourceCount,
       livePrice: provider.table.livePrice,
+      // One size calculation for the estimate and the job (W-04): an explicit width and height when there is no
+      // frame, else the level's size.
+      ...(!args.frame && args.width && args.height ? { width: args.width, height: args.height } : pixelSize(provider.table, choice)),
+      ...(args.frame ? { frame: { id: args.frame.id, width: args.frame.width, height: args.frame.height, ...frameFit(provider.table, choice, args.frame), ...(args.frame.name ? { name: args.frame.name } : {}) } } : {}),
       credits: priced.credits,
       spentToday,
       dailyCap: cfg.dailyCap,

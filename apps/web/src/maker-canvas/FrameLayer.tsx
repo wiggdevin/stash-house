@@ -14,10 +14,13 @@ import { LockMark } from "@/canvas/LockMark";
 import type { Handle as ResizeHandle } from "@/canvas/resize";
 import { frameDecor } from "./frame-decor";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import { useCanvasJobs, useFrameBusy } from "@/agent-ui/key-state";
+import { Loader2 } from "lucide-react";
 import { isSitePageView } from "@stash/doc";
 import { useBuiltCover } from "@/maker/site/binding";
 import { useFrameBarWidth } from "@/maker/site/frame-view";
 import { FrameSiteBuild } from "./FrameSiteBuild";
+import { ShotFace, shotFaceLevel } from "@/maker/storyboard/ShotFace";
 import type { Guide } from "./snap";
 
 export const NODE_LABEL: Record<NativeNode["type"], string> = {
@@ -56,6 +59,8 @@ export function FrameLayer(p: FrameLayerProps) {
   // frames keep their memo when a frame moves.
   const byId = useMemo(() => new Map(p.frames.map((f) => [f.id, f])), [p.frames]);
   const ownerOf = useCallback((id: string) => byId.get(id), [byId]);
+  // W1-B2 fix batch 1: the canvas's open frame jobs, read once, so their busy marks show after a reload.
+  useCanvasJobs(p.canvasId);
   const margin = 200 / Math.max(p.zoom, 0.01);
   const inView = (f: FrameNode) =>
     f.left + f.width / 2 > p.view.left - margin &&
@@ -129,6 +134,8 @@ const FrameView = memo(function FrameView({
   // An unlocked site frame shows the start card (maker/site/overlay.tsx, S2a) in place of the drop hint; Google mode
   // mounts no site overlay (review W13), so the hint stays there.
   const ownChat = useAgentCapabilities().authorityKey === null;
+  // W1-B2: a generation for this frame is open (page state from the job, not a node: nothing is written to the doc).
+  const busy = useFrameBusy(f.id);
   const siteCard = f.makeType === "site" && !f.locked && ownChat;
   const layers = (covered: boolean) =>
     kids.map((n) =>
@@ -138,8 +145,11 @@ const FrameView = memo(function FrameView({
         <NativeView key={n.id} frame={f} node={n} covered={covered} out={draggedOut?.has(n.id)} onNodeDown={onNodeDown} onEditText={onEditText} />
       ),
     );
-  const hint =
-    !kids.length && frameSelected && !siteCard && !isSitePageView(f) ? (
+  // An empty storyboard shot shows its caption, type, camera and length on its face instead (W1-A), selected or not.
+  const face = !kids.length && f.makeType === "storyboard" ? shotFaceLevel(f, zoom) : null;
+  const hint = face ? (
+    face === "none" ? null : <ShotFace frame={f} level={face} />
+  ) : !kids.length && frameSelected && !siteCard && !isSitePageView(f) ? (
       <p
         data-testid={`maker-frame-empty-${f.id}`}
         className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-muted-foreground"
@@ -217,6 +227,17 @@ const FrameView = memo(function FrameView({
         ) : (
           hint
         )}
+        {busy ? (
+          <span
+            data-testid={`maker-frame-busy-${f.id}`}
+            role="status"
+            className="pointer-events-none absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[11px] whitespace-nowrap text-white"
+            style={{ transform: `scale(${px})`, transformOrigin: "top right" }}
+          >
+            <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
+            Generating
+          </span>
+        ) : null}
       </div>
       {/* Unclipped overlay: outlines, handles, guides and the drop highlight. */}
       <div className="pointer-events-none absolute inset-0" aria-hidden={!frameSelected && !childSelected}>

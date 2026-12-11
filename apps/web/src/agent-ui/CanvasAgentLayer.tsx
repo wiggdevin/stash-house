@@ -13,10 +13,10 @@ import { unscopedPath } from "@stash/schema";
  * tray's Add. Hovering a card outlines the canvas nodes that show its item. The `A` key opens the dock
  * (library/hotkeys onOpenAgentDock).
  */
-import { getFrame, getLivePanel, LOCAL, placeItemFree } from "@stash/doc";
-import { GEN_MAX_SOURCES, type AgentContext, type CanvasItemNode, type GenEstimateRequest, type GenSource } from "@stash/schema";
+import { focusScope, getFrame, getLivePanel, LOCAL, placeItemFree } from "@stash/doc";
+import { GEN_MAX_SOURCES, type AgentContext, type AgentFocusScope, type CanvasItemNode, type GenEstimateRequest, type GenSource } from "@stash/schema";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import { fetchItem } from "@/canvas/CanvasNode";
 import { cacheFromSummary, summaryFromItem } from "@/canvas/summary";
@@ -40,6 +40,7 @@ import { cachedGenOptions, choiceFields, choiceOf, resolveChoice, storeChoice, s
 import { GenerationStatus } from "./GenerationStatus";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import type { ResultCardItem } from "./thread/ResultCard";
+import { scopeText } from "./thread";
 import { useGeneration } from "./useGeneration";
 
 /**
@@ -52,6 +53,26 @@ export function chatFrameId(doc: Y.Doc, selectedNodeIds: string[]): string | nul
   if (selectedNodeIds.length !== 1) return null;
   const target = getLivePanel(doc, selectedNodeIds[0]!)?.targetIds[0];
   return target && getFrame(doc, target) ? target : null;
+}
+
+/**
+ * The selection's focus scope (W1-D), re-read on every doc update so a renamed frame or a new layer shows at once.
+ * The snapshot is the JSON string, so React sees a change only when the scope changed. Null with no doc.
+ */
+export function useFocusScope(doc: Y.Doc | null, selectedNodeIds: readonly string[]): AgentFocusScope | null {
+  const key = selectedNodeIds.join("\n");
+  const store = useMemo(() => {
+    const ids = key ? key.split("\n") : [];
+    const read = () => JSON.stringify(doc && ids.length ? focusScope(doc, ids) : null);
+    const subscribe = (onChange: () => void) => {
+      if (!doc) return () => {};
+      doc.on("update", onChange);
+      return () => doc.off("update", onChange);
+    };
+    return { read, subscribe };
+  }, [doc, key]);
+  const json = useSyncExternalStore(store.subscribe, store.read, store.read);
+  return useMemo(() => JSON.parse(json) as AgentFocusScope | null, [json]);
 }
 
 export interface CanvasAgentLayerProps {
@@ -136,6 +157,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
       onCanvas: new Set(nodes.filter(finished).map((n) => n.itemId)).size,
     };
   }, [nodes, selectedNodes]);
+  const focus = useFocusScope(doc, selectedNodeIds);
   const remixNodes = useMemo(() => selectedNodes.filter(isRemixable).slice(0, GEN_MAX_SOURCES), [selectedNodes]);
   const canRemix = remixNodes.length > 0;
   // One stub per selected item (frames and placeholders have no item to send).
@@ -280,7 +302,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
 
   const busy = gen.flow.phase === "estimating" || gen.flow.phase === "starting";
   const busyMode = busy && "req" in gen.flow ? gen.flow.req.mode : null;
-  const count = inspiration.selected ? `${inspiration.selected} selected` : null;
+  const count = focus?.via === "selected" && focus.frameCount === 1 ? `Frame: ${focus.frames[0]?.name || "Untitled"}` : inspiration.selected ? `${inspiration.selected} selected` : null;
 
   // The item view (/i/<id>) opens over the canvas: the dock steps out under it, not over it (review BLOCK 1).
   const itemOpen = unscopedPath(usePathname() ?? "/")?.startsWith("/i/") ?? false;
@@ -295,7 +317,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
           getContext={getContext}
           suggestions={SUGGESTIONS}
           stubs={stubs}
-          contextLine={<CanvasContextChip selected={inspiration.selected} onCanvas={inspiration.onCanvas} />}
+          contextLine={<CanvasContextChip selected={inspiration.selected} onCanvas={inspiration.onCanvas} scope={focus} />}
           countLabel={count}
           placeholder="Ask, or describe what to make"
           anchorRef={layerRef}
@@ -365,15 +387,23 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   );
 }
 
-/** Preview of what the next message takes as inspiration (the server decides again at send time; inspiration.ts). */
-function CanvasContextChip({ selected, onCanvas }: { selected: number; onCanvas: number }) {
+/**
+ * Preview of what the next message takes as inspiration (the server decides again at send time; inspiration.ts). With
+ * a selection the scope words apply (scopeText: "Frame: Spring ad · 3 layers"), never "N items on this canvas".
+ */
+export function canvasContextText(selected: number, onCanvas: number, scope: AgentFocusScope | null): string {
+  if (scope) return scopeText(scope, { items: selected, onCanvas });
+  return selected
+    ? `Using ${selected} selected`
+    : onCanvas
+      ? `Using ${onCanvas} ${onCanvas === 1 ? "item" : "items"} on this canvas`
+      : "Sees this canvas and your library";
+}
+
+function CanvasContextChip({ selected, onCanvas, scope }: { selected: number; onCanvas: number; scope: AgentFocusScope | null }) {
   return (
     <p data-testid="agent-context" className="min-w-0 truncate text-xs text-muted-foreground">
-      {selected
-        ? `Using ${selected} selected`
-        : onCanvas
-          ? `Using ${onCanvas} ${onCanvas === 1 ? "item" : "items"} on this canvas`
-          : "Sees this canvas and your library"}
+      {canvasContextText(selected, onCanvas, scope)}
     </p>
   );
 }

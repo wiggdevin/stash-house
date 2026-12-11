@@ -19,10 +19,13 @@ import {
   agentPlaceItem,
   explode,
   frameChildren,
+  generationTarget,
   getFrame,
   listFrames,
   listItemNodes,
   moveBy,
+  obstacles,
+  PLACEMENT_GAP,
   removeOwnNodes,
   resizeNode,
   root,
@@ -283,10 +286,15 @@ function summaryOut(s: Json) {
   };
 }
 
-/** Throws unless every id is this agent's own node or one the user selected, and none is locked. */
-function assertEditable(ctx: ToolContext, doc: Doc, ids: readonly string[]): void {
+/**
+ * Throws unless every id is this agent's own node or one the user selected, and none is locked. `inPlace` (move,
+ * resize) also admits an unlocked direct layer of a frame the server granted at send (W1-D `grantFrameIds`); never in
+ * Google mode. Every id is checked before the caller writes anything.
+ */
+function assertEditable(ctx: ToolContext, doc: Doc, ids: readonly string[], inPlace = false): void {
   const problems = [...new Set(ids)].flatMap((id) => {
-    const why = agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds);
+    const grants = inPlace && ctx.config.mode !== "google" ? { grantFrameIds: ctx.config.grantFrameIds ?? [] } : {};
+    const why = agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, grants);
     return why ? [why] : [];
   });
   if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. Edit only nodes you placed or the user selected.`);
@@ -294,6 +302,57 @@ function assertEditable(ctx: ToolContext, doc: Doc, ids: readonly string[]): voi
 
 function nodeExists(doc: Doc, id: string): boolean {
   return root(doc, "artboards").has(id) || root(doc, "sections").has(id);
+}
+
+/**
+ * Where an estimated picture goes (W1-B1): into `frameId`, a frame this agent made or Devin selected (no frame grants);
+ * else beside the selection (left edge past its right side, at its middle); else the middle of the visible band.
+ */
+function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json | undefined {
+  if (ctx.config.scope.type !== "canvas") {
+    if (frameId) throw new ToolError("a frameId works only in a canvas conversation");
+    return undefined;
+  }
+  const canvasId = ctx.config.scope.canvasId;
+  if (frameId) {
+    // No canvas, no check: a frameId needs the strict own-or-selected check, so it fails closed (needCanvas).
+    const why = agentEditRefusal(needCanvas(ctx), frameId, origin(ctx), ctx.config.context.selectedNodeIds);
+    if (why) throw new ToolError(`${why}. Use only a frame you made or Devin selected.`);
+    return { canvasId, frameId };
+  }
+  if (!ctx.canvas) return { canvasId };
+  const doc = ctx.canvas;
+  const nodes = root(doc, "artboards");
+  const ids = new Set(ctx.config.context.selectedNodeIds.map((id) => (nodes.get(id) as Json | undefined)?.parentId ?? id));
+  const boxes = obstacles(doc).filter((b) => ids.has(b.id));
+  if (boxes.length) {
+    const top = Math.min(...boxes.map((b) => b.top));
+    const bottom = Math.max(...boxes.map((b) => b.top + b.height));
+    return { canvasId, x: Math.max(...boxes.map((b) => b.left + b.width)) + PLACEMENT_GAP, y: (top + bottom) / 2, align: "left" };
+  }
+  const band = bandOf(ctx.config.context.visible);
+  return band ? { canvasId, x: band.x + band.width / 2, y: band.y + band.height / 2 } : { canvasId };
+}
+
+const MAX_LANDING_FRAMES = 24;
+
+/**
+ * Frames an estimate with no frameId could have named: storyboard shots this agent made or Devin selected, and
+ * frames with no make that Devin selected. Only frames the server takes (generationTarget) and this agent may write
+ * (agentEditRefusal) count, so a retry with a listed id is never refused for the frame. A thread resumed from before
+ * frameId existed repeats its old calls and ignores the prompt rule, so the tool refuses and lists these ids
+ * (finding 2026-12-11).
+ */
+function landingFrames(ctx: ToolContext): { id: string; name: string }[] {
+  if (ctx.config.scope.type !== "canvas" || !ctx.canvas) return [];
+  const doc = ctx.canvas;
+  const selected = ctx.config.context.selectedNodeIds;
+  return listFrames(doc)
+    .filter((f) => {
+      const t = generationTarget(doc, f.id);
+      return t.ok && (t.kind === "shot" || selected.includes(f.id)) && !agentEditRefusal(doc, f.id, origin(ctx), selected);
+    })
+    .map((f) => ({ id: f.id, name: f.name }));
 }
 
 async function startGeneration(ctx: ToolContext, mode: "generate" | "remix", input: AgentToolInput<"generate_image">) {
@@ -503,14 +562,16 @@ export const TOOL_HANDLERS: ToolHandlers = {
 
   async move_nodes(ctx, input) {
     const doc = needCanvas(ctx);
-    assertEditable(ctx, doc, input.nodeIds);
+    // Check and local write stay synchronous (no await between them); the sync server does not re-check (BLOCK 2).
+    assertEditable(ctx, doc, input.nodeIds, true);
     moveBy(doc, input.nodeIds, input.dx, input.dy, origin(ctx));
     return flushed(ctx, { moved: input.nodeIds });
   },
 
   async resize_node(ctx, input) {
     const doc = needCanvas(ctx);
-    assertEditable(ctx, doc, [input.nodeId]);
+    // Check and local write stay synchronous (no await between them); the sync server does not re-check (BLOCK 2).
+    assertEditable(ctx, doc, [input.nodeId], true);
     resizeNode(doc, input.nodeId, input.width, input.height, origin(ctx));
     return flushed(ctx, { resized: input.nodeId });
   },
@@ -551,12 +612,20 @@ export const TOOL_HANDLERS: ToolHandlers = {
   },
 
   async estimate_generation(ctx, input) {
+    if (!input.frameId && !input.loose) {
+      const open = landingFrames(ctx);
+      if (open.length)
+        throw new ToolError(
+          `no frameId: ${open.length} frame(s) here can take this picture. Call again with the frameId of the frame this picture is for (one estimate per frame). Only when Devin asked for a loose picture outside every frame, pass loose: true. The frames: ${untrusted(open.slice(0, MAX_LANDING_FRAMES).map((f) => ({ frameId: f.id, name: clip(f.name, 60) })))}`,
+        );
+    }
+    const canvas = generationCanvas(ctx, input.frameId);
     const { estimate } = await call<{ estimate: Json }>(
       ctx,
       "/generate/estimate",
-      post({ mode: input.mode, prompt: input.prompt, sources: (input.sources ?? []).map((s) => ({ itemId: s.itemId, part: s.part ?? null })), ...(input.model ? { model: input.model } : {}), ...(input.resolution ? { resolution: input.resolution } : {}), ...(input.quality ? { quality: input.quality } : {}) }),
+      post({ mode: input.mode, prompt: input.prompt, sources: (input.sources ?? []).map((s) => ({ itemId: s.itemId, part: s.part ?? null })), ...(input.model ? { model: input.model } : {}), ...(input.resolution ? { resolution: input.resolution } : {}), ...(input.quality ? { quality: input.quality } : {}), ...(canvas ? { canvas } : {}) }),
     );
-    return untrusted({ estimate, allowGeneration: ctx.config.allowGeneration, generationsLeft: Math.max(0, ctx.config.maxGenerations - ctx.budget.generations) });
+    return untrusted({ estimate, allowGeneration: ctx.config.allowGeneration });
   },
 
   async generate_image(ctx, input) {
@@ -645,12 +714,13 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   get_canvas: "List the item nodes and sections of this canvas (canvas scope only). The message's <untrusted_context> already has a digest of the canvas items; call this for positions, sizes and anything the digest left out.",
   get_selection: "The user's selection and viewport when they sent the message, resolved to nodes and items. A selected site frame you may edit also shows site: its makeId, rev and pages (path, title, sections with key and name; sections is null when it cannot be checked, then rebuild the whole site). Any other site frame shows no makeId.",
   place_item: "Place an item (or one part) on this canvas. Without x/y it goes to the free spot nearest the middle.",
-  move_nodes: "Move nodes by dx, dy (world units). Only nodes you placed or the user selected; locked nodes are refused.",
-  resize_node: "Resize one node (world units). Only a node you placed or the user selected.",
+  move_nodes: "Move nodes by dx, dy (world units). Only nodes you placed or the user selected, or layers of a selected frame with layersEditable in `inspiration.frames`; locked nodes are refused.",
+  resize_node: "Resize one node (world units). Only a node you placed or the user selected, or a layer of a selected frame with layersEditable in `inspiration.frames`.",
   explode_node: "Explode a composite item node (kit, guideline, site template) into one node per part. Only a node you placed or the user selected.",
   create_section: "Create a section, optionally around existing nodes you placed or the user selected.",
   remove_nodes: "Remove nodes this agent created. Nodes made by people are refused.",
-  estimate_generation: "Credits a generation or remix would cost, today's spend and the daily cap. Spends nothing.",
+  estimate_generation:
+    "Credits a generation or remix would cost, today's spend and the daily cap. Spends nothing. For a picture in a frame, pass its frameId: one estimate per storyboard shot, each with that shot's frameId. With no frameId the call is refused while frames here can take the picture; pass loose: true only for a picture outside every frame.",
   generate_image:
     "Generate an image from a prompt; saves it as a user item and (on a canvas) places it. Optional sources (0-4 items from the selection, this canvas or the context board) are passed as reference images when the image provider takes them; otherwise the call is refused with a plain message and nothing is spent.",
   remix_image:

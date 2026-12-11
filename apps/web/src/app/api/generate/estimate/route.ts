@@ -1,12 +1,14 @@
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { requestStoreScope } from "@/lib/auth/context";
 /**
- * POST /api/generate/estimate: GenEstimateRequest in, GenEstimateResponse out. Spends nothing and sends nothing.
- * Owner: Agent-A.
+ * POST /api/generate/estimate: GenEstimateRequest (plus an optional `replaces` approval key) in, GenEstimateResponse
+ * out. Spends nothing and sends nothing. Owner: Agent-A.
  */
 import { CANVAS_ID_PATTERN, GenEstimateRequestSchema } from "@stash/schema";
 import { agentRunOf, errorResponse } from "@/agent-server/errors";
 import { estimateForRequest } from "@/agent-server/jobs";
+
+const APPROVAL_KEY_RE = /^a_[0-9a-f]{32}$/;
 import { badInput, readJson, rejectForeignCaller, guarded } from "@/library/server/http";
 
 async function handlePOST(req: Request) {
@@ -14,10 +16,14 @@ async function handlePOST(req: Request) {
   if (foreign) return foreign;
   try {
     const runId = agentRunOf(req);
-    const parsed = GenEstimateRequestSchema.safeParse(await readJson(req));
+    // `replaces` (fix batch 1, B-05): the approval key of the card this estimate prices again. Not part of the request.
+    const body = await readJson(req);
+    const { replaces, ...fields } = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : { replaces: undefined };
+    if (replaces !== undefined && (typeof replaces !== "string" || !APPROVAL_KEY_RE.test(replaces))) return badInput("bad replaces key");
+    const parsed = GenEstimateRequestSchema.safeParse(body && typeof body === "object" && !Array.isArray(body) ? fields : body);
     if (!parsed.success) return badInput(parsed.error.issues);
     if (parsed.data.canvas && !CANVAS_ID_PATTERN.test(parsed.data.canvas.canvasId)) return badInput("bad canvas id");
-    return Response.json({ estimate: await estimateForRequest(requestStoreScope(req), parsed.data, runId) });
+    return Response.json({ estimate: await estimateForRequest(requestStoreScope(req), parsed.data, runId, replaces) });
   } catch (e) {
     return errorResponse(e);
   }

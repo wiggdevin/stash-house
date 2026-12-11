@@ -3,11 +3,17 @@ import { createHash } from "node:crypto";
 import { mkdirSync,mkdtempSync,readFileSync,copyFileSync,readdirSync,writeFileSync } from "node:fs";
 import { dirname,join,resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect,it } from "vitest";
+import { afterEach,expect,it,vi } from "vitest";
 import * as Y from "yjs";
 import { IDENTITY_SCHEMA } from "../../../packages/data/src/auth-schema";
 import { WORKSPACE_SCHEMA,TABLES_PHASE_VERSION,STORE_PHASE_VERSION } from "../../../packages/data/src/workspace-schema";
 import { ensurePersonalOwnerRow } from "../../../packages/data/src/personal-owner";
+
+// Each test blocks its worker in spawnSync; under the full check the file runs past 60 s and vitest's task report
+// to the main process times out ("Timeout calling onTaskUpdate", exit 1 with every test green). Give the loop a turn.
+afterEach(()=>new Promise<void>(r=>setTimeout(r,20)));
+// Alone a test takes 1 to 8 s; beside the web suite one took 33 s (Gate 1 check, 2026-12-11).
+vi.setConfig({testTimeout:60_000});
 
 const sha=(file:string)=>createHash("sha256").update(readFileSync(file)).digest("hex");
 function fixture(wave:string,orphan=false,wal:"none"|"canvas"|"both"="none"){
@@ -52,7 +58,7 @@ it.each(["33e0759","be7652b"])("migrates synthetic %s with identical rows, verif
     {seq:1,name:"workspace:personal:project:c1",created_at:10},{seq:7,name:"workspace:personal:project:c1",created_at:12},
     {seq:11,name:"workspace:personal:project:c1:doc:abcdefgh",created_at:15},
   ]);db.close();
-},15000);
+});
 const dbNames=["stash.db","canvas.db"] as const;
 const sidecars=(dir:string)=>readdirSync(dir,{encoding:"utf8",recursive:true}).filter(name=>/-(wal|shm)$/.test(name));
 function assertWalHeader(f:ReturnType<typeof fixture>,wal:"canvas"|"both"){
@@ -86,7 +92,7 @@ it.each(["canvas","both"] as const)("migrates checkpointed WAL input (%s) withou
       else expect.soft(f.hashes()).toEqual(published);
     }
   }
-},15000);
+});
 it.each(["between","after-publish"])("recovers checkpointed WAL inputs interrupted at %s without leaving sidecars",point=>{
   const f=fixture("wal-"+point,false,"both"),original=f.hashes();
   assertWalHeader(f,"both");
@@ -108,7 +114,7 @@ it.each(["between","after-publish"])("recovers checkpointed WAL inputs interrupt
   expect.soft(sidecars(f.data),"reapply").toEqual([]);
   assertLegacyHashes(f,original);
   expect(f.hashes()).toEqual(published);
-},15000);
+});
 it("refuses a nonempty WAL sidecar beside the published canvas.db without changing it",()=>{
   const f=fixture("published-sidecar"),original=f.hashes();
   expect(f.run("--apply","first").status).toBe(0);
@@ -131,7 +137,7 @@ it("refuses a nonempty WAL sidecar beside the published canvas.db without changi
     assertLegacyHashes(f,original);
     expect(f.hashes()).toEqual(published);
   }
-},15000);
+});
 it("refuses a nonempty WAL sidecar beside a legacy backup without deleting it",()=>{
   const f=fixture("legacy-sidecar"),original=f.hashes();
   expect(f.run("--apply","first").status).toBe(0);
@@ -170,7 +176,7 @@ it.each(["before-swap","between","after-publish"])("recovers a verified publicat
   expect(result.status,result.stderr).toBe(0);
   expect(f.run("--verify","verified").status).toBe(0);
   expect(f.run("--apply","again").status).toBe(0);
-},15000);
+});
 
 
 it("lists an orphan subdocument and leaves the pair untouched",()=>{
@@ -270,4 +276,4 @@ it("completed re-apply checks authority shape, not business-data hashes",()=>{
   const result=f.run("--apply","old-shape");
   expect(result.status).not.toBe(0);
   expect(result.stderr.includes("rebuild from frozen input")).toBe(true);
-},15000);
+});

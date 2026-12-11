@@ -25,6 +25,11 @@ export interface AgentMcpConfig {
   maxCalls?: number;
   mode?: "open"|"google";
   credential?:string;
+  /**
+   * Frames whose unlocked direct layers move, resize and set_style may edit (W1-D): the server resolved them once at
+   * send time from its read of the canvas (STASH_AGENT_FRAME_GRANTS). Missing or empty: none. Never in Google mode.
+   */
+  grantFrameIds?: readonly string[];
 }
 
 export const MCP_SETTING_KEYS = [
@@ -41,6 +46,7 @@ export const MCP_SETTING_KEYS = [
   "STASH_AGENT_MAX_CALLS",
   "STASH_AGENT_AUTH_MODE",
   "STASH_AGENT_CREDENTIAL_FILE",
+  "STASH_AGENT_FRAME_GRANTS",
 ] as const;
 
 type Settings = Record<string, string | undefined>;
@@ -89,7 +95,19 @@ export function readConfig(settings: Settings = process.env): AgentMcpConfig {
     maxRemovals: num("STASH_AGENT_MAX_REMOVE", 20),
     tools: settings.STASH_AGENT_TOOLS === undefined ? null : new Set(settings.STASH_AGENT_TOOLS.split(",").filter(Boolean)),
     maxCalls: num("STASH_AGENT_MAX_CALLS", 60),
+    grantFrameIds: mode === "google" ? [] : frameGrants(settings.STASH_AGENT_FRAME_GRANTS),
   };
+}
+
+/** The send-time frame grant list: a JSON array of node ids; anything else grants nothing. Same bound as `selectedNodeIds` (200). */
+function frameGrants(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 100).slice(0, 200) : [];
+  } catch {
+    return [];
+  }
 }
 
 const excludedGoogleTools=new Set(["estimate_generation","generate_image","remix_image","get_generation","view_frame",...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references")]);

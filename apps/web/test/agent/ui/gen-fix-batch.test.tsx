@@ -247,17 +247,15 @@ describe("WARN 1: an estimate from before G1 (no aspect)", () => {
 });
 
 describe("WARN 2: a history card over the cap", () => {
-  it("still lets the owner press Check price; only Run is held back by the cap", async () => {
-    const f = mockFetch({ "POST /api/generate/estimate": (c) => json({ estimate: priced(c.body as Body, { allowed: false, reason: "daily cap" }) }) });
-    render(<Part part={{ kind: "estimate", callId: "c1", estimate: priced({}, { allowed: false, reason: "daily cap" }), request: REQ }} live={false} />);
+  // W1-B1 narrowing: a stored card runs only its own unused key; the cap holds its Run back and nothing is priced again.
+  it("whose key is unused offers Run, held back by the cap, and posts nothing", async () => {
+    const KEY = "a_" + "f".repeat(32);
+    const f = mockFetch({ [`GET /api/generate/${KEY}`]: () => json({ key: { status: "unused" } }) });
+    render(<Part part={{ kind: "estimate", callId: "c1", estimate: priced({}, { allowed: false, reason: "daily cap", approvalKey: KEY }), request: REQ }} live={false} />);
     const run = () => within(screen.getByTestId("agent-estimate-card")).getByTestId("agent-estimate-run") as HTMLButtonElement;
-    expect(run().textContent).toBe("Check price");
-    expect(run().disabled).toBe(false);
-    fireEvent.click(run());
-    await waitFor(() => expect(f.find("POST", "/api/generate/estimate")).toHaveLength(1));
-    // The fresh price is still over the cap: now it is a Run, and the cap holds it back.
     await waitFor(() => expect(run().textContent).toMatch(/^Run/));
     expect(run().disabled).toBe(true);
+    expect(f.find("POST", "/api/generate/estimate")).toHaveLength(0);
   });
 });
 

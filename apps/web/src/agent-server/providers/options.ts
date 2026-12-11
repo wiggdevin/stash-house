@@ -40,7 +40,45 @@ export interface ChoiceRequest {
   quality?: string;
   width?: number;
   height?: number;
+  /** The target frame (W1-B1): its shape sets the aspect, and its size raises a default level that is too small. */
+  frame?: { width: number; height: number };
   sourceCount: number;
+}
+
+/** The long side of a level value ("1k" 1024, "1.5k" 1536, "2k" 2048, "4k" 4096), or null for a non-level value. */
+export function levelSide(value: string | null): number | null {
+  const m = value ? /^(\d+(?:\.\d+)?)k$/.exec(value) : null;
+  return m ? Math.round(Number(m[1]) * 1024) : null;
+}
+
+/** Which option is the model's level: its resolution, else a quality marked as the level (Soul). */
+function levelParam(entry: ModelEntry): "resolution" | "quality" | null {
+  if (entry.resolution) return "resolution";
+  return entry.quality?.level ? "quality" : null;
+}
+
+/** w:h of an aspect id ("16:9"). */
+function aspectRatio(aspect: string): number {
+  const [w, h] = aspect.split(":").map(Number);
+  return w && h ? w / h : 1;
+}
+
+/** The pixel size a choice is made at: the level's long side at the choice's aspect (1024 for a model with no level). */
+export function pixelSize(table: ProviderTable, choice: GenChoice): { width: number; height: number } {
+  const entry = findModel(table, choice.model);
+  const lp = entry ? levelParam(entry) : null;
+  const long = (lp && levelSide(choice[lp])) || 1024;
+  const r = aspectRatio(choice.aspect);
+  return r >= 1 ? { width: long, height: Math.round(long / r) } : { width: Math.round(long * r), height: long };
+}
+
+/** How a choice fits its frame: `crop` when the shapes differ, `smaller` when the picture does not cover the frame. */
+export function frameFit(table: ProviderTable, choice: GenChoice, frame: { width: number; height: number }): { crop: boolean; smaller: boolean } {
+  const px = pixelSize(table, choice);
+  return {
+    crop: Math.abs(Math.log(aspectRatio(choice.aspect)) - Math.log(frame.width / frame.height)) > 0.02,
+    smaller: px.width < frame.width || px.height < frame.height,
+  };
 }
 
 const param = (values: string[], dflt: string, level?: true): GenOptionParam => ({ values, default: dflt, ...(level ? { level } : {}) });
@@ -69,7 +107,22 @@ export function normalizeChoice(table: ProviderTable, mode: GenMode, req: Choice
   if (req.sourceCount > entry.maxSources) {
     throw new ChoiceError(entry.maxSources ? `${entry.label} takes at most ${entry.maxSources} source ${entry.maxSources === 1 ? "image" : "images"}` : `${entry.label} takes no source images`);
   }
-  return { model: entry.id, resolution, quality, aspect: nearestAspect(req.width, req.height, entry.aspects), sourceCount: req.sourceCount };
+  const choice: GenChoice = {
+    model: entry.id,
+    resolution,
+    quality,
+    aspect: req.frame ? nearestAspect(req.frame.width, req.frame.height, entry.aspects) : nearestAspect(req.width, req.height, entry.aspects),
+    sourceCount: req.sourceCount,
+  };
+  // A frame raises the default level to the lowest one that covers it (the top one when none does). A named level is kept.
+  const lp = levelParam(entry);
+  const p = lp && entry[lp];
+  if (req.frame && lp && p && req[lp] === undefined && frameFit(table, choice, req.frame).smaller) {
+    const from = levelSide(choice[lp]) ?? 0;
+    const up = p.values.filter((v) => (levelSide(v) ?? 0) > from).sort((a, b) => levelSide(a)! - levelSide(b)!);
+    choice[lp] = up.find((v) => !frameFit(table, { ...choice, [lp]: v }, req.frame!).smaller) ?? up.at(-1) ?? choice[lp];
+  }
+  return choice;
 }
 
 /** The client's view of a table (GET /api/generate/options): no aspects, no pinned flags, no prices. */

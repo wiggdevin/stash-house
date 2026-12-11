@@ -32,6 +32,16 @@ export const FRAME_NO_FILL = "#ffffff";
  * background for new work. White, the colour a no-fill frame always exported on.
  */
 export const FRAME_NEW_FILL = FRAME_NO_FILL;
+/**
+ * The fill a new storyboard frame gets when the caller passes none (W1-A): the dark of a storyboard frame made by
+ * hand (the toolbar's `newFrame`), so a board the chat makes looks like one made by hand. A passed fill wins.
+ */
+export const STORYBOARD_FILL = "#151515";
+/**
+ * World px under each storyboard shot kept for its card (the web overlay draws it there) and kept free of other work.
+ * A panel pinned to the shots sits below it. 3z BLOCK 2; shared with the agent's row check (W1-A fix batch 1).
+ */
+export const SHOT_CAPTION_BAND = 180;
 export type NativeNodeType = (typeof NATIVE_NODE_TYPES)[number];
 export const isNativeNodeType = (t: unknown): t is NativeNodeType => (NATIVE_NODE_TYPES as readonly unknown[]).includes(t);
 

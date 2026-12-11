@@ -100,7 +100,7 @@ describe("chat runner", () => {
     expect(run.settingNames.filter((k) => !allowed.test(k))).toEqual([]);
 
     // Stored: the user message with its context, the reply with its tool events.
-    const got = ConversationResponseSchema.parse(await (await conv.GET(new Request(`${BASE}/api/agent/conversations/x`), { params: Promise.resolve({ id: start.conversationId }) })).json());
+    const got = ConversationResponseSchema.parse(await (await conv.GET(new Request(`${BASE}/api/agent/conversations/x?scope=library`), { params: Promise.resolve({ id: start.conversationId }) })).json());
     expect(got.conversation.title).toBe("find red things");
     expect(got.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
     expect(got.messages[0]!.context).toMatchObject({ surface: "library" });
@@ -206,9 +206,9 @@ describe("chat runner", () => {
     const events = await all(await send("ok"));
     const id = (events[0] as { conversationId: string }).conversationId;
     const ctx = { params: Promise.resolve({ id }) };
-    const del = await conv.DELETE(new Request(`${BASE}/api/agent/conversations/${id}`, { method: "DELETE" }), ctx);
+    const del = await conv.DELETE(new Request(`${BASE}/api/agent/conversations/${id}?scope=library`, { method: "DELETE" }), ctx);
     expect(del.status).toBe(204);
-    expect((await conv.GET(new Request(`${BASE}/api/agent/conversations/${id}`), ctx)).status).toBe(404);
+    expect((await conv.GET(new Request(`${BASE}/api/agent/conversations/${id}?scope=library`), ctx)).status).toBe(404);
   });
 
   it("a chat started by a beat sheet is titled with the plain line, not the instruction and JSON (3z W8)", async () => {
@@ -216,7 +216,7 @@ describe("chat runner", () => {
     const message = beatSheetMessage({ title: "Night ride", presetId: "sb-wide", shots: [{ caption: "Street at dusk" }, { caption: "She kicks off" }] });
     const events = await all(await send("ok", { message }));
     const start = events.find((e) => e.type === "start") as Extract<ChatEvent, { type: "start" }>;
-    const got = ConversationResponseSchema.parse(await (await conv.GET(new Request(`${BASE}/api/agent/conversations/x`), { params: Promise.resolve({ id: start.conversationId }) })).json());
+    const got = ConversationResponseSchema.parse(await (await conv.GET(new Request(`${BASE}/api/agent/conversations/x?scope=library`), { params: Promise.resolve({ id: start.conversationId }) })).json());
     expect(got.conversation.title).toBe("Make storyboard: Night ride, 2 shots");
     expect(got.messages[0]!.text).toBe(message);
   });
@@ -233,7 +233,7 @@ describe("ENG-865: a stop for an outside tool names it in the server log only", 
       const events = await all(await send(bin));
       const lines = warn.mock.calls.map((a) => a.map(String).join(" ")).filter((l) => l.startsWith("[agent]"));
       const start = events[0] as Extract<ChatEvent, { type: "start" }>;
-      const got = await conv.GET(new Request(`${BASE}/api/agent/conversations/x`), { params: Promise.resolve({ id: start.conversationId }) });
+      const got = await conv.GET(new Request(`${BASE}/api/agent/conversations/x?scope=library`), { params: Promise.resolve({ id: start.conversationId }) });
       expect(got.status).toBe(200);
       const stored = await got.text();
       expect(stored).toContain("find red things"); // the stored turn is really there to check
@@ -333,7 +333,7 @@ describe("ENG-865 review: runner-level log names (WARN 1, WARN 2, Codex and agy 
       const events = await all(await send(bin, body));
       const lines = warn.mock.calls.map((a) => a.map(String).join(" ")).filter((l) => l.startsWith("[agent]"));
       const start = events[0] as Extract<ChatEvent, { type: "start" }>;
-      const got = await conv.GET(new Request(`${BASE}/api/agent/conversations/x`), { params: Promise.resolve({ id: start.conversationId }) });
+      const got = await conv.GET(new Request(`${BASE}/api/agent/conversations/x?scope=library`), { params: Promise.resolve({ id: start.conversationId }) });
       expect(got.status).toBe(200);
       const stored = await got.text();
       expect(stored).toContain(String(body.message ?? "find red things"));

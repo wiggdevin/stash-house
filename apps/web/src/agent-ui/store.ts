@@ -5,12 +5,18 @@ import { appPath } from "@stash/schema";
  * (close and reopen keeps the thread) and so "Ask" buttons anywhere can open the library dock with context.
  * - chat sessions: one per scope key (`canvas:<id>` or `library`), port of Morphic's CopilotChat + copilotFor.
  *   A send never asks for image generation: the agent only estimates, and the estimate card's Run makes the image.
+ * - threads (W1-C): the scope's conversation list, and on a canvas the thread last opened there (remembered in this
+ *   browser, checked against the server list, else the newest by activity). Fix batch 2: one operation at a time per
+ *   scope (restore, open, delete, rename, or a list read), held as an owner token in the session; while a thread
+ *   operation is pending Send (dock and direct callers alike) and the history actions wait, and only its owner writes
+ *   its answer. A dock send is aimed at the thread shown when it was pressed.
  * - library dock: open flag, the context an Ask button pinned, and the item page that is open now.
  */
-import { AGENT_DEFAULT_MODEL, AgentModelSchema, scopeKey, type AgentContext, type AgentModel, type AgentScope, type ChatRequest } from "@stash/schema";
+import { AGENT_DEFAULT_MODEL, AgentModelSchema, scopeKey, type AgentContext, type AgentModel, type AgentScope, type ChatRequest, type Conversation } from "@stash/schema";
 import { useSyncExternalStore } from "react";
-import { AgentHttpError, streamChat } from "./client";
-import { applyEvent, finishTurn, newAssistantTurn, type AssistantTurn, type Turn } from "./thread";
+import { cleanTitle } from "@stash/data/title";
+import { AgentHttpError, deleteConversation, getConversation, listConversations, renameConversation, streamChat } from "./client";
+import { applyEvent, finishTurn, newAssistantTurn, turnsFromMessages, type AssistantTurn, type Turn } from "./thread";
 
 function createStore<T>(initial: T) {
   let value = initial;
@@ -58,6 +64,43 @@ function storeModel(key: string, model: ModelChoice) {
   }
 }
 
+/**
+ * The last thread opened on each canvas, per workspace path. Only a hint: restore checks it against the server. The
+ * storage key is taken when a request starts, so an answer after a workspace change never writes the new key.
+ */
+const THREAD_KEY = (scope: AgentScope) =>
+  scope.type !== "canvas" ? null : appPath("/") === "/" ? `stash.agent.thread.${scopeKey(scope)}` : `stash.agent.thread.${appPath("/")}${scopeKey(scope)}`;
+function rememberedThread(storageKey: string | null): string | null {
+  try {
+    return storageKey ? (globalThis.localStorage?.getItem(storageKey) ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+function rememberThread(storageKey: string | null, id: string | null) {
+  if (!storageKey) return;
+  try {
+    if (id) globalThis.localStorage?.setItem(storageKey, id);
+    else globalThis.localStorage?.removeItem(storageKey);
+  } catch {
+    /* storage blocked: the newest thread is restored instead */
+  }
+}
+
+/**
+ * Which thread the session shows, kept apart (W1-C): `idle` nothing asked yet, `loading` a restore runs on a blank
+ * session, `ready` a stored or started thread, `empty` nothing to restore, `new` New chat on purpose (or the open
+ * thread was deleted), `failed` the list or the thread could not be loaded (Retry).
+ */
+export type ThreadState = "idle" | "loading" | "ready" | "empty" | "new" | "failed";
+
+/** A thread operation (fix batch 2): one at a time per scope; while one is pending Send and the history actions wait. */
+export type ThreadOpKind = "restore" | "open" | "delete" | "rename";
+/** The scope's one operation slot. The object is the owner token: only its owner writes its answer and frees the slot. */
+export interface ThreadOp {
+  readonly kind: ThreadOpKind | "list";
+}
+
 export interface ChatSession {
   key: string;
   scope: AgentScope;
@@ -65,6 +108,14 @@ export interface ChatSession {
   busy: boolean;
   conversationId: string | null;
   model: ModelChoice;
+  thread: ThreadState;
+  /** The scope's conversations, newest activity first; null until the first list answers. */
+  threads: Conversation[] | null;
+  threadsNote: string | null;
+  /** The operation on its way (restore, open, delete, rename, or a list read), or null. */
+  op: ThreadOp | null;
+  /** The last send met "busy": the thread is read again before the next send. */
+  stale: boolean;
 }
 
 const sessions = createStore<ReadonlyMap<string, ChatSession>>(new Map());
@@ -79,6 +130,11 @@ const blank = (scope: AgentScope): ChatSession => ({
   busy: false,
   conversationId: null,
   model: storedModel(scopeKey(scope)),
+  thread: "idle",
+  threads: null,
+  threadsNote: null,
+  op: null,
+  stale: false,
 });
 
 function update(scope: AgentScope, fn: (s: ChatSession) => ChatSession) {
@@ -112,13 +168,207 @@ export function setModel(scope: AgentScope, model: ModelChoice) {
 /** Show a stored conversation (history list). Refused while a run streams. */
 export function loadConversation(scope: AgentScope, conversationId: string, turns: Turn[]) {
   if (getSession(scope).busy) return;
-  update(scope, (s) => ({ ...s, conversationId, turns }));
+  update(scope, (s) => ({ ...s, conversationId, turns, thread: "ready" }));
 }
 
-/** New chat: stop any run, clear the thread and the permission. */
+/**
+ * New chat: stop any run, clear the thread and the permission. A restore or open still on its way loses its token and
+ * no longer applies; a delete or rename on its way keeps it (the server change still lands in the list).
+ */
 export function resetSession(scope: AgentScope) {
   stopChat(scope);
-  update(scope, (s) => ({ ...blank(scope), model: s.model }));
+  const s = getSession(scope);
+  update(scope, (x) => ({ ...blank(scope), model: x.model, threads: x.threads, threadsNote: x.threadsNote, thread: "new", op: x.op?.kind === "delete" || x.op?.kind === "rename" ? x.op : null }));
+  // New chat drops a pending restore or open; a restore dropped before its list answered leaves the list to a new read.
+  if (s.op?.kind === "restore" && s.threads === null) void refreshThreads(scope);
+}
+
+// ---------------------------------------------------------------------------
+// Threads (W1-C)
+// ---------------------------------------------------------------------------
+
+/** Bumped when the actor or workspace changes: a dock send taken before never starts after. */
+let epoch = 0;
+
+/** A scaffold 501 on the LIST: this server has no chat history yet, so there is nothing to restore (not a failure). */
+const unbuilt = (e: unknown) => e instanceof AgentHttpError && e.status === 501;
+const listNote = (e: unknown) => (unbuilt(e) ? "Chat history is not available yet." : "Chat history could not be loaded.");
+const OPEN_FAILED = "That chat could not be opened. Try again.";
+/** The session shows a thread (or a new chat's turns) that a failed open must leave in place. */
+const shows = (s: ChatSession) => s.thread === "ready" || s.turns.length > 0;
+
+/**
+ * Take the scope's one operation slot (fix batch 2). A thread operation is refused while another one is pending or a
+ * run streams; a list read is skipped while a thread operation is pending. A thread operation takes the slot from a
+ * list read on its way (that answer is dropped) and reads the list once more when it ends.
+ */
+function take(scope: AgentScope, kind: ThreadOpKind | "list") {
+  const s = getSession(scope);
+  if (pendingOp(s) || (kind !== "list" && s.busy)) return null;
+  const token: ThreadOp = { kind };
+  const relist = kind !== "list" && s.op?.kind === "list";
+  const loading = kind === "restore" || (kind === "open" && !shows(s));
+  update(scope, (x) => ({ ...x, op: token, ...(loading ? { thread: "loading" as const, threadsNote: null } : {}) }));
+  const owns = () => getSession(scope).op === token;
+  /** Only the owner writes its answer and frees the slot; an answer that lost the slot writes nothing. */
+  const end = (patch: Partial<ChatSession> | ((s: ChatSession) => Partial<ChatSession>) = {}) => {
+    if (!owns()) return false;
+    update(scope, (x) => ({ ...x, ...(typeof patch === "function" ? patch(x) : patch), op: null }));
+    if (relist) void refreshThreads(scope);
+    return true;
+  };
+  return { owns, end };
+}
+
+/** Reload the scope's conversation list (it never changes which thread shows). */
+export async function refreshThreads(scope: AgentScope): Promise<void> {
+  const op = take(scope, "list");
+  if (!op) return;
+  try {
+    const threads = await listConversations(scopeKey(scope));
+    op.end({ threads, threadsNote: null });
+  } catch (e) {
+    op.end((s) => ({ threads: s.threads ?? [], threadsNote: listNote(e) }));
+  }
+}
+
+/** The thread operation pending in this scope, or null (a list read is not one: it never blocks). */
+export function pendingOp(s: ChatSession): ThreadOpKind | null {
+  return s.op && s.op.kind !== "list" ? s.op.kind : null;
+}
+
+/** Why Send waits now, or null: the thread failed to load, or a thread operation is pending (fix batch 2). */
+export function sendBlocked(s: ChatSession): ThreadOpKind | "failed" | null {
+  return pendingOp(s) ?? (s.thread === "failed" ? "failed" : null);
+}
+
+/**
+ * First open of the dock: load the list and, on a canvas with a blank session, show the remembered thread (or the
+ * newest when it is gone), as one operation. Any other session only refreshes the list.
+ * Only a list that answered (even empty, or the scaffold 501) can mean `empty`. A thread read that fails is `failed`
+ * with Retry, the thread kept as the session's id so Retry reads it again. A remembered thread missing from the list
+ * (older than the 200 it holds) is asked for by id; one that answers 404 makes the list be read once more.
+ */
+export async function restoreThread(scope: AgentScope): Promise<void> {
+  const s = getSession(scope);
+  if (scope.type !== "canvas" || s.busy || s.conversationId || s.turns.length) return refreshThreads(scope);
+  const op = take(scope, "restore");
+  if (!op) return;
+  const key = scopeKey(scope);
+  const storageKey = THREAD_KEY(scope);
+  const failList = (e: unknown) => op.end((x) => ({ threads: x.threads ?? [], threadsNote: listNote(e), thread: unbuilt(e) ? "empty" : "failed" }));
+  let list: Conversation[];
+  try {
+    list = await listConversations(key);
+  } catch (e) {
+    return void failList(e);
+  }
+  if (!op.owns()) return;
+  update(scope, (x) => ({ ...x, threads: list, threadsNote: null }));
+  const remembered = rememberedThread(storageKey);
+  let pick = remembered ?? list[0]?.id;
+  let relisted = false;
+  while (pick) {
+    const id = pick;
+    try {
+      const r = await getConversation(id, key);
+      if (!op.owns()) return;
+      rememberThread(storageKey, id);
+      return void op.end({ conversationId: id, turns: turnsFromMessages(r.messages), thread: "ready", stale: false });
+    } catch (e) {
+      if (!op.owns()) return;
+      if (!(e instanceof AgentHttpError && e.status === 404) || relisted) {
+        return void op.end({ conversationId: e instanceof AgentHttpError && e.status === 404 ? null : id, thread: "failed", threadsNote: OPEN_FAILED });
+      }
+      if (id === remembered) rememberThread(storageKey, null);
+      relisted = true;
+      try {
+        list = await listConversations(key);
+      } catch (e2) {
+        return void failList(e2);
+      }
+      if (!op.owns()) return;
+      update(scope, (x) => ({ ...x, threads: list }));
+      pick = list.find((c) => c.id !== id)?.id;
+    }
+  }
+  op.end({ thread: "empty" });
+}
+
+/**
+ * Open a thread by hand (history list) or read it again (Retry). `opened` when it shows; `failed` says why in the note:
+ * from a shown thread that thread stays, from a blank, new, empty or failed session the session is `failed` with Retry;
+ * a thread that answers 404 leaves the list. `stale` when refused (an operation is pending, a run streams) or replaced.
+ */
+export async function openThread(scope: AgentScope, id: string): Promise<"opened" | "failed" | "stale"> {
+  const op = take(scope, "open");
+  if (!op) return "stale";
+  const storageKey = THREAD_KEY(scope);
+  try {
+    const r = await getConversation(id, scopeKey(scope));
+    if (!op.owns()) return "stale";
+    rememberThread(storageKey, id);
+    op.end({ conversationId: id, turns: turnsFromMessages(r.messages), thread: "ready", stale: false });
+    return "opened";
+  } catch (e) {
+    if (!op.owns()) return "stale";
+    if (e instanceof AgentHttpError && e.status === 404) {
+      if (rememberedThread(storageKey) === id) rememberThread(storageKey, null);
+      op.end((x) => ({
+        threads: x.threads?.filter((c) => c.id !== id) ?? null,
+        threadsNote: "That chat no longer exists.",
+        ...(x.conversationId === id ? { conversationId: null, turns: [], thread: "new" as const } : {}),
+      }));
+      return "failed";
+    }
+    op.end((x) => (shows(x) ? { threadsNote: OPEN_FAILED } : { conversationId: id, turns: [], thread: "failed", threadsNote: OPEN_FAILED }));
+    return "failed";
+  }
+}
+
+/** Rename a thread; the list shows the server's cleaned title. A title blank once cleaned is ignored. */
+export async function renameThread(scope: AgentScope, id: string, title: string): Promise<void> {
+  const clean = cleanTitle(title);
+  if (!clean) return;
+  const op = take(scope, "rename");
+  if (!op) return;
+  try {
+    const c = await renameConversation(id, scopeKey(scope), clean);
+    op.end((s) => ({ threads: s.threads?.map((x) => (x.id === id ? c : x)) ?? null, threadsNote: null }));
+  } catch (e) {
+    op.end({ threadsNote: e instanceof AgentHttpError ? e.message : "That chat could not be renamed." });
+  }
+}
+
+/**
+ * A thread that no longer exists (deleted here or in another tab) leaves the list and browser storage; when it is the
+ * open one the session turns into a new chat (never another thread), keeping only the turns named in `keep`.
+ */
+function forgetThread(id: string, storageKey: string | null, keep: readonly string[] = []): (s: ChatSession) => Partial<ChatSession> {
+  if (rememberedThread(storageKey) === id) rememberThread(storageKey, null);
+  return (x) => ({
+    threads: x.threads?.filter((c) => c.id !== id) ?? null,
+    ...(x.conversationId === id ? { conversationId: null, turns: x.turns.filter((t) => keep.includes(t.id)), thread: "new" as const, stale: false } : {}),
+  });
+}
+
+/**
+ * Delete a thread. Refused (false, nothing sent) while another operation is pending or a run streams, so a thread is
+ * never deleted under its own send. Resolves true when the server removed it (or it was already gone).
+ */
+export async function deleteThread(scope: AgentScope, id: string): Promise<boolean> {
+  const op = take(scope, "delete");
+  if (!op) return false;
+  const storageKey = THREAD_KEY(scope);
+  try {
+    await deleteConversation(id, scopeKey(scope));
+  } catch (e) {
+    op.end({ threadsNote: e instanceof AgentHttpError ? e.message : "That chat could not be deleted." });
+    return false;
+  }
+  if (!op.owns()) return false;
+  const forget = forgetThread(id, storageKey);
+  return op.end((s) => ({ ...forget(s), threadsNote: null }));
 }
 
 /** When each scope last stopped a run: the server keeps it busy until the agent process exits (up to about 2 s). */
@@ -161,18 +411,40 @@ export function stopChat(scope: AgentScope) {
   }));
 }
 
-/** Send one message in `scope` with the context the user sees now. Resolves when the stream ends. */
-export async function sendChat(scope: AgentScope, message: string, context: AgentContext): Promise<void> {
+/** The thread a dock send is aimed at, taken when the person presses Send (fix batch 1, BLOCK 1). */
+export interface SendTarget {
+  conversationId: string | null;
+  epoch: number;
+}
+export function sendTarget(scope: AgentScope): SendTarget {
+  return { conversationId: getSession(scope).conversationId, epoch };
+}
+/**
+ * How a started send ended. `busy` (another tab runs here) and `gone` (the thread was deleted elsewhere) leave the
+ * person's turn and its error in the thread; `withdraw` removes them again (the dock, once the text is back in an
+ * empty composer).
+ */
+export interface SendResult {
+  end: "ended" | "busy" | "gone";
+  withdraw: () => void;
+}
+
+/**
+ * Start one message in `scope` with the context the user sees now. Refused (null, nothing changes) while a run streams,
+ * a thread operation is pending or the thread failed to load, and, with a `target` (the dock), when the authority or the
+ * open thread changed since Send. Else the run starts now and the promise resolves when it ends.
+ */
+export function startChat(scope: AgentScope, message: string, context: AgentContext, target?: SendTarget): Promise<SendResult> | null {
   const text = message.trim();
-  const s = getSession(scope);
-  if (!text || s.busy) return;
   const key = scopeKey(scope);
+  const s = getSession(scope);
+  if (!text || s.busy || sendBlocked(s)) return null;
+  if (target && (target.epoch !== epoch || target.conversationId !== s.conversationId)) return null;
   const userTurn: Turn = { id: nextId(), role: "user", text, context };
   const reply = newAssistantTurn(nextId());
   const ctl = new AbortController();
   controllers.set(key, ctl);
-  update(scope, (x) => ({ ...x, busy: true, turns: [...x.turns, userTurn, reply] }));
-
+  update(scope, (x) => ({ ...x, busy: true, thread: "ready", turns: [...x.turns, userTurn, reply] }));
   const req: ChatRequest = {
     scope,
     message: text,
@@ -180,13 +452,49 @@ export async function sendChat(scope: AgentScope, message: string, context: Agen
     ...(s.conversationId ? { conversationId: s.conversationId } : {}),
     model: s.model,
   };
+  return runChat(scope, req, s.stale, s.thread, userTurn, reply, ctl);
+}
+
+/**
+ * Send from outside the dock (site start, SitePlanner) through the dock's guard: `refused` at once (nothing added)
+ * while a run streams, a thread operation is pending or the thread failed to load; it never waits and re-targets.
+ * Else the turns are added before this returns, and it resolves with how the run ended.
+ */
+export function sendChat(scope: AgentScope, message: string, context: AgentContext): Promise<SendResult["end"] | "refused"> {
+  const run = startChat(scope, message, context);
+  return run ? run.then((r) => r.end) : Promise.resolve("refused");
+}
+
+async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was: ThreadState, userTurn: Turn, reply: AssistantTurn, ctl: AbortController): Promise<SendResult> {
+  const key = scopeKey(scope);
+  const storageKey = THREAD_KEY(scope);
+  const mine = () => controllers.get(key) === ctl;
+  const result = (end: SendResult["end"]): SendResult => ({
+    end,
+    withdraw: () => update(scope, (x) => ({ ...x, turns: x.turns.filter((t) => t.id !== userTurn.id && t.id !== reply.id) })),
+  });
+  /** The thread this run writes to; its events are dropped once another thread shows. */
+  let thread = req.conversationId ?? null;
   try {
+    // The last send here met "busy": read the thread again first, so the other tab's turns show and nothing stays doubled.
+    if (stale && req.conversationId) {
+      const fresh = await getConversation(req.conversationId, key).catch(() => null);
+      if (!mine()) return result("ended");
+      if (fresh) update(scope, (x) => ({ ...x, stale: false, turns: [...turnsFromMessages(fresh.messages), userTurn, reply] }));
+    }
     for await (const e of streamAfterStop(key, req, ctl.signal)) {
-      if(controllers.get(key)!==ctl)return;
-      if (e.type === "start" || e.type === "done") update(scope, (x) => ({ ...x, conversationId: e.conversationId }));
+      if (!mine()) return result("ended");
+      if (e.type === "start" && !thread) {
+        // Remembered once, when a new thread gets its id (an opened thread was remembered when it opened).
+        thread = e.conversationId;
+        rememberThread(storageKey, thread);
+        update(scope, (x) => ({ ...x, conversationId: thread }));
+      }
+      if (getSession(scope).conversationId !== thread) continue;
       updateRunning(scope, reply.id, (t) => applyEvent(t, e));
     }
-    if(controllers.get(key)===ctl)updateRunning(scope, reply.id, (t) => finishTurn(t, ctl.signal.aborted ? "stopped" : "ended"));
+    if (mine()) updateRunning(scope, reply.id, (t) => finishTurn(t, ctl.signal.aborted ? "stopped" : "ended"));
+    return result("ended");
   } catch (err) {
     const msg = ctl.signal.aborted
       ? null
@@ -195,9 +503,25 @@ export async function sendChat(scope: AgentScope, message: string, context: Agen
           ? "The agent is not available yet."
           : err.message
         : "The agent could not be reached.";
-    if(controllers.get(key)===ctl)updateRunning(scope, reply.id, (t) => finishTurn(t, msg === null ? "stopped" : { error: msg }));
+    if (!mine()) return result("ended");
+    updateRunning(scope, reply.id, (t) => finishTurn(t, msg === null ? "stopped" : { error: msg }));
+    if (!ctl.signal.aborted && err instanceof AgentHttpError) {
+      // This canvas runs in another tab: the thread (and its id) stays, read again before the next send.
+      if (err.status === 409 && err.code === "busy") {
+        update(scope, (x) => ({ ...x, thread: was, stale: !!req.conversationId }));
+        return result("busy");
+      }
+      // The thread was deleted in another tab (the runner's `not_found`, not a missing route): forget it; this send's
+      // turns stay in the new chat until the dock takes them back.
+      if (err.status === 404 && err.code === "not_found" && req.conversationId) {
+        const forget = forgetThread(req.conversationId, storageKey, [userTurn.id, reply.id]);
+        update(scope, (x) => ({ ...x, ...forget(x) }));
+        return result("gone");
+      }
+    }
+    return result("ended");
   } finally {
-    if (controllers.get(key) === ctl) {
+    if (mine()) {
       controllers.delete(key);
       update(scope, (x) => ({ ...x, busy: false }));
     }
@@ -209,6 +533,7 @@ export function resetAgentAuthority() {
   for (const c of controllers.values()) c.abort();
   controllers.clear();
   stoppedAt.clear();
+  epoch++;
   sessions.set(new Map());
   blanks.clear();
   libraryDock.set(DOCK_CLOSED);

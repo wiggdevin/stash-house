@@ -31,7 +31,7 @@ import {
   type LayerSourceItem,
   type OpOrigin,
 } from "@stash/doc";
-import { FRAME_PRESETS, MAKER_RUN_CAPS, framePreset, type FrameNode, type StylePatch } from "@stash/schema";
+import { FRAME_PRESETS, MAKER_RUN_CAPS, STORYBOARD_FILL, framePreset, type FrameNode, type StylePatch } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { bandOf } from "../placement";
@@ -151,7 +151,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         : { x: 0, y: 0 };
       at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4 });
     }
-    const id = op(() => createFrame(doc, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? undefined, x: r(at.x), y: r(at.y) }, me(ctx)));
+    const id = op(() => createFrame(doc, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, me(ctx)));
     return flushed(ctx, { frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." });
   },
 
@@ -214,7 +214,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
   async set_style(ctx, input) {
     const doc = needCanvas(ctx);
     const problems = [...new Set(input.nodeIds)].flatMap((id) => {
-      const why = agentEditRefusal(doc, id, me(ctx), ctx.config.context.selectedNodeIds);
+      const why = agentEditRefusal(doc, id, me(ctx), ctx.config.context.selectedNodeIds, { grantFrameIds: ctx.config.mode === "google" ? [] : (ctx.config.grantFrameIds ?? []) }); // sync check, no await before setStyle (BLOCK 2)
       return why ? [why] : [];
     });
     if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. Style only nodes you made or the user selected.`);
@@ -276,7 +276,7 @@ export const descriptions: Record<Names, string> = {
   add_layer:
     "Draw a library item inside a frame: an image or gif draws its file, a video its video, other kinds their cover; part 'assets[n]' or 'cover' picks a part. role 'background' without a size covers the frame. Local media only. Returns nodeId and box.",
   add_shape: "Add a rectangle, ellipse or line to a frame (frame-local px) with fill, stroke, strokeWidth, radius and opacity.",
-  set_style: "Change style keys on frames or frame layers you made or the user selected. Each key must apply to the node type (frame: background; text: font keys and color; layer: fit, radius, opacity; shape: fill, stroke, strokeWidth, radius; swatch: hex).",
+  set_style: "Change style keys on frames or frame layers you made or the user selected, or layers of a selected frame with layersEditable in `inspiration.frames`. Each key must apply to the node type (frame: background; text: font keys and color; layer: fit, radius, opacity; shape: fill, stroke, strokeWidth, radius; swatch: hex).",
   apply_palette:
     "Recolour a frame from hex swatches or a palette item (palette, design kit or brand guideline): the first colour becomes the background, the most readable one the text, the rest shape fills. addSwatches puts the colours in a row of swatch nodes.",
   layout_frame:

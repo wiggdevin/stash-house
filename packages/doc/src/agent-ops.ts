@@ -5,7 +5,7 @@
  * each op below is exactly one transaction.
  */
 import type * as Y from "yjs";
-import type { CanvasItemNode, GenErrorCode, GenJobStatus } from "@stash/schema";
+import { isNativeNodeType, type CanvasItemNode, type GenErrorCode, type GenJobStatus } from "@stash/schema";
 import {
   docInternals,
   findFreeCentre,
@@ -25,6 +25,7 @@ import {
   type PlaceItemInput,
 } from "./ops.ts";
 import { BEHAVIOUR } from "./schema.ts";
+import { frameScopeGrant } from "./scope.ts";
 
 const { tx, patch, get } = docInternals;
 type Json = Record<string, any>;
@@ -135,13 +136,23 @@ export function removeOwnNodes(
 /**
  * Why `origin` may not edit node `id` (move, resize, explode, wrap in a section), or null when it may: the node must
  * exist, not be locked, and be either the agent's own or one the user selected for this message (audit 2026-12-08).
+ * `grantFrameIds` (W1-D) is for in-place edits only (move, resize, style): the frames the server granted when the
+ * message was sent (`grantFrameIds` in scope.ts). It also lets the agent edit a direct layer of one of them while the
+ * layer and the frame are unlocked and the frame is still grantable (`frameScopeGrant`). The raw selection keeps its
+ * strict meaning. Deletes, re-parenting, links and every other caller leave it off, the stricter default.
  */
-export function agentEditRefusal(doc: Y.Doc, id: string, origin: OpOrigin, selected: readonly string[]): string | null {
+export function agentEditRefusal(doc: Y.Doc, id: string, origin: OpOrigin, selected: readonly string[], opts: { grantFrameIds?: readonly string[] } = {}): string | null {
   const n = get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
   if (!n) return `node ${id} not found`;
   if (n.locked === true) return `node ${id} is locked`;
-  if (!createdByOrigin(n, origin) && !selected.includes(id)) return `node ${id} was not made by this agent and is not selected`;
-  return null;
+  if (createdByOrigin(n, origin) || selected.includes(id)) return null;
+  const grants = opts.grantFrameIds;
+  if (grants) {
+    if (frameScopeGrant(doc, id, grants)) return null;
+    const f = typeof n.parentId === "string" ? get<Json>(doc, "artboards", n.parentId) : undefined;
+    if (f?.type === "frame" && f.locked === true && grants.includes(f.id) && isNativeNodeType(n.type)) return `node ${id} is in locked frame ${f.id}`;
+  }
+  return `node ${id} was not made by this agent and is not selected`;
 }
 
 export interface PlaceholderInput {

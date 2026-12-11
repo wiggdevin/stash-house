@@ -29,11 +29,11 @@ function reclaimDeadLock(lock:string):boolean{
   return true;
 }
 
-/** All test listeners use one of the three isolated ports, never an ephemeral or live port. */
+/** All test listeners use one of the six isolated ports, never an ephemeral or live port (three starved 14 web suites: Gate 1 check, 2026-12-11). */
 export async function reserveTestPort(root=join(repoRoot(),".tmp")):Promise<{port:number;release:()=>void}>{
   const deadline=Date.now()+30_000;
   while(Date.now()<deadline){
-    for(const port of [5540,5541,5542]){
+    for(const port of [5540,5541,5542,5543,5544,5545]){
       const lock=join(root,"test-port-"+port);
       try{mkdirSync(lock);}
       catch(error){

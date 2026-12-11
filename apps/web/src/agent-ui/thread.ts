@@ -10,6 +10,7 @@ import {
   AGENT_PROVIDER_LABELS,
   PAID_RUN_OFF_MESSAGE,
   type AgentContext,
+  type AgentFocusScope,
   type AgentInspiration,
   type AgentProvider,
   type AgentToolName,
@@ -36,7 +37,7 @@ export type TurnPart =
       items?: readonly ToolResultItem[];
     }
   /** `request` is what was priced; the card's Run posts it (absent on events stored before the dock intent fix batch). */
-  | { kind: "estimate"; callId: string; estimate: GenEstimate; request?: GenEstimateRequest }
+  | { kind: "estimate"; callId: string; estimate: GenEstimate; request?: GenEstimateRequest; frameRequest?: GenEstimateRequest }
   | { kind: "generation"; job: GenJob }
   /** A generated panel (OpenUI Lang source for one library); the dock hands it to genui's <GeneratedBlock>. */
   | { kind: "panel"; libraryId: string; version: number; source: string };
@@ -205,8 +206,44 @@ export const newAssistantTurn = (id: string): AssistantTurn => ({
   error: null,
 });
 
-/** "Using 12 items on this canvas", "Using 3 selected", "Using board Typography (48)"; null when nothing is in focus. */
+/**
+ * The words for a canvas selection (W1-D), shared by the composer chip and the turn line:
+ *   one frame        "Frame: Spring ad · 3 layers" ("1 layer", "no layers"), plus " · +2 selected" for other nodes
+ *   several frames   "3 frames · 7 layers" (no layer sum past the listed frames)
+ *   through a layer  "Frame: Spring ad · 2 selected"; through a pinned panel "Frame: Spring ad · from a panel"
+ *   no frame         "Using 3 selected" (items), else "2 selected · canvas for reference" or "2 selected"
+ * `items` counts the selected items, `onCanvas` the canvas items used when the selection holds none. Stale ids never
+ * reach here (focusScope returns null and the canvas words apply).
+ */
+export function scopeText(scope: AgentFocusScope, o: { items: number; onCanvas: number }): string {
+  const layers = (n: number) => (n === 0 ? "no layers" : n === 1 ? "1 layer" : `${n} layers`);
+  const first = scope.frames[0];
+  const name = first?.name || "Untitled";
+  if (scope.via === "selected") {
+    const head =
+      scope.frameCount === 1
+        ? `Frame: ${name} · ${layers(first?.layers ?? 0)}`
+        : scope.frames.length === scope.frameCount
+          ? `${scope.frameCount} frames · ${layers(scope.frames.reduce((s, f) => s + f.layers, 0))}`
+          : `${scope.frameCount} frames`;
+    return scope.others ? `${head} · +${scope.others} selected` : head;
+  }
+  // `inside` (fix batch 1): the selected layers of the frame; `others` then counts the nodes outside it. Older records: others only.
+  if (scope.via === "child") {
+    if (scope.inside === undefined) return `Frame: ${name} · ${scope.others} selected`;
+    return scope.others ? `Frame: ${name} · ${scope.inside} selected · +${scope.others} outside` : `Frame: ${name} · ${scope.inside} selected`;
+  }
+  if (scope.via === "panel") return `Frame: ${name} · from a panel`;
+  if (o.items) return `Using ${o.items} selected`;
+  return o.onCanvas ? `${scope.others} selected · canvas for reference` : `${scope.others} selected`;
+}
+
+/**
+ * "Using 12 items on this canvas", "Using 3 selected", "Using board Typography (48)"; with a canvas selection, the
+ * scope words (scopeText). Null when nothing is in focus.
+ */
 export function inspirationText(i: AgentInspiration | null | undefined): string | null {
+  if (i?.scope) return scopeText(i.scope, { items: i.source === "selection" ? i.total : 0, onCanvas: i.source === "canvas" ? i.total : 0 });
   if (!i || i.source === "none" || !i.total) return null;
   switch (i.source) {
     case "selection":
@@ -291,7 +328,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
       return { ...turn, parts: parts.map((p, j) => (j === i ? line : p)) };
     }
     case "estimate":
-      return { ...turn, parts: [...closeText(parts), { kind: "estimate", callId: e.callId, estimate: e.estimate, ...(e.request ? { request: e.request } : {}) }] };
+      return { ...turn, parts: [...closeText(parts), { kind: "estimate", callId: e.callId, estimate: e.estimate, ...(e.request ? { request: e.request } : {}), ...(e.frameRequest ? { frameRequest: e.frameRequest } : {}) }] };
     case "generation": {
       const i = parts.findIndex((p) => p.kind === "generation" && p.job.id === e.job.id);
       if (i >= 0) return { ...turn, parts: parts.map((p, j) => (j === i ? { kind: "generation", job: e.job } : p)) };
