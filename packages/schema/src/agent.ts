@@ -3,6 +3,7 @@ import { ItemKindSchema } from "./kinds";
 import { MediaRefSchema } from "./primitives";
 import { MAKER_CANVAS_TOOLS, MAKER_TOOLS_PENDING, MAKER_TOOL_INPUTS } from "./maker/tools";
 import { MakeIdSchema } from "./maker/makes";
+import { TEXT_NODE_MAX } from "./maker/nodes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
 import { GenPanelSourceFields } from "./genui";
 import { WORLD_LIMIT } from "./canvas";
@@ -240,6 +241,10 @@ export const AGENT_TOOL_INPUTS = {
   get_board: z.strictObject({ boardId: id, cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional() }),
   /** Poll a generation job the run started. */
   get_generation: z.strictObject({ jobId: z.string().regex(/^g_[0-9a-f]{32}$/) }),
+  /** W2-5a: new words for one text layer, in place (id, box, style, name rules of setText). */
+  set_text: z.strictObject({ nodeId: z.string().min(1).max(100), text: z.string().min(1).max(TEXT_NODE_MAX) }),
+  /** W2-5a: a new picture for one image layer, in place: a library or user item, or an image part of one. */
+  replace_image: z.strictObject({ nodeId: z.string().min(1).max(100), itemId: id, part: z.string().max(100).nullable().optional() }),
   /** Maker layer (phase 4): frames, native nodes, makers, export, save-back. See schema/src/maker/. */
   ...MAKER_TOOL_INPUTS,
 } as const;
@@ -264,6 +269,8 @@ export const CANVAS_WRITE_TOOLS: readonly AgentToolName[] = [
   "explode_node",
   "create_section",
   "remove_nodes",
+  "set_text",
+  "replace_image",
   ...MAKER_CANVAS_TOOLS,
 ];
 export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas", "view_frame"];

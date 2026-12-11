@@ -7,6 +7,7 @@
 import type * as Y from "yjs";
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
+  CanvasItemNodeSchema,
   FRAME_CHILDREN_MAX,
   FRAME_NEW_FILL,
   FrameNodeSchema,
@@ -25,6 +26,7 @@ import {
   TextNodeSchema,
   WORLD_LIMIT,
   framePreset,
+  type CanvasItemNode,
   type FrameNode,
   type LayerNode,
   type MakeType,
@@ -40,7 +42,7 @@ import {
   type TextNode,
 } from "@stash/schema";
 import { uuidv7 } from "./ids.ts";
-import { FRAME_DUPLICATE_GAP, docInternals, frameChildIds, isSitePageView, nextOrderIndex, obstacles, type OpOrigin } from "./ops.ts";
+import { FRAME_DUPLICATE_GAP, cleanParts, docInternals, frameChildIds, isSitePageView, nextOrderIndex, obstacles, root, type OpOrigin } from "./ops.ts";
 
 const { tx, patch, get, put, values, touch } = docInternals;
 type Json = Record<string, any>;
@@ -399,6 +401,79 @@ export function setText(doc: Y.Doc, id: string, text: string, origin: OpOrigin):
     patch(doc, "artboards", id, { text: next.text, ...(autoName ? { name: next.text.slice(0, 40) || "Text" } : {}) });
     touch(doc);
   });
+}
+
+/** The still slot of a storyboard shot (frame-still.ts STILL_SLOT; repeated here because frame-still imports this file). */
+const STILL_SLOT_NAME = "sb.still";
+
+/**
+ * Why node `id` may not have its words ("text") or its picture ("layer") changed in place, or null when it may
+ * (W2-5a). Structural only: who may edit (own, selected, frame grant) is agentEditRefusal's job. Refused: a node that
+ * is not that kind, a running generation, a locked node or a node of a locked frame, a layer of a site page view or a
+ * built site (change_site edits those; a picture also refuses any site frame), a video layer, and a storyboard shot's
+ * `sb.still` slot (setShotStill sets it).
+ */
+export function layerEditProblem(doc: Y.Doc, id: string, want: "text" | "layer"): string | null {
+  const n = get<Json>(doc, "artboards", id);
+  if (!n) return `node ${id} not found`;
+  if (n.genJobId != null || n.genStatus === "initiated") return `node ${id} is still being generated; wait for it to finish`;
+  if (n.type !== want) {
+    if (want === "text" && n.type === "frame" && n.makeType === "storyboard") return `node ${id} is a storyboard shot frame; its caption is a shot field, not a text layer`;
+    return `node ${id} is a ${String(n.type)} node, not ${want === "text" ? "a text layer" : "an image layer"}`;
+  }
+  if (want === "layer" && n.mediaKind !== "image") return `layer ${id} draws a video; only image layers take a new picture`;
+  if (n.locked === true) return `node ${id} is locked`;
+  const frame = typeof n.parentId === "string" ? getFrame(doc, n.parentId) : null;
+  if (!frame) return `node ${id} has no frame`;
+  if (frame.locked) return `node ${id} is in locked frame ${frame.id}`;
+  const built = frame.makeType === "site" && typeof frame.makeId === "string";
+  if (isSitePageView(frame) || built || (want === "layer" && frame.makeType === "site")) {
+    return `node ${id} is in ${built ? "built site" : "site"} frame ${frame.id}; change a site with change_site`;
+  }
+  if (want === "layer" && frame.makeType === "storyboard" && frame.makeId !== null && String(n.name).startsWith(STILL_SLOT_NAME)) {
+    return `layer ${id} is the still of storyboard shot ${frame.id}; set a shot's still with the ShotStillPicker panel or a generated picture for that frame`;
+  }
+  return null;
+}
+
+/**
+ * Give image layer `id` another picture in place (W2-5a): a library or user item, or a part of one, by the rule of
+ * add_layer (`layerSourceFor`: local media only, image only) and never a raw `.svg` file (its `.svg.png` render is
+ * fine). The binding changes (itemId, itemKind, part, media, mediaKind); id, frame, box, stack order, fit, role, style,
+ * name and animation stay. A layer that came from a card still carries the card's draw cache and part list: `card`
+ * (built by the caller with the placement rule, which needs the item's colours and the media URL scope) replaces both,
+ * and a layer with a cache is refused without it. All binding keys (and the card draw) are written every time, even
+ * when unchanged, so two peers replacing the same layer converge on one whole binding. Checked first
+ * (layerEditProblem, layerBindingProblem, the layer and cache schemas), written in one transaction with `origin`.
+ */
+export function replaceLayerItem(
+  doc: Y.Doc,
+  id: string,
+  input: { item: LayerSourceItem; part?: string | null; card?: { cache: CanvasItemNode["cache"]; parts?: readonly string[] } },
+  origin: OpOrigin,
+): { nodeId: string; before: { itemId: string; part: string | null }; after: { itemId: string; part: string | null } } {
+  const problem = layerEditProblem(doc, id, "layer");
+  if (problem) throw new Error(problem);
+  const n = get<Json>(doc, "artboards", id)!;
+  const src = layerSourceFor(input.item, input.part ?? null);
+  if (typeof src === "string") throw new Error(src);
+  if (src.mediaKind !== "image") throw new Error(`${input.item.id}${src.part ? ` ${src.part}` : ""} draws a video; an image layer takes a picture`);
+  if ("path" in src.media && /\.svg$/i.test(src.media.path)) throw new Error(`${input.item.id}${src.part ? ` ${src.part}` : ""} is a raw SVG file; a layer draws its rendered .svg.png`);
+  const binding = { itemId: input.item.id, itemKind: input.item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind };
+  const bound = layerBindingProblem(binding, input.item);
+  if (bound) throw new Error(bound);
+  const carded = n.cache !== undefined;
+  if (carded && !input.card) throw new Error(`layer ${id} came from a card and keeps its card draw; give the new item's card draw too`);
+  const cache = carded ? CanvasItemNodeSchema.shape.cache.parse(input.card!.cache) : null;
+  LayerNodeSchema.parse({ ...n, ...binding });
+  tx(doc, origin, () => {
+    const m = root(doc, "artboards").get(id) as Y.Map<unknown>;
+    for (const [k, v] of Object.entries(binding)) m.set(k, v);
+    if (cache) m.set("cache", { ...cache, ...(cache.colors ? { colors: [...cache.colors] } : {}) });
+    if (carded && m.has("parts")) m.set("parts", cleanParts(input.card!.parts));
+    touch(doc);
+  });
+  return { nodeId: id, before: { itemId: String(n.itemId), part: (n.part as string | null) ?? null }, after: { itemId: binding.itemId, part: binding.part } };
 }
 
 /** Move a frame layer within its frame's stack. A locked layer stays. */

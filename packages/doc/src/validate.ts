@@ -68,7 +68,8 @@ export interface UpdateCheckOptions {
   mediaPathPrefix?: string;
 }
 
-const bindingKey = (v: Record<string, unknown>) => JSON.stringify([v.itemId, v.itemKind, v.part ?? null, v.media, v.mediaKind]);
+/** A layer's item binding as one string: two equal keys bind the same item, part and media. */
+export const bindingKey = (v: Record<string, unknown>) => JSON.stringify([v.itemId, v.itemKind, v.part ?? null, v.media, v.mediaKind]);
 
 /**
  * Apply `update` to a scratch copy of `doc` and check every artboard and section entry it adds or changes.

@@ -8,7 +8,7 @@ import { createCanvasDoc,listItemNodes } from "@stash/doc";
 import type { ToolContext } from "../src/tools";
 const config:AgentMcpConfig={api:"http://127.0.0.1:5540/api",sync:"ws://127.0.0.1:5541",agentName:"fixture",scope:{type:"canvas",canvasId:"fixture"},context:{surface:"canvas",itemIds:[],selectedNodeIds:[]},runId:"fixture",mode:"google",tools:new Set(AGENT_ACTIVE_TOOL_NAMES),allowGeneration:false,maxGenerations:0,maxRemovals:1};
 it("Google MCP intersects its advertised tools and fails closed without a run list",()=>{
-  const denied=[...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references"),"estimate_generation","generate_image","remix_image","get_generation"];
+  const denied=[...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references"),"estimate_generation","generate_image","remix_image","get_generation","set_text","replace_image"];
   const names=registeredTools(config);
   expect(names.some(n=>denied.includes(n))).toBe(false);
   expect(names.includes("place_item")).toBe(true);

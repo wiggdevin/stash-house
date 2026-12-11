@@ -9,7 +9,7 @@ const JOB_TTL = 15 * 60_000;
 export const CONNECT_TOOLS = [
   "search_library", "get_item", "list_boards", "get_board", "get_canvas", "get_selection",
   "place_item", "move_nodes", "resize_node", "explode_node", "create_section",
-  "create_frame", "add_text", "add_shape", "add_layer", "set_style", "apply_palette", "layout_frame",
+  "create_frame", "add_text", "add_shape", "add_layer", "set_style", "set_text", "replace_image", "apply_palette", "layout_frame",
 ] as const satisfies readonly AgentToolName[];
 export const CREATE = z.strictObject({ action: z.literal("create"), name: z.string().trim().min(1).max(60), kind: z.enum(["mcp","companion"]), scope: AgentScopeSchema });
 export const MANAGE = z.discriminatedUnion("action", [

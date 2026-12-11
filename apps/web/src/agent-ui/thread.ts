@@ -95,6 +95,8 @@ const LABELS: Record<UiToolName, string> = {
   add_layer: "Add layer",
   add_shape: "Add shape",
   set_style: "Set style",
+  set_text: "Set text",
+  replace_image: "Replace image",
   apply_palette: "Apply palette",
   layout_frame: "Lay out frame",
   get_facets: "Read facets",

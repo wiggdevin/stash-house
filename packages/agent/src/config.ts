@@ -110,5 +110,6 @@ function frameGrants(raw: string | undefined): string[] {
   }
 }
 
-const excludedGoogleTools=new Set(["estimate_generation","generate_image","remix_image","get_generation","view_frame",...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references")]);
+// set_text and replace_image (W2-5a) follow set_style, a maker tool: never in Google mode.
+const excludedGoogleTools=new Set(["estimate_generation","generate_image","remix_image","get_generation","view_frame","set_text","replace_image",...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references")]);
 export function googleToolAllowed(name:string):boolean {return !excludedGoogleTools.has(name);}

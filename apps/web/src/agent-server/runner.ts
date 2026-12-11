@@ -163,7 +163,7 @@ export function generationOptionsRule(): string {
 }
 
 /** Fixed rules, sent apart from the data (system prompt, developer instructions or GEMINI.md). */
-const GOOGLE_DENIED = new Set<string>(["estimate_generation","generate_image","remix_image","get_generation","view_frame",...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references")]);
+const GOOGLE_DENIED = new Set<string>(["estimate_generation","generate_image","remix_image","get_generation","view_frame","set_text","replace_image",...Object.keys(MAKER_TOOL_INPUTS).filter(n=>n!=="search_web_references")]);
 function chatPanelKind(req:ChatRequest){
   const kind=panelKind(req);
   return process.env.STASH_AUTH_MODE==="google"&&kind==="CampaignBrief"?null:kind;

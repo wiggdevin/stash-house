@@ -533,10 +533,9 @@ export const TOOL_HANDLERS: ToolHandlers = {
     const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
     if (input.part && !(item.canvas?.parts ?? []).includes(input.part)) throw new ToolError(`item ${input.itemId} has no part ${input.part}`);
     if (input.parentId && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
-    // Same draw-before-load cache as the canvas UI (apps/web canvas/summary.ts cacheFromSummary). This goes to the doc,
-    // not to the model: tool results still carry only /media URLs.
-    const cover = item.cover?.media ? mediaUrl(item.cover.media,ctx.workspaceId?{workspaceId:ctx.workspaceId}:undefined,ctx.config.mode) : null;
-    const cache = { title: item.title, cover, width: item.cover?.width ?? 400, height: item.cover?.height ?? 500, ...(item.colors?.length ? { colors: item.colors.slice(0, 5) } : {}) };
+    // Same draw-before-load cache as the canvas UI (makerCanvas.cardDrawOf). This goes to the doc, not to the model:
+    // tool results still carry only /media URLs.
+    const cache = makerCanvas.cardDrawOf(ctx, item);
     // No position from the agent: the free spot inside what the person can see, clear of the open dock (slice 2G).
     const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, placedSize({ cache })) : { x: input.x, y: input.y };

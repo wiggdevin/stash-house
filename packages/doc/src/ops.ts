@@ -165,7 +165,8 @@ export interface PlaceItemInput {
 }
 
 const PART_RE = /^[A-Za-z][A-Za-z0-9-]*(\[\d+\])?$/;
-const cleanParts = (parts: unknown): string[] =>
+/** Part names a card keeps for explode: unique `name` or `name[n]` strings. */
+export const cleanParts = (parts: unknown): string[] =>
   Array.isArray(parts) ? [...new Set(parts.filter((p): p is string => typeof p === "string" && PART_RE.test(p)))] : [];
 
 /** Place a library item on the canvas as an `item` node. Returns the node id. */
