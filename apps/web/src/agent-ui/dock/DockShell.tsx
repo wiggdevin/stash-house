@@ -94,6 +94,8 @@ export interface DockShellProps {
   onPinnedChange?: (pinned: boolean) => void;
   /** Bump to unpin and close (the canvas Inspect toggle takes the right slot back; review BLOCK 3). */
   closeRequest?: number;
+  /** Bump to open the dock with the image form, focus on its prompt (W2-3 recipe actions). */
+  makeRequest?: number;
   /** Listen for the canvas `A` key seam (library/hotkeys onOpenAgentDock). */
   hotkey?: boolean;
   /** The done capsule's View with placed node ids (canvas): focus and highlight them on the canvas. */
@@ -194,6 +196,7 @@ export function DockShell(props: DockShellProps) {
     onOpenChange,
     onPinnedChange,
     closeRequest = 0,
+    makeRequest = 0,
     hotkey = false,
     onViewPlaced,
   } = props;
@@ -407,6 +410,22 @@ export function DockShell(props: DockShellProps) {
   useLayoutEffect(() => {
     onPinnedChange?.(pinned);
   }, [pinned, onPinnedChange]);
+  // W2-3: the dock opens (not into a thread) and the image form with it, in one commit: the closed-dock effect below
+  // would otherwise close the form, and its onClose would drop the recipe that asked for it.
+  const lastMake = useRef(makeRequest);
+  useEffect(() => {
+    if (makeRequest === lastMake.current) return;
+    lastMake.current = makeRequest;
+    if (!makeRequest || !make) return;
+    setImageOpen(true);
+    if (!isOpen(stateRef.current)) dispatch({ type: "open" });
+    // Focus after the form mounts; Remix selects the pre-filled text for editing.
+    requestAnimationFrame(() => {
+      const f = asideRef.current?.querySelector<HTMLTextAreaElement>('[data-testid="prompt-input"]');
+      f?.focus({ preventScroll: true });
+      if (f && make.selectPrompt) f.select();
+    });
+  }, [makeRequest, make, dispatch, stateRef]);
   const lastClose = useRef(closeRequest);
   useEffect(() => {
     if (closeRequest === lastClose.current) return;

@@ -151,6 +151,15 @@ export function EstimateConfirm({
           {estimate.provider} · {choiceLine(estimate, options)}
         </p>
       )}
+      {estimate.frame ? (
+        // A frame target (W2-3 W3): where the picture lands, its aspect and size, and whether it is cropped, as the chat's card says.
+        <p data-testid="estimate-frame" className="mt-0.5 text-xs text-muted-foreground">
+          Lands in {estimate.frame.name ?? "the frame"} ({estimate.frame.width} × {estimate.frame.height})
+          {estimate.aspect && estimate.width && estimate.height ? ` · the picture is ${estimate.aspect}, ${estimate.provider === "mock" ? "" : "about "}${estimate.width} × ${estimate.height} px` : ""}
+          {estimate.frame.crop ? `, cropped: the picture is ${estimate.aspect} and the frame is not` : ""}
+          {estimate.frame.smaller ? ", smaller than the frame" : ""}.
+        </p>
+      ) : null}
 
       {options && onChoice ? (
         <GenOptionsControls

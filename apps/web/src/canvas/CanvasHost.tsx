@@ -46,6 +46,7 @@ import {
 } from "react";
 import type * as Y from "yjs";
 import { CanvasAgentLayer } from "@/agent-ui/CanvasAgentLayer";
+import { RecipeMenu } from "@/agent-ui/RecipeMenu";
 import { PIN_WIDTH } from "@/agent-ui/dock/DockShell";
 import { ResultCardActionsContext, type ResultCardActions } from "@/agent-ui/thread/actions";
 import { EO, REDUCED } from "@/agent-ui/dock/motion";
@@ -2166,6 +2167,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         >
           <Film className="size-4" aria-hidden />
         </Tool>
+        {/* W2-3 slot (Agent-B): recipe actions for one selected image open the make bar pre-filled. */}
+        <RecipeMenu canvasId={canvasId} doc={doc} selectedIds={sel} nodes={byId} narrow={narrow} bottom={newFrameMenuBottom} />
         {/* Lock and stack order for the selection (N2a), with the inspector's icons. */}
         <Tool
           name="lock"

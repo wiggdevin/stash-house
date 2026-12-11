@@ -10,9 +10,9 @@
  * Generate. With a selection, Remix uses that choice too when the model can remix; when it cannot, a line says which
  * model Remix uses (its own cost confirm prices it). While a start is held (unknown outcome) Generate and Remix are off.
  */
-import type { GenEstimateRequest } from "@stash/schema";
-import { ChevronDown, Loader2, Shuffle } from "lucide-react";
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import type { GenEstimateRequest, GenMode } from "@stash/schema";
+import { ChevronDown, Loader2, Shuffle, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "@/lib/cn";
 import { Stops } from "../GenOptionsControls";
 import { choiceFields, findModel, resolveChoice, storeChoice, useGenOptions, useStoredChoice, type GenChoice } from "../genOptions";
@@ -43,6 +43,35 @@ export interface MakeConfig {
   held?: boolean;
   /** The live price's scope (the canvas id): one preview coordinator per scope, across closing and opening the bar. */
   scope?: string;
+  /**
+   * W2-3: a recipe action filled the bar. While set, the main button runs the recipe's mode and sources at the count
+   * select (the selection's Remix steps aside), and the live price prices that request.
+   */
+  recipe?: MakeRecipe | null;
+  /** Select the prompt text when the bar opens for it (Remix: the record's prompt, ready to edit). */
+  selectPrompt?: boolean;
+}
+
+export interface MakeRecipe {
+  /** Changes on every new action: the count select takes `count` again. */
+  key: number;
+  /**
+   * The recipe's request fields (recipe.ts `recipeFields`): mode, sources, a frame picture's frame target, the size
+   * for the record's aspect at the level, and the choice. The live price asks exactly these; the start does too.
+   */
+  fields: Pick<GenEstimateRequest, "mode" | "sources" | "canvas" | "width" | "height" | "model" | "resolution" | "quality">;
+  /** The recipe's own model and settings (shown in the picker; not the remembered choice until the person changes it). */
+  choice: GenChoice | null;
+  /** The record's aspect: a price in another aspect is said in the note line. */
+  aspect: string | null;
+  count: number;
+  /** The most the count select offers (a frame picture: 1). */
+  maxCount?: number;
+  /** "Re-run of Sunset · remix of 1 source". */
+  line: string;
+  /** What the record asked that could not be honoured, in words (one line), or null. */
+  note: string | null;
+  onClear: () => void;
 }
 
 const action =
@@ -55,23 +84,38 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
   const id = useId();
   const empty = !make.value.trim();
   const options = useGenOptions();
-  // One choice on screen: the generate one. Generate prices and runs it; Remix runs it when the model can remix.
-  const choice = useStoredChoice(options, "generate");
+  const recipe = make.recipe ?? null;
+  // One choice on screen: the generate one (a recipe's own mode while one is open). Generate prices and runs it; Remix
+  // runs it when the model can remix.
+  const mode: GenMode = recipe?.fields.mode ?? "generate";
+  const stored = useStoredChoice(options, mode);
+  const choice = recipe?.choice && options ? resolveChoice(options, mode, recipe.choice) : stored;
   const remixChoice = useStoredChoice(options, "remix");
-  const [count, setCount] = useState(1);
+  const [count, setCount] = useState(recipe?.count ?? 1);
+  const recipeKey = recipe?.key ?? null;
+  const maxCount = Math.min(MAKE_COUNT_MAX, recipe?.maxCount ?? MAKE_COUNT_MAX);
+  const recipeCount = Math.min(recipe?.count ?? 1, maxCount);
+  // A recipe sets the count; when it ends (run, X, close) the count goes back to 1, so the next own prompt runs once.
+  const hadRecipe = useRef(recipeKey !== null);
+  useEffect(() => {
+    if (recipeKey !== null) setCount(recipeCount);
+    else if (hadRecipe.current) setCount(1);
+    hadRecipe.current = recipeKey !== null;
+  }, [recipeKey, recipeCount]);
+  const canRemix = make.canRemix && !recipe;
   const [panelOpen, setPanelOpen] = useState(false);
   const chipRef = useRef<HTMLButtonElement>(null);
 
   const priceReq: GenEstimateRequest | null =
-    options && choice && !empty ? { mode: "generate", prompt: make.value.trim(), sources: [], ...choiceFields(choice) } : null;
+    options && choice && !empty ? (recipe ? { prompt: make.value.trim(), ...recipe.fields } : { mode, prompt: make.value.trim(), sources: [], ...choiceFields(choice) }) : null;
   const price = useLivePrice(priceReq, !!make.busyMode || !!make.paused, make.scope);
 
   const model = options && choice ? findModel(options, choice.model) : undefined;
   // Only settings with a choice to make open in the panel (a one-value setting is shown in the chip and the limits).
   const settings = model ? settingsOf(model).filter((s) => s.values.length > 1) : [];
   const kinds = options ? kindsOf(options) : [];
-  const models = options ? options.models.filter((m) => m.modes.includes("generate") && WIRED_KINDS.includes(m.kind)) : [];
-  const remixModel = make.canRemix && options && remixChoice && remixChoice.model !== choice?.model ? findModel(options, remixChoice.model) : undefined;
+  const models = options ? options.models.filter((m) => m.modes.includes(mode) && WIRED_KINDS.includes(m.kind)) : [];
+  const remixModel = canRemix && options && remixChoice && remixChoice.model !== choice?.model ? findModel(options, remixChoice.model) : undefined;
   const off = !!make.busyMode || !!make.held;
 
   const pick = (c: GenChoice) => {
@@ -80,8 +124,8 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
   };
   const submit = () => {
     if (off || empty) return;
-    if (make.canRemix) make.onRemix();
-    else make.onGenerate(count);
+    if (canRemix) make.onRemix();
+    else make.onGenerate(Math.min(count, maxCount));
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -93,6 +137,9 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
   const priceWords =
     price.status === "known" ? credits(price.estimate.credits * count) : price.status === "loading" ? "…" : price.status === "error" ? "price unknown" : empty ? null : "price unknown";
   const aspect = price.status === "known" ? price.estimate.aspect : null;
+  // The catalog lists no aspects: the price says which one the model will make, and a change from the record is said.
+  const aspectNote = recipe?.aspect && aspect && aspect !== recipe.aspect ? `The record asked ${recipe.aspect}: this model makes ${aspect}.` : null;
+  const recipeNote = [recipe?.note, aspectNote].filter(Boolean).join(" ") || null;
   const note = make.message ?? (price.status === "error" ? { text: price.message, error: true } : null);
 
   return (
@@ -141,17 +188,39 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
         <textarea
           id={`${id}-image`}
           data-testid="prompt-input"
-          aria-label={make.canRemix ? "Describe the image, or how to remix the selection" : "Describe an image to generate"}
+          aria-label={recipe ? (recipe.fields.mode === "remix" ? "Describe how to remix the source" : "Describe an image to generate") : canRemix ? "Describe the image, or how to remix the selection" : "Describe an image to generate"}
           rows={Math.min(3, rowsOf(make.value))}
           value={make.value}
           maxLength={model?.limits?.promptMax ?? 4000}
           autoFocus={autoFocus}
-          placeholder={make.canRemix ? "Image prompt: a remix of the selection…" : "Image prompt…"}
+          placeholder={recipe?.fields.mode === "remix" ? "Image prompt: a remix of the source…" : canRemix ? "Image prompt: a remix of the selection…" : "Image prompt…"}
           onChange={(e) => make.setValue(e.target.value)}
           onKeyDown={onKeyDown}
           className="max-h-20 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-xs leading-5 text-white outline-none placeholder:text-gray-400 max-sm:min-h-11 max-sm:py-3"
         />
       </div>
+      {recipe ? (
+        <div data-testid="make-recipe" className="flex min-w-0 items-center gap-1 pr-1">
+          <p title={recipe.line} className="min-w-0 flex-1 truncate text-[11px] text-gray-400">
+            {recipe.line}
+          </p>
+          <button
+            type="button"
+            data-testid="make-recipe-clear"
+            aria-label="Clear the recipe"
+            title="Clear the recipe"
+            onClick={recipe.onClear}
+            className={cn("grid size-7 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-white max-sm:size-11", ring)}
+          >
+            <X className="size-3.5" aria-hidden />
+          </button>
+        </div>
+      ) : null}
+      {recipeNote ? (
+        <p data-testid="make-recipe-note" role="status" className="pr-2 text-[11px] text-amber-200">
+          {recipeNote}
+        </p>
+      ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {options && choice ? (
           <>
@@ -163,12 +232,12 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
                 aria-describedby={`${id}-limits`}
                 value={model?.id ?? choice.model}
                 disabled={!!make.busyMode}
-                onChange={(e) => pick(resolveChoice(options, "generate", { model: e.target.value }))}
+                onChange={(e) => pick(resolveChoice(options, mode, { model: e.target.value }))}
                 className={cn(selectCls, "max-w-44")}
               >
                 {models.map((m) => (
                   <option key={m.id} value={m.id} title={limitsText(m)}>
-                    {m.id === options.defaults.generate ? `${m.label} (default)` : m.label}
+                    {m.id === options.defaults[mode] ? `${m.label} (default)` : m.label}
                   </option>
                 ))}
               </select>
@@ -199,8 +268,9 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
               <select
                 data-testid="make-count"
                 aria-label="How many images"
-                value={count}
-                disabled={!!make.busyMode}
+                value={Math.min(count, maxCount)}
+                disabled={!!make.busyMode || maxCount === 1}
+                title={maxCount === 1 ? "A frame takes one picture" : undefined}
                 onChange={(e) => {
                   const n = Number(e.target.value);
                   setCount(n);
@@ -208,7 +278,7 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
                 }}
                 className={selectCls}
               >
-                {Array.from({ length: MAKE_COUNT_MAX }, (_, i) => i + 1).map((n) => (
+                {Array.from({ length: maxCount }, (_, i) => i + 1).map((n) => (
                   <option key={n} value={n}>
                     {n === 1 ? "1 image" : `${n} images`}
                   </option>
@@ -219,7 +289,7 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
           </>
         ) : null}
         <span className="flex-1" />
-        {make.canRemix ? (
+        {canRemix ? (
           <button
             type="button"
             data-testid="remix-button"
@@ -238,14 +308,14 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
           type="button"
           data-testid="prompt-generate"
           data-price={price.status}
-          aria-label={`Generate ${count === 1 ? "image" : `${count} images`}${priceWords ? `, ${priceWords === "…" ? "checking the price" : priceWords}` : ""}`}
+          aria-label={`${recipe?.fields.mode === "remix" ? "Remix" : "Generate"} ${count === 1 ? "image" : `${count} images`}${priceWords ? `, ${priceWords === "…" ? "checking the price" : priceWords}` : ""}`}
           title="Generate new images from this prompt"
           disabled={off || empty}
-          onClick={() => make.onGenerate(count)}
-          className={cn(action, "tabular-nums", make.canRemix ? "bg-gray-700 text-white hover:bg-gray-600" : "bg-white text-black hover:bg-gray-200")}
+          onClick={() => make.onGenerate(Math.min(count, maxCount))}
+          className={cn(action, "tabular-nums", canRemix ? "bg-gray-700 text-white hover:bg-gray-600" : "bg-white text-black hover:bg-gray-200")}
         >
-          {make.busyMode === "generate" ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : null}
-          Generate
+          {make.busyMode && (recipe || make.busyMode === "generate") ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : null}
+          {recipe?.fields.mode === "remix" ? "Remix" : "Generate"}
           {priceWords ? <span data-testid="make-price">· {priceWords}</span> : null}
         </button>
       </div>
