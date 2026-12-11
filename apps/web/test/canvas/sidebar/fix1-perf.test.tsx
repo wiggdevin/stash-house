@@ -35,12 +35,14 @@ vi.mock("lucide-react", async (orig) => {
 
 const N = 3000;
 
-function renderBig() {
+/** `n` cards. The two W2-4b tests count builds and updates, which do not depend on the size, so they use fewer
+ * cards: five 3,000-card renders in one file blocked the CI worker past its 60 s report timeout. */
+function renderBig(n = N) {
   localStorage.setItem("stash.canvas.sidebar", JSON.stringify({ open: true, tab: "layers", pinned: true }));
   const doc = createCanvasDoc();
   const ids: string[] = [];
   doc.transact(() => {
-    for (let i = 0; i < N; i++)
+    for (let i = 0; i < n; i++)
       ids.push(ops.placeItem(doc, { itemId: `i${i}`, itemKind: "image", x: (i % 60) * 300, y: Math.floor(i / 60) * 400, cache: { title: `Card ${i}`, width: 200, height: 250 } }, LOCAL));
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -96,7 +98,7 @@ describe("W4: Layers on a 3,000-card canvas", { timeout: 30_000 }, () => {
   });
 
   it("W2-4b: a rename (from a peer, or committed in the panel) builds the tree once and re-renders only that row", () => {
-    const { doc, ids } = renderBig();
+    const { doc, ids } = renderBig(600);
     let built = count.builds;
     let rows = count.rows;
     act(() => rename(doc, ids[9]!, "Peer name", LOCAL));
@@ -141,8 +143,8 @@ describe("W4: Layers on a 3,000-card canvas", { timeout: 30_000 }, () => {
     expect(mine()).toBe(base);
   });
 
-  it("W2-4b fix W8: moving the back-most card to the front (2,999 places) publishes one doc update and is one undo step", () => {
-    const { doc, ids } = renderBig();
+  it("W2-4b fix W8: moving the back-most card to the front (599 places) publishes one doc update and is one undo step", () => {
+    const { doc, ids } = renderBig(600);
     const back = ids[0]!;
     const row = screen.getByTestId(`canvas-layer-row-${back}`);
     let updates = 0;
