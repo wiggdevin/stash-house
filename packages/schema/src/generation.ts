@@ -306,11 +306,52 @@ export const GenOptionParamSchema = z.object({
 });
 export type GenOptionParam = z.infer<typeof GenOptionParamSchema>;
 
+/** What a model makes. Only image models exist today; the type allows video for a later slice (W2-1a). */
+export const GEN_MEDIA_KINDS = ["image", "video"] as const;
+export const GenMediaKindSchema = z.enum(GEN_MEDIA_KINDS);
+export type GenMediaKind = z.infer<typeof GenMediaKindSchema>;
+
+/**
+ * Catalog declarations (W2-1a). Server-side today: `publicOptions` does not send them yet; a make bar reads them later.
+ * An input slot a model takes: `max` items (the prompt is one), needed in the modes listed in `requiredIn`. The start
+ * and end frame slots are declared types only: no model has them yet.
+ */
+export const GEN_INPUT_SLOTS = ["prompt", "sources", "startFrame", "endFrame"] as const;
+export const GenInputSlotSchema = z.object({
+  id: z.enum(GEN_INPUT_SLOTS),
+  label: z.string(),
+  max: z.number().int().nonnegative(),
+  requiredIn: z.array(GenModeSchema),
+});
+export type GenInputSlot = z.infer<typeof GenInputSlotSchema>;
+
+/** One setting a model takes (its id is the request field and the provider flag): allowed values in order and the default. */
+export const GenSettingSchema = z.object({
+  id: z.string().min(1).max(40),
+  label: z.string(),
+  values: z.array(z.string().min(1).max(GEN_OPTION_MAX)).min(1),
+  default: z.string().min(1).max(GEN_OPTION_MAX),
+  /** This setting is the model's level (shown on the level slider): the resolution, or the quality of a model with no resolution. */
+  level: z.boolean().optional(),
+});
+export type GenSetting = z.infer<typeof GenSettingSchema>;
+
+/** The limits a request to a model is held to; each one is a check that exists today (see the catalog in options.ts). */
+export const GenLimitsSchema = z.object({
+  promptMax: z.number().int().positive(),
+  sourcesMax: z.number().int().nonnegative(),
+  sideMin: z.number().int().positive(),
+  sideMax: z.number().int().positive(),
+  /** The largest source file in bytes; only on a model whose provider code has such a cap. */
+  sourceBytesMax: z.number().int().positive().optional(),
+});
+export type GenLimits = z.infer<typeof GenLimitsSchema>;
+
 /** One model the configured provider offers. No prices: those come from the estimate. */
 export const GenModelOptionSchema = z.object({
   id: z.string().min(1).max(100),
   label: z.string(),
-  kind: z.literal("image"),
+  kind: GenMediaKindSchema,
   modes: z.array(GenModeSchema).min(1),
   /** Other ids the server accepts for this model (e.g. nano_banana_pro for nano_banana_2). */
   aliases: z.array(z.string()).optional(),

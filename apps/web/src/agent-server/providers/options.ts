@@ -1,18 +1,67 @@
 /**
- * Generation options (brief 2026-12-08 G1, amendment G-A1): one static table per provider is the one allow list of
- * models, levels, qualities, aspects and source counts. `normalizeChoice` turns a request into a full, concrete
- * choice once; the estimate, the job and the provider call all use that choice. Anything the table does not offer is
- * refused here, before any provider call. No discovery at request time and no prices (prices come from the estimate).
+ * Generation options (brief 2026-12-08 G1, amendment G-A1; catalog W2-1a): one static table per provider is the one
+ * catalog of models. Each entry declares its media kind, modes, input slots, settings (level, quality), aspects,
+ * limits and pinned provider flags. `normalizeChoice` is the one request check: it turns a request into a full,
+ * concrete choice once; the estimate, the job and the provider call all use that choice. Anything the catalog does
+ * not offer is refused here, before any provider call. `modelArgs` builds a model's provider arguments from the entry
+ * and the choice. No discovery at request time and no prices (prices come from the estimate).
  */
-import type { GenMode, GenModelOption, GenOptionParam, GenOptions, GenProvider } from "@stash/schema";
+import {
+  GEN_PROMPT_MAX,
+  GEN_SIDE_MAX,
+  GEN_SIDE_MIN,
+  type GenInputSlot,
+  type GenLimits,
+  type GenMode,
+  type GenModelOption,
+  type GenOptionParam,
+  type GenOptions,
+  type GenProvider,
+  type GenSetting,
+} from "@stash/schema";
 import { nearestAspect } from "./types";
 
-/** A model in a provider table: what the client sees plus the server-only aspects and pinned flags. */
-export interface ModelEntry extends GenModelOption {
+/** A model row as written in a provider table: what the client sees plus the server-only aspects and pinned flags. */
+export interface ModelRow extends GenModelOption {
   /** Aspect ratios this model offers; the request's width:height maps to the nearest one. Never "auto". */
   aspects: readonly string[];
-  /** CLI flags pinned on every call (cost and create alike): batch size 1, PNG output, a default thinking level. */
+  /** Provider flags pinned on every call (cost and create alike): batch size 1, PNG output, a default thinking level. */
   fixed: Readonly<Record<string, string>>;
+  /** The largest source file in bytes, where the provider code has such a cap (Kie edit). */
+  sourceMaxBytes?: number;
+}
+
+/** A setting of a catalog entry; its id is the choice field and the provider flag. */
+export interface CatalogSetting extends GenSetting {
+  id: "resolution" | "quality";
+}
+
+/** A model in the catalog: its row plus what it declares for the request check, the price call and a make bar. */
+export interface ModelEntry extends ModelRow {
+  /** The level and quality it offers, in flag order. The row's `resolution` and `quality` are the same values. */
+  settings: readonly CatalogSetting[];
+  /** The inputs it takes. */
+  slots: readonly GenInputSlot[];
+  /** The limits a request is held to. */
+  limits: GenLimits;
+}
+
+/**
+ * The declarations of a row. Every limit is one the code enforces today, none is new:
+ * - promptMax: `GEN_PROMPT_MAX` (packages/schema/src/generation.ts:48), checked by the request schemas' `prompt` (:79).
+ * - sourcesMax: the row's `maxSources`, checked in `normalizeChoice` below (too many sources); the schema's
+ *   `GEN_MAX_SOURCES` (:49, :81) caps every model at 4.
+ * - sideMin, sideMax: `GEN_SIDE_MIN`, `GEN_SIDE_MAX` (:50-51), checked on the request's width and height (:75, :91-92).
+ * - sourceBytesMax: the row's `sourceMaxBytes` (Kie edit only), checked in kie.ts `upload`.
+ * - sources needed in remix: the schema's `sourcesFitMode` (:99-100).
+ */
+function catalogEntry(row: ModelRow): ModelEntry {
+  const settings: CatalogSetting[] = [];
+  if (row.resolution) settings.push({ id: "resolution", label: "Level", values: row.resolution.values, default: row.resolution.default, level: true });
+  if (row.quality) settings.push({ id: "quality", label: row.quality.level ? "Level" : "Quality", values: row.quality.values, default: row.quality.default, ...(row.quality.level ? { level: true } : {}) });
+  const slots: GenInputSlot[] = [{ id: "prompt", label: "Prompt", max: 1, requiredIn: [...row.modes] }];
+  if (row.maxSources > 0) slots.push({ id: "sources", label: "Source images", max: row.maxSources, requiredIn: row.modes.filter((m) => m === "remix") });
+  return { ...row, settings, slots, limits: { promptMax: GEN_PROMPT_MAX, sourcesMax: row.maxSources, sideMin: GEN_SIDE_MIN, sideMax: GEN_SIDE_MAX, ...(row.sourceMaxBytes ? { sourceBytesMax: row.sourceMaxBytes } : {}) } };
 }
 
 export interface ProviderTable {
@@ -83,6 +132,9 @@ export function frameFit(table: ProviderTable, choice: GenChoice, frame: { width
 
 const param = (values: string[], dflt: string, level?: true): GenOptionParam => ({ values, default: dflt, ...(level ? { level } : {}) });
 
+/** A provider's catalog from its rows (kie.ts uses it too). */
+export const catalog = (rows: readonly ModelRow[]): readonly ModelEntry[] => rows.map(catalogEntry);
+
 /** The model entry for an id or one of its aliases, or null. */
 export function findModel(table: ProviderTable, id: string): ModelEntry | null {
   return table.models.find((m) => m.id === id || m.aliases?.includes(id)) ?? null;
@@ -125,15 +177,44 @@ export function normalizeChoice(table: ProviderTable, mode: GenMode, req: Choice
   return choice;
 }
 
-/** The client's view of a table (GET /api/generate/options): no aspects, no pinned flags, no prices. */
+/**
+ * The client's view of a table (GET /api/generate/options): no aspects, no pinned flags, no prices. An explicit pick,
+ * so a catalog field reaches the client only when it is added here (W2-1a: the output is unchanged).
+ */
 export function publicOptions(table: ProviderTable, paidRun: boolean): GenOptions {
   return {
     provider: table.provider,
     paidRun,
     livePrice: table.livePrice,
     defaults: { ...table.defaults },
-    models: table.models.map(({ aspects: _a, fixed: _f, ...m }) => m),
+    models: table.models.map((m) => ({
+      id: m.id,
+      label: m.label,
+      kind: m.kind,
+      modes: m.modes,
+      ...(m.aliases ? { aliases: m.aliases } : {}),
+      resolution: m.resolution,
+      quality: m.quality,
+      maxSources: m.maxSources,
+    })),
   };
+}
+
+/**
+ * A model's provider arguments for a checked choice, in this order: the model id, the prompt, the aspect, each setting
+ * the entry declares that the choice sets, then the pinned flags. Pure; the choice's model must be the entry's own id
+ * (normalizeChoice gives that), else null.
+ */
+export function modelArgs(table: ProviderTable, prompt: string, choice: GenChoice): string[] | null {
+  const entry = findModel(table, choice.model);
+  if (!entry || entry.id !== choice.model) return null;
+  const args = [entry.id, `--prompt=${prompt}`, `--aspect_ratio=${choice.aspect}`];
+  for (const s of entry.settings) {
+    const v = choice[s.id];
+    if (v) args.push(`--${s.id}=${v}`);
+  }
+  for (const [k, v] of Object.entries(entry.fixed)) args.push(`--${k}=${v}`);
+  return args;
 }
 
 // ---- Higgsfield (checked 2026-12-08 with `higgsfield model get <id> --json`; fixtures in apps/web/test/agent/server/fixtures/higgsfield-models)
@@ -148,7 +229,7 @@ export const HIGGSFIELD_TABLE: ProviderTable = {
   provider: "higgsfield",
   livePrice: true,
   defaults: { generate: "nano_banana_2", remix: "nano_banana_2" },
-  models: [
+  models: catalog([
     // nano_banana_2 is the CLI's alias of nano_banana_pro: one entry, the old id stays the default (G-A2).
     { id: "nano_banana_2", label: "Nano Banana Pro", kind: "image", modes: ["generate", "remix"], aliases: ["nano_banana_pro"], resolution: param(["1k", "2k", "4k"], "2k"), quality: null, maxSources: REFS, aspects: NB_ASPECTS, fixed: {} },
     // One level, no slider; its thinking flag is pinned to the CLI default.
@@ -160,7 +241,7 @@ export const HIGGSFIELD_TABLE: ProviderTable = {
     { id: "gpt_image_2_6", label: "GPT Image 2.6", kind: "image", modes: ["generate"], resolution: param(["1k", "2k", "4k"], "1k"), quality: param(["low", "medium", "high", "xhigh", "max"], "low"), maxSources: 0, aspects: [...GPT_ASPECTS], fixed: { batch_size: "1", output_format: "png" } },
     // No resolution flag: its quality values are its level. One reference at most; no 21:9.
     { id: "text2image_soul_v2", label: "Higgsfield Soul 2.0", kind: "image", modes: ["generate", "remix"], resolution: null, quality: param(["1.5k", "2k"], "2k", true), maxSources: 1, aspects: SOUL_ASPECTS, fixed: {} },
-  ],
+  ]),
 };
 
 // ---- Mock: a matching table that spends nothing unless the mock-credit test setting is on.
@@ -172,12 +253,12 @@ export const MOCK_TABLE: ProviderTable = {
   provider: "mock",
   livePrice: true,
   defaults: { generate: MOCK_DEFAULT_MODEL, remix: MOCK_DEFAULT_MODEL },
-  models: [
+  models: catalog([
     // The default level is the first, so the default call costs exactly STASH_MOCK_GEN_CREDITS.
     { id: MOCK_DEFAULT_MODEL, label: "Mock image", kind: "image", modes: ["generate", "remix"], resolution: param(["1k", "2k", "4k"], "1k"), quality: null, maxSources: REFS, aspects: ALL_ASPECTS, fixed: {} },
     { id: "mock-image-hq", label: "Mock image HQ", kind: "image", modes: ["generate", "remix"], resolution: param(["1k", "2k"], "1k"), quality: param(["low", "high"], "low"), maxSources: REFS, aspects: ALL_ASPECTS, fixed: {} },
     { id: "mock-image-lite", label: "Mock image lite", kind: "image", modes: ["generate", "remix"], resolution: param(["1k"], "1k"), quality: null, maxSources: 1, aspects: ALL_ASPECTS, fixed: {} },
-  ],
+  ]),
 };
 
 /** Mock credits for a choice: `base` (STASH_MOCK_GEN_CREDITS, default 0) times the level step times the quality step. */

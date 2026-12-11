@@ -625,7 +625,9 @@ export const TOOL_HANDLERS: ToolHandlers = {
       "/generate/estimate",
       post({ mode: input.mode, prompt: input.prompt, sources: (input.sources ?? []).map((s) => ({ itemId: s.itemId, part: s.part ?? null })), ...(input.model ? { model: input.model } : {}), ...(input.resolution ? { resolution: input.resolution } : {}), ...(input.quality ? { quality: input.quality } : {}), ...(canvas ? { canvas } : {}) }),
     );
-    return untrusted({ estimate, allowGeneration: ctx.config.allowGeneration });
+    // W2-1a: shape words in a prompt are a likely cause of bars drawn into the picture (real run, 2026-12-11).
+    const note = "The picture's shape comes from the frame and the aspect setting, not from the prompt. Do not name an aspect ratio, a widescreen or letterbox format or a frame border in the prompt.";
+    return untrusted({ estimate, allowGeneration: ctx.config.allowGeneration, note });
   },
 
   async generate_image(ctx, input) {

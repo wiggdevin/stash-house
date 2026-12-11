@@ -13,7 +13,7 @@
  */
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
-import type { ProviderTable } from "./options";
+import { catalog, type GenChoice, type ProviderTable } from "./options";
 import { ProviderError, RESULT_MAX_BYTES, abortError, asProviderError, inspectImage, readBodyCapped, type ImageProvider } from "./types";
 
 export const KIE_BASE = "https://api.kie.ai/api/v1";
@@ -26,27 +26,36 @@ export const KIE_CREDITS: Record<string, number> = { [KIE_GENERATE_MODEL]: 4, [K
 export const KIE_RESULT_HOSTS = new Set(["tempfile.aiquickdraw.com"]);
 const KIE_UPLOAD_HOSTS = new Set(["tempfile.redpandaai.co"]);
 const ASPECTS = ["1:1", "9:16", "16:9", "3:4", "4:3", "3:2", "2:3", "5:4", "4:5", "21:9"];
+/** Largest source file sent to Kie; read whole into memory, so it is capped. */
+export const KIE_SOURCE_MAX_BYTES = 30 << 20;
 /**
  * One model per mode and no level (amendment G-A5): a wrong model or any level is refused by the normalizer. The price
- * is a fixed number in code, not a live quote (livePrice false; the card says so).
+ * is a fixed number in code, not a live quote (livePrice false; the card says so). PNG output is a pinned flag.
  */
 export const KIE_TABLE: ProviderTable = {
   provider: "kie",
   livePrice: false,
   defaults: { generate: KIE_GENERATE_MODEL, remix: KIE_REMIX_MODEL },
-  models: [
-    { id: KIE_GENERATE_MODEL, label: "Nano Banana (Kie)", kind: "image", modes: ["generate"], resolution: null, quality: null, maxSources: 0, aspects: ASPECTS, fixed: {} },
-    { id: KIE_REMIX_MODEL, label: "Nano Banana edit (Kie)", kind: "image", modes: ["remix"], resolution: null, quality: null, maxSources: 4, aspects: ASPECTS, fixed: {} },
-  ],
+  models: catalog([
+    { id: KIE_GENERATE_MODEL, label: "Nano Banana (Kie)", kind: "image", modes: ["generate"], resolution: null, quality: null, maxSources: 0, aspects: ASPECTS, fixed: { output_format: "png" } },
+    { id: KIE_REMIX_MODEL, label: "Nano Banana edit (Kie)", kind: "image", modes: ["remix"], resolution: null, quality: null, maxSources: 4, aspects: ASPECTS, fixed: { output_format: "png" }, sourceMaxBytes: KIE_SOURCE_MAX_BYTES },
+  ]),
 };
+
+/**
+ * The createTask `input` for a checked choice (pure; pinned by test/agent/server/gen-catalog.test.ts): the prompt, the
+ * aspect, the model's pinned fields, and the uploaded source URLs for a remix (null: none sent).
+ */
+export function kieInput(prompt: string, choice: GenChoice, imageUrls: string[] | null): Record<string, unknown> {
+  const entry = KIE_TABLE.models.find((m) => m.id === choice.model);
+  return { prompt, aspect_ratio: choice.aspect, ...entry?.fixed, ...(imageUrls ? { image_urls: imageUrls } : {}) };
+}
 const MAX_JSON = 1 << 20;
 /** Poll interval; a missing, empty, zero or negative setting means the default (a negative one would spin). */
 export function kiePollMs(raw = process.env.STASH_KIE_POLL_MS): number {
   const n = Number(raw);
   return raw && Number.isFinite(n) && n >= 100 ? n : 3000;
 }
-/** Largest source file sent to Kie; read whole into memory, so it is capped. */
-export const KIE_SOURCE_MAX_BYTES = 30 << 20;
 const TIMEOUT_MS = 5 * 60_000;
 
 function httpsOn(hosts: Set<string>, raw: unknown): URL | null {
@@ -126,22 +135,17 @@ export const kieProvider: ImageProvider = {
     let submitted = false;
     try {
       const auth = { authorization: `Bearer ${key()}` };
-      const kieInput: Record<string, unknown> = {
-        prompt: input.prompt,
-        aspect_ratio: input.choice.aspect,
-        output_format: "png",
-      };
+      let urls: string[] | null = null;
       if (input.mode === "remix") {
-        const urls: string[] = [];
+        urls = [];
         for (const f of input.sourceFiles) urls.push(await upload(f, auth, signal));
-        kieInput.image_urls = urls;
       }
       // One createTask per call, never retried: each one is a paid generation.
       submitted = true;
       const created = await api(`${KIE_BASE}/jobs/createTask`, {
         method: "POST",
         headers: { ...auth, "content-type": "application/json" },
-        body: JSON.stringify({ model, input: kieInput }),
+        body: JSON.stringify({ model, input: kieInput(input.prompt, input.choice, urls) }),
       }, signal);
       const taskId: unknown = created?.taskId;
       if (typeof taskId !== "string" || !/^[\w-]{1,128}$/.test(taskId)) throw new ProviderError("provider_error", "Kie gave no task id");

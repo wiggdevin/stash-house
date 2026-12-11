@@ -1,7 +1,7 @@
 /**
  * Higgsfield provider (owner: Agent-A), the default. Uses the `higgsfield` CLI, which already holds Devin's session.
- * One argument builder (higgsfieldArgs) makes the model and option flags for both calls from the normalized choice,
- * so the two differ only in media files and wait/output flags (amendment G-A1):
+ * One pure builder (higgsfieldCommand) makes the whole argv of both calls from the catalog entry and the normalized
+ * choice (W2-1a), so the two differ only in media files and wait/output flags (amendment G-A1):
  *   estimate: `higgsfield generate cost <model> --prompt=<p> --aspect_ratio=<r> [--resolution=] [--quality=] [pinned] --json`
  *             -> {"credits": n} (no --image here: the CLI uploads local files, and an estimate must send nothing)
  *   run:      `higgsfield generate create <same flags> [--image=<file>]... --wait --wait-timeout 5m --json`,
@@ -11,24 +11,22 @@
  */
 import { execFile } from "node:child_process";
 import type { GenChoice } from "./options";
-import { findModel, HIGGSFIELD_TABLE } from "./options";
+import { HIGGSFIELD_TABLE, modelArgs } from "./options";
 import { ProviderError, RESULT_MAX_BYTES, abortError, asProviderError, inspectImage, readBodyCapped, type ImageProvider } from "./types";
 
 /** Every id the server accepts (table ids and aliases). Anything else is refused before a call. */
 export const HIGGSFIELD_IMAGE_MODELS = new Set(HIGGSFIELD_TABLE.models.flatMap((m) => [m.id, ...(m.aliases ?? [])]));
 
 /**
- * The model and option arguments for one normalized choice, shared by `generate cost` and `generate create`. Only
- * flags the model has: resolution and quality where the table offers them, and its pinned flags (batch 1, PNG).
+ * The exact argv of one CLI call for a normalized choice (pure; pinned by test/agent/server/gen-catalog.test.ts). The
+ * model arguments come from the catalog entry (`modelArgs`: only flags the model declares, then its pinned flags).
+ * `cost` sends no file; `create` adds one --image per source file and waits for the result.
  */
-export function higgsfieldArgs(prompt: string, choice: GenChoice): string[] {
-  const entry = findModel(HIGGSFIELD_TABLE, choice.model);
-  if (!entry || entry.id !== choice.model) throw new ProviderError("provider_rejected", "not an allowed image model", true);
-  const args = [entry.id, `--prompt=${prompt}`, `--aspect_ratio=${choice.aspect}`];
-  if (entry.resolution && choice.resolution) args.push(`--resolution=${choice.resolution}`);
-  if (entry.quality && choice.quality) args.push(`--quality=${choice.quality}`);
-  for (const [k, v] of Object.entries(entry.fixed)) args.push(`--${k}=${v}`);
-  return args;
+export function higgsfieldCommand(call: "cost" | "create", prompt: string, choice: GenChoice, sourceFiles: readonly string[]): string[] {
+  const model = modelArgs(HIGGSFIELD_TABLE, prompt, choice);
+  if (!model) throw new ProviderError("provider_rejected", "not an allowed image model", true);
+  if (call === "cost") return ["generate", "cost", ...model, "--json"];
+  return ["generate", "create", ...model, ...sourceFiles.map((f) => `--image=${f}`), "--wait", "--wait-timeout", "5m", "--json"];
 }
 
 const COST_TIMEOUT_MS = 30_000;
@@ -122,7 +120,7 @@ export const higgsfieldProvider: ImageProvider = {
   // --image=<file> is passed in either mode (run below), up to the model's maxSources (the normalizer checks it).
   acceptsReferences: () => true,
   async estimate(input) {
-    const out = parseJson(await run(["generate", "cost", ...higgsfieldArgs(input.prompt, input.choice), "--json"], COST_TIMEOUT_MS)) as { credits?: unknown };
+    const out = parseJson(await run(higgsfieldCommand("cost", input.prompt, input.choice, []), COST_TIMEOUT_MS)) as { credits?: unknown };
     const credits = creditsOf(out?.credits);
     if (credits === null) throw new ProviderError("bad_result", "higgsfield cost has no credits");
     return { credits };
@@ -132,10 +130,7 @@ export const higgsfieldProvider: ImageProvider = {
     // Read from the CLI's answer before the download and the image check: a charged result that fails them still counts.
     let charged: number | null = null;
     try {
-      const args = ["generate", "create", ...higgsfieldArgs(input.prompt, input.choice)];
-      for (const f of input.sourceFiles) args.push(`--image=${f}`);
-      args.push("--wait", "--wait-timeout", "5m", "--json");
-      const out = parseJson(await run(args, RUN_TIMEOUT_MS, input.signal, true));
+      const out = parseJson(await run(higgsfieldCommand("create", input.prompt, input.choice, input.sourceFiles), RUN_TIMEOUT_MS, input.signal, true));
       const job = (Array.isArray(out) ? out[0] : out) as { status?: unknown; result_url?: unknown; credits?: unknown } | undefined;
       if (!job || typeof job !== "object") throw new ProviderError("bad_result", "higgsfield printed no job");
       charged = creditsOf(job.credits);
