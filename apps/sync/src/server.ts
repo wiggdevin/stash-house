@@ -121,7 +121,7 @@ function append(runtime: Runtime, context: Context, update: Uint8Array, reserved
 function refused(problem: string): never {
   throw Object.assign(new Error("invalid canvas update: "+problem),{code:4400,reason:UPDATE_REFUSED_REASON});
 }
-function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, update: Uint8Array) {
+function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, update: Uint8Array, connection?: Connection) {
   if (context.identity.subdocGuid!==null) {
     const scratch=new Y.Doc();
     try { Y.applyUpdate(scratch, Y.encodeStateAsUpdate(document));Y.applyUpdate(scratch,update); }
@@ -132,6 +132,11 @@ function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, updat
   const problem = updateProblem(document,update,{
     allowMissingGeneratedItem:id=>{if((reservedItem!==undefined&&reservedItem!==id)||!pendingJobItem(runtime,context,id))return false;reservedItem=id;return true;},
     resolveItem:id=>runtime.resolveItem(id,context.grant),
+    onItemReadError: cause => {
+      // A document-level close would leave the socket open. Close the transport so the provider retries the same doc.
+      connection?.webSocket.close(1013, "Canvas item lookup unavailable");
+      throw new Error("canvas item lookup unavailable", { cause });
+    },
     mediaPathPrefix: runtime.mode==="google" ? "/w/"+context.identity.workspaceId : "",
     subdocExists:guid=>hasCanvasDocument(runtime.identity,{...context.identity,subdocGuid:guid}),
   });
@@ -201,7 +206,7 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       const actor=checked(runtime,context,documentName);
       if (!document.hasConnection(connection)) return denied();
       if (type!==1 && type!==2) return;
-      const reservedItem=verifyUpdate(runtime,actor,document as unknown as Y.Doc,payload);
+      const reservedItem=verifyUpdate(runtime,actor,document as unknown as Y.Doc,payload,connection);
       // HP awaits beforeSync; the update is committed here, before the receiver applies/broadcasts/acks it.
       append(runtime,actor,payload,reservedItem);
     },

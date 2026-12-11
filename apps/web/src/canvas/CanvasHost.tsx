@@ -5,6 +5,8 @@
  * through @stash/doc ops with origin `local-user` (UI) or `agent:window` (window.stash.canvas).
  */
 import {
+  addCard,
+  CARD_SIZE,
   createUndoManager,
   duplicate,
   findFreeCentre,
@@ -30,10 +32,10 @@ import {
   type ItemNode,
   type OpOrigin,
 } from "@stash/doc";
-import { appPath, CANVAS_SPEC, FRAME_EDGE_MAX, ItemSummarySchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
+import { appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, type CardKind, FRAME_EDGE_MAX, ItemSummarySchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, StickyNote, ListChecks, Trash2, Type, Unlink } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -70,6 +72,8 @@ import { useMakerNodes } from "@/maker-canvas/useMakerNodes";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { LivePanelNode } from "@/genui/canvas/LivePanelNode";
 import { useLivePanels } from "@/genui/canvas/useLivePanels";
+import { CanvasCardNode } from "./cards/CanvasCardNode";
+import { useCanvasCards } from "./cards/useCanvasCards";
 import { pinFrameFor, registerPinHost } from "@/genui/canvas/pin";
 import { installLivePanelQa } from "@/genui/canvas/qa";
 import { clearFileIn, fileIn, onScreen } from "@/agent-ui/dock/fileIn";
@@ -186,6 +190,15 @@ type Pt = { x: number; y: number };
 const STALE_CANVAS = "this canvas was reloaded; the change was not made (read window.stash.canvas again)";
 const owns = (d: Drag, pointerId: number) => (d.kind === "pinch" ? d.a === pointerId || d.b === pointerId : d.pointerId === pointerId);
 
+/**
+ * A card field being edited in this host saves its draft now, before a press on a node starts a move or resize: while
+ * that gesture runs, `step` drops writes, and the browser's own blur comes after the press (review WARN 3).
+ */
+function saveCardField(host: HTMLElement | null): void {
+  const el = document.activeElement;
+  if (el instanceof HTMLElement && el.matches("input, textarea") && el.closest("[data-card-id]") && host?.contains(el)) el.blur();
+}
+
 /** The path prefix this page's media URLs carry (a Google-mode workspace), as the sync server checks card covers. */
 const MEDIA_PREFIX = () => appPath("/media/x").slice(0, -"/media/x".length);
 /** Elements a Space or middle-button pan starts over: the empty canvas and the nodes on it, not the chrome. */
@@ -208,7 +221,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const maker = useMakerNodes(doc);
   /** Generated panels pinned from the chat (slice 2A): they select, move and resize like nodes, and are not maker nodes. */
   const panels = useLivePanels(doc);
-  const panelById = useMemo(() => new Map(panels.map((p) => [p.id, p])), [panels]);
+  /** Note and checklist cards (W3 cards slice 1): they select, move, resize, lock and stack like pinned panels. */
+  const cards = useCanvasCards(doc);
+  const cardById = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
+  /** Pinned panels and note or checklist cards: top-level nodes that are neither items nor maker nodes. */
+  const floats = useMemo(() => [...cards, ...panels], [cards, panels]);
+  const floatById = useMemo(() => new Map<string, (typeof floats)[number]>(floats.map((p) => [p.id, p])), [floats]);
   const hostRef = useRef<HTMLDivElement>(null);
   const size = useHostSize(hostRef, viewportSize);
   const [vp, setVp] = useState<Viewport>(() => initialViewport ?? centredViewport(viewportSize ?? { width: 1280, height: 800 }));
@@ -382,7 +400,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n as ItemNode])), [nodes]);
   const visible = useMemo(() => cullNodes(nodes, vp, size), [nodes, vp, size]);
   const visiblePanels = useMemo(() => cullNodes(panels, vp, size), [panels, vp, size]);
-  const sel = useMemo(() => selected.filter((id) => byId.has(id) || maker.byId.has(id) || panelById.has(id)), [selected, byId, maker, panelById]);
+  const visibleCards = useMemo(() => cullNodes(cards, vp, size), [cards, vp, size]);
+  const sel = useMemo(() => selected.filter((id) => byId.has(id) || maker.byId.has(id) || floatById.has(id)), [selected, byId, maker, floatById]);
   const panelSel = useMemo(() => (hold ? hold.filter((id) => maker.byId.has(id)) : sel), [hold, sel, maker]);
   const selSet = useMemo(() => new Set(sel), [sel]);
   const one = sel.length === 1 ? byId.get(sel[0]!) : undefined;
@@ -390,11 +409,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const movableOf = useCallback(
     (ids: string[]) =>
       ids.filter((id) => {
-        if (byId.get(id)?.locked ?? maker.byId.get(id)?.locked ?? panelById.get(id)?.locked) return false;
+        if (byId.get(id)?.locked ?? maker.byId.get(id)?.locked ?? floatById.get(id)?.locked) return false;
         const m = maker.byId.get(id);
         return !(m && m.type !== "frame" && ids.includes(m.parentId));
       }),
-    [byId, maker, panelById],
+    [byId, maker, floatById],
   );
   /** The frame the selection is in (a selected frame, or the parent of selected frame layers): inserts go here. */
   const frameOf = useCallback((ids: string[]) => {
@@ -414,12 +433,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   /** Two or more unlocked items and frames selected: one group box with its own handles (audit #4). */
   const group = useMemo(() => {
     const members = sel
-      .map((id) => byId.get(id) ?? panelById.get(id) ?? (maker.byId.get(id)?.type === "frame" ? maker.byId.get(id) : undefined))
+      .map((id) => byId.get(id) ?? floatById.get(id) ?? (maker.byId.get(id)?.type === "frame" ? maker.byId.get(id) : undefined))
       .filter((n): n is NonNullable<typeof n> => !!n && !n.locked)
       .map((n) => ({ id: n.id, box: boxOf(n), media: isMediaNode(n) }));
     const bounds = members.length >= 2 ? boundsOf(members.map((m) => m.box)) : null;
     return bounds ? { members, bounds, allMedia: members.every((m) => m.media) } : null;
-  }, [sel, byId, maker, panelById]);
+  }, [sel, byId, maker, floatById]);
   const narrow = size.width < NARROW_PX;
   /** W2-4a: the left sidebar (Layers, Chats, Assets) in the tray's slot; `leftW` (below) is what it takes from the canvas. */
   const sidebar = useCanvasSidebar({ initialAssets: trayOpen, narrow });
@@ -539,18 +558,18 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     end();
   };
   /** The one selected card, frame or frame layer that can change its stack place (pinned panels are left out). */
-  const arrangeable = sel.length === 1 ? (byId.get(sel[0]!) ?? maker.byId.get(sel[0]!) ?? null) : null;
-  /** Cards, frames and frame layers in the selection: what Lock acts on. */
-  const lockable = sel.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? []);
+  const arrangeable = sel.length === 1 ? (byId.get(sel[0]!) ?? maker.byId.get(sel[0]!) ?? cardById.get(sel[0]!) ?? null) : null;
+  /** Cards, frames, frame layers and note or checklist cards in the selection: what Lock acts on. */
+  const lockable = sel.flatMap((id) => byId.get(id) ?? maker.byId.get(id) ?? cardById.get(id) ?? []);
   const allLocked = lockable.length > 0 && lockable.every((n) => n.locked);
   const arrange = (where: ArrangeWhere) => {
     const n = arrangeable;
     if (!doc || !n) return;
     if (n.locked) {
-      const name = n.type === "item" ? n.cache.title : n.type === "frame" ? n.name : layerLabel(n.name);
+      const name = n.type === "item" ? n.cache.title : n.type === "frame" ? n.name : n.type === CANVAS_CARD_NODE_TYPE ? cardLabel(n) : layerLabel(n.name);
       return setError(`Arrange: ${name || "this node"} is locked; unlock it first`);
     }
-    step("Arrange", () => (n.type === "item" || n.type === "frame" ? reorder(doc, n.id, where, LOCAL) : reorderInFrame(doc, n.id, where, LOCAL)));
+    step("Arrange", () => (n.type === "item" || n.type === "frame" || n.type === CANVAS_CARD_NODE_TYPE ? reorder(doc, n.id, where, LOCAL) : reorderInFrame(doc, n.id, where, LOCAL)));
   };
   /**
    * Delete and Backspace and the toolbar Delete: locked nodes stay, and stay selected (audit 2026-12-09; N2a review W4).
@@ -1018,6 +1037,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       e.stopPropagation();
       // Controls inside a sheet keep their own pointer handling (no select, no drag, no background pan).
       if (target.closest("button, input, textarea, select, a, [contenteditable=true]") && target !== e.currentTarget) return;
+      saveCardField(hostRef.current);
       const next = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]) : sel.includes(id) ? sel : [id];
       // N11: a plain press on an unselected card while one frame shows its drop rows (the site plan) holds that frame
       // in the Inspector until the gesture ends, so a release can land on a section. The selection itself moves as ever.
@@ -1029,7 +1049,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const scroller = e.pointerType === "touch" ? target.closest<HTMLElement>("[data-panel-scroll]") : null;
       if (scroller && scroller.scrollHeight > scroller.clientHeight) return;
       // A press that starts on a locked node moves nothing, whatever else is selected (review B5).
-      const pressed = byId.get(id) ?? maker.byId.get(id) ?? panelById.get(id);
+      const pressed = byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id);
       // A plain click on a member of a multi-selection narrows to that node on release (unless it was dragged).
       const clicked = !e.shiftKey && sel.includes(id) && sel.length > 1 ? id : null;
       if (pressed?.locked) {
@@ -1052,7 +1072,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       watchPeers(drag.current);
       hostRef.current?.setPointerCapture?.(e.pointerId);
     },
-    [byId, doc, dropRowsShown, editingId, maker, movableOf, panelById, sel, undo],
+    [byId, doc, dropRowsShown, editingId, maker, movableOf, floatById, sel, undo],
   );
   /**
    * A peer's edit to the canvas while a move or resize is held (verify BLOCK 1): the guides may no longer touch what
@@ -1103,22 +1123,23 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           grew = true;
         }
     }
-    const all = [...nodes, ...maker.frames, ...panels].filter((n) => !skip.has(n.id) && shown(n as { visible?: boolean })).map(worldBox);
+    const all = [...nodes, ...maker.frames, ...floats].filter((n) => !skip.has(n.id) && shown(n as { visible?: boolean })).map(worldBox);
     return nearTargets(all, visibleWorldRect(vpRef.current, size), snapThreshold(vpRef.current.zoom));
   };
   /** Frame-layer handles (FrameLayer) pass no handle: they are south-east corners. */
   const onResizeDown = useCallback(
     (e: ReactPointerEvent, id: string, handle: Handle = "se") => {
       e.stopPropagation();
-      const n = byId.get(id) ?? maker.byId.get(id) ?? panelById.get(id);
+      const n = byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id);
       if (!n || n.locked) return;
+      saveCardField(hostRef.current);
       const g = resizeGesture();
       ownerGen.current++;
       drag.current = { kind: "resize", pointerId: e.pointerId, x: e.clientX, y: e.clientY, id, handle, box: boxOf(n), end: g.end, takeBack: g.takeBack };
       watchPeers(drag.current);
       hostRef.current?.setPointerCapture?.(e.pointerId);
     },
-    [byId, doc, maker, panelById, undo], // eslint-disable-line react-hooks/exhaustive-deps
+    [byId, doc, maker, floatById, undo], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const onGroupResizeDown = (e: ReactPointerEvent, handle: Handle) => {
     e.stopPropagation();
@@ -1152,7 +1173,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const a = screenToWorld(v, { x: box.left, y: box.top });
       const b = screenToWorld(v, { x: box.right, y: box.bottom });
       // Top-level things only: items, frames and pinned panels (a frame's layers are picked inside it).
-      const hits = marqueeHits({ left: a.x, top: a.y, right: b.x, bottom: b.y }, [...nodes, ...maker.frames, ...panels]);
+      const hits = marqueeHits({ left: a.x, top: a.y, right: b.x, bottom: b.y }, [...nodes, ...maker.frames, ...floats]);
       setSelected(unionIds(d.base, hits));
     } else if (d.kind === "move") {
       if (!d.settling) moveTo(d, e.clientX, e.clientY, e.altKey);
@@ -1724,17 +1745,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     return dockInsets(base, size, { ...right, fitLeft: fitSidebar(sidebarRight(makeType, withInspector)).reserve }, narrow, withInspector && (narrow || docked));
   };
   const allRect = (): Rect | null => {
-    const a = contentRect(nodes);
-    const b = contentRect(maker.frames as unknown as CanvasItemNode[]);
-    if (!a || !b) return a ?? b;
-    return { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) };
+    // Items, frames and note/checklist cards (W3 cards slice 1: a canvas of only cards fits too).
+    const rects = [contentRect(nodes), contentRect(maker.frames as unknown as CanvasItemNode[]), contentRect(cards as unknown as CanvasItemNode[])].filter((r): r is Rect => !!r);
+    if (!rects.length) return null;
+    return rects.reduce((a, b) => ({ left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) }));
   };
   const fit = () => setVp(fitViewport(allRect(), size, insets(!!activeFrame && (!narrow || inspectorOpen))));
   // Agent seams (roadmap 2026-12-08 wave 0) for the dock and generated panels. focusNodes selects the live ids among
   // `ids` and fits the view to them; highlightNodeIds outlines items and frames until the next press anywhere in the host.
   const focusNodes = (ids: readonly string[]) => {
     const want = new Set(ids);
-    const found = [...nodes.filter((n) => want.has(n.id)), ...ids.flatMap((id) => maker.byId.get(id) ?? [])] as unknown as CanvasItemNode[];
+    const found = [...nodes.filter((n) => want.has(n.id)), ...ids.flatMap((id) => maker.byId.get(id) ?? floatById.get(id) ?? [])] as unknown as CanvasItemNode[];
     if (!found.length) return;
     setSelected(found.map((n) => n.id));
     // One frame or one frame layer selected opens that frame's inspector (a flow-map tile, a shot chip, a Layers row):
@@ -1780,6 +1801,18 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       fitFrame(id, !narrow);
     });
   };
+  /** A note or checklist card at a free spot near the view centre (W3 cards slice 1); its title takes focus. */
+  const createCard = (cardKind: CardKind) => {
+    if (!doc) return;
+    run(cardKind === "note" ? "New note" : "New checklist", () => {
+      const at = findFreeCentre(doc, { near: viewCentre(), ...CARD_SIZE[cardKind] });
+      const id = addCard(doc, { cardKind, x: at.x, y: at.y }, LOCAL);
+      setSelected([id]);
+      requestAnimationFrame(() => hostRef.current?.querySelector<HTMLInputElement>(`[data-card-id="${CSS.escape(id)}"] [data-testid=canvas-card-title]`)?.focus());
+    });
+  };
+  /** Card edits as one host step each; stable, so the memoised card nodes do not re-render for it. */
+  const cardEdit = useCallback((what: string, fn: () => void) => stepNow.current(what, fn), []);
   const insert = (kind: InsertKind) => {
     if (!doc || !activeFrame) return;
     run("Add", () => {
@@ -1893,6 +1926,21 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             onViewChange={(id, view) => doc && run("View", () => ops.setView(doc, id, view, LOCAL))}
           />
         ))}
+        {doc
+          ? visibleCards.map((c) => (
+              <CanvasCardNode
+                key={c.id}
+                doc={doc}
+                card={c}
+                zoom={vp.zoom}
+                selected={selSet.has(c.id)}
+                handles={!group}
+                edit={cardEdit}
+                onPointerDown={onNodeDown}
+                onResizeDown={onResizeDown}
+              />
+            ))
+          : null}
         {doc ? (
           <ResultCardActionsContext.Provider value={panelCardActions}>
             {visiblePanels.map((p) => (
@@ -1952,7 +2000,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           </div>
         ) : null}
         {highlighted.map((id) => {
-          const n = byId.get(id) ?? panelById.get(id) ?? (maker.byId.get(id)?.type === "frame" ? maker.byId.get(id) : undefined);
+          const n = byId.get(id) ?? floatById.get(id) ?? (maker.byId.get(id)?.type === "frame" ? maker.byId.get(id) : undefined);
           if (!n) return null;
           const b = boxOf(n);
           // 6 screen px outside the node, so it reads apart from the brand selection ring the focus also draws.
@@ -1990,7 +2038,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
       {fonts.css ? <style data-testid="maker-font-faces">{fonts.css}</style> : null}
 
-      {doc && canvasEmpty(nodes.length, maker.frames.length, panels.length) ? (
+      {doc && canvasEmpty(nodes.length, maker.frames.length, floats.length) ? (
         <div data-testid="canvas-empty" className="pointer-events-none absolute inset-0 grid place-items-center">
           <p className="text-sm text-muted-foreground">Drag items from the library onto the canvas, or start a frame from the toolbar.</p>
         </div>
@@ -2005,6 +2053,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           doc={doc}
           maker={maker}
           items={nodes}
+          canvasCards={cards}
           selected={sel}
           onPick={pickLayer}
           edit={layerEdit}
@@ -2129,6 +2178,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         </Tool>
         <Sep />
         <NewFrameMenu onCreate={createFrame} bottom={newFrameMenuBottom} />
+        <Tool name="add-note" label="Add note card" disabled={!doc} hidden={narrow && !!activeFrame && !activeFrame.locked} onClick={() => createCard("note")}>
+          <StickyNote className="size-4" aria-hidden />
+        </Tool>
+        <Tool name="add-checklist" label="Add checklist card" disabled={!doc} hidden={narrow && !!activeFrame && !activeFrame.locked} onClick={() => createCard("checklist")}>
+          <ListChecks className="size-4" aria-hidden />
+        </Tool>
         {INSERTS.map(([kind, label, Icon]) => (
           <Tool
             key={kind}

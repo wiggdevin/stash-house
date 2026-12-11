@@ -22,6 +22,9 @@ export interface ProviderRunInput extends ProviderEstimateInput {
   signal: AbortSignal;
 }
 
+/** Follow needs only the normalized request and an accepted task id, never a source file. */
+export type ProviderFollowInput = Omit<ProviderRunInput, "sourceFiles">;
+
 export interface ProviderResult {
   /** Image bytes of the result; the job runner saves them with saveUpload. */
   bytes: Uint8Array;
@@ -60,8 +63,16 @@ export interface ImageProvider {
   acceptsReferences(mode: GenMode): boolean;
   /** Credits for one call. Spends nothing and sends no file. */
   estimate(input: ProviderEstimateInput): Promise<{ credits: number }>;
+  /** A durable provider submits once, then follows by id. Blocking providers implement only run. */
+  submit?(input: ProviderRunInput): Promise<string>;
+  follow?(id: string, input: ProviderFollowInput): Promise<ProviderResult>;
   /** Runs the generation; throws ProviderError. */
   run(input: ProviderRunInput): Promise<ProviderResult>;
+}
+
+export interface DurableImageProvider extends ImageProvider {
+  submit(input: ProviderRunInput): Promise<string>;
+  follow(id: string, input: ProviderFollowInput): Promise<ProviderResult>;
 }
 
 /** Smallest and largest side we accept from a provider. */

@@ -27,7 +27,7 @@ const base = {
 function ctxWith(provider: string, settings: Record<string, string> = {}): ToolContext {
   const job = { id: JOB, status: "success", mode: "generate", provider, model: `${provider}-image-1`, credits: 1, itemId: ITEM, nodeId: "n1", errorCode: null };
   const routes: Record<string, () => [number, unknown]> = {
-    "POST /generate/estimate": () => [200, { estimate: { credits: 1, allowed: true, spentToday: 0, dailyCap: 20 } }],
+    "POST /generate/estimate": () => [200, { estimate: { provider, credits: 1, allowed: true, spentToday: 0, dailyCap: 20 } }],
     "POST /generate": () => [202, { job }],
     [`GET /generate/${JOB}`]: () => [200, { job }],
   };
@@ -131,7 +131,9 @@ describe("a mock generation says it is a placeholder (decision 2)", () => {
     expect(out.placeholder).toBe(true);
   });
   it("a real provider's result has no placeholder note", async () => {
-    const out = (await H.generate_image(ctxWith("higgsfield"), { prompt: "a red chair" })) as { placeholder?: boolean };
+    const ctx = ctxWith("higgsfield");
+    ctx.jobs!.add(JOB);
+    const out = (await H.get_generation(ctx, { jobId: JOB })) as { placeholder?: boolean };
     expect(out.placeholder).toBeUndefined();
   });
 });

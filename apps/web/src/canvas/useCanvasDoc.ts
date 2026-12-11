@@ -36,6 +36,8 @@ export const REFUSED_STOPPED_MESSAGE =
   "The server keeps refusing changes from this tab, so syncing has stopped. Reload the page.";
 /** A tab recovers from at most this many refusals per minute; past that it stops syncing (no reconnect loop). */
 export const MAX_REFUSALS_PER_MINUTE = 3;
+/** A sync that has held this long counts as steady: the reconnect backoff starts over. */
+const STEADY_MS = 5000;
 /** `recovered`: the fresh doc of the latest refusal has synced (it shows the server's version). */
 export type SyncRefusal = Readonly<{ count: number; stopped: boolean; recovered: boolean }>;
 
@@ -123,6 +125,9 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
     let alive=true, saveTimer:ReturnType<typeof setTimeout>|undefined;
     let provider:HocuspocusProvider|undefined;
     let retryTimer:ReturnType<typeof setTimeout>|undefined,retryDelay=500;
+    // The backoff resets only after a sync has held: "synced" arrives before the server has checked this tab's own
+    // state, so a close right after it (1013, lookup outage) must keep backing off (review S1 WARN 1).
+    let steadyTimer:ReturnType<typeof setTimeout>|undefined;
     let grantFailure:"refused"|"transient"|null=null;
     let socketConnected=false;
     const flush=()=>{
@@ -144,6 +149,7 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
       alive=false;
       abort.abort();
       clearTimeout(retryTimer);
+      clearTimeout(steadyTimer);
       if(mode==="open"){
         window.removeEventListener("pagehide",flush);
         doc.off("update",onUpdate);
@@ -192,7 +198,8 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
       onStatus:({status})=>{socketConnected=status==="connected";publish(status==="connected"?"connected":status==="connecting"?"connecting":"disconnected");},
       onSynced:({state:synced})=>{
         if(!synced)return;
-        retryDelay=500;
+        clearTimeout(steadyTimer);
+        steadyTimer=setTimeout(()=>{retryDelay=500;},STEADY_MS);
         publish("synced");
         // The fresh doc of a recovery now shows the server's version.
         if(recovery&&alive)setRefusal(r=>r?.key===key&&!r.value.recovered?{key,value:{...r.value,recovered:true}}:r);
@@ -201,7 +208,13 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
       onClose:({event})=>{
         if(event.reason==="Canvas authority ended")dispose(true);
         else if(event.reason===UPDATE_REFUSED_REASON)refused();
-        else publish("disconnected");
+        else{
+          clearTimeout(steadyTimer);
+          // 1013: the server could not check the update (item lookup down). Same replica, the hook's own backoff;
+          // the provider's fixed one-second reconnect would hammer the server for as long as the outage lasts.
+          if(event.code===1013)retry();
+          else publish("disconnected");
+        }
       },
     });
     return ()=>dispose();

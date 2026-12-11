@@ -11,7 +11,7 @@
  */
 import * as Y from "yjs";
 import { generateKeyBetween } from "fractional-indexing";
-import { CANVAS_SPEC, FRAME_CHILDREN_MAX, isNativeNodeType, type ItemKind } from "@stash/schema";
+import { CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, FRAME_CHILDREN_MAX, isCardRowKey, isNativeNodeType, type ItemKind } from "@stash/schema";
 import { getFrame, layerBindingProblem, layerSourceFor, type LayerSourceItem } from "./maker-ops.ts";
 import { createUndoManager, docInternals, frameChildIds, isSitePageView, LOCAL, nextOrderIndex, partsOf, root, type OpOrigin } from "./ops.ts";
 import { entityProblem, updateProblem, type UpdateCheckOptions } from "./validate.ts";
@@ -218,6 +218,42 @@ export function trackMembership(um: Y.UndoManager): () => void {
 interface DryStep {
   item: UndoStackItem;
   update: Uint8Array;
+  /** A card or checklist row the step removes although another client wrote content into it since. */
+  loss: "card" | "row" | null;
+}
+
+/** A card's content: title, body and rows. A peer's move, resize or lock does not count, as with frames. */
+const cardContent = (k: string) => k === "title" || k === "body" || isCardRowKey(k);
+/** A row's content: text and tick (a rebalanced order key does not count). */
+const rowContent = (k: string) => k === "text" || k === "done";
+
+/** True when a live content key in `m`, or in a row map under it, was written by a client other than `me`. */
+function holdsForeign(m: Y.Map<unknown>, me: number, content: (k: string) => boolean): boolean {
+  for (const [k, item] of (m as unknown as { _map: Map<string, { deleted: boolean; id: { client: number }; content: { type?: unknown } }> })._map) {
+    if (item.deleted || !content(k)) continue;
+    if (item.id.client !== me) return true;
+    if (item.content.type instanceof Y.Map && holdsForeign(item.content.type, me, rowContent)) return true;
+  }
+  return false;
+}
+
+/**
+ * Undoing a card's creation (or an added row) deletes its shared map, and with it whatever a peer wrote into it since:
+ * their title, body, rows, ticks and text (review WARN 4). Frames get the same refusal through the parent check on
+ * their layers; a peer's move alone blocks neither.
+ */
+function cardLoss(doc: Y.Doc, after: Y.Doc): DryStep["loss"] {
+  const then = after.getMap("artboards");
+  for (const [id, m] of doc.getMap("artboards")) {
+    if (!(m instanceof Y.Map) || m.get("type") !== CANVAS_CARD_NODE_TYPE) continue;
+    const next = then.get(id);
+    if (!(next instanceof Y.Map)) {
+      if (holdsForeign(m, doc.clientID, cardContent)) return "card";
+      continue;
+    }
+    for (const [k, v] of m) if (isCardRowKey(k) && v instanceof Y.Map && !(next.get(k) instanceof Y.Map) && holdsForeign(v, doc.clientID, rowContent)) return "row";
+  }
+  return null;
 }
 
 /**
@@ -238,7 +274,7 @@ function dryStep(doc: Y.Doc, um: Y.UndoManager, dir: "undo" | "redo"): DryStep |
     if (!done) return null;
     const stack = dir === "undo" ? um.undoStack : um.redoStack;
     const left = dir === "undo" ? dry.undoStack.length : dry.redoStack.length;
-    return { item: stack[left] as unknown as UndoStackItem, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(doc)) };
+    return { item: stack[left] as unknown as UndoStackItem, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(doc)), loss: cardLoss(doc, copy) };
   } finally {
     dry.destroy();
     copy.destroy();
@@ -273,6 +309,7 @@ export function membershipUndoProblem(doc: Y.Doc, um: Y.UndoManager, dir: "undo"
   const rec = step.item.meta.get(META) as MembershipStep[] | undefined;
   const plain = rec?.length ? membershipProblem(doc, rec, dir) : null;
   if (plain) return plain;
+  if (step.loss) return `someone else changed this ${step.loss} since, so this step cannot be taken back`;
   // Yjs cannot restore a map value past a peer's concurrent write to the same key: it empties the key instead, and the
   // server rejects that update. Any such step, or one that binds a missing item, is refused here.
   const p = updateProblem(doc, step.update, opts);

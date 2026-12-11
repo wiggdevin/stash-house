@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { applyPlan } from "./apply";
 import { RouteFailure, brandKitRoute, ensureMake, loadFonts, loadSources, type MakeState } from "./data";
+import { kitEdit, markKitEdited, markKitSaved } from "./kit-edits";
 import { kitSpecFromFrame } from "./read";
 
 const RELAYOUT_MS = 220;
@@ -66,6 +67,7 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
   /** Change the kit; the frame follows after a short pause (one undo step per pause). */
   const edit = useCallback(
     (patch: Partial<BrandKitSpec>) => {
+      markKitEdited(doc, frame.id);
       setSaved(null);
       setSpec((cur) => {
         if (!cur) return cur;
@@ -76,11 +78,12 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
         return next;
       });
     },
-    [flush],
+    [doc, frame.id, flush],
   );
 
   const build = useCallback(
     async (name: string, picks: readonly Pick[]) => {
+      const edit = kitEdit(doc, frame.id);
       setBusy("build");
       setError(null);
       setSaved(null);
@@ -105,6 +108,7 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
         pending.current = null;
         const kept = layoutKit(doc, frame.id, next);
         setSpec(next);
+        if (m.makeId) markKitSaved(doc, frame.id, edit);
         setNotes([...out, ...(kept ? [`${kept} locked node${kept === 1 ? "" : "s"} kept as they are.`] : [])]);
       } catch (e) {
         setError(message(e));
@@ -117,6 +121,7 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
 
   const save = useCallback(async () => {
     if (!spec || !make?.makeId) return;
+    const edit = kitEdit(doc, frame.id);
     flush();
     setBusy("save");
     setError(null);
@@ -124,12 +129,13 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
       const r = await brandKitRoute(make.makeId, { action: "write", spec, ...(rev === undefined ? {} : { expectRev: rev }) });
       setRev(r.rev);
       setSaved(r.outputs);
+      markKitSaved(doc, frame.id, edit);
     } catch (e) {
       setError(message(e));
     } finally {
       setBusy(null);
     }
-  }, [spec, make, rev, flush]);
+  }, [spec, make, rev, flush, doc, frame.id]);
 
   return { spec, fonts, busy, notes, error, make, saved, build, edit, save, flush, dismissError: () => setError(null) };
 }

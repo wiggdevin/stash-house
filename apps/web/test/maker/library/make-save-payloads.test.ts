@@ -4,13 +4,14 @@ import { fixtureScope } from "../../fixture-store";
  * Save-back of brand kits (design-kit + DESIGN.md/tokens.css links), sites (site-template with page shots) and clip
  * sources (integrator, phase 4). Temp user store, real read-only data home, fake Chromium and in-memory canvas.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
-import { createCanvasDoc, createFrame, getFrame, listFrames, setFrameMake, showSitePages } from "@stash/doc";
+import { LOCAL, createCanvasDoc, createFrame, frameChildren, getFrame, listFrames, setFrameMake, setLocked, showSitePages } from "@stash/doc";
 import { MakeResponseSchema, MADE_BOARD_ID } from "@stash/schema";
+import { layoutKit } from "@/maker/brand/use-brand-kit";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-save-payloads-"));
 process.env.STASH_DB = join(dir, "stash.db");
@@ -35,7 +36,8 @@ vi.mock("@stash/maker/export", async (orig) => {
   return { ...real, renderPage: async (req: { url: string }) => (renders.push(req.url), { bytes: PNG, contentType: "image/png", blocked: [] }) };
 });
 
-const { getStore, MakeStore, addMakeVersion, workspaceMediaPath } = await import("@stash/data");
+const { getStore, MakeStore, addMakeVersion, makePath, workspaceMediaPath } = await import("@stash/data");
+const { dropOldPoster } = await import("@/library/server/export/make-save");
 const { deriveBrandKit } = await import("@stash/maker/brand");
 const makesRoute = await import("@/app/api/makes/route");
 const saveRoute = await import("@/app/api/makes/[makeId]/save/route");
@@ -78,6 +80,71 @@ describe("save-back payloads", () => {
     expect(abs && existsSync(abs) && readFileSync(abs, "utf8")).toContain("Dune");
     const made = (await (await items.GET(new Request(`${base}/api/items?board=${MADE_BOARD_ID}`))).json()) as { items: { id: string }[] };
     expect(made.items.map((i) => i.id)).toContain(item.id);
+  });
+
+  it("brand kit: a locked swatch that kept its old colour does not block the save (review M1 W1)", async () => {
+    const m = await make("brand-kit", 4500);
+    const makes = new MakeStore(getStore(fixtureScope()));
+    const { spec } = deriveBrandKit({ name: "Dune", sources: [], palette: ["#f4efe6", "#1b1712", "#c2703d"] });
+    makes.update(m.id, { spec }, { bumpRev: true });
+    layoutKit(doc, m.frameId, spec);
+    const first = frameChildren(doc, m.frameId).find((node) => node.name === "brand.swatch.0")!;
+    setLocked(doc, [first.id], true, LOCAL);
+    const updated = { ...spec, palette: spec.palette.slice(0, 2).map((swatch, i) => i === 0 ? { ...swatch, hex: "#ff0055" } : swatch) };
+    makes.update(m.id, { spec: updated }, { bumpRev: true });
+    layoutKit(doc, m.frameId, updated);
+    const kept = frameChildren(doc, m.frameId).find((node) => node.name === "brand.swatch.0") as { hex?: string };
+    expect(kept.hex?.toLowerCase()).toBe(spec.palette[0]!.hex.toLowerCase());
+
+    expect((await save(m.id)).status).toBe(201);
+  });
+
+  it("a re-save removes only the per-save poster the item used before (review M1 W2)", () => {
+    const scope = fixtureScope();
+    const id = "m_" + "a".repeat(32);
+    const file = (rel: string) => {
+      const at = makePath(id, rel, scope);
+      mkdirSync(dirname(at.abs), { recursive: true });
+      writeFileSync(at.abs, "jpg");
+      return at;
+    };
+    const uuid = "123e4567-e89b-42d3-a456-426614174000";
+    const old = file(`clip/clip-r1-poster-${uuid}.jpg`);
+    const fixed = file("clip/clip-r1-poster.jpg");
+    const item = (path: string) => ({ payload: { poster: { root: "store", path } } }) as never;
+
+    dropOldPoster(scope, id, old.mediaPath, item(old.mediaPath));
+    expect(existsSync(old.abs)).toBe(true);
+    dropOldPoster(scope, id, fixed.mediaPath, item("makes/x/new.jpg"));
+    expect(existsSync(fixed.abs)).toBe(true);
+    dropOldPoster(scope, "m_" + "b".repeat(32), old.mediaPath, item("makes/x/new.jpg"));
+    expect(existsSync(old.abs)).toBe(true);
+    dropOldPoster(scope, id, old.mediaPath, item("makes/x/new.jpg"));
+    expect(existsSync(old.abs)).toBe(false);
+  });
+
+  it("brand kit: refuses a cover whose swatch differs from the persisted kit", async () => {
+    const m = await make("brand-kit", 1500);
+    const makes = new MakeStore(getStore(fixtureScope()));
+    const { spec } = deriveBrandKit({ name: "Dune", sources: [], palette: ["#f4efe6", "#1b1712", "#c2703d"] });
+    const updated = { ...spec, palette: spec.palette.map((swatch, i) => i === 0 ? { ...swatch, hex: "#ff0055" } : swatch) };
+    const before = makes.update(m.id, { spec }, { bumpRev: true });
+    layoutKit(doc, m.frameId, updated);
+
+    const response = await save(m.id);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "Use Save to make before saving this kit to Made." });
+    expect(makes.get(m.id)).toEqual(before);
+
+    makes.update(m.id, { spec: updated }, { bumpRev: true });
+    const saved = await save(m.id);
+    expect(saved.status).toBe(201);
+    const { make: linked, item } = await saved.json();
+    expect(item.colors).toContain("#ff0055");
+    expect(item.payload.tokens).toEqual(expect.arrayContaining([expect.objectContaining({ value: "#ff0055" })]));
+    for (const output of linked.outputs.filter((output: { kind: string }) => output.kind === "design-md" || output.kind === "tokens-css")) {
+      expect(readFileSync(workspaceMediaPath(fixtureScope(), output.media.path), "utf8")).toContain("#ff0055");
+    }
   });
 
   it("site: 409 before a build, then a site-template item whose pages are preview screenshots", async () => {

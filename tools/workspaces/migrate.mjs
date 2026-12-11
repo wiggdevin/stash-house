@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { DatabaseSync, backup } from "node:sqlite";
 import { parseArgs } from "node:util";
@@ -16,6 +16,8 @@ import { IDENTITY_SCHEMA } from "../../packages/data/src/auth-schema.ts";
 import { IDENTITY_TABLES, STORE_PHASE_VERSION, MEDIA_SCHEMA, TABLES_PHASE_VERSION, TENANT_TABLES, WORKSPACE_SCHEMA } from "../../packages/data/src/workspace-schema.ts";
 
 import { CANVAS_PHASE_VERSION,CANVAS_UPDATE_SCHEMA,SYNC_GRANT_SCHEMA,requireRunAuthorityShape } from "../../packages/data/src/canvas-schema.ts";
+import { applyGenerationFollowSchema, verifyGenerationFollowSchema, GENERATION_FOLLOW_VERSION, GENERATION_FOLLOW_DIGEST } from "../../packages/data/src/generation-follow.ts";
+import { applyGenerationApprovalSchema, verifyGenerationApprovalSchema, GENERATION_APPROVAL_VERSION, GENERATION_APPROVAL_DIGEST } from "../../packages/data/src/generation-approval.ts";
 import { canvasMigrationState } from "../../packages/doc/src/migration.ts";
 
 const tables = Object.keys(TENANT_TABLES);
@@ -836,14 +838,103 @@ async function canvasPhase(args){
   }
 }
 
+/** Additive DDL on a frozen snapshot; publish with the same recoverable swap as the tables phase. */
+async function generationSchemaPhase(args) {
+  const phase = args.phase;
+  const approval = phase === "generation-approval";
+  const version = approval ? GENERATION_APPROVAL_VERSION : GENERATION_FOLLOW_VERSION;
+  const receiptDigest = approval ? GENERATION_APPROVAL_DIGEST : GENERATION_FOLLOW_DIGEST;
+  const applySchema = approval ? applyGenerationApprovalSchema : applyGenerationFollowSchema;
+  const verifySchema = approval ? verifyGenerationApprovalSchema : verifyGenerationFollowSchema;
+  const prerequisites = [TABLES_PHASE_VERSION, STORE_PHASE_VERSION, CANVAS_PHASE_VERSION];
+  if (approval) prerequisites.push(GENERATION_FOLLOW_VERSION);
+  const path = databasePath(args.data);
+  const out = args.receipt ? safePath(args.receipt,"receipt") : null;
+  const dataPrefix = join(args.data,sep);
+  if (out?.startsWith(dataPrefix)) throw new Error("receipt inside migration root");
+  if (args.apply) { assertNoOpenHandles(path); recoverStale(path); }
+  const inputFiles = snapshotFiles(path), inputHash = inputFiles["stash.db"];
+  let stage;
+  if (args.apply) stage = stageFor(path);
+  else {
+    const tempRoot = realpathSync(tmpdir());
+    if (tempRoot === args.data || tempRoot.startsWith(dataPrefix)) throw new Error("set TMPDIR outside --data");
+    stage = { dir:mkdtempSync(join(tempRoot,`stash-${phase}-`)) };
+  }
+  let target, body, swapping, retainStage = false;
+  try {
+    target = openSnapshot(path,inputFiles,join(stage.dir,"source"));
+    integrity(target);
+    for (const prerequisite of prerequisites)
+      if (!target.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(prerequisite))
+        throw new Error(`${phase} requires a fully migrated workspace`);
+    const marker = target.prepare("SELECT receipt_digest FROM schema_migrations WHERE version=?").get(version);
+    if (!args.verify && !marker) {
+      target.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
+      try {
+        applySchema(target);
+        integrity(target);
+        target.exec("COMMIT");
+      } catch (error) { target.exec("ROLLBACK"); throw error; }
+    }
+    verifySchema(target);
+    integrity(target);
+    target.close(); target=undefined;
+    const staged=join(stage.dir,"source","stash.db");
+    assertFrozen(path,inputFiles);
+    const outputFiles = args.apply && !marker ? snapshotFiles(staged) : inputFiles;
+    body = {phase,status:args.verify?"verified":args["dry-run"]?"dry-run":marker?"already-applied":"applied",
+      version,receiptDigest,inputFiles,inputHash,outputFiles,outputHash:outputFiles["stash.db"]};
+    if (args.apply && !marker) {
+      const original=originalPath(stage.dir);
+      mkdirSync(dirname(original),{mode:0o700});
+      copyFileSync(path,original);
+      if (fileHash(original)!==inputHash) throw new Error("source changed while staging rollback copy");
+      chmodSync(staged,0o600);
+      syncFile(staged);
+      syncFile(dirname(staged));
+      assertFrozen(path,inputFiles);
+      assertNoOpenHandles(path);
+      swapping={...stage.marker,phase:"swapping",inputFiles,outputHash:body.outputHash};
+      stageMarker(stage.dir,swapping);
+      if(out) receipt(out,{...body,status:"swapping"});
+      for(const suffix of FILE_SUFFIXES.slice(1))
+        if(Object.hasOwn(inputFiles,"stash.db"+suffix))renameSync(path+suffix,original+suffix);
+      renameSync(staged,path);
+    }
+    if(out) receipt(out,body);
+    console.log(JSON.stringify(body));
+  } catch (error) {
+    if(swapping) {
+      try { rollbackSwap(path,stage.dir,swapping); }
+      catch (rollbackError) {
+        retainStage=true;
+        throw new Error("migration rollback requires recovery: "+rollbackError.message);
+      }
+      if (out) {
+        try { receipt(out,{...body,status:"failed",outputFiles:inputFiles,outputHash:inputHash}); }
+        catch { console.warn(`could not write ${phase} rollback receipt`); }
+      }
+    }
+    throw error;
+  } finally {
+    target?.close();
+    if (!retainStage) {
+      try { rmSync(stage.dir,{recursive:true,force:true}); }
+      catch { console.warn(`could not remove ${phase} staging directory`); }
+    }
+  }
+}
+
 async function main() {
   const { values: args } = parseArgs({ options: {
     "dry-run": { type: "boolean" }, apply: { type: "boolean" }, verify: { type: "boolean" },
     phase: { type: "string", default: "tables" }, "interrupt-at": {type:"string"}, store: {type:"string"}, data: { type: "string" }, before: { type: "string" },
     "owner-provider": { type: "string" }, "owner-email": { type: "string" }, receipt: { type: "string" },
   }, strict: true });
-  if (!["tables","store","canvas"].includes(args.phase)) throw new Error("unknown migration phase");
+  if (!["tables","store","canvas","generation-follow","generation-approval"].includes(args.phase)) throw new Error("unknown migration phase");
   if ([args["dry-run"], args.apply, args.verify].filter(Boolean).length !== 1) throw new Error("choose exactly one of --dry-run, --apply, --verify");
+  if (args.phase === "generation-follow" || args.phase === "generation-approval") return generationSchemaPhase(args);
   if(args.phase==="canvas") return canvasPhase(args);
   if(args["interrupt-at"]) throw new Error("interrupt injection is only for canvas phase");
   if(args.phase==="store") return storePhase(args);

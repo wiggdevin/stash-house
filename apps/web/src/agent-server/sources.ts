@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import type { StoreScope } from "@stash/schema";
 import { getStore as scopedStore } from "@stash/data";
 /**
@@ -67,4 +72,41 @@ export function resolveItemImage(item: StashItem, part: string | null,store:Stor
     throw new AgentHttpError(422, `source ${src.itemId} is not a ${kinds} image`, "source_not_image");
   }
   return { itemId: item.id, part, title: item.title, rights: item.rights, file: resolved.path, mime: resolved.mime };
+}
+
+async function digestFile(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+/** A quote binds each source's resolved file, bytes and rights in request order. */
+export function sourceApproval(sources: readonly ResolvedSource[], digests: readonly string[]): string {
+  return JSON.stringify(sources.map((s, i) => [s.file, digests[i], s.rights]));
+}
+
+export async function sourceDigests(sources: readonly ResolvedSource[]): Promise<string[]> {
+  return Promise.all(sources.map((s) => digestFile(s.file)));
+}
+
+/** The provider sees the verified bytes even if the source item is edited while submission waits for the canvas. */
+export async function snapshotSources(sources: readonly ResolvedSource[]) {
+  const dir = await mkdtemp(join(tmpdir(), "stash-gen-sources-"));
+  const cleanup = () => rm(dir, { recursive: true, force: true }).catch(() => {
+    console.warn("[generate] could not remove source snapshot");
+  });
+  try {
+    const copied: ResolvedSource[] = [];
+    for (const [i, source] of sources.entries()) {
+      const folder = join(dir, String(i));
+      await mkdir(folder);
+      const file = join(folder, basename(source.file));
+      await copyFile(source.file, file);
+      copied.push({ ...source, file });
+    }
+    return { sources: copied, digests: await sourceDigests(copied), cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }

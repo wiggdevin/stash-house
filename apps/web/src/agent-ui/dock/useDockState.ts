@@ -86,7 +86,7 @@ export function dockReducer(s: DockState, e: DockEvent): DockState {
   }
 }
 
-export type FocusTarget = "composer" | "capsule" | "open" | "stop" | "view" | "blur" | null;
+export type FocusTarget = "composer" | "expand" | "capsule" | "open" | "stop" | "view" | "blur" | null;
 
 /**
  * Where focus goes after a transition (§12 item 9): →S6 focuses Open (Stop when Open is absent), →S0 the capsule,

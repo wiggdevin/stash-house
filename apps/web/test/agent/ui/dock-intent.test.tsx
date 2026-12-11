@@ -189,6 +189,18 @@ describe("image form safety (decision 1, Neon audit D7)", () => {
 });
 
 describe("a mock result says it is a placeholder (decision 2)", () => {
+  it("audit 12: a frame job reports its target and the unplaced result's library link", () => {
+    const reason = "made, not placed: the frame changed";
+    const job = jobOf({ provider: "higgsfield", canvasId: "main", frameId: "frame" });
+    const onDismiss = () => {};
+    const { rerender } = render(<GenerationStatus flow={{ phase: "running", job }} where="canvas" onDismiss={onDismiss} />);
+    const pill = screen.getByTestId("generation-status");
+    expect.soft(pill.textContent).toBe("Generating for the frame…");
+    rerender(<GenerationStatus flow={{ phase: "done", job: { ...job, status: "success", landing: { placed: false, reason } } }} where="canvas" onDismiss={onDismiss} />);
+    expect(pill.textContent).toContain(reason);
+    expect(screen.getByTestId("generation-open").getAttribute("href")).toBe(`/i/${job.itemId}`);
+  });
+
   it("the chat card names a mock image as a placeholder", () => {
     render(<GenerationCard job={jobOf({ status: "success", provider: "mock" })} />);
     const card = screen.getByTestId("agent-generation-card");
@@ -210,6 +222,47 @@ describe("a mock result says it is a placeholder (decision 2)", () => {
     expect(pill.textContent).toContain("Placeholder");
     expect(pill.textContent).not.toContain("Ready on the canvas");
   });
+});
+
+it("audit 16: Tab wraps inside the 390 px sheet and its cost confirm", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  routes();
+  renderLayer();
+  const toggle = screen.getByTestId("agent-dock-toggle");
+  toggle.focus();
+  fireEvent.click(toggle);
+  const expand = await screen.findByTestId("agent-expand");
+  expand.focus();
+  fireEvent.click(expand);
+  const sheet = await screen.findByRole("dialog", { name: "Agent chat" });
+  const wrap = (root: HTMLElement) => {
+    const controls = [...root.querySelectorAll<HTMLElement>("button:not([disabled]), textarea, select:not([disabled])")].filter((el) => !el.closest("[inert]"));
+    const first = controls[0]!;
+    const last = controls.at(-1)!;
+    last.focus();
+    expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(first);
+    expect(fireEvent.keyDown(first, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(last);
+  };
+  wrap(sheet);
+  fireEvent.click(screen.getByTestId("agent-image-toggle"));
+  const prompt = await screen.findByTestId("prompt-input");
+  fireEvent.change(prompt, { target: { value: "a red chair" } });
+  const generate = screen.getByTestId("prompt-generate");
+  generate.focus();
+  fireEvent.click(generate);
+  const confirm = await screen.findByTestId("estimate-confirm");
+  wrap(confirm);
+  fireEvent.click(screen.getByTestId("estimate-cancel"));
+  expect(sheet.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).toBe(generate);
+  fireEvent.keyDown(generate, { key: "Escape" });
+  fireEvent.click(screen.getByTestId("agent-dock-close"));
+  const reopened = await screen.findByTestId("agent-expand");
+  await waitFor(() => expect(document.activeElement).toBe(reopened));
+  fireEvent.keyDown(reopened, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("agent-dock-toggle")));
 });
 
 describe("the built make is recorded in the tool line, not shown (decision 4)", () => {

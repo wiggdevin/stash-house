@@ -49,8 +49,9 @@ async function handleGET(req: Request, { params }: Ctx) {
   const row = ownRow(req, id, scope);
   if (!row) return missing();
   const { store, conversation } = row;
-  // A reply is stored when its run ends; jobs often finish later. Replay each generation event with the job's state now.
-  const messages = store.listMessages(id).map((m) =>
+  const live = [...agentGlobals().runs.values()].find((r) => r.conversationId === id && !r.closed);
+  // Hide a live checkpoint from history. After a restart it will show as an interrupted reply.
+  const messages = store.listMessages(id).filter((m) => m.id !== live?.replyId).map((m) =>
     m.events?.length
       ? { ...m, events: m.events.map((e) => (e.type === "generation" ? { ...e, job: store.getJob(e.job.id) ?? e.job } : e)) }
       : m,

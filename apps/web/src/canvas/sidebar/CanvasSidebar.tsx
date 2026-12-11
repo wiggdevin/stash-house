@@ -6,7 +6,7 @@
  * full-width sheet. It carries data-hotkey-boundary: the host skips its keys and wheel, and a pinned dock does not
  * count a press here as outside.
  */
-import type { CanvasItemNode, ItemSummary } from "@stash/schema";
+import type { CanvasCardNode, CanvasItemNode, ItemSummary } from "@stash/schema";
 import { PanelLeft, Pin, PinOff, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
@@ -90,6 +90,8 @@ export interface CanvasSidebarProps {
   doc: Y.Doc | null;
   maker: MakerNodes;
   items: readonly CanvasItemNode[];
+  /** Note and checklist cards, back to front. */
+  canvasCards?: readonly CanvasCardNode[];
   selected: readonly string[];
   /** A layer row was clicked: select it and bring it into view (CanvasHost's focusNodes). */
   onPick: (id: string) => void;
@@ -103,7 +105,7 @@ export interface CanvasSidebarProps {
   onSeen: (items: ItemSummary[]) => void;
 }
 
-export function CanvasSidebar({ model, narrow, fit, canvasId, doc, maker, items, selected, onPick, edit = null, onOpenDock, onAdd, onDragStart, onSeen }: CanvasSidebarProps) {
+export function CanvasSidebar({ model, narrow, fit, canvasId, doc, maker, items, canvasCards, selected, onPick, edit = null, onOpenDock, onAdd, onDragStart, onSeen }: CanvasSidebarProps) {
   const onLayers = model.tab === "layers";
   // The sections observer runs only while Layers shows (review W4).
   const sections = useSections(onLayers ? doc : null);
@@ -112,10 +114,10 @@ export function CanvasSidebar({ model, narrow, fit, canvasId, doc, maker, items,
   const lastInput = useRef<LayerTreeInput | null>(null);
   const input = useMemo(() => {
     if (!onLayers) return (lastInput.current = null);
-    const next: LayerTreeInput = { frames: maker.frames, children: maker.children, items, sections };
+    const next: LayerTreeInput = { frames: maker.frames, children: maker.children, items, sections, canvasCards };
     if (lastInput.current && sameLayerInput(lastInput.current, next)) return lastInput.current;
     return (lastInput.current = next);
-  }, [onLayers, maker, items, sections]);
+  }, [onLayers, maker, items, sections, canvasCards]);
   const rows = useMemo(() => (input ? buildLayerRows(input) : NO_ROWS), [input]);
   // A sheet (under 640px, or no room for a column) covers the canvas: a pick closes it so the picked node, or the opened
   // thread, shows.

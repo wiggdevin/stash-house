@@ -44,6 +44,7 @@ export interface Recipe {
 
 /** Why a record source is left out (B6): the server's own source check refused it, or the check itself failed. */
 export type SourceIssue = { reason: "gone" | "not-image" | "unchecked"; name: string };
+export const recipeSourceKey = (source: GenSource): string => JSON.stringify([source.itemId, source.part ?? null]);
 const ISSUE_WORDS: Record<SourceIssue["reason"], string> = {
   gone: "no longer in the library",
   "not-image": "not an image the model can read",
@@ -156,7 +157,7 @@ function choiceFor(options: GenOptions | null, mode: GenMode, record: Generation
 
 /**
  * The bar's state for one action on one picture. `issues` holds the record's sources the server's source check
- * refused, or that could not be checked, by item id (the caller asks); each is left out and named. `options` null (the
+ * refused, or that could not be checked, by item id and part; each is left out and named. `options` null (the
  * catalog did not load): the choice is left to the bar and the note says so.
  */
 export function buildRecipe(
@@ -181,11 +182,11 @@ export function buildRecipe(
   let mode: GenMode = record.mode;
   let sources = recordSources(record);
   const left = sources.flatMap((s) => {
-    const i = issues.get(s.itemId);
+    const i = issues.get(recipeSourceKey(s));
     return i ? [`${i.name} (${ISSUE_WORDS[i.reason]})`] : [];
   });
   if (left.length) {
-    sources = sources.filter((s) => !issues.has(s.itemId));
+    sources = sources.filter((s) => !issues.has(recipeSourceKey(s)));
     const what = `Left out ${left.join(", ")}`;
     if (mode === "remix" && !sources.length) {
       mode = "generate";

@@ -14,7 +14,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { catalog, type GenChoice, type ProviderTable } from "./options";
-import { ProviderError, RESULT_MAX_BYTES, abortError, asProviderError, inspectImage, readBodyCapped, type ImageProvider } from "./types";
+import { ProviderError, RESULT_MAX_BYTES, abortError, asProviderError, inspectImage, readBodyCapped, type DurableImageProvider } from "./types";
 
 export const KIE_BASE = "https://api.kie.ai/api/v1";
 export const KIE_UPLOAD_URL = "https://kieai.redpandaai.co/api/file-stream-upload";
@@ -121,7 +121,7 @@ async function upload(file: string, auth: Record<string, string>, signal: AbortS
   return url.href;
 }
 
-export const kieProvider: ImageProvider = {
+export const kieProvider = {
   name: "kie",
   table: KIE_TABLE,
   // The Kie text-to-image model takes no image input; only the remix model uploads sources.
@@ -129,7 +129,7 @@ export const kieProvider: ImageProvider = {
   async estimate(input) {
     return { credits: KIE_CREDITS[modelFor(input.mode, input.choice.model)]! };
   },
-  async run(input) {
+  async submit(input) {
     const model = modelFor(input.mode, input.choice.model);
     const signal = AbortSignal.any([input.signal, AbortSignal.timeout(TIMEOUT_MS)]);
     let submitted = false;
@@ -149,6 +149,18 @@ export const kieProvider: ImageProvider = {
       }, signal);
       const taskId: unknown = created?.taskId;
       if (typeof taskId !== "string" || !/^[\w-]{1,128}$/.test(taskId)) throw new ProviderError("provider_error", "Kie gave no task id");
+      return taskId;
+    } catch (e) {
+      if (!(e instanceof ProviderError) && signal.aborted && !input.signal.aborted) throw new ProviderError("provider_timeout", "Kie took too long");
+      const err = asProviderError(e, input.signal);
+      throw !submitted && !err.beforeSubmit ? new ProviderError(err.code, err.message, true) : err;
+    }
+  },
+  async follow(taskId: string, input) {
+    const model = input.choice.model;
+    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+    try {
+      const auth = { authorization: `Bearer ${key()}` };
       let found: URL | null = null;
       for (;;) {
         let d: any = null;
@@ -185,9 +197,10 @@ export const kieProvider: ImageProvider = {
       return { bytes, ...img, model, credits: NaN };
     } catch (e) {
       if (!(e instanceof ProviderError) && signal.aborted && !input.signal.aborted) throw new ProviderError("provider_timeout", "Kie took too long");
-      const err = asProviderError(e, input.signal);
-      // Nothing was paid for before createTask went out: say so, so the job gives the credits back.
-      throw !submitted && !err.beforeSubmit ? new ProviderError(err.code, err.message, true) : err;
+      throw asProviderError(e, input.signal);
     }
   },
-};
+  async run(input) {
+    return this.follow(await this.submit(input), input);
+  },
+} satisfies DurableImageProvider;

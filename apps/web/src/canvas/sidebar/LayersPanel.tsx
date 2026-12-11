@@ -9,15 +9,15 @@
  * reorder among siblings; Cmd/Ctrl+Z on a row undoes the canvas. Writes go through `edit.run` (the host's step: one
  * undo step, its notice on a refusal). Nothing here changes the selection or the view.
  */
-import { EyeOff, Folder, Frame, GripVertical, Image as ImageIcon, Lock, PenLine, RectangleHorizontal, Shapes, Type } from "lucide-react";
+import { EyeOff, Folder, Frame, GripVertical, Image as ImageIcon, ListChecks, Lock, PenLine, RectangleHorizontal, Shapes, Type } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
 import { cn } from "@/lib/cn";
 import { arrangeRefusal, blockReason, commitRename, editStart, moveAmong, NAME_MAX, renameRefusal, renameValue, siblingsOf, type EditStart } from "./layer-edit";
 import type { LayerKind, LayerRow } from "./layer-tree";
 
-const ICON: Record<LayerKind, typeof Frame> = { frame: Frame, text: Type, layer: ImageIcon, shape: Shapes, swatch: Shapes, card: RectangleHorizontal, section: Folder };
-const KIND_LABEL: Record<LayerKind, string> = { frame: "Frame", text: "Text", layer: "Image layer", shape: "Shape", swatch: "Swatch", card: "Card", section: "Section" };
+const ICON: Record<LayerKind, typeof Frame> = { frame: Frame, text: Type, layer: ImageIcon, shape: Shapes, swatch: Shapes, card: RectangleHorizontal, "canvas-card": ListChecks, section: Folder };
+const KIND_LABEL: Record<LayerKind, string> = { frame: "Frame", text: "Text", layer: "Image layer", shape: "Shape", swatch: "Swatch", card: "Card", "canvas-card": "Card", section: "Section" };
 
 /** Inspector layer row look (DESIGN.md, Maker layer patterns): 32px, r10, 13px, gray-900 when selected; 44px in the sheet. */
 const ROW =

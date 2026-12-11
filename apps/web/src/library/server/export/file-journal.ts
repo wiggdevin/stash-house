@@ -5,12 +5,21 @@
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { workspaceMediaPath } from "@stash/data";
-import type { StoreScope } from "@stash/schema";
+import type { MakeOutput, StoreScope } from "@stash/schema";
 import { relative } from "node:path";
 
 export class FileJournal {
   constructor(private readonly scope:StoreScope) {}
+  readonly id = crypto.randomUUID();
+  /** Output rows wait until the save's item and boards can commit with them. */
+  readonly outputs: MakeOutput[] = [];
   private readonly before = new Map<string, Buffer | null>();
+
+  addOutput(rev: number, file: Omit<MakeOutput, "rev" | "createdAt">): MakeOutput {
+    const output = { ...file, rev: Math.max(1, rev), createdAt: new Date().toISOString() };
+    this.outputs.push(output);
+    return output;
+  }
 
   touch(abs: string): void {
     const rel=relative(workspaceMediaPath(this.scope),abs);

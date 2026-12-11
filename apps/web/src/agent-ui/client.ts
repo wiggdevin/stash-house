@@ -97,7 +97,7 @@ export function parseChatLine(line: string): ChatEvent | null {
  * POST the message; yield one ChatEvent per valid NDJSON line. Throws AgentHttpError on a non-stream reply
  * (400/404/409 JSON, 501 while the route is a stub). Ends quietly when `signal` aborts.
  */
-export async function* streamChat(req: ChatRequest, signal: AbortSignal): AsyncGenerator<ChatEvent, void, undefined> {
+export async function* streamChat(req: ChatRequest, signal: AbortSignal, onAccepted?: (id: string) => void): AsyncGenerator<ChatEvent, void, undefined> {
   let res: Response;
   try {
     res = await fetch(appPath("/api/agent/chat"), { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(req), signal });
@@ -108,6 +108,8 @@ export async function* streamChat(req: ChatRequest, signal: AbortSignal): AsyncG
   if (signal.aborted) return;
   const type = res.headers.get("content-type") ?? "";
   if (!res.ok || !res.body || !type.includes("ndjson")) throw await errorFrom(res);
+  const id = res.headers.get("x-stash-conversation-id");
+  if (id && /^c_[0-9a-f]{32}$/.test(id)) onAccepted?.(id);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

@@ -275,3 +275,24 @@ describe("estimate card from history", () => {
     expect(button(el, "agent-estimate-run")).toBe("Run · 2 credits");
   });
 });
+
+it("audit 15: the full four-job refusal can wrap in the 390 px estimate card and Make status pill", async () => {
+  const { GenerationStatus } = await import("@/agent-ui/GenerationStatus");
+  const key = "a_" + "e".repeat(32);
+  const message = "4 generations are already running; start this one when one finishes";
+  mockFetch({ "POST /api/generate": () => json({ error: message }, 429) });
+  render(
+    <div style={{ width: 390 }}>
+      <Part part={{ kind: "estimate", callId: "cap", estimate: estimateOf({ approvalKey: key }), frameRequest: REQ }} live />
+      <GenerationStatus flow={{ phase: "error", message }} where="canvas" onDismiss={() => {}} onClearHeld={() => {}} />
+    </div>,
+  );
+  fireEvent.click(screen.getByTestId("agent-estimate-run"));
+  const status = await screen.findByTestId("agent-estimate-status");
+  await waitFor(() => expect(status.textContent).toBe(message));
+  const pill = within(screen.getByTestId("generation-status")).getByText(message);
+  for (const text of [status, pill]) {
+    expect(text.classList.contains("truncate")).toBe(false);
+    expect(text.classList.contains("whitespace-normal")).toBe(true);
+  }
+});

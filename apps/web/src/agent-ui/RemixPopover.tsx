@@ -21,7 +21,7 @@ export const actionBtn =
 export function RemixPopover({ sources, placement, className }: { sources: GenSource[]; placement: "up" | "down"; className?: string }) {
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
-  const gen = useGeneration();
+  const gen = useGeneration({ scope: "library" });
   const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
   const qc = useQueryClient();
   const wrap = useRef<HTMLDivElement>(null);
@@ -38,6 +38,7 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
 
   const confirming = gen.flow.phase === "confirm" || gen.flow.phase === "starting" || gen.flow.phase === "stale";
   const estimating = gen.flow.phase === "estimating";
+  const recovering = gen.flow.phase === "held" || gen.flow.phase === "retry";
   const shown = open || confirming;
   const resetRef = useRef(gen.cancelPending);
   resetRef.current = gen.cancelPending;
@@ -84,6 +85,7 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
         title="Remix with a prompt"
         aria-expanded={shown}
         aria-haspopup="dialog"
+        disabled={recovering}
         onClick={() => {
           setOpen((o) => !o);
           if (gen.flow.phase === "error" || gen.flow.phase === "done") gen.reset();
@@ -144,7 +146,7 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
             <button
               type="submit"
               data-testid="remix-continue"
-              disabled={!prompt.trim() || estimating}
+              disabled={!prompt.trim() || estimating || recovering}
               className="inline-flex h-9 items-center gap-2 rounded-full bg-white px-4 font-medium text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-muted-foreground"
             >
               {estimating ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
@@ -181,8 +183,8 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
         />
       ) : null}
 
-      {!open && !confirming ? (
-        <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} onClearHeld={gen.clearHeld} className={cn("absolute right-0 z-50 w-max max-w-[min(360px,calc(100vw-1rem))]", pos)} />
+      {(!open || recovering) && !confirming ? (
+        <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} onClearHeld={gen.clearHeld} onRetry={gen.retry} className={cn("absolute right-0 z-50 w-max max-w-[min(360px,calc(100vw-1rem))]", pos)} />
       ) : null}
     </div>
   );

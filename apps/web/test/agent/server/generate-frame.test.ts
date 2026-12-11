@@ -640,9 +640,9 @@ describe("fix batch 1", () => {
     const src = (await run(runBody(first.request, first.estimate))).body.job!;
     await settleJobs();
     const sources = [{ itemId: src.itemId, part: "cover" }];
-    const real = mockProvider.run;
+    const real = mockProvider.follow;
     // The provider returns a picture of another size than asked (a real provider's is measured from its bytes).
-    const spy = vi.spyOn(mockProvider, "run").mockImplementation(async (input) => ({ ...(await real(input)), bytes: solidPng(800, 1000, [9, 9, 9]), width: 800, height: 1000, credits: 7 }));
+    const spy = vi.spyOn(mockProvider, "follow").mockImplementation(async (id, input) => ({ ...(await real(id, input)), bytes: solidPng(800, 1000, [9, 9, 9]), width: 800, height: 1000, credits: 7 }));
     try {
       const e = await routeEstimate({ mode: "remix", prompt: "remix it", sources, canvas: { canvasId: "gf-w05", frameId: twin } });
       expect(e.status).toBe(200);

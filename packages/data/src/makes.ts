@@ -126,30 +126,6 @@ export class MakeStore {
     return this.update(id, { outputs: [...cur.outputs, out].slice(-50) }, { expectRev: cur.rev });
   }
 
-  /**
-   * Undo what a failed save-back did to a make: drop the outputs added since `before` (their files are the caller's
-   * job) and give back the rev of a make that had none (the first output bumps rev 0 to 1). Everything else, such as a
-   * site edit or a timeline change made meanwhile, stays. One transaction.
-   */
-  revertSave(id: string, before: Make): Make | null {
-    return this.store.transaction(() => {
-      const cur = this.get(id);
-      if (!cur) return null;
-      const mediaKey = (o: MakeOutput) => ("path" in o.media ? o.media.path : o.media.url);
-      const same = (a: MakeOutput, b: MakeOutput) => a.createdAt === b.createdAt && mediaKey(a) === mediaKey(b);
-      const kept = cur.outputs.filter((o) => before.outputs.some((b) => same(o, b)));
-      const evicted = before.outputs.filter((b) => !cur.outputs.some((o) => same(o, b)) && !kept.some((o) => same(o, b)));
-      const added = cur.outputs.length - kept.length;
-      const outputs = [...evicted, ...kept].slice(-50);
-      const rev = before.rev === 0 && cur.rev === 1 && JSON.stringify(cur.spec) === JSON.stringify(before.spec) ? 0 : cur.rev;
-      if (added === 0 && rev === cur.rev && evicted.length === 0 && cur.status === before.status) return cur;
-      this.store
-        .prepare("UPDATE makes SET rev = ?, json = ? WHERE workspace_id = :workspace AND id = ?")
-        .run(rev, JSON.stringify({ outputs, madeFrom: cur.madeFrom, spec: cur.spec }), id);
-      return this.get(id);
-    });
-  }
-
   /** Library item ids of saved makes, newest first: the Made board. */
   madeItemIds(limit = 500): string[] {
     return (this.store.prepare("SELECT item_id FROM makes WHERE workspace_id = :workspace AND status = 'saved' AND item_id IS NOT NULL ORDER BY updated_at DESC LIMIT ?").all(limit) as Row[]).map(

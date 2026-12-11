@@ -228,6 +228,7 @@ export function DockShell(props: DockShellProps) {
 
   const asideRef = useRef<HTMLElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const expandedFromButton = useRef(false);
   const ownInput = useRef<HTMLTextAreaElement>(null);
   const inputRef = props.inputRef ?? ownInput;
   const [container, setContainer] = useState<HTMLElement | null>(null);
@@ -254,6 +255,11 @@ export function DockShell(props: DockShellProps) {
     pending.current = { t, left: 2 };
     bump((n) => n + 1);
   }, []);
+  const collapse = useCallback((type: "collapse" | "esc") => {
+    const next = dispatch({ type });
+    apply(sheet && expandedFromButton.current && stateRef.current.view === "focus" ? "expand" : next);
+    expandedFromButton.current = false;
+  }, [apply, dispatch, sheet, stateRef]);
 
   const visible = stubs.filter((s) => !excluded.has(s.id));
   const exclude = (id: string) => setExcluded((s) => new Set([...s, id]));
@@ -420,11 +426,15 @@ export function DockShell(props: DockShellProps) {
     setImageOpen(true);
     if (!isOpen(stateRef.current)) dispatch({ type: "open" });
     // Focus after the form mounts; Remix selects the pre-filled text for editing.
-    requestAnimationFrame(() => {
+    // The form can mount a few frames later on a slow machine: wait for its field, so Remix still selects the text.
+    let left = 30;
+    const step = () => {
       const f = asideRef.current?.querySelector<HTMLTextAreaElement>('[data-testid="prompt-input"]');
-      f?.focus({ preventScroll: true });
-      if (f && make.selectPrompt) f.select();
-    });
+      if (!f) return void (--left > 0 && requestAnimationFrame(step));
+      f.focus({ preventScroll: true });
+      if (make.selectPrompt) f.select();
+    };
+    requestAnimationFrame(step);
   }, [makeRequest, make, dispatch, stateRef]);
   const lastClose = useRef(closeRequest);
   useEffect(() => {
@@ -535,11 +545,11 @@ export function DockShell(props: DockShellProps) {
         aside.querySelector<HTMLElement>('[data-testid="agent-image-toggle"]')?.focus();
         return;
       }
-      apply(dispatch({ type: "esc" }));
+      collapse("esc");
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [dispatch, apply, stop, closeImage]);
+  }, [collapse, stop, closeImage]);
 
   // A pointerdown outside the dock: S1 empty → S0, S3/S5 → S6 during a run (§8). Pinned ignores it.
   useEffect(() => {
@@ -570,7 +580,7 @@ export function DockShell(props: DockShellProps) {
     const aside = asideRef.current;
     const pick = (id: string) => aside?.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     const el =
-      t === "composer" ? inputRef.current : t === "capsule" ? toggleRef.current : t === "open" ? (pick("agent-open") ?? pick("agent-stop")) : t === "stop" ? pick("agent-stop") : t === "view" ? pick("agent-view") : null;
+      t === "composer" ? inputRef.current : t === "expand" ? pick("agent-expand") : t === "capsule" ? toggleRef.current : t === "open" ? (pick("agent-open") ?? pick("agent-stop")) : t === "stop" ? pick("agent-stop") : t === "view" ? pick("agent-view") : null;
     if (el || --p.left <= 0) pending.current = null;
     el?.focus({ preventScroll: true });
   });
@@ -593,13 +603,14 @@ export function DockShell(props: DockShellProps) {
   const panelTall = pinned || view === "thread";
   // W1-C: the folded dock names its thread: title, last line, Show thread.
   const lastTurn = session.turns.at(-1);
+  const outcome = lastTurn?.role === "assistant" && lastTurn.status === "done" ? "done" : lastTurn?.role === "assistant" && lastTurn.status === "stopped" ? "stopped" : "error";
   if (session.busy) liveTurn.current = lastTurn?.id ?? null;
   const threadLine =
     view === "focus" && !panelTall && lastTurn
       ? { last: (lastTurn.role === "user" ? userMessageLine(lastTurn.text) : turnText(lastTurn)).replace(/\s+/g, " ").trim().slice(0, 140) }
       : null;
   // One animated mark at a time: while the thread shows its activity row, the pill's mark rests (review design/1d NIT 19).
-  const pattern: MarkPattern = state.view === "done" ? "done" : session.busy && !panelTall ? activity.pattern : "idle";
+  const pattern: MarkPattern = state.view === "done" && outcome === "done" ? "done" : session.busy && !panelTall ? activity.pattern : "idle";
 
   // Pin and unpin use the SIZE spring on one clock; panel growth uses the .35s ease-out.
   const lastPinned = useRef(pinned);
@@ -662,7 +673,7 @@ export function DockShell(props: DockShellProps) {
         ctl={ctl}
         onNew={newChat}
         pin={canPin && !narrow ? { pinned, toggle: () => apply(dispatch({ type: pinned ? "unpin" : "pin" })) } : undefined}
-        onCollapse={pinned ? undefined : () => apply(dispatch({ type: "collapse" }))}
+        onCollapse={pinned ? undefined : () => collapse("collapse")}
       />
     </motion.div>
   ) : null;
@@ -728,7 +739,10 @@ export function DockShell(props: DockShellProps) {
             data-testid="agent-expand"
             aria-label="Show the thread"
             title="Show the thread"
-            onClick={() => apply(dispatch({ type: "expand" }))}
+            onClick={(e) => {
+              expandedFromButton.current = document.activeElement === e.currentTarget;
+              apply(dispatch({ type: "expand" }));
+            }}
             className="grid size-8 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:size-11"
           >
             <Maximize2 className="size-3.5" aria-hidden />
@@ -752,7 +766,10 @@ export function DockShell(props: DockShellProps) {
         data-hotkey-boundary=""
         tabIndex={-1}
         onPointerDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          // The document's most recently opened focus trap handles Tab, including a confirm over this sheet.
+          if (e.key !== "Tab") e.stopPropagation();
+        }}
         style={{
           position: "fixed",
           top: box.top,
@@ -856,13 +873,14 @@ export function DockShell(props: DockShellProps) {
                     <WorkingPill activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={stop} />
                   ) : pillKind === "done" ? (
                     <DonePill
+                      outcome={outcome}
                       placed={activity.placed}
                       narrow={narrow}
-                      showsPlaced={!!onViewPlaced && activity.placedIds.length > 0}
+                      showsPlaced={outcome === "done" && !!onViewPlaced && activity.placedIds.length > 0}
                       onView={() => {
                         // With placements on the canvas, View shows them there (focus + highlight) and the dock rests;
                         // otherwise it reopens the thread.
-                        if (onViewPlaced && activity.placedIds.length) {
+                        if (outcome === "done" && onViewPlaced && activity.placedIds.length) {
                           onViewPlaced(activity.placedIds);
                           dispatch({ type: "doneTimeout" });
                           apply("capsule");

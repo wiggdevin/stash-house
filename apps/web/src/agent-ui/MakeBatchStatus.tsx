@@ -9,6 +9,7 @@
  * stays beside the hold text, so a key that answers shows at once (the hold itself waits for "I checked").
  */
 import { isFinalGenStatus, type GenJob } from "@stash/schema";
+import Link from "@/lib/auth/scoped-link";
 import { Loader2, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { ChargeNotice } from "./ChargeNotice";
@@ -37,10 +38,14 @@ export function MakeBatchStatus({ sent, held, heldText, onClearHeld, onDismiss }
   const n = (w: Word) => words.filter((x) => x === w).length;
   const jobs: GenJob[] = states.flatMap((s) => (s && (s.state === "job" || s.state === "unconfirmed") && s.job ? [s.job] : []));
   const failed = states.flatMap((s, i) => (words[i] === "failed" && s && "job" in s && s.job ? [s.job] : []));
+  const saved = jobs.filter((job) => job.status === "success" && job.landing?.placed !== true);
+  const placed = n("ready") - saved.length;
+  const reasons = [...new Set(saved.flatMap((job) => job.landing?.reason ?? []))];
   const parts = [
     n("starting") ? `${n("starting")} starting` : null,
     n("generating") ? `${n("generating")} generating` : null,
-    n("ready") ? `${n("ready")} ready on the canvas` : null,
+    placed ? `${placed} ready on the canvas` : null,
+    saved.length ? `${saved.length} saved to the library${reasons.length ? ` (${reasons.join(" · ")})` : ""}` : null,
     failed.length ? `${failed.length} failed: ${[...new Set(failed.map((j) => (j.errorCode ? GEN_ERROR_WORDS[j.errorCode] : "The generation failed")))].join("; ")}` : null,
     n("notStarted") ? `${n("notStarted")} did not start` : null,
     n("unknown") ? `${n("unknown")} unknown` : null,
@@ -58,6 +63,11 @@ export function MakeBatchStatus({ sent, held, heldText, onClearHeld, onDismiss }
       {busy ? <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden /> : null}
       {held && heldText ? <span data-testid="make-batch-held-text" className="min-w-0">{heldText}</span> : null}
       {live ? <span data-testid="make-batch-live" className={cn("min-w-0", held && "text-white")}>{held ? `Now: ${live}` : live}</span> : null}
+      {saved.map((job) => (
+        <Link key={job.id} href={`/i/${encodeURIComponent(job.itemId)}`} className="inline-flex min-h-7 shrink-0 items-center rounded-full bg-gray-800 px-3 text-white hover:bg-gray-700 max-sm:min-h-11">
+          Open item
+        </Link>
+      ))}
       {jobs.map((j) => (
         <ChargeNotice key={j.id} job={j} className="shrink-0" />
       ))}

@@ -8,7 +8,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { MakeStore, listMakeVersions, makePath, type Store } from "@stash/data";
+import { listMakeVersions, makePath, type Store } from "@stash/data";
 import { brandKitPayload, designMd, tokensCss } from "@stash/maker/brand";
 import { ExportLimitError, renderPage } from "@stash/maker/export";
 import {
@@ -21,8 +21,10 @@ import {
   type MakeOutput,
   type SizedMedia,
   type StashItem,
+  type SwatchNode,
 } from "@stash/schema";
 import type { FileJournal } from "./file-journal";
+import type { FrameSnapshot } from "./frame-source";
 
 export const SITE_SHOT = { width: 1440, height: 900 } as const;
 const SITE_PAGES_MAX = 6;
@@ -33,28 +35,33 @@ export class SavePayloadError extends Error {
   }
 }
 
-type Built = { payload: StashItem["payload"]; links: { label: string; url: string }[]; cover: SizedMedia | null; make: Make };
+type Built = { payload: StashItem["payload"]; links: { label: string; url: string }[]; cover: SizedMedia | null };
 
 const outputAt = (make: Make, kind: MakeOutput["kind"]) => [...make.outputs].reverse().find((o) => o.kind === kind && o.rev === make.rev) ?? null;
 
-function writeText(makes: MakeStore, makeId: string, rel: string, kind: "design-md" | "tokens-css", text: string, journal?: FileJournal): Make {
-  const { abs, mediaPath } = makePath(makeId, rel,makes.store.scope);
+function writeText(make: Make, store: Store, journal: FileJournal, name: string, kind: "design-md" | "tokens-css", text: string): MakeOutput {
+  const { abs, mediaPath } = makePath(make.id, `save-${journal.id}/${name}`, store.scope);
   mkdirSync(dirname(abs), { recursive: true });
-  journal?.touch(abs);
+  journal.touch(abs);
   writeFileSync(abs, text, "utf8");
-  return makes.addOutput(makeId, { kind, media: { root: "store", path: mediaPath }, width: null, height: null, bytes: Buffer.byteLength(text, "utf8") });
+  return journal.addOutput(make.rev, { kind, media: { root: "store", path: mediaPath }, width: null, height: null, bytes: Buffer.byteLength(text, "utf8") });
 }
 
 /** A brand kit's design-kit payload; writes DESIGN.md and tokens.css when this rev has none. 409 before a kit exists. */
-export function brandKitSave(make: Make, makes: MakeStore, cover: SizedMedia | null, journal?: FileJournal): Built {
+export function brandKitSave(make: Make, store: Store, cover: SizedMedia | null, snap: FrameSnapshot | null, journal: FileJournal): Built {
   const spec = BrandKitSpecSchema.safeParse(make.spec);
   if (!spec.success) throw new SavePayloadError("make the brand kit before saving it");
-  let current = make;
-  if (current.rev < 1) current = makes.update(current.id, {}, { bumpRev: true });
-  if (!outputAt(current, "design-md")) current = writeText(makes, current.id, "DESIGN.md", "design-md", designMd(spec.data), journal);
-  if (!outputAt(current, "tokens-css")) current = writeText(makes, current.id, "tokens.css", "tokens-css", tokensCss(spec.data), journal);
-  const md = outputAt(current, "design-md")!;
-  const css = outputAt(current, "tokens-css")!;
+  // The panel's unsaved state is local. Check the held cover's palette again for reloads, peers and direct calls.
+  const swatches = snap?.children.filter((node): node is SwatchNode => node.type === "swatch" && /^brand\.swatch\.\d+$/.test(node.name)) ?? [];
+  // A locked swatch keeps its own colour through a re-layout (apply.ts), so it never has to match the kit, and it
+  // can outlive a shorter palette: compare unlocked nodes by slot only (review M1 W1).
+  if (swatches.some((node) => {
+    if (node.locked) return false;
+    const saved = spec.data.palette[Number(node.name.split(".").at(-1))];
+    return !saved || node.hex.toLowerCase() !== saved.hex.toLowerCase() || node.label !== saved.name || node.swatchRole !== saved.role;
+  })) throw new SavePayloadError("Use Save to make before saving this kit to Made.");
+  const md = outputAt(make, "design-md") ?? writeText(make, store, journal, "DESIGN.md", "design-md", designMd(spec.data));
+  const css = outputAt(make, "tokens-css") ?? writeText(make, store, journal, "tokens.css", "tokens-css", tokensCss(spec.data));
   return {
     payload: brandKitPayload(spec.data),
     links: [
@@ -62,11 +69,10 @@ export function brandKitSave(make: Make, makes: MakeStore, cover: SizedMedia | n
       { label: "tokens.css", url: mediaUrl(css.media) },
     ],
     cover,
-    make: current,
   };
 }
 
-export type SiteSaveDeps = { render?: typeof renderPage; store: Store; makes: MakeStore; now?: () => Date; journal?: FileJournal };
+export type SiteSaveDeps = { render?: typeof renderPage; store: Store; now?: () => Date; journal: FileJournal };
 
 /** A built site as a site-template item: one 1440x900 screenshot per page (first six), sources kept on the make. */
 export async function siteSave(make: Make, origin: string, deps: SiteSaveDeps): Promise<Built> {
@@ -76,19 +82,18 @@ export async function siteSave(make: Make, origin: string, deps: SiteSaveDeps): 
     .find((r) => r.success && r.data.rev === make.rev);
   if (!row?.success) throw new SavePayloadError("the site has no build for its current version");
   const stamp = (deps.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
-  let current = make;
   const pages: { name: string; url: string | null; media: SizedMedia; fullHeight: number | null }[] = [];
   for (const [i, page] of row.data.pages.slice(0, SITE_PAGES_MAX).entries()) {
     const file = page.file.replace(/^\/+/, "");
     const url = new URL(`/makes/site/${encodeURIComponent(make.id)}/${make.rev}/${file.split("/").map(encodeURIComponent).join("/")}`, origin).toString();
     const shot = await (deps.render ?? renderPage)({ url, width: SITE_SHOT.width, height: SITE_SHOT.height, format: "png", scale: 1, javaScript: false });
     if (shot.bytes.byteLength === 0) throw new ExportLimitError("the site screenshot produced no bytes");
-    const { abs, mediaPath } = makePath(make.id, `shots/r${make.rev}-${stamp}-${i}.png`,deps.store.scope);
+    const { abs, mediaPath } = makePath(make.id, `shots/r${make.rev}-${stamp}-${deps.journal.id}-${i}.png`,deps.store.scope);
     mkdirSync(dirname(abs), { recursive: true });
-    deps.journal?.touch(abs);
+    deps.journal.touch(abs);
     writeFileSync(abs, shot.bytes);
     const media = { root: "store" as const, path: mediaPath };
-    current = deps.makes.addOutput(make.id, { kind: "png", media, width: SITE_SHOT.width, height: SITE_SHOT.height, bytes: shot.bytes.byteLength });
+    deps.journal.addOutput(make.rev, { kind: "png", media, width: SITE_SHOT.width, height: SITE_SHOT.height, bytes: shot.bytes.byteLength });
     pages.push({ name: page.title || page.path, url: null, media: { media, width: SITE_SHOT.width, height: SITE_SHOT.height }, fullHeight: null });
   }
   if (!pages.length) throw new SavePayloadError("the site build has no pages");
@@ -96,7 +101,6 @@ export async function siteSave(make: Make, origin: string, deps: SiteSaveDeps): 
     payload: { variant: "user", scope: "site", pages, demoUrl: null, tech: ["html", "tailwind"], palette: [], typefaces: [], prompt: null, motion: null, sourceFolder: null },
     links: [{ label: "Preview", url: `/makes/site/${make.id}/${make.rev}/index.html` }],
     cover: pages[0]!.media,
-    make: current,
   };
 }
 

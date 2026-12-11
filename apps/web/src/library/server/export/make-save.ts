@@ -8,6 +8,7 @@ import type { StoreScope } from "@stash/schema";
  * (make-save-payloads.ts); each answers 409 until its kit or build exists.
  * Rights: own work only when every resolvable source allows it (makeRights in buildMadeItem). Server only.
  */
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { MakeStore, buildMadeItem, getStore, workspaceMediaPath, type Store } from "@stash/data";
 import { ExportUnavailableError } from "@stash/maker/export";
@@ -15,7 +16,7 @@ import { MADE_BOARD_ID, MULTI_FRAME_MAKE_TYPES, animSettleS, isSheetOutput, type
 import { findItem } from "../catalog";
 import { clipPoster, type ClipPoster } from "./clip-poster";
 import { FileJournal } from "./file-journal";
-import { exportMake, MakeExportError, type ExportDeps } from "./make-export";
+import { exportMake, MakeExportError, readyForOutput, type ExportDeps } from "./make-export";
 import { framesFingerprint, readFrame, readMakeFrames, type FrameSnapshot } from "./frame-source";
 import { motionFingerprint, motionSpec } from "@/maker/motion/fingerprint";
 import { SavePayloadError, brandKitSave, clipMadeFrom, siteSave } from "./make-save-payloads";
@@ -104,12 +105,12 @@ export const MADE_FROM_MAX = 200;
 
 const newest = (make: Make, kinds: MakeOutput["kind"][]) => [...make.outputs].reverse().find((o) => kinds.includes(o.kind)) ?? null;
 
-async function imageOutput(storeScope: StoreScope, make: Make, origin: string, deps: SaveDeps, frameId?: string): Promise<{ make: Make; output: MakeOutput }> {
+async function imageOutput(storeScope: StoreScope, make: Make, origin: string, deps: SaveDeps, frameId?: string): Promise<MakeOutput> {
   try {
-    return await exportMake(storeScope, make, { format: "png", scale: 1, ...(frameId ? { frameId } : {}) }, origin, deps);
+    return (await exportMake(storeScope, make, { format: "png", scale: 1, ...(frameId ? { frameId } : {}) }, origin, deps)).output;
   } catch (e) {
     const fallback = newest(make, ["png", "jpg"]);
-    if ((e instanceof ExportUnavailableError || (e instanceof MakeExportError && e.status === 404)) && fallback) return { make, output: fallback };
+    if ((e instanceof ExportUnavailableError || (e instanceof MakeExportError && e.status === 404)) && fallback) return fallback;
     throw e;
   }
 }
@@ -157,21 +158,42 @@ function motionPosterFresh(make: Make, still: MakeOutput, snap: FrameSnapshot | 
 
 /**
  * Saves a make back to the library, all or nothing (audit 2026-12-09 #80). The slow part (export, screenshots,
- * poster) runs first and writes files; the database part is one transaction (item, make, board saves). If anything
- * fails, the transaction rolls back, the files this save wrote are removed or restored and the outputs it added to
- * the make are dropped, so the failure leaves no item, no save row, no changed make and no stray file.
+ * poster) runs first and writes files owned by this save. Output rows, the item and board saves commit together.
+ * On failure, the journal cleans up the files and SQLite rolls back the transaction.
  */
 export async function saveMake(storeScope: StoreScope, make: Make, input: SaveInput, origin: string, deps: SaveDeps = {}): Promise<{ make: Make; item: StashItem }> {
   const store = deps.store ?? getStore(storeScope);
   const makes = deps.makes ?? new MakeStore(store);
-  const before = makes.get(make.id) ?? make;
   const journal = new FileJournal(storeScope);
   try {
-    return await saveMakeSteps(storeScope, make, input, origin, { ...deps, store, makes, journal }, journal);
+    const prior = make.itemId ? priorPoster(store, make.itemId) : null;
+    const done = await saveMakeSteps(storeScope, make, input, origin, { ...deps, store, makes, journal }, journal);
+    dropOldPoster(storeScope, make.id, prior, done.item);
+    return done;
   } catch (e) {
     journal.undo();
-    makes.revertSave(make.id, before);
     throw e;
+  }
+}
+
+type PosterPayload = { poster?: { root?: unknown; path?: unknown } | null } | null | undefined;
+const posterPath = (item: StashItem | null): string | null => {
+  const poster = (item?.payload as PosterPayload)?.poster;
+  return poster?.root === "store" && typeof poster.path === "string" ? poster.path : null;
+};
+const priorPoster = (store: Store, itemId: string): string | null => posterPath(store.getItem(itemId));
+
+/**
+ * Each save grabs its poster under its own name, so a re-save would leave the old JPG behind (review M1 W2). Once the
+ * new item is committed, remove the poster the item used before: only a per-save poster in this make's folder.
+ */
+export function dropOldPoster(scope: StoreScope, makeId: string, prior: string | null, item: StashItem): void {
+  if (!prior || prior === posterPath(item)) return;
+  if (!prior.startsWith(`makes/${makeId}/`) || !/-poster-[0-9a-f-]{36}\.jpg$/.test(prior)) return;
+  try {
+    rmSync(workspaceMediaPath(scope, prior), { force: true });
+  } catch {
+    /* the save succeeded; a leftover poster is only disk */
   }
 }
 
@@ -179,18 +201,12 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
   const { store, makes } = deps;
   const lookup = deps.lookup ?? ((id: string) => findItem(id,store));
   const boardIds = checkBoards(store, input.boardIds ?? []);
-  // A resave updates the item this make created; an item that is not its own is never overwritten (audit #85).
-  const prior = make.itemId ? lookup(make.itemId) : null;
-  if (prior && (prior.provenance.sourceMeta as { makeId?: unknown } | null | undefined)?.makeId !== make.id) {
-    throw new MakeSaveError("the item this make points at belongs to something else; it was not overwritten", 409);
-  }
   const snaps = await readSnaps(make, deps);
   const snap = snaps.find((s) => s.frame.id === make.frameId) ?? null;
   // Exports below read from these snapshots, by the frame id they ask for.
   const read = async (_canvasId: string, frameId: string) => snaps.find((s) => s.frame.id === frameId) ?? null;
   const title = input.title ?? make.title;
-  let current = make;
-  let item: StashItem;
+  let prepared: Pick<Parameters<typeof buildMadeItem>[0], "payload" | "cover" | "links" | "size">;
   const sheet = SHEET_TYPES.has(make.makeType) ? [...make.outputs].reverse().find((o) => o.kind === "png" && isSheetOutput(o)) : undefined;
   if (sheet) checkSheetFresh(make, sheet, snaps);
   const madeFrom = madeFromNodes(
@@ -201,26 +217,24 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
 
   if (IMAGE_TYPES.has(make.makeType)) {
     // Frame 0 is the lowest page (not always make.frameId: shots can be reordered).
-    const done = sheet ? { make, output: sheet } : await imageOutput(storeScope, make, origin, { ...deps, makes, read }, SHEET_TYPES.has(make.makeType) ? snaps[0]?.frame.id : undefined);
-    current = done.make;
-    const media = { media: done.output.media, width: done.output.width, height: done.output.height };
-    item = buildMadeItem({ make: current, ...common, payload: media, cover: media, size: { width: media.width, height: media.height } });
+    const output = sheet ?? await imageOutput(storeScope, make, origin, { ...deps, makes, read }, SHEET_TYPES.has(make.makeType) ? snaps[0]?.frame.id : undefined);
+    const media = { media: output.media, width: output.width, height: output.height };
+    prepared = { payload: media, cover: media, size: { width: media.width, height: media.height } };
   } else if (make.makeType === "brand-kit" || make.makeType === "site") {
     let built;
     try {
-      if (make.makeType === "site") built = await siteSave(make, origin, { render: deps.render, store, makes, now: deps.now, journal });
+      if (make.makeType === "site") built = await siteSave(make, origin, { render: deps.render, store, now: deps.now, journal });
       else {
         const shot = snap?.children.length ? await imageOutput(storeScope, make, origin, { ...deps, makes, read }).catch(() => null) : null;
-        const cover = shot ? { media: shot.output.media, width: shot.output.width, height: shot.output.height } : null;
-        built = brandKitSave(shot?.make ?? make, makes, cover, journal);
+        const cover = shot ? { media: shot.media, width: shot.width, height: shot.height } : null;
+        built = brandKitSave(make, store, cover, snap, journal);
       }
     } catch (e) {
       if (e instanceof SavePayloadError) throw new MakeSaveError(e.message, 409);
       throw e;
     }
-    current = built.make;
     const size = built.cover ? { width: built.cover.width, height: built.cover.height } : { width: null, height: null };
-    item = buildMadeItem({ make: current, ...common, payload: built.payload, cover: built.cover, links: built.links, size });
+    prepared = { ...built, size };
   } else if (make.makeType === "clip" || make.makeType === "motion") {
     const what = make.makeType === "clip" ? "clip" : "motion graphic";
     const video = newest(make, ["mp4"]);
@@ -235,27 +249,39 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
     // and only while its recorded fingerprint is still the frame's.
     const newestStill = newest(make, ["png", "jpg"]);
     const freshStill = make.makeType === "motion" ? (newestStill && motionPosterFresh(make, newestStill, snap) ? newestStill : null) : newestStill;
-    // The poster sits next to the MP4 under a fixed name; remember an older one so a failed save can put it back.
     if (video.media.root === "remote") throw new MakeSaveError(`the ${what} is not a local file`, 409);
-    journal.touch(workspaceMediaPath(storeScope, video.media.path.replace(/\.mp4$/i, "-poster.jpg")));
     // A motion graphic's grabbed thumbnail is taken once its entrances have ended (3z BLOCK 1), not near the start.
     const at = make.makeType === "motion" && snap ? animSettleS(snap.children.map((c) => (c as { anim?: AnimStep[] }).anim)) : undefined;
-    const grabbed = await (deps.poster ? deps.poster(video, at ? { at } : undefined) : clipPoster(video,{at,scope:storeScope}));
+    const grabbed = await (deps.poster ? deps.poster(video, at ? { at } : undefined) : clipPoster(video, { at, scope: storeScope, journal }));
     const still = make.makeType === "motion" && grabbed.poster ? null : freshStill;
     const cover = still ? { media: still.media, width: still.width, height: still.height } : grabbed.poster;
-    item = buildMadeItem({
-      make: current,
-      ...common,
+    prepared = {
       payload: { media: video.media, poster: still?.media ?? grabbed.poster?.media ?? null, width: video.width, height: video.height, durationS: grabbed.durationS, chapters: [] },
       cover,
       size: { width: video.width, height: video.height },
-    });
+    };
   } else {
     throw new MakeSaveError(`no save for ${make.makeType} makes`, 409);
   }
 
-  // One transaction: the item, the make's link to it and its board saves land together or not at all.
+  // Resolve the current link after rendering, under the same write lock as the item and board updates.
   return store.transaction(() => {
+    const live = makes.get(make.id);
+    if (!live) throw new MakeSaveError("unknown make", 404);
+    if (live.rev !== make.rev && (make.makeType === "site" || make.makeType === "brand-kit")) {
+      const what = make.makeType === "site" ? "site" : "kit";
+      throw new MakeSaveError(`This ${what} changed while it was saving. Save again.`, 409);
+    }
+    const prior = live.itemId ? lookup(live.itemId) : null;
+    if (prior && (prior.provenance.sourceMeta as { makeId?: unknown } | null | undefined)?.makeId !== make.id) {
+      throw new MakeSaveError("the item this make points at belongs to something else; it was not overwritten", 409);
+    }
+    if (journal.outputs.length) {
+      readyForOutput(makes, live);
+      for (const { rev, createdAt: _createdAt, ...file } of journal.outputs) makes.addOutput(make.id, file, { rev });
+    }
+    const rev = journal.outputs.length ? Math.max(1, make.rev) : make.rev;
+    const item = buildMadeItem({ make: { ...make, itemId: live.itemId, rev }, ...common, ...prepared });
     const saved = store.putItem(item);
     const linked = makes.update(make.id, { status: "saved", itemId: saved.id, title, madeFrom: common.madeFrom });
     for (const boardId of boardIds) store.addSaves(boardId, [saved.id]);

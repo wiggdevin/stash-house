@@ -119,7 +119,7 @@ function server(o: ServerOpts = {}) {
       for (const s of b.sources) {
         if (o.checkError?.has(s.itemId)) return json({ error: "boom" }, 500);
         if (!items[s.itemId]) return json({ error: `source ${s.itemId} not found`, code: "source_not_found" }, 404);
-        if (o.notImage?.has(s.itemId)) return json({ error: `source ${s.itemId} has no image`, code: "source_not_image" }, 422);
+        if (o.notImage?.has(s.part ?? s.itemId)) return json({ error: `source ${s.itemId} has no image`, code: "source_not_image" }, 422);
       }
       const w = typeof b.width === "number" ? b.width : 1024;
       const h = typeof b.height === "number" ? b.height : 1024;
@@ -230,6 +230,7 @@ async function generateAndRun(f: ReturnType<typeof server>, runs = 1) {
 
 beforeEach(() => {
   __resetAgentStores();
+  sessionStorage.clear();
   __resetRunAll();
   resetGenOptionsCache();
   localStorage.clear();
@@ -372,6 +373,15 @@ describe("B5: the size asks the record's aspect at the level priced", () => {
 });
 
 describe("B6: a source the server's check refuses, or that cannot be checked, is left out and named", () => {
+  it("audit 19: a missing part leaves the other part of the same item in the recipe", async () => {
+    const good = { itemId: SRC, part: "assets[0]" };
+    const missing = { itemId: SRC, part: "assets[1]" };
+    const { f } = await free("rerun", record({ sources: [good, missing] }), { notImage: new Set([missing.part]) });
+    fireEvent.click(screen.getByTestId("prompt-generate"));
+    await screen.findByTestId("estimate-confirm");
+    expect((f.confirmAsks()[0]!.body as Body).sources).toEqual([good]);
+    expect(screen.getByTestId("make-recipe-note").textContent).toBe('Left out "Source one" · assets[1] (not an image the model can read): using the other 1 source.');
+  });
   it("a failed check is not 'found': the source is left out and the note names it", async () => {
     const { f } = await free("rerun", record({ sources: [{ itemId: SRC, part: null }, { itemId: SRC2, part: null }], sourceItemIds: [SRC, SRC2] }), { checkError: new Set([SRC2]) });
     expect(screen.getByTestId("make-recipe-note").textContent).toBe('Left out "Source two" (could not be checked): using the other 1 source.');
@@ -531,4 +541,17 @@ describe("W9: each action confirmed on the mock: the started body is the estimat
     if (action === "rerun" || action === "variations") expect(asked[0]).toMatchObject({ width: 2048, height: 1152, resolution: "2k" });
     if (action === "remix" || action === "reference") expect(asked[0]).toMatchObject({ mode: "remix", sources: [{ itemId: RESULT, part: null }] });
   });
+});
+
+it("audit 18: Use as reference prices the displayed remembered model in preview and confirmation", async () => {
+  localStorage.setItem("stash.gen.choice", JSON.stringify({ model: "beta", resolution: "1k", quality: "high" }));
+  const { f } = await free("reference", undefined);
+  expect((screen.getByTestId("gen-model") as HTMLSelectElement).value).toBe("beta");
+  fireEvent.change(input(), { target: { value: "make it blue" } });
+  await waitFor(() => expect(f.find("POST", "/api/generate/estimate").find((call) => (call.body as Body)?.preview)?.body).toMatchObject({
+    mode: "remix", model: "beta", resolution: "1k", quality: "high",
+  }));
+  fireEvent.click(screen.getByTestId("prompt-generate"));
+  await screen.findByTestId("estimate-confirm");
+  expect(f.confirmAsks().map((call) => call.body)).toMatchObject([{ mode: "remix", model: "beta", resolution: "1k", quality: "high" }]);
 });

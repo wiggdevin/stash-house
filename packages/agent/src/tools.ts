@@ -14,7 +14,15 @@
  *   1024 px JPEG and caps the bytes per call and the calls per run. Remote media is never fetched.
  */
 import {
+  addCard,
+  addCardRow,
   agentCreateSection,
+  cardView,
+  getCard,
+  listCards,
+  removeCardRow,
+  setCardFields,
+  setCardRow,
   agentEditRefusal,
   agentPlaceItem,
   explode,
@@ -184,6 +192,83 @@ function compactNode(n: CanvasItemNode, me: OpOrigin) {
     mine: n.createdBy === me,
     ...(n.genStatus ? { genStatus: n.genStatus, genJobId: n.genJobId ?? null, genError: n.genError ?? null } : {}),
   };
+}
+
+/** A note or checklist card as the agent reads it: its text is data written by people, clipped. */
+function cardBase(v: ReturnType<typeof cardView>, me: OpOrigin) {
+  return {
+    id: v.id,
+    type: "card",
+    cardKind: v.cardKind,
+    title: clip(v.title, 200),
+    x: v.left,
+    y: v.top,
+    width: v.width,
+    height: v.height,
+    parentId: v.parentId,
+    locked: v.locked,
+    mine: v.createdBy === me,
+  };
+}
+
+/** Bytes of card text one get_canvas or get_selection result may hold (review WARN 5): the MCP line limit is 262,144. */
+const CARD_READ_BUDGET = 40_000;
+const CARD_PREVIEW_ROWS = 10;
+const CARD_PREVIEW_TEXT = 200;
+const CARD_PREVIEW_BODY = 1000;
+
+/**
+ * Card summaries for get_canvas and get_selection: title, kind, row count and the first rows (or the start of a
+ * note body) while the shared budget lasts, then title and counts only. `truncated` means get_card has more.
+ */
+function cardSummaries(cards: Parameters<typeof cardView>[0][], me: OpOrigin): Json[] {
+  let used = 0;
+  return cards.map((n) => {
+    const v = cardView(n);
+    const base: Json = cardBase(v, me);
+    let rich: Json;
+    if (v.cardKind === "note") {
+      const body = v.body ?? "";
+      rich = { ...base, body: clip(body, CARD_PREVIEW_BODY), truncated: body.length > CARD_PREVIEW_BODY };
+    } else {
+      base.rowCount = v.rows.length;
+      base.doneCount = v.rows.filter((r) => r.done).length;
+      const shown = v.rows.slice(0, CARD_PREVIEW_ROWS);
+      rich = {
+        ...base,
+        rows: shown.map((r) => ({ rowId: r.id, text: clip(r.text, CARD_PREVIEW_TEXT), done: r.done })),
+        truncated: v.rows.length > shown.length || shown.some((r) => r.text.length > CARD_PREVIEW_TEXT),
+      };
+    }
+    const size = Buffer.byteLength(JSON.stringify(rich));
+    if (used + size > CARD_READ_BUDGET) return { ...base, truncated: true };
+    used += size;
+    return rich;
+  });
+}
+
+/** add_card's result: every row id of the new card. */
+function compactCard(n: Parameters<typeof cardView>[0], me: OpOrigin) {
+  const v = cardView(n);
+  return {
+    ...cardBase(v, me),
+    ...(v.cardKind === "note" ? { body: clip(v.body ?? "", 2000) } : { rows: v.rows.map((r) => ({ rowId: r.id, text: clip(r.text, 500), done: r.done })) }),
+  };
+}
+
+/** Run one card op; its refusal (locked, wrong kind, too long, no such row) comes back as a plain tool error. */
+function cardOp<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    throw new ToolError(e instanceof Error ? e.message.slice(0, 200) : "the card edit was refused");
+  }
+}
+
+/** Throws unless `id` is a card this agent may edit (own or selected, unlocked). */
+function assertCard(ctx: ToolContext, doc: Doc, id: string): void {
+  if (!getCard(doc, id)) throw new ToolError(`card ${id} not found`);
+  assertEditable(ctx, doc, [id]);
 }
 
 /** A frame's native node, short enough to list; text is clipped, media is a layer's item id only (audit 2026-12-09 #100). */
@@ -381,10 +466,15 @@ async function submitGeneration(ctx: ToolContext, mode: "generate" | "remix", in
   };
   const { estimate } = await call<{ estimate: Json }>(ctx, "/generate/estimate", post(req));
   if (!estimate.allowed) throw new ToolError(estimate.reason ?? "the daily cap is reached");
+  if (estimate.provider !== "mock") {
+    const price = `${estimate.credits} ${estimate.credits === 1 ? "credit" : "credits"}`;
+    throw new ToolError(`A paid run needs Devin's approval (${price}). Ask Devin to press Run on the estimate card in the chat.`);
+  }
   const place = input.place !== false && ctx.config.scope.type === "canvas";
   const canvas = place && ctx.config.scope.type === "canvas" ? { canvasId: ctx.config.scope.canvasId, ...(input.x !== undefined ? { x: input.x } : {}), ...(input.y !== undefined ? { y: input.y } : {}) } : null;
   // The run is bound to the whole estimate (Sol review WARN 1): the server refuses it when any field moved.
   const approved = {
+    key: estimate.approvalKey,
     provider: estimate.provider,
     model: estimate.model,
     resolution: estimate.resolution ?? null,
@@ -466,6 +556,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
       nodes: nodes.slice(-limit).map((n) => compactNode(n, me)),
       sections: sections(doc, me),
       frames: listFrames(doc).slice(-50).map((f) => compactFrame(doc, f, me, 40)),
+      cards: cardSummaries(listCards(doc).slice(-100), me),
       note: "x/y are node centres in world units.",
     });
   },
@@ -497,8 +588,16 @@ export const TOOL_HANDLERS: ToolHandlers = {
         }),
       );
       const frameIds = new Set((out.selectedFrames as Json[]).map((f) => f.id));
+      out.selectedCards = cardSummaries(
+        native.flatMap((id) => {
+          const card = getCard(ctx.canvas!, id);
+          return card ? [card] : [];
+        }),
+        me,
+      );
+      const cardIds = new Set((out.selectedCards as Json[]).map((c) => c.id));
       out.selectedLayers = native.flatMap((id) => {
-        if (frameIds.has(id)) return [];
+        if (frameIds.has(id) || cardIds.has(id)) return [];
         const n = root(ctx.canvas!, "artboards").get(id) as { toJSON(): Json } | undefined;
         const j = n?.toJSON?.();
         return j && j.type !== "frame" ? [compactNative(j, me)] : [];
@@ -610,6 +709,67 @@ export const TOOL_HANDLERS: ToolHandlers = {
     return flushed(ctx, { ...out, note: out.refused.length ? "refused: not found, locked, with a locked attached part, or not created by this agent" : undefined });
   },
 
+  async get_card(ctx, input) {
+    const doc = needCanvas(ctx);
+    const card = getCard(doc, input.nodeId);
+    if (!card) throw new ToolError(`card ${input.nodeId} not found`);
+    const v = cardView(card);
+    const base = cardBase(v, origin(ctx));
+    if (v.cardKind === "note") return untrusted({ ...base, body: v.body ?? "" });
+    const offset = input.offset ?? 0;
+    const page = v.rows.slice(offset, offset + (input.limit ?? 50));
+    const next = offset + page.length;
+    return untrusted({
+      ...base,
+      rowCount: v.rows.length,
+      doneCount: v.rows.filter((r) => r.done).length,
+      offset,
+      rows: page.map((r) => ({ rowId: r.id, text: r.text, done: r.done })),
+      nextOffset: next < v.rows.length ? next : null,
+    });
+  },
+
+  async add_card(ctx, input) {
+    const doc = needCanvas(ctx);
+    if (input.parentId && !root(doc, "sections").has(input.parentId)) throw new ToolError(`section ${input.parentId} not found`);
+    const size = { width: 280, height: input.cardKind === "note" ? 200 : 260 };
+    // No position from the agent: the free spot inside what the person can see, as place_item.
+    const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
+    const at = band ? placeInBand(doc, band, size) : { x: input.x, y: input.y };
+    const nodeId = cardOp(() => addCard(doc, { ...input, x: at.x, y: at.y }, origin(ctx)));
+    return flushed(ctx, { nodeId, card: compactCard(getCard(doc, nodeId)!, origin(ctx)) });
+  },
+
+  async update_card(ctx, input) {
+    const doc = needCanvas(ctx);
+    // Check and local write stay synchronous (no await between them).
+    assertCard(ctx, doc, input.nodeId);
+    const changed = cardOp(() => setCardFields(doc, input.nodeId, { title: input.title, body: input.body }, origin(ctx)));
+    return flushed(ctx, { nodeId: input.nodeId, changed });
+  },
+
+  async set_card_row(ctx, input) {
+    const doc = needCanvas(ctx);
+    if (input.done === undefined && input.text === undefined) throw new ToolError("pass done, text or both");
+    assertCard(ctx, doc, input.nodeId);
+    const changed = cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done, text: input.text }, origin(ctx)));
+    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed });
+  },
+
+  async add_card_row(ctx, input) {
+    const doc = needCanvas(ctx);
+    assertCard(ctx, doc, input.nodeId);
+    const rowId = cardOp(() => addCardRow(doc, input.nodeId, { text: input.text, done: input.done }, origin(ctx)));
+    return flushed(ctx, { nodeId: input.nodeId, rowId });
+  },
+
+  async remove_card_row(ctx, input) {
+    const doc = needCanvas(ctx);
+    assertCard(ctx, doc, input.nodeId);
+    const removed = cardOp(() => removeCardRow(doc, input.nodeId, input.rowId, origin(ctx)));
+    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, removed });
+  },
+
   async estimate_generation(ctx, input) {
     if (!input.frameId && !input.loose) {
       const open = landingFrames(ctx);
@@ -712,8 +872,9 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   search_library: "Search library and user items by text, kind, board or favourites. Returns summaries.",
   get_item: "Get one item (all fields; includeDoc adds its doc.md as data).",
   list_boards: "List library and user boards.",
-  get_canvas: "List the item nodes and sections of this canvas (canvas scope only). The message's <untrusted_context> already has a digest of the canvas items; call this for positions, sizes and anything the digest left out.",
-  get_selection: "The user's selection and viewport when they sent the message, resolved to nodes and items. A selected site frame you may edit also shows site: its makeId, rev and pages (path, title, sections with key and name; sections is null when it cannot be checked, then rebuild the whole site). Any other site frame shows no makeId.",
+  get_canvas: "List the item nodes, sections, frames and note or checklist cards of this canvas (canvas scope only). A card shows its first rows (with row ids) or the start of its body; truncated: true means get_card has the rest. The message's <untrusted_context> already has a digest of the canvas items; call this for positions, sizes and anything the digest left out.",
+  get_selection: "The user's selection and viewport when they sent the message, resolved to nodes and items. A selected site frame you may edit also shows site: its makeId, rev and pages (path, title, sections with key and name; sections is null when it cannot be checked, then rebuild the whole site). Any other site frame shows no makeId. Selected cards are summarized as in get_canvas.",
+  get_card: "One note or checklist card in full (canvas scope only): a note's whole body, or a page of checklist rows with row ids (offset, limit up to 50; nextOffset is null on the last page). Use it when get_canvas or get_selection shows truncated: true.",
   place_item: "Place an item (or one part) on this canvas. Without x/y it goes to the free spot nearest the middle.",
   move_nodes: "Move nodes by dx, dy (world units). Only nodes you placed or the user selected, or layers of a selected frame with layersEditable in `inspiration.frames`; locked nodes are refused.",
   resize_node: "Resize one node (world units). Only a node you placed or the user selected, or a layer of a selected frame with layersEditable in `inspiration.frames`.",
@@ -732,6 +893,12 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
     "Look at up to 3 frames on this canvas as a still render (layers, text, shapes and images together; videos as a poster), downscaled to about 1024 px. No frameIds: the frames Devin selected, else the frames most in his view. Use it before you describe, judge or change a frame. A frame it could not render is listed in `skipped` with the reason: you did not see that one.",
   get_board: "Read one board's items (summaries with colours and typefaces), paged with cursor; limit up to 50.",
   get_generation: "State of a generation job this run started.",
+  add_card:
+    "Add a note card (title, body) or a checklist card (title, rows of {text, done}) to this canvas. Without x/y it goes to a free spot in Devin's view. Returns the card with its row ids.",
+  update_card: "Change a card's title, or a note's body. Only a card you made or the user selected; locked cards are refused.",
+  set_card_row: "Tick or untick one checklist row (done), or change its text. Row ids come from get_card, get_canvas, get_selection or add_card. Only a card you made or the user selected.",
+  add_card_row: "Add a row at the end of a checklist card. Only a card you made or the user selected.",
+  remove_card_row: "Remove one row from a checklist card. Only a card you made or the user selected. To remove a whole card you made, use remove_nodes.",
   ...makerCanvas.descriptions,
   ...makerLibrary.descriptions,
   ...makerBrand.descriptions,

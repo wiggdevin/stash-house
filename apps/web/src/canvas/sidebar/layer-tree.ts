@@ -5,13 +5,13 @@
  * front-most first, like the Inspector's layer list.
  */
 import { STILL_SLOT } from "@stash/doc";
-import type { CanvasItemNode, FrameNode, MakeType, NativeNode } from "@stash/schema";
+import { cardLabel, type CanvasCardNode, type CanvasItemNode, type FrameNode, type MakeType, type NativeNode } from "@stash/schema";
 import { MAKE_LABEL } from "@/maker-canvas/insert";
 import { layerLabel } from "@/maker-canvas/layer-label";
 
-export type LayerKind = "frame" | NativeNode["type"] | "card" | "section";
+export type LayerKind = "frame" | NativeNode["type"] | "card" | "canvas-card" | "section";
 /** Rows that reorder among each other (W2-4b): frame layers of one frame, frames of one container, cards of one container. */
-export type LayerBand = "frame" | "layer" | "card" | "section";
+export type LayerBand = "frame" | "layer" | "card" | "canvas-card" | "section";
 /** Why a row's name cannot change here (besides a lock): an engine slot read by name, a storyboard shot, or an app-flow screen. */
 export type RenameBlock = "slot" | "shot" | "app";
 
@@ -53,6 +53,17 @@ export interface LayerTreeInput {
   /** Item cards, back to front. */
   items: readonly CanvasItemNode[];
   sections: readonly SectionLite[];
+  /** Note and checklist cards (W3 cards slice 1), back to front. */
+  canvasCards?: readonly CanvasCardNode[];
+}
+
+/** A note or checklist card's row name: a name a person gave it, else what it is and its title ("Note · Plan"). */
+const DEFAULT_CARD_NAME: Record<string, string> = { note: "Note", checklist: "Checklist" };
+function canvasCardName(c: CanvasCardNode): { name: string; custom: boolean; reset: string } {
+  const derived = cardLabel(c);
+  const own = c.name.trim();
+  const custom = !!own && own !== DEFAULT_CARD_NAME[c.cardKind] && own !== derived;
+  return { name: custom ? own : derived, custom, reset: DEFAULT_CARD_NAME[c.cardKind] ?? "Card" };
 }
 
 const TEXT_MAX = 40;
@@ -152,7 +163,7 @@ export function shotNumbers(frames: readonly FrameNode[]): Map<string, number> {
 const makeLabel = (t: string) => MAKE_LABEL[t as MakeType] ?? t;
 const byOrder = (a: SectionLite, b: SectionLite) => (a.orderIndex < b.orderIndex ? -1 : a.orderIndex > b.orderIndex ? 1 : 0);
 
-export function buildLayerRows({ frames, children, items, sections }: LayerTreeInput): LayerRow[] {
+export function buildLayerRows({ frames, children, items, sections, canvasCards = [] }: LayerTreeInput): LayerRow[] {
   const sectionIds = new Set(sections.map((s) => s.id));
   const cardIds = new Set(items.map((c) => c.id));
   const shots = shotNumbers(frames);
@@ -161,6 +172,7 @@ export function buildLayerRows({ frames, children, items, sections }: LayerTreeI
   const framesIn = new Map<string | null, FrameNode[]>();
   const cardsIn = new Map<string | null, CanvasItemNode[]>();
   const sectionsIn = new Map<string | null, SectionLite[]>();
+  const notesIn = new Map<string | null, CanvasCardNode[]>();
   const push = <T,>(m: Map<string | null, T[]>, k: string | null, v: T) => {
     const list = m.get(k);
     if (list) list.push(v);
@@ -168,8 +180,9 @@ export function buildLayerRows({ frames, children, items, sections }: LayerTreeI
   };
   for (const f of frames) push(framesIn, f.parentId && sectionIds.has(f.parentId) ? f.parentId : null, f);
   for (const c of items) push(cardsIn, c.parentId && (sectionIds.has(c.parentId) || cardIds.has(c.parentId)) ? c.parentId : null, c);
+  for (const c of canvasCards) push(notesIn, c.parentId && sectionIds.has(c.parentId) ? c.parentId : null, c);
   for (const s of [...sections].sort(byOrder)) push(sectionsIn, s.parentId && sectionIds.has(s.parentId) && s.parentId !== s.id ? s.parentId : null, s);
-  for (const m of [framesIn, cardsIn, sectionsIn] as Map<string | null, unknown[]>[]) for (const list of m.values()) list.reverse();
+  for (const m of [framesIn, cardsIn, sectionsIn, notesIn] as Map<string | null, unknown[]>[]) for (const list of m.values()) list.reverse();
 
   const rows: LayerRow[] = [];
   const seen = new Set<string>();
@@ -198,6 +211,12 @@ export function buildLayerRows({ frames, children, items, sections }: LayerTreeI
       }
     }
     cards(container, depth);
+    for (const c of notesIn.get(container) ?? []) {
+      if (seen.has(c.id)) continue;
+      seen.add(c.id);
+      const { name, custom, reset } = canvasCardName(c);
+      rows.push({ id: c.id, parentId: container, depth, kind: "canvas-card", name, detail: null, hidden: c.visible === false, locked: !!c.locked, selectable: true, hasChildren: false, band: "canvas-card", custom, resetName: custom ? reset : null, renameBlock: null });
+    }
     for (const s of sectionsIn.get(container) ?? []) {
       if (seen.has(s.id)) continue;
       seen.add(s.id);
@@ -218,6 +237,7 @@ export function buildLayerRows({ frames, children, items, sections }: LayerTreeI
 export function sameLayerInput(prev: LayerTreeInput, next: LayerTreeInput): boolean {
   if (prev.sections !== next.sections) return false;
   if (!sameList(prev.frames, next.frames, sameFrame) || !sameList(prev.items, next.items, sameCard)) return false;
+  if (!sameList(prev.canvasCards ?? [], next.canvasCards ?? [], sameCanvasCard)) return false;
   if (prev.children.size !== next.children.size) return false;
   for (const [id, kids] of next.children) {
     const old = prev.children.get(id);
@@ -237,6 +257,8 @@ const sameFrame = (a: FrameNode, b: FrameNode) =>
   a === b || (a.id === b.id && a.parentId === b.parentId && a.name === b.name && a.makeType === b.makeType && a.makeId === b.makeId && a.page === b.page && flags(a, b));
 const sameCard = (a: CanvasItemNode, b: CanvasItemNode) =>
   a === b || (a.id === b.id && a.parentId === b.parentId && a.cache?.title === b.cache?.title && (a as { name?: string }).name === (b as { name?: string }).name && a.part === b.part && flags(a, b));
+const sameCanvasCard = (a: CanvasCardNode, b: CanvasCardNode) =>
+  a === b || (a.id === b.id && a.parentId === b.parentId && a.name === b.name && a.title === b.title && a.cardKind === b.cardKind && flags(a, b));
 // The name, the words and font (text) and the title (layer): a custom name hides them, but whether it is custom and its
 // reset value follow them (W2-4b).
 const sameNode = (a: NativeNode, b: NativeNode) =>

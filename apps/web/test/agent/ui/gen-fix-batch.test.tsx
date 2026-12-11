@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Part } from "@/agent-ui/ChatPanel";
 import { RemixPopover } from "@/agent-ui/RemixPopover";
 import { cachedGenOptions, resetGenOptionsCache } from "@/agent-ui/genOptions";
+import { __resetKeys } from "@/agent-ui/key-state";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { useGeneration } from "@/agent-ui/useGeneration";
 import type { GenEstimate, GenJob } from "@stash/schema";
@@ -23,6 +24,8 @@ const priced = (b: Body, over: Partial<GenEstimate> = {}) =>
 
 beforeEach(() => {
   __resetAgentStores();
+  sessionStorage.clear();
+  __resetKeys();
   resetGenOptionsCache();
   localStorage.clear();
 });

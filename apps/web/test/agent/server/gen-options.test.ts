@@ -235,13 +235,13 @@ describe("3. one argument builder for cost and create", () => {
 
   it("a failed live price refuses the estimate and the run: no fallback price, no create", async () => {
     withFakeHiggsfield();
+    const confirmed = await withApproval({ mode: "generate", prompt: "a red chair on grass", resolution: "4k", maxCredits: 2 });
     writeFileSync(fakeReply, JSON.stringify({ cost: null, create: {} }));
     const e = await estimate({ resolution: "4k" });
     expect(e.status).toBe(502);
-    const approved = { provider: "higgsfield", model: "nano_banana_2", resolution: "4k", quality: null, aspect: "1:1", sourceCount: 0, credits: 2 };
-    const r = await start({ resolution: "4k", approved });
+    const r = await start(confirmed);
     expect(r.status).toBe(502);
-    expect(calls().map((c) => c[1])).toEqual(["cost", "cost"]);
+    expect(calls().map((c) => c[1])).toEqual(["cost", "cost", "cost"]);
   });
 });
 

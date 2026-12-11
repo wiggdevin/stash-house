@@ -44,13 +44,13 @@ async function POST(req: Request) {
   // The client may already be gone (it disconnected while the body was read): no run then.
   if (req.signal.aborted) return refused(499, "the client went away", "stopped");
   req.signal.addEventListener("abort", onAbort, { once: true });
-  let events: AsyncIterator<ChatEvent>;
+  let events: ReturnType<typeof runChat>;
   try {
     const cfg=readAuthConfig();
     const scope=requestStoreScope(req);
     const actor=cfg.mode==="google"?requestContext(req):null;
     if(actor&&(actor.credentialKind!=="session"||!operatorAllowed(scope)))throw new RequestScopeError(403);
-    events = runChat(scope, parsed.data, { apiBase:privateRequestOrigin(req), signal: stop.signal,sessionId:actor?.sessionId })[Symbol.asyncIterator]();
+    events = runChat(scope, parsed.data, { apiBase:privateRequestOrigin(req), signal: stop.signal,sessionId:actor?.sessionId });
   } catch (e) {
     req.signal.removeEventListener("abort", onAbort);
     if (e instanceof RequestScopeError || e instanceof StoreAccessError) return Response.json({ error: e.message }, { status: e.status });
@@ -60,6 +60,10 @@ async function POST(req: Request) {
   }
   const enc = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      // Next flushes the headers with the first bytes. Leading JSON whitespace starts the first record.
+      controller.enqueue(enc.encode(" "));
+    },
     async pull(controller) {
       const r = await events.next();
       if (r.done) {
@@ -72,7 +76,7 @@ async function POST(req: Request) {
       await events.return?.();
     },
   });
-  return new Response(stream, { status: 200, headers: HEADERS });
+  return new Response(stream, { status: 200, headers: { ...HEADERS, "x-stash-conversation-id": events.conversationId } });
 }
 
 const scopedPOST = scopedRoute("/api/agent/chat", "POST", POST);

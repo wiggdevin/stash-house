@@ -4,12 +4,30 @@
  * `ws` package); it sends no Origin header and needs an explicit grant. `open` waits for
  * onSynced; `flush` waits until the server has acknowledged every local update.
  */
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import { HocuspocusProvider, type ConstructableOutgoingMessage } from "@hocuspocus/provider";
 import { canvasDocName, parseDocumentName, createCanvasDoc } from "@stash/doc";
 import type * as Y from "yjs";
 import { ToolError } from "./errors";
 
 type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed";
+
+/** The reconnect handshake sends the current Y.Doc, including edits made without a socket. */
+class CanvasProvider extends HocuspocusProvider {
+  get socketOpen(): boolean {
+    return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN;
+  }
+
+  override send(message: ConstructableOutgoingMessage, args: unknown): void {
+    // The provider resets its pending count on reconnect. Frames queued by an old socket would still send
+    // and their acknowledgements could clear the new connection's count before its own writes were applied.
+    if (this.socketOpen) super.send(message, args);
+  }
+
+  override documentUpdateHandler(update: Uint8Array, origin: unknown): void {
+    // Edits made before authentication are covered by the handshake's one acknowledgement.
+    if (this.isAuthenticated && this.socketOpen) super.documentUpdateHandler(update, origin);
+  }
+}
 
 /** Resolve once `done()` holds, re-checking on each provider event; reject with `message` after timeoutMs. */
 function waitFor(p: HocuspocusProvider, events: ProviderEvent[], done: () => boolean, timeoutMs: number, message: string): Promise<void> {
@@ -37,7 +55,7 @@ export class CanvasPeer {
   private constructor(
     readonly canvasId: string,
     readonly doc: Y.Doc,
-    readonly provider: HocuspocusProvider,
+    readonly provider: CanvasProvider,
     private readonly timeoutMs: number,
     readonly workspaceId:string,
   ) {}
@@ -47,7 +65,7 @@ export class CanvasPeer {
     if(!identity||identity.canvasId!==o.canvasId||identity.subdocGuid!==null||!o.token)throw new Error("explicit canvas grant required");
     const timeoutMs = o.timeoutMs ?? 10_000;
     const doc = createCanvasDoc();
-    let provider!: HocuspocusProvider;
+    let provider!: CanvasProvider;
     await new Promise<void>((resolve, reject) => {
       const fail = (e: Error) => {
         clearTimeout(t);
@@ -56,7 +74,7 @@ export class CanvasPeer {
         reject(e);
       };
       const t = setTimeout(() => fail(new Error(`could not sync canvas ${o.canvasId} within ${timeoutMs} ms; is the sync server running?`)), timeoutMs);
-      provider = new HocuspocusProvider({
+      provider = new CanvasProvider({
         url: o.url,
         name: o.documentName,
         token:o.token,
@@ -80,7 +98,8 @@ export class CanvasPeer {
 
   /** Every local update acknowledged by the server. */
   flush(): Promise<void> {
-    return waitFor(this.provider, ["unsyncedChanges"], () => !this.provider.hasUnsyncedChanges, this.timeoutMs, "the sync server did not confirm the write");
+    const p = this.provider;
+    return waitFor(p, ["synced", "unsyncedChanges"], () => p.socketOpen && p.isAuthenticated && p.synced && !p.hasUnsyncedChanges, this.timeoutMs, "the sync server did not confirm the write");
   }
 
   close(): void {

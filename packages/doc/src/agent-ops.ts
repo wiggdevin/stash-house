@@ -30,8 +30,8 @@ import { frameScopeGrant } from "./scope.ts";
 const { tx, patch, get } = docInternals;
 type Json = Record<string, any>;
 
-/** Where new agent nodes go when the agent gives no position: near the middle of what is already there. */
-function anchor(doc: Y.Doc): { x: number; y: number } {
+/** Where new agent nodes go when the agent gives no position: near the middle of what is already there. @internal */
+export function anchor(doc: Y.Doc): { x: number; y: number } {
   const obs = obstacles(doc);
   if (!obs.length) return { x: 0, y: 0 };
   const x0 = Math.min(...obs.map((b) => b.left)),

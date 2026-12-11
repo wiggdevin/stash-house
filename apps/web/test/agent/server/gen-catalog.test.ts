@@ -256,11 +256,15 @@ describe("2. the request check refuses before any provider call", () => {
   it.each(mockRefused)("mock: refuses %s and never calls the provider's estimate or run", async (_n, body) => {
     const est = vi.spyOn(mockProvider, "estimate");
     const run = vi.spyOn(mockProvider, "run");
+    const submit = vi.spyOn(mockProvider, "submit");
+    const follow = vi.spyOn(mockProvider, "follow");
     const req = { mode: "generate", prompt: PROMPT, ...body };
     expect((await estimateRoute.POST(post("/api/generate/estimate", req))).status).toBe(422);
     expect((await generateRoute.POST(post("/api/generate", await withApproval({ ...req, maxCredits: 100 })))).status).toBe(422);
     expect(est).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(follow).not.toHaveBeenCalled();
   });
 
   it("an aspect the model lacks is not refused: the nearest one is chosen (Soul has no 21:9)", () => {
@@ -901,4 +905,30 @@ describe("4. estimate_generation result: shape comes from the frame and the aspe
     expect(out.note).toMatch(/letterbox/);
     expect(out.note).toMatch(/border/);
   });
+});
+
+it("S3: malformed mock receipts are typed provider errors", async () => {
+  const input={mode:"generate" as const,prompt:PROMPT,choice:{model:"mock-image-1",resolution:null,quality:null,aspect:"1:1",sourceCount:0},signal:sig()};
+  for(const id of ["mock:x:::","mock:x:1:1:bad","mock:x:1:1:ok:extra"])
+    await expect(mockProvider.follow(id,input)).rejects.toMatchObject({code:"provider_error",message:"invalid mock receipt"});
+});
+
+it("S4: a Kie follower with a stored receipt only reads recordInfo, never uploads or creates", async () => {
+  const old=process.env.KIE_API_KEY;
+  process.env.KIE_API_KEY="test-key-not-real";
+  const calls:{url:string;method:string}[]=[];
+  const fetchStub=vi.fn(async(url: string|URL,init?:RequestInit)=>{
+    calls.push({url:String(url),method:init?.method??"GET"});
+    if(String(url).includes("/jobs/recordInfo?taskId=saved_task"))
+      return Response.json({code:200,data:{state:"fail"}});
+    throw new Error("unexpected fetch");
+  });
+  vi.stubGlobal("fetch",fetchStub);
+  try {
+    const choice={model:kie.KIE_TABLE.defaults.generate,resolution:null,quality:null,aspect:"1:1",sourceCount:0};
+    await expect(kie.kieProvider.follow("saved_task",{mode:"generate",prompt:PROMPT,choice,signal:sig()})).rejects.toMatchObject({code:"provider_rejected"});
+    expect(calls).toEqual([{url:`${kie.KIE_BASE}/jobs/recordInfo?taskId=saved_task`,method:"GET"}]);
+  } finally {
+    if(old===undefined)delete process.env.KIE_API_KEY;else process.env.KIE_API_KEY=old;
+  }
 });

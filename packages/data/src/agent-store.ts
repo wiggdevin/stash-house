@@ -3,10 +3,12 @@
  * generation jobs and the daily spend ledger. Tables: AGENT_LAYER_SCHEMA in store.ts. Rows are parsed with the
  * @stash/schema shapes on the way out, so a corrupt row fails loudly instead of reaching a client.
  */
+import { GENERATION_APPROVAL_KEY_SQL } from "./generation-approval";
 import {
   AgentContextSchema,
   ChatEventSchema,
   GenJobSchema,
+  RightsSchema,
   isFinalGenStatus,
   readStoredEvents,
   type AgentContext,
@@ -34,6 +36,15 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const AGENT_SESSION_RE = /^([a-z0-9][a-z0-9.-]{0,39})\|([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 /** The write path stays strict: known tool names only, and never the read-only tool_other (S4a-1 decision 7). */
 const EventsSchema = z.array(ChatEventSchema).refine((es) => es.every((e) => e.type !== "tool_other"), "tool_other is read-only");
+
+/** Private recovery context, captured at approval time; no source path or provider credential is stored. */
+const FollowContextSchema = z.object({
+  boardId: z.string().nullable(),
+  state: z.string().nullable(),
+  origin: z.union([z.literal("server"), z.templateLiteral(["agent:", z.string()])]),
+  sourceRights: z.array(RightsSchema),
+});
+export type GenerationFollowContext = z.infer<typeof FollowContextSchema>;
 
 export class AgentStore {
   constructor(readonly store: Store) {}
@@ -144,6 +155,14 @@ export class AgentStore {
     return { id, conversationId: m.conversationId, role: m.role, text: m.text, events, context, createdAt: now };
   }
 
+  /** Update the same assistant message as its stream makes more text visible. */
+  updateReply(conversationId: string, id: string, text: string, events: ChatEvent[]): void {
+    const result = this.store.prepare(
+      "UPDATE agent_messages SET text = ?, events = ? WHERE workspace_id = :workspace AND user_id = :actor AND conversation_id = ? AND id = ? AND role = 'assistant'",
+    ).run(text, JSON.stringify(EventsSchema.parse(events)), conversationId, id);
+    if (Number(result.changes) !== 1) throw new Error("reply not stored");
+  }
+
   /** Oldest first. */
   listMessages(conversationId: string): ChatMessage[] {
     const rows = this.store
@@ -178,15 +197,33 @@ export class AgentStore {
     return j;
   }
 
+  requireGenerationFollow(): void {
+    // Preparing a scoped read proves the additive table exists before we reserve any credits.
+    this.store.prepare("SELECT 1 FROM generation_follow WHERE workspace_id=:workspace AND requester_id=:actor LIMIT 1").get();
+  }
+
+  putFollowContext(id: string, context: GenerationFollowContext): void {
+    this.store.prepare(
+      "INSERT INTO generation_follow (workspace_id,requester_id,job_id,context_json) VALUES (:workspace,:actor,?,?)",
+    ).run(id, JSON.stringify(FollowContextSchema.parse(context)));
+  }
+
+  getFollowContext(id: string): GenerationFollowContext | null {
+    const r = this.store.prepare("SELECT context_json FROM generation_follow WHERE workspace_id=:workspace AND requester_id=:actor AND job_id=?").get(id);
+    return r ? FollowContextSchema.parse(JSON.parse(String(r.context_json))) : null;
+  }
+
   getJob(id: string): GenJob | null {
     const r = this.store.prepare("SELECT json FROM generation_jobs WHERE workspace_id = :workspace AND requester_id = :actor AND id = ?").get(id) as Row | undefined;
     return r ? GenJobSchema.parse(JSON.parse(r.json as string)) : null;
   }
 
-  /** The job started from one approval (W1-B1 `approvalKey`), or null. Read only; no index or column is added. */
+  /** The job started from one approval in this workspace and actor, or null. */
   findJobByApprovalKey(key: string): GenJob | null {
     const r = this.store
-      .prepare("SELECT json FROM generation_jobs WHERE workspace_id = :workspace AND requester_id = :actor AND json_extract(json, '$.approvalKey') = ? ORDER BY created_at ASC LIMIT 1")
+      .prepare(`SELECT json FROM generation_jobs WHERE workspace_id = :workspace AND requester_id = :actor
+        AND ${GENERATION_APPROVAL_KEY_SQL} IS NOT NULL AND ${GENERATION_APPROVAL_KEY_SQL} = ?
+        ORDER BY created_at ASC LIMIT 1`)
       .get(key) as Row | undefined;
     return r ? GenJobSchema.parse(JSON.parse(r.json as string)) : null;
   }

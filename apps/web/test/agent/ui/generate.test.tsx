@@ -1,11 +1,17 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { EstimateConfirm } from "@/agent-ui/EstimateConfirm";
+import { __resetKeys } from "@/agent-ui/key-state";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { node, openMake, renderLayer } from "./layer";
 import { estimateOf, JOB_ID, jobOf, json, mockFetch } from "./helpers";
 
-beforeEach(() => __resetAgentStores());
+beforeEach(() => {
+  __resetAgentStores();
+  __resetKeys();
+  sessionStorage.clear();
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -105,7 +111,7 @@ describe("canvas prompt bar", () => {
     fireEvent.click(screen.getByTestId("prompt-generate"));
     fireEvent.click(await screen.findByTestId("estimate-run"));
     await waitFor(() => expect(screen.getByTestId("estimate-credits").textContent).toBe("3 credits"));
-    expect(screen.getByTestId("estimate-confirm").textContent).toContain("The price changed");
+    expect(screen.getByTestId("estimate-confirm").textContent).toContain("The estimate changed");
     expect(f.find("POST", "/api/generate")).toHaveLength(1);
   });
 
@@ -209,5 +215,165 @@ describe("useGeneration re-entry", () => {
     });
     await waitFor(() => expect(result.current.flow.phase).toBe("done"));
     expect(f.find("POST", "/api/generate")).toHaveLength(1);
+  });
+});
+
+describe("single-run recovery", () => {
+  const key = "a_" + "9".repeat(32);
+  const request = { mode: "generate" as const, prompt: "a paid confirmation", sources: [] };
+
+  it.each(["job", "unused", "unknown"] as const)("audit 3: reload keeps an uncertain submitted key until the server reports %s", async (outcome) => {
+    const { act, renderHook } = await import("@testing-library/react");
+    const { useGeneration } = await import("@/agent-ui/useGeneration");
+    const { keyTiming } = await import("@/agent-ui/key-state");
+    sessionStorage.clear();
+    __resetKeys();
+    keyTiming.backoffMs = 5;
+    let answer = false;
+    let attempts = 0;
+    const f = mockFetch({
+      "POST /api/generate/estimate": () => json({ estimate: estimateOf({ approvalKey: key }) }),
+      "POST /api/generate": () => ++attempts === 1 ? Promise.reject(new Error("lost response")) : json({ job: jobOf({ status: "success", approvalKey: key }) }, 202),
+      [`GET /api/generate/${key}`]: () => !answer ? json({ error: "temporarily unavailable" }, 503) : json({
+        key: outcome === "job" ? { status: "job", job: jobOf({ status: "success", approvalKey: key }) } : { status: outcome },
+      }),
+    });
+    const first = renderHook(() => useGeneration({ scope: "test-reload" }));
+    await act(() => first.result.current.ask(request));
+    await act(() => first.result.current.run());
+    expect(first.result.current.flow.phase).toBe("held");
+    first.unmount();
+    __resetKeys();
+    keyTiming.backoffMs = 5;
+    const reloaded = renderHook(() => useGeneration({ scope: "test-reload" }));
+    await waitFor(() => expect(reloaded.result.current.flow.phase).toBe("held"));
+    await act(() => reloaded.result.current.ask(request));
+    expect(f.find("POST", "/api/generate/estimate")).toHaveLength(1);
+    answer = true;
+    if (outcome === "unknown") {
+      await waitFor(() => expect(reloaded.result.current.flow).toMatchObject({
+        phase: "error", expired: true, message: "This estimate expired. Get a new estimate.",
+      }));
+      expect(Object.keys(sessionStorage).filter((k) => k.startsWith("stash.gen.submitted:"))).toEqual([]);
+      await act(() => reloaded.result.current.ask(request));
+      expect(reloaded.result.current.flow.phase).toBe("confirm");
+    } else {
+      await waitFor(() => expect(reloaded.result.current.flow.phase).toBe(outcome === "job" ? "done" : "retry"));
+    }
+    if (outcome === "unused") {
+      await act(() => reloaded.result.current.retry());
+      expect(f.find("POST", "/api/generate").map((call) => call.body)).toEqual([f.find("POST", "/api/generate")[0]!.body, f.find("POST", "/api/generate")[0]!.body]);
+    } else {
+      expect(f.find("POST", "/api/generate")).toHaveLength(1);
+    }
+    sessionStorage.clear();
+    __resetKeys();
+  });
+
+  it("releases a submitted Run rejected as expired when the server reports an unknown key", async () => {
+    const { act, renderHook } = await import("@testing-library/react");
+    const { useGeneration } = await import("@/agent-ui/useGeneration");
+    const f = mockFetch({
+      "POST /api/generate/estimate": () => json({ estimate: estimateOf({ approvalKey: key }) }),
+      "POST /api/generate": () => json({ error: "this estimate has expired", code: "estimate_changed" }, 409),
+      [`GET /api/generate/${key}`]: () => json({ key: { status: "unknown" } }),
+    });
+    const { result } = renderHook(() => useGeneration({ scope: "canvas:test-expired" }));
+    await act(() => result.current.ask(request));
+    await act(() => result.current.run());
+
+    expect(result.current.flow).toMatchObject({ phase: "error", expired: true, message: "This estimate expired. Get a new estimate." });
+    expect(Object.keys(sessionStorage).filter((k) => k.startsWith("stash.gen.submitted:"))).toEqual([]);
+    await act(() => result.current.ask(request));
+    expect(result.current.flow.phase).toBe("confirm");
+    expect(f.find("POST", "/api/generate")).toHaveLength(1);
+  });
+
+  it("dismisses a Retry refused by the daily cap and permits a new Make estimate", async () => {
+    const { keyTiming } = await import("@/agent-ui/key-state");
+    keyTiming.backoffMs = 5;
+    let canRead = false;
+    let attempts = 0;
+    const f = mockFetch({
+      "POST /api/generate/estimate": () => json({ estimate: estimateOf({ approvalKey: key }) }),
+      "POST /api/generate": () => ++attempts === 1 ? Promise.reject(new Error("lost response"))
+        : json({ error: "daily cap reached", code: "cap_exceeded" }, 402),
+      [`GET /api/generate/${key}`]: () => canRead ? json({ key: { status: "unused" } })
+        : json({ error: "temporarily unavailable" }, 503),
+    });
+    renderLayer();
+    openMake();
+    fireEvent.change(screen.getByTestId("prompt-input"), { target: { value: "a chair" } });
+    fireEvent.click(screen.getByTestId("prompt-generate"));
+    fireEvent.click(await screen.findByTestId("estimate-run"));
+
+    await waitFor(() => expect(screen.getByTestId("generation-status").textContent).toContain("may have started"));
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    canRead = true;
+    fireEvent.click(await screen.findByRole("button", { name: "Retry Run" }));
+    await waitFor(() => expect(screen.getByTestId("generation-status").textContent).toContain("Today's generation cap is reached."));
+    fireEvent.click(within(screen.getByTestId("generation-status")).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("generation-status")).toBeNull();
+    expect(Object.keys(sessionStorage).filter((k) => k.startsWith("stash.gen.submitted:"))).toEqual([]);
+    fireEvent.click(screen.getByTestId("prompt-generate"));
+    await screen.findByTestId("estimate-run");
+    expect(f.find("POST", "/api/generate")).toHaveLength(2);
+  });
+
+  it.each([
+    { changed: "workspace", authorityKey: JSON.stringify(["other", "owner"]) },
+    { changed: "actor", authorityKey: JSON.stringify(["personal", "someone-else"]) },
+    { changed: "open-mode owner", authorityKey: null, openActorKey: JSON.stringify(["personal", "someone-else"]) },
+  ])("isolates a saved confirmation after a change of $changed", async (next) => {
+    const { act, renderHook } = await import("@testing-library/react");
+    const { useGeneration } = await import("@/agent-ui/useGeneration");
+    const original = JSON.stringify(["personal", "owner"]);
+    const before = next.authorityKey === null ? { authorityKey: null, openActorKey: original } : { authorityKey: original };
+    const f = mockFetch({
+      "POST /api/generate/estimate": () => json({ estimate: estimateOf({ approvalKey: key }) }),
+      "POST /api/generate": () => Promise.reject(new Error("lost response")),
+      [`GET /api/generate/${key}`]: () => json({ key: { status: "unused" } }),
+    });
+    const mount = (identity: Omit<typeof next, "changed">) => renderHook(() => useGeneration({ scope: "library" }), {
+      wrapper: ({ children }) => <AgentCapabilityProvider capabilities={{ agent: true, generation: true, ...identity }}>{children}</AgentCapabilityProvider>,
+    });
+    const first = mount(before);
+    await act(() => first.result.current.ask(request));
+    await act(() => first.result.current.run());
+    first.unmount();
+    __resetKeys();
+
+    const other = mount(next);
+    expect(other.result.current.flow.phase).toBe("idle");
+    expect(f.find("GET", `/api/generate/${key}`)).toHaveLength(0);
+    other.unmount();
+    const originalActor = mount(before);
+    await waitFor(() => expect(originalActor.result.current.flow.phase).toBe("retry"));
+    expect(f.find("GET", `/api/generate/${key}`)).toHaveLength(1);
+  });
+
+  it("audit 13: a failed single-job poll retains the accepted job and follows it to success", async () => {
+    const { act, renderHook } = await import("@testing-library/react");
+    const { useGeneration } = await import("@/agent-ui/useGeneration");
+    let finish!: () => void;
+    const resultReady = new Promise<void>((resolve) => { finish = resolve; });
+    let polls = 0;
+    mockFetch({
+      "POST /api/generate/estimate": () => json({ estimate: estimateOf({ approvalKey: key }) }),
+      "POST /api/generate": () => json({ job: jobOf({ approvalKey: key }) }, 202),
+      [`GET /api/generate/${JOB_ID}`]: async () => ++polls === 1
+        ? json({ error: "temporarily unavailable" }, 503)
+        : (await resultReady, json({ job: jobOf({ status: "success", approvalKey: key }) })),
+    });
+    const { result } = renderHook(() => useGeneration({ scope: "test-poll", pollMs: 20 }));
+    await act(() => result.current.ask(request));
+    await act(() => result.current.run());
+    try {
+      await waitFor(() => expect(result.current.flow).toMatchObject({ phase: "running", unknown: true, job: { id: JOB_ID } }));
+    } finally {
+      finish();
+    }
+    await waitFor(() => expect(result.current.flow).toMatchObject({ phase: "done", job: { id: JOB_ID, status: "success" } }), { timeout: 4000 });
+    __resetKeys();
   });
 });

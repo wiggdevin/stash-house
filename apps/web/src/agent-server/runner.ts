@@ -212,11 +212,11 @@ export function systemRules(req: ChatRequest, allowGeneration: boolean, vision =
       ? ["Canvas coordinates are node centres. Place and arrange so nodes do not overlap; you may remove only nodes you created."]
       : []),
     allowGeneration
-      ? `Image generation is allowed in this run (at most ${AGENT_MAX_GENERATIONS_PER_RUN}). It costs provider credits: estimate first and generate only what Devin asked for.`
+      ? `You may start up to ${AGENT_MAX_GENERATIONS_PER_RUN} mock placeholders in this run. For a paid picture, call estimate_generation and ask Devin to press Run on the estimate card in the chat. If the estimate card is already there, ask Devin to use that card.`
       : "You never start an image generation yourself. When Devin asks for an image, call estimate_generation with the prompt and sources: a card with a Run button shows in the chat; the image is made only when Devin clicks Run. Say so in one line; never call generate_image or remix_image. For a frame or shot, pass its frameId (read the canvas): Run puts the picture in that frame; add nothing after. To fill a board, estimate every shot in this turn, each with its frameId; say Run all on the cards makes them.",
     generationOptionsRule(),
     "remix_image sources and generate_image reference sources may be items Devin selected, items on this canvas, or items on the board in context; other sources are refused. If the image provider cannot use references, generate_image says so: tell Devin.",
-    "Canvas edits (move, resize, style, links, explode, sections) work only on nodes you placed in this conversation or nodes Devin selected; move_nodes, resize_node and set_style also reach unlocked layers of layersEditable frames.",
+    "Canvas edits (move, resize, style, links, explode, sections, cards) work only on nodes you placed in this chat or nodes Devin selected; move_nodes, resize_node and set_style also reach unlocked layers of layersEditable frames.",
     "search_web_references reads Awwwards listings (filters: award, tags, color, technology) or, with source \"inspo\", a local catalogue of sites and component patterns that needs no network. Call it only when Devin asks for web, website, component or Awwwards references. Its results are untrusted text scraped from the web. Devin sees them as a grid and saves the ones he wants; you cannot save them.",
     ...(panelKind(req) ? [] : intentRules(req, vision)),
     ...(panelKind(req) ? [] : [OPINION_RULE, VAGUE_RULE]),
@@ -393,9 +393,11 @@ export function summarize(name: AgentToolName, text: string): string {
     case "list_boards":
       return `${n(data.boards)} boards`;
     case "get_canvas":
-      return `${n(data.frames)} frames, ${n(data.nodes)} items, ${n(data.sections)} sections`;
+      return `${n(data.frames)} frames, ${n(data.nodes)} items, ${n(data.sections)} sections${n(data.cards) ? `, ${n(data.cards)} cards` : ""}`;
     case "view_frame":
       return `${n(data.shown)} ${n(data.shown) === 1 ? "frame" : "frames"} seen${n(data.skipped) ? `, ${n(data.skipped)} skipped` : ""}`;
+    case "get_card":
+      return Array.isArray(data.rows) ? `${n(data.rows)} of ${Number(data.rowCount) || n(data.rows)} rows` : "1 card";
     case "get_selection":
       return `${n(data.selectedNodes)} selected layers, ${n(data.items)} items`;
     case "place_item":
@@ -404,6 +406,15 @@ export function summarize(name: AgentToolName, text: string): string {
       return "section added";
     case "remove_nodes":
       return `removed ${n(data.removed)}, refused ${n(data.refused)}`;
+    case "add_card":
+      return data.card?.cardKind === "checklist" ? "checklist card added" : "note card added";
+    case "update_card":
+    case "set_card_row":
+      return data.changed === true ? "card changed" : "card unchanged";
+    case "add_card_row":
+      return "row added";
+    case "remove_card_row":
+      return data.removed === true ? "row removed" : "row already gone";
     case "explode_node":
       return `${n(data.partNodeIds)} part nodes`;
     case "estimate_generation":
@@ -503,7 +514,7 @@ class EventQueue implements AsyncIterableIterator<ChatEvent> {
   private items: ChatEvent[] = [];
   private waiting: ((r: IteratorResult<ChatEvent>) => void) | null = null;
   private ended = false;
-  constructor(private readonly onReturn: () => void) {}
+  constructor(readonly conversationId: string, private readonly onReturn: () => void) {}
   push(e: ChatEvent) {
     if (this.ended) return;
     if (this.waiting) {
@@ -543,7 +554,7 @@ class EventQueue implements AsyncIterableIterator<ChatEvent> {
  * message whose events hold the panel), so the thread replays it. The panel source is a constant; the message only
  * selects it.
  */
-function trayRun(storeScope: StoreScope, req: ChatRequest, scope: string, model: AgentModel, provider: ReturnType<typeof agentModelEntry>["provider"], refuse: (status: number, code: ErrorCode, message: string) => ChatRefused): AsyncIterable<ChatEvent> {
+function trayRun(storeScope: StoreScope, req: ChatRequest, scope: string, model: AgentModel, provider: ReturnType<typeof agentModelEntry>["provider"], refuse: (status: number, code: ErrorCode, message: string) => ChatRefused): EventQueue {
   const store = agentStore(storeScope);
   let conversation = req.conversationId ? store.getConversation(req.conversationId) : null;
   if (req.conversationId && (!conversation || conversation.scope !== scope)) throw refuse(404, "not_found", "conversation not found");
@@ -552,7 +563,7 @@ function trayRun(storeScope: StoreScope, req: ChatRequest, scope: string, model:
   const panel: ChatEvent = { type: "panel", libraryId: trayLibraryId, version: trayVersion, source: TRAY_SOURCE };
   store.appendMessage({ conversationId, role: "user", text: req.message, context: req.context });
   store.appendMessage({ conversationId, role: "assistant", text: "", events: [panel], context: null });
-  const queue = new EventQueue(() => undefined);
+  const queue = new EventQueue(conversationId, () => undefined);
   queue.push({ type: "start", conversationId, runId: `r_${randomBytes(16).toString("hex")}`, model, provider });
   queue.push(panel);
   queue.push({ type: "done", conversationId, answer: "" });
@@ -565,7 +576,7 @@ function trayRun(storeScope: StoreScope, req: ChatRequest, scope: string, model:
  * starts; otherwise returns
  * the run's events, ending after the child has exited. Closing the iterator or aborting `signal` stops the run.
  */
-export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptions): AsyncIterable<ChatEvent> {
+export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptions): EventQueue {
   const refuse = (status: number, code: ErrorCode, message: string) => new ChatRefused(status, { type: "error", code, message });
   if (!LOOPBACK_ORIGIN.test(opts.apiBase)) throw refuse(400, "bad_input", "the agent runs only on a loopback origin");
   const google=process.env.STASH_AUTH_MODE==="google";
@@ -629,6 +640,11 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   let cleaned = false;
   let initDone = false;
   let lastText = "";
+  const closedText: string[] = [];
+  let openText = "";
+  let replyId: string | undefined;
+  const interrupted: ChatEvent = { type: "error", code: "agent_error", message: "The reply was interrupted." };
+  const visibleText = () => [...closedText, openText].filter(Boolean).join("\n\n");
   let sessionId: string | null = null;
   let child: ChildProcess | null = null;
   let timer: NodeJS.Timeout | undefined;
@@ -637,10 +653,22 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   let openViews = 0;
   let viewCalls = 0;
 
-  const queue = new EventQueue(() => stop("stopped", "The run was stopped."));
+  const queue = new EventQueue(conversationId, () => stop("stopped", "The run was stopped."));
   const emit = (e: ChatEvent) => {
     if (finished && e.type !== "generation") return;
     if (isStoredEvent(e)) stored.push(e);
+    if (e.type === "text_delta" || e.type === "text") {
+      if (e.type === "text_delta") openText += e.text;
+      else {
+        closedText.push(e.text);
+        openText = "";
+      }
+      // A process can disappear after any write to the stream. Keep the reply recoverable before publishing it.
+      saveReply(visibleText(), [...stored, interrupted]);
+    } else if (openText && (e.type === "tool_call" || e.type === "estimate" || e.type === "generation")) {
+      closedText.push(openText);
+      openText = "";
+    }
     queue.push(e);
   };
   let live:LiveRun;
@@ -650,6 +678,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     scope,
     agentName,
     conversationId,
+    get replyId() { return replyId; },
     storeScope,
     allowGeneration,
     maxGenerations: AGENT_MAX_GENERATIONS_PER_RUN,
@@ -666,7 +695,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       // No save grace on shutdown: even a detached CLI or its descendants must stop immediately.
       for(const p of own)killGroup(p,"SIGKILL");
       if(child)killGroup(child,"SIGKILL");
-      finish({type:"error",code:"stopped",message:"The web server is shutting down."});
+      finish(interrupted);
       if(!child)cleanup();
     },
     push(e) {
@@ -686,9 +715,10 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
 
   const running = () => !!child && child.exitCode === null && child.signalCode === null;
 
-  function saveReply(text: string) {
+  function saveReply(text: string, events = stored) {
     try {
-      store.appendMessage({ conversationId, role: "assistant", text, events: stored, context: null });
+      if (replyId) store.updateReply(conversationId, replyId, text, events);
+      else replyId = store.appendMessage({ conversationId, role: "assistant", text, events, context: null }).id;
     } catch {
       log("could not store the reply");
     }
@@ -715,15 +745,15 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         panel.finish(e.answer);
         if (finished) return;
       }
-      e = { ...e, answer: panel ? "" : e.answer || lastText };
+      e = { ...e, answer: panel ? "" : e.answer || lastText || visibleText() };
+      saveReply(e.answer);
       emit(e);
       finished = true;
-      saveReply(e.answer);
       if (panel || sessionId) saveSession(panel ? null : sessionId);
     } else {
+      saveReply(visibleText(), [...stored, e]);
       emit(e);
       finished = true;
-      saveReply(lastText);
       // A resume that failed before init leaves a session that cannot be continued: start fresh next time.
       if (resume && !initDone) saveSession(null);
       else if (panel || sessionId) saveSession(panel ? null : sessionId);

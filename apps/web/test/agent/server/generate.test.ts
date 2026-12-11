@@ -15,7 +15,7 @@ import { BASE, post, tempStore, withApproval } from "./helpers";
 
 const dir = tempStore("generate");
 const { dataHome, getStore, registeredUpload } = await import("@stash/data");
-const { listItemNodes } = await import("@stash/doc");
+const { listItemNodes, remove, LOCAL } = await import("@stash/doc");
 const { startSyncServer } = await import("../../../../sync/src/server");
 const generate = await import("@/app/api/generate/route");
 const estimate = await import("@/app/api/generate/estimate/route");
@@ -66,6 +66,17 @@ function libraryPicks() {
 }
 
 describe("generation jobs (mock provider)", () => {
+  it("audit 12: a removed free-canvas placeholder leaves the result saved but unplaced", async () => {
+    process.env.STASH_MOCK_GEN_DELAY_MS = "700";
+    const { status, body } = await start({ canvas: { canvasId: "gen-a" } });
+    expect(status).toBe(202);
+    const job = body.job!;
+    await withFixtureDoc(sync.hocuspocus, "gen-a", (doc) => remove(doc, [job.nodeId!], LOCAL));
+    await settleJobs();
+    expect(await getJob(job.id)).toMatchObject({ status: "success", landing: { placed: false, reason: expect.stringContaining("placeholder") } });
+    expect(getStore(fixtureScope()).getItem(job.itemId)).toBeTruthy();
+  });
+
   it("runs initiated -> success, saves an image item with provenance.generation, and completes the placeholder in place", async () => {
     process.env.STASH_MOCK_GEN_DELAY_MS = "200";
     const { status, body } = await start({ canvas: { canvasId: "gen-a", x: 100, y: 200 } });

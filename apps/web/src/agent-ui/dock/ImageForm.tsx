@@ -89,7 +89,7 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
   // runs it when the model can remix.
   const mode: GenMode = recipe?.fields.mode ?? "generate";
   const stored = useStoredChoice(options, mode);
-  const choice = recipe?.choice && options ? resolveChoice(options, mode, recipe.choice) : stored;
+  const choice = recipe ? recipe.choice : stored;
   const remixChoice = useStoredChoice(options, "remix");
   const [count, setCount] = useState(recipe?.count ?? 1);
   const recipeKey = recipe?.key ?? null;

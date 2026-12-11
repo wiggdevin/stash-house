@@ -1,4 +1,4 @@
-import { getIdentityStore, recoverOutstandingGeneration } from "@stash/data";
+import { getIdentityStore, recoverOutstandingGeneration, type GenerationFollowContext } from "@stash/data";
 import type { StoreScope } from "@stash/schema";
 /**
  * Generation jobs (owner: Agent-A). Port of morphic-studio-clone server/src/generate.ts + outcomes.ts.
@@ -23,15 +23,15 @@ import type { StoreScope } from "@stash/schema";
  * selected (B-02). A frame job places no placeholder: once the item is saved, it lands as a layer in the frame only
  * when the frame and its still are exactly as at the estimate; otherwise the job ends "made, not placed" with the
  * reason and the item stays in the library. The quotes live in this process's memory: one web process.
- * Jobs left open at server start are marked failure (internal); only `initiated` ones are refunded (an `in_progress`
- * job may already have been charged).
+ * Jobs with accepted provider ids are followed (read-only) after restart. Without an id the outcome is unknown;
+ * only `initiated` jobs are refunded (an `in_progress` job may already have been charged).
  * A chat run (x-stash-agent-run) may start jobs only while it is live, only with allowGeneration, at most
  * maxGenerations times (counted before the provider work starts, so parallel calls cannot pass it), and only from
  * sources in the run's allowed set (selection, this canvas, the context board, its own results). Its estimate and
  * generation events go into the run.
  */
 import { buildUserItem, deleteUploads, saveUpload, UploadError } from "@stash/data";
-import { agentEditRefusal, completeGeneration, generationTarget, landGeneration, placedSize, placeGenerationPlaceholder, setGenerationStatus, SERVER, type OpOrigin } from "@stash/doc";
+import { agentEditRefusal, completeGeneration, frameChildren, generationTarget, landGeneration, listItemNodes, placedSize, placeGenerationPlaceholder, setGenerationStatus, SERVER, type OpOrigin } from "@stash/doc";
 import {
   CANVAS_ID_PATTERN,
   CreateItemInputSchema,
@@ -46,6 +46,7 @@ import {
   type GenEstimate,
   type GenEstimateRequest,
   type GenJob,
+  type StashItem,
   type GenKeyStatus,
   type GenerateRequest,
   PAID_RUN_OFF_MESSAGE,
@@ -53,12 +54,12 @@ import {
 import { getStore } from "@stash/data";
 import { withCanvasPeer, openCanvasPeerGrant, openJobCanvasPeerGrant } from "./canvas-peer";
 import { agentServerConfig, paidRunAllowed } from "./config";
-import { estimateWithSources, localDay } from "./costs";
+import { choiceFor, estimateWithSources, localDay } from "./costs";
 import { AgentHttpError } from "./errors";
 import { isPlaceholderItem } from "./placeholders";
 import { getProvider, ProviderError } from "./providers";
 import type { GenChoice } from "./providers/options";
-import type { ResolvedSource } from "./sources";
+import { resolveSource, sourceApproval, sourceDigests, snapshotSources, type ResolvedSource } from "./sources";
 import { agentGlobals, agentStore, liveRun, type LiveRun } from "./state";
 
 export interface StartJobOptions {
@@ -149,20 +150,41 @@ export function checkReferences(req: { mode: "generate" | "remix"; sources: read
   }
 }
 
-/** Run once per process: open jobs from an earlier process can never finish. */
+/** Run once per process: never submit an existing job. */
 export function recoverOpenJobs(storeScope: StoreScope): void {
   const g = agentGlobals();
   if (g.recovered) return;
-  const recovered = recoverOutstandingGeneration(getIdentityStore());
-  g.recovered = true;
-  // Canvas recovery remains open-only; Google job write ordering waits for 4b.
+  const recovered = recoverOutstandingGeneration(getIdentityStore(), new Set(g.jobs.keys()), process.env.STASH_AUTH_MODE === "open");
+  // Generation remains fenced in Google mode. Open mode is the one personal workspace/owner.
   if (process.env.STASH_AUTH_MODE === "open") {
-    for (const {workspaceId, job} of recovered) {
-      if (workspaceId === storeScope.workspaceId && job.canvasId) {
-        void canvasWrite(job.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
+    for (const {workspaceId, userId, job} of recovered) {
+      if (workspaceId !== storeScope.workspaceId || userId !== storeScope.userId) continue;
+      try {
+        if (job.providerJobId) {
+          if (g.jobs.has(job.id)) continue;
+          const context = agentStore(storeScope).getFollowContext(job.id);
+          if (!context) throw new Error("accepted generation has no recovery context");
+          trackJob(storeScope, job, context);
+        } else if (job.canvasId) {
+          void canvasWrite(job.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
+        }
+      } catch (e) {
+        console.warn("[generate] recovery context failed:", e instanceof Error ? e.name : "error");
+        try {
+          const store = agentStore(storeScope);
+          const failed = store.store.transaction(() => {
+            const latest = store.getJob(job.id);
+            if (!latest || isFinalGenStatus(latest.status)) return null;
+            return store.putJob({ ...latest, status: "failure", errorCode: "internal", outcome: "unknown", updatedAt: new Date().toISOString() });
+          });
+          if (failed?.canvasId && !failed.frameId) void canvasWrite(failed.canvasId, doc => setGenerationStatus(doc, failed.id, "failure", "internal", SERVER));
+        } catch (writeError) {
+          console.warn("[generate] could not record unknown recovery:", writeError instanceof Error ? writeError.name : "error");
+        }
       }
     }
   }
+  g.recovered = true;
 }
 
 /** Best-effort canvas write: a missing sync server must not fail the job (the item is in the library either way). */
@@ -183,10 +205,12 @@ async function canvasWrite(canvasId: string, fn: Parameters<typeof withCanvasPee
 /** What one estimate priced, for whom and where. A Run with its key must match it exactly (B-01). */
 interface Quote {
   readonly workspaceId: string;
+  readonly userId: string;
   readonly mode: "generate" | "remix";
   readonly prompt: string;
   /** Canonical sources: itemId and part (null when none). */
   readonly sources: string;
+  readonly sourceApproval: string;
   readonly provider: string;
   readonly model: string;
   readonly resolution: string | null;
@@ -209,14 +233,13 @@ interface Quote {
   readonly levelNamed: boolean;
 }
 interface Approval extends Quote {
-  jobId: string | null;
   starting: Promise<GenJob> | null;
 }
 interface Book {
   approvals: Map<string, Approval>;
   slots: Set<string>;
   /** Keys a re-price replaced (B-05): never run, never priced again. Known or not to this process. */
-  retired: Set<string>;
+  retired: Map<string, StoreScope>;
   /** Old key → the key its re-price minted, so a stored card finds the job its re-price ran (process memory). */
   next: Map<string, string>;
 }
@@ -227,24 +250,25 @@ function book(): Book {
   const b = (g[BOOK] ??= {});
   b.approvals ??= new Map();
   b.slots ??= new Set();
-  b.retired ??= new Set();
+  if (!(b.retired instanceof Map)) b.retired = new Map();
   b.next ??= new Map();
   return b as Book;
 }
-/** Oldest entries go first once a set passes APPROVAL_MAX. */
-function trim<K>(m: { size: number; keys(): IterableIterator<K>; delete(k: K): boolean }): void {
-  for (const old of m.keys()) {
+/** Oldest entries go first once a map passes APPROVAL_MAX. */
+function trim<K, V>(m: Map<K, V>, keep?: (value: V) => boolean): void {
+  for (const [key, value] of m) {
     if (m.size <= APPROVAL_MAX) break;
-    m.delete(old);
+    if (!keep?.(value)) m.delete(key);
   }
 }
 const slotOf = (canvasId: string, frameId: string) => `${canvasId}\u0000${frameId}`;
 const changed = (why: string) => new AgentHttpError(409, `the estimate changed (${why}); check the price again`, "estimate_changed");
 const expired = () => new AgentHttpError(409, "this estimate has expired; check the price again", "estimate_changed");
 const sourcesKey = (sources: readonly { itemId: string; part?: string | null }[]) => JSON.stringify(sources.map((s) => [s.itemId, s.part ?? null]));
+const sameActor = (a: StoreScope | undefined, b: StoreScope) => a?.workspaceId === b.workspaceId && a.userId === b.userId;
 const scopeOf = (k: string, storeScope: StoreScope) => {
   const a = book().approvals.get(k);
-  return a && a.workspaceId === storeScope.workspaceId ? a : null;
+  return a && sameActor(a, storeScope) ? a : null;
 };
 
 function refuseBusySlot(canvasId: string, frameId: string): void {
@@ -295,8 +319,7 @@ async function jobOfKey(storeScope: StoreScope, key: string): Promise<GenJob | n
       /* the start was refused: the key is as it was */
     }
   }
-  const store = agentStore(storeScope);
-  return (a?.jobId ? store.getJob(a.jobId) : null) ?? store.findJobByApprovalKey(key);
+  return agentStore(storeScope).findJobByApprovalKey(key);
 }
 
 /**
@@ -304,10 +327,11 @@ async function jobOfKey(storeScope: StoreScope, key: string): Promise<GenJob | n
  * replaced key reports the job of the newest key its re-prices led to, so a card re-priced and then run shows that job.
  */
 export async function approvalStatus(storeScope: StoreScope, key: string): Promise<GenKeyStatus> {
+  recoverOpenJobs(storeScope);
   const job = await jobOfKey(storeScope, key);
   if (job) return { status: "job", job };
   const b = book();
-  if (b.retired.has(key)) {
+  if (sameActor(b.retired.get(key), storeScope)) {
     const seen = new Set([key]);
     for (let k = b.next.get(key); k && !seen.has(k); k = b.next.get(k)) {
       seen.add(k);
@@ -327,14 +351,14 @@ export async function approvalStatus(storeScope: StoreScope, key: string): Promi
 function retire(storeScope: StoreScope, key: string): { old: Approval | null; release(): void } {
   const b = book();
   const old = scopeOf(key, storeScope);
-  const used = old?.jobId || old?.starting || agentStore(storeScope).findJobByApprovalKey(key);
+  const used = old?.starting || agentStore(storeScope).findJobByApprovalKey(key);
   // No error code: the card shows these words, not "the price changed".
   if (used) throw new AgentHttpError(409, "This estimate already made a picture. Ask for a new estimate.");
-  if (b.retired.has(key)) throw new AgentHttpError(409, "This estimate was already priced again in another place. Ask for a new estimate.");
   // A key this process does not know (a restart, an evicted entry) may already have been re-priced and run: it is
   // never priced again, so one card cannot end with a second runnable key (verify V-01).
+  if (sameActor(b.retired.get(key), storeScope)) throw new AgentHttpError(409, "This estimate was already priced again in another place. Ask for a new estimate.");
   if (!old) throw new AgentHttpError(409, "This estimate expired. Ask for a new one in the chat.");
-  b.retired.add(key);
+  b.retired.set(key, storeScope);
   trim(b.retired);
   return { old, release: () => b.retired.delete(key) };
 }
@@ -368,18 +392,23 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
     const agent = run ? { origin: `agent:${run.agentName}` as OpOrigin, selected: run.selectedNodeIds ?? [] } : undefined;
     const target = canvasId && frameId ? await readTarget(canvasId, frameId, agent) : null;
     if (run) await checkRunSources(run, args.sources);
-    const { estimate: priced, choice } = await estimateWithSources(agentStore(storeScope), { ...args, frame: target?.frame });
+    const { estimate: priced, choice, sources } = await estimateWithSources(agentStore(storeScope), { ...args, frame: target?.frame });
     if (preview) {
       const { approvalKey: _none, ...price } = priced;
       return price;
     }
+    const version = sourceApproval(sources, await sourceDigests(sources).catch(() => {
+      throw changed("a source image is no longer available");
+    }));
     const key = `a_${hex32()}`;
     const { approvals } = book();
     approvals.set(key, {
       workspaceId: storeScope.workspaceId,
+      userId: storeScope.userId,
       mode: args.mode,
       prompt: args.prompt,
       sources: sourcesKey(args.sources),
+      sourceApproval: version,
       provider: priced.provider,
       model: priced.model,
       resolution: priced.resolution ?? null,
@@ -396,10 +425,10 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
       state: target?.state ?? null,
       authority: run ? "run" : "owner",
       levelNamed,
-      jobId: null,
       starting: null,
     });
-    trim(approvals);
+    // Keep the in-flight promise discoverable until the start has committed a job or been refused.
+    trim(approvals, (approval) => approval.starting !== null);
     if (replaces) {
       book().next.set(replaces, key);
       trim(book().next);
@@ -507,17 +536,11 @@ export async function startJob(storeScope: StoreScope, req: GenerateRequest, opt
     return startOpen(storeScope, req, opts, null);
   }
   const a = scopeOf(key, storeScope);
-  if (a?.jobId) {
-    const prior = agentStore(storeScope).getJob(a.jobId);
-    if (prior) return prior;
-  }
   if (a?.starting) return a.starting;
-  if (!a) {
-    const prior = agentStore(storeScope).findJobByApprovalKey(key);
-    if (prior) return prior;
-  }
-  if (book().retired.has(key)) throw new AgentHttpError(409, "this estimate was priced again; run the new one", "estimate_changed");
+  const prior = agentStore(storeScope).findJobByApprovalKey(key);
+  if (prior) return prior;
   if (!a) throw expired();
+  if (book().retired.has(key)) throw new AgentHttpError(409, "this estimate was priced again; run the new one", "estimate_changed");
   const moved = quoteMismatch(a, req);
   if (moved) throw changed(`${moved} is not what this estimate priced`);
   const slot = a.canvasId && a.frameId ? slotOf(a.canvasId, a.frameId) : null;
@@ -528,9 +551,7 @@ export async function startJob(storeScope: StoreScope, req: GenerateRequest, opt
   const started = startOpen(storeScope, req, opts, { key, quote: a, slot });
   a.starting = started;
   try {
-    const job = await started;
-    a.jobId = job.id;
-    return job;
+    return await started;
   } catch (e) {
     if (slot) book().slots.delete(slot);
     throw e;
@@ -583,12 +604,20 @@ async function startForRun(storeScope: StoreScope, req: GenerateRequest, opts: S
 }
 
 async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions, run: LiveRun | null, claim: Claim | null): Promise<GenJob> {
+  const store = agentStore(storeScope);
+  try { store.requireGenerationFollow(); }
+  catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("no such table: generation_follow")) throw error;
+    throw new AgentHttpError(503, "Generation needs a database migration: migrate.mjs --phase generation-follow --apply. Nothing was spent.", "internal");
+  }
+  if (claim && !store.store.hasGenerationApproval()) {
+    throw new AgentHttpError(503, "Generation needs a database migration: migrate.mjs --phase generation-approval --apply. Nothing was spent.", "internal");
+  }
   const requestedBy = run ? `agent:${run.agentName}` : opts.requestedBy;
-  const origin: OpOrigin = run ? (`agent:${run.agentName}` as OpOrigin) : SERVER;
+  const origin = run ? (`agent:${run.agentName}` as `agent:${string}`) : SERVER;
   if (req.canvas && !CANVAS_ID_PATTERN.test(req.canvas.canvasId)) throw new AgentHttpError(400, "bad canvas id");
   if (req.boardId && !getStore(storeScope).getBoard(req.boardId)) throw new AgentHttpError(404, "board not found");
 
-  const store = agentStore(storeScope);
   // The estimate the user approved was for this provider: a changed provider needs a new estimate and a new click.
   const config = agentServerConfig();
   const configured = config.provider;
@@ -597,12 +626,22 @@ async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: 
   }
   // Paid Run is off unless the server opts in (narrow 2026-12-08): before any price, reservation or provider call.
   if (!paidRunAllowed(config)) throw new AgentHttpError(403, PAID_RUN_OFF_MESSAGE, "paid_run_off");
+  if (!claim && configured !== "mock") {
+    // Keep the model catalogue's validation errors without making an unapproved provider call.
+    choiceFor({ ...req, sourceCount: req.sources.length });
+    throw changed("a paid run needs the approval key of its estimate");
+  }
   // The frame is read again: it must be as it was at the estimate (W1-B1).
   const frameId = req.canvas?.frameId ?? null;
   const target = req.canvas && frameId ? await readTarget(req.canvas.canvasId, frameId) : null;
   if (target && target.state !== claim?.quote.state) throw changed("the frame changed after the estimate");
   // Defaults resolve once, here; the job runs with this choice (G-A3).
-  const { estimate, sources, choice } = await estimateWithSources(store, { ...req, frame: target?.frame });
+  const { estimate, sources, choice } = await estimateWithSources(store, { ...req, frame: target?.frame }).catch((error: unknown) => {
+    if (claim && error instanceof AgentHttpError && (error.code === "source_not_found" || error.code === "source_not_image")) {
+      throw changed("a source image is no longer available");
+    }
+    throw error;
+  });
   if (run?.closed) throw new AgentHttpError(409, "this agent run has ended");
   run?.push({ type: "estimate", callId: "", estimate });
   if (estimate.credits > req.maxCredits) {
@@ -644,154 +683,247 @@ async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: 
   // Cap check and insert in one transaction: two jobs racing for the last credits cannot both pass. A 0-credit job
   // reserves nothing and skips the cap; its row stays so a provider that does charge is still recorded (setSpend).
   const cap = job.credits === 0 ? Number.POSITIVE_INFINITY : agentServerConfig().dailyCap;
-  if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), cap)) {
-    throw new AgentHttpError(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
-  }
-  store.putJob(job);
-
-  // A frame job draws its progress from the job, not from a node; any other canvas job places a placeholder at the
-  // result's own aspect, card size, beside the point it was given (its left edge there with align "left").
-  if (req.canvas && !frameId) {
-    const node = placedSize({ cache: { title: "", cover: null, ...size } });
-    const canvas = req.canvas;
-    const x = canvas.x !== undefined && canvas.align === "left" ? canvas.x + node.width / 2 : canvas.x;
-    try {
-      const grant=openJobCanvasPeerGrant(storeScope,canvas.canvasId,job.id);
-      job.nodeId = await withCanvasPeer(grant.documentName, (doc) =>
-        placeGenerationPlaceholder(doc, { itemId: job.itemId, jobId: job.id, name: nameFromPrompt(req.prompt), ...node, x, y: canvas.y }, origin),
-        {token:grant.token},
-      );
-    } catch {
-      store.refundSpend(job.id);
-      store.putJob({ ...job, status: "failure", errorCode: "internal", updatedAt: new Date().toISOString() });
-      // The placeholder may have reached the server before the acknowledgement timed out: mark it failed, best effort.
-      void canvasWrite(canvas.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
-      throw new AgentHttpError(503, "the canvas sync server is not reachable; nothing was spent", "internal");
+  const context: GenerationFollowContext = { boardId: req.boardId ?? null, state: claim?.quote.state ?? null, origin, sourceRights: sources.map(s => s.rights) };
+  let snapshot: Awaited<ReturnType<typeof snapshotSources>> | undefined;
+  let handedOff = false;
+  try {
+    if (claim && sources.length) {
+      const sourceChanged = () => changed("the source images or their rights changed after the estimate");
+      snapshot = await snapshotSources(sources).catch(() => { throw sourceChanged(); });
+      // Rights and refs may have changed during pricing or copying. No await between this check and acceptance.
+      if (sourceApproval(sources, snapshot.digests) !== claim.quote.sourceApproval ||
+          !sourcesStillApproved(storeScope, sources, claim.quote.sourceApproval, snapshot.digests)) throw sourceChanged();
+      if (run?.closed) throw new AgentHttpError(409, "this agent run has ended");
     }
-    store.putJob(job);
-  }
+    const existing = store.store.transaction(() => {
+      // BEGIN IMMEDIATE serializes this lookup with the insert even across store connections.
+      const previous = claim && store.findJobByApprovalKey(claim.key);
+      if (previous) return previous;
+      if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), cap)) {
+        throw new AgentHttpError(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
+      }
+      store.putJob(job);
+      store.putFollowContext(job.id, context);
+      return null;
+    });
+    if (existing) return existing;
 
-  if (run) {
-    // A mock result is a placeholder (decision 2): its item is not saved yet, so the set's own check cannot see it.
-    if (job.provider !== "mock") run.sourceItemIds.add(job.itemId);
-    run.push({ type: "generation", job });
+    // A frame job draws its progress from the job, not from a node; any other canvas job places a placeholder at the
+    // result's own aspect, card size, beside the point it was given (its left edge there with align "left").
+    if (req.canvas && !frameId) {
+      const node = placedSize({ cache: { title: "", cover: null, ...size } });
+      const canvas = req.canvas;
+      const x = canvas.x !== undefined && canvas.align === "left" ? canvas.x + node.width / 2 : canvas.x;
+      try {
+        const grant=openJobCanvasPeerGrant(storeScope,canvas.canvasId,job.id);
+        job.nodeId = await withCanvasPeer(grant.documentName, (doc) =>
+          placeGenerationPlaceholder(doc, { itemId: job.itemId, jobId: job.id, name: nameFromPrompt(req.prompt), ...node, x, y: canvas.y }, origin),
+          {token:grant.token},
+        );
+      } catch {
+        store.refundSpend(job.id);
+        store.putJob({ ...job, status: "failure", errorCode: "internal", updatedAt: new Date().toISOString() });
+        // The placeholder may have reached the server before the acknowledgement timed out: mark it failed, best effort.
+        void canvasWrite(canvas.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
+        throw new AgentHttpError(503, "the canvas sync server is not reachable; nothing was spent", "internal");
+      }
+      store.putJob(job);
+    }
+
+    if (run) {
+      // A mock result is a placeholder (decision 2): its item is not saved yet, so the set's own check cannot see it.
+      if (job.provider !== "mock") run.sourceItemIds.add(job.itemId);
+      run.push({ type: "generation", job });
+    }
+    const digests = snapshot?.digests;
+    const stillApproved = claim && digests
+      ? () => sourcesStillApproved(storeScope, sources, claim.quote.sourceApproval, digests)
+      : undefined;
+    trackJob(storeScope, job, context, {
+      choice, sources: snapshot?.sources ?? sources, stillApproved, cleanup: snapshot?.cleanup, runId: run?.runId,
+    });
+    handedOff = true;
+    return job;
+  } finally {
+    if (!handedOff) await snapshot?.cleanup();
   }
+}
+
+function sourcesStillApproved(scope: StoreScope, sources: ResolvedSource[], approved: string, digests: string[]): boolean {
+  try {
+    const current = sources.map((source) => resolveSource(scope, source));
+    return sourceApproval(current, digests) === approved;
+  } catch (error) {
+    if (error instanceof AgentHttpError) return false;
+    throw error;
+  }
+}
+
+type Submission = {
+  choice: GenChoice;
+  sources: ResolvedSource[];
+  runId?: string;
+  stillApproved?: () => boolean;
+  cleanup?: () => Promise<void>;
+};
+
+/** Process-wide claim, including recovered jobs: a second follow cannot run while the first owns the job. */
+function trackJob(storeScope: StoreScope, job: GenJob, context: GenerationFollowContext, submission?: Submission): void {
   const g = agentGlobals();
-  const done = finish(storeScope, job, req, choice, sources, { runId: run?.runId, state: claim?.quote.state ?? null, origin }).finally(() => {
-    g.jobs.delete(job.id);
-    if (claim?.slot) book().slots.delete(claim.slot);
+  if (g.jobs.has(job.id)) return;
+  const slot = job.canvasId && job.frameId ? slotOf(job.canvasId, job.frameId) : null;
+  if (slot) book().slots.add(slot);
+  const done = Promise.resolve().then(() => finish(storeScope, job, context, submission)).catch(e => {
+    console.warn("[generate] background job failed:", e instanceof Error ? e.name : "error");
+  }).finally(async () => {
+    await submission?.cleanup?.();
+    if (g.jobs.get(job.id) === done) {
+      g.jobs.delete(job.id);
+      if (slot) book().slots.delete(slot);
+    }
   });
   g.jobs.set(job.id, done);
-  return job;
 }
+
+/** A stale follower must not modify a final row, even during an overlapping restart. */
+class JobAlreadyFinal extends Error {}
 
 async function finish(
   storeScope: StoreScope,
   job: GenJob,
-  req: GenerateRequest,
-  choice: GenChoice,
-  sources: ResolvedSource[],
-  at: { runId?: string; state: string | null; origin: OpOrigin },
+  at: GenerationFollowContext,
+  submission?: Submission,
 ): Promise<void> {
-  const runId = at.runId;
-  const store = agentStore(storeScope);
+  const runId = submission?.runId;
   let current = job;
-  let providerStarted = false;
+  let providerStarted = !!job.providerJobId || job.status === "in_progress";
+  let ageExpired = false;
+  let unknown = false;
+  const choice: GenChoice = submission?.choice ?? { model: job.model, resolution: job.resolution ?? null, quality: job.quality ?? null, aspect: job.aspect ?? "", sourceCount: job.sources.length };
   let savedPath: string | null = null;
   let itemStored = false;
-  const update = (fields: Partial<GenJob>) => {
-    current = store.putJob({ ...current, ...fields, updatedAt: new Date().toISOString() });
-    agentGlobals().runs.get(runId ?? "")?.push({ type: "generation", job: current });
-    return current;
-  };
   try {
-    update({ status: "in_progress" });
-    if (current.canvasId && !job.frameId) await canvasWrite(current.canvasId, (doc) => setGenerationStatus(doc, job.id, "in_progress", null, SERVER));
-    const provider = getProvider(job.provider);
-    // The job deadline aborts with provider_timeout as the reason, so providers report a timeout, not "canceled".
-    const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(new ProviderError("provider_timeout", "the job took too long")), JOB_TIMEOUT_MS);
-    timer.unref?.();
-    const signal = deadline.signal;
-    providerStarted = true;
-    const result = await provider.run({
-      mode: job.mode,
-      prompt: job.prompt,
-      choice,
-      width: job.width,
-      height: job.height,
-      sourceFiles: sources.map((s) => s.file),
-      signal,
-    }).catch((e) => {
-      throw e instanceof ProviderError ? e : signal.aborted ? new ProviderError("provider_timeout", "timeout") : new ProviderError("provider_error", "provider failed");
-    }).finally(() => clearTimeout(timer));
-    // The ledger keeps what the provider reports it charged, as soon as it reports it (before the result is saved, so a
-    // charge for a result that cannot be saved still counts). A charge above the estimate is counted in full, never
-    // clamped; the job keeps both numbers (G-A6).
-    const charged = Number.isFinite(result.credits) && result.credits >= 0 ? result.credits : null;
-    if (charged !== null && charged !== job.credits) store.setSpend(job.id, charged);
-    if (charged !== null) update({ chargedCredits: charged });
-
-    let saved: ReturnType<typeof saveUpload>;
-    try {
-      saved = saveUpload(result.bytes, getStore(storeScope));
-    } catch (e) {
-      throw new ProviderError("bad_result", e instanceof UploadError ? "result is not an image" : "result could not be saved");
+    const store = agentStore(storeScope);
+    const latest = store.getJob(job.id);
+    if (!latest || isFinalGenStatus(latest.status)) return;
+    current = latest;
+    providerStarted ||= !!current.providerJobId;
+    const update = (fields: Partial<GenJob>, charged: number | null = null) => {
+      current = store.store.transaction(() => {
+        const row = store.getJob(job.id);
+        if (!row || isFinalGenStatus(row.status)) throw new JobAlreadyFinal();
+        if (charged !== null) store.setSpend(job.id, charged);
+        return store.putJob({ ...row, ...fields, updatedAt: new Date().toISOString() });
+      });
+      agentGlobals().runs.get(runId ?? "")?.push({ type: "generation", job: current });
+      return current;
+    };
+    // A prior process may have stored the result before landing it. Reuse that exact item (and media).
+    let item: StashItem | null = getStore(storeScope).getItem(job.itemId);
+    if (item?.provenance.generation?.jobId !== job.id) item = null;
+    if (item) itemStored = true;
+    if (!item) {
+      if (submission) {
+        update({ status: "in_progress" });
+        if (current.canvasId && !job.frameId) await canvasWrite(current.canvasId, (doc) => setGenerationStatus(doc, job.id, "in_progress", null, SERVER));
+      }
+      const provider = getProvider(job.provider);
+      const remaining = Date.parse(job.createdAt) + JOB_TIMEOUT_MS - Date.now();
+      if (!Number.isFinite(remaining) || remaining <= 0) {
+        ageExpired = true;
+        throw new ProviderError("provider_timeout", "the job took too long");
+      }
+      const deadline = new AbortController();
+      const timer = setTimeout(() => {
+        ageExpired = true;
+        deadline.abort(new ProviderError("provider_timeout", "the job took too long"));
+      }, remaining);
+      timer.unref?.();
+      const signal = deadline.signal;
+      const input = { mode: job.mode, prompt: job.prompt, choice, width: job.width, height: job.height, signal };
+      const result = await (async () => {
+        if (current.providerJobId) {
+          if (!provider.follow) throw new ProviderError("provider_error", "provider cannot follow an accepted job");
+          return provider.follow(current.providerJobId, input);
+        }
+        // Absence of the original submission is an absolute no-create barrier.
+        if (!submission) {
+          providerStarted = true;
+          unknown = true;
+          throw new ProviderError("internal", "cannot follow without a provider job id");
+        }
+        if (submission.stillApproved && !submission.stillApproved()) {
+          throw new ProviderError("estimate_changed", "a source image or its rights changed before submission", true);
+        }
+        const runInput = { ...input, sourceFiles: submission.sources.map(s => s.file) };
+        providerStarted = true;
+        if (!provider.submit || !provider.follow) return provider.run(runInput);
+        const providerJobId = await provider.submit(runInput);
+        update({ providerJobId });
+        return provider.follow(providerJobId, input);
+      })().catch((e) => {
+        if (ageExpired) throw new ProviderError("provider_timeout", "the job took too long", false, e instanceof ProviderError ? e.charged : null);
+        throw e instanceof ProviderError ? e : signal.aborted ? new ProviderError("provider_timeout", "timeout") : new ProviderError("provider_error", "provider failed");
+      }).finally(() => clearTimeout(timer));
+      // Keep the provider's reported charge before touching media, as before.
+      const charged = Number.isFinite(result.credits) && result.credits >= 0 ? result.credits : null;
+      if (ageExpired) throw new ProviderError("provider_timeout", "the job took too long", false, charged);
+      // Check the terminal row even when the provider reports no charge, before saving another item.
+      update(charged === null ? {} : { chargedCredits: charged }, charged);
+      const stored = getStore(storeScope).getItem(job.itemId);
+      if (stored?.provenance.generation?.jobId === job.id) {
+        item = stored;
+        itemStored = true;
+      } else {
+        let saved: ReturnType<typeof saveUpload>;
+        try {
+          saved = saveUpload(result.bytes, getStore(storeScope));
+        } catch (e) {
+          throw new ProviderError("bad_result", e instanceof UploadError ? "result is not an image" : "result could not be saved");
+        }
+        savedPath = saved.path;
+        if (saved.kind !== "image") throw new ProviderError("bad_result", "result is not an image");
+        const asked = `${job.width ?? "?"} × ${job.height ?? "?"}`;
+        update({
+          resultWidth: result.width,
+          resultHeight: result.height,
+          ...(result.width !== job.width || result.height !== job.height ? { sizeNote: `asked ${asked} px, received ${result.width} × ${result.height} px` } : {}),
+        });
+        const now = new Date().toISOString();
+        const itemInput = CreateItemInputSchema.parse({
+          kind: "image",
+          title: job.provider === "mock" ? `Placeholder: ${nameFromPrompt(job.prompt)}` : nameFromPrompt(job.prompt),
+          summary: job.prompt.slice(0, 2000),
+          payload: { media: { root: "store", path: saved.path }, width: result.width, height: result.height },
+        });
+        const base = buildUserItem(itemInput, { id: job.itemId, now });
+        item = StashItemSchema.parse({
+          ...base,
+          provenance: {
+            ...base.provenance,
+            generation: {
+              jobId: job.id, mode: job.mode, provider: job.provider, model: result.model || job.model,
+              prompt: job.prompt, sourceItemIds: job.sources.map(s => s.itemId), sources: job.sources,
+              resolution: choice.resolution, quality: choice.quality, aspect: choice.aspect,
+              canvasId: job.canvasId, frameId: job.frameId ?? null,
+              quotedCredits: job.credits, chargedCredits: current.chargedCredits ?? null,
+            },
+          },
+          rights: generatedRights({
+            setAt: now.slice(0, 10), provider: job.provider, model: result.model || job.model, sources: at.sourceRights,
+            resolution: choice.resolution, quality: choice.quality,
+          }),
+        });
+        getStore(storeScope).putItem(item);
+        itemStored = true;
+      }
     }
-    savedPath = saved.path;
-    if (saved.kind !== "image") throw new ProviderError("bad_result", "result is not an image");
-    // The size the provider really returned, on the job; a note when it is not the size asked (W-04).
-    const asked = `${job.width ?? "?"} × ${job.height ?? "?"}`;
-    update({
-      resultWidth: result.width,
-      resultHeight: result.height,
-      ...(result.width !== job.width || result.height !== job.height ? { sizeNote: `asked ${asked} px, received ${result.width} × ${result.height} px` } : {}),
-    });
-    const now = new Date().toISOString();
-    const input = CreateItemInputSchema.parse({
-      kind: "image",
-      // A mock result is a placeholder, not a real image (dock intent decision 2): its title says so.
-      title: job.provider === "mock" ? `Placeholder: ${nameFromPrompt(job.prompt)}` : nameFromPrompt(job.prompt),
-      summary: job.prompt.slice(0, 2000),
-      payload: { media: { root: "store", path: saved.path }, width: result.width, height: result.height },
-    });
-    const base = buildUserItem(input, { id: job.itemId, now });
-    const item = StashItemSchema.parse({
-      ...base,
-      provenance: {
-        ...base.provenance,
-        generation: {
-          jobId: job.id,
-          mode: job.mode,
-          provider: job.provider,
-          model: result.model || job.model,
-          prompt: job.prompt,
-          sourceItemIds: sources.map((s) => s.itemId),
-          sources: sources.map((s) => ({ itemId: s.itemId, part: s.part })),
-          resolution: choice.resolution,
-          quality: choice.quality,
-          aspect: choice.aspect,
-          canvasId: job.canvasId,
-          frameId: job.frameId ?? null,
-          quotedCredits: job.credits,
-          chargedCredits: current.chargedCredits ?? null,
-        },
-      },
-      rights: generatedRights({
-        setAt: now.slice(0, 10),
-        provider: job.provider,
-        model: result.model || job.model,
-        sources: sources.map((s) => s.rights),
-        resolution: choice.resolution,
-        quality: choice.quality,
-      }),
-    });
-    getStore(storeScope).putItem(item);
-    itemStored = true;
-    if (req.boardId) {
+    if (item.kind !== "image") throw new ProviderError("bad_result", "stored result is not an image");
+    const model = item.provenance.generation?.model || job.model;
+    if (at.boardId) {
       // The board may have been deleted while the job ran: the item stays in the library either way.
       try {
-        getStore(storeScope).addSaves(req.boardId, [item.id]);
+        getStore(storeScope).addSaves(at.boardId, [item.id]);
       } catch {
         console.warn("[generate] could not save the result to its board");
       }
@@ -803,42 +935,70 @@ async function finish(
       let landing: NonNullable<GenJob["landing"]>;
       try {
         const grant = openJobCanvasPeerGrant(storeScope, job.canvasId, job.id);
-        const r = await withCanvasPeer(grant.documentName, (doc) => landGeneration(doc, { frameId, state: at.state ?? "", item, name: nameFromPrompt(job.prompt) }, at.origin), { token: grant.token });
+        const r = await withCanvasPeer(grant.documentName, (doc) => {
+          // The preallocated result item id is unique to this job. If a write reached sync before the process
+          // died, acknowledge that layer instead of adding another or replacing the still again.
+          const existing = frameChildren(doc, frameId).find(n => n.type === "layer" && n.itemId === job.itemId);
+          return existing ? { ok: true as const, ids: [existing.id] } : landGeneration(doc, { frameId, state: at.state ?? "", item, name: nameFromPrompt(job.prompt) }, at.origin);
+        }, { token: grant.token });
         landing = r.ok ? { placed: true, reason: null, layerId: r.ids[0] } : { placed: false, reason: `made, not placed: ${r.reason}` };
       } catch {
         landing = { placed: false, reason: "made, not placed: the canvas sync server was not reachable" };
       }
-      update({ status: "success", model: result.model || job.model, landing });
+      update({ status: "success", model, landing });
       return;
     }
-    update({ status: "success", model: result.model || job.model });
     if (current.canvasId) {
-      await canvasWrite(current.canvasId, (doc) =>
-        completeGeneration(doc, job.id, { title: item.title, cover: mediaUrl({ root: "store", path: saved.path }), width: result.width, height: result.height }, SERVER),
-      );
+      const { width, height, media } = item.payload;
+      if (!width || !height) throw new ProviderError("bad_result", "stored result has no dimensions");
+      let landing: NonNullable<GenJob["landing"]>;
+      try {
+        const grant = openJobCanvasPeerGrant(storeScope, current.canvasId, job.id);
+        const placed = await withCanvasPeer(grant.documentName, (doc) => {
+          const nodes = listItemNodes(doc);
+          if (nodes.some((node) => node.genJobId === job.id && node.itemId === job.itemId)) {
+            completeGeneration(doc, job.id, { title: item.title, cover: mediaUrl(media), width, height }, SERVER);
+            return true;
+          }
+          // Recovery can see the already completed node if sync acknowledged before the job row was updated.
+          return nodes.some((node) => node.id === current.nodeId && node.itemId === job.itemId && !node.genJobId);
+        }, { token: grant.token });
+        landing = { placed, reason: placed ? null : "made, not placed: the placeholder is gone" };
+      } catch {
+        landing = { placed: false, reason: "made, not placed: the canvas sync server did not confirm placement" };
+      }
+      update({ status: "success", model, landing });
+      return;
     }
+    update({ status: "success", model });
   } catch (e) {
+    // Best-effort file cleanup is independent of whether another follower has finished.
+    if (savedPath && !itemStored) {
+      try { deleteUploads([savedPath], getStore(storeScope)); } catch { /* best effort */ }
+    }
+    if (e instanceof JobAlreadyFinal) return;
     const code: GenErrorCode = e instanceof ProviderError ? e.code : "internal";
     console.warn(`[generate] job failed: ${code}`);
-    const beforeSubmit = e instanceof ProviderError && e.beforeSubmit;
-    // A provider that reported a charge before failing (a charged result it could not use) keeps that charge.
-    const reported = e instanceof ProviderError && e.charged !== null ? e.charged : null;
-    if (reported !== null) {
-      if (reported !== job.credits) store.setSpend(job.id, reported);
-      update({ chargedCredits: reported });
-    } else if (!providerStarted || job.provider === "mock" || beforeSubmit || PRE_PROVIDER.has(code)) store.refundSpend(job.id);
-    // A result file that never became an item is not left in the store.
-    if (savedPath && !itemStored) {
-      try {
-        deleteUploads([savedPath], getStore(storeScope));
-      } catch {
-        /* best effort */
-      }
+    try {
+      const store = agentStore(storeScope);
+      const failed = store.store.transaction(() => {
+        const row = store.getJob(job.id);
+        if (!row || isFinalGenStatus(row.status)) return null;
+        // Read + ledger change + final transition are one transaction: a stale follower cannot refund success.
+        const reported = e instanceof ProviderError && e.charged !== null ? e.charged : null;
+        if (reported !== null) store.setSpend(job.id, reported);
+        else if (!unknown && !(ageExpired && providerStarted) &&
+          (!providerStarted || job.provider === "mock" || (e instanceof ProviderError && e.beforeSubmit) || PRE_PROVIDER.has(code))) store.refundSpend(job.id);
+        return store.putJob({ ...row, ...(reported !== null ? { chargedCredits: reported } : {}),
+          status: "failure", errorCode: code, ...(unknown ? { outcome: "unknown" as const } : {}), updatedAt: new Date().toISOString(),
+          ...(job.frameId ? { landing: { placed: false, reason: "not made; the frame was left as it was" } } : {}) });
+      });
+      if (!failed) return;
+      agentGlobals().runs.get(runId ?? "")?.push({ type: "generation", job: failed });
+      if (failed.canvasId && !failed.frameId) await canvasWrite(failed.canvasId, doc => setGenerationStatus(doc, job.id, "failure", code, SERVER));
+    } catch (writeError) {
+      console.warn("[generate] could not record job failure:", writeError instanceof Error ? writeError.name : "error");
     }
-    if (!isFinalGenStatus(current.status)) {
-      update({ status: "failure", errorCode: code, ...(job.frameId ? { landing: { placed: false, reason: "not made; the frame was left as it was" } } : {}) });
-    }
-    if (current.canvasId && !job.frameId) await canvasWrite(current.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", code, SERVER));
   }
 }
 

@@ -11,6 +11,7 @@ import { ToolError } from "../src/errors";
 
 const JOB = "g_" + "a".repeat(32);
 const ITEM = "u_" + "b".repeat(32);
+const APPROVAL_KEY = "a_" + "d".repeat(32);
 
 const base = {
   STASH_API: "http://127.0.0.1:5340/api",
@@ -45,7 +46,7 @@ function makeCtx(opts: { settings?: Record<string, string>; canvas?: Doc | null;
     "GET /items/lib-1": () => [200, { item: libItem }],
     "GET /items/lib-1/doc": () => [200, { markdown: "# doc", truncated: false }],
     "GET /boards": () => [200, { boards: [{ id: "b1", title: "Moods", itemCount: 3 }] }],
-    "POST /generate/estimate": () => [200, { estimate: { credits: 2, allowed: true, spentToday: 0, dailyCap: 20 } }],
+    "POST /generate/estimate": () => [200, { estimate: { provider: "mock", model: "mock-image-1", aspect: "1:1", credits: 2, allowed: true, spentToday: 0, dailyCap: 20, approvalKey: APPROVAL_KEY } }],
     "POST /generate": (c) => [202, { job: { id: JOB, status: "initiated", mode: c.body.mode, provider: "mock", model: "mock-image-1", credits: 2, itemId: ITEM, nodeId: "n1", errorCode: null } }],
     [`GET /generate/${JOB}`]: () => [200, { job: { id: JOB, status: "success", mode: "generate", provider: "mock", model: "mock-image-1", credits: 2, itemId: ITEM, nodeId: "n1", errorCode: null } }],
     ...opts.routes,
@@ -255,17 +256,43 @@ describe("generation tools", () => {
     await expect(H.get_generation(ctx, { jobId: "g_" + "f".repeat(32) })).rejects.toThrow(/did not start/);
   });
 
-  it("passes the model, level and quality to the estimate and binds the start to the priced provider (G1)", async () => {
+  it("passes the model, level and quality to estimate_generation (G1)", async () => {
     const { ctx, calls } = makeCtx({
       settings: { STASH_AGENT_ALLOW_GENERATE: "1" },
       routes: { "POST /generate/estimate": () => [200, { estimate: { provider: "higgsfield", credits: 3, allowed: true, spentToday: 0, dailyCap: 20 } }] },
     });
     await H.estimate_generation(ctx, { mode: "generate", prompt: "a cat", model: "gpt_image_2", resolution: "1k", quality: "low" });
-    await H.generate_image(ctx, { prompt: "a cat", model: "gpt_image_2", resolution: "1k", quality: "low" });
-    const est = calls.filter((c) => c.path === "/generate/estimate").map((c) => c.body);
-    expect(est).toEqual([expect.objectContaining({ model: "gpt_image_2", resolution: "1k", quality: "low" }), expect.objectContaining({ model: "gpt_image_2", resolution: "1k", quality: "low" })]);
-    const start = calls.find((c) => c.method === "POST" && c.path === "/generate")!;
-    expect(start.body).toMatchObject({ model: "gpt_image_2", resolution: "1k", quality: "low", provider: "higgsfield", maxCredits: 3 });
+    expect(calls[0]).toMatchObject({ path: "/generate/estimate", body: { model: "gpt_image_2", resolution: "1k", quality: "low" } });
+  });
+
+  it("starts mock generation with the key and settings from its estimate", async () => {
+    const { ctx, calls } = makeCtx({
+      settings: { STASH_AGENT_ALLOW_GENERATE: "1" },
+      routes: {
+        "POST /generate": ({ body }) => body.approved.key === APPROVAL_KEY
+          ? [202, { job: { id: JOB, status: "initiated", provider: "mock" } }]
+          : [409, { error: "approval key missing", code: "estimate_changed" }],
+      },
+    });
+    const result = await H.generate_image(ctx, { prompt: "a cat" });
+    expect(result).toMatchObject({ job: { id: JOB }, placeholder: true });
+    expect(calls[1]).toMatchObject({
+      path: "/generate", body: { provider: "mock", maxCredits: 2, approved: { key: APPROVAL_KEY, model: "mock-image-1", aspect: "1:1" } },
+    });
+  });
+
+  it("directs a paid generation to the dock estimate card without posting a start", async () => {
+    const { ctx, calls } = makeCtx({
+      settings: { STASH_AGENT_ALLOW_GENERATE: "1" },
+      routes: { "POST /generate/estimate": () => [200, { estimate: {
+        provider: "higgsfield", approvalKey: APPROVAL_KEY, credits: 3, allowed: true, spentToday: 0, dailyCap: 20,
+      } }] },
+    });
+    await expect(H.generate_image(ctx, { prompt: "a cat" })).rejects.toThrow(
+      new ToolError("A paid run needs Devin's approval (3 credits). Ask Devin to press Run on the estimate card in the chat."),
+    );
+    expect(calls.map((c) => [c.method, c.path])).toEqual([["POST", "/generate/estimate"]]);
+    expect(ctx.budget.generations).toBe(0);
   });
 
   it("does not count a refused start against the run budget, and stops at the daily cap", async () => {

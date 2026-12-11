@@ -15,8 +15,12 @@ import {
   encodeMediaPath,
   CanvasSectionSchema,
   FRAME_CHILDREN_MAX,
+  CANVAS_CARD_NODE_TYPE,
+  CanvasCardNodeSchema,
   LIVE_PANEL_NODE_TYPE,
   LivePanelNodeSchema,
+  cardRows,
+  isCardRowKey,
   MAKER_NODE_SCHEMAS,
   PlacedBoundsSchema,
   isMakerNodeType,
@@ -37,15 +41,27 @@ export function entityProblem(map: "artboards" | "sections", id: string, value: 
           : (value as { type?: unknown }).type === LIVE_PANEL_NODE_TYPE
             ? // Two parses, not `.and()`: an intersection drops the strict schema's unknown-key refusal.
               ((a) => (a.success ? PlacedBoundsSchema.safeParse(value) : a))(LivePanelNodeSchema.safeParse(value))
-            : { success: false as const, error: { issues: [{ path: ["type"], message: "unknown node type" }] } };
+            : (value as { type?: unknown }).type === CANVAS_CARD_NODE_TYPE
+              ? ((a) => (a.success ? PlacedBoundsSchema.safeParse(value) : a))(CanvasCardNodeSchema.safeParse(value))
+              : { success: false as const, error: { issues: [{ path: ["type"], message: "unknown node type" }] } };
   if (r.success) {
     // Editing makes the next key with generateKeyBetween, which throws on a malformed one (audit 2026-12-09 #65).
     const v = value as { type?: unknown; orderIndex?: unknown };
-    if (map === "artboards" && (isMakerNodeType(v.type) || v.type === LIVE_PANEL_NODE_TYPE) && typeof v.orderIndex === "string") {
+    if (map === "artboards" && (isMakerNodeType(v.type) || v.type === LIVE_PANEL_NODE_TYPE || v.type === CANVAS_CARD_NODE_TYPE) && typeof v.orderIndex === "string") {
       try {
         generateKeyBetween(v.orderIndex, null);
       } catch {
         return `${map}/${id}: orderIndex is not a valid ordering key`;
+      }
+    }
+    // Adding a checklist row makes its order key the same way.
+    if (map === "artboards" && v.type === CANVAS_CARD_NODE_TYPE) {
+      for (const row of cardRows(value as Record<string, unknown>)) {
+        try {
+          generateKeyBetween(row.order, null);
+        } catch {
+          return `${map}/${id}: row_${row.id}.order is not a valid ordering key`;
+        }
       }
     }
     return null;
@@ -62,6 +78,8 @@ export interface UpdateCheckOptions {
    * only the schema runs (safe media path). A lookup that throws refuses the update: fail closed.
    */
   resolveItem?: (itemId: string) => LayerSourceItem | null;
+  /** Let the sync server abort and retry a failed read while local validation still fails closed. */
+  onItemReadError?: (error: unknown) => never;
   /** A checked job may reserve exactly its own pending image id; never a media-bearing reference. */
   allowMissingGeneratedItem?: (itemId:string)=>boolean;
   subdocExists?: (guid: string) => boolean;
@@ -112,6 +130,10 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
       if (entry === undefined) continue;
       // Readers use Y.Map getters; a plain object that parses would still break them (audit 2026-12-09).
       if (!(entry instanceof Y.Map)) return `${key}: not a Y.Map`;
+      // A checklist row is its own shared map, so a tick and a text edit on one row both survive (cards fix round 1).
+      if (t.map === "artboards" && entry.get("type") === CANVAS_CARD_NODE_TYPE) {
+        for (const [k, v] of entry) if (isCardRowKey(k) && !(v instanceof Y.Map)) return `${key}: ${k} is not a shared map`;
+      }
       const json = entry.toJSON();
       const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json) ?? viewProblem(scratch, t.map, t.id, json);
       if (problem) return problem;
@@ -185,6 +207,10 @@ function parentProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, va
   if (v.type === LIVE_PANEL_NODE_TYPE && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) {
     return `${map}/${id}: a live panel's parent must be a section`;
   }
+  // A card (W3 cards slice 1) sits at the root or in a section, like a live panel.
+  if (v.type === CANVAS_CARD_NODE_TYPE && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) {
+    return `${map}/${id}: a card's parent must be a section`;
+  }
   // An item node sits in a section or is an attached part of another item node; a frame is never its parent and
   // a parent that is gone is refused (audit 2026-12-09).
   if (v.type === "item" && v.parentId != null && !doc.getMap("sections").has(v.parentId as string) && parentOf(v.parentId) !== "item") {
@@ -234,13 +260,17 @@ function bindingProblem(before: Y.Doc, opts: UpdateCheckOptions, map: "artboards
       }
       return null;
     }
-  } catch { return `${map}/${id}: item reference could not be read`; }
+  } catch (error) {
+    opts.onItemReadError?.(error);
+    return `${map}/${id}: item reference could not be read`;
+  }
   if (v.type !== "layer") return null;
   if (prior instanceof Y.Map && prior.get("type") === "layer" && bindingKey(prior.toJSON() as Record<string, unknown>) === bindingKey(v)) return null;
   let item: LayerSourceItem | null;
   try {
     item = opts.resolveItem(String(v.itemId));
-  } catch {
+  } catch (error) {
+    opts.onItemReadError?.(error);
     return `${map}/${id}: the item behind this layer could not be read`;
   }
   const problem = layerBindingProblem(

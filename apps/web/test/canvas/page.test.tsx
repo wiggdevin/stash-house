@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {fixtureScope} from "../fixture-store";
-vi.mock("@/lib/auth/page-context",()=>({pageStoreScope:async()=>({...fixtureScope(),role:"owner"})}));
+vi.mock(import("@/lib/auth/page-context"), async (importOriginal) => ({
+  ...await importOriginal(),
+  pageStoreScope: async () => ({ ...fixtureScope(), role: "owner" }),
+}));
 import CanvasPage from "@/app/canvas/[canvasId]/page";
 
 describe("canvas page", () => {
@@ -12,8 +15,9 @@ describe("canvas page", () => {
 
   it("answers 404 for an unregistered valid id",async()=>{await expect(CanvasPage({params:Promise.resolve({canvasId:"missing"})})).rejects.toMatchObject({digest:expect.stringContaining("404")});});
   it("renders the host for a valid id", async () => {
-    fixtureScope("main");
+    const actor = fixtureScope("main");
     const el = await CanvasPage({ params: Promise.resolve({ canvasId: "main" }) });
-    expect(el.props.canvasId).toBe("main");
+    expect(el.props.capabilities.openActorKey).toBe(JSON.stringify([actor.workspaceId, actor.userId]));
+    expect(el.props.children.props.canvasId).toBe("main");
   });
 });

@@ -144,6 +144,7 @@ function server(
 
 beforeEach(() => {
   __resetAgentStores();
+  sessionStorage.clear();
   __resetRunAll();
   resetGenOptionsCache();
   localStorage.clear();
@@ -498,8 +499,12 @@ describe("fix batch 1, B1: one hold for both count paths", () => {
     expect(f.starts()).toHaveLength(2);
   });
 
-  it("a held count-1 start: changing the count to 3 opens no confirm until the owner checks", async () => {
-    const f = server({ start: () => lost() });
+  it("a held count-1 start blocks new estimates, then lets the same approval retry", async () => {
+    let unused = false;
+    const f = server({
+      start: (n) => n === 1 ? lost() : null,
+      get: (c) => c.url.includes("/a_") ? (unused ? json({ key: { status: "unused" } }) : lost()) : null,
+    });
     await openBar();
     type("a red chair");
     fireEvent.click(screen.getByTestId("prompt-generate"));
@@ -518,22 +523,37 @@ describe("fix batch 1, B1: one hold for both count paths", () => {
     expect(screen.queryByTestId("estimate-confirm")).toBeNull();
     expect(f.starts()).toHaveLength(1);
 
-    fireEvent.click(screen.getByTestId("generation-held-clear"));
-    await waitFor(() => expect((screen.getByTestId("prompt-generate") as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByTestId("prompt-generate"));
-    await screen.findByTestId("estimate-confirm");
-    expect(screen.getByTestId("estimate-run").textContent).toContain("Run 3");
+    expect(screen.queryByTestId("generation-held-clear")).toBeNull();
+    unused = true;
+    fireEvent.click(await screen.findByTestId("generation-retry"));
+    await waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]!.body).toEqual(f.starts()[0]!.body);
+    expect(f.confirmAsks()).toHaveLength(asks);
   });
 });
 
 describe("fix batch 1, B2: a charge above the quote shows for batch jobs", () => {
+  it("audit 12: the batch names saved results whose placement was refused", async () => {
+    const reason = "made, not placed: the placeholder is gone";
+    server({ get: (c) => {
+      const id = c.url.split("/").pop()!.split("?")[0]!;
+      if (!id.startsWith("g_")) return null;
+      return json({ job: jobOf({ id, status: "success", provider: "higgsfield", canvasId: "main", landing: { placed: false, reason } }) });
+    } });
+    await openCount(2);
+    run();
+    const pill = await screen.findByTestId("make-batch-status");
+    await waitFor(() => expect(pill.textContent).toContain(`2 saved to the library (${reason})`));
+    expect(within(pill).getAllByRole("link", { name: "Open item" })).toHaveLength(2);
+  });
+
   it("success and failure, after N started, and still after the bar is closed and opened again", async () => {
     server({
       get: (c) => {
         const id = c.url.split("/").pop()!.split("?")[0]!;
         if (!id.startsWith("g_")) return null;
         const n = parseInt(id.slice(2), 16);
-        const over = n === 1 ? { status: "success" as const } : { status: "failure" as const, errorCode: null };
+        const over = n === 1 ? { status: "success" as const, landing: { placed: true, reason: null } } : { status: "failure" as const, errorCode: null };
         return json({ job: jobOf({ id, approvalKey: hex("a_", n), canvasId: "main", credits: 1, chargedCredits: 9, ...over }) });
       },
     });
@@ -725,7 +745,7 @@ describe("fix batch 1, N2: Escape on the open chip", () => {
 const pillText = () => screen.getByTestId("make-batch-status").textContent ?? "";
 
 /** Key reads (GET /api/generate/a_…) fail while `down.reads`; then `a_1` answers with job g_1, charged 9 on a 1-credit quote. */
-function lostThenFound(down: { reads: boolean }, job1: Partial<GenJob> = { status: "success", chargedCredits: 9 }) {
+function lostThenFound(down: { reads: boolean }, job1: Partial<GenJob> = { status: "success", chargedCredits: 9, landing: { placed: true, reason: null } }) {
   return (c: Call) => {
     const id = c.url.split("/").pop()!.split("?")[0]!;
     const j1 = () => jobOf({ id: hex("g_", 1), approvalKey: hex("a_", 1), canvasId: "main", credits: 1, ...job1 });

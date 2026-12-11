@@ -23,7 +23,8 @@ export async function pageStoreScope(policy: RoutePolicy = "shared"): Promise<Ro
 }
 
 export async function pageAgentCapabilities(scope?:RoleScope):Promise<AgentCapabilities>{
-  if(readAuthConfig().mode==="open")return {agent:true,generation:true,authorityKey:null};
-  const actor=scope??await pageStoreScope();
-  return {agent:operatorAllowed(actor),generation:false,authorityKey:JSON.stringify([actor.workspaceId,actor.userId])};
+  const actor = scope ?? await pageStoreScope();
+  const actorKey = JSON.stringify([actor.workspaceId, actor.userId]);
+  if (readAuthConfig().mode === "open") return { agent: true, generation: true, authorityKey: null, openActorKey: actorKey };
+  return { agent: operatorAllowed(actor), generation: false, authorityKey: actorKey };
 }

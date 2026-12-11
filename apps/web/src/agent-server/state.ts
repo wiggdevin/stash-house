@@ -12,6 +12,8 @@ export interface LiveRun {
   scope: string;
   agentName: string;
   conversationId: string;
+  /** The assistant checkpoint is private to the stream until the run ends. */
+  readonly replyId?: string;
   /** The store this run reads; checks refuse a mock placeholder by it at use time (Neon review BLOCK 1). */
   storeScope: StoreScope;
   allowGeneration: boolean;

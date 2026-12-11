@@ -50,13 +50,16 @@ function turn(n: number, over: (i: number) => Partial<GenEstimate> = () => ({}))
 }
 
 /** A fake server: key status per card, a job per start, jobs held open until `release()`. */
-function server(o: { left?: number; status?: (i: number) => GenKeyStatus; end?: (i: number) => Partial<GenJob>; hold?: boolean } = {}) {
+function server(o: { left?: number; status?: (i: number) => GenKeyStatus; end?: (i: number) => Partial<GenJob>; hold?: boolean; preflight?: (signal: AbortSignal | null | undefined) => Promise<void> | undefined } = {}) {
   const started = new Set<number>();
   let held = o.hold ?? false;
   const job = (i: number): GenJob =>
     jobOf({ id: jobIdOf(i), frameId: frameOf(i), canvasId: "main", approvalKey: keyOf(i), credits: 2, ...(held ? { status: "in_progress" } : { status: "success", landing: { placed: true, reason: null }, ...o.end?.(i) }) });
   const f = mockFetch({
-    "GET /api/generate/options": () => json({ options: MOCK_OPTIONS, cap: { spentToday: 4, dailyCap: 4 + (o.left ?? 100) } }),
+    "GET /api/generate/options": async (c) => {
+      await o.preflight?.(c.signal);
+      return json({ options: MOCK_OPTIONS, cap: { spentToday: 4, dailyCap: 4 + (o.left ?? 100) } });
+    },
     "POST /api/generate": (c) => {
       const i = indexOf((c.body as { approved: { key: string } }).approved.key);
       started.add(i);
@@ -76,6 +79,37 @@ function server(o: { left?: number; status?: (i: number) => GenKeyStatus; end?: 
 const control = () => screen.queryByTestId("agent-run-all");
 
 describe("Run all control", () => {
+  it("audit 14: Stop cancels a pending cap read and lets all cards run again", async () => {
+    let block = false;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let signal: AbortSignal | null | undefined;
+    const s = server({ preflight: (requestSignal) => {
+      if (!block) return;
+      signal = requestSignal;
+      return Promise.race([pending, new Promise<void>((_, reject) => {
+        requestSignal?.addEventListener("abort", () => reject(requestSignal.reason), { once: true });
+      })]);
+    } });
+    render(<TurnView turn={turn(2)} />);
+    const run = await screen.findByTestId("agent-run-all-button");
+    const reads = s.find("GET", "/api/generate/options").length;
+    block = true;
+    fireEvent.click(run);
+    try {
+      await waitFor(() => expect(s.find("GET", "/api/generate/options")).toHaveLength(reads + 1));
+      fireEvent.click(screen.getByTestId("agent-run-all-stop"));
+      expect(signal?.aborted).toBe(true);
+      await screen.findByTestId("agent-run-all-button");
+      expect(s.starts()).toHaveLength(0);
+      block = false;
+      fireEvent.click(screen.getByTestId("agent-run-all-button"));
+      await waitFor(() => expect(s.starts()).toHaveLength(2));
+    } finally {
+      release();
+    }
+  });
+
   it("shows Run all with the sum of the runnable cards and their count; every card keeps its own Run", async () => {
     server();
     render(<TurnView turn={turn(3)} />);

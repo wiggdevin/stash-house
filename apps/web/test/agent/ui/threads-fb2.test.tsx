@@ -216,6 +216,35 @@ describe("B3: a same-thread open during a restore never leaves Send loading", ()
 });
 
 describe("B5: a send handed back never drops its text", () => {
+  it("audit 9: refreshing after busy keeps unsent words until that text is sent", async () => {
+    const post = deferred();
+    let sendCount = 0;
+    let turnCount = 0;
+    const history = () => json({ conversation: CONV_A, messages: messages(A, CONV_A.title).slice(0, ++turnCount === 1 ? 1 : 2) });
+    const finish = () => ndjson(`${line({ type: "start", conversationId: A, runId: "r_1", model: "claude-sonnet-5-5" })}\n${line({ type: "done", conversationId: A, answer: "Sent." })}\n`);
+    const f = mockFetch({
+      "GET /api/agent/conversations": () => json({ conversations: [CONV_A] }),
+      [`GET /api/agent/conversations/${A}`]: history,
+      "POST /api/agent/chat": () => (++sendCount === 1 ? post.promise : finish()),
+    });
+    renderLayer();
+    openDock();
+    await screen.findByText("Hero pass question 0");
+    type("unsent words");
+    enter();
+    await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(1));
+    type("next draft");
+    await act(async () => post.resolve(BUSY()));
+    enter();
+    await within(screen.getByTestId("agent-thread")).findByText("Sent.");
+    expect(screen.getByText("Hero pass answer 1")).toBeTruthy();
+    expect(userTexts()).toContain("unsent words");
+    type("unsent words");
+    enter();
+    await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(3));
+    await waitFor(() => expect(userTexts().filter((text) => text === "unsent words")).toHaveLength(1));
+  });
+
   for (const [name, answer, word] of [
     ["busy", BUSY, "answering in another tab"],
     ["gone", GONE, "deleted in another tab"],
@@ -241,6 +270,22 @@ describe("B5: a send handed back never drops its text", () => {
       expect(userTexts()).toContain("first words");
     });
   }
+});
+
+it("audit 10: opening a vanished recent chat takes the dock back to New chat", async () => {
+  mockFetch({
+    "GET /api/agent/conversations": () => json({ conversations: [CONV_A] }),
+    [`GET /api/agent/conversations/${A}`]: GONE,
+  });
+  resetSession(SCOPE);
+  renderLayer();
+  openDock();
+  fireEvent.click(await screen.findByTestId("agent-expand"));
+  await openSwitcher();
+  fireEvent.click(within(row(A)).getByText(CONV_A.title));
+  expect((await screen.findByTestId("agent-send-notice")).textContent).toBe("That chat no longer exists.");
+  expect(screen.getByTestId("agent-thread-title").textContent).toContain("New chat");
+  expect(threadState()).toBe("new");
 });
 
 describe("B6: a delete and a send of the same thread never overlap", () => {

@@ -12,7 +12,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { GEN_SIDE_MAX, GenErrorCodeSchema } from "@stash/schema";
 import { agentServerConfig } from "../config";
 import { MOCK_TABLE, mockCredits } from "./options";
-import { abortError, ProviderError, type ImageProvider } from "./types";
+import { abortError, ProviderError, type DurableImageProvider } from "./types";
 
 function chunk(type: string, data: Buffer): Buffer {
   const head = Buffer.alloc(8);
@@ -67,19 +67,36 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export const mockProvider: ImageProvider = {
+export const mockProvider = {
   name: "mock",
   table: MOCK_TABLE,
   acceptsReferences: () => true,
-  estimate: async (input) => ({ credits: mockCredits(agentServerConfig().mockCredits, input.choice) }),
-  run: async (input) => {
-    await wait(Number(process.env.STASH_MOCK_GEN_DELAY_MS) || 0, input.signal);
+  estimate: async (input: Parameters<DurableImageProvider["estimate"]>[0]) => ({ credits: mockCredits(agentServerConfig().mockCredits, input.choice) }),
+  // The mock's provider id is self-contained: a provider-side receipt that survives process loss.
+  // Its unique nonce, due time, charge and simulated failure are fixed at submit, not re-read after restart.
+  async submit(input) {
+    const delay = Math.max(0, Number(process.env.STASH_MOCK_GEN_DELAY_MS) || 0);
     const fail = GenErrorCodeSchema.safeParse(process.env.STASH_MOCK_GEN_FAIL);
     const only = process.env.STASH_MOCK_GEN_FAIL_MATCH;
-    if (fail.success && (!only || input.prompt.includes(only))) throw new ProviderError(fail.data, "mock failure");
-    // A remix keeps the aspect of a 4:5 card unless a size is asked for; a generate is square.
+    const code = fail.success && (!only || input.prompt.includes(only)) ? fail.data : "ok";
+    const credits = mockCredits(agentServerConfig().mockCredits, input.choice);
+    return `mock:${crypto.randomUUID()}:${Date.now() + delay}:${credits}:${code}`;
+  },
+  async follow(id, input) {
+    const parts = id.split(":");
+    const [prefix, nonce, due, cost, code] = parts;
+    const failure = GenErrorCodeSchema.safeParse(code);
+    if (parts.length !== 5 || parts.some(part => !part.trim()) || prefix !== "mock" ||
+        !Number.isFinite(Number(due)) || !Number.isFinite(Number(cost)) || Number(cost) < 0 ||
+        (code !== "ok" && !failure.success))
+      throw new ProviderError("provider_error", "invalid mock receipt");
+    await wait(Number(due) - Date.now(), input.signal);
+    if (failure.success) throw new ProviderError(failure.data, "mock failure");
     const width = side(input.width, 512);
     const height = side(input.height, input.mode === "remix" ? 640 : 512);
-    return { bytes: solidPng(width, height, colourFor(input.prompt)), mime: "image/png", width, height, model: input.choice.model, credits: mockCredits(agentServerConfig().mockCredits, input.choice) };
+    return { bytes: solidPng(width, height, colourFor(input.prompt)), mime: "image/png", width, height, model: input.choice.model, credits: Number(cost) };
   },
-};
+  async run(input) {
+    return this.follow(await this.submit(input), input);
+  },
+} satisfies DurableImageProvider;

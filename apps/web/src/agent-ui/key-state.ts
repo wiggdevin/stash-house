@@ -30,7 +30,7 @@ export type KeyState =
   | { state: "unused"; note?: string; changed?: boolean }
   | { state: "starting"; sent: boolean }
   | { state: "unconfirmed"; job?: GenJob }
-  | { state: "job"; job: GenJob }
+  | { state: "job"; job: GenJob; pollUnknown?: true }
   | { state: "expired" };
 
 /** What a card would run: its key, the request and the estimate (the same as its own Run). */
@@ -67,6 +67,8 @@ const keys = new Map<string, KeyState>();
 const jobs = new Map<string, GenJob>();
 /** Job ids whose last polls failed: shown `unconfirmed`, no busy mark. */
 const lost = new Set<string>();
+const missedPoll = new Set<string>();
+const jobViewers = new Map<string, number>();
 /** Job id -> every key it answers for. */
 const aliases = new Map<string, Set<string>>();
 const busy = new Map<string, GenJob>();
@@ -103,7 +105,7 @@ function put(key: string, s: KeyState) {
 }
 
 /** A key or job read with a deadline: aborted with the page, with `signal`, or after `keyTiming.readTimeoutMs`. */
-async function timed<T>(read: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function timed<T>(read: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
   const c = new AbortController();
   const stop = () => c.abort();
   const t = setTimeout(stop, keyTiming.readTimeoutMs);
@@ -119,7 +121,8 @@ async function timed<T>(read: (signal: AbortSignal) => Promise<T>, signal?: Abor
 
 /** Writes the job's state to every key it answers for, and the frame's mark. */
 function spread(job: GenJob) {
-  const view: KeyState = lost.has(job.id) ? { state: "unconfirmed", job } : { state: "job", job };
+  const view: KeyState = lost.has(job.id) ? { state: "unconfirmed", job }
+    : { state: "job", job, ...(missedPoll.has(job.id) ? { pollUnknown: true } : {}) };
   for (const k of aliases.get(job.id) ?? []) keys.set(k, view);
   if (job.frameId) {
     if (!isFinalGenStatus(job.status) && !lost.has(job.id)) busy.set(job.frameId, job);
@@ -133,6 +136,7 @@ function update(job: GenJob) {
   const was = jobs.get(job.id);
   if (!(was && isFinalGenStatus(was.status) && !isFinalGenStatus(job.status))) jobs.set(job.id, job);
   lost.delete(job.id);
+  missedPoll.delete(job.id);
   spread(jobs.get(job.id)!);
 }
 
@@ -197,6 +201,7 @@ export function waitUntil(pred: () => boolean, signal?: AbortSignal): Promise<vo
 }
 
 function watchedJob(id: string): boolean {
+  if (jobViewers.get(id)) return true;
   for (const k of aliases.get(id) ?? []) if (watchers.get(k)) return true;
   const frame = jobs.get(id)?.frameId;
   return !!(frame && frameWatchers.get(frame));
@@ -242,10 +247,11 @@ async function poll(id: string, f: Follow) {
         }
       } catch {
         if (at !== epoch) return;
-        if (++fails >= keyTiming.lostAfter && !lost.has(id)) {
-          lost.add(id);
-          spread(jobs.get(id)!);
-        }
+        const first = !missedPoll.has(id);
+        missedPoll.add(id);
+        const justLost = ++fails >= keyTiming.lostAfter && !lost.has(id);
+        if (justLost) lost.add(id);
+        if (first || justLost) spread(jobs.get(id)!);
         wait = lost.has(id) ? Math.min(keyTiming.maxBackoffMs, Math.max(keyTiming.backoffMs, wait * 2)) : f.pollMs;
       }
     }
@@ -268,7 +274,8 @@ function reconcile(key: string) {
         try {
           const k = await timed((sig) => keyStatus(key, sig));
           // An answer for a key that moved on meanwhile (this page started it, a job was learned) is dropped.
-          if (at === epoch && (k.status === "job" || keys.get(key) === UNCONFIRMED)) learn(key, k);
+          if (at !== epoch || (k.status !== "job" && keys.get(key) !== UNCONFIRMED)) return;
+          learn(key, k);
           return;
         } catch {
           wait = Math.min(keyTiming.maxBackoffMs, wait * 2);
@@ -316,7 +323,10 @@ export function readKey(key: string): void {
   const at = epoch;
   const open = (s: KeyState | undefined) => s === CHECKING || s?.state === "unused";
   timed((sig) => keyStatus(key, sig)).then(
-    (k) => at === epoch && (k.status === "job" || open(keys.get(key))) && learn(key, k),
+    (k) => {
+      if (at !== epoch || (k.status !== "job" && !open(keys.get(key)))) return;
+      learn(key, k);
+    },
     // It may have a job (a start whose answer was lost before a reload, a run in another tab): never unused or expired.
     () => at === epoch && open(keys.get(key)) && unsure(key),
   );
@@ -400,17 +410,22 @@ export async function startKey(
 }
 
 /** Follows a job (a card's own start that is not keyed, a found job). Resolves with its final state. */
-export function trackJob(job: GenJob, pollMs?: number): Promise<GenJob> {
-  return link(job, [], pollMs);
+export function trackJob(job: GenJob, pollMs?: number, key?: string): Promise<GenJob> {
+  return link(job, [key], pollMs);
 }
 
-/** trackJob for one viewer: `onUpdate` sees each state; it rejects when the page loses touch (the tracking goes on). */
-export function followJob(job: GenJob, opts: { signal: AbortSignal; pollMs?: number; onUpdate?: (j: GenJob) => void }): Promise<GenJob> {
+/** Track one viewer through transient read failures, including jobs from older responses with no key. */
+export function followJob(job: GenJob, opts: { signal: AbortSignal; pollMs?: number; onUpdate?: (j: GenJob, unknown: boolean) => void }): Promise<GenJob> {
   return new Promise((resolve, reject) => {
     if (opts.signal.aborted) return reject(new DOMException("Aborted", "AbortError"));
     let last: GenJob | undefined;
+    let lastUnknown = false;
+    jobViewers.set(job.id, (jobViewers.get(job.id) ?? 0) + 1);
     const off = () => {
-      listeners.delete(check);
+      if (!listeners.delete(check)) return;
+      const count = (jobViewers.get(job.id) ?? 1) - 1;
+      if (count > 0) jobViewers.set(job.id, count);
+      else jobViewers.delete(job.id);
       opts.signal.removeEventListener("abort", stop);
     };
     function stop() {
@@ -419,13 +434,11 @@ export function followJob(job: GenJob, opts: { signal: AbortSignal; pollMs?: num
     }
     function check() {
       const j = jobs.get(job.id);
-      if (j && j !== last) {
+      const unknown = missedPoll.has(job.id);
+      if (j && (j !== last || unknown !== lastUnknown)) {
         last = j;
-        if (!opts.signal.aborted) opts.onUpdate?.(j);
-      }
-      if (lost.has(job.id)) {
-        off();
-        reject(new AgentHttpError(0, "The local server did not answer."));
+        lastUnknown = unknown;
+        if (!opts.signal.aborted) opts.onUpdate?.(j, unknown);
       }
     }
     listeners.add(check);
@@ -492,6 +505,8 @@ export function __resetKeys(): void {
   keys.clear();
   jobs.clear();
   lost.clear();
+  missedPoll.clear();
+  jobViewers.clear();
   aliases.clear();
   busy.clear();
   reconciling.clear();

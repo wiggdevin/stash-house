@@ -76,6 +76,7 @@ const LABELS: Record<UiToolName, string> = {
   list_boards: "List boards",
   get_canvas: "Read canvas",
   get_selection: "Read selection",
+  get_card: "Read card",
   place_item: "Place item",
   move_nodes: "Move layers",
   resize_node: "Resize node",
@@ -97,6 +98,11 @@ const LABELS: Record<UiToolName, string> = {
   set_style: "Set style",
   set_text: "Set text",
   replace_image: "Replace image",
+  add_card: "Add card",
+  update_card: "Edit card",
+  set_card_row: "Tick row",
+  add_card_row: "Add row",
+  remove_card_row: "Remove row",
   apply_palette: "Apply palette",
   layout_frame: "Lay out frame",
   get_facets: "Read facets",
@@ -365,7 +371,7 @@ export function finishTurn(turn: AssistantTurn, how: "ended" | "stopped" | { err
   if (turn.status !== "running") return turn;
   const parts = closeText(turn.parts).map((p) => (p.kind === "tool" && p.status === "running" ? { ...p, status: "error" as const, error: null } : p));
   if (how === "stopped") return { ...turn, parts, status: "stopped", error: "Stopped." };
-  if (how === "ended") return { ...turn, parts, status: "error", error: "The agent stopped without an answer." };
+  if (how === "ended") return { ...turn, parts, status: "error", error: turnText(turn).trim() ? "The reply was interrupted." : "The agent stopped without an answer." };
   return { ...turn, parts, status: "error", error: how.error };
 }
 

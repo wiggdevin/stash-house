@@ -96,7 +96,7 @@ const childWave3Keys = {
   linkTo: z.string().min(1).max(100).optional(),
 };
 
-const placed = {
+export const PLACED_FIELDS = {
   id: z.string().min(1).max(100),
   name: z.string().max(200),
   orderIndex: z.string().min(1),
@@ -115,7 +115,7 @@ const opacity = z.number().min(0).max(1);
 
 export const FrameNodeSchema = z
   .object({
-    ...placed,
+    ...PLACED_FIELDS,
     type: z.literal("frame"),
     parentId: z.string().nullable(),
     makeType: MakeTypeSchema,
@@ -138,7 +138,7 @@ export const FrameNodeSchema = z
   .catchall(z.unknown());
 export type FrameNode = z.infer<typeof FrameNodeSchema>;
 
-const child = { ...placed, parentId: z.string().min(1).max(100), opacity: opacity.optional(), ...childWave3Keys };
+const child = { ...PLACED_FIELDS, parentId: z.string().min(1).max(100), opacity: opacity.optional(), ...childWave3Keys };
 
 export const TextNodeSchema = z
   .object({
@@ -233,7 +233,7 @@ export const isMakerNodeType = (t: unknown): t is MakerNodeType => typeof t === 
 export const LIVE_PANEL_NODE_TYPE = "live-panel" as const;
 // Strict: an undeclared key would carry unbounded data past the source and state limits (review 2026-12-08).
 export const LivePanelNodeSchema = z.strictObject({
-  ...placed,
+  ...PLACED_FIELDS,
   type: z.literal(LIVE_PANEL_NODE_TYPE),
   parentId: z.string().min(1).max(100).nullable(),
   ...GenPanelSourceFields,

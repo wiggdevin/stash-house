@@ -116,6 +116,26 @@ describe("canvas chat dock", () => {
     expect(screen.getByTestId("agent-send")).toBeTruthy();
   });
 
+  it.each(["Stopped", "Reply failed"])("audit 7: the minimized capsule says %s and can reopen the thread", async (outcome) => {
+    const body = controlledBody();
+    mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/agent/chat": () => ndjson(body.body) });
+    renderLayer();
+    openDock();
+    await waitFor(() => expect(screen.getByTestId("agent-dock").dataset.thread).toBe("empty"));
+    send("Long task");
+    await act(async () => body.push(JSON.stringify({ type: "start", conversationId: CONV, runId: "r_1", model: "claude-sonnet-5-5" })));
+    fireEvent.click(await screen.findByTestId("agent-dock-close"));
+    if (outcome === "Stopped") fireEvent.click(await screen.findByTestId("agent-stop"));
+    else await act(async () => {
+      body.push(JSON.stringify({ type: "error", code: "agent_error", message: "Agent exited." }));
+      body.close();
+    });
+    const view = await screen.findByTestId("agent-view");
+    expect(view.textContent).toBe(`${outcome} · View`);
+    fireEvent.click(view);
+    expect((await screen.findByTestId("agent-turn-error")).textContent).toBe(outcome === "Stopped" ? "Stopped." : "Agent exited.");
+  });
+
   // Neon review BLOCK 2: no Spend switch; a message never asks for generation (the estimate card's Run does).
   it("sends the chosen model, the conversation id after start, and never allowGeneration", async () => {
     const f = mockFetch({

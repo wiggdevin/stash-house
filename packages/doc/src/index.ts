@@ -23,6 +23,7 @@ export * from "./agent-ops.ts";
 export * from "./scope.ts";
 export * from "./validate.ts";
 export * from "./maker-ops.ts";
+export * from "./card-ops.ts";
 export * from "./frame-still.ts";
 export * from "./membership.ts";
 

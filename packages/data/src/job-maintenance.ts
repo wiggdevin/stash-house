@@ -2,15 +2,20 @@
 import { GenJobSchema } from "@stash/schema";
 import { runInTransaction, type IdentityStore } from "./store";
 
-export function recoverOutstandingGeneration(store: IdentityStore) {
+export function recoverOutstandingGeneration(store: IdentityStore, activeIds: ReadonlySet<string> = new Set(), followAccepted = false) {
   return runInTransaction(store.db, () => {
     const rows = store.db.prepare("SELECT workspace_id,requester_id,id,status,json FROM generation_jobs WHERE status IN ('initiated','in_progress')").all();
     const recovered = [];
     const now = new Date().toISOString();
     for (const row of rows) {
+      if (activeIds.has(String(row.id))) continue;
       const job = GenJobSchema.parse(JSON.parse(String(row.json)));
-      const failed = GenJobSchema.parse({...job,status:"failure",errorCode:"internal",updatedAt:now});
-      if (row.status === "initiated") {
+      if (followAccepted && job.providerJobId) {
+        recovered.push({workspaceId:String(row.workspace_id),userId:String(row.requester_id),job});
+        continue;
+      }
+      const failed = GenJobSchema.parse({...job,status:"failure",outcome:"unknown",errorCode:"internal",updatedAt:now});
+      if (row.status === "initiated" && !job.providerJobId) {
         store.db.prepare("DELETE FROM generation_spend WHERE workspace_id=? AND requester_id=? AND job_id=?")
           .run(row.workspace_id!,row.requester_id!,row.id!);
       }

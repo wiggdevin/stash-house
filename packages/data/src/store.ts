@@ -23,6 +23,9 @@ import { getLibrary } from "./library";
 import { CANVAS_PHASE_VERSION, CANVAS_UPDATE_SCHEMA, SYNC_GRANT_SCHEMA, requireRunAuthorityShape, withMakeCanvasForeignKey } from "./canvas-schema";
 import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSION, TENANT_TABLES } from "./workspace-schema";
 
+import { applyGenerationFollowSchema } from "./generation-follow";
+import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
+
 const TX_DEPTH = new WeakMap<DatabaseSync, number>();
 
 /**
@@ -120,6 +123,8 @@ export function openIdentityStore(path: string): IdentityStore {
       db.exec(MEDIA_SCHEMA);
       for (const version of [TABLES_PHASE_VERSION,STORE_PHASE_VERSION,CANVAS_PHASE_VERSION])
         db.prepare("INSERT INTO schema_migrations VALUES (?,?,?,?)").run(version,new Date().toISOString(),version===STORE_PHASE_VERSION?layoutDigest:"fresh","");
+      applyGenerationFollowSchema(db);
+      applyGenerationApprovalSchema(db);
     });
     if(fresh&&!memory)chmodSync(path,0o600);
     requireMarkers(db);
@@ -157,6 +162,11 @@ export class Store {
       if (typeof pathOrDb === "string") this.#db.close();
       throw error;
     }
+  }
+
+  hasGenerationApproval(): boolean {
+    this.assertActive();
+    return hasGenerationApprovalSchema(this.#db);
   }
 
   close(): void {

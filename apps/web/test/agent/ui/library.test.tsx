@@ -7,12 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ItemAgentActions, itemIsRemixable } from "@/agent-ui/ItemAgentActions";
 import { LibraryAgentDock } from "@/agent-ui/LibraryAgentDock";
 import { SelectionAgentActions } from "@/agent-ui/SelectionAgentActions";
+import { __resetKeys } from "@/agent-ui/key-state";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { clearSelection, selection } from "@/library/stores";
 import { estimateOf, fixture, ITEM_ID, jobOf, json, mockFetch, ndjson } from "./helpers";
 
 beforeEach(() => {
   __resetAgentStores();
+  sessionStorage.clear();
+  __resetKeys();
   clearSelection();
 });
 afterEach(() => {
@@ -152,4 +155,34 @@ describe("every control has a testid and an accessible name", () => {
     expect(controls.filter((el) => !el.getAttribute("data-testid")).map((el) => el.outerHTML.slice(0, 80))).toEqual([]);
     expect(controls.filter(unnamed).map((el) => el.outerHTML.slice(0, 80))).toEqual([]);
   });
+});
+
+it("audit 3: a library Remix resumes from the dock after reload clears the selection", async () => {
+  const key = "a_" + "5".repeat(32);
+  let reloaded = false;
+  const f = mockFetch({
+    "POST /api/generate/estimate": () => json({ estimate: estimateOf({ approvalKey: key }) }),
+    "POST /api/generate": () => Promise.reject(new Error("lost response")),
+    [`GET /api/generate/${key}`]: () => json({ key: reloaded
+      ? { status: "job", job: jobOf({ approvalKey: key, status: "success", mode: "remix" }) }
+      : { status: "unknown" } }),
+  });
+  selection.set({ active: true, ids: [IMAGE.id] });
+  setup([IMAGE], <SelectionAgentActions itemIds={[IMAGE.id]} />);
+  fireEvent.click(screen.getByTestId("remix-button"));
+  fireEvent.change(screen.getByTestId("remix-prompt-input"), { target: { value: "at dusk" } });
+  fireEvent.click(screen.getByTestId("remix-continue"));
+  await screen.findByTestId("estimate-confirm");
+  fireEvent.click(screen.getByTestId("estimate-run"));
+  await waitFor(() => expect(screen.getByTestId("generation-status").getAttribute("data-phase")).toBe("held"));
+
+  cleanup();
+  __resetKeys();
+  clearSelection();
+  reloaded = true;
+  setup([IMAGE], null);
+  const link = await screen.findByTestId("generation-open");
+  expect(link.getAttribute("href")).toBe(`/i/${ITEM_ID}`);
+  expect(f.find("GET", `/api/generate/${key}`).length).toBeGreaterThan(0);
+  expect(f.find("POST", "/api/generate")).toHaveLength(1);
 });

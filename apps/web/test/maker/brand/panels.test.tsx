@@ -2,6 +2,7 @@
 import { LOCAL, createCanvasDoc, createFrame, frameChildren, getFrame } from "@stash/doc";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MakeActions } from "@/maker/MakeActions";
 import { Panel as AdPanel } from "@/maker/panels/ad";
 import { Panel as BrandPanel } from "@/maker/panels/brand-kit";
 import { addPick, clearPicks } from "@/maker/picks";
@@ -116,6 +117,48 @@ describe("brand-kit panel", () => {
     expect(calls.find((c) => c.url.endsWith("/brand-kit"))!.body).toMatchObject({ action: "write", spec: { name: "Saved kit" } });
     fireEvent.click(screen.getByTestId("brand-save"));
     await waitFor(() => expect(screen.getByTestId("brand-error").textContent).toMatch(/changed somewhere else/));
+  });
+
+  it("blocks Save to Made until the edited kit is saved to the make", async () => {
+    const makeId = `m_${"b".repeat(32)}`;
+    let writes = 0;
+    calls = mockFetch((c) => {
+      if (c.url !== `/api/makes/${makeId}/brand-kit`) return null;
+      writes += 1;
+      return writes === 1
+        ? Response.json({ error: "write failed" }, { status: 500 })
+        : Response.json({ makeId, rev: 2, outputs: [] });
+    });
+    const { doc, frameId, frame } = setup("brand-kit", "brand-page");
+    const { layoutKit } = await import("@/maker/brand/use-brand-kit");
+    const { deriveBrandKit } = await import("@stash/maker/brand");
+    const { setFrameMake } = await import("@stash/doc");
+    layoutKit(doc, frameId, deriveBrandKit({ name: "Edited kit", sources: [] }).spec);
+    setFrameMake(doc, frameId, makeId, LOCAL);
+    const inspector = () => <>
+      <BrandPanel canvasId={CANVAS} doc={doc} frame={frame()} selectedNodeIds={[frameId]} />
+      <MakeActions canvasId={CANVAS} doc={doc} frame={frame()} />
+    </>;
+    const { rerender } = render(inspector());
+    const madeButton = () => screen.getByTestId("make-save") as HTMLButtonElement;
+    expect(madeButton().disabled).toBe(false);
+    fireEvent.change(screen.getByTestId("brand-swatch-hex"), { target: { value: "#ff0055" } });
+    await waitFor(() => expect(frameChildren(doc, frameId).some((n) => n.type === "swatch" && n.hex === "#ff0055")).toBe(true));
+    expect(madeButton().disabled).toBe(true);
+    expect(screen.getByTestId("make-save-waits").textContent).toBe("Use Save to make before saving this kit to Made.");
+    fireEvent.click(madeButton());
+    expect(calls.some((c) => c.url.endsWith("/save"))).toBe(false);
+    rerender(null);
+    rerender(inspector());
+    expect(madeButton().disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("brand-save"));
+    await waitFor(() => expect(screen.getByTestId("brand-error").textContent).toContain("write failed"));
+    expect(madeButton().disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("brand-save"));
+    await waitFor(() => expect(madeButton().disabled).toBe(false));
+    expect(calls.filter((c) => c.url.endsWith("/brand-kit")).at(-1)?.body).toMatchObject({
+      action: "write", spec: { palette: expect.arrayContaining([expect.objectContaining({ hex: "#ff0055" })]) },
+    });
   });
 });
 

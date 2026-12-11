@@ -7,6 +7,7 @@ import { TEXT_NODE_MAX } from "./maker/nodes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
 import { GenPanelSourceFields } from "./genui";
 import { WORLD_LIMIT } from "./canvas";
+import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "./canvas-card";
 import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_OPTION_MAX, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
 
 /**
@@ -245,6 +246,25 @@ export const AGENT_TOOL_INPUTS = {
   set_text: z.strictObject({ nodeId: z.string().min(1).max(100), text: z.string().min(1).max(TEXT_NODE_MAX) }),
   /** W2-5a: a new picture for one image layer, in place: a library or user item, or an image part of one. */
   replace_image: z.strictObject({ nodeId: z.string().min(1).max(100), itemId: id, part: z.string().max(100).nullable().optional() }),
+  /** W3 cards slice 1: a note (title, body) or a checklist (title, rows) card on the canvas. */
+  add_card: z.strictObject({
+    cardKind: z.enum(CARD_KINDS),
+    title: z.string().max(CARD_LIMITS.title).optional(),
+    body: z.string().max(CARD_LIMITS.body).optional(),
+    rows: z.array(z.strictObject({ text: z.string().max(CARD_LIMITS.rowText), done: z.boolean().optional() })).max(CARD_LIMITS.rows).optional(),
+    ...at,
+    parentId: z.string().min(1).max(100).nullable().optional(),
+  }),
+  update_card: z.strictObject({ nodeId: z.string().min(1).max(100), title: z.string().max(CARD_LIMITS.title).optional(), body: z.string().max(CARD_LIMITS.body).optional() }),
+  set_card_row: z.strictObject({ nodeId: z.string().min(1).max(100), rowId: CardRowIdSchema, done: z.boolean().optional(), text: z.string().max(CARD_LIMITS.rowText).optional() }),
+  add_card_row: z.strictObject({ nodeId: z.string().min(1).max(100), text: z.string().max(CARD_LIMITS.rowText), done: z.boolean().optional() }),
+  remove_card_row: z.strictObject({ nodeId: z.string().min(1).max(100), rowId: CardRowIdSchema }),
+  /** One card in full: a note's whole body, or one page of a checklist's rows (get_canvas and get_selection summarize). */
+  get_card: z.strictObject({
+    nodeId: z.string().min(1).max(100),
+    offset: z.number().int().min(0).max(CARD_ROWS_STORED_MAX).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  }),
   /** Maker layer (phase 4): frames, native nodes, makers, export, save-back. See schema/src/maker/. */
   ...MAKER_TOOL_INPUTS,
 } as const;
@@ -271,9 +291,14 @@ export const CANVAS_WRITE_TOOLS: readonly AgentToolName[] = [
   "remove_nodes",
   "set_text",
   "replace_image",
+  "add_card",
+  "update_card",
+  "set_card_row",
+  "add_card_row",
+  "remove_card_row",
   ...MAKER_CANVAS_TOOLS,
 ];
-export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas", "view_frame"];
+export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas", "get_card", "view_frame"];
 export const SPENDING_TOOLS: readonly AgentToolName[] = ["generate_image", "remix_image"];
 
 /** MCP server name; Claude sees tools as `mcp__stash__<name>`. */

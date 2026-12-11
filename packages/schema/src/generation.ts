@@ -116,7 +116,7 @@ export const GenApprovalSchema = z.strictObject({
   aspect: z.string().trim().min(1).max(GEN_OPTION_MAX),
   sourceCount: z.number().int().min(0).max(GEN_MAX_SOURCES),
   credits: z.number().nonnegative().max(10_000),
-  /** The estimate's `approvalKey`: binds the run to that estimate's target frame; one job per key. */
+  /** The estimate's `approvalKey`: required for a paid or frame Run; one job per key. */
   key: z.string().regex(/^a_[0-9a-f]{32}$/).optional(),
 });
 export type GenApproval = z.infer<typeof GenApprovalSchema>;
@@ -181,6 +181,11 @@ export const GenEstimateResponseSchema = z.object({ estimate: GenEstimateSchema 
 export const GenJobSchema = z.object({
   id: z.string().regex(/^g_[0-9a-f]{32}$/),
   status: GenJobStatusSchema,
+  /** Accepted provider task identifier, persisted before any status reads. Absent for blocking providers and legacy jobs. */
+  providerJobId: z.string().min(1).max(512).optional(),
+  /** A restart interrupted a submission with no recoverable id. Terminal, but not a confirmed provider failure.
+   * Keep the legacy failure status/code so older releases can read the row. */
+  outcome: z.literal("unknown").optional(),
   mode: GenModeSchema,
   provider: GenProviderSchema,
   model: z.string(),

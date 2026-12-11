@@ -43,6 +43,37 @@ afterAll(async () => {
 });
 
 describe("chat runner", () => {
+  it("audit 6: visible deltas are saved before interruption and kept on Stop", async () => {
+    const stop = new AbortController();
+    const stream = ndjson(await send("slow", {}, stop.signal));
+    const start = await stream.next();
+    if (start?.type !== "start") throw new Error("missing start");
+    const readHistory = async () => ConversationResponseSchema.parse(await (await conv.GET(
+      new Request(`${BASE}/api/agent/conversations/x?scope=library`), { params: Promise.resolve({ id: start.conversationId }) },
+    )).json()).messages;
+    try {
+      await stream.until((e) => e.type === "text_delta" && e.text === "reply.");
+      expect(await readHistory()).toHaveLength(1);
+      const runs = agentGlobals().runs;
+      const live = runs.get(start.runId)!;
+      runs.delete(start.runId);
+      try {
+        const recovered = await readHistory();
+        expect.soft(recovered[1]).toMatchObject({ role: "assistant", text: "A partial reply." });
+        expect.soft(recovered[1]?.events.at(-1)).toMatchObject({ type: "error", message: "The reply was interrupted." });
+      } finally {
+        runs.set(start.runId, live);
+      }
+    } finally {
+      stop.abort();
+      await stream.rest();
+    }
+    const stopped = await readHistory();
+    expect(stopped).toHaveLength(2);
+    expect(stopped[1]).toMatchObject({ role: "assistant", text: "A partial reply." });
+    expect(stopped[1]?.events.at(-1)).toMatchObject({ type: "error", code: "stopped" });
+  });
+
   it("maps a fake claude stream to ChatEvents, stores the turn, and keeps the session for --resume", async () => {
     const res = await send("ok", { model: "light" });
     expect(res.status).toBe(200);
@@ -51,6 +82,7 @@ describe("chat runner", () => {
     for (const e of events) ChatEventSchema.parse(e);
     expect(events.map((e) => e.type)).toEqual(["start", "tools", "text_delta", "text_delta", "tool_call", "tool_result", "tool_call", "tool_result", "text", "done"]);
     const start = events[0] as Extract<ChatEvent, { type: "start" }>;
+    expect(res.headers.get("x-stash-conversation-id")).toBe(start.conversationId);
     expect(start.model).toBe("claude-sonnet-5-5");
     expect(start.runId).toMatch(/^r_[0-9a-f]{32}$/);
     expect(events[1]).toMatchObject({ type: "tools" });

@@ -12,10 +12,12 @@ import {
   VIEW_KEY_PATTERN,
   FRAME_CHILDREN_MAX,
   GenPanelStateSchema,
+  CANVAS_CARD_NODE_TYPE,
   LIVE_PANEL_NODE_TYPE,
   LivePanelNodeSchema,
   WORLD_LIMIT,
   cardSize,
+  isCardRowKey,
   type CanvasItemNode,
   type GenPanelState,
   type ItemKind,
@@ -54,8 +56,20 @@ export const root = (doc: Y.Doc, name: MapName | "meta") => doc.getMap<any>(name
 
 function put(doc: Y.Doc, name: MapName, e: Entity): void {
   const m = new Y.Map<unknown>();
-  for (const [k, v] of Object.entries(e)) if (v !== undefined) m.set(k, v);
+  const card = e.type === CANVAS_CARD_NODE_TYPE;
+  for (const [k, v] of Object.entries(e)) {
+    if (v === undefined) continue;
+    // A card's checklist row is its own shared map (text, done, order on separate keys), also when a duplicate or a
+    // paste brings it in as JSON: the sync gate refuses a plain row.
+    m.set(k, card && isCardRowKey(k) && v !== null && typeof v === "object" && !(v instanceof Y.AbstractType) ? cardRowMap(v as Record<string, unknown>) : v);
+  }
   root(doc, name).set(e.id, m);
+}
+/** A checklist row as a new shared map. @internal */
+export function cardRowMap(row: Record<string, unknown>): Y.Map<unknown> {
+  const m = new Y.Map<unknown>();
+  for (const k of ["text", "done", "order"] as const) if (row[k] !== undefined) m.set(k, row[k]);
+  return m;
 }
 export function get<T = Entity>(doc: Y.Doc, name: MapName, id: string): T | undefined {
   const m = root(doc, name).get(id) as Y.Map<unknown> | undefined;
@@ -742,7 +756,7 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
 function stackBand(n: TopNode): string | null {
   if (n.kind === "section") return "section";
   const t = (n as { type?: unknown }).type;
-  return t === "item" || t === "frame" || t === LIVE_PANEL_NODE_TYPE ? String(t) : null;
+  return t === "item" || t === "frame" || t === LIVE_PANEL_NODE_TYPE || t === CANVAS_CARD_NODE_TYPE ? String(t) : null;
 }
 
 /**

@@ -34,7 +34,7 @@ it("refuses tables-only database before writing and refuses legacy media on fres
 it("marks a fresh database and requires the corresponding layout",()=>{
   const d=fixture();
   const db=data.openIdentityStore(join(d,"stash.db")).db;
-  expect(db.prepare("SELECT version FROM schema_migrations").all()).toHaveLength(3);
+  expect(db.prepare("SELECT version FROM schema_migrations").all()).toHaveLength(5);
   db.close();
   expect(existsSync(join(d,"store","workspaces","personal"))).toBe(true);
   rmSync(join(d,"store","workspaces"),{recursive:true});

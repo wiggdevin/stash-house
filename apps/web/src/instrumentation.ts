@@ -1,17 +1,25 @@
-/** Google-mode restart maintenance is not part of a request, and never uses the old canvas peer. */
+/** Restart maintenance: Google never follows providers; open mode resumes accepted generation jobs. */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs" ||
       process.env.NEXT_PHASE === "phase-production-build") return;
   const key=Symbol.for("stash.agent.startup");
   const g=globalThis as typeof globalThis & {[key]?:Promise<void>};
   await (g[key]??=(async()=>{
-    const {getIdentityStore,requireCanvasPhase,endAbandonedAgentRuns,recoverJobsBeforeServing}=await import("@stash/data");
+    const {getIdentityStore,requireCanvasPhase,endAbandonedAgentRuns,recoverJobsBeforeServing,ensurePersonalOwner}=await import("@stash/data");
     const identity=getIdentityStore();
     requireCanvasPhase(identity);
     endAbandonedAgentRuns(identity);
     const {removeAbandonedRunCredentials}=await import("@/agent-server/run-credential");
     const google=process.env.STASH_AUTH_MODE==="google";
     if(google){removeAbandonedRunCredentials();recoverJobsBeforeServing(identity);}
+    else if(process.env.STASH_AUTH_MODE==="open"){
+      try {
+        const {recoverOpenJobs}=await import("@/agent-server/jobs");
+        recoverOpenJobs(ensurePersonalOwner(identity));
+      } catch(e) {
+        console.warn("[generate] startup recovery deferred:", e instanceof Error ? e.name : "error");
+      }
+    }
     const {stopAgentRunsForExit}=await import("@/agent-server/state");
     let stopping=false;
     const shutdown=()=>{

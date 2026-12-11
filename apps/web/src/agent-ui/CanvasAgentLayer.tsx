@@ -36,7 +36,7 @@ import { DockShell, PIN_WIDTH } from "./dock/DockShell";
 import { toolbarReserve, visibleBand } from "./dock/visibleBand";
 import type { Stub } from "./dock/Stubs";
 import { EstimateConfirm } from "./EstimateConfirm";
-import { cachedGenOptions, choiceFields, choiceOf, resolveChoice, storeChoice, storedChoice, useGenOptions, type GenChoice } from "./genOptions";
+import { cachedGenOptions, choiceFields, choiceOf, resolveChoice, storeChoice, storedChoice, useGenOptions, useStoredChoice, type GenChoice } from "./genOptions";
 import { GenerationStatus, showsStatus } from "./GenerationStatus";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import type { ResultCardItem } from "./thread/ResultCard";
@@ -45,7 +45,7 @@ import { useGeneration } from "./useGeneration";
 import { batchTotal, sameQuotes, useMakeBatch } from "./makeBar";
 import { MakeBatchStatus } from "./MakeBatchStatus";
 import { anchorKeyOf, onRecipeRequest, recipeAnchor, type RecipeRequest } from "./RecipeMenu";
-import { buildRecipe, recipeFields, recipeLine, recipeSize, recordSources, type Recipe, type RecipeAction, type RecipeAnchor, type SourceIssue } from "./recipe";
+import { buildRecipe, recipeFields, recipeLine, recipeSize, recipeSourceKey, recordSources, type Recipe, type RecipeAction, type RecipeAnchor, type SourceIssue } from "./recipe";
 import { AgentHttpError, previewEstimate } from "./client";
 import { refreshGenOptions } from "./genOptions";
 import type { GenerationProvenance } from "@stash/schema";
@@ -115,8 +115,9 @@ async function checkSource(itemId: string, part: string | null): Promise<SourceI
     reason = code === "source_not_found" ? "gone" : code === "source_not_image" ? "not-image" : "unchecked";
   }
   if (!reason) return null;
-  const item = reason === "gone" ? null : await fetchItem(itemId).catch(() => null);
-  return { reason, name: item?.title ? `"${item.title.slice(0, 60)}"` : "a source image" };
+  const item = reason === "gone" && !part ? null : await fetchItem(itemId).catch(() => null);
+  const name = item?.title ? `"${item.title.slice(0, 60)}"` : "a source image";
+  return { reason, name: part ? `${name} · ${part}` : name };
 }
 
 /** What a recipe was asked from (W6: built again from these when the catalog arrives). */
@@ -199,7 +200,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   const [prompt, setPrompt] = useState("");
   const layerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const gen = useGeneration();
+  const gen = useGeneration({ scope: capabilities.generation ? `canvas:${canvasId}` : undefined });
   // W2-1b: count > 1 is N jobs under one cost confirm (count 1 and Remix stay on `gen`).
   const batch = useMakeBatch();
   // Loaded by the image form when it opens (not on page load); read here at click time.
@@ -213,17 +214,20 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   const recipe = useMemo((): (Recipe & { key: number }) | null => (recipeIn ? { ...buildRecipe(recipeIn.action, recipeIn.anchor, recipeIn.record, genOptions, recipeIn.issues), key: recipeIn.key } : null), [recipeIn, genOptions]);
   // W5: the recipe's model and settings stay on the recipe; only a person's own change is stored (and kept here too).
   const [recipePick, setRecipePick] = useState<{ key: number; choice: GenChoice } | null>(null);
+  const rememberedRecipeChoice = useStoredChoice(genOptions, recipe?.mode ?? "generate");
   const recipeChoice: GenChoice | null = recipe
     ? recipePick?.key === recipe.key
       ? genOptions
         ? resolveChoice(genOptions, recipe.mode, recipePick.choice)
         : recipePick.choice
-      : recipe.choice
+      : recipe.choice ?? rememberedRecipeChoice
     : null;
+  const recipeRequestFields = recipe ? recipeFields(recipe, genOptions, recipeChoice, canvasId) : null;
   const [makeRequest, setMakeRequest] = useState(0);
   const recipeSeq = useRef(0);
   /** The image field the cost confirm returns focus to (set when Generate or Remix asks for the price). */
   const promptField = useRef<HTMLElement | null>(null);
+  const confirmOpener = useRef<HTMLElement | null>(null);
   const scope = useMemo(() => ({ type: "canvas" as const, canvasId }), [canvasId]);
 
   const selectedNodes = useMemo(() => {
@@ -322,7 +326,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
         // The live anchor, read now: the picture asked about must still be the one selected, the same item in the same place.
         const { doc: d, selectedNodeIds: ids, nodes: ns } = live.current;
         if (anchorKeyOf(recipeAnchor(d, ids, new Map(ns.map((n) => [n.id, n])))) !== anchorKeyOf(r.anchor)) return;
-        const issues = new Map(wanted.flatMap((s, i) => (checked[i] ? [[s.itemId, checked[i]!] as const] : [])));
+        const issues = new Map(wanted.flatMap((s, i) => (checked[i] ? [[recipeSourceKey(s), checked[i]!] as const] : [])));
         gen.cancelPending();
         batch.reset();
         const built = buildRecipe(r.action, r.anchor, record, cachedGenOptions(), issues);
@@ -378,9 +382,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
     return { canvasId, x: Math.round(c.x), y: Math.round(c.y) };
   };
 
-  // One hold for both count paths (fix batch 1, B1): after a start with an unknown outcome, no paid ask until the owner
-  // says they checked the canvas.
-  const held = gen.flow.phase === "held" || batch.held;
+  // An unresolved single start blocks both count paths. A known-unused key can retry through its status pill.
+  const held = gen.flow.phase === "held" || gen.flow.phase === "retry" || batch.held;
   /** The draft a count-1 run was asked with: only that draft is cleared when its job finishes (W5; W2-3 W7). */
   const genDraft = useRef<number | null>(null);
   // Every change to the prompt is a new draft, so a finished job never clears a draft typed after its ask.
@@ -397,9 +400,9 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
     const mode = r?.mode ?? asked;
     const table = cachedGenOptions();
     let req: GenEstimateRequest;
-    if (r) {
-      // The recipe's own choice, frame target and level-derived size: the same fields the live price asked (B5).
-      const fields = recipeFields(r, table, recipeChoice, canvasId);
+    if (r && recipeRequestFields) {
+      // Preview and confirmation use the exact fields and picker choice resolved for this render.
+      const fields = recipeRequestFields;
       req = { prompt: text, canvas: fields.canvas ?? target(mode, r), ...fields };
       // A frame takes one picture (B4).
       if (r.anchor.frameId) n = 1;
@@ -409,8 +412,11 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
       const choice = table ? choiceFields(resolveChoice(table, mode, storedChoice())) : {};
       req = { mode, prompt: text, sources, canvas: target(mode), ...choice };
     }
-    // The cost confirm's Cancel returns to this dock's image field, not to the button that opened it.
     promptField.current = inputRef.current?.closest('[data-testid="agent-dock"]')?.querySelector<HTMLElement>('[data-testid="prompt-input"]') ?? null;
+    const active = document.activeElement;
+    // A modal sheet gives focus back to its invoking control. A pointer that left no focus returns to the image field.
+    confirmOpener.current = active instanceof HTMLElement && active.closest('[aria-modal="true"][data-testid="agent-dock"]')
+      && active.matches('[data-testid="prompt-generate"], [data-testid="remix-button"]') ? active : promptField.current;
     batch.reset();
     const path = (mode === "generate" || r) && n > 1 ? "batch" : "gen";
     // Which recipe this ask belongs to (B3): only that recipe ends when this path starts.
@@ -565,10 +571,10 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
             onGenerate: (n) => start("generate", n),
             onRemix: () => start("remix"),
             onClose: endRecipe,
-            recipe: recipe
+            recipe: recipe && recipeRequestFields
               ? {
                   key: recipe.key,
-                  fields: recipeFields(recipe, genOptions, recipeChoice, canvasId),
+                  fields: recipeRequestFields,
                   choice: recipeChoice,
                   aspect: recipe.aspect,
                   count: recipe.count,
@@ -613,7 +619,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
                 total={batchTotal(b.cards)}
                 lines={sameQuotes(b.cards.map((c) => c.estimate)) ? undefined : b.cards.map((c) => c.estimate)}
                 quotes={b.cards.map((c) => c.estimate)}
-                returnRef={promptField}
+                returnRef={confirmOpener}
                 onRun={() => void batch.run()}
                 onCancel={() => {
                   batch.reset();
@@ -636,12 +642,11 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
                   if (recipe) setRecipePick({ key: recipe.key, choice: c });
                   gen.change(withChoice(flow.req, c), shown);
                 }}
-                returnRef={promptField}
+                returnRef={confirmOpener}
                 onRun={() => void gen.run()}
                 onCancel={() => {
                   gen.reset();
-                  // Back to this dock's image field (the trap's cleanup also returns there, via returnRef); the chat
-                  // composer only when the field is gone (Neon NIT 3).
+                  // The trap returns to a connected opener. If the image form closed, use the chat composer.
                   (promptField.current?.isConnected ? promptField.current : inputRef.current)?.focus();
                 }}
               />
@@ -651,7 +656,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
             // No wrapper when neither pill has anything to show (NN1).
             capabilities.generation && (showsStatus(gen.flow) || batch.sent.length > 0 || batch.held) ? (
               <div data-testid="make-status-slot" className="flex flex-col items-center gap-1.5">
-                <GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} onClearHeld={gen.clearHeld} />
+                <GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} onClearHeld={gen.clearHeld} onRetry={gen.retry} />
                 <MakeBatchStatus sent={batch.sent} held={batch.held} heldText={b.phase === "done" && b.held ? b.message : null} onClearHeld={batch.clearHeld} onDismiss={batch.dismiss} />
               </div>
             ) : null

@@ -29,7 +29,7 @@ export type ExportDeps = {
   link?: typeof linkFrameToMake;
   makes?: MakeStore;
   now?: () => Date;
-  /** A save-back passes its journal so the file written here can be undone if the save fails later. */
+  /** A save-back owns the file and commits its output row with the item. */
   journal?: FileJournal;
 };
 
@@ -94,24 +94,33 @@ export async function exportMake(storeScope: StoreScope, make: Make, input: Expo
   );
   if (result.bytes.byteLength === 0) throw new ExportLimitError("the export produced no bytes");
   const stamp = (deps.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
-  const { abs, mediaPath } = makePath(make.id, `export-${stamp}-${scale}x.${input.format}`,storeScope);
+  const suffix = deps.journal ? `-${deps.journal.id}` : "";
+  const { abs, mediaPath } = makePath(make.id, `export-${stamp}-${scale}x${suffix}.${input.format}`,storeScope);
   mkdirSync(dirname(abs), { recursive: true });
   deps.journal?.touch(abs);
   writeFileSync(abs, result.bytes);
-  readyForOutput(makes, make);
-  let next = makes.addOutput(make.id, {
+  const file = {
     kind: input.format,
-    media: { root: "store", path: mediaPath },
+    media: { root: "store" as const, path: mediaPath },
     width: input.format === "pdf" ? width : width * scale,
     height: input.format === "pdf" ? height : height * scale,
     bytes: result.bytes.byteLength,
-  });
+  };
+  let next = make;
+  let output: MakeOutput;
+  if (deps.journal) {
+    output = deps.journal.addOutput(make.rev, file);
+  } else {
+    readyForOutput(makes, make);
+    next = makes.addOutput(make.id, file);
+    output = next.outputs.at(-1)!;
+  }
   // A motion poster records the frame state it shows, so save uses it only while the frame still matches (3z B1).
-  if (make.makeType === "motion") {
+  if (make.makeType === "motion" && !deps.journal) {
     const cur = next.spec ?? {};
     const motion = (cur.motion ?? {}) as Record<string, unknown>;
     next = makes.update(make.id, { spec: { ...cur, motion: { ...motion, poster: { path: mediaPath, fingerprint: motionFingerprint(snap.frame, snap.children) } } } });
   }
   if (frameId === make.frameId && snap.frame.makeId !== make.id) await (deps.link ?? linkFrameToMake)(make.canvasId, make.frameId, make.id).catch(() => undefined);
-  return { make: next, output: next.outputs[next.outputs.length - 1]! };
+  return { make: next, output };
 }

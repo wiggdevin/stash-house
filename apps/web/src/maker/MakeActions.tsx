@@ -13,6 +13,7 @@ import Link from "@/lib/auth/scoped-link";
 import { useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import { InSlot } from "@/maker-canvas/panel-slot";
+import { kitEdit, onKitEdits } from "./brand/kit-edits";
 import { MakeActionError, assertLiveFrame, makeActionsApi } from "./make-actions-api";
 import { getMotionFreshness, onMotionFreshness, requestMotionRender } from "./motion/render-request";
 
@@ -47,7 +48,10 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
   const [result, setResult] = useState<Result | null>(null);
   // 3z WARN 8: a motion frame says before the click why Save waits (no render yet, or the render is out of date).
   const fresh = useSyncExternalStore(onMotionFreshness, () => (frame.makeType === "motion" ? getMotionFreshness(frame.id) : null), () => null);
-  const waits = fresh === "none" ? "Render an MP4 before saving." : fresh === "stale" ? "The frame changed since the last render. Render again before saving." : null;
+  const kitPending = () => frame.makeType === "brand-kit" && !!kitEdit(doc, frame.id);
+  const kitDirty = useSyncExternalStore(onKitEdits, kitPending, () => false);
+  const motionWait = fresh === "none" ? "Render an MP4 before saving." : fresh === "stale" ? "The frame changed since the last render. Render again before saving." : null;
+  const waits = kitDirty ? "Use Save to make before saving this kit to Made." : motionWait;
 
   const run = async (what: "export" | "save") => {
     setBusy(what);
@@ -64,6 +68,7 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
         const done = await makeActionsApi.exportPng(make.id, 1, frame.id);
         setResult({ kind: "export", url: done.url, size: `${done.output.width}×${done.output.height}` });
       } else {
+        if (kitPending()) return;
         const done = await makeActionsApi.save(make.id);
         setResult({ kind: "save", itemId: done.item.id, title: done.item.title });
       }
@@ -99,9 +104,11 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
             <p id={`make-save-waits-${frame.id}`} data-testid="make-save-waits" className="text-[12px] leading-4 text-amber-200">
               {waits}
             </p>
-            <button type="button" data-testid="make-render-first" onClick={renderAgain} className={`${BTN} border border-[#2f2f2f] text-[#fdfdfd] hover:bg-white/5`}>
-              {fresh === "none" ? "Render MP4" : "Render again"}
-            </button>
+            {motionWait ? (
+              <button type="button" data-testid="make-render-first" onClick={renderAgain} className={`${BTN} border border-[#2f2f2f] text-[#fdfdfd] hover:bg-white/5`}>
+                {fresh === "none" ? "Render MP4" : "Render again"}
+              </button>
+            ) : null}
           </div>
         ) : (
           <p className="mt-2 text-[12px] leading-4 text-muted-foreground">{SAVE_HINT[frame.makeType]}</p>

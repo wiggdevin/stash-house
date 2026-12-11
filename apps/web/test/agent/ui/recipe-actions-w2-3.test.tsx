@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetGenOptionsCache } from "@/agent-ui/genOptions";
 import { livePriceTiming } from "@/agent-ui/makeBar";
 import { RecipeMenu, recipeAnchor, requestRecipe } from "@/agent-ui/RecipeMenu";
-import { actionsFor, buildRecipe, recipeSize, type RecipeAction, type RecipeAnchor } from "@/agent-ui/recipe";
+import { actionsFor, buildRecipe, recipeSize, recipeSourceKey, type RecipeAction, type RecipeAnchor } from "@/agent-ui/recipe";
 import { __resetRunAll } from "@/agent-ui/run-all";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { estimateOf, json, mockFetch } from "./helpers";
@@ -113,6 +113,7 @@ function server(items: Record<string, StashItem> = {}) {
 
 beforeEach(() => {
   __resetAgentStores();
+  sessionStorage.clear();
   __resetRunAll();
   resetGenOptionsCache();
   localStorage.clear();
@@ -167,7 +168,7 @@ describe("recipe.ts: each action's pre-fill from a record", () => {
   it("cannot honour: a model gone, a level gone, a source gone: each said in words", () => {
     expect(buildRecipe("rerun", anchor, record({ model: "old-model" }), CATALOG).notes).toEqual(["old-model is no longer offered: using Alpha."]);
     expect(buildRecipe("rerun", anchor, record({ resolution: "8k" }), CATALOG).notes[0]).toMatch(/^Alpha no longer offers level 8K: using /);
-    const gone = buildRecipe("rerun", anchor, record(), CATALOG, new Map([[SRC, { reason: "gone" as const, name: "a source image" }]]));
+    const gone = buildRecipe("rerun", anchor, record(), CATALOG, new Map([[recipeSourceKey({ itemId: SRC, part: null }), { reason: "gone", name: "a source image" }]]));
     expect(gone.mode).toBe("generate");
     expect(gone.notes).toEqual(["Left out a source image (no longer in the library): this runs as Generate from the prompt."]);
   });

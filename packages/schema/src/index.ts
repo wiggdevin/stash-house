@@ -9,6 +9,7 @@ export * from "./user-items";
 export * from "./generation";
 export * from "./agent";
 export * from "./genui";
+export * from "./canvas-card";
 export * from "./favorites";
 export * from "./maker";
 export * from "./auth";

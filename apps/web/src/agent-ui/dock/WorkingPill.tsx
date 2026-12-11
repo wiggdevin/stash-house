@@ -53,18 +53,19 @@ export function WorkingPill({ activity, reduced, onOpen, onStop, narrow }: { act
   );
 }
 
-export function DonePill({ placed, onView, narrow, showsPlaced = false }: { placed: number; onView: () => void; narrow: boolean; showsPlaced?: boolean }) {
+export function DonePill({ outcome = "done", placed, onView, narrow, showsPlaced = false }: { outcome?: "done" | "stopped" | "error"; placed: number; onView: () => void; narrow: boolean; showsPlaced?: boolean }) {
+  const label = outcome === "stopped" ? "Stopped" : outcome === "error" ? "Reply failed" : placed ? `${placed} placed` : "Answer ready";
   return (
     <div role="status" data-testid="agent-done" className="flex min-w-0 items-center pr-1.5">
       <button
         type="button"
         data-testid="agent-view"
-        aria-label={showsPlaced ? `${placed} placed. Show them on the canvas` : placed ? `${placed} placed. View the thread` : "Answer ready. View the thread"}
+        aria-label={`${label}. ${showsPlaced ? "Show them on the canvas" : "View the thread"}`}
         onClick={onView}
         data-pill-ring
         className={cn("rounded-full px-2 text-sm whitespace-nowrap text-gray-200 outline-none", narrow ? "min-h-11" : "min-h-9")}
       >
-        {placed ? `${placed} placed` : "Answer ready"} <span className="text-gray-400">·</span> View
+        {label} <span className="text-gray-400">·</span> View
       </button>
     </div>
   );

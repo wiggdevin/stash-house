@@ -28,6 +28,7 @@ import {
   releaseKey,
   startKey,
   subscribe,
+  timed,
   waitUntil,
   watchKey,
   type KeyCard,
@@ -54,8 +55,7 @@ const IDLE: RunAllState = { phase: "idle" };
 const runnable = new Map<string, RunAllCard>();
 const runs = new Map<string, Run>();
 const views = new Map<string, { v: number; run: Run; state: RunAllState }>();
-const active = new Map<string, Promise<RunAllState>>();
-const stops = new Set<string>();
+const active = new Map<string, { promise: Promise<RunAllState>; stop: AbortController }>();
 
 function setRun(id: string, r: Run) {
   runs.set(id, r);
@@ -135,19 +135,21 @@ export function useRunAll(id: string, cardKeys: readonly string[]): { cards: Run
  */
 export function runAll(id: string, cards: readonly RunAllCard[], opts: { pollMs?: number; retryMs?: number; signal?: AbortSignal } = {}): Promise<RunAllState> {
   const going = active.get(id);
-  if (going) return going;
-  const p = execute(id, cards, opts).finally(() => {
-    if (active.get(id) === p) active.delete(id);
-    stops.delete(id);
+  if (going) return going.promise;
+  const stop = new AbortController();
+  const promise = execute(id, cards, opts, stop.signal).finally(() => {
+    if (active.get(id)?.stop === stop) active.delete(id);
   });
-  active.set(id, p);
-  return p;
+  active.set(id, { promise, stop });
+  return promise;
 }
 
-async function execute(id: string, cards: readonly RunAllCard[], opts: { pollMs?: number; retryMs?: number; signal?: AbortSignal }): Promise<RunAllState> {
+async function execute(id: string, cards: readonly RunAllCard[], opts: { pollMs?: number; retryMs?: number; signal?: AbortSignal }, stop: AbortSignal): Promise<RunAllState> {
   const { pollMs, retryMs = keyTiming.retryMs, signal } = opts;
   const at = pageEpoch();
   const gone = () => !!signal?.aborted || at !== pageEpoch();
+  const stopped = () => stop.aborted || gone();
+  const preflight = signal ? AbortSignal.any([signal, stop]) : stop;
   const keys = cards.map((c) => c.key);
   const offs = keys.map(watchKey);
   // The keys this run may start: free now (a key another run holds, or that has a job, is only counted).
@@ -161,19 +163,22 @@ async function execute(id: string, cards: readonly RunAllCard[], opts: { pollMs?
     setRun(id, { phase: "running", keys, stopping: false });
 
     // 1. What each key did. A key with a job is recorded (never run again); a key that is not unused is skipped.
-    const status = await Promise.all(mine.map((c) => keyStatus(c.key, signal).catch(() => null)));
+    const status = await Promise.all(mine.map((c) => timed((sig) => keyStatus(c.key, sig), preflight).catch(() => null)));
     const todo: RunAllCard[] = [];
     mine.forEach((c, i) => {
       const k = status[i];
-      if (gone() || !k) return releaseKey(c.key);
+      if (stopped() || !k) return releaseKey(c.key);
       if (k.status === "unused") todo.push(c);
       else learn(c.key, k);
     });
-    if (gone()) return done();
+    if (stopped()) return done();
 
     // 2. The total against what is left of today's cap, read now: over it, nothing starts.
-    const message = await capRefusal(todo, signal);
-    if (gone()) return (todo.forEach((c) => releaseKey(c.key)), done());
+    const message = await timed((sig) => capRefusal(todo, sig), preflight);
+    if (stopped()) {
+      todo.forEach((c) => releaseKey(c.key));
+      return done();
+    }
     if (message) {
       for (const c of todo) releaseKey(c.key);
       if (at === pageEpoch()) setRun(id, { phase: "refused", message });
@@ -181,7 +186,6 @@ async function execute(id: string, cards: readonly RunAllCard[], opts: { pollMs?
     }
 
     // 3. At most four at a time, each through the card's own start; each waits until its key settles.
-    const stopped = () => stops.has(id) || gone();
     let next = 0;
     const worker = async () => {
       for (;;) {
@@ -225,8 +229,9 @@ function settled(key: string): boolean {
 
 /** Stop: no more starts (a start waiting for a free slot gives up); the open jobs finish and are counted. */
 export function stopRunAll(id: string): void {
-  if (!active.has(id)) return;
-  stops.add(id);
+  const run = active.get(id);
+  if (!run) return;
+  run.stop.abort();
   const r = runs.get(id);
   if (r?.phase === "running") setRun(id, { ...r, stopping: true });
 }
@@ -237,7 +242,6 @@ export function __resetRunAll(): void {
   runs.clear();
   views.clear();
   active.clear();
-  stops.clear();
   __resetKeys();
   __resetPreviews();
 }

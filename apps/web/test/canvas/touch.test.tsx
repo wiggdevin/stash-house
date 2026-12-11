@@ -68,7 +68,7 @@ describe("CanvasHost on a phone", () => {
     for (const b of buttons) expect(b.className, b.dataset.testid).toMatch(/\b(size-11|h-11)\b/);
     for (const b of buttons) expect(b.className + (b.parentElement === bar ? "" : b.parentElement!.className)).toMatch(/\bshrink-0\b/);
     const ids = buttons.map((b) => b.dataset.testid);
-    expect(ids).toEqual(["canvas-tool-tray", "canvas-tool-zoom-out", "canvas-tool-zoom", "canvas-tool-zoom-in", "canvas-tool-fit", "canvas-tool-snap", "canvas-tool-new-frame"]);
+    expect(ids).toEqual(["canvas-tool-tray", "canvas-tool-zoom-out", "canvas-tool-zoom", "canvas-tool-zoom-in", "canvas-tool-fit", "canvas-tool-snap", "canvas-tool-new-frame", "canvas-tool-add-note", "canvas-tool-add-checklist"]);
   });
 
   it("keeps the full toolbar on a wide screen", () => {

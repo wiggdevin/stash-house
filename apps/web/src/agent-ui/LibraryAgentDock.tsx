@@ -19,6 +19,8 @@ import { placeItemOrThrow } from "@/library/PlaceOnCanvas";
 import { useSelection } from "@/library/stores";
 import {useAgentCapabilities} from "./capabilities";
 import { DockShell } from "./dock/DockShell";
+import { GenerationStatus } from "./GenerationStatus";
+import { useGeneration } from "./useGeneration";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import { clearPinnedContext, closeLibraryDock, libraryDock, openLibraryDock, useLibraryDock, useOpenItem } from "./store";
 
@@ -30,6 +32,8 @@ function EnabledLibraryAgentDock() {
   const dock = useLibraryDock();
   const selection = useSelection();
   const item = useOpenItem();
+  const generation = useAgentCapabilities().generation;
+  const gen = useGeneration({ scope: generation ? "library" : undefined });
   const boardId = boardIdOf(unscopedPath(usePathname() ?? "/"));
   const board = useBoardLabel(dock.open ? boardId : null);
 
@@ -80,6 +84,9 @@ function EnabledLibraryAgentDock() {
       trapOver='[data-testid="item-modal"]'
       openRequest={request}
       onOpenChange={onOpenChange}
+      status={generation && !item && !selection.ids.length ? (
+        <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} onRetry={gen.retry} />
+      ) : null}
       contextLine={
         <div data-testid="agent-context" className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 truncate">

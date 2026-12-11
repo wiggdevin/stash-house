@@ -39,7 +39,7 @@ import { choiceLine, RightsChip } from "./EstimateConfirm";
 import { GenOptionsControls } from "./GenOptionsControls";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { MatrixMark } from "./dock/MatrixMark";
-import { deleteThread, ensureThreads, getSession, openThread, pendingOp, refreshThreads, renameThread, restoreThread, setModel, useChatSession } from "./store";
+import { clearUnsent, deleteThread, ensureThreads, getSession, openThread, pendingOp, refreshThreads, renameThread, restoreThread, setModel, useChatSession } from "./store";
 import { ChargeNotice } from "./ChargeNotice";
 import { ConversationList } from "./ConversationList";
 import {useAgentCapabilities} from "./capabilities";
@@ -312,7 +312,7 @@ export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope
             <ol className="flex flex-col gap-5 py-4" aria-busy={session.busy || undefined} data-testid="agent-thread" role="log">
               {session.turns.map((t) => (
                 <li key={t.id}>
-                  <TurnView turn={t} />
+                  <TurnView turn={t} onClearUnsent={session.unsent.some((draft) => draft.user.id === t.id) ? () => clearUnsent(scope, t.id) : undefined} />
                 </li>
               ))}
               {/* The one busy indicator, always the last row; it keeps the meta row's height so finishing does not nudge the scroll. */}
@@ -502,11 +502,16 @@ function Empty({
   );
 }
 
-export function TurnView({ turn }: { turn: Turn }) {
+export function TurnView({ turn, onClearUnsent }: { turn: Turn; onClearUnsent?: () => void }) {
   if (turn.role === "user")
     return (
-      <div className="flex justify-end pl-12" data-testid="agent-turn-user">
+      <div className="flex flex-col items-end pl-12" data-testid="agent-turn-user">
         <p className="max-w-full rounded-2xl bg-gray-800 px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-white">{userMessageLine(turn.text)}</p>
+        {onClearUnsent ? (
+          <button type="button" onClick={onClearUnsent} className="h-7 rounded-full px-2 text-xs text-gray-400 hover:text-white max-sm:h-11">
+            Clear unsent message
+          </button>
+        ) : null}
       </div>
     );
   return <AssistantView turn={turn} />;
@@ -856,7 +861,7 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
       {request ? (
         <div className="mt-2 flex items-center justify-end gap-2">
           {status ? (
-            <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" || rec?.state === "unconfirmed" ? "text-amber-200" : job?.landing?.placed === false ? "" : "truncate")}>
+            <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" || rec?.state === "unconfirmed" ? "text-amber-200" : note || flow.phase === "error" ? "whitespace-normal break-words" : job?.landing?.placed === false ? "" : "truncate")}>
               {status}
             </p>
           ) : null}

@@ -40,7 +40,9 @@ describe("thread reducer", () => {
     expect(a.parts).toEqual([{ kind: "text", text: "Only answer", open: false }]);
     const b = finishTurn(applyEvent(newAssistantTurn("b"), { type: "text_delta", text: "half" }), "ended");
     expect(b.status).toBe("error");
-    expect(b.error).toBe("The agent stopped without an answer.");
+    expect(b.error).toBe("The reply was interrupted.");
+    expect(b.parts).toEqual([{ kind: "text", text: "half", open: false }]);
+    expect(finishTurn(newAssistantTurn("empty"), "ended").error).toBe("The agent stopped without an answer.");
     const c = applyEvent(newAssistantTurn("c"), { type: "error", message: "", code: "stopped" });
     expect(c.status).toBe("stopped");
   });
