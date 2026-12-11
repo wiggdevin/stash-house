@@ -8,10 +8,12 @@ import { clampZoom, type Rect, type Viewport } from "./viewport";
 /**
  * Makes everything until the returned `end()` one undo step. A drag writes on every pointer move; Y.UndoManager merges
  * writes less than `captureTimeout` (500ms) apart, so a slow drag with a pause split into several steps (audit #10).
- * The gesture starts a fresh step, merges every write in it, and the next edit starts a new step again.
+ * The gesture starts a fresh step, merges every write in it, and the next edit starts a new step again. Called while
+ * a step is already open it does nothing, so a discrete action inside another one never splits it.
  */
 export function beginGesture(um: Y.UndoManager | null | undefined): () => void {
-  if (!um) return () => {};
+  // Inside an open step (a gesture, or an action wrapping another): join it; only the outer end closes it (canvas audit W05).
+  if (!um || um.captureTimeout === Number.POSITIVE_INFINITY) return () => {};
   um.stopCapturing();
   const timeout = um.captureTimeout;
   um.captureTimeout = Number.POSITIVE_INFINITY;

@@ -47,7 +47,8 @@ export interface CanvasNodeProps {
   knownSummary?: ItemSummary;
   onPointerDown: (e: ReactPointerEvent, id: string) => void;
   onResizeDown: (e: ReactPointerEvent, id: string, handle?: Handle) => void;
-  onViewChange: (id: string, view: Record<`view${string}`, unknown>) => void;
+  /** False when the host refused the write (a held gesture, an invalid value). */
+  onViewChange: (id: string, view: Record<`view${string}`, unknown>) => boolean | void;
 }
 
 function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, onPointerDown, onResizeDown, onViewChange }: CanvasNodeProps) {
@@ -81,7 +82,7 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
     body = <div className="size-full rounded-grid" style={{ background: node.cache.colors?.[0] ?? "rgb(var(--gray-800))" }} />;
   } else if (node.part) {
     // An exploded part draws itself, never the parent's card or cover (audit #3).
-    body = <PartBody item={item} part={node.part} label={partText} />;
+    body = <PartBody item={item} part={node.part} label={partText} embedded={node.detachedFrom ? node.embedded : null} />;
   } else if (lod === "sheet" && item) {
     const Sheet = renderer.Sheet as React.ComponentType<SheetProps>;
     body = (

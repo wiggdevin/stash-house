@@ -33,12 +33,13 @@ export function sheetDetail(screenWidth: number): SheetDetail {
  */
 export function viewWriter(kind: ItemKind, onViewChange: SheetProps["onViewChange"]) {
   const allowed = new Set(CANVAS_SPEC[kind].viewKeys);
-  return (key: `view${string}`, value: unknown): void => {
+  /** False when the key is not allowed or the canvas refused the write. */
+  return (key: `view${string}`, value: unknown): boolean | void => {
     if (!allowed.has(key)) {
       if (process.env.NODE_ENV !== "production") console.warn(`[kinds] ${kind}: view key ${key} is not allowed`);
-      return;
+      return false;
     }
-    onViewChange({ [key]: value } as Record<`view${string}`, unknown>);
+    return onViewChange({ [key]: value } as Record<`view${string}`, unknown>);
   };
 }
 

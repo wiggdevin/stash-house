@@ -6,7 +6,7 @@ import { ScopedImg } from "@/lib/auth/scoped-tags";
  * one asset or the prompt, from the loaded item; until the item loads it draws a neutral tile with the part's name,
  * never the parent's cover.
  */
-import type { Asset, StashItem, Swatch, Typeface } from "@stash/schema";
+import { PartSnapshotSchema, type Asset, type StashItem, type Swatch, type Typeface } from "@stash/schema";
 import { assetStill } from "@/kinds/shared/assets";
 
 export type ResolvedPart =
@@ -38,6 +38,31 @@ export function resolvePart(item: StashItem, part: string): ResolvedPart | null 
     const text = [payload.prompt, payload.text, payload.body].find((t): t is string => typeof t === "string" && t.trim().length > 0);
     return text ? { kind: "prompt", text } : null;
   }
+  return null;
+}
+
+const PALETTE_BASES = new Set(["palette", "swatches"]);
+const PROMPT_BASES = new Set(["prompt", "text", "body"]);
+
+/**
+ * The canvas-owned copy a detached palette or prompt keeps in the node's `embedded` field (canvas audit W07):
+ * `{palette: Swatch[]}` or `{prompt: string}`, taken from the item at detach time. Null for other parts.
+ */
+export function partSnapshot(item: StashItem, part: string): Record<string, unknown> | null {
+  const p = resolvePart(item, part);
+  if (p?.kind === "palette") return { palette: p.swatches };
+  if (p?.kind === "prompt") return { prompt: p.text };
+  return null;
+}
+
+/** A detached part's own copy, checked (a peer may write anything there); null when there is none or it is malformed. */
+export function embeddedPart(embedded: unknown, part: string): ResolvedPart | null {
+  // The same bounded schema the detach op and the sync server check (C2 review WARN 5).
+  const r = PartSnapshotSchema.safeParse(embedded);
+  if (!r.success) return null;
+  const base = part.replace(/\[\d+\]$/, "");
+  if (PALETTE_BASES.has(base) && "palette" in r.data) return { kind: "palette", swatches: r.data.palette };
+  if (PROMPT_BASES.has(base) && "prompt" in r.data) return { kind: "prompt", text: r.data.prompt };
   return null;
 }
 
@@ -80,10 +105,12 @@ const Placeholder = ({ label }: { label: string }) => (
   </div>
 );
 
-/** Draws one part. `label` names it for the loading and missing states. */
-export function PartBody({ item, part, label }: { item: StashItem | null | undefined; part: string; label: string }) {
-  if (!item) return <Placeholder label={label} />;
-  const p = resolvePart(item, part);
+/**
+ * Draws one part. `label` names it for the loading and missing states. A detached part's own copy (`embedded`) is
+ * drawn first: it no longer follows the source item (canvas audit W07).
+ */
+export function PartBody({ item, part, label, embedded }: { item: StashItem | null | undefined; part: string; label: string; embedded?: unknown }) {
+  const p = embeddedPart(embedded, part) ?? (item ? resolvePart(item, part) : null);
   if (!p) return <Placeholder label={label} />;
   switch (p.kind) {
     case "palette":

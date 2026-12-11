@@ -12,6 +12,7 @@ import { layerBindingProblem, type LayerSourceItem } from "./maker-ops.ts";
 import { isSitePageView } from "./ops.ts";
 import {
   CanvasItemNodeSchema,
+  PartSnapshotSchema,
   encodeMediaPath,
   CanvasSectionSchema,
   FRAME_CHILDREN_MAX,
@@ -135,7 +136,7 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
         for (const [k, v] of entry) if (isCardRowKey(k) && !(v instanceof Y.Map)) return `${key}: ${k} is not a shared map`;
       }
       const json = entry.toJSON();
-      const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json) ?? viewProblem(scratch, t.map, t.id, json);
+      const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json) ?? viewProblem(scratch, t.map, t.id, json) ?? snapshotProblem(doc, t.map, t.id, json);
       if (problem) return problem;
       // A pinned panel's source, library, version and targets never change after the pin ("Settled design" 4).
       const prior = t.map === "artboards" ? doc.getMap("artboards").get(t.id) : undefined;
@@ -231,6 +232,19 @@ function viewProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, valu
     if (e instanceof Y.Map && isNativeNodeType(e.get("type")) && e.get("parentId") === id) return `${map}/${id}: a page view takes no layers`;
   }
   return null;
+}
+
+/**
+ * A detached part's copy (`embedded`) that the update adds or changes must be a bounded palette or prompt snapshot (C2
+ * review WARN 5). One the update leaves as it was is not checked, so a node saved with another shape still moves.
+ */
+function snapshotProblem(before: Y.Doc, map: "artboards" | "sections", id: string, value: unknown): string | null {
+  const v = value as { type?: unknown; embedded?: unknown };
+  if (map !== "artboards" || v.type !== "item" || v.embedded == null) return null;
+  const prior = before.getMap("artboards").get(id);
+  if (prior instanceof Y.Map && JSON.stringify(prior.get("embedded") ?? null) === JSON.stringify(v.embedded)) return null;
+  const r = PartSnapshotSchema.safeParse(v.embedded);
+  return r.success ? null : `${map}/${id}: embedded is not a valid part snapshot`;
 }
 
 /** A layer the update adds, or whose item, part or media it changes, must be bound to the item it names. */

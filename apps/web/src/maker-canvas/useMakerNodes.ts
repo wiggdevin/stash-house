@@ -1,12 +1,12 @@
 "use client";
 /**
- * Frames and their native nodes (text, layer, shape, swatch), re-read after each doc update. Item nodes stay in
+ * Frames and their native nodes (text, layer, shape, swatch), re-read when maker artboards change. Item nodes stay in
  * useItemNodes: CanvasAgentLayer and the "N items" chip count items only.
  */
-import { frameChildren, listFrames } from "@stash/doc";
-import type { FrameNode, MakerNode, NativeNode } from "@stash/schema";
+import { frameChildren, listFrames, root } from "@stash/doc";
+import { isNativeNodeType, type FrameNode, type MakerNode, type NativeNode } from "@stash/schema";
 import { useMemo, useRef, useSyncExternalStore } from "react";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 
 export interface MakerNodes {
   /** Back to front. */
@@ -48,7 +48,21 @@ export function useMakerNodes(doc: Y.Doc | null): MakerNodes {
     return {
       subscribe(cb: () => void) {
         if (!doc) return () => {};
-        const onUpdate = () => refresh() && cb();
+        const artboards: Y.AbstractType<any> = root(doc, "artboards");
+        const onUpdate = (_update: Uint8Array, _origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
+          const makerChanged = transaction.changedParentTypes.get(artboards)?.some(({ target }) => {
+            // An event on the root may add, replace or remove a frame or its children.
+            if (target === artboards) return true;
+            let node: Y.AbstractType<unknown> = target;
+            while (node.parent && node.parent !== artboards) node = node.parent;
+            if (!(node instanceof Y.Map)) return false;
+            const type = node.get("type");
+            const id = node.get("id");
+            // Membership changes can turn a layer into a card in the same map.
+            return type === "frame" || isNativeNodeType(type) || (typeof id === "string" && cache.current.nodes.byId.has(id));
+          });
+          if (makerChanged && refresh()) cb();
+        };
         doc.on("update", onUpdate);
         if (refresh()) cb();
         return () => doc.off("update", onUpdate);

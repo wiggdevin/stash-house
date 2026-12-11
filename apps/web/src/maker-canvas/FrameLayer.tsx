@@ -50,7 +50,8 @@ export interface FrameLayerProps {
   onNodeDown: (e: ReactPointerEvent, id: string) => void;
   onResizeDown: (e: ReactPointerEvent, id: string, handle?: ResizeHandle) => void;
   onEditText: (id: string) => void;
-  onCommitText: (id: string, text: string, measuredHeight: number) => void;
+  /** Returns false when the host refused the write: the editor then stays open and keeps the draft. */
+  onCommitText: (id: string, text: string, measuredHeight: number) => boolean | void;
   onCancelEdit: () => void;
 }
 
@@ -483,7 +484,7 @@ function TextEditor({
     done.current = true;
     const el = ref.current!;
     if (el.value === opened.current) return onCancel();
-    onCommit(node.id, el.value, el.scrollHeight);
+    if (onCommit(node.id, el.value, el.scrollHeight) === false) done.current = false;
   };
   return (
     <textarea

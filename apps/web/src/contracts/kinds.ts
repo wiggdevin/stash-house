@@ -27,8 +27,8 @@ export interface SheetProps<K extends ItemKind = ItemKind> {
   node: CanvasItemNode;
   /** Zoom-adjusted px width of the node on screen (for level of detail). */
   screenWidth: number;
-  /** Write flat view* keys through the canvas op (never Y.Doc directly). */
-  onViewChange: (view: Record<`view${string}`, unknown>) => void;
+  /** Write flat view* keys through the canvas op (never Y.Doc directly). False when the canvas refused the write. */
+  onViewChange: (view: Record<`view${string}`, unknown>) => boolean | void;
 }
 
 export interface KindRenderer<K extends ItemKind = ItemKind> {

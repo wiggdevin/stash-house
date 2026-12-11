@@ -1,6 +1,41 @@
 import { z } from "zod";
 import { GenErrorCodeSchema, GenJobStatusSchema } from "./generation";
 import { CanvasDisplaySchema, ItemKindSchema, type CanvasRepresentation, type ItemKind } from "./kinds";
+import { SwatchSchema } from "./primitives";
+
+/**
+ * Bounds of a detached part's canvas-owned copy (`embedded`). Above the library's largest (2026-12-11: 106 swatches,
+ * a 77,721-character prompt, 166-character swatch fields) with room to grow, and far below the sync message cap.
+ */
+export const PART_SNAPSHOT_SWATCHES_MAX = 512;
+export const PART_SNAPSHOT_TEXT_MAX = 200_000;
+/** Each swatch's name, role and usage. */
+const SNAPSHOT_FIELD_MAX = 1_000;
+
+/**
+ * The canvas-owned copy a detached palette or prompt keeps in its node's `embedded` key (canvas audit W07; C2 review
+ * WARN 5): `{palette: Swatch[]}` or `{prompt: string}`, bounded, no other keys. Checked when a detach or an update writes
+ * or changes it. The node schema keeps `embedded` open, so a document that already holds another shape still loads and
+ * its node can still be moved.
+ */
+export const PartSnapshotSchema = z.union([
+  z
+    .object({
+      palette: z
+        .array(
+          SwatchSchema.extend({
+            name: z.string().max(SNAPSHOT_FIELD_MAX),
+            role: z.string().max(SNAPSHOT_FIELD_MAX).nullable(),
+            usage: z.string().max(SNAPSHOT_FIELD_MAX).nullable(),
+          }).strict(),
+        )
+        .min(1)
+        .max(PART_SNAPSHOT_SWATCHES_MAX),
+    })
+    .strict(),
+  z.object({ prompt: z.string().max(PART_SNAPSHOT_TEXT_MAX).refine((t) => t.trim().length > 0, "prompt is empty") }).strict(),
+]);
+export type PartSnapshot = z.infer<typeof PartSnapshotSchema>;
 
 /**
  * Canvas node that points at a library item. Stored in the Yjs `artboards` map of a canvas doc

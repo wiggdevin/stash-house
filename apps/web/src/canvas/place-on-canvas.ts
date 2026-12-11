@@ -24,6 +24,15 @@ export interface PlaceOnCanvasOptions {
   syncUrl?: string;
 }
 
+/**
+ * Cards whose acknowledgement failed, by workspace, canvas and item (makers W15). The server may have the card though
+ * its acknowledgement was lost, so the next Place of that item first looks for it and places nothing when it is there.
+ * Recorded only after a failure, so a Place that starts while another still waits places its own card; used by one
+ * retry and forgotten after RETRY_MS, so a later deliberate Place gets a new card (C2 review WARN 6). Per page.
+ */
+const unconfirmed=new Map<string,{id:string;at:number}>();
+const RETRY_MS=60_000;
+
 export async function placeOnCanvas(itemId: string, canvasId?: string, opts: PlaceOnCanvasOptions = {}): Promise<string> {
   const base=appPath("/");
   const workspaceId=base==="/"?"personal":base.slice(3);
@@ -72,8 +81,12 @@ export async function placeOnCanvas(itemId: string, canvasId?: string, opts: Pla
       }),left(),"placeOnCanvas: the sync server did not answer",abort);
       current();
       const p=provider as unknown as HocuspocusProvider;
+      const key=`${workspaceId}:${id}:${summary.id}`;
+      const earlier=unconfirmed.get(key);
+      unconfirmed.delete(key);
+      if(earlier&&Date.now()-earlier.at<RETRY_MS&&listItemNodes(doc).some((n)=>n.id===earlier.id))return canvasPath(id);
       const r=contentRect(listItemNodes(doc)),near=r?{x:(r.left+r.right)/2,y:(r.top+r.bottom)/2}:{x:0,y:0};
-      placeItemFree(doc,{itemId:summary.id,itemKind:summary.kind,x:near.x,y:near.y,cache:cacheFromSummary(summary)},LOCAL);
+      const placed=placeItemFree(doc,{itemId:summary.id,itemKind:summary.kind,x:near.x,y:near.y,cache:cacheFromSummary(summary)},LOCAL);
       let check=()=>{},closed=()=>{};
       try{
         await withTimeout(new Promise<void>((resolve,reject)=>{
@@ -84,6 +97,9 @@ export async function placeOnCanvas(itemId: string, canvasId?: string, opts: Pla
           p.on("authenticationFailed",closed);
           check();
         }),left(),"placeOnCanvas: the sync server did not confirm the write",abort);
+      }catch(e){
+        unconfirmed.set(key,{id:placed,at:Date.now()});
+        throw e;
       }finally{
         p.off("unsyncedChanges",check);p.off("close",closed);p.off("authenticationFailed",closed);
       }

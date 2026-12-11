@@ -44,8 +44,8 @@ export interface CanvasOps {
   setDisplay(doc: Y.Doc, id: string, display: "card" | "sheet", origin: OpOrigin): void;
   /** Explode a kit/guideline/site-template into one node per part; returns new node ids. */
   explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: core.PartRatios): string[];
-  /** Detach a part node from its parent item (sets detachedFrom); returns the detached copy's new id. */
-  detach(doc: Y.Doc, id: string, origin: OpOrigin): string;
+  /** Detach a part node from its parent item (sets detachedFrom); `embedded` is its canvas-owned copy. Returns the copy's new id. */
+  detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Record<string, unknown> | null): string;
   deleteNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): void;
   listItemNodes(doc: Y.Doc): CanvasItemNode[];
 }
@@ -70,7 +70,7 @@ export const ops: CanvasOps = {
   setView: core.setView,
   setDisplay: core.setDisplay,
   explode: core.explode,
-  detach: (doc, id, origin) => core.detach(doc, id, origin),
+  detach: (doc, id, origin, embedded) => core.detach(doc, id, origin, embedded),
   deleteNodes: core.remove,
   listItemNodes: core.listItemNodes,
 };

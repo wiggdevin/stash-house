@@ -15,6 +15,7 @@ import {
   CANVAS_CARD_NODE_TYPE,
   LIVE_PANEL_NODE_TYPE,
   LivePanelNodeSchema,
+  PartSnapshotSchema,
   WORLD_LIMIT,
   cardSize,
   isCardRowKey,
@@ -465,9 +466,10 @@ export const partBase = (part: string) => part.replace(/\[\d+\]$/, "");
 /**
  * Detach an exploded part from its source node: sets `detachedFrom` to the source node id and clears `parentId`, so
  * the part moves and lives on its own. `embedded` optionally carries the canvas-owned copy (palette swatches, prompt
- * text). Only parts listed in CANVAS_SPEC[kind].detachable can be detached. The copy gets a fresh id, returned: the
+ * text). Only parts listed in CANVAS_SPEC[kind].detachable can be detached. The copy gets a new id, returned: the
  * part's own id is the stable one Explode writes, and a peer exploding the same card at the same time would replace
- * whatever lives under it (canvas audit B04).
+ * whatever lives under it (canvas audit B04). The new id comes from the attachment being removed, so two tabs
+ * detaching the same attachment at once write one key and the merge keeps one copy; Explode never writes it.
  */
 export function detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Record<string, unknown> | null): string {
   assertOrigin(origin);
@@ -480,14 +482,38 @@ export function detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Reco
   }
   const parent = n.parentId ? get<ItemNode>(doc, "artboards", n.parentId) : undefined;
   if (!parent || parent.type !== "item") throw new Error(`detach: ${id} has no source item node`);
-  const copy = embedded == null ? null : (JSON.parse(JSON.stringify(embedded)) as Record<string, unknown>);
+  // The copy is checked as the sync server checks it (C2 review WARN 5): bounded, a palette or a prompt, nothing else.
+  const copy = embedded == null ? null : (PartSnapshotSchema.parse(JSON.parse(JSON.stringify(embedded))) as Record<string, unknown>);
+  // The copy's id comes from this attachment's own shared map (its Yjs item id), not from the part id alone: every
+  // replica sees the same attachment with the same item id, and each later Explode makes a new one. Two tabs detaching
+  // it at once write one key; a slot another tab freed or still holds plays no part (C2 review WARN 3).
+  const nodes = root(doc, "artboards");
+  const src = (nodes.get(id) as unknown as { _item?: { id: { client: number; clock: number } } | null })._item?.id;
+  const slot = src ? `detached:${src.client}:${src.clock}` : "detached";
+  let k = 0;
+  while (nodes.has(slotNodeId(id, slot, k))) k++;
   return tx(doc, origin, () => {
-    const out = { ...(get<Entity>(doc, "artboards", id) as Entity), id: uuidv7(), detachedFrom: parent.id, parentId: null, embedded: copy } as Entity;
+    const out = { ...(get<Entity>(doc, "artboards", id) as Entity), id: slotNodeId(id, slot, k), detachedFrom: parent.id, parentId: null, embedded: copy } as Entity;
     root(doc, "artboards").delete(id);
     put(doc, "artboards", out);
     touch(doc);
+    // The undo step of this transaction records which attachment became which copy (createUndoManager), so an undo or
+    // redo that would lose the part can be refused (C2 review BLOCK 1).
+    const t = (doc as unknown as { _transaction: Y.Transaction | null })._transaction;
+    const rec: DetachRecord = { partId: id, copyId: out.id, sourceId: parent.id, part: n.part! };
+    t?.meta.set(DETACH_META, [...((t.meta.get(DETACH_META) as DetachRecord[] | undefined) ?? []), rec]);
     return out.id;
   });
+}
+
+/** Undo-step meta key: the detaches a step made (`DetachRecord[]`). */
+export const DETACH_META = "stash:detach";
+/** One detach: the attached part `partId` of `sourceId` became the loose copy `copyId`. */
+export interface DetachRecord {
+  partId: string;
+  copyId: string;
+  sourceId: string;
+  part: string;
 }
 
 /** Every item node, back to front. Each parses with CanvasItemNodeSchema. */
@@ -971,10 +997,33 @@ export function placeItemFree(doc: Y.Doc, input: PlaceItemInput, origin: OpOrigi
 /** Undo only this origin's edits (a human never undoes an agent's or the server's edit), one step per gesture. */
 export function createUndoManager(doc: Y.Doc, origin: OpOrigin = LOCAL): Y.UndoManager {
   assertOrigin(origin);
-  return new Y.UndoManager([root(doc, "artboards"), root(doc, "sections")], {
+  const um = new Y.UndoManager([root(doc, "artboards"), root(doc, "sections")], {
     trackedOrigins: new Set([origin]),
     captureTimeout: 500,
   });
+  type Meta = { meta: Map<unknown, unknown> };
+  const add = (item: Meta | undefined, recs: unknown) => {
+    if (!item || !Array.isArray(recs) || !recs.length) return;
+    item.meta.set(DETACH_META, [...((item.meta.get(DETACH_META) as DetachRecord[] | undefined) ?? []), ...recs]);
+  };
+  // A tracked transaction that detached: its records go on the step it joined (the UndoManager's own handler ran first).
+  const onTx = (t: Y.Transaction) => {
+    if (t.origin === origin && t.meta.has(DETACH_META)) add(um.undoStack.at(-1) as unknown as Meta | undefined, t.meta.get(DETACH_META));
+  };
+  // Undoing (or redoing) a recorded step makes the opposite step: it carries the same records.
+  const onAdded = (e: { stackItem: Meta }) => {
+    const from = (um as unknown as { currStackItem: Meta | null }).currStackItem;
+    if (from && from !== e.stackItem) add(e.stackItem, from.meta.get(DETACH_META));
+  };
+  doc.on("afterTransaction", onTx);
+  um.on("stack-item-added", onAdded as never);
+  const destroy = um.destroy.bind(um);
+  um.destroy = () => {
+    doc.off("afterTransaction", onTx);
+    um.off("stack-item-added", onAdded as never);
+    destroy();
+  };
+  return um;
 }
 
 // ---------- clipboard ----------

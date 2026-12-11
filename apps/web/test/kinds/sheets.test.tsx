@@ -163,8 +163,8 @@ describe("sheets", () => {
       };
       const { onViewChange } = renderSheet(item, 600);
       fireEvent.click(screen.getByTestId("site-sheet-page-1"));
-      expect(onViewChange).toHaveBeenCalledWith({ viewPage: 1 });
-      expect(onViewChange).toHaveBeenCalledWith({ viewScroll: 0 });
+      // One write, so the page change and its scroll reset are one undo step (C2 review WARN 7).
+      expect(onViewChange).toHaveBeenCalledWith({ viewPage: 1, viewScroll: 0 });
     });
 
     it("site template scroll echo does not snap the user's scroll; an outside change restores it", () => {

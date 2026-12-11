@@ -32,7 +32,7 @@ import {
   type ItemNode,
   type OpOrigin,
 } from "@stash/doc";
-import { appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, type CardKind, FRAME_EDGE_MAX, ItemSummarySchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
+import { appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, type CardKind, FRAME_EDGE_MAX, ItemSummarySchema, PartSnapshotSchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, StickyNote, ListChecks, Trash2, Type, Unlink } from "lucide-react";
@@ -108,7 +108,7 @@ import { useChrome } from "./useChrome";
 import { beginGesture, beginMoveGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
 import { Handles } from "./Handles";
 import { canvasEmpty, statusLabel } from "./status-label";
-import { partCaption, partCaptionText, partRatios } from "./part";
+import { partCaption, partCaptionText, partRatios, partSnapshot } from "./part";
 import { fadeMask, useEdgeFade } from "./useEdgeFade";
 import { boundsFromBox, boundsOf, boxOf, groupLocksRatio, isMediaNode, resizeBox, resizeGroup, type Box, type Handle } from "./resize";
 import { centredViewport, clampZoom, fitInsets, fitViewport, screenToWorld, visibleWorldRect, zoomAt, type Rect, type Size, type Viewport } from "./viewport";
@@ -191,12 +191,14 @@ const STALE_CANVAS = "this canvas was reloaded; the change was not made (read wi
 const owns = (d: Drag, pointerId: number) => (d.kind === "pinch" ? d.a === pointerId || d.b === pointerId : d.pointerId === pointerId);
 
 /**
- * A card field being edited in this host saves its draft now, before a press on a node starts a move or resize: while
- * that gesture runs, `step` drops writes, and the browser's own blur comes after the press (review WARN 3).
+ * A card field or a frame text editor in this host saves its draft now, before a press starts a move, resize or pinch:
+ * while that gesture runs, `step` drops writes, and the browser's own blur comes after the press (review WARN 3). A
+ * text commit inside the gesture would join its undo step, and Escape would take the text back with it.
  */
 function saveCardField(host: HTMLElement | null): void {
   const el = document.activeElement;
-  if (el instanceof HTMLElement && el.matches("input, textarea") && el.closest("[data-card-id]") && host?.contains(el)) el.blur();
+  if (!(el instanceof HTMLElement) || !host?.contains(el)) return;
+  if ((el.matches("input, textarea") && el.closest("[data-card-id]")) || el.matches('[data-testid^="maker-text-editor-"]')) el.blur();
 }
 
 /** The path prefix this page's media URLs carry (a Google-mode workspace), as the sync server checks card covers. */
@@ -547,14 +549,51 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     return [...(hostRef.current?.querySelectorAll(`[${ITEM_DROP_ATTR}]`) ?? [])].some((el) => !el.closest("[hidden]"));
   }, [narrow, inspectorOpen, inspectorYielded]);
 
-  const run = useCallback((what: string, fn: () => void) => {
+  /**
+   * One discrete action, one undo step (canvas audit W05): the undo manager would merge two actions less than 500 ms
+   * apart (two quick Deletes undid as one). Inside an open step (a held gesture, `step`) it joins that step.
+   */
+  const run = useCallback(
+    (what: string, fn: () => void) => {
+      const end = beginGesture(undo);
+      try {
+        fn();
+        setError(null);
+      } catch (e) {
+        setError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        end();
+      }
+    },
+    [undo],
+  );
+  /**
+   * A run of writes that is one undo step however slow it is (C2 review WARN 7): one arrow press and its repeats, or
+   * typing, sliding or scrolling in one sheet control. A write joins the run while the run's step is still the newest
+   * undo step and the tag and focused element are the same; any other write starts a new step. keyup and focus loss
+   * end the run.
+   */
+  const capture = useRef<{ tag: string; el: Element | null; item: unknown } | null>(null);
+  const captured = (tag: string, fn: () => void) => {
+    if (!undo) return fn();
+    const s = capture.current;
+    const top = undo.undoStack.at(-1);
+    const el = typeof document === "undefined" ? null : document.activeElement;
+    const join = !!top && !!s && s.tag === tag && s.el === el && s.item === top;
+    if (join) undo.lastChange = Date.now();
+    else undo.stopCapturing();
     try {
       fn();
-      setError(null);
-    } catch (e) {
-      setError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      const after = undo.undoStack.at(-1);
+      capture.current = after && (join || after !== top) ? { tag, el, item: after } : null;
     }
-  }, []);
+  };
+  const endCapture = () => {
+    if (!capture.current) return;
+    capture.current = null;
+    undo?.stopCapturing();
+  };
   /**
    * A write that is part of a held gesture (each step of a move or resize): as run(), but the gesture's own notices (an
    * action refused while it is held, a resize gone stale) stay on screen while it goes on (canvas audit B01, B03 review).
@@ -776,10 +815,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (!item) throw new Error("the item no longer exists");
         // A drag held meanwhile owns the undo step; the card would join it (canvas audit B01).
         if (heldRef.current()) throw new Error("a drag was held. Try again");
-        setSelected([placeFree(summaryFromItem(item))]);
+        const end = beginGesture(undo);
+        try {
+          setSelected([placeFree(summaryFromItem(item))]);
+        } finally {
+          end();
+        }
       },
     }),
-    [placeFree],
+    [placeFree, undo],
   );
 
   // ---------- explode needs the item's part names ----------
@@ -811,6 +855,38 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     },
     [byId, doc, ensureParts, queryClient, run],
   );
+
+  /**
+   * Detach keeps a canvas-owned copy of the palette or prompt (canvas audit W07): the item is read fresh from the server,
+   * its part is snapshotted into `embedded`, and the copy draws that from then on. Rechecked after the read: same doc,
+   * the part still attached, no drag held. A gone item writes nothing.
+   */
+  const detachPart = async (n: ItemNode) => {
+    if (!doc || refuseHeld("Detach")) return;
+    // The attachment itself, not its id: a peer may detach it and explode the card again during the read, and the
+    // new attachment reuses the id (C2 review WARN 4).
+    const was = doc.getMap<Y.Map<unknown>>("artboards").get(n.id);
+    try {
+      const item = (await fetchItems([n.itemId])).get(n.itemId) ?? null;
+      if (docRef.current !== doc || doc.isDestroyed) return;
+      const cur = doc.getMap<Y.Map<unknown>>("artboards").get(n.id);
+      const now = cur?.toJSON() as ItemNode | undefined;
+      if (!cur || cur !== was || now?.type !== "item" || now.part == null || now.detachedFrom || now.parentId == null) {
+        return setError("Detach: someone else changed this part meanwhile; nothing was detached");
+      }
+      if (heldRef.current()) return setError(`Detach ${HELD_NOTICE}`);
+      if (!item) return setError(`Detach: ${n.cache.title || "this item"} is no longer in the library`);
+      // A palette or prompt detaches only with its own copy: one the library item no longer has, or one too large to
+      // keep, writes nothing rather than an empty card.
+      const copy = partSnapshot(item, now.part);
+      if (SNAPSHOT_PARTS.has(partBase(now.part)) && !PartSnapshotSchema.safeParse(copy).success) {
+        return setError(`Detach: its ${partCaptionText(partCaption(null, now.part)).toLowerCase()} is no longer in ${n.cache.title || "this item"}, or is too large to keep; nothing was detached`);
+      }
+      run("Detach", () => setSelected([ops.detach(doc, n.id, LOCAL, copy)]));
+    } catch (e) {
+      if (docRef.current === doc) setError(`Detach: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
 
   // ---------- agent API ----------
   useEffect(() => {
@@ -1064,6 +1140,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     return { x: e.clientX - (r?.left ?? 0), y: e.clientY - (r?.top ?? 0) };
   };
   const onPointerDownCapture = (e: ReactPointerEvent) => {
+    // A press starts something new: a typing, slider or key run ends, so two preset clicks are two steps (C2 WARN 7).
+    endCapture();
     if (highlighted.length) setHighlighted([]);
     const t = e.target as Element;
     const onCanvas = t === e.currentTarget || !!t.closest?.(PANNABLE);
@@ -1073,6 +1151,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       touches.current.set(e.pointerId, hostPoint(e));
       if (touches.current.size === 2) {
         // A second finger turns whatever the first one started into a pinch: zoom about the fingers, and pan with them.
+        saveCardField(hostRef.current);
         endGesture();
         const [[a, a0], [b, b0]] = [...touches.current] as [[number, Pt], [number, Pt]];
         drag.current = { kind: "pinch", a, b, a0, b0, vp: vpRef.current };
@@ -1246,6 +1325,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const onGroupResizeDown = (e: ReactPointerEvent, handle: Handle) => {
     e.stopPropagation();
     if (!group) return;
+    saveCardField(hostRef.current);
     const g = resizeGesture();
     ownerGen.current++;
     drag.current = { kind: "group", pointerId: e.pointerId, x: e.clientX, y: e.clientY, handle, bounds: group.bounds, boxes: group.members, allMedia: group.allMedia, end: g.end, takeBack: g.takeBack };
@@ -1557,7 +1637,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const step = (e.shiftKey ? 50 : 10) / vp.zoom;
       const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
       const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
-      run("Move", () => ops.moveNodes(doc, movableOf(sel), dx, dy, LOCAL));
+      // Each press starts its own step; a held key's repeats join it however late the first repeat comes, until keyup
+      // or focus loss (one nudge run, one undo; W05, C2 review WARN 7). Every other action starts a new step.
+      if (!e.repeat) capture.current = null;
+      try {
+        captured("arrow", () => ops.moveNodes(doc, movableOf(sel), dx, dy, LOCAL));
+        setError(null);
+      } catch (err) {
+        setError(`Move: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } else if (!mod && !e.shiftKey && !e.altKey && !e.repeat && !e.nativeEvent.isComposing && e.keyCode !== 229 && e.key.toLowerCase() === SNAP_KEY) {
       e.preventDefault();
       toggleSnap();
@@ -1571,8 +1659,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       e.preventDefault();
       const id = t.dataset.testid!.replace(/^maker-(node|frame)-/, "");
       const m = maker.byId.get(id);
-      if (m?.type === "text" && sel.length === 1 && sel[0] === id && !m.locked) setEditingId(id);
-      else setSelected([id]);
+      if (m?.type === "text" && sel.length === 1 && sel[0] === id && !m.locked) {
+        // Not while a held gesture owns the undo step: its draft could not be saved (C2 review BLOCK 2).
+        if (!refuseHeld("Text")) setEditingId(id);
+      } else setSelected([id]);
     }
   };
 
@@ -1592,11 +1682,22 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         // A drag held meanwhile owns the undo step; the layers would join it (canvas audit B01).
         if (heldRef.current()) return setError(`Drop into frame ${HELD_NOTICE}`);
         const frame = getFrame(d, frameId);
-        if (!frame || frame.locked) return setError(frame ? "Drop into frame: the frame is locked" : null);
+        if (frame?.locked) return setError("Drop into frame: the frame is locked");
         const found = items.filter((i): i is StashItem => !!i);
-        const r = dropIntoFrame(d, frameId, found, at);
+        // A frame deleted since the drop (by a peer, during the read): the items land loose at the drop point, as a
+        // desktop file drop's do, and the notice says so (canvas audit W06). Before, the drop vanished with no word.
+        const end = beginGesture(undo);
+        let r: { ids: string[]; skipped: string[] };
+        try {
+          if (frame) {
+            const into = dropIntoFrame(d, frameId, found, at);
+            r = { ids: into.ids, skipped: into.skipped.map((x) => `${x.title}: ${x.reason}`) };
+          } else r = placeDropped(d, found, { at, frameId: null });
+        } finally {
+          end();
+        }
         if (r.ids.length) setSelected(r.ids);
-        const problems = r.skipped.map((x) => `${x.title}: ${x.reason}`);
+        const problems = [...(!frame && found.length ? ["the frame was deleted, so the items were placed on the canvas"] : []), ...r.skipped];
         const gone = list.filter((s, i) => !items[i]);
         if (gone.length) problems.push(`${gone.map((s) => s.title || "Untitled").join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the library`);
         setError(problems.length ? `Drop into frame: ${problems.join("; ")}` : null);
@@ -1604,7 +1705,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (docRef.current === d) setError(`Drop into frame: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
-    [fetchItems],
+    [fetchItems, undo],
   );
   /** The unlocked frame under a client point with the world point, a spot beside a page view under it, or null. */
   const frameUnder = useCallback((clientX: number, clientY: number) => {
@@ -1971,7 +2072,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (kind === "text") setEditingId(id);
     });
   };
+  /** False when refused while a gesture is held: the editor stays open with its draft (C2 review BLOCK 2). */
   const commitText = (id: string, text: string, measured: number) => {
+    // A press saves the editor before its gesture opens (saveCardField); this catches any other way in.
+    if (refuseHeld("Text")) return false;
     setEditingId(null);
     hostRef.current?.focus();
     const n = maker.byId.get(id);
@@ -2016,6 +2120,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       onPointerCancel={onPointerEnd}
       onLostPointerCapture={onPointerEnd}
       onKeyDown={onKeyDown}
+      onKeyUp={(e) => {
+        if (e.key.startsWith("Arrow")) endCapture();
+      }}
+      onBlur={endCapture}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes(STASH_ITEM_MIME) || hasFiles(e.dataTransfer)) e.preventDefault();
       }}
@@ -2047,6 +2155,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             onNodeDown={onNodeDown}
             onResizeDown={onResizeDown}
             onEditText={(id) => {
+              if (refuseHeld("Text")) return;
               setSelected([id]);
               setEditingId(id);
             }}
@@ -2073,7 +2182,20 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             knownSummary={known.current.get(n.itemId)}
             onPointerDown={onNodeDown}
             onResizeDown={onResizeDown}
-            onViewChange={(id, view) => doc && run("View", () => ops.setView(doc, id, view, LOCAL))}
+            onViewChange={(id, view) => {
+              // False tells the sheet nothing was saved, so it can put back what it shows (C2 review WARN 8).
+              if (!doc || refuseHeld("View")) return false;
+              // A control click (a step, a page, a crop) is one step. Typing in a sheet field, sliding or scrolling
+              // writes per event: that run is one step, a pause included (C2 review WARN 7).
+              if (Object.keys(view).some((k) => !RUN_VIEW_KEYS.has(k))) return run("View", () => ops.setView(doc, id, view, LOCAL));
+              try {
+                captured(`view:${id}`, () => ops.setView(doc, id, view, LOCAL));
+                setError(null);
+              } catch (e) {
+                setError(`View: ${e instanceof Error ? e.message : String(e)}`);
+                return false;
+              }
+            }}
           />
         ))}
         {doc
@@ -2362,7 +2484,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         <Tool name="explode" label="Explode into parts" disabled={!canExplode} hidden={narrow && !canExplode} onClick={() => one && !refuseHeld("Explode") && void explodeNode(one.id)}>
           <Scissors className="size-4" aria-hidden />
         </Tool>
-        <Tool name="detach" label="Detach part" disabled={!canDetach} hidden={narrow && !canDetach} onClick={() => one && doc && !refuseHeld("Detach") && run("Detach", () => setSelected([ops.detach(doc, one.id, LOCAL)]))}>
+        <Tool name="detach" label="Detach part" disabled={!canDetach} hidden={narrow && !canDetach} onClick={() => one && void detachPart(one)}>
           <Unlink className="size-4" aria-hidden />
         </Tool>
         <Tool
@@ -2486,6 +2608,10 @@ function changesBox(e: Y.YEvent<Y.AbstractType<unknown>>, ids: ReadonlySet<strin
 
 /** What an action refused during a held drag says after its name (canvas audit B01). */
 const HELD_NOTICE = "did nothing while a drag was held. Try again.";
+/** Parts whose detached copy is a snapshot (`embedded`): a palette or a prompt. */
+/** Sheet view keys written per event while typing, sliding or scrolling; every other view key is a discrete control. */
+const RUN_VIEW_KEYS = new Set(["viewTitle", "viewNote", "viewSampleText", "viewFontSize", "viewFontWeight", "viewAxes", "viewTrimIn", "viewTrimOut", "viewScroll"]);
+const SNAPSHOT_PARTS = new Set(["palette", "swatches", "prompt", "text", "body"]);
 const OFFLINE_NOTICE = "you are offline. Nothing was placed.";
 /** A resize or group resize that a peer's move or resize made stale (canvas audit B03 review). */
 const STALE_NOTICE = "Resize: someone else moved or resized this. Release and try again.";

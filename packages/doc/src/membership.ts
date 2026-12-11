@@ -13,7 +13,7 @@ import * as Y from "yjs";
 import { generateKeyBetween } from "fractional-indexing";
 import { CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, FRAME_CHILDREN_MAX, isCardRowKey, isNativeNodeType, type ItemKind } from "@stash/schema";
 import { getFrame, layerBindingProblem, layerSourceFor, type LayerSourceItem } from "./maker-ops.ts";
-import { createUndoManager, docInternals, frameChildIds, isSitePageView, LOCAL, nextOrderIndex, partsOf, root, type OpOrigin } from "./ops.ts";
+import { createUndoManager, DETACH_META, docInternals, frameChildIds, isSitePageView, LOCAL, nextOrderIndex, partsOf, root, type DetachRecord, type OpOrigin } from "./ops.ts";
 import { entityProblem, updateProblem, type UpdateCheckOptions } from "./validate.ts";
 
 const { tx, patch, get, touch } = docInternals;
@@ -220,6 +220,36 @@ interface DryStep {
   update: Uint8Array;
   /** A card or checklist row the step removes although another client wrote content into it since. */
   loss: "card" | "row" | null;
+  /** Why the step, an undo or redo of a detach, would lose the part or take back a peer's copy; null when it would not. */
+  detach: string | null;
+}
+
+/** Item nodes that are the recorded part: attached to its source, or a copy detached from it. */
+function partCopies(doc: Y.Doc, r: DetachRecord): number {
+  let n = 0;
+  for (const [, m] of doc.getMap("artboards")) {
+    if (!(m instanceof Y.Map) || m.get("type") !== "item" || m.get("part") !== r.part) continue;
+    if (m.get("detachedFrom") === r.sourceId || (m.get("parentId") === r.sourceId && !m.get("detachedFrom"))) n++;
+  }
+  return n;
+}
+
+/**
+ * Two tabs that detach one part at once write one copy key, and one tab's copy wins. Undo in the other tab then only
+ * restores the attachment beside the winner's copy; a later redo or undo can remove both (C2 review BLOCK 1). An undo of
+ * a detach whose copy a peer owns is refused, as is any detach step after which the part is neither attached nor a copy.
+ */
+function detachProblem(doc: Y.Doc, after: Y.Doc, item: UndoStackItem, dir: "undo" | "redo"): string | null {
+  const recs = item.meta.get(DETACH_META) as DetachRecord[] | undefined;
+  for (const r of recs ?? []) {
+    if (partCopies(doc, r) > 0 && partCopies(after, r) === 0) return "someone else detached this part too, and this step would remove it from the canvas";
+    if (dir !== "undo") continue;
+    const copy = doc.getMap("artboards").get(r.copyId) as unknown as { _item?: { id: { client: number } } | null } | undefined;
+    if (copy instanceof Y.Map && copy._item && copy._item.id.client !== doc.clientID) {
+      return "someone else detached this part at the same time and their copy stays, so this step cannot be taken back";
+    }
+  }
+  return null;
 }
 
 /** A card's content: title, body and rows. A peer's move, resize or lock does not count, as with frames. */
@@ -274,7 +304,8 @@ function dryStep(doc: Y.Doc, um: Y.UndoManager, dir: "undo" | "redo"): DryStep |
     if (!done) return null;
     const stack = dir === "undo" ? um.undoStack : um.redoStack;
     const left = dir === "undo" ? dry.undoStack.length : dry.redoStack.length;
-    return { item: stack[left] as unknown as UndoStackItem, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(doc)), loss: cardLoss(doc, copy) };
+    const item = stack[left] as unknown as UndoStackItem;
+    return { item, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(doc)), loss: cardLoss(doc, copy), detach: detachProblem(doc, copy, item, dir) };
   } finally {
     dry.destroy();
     copy.destroy();
@@ -310,6 +341,7 @@ export function membershipUndoProblem(doc: Y.Doc, um: Y.UndoManager, dir: "undo"
   const plain = rec?.length ? membershipProblem(doc, rec, dir) : null;
   if (plain) return plain;
   if (step.loss) return `someone else changed this ${step.loss} since, so this step cannot be taken back`;
+  if (step.detach) return step.detach;
   // Yjs cannot restore a map value past a peer's concurrent write to the same key: it empties the key instead, and the
   // server rejects that update. Any such step, or one that binds a missing item, is refused here.
   const p = updateProblem(doc, step.update, opts);

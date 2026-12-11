@@ -165,6 +165,9 @@ describe("CanvasHost", () => {
   });
 
   it("explodes a design kit and detaches a part from the toolbar", async () => {
+    // Detach reads the item first (canvas audit W07): it must still be in the library.
+    const kit = { ...FIXTURES["design-kit"], id: "kit-1" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/api/items/kit-1" ? Response.json({ item: kit }) : new Response("{}", { status: 404 }))));
     const doc = createCanvasDoc();
     const id = ops.placeItem(doc, { itemId: "kit-1", itemKind: "design-kit", x: 0, y: 0, cache: { title: "Kit", width: 400, height: 300 } }, LOCAL);
     setItemParts(doc, id, ["palette", "typefaces[0]"], LOCAL);
@@ -178,6 +181,7 @@ describe("CanvasHost", () => {
     fireEvent.pointerDown(screen.getByTestId(`canvas-node-${palette.id}`), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
     fireEvent.click(screen.getByTestId("canvas-tool-detach"));
+    await waitFor(() => expect(ops.listItemNodes(doc).find((n) => n.part === "palette")!.detachedFrom).toBe(id));
     // The detached copy has a new id (canvas audit B04 review) and is the selection.
     const after = ops.listItemNodes(doc).find((n) => n.part === "palette")!;
     expect(after.id).not.toBe(palette.id);

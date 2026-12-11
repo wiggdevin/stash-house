@@ -176,8 +176,13 @@ export function SiteTemplateSheet({ item, node, screenWidth, onViewChange }: She
           if (max <= 0) return;
           const frac = Math.round((el.scrollTop / max) * 100) / 100;
           if (frac !== last.current) {
+            const prev = last.current;
             last.current = frac;
-            set("viewScroll", frac);
+            // Refused (a drag is held): show the saved position again, not one that was never saved (C2 review WARN 8).
+            if (set("viewScroll", frac) === false) {
+              last.current = prev;
+              restore();
+            }
           }
         }}
       >
@@ -196,10 +201,8 @@ export function SiteTemplateSheet({ item, node, screenWidth, onViewChange }: She
               data-testid={`site-sheet-page-${i}`}
               aria-label={`Show page ${pg.name}`}
               aria-selected={i === pageIdx}
-              onClick={() => {
-                set("viewPage", i);
-                set("viewScroll", 0);
-              }}
+              // One write, so the page and its scroll reset are one undo step (C2 review WARN 7).
+              onClick={() => onViewChange({ viewPage: i, viewScroll: 0 })}
               className={cn(
                 "inline-flex h-7 items-center rounded-md border px-2.5 text-[12px] font-medium",
                 i === pageIdx ? "border-gray-400 bg-gray-700 text-white" : "border-gray-700 bg-gray-800 text-gray-300",
