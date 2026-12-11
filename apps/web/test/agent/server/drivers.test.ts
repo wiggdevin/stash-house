@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentToolName } from "@stash/schema";
 import { agyConfig, agyHookScript, handleAgy, shellWord } from "@/agent-server/drivers/agy";
 import { handleClaude } from "@/agent-server/drivers/claude";
-import { checkCodexInventory, codexConfigToml, codexToolNames, handleCodex, lockedCatalog } from "@/agent-server/drivers/codex";
+import { checkCodexInventory, codexConfigToml, codexToolNames, codexTools, handleCodex, lockedCatalog } from "@/agent-server/drivers/codex";
 import type { Sink } from "@/agent-server/drivers/types";
 
 type Call = [keyof Sink, ...unknown[]];
@@ -133,8 +133,8 @@ describe("antigravity driver", () => {
     h({ event: "step_update", step_update: { step_index: 3, step_type: "agent_response", state: "DONE", text_delta: "reds." } }, sink);
     h({ event: "result", result: { conversation_id: THREAD, status: "SUCCESS", response: "Warm reds." } }, sink);
     expect(calls).toEqual([
-      ["init", ["get_canvas", "view_items"], THREAD],
-      ["toolCall", "step_2", "get_canvas", { canvasId: "main" }],
+      ["init", ["get_canvas", "view_items"], THREAD, ["mcp_stash_get_canvas", "mcp_stash_view_items"]],
+      ["toolCall", "step_2", "get_canvas", { canvasId: "main" }, "mcp_stash_get_canvas"],
       ["toolResult", "step_2", true, "{}"],
       ["delta", "Warm "],
       ["delta", "reds."],
@@ -147,7 +147,7 @@ describe("antigravity driver", () => {
   it("passes another MCP server's tools to the runner's allowlist check", () => {
     const { calls, sink } = recorder();
     handleAgy(MODEL, CONFIGURED)({ event: "init", conversation_id: THREAD, init: { model: MODEL, tools: ["mcp_stash_get_canvas", "mcp_github_list"] } }, sink);
-    expect(calls).toEqual([["init", ["get_canvas", "mcp_github_list"], THREAD]]);
+    expect(calls).toEqual([["init", ["get_canvas", "mcp_github_list"], THREAD, ["mcp_stash_get_canvas", "mcp_github_list"]]]);
   });
 
   it("reports the configured stash tools when init lists built-ins only (agy connects MCP after init)", () => {
@@ -177,7 +177,7 @@ describe("antigravity driver", () => {
     h({ event: "result", result: { status: "CANCELLED" } }, sink);
     h({ event: "result", result: { status: "not a code; with detail" } }, sink);
     expect(calls).toEqual([
-      ["toolCall", "step_4", "view_items", {}],
+      ["toolCall", "step_4", "view_items", {}, "mcp_stash_view_items"],
       ["toolResult", "step_4", false, "remote"],
       ["error", "CANCELLED"],
       ["error", "result"],
@@ -228,5 +228,127 @@ describe("audit 2026-12-09: driver fail-closed gaps", () => {
     const names = codexToolNames([{ type: "something_new", tools: [{ type: "function", name: "shell" }] }]);
     expect(names).toEqual(["shell"]);
     expect(() => checkCodexInventory([...names, "mcp__stash/search_library"], new Set(TOOLS))).toThrow(/outside stash/);
+  });
+});
+
+describe("ENG-865: each driver stop passes what was called, for the log only", () => {
+  const MSG_CALLED = "The agent was stopped: it called a tool outside Stash House.";
+  const MSG_REACHED = "The agent was stopped: it reached for a tool outside Stash House.";
+  const MSG_REPORTED = "The agent was stopped: it reported a tool outside Stash House.";
+
+  it("claude: an unknown tool_use passes its raw name; a stash call passes none", () => {
+    const { calls, sink } = recorder();
+    handleClaude({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } }, sink);
+    handleClaude({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", input: {} }] } }, sink);
+    handleClaude({ type: "assistant", message: { content: [{ type: "tool_use", id: "t3", name: "mcp__stash__get_canvas", input: {} }] } }, sink);
+    expect(calls).toEqual([
+      ["toolCall", "t1", null, { command: "ls" }, "Bash"],
+      ["toolCall", "t2", null, {}, "tool_use"],
+      ["toolCall", "t3", "get_canvas", {}, "mcp__stash__get_canvas"],
+    ]);
+  });
+
+  it("claude: a server tool block passes its type and name; init with another server passes that server", () => {
+    const { calls, sink } = recorder();
+    handleClaude({ type: "assistant", message: { content: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "q" } }] } }, sink);
+    handleClaude({ type: "assistant", message: { content: [{ type: "web_fetch_tool_use", id: "s2" }] } }, sink);
+    handleClaude({ type: "system", subtype: "init", tools: [], mcp_servers: [{ name: "stash", status: "connected" }, { name: "github", status: "connected" }] }, sink);
+    handleClaude({ type: "system", subtype: "init", tools: [], mcp_servers: [{ name: "stash", status: "failed" }] }, sink);
+    handleClaude({ type: "system", subtype: "init", mcp_servers: [{ name: "stash", status: "connected" }] }, sink);
+    expect(calls).toEqual([
+      ["violation", MSG_REACHED, "server_tool_use:web_search"],
+      ["violation", MSG_REACHED, "web_fetch_tool_use"],
+      ["violation", MSG_REPORTED, "github:connected"],
+      ["violation", MSG_REPORTED, "stash:failed"],
+      ["violation", MSG_REPORTED, "init:no_tools"],
+    ]);
+  });
+
+  it("codex: an item type, another server, an unknown stash tool and an inventory refusal each carry the name", () => {
+    const { calls, sink } = recorder();
+    const h = handleCodex(TOOLS);
+    h({ type: "item.started", item: { id: "a", type: "command_execution", command: "ls" } }, sink);
+    h({ type: "item.started", item: { id: "b", type: "mcp_tool_call", server: "github", tool: "list_repos" } }, sink);
+    h({ type: "item.started", item: { id: "c", type: "mcp_tool_call", server: "stash", tool: "drop_tables", arguments: { x: 1 } } }, sink);
+    expect(calls).toEqual([
+      ["violation", MSG_REACHED, "command_execution"],
+      ["violation", MSG_CALLED, "github:list_repos"],
+      ["toolCall", "c", null, { x: 1 }, "drop_tables"],
+    ]);
+    let err: unknown;
+    try {
+      checkCodexInventory(["shell", "mcp__stash/search_library"], new Set(TOOLS));
+    } catch (e) {
+      err = e;
+    }
+    expect((err as { detail?: string }).detail).toBe("shell");
+  });
+
+  it("agy: a built-in step, a step without an index and an unknown stash tool carry the name", () => {
+    const { calls, sink } = recorder();
+    const h = handleAgy("gemini-4-neon-high", TOOLS);
+    h({ event: "step_update", step_update: { step_index: 1, step_type: "tool", state: "ACTIVE", tool_name: "run_command" } }, sink);
+    h({ event: "step_update", step_update: { step_type: "tool", state: "ACTIVE" } }, sink);
+    h({ event: "step_update", step_update: { step_index: 2, step_type: "tool", state: "ACTIVE", tool_name: "mcp_stash_drop_tables", tool_info: { parameters: { x: 1 } } } }, sink);
+    expect(calls).toEqual([
+      ["violation", MSG_REACHED, "run_command"],
+      ["violation", "The agent was stopped: it reported a tool step it could not account for.", "tool"],
+      ["toolCall", "step_2", null, { x: 1 }, "mcp_stash_drop_tables"],
+    ]);
+  });
+});
+
+describe("ENG-865: a stop with no name logs the item or a fixed word, never an empty name", () => {
+  it("codex: an mcp call with neither server nor tool passes its item type; claude: a nameless server passes a fixed word", () => {
+    const { calls, sink } = recorder();
+    handleCodex(TOOLS)({ type: "item.started", item: { id: "z", type: "mcp_tool_call" } }, sink);
+    handleClaude({ type: "system", subtype: "init", tools: [], mcp_servers: [{ name: "stash", status: "connected" }, {}] }, sink);
+    expect(calls).toEqual([
+      ["violation", "The agent was stopped: it called a tool outside Stash House.", "mcp_tool_call"],
+      ["violation", "The agent was stopped: it reported a tool outside Stash House.", "server:no_status"],
+    ]);
+  });
+});
+
+describe("ENG-865 review: the log gets what the CLI sent, and `malformed` for a non-string", () => {
+  it("WARN 1: a non-string inventory entry reaches the log as malformed (claude init, codex inventory)", () => {
+    const { calls, sink } = recorder();
+    const sent = ["mcp__stash__get_canvas", 42, { name: "x" }];
+    handleClaude({ type: "system", subtype: "init", tools: sent, mcp_servers: [{ name: "stash", status: "connected" }] }, sink);
+    // The allowlist input keeps its coercion; the original entries ride along for the log only.
+    expect(calls).toEqual([["init", ["get_canvas", "42", "[object Object]"], null, sent]]);
+    const inv = codexTools([{ type: "additional_tools", tools: [{ type: "function", name: { evil: 1 } }, { type: "namespace", name: "mcp__stash", tools: [{ name: "search_library" }] }] }]);
+    expect(inv).toEqual({ names: ["[object Object]", "mcp__stash/search_library"], shown: ["malformed", "mcp__stash/search_library"] });
+    let err: unknown;
+    try {
+      checkCodexInventory(inv.names, new Set(TOOLS), inv.shown);
+    } catch (e) {
+      err = e;
+    }
+    expect((err as { detail?: string }).detail).toBe("malformed");
+  });
+
+  it("WARN 2: a known stash tool passes its raw name beside the mapped one (claude and agy)", () => {
+    const { calls, sink } = recorder();
+    handleClaude({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: "mcp__stash__generate_image", input: {} }] } }, sink);
+    handleAgy("gemini-4-neon-high", TOOLS)({ event: "step_update", step_update: { step_index: 3, step_type: "tool", state: "ACTIVE", tool_name: "mcp_stash_generate_image" } }, sink);
+    expect(calls).toEqual([
+      ["toolCall", "t", "generate_image", {}, "mcp__stash__generate_image"],
+      ["toolCall", "step_3", "generate_image", {}, "mcp_stash_generate_image"],
+    ]);
+  });
+
+  it("a non-string name in a stream refusal is malformed, not a coerced string", () => {
+    const { calls, sink } = recorder();
+    handleClaude({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: { a: 1 }, input: {} }] } }, sink);
+    handleClaude({ type: "assistant", message: { content: [{ type: "server_tool_use", id: "s", name: 7 }] } }, sink);
+    handleCodex(TOOLS)({ type: "item.started", item: { id: "c", type: "mcp_tool_call", server: { a: 1 }, tool: "x" } }, sink);
+    handleAgy("gemini-4-neon-high", TOOLS)({ event: "step_update", step_update: { step_index: 1, step_type: "tool", state: "ACTIVE", tool_name: { a: 1 } } }, sink);
+    expect(calls).toEqual([
+      ["toolCall", "t", null, {}, "malformed"],
+      ["violation", "The agent was stopped: it reached for a tool outside Stash House.", "server_tool_use:malformed"],
+      ["violation", "The agent was stopped: it called a tool outside Stash House.", "malformed:x"],
+      ["violation", "The agent was stopped: it reached for a tool outside Stash House.", "malformed"],
+    ]);
   });
 });

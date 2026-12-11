@@ -4,9 +4,9 @@
  * model): the exact argv and stdin contract, the child's allowlisted settings, event mapping, the init tool check
  * (tool_violation), busy scopes, stop on abort, timeout, the line cap, stored messages and --resume.
  */
-import { readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatEventSchema, ConversationResponseSchema, type ChatEvent } from "@stash/schema";
 import { BASE, FAKE, ndjson, post, tempStore, withApproval } from "./helpers";
 
@@ -219,5 +219,209 @@ describe("chat runner", () => {
     const got = ConversationResponseSchema.parse(await (await conv.GET(new Request(`${BASE}/api/agent/conversations/x`), { params: Promise.resolve({ id: start.conversationId }) })).json());
     expect(got.conversation.title).toBe("Make storyboard: Night ride, 2 shots");
     expect(got.messages[0]!.text).toBe(message);
+  });
+});
+
+describe("ENG-865: a stop for an outside tool names it in the server log only", () => {
+  const SENTENCE_CALLED = "The agent was stopped: it called a tool outside Stash House.";
+  const SENTENCE_REPORTED = "The agent was stopped: it reported a tool outside Stash House.";
+  const SENTENCE_REACHED = "The agent was stopped: it reached for a tool outside Stash House.";
+
+  async function stopped(bin: string) {
+    const warn = vi.spyOn(console, "warn"); // calls through: the line still prints
+    try {
+      const events = await all(await send(bin));
+      const lines = warn.mock.calls.map((a) => a.map(String).join(" ")).filter((l) => l.startsWith("[agent]"));
+      const start = events[0] as Extract<ChatEvent, { type: "start" }>;
+      const got = await conv.GET(new Request(`${BASE}/api/agent/conversations/x`), { params: Promise.resolve({ id: start.conversationId }) });
+      expect(got.status).toBe(200);
+      const stored = await got.text();
+      expect(stored).toContain("find red things"); // the stored turn is really there to check
+      return { events, lines, stored };
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it("a tool_use named Bash: the log line names Bash, the browser gets the unchanged sentence, the input is nowhere", async () => {
+    const { events, lines, stored } = await stopped("toolcall-bash");
+    const line = lines.find((l) => l.includes("tool call rejected"));
+    expect(line).toBe("[agent] tool call rejected name=Bash");
+    expect(events.map((e) => e.type)).toEqual(["start", "tools", "error"]);
+    expect(events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: SENTENCE_CALLED });
+    console.log(`browser event: ${JSON.stringify(events.at(-1))}`); // shown in the done-check output
+    expect(JSON.stringify(events)).not.toContain("Bash");
+    expect(stored).not.toContain("Bash");
+    for (const s of [JSON.stringify(events), stored, lines.join("\n")]) {
+      expect(s).not.toContain("INPUT_MARKER_865");
+      expect(s).not.toContain("LEAKED");
+    }
+    expect(agentGlobals().busy.size).toBe(0);
+  });
+
+  it("init lists Bash: the log line names it", async () => {
+    const { events, lines, stored } = await stopped("violation");
+    expect(lines).toContain(`[agent] tool inventory rejected ${8 + 1} name=Bash`);
+    expect(events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: SENTENCE_REPORTED });
+    expect(JSON.stringify(events) + stored).not.toContain("Bash");
+  });
+
+  it("init reports a second MCP server: the log line names that server", async () => {
+    const { events, lines, stored } = await stopped("badserver");
+    expect(lines).toContain("[agent] tool violation name=other-server:connected");
+    expect(events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: SENTENCE_REPORTED });
+    expect(JSON.stringify(events) + stored).not.toContain("other-server");
+  });
+
+  it("a server-side tool block: the log line names the block type and tool", async () => {
+    const { events, lines, stored } = await stopped("servertool");
+    expect(lines).toContain("[agent] tool violation name=server_tool_use:web_search");
+    expect(events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: SENTENCE_REACHED });
+    expect(JSON.stringify(events) + stored).not.toContain("web_search");
+    expect(JSON.stringify(events) + stored + lines.join("\n")).not.toContain("INPUT_MARKER_865");
+  });
+});
+
+describe("ENG-865: logName keeps a name readable and short", () => {
+  it("keeps A-Z a-z 0-9 _ - . : , turns the rest into ?, cuts to 80, and says none for nothing", async () => {
+    const { logName } = await import("@/agent-server/runner");
+    expect(logName("mcp__other__tool_with_a_long_name")).toBe("mcp__other__tool_with_a_long_name");
+    expect(logName("Bash(ls -la)")).toBe("Bash?ls?-la?");
+    expect(logName("server_tool_use:web.search-v2")).toBe("server_tool_use:web.search-v2");
+    expect(logName("x".repeat(200))).toHaveLength(80);
+    expect(logName("a\nb\u001b[31m")).toBe("a?b??31m");
+    expect(logName("")).toBe("none");
+    expect(logName(undefined)).toBe("none");
+    expect(logName({ name: "Bash" })).toBe("none");
+  });
+});
+
+describe("ENG-865: a Codex inventory with a tool outside stash names it in the log", () => {
+  it("the run ends spawn_failed with the unchanged sentence, and the log line names the tool", async () => {
+    const home = mkdtempSync(join(dir, "home-"));
+    mkdirSync(join(home, ".codex"));
+    writeFileSync(join(home, ".codex", "auth.json"), "{}"); // the availability check only tests that it exists
+    const prev = { HOME: process.env.HOME, BIN: process.env.STASH_CODEX_BIN };
+    process.env.HOME = home;
+    process.env.STASH_CODEX_BIN = FAKE("codex-shell");
+    const warn = vi.spyOn(console, "warn");
+    try {
+      const events = await all(await send("ok", { model: "gpt-6.2-sol" }));
+      const lines = warn.mock.calls.map((a) => a.map(String).join(" ")).filter((l) => l.startsWith("[agent]"));
+      expect(lines).toContain("[agent] prepare failed name=shell");
+      expect(events.at(-1)).toEqual({ type: "error", code: "spawn_failed", message: "Could not start the Codex CLI. Is it installed and signed in?" });
+      expect(JSON.stringify(events)).not.toContain("shell");
+    } finally {
+      warn.mockRestore();
+      process.env.HOME = prev.HOME;
+      if (prev.BIN === undefined) delete process.env.STASH_CODEX_BIN;
+      else process.env.STASH_CODEX_BIN = prev.BIN;
+    }
+  });
+});
+
+describe("ENG-865 review: runner-level log names (WARN 1, WARN 2, Codex and agy streams)", () => {
+  const CALLED = "The agent was stopped: it called a tool outside Stash House.";
+  const REACHED = "The agent was stopped: it reached for a tool outside Stash House.";
+
+  /** One turn; returns its events, the [agent] log lines and the stored conversation (read for real). */
+  async function turn(bin: string, body: Record<string, unknown> = {}, env: Record<string, string> = {}) {
+    const prev = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    const warn = vi.spyOn(console, "warn");
+    try {
+      const events = await all(await send(bin, body));
+      const lines = warn.mock.calls.map((a) => a.map(String).join(" ")).filter((l) => l.startsWith("[agent]"));
+      const start = events[0] as Extract<ChatEvent, { type: "start" }>;
+      const got = await conv.GET(new Request(`${BASE}/api/agent/conversations/x`), { params: Promise.resolve({ id: start.conversationId }) });
+      expect(got.status).toBe(200);
+      const stored = await got.text();
+      expect(stored).toContain(String(body.message ?? "find red things"));
+      return { events, lines, stored, sent: JSON.stringify(events) + stored };
+    } finally {
+      warn.mockRestore();
+      for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+  const noLeak = (r: { sent: string; lines: string[] }) => {
+    expect(r.sent + r.lines.join("\n")).not.toContain("INPUT_MARKER_865");
+    expect(r.sent).not.toContain("LEAKED");
+  };
+
+  it("WARN 1: a non-string init entry is logged as malformed", async () => {
+    const r = await turn("init-malformed");
+    expect(r.lines).toContain(`[agent] tool inventory rejected ${8 + 1} name=malformed`);
+    expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: "The agent was stopped: it reported a tool outside Stash House." });
+    expect(r.sent).not.toContain("malformed");
+    noLeak(r);
+  });
+
+  it("WARN 2: a known stash tool outside the scope is logged as the CLI sent it", async () => {
+    const r = await turn("toolcall-scope");
+    expect(r.lines).toContain("[agent] tool call rejected name=mcp__stash__place_item");
+    expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: CALLED });
+    expect(r.sent).not.toContain("place_item");
+    noLeak(r);
+  });
+
+  function codexEnv() {
+    const home = mkdtempSync(join(dir, "home-"));
+    mkdirSync(join(home, ".codex"));
+    writeFileSync(join(home, ".codex", "auth.json"), "{}"); // the availability check only tests that it exists
+    return { HOME: home, STASH_CODEX_BIN: FAKE("codex-stream") };
+  }
+
+  it("codex stream: another server, with a newline and control characters in the name", async () => {
+    const r = await turn("ok", { model: "gpt-6.2-sol", message: "case-other-server" }, codexEnv());
+    expect(r.lines).toContain("[agent] tool violation name=github:list?repos??31m");
+    expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: CALLED });
+    expect(r.sent).not.toContain("github");
+    noLeak(r);
+  });
+
+  it("codex stream: a non-string tool on the stash server", async () => {
+    const r = await turn("ok", { model: "gpt-6.2-sol", message: "case-malformed" }, codexEnv());
+    expect(r.lines).toContain("[agent] tool call rejected name=malformed");
+    expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: CALLED });
+    noLeak(r);
+  });
+
+  it("codex stream: a shell command item", async () => {
+    const r = await turn("ok", { model: "gpt-6.2-sol", message: "case-item" }, codexEnv());
+    expect(r.lines).toContain("[agent] tool violation name=command_execution");
+    expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: REACHED });
+    expect(r.sent).not.toContain("command_execution");
+    noLeak(r);
+  });
+
+  function agyEnv() {
+    const home = mkdtempSync(join(dir, "home-"));
+    mkdirSync(join(home, "Library", "Keychains"), { recursive: true }); // the availability check only tests that it exists
+    return { HOME: home, STASH_AGY_BIN: FAKE("agy-stream") };
+  }
+  const agyIt = process.platform === "darwin" ? it : it.skip; // the Antigravity runner is macOS only
+
+  agyIt("agy stream: a built-in with a newline and a control character in the name", async () => {
+    const r = await turn("ok", { model: "gemini-4-neon-high", message: "case-control" }, agyEnv());
+    expect(r.lines).toContain("[agent] tool violation name=run_command??x");
+    expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: REACHED });
+    expect(r.sent).not.toContain("run_command");
+    noLeak(r);
+  });
+
+  agyIt("agy stream: a non-string tool name", async () => {
+    const r = await turn("ok", { model: "gemini-4-neon-high", message: "case-malformed" }, agyEnv());
+    expect(r.lines).toContain("[agent] tool violation name=malformed");
+    expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: REACHED });
+    noLeak(r);
+  });
+
+  agyIt("agy stream: a stash-prefixed tool that is not a stash tool", async () => {
+    const r = await turn("ok", { model: "gemini-4-neon-high", message: "case-unknown" }, agyEnv());
+    expect(r.lines).toContain("[agent] tool call rejected name=mcp_stash_drop_tables");
+    expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: CALLED });
+    expect(r.sent).not.toContain("drop_tables");
+    noLeak(r);
   });
 });

@@ -7,7 +7,7 @@
  */
 import { AGENT_MCP_NAME, AGENT_TOOL_NAMES, agentToolFullName, type AgentToolName } from "@stash/schema";
 import { agentServerConfig } from "../config";
-import { childEnv, contentText, SESSION_RE, str, type Driver, type Sink } from "./types";
+import { childEnv, contentText, logRaw, SESSION_RE, str, type Driver, type Sink } from "./types";
 
 const PREFIX = `mcp__${AGENT_MCP_NAME}__`;
 const KNOWN = new Map<string, AgentToolName>(AGENT_TOOL_NAMES.map((n) => [agentToolFullName(n), n]));
@@ -47,8 +47,12 @@ export function handleClaude(e: any, sink: Sink): void {
     const serversOk = servers?.length === 1 && servers[0]?.name === AGENT_MCP_NAME && servers[0]?.status === "connected";
     // A non-stash name maps to itself and fails the runner's allowlist check.
     const names = (tools ?? []).map((t) => KNOWN.get(t) ?? t);
-    if (!tools || !serversOk) return sink.violation("The agent was stopped: it reported a tool outside Stash House.");
-    return sink.init(names, SESSION_RE.test(str(e.session_id)) ? e.session_id : null);
+    if (!tools || !serversOk) {
+      const odd = servers?.find((s: any) => s?.name !== AGENT_MCP_NAME || s?.status !== "connected");
+      const detail = !tools ? "init:no_tools" : odd ? `${logRaw(odd?.name, "server")}:${logRaw(odd?.status, "no_status")}` : `servers:${servers?.length ?? "none"}`;
+      return sink.violation("The agent was stopped: it reported a tool outside Stash House.", detail);
+    }
+    return sink.init(names, SESSION_RE.test(str(e.session_id)) ? e.session_id : null, e.tools);
   }
   if (e.type === "stream_event") {
     const ev = e.event;
@@ -59,8 +63,13 @@ export function handleClaude(e: any, sink: Sink): void {
     for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
       if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) sink.text(b.text);
       // Any other tool block (server_tool_use, web_search_tool_use, ...) is a tool outside Stash House.
-      else if (typeof b?.type === "string" && b.type !== "tool_use" && b.type.endsWith("tool_use")) return sink.violation("The agent was stopped: it reached for a tool outside Stash House.");
-      else if (b?.type === "tool_use") sink.toolCall(typeof b.id === "string" ? b.id.slice(0, 100) : "", KNOWN.get(String(b.name)) ?? null, b.input ?? {});
+      else if (typeof b?.type === "string" && b.type !== "tool_use" && b.type.endsWith("tool_use"))
+        return sink.violation("The agent was stopped: it reached for a tool outside Stash House.", b.name === undefined || b.name === null || b.name === "" ? b.type : `${b.type}:${logRaw(b.name, "")}`);
+      else if (b?.type === "tool_use") {
+        const id = typeof b.id === "string" ? b.id.slice(0, 100) : "";
+        const known = KNOWN.get(String(b.name)) ?? null;
+        sink.toolCall(id, known, b.input ?? {}, logRaw(b.name, "tool_use"));
+      }
     }
     return;
   }

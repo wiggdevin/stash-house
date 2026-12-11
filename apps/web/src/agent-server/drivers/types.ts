@@ -9,15 +9,18 @@ import type { AgentModel, AgentToolName } from "@stash/schema";
 /** Normalised events. Tool names are bare stash names (`search_library`), or null for anything else (a violation). */
 export interface Sink {
   /** The tools the model has, proven by the CLI itself (init event) or by a preflight (Codex inventory). */
-  init(tools: string[], sessionId: string | null): void;
+  /** `raw`: the CLI's own entries, index-aligned with `tools`, for the server log only (never events or storage). */
+  init(tools: string[], sessionId: string | null, raw?: readonly unknown[]): void;
   session(id: string): void;
   delta(text: string): void;
   text(text: string): void;
-  toolCall(callId: string, name: AgentToolName | null, input: unknown): void;
+  /** `raw`: the name as the CLI sent it, for the server log only (never events or storage). */
+  toolCall(callId: string, name: AgentToolName | null, input: unknown, raw?: string): void;
   toolResult(callId: string, ok: boolean, text: string): void;
   done(answer: string): void;
   error(logCode: string): void;
-  violation(message: string): void;
+  /** `detail`: what was called (tool, block or item type, or server), for the server log only (never events or storage). */
+  violation(message: string, detail?: string): void;
 }
 
 export interface Launch {
@@ -67,6 +70,8 @@ export interface Driver {
 
 export const SESSION_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const str = (v: unknown) => (typeof v === "string" ? v : "");
+/** A name for the server log only: the string as sent, `fallback` when absent or empty, `malformed` when not a string. */
+export const logRaw = (v: unknown, fallback: string): string => (typeof v === "string" ? v || fallback : v === undefined || v === null ? fallback : "malformed");
 
 /** The process settings a CLI child gets: only these keys (plus LC_*). */
 export const CHILD_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL", "TERM", "CLAUDE_CONFIG_DIR"];

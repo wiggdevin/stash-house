@@ -283,3 +283,19 @@ describe("a failed build_site leaves nothing behind (decision 5, audit F3)", () 
     expect(siteModeOf([{ sections: [{ html: '<p data-sc="x" class="sc">a</p>' }] }])).toBe("static");
   });
 });
+
+describe("build_site states the skip reason limit where the model reads it (ENG-865)", () => {
+  it("the skip field in the listed input schema says at most 80 characters", async () => {
+    const server = buildServer(ctxWith("mock", { STASH_AGENT_TOOLS: "build_site" }));
+    const client = new Client({ name: "test", version: "0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const { tools } = await client.listTools();
+    await client.close();
+    const input = tools.find((t) => t.name === "build_site")!.inputSchema as any;
+    const skip = input.properties.direction.properties.refs.items.properties.skip;
+    expect(skip.description).toBe("a reason of at most 80 characters");
+    // The field limits are unchanged (the 80-character check is the schema's superRefine).
+    expect(skip.maxLength).toBe(200);
+  });
+});

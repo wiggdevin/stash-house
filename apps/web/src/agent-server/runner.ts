@@ -131,6 +131,13 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM") {
 const log = (what: string, code?: unknown) =>
   console.warn(`[agent] ${what}`, typeof code === "number" || (typeof code === "string" && /^[A-Za-z0-9_]{1,24}$/.test(code)) ? code : "");
 
+/**
+ * What a stopped turn reached for (tool, block or item type, or server), for the server log only: never in events, the
+ * browser or stored data, and never the tool input. Kept to A-Z a-z 0-9 _ - . : (others become `?`), at most 80.
+ */
+export const logName = (v: unknown): string => (typeof v === "string" && v ? v.slice(0, 80).replace(/[^A-Za-z0-9_\-.:]/g, "?") : "none");
+const logStop = (what: string, name: unknown, code?: number) => console.warn(`[agent] ${what}`, ...(code === undefined ? [] : [code]), `name=${logName(name)}`);
+
 // ---------------------------------------------------------------- what the agent gets
 
 /** Events kept with the assistant message (agent_messages.events) for replaying the thread; the rest are live only. */
@@ -746,11 +753,14 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   // ---- what the driver reports, the same checks for every provider
   const notFirst = () => stop("tool_violation", "The agent did not report its tools first.");
   const sink: Sink = {
-    init(tools, session) {
+    init(tools, session, raw) {
       if (finished) return;
       const ok = tools.length > 0 && tools.every((t) => allowed.has(t as AgentToolName));
       if (!ok) {
-        log("tool inventory rejected", tools.length);
+        // The log names the entry as the CLI sent it (`raw`, when the driver has it); a non-string one is `malformed`.
+        const i = tools.findIndex((t) => !allowed.has(t as AgentToolName));
+        const sent = i < 0 ? undefined : raw ? (typeof raw[i] === "string" ? raw[i] : "malformed") : tools[i];
+        logStop("tool inventory rejected", sent, tools.length);
         return stop("tool_violation", "The agent was stopped: it reported a tool outside Stash House.");
       }
       initDone = true;
@@ -771,10 +781,13 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       lastText = text;
       emit({ type: "text", text });
     },
-    toolCall(callId, name, input) {
+    toolCall(callId, name, input, raw) {
       if (finished) return;
       if (!initDone) return notFirst();
-      if (!name || !allowed.has(name)) return stop("tool_violation", "The agent was stopped: it called a tool outside Stash House.");
+      if (!name || !allowed.has(name)) {
+        logStop("tool call rejected", raw ?? name);
+        return stop("tool_violation", "The agent was stopped: it called a tool outside Stash House.");
+      }
       if (++toolCalls > AGENT_MAX_TOOL_CALLS) return stop("too_large", `The agent was stopped after ${AGENT_MAX_TOOL_CALLS} tool calls.`);
       callNames.set(callId, name);
       panel?.toolCall();
@@ -821,8 +834,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       log("result error", code);
       finish({ type: "error", code: "agent_error", message: "The agent reported an error." });
     },
-    violation(message) {
-      log("tool violation");
+    violation(message, detail) {
+      logStop("tool violation", detail);
       stop("tool_violation", message);
     },
   };
@@ -897,9 +910,12 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         own,
         stopped: () => finished,
       });
-    } catch {
+    } catch (err) {
       if (finished) return;
-      log("prepare failed");
+      // A Codex inventory with a tool outside stash fails here (checkCodexInventory); its detail names that tool.
+      const detail = (err as { detail?: unknown } | null)?.detail;
+      if (typeof detail === "string") logStop("prepare failed", detail);
+      else log("prepare failed");
       return stop("spawn_failed", `Could not start the ${driver.label}. Is it installed and signed in?`);
     }
     if (!checkAuthority()) return;

@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGENT_MCP_NAME, AGENT_TOOL_NAMES, type AgentToolName } from "@stash/schema";
 import { agentServerConfig } from "../config";
-import { childEnv, contentText, guarded, SESSION_RE, str, type Driver, type McpLaunch, type Sink } from "./types";
+import { childEnv, contentText, guarded, logRaw, SESSION_RE, str, type Driver, type McpLaunch, type Sink } from "./types";
 
 /** Features turned off in the isolated config: everything that runs code, reads the web or adds tools. */
 export const CODEX_FEATURES_OFF = [
@@ -115,34 +115,58 @@ export function codexConfigToml(o: { model: string; catalogPath: string; mcp: Mc
 
 /** Tool names from `codex debug prompt-input` JSON: top-level names, and `namespace/name` inside namespaces. */
 export function codexToolNames(input: unknown): string[] {
+  return codexTools(input).names;
+}
+
+/**
+ * `names` as above (the allowlist input, unchanged); `shown`, index-aligned, for the server log only: `malformed` where
+ * a part of the name was not a string.
+ */
+export function codexTools(input: unknown): { names: string[]; shown: string[] } {
   if (!Array.isArray(input)) throw new Error("prompt-input is not a list");
   const names: string[] = [];
+  const shown: string[] = [];
+  const ok = (v: unknown) => typeof v === "string";
   for (const item of input) {
     // Every section that carries tools counts, whatever its type: an unknown section fails the allowlist, not skips it.
     if (!item || typeof item !== "object" || !Array.isArray(item.tools)) continue;
     for (const t of item.tools) {
-      if (t?.type === "namespace") for (const n of t.tools ?? []) names.push(`${t.name}/${n?.name ?? n?.type}`);
-      else names.push(String(t?.name ?? t?.type));
+      if (t?.type === "namespace")
+        for (const n of t.tools ?? []) {
+          const name = `${t.name}/${n?.name ?? n?.type}`;
+          names.push(name);
+          shown.push(ok(t.name) && ok(n?.name ?? n?.type) ? name : "malformed");
+        }
+      else {
+        const name = String(t?.name ?? t?.type);
+        names.push(name);
+        shown.push(ok(t?.name ?? t?.type) ? name : "malformed");
+      }
     }
   }
-  return names;
+  return { names, shown };
 }
 
 /**
  * Fail closed: every tool is a stash tool of this scope or an MCP resource reader, and stash tools are present.
  * Returns the bare stash tool names.
  */
-export function checkCodexInventory(names: string[], allowed: ReadonlySet<AgentToolName>): AgentToolName[] {
+export function checkCodexInventory(names: string[], allowed: ReadonlySet<AgentToolName>, shown?: readonly string[]): AgentToolName[] {
   const ns = `mcp__${AGENT_MCP_NAME}/`;
   const stash: AgentToolName[] = [];
   const bad: string[] = [];
-  for (const n of names) {
+  let firstBad = -1;
+  for (const [i, n] of names.entries()) {
     if (CODEX_HARNESS_TOOLS.some((h) => n === h || n === `functions/${h}`)) continue;
     const bare = n.startsWith(ns) ? n.slice(ns.length) : "";
     if (KNOWN.has(bare) && allowed.has(bare as AgentToolName)) stash.push(bare as AgentToolName);
-    else bad.push(n);
+    else {
+      if (firstBad < 0) firstBad = i;
+      bad.push(n);
+    }
   }
-  if (bad.length) throw new Error(`codex offers tools outside stash: ${bad.slice(0, 5).join(", ")}`);
+  // `detail` is the first offending name, for the server log only.
+  if (bad.length) throw Object.assign(new Error(`codex offers tools outside stash: ${bad.slice(0, 5).join(", ")}`), { detail: shown?.[firstBad] ?? bad[0] });
   if (!stash.length) throw new Error("codex did not load the stash tools");
   return stash;
 }
@@ -217,14 +241,15 @@ export function handleCodex(tools: AgentToolName[]) {
     if (e.type === "thread.started") return sink.init(tools, SESSION_RE.test(str(e.thread_id)) ? e.thread_id : null);
     if (e.type === "item.started" || e.type === "item.updated" || e.type === "item.completed") {
       const it = e.item ?? {};
-      if (!ITEM_OK.has(it.type)) return sink.violation("The agent was stopped: it reached for a tool outside Stash House.");
+      if (!ITEM_OK.has(it.type)) return sink.violation("The agent was stopped: it reached for a tool outside Stash House.", str(it.type) || "item");
       if (it.type === "mcp_tool_call") {
-        if (it.server !== AGENT_MCP_NAME) return sink.violation("The agent was stopped: it called a tool outside Stash House.");
+        if (it.server !== AGENT_MCP_NAME) return sink.violation("The agent was stopped: it called a tool outside Stash House.", [logRaw(it.server, ""), logRaw(it.tool, "")].filter(Boolean).join(":") || str(it.type));
         const id = str(it.id).slice(0, 100);
         // The allowlist check runs on the first event of a call, whichever event that is.
         if (!started.has(id)) {
           started.add(id);
-          sink.toolCall(id, KNOWN.has(str(it.tool)) ? (it.tool as AgentToolName) : null, it.arguments ?? {});
+          if (KNOWN.has(str(it.tool))) sink.toolCall(id, it.tool as AgentToolName, it.arguments ?? {});
+          else sink.toolCall(id, null, it.arguments ?? {}, logRaw(it.tool, str(it.type)));
           if (e.type === "item.started") return;
         }
         if (e.type === "item.completed") {
@@ -255,7 +280,8 @@ export const codexDriver: Driver = {
     const work = join(home, "work");
     const pi = await runOnce(bin, ["debug", "prompt-input", ...codexEnvFlags(mcp.env), "inventory"], runEnv, work, i.own);
     if (pi.code !== 0) throw new Error("codex debug prompt-input failed");
-    const tools = checkCodexInventory(codexToolNames(JSON.parse(pi.out)), i.allowed);
+    const inventory = codexTools(JSON.parse(pi.out));
+    const tools = checkCodexInventory(inventory.names, i.allowed, inventory.shown);
     const flags = ["--json", "--skip-git-repo-check", "--ignore-rules", ...codexEnvFlags(mcp.env), "-c", `developer_instructions=${q(i.system)}`];
     return {
       launch: {

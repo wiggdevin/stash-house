@@ -22,6 +22,7 @@ import { connect } from "node:net";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
+import { keepLog } from "./keep-log.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
@@ -178,6 +179,11 @@ const portOpen = (port) =>
   });
 
 let servers = [];
+/**
+ * Set by --run to the run folder. logs/<name>.log is rewritten at every fresh start, so each server's output is also
+ * appended to <run>/server-<name>.log, one header per start in entry order: the next tool_violation is named (ENG-865).
+ */
+let keepLogsIn = null;
 
 async function startServers() {
   for (const port of [WEB_PORT, SYNC_PORT]) if (await portOpen(port)) throw new Error(`port ${port} is already in use; stop that process first`);
@@ -188,14 +194,17 @@ async function startServers() {
     const fd = { stdio: ["ignore", "pipe", "pipe"] };
     // detached: the child leads its own process group, so stopServers ends it and its children by that PID only.
     const child = spawn(cmd, argv, { cwd, env, detached: true, ...fd });
+    servers.push({ name, child }); // registered before any write, so stopServers can always end it
     const lines = [];
+    const keep = keepLog(keepLogsIn && join(keepLogsIn, `server-${name}.log`));
+    keep(`--- ${name} started ${new Date().toISOString()}\n`);
     const take = (c) => {
       lines.push(c.toString());
       writeFileSync(out, lines.join(""));
+      keep(c);
     };
     child.stdout.on("data", take);
     child.stderr.on("data", take);
-    servers.push({ name, child });
     return child;
   };
   start("sync", join(ROOT, "apps/sync/node_modules/.bin/tsx"), ["src/index.ts"], join(ROOT, "apps/sync"));
@@ -638,6 +647,7 @@ async function run(opts) {
   const runDir = join(resolve(opts.out), runId);
   if (existsSync(join(runDir, "manifest.json"))) throw new Error(`run ${runId} already exists; results are never replaced`);
   mkdirSync(runDir, { recursive: true });
+  keepLogsIn = runDir;
   const only = opts.cases ? new Set(String(opts.cases).split(",")) : null;
   const want = (id) => !only || only.has(id);
   const attempts = Number(opts.attempts ?? 2);

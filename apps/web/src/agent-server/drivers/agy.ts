@@ -24,7 +24,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGENT_MCP_NAME, AGENT_TOOL_NAMES, type AgentToolName } from "@stash/schema";
 import { agentServerConfig } from "../config";
-import { guarded, SESSION_RE, str, type Driver, type DriverInput, type Sink } from "./types";
+import { guarded, logRaw, SESSION_RE, str, type Driver, type DriverInput, type Sink } from "./types";
 
 const PREFIX = `mcp_${AGENT_MCP_NAME}_`;
 const KNOWN = new Set<string>(AGENT_TOOL_NAMES);
@@ -109,14 +109,16 @@ export function handleAgy(model: string, configured: readonly AgentToolName[]) {
     if (e.event === "init") {
       const init = e.init ?? {};
       if (init.model !== model) return sink.violation("The agent was stopped: it did not start the chosen model.");
-      const all: string[] = Array.isArray(init.tools) ? init.tools.map(String) : [];
+      const sent: unknown[] = Array.isArray(init.tools) ? init.tools : [];
+      const all: string[] = sent.map(String);
       // Built-ins are denied by grants and the hook; any other MCP server is a violation.
       const mcp = all.filter((t) => t.startsWith("mcp_"));
+      const mcpSent = sent.filter((_, k) => all[k]!.startsWith("mcp_")); // for the log only
       const names = mcp.map((t) => (t.startsWith(PREFIX) && KNOWN.has(t.slice(PREFIX.length)) ? t.slice(PREFIX.length) : t));
       // agy connects MCP servers after init, so init usually lists built-ins only (seen 2026-12-07). Then the
       // inventory is the stash tools this driver wrote into mcp_config.json; every tool step is still checked.
       const id = str(e.conversation_id);
-      return sink.init(names.length ? names : [...configured], SESSION_RE.test(id) ? id : null);
+      return names.length ? sink.init(names, SESSION_RE.test(id) ? id : null, mcpSent) : sink.init([...configured], SESSION_RE.test(id) ? id : null);
     }
     if (e.event === "step_update") {
       const s = e.step_update ?? {};
@@ -125,13 +127,15 @@ export function handleAgy(model: string, configured: readonly AgentToolName[]) {
       const toolLike = s.step_type === "tool" || !!toolName || (s.tool_info && typeof s.tool_info === "object") || !!s.tool_call || !!s.toolCall;
       if (toolLike) {
         // Every call is keyed by its step index; a step without one cannot be tracked, so it stops the run.
-        if (!Number.isInteger(idx) || idx < 0) return sink.violation("The agent was stopped: it reported a tool step it could not account for.");
-        if (!toolName.startsWith(PREFIX)) return sink.violation("The agent was stopped: it reached for a tool outside Stash House.");
+        const sentName = [s.tool_name, s.tool_info?.name, s.tool_call?.name, s.toolCall?.name].find((v) => v !== undefined && v !== null && v !== "");
+        const detail = toolName || logRaw(sentName, str(s.step_type) || "step");
+        if (!Number.isInteger(idx) || idx < 0) return sink.violation("The agent was stopped: it reported a tool step it could not account for.", detail);
+        if (!toolName.startsWith(PREFIX)) return sink.violation("The agent was stopped: it reached for a tool outside Stash House.", detail);
         const bare = toolName.slice(PREFIX.length);
         const callId = `step_${idx}`;
         if (!started.has(idx)) {
           started.add(idx);
-          sink.toolCall(callId, KNOWN.has(bare) ? (bare as AgentToolName) : null, s.tool_info?.parameters ?? {});
+          sink.toolCall(callId, KNOWN.has(bare) ? (bare as AgentToolName) : null, s.tool_info?.parameters ?? {}, toolName);
         }
         if (s.state === "DONE" || s.state === "ERROR") {
           const err = s.tool_info?.error;

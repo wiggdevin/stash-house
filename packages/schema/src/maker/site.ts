@@ -402,7 +402,8 @@ export const SiteDirectionRefSchema = z
   .strictObject({
     itemId,
     takes: z.array(SiteDirectionTakeSchema).max(5).optional(),
-    skip: z.string().max(200).optional(),
+    // The model sees this in build_site's input schema; the 80 is the superRefine limit below (ENG-865).
+    skip: z.string().max(200).describe("a reason of at most 80 characters").optional(),
   })
   .superRefine((r, c) => {
     const takes = (r.takes?.length ?? 0) > 0;
