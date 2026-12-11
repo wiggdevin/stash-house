@@ -30,6 +30,7 @@ export type AdInputs = {
 };
 
 export type KitChoice = { frameId: string; makeId: string | null; spec: BrandKitSpec };
+export type ComparedKit = { makeId: string; rev: number; spec: BrandKitSpec };
 
 /** Brand-kit frames on this canvas that hold a kit, newest last. */
 export function kitsOnCanvas(doc: Y.Doc): KitChoice[] {
@@ -93,7 +94,7 @@ export async function planAd(
   frame: Pick<FrameNode, "id">,
   input: AdInputs,
   fonts: readonly FontOption[],
-  opts: { make?: MakeState | null; onMake?: (m: MakeState) => void; persist?: boolean } = {},
+  opts: { make?: MakeState | null; onMake?: (m: MakeState) => void; persist?: boolean; comparedKit?: ComparedKit } = {},
 ): Promise<AdPlan> {
   const headline = input.headline.trim();
   if (!headline) throw new Error("Write a headline first.");
@@ -101,6 +102,7 @@ export async function planAd(
   if (!f) throw new Error("The frame is gone.");
   const kit = input.colors.startsWith("kit:") ? (kitsOnCanvas(doc).find((k) => `kit:${k.frameId}` === input.colors) ?? null) : null;
   if (input.colors.startsWith("kit:") && !kit) throw new Error("That brand kit frame no longer holds a kit.");
+  if (opts.comparedKit && opts.comparedKit.makeId !== kit?.makeId) throw new Error("The kit changed. Compare layouts again.");
   const paletteItemId = input.colors.startsWith("item:") ? input.colors.slice(5) : null;
   const font = input.fontItemId === "auto" ? null : (fonts.find((x) => x.itemId === input.fontItemId) ?? null);
   const m: MakeState = f.makeId ? { makeId: f.makeId } : (opts.make ?? (await createMake(canvasId, f, headline)));
@@ -121,7 +123,7 @@ export async function planAd(
       ...(font ? { fontItemId: font.itemId } : {}),
     };
     const persist = opts.persist ?? true;
-    const r = await brandKitRoute(m.makeId, { action: "compose-ad", ...compose, ...(persist ? {} : { persist: false }) });
+    const r = await brandKitRoute(m.makeId, { action: "compose-ad", ...compose, ...(persist ? {} : { persist: false }) }, opts.comparedKit?.rev);
     spec = r.spec;
     out = r.notes;
     if (!persist) commit = { makeId: m.makeId, compose, spec: r.spec };
@@ -136,7 +138,7 @@ export async function planAd(
       background: src(input.backgroundItemId),
       components: input.componentItemIds.flatMap((id) => src(id) ?? []),
       palette: pal ? { itemId: pal.id, colors: pal.swatches?.map((w) => w.hex) ?? pal.colors } : null,
-      brand: kit ? { makeId: kit.makeId, spec: kit.spec } : null,
+      brand: opts.comparedKit ?? (kit ? { makeId: kit.makeId, spec: kit.spec } : null),
       font,
     });
     spec = built.spec;
@@ -163,12 +165,12 @@ export function useAd({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: string; 
   const frameId = frame.id;
 
   const compose = useCallback(
-    async (input: AdInputs, fonts: readonly FontOption[]) => {
+    async (input: AdInputs, fonts: readonly FontOption[], comparedKit?: ComparedKit) => {
       if (!input.headline.trim()) return void setError("Write a headline first.");
       setBusy(true);
       setError(null);
       try {
-        const p = await planAd(doc, canvasId, { id: frameId }, input, fonts, { make, onMake: setMake });
+        const p = await planAd(doc, canvasId, { id: frameId }, input, fonts, { make, onMake: setMake, comparedKit });
         if (p.newMake && p.makeId) setFrameMake(doc, frameId, p.makeId, LOCAL);
         const { kept } = applyPlan(doc, frameId, "ad.", p.background, p.plan);
         setComposedTemplate(p.templateId);

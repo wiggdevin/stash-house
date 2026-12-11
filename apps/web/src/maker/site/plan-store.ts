@@ -19,6 +19,7 @@ import { sitePlanFile, sitePlanRolesFile } from "./paths";
 
 const RolesSchema = z.object({ plan: z.string().regex(/^[0-9a-f]{64}$/), roles: z.record(z.string(), SiteScrollRoleSchema) });
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+export const sitePlanTag = (plan: SitePlan) => `"${digest(JSON.stringify(SitePlanSchema.parse(plan)))}"`;
 
 export const EMPTY_PLAN: SitePlan = { sections: [], palette: null, fontItemIds: [], mode: "static" };
 

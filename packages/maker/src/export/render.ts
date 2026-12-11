@@ -20,6 +20,7 @@ export interface PageLike {
     url: string,
     opts: { timeout: number; waitUntil: "load" | "networkidle" },
   ): Promise<unknown>;
+  evaluate?<T>(fn: (arg: T) => void, arg: T): Promise<unknown>;
   screenshot(opts: {
     type: "png" | "jpeg";
     quality?: number;

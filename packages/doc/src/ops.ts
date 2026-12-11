@@ -23,7 +23,7 @@ import {
   type ItemKind,
   type LivePanelNode,
 } from "@stash/schema";
-import { uuidv7 } from "./ids.ts";
+import { slotNodeId, uuidv7 } from "./ids.ts";
 import { BEHAVIOUR, type ItemNode, type Section } from "./schema.ts";
 
 /** Loose origin type kept for the ported document/scene helpers. Canvas ops take OpOrigin. */
@@ -419,8 +419,13 @@ export function explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: PartR
       const s = sizes[i]!;
       const col = i % cols;
       const row = Math.floor(i / cols);
+      // A stable id from the source node and part (canvas audit B04): two tabs exploding at once write the same keys,
+      // so each part appears once after the merge. Only an attached part lives under it: detach moves the copy to a
+      // fresh id, so a peer's blind Explode can never replace a detached copy. A node already under the key (a copy
+      // detached in place by an earlier build of this branch) is never overwritten: that part takes a fresh id.
+      const slot = slotNodeId(id, `part:${part}`);
       const child: ItemNode = {
-        id: uuidv7(),
+        id: root(doc, "artboards").has(slot) ? uuidv7() : slot,
         type: "item",
         name: `${n.name} · ${partLabel(part)}`,
         orderIndex: nextOrderIndex(doc),
@@ -460,9 +465,11 @@ export const partBase = (part: string) => part.replace(/\[\d+\]$/, "");
 /**
  * Detach an exploded part from its source node: sets `detachedFrom` to the source node id and clears `parentId`, so
  * the part moves and lives on its own. `embedded` optionally carries the canvas-owned copy (palette swatches, prompt
- * text). Only parts listed in CANVAS_SPEC[kind].detachable can be detached.
+ * text). Only parts listed in CANVAS_SPEC[kind].detachable can be detached. The copy gets a fresh id, returned: the
+ * part's own id is the stable one Explode writes, and a peer exploding the same card at the same time would replace
+ * whatever lives under it (canvas audit B04).
  */
-export function detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Record<string, unknown> | null): void {
+export function detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Record<string, unknown> | null): string {
   assertOrigin(origin);
   const n = itemNode(doc, id);
   if (n.part == null) throw new Error(`detach: ${id} is not a part node`);
@@ -474,9 +481,12 @@ export function detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Reco
   const parent = n.parentId ? get<ItemNode>(doc, "artboards", n.parentId) : undefined;
   if (!parent || parent.type !== "item") throw new Error(`detach: ${id} has no source item node`);
   const copy = embedded == null ? null : (JSON.parse(JSON.stringify(embedded)) as Record<string, unknown>);
-  tx(doc, origin, () => {
-    patch(doc, "artboards", id, { detachedFrom: parent.id, parentId: null, embedded: copy });
+  return tx(doc, origin, () => {
+    const out = { ...(get<Entity>(doc, "artboards", id) as Entity), id: uuidv7(), detachedFrom: parent.id, parentId: null, embedded: copy } as Entity;
+    root(doc, "artboards").delete(id);
+    put(doc, "artboards", out);
     touch(doc);
+    return out.id;
   });
 }
 

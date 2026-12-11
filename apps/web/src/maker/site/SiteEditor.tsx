@@ -16,7 +16,8 @@ import { Inspector } from "./Inspector";
 import { clearSiteSelection, getSiteSelectionEntry, setSiteSelection, useSiteSelectionEntry, type SelectionSurface } from "./selection-store";
 import type { SiteSelection } from "./outline";
 import { BuildNotes, ExportCard, OutlineList } from "./SiteSide";
-import { SitePlanner } from "./SitePlanner";
+import { SitePlanEditor } from "./SitePlanner";
+import { usePlan } from "./usePlan";
 import { useSite } from "./useSite";
 import { VersionList } from "./VersionList";
 import { canvasSourced, contentRev, editsSinceBuild, replaceQuestion, stepBackTarget } from "./versions";
@@ -49,6 +50,8 @@ function useMedia(query: string): boolean {
 
 export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string; variant: "panel" | "page"; onClose?: () => void; title?: string }) {
   const site = useSite(makeId);
+  const planEdits = usePlan(makeId);
+  const planBlocksBuild = planEdits.saving || !!planEdits.saveError;
   const state = site.state;
   const wide = useMedia("(min-width: 1280px)");
   const [pagePath, setPagePath] = useState("index");
@@ -131,7 +134,10 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   const confirmRebuild = site.confirm > 0;
   const asks = (choice: "again" | "replace") => (site.confirmFor === choice ? replaceQuestion(site.confirm) : null);
   // The press is bound to the rev shown here; a second place pressing at once never confirms it (review B4).
-  const build = (choice: "again" | "replace" = "again") => site.press(state?.rev ?? 0, () => setSelection(null), choice);
+  const build = (choice: "again" | "replace" = "again") => {
+    if (planBlocksBuild && (choice === "replace" || !state?.rev)) return;
+    return site.press(state?.rev ?? 0, () => setSelection(null), choice);
+  };
 
   const apply = async (edits: SiteEdit[]) => {
     const res = await run({ kind: "edit", edits });
@@ -184,12 +190,12 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
       </div>
 
       {state && state.rev > 0 ? (
-        <div className="flex flex-wrap items-center gap-2" data-testid="site-toolbar">
+        <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="site-toolbar">
           {state.pages.length > 1 ? (
-            <div role="group" aria-label="Pages" className="flex flex-wrap items-center gap-1">
+            <div role="group" aria-label="Pages" className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
               {state.pages.map((p) => (
-                <button key={p.path} type="button" aria-pressed={page?.path === p.path} onClick={() => (setPagePath(p.path), setSelection(null))} className={pill} data-testid={`site-page-${p.path}`}>
-                  {p.title}
+                <button key={p.path} type="button" title={p.title} aria-pressed={page?.path === p.path} onClick={() => (setPagePath(p.path), setSelection(null))} className={cn(pill, "min-w-0 max-w-full")} data-testid={`site-page-${p.path}`}>
+                  <span className="min-w-0 truncate">{p.title}</span>
                 </button>
               ))}
             </div>
@@ -204,7 +210,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
               {asks("again") ?? "Build again"}
             </button>
             {fromCanvas ? (
-              <button type="button" onClick={() => void build("replace")} disabled={site.busy} className={cn(action, site.confirmFor === "replace" && "border-amber-300/60 text-amber-100")} data-testid="site-replace">
+              <button type="button" onClick={() => void build("replace")} disabled={site.busy || planBlocksBuild} className={cn(action, site.confirmFor === "replace" && "border-amber-300/60 text-amber-100")} data-testid="site-replace">
                 {site.pending === "build-canvas" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Layers className="size-4" aria-hidden />}
                 {asks("replace") ?? "Replace from canvas"}
               </button>
@@ -264,13 +270,13 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
             <p className="max-w-[52ch] text-[15px] leading-[22px] text-gray-400">
               Or build from this site&apos;s frames on the canvas: each frame becomes one section, top to bottom. Text, images, video and fonts come along.
             </p>
-            <button type="button" onClick={() => void build()} disabled={site.busy} className={action} data-testid="site-build-first">
+            <button type="button" onClick={() => void build()} disabled={site.busy || planBlocksBuild} className={action} data-testid="site-build-first">
               {site.busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Blocks className="size-4" aria-hidden />}
               Build from frames
             </button>
           </div>
           <aside className={cn("flex shrink-0 flex-col", variant === "page" && "xl:w-[340px]")} aria-label="Site plan">
-            <SitePlanner makeId={makeId} state={state} busy={site.busy} pendingEdits={0} />
+            <SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={0} edits={planEdits} />
           </aside>
         </div>
       ) : (
@@ -293,7 +299,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
           </div>
           <aside className={cn("flex shrink-0 flex-col gap-5", variant === "page" && "xl:w-[340px]")} aria-label="Site editing">
             {selection ? <Inspector key={selection.stashId} selection={selection} page={page?.path ?? "index"} busy={site.busy} onApply={(edits) => void apply(edits)} onClear={clear} /> : <OutlineList src={src} onSelect={(sel) => (selectedRev.current = latestRev.current, setSelection(sel))} />}
-            <SitePlanner makeId={makeId} state={state} busy={site.busy} pendingEdits={pendingEdits} canvasPick={variant === "panel"} />
+            <SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={pendingEdits} canvasPick={variant === "panel"} edits={planEdits} />
             <BuildNotes version={current} />
             <ExportCard result={site.lastExport} scroll={state.spec?.mode === "scroll"} />
             <VersionList versions={state.versions} current={state.rev} busy={site.busy} onRestore={(rev) => (setSelection(null), void run({ kind: "restore", restoreRev: rev }))} />

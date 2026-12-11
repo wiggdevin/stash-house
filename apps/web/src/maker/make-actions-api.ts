@@ -32,12 +32,17 @@ const SaveSchema = z.object({ make: MakeSchema, item: StashItemSchema });
  * The make a frame's node already names, or null when it is gone, on another canvas (a pasted frame), of another type,
  * or (a single-frame make) the make of another frame: a duplicated ad or motion frame gets its own make (verify R9).
  */
-async function linkedMake(canvasId: string, frameId: string, makeId: string, makeType: FrameNode["makeType"]) {
-  const res = await fetch(appPath(`/api/makes/${encodeURIComponent(makeId)}`));
+async function getMake(makeId: string) {
+  const res = await fetch(appPath(`/api/makes/${encodeURIComponent(makeId)}`), { cache: "no-store" });
   if (res.status === 404) return null;
   const json: unknown = await res.json().catch(() => null);
   if (!res.ok) throw new MakeActionError(res.status, `Request failed (HTTP ${res.status}).`);
-  const make = MakeResponseSchema.parse(json).make;
+  return MakeResponseSchema.parse(json).make;
+}
+
+async function linkedMake(canvasId: string, frameId: string, makeId: string, makeType: FrameNode["makeType"]) {
+  const make = await getMake(makeId);
+  if (!make) return null;
   const ownFrame = MULTI_FRAME_MAKE_TYPES.includes(makeType) || make.frameId === frameId;
   return make.canvasId === canvasId && make.makeType === makeType && ownFrame ? make : null;
 }
@@ -57,6 +62,7 @@ export function assertLiveFrame(live?: () => FrameView | null | undefined): void
 }
 
 export const makeActionsApi = {
+  get: getMake,
   /**
    * The frame's make. A frame whose node names a make (shot 2 or screen 2 of a multi-frame make, or any frame after its
    * first export) gets that make; otherwise create one or get the one that exists (the route is idempotent on
@@ -75,5 +81,5 @@ export const makeActionsApi = {
   /** `frameId`: which frame of the make to export (default the make's own frame). */
   exportPng: (makeId: string, scale: 1 | 2 = 1, frameId?: string) =>
     call(appPath(`/api/makes/${encodeURIComponent(makeId)}/export`), ExportSchema, { format: "png", scale, ...(frameId ? { frameId } : {}) }),
-  save: (makeId: string) => call(appPath(`/api/makes/${encodeURIComponent(makeId)}/save`), SaveSchema, {}),
+  save: (makeId: string, expectRev?: number) => call(appPath(`/api/makes/${encodeURIComponent(makeId)}/save`), SaveSchema, expectRev === undefined ? {} : { expectRev }),
 };

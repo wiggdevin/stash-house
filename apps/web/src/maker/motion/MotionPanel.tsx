@@ -8,7 +8,7 @@ import { ScopedAnchor, ScopedVideo } from "@/lib/auth/scoped-tags";
  * Scrubbing never writes to the doc: the player (player.ts) draws the pose onto its own wrappers over the frame. The
  * scrub and the time readout follow the clock by ref, so a play or a drag renders no React.
  */
-import { frameChildren, setFrameMake, LOCAL } from "@stash/doc";
+import { frameChildren, getFrame, setFrameMake, LOCAL } from "@stash/doc";
 import { isRenderActive, MOTION_DEFAULTS, type FrameNode, type MotionPreset, type NativeNode } from "@stash/schema";
 import { Download, Film, Image as ImageIcon, Loader2, Pause, Play, Repeat, Square, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -42,32 +42,55 @@ function useDocTick(doc: Y.Doc): number {
 
 /** The render job of this frame's make: polls while one runs; makes the make on first render or poster. */
 function useMotionRender(api: MotionApi, canvasId: string, doc: Y.Doc, frame: FrameNode) {
-  const [state, setState] = useState<MotionRenderState | null>(null);
+  const [status, setStatus] = useState<{ makeId: string; state: MotionRenderState } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [posterUrl, setPosterUrl] = useState<string | null>(null);
   // The first answer (or refusal) about this make's render has come: until then the freshness is unknown.
   const [loaded, setLoaded] = useState(false);
   const makeId = frame.makeId;
+  const state = status?.makeId === makeId ? status?.state ?? null : null;
   const active = isRenderActive(state?.job);
+  const statusVersion = useRef(0);
 
   useEffect(() => {
     setLoaded(!makeId);
-    if (!makeId) return setState(null);
+    if (!makeId) return;
     let live = true;
+    const version = statusVersion.current;
     // A make with no motion route yet (501) or no render (404) simply shows no output.
     api.renderState(makeId).then(
-      (s) => live && (setState(s), setLoaded(true)),
-      () => live && setLoaded(true),
+      (s) => {
+        if (!live || statusVersion.current !== version) return;
+        setStatus({ makeId, state: s });
+        setLoaded(true);
+      },
+      () => live && statusVersion.current === version && setLoaded(true),
     );
     return () => void (live = false);
   }, [api, makeId]);
 
   useEffect(() => {
     if (!makeId || !active) return;
-    const id = setInterval(() => {
-      api.renderState(makeId).then(setState, (e) => setError(e instanceof MotionHttpError ? e.message : "Lost the render."));
-    }, 800);
-    return () => clearInterval(id);
+    let live = true;
+    let timer = setTimeout(poll, 800);
+    async function poll() {
+      const version = statusVersion.current;
+      let again = true;
+      try {
+        const next = await api.renderState(makeId!);
+        if (live && statusVersion.current === version) {
+          setStatus({ makeId: makeId!, state: next });
+          again = isRenderActive(next.job);
+        }
+      } catch (e) {
+        if (live && statusVersion.current === version) setError(e instanceof MotionHttpError ? e.message : "Lost the render.");
+      }
+      if (live && again) timer = setTimeout(poll, 800);
+    }
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [api, makeId, active]);
 
   const ensureMake = useCallback(async () => {
@@ -79,25 +102,36 @@ function useMotionRender(api: MotionApi, canvasId: string, doc: Y.Doc, frame: Fr
 
   const render = useCallback(async () => {
     setError(null);
+    const version = ++statusVersion.current;
     try {
       const id = await ensureMake();
-      setState(await api.startRender(id));
+      const next = await api.startRender(id);
+      if (statusVersion.current === version && getFrame(doc, frame.id)?.makeId === id) {
+        statusVersion.current++;
+        setStatus({ makeId: id, state: next });
+        setLoaded(true);
+      }
       return "Rendering";
     } catch (e) {
       const text = e instanceof MotionHttpError ? e.message : "The render did not start.";
       setError(text);
       throw new Error(text);
     }
-  }, [api, ensureMake]);
+  }, [api, doc, ensureMake, frame.id]);
 
   const cancel = useCallback(async () => {
     if (!makeId) return;
+    const version = ++statusVersion.current;
     try {
-      setState(await api.cancelRender(makeId));
+      const next = await api.cancelRender(makeId);
+      if (statusVersion.current === version && getFrame(doc, frame.id)?.makeId === makeId) {
+        statusVersion.current++;
+        setStatus({ makeId, state: next });
+      }
     } catch (e) {
       setError(e instanceof MotionHttpError ? e.message : "The render did not stop.");
     }
-  }, [api, makeId]);
+  }, [api, doc, frame.id, makeId]);
 
   const poster = useCallback(
     async (t: number) => {

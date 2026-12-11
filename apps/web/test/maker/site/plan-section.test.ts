@@ -45,8 +45,22 @@ beforeAll(() => {
 });
 
 describe("site plan route", () => {
+  it("refuses a stale plan from a second tab and keeps the first tab's sections", async () => {
+    const id = new MakeStore(getStore(fixtureScope())).ensure({ canvasId: "c_plan", frameId: "f_two_tabs", makeType: "site", title: "Tabs" }).id;
+    const get = () => plan.GET(new Request(`${BASE}/x`, { headers: H }), ctx(id));
+    const original = await get();
+    const revision = original.headers.get("etag") ?? '"missing"';
+    const initial = (await body(original)).plan;
+    const sections = [{ key: "hero", type: "hero", name: "Hero", brief: "", refs: [] }];
+    const put = (next: unknown) => plan.PUT(new Request(`${BASE}/x`, send("PUT", next, { "if-match": revision })), ctx(id));
+    expect((await put({ ...initial, sections })).status).toBe(200);
+    expect((await put({ ...initial, palette: { itemId: "pal-1", title: "Ink", hexes: ["#111111"] } })).status).toBe(409);
+    expect((await body(await get())).plan.sections).toEqual(sections);
+  });
+
   it("answers an empty plan, stores a plan whole and reads it back", async () => {
-    expect(await body(await plan.GET(new Request(`${BASE}/x`, { headers: H }), ctx(makeId)))).toEqual({ plan: { sections: [], palette: null, fontItemIds: [], mode: "static" } });
+    const initial = await plan.GET(new Request(`${BASE}/x`, { headers: H }), ctx(makeId));
+    expect(await body(initial)).toEqual({ plan: { sections: [], palette: null, fontItemIds: [], mode: "static" } });
     const next = {
       sections: [
         { key: "hero", type: "hero", name: "Hero", brief: "Big type", refs: [{ itemId: "savee-1", role: "background" }] },
@@ -55,7 +69,7 @@ describe("site plan route", () => {
       palette: { itemId: "pal-1", title: "Ink", hexes: ["#111111", "#eeeeee"] },
       fontItemIds: ["fonts-syne"],
     };
-    const res = await plan.PUT(new Request(`${BASE}/x`, send("PUT", next)), ctx(makeId));
+    const res = await plan.PUT(new Request(`${BASE}/x`, send("PUT", next, { "if-match": initial.headers.get("etag")! })), ctx(makeId));
     expect(res.status).toBe(200);
     const got = await body(await plan.GET(new Request(`${BASE}/x`, { headers: H }), ctx(makeId)));
     expect(got.plan.sections[1]).toEqual({ key: "work", type: "gallery", name: "Work", brief: "", refs: [] });

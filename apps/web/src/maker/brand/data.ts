@@ -102,10 +102,11 @@ export class RouteFailure extends Error {
 export async function brandKitRoute<A extends Action>(
   makeId: string,
   body: Extract<BrandKitRouteInput, { action: A }>,
+  kitRev?: number,
 ): Promise<z.infer<(typeof RESPONSES)[A]>> {
   const res = await fetch(appPath(`/api/makes/${encodeURIComponent(makeId)}/brand-kit`), {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...(kitRev === undefined ? {} : { "if-match": `"${kitRev}"` }) },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new RouteFailure(res.status, await errorOf(res));

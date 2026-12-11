@@ -33,6 +33,8 @@ const detail = (id: string, title: string) => () =>
 const routes = () =>
   mockFetch({
     "GET /api/items": () => json({ items: [image], pageInfo: { nextCursor: null, total: 1 } }),
+    // A placement reads the item first (canvas audit B02).
+    [`GET /api/items/${image.id}`]: () => json({ item: FIXTURES.image }),
     "GET /api/agent/conversations": () => json({ conversations: [conv(A, "Hero pass"), conv(B, "Palette notes")] }),
     [`GET /api/agent/conversations/${A}`]: detail(A, "Hero pass"),
     [`GET /api/agent/conversations/${B}`]: detail(B, "Palette notes"),
@@ -153,8 +155,41 @@ describe("the sheet closes on an action that needs the canvas", () => {
     const doc = createCanvasDoc();
     renderHost(390, doc);
     fireEvent.click(await screen.findByTestId(`canvas-tray-add-${image.id}`));
-    expect(ops.listItemNodes(doc)).toHaveLength(1);
+    await waitFor(() => expect(ops.listItemNodes(doc)).toHaveLength(1));
     await waitFor(() => expect(sidebar()).toBeNull());
+  });
+
+  // Canvas audit B02 review WARN: the sheet stays until the placement is written or refused.
+  it("390: an asset add keeps the sheet open while the item is read, and closes it once the card is placed", async () => {
+    let answer!: () => void;
+    mockFetch({
+      "GET /api/items": () => json({ items: [image], pageInfo: { nextCursor: null, total: 1 } }),
+      [`GET /api/items/${image.id}`]: () => new Promise<Response>((done) => (answer = () => done(json({ item: FIXTURES.image })))),
+    });
+    store({ open: true, tab: "assets", pinned: false });
+    const doc = createCanvasDoc();
+    renderHost(390, doc);
+    fireEvent.click(await screen.findByTestId(`canvas-tray-add-${image.id}`));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(ops.listItemNodes(doc)).toHaveLength(0);
+    expect(sidebar()).not.toBeNull();
+    answer();
+    await waitFor(() => expect(ops.listItemNodes(doc)).toHaveLength(1));
+    await waitFor(() => expect(sidebar()).toBeNull());
+  });
+
+  it("390: an asset add of a gone item keeps the sheet open and says why", async () => {
+    mockFetch({ "GET /api/items": () => json({ items: [image], pageInfo: { nextCursor: null, total: 1 } }) });
+    store({ open: true, tab: "assets", pinned: false });
+    const doc = createCanvasDoc();
+    renderHost(390, doc);
+    fireEvent.click(await screen.findByTestId(`canvas-tray-add-${image.id}`));
+    const notice = await screen.findByTestId("canvas-error");
+    expect(notice.textContent).toContain("is no longer in the library");
+    expect(ops.listItemNodes(doc)).toHaveLength(0);
+    expect(sidebar()).not.toBeNull();
+    // The sheet is z-[45] and full width: the notice stack must sit above it, or the refusal is unseen.
+    expect(notice.parentElement!.className).toContain("z-[46]");
   });
 
   it("390: an Assets drag closes the sheet once it starts, and the drop lands on the canvas; a press alone keeps it", async () => {
@@ -171,7 +206,7 @@ describe("the sheet closes on an action that needs the canvas", () => {
     await waitFor(() => expect(sidebar()).toBeNull());
     fireEvent.pointerMove(window, { clientX: 200, clientY: 400, pointerId: 7 });
     fireEvent.pointerUp(window, { clientX: 200, clientY: 400, pointerId: 7 });
-    expect(ops.listItemNodes(doc)).toHaveLength(1);
+    await waitFor(() => expect(ops.listItemNodes(doc)).toHaveLength(1));
   });
 
   it("800 beside a pinned dock (a wide sheet): an asset add closes it", async () => {
@@ -188,7 +223,7 @@ describe("the sheet closes on an action that needs the canvas", () => {
     fireEvent.click(screen.getByTestId("canvas-sidebar-toggle"));
     await waitFor(() => expect(sidebar()!.dataset.fit).toBe("sheet"));
     fireEvent.click(await screen.findByTestId(`canvas-tray-add-${image.id}`));
-    expect(ops.listItemNodes(doc)).toHaveLength(1);
+    await waitFor(() => expect(ops.listItemNodes(doc)).toHaveLength(1));
     await waitFor(() => expect(sidebar()).toBeNull());
   });
 

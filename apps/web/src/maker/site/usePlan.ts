@@ -1,47 +1,53 @@
 "use client";
-/**
- * The site plan in the editor (Maker-D): one query per make; every change shows at once (cache first) and is saved in
- * order, one PUT at a time, the newest plan last. A failed save says so and keeps the change on screen.
- */
+/** One ordered stream of plan writes. Keep the local draft visible until its own revision is accepted. */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SitePlan } from "@stash/schema";
-import { useCallback, useRef, useState } from "react";
-import { SiteApiError, siteApi } from "./client";
+import { useCallback, useMemo, useState } from "react";
+import { SiteApiError, siteApi, type VersionedPlan } from "./client";
 
 export const planKey = (makeId: string) => ["site-plan", makeId] as const;
 
 export function usePlan(makeId: string) {
   const qc = useQueryClient();
   const query = useQuery({ queryKey: planKey(makeId), queryFn: () => siteApi.plan(makeId), staleTime: 60_000 });
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const chain = useRef<Promise<unknown>>(Promise.resolve());
-  const latest = useRef<SitePlan | null>(null);
+  const [draft, setDraft] = useState<{ makeId: string; plan: SitePlan; error: string | null } | null>(null);
+  const queue = useMemo(() => ({
+    tail: Promise.resolve(),
+    latest: null as SitePlan | null,
+    revision: undefined as string | undefined,
+  }), [makeId]);
+  const ownDraft = draft?.makeId === makeId ? draft : null;
 
   const change = useCallback(
-    (fn: (p: SitePlan) => SitePlan) => {
-      const before = qc.getQueryData<SitePlan>(planKey(makeId));
+    (fn: (plan: SitePlan) => SitePlan) => {
+      const saved = qc.getQueryData<VersionedPlan>(planKey(makeId));
+      const before = queue.latest ?? saved;
       if (!before) return;
       const next = fn(before);
       if (next === before) return;
-      qc.setQueryData(planKey(makeId), next);
-      latest.current = next;
-      setSaving(true);
-      chain.current = chain.current.then(async () => {
-        // Only the newest plan is sent; older queued changes are already inside it.
-        if (latest.current !== next) return;
+      if (!queue.latest) queue.revision = saved?.revision;
+      queue.latest = next;
+      setDraft({ makeId, plan: next, error: null });
+      queue.tail = queue.tail.then(async () => {
+        if (queue.latest !== next) return;
         try {
-          await siteApi.savePlan(makeId, next);
-          setSaveError(null);
+          const { revision: _revision, ...plan } = next as VersionedPlan;
+          const result = await siteApi.savePlan(makeId, plan, queue.revision);
+          queue.revision = result.revision;
+          await qc.cancelQueries({ queryKey: planKey(makeId), exact: true });
+          qc.setQueryData(planKey(makeId), result);
+          if (queue.latest === next) {
+            queue.latest = null;
+            setDraft((current) => current?.plan === next ? null : current);
+          }
         } catch (e) {
-          setSaveError(e instanceof SiteApiError ? `The plan was not saved: ${e.message}` : "The plan was not saved.");
-        } finally {
-          if (latest.current === next) setSaving(false);
+          const error = e instanceof SiteApiError ? e.message : "The plan could not be saved.";
+          setDraft((current) => current?.plan === next ? { ...current, error } : current);
         }
       });
     },
-    [makeId, qc],
+    [makeId, qc, queue],
   );
 
-  return { query, plan: query.data ?? null, change, saving, saveError };
+  return { query, plan: ownDraft?.plan ?? query.data ?? null, change, saving: !!ownDraft && !ownDraft.error, saveError: ownDraft?.error ?? null };
 }

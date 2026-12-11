@@ -2,21 +2,28 @@
 import { fixtureScope } from "../../fixture-store";
 /** S2 animatic: the timeline from shot keys, and a real ffmpeg render of a 2 s / 3 s / 1 s board (shot PNGs faked). */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCanvasDoc, createFrame, frameChildren, joinMake, LOCAL, makeFrames, setFrameMake, setShot } from "@stash/doc";
 import { clipLayout } from "@stash/schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { tempStore } from "../../agent/server/helpers";
 import { FFMPEG, hasFfmpeg, probe } from "../clip/helpers";
+import { heldSnapshot } from "@/maker/motion/server/snapshots";
 
 const dir = tempStore("sb-animatic");
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-const { getStore, latestRenderJob, MakeStore } = await import("@stash/data");
+const { getIdentityStore, getStore, latestRenderJob, MakeStore } = await import("@stash/data");
 const { durationTolerance, renderClip } = await import("@stash/maker/clip");
 const { animaticSize, animaticTimeline } = await import("@/maker/storyboard/animatic");
 const { exportAnimatic } = await import("@/maker/storyboard/server/animatic-export");
+
+const clip = async ({ finalPath }: Parameters<typeof renderClip>[0]) => {
+  writeFileSync(finalPath, "fake movie");
+  return { path: finalPath, width: 640, height: 360, bytes: 10, durationS: 2, expectedS: 2 };
+};
+const still = { bytes: Buffer.from("fake still"), contentType: "image/png", blocked: [] };
 
 /** A board of shots in a row with the given lengths and transitions into each shot. */
 function board(makeId: string, shots: { s: number; t?: "cut" | "fade" }[], size = { w: 640, h: 360 }, background = "#000000") {
@@ -56,6 +63,45 @@ describe("animaticTimeline", () => {
     expect(animaticSize(1081, 1921)).toEqual({ width: 1080, height: 1920 });
     expect(animaticSize(7680, 4320)).toEqual({ width: 3840, height: 2160 });
   });
+});
+
+it("renders every shot from the held board even if a later shot disappears", async () => {
+  const makes = new MakeStore(getStore(fixtureScope("c_sb")));
+  const make = makes.ensure({ canvasId: "c_sb", frameId: "f_held", makeType: "storyboard", title: "Held shots" });
+  const snaps = board(make.id, [{ s: 2 }, { s: 3 }]);
+  const live = new Map(snaps.map((s) => [s.frame.id, s]));
+  const frames: (string | undefined)[] = [];
+  await exportAnimatic(fixtureScope(), make, "http://127.0.0.1:5840", {
+    makes, read: async () => snaps, clip,
+    render: async ({ url }) => {
+      const page = new URL(url);
+      const id = page.pathname.split("/").at(-1)!;
+      const token = page.searchParams.get("snap");
+      const shot = token ? heldSnapshot(token, make.canvasId, id) : live.get(id);
+      frames.push(shot?.frame.name);
+      live.delete(snaps[1]!.frame.id);
+      return still;
+    },
+  });
+  expect(frames).toEqual(["Shot 1", "Shot 2"]);
+});
+
+it("rolls back the animatic output if marking the job done fails", async () => {
+  const store = getStore(fixtureScope("c_sb"));
+  const makes = new MakeStore(store);
+  const make = makes.ensure({ canvasId: "c_sb", frameId: "f_atomic", makeType: "storyboard", title: "Atomic export" });
+  const db = getIdentityStore().db;
+  db.exec(`CREATE TEMP TRIGGER fail_animatic_finish BEFORE UPDATE OF status ON render_jobs
+    WHEN NEW.status = 'done' BEGIN SELECT RAISE(ABORT, 'test: cannot finish job'); END`);
+  try {
+    await expect(exportAnimatic(fixtureScope(), make, "http://127.0.0.1:5840", {
+      makes, read: async () => board(make.id, [{ s: 2 }]), render: async () => still, clip,
+    })).rejects.toThrow("test: cannot finish job");
+    expect(makes.get(make.id)).toEqual(make);
+    expect(latestRenderJob(store, make.id)?.status).toBe("failed");
+  } finally {
+    db.exec("DROP TRIGGER fail_animatic_finish");
+  }
 });
 
 describe.skipIf(!hasFfmpeg)("exportAnimatic", () => {

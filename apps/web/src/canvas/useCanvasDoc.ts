@@ -8,11 +8,9 @@
  * localStorage (per canvas): it is written shortly after each update, on pagehide and on unmount, and applied before
  * the provider connects, so a reload or a closed tab does not drop offline edits. Yjs merges it with the server state.
  *
- * When the sync server refuses an update (close reason UPDATE_REFUSED_REASON), the tab drops every change the server
- * has not accepted: it clears the offline cache, throws the doc away (and with it the undo history, which could
- * re-create the refused state) and loads a fresh doc from the server only: the recovery reads no cache. The cache is
- * one shared key per canvas, so clearing it also drops unsent offline edits another tab of this browser left there.
- * `refusal` tells the host so it can say so.
+ * A transaction too large to send is left out of the replacement replica. After a server size rejection, recovery
+ * loads the server's state and a previous offline copy that fits on the wire. Content refusals still clear the
+ * shared offline cache. A fresh replica drops the undo history that could re-create a refused change.
  */
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { canvasDocName, createCanvasDoc, listItemNodes, UPDATE_REFUSED_REASON } from "@stash/doc";
@@ -24,6 +22,11 @@ import { CANVAS_SYNC_ATTRIBUTE, chooseCanvasSyncUrl } from "./sync-address";
 import { CanvasGrantRefused, fetchCanvasGrant, type CanvasAuthority } from "./sync-grant";
 
 export type SyncStatus = "local" | "connecting" | "connected" | "synced" | "disconnected";
+
+export const OFFLINE_SAVE_FAILED_MESSAGE =
+  "This tab's offline copy could not be saved. Closing this tab while offline will lose unsent edits.";
+const OVERSIZED_CHANGE_MESSAGE = "The change was too large to save.";
+const OVERSIZED_SYNC_MESSAGE = "The change was too large to save. Some unsent edits may have been lost.";
 
 /** What the user reads while the tab reloads the canvas from the server after a refusal. */
 export const REFUSED_PENDING_MESSAGE =
@@ -38,8 +41,8 @@ export const REFUSED_STOPPED_MESSAGE =
 export const MAX_REFUSALS_PER_MINUTE = 3;
 /** A sync that has held this long counts as steady: the reconnect backoff starts over. */
 const STEADY_MS = 5000;
-/** `recovered`: the fresh doc of the latest refusal has synced (it shows the server's version). */
-export type SyncRefusal = Readonly<{ count: number; stopped: boolean; recovered: boolean }>;
+/** `recovered`: the fresh doc of the latest refusal has synced. */
+export type SyncRefusal = Readonly<{ count: number; stopped: boolean; recovered: boolean; message?: string }>;
 
 /** Legacy builds use their public URL unchanged. A runtime remote-open policy chooses by page origin;
  * caller overrides are only for the legacy path (e.g. isolated placement tests). */
@@ -78,8 +81,8 @@ export function clearOfflineState(canvasId: string, mode: CanvasAuthority["mode"
   try { window.localStorage.removeItem(OFFLINE_KEY(canvasId)); } catch { /* no storage */ }
 }
 
-export function saveOfflineState(canvasId: string, doc: Y.Doc, mode: CanvasAuthority["mode"] = "open"): void {
-  if (mode !== "open") return;
+export function saveOfflineState(canvasId: string, doc: Y.Doc, mode: CanvasAuthority["mode"] = "open"): boolean {
+  if (mode !== "open") return true;
   try {
     let state = Y.encodeStateAsUpdate(doc);
     // Another tab may have saved offline edits since this doc loaded. Merge snapshots
@@ -93,35 +96,46 @@ export function saveOfflineState(canvasId: string, doc: Y.Doc, mode: CanvasAutho
       }
     }
     const encoded = toBase64(state);
-    if (encoded.length > OFFLINE_MAX_CHARS) return;
+    if (encoded.length > OFFLINE_MAX_CHARS) return false;
     window.localStorage.setItem(OFFLINE_KEY(canvasId), encoded);
+    return true;
   } catch {
-    // no storage or quota: the server copy is the only copy
+    return false;
   }
 }
 
-export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: CanvasAuthority): { doc: Y.Doc | null; status: SyncStatus; refusal: SyncRefusal | null } {
+export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: CanvasAuthority): {
+  doc: Y.Doc | null; status: SyncStatus; refusal: SyncRefusal | null; offlineSaveFailed: boolean;
+} {
   const {workspaceId,userId,mode}=authority ?? {};
   const key=JSON.stringify([workspaceId,userId,canvasId,mode]);
   const [state,setState]=useState<{key:string;doc:Y.Doc|null;status:SyncStatus}>({key,doc:null,status:"connecting"});
   // Bumped after a refusal: the effect below runs again and builds a fresh doc and provider.
   const [epoch,setEpoch]=useState(0);
   const [refusal,setRefusal]=useState<{key:string;value:SyncRefusal}|null>(null);
+  const [offlineFailureKey, setOfflineFailureKey] = useState<string | null>(null);
   const refusedAt=useRef<{key:string;times:number[]}>({key,times:[]});
-  // The key whose next run recovers from a refusal: it boots from the server only.
-  const recovering=useRef<string|null>(null);
+  // Recovery starts from the checkpoint selected at rejection, if any.
+  const recovering = useRef<{ key: string; update?: Uint8Array } | null>(null);
   useEffect(()=>{
     if (injected || !workspaceId || !userId || !mode) return;
     const url=syncUrl();
     if (!url) { setState({key,doc:null,status:"disconnected"}); return; }
     const name=canvasDocName(workspaceId,canvasId);
     const doc=createCanvasDoc(), abort=new AbortController();
-    const recovery=recovering.current===key;
+    const recovery = recovering.current?.key === key ? recovering.current : null;
     recovering.current=null;
-    const cached=recovery?null:loadOfflineState(name,mode);
-    if (cached) {
-      try { Y.applyUpdate(doc,cached,OFFLINE_ORIGIN); } catch { /* corrupt cache */ }
+    const checkpoint = createCanvasDoc();
+    const initial = recovery ? recovery.update : loadOfflineState(name, mode);
+    if (initial) {
+      try {
+        Y.applyUpdate(doc, initial, OFFLINE_ORIGIN);
+        Y.applyUpdate(checkpoint, initial, OFFLINE_ORIGIN);
+      } catch { /* corrupt cache */ }
     }
+    // apps/sync caps the entire 4 MiB message. Names are ASCII. The envelope adds a name length,
+    // two one-byte tags and four bytes for the update length at this size.
+    const maxUpdateBytes = 4 * 1024 * 1024 - name.length - (name.length < 128 ? 7 : 8);
     let alive=true, saveTimer:ReturnType<typeof setTimeout>|undefined;
     let provider:HocuspocusProvider|undefined;
     let retryTimer:ReturnType<typeof setTimeout>|undefined,retryDelay=500;
@@ -133,46 +147,64 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
     const flush=()=>{
       clearTimeout(saveTimer);
       saveTimer=undefined;
-      saveOfflineState(name,doc,mode);
+      const saved = saveOfflineState(name, doc, mode);
+      if (alive) setOfflineFailureKey(saved ? null : key);
     };
-    const onUpdate=()=>{if(saveTimer===undefined) saveTimer=setTimeout(flush,400);};
-    if (mode==="open") {
-      doc.on("update",onUpdate);
-      window.addEventListener("pagehide",flush);
-    }
     const publish=(status:SyncStatus,visible=mode==="open" || status==="synced")=>{
       if(alive) setState({key,status,doc:visible?doc:null});
     };
-    const dispose=(denied=false,keep=true)=>{
+    const dispose=(denied=false,cache: "save" | "clear" | "skip" = "save")=>{
       if(!alive) return;
       if(denied) setState({key,status:"disconnected",doc:null});
       alive=false;
       abort.abort();
       clearTimeout(retryTimer);
       clearTimeout(steadyTimer);
+      doc.off("update", onUpdate);
       if(mode==="open"){
         window.removeEventListener("pagehide",flush);
-        doc.off("update",onUpdate);
-        if(keep) flush();
-        else { clearTimeout(saveTimer); clearOfflineState(name,mode); }
+        clearTimeout(saveTimer);
+        if (cache === "save") flush();
+        if (cache === "clear") {
+          clearOfflineState(name, mode);
+          setOfflineFailureKey(null);
+        }
       }
       provider?.destroy();
       doc.destroy();
+      checkpoint.destroy();
     };
-    // The server refused an update from this doc. Nothing it has not accepted is kept: no cache write (a save merges
-    // with the cache, so the cache is removed instead), a fresh doc loads the server state. Bounded per minute.
-    const refused=()=>{
+    const refused = (kind: "invalid" | "local-size" | "server-size" = "invalid") => {
       if(!alive) return;
-      const now=Date.now(),log=refusedAt.current;
-      const times=[...(log.key===key?log.times:[]).filter(t=>now-t<60_000),now];
-      refusedAt.current={key,times};
-      const stopped=times.length>MAX_REFUSALS_PER_MINUTE;
-      dispose(stopped,false);
-      if(!stopped) recovering.current=key;
+      let stopped = false;
+      if (kind === "local-size") {
+        recovering.current = { key, update: Y.encodeStateAsUpdate(checkpoint) };
+        setOfflineFailureKey(saveOfflineState(name, checkpoint, mode) ? null : key);
+      } else {
+        const now=Date.now(),log=refusedAt.current;
+        const times=[...(log.key===key?log.times:[]).filter(t=>now-t<60_000),now];
+        refusedAt.current={key,times};
+        stopped=times.length>MAX_REFUSALS_PER_MINUTE;
+        if (!stopped) {
+          const cached = kind === "server-size" ? loadOfflineState(name, mode) : null;
+          // The last successful checkpoint can contain valid edits that were never sent.
+          recovering.current = { key, update: cached && cached.byteLength <= maxUpdateBytes ? cached : undefined };
+        }
+      }
+      dispose(stopped, kind === "invalid" ? "clear" : "skip");
       // The destroyed doc is never rendered again; the next run publishes the fresh one.
       if(!stopped) setState({key,status:"connecting",doc:null});
-      setRefusal(r=>({key,value:{count:(r?.key===key?r.value.count:0)+1,stopped,recovered:false}}));
+      const message = kind === "local-size" ? OVERSIZED_CHANGE_MESSAGE : kind === "server-size" ? OVERSIZED_SYNC_MESSAGE : undefined;
+      setRefusal(r=>({key,value:{count:(r?.key===key?r.value.count:0)+1,stopped,recovered:false,...(message ? { message } : {})}}));
       if(!stopped) setEpoch(e=>e+1);
+    };
+    const onUpdate = (update: Uint8Array, origin: unknown) => {
+      if (origin !== provider && update.byteLength > maxUpdateBytes) {
+        refused("local-size");
+        return;
+      }
+      Y.applyUpdate(checkpoint, update);
+      if (mode === "open" && saveTimer === undefined) saveTimer = setTimeout(flush, 400);
     };
     const retry=()=>{
       if(!alive||retryTimer!==undefined)return;
@@ -187,6 +219,9 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
       },retryDelay);
       retryDelay=Math.min(retryDelay*2,8000);
     };
+    // Observe before the provider. Disposing it here prevents it from sending the oversized transaction.
+    doc.on("update", onUpdate);
+    if (mode === "open") window.addEventListener("pagehide", flush);
     publish("connecting");
     provider=new HocuspocusProvider({
       url,name,document:doc,
@@ -201,13 +236,15 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
         clearTimeout(steadyTimer);
         steadyTimer=setTimeout(()=>{retryDelay=500;},STEADY_MS);
         publish("synced");
-        // The fresh doc of a recovery now shows the server's version.
+        // The replacement doc has synced.
         if(recovery&&alive)setRefusal(r=>r?.key===key&&!r.value.recovered?{key,value:{...r.value,recovered:true}}:r);
       },
       onAuthenticationFailed:()=>{if(grantFailure==="transient")retry();else dispose(true);},
       onClose:({event})=>{
         if(event.reason==="Canvas authority ended")dispose(true);
         else if(event.reason===UPDATE_REFUSED_REASON)refused();
+        // Hocuspocus forwards a document close by reason and a transport close by code.
+        else if(event.code===1009 || event.reason==="Message Too Big")refused("server-size");
         else{
           clearTimeout(steadyTimer);
           // 1013: the server could not check the update (item lookup down). Same replica, the hook's own backoff;
@@ -220,9 +257,11 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
     return ()=>dispose();
   },[canvasId,injected,workspaceId,userId,mode,key,epoch]);
   const told=refusal?.key===key?refusal.value:null;
-  if(injected)return {doc:injected,status:"local",refusal:null};
+  if(injected)return {doc:injected,status:"local",refusal:null,offlineSaveFailed:false};
   // A previous actor's document is never returned during the render before effect cleanup.
-  return state.key===key?{doc:state.doc,status:state.status,refusal:told}:{doc:null,status:"connecting",refusal:null};
+  return state.key===key
+    ? { doc: state.doc, status: state.status, refusal: told, offlineSaveFailed: !!state.doc && offlineFailureKey === key }
+    : { doc: null, status: "connecting", refusal: null, offlineSaveFailed: false };
 }
 
 /** Item nodes of the doc, re-read after each update (a canvas holds hundreds, not millions). */

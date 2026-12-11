@@ -99,6 +99,17 @@ describe("brand-kit route", () => {
     expect(body.madeFrom[0]).toEqual({ itemId: image.id, part: null, role: "background" });
     expect(body.plan.some((n) => n.slot === "ad.headline")).toBe(true);
   });
+  it("refuses to apply an ad layout from an older kit revision", async () => {
+    const kit = makes.get(kitId)!;
+    const before = makes.get(adId);
+    const compose = { action: "compose-ad", width: 1080, height: 1350, headline: "New season", brandMakeId: kitId };
+    makes.update(kitId, {}, { bumpRev: true });
+    const stale = await post(adId, compose, { "if-match": `"${kit.rev}"` });
+    expect(stale.status).toBe(409);
+    expect(makes.get(adId)).toEqual(before);
+    const current = makes.get(kitId)!;
+    expect((await post(adId, compose, { "if-match": `"${current.rev}"` })).status).toBe(200);
+  });
   it("holds an agent run to its allowed items", async () => {
     const runId = "r_" + "a".repeat(32);
     agentGlobals().runs.set(runId, { runId, sourceItemIds: new Set([image.id]) } as never);

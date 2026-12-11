@@ -33,6 +33,7 @@ export interface ClipView {
   job: RenderJob | null;
   output: ClipStateResponse["output"];
   renderError: string | null;
+  renderStatus: "unknown" | "checking" | null;
   /** Short message for an edit that could not be made (limits). */
   notice: string | null;
   recipe: { itemId: string | null; plan: ApplyRecipeResponse | null; busy: boolean; error: string | null };
@@ -60,6 +61,7 @@ const initial = (): ClipView => ({
   job: null,
   output: null,
   renderError: null,
+  renderStatus: null,
   notice: null,
   recipe: { itemId: null, plan: null, busy: false, error: null },
 });
@@ -135,6 +137,7 @@ export class ClipController {
       problems: s.problems,
       job: s.job,
       output: s.output,
+      renderStatus: null,
       ...(resetHistory ? { history: historyOf<ClipTimeline | null>(s.timeline) } : {}),
     });
     if (isRenderActive(s.job)) this.poll();
@@ -239,17 +242,26 @@ export class ClipController {
   private poll(failures = 0) {
     this.timers.clear(this.pollTimer);
     if (this.stopped) return;
-    this.pollTimer = this.timers.set(async () => {
-      try {
-        const r = await this.api.renderState(this.makeId);
-        if (this.stopped) return;
-        this.set({ job: r.job, output: r.output ?? this.view.output });
-        if (isRenderActive(r.job)) this.poll();
-      } catch {
-        // A panel that closed stays quiet; a server that keeps failing is not asked forever (audit #94, #177).
-        if (!this.stopped && failures < POLL_RETRIES) this.poll(failures + 1);
-      }
-    }, POLL_MS);
+    this.pollTimer = this.timers.set(() => this.readRenderStatus(failures), POLL_MS);
+  }
+
+  async checkRenderStatus(): Promise<void> {
+    if (this.view.renderStatus !== "unknown") return;
+    this.set({ renderStatus: "checking" });
+    await this.readRenderStatus(POLL_RETRIES);
+  }
+
+  private async readRenderStatus(failures: number) {
+    try {
+      const r = await this.api.renderState(this.makeId);
+      if (this.stopped) return;
+      this.set({ job: r.job, output: r.output ?? this.view.output, renderStatus: null });
+      if (isRenderActive(r.job)) this.poll();
+    } catch {
+      if (this.stopped) return;
+      if (failures < POLL_RETRIES) this.poll(failures + 1);
+      else this.set({ renderStatus: "unknown" });
+    }
   }
 
   // ---------- recipes ----------

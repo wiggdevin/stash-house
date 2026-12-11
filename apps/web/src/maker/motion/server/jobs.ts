@@ -22,6 +22,7 @@ import { readFrame, type FrameSnapshot } from "@/library/server/export/frame-sou
 import { readyForOutput } from "@/library/server/export/make-export";
 import { clipGlobals, publicError, sweepStaleJobs, renderKey, cancelRender } from "@/maker/clip/server/jobs";
 import { makeStore, newestMp4 } from "@/maker/clip/server/state";
+import { poseCss } from "@/maker/node-css";
 import type { MotionRenderState } from "../api";
 import { motionFingerprint, motionSpec, type MotionSpec } from "../fingerprint";
 import { dropSnapshot, holdSnapshot, SnapshotLimitError } from "./snapshots";
@@ -108,6 +109,7 @@ export async function startMotionRender(storeScope: StoreScope, make: Make, orig
     throw e;
   }
   const abort = new AbortController();
+  const animated = snap.children.filter((node) => node.anim?.length);
   let last = 0;
   let finished = false;
   const done = (async () => {
@@ -120,6 +122,7 @@ export async function startMotionRender(storeScope: StoreScope, make: Make, orig
           canvasId: make.canvasId,
           frameId: make.frameId,
           snapshot,
+          poses: (t) => animated.map((node) => ({ id: node.id, css: poseCss(node, t) })),
           width: snap.frame.width,
           height: snap.frame.height,
           durationS,
@@ -138,25 +141,21 @@ export async function startMotionRender(storeScope: StoreScope, make: Make, orig
       );
       // The video shows the copy taken at the start; a frame edited since then makes that video out of date.
       const after = await readMotionFrame(make).catch(() => null);
-      if (!after || fingerprintOf(after) !== fingerprint) {
-        await rm(final.abs, { force: true }).catch(() => undefined);
-        throw new MotionRenderError("the frame was edited during the render; render again");
-      }
+      if (!after || fingerprintOf(after) !== fingerprint) throw new MotionRenderError("the frame was edited during the render; render again");
       // A cancel that came during the encode or the check above publishes nothing (3z W6). No await from here on.
-      if (abort.signal.aborted) {
-        await rm(final.abs, { force: true }).catch(() => undefined);
-        throw new MotionRenderError("render cancelled");
-      }
-      const ms = makeStore(storeScope);
-      const cur = ms.get(make.id);
-      if (cur) {
+      if (abort.signal.aborted) throw new MotionRenderError("render cancelled");
+      store.transaction(() => {
+        const ms = makeStore(storeScope);
+        const cur = ms.get(make.id);
+        if (!cur) throw new MotionRenderError("make not found");
         // A motion make stays at rev 0 until its first output (its steps live in Yjs).
         const ready = readyForOutput(ms, cur);
         ms.update(make.id, { spec: { ...(ready.spec ?? {}), motion: { fingerprint, path: final.mediaPath } satisfies MotionSpec } });
         ms.addOutput(make.id, { kind: "mp4", media: { root: "store", path: final.mediaPath }, width: out.width, height: out.height, bytes: out.bytes });
-      }
-      finishRenderJob(store, job.id);
+        finishRenderJob(store, job.id);
+      });
     } catch (e) {
+      await rm(final.abs, { force: true }).catch(() => undefined);
       const msg = abort.signal.aborted ? "render cancelled" : failMessage(e);
       if (msg === "render failed") console.error("[motion] render failed:", e instanceof Error ? e.name : typeof e);
       failRenderJob(store, job.id, msg);

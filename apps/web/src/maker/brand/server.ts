@@ -89,17 +89,18 @@ function writeOutput(makes: MakeStore, makeId: string, rel: string, kind: "desig
 }
 
 /** An ad spec and its madeFrom from compose inputs: resolves and checks every item; stores nothing. */
-async function composeForMake(req: Request, makes: MakeStore, input: AdComposeInput): Promise<{ spec: AdSpec; madeFrom: MadeFrom[]; notes: string[] }> {
+async function composeForMake(req: Request, makes: MakeStore, input: AdComposeInput, kitTag: string | null = null): Promise<{ spec: AdSpec; madeFrom: MadeFrom[]; notes: string[] }> {
   const bg = input.backgroundItemId ? summaries(requestStoreScope(req), [input.backgroundItemId])[0]! : null;
   const comps = summaries(requestStoreScope(req), input.componentItemIds ?? []);
   const palette = input.paletteItemId ? summaries(requestStoreScope(req), [input.paletteItemId])[0]! : null;
   const font = input.fontItemId ? fontsById(requestStoreScope(req), [input.fontItemId])[0]! : null;
   let brand: { makeId: string; spec: BrandKitSpec } | null = null;
+  const kit = input.brandMakeId ? makes.get(input.brandMakeId) : null;
+  if (kitTag !== null && (!kit || kitTag !== `"${kit.rev}"`)) throw new RouteError(409, "The kit changed. Compare layouts again.");
   if (input.brandMakeId) {
-    const bm = makes.get(input.brandMakeId);
-    const spec = bm?.makeType === "brand-kit" ? BrandKitSpecSchema.safeParse(bm.spec) : null;
+    const spec = kit?.makeType === "brand-kit" ? BrandKitSpecSchema.safeParse(kit.spec) : null;
     if (!spec?.success) throw new RouteError(404, "the brand kit make has no kit yet");
-    brand = { makeId: bm!.id, spec: spec.data };
+    brand = { makeId: input.brandMakeId, spec: spec.data };
   }
   // The kit's own assets and fonts end up in the ad, so an agent run must be allowed to use them too (audit 2026-12-09 #51, #152).
   const inherited = brand ? [...brand.spec.assets.map((a) => a.itemId), ...brand.spec.typefaces.flatMap((t) => (t.fontItemId ? [t.fontItemId] : []))] : [];
@@ -205,7 +206,7 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
     }
     needType(make, "ad");
     const { persist = true, action: _action, ...compose } = input;
-    const { spec, madeFrom, notes } = await composeForMake(req, makes, compose);
+    const { spec, madeFrom, notes } = await composeForMake(req, makes, compose, req.headers.get("if-match"));
     if (persist) makes.update(make.id, { spec, madeFrom }, { bumpRev: true });
     return Response.json({ makeId: make.id, spec, madeFrom, plan: composeAd(spec, compose).plan, notes });
   } catch (e) {

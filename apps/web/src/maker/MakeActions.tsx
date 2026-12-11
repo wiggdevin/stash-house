@@ -8,12 +8,16 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
  */
 import { getFrame } from "@stash/doc";
 import type { FrameNode } from "@stash/schema";
+import { useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import Link from "@/lib/auth/scoped-link";
 import { useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import { InSlot } from "@/maker-canvas/panel-slot";
+import { keys } from "@/library/api-client";
+import { useInvalidateLibrary } from "@/library/queries";
 import { kitEdit, onKitEdits } from "./brand/kit-edits";
+import { clipEditor } from "./clip/useClip";
 import { MakeActionError, assertLiveFrame, makeActionsApi } from "./make-actions-api";
 import { getMotionFreshness, onMotionFreshness, requestMotionRender } from "./motion/render-request";
 
@@ -44,6 +48,8 @@ const BTN =
   "inline-flex h-8 max-sm:h-11 pointer-coarse:h-11 items-center gap-1.5 rounded-full px-3.5 text-[14px] leading-5 font-medium transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fdfdfd] disabled:opacity-50";
 
 export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y.Doc; frame: FrameNode }) {
+  const queries = useQueryClient();
+  const invalidateLibrary = useInvalidateLibrary();
   const [busy, setBusy] = useState<"export" | "save" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   // 3z WARN 8: a motion frame says before the click why Save waits (no render yet, or the render is out of date).
@@ -69,7 +75,22 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
         setResult({ kind: "export", url: done.url, size: `${done.output.width}×${done.output.height}` });
       } else {
         if (kitPending()) return;
-        const done = await makeActionsApi.save(make.id);
+        const editor = frame.makeType === "clip" ? clipEditor(doc, make.id) : undefined;
+        let expectRev: number | undefined;
+        if (editor) {
+          let rev: number | null;
+          do {
+            rev = await editor.flush();
+          } while (rev !== null && editor.get().save === "pending");
+          if (rev === null) throw new MakeActionError(409, "Save the clip before saving it to Made.");
+          expectRev = rev;
+          assertLiveFrame(live);
+        }
+        const done = await makeActionsApi.save(make.id, expectRev);
+        invalidateLibrary();
+        void queries.invalidateQueries({ queryKey: ["canvas-tray"] });
+        void queries.invalidateQueries({ queryKey: keys.item(done.item.id) });
+        void queries.invalidateQueries({ queryKey: ["canvas-item", done.item.id] });
         setResult({ kind: "save", itemId: done.item.id, title: done.item.title });
       }
     } catch (e) {

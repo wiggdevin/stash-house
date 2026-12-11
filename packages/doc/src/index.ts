@@ -44,8 +44,8 @@ export interface CanvasOps {
   setDisplay(doc: Y.Doc, id: string, display: "card" | "sheet", origin: OpOrigin): void;
   /** Explode a kit/guideline/site-template into one node per part; returns new node ids. */
   explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: core.PartRatios): string[];
-  /** Detach a part node from its parent item (sets detachedFrom). */
-  detach(doc: Y.Doc, id: string, origin: OpOrigin): void;
+  /** Detach a part node from its parent item (sets detachedFrom); returns the detached copy's new id. */
+  detach(doc: Y.Doc, id: string, origin: OpOrigin): string;
   deleteNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): void;
   listItemNodes(doc: Y.Doc): CanvasItemNode[];
 }

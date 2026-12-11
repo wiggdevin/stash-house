@@ -9,6 +9,7 @@ import type { ClipOverlay } from "@stash/schema";
 import { chromiumEnv, resolveChromium } from "../export/chromium";
 import { ClipUnavailableError } from "./paths";
 import { ToolRunError } from "./run";
+import { CAPTION_FALLBACK, CAPTION_LINE_HEIGHT, CAPTION_WEIGHT, CAPTION_WIDTH, captionAlign, captionPadding, captionShadow } from "./caption";
 
 export interface OverlayFont {
   /** Font file bytes (woff2, woff, ttf or otf), already read from local media. */
@@ -32,8 +33,6 @@ export interface OverlayBrowser {
 }
 export type OverlayLaunch = (opts: { executablePath: string; timeout: number }) => Promise<OverlayBrowser>;
 
-const FALLBACK_STACK = `"Helvetica Neue", Helvetica, Arial, sans-serif`;
-
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 /** The page for one overlay. Exported for tests: text is escaped, nothing loads from outside. */
@@ -41,14 +40,14 @@ export function overlayHtml(o: Pick<ClipOverlay, "text" | "fontSize" | "color" |
   const face = font
     ? `@font-face{font-family:"ClipFont";src:url(data:font/${font.format === "truetype" ? "ttf" : font.format === "opentype" ? "otf" : font.format};base64,${font.bytes.toString("base64")}) format("${font.format}");font-display:block}`
     : "";
-  const family = font ? `"ClipFont", ${FALLBACK_STACK}` : FALLBACK_STACK;
-  const pad = Math.round(Math.min(size.width, size.height) * 0.07);
-  const align = o.position === "top" ? "flex-start" : o.position === "bottom" ? "flex-end" : "center";
+  const family = font ? `"ClipFont", ${CAPTION_FALLBACK}` : CAPTION_FALLBACK;
+  const pad = captionPadding(size);
+  const align = captionAlign(o.position);
   return `<!doctype html><html><head><meta charset="utf-8"><style>${face}
 html,body{margin:0;width:${size.width}px;height:${size.height}px;background:transparent;overflow:hidden}
 body{display:flex;flex-direction:column;justify-content:${align};align-items:center;box-sizing:border-box;padding:${pad}px}
-p{margin:0;max-width:88%;text-align:center;font-family:${family};font-size:${o.fontSize}px;line-height:1.15;font-weight:500;color:${o.color};
-white-space:pre-wrap;overflow-wrap:anywhere;text-shadow:0 1px 2px rgba(0,0,0,.45),0 0 18px rgba(0,0,0,.25)}
+p{margin:0;max-width:${CAPTION_WIDTH};text-align:center;font-family:${family};font-size:${o.fontSize}px;line-height:${CAPTION_LINE_HEIGHT};font-weight:${CAPTION_WEIGHT};color:${o.color};
+white-space:pre-wrap;overflow-wrap:anywhere;text-shadow:${captionShadow((n) => `${n}px`)}}
 </style></head><body><p>${esc(o.text)}</p></body></html>`;
 }
 

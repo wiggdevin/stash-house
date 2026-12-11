@@ -212,7 +212,7 @@ function Editor({ doc, c, view, picked }: { doc: Y.Doc; c: ClipController; view:
 }
 
 function MakeView({ doc, makeId, frame, layers, canvasId, api }: { doc: Y.Doc; makeId: string; frame: FrameNode; layers: LayerNode[]; canvasId: string; api: ClipApi }) {
-  const { c, view } = useClip(makeId, api);
+  const { c, view } = useClip(doc, makeId, api);
   const picked = usePicked(canvasId);
   const title = view.make?.title ?? String(frame.name ?? "Clip");
   const body =

@@ -4,12 +4,16 @@ import { ScopedImg, ScopedVideo } from "@/lib/auth/scoped-tags";
  * Clip preview (Maker-E): draws the timeline at `time` the way the render will (fit, crossfade, text overlays), from
  * the resolved local sources. Text is sized in container units so it scales with the preview like the MP4.
  */
-import { clipSourceKey, type ClipSegment, type ClipSource, type ClipTimeline } from "@stash/schema";
+import { CAPTION_FALLBACK, CAPTION_LINE_HEIGHT, CAPTION_WEIGHT, CAPTION_WIDTH, captionAlign, captionFontFile, captionPadding, captionShadow } from "@stash/maker";
+import { clipSourceKey, mediaUrl, type ClipOverlay, type ClipSegment, type ClipSource, type ClipTimeline } from "@stash/schema";
+import { useQuery } from "@tanstack/react-query";
 import { ImageOff } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { api, keys } from "@/library/api-client";
+import { fontFaceRules, fontFamilyFor } from "../node-css";
 import { clockAt, overlaysAt } from "./timeline-edit";
 
-function Media({ seg, src, sourceS, playing, opacity, volume = 1, testId }: { seg: ClipSegment; src: ClipSource | undefined; sourceS: number; playing: boolean; opacity: number; volume?: number; testId: string }) {
+function Media({ seg, src, sourceS, playing, volume = 1, testId }: { seg: ClipSegment; src: ClipSource | undefined; sourceS: number; playing: boolean; volume?: number; testId: string }) {
   const ref = useRef<HTMLVideoElement>(null);
   const fit = seg.fit === "contain" ? "object-contain" : "object-cover";
   useEffect(() => {
@@ -32,7 +36,7 @@ function Media({ seg, src, sourceS, playing, opacity, volume = 1, testId }: { se
   }, [sourceS, playing]);
   if (!src)
     return (
-      <div data-testid={testId} className="absolute inset-0 grid place-items-center text-xs text-gray-500" style={{ opacity }}>
+      <div data-testid={testId} className="absolute inset-0 grid place-items-center text-xs text-gray-500">
         <span className="flex items-center gap-1.5">
           <ImageOff className="size-4" aria-hidden /> Source not available
         </span>
@@ -50,11 +54,28 @@ function Media({ seg, src, sourceS, playing, opacity, volume = 1, testId }: { se
         preload="auto"
         aria-hidden
         className={`absolute inset-0 size-full ${fit}`}
-        style={{ opacity }}
       />
     );
   // eslint-disable-next-line @next/next/no-img-element
-  return <ScopedImg data-testid={testId} src={src.url} alt="" className={`absolute inset-0 size-full ${fit}`} style={{ opacity }} />;
+  return <ScopedImg data-testid={testId} src={src.url} alt="" className={`absolute inset-0 size-full ${fit}`} />;
+}
+
+function Caption({ overlay, timeline }: { overlay: ClipOverlay; timeline: ClipTimeline }) {
+  const id = overlay.fontItemId;
+  const font = useQuery({ queryKey: keys.item(id ?? ""), queryFn: ({ signal }) => api.item(id!, signal), enabled: !!id });
+  const file = font.data?.kind === "font-family" ? captionFontFile(font.data.payload.files) : undefined;
+  const family = file && id ? fontFamilyFor(`clip-caption-${id}`) : null;
+  const css = family && file && id ? fontFaceRules([{ itemId: id, family, url: mediaUrl(file.media), weight: String(CAPTION_WEIGHT), style: "normal" }]) : null;
+  const px = (value: number) => `${(value / timeline.width) * 100}cqw`;
+  return (
+    <div className="pointer-events-none absolute inset-0 flex flex-col items-center" style={{ justifyContent: captionAlign(overlay.position), padding: px(captionPadding(timeline)) }}>
+      {css ? <style>{css}</style> : null}
+      <p className="m-0 whitespace-pre-wrap text-center [overflow-wrap:anywhere]" data-testid={`clip-preview-text-${overlay.id}`}
+        style={{ maxWidth: CAPTION_WIDTH, color: overlay.color, fontFamily: family ? `"${family}", ${CAPTION_FALLBACK}` : CAPTION_FALLBACK, fontSize: px(overlay.fontSize), fontWeight: CAPTION_WEIGHT, lineHeight: CAPTION_LINE_HEIGHT, textShadow: captionShadow(px) }}>
+        {overlay.text}
+      </p>
+    </div>
+  );
 }
 
 export function Preview({ timeline: t, sources, time, playing }: { timeline: ClipTimeline; sources: Record<string, ClipSource>; time: number; playing: boolean }) {
@@ -70,20 +91,11 @@ export function Preview({ timeline: t, sources, time, playing }: { timeline: Cli
         className="relative overflow-hidden rounded-md [container-type:inline-size]"
         style={{ aspectRatio: `${t.width} / ${t.height}`, background: t.background, width: portrait ? `${Math.round((t.width / t.height) * 100 * 0.62)}%` : "100%" }}
       >
-        {under ? <Media key={`u-${under.id}`} seg={under} src={sources[clipSourceKey(under)]} sourceS={at.under!.sourceS} playing={playing} opacity={1} volume={1 - at.mix} testId="clip-preview-under" /> : null}
-        <Media key={`m-${at.segment.id}`} seg={at.segment} src={sources[clipSourceKey(at.segment)]} sourceS={at.sourceS} playing={playing} opacity={at.mix} volume={at.mix} testId="clip-preview-media" />
-        {overlaysAt(t, time).map((o) => (
-          <div
-            key={o.id}
-            data-testid={`clip-preview-text-${o.id}`}
-            className={`absolute inset-x-[6%] flex justify-center text-center leading-tight font-semibold break-words whitespace-pre-wrap ${
-              o.position === "top" ? "top-[7%]" : o.position === "center" ? "top-1/2 -translate-y-1/2" : "bottom-[7%]"
-            }`}
-            style={{ color: o.color, fontSize: `${(o.fontSize / t.width) * 100}cqw`, textShadow: "0 0.04em 0.18em rgba(0,0,0,.55)" }}
-          >
-            {o.text}
-          </div>
-        ))}
+        {under ? <Media key={`u-${under.id}`} seg={under} src={sources[clipSourceKey(under)]} sourceS={at.under!.sourceS} playing={playing} volume={1 - at.mix} testId="clip-preview-under" /> : null}
+        <div className="absolute inset-0" style={{ backgroundColor: t.background, opacity: at.mix }}>
+          <Media key={`m-${at.segment.id}`} seg={at.segment} src={sources[clipSourceKey(at.segment)]} sourceS={at.sourceS} playing={playing} volume={at.mix} testId="clip-preview-media" />
+        </div>
+        {overlaysAt(t, time).map((o) => <Caption key={o.id} overlay={o} timeline={t} />)}
       </div>
     </div>
   );

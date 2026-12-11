@@ -6,6 +6,7 @@ import type { StoreScope } from "@stash/schema";
  * a dead process left queued or running are failed once, the first time a render route runs.
  */
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import {
   activeRenderJob,
   createRenderJob,
@@ -130,13 +131,14 @@ export function startRender(storeScope: StoreScope, make: Make): RenderJob {
         },
         g.deps,
       );
-      const ms = makeStore(storeScope);
-      if (ms.get(make.id)) {
-        // Stamped with the rev this render read, not whatever rev the make reached meanwhile (audit 2026-12-09).
-        ms.addOutput(make.id, { kind: "mp4", media: { root: "store", path: final.mediaPath }, width: out.width, height: out.height, bytes: out.bytes }, { rev: make.rev });
-      }
-      finishRenderJob(store, job.id);
+      if (abort.signal.aborted) throw new ToolRunError("render cancelled", "aborted", "");
+      store.transaction(() => {
+        // Stamp the output with the revision this render read.
+        makeStore(storeScope).addOutput(make.id, { kind: "mp4", media: { root: "store", path: final.mediaPath }, width: out.width, height: out.height, bytes: out.bytes }, { rev: make.rev });
+        finishRenderJob(store, job.id);
+      });
     } catch (e) {
+      await rm(final.abs, { force: true }).catch(() => undefined);
       const msg =
         e instanceof ToolRunError && e.reason === "aborted"
           ? "render cancelled"

@@ -184,22 +184,22 @@ function usePalettes(source: "library" | "made", q: string, enabled: boolean) {
   });
 }
 
-export function SitePlanner({
-  makeId,
-  state,
-  busy,
-  pendingEdits,
-  canvasPick = true,
-}: {
+type SitePlannerProps = {
   makeId: string;
   state: SiteState;
   busy: boolean;
   pendingEdits: number | null;
   /** N11b: name a canvas pick here (the canvas panel). The workspace page shows no canvas, so it passes false. */
   canvasPick?: boolean;
-}) {
+};
+
+export function SitePlanner(props: SitePlannerProps) {
+  return <SitePlanEditor {...props} edits={usePlan(props.makeId)} />;
+}
+
+export function SitePlanEditor({ makeId, state, busy, pendingEdits, canvasPick = true, edits }: SitePlannerProps & { edits: ReturnType<typeof usePlan> }) {
   const qc = useQueryClient();
-  const { query, plan, change, saving, saveError } = usePlan(makeId);
+  const { query, plan, change, saving, saveError } = edits;
   const scope = useMemo<AgentScope>(() => ({ type: "canvas", canvasId: state.canvasId }), [state.canvasId]);
   const chat = useChatSession(scope);
   const picks = usePicks(state.canvasId);

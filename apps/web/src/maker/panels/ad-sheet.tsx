@@ -9,19 +9,28 @@
 import { getFrame } from "@stash/doc";
 import { buildAdSpec, composeAd, defaultTemplate, type AdLayout } from "@stash/maker/ad";
 import type { FontOption } from "@stash/maker/brand";
-import type { AdTemplateId, FrameNode } from "@stash/schema";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { BrandKitSpecSchema, type AdTemplateId, type FrameNode } from "@stash/schema";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { PanelBoundary } from "@/genui/PanelBoundary";
 import type * as Y from "yjs";
 import { AdSheetContext, type AdSheetHost, type AdSheetTile } from "@/genui/lib/ad/host";
 import { adLibraryId, adProgram, adSheetSource, adVersion, readAdSheet } from "@/genui/lib/ad/source";
 import { PANEL_BUTTON } from "@/genui/lib/panel-ui";
 import { loadSources } from "../brand/data";
-import { kitsOnCanvas, type AdInputs, type useAd } from "../brand/use-ad";
+import { kitEdit, onKitEdits } from "../brand/kit-edits";
+import { kitsOnCanvas, type AdInputs, type ComparedKit, type useAd } from "../brand/use-ad";
+import { makeActionsApi } from "../make-actions-api";
 import { markApplied, proposeSheet, useSheet, type SheetProposal } from "./ad-sheet-store";
 
 const AdRenderer = lazy(() => import("@/genui/lib/ad/library"));
 const primary = PANEL_BUTTON;
+const KIT_EDIT_HINT = "Use Save to make on the kit before comparing layouts.";
+
+function hasKitEdits(doc: Y.Doc, colors: string) {
+  if (!colors.startsWith("kit:")) return false;
+  const kit = getFrame(doc, colors.slice(4));
+  return !!kit?.makeId && !!kitEdit(doc, kit.id);
+}
 
 /** Three different layouts for the frame shape: its default first. Overlay draws as split on 3:1 banners, so it is left out there. */
 export function sheetTemplates(frame: { width: number; height: number }): AdTemplateId[] {
@@ -43,6 +52,13 @@ export function sheetBlock(doc: Y.Doc, sheet: Pick<SheetProposal, "frameId" | "f
 export async function previewTiles(doc: Y.Doc, sheet: Pick<SheetProposal, "inputs" | "source">, templates: readonly AdTemplateId[], frame: { width: number; height: number }, fonts: readonly FontOption[]) {
   const { inputs } = sheet;
   const kit = inputs.colors.startsWith("kit:") ? (kitsOnCanvas(doc).find((k) => `kit:${k.frameId}` === inputs.colors) ?? null) : null;
+  let comparedKit: ComparedKit | undefined;
+  if (kit?.makeId) {
+    const saved = await makeActionsApi.get(kit.makeId);
+    const spec = BrandKitSpecSchema.safeParse(saved?.spec);
+    if (saved?.makeType !== "brand-kit" || !spec.success) throw new Error("The saved kit is unavailable.");
+    comparedKit = { makeId: saved.id, rev: saved.rev, spec: spec.data };
+  }
   const paletteItemId = inputs.colors.startsWith("item:") ? inputs.colors.slice(5) : null;
   const font = inputs.fontItemId === "auto" ? null : (fonts.find((f) => f.itemId === inputs.fontItemId) ?? null);
   const ids = [inputs.backgroundItemId, ...inputs.componentItemIds, paletteItemId].filter((x): x is string => !!x);
@@ -61,7 +77,7 @@ export async function previewTiles(doc: Y.Doc, sheet: Pick<SheetProposal, "input
         background: src(inputs.backgroundItemId),
         components: inputs.componentItemIds.flatMap((id) => src(id) ?? []),
         palette: pal ? { itemId: pal.id, colors: pal.swatches?.map((w) => w.hex) ?? pal.colors } : null,
-        brand: kit ? { makeId: kit.makeId, spec: kit.spec } : null,
+        brand: comparedKit ?? (kit ? { makeId: kit.makeId, spec: kit.spec } : null),
         font,
       });
       const layout: AdLayout = composeAd(spec, frame);
@@ -70,7 +86,7 @@ export async function previewTiles(doc: Y.Doc, sheet: Pick<SheetProposal, "input
       tiles.set(templateId, { status: "error", message: "No preview" });
     }
   }
-  return tiles;
+  return { tiles, comparedKit };
 }
 
 /** Re-render on every doc change, so a deleted, renamed or locked target updates the sheet at once. */
@@ -105,27 +121,35 @@ export function AdSheet({
   const templates = useMemo(() => props?.templates ?? [], [props]);
   const target = sheet ? getFrame(doc, sheet.frameId) : null;
   const [tiles, setTiles] = useState<ReadonlyMap<AdTemplateId, AdSheetTile>>(new Map());
+  const [comparison, setComparison] = useState<{ seq: number; kit?: ComparedKit } | null>(null);
   const [pending, setPending] = useState<{ seq: number; templateId: AdTemplateId } | null>(null);
   const [status, setStatus] = useState("");
   const applying = useRef(false);
   const headline = inputs.headline.trim();
-  const canCompare = !!headline && !!inputs.backgroundItemId;
+  const kitDirty = useSyncExternalStore(onKitEdits, () => hasKitEdits(doc, inputs.colors), () => false);
+  const sheetKitDirty = useSyncExternalStore(onKitEdits, () => !!sheet && hasKitEdits(doc, sheet.inputs.colors), () => false);
+  const canCompare = !!headline && !!inputs.backgroundItemId && !kitDirty;
   const tw = target?.width;
   const th = target?.height;
 
   useEffect(() => {
-    if (!sheet || !program || !tw || !th) return void setTiles(new Map());
+    setComparison(null);
+    if (!sheet || !program || !tw || !th || sheetKitDirty) return void setTiles(new Map());
     let live = true;
     setTiles(new Map(templates.map((t) => [t, { status: "loading" }] as const)));
     previewTiles(doc, sheet, templates, { width: tw, height: th }, fonts)
-      .then((t) => live && setTiles(t))
+      .then(({ tiles, comparedKit }) => {
+        if (!live) return;
+        setTiles(tiles);
+        setComparison({ seq: sheet.seq, kit: comparedKit });
+      })
       .catch(() => live && setTiles(new Map(templates.map((t) => [t, { status: "error", message: "No preview" }] as const))));
     return () => {
       live = false;
     };
-    // A sheet's previews depend on the sheet (seq), its frame's size and the font list only.
+    // Refresh the previews when the linked kit is saved.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sheet?.seq, program, tw, th, fonts]);
+  }, [sheet?.seq, program, tw, th, fonts, sheetKitDirty]);
 
   // The compose step reports through useAd's busy and error; settle the click when it finishes.
   useEffect(() => {
@@ -140,7 +164,7 @@ export function AdSheet({
   }, [pending, ad.busy, ad.error, canvasId]);
 
   const compare = () => {
-    if (!canCompare) return;
+    if (!canCompare || hasKitEdits(doc, inputs.colors)) return;
     const templatesFor = sheetTemplates(frame);
     const source = adSheetSource(headline, templatesFor);
     if (!adProgram(source)) return void setStatus("This headline cannot be shown in a contact sheet.");
@@ -148,17 +172,17 @@ export function AdSheet({
     proposeSheet(canvasId, { libraryId: adLibraryId, version: adVersion, source, frameId: frame.id, frameName: frame.name, inputs: { ...inputs, headline } });
   };
 
-  const blocked = sheet ? sheetBlock(doc, sheet, frame.id) : "Nothing to apply.";
+  const blocked = sheet ? sheetBlock(doc, sheet, frame.id) ?? (sheetKitDirty ? KIT_EDIT_HINT : null) : "Nothing to apply.";
   const apply = (templateId: AdTemplateId) => {
     // The guard runs here, not only on the button: a sheet for another frame, a gone or locked frame, a second
     // click while one compose runs, or a layout that is not on this sheet does nothing.
-    if (!sheet || !props || applying.current || ad.busy || !templates.includes(templateId)) return;
-    const reason = sheetBlock(doc, sheet, frame.id);
+    if (!sheet || !props || applying.current || ad.busy || comparison?.seq !== sheet.seq || tiles.get(templateId)?.status !== "ready") return;
+    const reason = sheetBlock(doc, sheet, frame.id) ?? (hasKitEdits(doc, sheet.inputs.colors) ? KIT_EDIT_HINT : null);
     if (reason) return void setStatus(reason);
     applying.current = true;
     setPending({ seq: sheet.seq, templateId });
     setStatus("");
-    void ad.compose({ ...sheet.inputs, headline: props.headline, templateId }, fonts);
+    void ad.compose({ ...sheet.inputs, headline: props.headline, templateId }, fonts, comparison.kit);
   };
 
   const host: AdSheetHost = {
@@ -178,7 +202,7 @@ export function AdSheet({
       </button>
       {!canCompare ? (
         <p data-testid="ad-sheet-hint" className="text-xs text-muted-foreground">
-          {headline ? "Pick a Background to compare three layouts." : "Write a headline to compare layouts."}
+          {kitDirty ? KIT_EDIT_HINT : headline ? "Pick a Background to compare three layouts." : "Write a headline to compare layouts."}
         </p>
       ) : null}
       {sheet ? (

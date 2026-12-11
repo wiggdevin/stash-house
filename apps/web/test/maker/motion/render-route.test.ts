@@ -86,8 +86,8 @@ describe.skipIf(!hasFfmpeg)("motion render route", () => {
     expect(state.job).toMatchObject({ status: "done", progress: 1 });
     expect(state.output).toMatchObject({ kind: "mp4", width: 64, height: 36 });
     expect(state.fingerprint).toBe(motionFingerprint(snap.frame, snap.children));
-    expect(loads).toHaveLength(15);
-    expect(new URL(loads[14]!).searchParams.get("t")).toBe("0.467");
+    expect(loads).toHaveLength(1);
+    expect(new URL(loads[0]!).searchParams.get("t")).toBe("0");
     expect(mp4s().filter((f) => f.endsWith(".mp4") && !f.includes(".tmp"))).toHaveLength(1);
     expect(mp4s().some((f) => f.startsWith(".frames-") || f.includes(".tmp."))).toBe(false);
   });

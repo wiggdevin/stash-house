@@ -2,6 +2,7 @@
 import { LOCAL, createCanvasDoc, createFrame, frameChildren, getFrame } from "@stash/doc";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MakeActions } from "@/maker/MakeActions";
 import { Panel as AdPanel } from "@/maker/panels/ad";
 import { Panel as BrandPanel } from "@/maker/panels/brand-kit";
@@ -135,10 +136,11 @@ describe("brand-kit panel", () => {
     const { setFrameMake } = await import("@stash/doc");
     layoutKit(doc, frameId, deriveBrandKit({ name: "Edited kit", sources: [] }).spec);
     setFrameMake(doc, frameId, makeId, LOCAL);
-    const inspector = () => <>
+    const qc = new QueryClient();
+    const inspector = () => <QueryClientProvider client={qc}>
       <BrandPanel canvasId={CANVAS} doc={doc} frame={frame()} selectedNodeIds={[frameId]} />
       <MakeActions canvasId={CANVAS} doc={doc} frame={frame()} />
-    </>;
+    </QueryClientProvider>;
     const { rerender } = render(inspector());
     const madeButton = () => screen.getByTestId("make-save") as HTMLButtonElement;
     expect(madeButton().disabled).toBe(false);

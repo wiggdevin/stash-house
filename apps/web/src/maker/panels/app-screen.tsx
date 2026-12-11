@@ -141,10 +141,22 @@ function Flow({ canvasId, doc, frame, selectedNodeIds, focusNodes, makeId }: Pro
   const report = (r: { ok: true; status: string } | { ok: false; reason: string }) => setStatus(r.ok ? { text: r.status } : { text: r.reason, error: true });
 
   const clearBroken = () => {
-    // One undo step for the lot.
-    doc.transact(() => flow.broken.forEach((b) => appIntents["app.link"]({ nodeId: b.nodeId, toFrameId: null }, ctx)), LOCAL);
+    let cleared = 0;
+    const blocked: string[] = [];
+    doc.transact(() => {
+      for (const link of flow.broken) {
+        if (appIntents["app.link"]({ nodeId: link.nodeId, toFrameId: null }, ctx).ok) cleared++;
+        else {
+          const source = flow.screens.find((frame) => frame.id === link.frameId);
+          const layer = flow.kids.get(link.frameId)?.find((node) => node.id === link.nodeId);
+          blocked.push(source?.locked ? `“${source.name}”` : `“${layer?.name || "Layer"}” on “${source?.name || "Screen"}”`);
+        }
+      }
+    }, LOCAL);
+    const unlock = blocked.length ? ` Unlock ${[...new Set(blocked)].join(", ")} to clear the remaining ${blocked.length === 1 ? "link" : "links"}.` : "";
     setStatus({
-      text: flow.broken.length === 1 ? "Broken link cleared" : "Broken links cleared",
+      text: `Cleared ${cleared} broken ${cleared === 1 ? "link" : "links"}.${unlock}`,
+      error: blocked.length > 0,
     });
   };
 

@@ -233,16 +233,19 @@ describe("detach", () => {
     const k = kit(doc);
     const [palette] = ops.explode(doc, k, "local-user");
     const seen = recorder(doc);
-    ops.detach(doc, palette!, origin);
+    // The detached copy lives under a new id (canvas audit B04): the part's id is Explode's stable one.
+    const copy = ops.detach(doc, palette!, origin);
     expect(seen).toEqual([origin]);
-    expect(get(doc, "artboards", palette!)).toMatchObject({ detachedFrom: k, parentId: null, part: "palette", itemId: "refero-style-linear" });
+    expect(copy).not.toBe(palette);
+    expect(get(doc, "artboards", palette!)).toBeUndefined();
+    expect(get(doc, "artboards", copy)).toMatchObject({ detachedFrom: k, parentId: null, part: "palette", itemId: "refero-style-linear" });
     expectValid(doc);
     // a detached part no longer moves or deletes with the source
-    const before = get<{ left: number }>(doc, "artboards", palette!)!.left;
+    const before = get<{ left: number }>(doc, "artboards", copy)!.left;
     ops.moveNodes(doc, [k], 50, 0, "local-user");
-    expect(get<{ left: number }>(doc, "artboards", palette!)!.left).toBe(before);
+    expect(get<{ left: number }>(doc, "artboards", copy)!.left).toBe(before);
     ops.deleteNodes(doc, [k], "local-user");
-    expect(ops.listItemNodes(doc).map((n) => n.id)).toEqual([palette]);
+    expect(ops.listItemNodes(doc).map((n) => n.id)).toEqual([copy]);
   });
 
   it("refuses non-detachable parts, whole items and double detach", () => {
@@ -254,8 +257,8 @@ describe("detach", () => {
     expect(() => ops.detach(doc, typeface, "local-user")).toThrow(/not detachable/);
     expect(() => ops.detach(doc, k, "local-user")).toThrow(/not a part/);
     expect(seen).toEqual([]);
-    ops.detach(doc, ids[1]!, "agent:claude");
-    expect(() => ops.detach(doc, ids[1]!, "agent:claude")).toThrow(/already detached/);
+    const copy = ops.detach(doc, ids[1]!, "agent:claude");
+    expect(() => ops.detach(doc, copy, "agent:claude")).toThrow(/already detached/);
   });
 });
 

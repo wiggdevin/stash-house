@@ -91,7 +91,7 @@ export function AdSheetPanel({
     const inputs = sheetInputs(doc, fid, props.headline);
     setTiles(new Map(props.templates.map((t) => [t, { status: "loading" }] as const)));
     previewTiles(doc, { source, inputs }, props.templates, { width: tw, height: th }, [])
-      .then((t) => live && setTiles(t))
+      .then(({ tiles }) => live && setTiles(tiles))
       .catch(() => live && setTiles(new Map(props.templates.map((t) => [t, { status: "error", message: "No preview" }] as const))));
     return () => {
       live = false;

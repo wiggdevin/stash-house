@@ -25,7 +25,7 @@ vi.mock("@/agent-server/canvas-peer", async (orig) => {
   return { ...real, withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T) => fn(docs.get(name.replace(/^workspace:personal:project:/,""))!) };
 });
 
-const { getStore, MakeStore } = await import("@stash/data");
+const { getIdentityStore, getStore, MakeStore } = await import("@stash/data");
 const route = await import("@/app/api/makes/[makeId]/motion/render/route");
 const pageRoute = await import("@/app/export/frame/[canvasId]/[nodeId]/route");
 const { settleRenders } = await import("@/maker/clip/server/jobs");
@@ -42,6 +42,7 @@ setAnim(doc, fadeId, [{ prop: "opacity", t: 0, dur: 0.5, from: 0, to: 1, ease: "
 
 let png = Buffer.alloc(0);
 const pages: string[] = [];
+const poses: unknown[] = [];
 const launch: Launch = async () => {
   const browser: BrowserLike = {
     async newPage() {
@@ -58,6 +59,12 @@ const launch: Launch = async () => {
         },
         async screenshot() {
           return png;
+        },
+        async evaluate(_fn: unknown, value: unknown) {
+          poses.push(value);
+          const n = poses.length;
+          if (n === 5) setText(doc, textId, "Hello, edited", LOCAL);
+          if (n === 10) setText(doc, textId, "Hello", LOCAL);
         },
         async pdf() {
           return Buffer.alloc(0);
@@ -89,12 +96,31 @@ describe.skipIf(!hasFfmpeg)("3z B2: one snapshot for the whole motion render", (
     await settleRenders();
     const state = (await (await route.GET(req("GET", "/x"), ctx(makeId))).json()) as { job: { status: string } };
     expect(state.job.status).toBe("done");
-    expect(pages).toHaveLength(15);
+    expect(pages).toHaveLength(1);
     const edited = pages.map((h, i) => (h.includes("Hello, edited") ? i : -1)).filter((i) => i >= 0);
     expect(edited).toEqual([]);
     expect(pages.every((h) => h.includes("Hello"))).toBe(true);
     // The animated layer is posed per frame from the copy: its opacity changes across the render.
-    expect(new Set(pages.map((h) => /data-pose="[^"]+" style="[^"]*opacity:([0-9.]+)/.exec(h)?.[1])).size).toBeGreaterThan(2);
+    expect(poses).toHaveLength(14);
+    expect(new Set(poses.map((pose) => JSON.stringify(pose))).size).toBeGreaterThan(2);
+  });
+
+  it("rolls back the motion fingerprint and output if marking the job done fails", async () => {
+    const store = getStore(fixtureScope());
+    const makes = new MakeStore(store);
+    const before = makes.get(makeId);
+    const db = getIdentityStore().db;
+    db.exec(`CREATE TEMP TRIGGER fail_motion_finish BEFORE UPDATE OF status ON render_jobs
+      WHEN NEW.status = 'done' BEGIN SELECT RAISE(ABORT, 'test: cannot finish job'); END`);
+    try {
+      expect((await route.POST(req("POST", "/x"), ctx(makeId))).status).toBe(202);
+      await settleRenders();
+      expect(makes.get(makeId)).toEqual(before);
+      const state = (await (await route.GET(req("GET", "/x"), ctx(makeId))).json()) as { job: { status: string } };
+      expect(state.job.status).toBe("failed");
+    } finally {
+      db.exec("DROP TRIGGER fail_motion_finish");
+    }
   });
 
   it("the frame page still answers the live frame when no snapshot is named", async () => {

@@ -76,7 +76,7 @@ describe("a page view never mints a make (decision 9)", () => {
   it("the owner frame keeps its Save and editor", () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({}), { status: 500 }));
     const { doc, owner } = siteWithView();
-    render(<MakerPanelHost canvasId="c" doc={doc} selectedNodeIds={[owner]} panels={PANELS} />);
+    render(<QueryClientProvider client={new QueryClient()}><MakerPanelHost canvasId="c" doc={doc} selectedNodeIds={[owner]} panels={PANELS} /></QueryClientProvider>);
     expect(screen.getByTestId("make-save")).toBeTruthy();
     expect(screen.getByTestId("site-editor-stub")).toBeTruthy();
     expect(screen.queryByTestId("site-page-view-notice")).toBeNull();
@@ -125,7 +125,7 @@ describe("ensure re-reads the live frame after each await (fix batch B2)", () =>
     const { doc, owner } = siteWithView();
     const urls: string[] = [];
     render(
-      <MakerPanelHost canvasId="c" doc={doc} selectedNodeIds={[owner]} panels={PANELS} />,
+      <QueryClientProvider client={new QueryClient()}><MakerPanelHost canvasId="c" doc={doc} selectedNodeIds={[owner]} panels={PANELS} /></QueryClientProvider>,
     );
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       urls.push(`${init?.method ?? "GET"} ${url}`);

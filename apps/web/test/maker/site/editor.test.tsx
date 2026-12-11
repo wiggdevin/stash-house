@@ -73,6 +73,61 @@ afterEach(() => {
 });
 
 describe("SiteEditor", () => {
+  it("keeps the selected mode visible when another tab changed the plan", async () => {
+    mockFetch((call) => {
+      if (call.method === "PUT") return { status: 409, body: { error: "The plan changed in another tab. Copy your edits before reloading." } };
+      if (call.url.endsWith("/site/plan")) return { body: { plan: { sections: [], palette: null, fontItemIds: [], mode: "static" } } };
+      return { body: state(0, []) };
+    });
+    wrap(<SiteEditor makeId={MAKE} variant="panel" />);
+    const scroll = await screen.findByTestId("site-plan-mode-scroll");
+    fireEvent.click(scroll);
+    expect((await screen.findByTestId("site-plan-error")).textContent).toContain("The plan changed in another tab.");
+    expect(scroll.getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByTestId("site-build-first") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("waits for the selected mode to be saved before building from frames", async () => {
+    const plan = { sections: [], palette: null, fontItemIds: [], mode: "static" };
+    let finishPut!: () => void;
+    const put = new Promise<void>((resolve) => { finishPut = resolve; });
+    let modeAtBuild: unknown;
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/site/plan")) {
+        if (init?.method === "PUT") {
+          await put;
+          plan.mode = JSON.parse(String(init.body)).mode;
+        }
+        return Response.json({ plan });
+      }
+      if (url.endsWith("/site/build")) {
+        modeAtBuild = plan.mode;
+        return Response.json({ state: state(1, [version(1, "build")]), version: version(1, "build") });
+      }
+      return url.endsWith(".html") ? new Response(HTML) : Response.json(state(0, []));
+    });
+    vi.stubGlobal("fetch", fetch);
+    wrap(<SiteEditor makeId={MAKE} variant="panel" />);
+    fireEvent.click(await screen.findByTestId("site-plan-mode-scroll"));
+    const build = screen.getByTestId("site-build-first") as HTMLButtonElement;
+    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true));
+    expect(build.disabled).toBe(true);
+    await act(async () => { finishPut(); });
+    expect(build.disabled).toBe(false);
+    fireEvent.click(build);
+    await waitFor(() => expect(modeAtBuild).toBe("scroll"));
+  });
+
+  it("constrains a long unbroken page title and keeps its accessible name", async () => {
+    const title = "A".repeat(120);
+    const current = { ...state(1, [version(1, "build")]), pages: [PAGE, { path: "about", title, file: "about.html" }] };
+    mockFetch((c) => c.url.endsWith(".html") ? { body: null, text: HTML } : { body: current });
+    wrap(<div style={{ width: 390 }}><SiteEditor makeId={MAKE} variant="panel" /></div>);
+    const page = await screen.findByRole("button", { name: title });
+    expect(page.className).toContain("max-w-full");
+    expect(page.querySelector(".truncate")?.textContent).toBe(title);
+  });
+
   it("shows the empty state and builds from frames", async () => {
     const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: state(1, [version(1, "build")]), version: version(1, "build") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: state(0, []) }));
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);

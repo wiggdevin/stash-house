@@ -2,7 +2,7 @@
  * The four storyboard generated panels (S1) on a real canvas doc through StoryboardPanelHost: each one's primary action
  * runs its intent, a locked panel refuses, gone shots say so, 44px targets on a phone and the reduced-motion variants.
  */
-import { createCanvasDoc, createFrame, frameChildren, joinMake, LOCAL, setFrameMake, setShot, type LayerSourceItem } from "@stash/doc";
+import { createCanvasDoc, createFrame, frameChildren, getFrame, joinMake, LOCAL, setFrameMake, setShot, type LayerSourceItem } from "@stash/doc";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PanelAnswer } from "@/genui/host";
@@ -12,6 +12,7 @@ import { beatSheetMessage } from "@/maker/storyboard/intents";
 import { readShots, STILL_SLOT } from "@/maker/storyboard/model";
 import { StoryboardPanelHost } from "@/maker/storyboard/PanelHost";
 import { addPick, clearPicks } from "@/maker/picks";
+import { Panel } from "@/maker/panels/storyboard";
 
 const CANVAS = "c_sbp";
 const MAKE = "m_" + "6".repeat(32);
@@ -25,6 +26,7 @@ afterEach(() => {
   cleanup();
   clearPicks(CANVAS);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function board(n = 3) {
@@ -47,6 +49,22 @@ async function mount(source: string, opts: { doc?: ReturnType<typeof createCanva
 }
 const btn = (id: string) => screen.getByTestId(id) as HTMLButtonElement;
 const status = () => screen.getByTestId("sbp-status").textContent;
+
+it("opens the latest finished animatic when returning to a board", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const { doc, ids } = board();
+  const frame = getFrame(doc, ids[0]!)!;
+  const path = `makes/${MAKE}/animatic/animatic-latest.mp4`;
+  const make = { id: MAKE, canvasId: CANVAS, frameId: frame.id, makeType: "storyboard", title: frame.name, rev: 1, spec: null, madeFrom: [], status: "draft", itemId: null, createdAt: "t", updatedAt: "t" };
+  const output = { kind: "mp4", media: { root: "store", path }, width: 640, height: 360, bytes: 10, rev: 1, createdAt: "t" };
+  let outputs: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ make: { ...make, outputs } })));
+  const panel = <Panel canvasId={CANVAS} doc={doc} frame={frame} selectedNodeIds={[frame.id]} />;
+  render(panel).unmount();
+  outputs = [output];
+  render(panel);
+  expect((await screen.findByRole("link", { name: "Open animatic" })).getAttribute("href")).toBe(`/media/store/${path}`);
+});
 
 describe("StoryboardStrip", () => {
   it("adds a blank shot and duplicates one, each as one intent on this board", async () => {

@@ -58,7 +58,12 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) =>
-      String(url).startsWith("/api/items?") ? Response.json({ items: [image], pageInfo: { nextCursor: null, total: 1 } }) : new Response("{}", { status: 404 }),
+      String(url).startsWith("/api/items?")
+        ? Response.json({ items: [image], pageInfo: { nextCursor: null, total: 1 } })
+        : // A placement reads the item first (canvas audit B02).
+          String(url) === `/api/items/${image.id}`
+          ? Response.json({ item: FIXTURES.image })
+          : new Response("{}", { status: 404 }),
     ),
   );
 });
@@ -138,7 +143,7 @@ describe("canvas sidebar (W2-4a)", () => {
     fireEvent.pointerMove(window, { clientX: 800, clientY: 500, pointerId: 7 });
     expect(screen.getByTestId("canvas-drag-ghost")).toBeTruthy();
     fireEvent.pointerUp(window, { clientX: 800, clientY: 500, pointerId: 7 });
-    expect(ops.listItemNodes(doc).map((n) => n.itemId)).toEqual([image.id]);
+    await waitFor(() => expect(ops.listItemNodes(doc).map((n) => n.itemId)).toEqual([image.id]));
     // From another tab the tool switches to Assets; on Assets it hides the sidebar.
     fireEvent.click(screen.getByTestId("canvas-sidebar-tab-layers"));
     fireEvent.click(screen.getByTestId("canvas-tool-tray"));

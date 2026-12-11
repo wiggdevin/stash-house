@@ -42,10 +42,10 @@ export class SiteApiError extends Error {
   }
 }
 
-async function request<T>(url: string, schema: z.ZodType<T>, init?: { method: string; body?: unknown }): Promise<T> {
+async function request<T>(url: string, schema: z.ZodType<T>, init?: { method: string; body?: unknown; headers?: Record<string, string> }, onResponse?: (res: Response) => void): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(url, init ? { method: init.method, headers: { "content-type": "application/json" }, body: JSON.stringify(init.body ?? {}) } : undefined);
+    res = await fetch(url, init ? { method: init.method, headers: { "content-type": "application/json", ...init.headers }, body: JSON.stringify(init.body ?? {}) } : undefined);
   } catch {
     throw new SiteApiError(0, "The app server did not answer.");
   }
@@ -57,10 +57,21 @@ async function request<T>(url: string, schema: z.ZodType<T>, init?: { method: st
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new SiteApiError(500, "The server sent an answer this page cannot read.");
+  onResponse?.(res);
   return parsed.data;
 }
 
 const base = (makeId: string) => appPath(`/api/makes/${encodeURIComponent(makeId)}/site`);
+
+export type VersionedPlan = SitePlan & { revision?: string };
+async function requestPlan(makeId: string, write?: { plan: SitePlan; revision?: string }): Promise<VersionedPlan> {
+  let revision: string | undefined;
+  const init = write ? { method: "PUT", body: write.plan, headers: write.revision ? { "if-match": write.revision } : undefined } : undefined;
+  const { plan } = await request(`${base(makeId)}/plan`, SitePlanResponseSchema, init, (res) => {
+    revision = res.headers.get("etag") ?? undefined;
+  });
+  return { ...plan, revision };
+}
 
 export const siteApi = {
   state: (makeId: string): Promise<SiteState> => request(base(makeId), SiteStateSchema),
@@ -74,8 +85,8 @@ export const siteApi = {
   restore: (makeId: string, body: { rev: number; restoreRev: number }): Promise<SiteWriteResponse> =>
     request(`${base(makeId)}/versions`, SiteWriteResponseSchema, { method: "POST", body }),
   export: (makeId: string, rev?: number): Promise<SiteExportResponse> => request(`${base(makeId)}/export`, SiteExportResponseSchema, { method: "POST", body: rev ? { rev } : {} }),
-  plan: (makeId: string): Promise<SitePlan> => request(`${base(makeId)}/plan`, SitePlanResponseSchema).then((r) => r.plan),
-  savePlan: (makeId: string, plan: SitePlan): Promise<SitePlan> => request(`${base(makeId)}/plan`, SitePlanResponseSchema, { method: "PUT", body: plan }).then((r) => r.plan),
+  plan: (makeId: string) => requestPlan(makeId),
+  savePlan: (makeId: string, plan: SitePlan, revision?: string) => requestPlan(makeId, { plan, revision }),
   /** The make of a site frame, created on first use (POST /api/makes, Maker-B). */
   ensureMake: (input: { canvasId: string; frameId: string; title: string }): Promise<Make> =>
     request(appPath("/api/makes"), MakeResponseSchema, { method: "POST", body: { ...input, makeType: "site" } }).then((r) => r.make),

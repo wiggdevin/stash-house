@@ -5,6 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { dataHome, MediaPathError, resolveMediaPath, resolveAuthorizedStoreMedia, type Store } from "@stash/data";
+import { captionFontFile } from "@stash/maker";
 import { mediaUrl, type ClipSource, type MediaRef, type StashItem } from "@stash/schema";
 import type { OverlayFont } from "@stash/maker/clip";
 
@@ -91,8 +92,7 @@ const FONT_MAX_BYTES = 8 * 1024 * 1024;
 export function loadOverlayFont(itemId: string, lookup: (id: string) => StashItem | null,store:Store): OverlayFont | null {
   const item = lookup(itemId);
   if (!item || item.kind !== "font-family") return null;
-  const files = (item.payload as { files?: { media: MediaRef; style: string; format: string }[] }).files ?? [];
-  const pick = files.find((f) => f.style === "normal" && f.media.root !== "remote") ?? files.find((f) => f.media.root !== "remote");
+  const pick = captionFontFile(item.payload.files);
   if (!pick || pick.media.root === "remote") return null;
   try {
     const r = pick.media.root === "library" ? resolveMediaPath(dataHome(),pick.media.path) : resolveAuthorizedStoreMedia(store,pick.media.path);

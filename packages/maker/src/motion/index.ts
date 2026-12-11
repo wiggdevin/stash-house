@@ -1,6 +1,6 @@
 /**
  * `@stash/maker/motion`: the motion-graphic render engine (make-types spec section 4; owner M2). A motion frame is
- * captured as PNGs from the posed export page (`?t=`, poses from `poseAt`) in one headless Chromium, then encoded by
+ * captured as PNGs from the posed export page in one headless Chromium, then encoded by
  * ffmpeg. `renderMotion` runs both under one deadline (CLIP_LIMITS.renderTimeoutMs) and removes the PNGs either way.
  * The caller (the web render job) owns the paths: all come from makePath(makeId, ...).
  */
@@ -8,7 +8,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { CLIP_LIMITS } from "@stash/schema";
 import { ClipUnavailableError, resolveFfmpeg } from "../clip/paths";
 import { encodeSequence } from "./encode";
-import { frameCount, renderSequence, type SequenceDeps } from "./sequence";
+import { frameCount, renderSequence, type SamplePose, type SequenceDeps } from "./sequence";
 
 export * from "./encode";
 export * from "./sequence";
@@ -20,8 +20,9 @@ export interface RenderMotionInput {
   origin: string;
   canvasId: string;
   frameId: string;
-  /** The frame copy held for this render; passed to every frame page. */
+  /** The frame copy held for this render. */
   snapshot?: string;
+  poses?: (t: number) => SamplePose[];
   width: number;
   height: number;
   durationS: number;
@@ -50,7 +51,7 @@ export async function renderMotion(input: RenderMotionInput, deps: RenderMotionD
   await mkdir(input.framesDir, { recursive: true });
   try {
     await renderSequence(
-      { origin: input.origin, canvasId: input.canvasId, frameId: input.frameId, snapshot: input.snapshot, width, height, fps: input.fps, frames, dir: input.framesDir, deadline, signal: input.signal, onFrame: (n) => input.onProgress?.((n / frames) * CAPTURE_SHARE) },
+      { origin: input.origin, canvasId: input.canvasId, frameId: input.frameId, snapshot: input.snapshot, poses: input.poses, width, height, fps: input.fps, frames, dir: input.framesDir, deadline, signal: input.signal, onFrame: (n) => input.onProgress?.((n / frames) * CAPTURE_SHARE) },
       deps,
     );
     return await encodeSequence(

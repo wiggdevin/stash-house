@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCanvasDoc, createFrame, frameChildren, getFrame, addText } from "@stash/doc";
 import type { Make } from "@stash/schema";
+import { timeline } from "../clip/fixtures";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-save-atomic-"));
 process.env.STASH_DB = join(dir, "stash.db");
@@ -51,13 +52,18 @@ function deferred() {
   return { promise, resolve };
 }
 
-function newMake(makeType: "board" | "site") {
+function newMake(makeType: "board" | "site" | "clip") {
   const doc = createCanvasDoc();
   const frameId = createFrame(doc, { makeType, width: 600, height: 400, x: 0, y: 0 }, "local-user");
   const makes = new MakeStore(store());
   const make = makes.ensure({ canvasId: "cv1", frameId, makeType, title: makeType });
   const read = async () => ({ frame: getFrame(doc, frameId)!, children: [] });
   return { make, makes, deps: { ...deps(), read, lookup: (id: string) => store().getItem(id) } };
+}
+
+function renderClip(make: Make, makes: InstanceType<typeof MakeStore>, clipTimeline = timeline(1)) {
+  makes.update(make.id, { spec: { timeline: clipTimeline } }, { bumpRev: true });
+  return makes.addOutput(make.id, { kind: "mp4", media: { root: "store", path: `makes/${make.id}/clip.mp4` }, width: 1920, height: 1080, bytes: 10 });
 }
 
 function buildSite(makes: InstanceType<typeof MakeStore>, make: Make, source: string): Make {
@@ -258,4 +264,42 @@ describe("store transactions", () => {
     expect(() => runInTransaction(getIdentityStore().db, (() => Promise.resolve(1)) as never)).toThrow(/synchronous/);
     store().transaction(() => undefined);
   });
+});
+
+it.each(["edit the clip", "apply a recipe"])("refuses a clip save while another tab can %s", async (change) => {
+  const { make, makes, deps: clipDeps } = newMake("clip");
+  const rendered = renderClip(make, makes);
+  const board = store().createBoard({ title: "Clip saves" });
+  let updated: Make | undefined;
+  const saving = saveMake(fixtureScope(), rendered, { boardIds: [board.id] }, origin, {
+    ...clipDeps,
+    poster: async () => {
+      updated = makes.update(make.id, {
+        spec: { timeline: { ...timeline(1), fps: 24 } },
+        ...(change === "apply a recipe" ? { madeFrom: [{ itemId: "recipe", part: null, role: "recipe" }] } : {}),
+      }, { bumpRev: true });
+      return { poster: null, durationS: 2 };
+    },
+  });
+  await expect(saving).rejects.toMatchObject({ status: 409, message: "This clip changed while it was saving. Save again." });
+  expect(makes.get(make.id)).toEqual(updated);
+  expect(store().listSaves(board.id)).toEqual([]);
+});
+
+it("drops replaced clip media and fonts and keeps the recipe on resave", async () => {
+  const { make, makes, deps: clipDeps } = newMake("clip");
+  const recipe = { itemId: "recipe", part: null, role: "recipe" as const };
+  makes.update(make.id, { madeFrom: [recipe] });
+  const original = timeline(1);
+  const rendered = renderClip(make, makes, {
+    ...original,
+    overlays: [{ id: "caption", text: "Caption", startS: 0, endS: 1, fontItemId: "old-font", fontSize: 40, color: "#ffffff", position: "bottom" }],
+  });
+  const options = { ...clipDeps, poster: async () => ({ poster: null, durationS: 2 }) };
+  const first = await saveMake(fixtureScope(), rendered, {}, origin, options);
+  expect(first.item.provenance.madeFrom).toContainEqual({ itemId: "old-font", part: null, role: "font" });
+  const next = renderClip(make, makes, { ...original, segments: [{ ...original.segments[0]!, itemId: "replacement" }] });
+  const second = await saveMake(fixtureScope(), next, {}, origin, options);
+  expect(second.item.id).toBe(first.item.id);
+  expect(second.item.provenance.madeFrom).toEqual([recipe, { itemId: "replacement", part: null, role: "media" }]);
 });

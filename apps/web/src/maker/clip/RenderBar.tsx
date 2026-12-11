@@ -23,7 +23,11 @@ export function RenderBar({ doc, c, view, totalS, blocked }: { doc: Y.Doc; c: Cl
   return (
     <FootBar doc={doc} inPlace="sticky bottom-0 z-10" className="flex flex-col gap-2 border-t border-white/[0.06] bg-[#151515] px-4 py-3" data-testid="clip-render">
       <div className="flex items-center gap-2">
-        {active ? (
+        {view.renderStatus ? (
+          <button type="button" data-testid="clip-render-check" disabled={view.renderStatus === "checking"} onClick={() => void c.checkRenderStatus()} className={`h-8 max-sm:h-11 flex-1 rounded-full bg-white/10 px-3.5 text-sm font-medium text-white disabled:opacity-40 ${focusRing}`}>
+            {view.renderStatus === "checking" ? "Checking status…" : "Check status"}
+          </button>
+        ) : active ? (
           <>
             <div
               role="progressbar"
@@ -61,9 +65,9 @@ export function RenderBar({ doc, c, view, totalS, blocked }: { doc: Y.Doc; c: Cl
           {blocked}
         </p>
       ) : null}
-      {view.renderError || failed ? (
+      {view.renderStatus === "unknown" || view.renderError || failed ? (
         <p role="alert" className="text-xs text-destructive" data-testid="clip-render-error">
-          {view.renderError ?? `Render failed: ${failed}`}
+          {view.renderStatus === "unknown" ? "The render status is unavailable." : view.renderError ?? `Render failed: ${failed}`}
         </p>
       ) : null}
     </FootBar>

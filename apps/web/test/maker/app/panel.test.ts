@@ -1,11 +1,15 @@
 /** App panel data (A1): readFlow reads one make in page order with its links, and flowColumns stacks states under their screen. */
-import { addShape, createCanvasDoc, createFrame, joinMake, LOCAL, remove, setFrameMake, setLink } from "@stash/doc";
+import { addShape, createCanvasDoc, createFrame, getFrame, joinMake, LOCAL, remove, setFrameMake, setLink, setLocked } from "@stash/doc";
 import type { FrameNode } from "@stash/schema";
-import { describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFlow } from "@/maker/app/use-flow";
 import { flowColumns } from "@/genui/lib/app/parts";
+import { Panel } from "@/maker/panels/app-screen";
 
 const MAKE = "m_" + "d".repeat(32);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function flow() {
   const doc = createCanvasDoc();
@@ -40,6 +44,19 @@ describe("readFlow", () => {
     expect(f.links).toEqual([]);
     expect(f.broken).toEqual([{ nodeId: button, frameId: ids[0] }]);
   });
+});
+
+it("reports the locked broken link left after clearing the unlocked link", () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const { doc, ids, button } = flow();
+  const unlocked = addShape(doc, { frameId: ids[0]!, width: 100, height: 60, shape: "rect", name: "Back" }, LOCAL);
+  setLink(doc, unlocked, ids[1]!, LOCAL);
+  setLocked(doc, [button], true, LOCAL);
+  remove(doc, [ids[1]!], LOCAL);
+  render(createElement(Panel, { canvasId: "c", doc, frame: getFrame(doc, ids[0]!)!, selectedNodeIds: [ids[0]!] }));
+  fireEvent.click(screen.getByTestId("app-broken-clear"));
+  expect(readFlow(doc, MAKE).broken.map((link) => link.nodeId)).toEqual([button]);
+  expect(screen.getByTestId("app-status").textContent).toBe("Cleared 1 broken link. Unlock “Button” on “Welcome” to clear the remaining link.");
 });
 
 describe("flowColumns", () => {

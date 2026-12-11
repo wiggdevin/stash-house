@@ -355,13 +355,15 @@ describe("file drop onto the canvas (N1a)", () => {
     expect(nodes(doc)).toHaveLength(0);
   });
 
-  it("the tray's own drop is unchanged: a library item lands as a card with no upload", () => {
+  it("the tray's own drop is unchanged: a library item lands as a card with no upload", async () => {
+    // The drop reads the item first (canvas audit B02): it is still in the library.
+    made.set(FIXTURES.image.id, FIXTURES.image);
     const { doc, host } = renderHost();
     const s: ItemSummary = summaryFromItem(FIXTURES.image);
     const dt = transfer([], { types: [STASH_ITEM_MIME], data: { [STASH_ITEM_MIME]: JSON.stringify(s) } });
     expect(drop(host, dt, 600, 400, "dragover")).toBe(true);
     expect(drop(host, dt, 600, 400)).toBe(true);
-    expect(nodes(doc).map((n) => [n.itemId, n.left, n.top])).toEqual([[FIXTURES.image.id, 100, 0]]);
+    await waitFor(() => expect(nodes(doc).map((n) => [n.itemId, n.left, n.top])).toEqual([[FIXTURES.image.id, 100, 0]]));
     expect(calls).toEqual([]);
   });
 });

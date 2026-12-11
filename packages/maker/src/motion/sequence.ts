@@ -1,10 +1,7 @@
 /**
  * Capture a motion frame as a PNG sequence (M2, make-types spec section 4): one headless Chromium, one page, the export
- * request guard, scripts off, `waitUntil: "load"`, and one load of `/export/frame/<canvas>/<frame>?t=<i/fps>` per frame,
- * written as 00001.png… into a folder the caller owns (inside the make's folder).
- *
- * Gate 2026-12-08 (dev server, 1920×1080 text frame): ~122 ms a frame (load 83 + screenshot 38), first frame 1.45 s.
- * 450 frames ≈ 55 s, so MOTION_FRAME_CAP stays at 450 (15 s × 30 fps) inside the 180 s render budget.
+ * request guard and scripts off. The app loads the held frame once and sets each pose through the automation
+ * context. Each sample is written as 00001.png… into a folder the caller owns.
  */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -42,6 +39,15 @@ export function framePage(origin: string, canvasId: string, frameId: string, t: 
 /** 00001.png for frame index 0. */
 export const frameFile = (i: number) => `${String(i + 1).padStart(5, "0")}.png`;
 
+export type SamplePose = { id: string; css: Record<string, string | number> };
+
+/** The DOM surface used by the callback that Chromium runs. */
+declare const document: {
+  querySelectorAll(selector: string): {
+    forEach(fn: (node: { dataset: { pose?: string }; style: { setProperty(property: string, value: string): void } }) => void): void;
+  };
+};
+
 export interface SequenceInput {
   /** This app's own loopback origin. */
   origin: string;
@@ -49,6 +55,8 @@ export interface SequenceInput {
   frameId: string;
   /** The frame copy held for this render (the frame page's `snap`); without it each frame reads the live canvas. */
   snapshot?: string;
+  /** Pose samples from the same snapshot as the page. */
+  poses?: (t: number) => SamplePose[];
   width: number;
   height: number;
   fps: number;
@@ -114,10 +122,26 @@ export async function renderSequence(input: SequenceInput, deps: SequenceDeps = 
       await guardRoute(route, origin, blocked);
     });
     for (let i = 0; i < frames; i++) {
-      const timeout = Math.min(FRAME_LOAD_TIMEOUT_MS, left());
-      const res = (await page.goto(framePage(input.origin, input.canvasId, input.frameId, i / fps, input.snapshot), { timeout, waitUntil: "load" })) as { status?: () => number } | null;
-      const status = typeof res?.status === "function" ? res.status() : 200;
-      if (status >= 400) throw new MotionRenderError(`frame ${i + 1} of ${frames}: the frame page answered HTTP ${status}`);
+      const t = Math.round((i / fps) * 1000) / 1000;
+      if (i === 0 || !input.poses) {
+        const timeout = Math.min(FRAME_LOAD_TIMEOUT_MS, left());
+        const res = (await page.goto(framePage(input.origin, input.canvasId, input.frameId, t, input.snapshot), { timeout, waitUntil: "load" })) as { status?: () => number } | null;
+        const status = typeof res?.status === "function" ? res.status() : 200;
+        if (status >= 400) throw new MotionRenderError(`frame ${i + 1} of ${frames}: the frame page answered HTTP ${status}`);
+      } else {
+        left();
+        const poses = input.poses(t);
+        if (poses.length) {
+          if (!page.evaluate) throw new MotionRenderError("the browser cannot apply motion poses");
+          await page.evaluate((samples) => {
+            const byId = new Map(samples.map(({ id, css }) => [id, css]));
+            document.querySelectorAll("[data-pose]").forEach((node) => {
+              const css = byId.get(node.dataset.pose ?? "");
+              if (css) for (const [property, value] of Object.entries(css)) node.style.setProperty(property, String(value));
+            });
+          }, poses);
+        }
+      }
       const png = await page.screenshot({ type: "png", fullPage: false, timeout: Math.min(FRAME_LOAD_TIMEOUT_MS, left()) });
       scratch += png.byteLength;
       if (scratch > scratchCap) throw new MotionRenderError(`the frame images passed ${Math.round(scratchCap / 1024 ** 2)} MB at frame ${i + 1} of ${frames}; use a smaller frame or a shorter animation`);

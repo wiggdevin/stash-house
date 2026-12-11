@@ -2,10 +2,13 @@
  * Ad contact sheet in the ad panel (slice 2B): the sheet shows the frame's headline in three layouts, one click
  * applies one through the panel's compose step, and a sheet made for frame A cannot apply once frame B is selected.
  */
-import { LOCAL, createCanvasDoc, createFrame, frameChildren, getFrame, setLocked } from "@stash/doc";
+import { LOCAL, createCanvasDoc, createFrame, frameChildren, getFrame, setFrameMake, setLocked } from "@stash/doc";
+import { deriveBrandKit } from "@stash/maker/brand";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAd } from "@/maker/brand/read";
+import { markKitEdited } from "@/maker/brand/kit-edits";
+import { layoutKit } from "@/maker/brand/use-brand-kit";
 import { Panel as AdPanel } from "@/maker/panels/ad";
 import { sheetBlock, sheetTemplates } from "@/maker/panels/ad-sheet";
 import { clearSheet, getSheet } from "@/maker/panels/ad-sheet-store";
@@ -43,6 +46,20 @@ describe("sheetTemplates", () => {
 });
 
 describe("ad contact sheet", () => {
+  it("asks to save a linked kit's draft palette before comparing layouts", () => {
+    const { doc, a } = setup();
+    const kit = createFrame(doc, { makeType: "brand-kit", presetId: "brand-page", x: 0, y: 2000, name: "Kit" }, LOCAL);
+    setFrameMake(doc, kit, "m_" + "a".repeat(32), LOCAL);
+    layoutKit(doc, kit, deriveBrandKit({ name: "Kit", sources: [], palette: ["#ff0000", "#111111", "#eeeeee"] }).spec);
+    markKitEdited(doc, kit);
+    render(<AdPanel canvasId={CANVAS} doc={doc} frame={getFrame(doc, a)!} selectedNodeIds={[a]} />);
+    fireEvent.change(screen.getByTestId("ad-headline"), { target: { value: "Quiet light" } });
+    fireEvent.change(screen.getByTestId("ad-colors"), { target: { value: `kit:${kit}` } });
+    expect((screen.getByTestId("ad-colors") as HTMLSelectElement).value).toBe(`kit:${kit}`);
+    expect((screen.getByTestId("ad-sheet-compare") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("ad-sheet-hint").textContent).toBe("Use Save to make on the kit before comparing layouts.");
+  });
+
   it("needs a headline and a Background pick", () => {
     clearPicks(CANVAS);
     const { doc, a } = setup();

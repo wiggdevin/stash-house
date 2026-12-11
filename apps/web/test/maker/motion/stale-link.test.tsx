@@ -1,11 +1,12 @@
 /** 3z W7: a motion frame whose make was deleted renders through the shared ensure helper and is relinked. */
 import { LOCAL, createCanvasDoc, createFrame, getFrame } from "@stash/doc";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MotionApi, MotionRenderState } from "@/maker/motion/api";
 import { MotionPanel } from "@/maker/motion/MotionPanel";
 import { requestMotionRender } from "@/maker/motion/render-request";
 import { makeActionsApi } from "@/maker/make-actions-api";
+import { job } from "../clip/fixtures";
 
 afterEach(() => {
   cleanup();
@@ -16,6 +17,31 @@ const STALE = "m_" + "d".repeat(32);
 const FRESH = "m_" + "e".repeat(32);
 const idle: MotionRenderState = { job: null, output: null, fingerprint: null };
 const make = (id: string, makeType: string, frameId = "f") => ({ id, canvasId: "c", frameId, makeType, title: "Motion", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t" });
+
+it("ignores an initial idle GET that answers after the render starts", async () => {
+  const doc = createCanvasDoc();
+  const id = createFrame(doc, { makeType: "motion", presetId: "motion-wide", x: 0, y: 0 }, LOCAL);
+  let finishInitial!: (state: MotionRenderState) => void;
+  let finishStart!: (state: MotionRenderState) => void;
+  const initial = new Promise<MotionRenderState>((resolve) => { finishInitial = resolve; });
+  const started = new Promise<MotionRenderState>((resolve) => { finishStart = resolve; });
+  const api = {
+    ensureMake: vi.fn(async () => make(FRESH, "motion", id)),
+    renderState: vi.fn(async () => initial),
+    startRender: vi.fn(async () => started),
+    cancelRender: vi.fn(async () => idle),
+    poster: vi.fn(),
+  } as unknown as MotionApi;
+  const panel = () => <MotionPanel canvasId="c" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} api={api} />;
+  const view = render(panel());
+  await act(async () => { requestMotionRender(id); });
+  view.rerender(panel());
+  expect(api.renderState).toHaveBeenCalledWith(FRESH);
+  await act(async () => { finishStart({ ...idle, job: job("running", 0.3) }); });
+  expect(screen.queryByRole("progressbar")).toBeTruthy();
+  await act(async () => { finishInitial(idle); });
+  expect(screen.queryByRole("progressbar")).toBeTruthy();
+});
 
 it("renders a frame whose make was deleted: the ensure helper makes a new one and the frame is relinked (3z W7)", async () => {
   const doc = createCanvasDoc();

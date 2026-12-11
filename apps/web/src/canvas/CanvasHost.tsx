@@ -33,7 +33,7 @@ import {
   type OpOrigin,
 } from "@stash/doc";
 import { appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, type CardKind, FRAME_EDGE_MAX, ItemSummarySchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
-import { useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, StickyNote, ListChecks, Trash2, Type, Unlink } from "lucide-react";
 import {
@@ -102,7 +102,7 @@ import type { CanvasHostProps } from "./index";
 import { cacheFromSummary, summaryFromItem } from "./summary";
 import { dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-drop";
 import { frameDropTarget } from "@/maker/site/page-view";
-import { REFUSED_MESSAGE, REFUSED_PENDING_MESSAGE, REFUSED_STOPPED_MESSAGE, useCanvasDoc, useItemNodes } from "./useCanvasDoc";
+import { OFFLINE_SAVE_FAILED_MESSAGE, REFUSED_MESSAGE, REFUSED_PENDING_MESSAGE, REFUSED_STOPPED_MESSAGE, useCanvasDoc, useItemNodes } from "./useCanvasDoc";
 import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, sidebarFit, toolbarCentre, toolbarTransition } from "./layout";
 import { useChrome } from "./useChrome";
 import { beginGesture, beginMoveGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
@@ -176,14 +176,14 @@ type Drag =
   // (review BLOCK 2). `applied`: the offset written so far, so each move writes only the difference to its snapped
   // place and a peer's move meanwhile still adds (N5). `alt`, `on`: the last Alt state and whether that move snapped.
   // `peer`: a peer edited the canvas during this gesture; it snaps no more (verify BLOCK 1; watchPeers).
-  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean; hold?: string[] }
+  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean; hold?: string[]; noDrop?: boolean }
   // A press on a locked node: it selects, and the drag moves nothing; the first move says why (review B5). A plain
   // click on it inside a multi-selection still narrows the selection to it (`clicked`, as for a move; WARN 1).
   | { kind: "locked"; pointerId: number; x: number; y: number; name: string; told: boolean; clicked: string | null; moved: boolean }
   // `takeBack` (resize and group): Escape puts the start values back (N5).
   // `last`: the last pointer move, so a snap change with the pointer still re-snaps the resize (review BLOCK 5).
-  | { kind: "resize"; pointerId: number; x: number; y: number; id: string; handle: Handle; box: Box; end: () => void; takeBack: () => void; last?: { x: number; y: number; shift: boolean; alt: boolean; on: boolean }; peer?: boolean }
-  | { kind: "group"; pointerId: number; x: number; y: number; handle: Handle; bounds: Box; boxes: { id: string; box: Box }[]; allMedia: boolean; end: () => void; takeBack: () => void }
+  | { kind: "resize"; pointerId: number; x: number; y: number; id: string; handle: Handle; box: Box; end: () => void; takeBack: () => void; last?: { x: number; y: number; shift: boolean; alt: boolean; on: boolean }; peer?: boolean; stale?: boolean }
+  | { kind: "group"; pointerId: number; x: number; y: number; handle: Handle; bounds: Box; boxes: { id: string; box: Box }[]; allMedia: boolean; end: () => void; takeBack: () => void; peer?: boolean; stale?: boolean }
   | { kind: "pinch"; a: number; b: number; a0: Pt; b0: Pt; vp: Viewport };
 type Pt = { x: number; y: number };
 /** What a call on a canvas whose doc went (a refusal reloaded it, or another canvas opened) reports. */
@@ -215,7 +215,7 @@ export function panelCanScroll(el: HTMLElement | null, dy: number): boolean {
 }
 
 export function CanvasHost({ canvasId, authority, doc: injected, initialViewport, viewportSize, trayOpen = false }: CanvasHostProps & CanvasHostTestProps) {
-  const { doc, status, refusal } = useCanvasDoc(canvasId, injected, authority);
+  const { doc, status, refusal, offlineSaveFailed } = useCanvasDoc(canvasId, injected, authority);
   const nodes = useItemNodes(doc);
   /** Frames and their layers (Maker-A). Kept apart from `nodes`: the agent layer and the items chip count items only. */
   const maker = useMakerNodes(doc);
@@ -248,7 +248,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   // The server refused this tab's changes: say so in the error line, first while the canvas reloads, then once the
   // saved version shows. A stopped tab shows its own persistent notice instead (below), which a press does not clear.
   useEffect(() => {
-    if (refusal) setError(refusal.stopped ? null : refusal.recovered ? REFUSED_MESSAGE : REFUSED_PENDING_MESSAGE);
+    if (refusal) setError(refusal.stopped ? null : refusal.message ?? (refusal.recovered ? REFUSED_MESSAGE : REFUSED_PENDING_MESSAGE));
   }, [refusal]);
   /** A tray tile being dragged: drawn under the pointer until it is dropped. */
   const [ghost, setGhost] = useState<{ s: ItemSummary; x: number; y: number; frameId: string | null } | null>(null);
@@ -281,6 +281,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const known = useRef(new Map<string, ItemSummary>());
   const drag = useRef<Drag | null>(null);
+  /** True while a held gesture owns the open undo step (set each render below; canvas audit B01). */
+  const heldRef = useRef<() => boolean>(() => false);
+  /** Calls off the held move's hand-over to a site plan section (set each render below). */
+  const noDropRef = useRef<() => void>(() => {});
   /** Fingers down on the canvas, in host coordinates: two make a pinch (audit #5). */
   const touches = useRef(new Map<number, Pt>());
   /** Space held (hand tool), a pan in progress, and the marquee in screen coordinates (audit #2). */
@@ -312,10 +316,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const undo = useMemo(() => (doc ? createUndoManager(doc, LOCAL) : null), [doc]);
   useEffect(() => () => undo?.destroy(), [undo]);
   useEffect(() => (undo ? trackMembership(undo) : undefined), [undo]);
-  /** Each item read from the server, not the cache (a cached item may be gone since); null when it is gone. */
+  /**
+   * Each item read from the server, not the cache (a cached item may be gone since); null when it is gone. Its own GET,
+   * started now: the shared item query would join a GET that started before a delete (canvas audit B02 review). The
+   * answer then refreshes the cache.
+   */
   const fetchItems = useCallback(
     async (ids: readonly string[]) => {
-      const got = await Promise.all(ids.map((id) => queryClient.fetchQuery({ queryKey: itemQueryKey(id), queryFn: () => fetchItem(id), staleTime: 0 })));
+      const got = await Promise.all(ids.map((id) => fetchItem(id)));
+      ids.forEach((id, i) => queryClient.setQueryData(itemQueryKey(id), got[i] ?? null));
       return new Map(ids.map((id, i) => [id, got[i] ?? null]));
     },
     [queryClient],
@@ -329,9 +338,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
    */
   const stepUndo = useCallback(
     (dir: "undo" | "redo") => {
+      // A held move, resize or pinch owns the open undo step: undo waits until it ends, and says so (canvas audit B01).
       if (!undo || !doc || undoBusy.current) return;
+      if (heldRef.current()) return setError(`${dir === "undo" ? "Undo" : "Redo"} ${HELD_NOTICE}`);
       const take = (opts: Parameters<typeof membershipUndoProblem>[3]) => {
         if (docRef.current !== doc) return;
+        if (heldRef.current()) return setError(`${dir === "undo" ? "Undo" : "Redo"} ${HELD_NOTICE}`);
         const problem = membershipUndoProblem(doc, undo, dir, opts);
         if (problem) return setError(`${dir === "undo" ? "Undo" : "Redo"}: ${problem}`);
         if (dir === "undo") undo.undo();
@@ -543,6 +555,28 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       setError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }, []);
+  /**
+   * A write that is part of a held gesture (each step of a move or resize): as run(), but the gesture's own notices (an
+   * action refused while it is held, a resize gone stale) stay on screen while it goes on (canvas audit B01, B03 review).
+   */
+  const runHeld = (what: string, fn: () => void) => {
+    try {
+      fn();
+      setError((cur) => (cur && (cur.endsWith(HELD_NOTICE) || cur === STALE_NOTICE) ? cur : null));
+    } catch (e) {
+      setError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+  /**
+   * A toolbar, menu or key action while a held move, resize or pinch owns the open undo step: it writes nothing and
+   * says why (canvas audit B01). True when refused.
+   */
+  const refuseHeld = (what: string) => {
+    if (!heldRef.current()) return false;
+    setError(`${what} ${HELD_NOTICE}`);
+    if (what === "Delete") noDropRef.current();
+    return true;
+  };
 
   // ---------- arrange and lock (N2a): one path for the toolbar, the frame and layer inspector and the keys ----------
   /**
@@ -552,7 +586,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
    */
   const step = (what: string, fn: () => void) => {
     const d = drag.current;
-    if (d && (d.kind === "move" || d.kind === "resize" || d.kind === "group" || d.kind === "pinch")) return;
+    // It says why, as the other actions refused during a held drag do (canvas audit B01 review).
+    if (d && (d.kind === "move" || d.kind === "resize" || d.kind === "group" || d.kind === "pinch")) return void setError(`${what} ${HELD_NOTICE}`);
     const end = beginGesture(undo);
     run(what, fn);
     end();
@@ -577,7 +612,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
    */
   const canDelete = !!doc && sel.some((id) => !isLockedNode(doc, id));
   const deleteSelection = () => {
-    if (!doc) return;
+    if (!doc || refuseHeld("Delete")) return;
     const blockedBy = sel.find((id) => !isLockedNode(doc, id) && lockedPartOf(doc, id));
     const open = sel.filter((id) => !isLockedNode(doc, id) && !lockedPartOf(doc, id));
     if (open.length) run("Delete", () => ops.deleteNodes(doc, open, LOCAL));
@@ -608,7 +643,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
    */
   const makeMotion = async () => {
     const n = one;
-    if (!doc || !n || motionWhy || motionBusy.current || undoBusy.current || ownsCapture(drag.current)) return;
+    if (!doc || !n || motionWhy || motionBusy.current || undoBusy.current) return;
+    // Said, as the other actions refused during a held drag are (canvas audit B01 review).
+    if (ownsCapture(drag.current)) return setError(`Make motion ${HELD_NOTICE}`);
     motionBusy.current = true;
     setMotionReading(true);
     try {
@@ -683,6 +720,53 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     },
     [doc, place, viewCentre],
   );
+  /**
+   * Tray and drop placements read each item from the server first (canvas audit B02): a tile shown before a delete in
+   * another tab names an item that is gone, and the sync server refuses that write and resets the canvas. Gone items
+   * are named and not placed; `write` places the rest from their current summaries and returns the new node ids, and
+   * `placed` runs once they are written. Offline nothing is placed: the read would wait and the writes would land on
+   * reconnect, unseen (B02 review).
+   */
+  const placeFresh = useCallback(
+    (list: readonly ItemSummary[], write: (fresh: ItemSummary[]) => string[], placed?: () => void) => {
+      const d = docRef.current;
+      if (!d || !list.length) return;
+      if (!onlineManager.isOnline()) return setError(`Place: ${OFFLINE_NOTICE}`);
+      fetchItems(list.map((s) => s.id)).then(
+        (items) => {
+          if (docRef.current !== d || d.isDestroyed) return;
+          // A drag held meanwhile owns the undo step; the cards would join it (canvas audit B01).
+          if (heldRef.current()) return setError(`Place ${HELD_NOTICE}`);
+          const gone = list.filter((s) => !items.get(s.id));
+          const fresh = list.flatMap((s) => {
+            const item = items.get(s.id);
+            return item ? [summaryFromItem(item)] : [];
+          });
+          if (fresh.length)
+            run("Place", () => {
+              setSelected(write(fresh));
+              placed?.();
+            });
+          if (gone.length) setError(`Place: ${gone.map((s) => s.title || "Untitled").join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the library.`);
+        },
+        (err: unknown) => {
+          if (docRef.current === d) setError(`Place: the library could not be read (${err instanceof Error ? err.message : String(err)})`);
+        },
+      );
+    },
+    [fetchItems, run],
+  );
+  /** Tray Adds in one tick (Add for a selection calls it per item) share one read and one notice. */
+  const trayAdds = useRef<{ list: ItemSummary[]; placed?: () => void }>({ list: [] });
+  const addTray = (s: ItemSummary, placed?: () => void) => {
+    const batch = trayAdds.current;
+    if (placed) batch.placed = placed;
+    if (batch.list.push(s) > 1) return;
+    queueMicrotask(() => {
+      trayAdds.current = { list: [] };
+      placeFresh(batch.list, (fresh) => fresh.map((f) => placeFree(f)), batch.placed);
+    });
+  };
 
   /** Place on a pinned panel's result cards (an ItemGrid): the free spot nearest the view centre, then select it. */
   const panelCardActions = useMemo(
@@ -690,6 +774,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       async place(card) {
         const item = await fetchItem(card.itemId);
         if (!item) throw new Error("the item no longer exists");
+        // A drag held meanwhile owns the undo step; the card would join it (canvas audit B01).
+        if (heldRef.current()) throw new Error("a drag was held. Try again");
         setSelected([placeFree(summaryFromItem(item))]);
       },
     }),
@@ -713,6 +799,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         const item = await queryClient.fetchQuery({ queryKey: itemQueryKey(n.itemId), queryFn: () => fetchItem(n.itemId) });
         // The host may show another canvas now, or the node may be gone: then there is nothing to explode.
         if (docRef.current !== doc || !doc.getMap("artboards").has(id)) return;
+        // A drag held meanwhile owns the undo step; the parts would join it (canvas audit B01).
+        if (heldRef.current()) return setError(`Explode ${HELD_NOTICE}`);
         run("Explode", () => {
           ensureParts(n, item, LOCAL);
           setSelected(ops.explode(doc, id, LOCAL, partRatios(item)));
@@ -1080,13 +1168,27 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
    * nothing. This tab's own writes (the gesture, undo) are local transactions and do not count. The watch ends with
    * the gesture: `end` runs at every gesture end and at the doc swap.
    */
-  function watchPeers(d: Extract<Drag, { kind: "move" | "resize" }>) {
+  function watchPeers(d: Extract<Drag, { kind: "move" | "resize" | "group" }>) {
     if (!doc) return;
     const maps = [doc.getMap("artboards"), doc.getMap("sections")];
-    const onChange = (_: unknown, tr: Y.Transaction) => {
-      if (tr.local || d.peer) return;
-      d.peer = true;
-      showGuides([]);
+    // A resize writes whole boxes from the press: when a peer moves, resizes or removes what it resizes (or a layer's
+    // frame), it is stale and writes nothing more until a fresh press (canvas audit B03). A move writes offsets.
+    const mine = new Set(d.kind === "resize" ? [d.id] : d.kind === "group" ? d.boxes.map((m) => m.id) : []);
+    for (const id of [...mine]) {
+      const m = maker.byId.get(id);
+      if (m && m.type !== "frame") mine.add(m.parentId);
+    }
+    const onChange = (events: Y.YEvent<Y.AbstractType<unknown>>[], tr: Y.Transaction) => {
+      if (tr.local) return;
+      if (!d.peer) {
+        d.peer = true;
+        showGuides([]);
+      }
+      if (d.kind !== "move" && !d.stale && events.some((e) => changesBox(e, mine))) {
+        d.stale = true;
+        // Once per gesture: the handles stop following the pointer, and the user is told why (canvas audit B03 review).
+        setError(STALE_NOTICE);
+      }
     };
     maps.forEach((m) => m.observeDeep(onChange));
     const end = d.end;
@@ -1147,6 +1249,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const g = resizeGesture();
     ownerGen.current++;
     drag.current = { kind: "group", pointerId: e.pointerId, x: e.clientX, y: e.clientY, handle, bounds: group.bounds, boxes: group.members, allMedia: group.allMedia, end: g.end, takeBack: g.takeBack };
+    watchPeers(drag.current);
     hostRef.current?.setPointerCapture?.(e.pointerId);
   };
   const onPointerMove = (e: ReactPointerEvent) => {
@@ -1184,13 +1287,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       d.told = true;
     } else if (d.kind === "resize") {
       resizeTo(d, e.clientX, e.clientY, e.shiftKey, e.altKey);
-    } else {
+    } else if (!d.stale) {
       // The group's bounds resize like one box; every member scales inside them by the same factors, stopping where
       // the smallest member reaches the smallest edge (review 1z W11), all in one transaction. A corner drag on media
       // only keeps the ratio unless Shift is held (design/1d WARN 12).
       const lock = groupLocksRatio(d.handle, d.allMedia, e.shiftKey);
       const out = resizeGroup(d.boxes.map((m) => m.box), d.handle, (e.clientX - d.x) / z, (e.clientY - d.y) / z, { lock });
-      run("Resize", () =>
+      runHeld("Resize", () =>
         doc.transact(() => {
           d.boxes.forEach((m, i) => setBounds(doc, m.id, boundsFromBox(out[i]!), LOCAL));
         }, LOCAL),
@@ -1199,7 +1302,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   /** Carry a resize to the client point: from the drag-start box, in one transaction; setBounds moves only this node. */
   function resizeTo(d: Extract<Drag, { kind: "resize" }>, clientX: number, clientY: number, shiftKey: boolean, altKey: boolean) {
-    if (!doc || doc.isDestroyed) return;
+    if (!doc || doc.isDestroyed || d.stale) return;
     const on = !d.peer && snapping(altKey);
     const l = d.last;
     if (l && l.x === clientX && l.y === clientY && l.shift === shiftKey && l.on === on) return;
@@ -1217,7 +1320,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       b = { x: s.box.left, y: s.box.top, w: s.box.width, h: s.box.height };
       showGuides(s.guides);
     } else showGuides([]);
-    run("Resize", () => setBounds(doc, d.id, boundsFromBox(b), LOCAL));
+    runHeld("Resize", () => setBounds(doc, d.id, boundsFromBox(b), LOCAL));
   }
   /** The moving nodes' bounds as the document has them now: a peer may have moved, resized, deleted or locked one (review BLOCK 1). */
   const currentBox = (ids: readonly string[]): SnapBox | null => {
@@ -1252,14 +1355,16 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const lone = d.snap ? maker.byId.get(d.snap.id) : undefined;
     const frame = lone && lone.type !== "frame" ? maker.byId.get(lone.parentId) : undefined;
     const inFrame = (f: { left: number; top: number; width: number; height: number }) => !t || (Math.abs(t.at.x - f.left) <= f.width / 2 && Math.abs(t.at.y - f.top) <= f.height / 2);
-    if (d.snap && lone && frame?.type === "frame" && inFrame(frame)) {
+    // After a peer's edit the lone layer takes the offset path: its whole box from the press would undo the peer's
+    // move (canvas audit B03).
+    if (d.snap && !d.peer && lone && frame?.type === "frame" && inFrame(frame)) {
       // From the drag-start box, so snapping never drifts; the guides show what it snapped to.
       const s = d.snap;
       const raw = { ...s.start, left: s.start.left + total.x, top: s.start.top + total.y };
       const others = (maker.children.get(frame.id) ?? []).filter((k) => k.id !== lone.id && k.visible !== false).map((k) => frameLocalBox(frame, k));
       const snapped = !on ? { box: raw, guides: [] } : snapBox(raw, { left: 0, top: 0, width: frame.width, height: frame.height }, others, z);
       const b = snapped.box;
-      run("Move", () => setBounds(doc, lone.id, toWorld(frame, b.left, b.top, b.width, b.height), LOCAL));
+      runHeld("Move", () => setBounds(doc, lone.id, toWorld(frame, b.left, b.top, b.width, b.height), LOCAL));
       d.applied = { x: b.left - s.start.left, y: b.top - s.start.top };
       const fx = frame.left - frame.width / 2;
       const fy = frame.top - frame.height / 2;
@@ -1281,7 +1386,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         my = r.box.top - cur.top;
         lines = r.guides;
       }
-      if (mx || my) run("Move", () => ops.moveNodes(doc, d.ids, mx, my, LOCAL));
+      if (mx || my) runHeld("Move", () => ops.moveNodes(doc, d.ids, mx, my, LOCAL));
       d.applied = { x: d.applied.x + mx, y: d.applied.y + my };
       showGuides(lines);
     }
@@ -1341,6 +1446,28 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (hostRef.current?.hasPointerCapture?.(d.pointerId)) hostRef.current.releasePointerCapture(d.pointerId);
     return true;
   };
+  /**
+   * A held move, resize, group resize or pinch owns the open undo step: a discrete write now would join it, and its
+   * Escape would leave that write with no undo step (canvas audit B01). A move press that has not moved yet has written
+   * nothing: it ends here, so the write gets its own step.
+   */
+  /**
+   * A Delete refused during a held move also calls off its hand-over to a site plan section (N11a decision; canvas
+   * audit B01 review): that write is outside canvas Undo, and Delete during the hold has always kept it from happening.
+   * The release over a section then puts the cards back, as Escape does.
+   */
+  noDropRef.current = () => {
+    if (drag.current?.kind === "move") drag.current.noDrop = true;
+  };
+  heldRef.current = () => {
+    const d = drag.current;
+    if (d?.kind === "move" && !d.moved && !d.settling) {
+      endGesture(true);
+      if (hostRef.current?.hasPointerCapture?.(d.pointerId)) hostRef.current.releasePointerCapture(d.pointerId);
+      return false;
+    }
+    return ownsCapture(d);
+  };
   resnapRef.current = (alt) => {
     const d = drag.current;
     if (d?.kind === "move" && d.moved && !d.settling) moveTo(d, d.x, d.y, alt ?? d.alt);
@@ -1392,10 +1519,20 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     // Delete and the nudge keys they also act with focus on a canvas control (a resize handle after a resize, a toolbar
     // button after a click): a button has no use for them, and Cmd+[ must not reach the browser as Back.
     if (arrangeKey(e.nativeEvent)) return;
+    // A held move, resize or pinch owns the open undo step: Delete, Duplicate and the nudge keys (and Undo, in stepUndo)
+    // write nothing until it ends, or its Escape would leave their writes with no undo step (canvas audit B01). Each
+    // says so once: a held key's repeats add nothing.
+    const held = (what: string) => {
+      if (!heldRef.current()) return false;
+      if (!e.repeat) setError(`${what} ${HELD_NOTICE}`);
+      if (what === "Delete") noDropRef.current();
+      return true;
+    };
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
       // A site preview taking input (S2b Interact) owns undo; the canvas does not undo under it.
       if (isInteracting()) return;
+      if (held(e.shiftKey ? "Redo" : "Undo")) return;
       stepUndo(e.shiftKey ? "redo" : "undo");
       // Undo can remove the panel that had focus; keep focus in the host so the next Cmd+Shift+Z still lands here.
       if (canvasUndo) requestAnimationFrame(() => {
@@ -1403,18 +1540,20 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       });
     } else if ((e.key === "Delete" || e.key === "Backspace") && sel.length) {
       e.preventDefault();
+      if (held("Delete")) return;
       deleteSelection();
       // The focused node is gone: keep focus on the host so Cmd+Z still reaches this handler (audit QA 2026-12-08).
       hostRef.current?.focus();
     } else if (mod && e.key.toLowerCase() === "d" && sel.length) {
       e.preventDefault();
+      if (held("Duplicate")) return;
       run("Duplicate", () => setSelected(duplicate(doc, sel, LOCAL)));
     } else if (e.key === "Escape") {
       setSelected([]);
     } else if (sel.length && e.key.startsWith("Arrow")) {
       e.preventDefault();
       // Not while a locked node is pressed: that press moves nothing, by pointer or by key (review WARN 1).
-      if (drag.current?.kind === "locked") return;
+      if (drag.current?.kind === "locked" || held("Move")) return;
       const step = (e.shiftKey ? 50 : 10) / vp.zoom;
       const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
       const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
@@ -1442,24 +1581,30 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     async (list: readonly ItemSummary[], frameId: string, at: { x: number; y: number }) => {
       const d = docRef.current;
       if (!d) return;
+      if (!onlineManager.isOnline()) return setError(`Drop into frame: ${OFFLINE_NOTICE}`);
       try {
-        const items = await Promise.all(list.map((s) => queryClient.fetchQuery({ queryKey: itemQueryKey(s.id), queryFn: () => fetchItem(s.id) })));
+        // Read fresh, not from the cache: a cached item may be gone since (canvas audit B02).
+        const read = await fetchItems(list.map((s) => s.id));
+        const items = list.map((s) => read.get(s.id) ?? null);
         // The host may show another canvas now (then nothing is said: the message line is that canvas's), or the
         // frame may be gone or locked meanwhile.
         if (docRef.current !== d || d.isDestroyed) return;
+        // A drag held meanwhile owns the undo step; the layers would join it (canvas audit B01).
+        if (heldRef.current()) return setError(`Drop into frame ${HELD_NOTICE}`);
         const frame = getFrame(d, frameId);
         if (!frame || frame.locked) return setError(frame ? "Drop into frame: the frame is locked" : null);
         const found = items.filter((i): i is StashItem => !!i);
         const r = dropIntoFrame(d, frameId, found, at);
         if (r.ids.length) setSelected(r.ids);
         const problems = r.skipped.map((x) => `${x.title}: ${x.reason}`);
-        if (found.length < list.length) problems.push(`${list.length - found.length} item(s) are no longer in the library`);
+        const gone = list.filter((s, i) => !items[i]);
+        if (gone.length) problems.push(`${gone.map((s) => s.title || "Untitled").join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the library`);
         setError(problems.length ? `Drop into frame: ${problems.join("; ")}` : null);
       } catch (e) {
         if (docRef.current === d) setError(`Drop into frame: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
-    [queryClient],
+    [fetchItems],
   );
   /** The unlocked frame under a client point with the world point, a spot beside a page view under it, or null. */
   const frameUnder = useCallback((clientX: number, clientY: number) => {
@@ -1523,6 +1668,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const under = typeof document.elementFromPoint === "function" ? document.elementFromPoint(clientX, clientY) : null;
     const target = under?.closest(`[${ITEM_DROP_ATTR}]`);
     if (!target || !doc) return false;
+    // A Delete refused during the hold calls the hand-over off: the cards go back, as with Escape.
+    if (d.noDrop) {
+      endGesture(false);
+      return true;
+    }
     // Read now, not at the press: a peer may have locked or removed a card meanwhile (it is then left out).
     const ids = [...new Set(d.ids.flatMap((id) => {
       const n = getEntity<ItemNode>(doc, "artboards", id);
@@ -1586,9 +1736,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // Multi-drag (tray v2): items land in a row from the drop point, TRAY_DROP_STEP world px apart. Over a page view
       // the row starts beside it (S3a-2a decision 8).
       const at = hit && "beside" in hit ? hit.beside : screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
-      run("Place", () => setSelected(list.map((s, i) => place(s, { x: at.x + i * TRAY_DROP_STEP, y: at.y }))));
+      placeFresh(list, (fresh) => fresh.map((s, i) => place(s, { x: at.x + i * TRAY_DROP_STEP, y: at.y })));
     },
-    [dropInFrame, frameUnder, place, run],
+    [dropInFrame, frameUnder, place, placeFresh],
   );
   const startTrayDrag = useCallback(
     (input: ItemSummary | readonly ItemSummary[], e: ReactPointerEvent) => {
@@ -1728,8 +1878,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const s = parsed.data;
       const hit = frameUnder(e.clientX, e.clientY);
       if (hit && "frame" in hit) return void dropInFrame([s], hit.frame.id, hit.at);
-      const id = place(s, hit && "beside" in hit ? hit.beside : screenToWorld(vpRef.current, { x: e.clientX - r.left, y: e.clientY - r.top }));
-      setSelected([id]);
+      const at = hit && "beside" in hit ? hit.beside : screenToWorld(vpRef.current, { x: e.clientX - r.left, y: e.clientY - r.top });
+      placeFresh([s], ([f]) => [place(f!, at)]);
     });
   };
 
@@ -1794,7 +1944,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (f) setVp(fitViewport({ left: f.left - f.width / 2, top: f.top - f.height / 2, right: f.left + f.width / 2, bottom: f.top + f.height / 2 }, size, insets(withInspector, f.makeType)));
   };
   const createFrame = (makeType: Parameters<typeof newFrame>[1], presetId: string) => {
-    if (!doc) return;
+    if (!doc || refuseHeld("New frame")) return;
     run("New frame", () => {
       const id = newFrame(doc, makeType, presetId, viewCentre(), LOCAL);
       setSelected([id]);
@@ -1803,7 +1953,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   /** A note or checklist card at a free spot near the view centre (W3 cards slice 1); its title takes focus. */
   const createCard = (cardKind: CardKind) => {
-    if (!doc) return;
+    if (!doc || refuseHeld(cardKind === "note" ? "New note" : "New checklist")) return;
     run(cardKind === "note" ? "New note" : "New checklist", () => {
       const at = findFreeCentre(doc, { near: viewCentre(), ...CARD_SIZE[cardKind] });
       const id = addCard(doc, { cardKind, x: at.x, y: at.y }, LOCAL);
@@ -1814,7 +1964,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   /** Card edits as one host step each; stable, so the memoised card nodes do not re-render for it. */
   const cardEdit = useCallback((what: string, fn: () => void) => stepNow.current(what, fn), []);
   const insert = (kind: InsertKind) => {
-    if (!doc || !activeFrame) return;
+    if (!doc || !activeFrame || refuseHeld("Add")) return;
     run("Add", () => {
       const id = insertIntoFrame(doc, activeFrame, kind, LOCAL);
       setSelected([id]);
@@ -2059,9 +2209,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           edit={layerEdit}
           onOpenDock={() => narrow && setInspectorOpen(false)}
           onAdd={(s) => {
-            run("Place", () => setSelected([placeFree(s)]));
-            // A sheet covers the canvas: it closes once the card is placed (fix 2, R2).
-            if (sidebarSheet) hideSidebar(false);
+            // A sheet covers the canvas: it closes once the card is placed, and stays open with the notice when the
+            // placement is refused (fix 2, R2; B02 review).
+            addTray(s, () => {
+              if (sheetNow.current) hideSidebar(false);
+            });
           }}
           onDragStart={startTrayDrag}
           onSeen={onSeen}
@@ -2203,14 +2355,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           pressed={one?.display === "sheet"}
           disabled={!one || one.locked}
           hidden={narrow && !one}
-          onClick={() => one && doc && run("Display", () => ops.setDisplay(doc, one.id, one.display === "sheet" ? "card" : "sheet", LOCAL))}
+          onClick={() => one && doc && !refuseHeld("Display") && run("Display", () => ops.setDisplay(doc, one.id, one.display === "sheet" ? "card" : "sheet", LOCAL))}
         >
           <Layers className="size-4" aria-hidden />
         </Tool>
-        <Tool name="explode" label="Explode into parts" disabled={!canExplode} hidden={narrow && !canExplode} onClick={() => one && void explodeNode(one.id)}>
+        <Tool name="explode" label="Explode into parts" disabled={!canExplode} hidden={narrow && !canExplode} onClick={() => one && !refuseHeld("Explode") && void explodeNode(one.id)}>
           <Scissors className="size-4" aria-hidden />
         </Tool>
-        <Tool name="detach" label="Detach part" disabled={!canDetach} hidden={narrow && !canDetach} onClick={() => one && doc && run("Detach", () => ops.detach(doc, one.id, LOCAL))}>
+        <Tool name="detach" label="Detach part" disabled={!canDetach} hidden={narrow && !canDetach} onClick={() => one && doc && !refuseHeld("Detach") && run("Detach", () => setSelected([ops.detach(doc, one.id, LOCAL)]))}>
           <Unlink className="size-4" aria-hidden />
         </Tool>
         <Tool
@@ -2258,8 +2410,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         </div>
       </motion.div>
 
+      {/* Above an open full-width sheet (z-[45]) so a refused Add says why while the sheet stays (B02 review). */}
       <motion.div
-        className="pointer-events-none absolute top-3 z-30 flex flex-col items-end gap-2"
+        className={`pointer-events-none absolute top-3 flex flex-col items-end gap-2 ${sidebarSheet && sidebar.open ? "z-[46]" : "z-30"}`}
         initial={false}
         animate={{ right: statusRight }}
         transition={slide}
@@ -2296,6 +2449,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             {error}
           </span>
         ) : null}
+        {/* Its own line: the offline-copy warning must not hide a refusal or an action's error (review S2 W2). */}
+        {offlineSaveFailed ? (
+          <span data-testid="canvas-offline-warning" role="alert" className="max-w-80 rounded-grid bg-gray-900 px-3 py-2 text-xs text-[rgb(var(--destructive))]">
+            {OFFLINE_SAVE_FAILED_MESSAGE}
+          </span>
+        ) : null}
       </motion.div>
     </div>
   );
@@ -2314,6 +2473,22 @@ interface FileDropJob {
   readGen: number;
   rereads: number;
 }
+
+/** Node keys that place or size a box. */
+const BOX_KEYS = new Set(["left", "top", "width", "height", "scaleX", "scaleY", "angle", "parentId"]);
+/** Whether a deep event on a node map adds or removes one of `ids`, or changes its box (canvas audit B03). */
+function changesBox(e: Y.YEvent<Y.AbstractType<unknown>>, ids: ReadonlySet<string>): boolean {
+  if (!("keysChanged" in e)) return false;
+  const keys = [...(e as Y.YMapEvent<unknown>).keysChanged];
+  if (!e.path.length) return keys.some((k) => ids.has(k));
+  return e.path.length === 1 && ids.has(String(e.path[0])) && keys.some((k) => BOX_KEYS.has(k));
+}
+
+/** What an action refused during a held drag says after its name (canvas audit B01). */
+const HELD_NOTICE = "did nothing while a drag was held. Try again.";
+const OFFLINE_NOTICE = "you are offline. Nothing was placed.";
+/** A resize or group resize that a peer's move or resize made stale (canvas audit B03 review). */
+const STALE_NOTICE = "Resize: someone else moved or resized this. Release and try again.";
 
 /** A gesture that owns the undo capture: a drop waits for it. */
 function ownsCapture(d: { kind: string } | null): boolean {

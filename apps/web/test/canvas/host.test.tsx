@@ -178,7 +178,10 @@ describe("CanvasHost", () => {
     fireEvent.pointerDown(screen.getByTestId(`canvas-node-${palette.id}`), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
     fireEvent.click(screen.getByTestId("canvas-tool-detach"));
-    const after = ops.listItemNodes(doc).find((n) => n.id === palette.id)!;
+    // The detached copy has a new id (canvas audit B04 review) and is the selection.
+    const after = ops.listItemNodes(doc).find((n) => n.part === "palette")!;
+    expect(after.id).not.toBe(palette.id);
+    expect(screen.getByTestId(`canvas-node-${after.id}`).getAttribute("data-selected")).toBe("true");
     expect(after.detachedFrom).toBe(id);
     expect(after.parentId).toBeNull();
   });
@@ -245,7 +248,10 @@ describe("tray drag and placement", () => {
       vi.fn(async (url: string) =>
         url.startsWith("/api/items?")
           ? Response.json({ items: [image], pageInfo: { nextCursor: null, total: 1 } })
-          : new Response("{}", { status: 404 }),
+          : // A placement reads the item first (canvas audit B02).
+            url === `/api/items/${image.id}`
+            ? Response.json({ item: FIXTURES.image })
+            : new Response("{}", { status: 404 }),
       ),
     );
   });
@@ -270,8 +276,8 @@ describe("tray drag and placement", () => {
     fireEvent.pointerMove(window, { clientX: 600, clientY: 500, pointerId: 7 });
     fireEvent.pointerUp(window, { clientX: 600, clientY: 500, pointerId: 7 });
     expect(screen.queryByTestId("canvas-drag-ghost")).toBeNull();
+    await waitFor(() => expect(ops.listItemNodes(doc)).toHaveLength(1));
     const nodes = ops.listItemNodes(doc);
-    expect(nodes).toHaveLength(1);
     // Viewport {x:500, y:400, zoom:1}: screen (600,500) is world (100,100).
     expect([nodes[0]!.itemId, nodes[0]!.left, nodes[0]!.top]).toEqual([image.id, 100, 100]);
   });
@@ -300,6 +306,7 @@ describe("tray drag and placement", () => {
     place(doc, 200, 0); // 256x320 box at x 72..328: not over the view centre point (0,0), but over a card placed there
     renderHost(doc, { trayOpen: true });
     fireEvent.click(await screen.findByTestId(`canvas-tray-add-${image.id}`));
+    await waitFor(() => expect(ops.listItemNodes(doc)).toHaveLength(2));
     const [a, b] = ops.listItemNodes(doc).map((n) => ({ l: n.left - n.width / 2, r: n.left + n.width / 2, t: n.top - n.height / 2, btm: n.top + n.height / 2 }));
     expect(a!.l < b!.r && a!.r > b!.l && a!.t < b!.btm && a!.btm > b!.t).toBe(false);
   });

@@ -18,6 +18,7 @@ import { CLIP_LIMITS, EXPORT_LIMITS, type Make, type MakeOutput } from "@stash/s
 import { readMakeFrames, type FrameSnapshot } from "@/library/server/export/frame-source";
 import { framePageUrl, MakeExportError, readyForOutput } from "@/library/server/export/make-export";
 import { clipGlobals, renderKey, publicError, sweepStaleJobs } from "@/maker/clip/server/jobs";
+import { holdSnapshot, withHeld } from "@/maker/motion/server/snapshots";
 import { animaticTimeline } from "../animatic";
 
 export type AnimaticDeps = {
@@ -63,7 +64,7 @@ export async function exportAnimatic(storeScope: StoreScope, make: Make, origin:
   const stamp = (deps.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
   const stills = snaps.map((_, i) => makePath(make.id, `animatic/.shot-${tag}-${i + 1}.png`,storeScope));
   const tmp = makePath(make.id, `animatic/.render-${tag}.tmp.mp4`,storeScope);
-  const final = makePath(make.id, `animatic/animatic-${stamp}.mp4`,storeScope);
+  const final = makePath(make.id, `animatic/animatic-${stamp}-${tag}.mp4`,storeScope);
   // The job row first: a row that fails (the make deleted meanwhile) leaves no timer or listener behind (verify R7).
   const job = createRenderJob(store, make.id);
   const budget = Math.min(deps.deadlineMs ?? CLIP_LIMITS.renderTimeoutMs, CLIP_LIMITS.renderTimeoutMs);
@@ -94,9 +95,10 @@ export async function exportAnimatic(storeScope: StoreScope, make: Make, origin:
     for (const [i, s] of snaps.entries()) {
       const ms = left();
       const limits = { ...EXPORT_LIMITS, timeoutMs: Math.min(EXPORT_LIMITS.timeoutMs, ms), loadTimeoutMs: Math.min(EXPORT_LIMITS.loadTimeoutMs, ms) };
-      const r = await (deps.render ?? renderPage)(
+      const token = holdSnapshot(make.canvasId, s.frame.id, s);
+      const r = await withHeld(token, () => (deps.render ?? renderPage)(
         {
-          url: framePageUrl(origin, make.canvasId, s.frame.id),
+          url: framePageUrl(origin, make.canvasId, s.frame.id, undefined, token),
           width: Math.round(s.frame.width),
           height: Math.round(s.frame.height),
           format: "png",
@@ -104,7 +106,7 @@ export async function exportAnimatic(storeScope: StoreScope, make: Make, origin:
           javaScript: false,
         },
         { executablePath: chromium, limits, signal: abort.signal },
-      );
+      ));
       left();
       if (r.bytes.byteLength === 0) throw new ExportLimitError(`shot ${i + 1} rendered no bytes`);
       writeFileSync(stills[i]!.abs, r.bytes);
@@ -123,15 +125,18 @@ export async function exportAnimatic(storeScope: StoreScope, make: Make, origin:
       clipDeps,
     );
     // A cancel that came during the encode publishes nothing. No await from here to the output.
-    if (abort.signal.aborted) {
-      await rm(final.abs, { force: true }).catch(() => undefined);
-      throw stopped();
-    }
-    readyForOutput(makes, make);
-    const next = makes.addOutput(make.id, { kind: "mp4", media: { root: "store", path: final.mediaPath }, width: out.width, height: out.height, bytes: out.bytes });
-    finishRenderJob(store, job.id);
+    left();
+    const next = store.transaction(() => {
+      const current = makes.get(make.id);
+      if (!current) throw new MakeExportError("unknown make", 404);
+      readyForOutput(makes, current);
+      const updated = makes.addOutput(make.id, { kind: "mp4", media: { root: "store", path: final.mediaPath }, width: out.width, height: out.height, bytes: out.bytes });
+      finishRenderJob(store, job.id);
+      return updated;
+    });
     return { make: next, output: next.outputs[next.outputs.length - 1]!, durationS: out.durationS, expectedS: out.expectedS };
   } catch (e) {
+    await rm(final.abs, { force: true }).catch(() => undefined);
     const err = abort.signal.aborted ? stopped() : e;
     failRenderJob(store, job.id, publicError(err));
     throw err;

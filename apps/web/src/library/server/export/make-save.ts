@@ -209,10 +209,9 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
   let prepared: Pick<Parameters<typeof buildMadeItem>[0], "payload" | "cover" | "links" | "size">;
   const sheet = SHEET_TYPES.has(make.makeType) ? [...make.outputs].reverse().find((o) => o.kind === "png" && isSheetOutput(o)) : undefined;
   if (sheet) checkSheetFresh(make, sheet, snaps);
-  const madeFrom = madeFromNodes(
-    snaps.flatMap((s) => s.children),
-    make.makeType === "clip" ? [...make.madeFrom, ...clipMadeFrom(make)] : [...make.madeFrom, ...(sheet?.provenance?.madeFrom ?? [])],
-  );
+  const madeFrom = make.makeType === "clip"
+    ? [...make.madeFrom.filter((source) => source.role === "recipe"), ...clipMadeFrom(make)]
+    : madeFromNodes(snaps.flatMap((s) => s.children), [...make.madeFrom, ...(sheet?.provenance?.madeFrom ?? [])]);
   const common = { title, colors: frameColors(snap), sources: sourceRights(madeFrom, lookup), madeFrom: madeFrom.slice(0, MADE_FROM_MAX) };
 
   if (IMAGE_TYPES.has(make.makeType)) {
@@ -268,8 +267,8 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
   return store.transaction(() => {
     const live = makes.get(make.id);
     if (!live) throw new MakeSaveError("unknown make", 404);
-    if (live.rev !== make.rev && (make.makeType === "site" || make.makeType === "brand-kit")) {
-      const what = make.makeType === "site" ? "site" : "kit";
+    if (live.rev !== make.rev && (make.makeType === "site" || make.makeType === "brand-kit" || make.makeType === "clip")) {
+      const what = make.makeType === "brand-kit" ? "kit" : make.makeType;
       throw new MakeSaveError(`This ${what} changed while it was saving. Save again.`, 409);
     }
     const prior = live.itemId ? lookup(live.itemId) : null;

@@ -1,6 +1,6 @@
 "use client";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
-import { appPath } from "@stash/schema";
+import { appPath, mediaUrl } from "@stash/schema";
 /**
  * Side panel for a storyboard shot frame (owner: S1; make-types spec section 2). The board reads as one thing: a player
  * of the current shot, the strip of every shot (drag a thumbnail to reorder, spring motion), a scrub bar whose segments
@@ -86,6 +86,8 @@ function Board({ canvasId, doc, frame, makeId }: MakerPanelProps & { makeId: str
   const layout = boardLayout(shots);
   const view = useBoardView(makeId);
   const [status, setStatus] = useState<{ text: string; url?: string; error?: boolean } | null>(null);
+  const [animaticUrl, setAnimaticUrl] = useState<string | null>(null);
+  const animaticVersion = useRef(0);
   const [busy, setBusy] = useState<"png" | "pdf" | "mp4" | null>(null);
   const [wrap, width] = useWidth<HTMLDivElement>();
   const current = shots.find((s) => s.id === view.current) ?? shots.find((s) => s.id === frame.id) ?? shots[0] ?? null;
@@ -93,6 +95,16 @@ function Board({ canvasId, doc, frame, makeId }: MakerPanelProps & { makeId: str
 
   // Selecting a shot on the canvas makes it the current shot.
   useEffect(() => setBoardView(makeId, { current: frame.id }), [makeId, frame.id]);
+  useEffect(() => {
+    let live = true;
+    const version = animaticVersion.current;
+    void makeActionsApi.get(makeId).then((make) => {
+      if (!live || animaticVersion.current !== version) return;
+      const output = make?.outputs.findLast((o) => o.kind === "mp4" && o.media.root === "store" && o.media.path.startsWith(`makes/${makeId}/animatic/animatic-`));
+      if (output) setAnimaticUrl(mediaUrl(output.media));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [makeId]);
 
   const playhead = usePlayhead(layout.totalS);
   const { time, playing, seek } = playhead;
@@ -127,7 +139,9 @@ function Board({ canvasId, doc, frame, makeId }: MakerPanelProps & { makeId: str
     },
     exportAnimatic: async () => {
       const r = await postAnimatic(makeId);
-      setStatus({ text: r.status, url: r.url });
+      animaticVersion.current++;
+      setAnimaticUrl(r.url);
+      setStatus({ text: r.status });
       return r.status;
     },
   };
@@ -234,6 +248,7 @@ function Board({ canvasId, doc, frame, makeId }: MakerPanelProps & { makeId: str
             <button type="button" data-testid="sb-export-animatic" aria-busy={busy === "mp4" || undefined} disabled={!!busy} className={SECONDARY} onClick={() => void exportAnimatic()}>
               {busy === "mp4" ? "Rendering…" : "Export MP4"}
             </button>
+            {animaticUrl ? <ScopedAnchor href={animaticUrl} target="_blank" rel="noreferrer" data-testid="sb-animatic-link" className={SECONDARY}>Open animatic</ScopedAnchor> : null}
             <div aria-live="polite" data-testid="sb-status" className={cn("min-h-[18px] w-full text-[13px] leading-[18px]", status?.error ? "text-[#fca5a5]" : "text-[#a3a3a3]")}>
               {status?.text}
               {status?.url ? (

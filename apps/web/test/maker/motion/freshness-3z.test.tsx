@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MotionApi, MotionRenderState } from "@/maker/motion/api";
 import { motionFingerprint } from "@/maker/motion/fingerprint";
 import { MotionPanel } from "@/maker/motion/MotionPanel";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MakeActions } from "@/maker/MakeActions";
 
 afterEach(cleanup);
@@ -30,10 +31,10 @@ function setup(state: (fp: string) => MotionRenderState) {
     poster: vi.fn(),
   };
   render(
-    <>
+    <QueryClientProvider client={new QueryClient()}>
       <MotionPanel canvasId="c" doc={doc} frame={frame} selectedNodeIds={[id]} api={api} />
       <MakeActions canvasId="c" doc={doc} frame={frame} />
-    </>,
+    </QueryClientProvider>,
   );
   return { api };
 }

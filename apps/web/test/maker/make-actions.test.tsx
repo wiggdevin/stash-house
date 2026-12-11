@@ -1,6 +1,7 @@
 /** Make actions in the inspector slot (integrator): ensure the make, then export or save, and announce the result. */
 import { LOCAL, createCanvasDoc, createFrame, getFrame } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MakeActions } from "@/maker/MakeActions";
@@ -22,6 +23,10 @@ function setup(makeType: "ad" | "site" | "motion") {
   return { doc, frame: getFrame(doc, id)! };
 }
 
+function renderActions(element: React.ReactNode) {
+  return render(<QueryClientProvider client={new QueryClient()}>{element}</QueryClientProvider>);
+}
+
 describe("MakeActions", () => {
   it("saves to the Made board and links the new item", async () => {
     const calls: string[] = [];
@@ -32,10 +37,14 @@ describe("MakeActions", () => {
       return new Response(JSON.stringify(body), { status: url === "/api/makes" ? 200 : 201 });
     });
     const { doc, frame } = setup("ad");
-    render(<MakeActions canvasId="c" doc={doc} frame={frame} />);
+    const qc = new QueryClient();
+    const keys = [["canvas-tray", { list: "made" }], ["items", { boardId: "made" }], ["boards"], ["board", "made"], ["saves", "item"], ["item", item.id], ["canvas-item", item.id]];
+    for (const key of keys) qc.setQueryData(key, []);
+    render(<QueryClientProvider client={qc}><MakeActions canvasId="c" doc={doc} frame={frame} /></QueryClientProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Save Summer to the Made board" }));
     await waitFor(() => expect(screen.getByTestId("make-saved-link").getAttribute("href")).toBe(`/i/${item.id}`));
     expect(calls).toEqual(["/api/makes", `/api/makes/${make.id}/save`]);
+    expect(keys.map((key) => qc.getQueryState(key)?.isInvalidated)).toEqual(keys.map(() => true));
   });
 
   it("shows the server's reason, and a site frame has no PNG export", async () => {
@@ -43,7 +52,7 @@ describe("MakeActions", () => {
       url === "/api/makes" ? new Response(JSON.stringify({ make: { ...make, makeType: "site" } })) : new Response(JSON.stringify({ error: "build the site before saving it" }), { status: 409 }),
     );
     const { doc, frame } = setup("site");
-    render(<MakeActions canvasId="c" doc={doc} frame={frame} />);
+    renderActions(<MakeActions canvasId="c" doc={doc} frame={frame} />);
     expect(screen.queryByTestId("make-export-png")).toBeNull();
     fireEvent.click(screen.getByTestId("make-save"));
     await waitFor(() => expect(screen.getByTestId("make-actions-error").textContent).toBe("build the site before saving it"));
@@ -52,7 +61,7 @@ describe("MakeActions", () => {
   it("a 503 from make creation shows its own reason, not the missing Chromium text (S3a-2a verify round)", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: "could not read the canvas to check the frame" }), { status: 503 }));
     const { doc, frame } = setup("ad");
-    render(<MakeActions canvasId="c" doc={doc} frame={frame} />);
+    renderActions(<MakeActions canvasId="c" doc={doc} frame={frame} />);
     fireEvent.click(screen.getByTestId("make-save"));
     await waitFor(() => expect(screen.getByTestId("make-actions-error").textContent).toBe("could not read the canvas to check the frame"));
   });
@@ -85,7 +94,7 @@ describe("MakeActions", () => {
       url === "/api/makes" ? new Response(JSON.stringify({ make: { ...make, makeType: "motion" } })) : new Response(JSON.stringify({ error: stale }), { status: 409 }),
     );
     const { doc, frame } = setup("motion");
-    render(<MakeActions canvasId="c" doc={doc} frame={frame} />);
+    renderActions(<MakeActions canvasId="c" doc={doc} frame={frame} />);
     fireEvent.click(screen.getByTestId("make-save"));
     await waitFor(() => expect(screen.getByTestId("make-actions-error").textContent).toBe(stale));
     // No panel open: the button says where to render instead of failing silently.
@@ -108,7 +117,7 @@ describe("MakeActions", () => {
       url === "/api/makes" ? new Response(JSON.stringify({ make: { ...make, makeType: "motion" } })) : new Response(JSON.stringify({ error: "render the motion graphic before saving it" }), { status: 409 }),
     );
     const { doc, frame } = setup("motion");
-    render(<MakeActions canvasId="c" doc={doc} frame={frame} />);
+    renderActions(<MakeActions canvasId="c" doc={doc} frame={frame} />);
     fireEvent.click(screen.getByTestId("make-save"));
     await waitFor(() => expect(screen.getByTestId("make-actions-error")).toBeTruthy());
     expect(screen.queryByTestId("make-render-again")).toBeNull();

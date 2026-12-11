@@ -413,33 +413,54 @@ describe("the real path: the plan open in the inspector for a selected site fram
     expect(planOpen()).toBe(false);
   });
 
-  it("Delete during the held drag deletes the dragged card, never the frame", async () => {
+  // Canvas audit B01: the held drag owns the undo step, so Delete, the nudge keys and Cmd+D write nothing until it ends.
+  it("Delete during the held drag deletes nothing, never the frame", async () => {
     const { doc, f, a } = await setup();
     const el = pressAndMove(a);
     fireEvent.keyDown(el, { key: "Delete" });
     release({ x: 725, y: 450 });
     expect(nodeOf(doc, f)).toBeTruthy();
-    expect(nodeOf(doc, a)).toBeUndefined();
+    expect(nodeOf(doc, a)).toBeTruthy();
   });
 
-  it("ArrowRight during the held drag nudges the dragged card, never the frame", async () => {
+  it("ArrowRight during the held drag nudges nothing, never the frame", async () => {
     const { doc, f, a } = await setup();
     const frameLeft = nodeOf(doc, f)!.left;
     const el = pressAndMove(a);
     const cardLeft = nodeOf(doc, a)!.left as number;
     fireEvent.keyDown(el, { key: "ArrowRight" });
-    expect(nodeOf(doc, a)!.left).toBeGreaterThan(cardLeft);
+    expect(nodeOf(doc, a)!.left).toBe(cardLeft);
     release({ x: 725, y: 450 });
     expect(nodeOf(doc, f)!.left).toBe(frameLeft);
   });
 
-  it("Cmd+D during the held drag duplicates the dragged card, never the frame", async () => {
+  it("Cmd+D during the held drag duplicates nothing, never the frame", async () => {
     const { doc, a } = await setup();
     const el = pressAndMove(a);
     fireEvent.keyDown(el, { key: "d", metaKey: true });
     release({ x: 725, y: 450 });
     const types = Object.values(doc.getMap("artboards").toJSON() as Record<string, { type: string }>).map((n) => n.type).sort();
-    expect(types).toEqual(["frame", "item", "item"]);
+    expect(types).toEqual(["frame", "item"]);
+  });
+
+  // Review WARN B01/N11 (memory/decisions.md, N11a): Delete during the hold prevents the drop, as Escape does. The
+  // section write is outside canvas Undo, so a refused Delete must not end in a reference the user cannot take back.
+  it.each([
+    ["the Delete key", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Delete" })],
+    ["the Backspace key", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Backspace" })],
+    ["the toolbar Delete", () => fireEvent.click(screen.getByTestId("canvas-tool-delete"))],
+  ])("%s during the hold, then a release over a section, adds nothing and puts the card back", async (_, press) => {
+    const { doc, a } = await setup();
+    const before = world(doc);
+    const el = pressAndMove(a);
+    press(el);
+    for (const p of [{ x: 1000, y: 200 }, ROW.gallery]) fireEvent.pointerMove(host(), { clientX: p.x, clientY: p.y, pointerId: 1 });
+    expect(planOpen()).toBe(true);
+    fireEvent.pointerUp(host(), { clientX: ROW.gallery.x, clientY: ROW.gallery.y, pointerId: 1 });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(refs("gallery")).toEqual([]);
+    expect(world(doc)).toBe(before);
+    expect(screen.getByTestId("canvas-error").textContent).toBe("Delete did nothing while a drag was held. Try again.");
   });
 
   it("Delete, then Escape, then Cmd+Z leaves the frame intact", async () => {

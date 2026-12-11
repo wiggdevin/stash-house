@@ -3,7 +3,7 @@ import { fixtureScope } from "../../fixture-store";
 /** Clip and recipe routes against a temp store, with real ffmpeg renders of lavfi media. */
 import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ClipStateResponseSchema, ApplyRecipeResponseSchema, RenderStateResponseSchema, clipLayout, type ClipTimelineInput } from "@stash/schema";
 import { tempStore } from "../../agent/server/helpers";
 import { ctx, fakeOverlayLaunch, hasFfmpeg, makeMedia, probe, req } from "./helpers";
@@ -15,7 +15,7 @@ const { buildUserItem, getIdentityStore, getStore, MakeStore } = await import("@
 const clip = await import("@/app/api/makes/[makeId]/clip/route");
 const render = await import("@/app/api/makes/[makeId]/clip/render/route");
 const recipe = await import("@/app/api/makes/[makeId]/recipe/route");
-const { clipGlobals, settleRenders } = await import("@/maker/clip/server/jobs");
+const { cancelRender, clipGlobals, settleRenders } = await import("@/maker/clip/server/jobs");
 const { agentGlobals } = await import("@/agent-server/state");
 
 let makeId = "";
@@ -165,5 +165,50 @@ describe.skipIf(!hasFfmpeg)("clip render route (real ffmpeg)", () => {
     await settleRenders();
     const state = RenderStateResponseSchema.parse(await json(await render.GET(req("GET", "/x"), ctx(makeId))));
     expect(state.job).toMatchObject({ status: "failed", error: "render cancelled" });
+  }, 30_000);
+
+  it("a cancel accepted after the file rename leaves no new clip output", async () => {
+    const store = getStore(fixtureScope());
+    const makes = new MakeStore(store);
+    const before = makes.get(makeId)!.outputs;
+    const prepare = store.prepare.bind(store);
+    let accepted = false;
+    const spy = vi.spyOn(store, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      if (!sql.includes("MAX(progress")) return statement;
+      return { ...statement, run: (...args) => {
+        const result = statement.run(...args);
+        // renderClip sends 100% after it renames the checked MP4 and before it returns to the job.
+        if (args[0] === 1) accepted = cancelRender(makeId, fixtureScope());
+        return result;
+      } };
+    });
+    try {
+      expect((await render.POST(req("POST", "/x"), ctx(makeId))).status).toBe(202);
+      await settleRenders();
+      expect(accepted).toBe(true);
+      const state = RenderStateResponseSchema.parse(await json(await render.GET(req("GET", "/x"), ctx(makeId))));
+      expect(state.job).toMatchObject({ status: "failed", error: "render cancelled" });
+      expect(makes.get(makeId)!.outputs).toEqual(before);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 30_000);
+
+  it("rolls back the clip output if marking the job done fails", async () => {
+    const makes = new MakeStore(getStore(fixtureScope()));
+    const before = makes.get(makeId);
+    const db = getIdentityStore().db;
+    db.exec(`CREATE TEMP TRIGGER fail_clip_finish BEFORE UPDATE OF status ON render_jobs
+      WHEN NEW.status = 'done' BEGIN SELECT RAISE(ABORT, 'test: cannot finish job'); END`);
+    try {
+      expect((await render.POST(req("POST", "/x"), ctx(makeId))).status).toBe(202);
+      await settleRenders();
+      expect(makes.get(makeId)).toEqual(before);
+      const state = RenderStateResponseSchema.parse(await json(await render.GET(req("GET", "/x"), ctx(makeId))));
+      expect(state.job?.status).toBe("failed");
+    } finally {
+      db.exec("DROP TRIGGER fail_clip_finish");
+    }
   }, 30_000);
 });

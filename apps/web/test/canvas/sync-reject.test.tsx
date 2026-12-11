@@ -3,21 +3,24 @@
  * a real apps/sync server, the real HocuspocusProvider inside useCanvasDoc, and a second plain peer.
  * Tab A's socket can be paused (both directions held) so the race is deterministic.
  */
-import { startTestSync, fixtureGrant } from "../../../sync/test/fixture";
+import { reserveTestPort, startTestSync, fixtureGrant } from "../../../sync/test/fixture";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { createCanvasDoc, createFrame, LOCAL, ops, canvasDocName } from "@stash/doc";
+import { createCanvasDoc, createFrame, createSection, LOCAL, ops, canvasDocName } from "@stash/doc";
+import { CANVAS_UPDATE_SCHEMA } from "@stash/data";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { StashItem } from "@stash/schema";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import * as Y from "yjs";
-import type { SyncServerHandle } from "../../../sync/src/server";
+import { MAX_MESSAGE_BYTES, startSyncServer, type SyncServerHandle } from "../../../sync/src/server";
+import { loadDocState } from "../../../sync/src/store";
 import { settleFrameMove } from "@/maker-canvas/frame-move";
 import { dropIntoFrame } from "@/maker-canvas/drop";
 import { cacheFromSummary, summaryFromItem } from "@/canvas/summary";
@@ -69,15 +72,22 @@ class PausableWS extends NativeWS {
 }
 const resume = () => { net.paused = false; for (const ws of net.live) ws.release(); };
 
-async function setup(canvasId: string) {
-  const dir = mkdtempSync(join(tmpdir(), "stash-reject-"));
+async function setup(canvasId: string, port?: boolean) {
+  const dir = mkdtempSync(join(port ? dirname(process.env.STASH_CANVAS_DB!) : tmpdir(), "stash-reject-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const server: SyncServerHandle = await startTestSync({
+  const options = {
     dbPath: join(dir, "canvas.db"),
     allowedOrigins: [window.location.origin],
-    resolveItem: (id) => (id === image.id ? (image as never) : null),
-  });
-  cleanups.push(() => server.stop());
+    resolveItem: (id: string) => id === "link" ? { id, kind: "link" as const } : id === image.id ? (image as never) : null,
+  };
+  if (port) {
+    const db = new DatabaseSync(options.dbPath);
+    try { db.exec(CANVAS_UPDATE_SCHEMA); } finally { db.close(); }
+  }
+  // An own-database server still takes its port from the six leased test ports (review S2 W1): a fixed port collides.
+  const lease = port ? await reserveTestPort() : null;
+  const server: SyncServerHandle = await (lease ? startSyncServer({ ...options, port: lease.port }).catch((e) => { lease.release(); throw e; }) : startTestSync(options));
+  cleanups.push(async () => { try { await server.stop(); } finally { lease?.release(); } });
   const grant = fixtureGrant(canvasId);
   const name = canvasDocName("personal", canvasId);
   // Peer B: a plain provider on the native socket.
@@ -92,13 +102,14 @@ async function setup(canvasId: string) {
   vi.stubEnv("NEXT_PUBLIC_STASH_SYNC_URL", `ws://127.0.0.1:${server.port}`);
   vi.resetModules();
   const mod = await import("@/canvas/useCanvasDoc");
+  const useCanvasDoc = mod.useCanvasDoc;
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ documentName: name, token: fixtureGrant(canvasId).token })));
-  const hook = renderHook(() => mod.useCanvasDoc(canvasId, undefined, { workspaceId: "personal", userId: "A", mode: "open" }));
+  const hook = renderHook(() => useCanvasDoc(canvasId, undefined, { workspaceId: "personal", userId: "A", mode: "open" }));
   cleanups.push(() => hook.unmount());
   await until(() => hook.result.current.status === "synced", "A synced");
   const stored = () => server.hocuspocus.documents.get(name)! as unknown as Y.Doc;
   const mount = () => {
-    const h = renderHook(() => mod.useCanvasDoc(canvasId, undefined, { workspaceId: "personal", userId: "A", mode: "open" }));
+    const h = renderHook(() => useCanvasDoc(canvasId, undefined, { workspaceId: "personal", userId: "A", mode: "open" }));
     cleanups.push(() => h.unmount());
     return h;
   };
@@ -419,8 +430,8 @@ it("a recovery reads no cache: refused state written back the moment it is clear
 
 // ---------- The host across the doc swap (review BLOCK 2, WARN 1) ----------
 
-async function host(canvasId: string) {
-  const env = await setup(canvasId);
+async function host(canvasId: string, port?: boolean) {
+  const env = await setup(canvasId, port);
   const actual = env.mod.useCanvasDoc;
   let current: ReturnType<typeof actual> | undefined;
   vi.spyOn(env.mod, "useCanvasDoc").mockImplementation((...args) => (current = actual(...args)));
@@ -441,6 +452,109 @@ async function host(canvasId: string) {
   el.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0, toJSON: () => ({}) });
   return { ...env, el, items, now: () => current! };
 }
+
+it.each(["quota", "snapshot cap"])("warns when the offline copy hits the %s and still syncs the edit", { timeout: 30_000 }, async (failure) => {
+  const env = await host("offline-copy", true);
+  const doc = env.now().doc!;
+  let link!: string;
+  act(() => { link = ops.placeItem(doc, { itemId: "link", itemKind: "link", x: 0, y: 0 }, LOCAL); });
+  await until(() => env.bDoc.getMap("artboards").has(link), "link saved before going offline");
+  net.offline = true;
+  for (const ws of net.live) ws.close();
+  await until(() => env.now().status === "disconnected", "tab offline");
+  const write = Storage.prototype.setItem;
+  const quota = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (failure === "quota" && key === `stash:canvas-state:${env.name}`) throw new DOMException("Storage full", "QuotaExceededError");
+    write.call(this, key, value);
+  });
+  try {
+    const note = "x".repeat(failure === "quota" ? 1 : 1_600_000);
+    act(() => ops.setView(doc, link, { viewNote: note }, LOCAL));
+    await wait(500);
+    expect(screen.queryByText("This tab's offline copy could not be saved. Closing this tab while offline will lose unsent edits.")).not.toBeNull();
+    expect(env.now().doc).toBe(doc);
+    expect(doc.getMap<Y.Map<unknown>>("artboards").get(link)?.get("viewNote")).toBe(note);
+    expect(env.bDoc.getMap<Y.Map<unknown>>("artboards").get(link)?.has("viewNote")).toBe(false);
+    net.offline = false;
+    await until(() => env.bDoc.getMap<Y.Map<unknown>>("artboards").get(link)?.get("viewNote") === note, "unsent edit synced");
+    expect(env.now().doc).toBe(doc);
+    if (failure === "quota") {
+      quota.mockRestore();
+      act(() => { window.dispatchEvent(new Event("pagehide")); });
+      expect(screen.queryByTestId("canvas-error")).toBeNull();
+    }
+  } finally { quota.mockRestore(); }
+});
+
+it.each([1024, 128 * 1024])("drops an oversized link edit (+%i bytes) and keeps ordinary edits around it", { timeout: 30_000 }, async (extra) => {
+  const env = await host("too-large", true);
+  const doc = env.now().doc!;
+  let link!: string;
+  act(() => {
+    link = ops.placeItem(doc, { itemId: "link", itemKind: "link", x: 0, y: 0 }, LOCAL);
+    ops.setView(doc, link, { viewNote: "saved note" }, LOCAL);
+  });
+  const note = (d: Y.Doc) => d.getMap<Y.Map<unknown>>("artboards").get(link)?.get("viewNote");
+  await until(() => note(env.bDoc) === "saved note", "original note saved");
+  net.offline = true;
+  for (const ws of net.live) ws.close();
+  await until(() => env.now().status === "disconnected", "tab offline");
+
+  let before!: string;
+  act(() => {
+    before = createSection(doc, { left: 0, top: 0, name: "Before" }, LOCAL);
+    ops.setView(doc, link, { viewNote: "x".repeat(MAX_MESSAGE_BYTES + extra) }, LOCAL);
+  });
+  expect(screen.queryByText("The change was too large to save.")).not.toBeNull();
+  const replacement = env.now().doc!;
+  expect(note(replacement)).toBe("saved note");
+  expect(replacement.getMap("sections").has(before)).toBe(true);
+
+  let after!: string;
+  act(() => { after = createSection(replacement, { left: 400, top: 0, name: "After" }, LOCAL); });
+  net.offline = false;
+  await until(() => env.bDoc.getMap("sections").has(before), "edit made before the oversized one synced");
+  await until(() => env.bDoc.getMap("sections").has(after), "edit made after the oversized one synced");
+  const opens = net.opens;
+  await wait(1500);
+  expect(net.opens).toBe(opens);
+  expect(env.now().status).toBe("synced");
+  const saved = new Y.Doc();
+  try {
+    Y.applyUpdate(saved, loadDocState(env.server.db, env.name)!);
+    expect(note(saved)).toBe("saved note");
+    expect([...saved.getMap("sections").keys()]).toEqual(expect.arrayContaining([before, after]));
+  } finally { saved.destroy(); }
+});
+
+it.each([1024, 128 * 1024])("reloads the saved canvas after the server rejects an oversized sync frame (+%i bytes)", { timeout: 30_000 }, async (extra) => {
+  const env = await host("oversized-frame", true);
+  const doc = env.now().doc!;
+  let before!: string;
+  act(() => { before = createSection(doc, { left: 0, top: 0, name: "Saved" }, LOCAL); });
+  await until(() => env.bDoc.getMap("sections").has(before), "edit saved before rejection");
+  // A closed tab left a valid checkpoint that fits on the wire.
+  const offline = createCanvasDoc();
+  const offlineSection = createSection(offline, { left: 800, top: 0, name: "Cached" }, LOCAL);
+  env.mod.saveOfflineState(env.name, offline);
+  offline.destroy();
+
+  // Exercise both server closes independently of the hook's local size check.
+  const name = new TextEncoder().encode(env.name);
+  const frame = new Uint8Array(MAX_MESSAGE_BYTES + extra);
+  frame[0] = name.length;
+  frame.set(name, 1);
+  net.live.at(-1)!.send(frame as never);
+  await until(() => env.now().status === "synced" && env.now().doc !== doc, "tab reloaded after size rejection");
+  expect(screen.queryByText("The change was too large to save. Some unsent edits may have been lost.")).not.toBeNull();
+  expect(env.now().doc?.getMap("sections").has(before)).toBe(true);
+  expect(env.now().doc?.getMap("sections").has(offlineSection)).toBe(true);
+  await until(() => env.bDoc.getMap("sections").has(offlineSection), "sized offline checkpoint synced");
+  let after!: string;
+  act(() => { after = createSection(env.now().doc!, { left: 400, top: 0, name: "After" }, LOCAL); });
+  await until(() => env.bDoc.getMap("sections").has(after), "edit after frame rejection synced");
+});
+
 /** B makes a frame; A (its socket held) moves a card into it after B deleted it: queued, refused on resume. */
 async function queueRefusal(env: Awaited<ReturnType<typeof host>>) {
   const { frame, card: c } = await seed(env.bDoc, () => env.now().doc!);
