@@ -1,12 +1,29 @@
 # Vendored scroll runtime (scroll-mode sites)
 
-Immutable files. Do not edit them; a new upstream version replaces them and updates `hashes.ts` and the test.
+Pinned files. Do not edit them except as a numbered Stash patch below: every change updates `hashes.ts` and this table.
+A new upstream version replaces the files the same way.
+
+Two pins (`hashes.ts`):
+
+- **Served pin** (`SCROLL_RUNTIME_SERVED_HASHES`): the files preview serves (with `integrity`) and export writes.
+- **Stored pin** (`SCROLL_RUNTIME_STORED_HASHES`): the copy the builder writes into every rev's `runtime/` folder,
+  frozen at upstream 0.3.1 (`scrollcraft-0.3.1.js` here is written as `runtime/scrollcraft.js`). A release before
+  Stash patch 1 checks a rev's copy against these exact bytes, so a rev built now still previews and exports after a
+  rollback. The stored-copy check accepts exactly this pin. Nothing executes the stored copy.
 
 | File | Source | sha256 |
 |---|---|---|
-| `scrollcraft.js` | nateherkai/scroll-craft v0.3.1, commit `75d81f74e83692add18cd7a8a8e078b8a887a579`, `plugins/nateherk-design/skills/scroll-craft/engine/scrollcraft.js` (byte-identical) | `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39` |
+| `scrollcraft.js` | nateherkai/scroll-craft v0.3.1, commit `75d81f74e83692add18cd7a8a8e078b8a887a579`, `plugins/nateherk-design/skills/scroll-craft/engine/scrollcraft.js`, plus Stash patch 1 (upstream bytes: `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39`) | `725c0ac97f00e2e34b1b6e53940c3c2e228baedc6062056548b329d267a3afd3` |
+| `scrollcraft-0.3.1.js` | same commit and path, upstream bytes (stored pin only; never served) | `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39` |
 | `scrollcraft.css` | same commit, `engine/scrollcraft.css` (byte-identical) | `e19eb3aa73b0944626ca56e6e427c76f44753481e04d60f4bac20e8cf1d7758a` |
 | `boot.js` | Stash House (scroll spike, 2026-12-07): mounts the runtime with no inline script | `59b9f65a26c77cb58afd45f9b397b2143c6437100992bc5e4c22060f0ffd8619` |
 
 `LICENSE` is the upstream MIT licence (Copyright (c) 2026 Nate Herk); it ships with every scroll-mode export.
 The builder copies these files only when `spec.mode === "scroll"` (wave 2); a static site gets none of them.
+
+## Stash patches
+
+1. **Hero at load** (2026-12-10, `LOAD_CUE_MAX`, marked "Stash patch 1" in `scrollcraft.js`). In the first act of the
+   page, when that act starts in the top half of the first screen, a cue whose `from` is at most 0.1 has no ramp-in: it
+   is at full strength from progress 0 until its own leave (one-value cues hold). Kinetic units follow. Every other cue,
+   and every later act, keeps the upstream maths.

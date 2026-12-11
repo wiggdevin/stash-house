@@ -10,7 +10,8 @@ import {
   SCROLL_FALLBACK_CSS,
   SCROLL_HEAD_TAGS,
   SCROLL_PREVIEW_CSP,
-  SCROLL_RUNTIME_HASHES,
+  SCROLL_RUNTIME_SERVED_HASHES,
+  SCROLL_RUNTIME_STORED_HASHES,
   SCROLL_SITE_FILES,
   SCRUB_MAX_SECONDS,
   SELECTION_SCRIPT_HASH,
@@ -129,7 +130,7 @@ describe("scroll build", () => {
     const dir = join(root, "r1");
     expect(readdirSync(join(dir, "runtime")).sort()).toEqual([...SCROLL_SITE_FILES].sort());
     for (const f of ["scrollcraft.js", "boot.js", "scrollcraft.css"] as const) {
-      expect(createHash("sha256").update(readFileSync(join(dir, "runtime", f))).digest("hex")).toBe(SCROLL_RUNTIME_HASHES[f]);
+      expect(createHash("sha256").update(readFileSync(join(dir, "runtime", f))).digest("hex")).toBe(SCROLL_RUNTIME_STORED_HASHES[f]);
     }
     expect(isScrollSiteDir(dir)).toBe(true);
     expect(scrollRuntimeProblems(dir)).toEqual([]);
@@ -243,7 +244,27 @@ describe("scroll export", () => {
     const out = join(root, "export");
     const r = exportSite(join(root, "r1"), join(root, "media"), out);
     for (const f of SCROLL_SITE_FILES) expect(r.files).toContain(`runtime/${f}`);
-    expect(scrollRuntimeProblems(out)).toEqual([]);
+    // An export holds the served runtime (not the stored copy), byte for byte.
+    for (const f of ["scrollcraft.js", "boot.js", "scrollcraft.css"] as const) {
+      expect(createHash("sha256").update(readFileSync(join(out, "runtime", f))).digest("hex")).toBe(SCROLL_RUNTIME_SERVED_HASHES[f]);
+    }
+  });
+
+  it("stores the frozen upstream 0.3.1 copy in a fresh rev and exports the served runtime", async () => {
+    const { root } = await builtScroll();
+    const rev = join(root, "r1");
+    const sha = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
+    expect(sha(join(rev, "runtime", "scrollcraft.js"))).toBe("4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39");
+    const out = join(root, "export");
+    exportSite(rev, join(root, "media"), out);
+    expect(sha(join(out, "runtime", "scrollcraft.js"))).toBe(SCROLL_RUNTIME_SERVED_HASHES["scrollcraft.js"]);
+  });
+
+  it("accepts exactly the stored pin: a rev holding the served bytes is a changed runtime", async () => {
+    const { root } = await builtScroll();
+    const rev = join(root, "r1");
+    writeFileSync(join(rev, "runtime", "scrollcraft.js"), readFileSync(join(__dirname, "../src/site/runtime/scrollcraft.js")));
+    expect(scrollRuntimeProblems(rev)).toEqual(["runtime/scrollcraft.js was changed (sha256 does not match the pinned runtime)"]);
   });
 
   it("rejects a tampered runtime file and keeps the previous export", async () => {
@@ -295,7 +316,7 @@ describe("scroll export", () => {
 describe("scroll preview", () => {
   it("allows exactly the selection script and the two pinned runtime files", () => {
     const b64 = (hex: string) => Buffer.from(hex, "hex").toString("base64");
-    expect(runtimeIntegrity("scrollcraft.js")).toBe(`sha256-${b64(SCROLL_RUNTIME_HASHES["scrollcraft.js"])}`);
+    expect(runtimeIntegrity("scrollcraft.js")).toBe(`sha256-${b64(SCROLL_RUNTIME_SERVED_HASHES["scrollcraft.js"])}`);
     expect(SCROLL_PREVIEW_CSP).toContain(`script-src '${SELECTION_SCRIPT_HASH}' '${runtimeIntegrity("scrollcraft.js")}' '${runtimeIntegrity("boot.js")}';`);
     expect(SCROLL_PREVIEW_CSP).toContain("media-src 'self' blob:");
     expect(SCROLL_PREVIEW_CSP).toContain("connect-src 'self'");

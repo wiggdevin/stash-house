@@ -149,6 +149,12 @@
   var clamp01 = function (x) { return clamp(x, 0, 1); };
   var smooth = function (x) { x = clamp01(x); return x * x * (3 - 2 * x); };
   var lerp = function (a, b, t) { return a + (b - a) * t; };
+  // Stash House patch 1 (hero at load): in the first act, when that act starts
+  // in the top half of the first screen, a cue that enters at or before this
+  // progress has no ramp-in. It is at full strength from p = 0 until its own
+  // leave, so the hero reads before any scroll. 0.1 of a span-2 pin is under one
+  // wheel tick at 900 px. Every other cue keeps the upstream maths.
+  var LOAD_CUE_MAX = 0.1;
 
   // Monotone dwell remap. Settles the camera mid-act (where the copy peaks) and
   // moves quicker at the edges. f(0)=0 and f(1)=1 always, so seam frames between
@@ -926,10 +932,19 @@
         a.parked = false;
 
         // cues
+        var atLoad = i === 0 && a.top < vh * 0.5;
         for (var c = 0; c < a.cues.length; c++) {
           var q = a.cues[c];
           var vis;
-          if (q.to === null) {
+          if (atLoad && q.from <= LOAD_CUE_MAX) {
+            // Stash patch 1: held from p = 0; the leave is the upstream one.
+            if (q.to === null) vis = 1;
+            else {
+              var lwin = Math.max(q.to - q.from, 0.001);
+              var lout = q.to - lwin * q.rOut;
+              vis = a.p <= lout ? 1 : smooth(1 - (a.p - lout) / Math.max(q.to - lout, 0.001));
+            }
+          } else if (q.to === null) {
             vis = smooth((a.p - q.from) / 0.18);
           } else {
             var win = Math.max(q.to - q.from, 0.001);

@@ -22,7 +22,9 @@ import { connect } from "node:net";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
+import { firstScreen } from "./first-screen.mjs";
 import { keepLog } from "./keep-log.mjs";
+import { scrollThrough } from "./scroll-through.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
@@ -536,6 +538,7 @@ async function captureRev(browser, runDir, dir, makeId, motion) {
   const shots = [];
   const scroll = [];
   const previewErrors = [];
+  const firstScreenChecks = [];
   const context = await browser.newContext({ deviceScaleFactor: 1 });
   try {
     const page = await context.newPage();
@@ -548,11 +551,16 @@ async function captureRev(browser, runDir, dir, makeId, motion) {
         await page.goto(`${BASE}/makes/site/${makeId}/${rev}/${p.file}`, { waitUntil: "load", timeout: 60_000 });
         await page.evaluate(() => document.fonts?.ready).catch(() => undefined);
         await sleep(WAIT.previewSettleMs);
-        for (const [kind, fullPage] of [["first", false], ["full", true]]) {
+        // RUBRIC.md "Functional checks", first screen: before any scroll, at 1440 and 390. A fail is recorded, never fatal.
+        if (vp.name === "1440" || vp.name === "390")
+          firstScreenChecks.push({ page: p.file, viewport: vp.name, ...(await firstScreen(page).catch((e) => ({ pass: false, reason: `check failed: ${String(e?.message ?? e).slice(0, 200)}` }))) });
+        const shot = async (kind, fullPage) => {
           const rel = join(dir, "shots", `${name}-${vp.name}-${kind}.png`);
           await page.screenshot({ path: join(runDir, rel), fullPage });
           shots.push(rel);
-        }
+        };
+        await shot("first", false);
+        // The full shot comes after the motion frames, so its scroll-through cannot fire their one-time reveals early.
         if (motion && vp.name === "1440" && (p.file === "index.html" || state.pages.length === 1)) {
           for (const pct of SCROLL_STEPS) {
             await page.evaluate((f) => window.scrollTo(0, (document.documentElement.scrollHeight - window.innerHeight) * f), pct / 100);
@@ -562,6 +570,8 @@ async function captureRev(browser, runDir, dir, makeId, motion) {
             scroll.push(rel);
           }
         }
+        await scrollThrough(page); // entry reveals fire on scroll; a visitor sees them (added 2026-12-10)
+        await shot("full", true);
       }
     }
   } finally {
@@ -580,6 +590,7 @@ async function captureRev(browser, runDir, dir, makeId, motion) {
     links: join(dir, "links.json"),
     linkSummary: links.reduce((a, l) => ((a[l.resolves] = (a[l.resolves] ?? 0) + 1), a), {}),
     previewErrors,
+    firstScreen: firstScreenChecks,
   };
 }
 
@@ -828,6 +839,12 @@ function verify(runDir) {
   console.log(`run ${m.runId}  snapshot ${m.snapshot.sha256.slice(0, 12)}  head ${m.baselineHead.productBranchHead?.slice(0, 7)}  model ${m.entries.find((e) => e.model)?.model ?? "?"}  browser ${m.browser.version}`);
   console.log(["entry", "status", "elapsed", "artifacts", "final revisions"].join("\t"));
   for (const r of rows) console.log(r.join("\t"));
+  // First-screen check (added 2026-12-10): older runs have no `firstScreen` field; a fail is reported, never a problem.
+  const checks = m.entries.flatMap((e) => (e.captures ?? []).flatMap((c) => (c.firstScreen ?? []).map((f) => ({ id: e.id, ...f }))));
+  if (checks.length) {
+    const failed = checks.filter((f) => !f.pass);
+    console.log(`first screen: ${checks.length - failed.length}/${checks.length} pass${failed.length ? "; fail: " + failed.map((f) => `${f.id} ${f.page}@${f.viewport} (${f.reason})`).join(", ") : ""}`);
+  }
   const count = (k) => m.entries.filter((e) => e.kind === k).length;
   console.log(`prompts ${count("prompt")}/6  follow-ups ${count("follow-up")}/6  negatives ${count("negative")}/${CASES.negatives.cases.length}`);
   if (problems.length) {

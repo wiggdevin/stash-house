@@ -121,8 +121,11 @@ export function scrollRole(frame: FrameNode, children: readonly NativeNode[], fi
   return "flow";
 }
 
-/** Cue enter points: the first text at 0.12, each next one a little later, never past 0.6. */
-const cueAt = (i: number) => num(Math.min(0.12 + i * 0.1, 0.6), 2);
+/**
+ * Cue enter points: the first text at 0.12, each next one a little later, never past 0.6. In the page's first section
+ * every text enters at 0, so the runtime holds it from load (Stash patch 1): the hero reads before any scroll.
+ */
+const cueAt = (i: number, first: boolean) => (first ? "0" : num(Math.min(0.12 + i * 0.1, 0.6), 2));
 
 const byOrder = (a: { orderIndex: string }, b: { orderIndex: string }) => (a.orderIndex < b.orderIndex ? -1 : a.orderIndex > b.orderIndex ? 1 : 0);
 
@@ -163,7 +166,7 @@ export function siteSpecFromFrames(input: { title: string; frames: readonly Site
           const html = childHtml(frame, c, fontSlot, state);
           if (!role) return html;
           if (c.type === "text") {
-            const at = cueAt(texts++);
+            const at = cueAt(texts++, si === 0);
             if (role === "scrub") return withAttrs(html, `data-sc-cue="${at}"`);
             if (role === "pin") return withAttrs(html, `data-sc-kinetic="lines" data-sc-cue="${at}"`);
             return withAttrs(html, "data-sc-in");

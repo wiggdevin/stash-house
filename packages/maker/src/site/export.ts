@@ -147,7 +147,8 @@ export function exportSite(revDir: string, mediaDir: string, outDir: string): Si
     files.push(f);
   }
   if (scroll) {
-    // The rev's copy was proven identical above; write the pinned bytes so a change after the check cannot slip in.
+    // The rev's stored copy was proven identical to the stored pin above; write the served runtime (stored pin vs served
+    // pin: runtime/hashes.ts), so a change after the check cannot slip in and the export gets the current runtime.
     mkdirSync(join(outDir, SCROLL_RUNTIME_FOLDER), { recursive: true });
     for (const [f, b] of readScrollRuntime()) {
       const rel = `${SCROLL_RUNTIME_FOLDER}/${f}`;

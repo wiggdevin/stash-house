@@ -50,7 +50,7 @@ describe("build_site lists the allowed scroll values up front (decision 5)", () 
   it("names the value rule of every effect a real run lost", () => {
     expect(d).toMatch(/data-sc-count="from to"/);
     expect(d).toMatch(/data-sc-count-ms=0\.\.10000/);
-    expect(d).toMatch(/data-sc-stagger=0\.\.2000 \(ms, no unit\)/);
+    expect(d).toMatch(/data-sc-stagger="60"> \(0\.\.2000 ms, no unit\)/);
     expect(d).toMatch(/data-sc-cue/);
   });
   it("uses the runtime's real grammar (audit F3)", () => {
@@ -64,7 +64,7 @@ describe("build_site lists the allowed scroll values up front (decision 5)", () 
     expect(d).not.toMatch(/no delay attribute/i);
   });
   it("says plainly that a ticker is not supported", () => {
-    expect(d).toMatch(/ticker or marquee movement is not supported/i);
+    expect(d).toMatch(/no ticker or marquee \(no looping animation\)/i);
   });
   it("tells the agent to fix and retry once when the result has warnings", () => {
     expect(d).toMatch(/retry once/i);

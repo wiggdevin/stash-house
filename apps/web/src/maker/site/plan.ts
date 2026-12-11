@@ -210,12 +210,23 @@ const RULES = [
  * Scroll-mode rules (plan mode "scroll"): the agent marks up acts with the allowed data-sc-* attributes and the builder
  * adds the runtime. URL attributes are refused by the sanitizer, so they are not offered here.
  */
-export const SCROLL_RULES = [
+const SCROLL_RULES_HEAD = [
   "This is a scroll site: write sections as scroll acts with data-sc-* attributes only (never a script). Allowed:",
   'data-sc-act="scrub|pin|pan|flow" with data-sc-span="0.5..10" (viewport heights) on a section; one direct child <div data-sc-stage class="sc-stage"> holds what stays pinned.',
   'Scroll-scrubbed video: in the stage, <img class="sc-stage__poster" src="stash:<video item>"> then <video data-sc-scrub src="stash:<video item>">; add data-sc-dwell="0.5" on the act.',
+];
+const SCROLL_RULES_TAIL = 'Also: data-sc-parallax="-2..2", data-sc-pan="0..10" on a rail in a pan act, data-sc-count="from to", data-sc-drift="#rrggbb". Every text must still read with scripts off.';
+/** Before Q1: the cue line named the third value "hold" (the runtime reads it as the ramp-in). */
+const OLD_SCROLL_RULES = [
+  ...SCROLL_RULES_HEAD,
   'Text: data-sc-cue="enter [leave] [hold]" (0..1 of the act), data-sc-kinetic="lines|words|chars", data-sc-reveal="up|down|left|right|iris"; outside acts data-sc-in (optionally data-sc-stagger="60" on the parent).',
-  'Also: data-sc-parallax="-2..2", data-sc-pan="0..10" on a rail in a pan act, data-sc-count="from to", data-sc-drift="#rrggbb". Every text must still read with scripts off.',
+  SCROLL_RULES_TAIL,
+];
+export const SCROLL_RULES = [
+  ...SCROLL_RULES_HEAD,
+  'Text: data-sc-cue="from [to [rampIn [rampOut]]]" (0..1 of the act; one value enters and stays, two enter and leave; rampIn and rampOut are fractions of that window, 0.3 if left out), data-sc-kinetic="lines|words|chars", data-sc-reveal="up|down|left|right|iris"; outside acts data-sc-in (optionally data-sc-stagger="60" on the parent).',
+  'The hero heading and its main action read at load: in the first act their cue starts at 0, and a line that stays to the end of the pin has one value (data-sc-cue="0").',
+  SCROLL_RULES_TAIL,
 ];
 
 /**
@@ -238,12 +249,14 @@ const OLD_BUILD_CLOSING = "Then say in one or two sentences what you built and w
 const OLD_REBUILD_CLOSING = "Then say in one sentence what changed.";
 export const PLAN_VERSIONS: readonly PlanVersion[] = [
   // 663f4d3 and 85f20b7: the first two rules; scroll plans (85f20b7) carry the scroll rules but no scroll words.
-  { rules: RULES.slice(0, 2), scrollRules: SCROLL_RULES, scrollWords: false, directionWords: false, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
+  { rules: RULES.slice(0, 2), scrollRules: OLD_SCROLL_RULES, scrollWords: false, directionWords: false, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
   // 45ec485 to 88420e0 (before S4a-1)
-  { rules: RULES.slice(0, 2), scrollRules: SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
+  { rules: RULES.slice(0, 2), scrollRules: OLD_SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
   // S4a-1 (decisions 2 and 10)
-  { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  { rules: RULES, scrollRules: OLD_SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
   // S4a-2 (decision 8): the build call asks for a direction; the closing lines stay those of S4a-1 (decision 10).
+  { rules: RULES, scrollRules: OLD_SCROLL_RULES, scrollWords: true, directionWords: true, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  // Q1 (2026-12-10): the cue line says what the runtime reads (from, to, rampIn, rampOut) and the hero reads at load.
   { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, directionWords: true, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
 ];
 export const PLAN_CLOSING_LINES: readonly string[] = [...new Set(PLAN_VERSIONS.flatMap((v) => [v.buildClosing, v.rebuildClosing]))];

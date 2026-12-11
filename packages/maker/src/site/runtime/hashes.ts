@@ -5,14 +5,32 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-export const SCROLL_RUNTIME_VERSION = "0.3.1";
+/** What is served (preview) and exported: upstream 0.3.1 plus Stash patch 1 in scrollcraft.js (README.md beside this file). */
+export const SCROLL_RUNTIME_VERSION = "0.3.1+stash.1";
 export const SCROLL_RUNTIME_COMMIT = "75d81f74e83692add18cd7a8a8e078b8a887a579";
-export const SCROLL_RUNTIME_HASHES = {
-  "scrollcraft.js": "4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39",
+/** Served pin: the runtime files preview serves (with `integrity`) and export writes. */
+export const SCROLL_RUNTIME_SERVED_HASHES = {
+  "scrollcraft.js": "725c0ac97f00e2e34b1b6e53940c3c2e228baedc6062056548b329d267a3afd3",
   "scrollcraft.css": "e19eb3aa73b0944626ca56e6e427c76f44753481e04d60f4bac20e8cf1d7758a",
   "boot.js": "59b9f65a26c77cb58afd45f9b397b2143c6437100992bc5e4c22060f0ffd8619",
 } as const;
-export type ScrollRuntimeFile = keyof typeof SCROLL_RUNTIME_HASHES;
+export type ScrollRuntimeFile = keyof typeof SCROLL_RUNTIME_SERVED_HASHES;
+/**
+ * Stored pin: the runtime copy written into every built rev, frozen at upstream 0.3.1 so that an earlier release (which
+ * checks a rev's copy against these exact hashes) still previews and exports a rev built by this one. The stored-copy
+ * check accepts exactly these bytes; nothing executes the stored copy (preview and export use the served files).
+ */
+export const SCROLL_RUNTIME_STORED_HASHES: Readonly<Record<ScrollRuntimeFile, string>> = {
+  "scrollcraft.js": "4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39",
+  "scrollcraft.css": SCROLL_RUNTIME_SERVED_HASHES["scrollcraft.css"],
+  "boot.js": SCROLL_RUNTIME_SERVED_HASHES["boot.js"],
+};
+/** Source file in the runtime folder for each stored file (upstream 0.3.1 scrollcraft.js is kept byte-identical). */
+export const SCROLL_RUNTIME_STORED_SOURCES: Readonly<Record<ScrollRuntimeFile, string>> = {
+  "scrollcraft.js": "scrollcraft-0.3.1.js",
+  "scrollcraft.css": "scrollcraft.css",
+  "boot.js": "boot.js",
+};
 /**
  * Folder that holds the runtime files (server only): found from the working directory up to the repo root, so the
  * web bundler never tries to resolve this folder as a module (no `new URL(".", import.meta.url)`).

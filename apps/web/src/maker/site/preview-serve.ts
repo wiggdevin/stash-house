@@ -17,7 +17,7 @@ import { createReadStream, readFileSync, realpathSync, statSync } from "node:fs"
 import { extname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { getStore, insideReal, makesHome, MakeStore, parseRange, workspaceMediaPath, openMediaScope } from "@stash/data";
-import { addRuntimeIntegrity, injectPreviewScript, isScrollSiteDir, SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_FOLDER, revMediaNames, scrollRuntimeProblems, SITE_PREVIEW_CSP } from "@stash/maker/site";
+import { addRuntimeIntegrity, injectPreviewScript, isScrollSiteDir, readScrollRuntime, SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_FOLDER, revMediaNames, scrollRuntimeProblems, SITE_PREVIEW_CSP } from "@stash/maker/site";
 import { MakeIdSchema } from "@stash/schema";
 import { siteMediaDir, siteRevDir } from "./paths";
 
@@ -123,7 +123,8 @@ export function servePreview(req: Request, params: { makeId: string; rev: string
   if (!target || !type) return answer(404, "not found");
   const scroll = isScrollSiteDir(siteRevDir(params.makeId, rev));
   const isRuntime = target.name.startsWith(`${SCROLL_RUNTIME_FOLDER}/`);
-  // A runtime file only for a scroll rev whose runtime is byte-identical to the pin.
+  // A runtime file only for a scroll rev whose stored runtime is byte-identical to the stored pin. The bytes served
+  // are always the served runtime (runtime/hashes.ts): the page's integrity attribute names them.
   if (isRuntime && (!scroll || scrollRuntimeProblems(target.root).length)) return answer(404, "not found");
   if (type.startsWith("text/javascript") && !isRuntime) return answer(404, "not found");
   const file = containedFile(target.root, target.name);
@@ -132,6 +133,11 @@ export function servePreview(req: Request, params: { makeId: string; rev: string
   const headers: Record<string, string> = { ...base, "Content-Type": type, "Cache-Control": type.startsWith("text/") ? "no-cache" : "private, max-age=3600" };
   const mediaName = params.path[0] === "media" ? target.name : null;
   if (allowAnyOrigin({ head, scroll, isRuntime, type, revDir: siteRevDir(params.makeId, rev), mediaName })) headers["Access-Control-Allow-Origin"] = "*";
+  if (isRuntime) {
+    const bytes = readScrollRuntime().get(target.name.slice(SCROLL_RUNTIME_FOLDER.length + 1) as "scrollcraft.js")!;
+    headers["Content-Length"] = String(bytes.byteLength);
+    return new Response(head ? null : new Uint8Array(bytes), { headers });
+  }
   if (type.startsWith("text/html")) {
     const page = readFileSync(file.path, "utf8");
     const body = injectPreviewScript(scroll ? addRuntimeIntegrity(page) : page);

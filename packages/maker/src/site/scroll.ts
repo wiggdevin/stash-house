@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SELECTION_SCRIPT_HASH } from "./preview";
-import { SCROLL_RUNTIME_DIR, SCROLL_RUNTIME_HASHES, type ScrollRuntimeFile } from "./runtime/hashes";
+import { SCROLL_RUNTIME_DIR, SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SCROLL_RUNTIME_STORED_SOURCES, type ScrollRuntimeFile } from "./runtime/hashes";
 
 export class ScrollRuntimeError extends Error {}
 
@@ -23,23 +23,33 @@ const SCRIPTS = ["scrollcraft.js", "boot.js"] as const;
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest();
 const hex = (b: Buffer) => sha256(b).toString("hex");
-/** `sha256-<base64>` of a runtime file, from its pinned hex hash. */
-export const runtimeIntegrity = (f: ScrollRuntimeFile) => `sha256-${Buffer.from(SCROLL_RUNTIME_HASHES[f], "hex").toString("base64")}`;
+/** `sha256-<base64>` of a served runtime file, from its served pin. */
+export const runtimeIntegrity = (f: ScrollRuntimeFile) => `sha256-${Buffer.from(SCROLL_RUNTIME_SERVED_HASHES[f], "hex").toString("base64")}`;
 
-/** The vendored runtime files, each checked against its pinned hash (throws when one was changed). */
-export function readScrollRuntime(dir: string = SCROLL_RUNTIME_DIR): Map<(typeof SCROLL_SITE_FILES)[number], Buffer> {
-  const out = new Map<(typeof SCROLL_SITE_FILES)[number], Buffer>();
+type SiteFile = (typeof SCROLL_SITE_FILES)[number];
+function readRuntime(dir: string, source: (f: ScrollRuntimeFile) => string, pin: Readonly<Record<ScrollRuntimeFile, string>>): Map<SiteFile, Buffer> {
+  const out = new Map<SiteFile, Buffer>();
   for (const f of SCROLL_SITE_FILES) {
-    const bytes = readFileSync(join(/*turbopackIgnore: true*/ dir, f));
-    if (f !== "LICENSE" && hex(bytes) !== SCROLL_RUNTIME_HASHES[f]) throw new ScrollRuntimeError(`the scroll runtime file ${f} does not match its pinned hash`);
+    const bytes = readFileSync(join(/*turbopackIgnore: true*/ dir, f === "LICENSE" ? f : source(f)));
+    if (f !== "LICENSE" && hex(bytes) !== pin[f]) throw new ScrollRuntimeError(`the scroll runtime file ${f} does not match its pinned hash`);
     out.set(f, bytes);
   }
   return out;
 }
 
-/** Copy the checked runtime into `<siteDir>/runtime/`. Returns the bytes written. */
+/** The served runtime files (preview and export), each checked against the served pin (throws when one was changed). */
+export function readScrollRuntime(dir: string = SCROLL_RUNTIME_DIR): Map<SiteFile, Buffer> {
+  return readRuntime(dir, (f) => f, SCROLL_RUNTIME_SERVED_HASHES);
+}
+
+/** The runtime files a rev stores, each checked against the stored pin (upstream 0.3.1 scrollcraft.js; hashes.ts). */
+export function readStoredScrollRuntime(dir: string = SCROLL_RUNTIME_DIR): Map<SiteFile, Buffer> {
+  return readRuntime(dir, (f) => SCROLL_RUNTIME_STORED_SOURCES[f], SCROLL_RUNTIME_STORED_HASHES);
+}
+
+/** Write the checked stored runtime into `<siteDir>/runtime/` (the four site files, nothing else). Returns the bytes written. */
 export function copyScrollRuntime(siteDir: string): number {
-  const files = readScrollRuntime();
+  const files = readStoredScrollRuntime();
   const dir = join(siteDir, SCROLL_RUNTIME_FOLDER);
   mkdirSync(dir, { recursive: true });
   let bytes = 0;
@@ -61,7 +71,7 @@ export function isScrollSiteDir(dir: string): boolean {
 
 /**
  * Problems with the runtime in a site folder: a missing, linked, extra or changed file. Empty = byte-identical to
- * the pinned runtime.
+ * the stored pin. The stored copy is never served or exported: preview and export use the served runtime.
  */
 export function scrollRuntimeProblems(siteDir: string): string[] {
   const dir = join(siteDir, SCROLL_RUNTIME_FOLDER);
@@ -78,7 +88,7 @@ export function scrollRuntimeProblems(siteDir: string): string[] {
       out.push(`runtime/${f} is missing`);
       continue;
     }
-    if (f !== "LICENSE" && hex(readFileSync(p)) !== SCROLL_RUNTIME_HASHES[f]) out.push(`runtime/${f} was changed (sha256 does not match the pinned runtime)`);
+    if (f !== "LICENSE" && hex(readFileSync(p)) !== SCROLL_RUNTIME_STORED_HASHES[f]) out.push(`runtime/${f} was changed (sha256 does not match the pinned runtime)`);
   }
   return out;
 }

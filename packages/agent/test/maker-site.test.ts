@@ -54,7 +54,14 @@ describe("site maker tools", () => {
 
   it("build_site's description names the start frame and says when a frame is made (review W1)", () => {
     expect(descriptions.build_site).toMatch(/context\.siteStart[^.]*that frame/);
-    expect(descriptions.build_site).toMatch(/Without frameId and without siteStart it creates a site frame/);
+    expect(descriptions.build_site).toMatch(/With neither it creates a site frame/);
+  });
+
+  it("build_site's description: the hero reads at load, what a cue's numbers mean, and refs name only selected items (Q1)", () => {
+    const d = descriptions.build_site;
+    expect(d).toContain('The hero heading and its main action read at load: in the first act their cue starts at 0 (one value, data-sc-cue="0", stays to the end of the pin).');
+    expect(d).toMatch(/data-sc-cue="from \[to \[rampIn \[rampOut\]\]\]" \(1-4 numbers 0\.\.1; one enters and stays, two enter and leave; rampIn, rampOut: fractions of that window;/);
+    expect(d).toContain("naming only items the person selected (fonts go in typePair, never in refs)");
   });
 
   it("build_site creates a site frame, its make and the first version", async () => {

@@ -10,7 +10,7 @@ import { tempStore } from "../../agent/server/helpers";
 
 const dir = tempStore("site-scroll");
 const { getStore, MakeStore, makePath } = await import("@stash/data");
-const { SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_HASHES, SITE_PREVIEW_CSP, runtimeIntegrity, ScrubEncodeError } = await import("@stash/maker/site");
+const { SCROLL_PREVIEW_CSP, SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SITE_PREVIEW_CSP, runtimeIntegrity, ScrubEncodeError } = await import("@stash/maker/site");
 const preview = await import("@/app/makes/site/[makeId]/[rev]/[[...path]]/route");
 const { buildSiteRev, exportSiteRev, restoreSiteRev, SiteHttpError, SCRUB_FALLBACK_WARNING } = await import("@/maker/site/service");
 const { readSitePlan, writeSitePlan, EMPTY_PLAN } = await import("@/maker/site/plan-store");
@@ -114,7 +114,7 @@ describe("scroll build service", () => {
     const out = await restoreSiteRev(fixtureScope(), makeId, { rev: current, restoreRev: 1 });
     const runtime = join(revDir(makeId, out.version.rev), "runtime");
     const { createHash } = await import("node:crypto");
-    expect(createHash("sha256").update(readFileSync(join(runtime, "boot.js"))).digest("hex")).toBe(SCROLL_RUNTIME_HASHES["boot.js"]);
+    expect(createHash("sha256").update(readFileSync(join(runtime, "boot.js"))).digest("hex")).toBe(SCROLL_RUNTIME_STORED_HASHES["boot.js"]);
   });
 
   it("refuses to export a rev whose runtime was changed (422)", async () => {
@@ -175,6 +175,19 @@ describe("scroll preview", () => {
     expect(v.headers.get("access-control-allow-credentials")).toBeNull();
   });
 
+  it("stores the frozen upstream 0.3.1 copy in a fresh rev and serves the served runtime for it", async () => {
+    const { createHash } = await import("node:crypto");
+    const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+    const stored = readFileSync(join(revDir(makeId, 2), "runtime", "scrollcraft.js"));
+    expect(sha(stored)).toBe(SCROLL_RUNTIME_STORED_HASHES["scrollcraft.js"]);
+    const js = await get(makeId, "2", ["runtime", "scrollcraft.js"]);
+    expect(js.status).toBe(200);
+    const served = Buffer.from(await js.arrayBuffer());
+    expect(sha(served)).toBe(SCROLL_RUNTIME_SERVED_HASHES["scrollcraft.js"]);
+    expect(served.equals(stored)).toBe(false);
+    expect(js.headers.get("content-length")).toBe(String(served.byteLength));
+  });
+
   it("404s a changed runtime file, the licence, other scripts, and runtime paths of a static rev", async () => {
     expect((await get(makeId, "1", ["runtime", "boot.js"])).status).toBe(404); // changed above
     expect((await get(makeId, "1", ["runtime", "scrollcraft.js"])).status).toBe(404); // whole runtime refused
@@ -224,6 +237,14 @@ describe("canvas frames in scroll mode", () => {
     const plain = siteSpecFromFrames({ title: "Night Drive", frames });
     expect(plain.mode).toBe("static");
     expect(JSON.stringify(plain)).not.toContain("data-sc-");
+  });
+
+  it("gives the texts of a first-section act cue 0, which the runtime holds from load (Q1)", () => {
+    const first = [frames[1]!, frames[2]!];
+    expect(first.map((f, i) => scrollRole(f.frame, f.children, i === 0))).toEqual(["scrub", "pin"]);
+    const [drive, words] = siteSpecFromFrames({ title: "Night Drive", frames: first, mode: "scroll" }).pages[0]!.sections.map((s) => s.html) as [string, string];
+    expect(drive.match(/data-sc-cue="[^"]*"/g)).toEqual(['data-sc-cue="0"', 'data-sc-cue="0"']);
+    expect(words).toContain('data-sc-kinetic="lines" data-sc-cue="0.12"'); // later sections keep their cues
   });
 
   it("builds into a scroll rev with every scroll attribute kept", async () => {

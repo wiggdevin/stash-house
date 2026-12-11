@@ -44,6 +44,7 @@ export {
   copyScrollRuntime,
   isScrollSiteDir,
   readScrollRuntime,
+  readStoredScrollRuntime,
   runtimeIntegrity,
   SCROLL_BODY_TAGS,
   SCROLL_FALLBACK_CSS,
@@ -55,7 +56,7 @@ export {
   ScrollRuntimeError,
   scrollRuntimeProblems,
 } from "./scroll";
-export { SCROLL_RUNTIME_HASHES, SCROLL_RUNTIME_VERSION } from "./runtime/hashes";
+export { SCROLL_RUNTIME_SERVED_HASHES, SCROLL_RUNTIME_STORED_HASHES, SCROLL_RUNTIME_VERSION } from "./runtime/hashes";
 /** Scrub-ready video encode (owned by the scroll-site slice; lives with the clip tools that run ffmpeg). */
 export { encodeScrubVideo, ScrubEncodeError, scrubEncodeArgs, scrubPosterArgs, SCRUB_MAX_SECONDS, SCRUB_PRESET, type ScrubEncoded } from "../clip/scrub-encode";
 export { colourToken, normalizedRgb } from "./colors";

@@ -88,6 +88,16 @@ What the 1440 and 390 first-screen shots show before any scroll.
 
 Every check reads stored artifacts only.
 
+**Every built page** (first screen; the runner records it in `manifest.json`, `captures[].firstScreen`, from 2026-12-10)
+- At 1440x900 and 390x844, about 800 ms after load and before any scroll, the page's first heading (the first `h1`,
+  else the first `h2`) is readable: the product of the computed opacity of the heading and all its ancestors, times
+  the lowest opacity of its split units (`.sc-split__i`), is at least 0.9; its visibility is `visible`; its whole
+  box lies inside the viewport (1 px slack); and every `clip-path` on it or an ancestor (`inset()`, `circle()`) leaves
+  at least 0.9 of its box. A page with no `h1` and no `h2` fails ("no h1 or h2").
+- One record per page and viewport: `pass`, `reason`, `opacity`, `box`, `shown`, `unmeasuredClips`. A fail does not stop the run. Runs from
+  before this check have no `firstScreen` field; `--verify` accepts them.
+- Code: `scripts/site-bench/first-screen.mjs`.
+
 **p1** (landing page)
 - One site make with a built revision (`finalRevisions` not empty).
 - The page holds a hero, three reasons, a product row with prices (a currency figure in the HTML), a customer
