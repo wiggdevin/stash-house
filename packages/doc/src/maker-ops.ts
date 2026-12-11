@@ -50,6 +50,8 @@ type Json = Record<string, any>;
 const stamp = (origin: OpOrigin) => (origin.startsWith("agent:") ? { createdBy: origin } : {});
 
 export interface CreateFrameInput {
+  /** W2-5b: a caller-chosen id (a make was made for it first), so frame and make link land in one undo step. */
+  id?: string;
   makeType: MakeType;
   presetId?: string;
   width?: number;
@@ -76,8 +78,9 @@ export function createFrame(doc: Y.Doc, input: CreateFrameInput, origin: OpOrigi
   if (!width || !height) throw new Error("createFrame: a preset or width and height are required");
   return tx(doc, origin, () => {
     if (input.parentId && !get(doc, "sections", input.parentId)) throw new Error(`frame parent ${input.parentId} is not a section`);
+    if (input.id !== undefined && (get(doc, "artboards", input.id) || get(doc, "sections", input.id))) throw new Error(`node ${input.id} already exists`);
     const frame: FrameNode = FrameNodeSchema.parse({
-      id: uuidv7(),
+      id: input.id ?? uuidv7(),
       type: "frame",
       name: input.name ?? preset?.label ?? "Frame",
       orderIndex: nextOrderIndex(doc),

@@ -455,6 +455,8 @@ export const SITE_MAKER_TOOL_INPUTS = {
   read_site: z.strictObject({ frameId: nodeId, page: SitePagePathSchema.optional(), section: SiteReadSectionFilterSchema.optional(), stashId: z.string().regex(STASH_ID_PATTERN).optional() }),
   /** S3b-2b decision 6: one ordered batch of 1..50 operations on the site of an owner frame; one new version. */
   change_site: z.strictObject({ frameId: nodeId, expectRev: z.number().int().min(1), ops: z.array(SiteWriteOpSchema).min(1).max(50) }),
+  /** W2-5b: copy the current version of an owner site frame into a new site frame beside it, with its own make. */
+  duplicate_site: z.strictObject({ frameId: nodeId }),
 } as const;
 
 /** Site maker tools still pending: none (handlers in packages/agent/src/maker/site.ts). */
@@ -639,6 +641,16 @@ export const SiteWriteResponseSchema = z.object({
   unchanged: z.boolean().optional(),
 });
 export type SiteWriteResponse = z.infer<typeof SiteWriteResponseSchema>;
+
+/**
+ * W2-5b POST /api/makes/:makeId/site/duplicate: an empty body. The server picks the new frame's id (a fresh uuidv7,
+ * answered as state.frameId; the canvas is the source make's). Answers 201 SiteDuplicateResponse: the new make's state
+ * and its rev 1, and the source rev that was copied.
+ */
+export const SiteDuplicateRequestSchema = z.strictObject({});
+export type SiteDuplicateRequest = z.infer<typeof SiteDuplicateRequestSchema>;
+export const SiteDuplicateResponseSchema = SiteWriteResponseSchema.extend({ sourceRev: z.number().int().min(1) });
+export type SiteDuplicateResponse = z.infer<typeof SiteDuplicateResponseSchema>;
 
 /** POST /api/makes/:makeId/site/versions: step back = copy an older rev into a new rev (409 when `rev` is stale). */
 export const SiteRestoreInputSchema = z.strictObject({ rev: z.number().int().min(1), restoreRev: z.number().int().min(1) });

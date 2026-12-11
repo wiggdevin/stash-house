@@ -62,6 +62,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/api/makes/[makeId]/save": "POST",
   "/api/makes/[makeId]/site/build": "POST",
   "/api/makes/[makeId]/site/change": "POST",
+  "/api/makes/[makeId]/site/duplicate": "POST",
   "/api/makes/[makeId]/site/edit": "POST",
   "/api/makes/[makeId]/site/export": "POST",
   "/api/makes/[makeId]/site/plan": "GET PUT",

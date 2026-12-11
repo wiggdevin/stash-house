@@ -100,7 +100,7 @@ export interface SiteExportResult {
 }
 
 /** Size of `p` when it is a regular file and not a symlink (audit 2026-12-09: export never follows a link out). */
-function plainFile(p: string): number | null {
+export function plainFile(p: string): number | null {
   try {
     const st = lstatSync(p);
     return st.isFile() && !st.isSymbolicLink() ? st.size : null;

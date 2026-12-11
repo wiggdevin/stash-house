@@ -109,6 +109,7 @@ const LABELS: Record<UiToolName, string> = {
   rebuild_site_section: "Rebuild site section",
   read_site: "Read site",
   change_site: "Change site",
+  duplicate_site: "Duplicate site",
   make_clip: "Make clip",
   render_clip: "Render clip",
   apply_recipe: "Apply recipe",
@@ -146,6 +147,7 @@ export function toolSummaryText(part: Pick<ToolPart, "name" | "summary" | "error
     case "edit_site":
     case "rebuild_site_section":
     case "change_site":
+    case "duplicate_site":
       // The runner records the built make in this line (dock intent decision 4); the id is not for the user.
       return s.replace(/, make [A-Za-z0-9_-]{1,100}$/, "");
     case "get_item": {

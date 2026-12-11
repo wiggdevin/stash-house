@@ -17,19 +17,24 @@
  * site GET, the binding checked again after the answer, then whole records cut to SITE_READ_MAX_BYTES of tool text.
  * change_site (S3b-2b decision 6): spends one siteEdits unit before work and never gives it back; the exact owner
  * frame's make (selectedSite), the 1 MiB body cap, then one POST to the batch route with the caller's expectRev.
+ * duplicate_site (W2-5b): the exact owner frame's built make (selectedSite); spends one siteBuilds and one nodes unit;
+ * the route copies the current rev into a new make for a new frame id; then one createFrame with that id and make
+ * beside the source (one agent transaction, so one undo step). A copy that cannot be placed deletes the new make.
  */
-import { agentEditRefusal, createFrame, findFreeCentre, frameChildIds, getFrame, isSitePageView, listItemNodes, removeOwnNodes, setFrameMake, sitePageViewRefusal, type OpOrigin } from "@stash/doc";
-import { framePreset, ItemKindSchema, MakeIdSchema, MakeResponseSchema, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
+import { agentEditRefusal, createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, listItemNodes, removeOwnNodes, setFrameMake, sitePageViewRefusal, type OpOrigin } from "@stash/doc";
+import { framePreset, ItemKindSchema, MakeIdSchema, MakeResponseSchema, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { ToolError } from "../errors";
 import { bandOf } from "../placement";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import { refundMakerBudget, takeMakerBudget, untrusted, type ToolContext, type ToolHandlers } from "../tools";
 
-type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site";
+type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site" | "duplicate_site";
 /** The web route's JSON body limit (JSON_BODY_MAX): a larger change body is refused here, before the POST. */
 export const SITE_CHANGE_BODY_MAX = 1 << 20;
 const PRESET = "site-desktop";
+/** W2-5b: the frame id duplicate_site gets from the server, a uuidv7 that names no node yet. */
+const SERVER_FRAME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const originOf = (ctx: ToolContext): OpOrigin => `agent:${ctx.config.agentName}`;
 
@@ -387,6 +392,67 @@ export const handlers: Pick<ToolHandlers, Names> = {
     return untrusted({ makeId: input.makeId, rev: out.version.rev, note: out.version.note, warnings: out.version.warnings });
   },
 
+  async duplicate_site(ctx, input) {
+    const { doc, canvasId } = canvasOf(ctx);
+    const nothing = "Nothing was copied.";
+    const src = getFrame(doc, input.frameId);
+    if (!src) throw new ToolError(`frame ${input.frameId} is not on this canvas. ${nothing}`);
+    if (src.makeType !== "site") throw new ToolError(`frame ${src.id} is a ${src.makeType} frame, not a site frame. ${nothing}`);
+    if (isSitePageView(src)) throw new ToolError(`${sitePageViewRefusal(src)}. ${nothing}`);
+    const why = agentEditRefusal(doc, src.id, originOf(ctx), ctx.config.context.selectedNodeIds);
+    if (why) throw new ToolError(`${why}. Copy a site whose frame you made or the user selected. ${nothing}`);
+    if (!boundSiteMake(ctx, src.id)) throw new ToolError(`frame ${src.id} has no site yet; build it first. ${nothing}`);
+    const site = await selectedSite(ctx, src.id);
+    if (!site) throw new ToolError(`the site of frame ${src.id} could not be read. ${nothing}`);
+    if (site.rev < 1) throw new ToolError(`the site of frame ${src.id} has no built version yet; build it first. ${nothing}`);
+    takeMakerBudget(ctx, "siteBuilds");
+    try {
+      takeMakerBudget(ctx, "nodes");
+    } catch (e) {
+      refundMakerBudget(ctx, "siteBuilds");
+      throw e;
+    }
+    const refund = () => (refundMakerBudget(ctx, "siteBuilds"), refundMakerBudget(ctx, "nodes"));
+    let out;
+    try {
+      out = await api(ctx, `/makes/${site.makeId}/site/duplicate`, SiteDuplicateResponseSchema, {});
+    } catch (e) {
+      // A refusal wrote nothing; a transport fault may have made a make no frame points at (an orphan, as for build_site).
+      if (e instanceof SiteRefusal) refund();
+      throw e;
+    }
+    const copyId = out.state.makeId;
+    const frameId = out.state.frameId;
+    // Fix batch 1 (WARN 2): the answer's identity first. An answer that is not a new make on this canvas with a
+    // server-made frame id is never cleaned up (a DELETE could hit the source) and keeps the budget spent.
+    if (copyId === site.makeId || out.state.canvasId !== canvasId || !SERVER_FRAME_ID.test(frameId)) {
+      throw new ToolError(`the copy answer did not match the request (make ${copyId}, frame ${frameId}); whether a copy was made is uncertain, and nothing was placed or deleted.`);
+    }
+    // Removes the verified copy. Only a delete the server confirms gives the budget back and says nothing was copied.
+    const drop = async (msg: string): Promise<never> => {
+      const r = await ctx.api(`/makes/${copyId}`, { method: "DELETE" }).catch(() => null);
+      if (!r?.ok) throw new ToolError(`${msg} Site make ${copyId} was copied but could not be deleted (${r ? `status ${r.status}` : "no answer"}); it may still exist with no frame.`);
+      refund();
+      throw new ToolError(`${msg} ${nothing}`);
+    };
+    // The source again after the request: still this site, still the agent's to use.
+    const now = getFrame(doc, src.id);
+    if (!now || boundSiteMake(ctx, src.id) !== site.makeId) return drop(`frame ${src.id} changed while its site was copied.`);
+    const at = findFreeCentre(doc, { near: { x: now.left + now.width + FRAME_DUPLICATE_GAP, y: now.top }, width: now.width, height: now.height, gap: FRAME_DUPLICATE_GAP });
+    try {
+      createFrame(doc, { id: frameId, makeType: "site", presetId: now.presetId, width: now.width, height: now.height, name: `${now.name} copy`.slice(0, 200), background: now.background, x: at.x, y: at.y, makeId: copyId }, originOf(ctx));
+    } catch {
+      return drop("the copy could not be placed on the canvas.");
+    }
+    // The frame is placed locally; a failed flush leaves its sync unconfirmed, so the make stays (no delete, no refund).
+    try {
+      await ctx.flush?.();
+    } catch {
+      throw new ToolError(`frame ${frameId} with site make ${copyId} was placed, but the canvas did not confirm it was saved; check the canvas before copying again.`);
+    }
+    return untrusted({ frameId, makeId: copyId, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
+  },
+
   async read_site(ctx, input) {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
     if (input.stashId !== undefined && input.page === undefined) throw new ToolError("a stashId filter needs its page: pass page as well");
@@ -608,6 +674,8 @@ export const descriptions: Record<Names, string> = {
     "Read the built site of a site frame (frameId: its own frame, one you made or the user selected; not a page view). Returns rev, pages with their ordered section keys and names, and per page each fragment in document order (the page's copy of the shared header, its sections, the footer copy) with the elements an operation may address: page, stashId, tag, text (plain text of a text-only element, which a text op can replace; null otherwise), href (links), alt (images) and removable:false on an authored root that remove_element refuses (it is listed for its text, classes or attribute only). A listed element can still be refused in context, for example when its removal would empty its section: the error says why. The shared header and footer carry page-specific ids on every page: address them with that page's path. Filters: page (exact path); with page, either section (a key on that page, or @header / @footer) or stashId (one element of that page); never section and stashId together, and never section or stashId without page (refused: pass page as well). Detail read (section or stashId): every element also has classes (its kept class tokens; classesClipped:true and clipped:true when the list was cut at 1,024 characters, the same in every detail read: a re-read shows no more, so report that limit and never claim a style change you could not see in full) and every image has media (its stash:<itemId>#<part> reference, null when it has none, e.g. a placeholder). A stashId read returns just that element's record with its fragment, even in a long section (pages[].sectionsOmitted counts section summaries left out to keep it, clipped:true marks long text, href or alt cut); an unknown, wrapper or ambiguous id is refused as change_site would refuse it. Page and whole-site reads have no classes. Every read carries theme: palette (the site's palette colours; class names bg-p1, text-p2 … use them), fonts ({itemId, role: display|body|extra} in the order of the fonts op), colors (up to 24 {rgb,count} literal colours used in classes, most used first, shared header and footer counted once; unverified:true marks known-unsafe colours (best effort): never map them) and named (up to 12 named Tailwind colour tokens such as text-white with count and up to 6 places {page, section key, @header, @footer or null}); theme.truncated:true when some were left out. The result is capped at 20,000 bytes: when truncated is true, read again narrowed to a page, section or stashId before acting, and never guess an address you did not read. Read before a structural, copy or style change; it changes nothing and spends no edit unit.",
   change_site:
     "Change the built site of a site frame in one call: frameId (its own frame, as for read_site), expectRev (the rev you read) and ops, an ordered list of 1..50 of: {op:\"text\",page,stashId,text}, {op:\"attr\",page,stashId,name:\"href\"|\"alt\",value}, {op:\"section\",key,html,name?} (replace a section), {op:\"insert\",page,html,name?,label?,position}, {op:\"remove_section\",key}, {op:\"move\",key,position} (same page), {op:\"remove_element\",page,stashId}, and the style ops: {op:\"class\",page,stashId,add?,remove?} (up to 16 Tailwind tokens each, at least one; the change to one element's classes, e.g. a size, colour, weight or spacing, instead of a section rewrite), {op:\"palette\",colors?,recolor?} (colors: 1..12 #rrggbb as the new palette p1..p12; recolor: 1..24 {from,to} #rrggbb pairs that replace a literal colour everywhere it is used in classes, header and footer included; at least one of them), {op:\"fonts\",itemIds} (1..3 font-family library item ids, in role order display, body, extra; the site's whole font list) and {op:\"media\",page,stashId,src} (swaps the source of one existing <img>, src a stash:<itemId>#<part> library or user-store reference, never a URL; to add an image or change the layout around it, replace its section with a section op; a media op on anything but an image, or on a scroll stage poster, is refused with bad_value). position is one of {after:key}, {before:key}, {at:\"start\"|\"end\"}, {afterLabel}, {beforeLabel} (an earlier insert's label on the same page). Addresses refer to the rev you read; same HTML rules as build_site. Use a style op instead of a rebuild or section rewrite when only classes, colours, fonts or one image change: it keeps every other byte. All ops make exactly one new version, or none: a refused op refuses the whole call. Errors with a code end with [code <code>, operation <n>] (operation 2 is the third op); a whole-call refusal has no operation. Refusals and what to do: stale expectRev (the error names the current rev): read again before retrying. needs_rebuild: the site's files no longer match its stored description: tell the user a rebuild from that description is needed (it drops hand edits); never rebuild for a targeted change. no_effect: the op changes nothing (a token already present or absent, an unchanged class list, a class that makes no CSS on this site, the same image reference, an unchanged font list, an unchanged palette list with no effective recolor, a recolor colour not used by any class, or a palette or font list that drops a pN or font slot a class still uses: remove or replace that class in the same batch); fix the op from a fresh read, do not resend it. class_conflict: a token sets the same property at the same variant as one already there (text-6xl beside text-5xl; p-4 with px-6, or text-5xl with md:text-7xl, is fine): remove the competing class in the same op; a recolor that would leave two equal classes on one element (e.g. text-[#111111] and text-[#222222] both mapped to one colour) is refused too: fix that element with a class op in the same call. bad_value: class: a token the sanitizer would not keep; media or fonts: use a valid image or font-family item this run may use, not a section rewrite; recolor: the colour sits where it cannot be rewritten (unverified or not): leave it out; tell the user it stays and a full change is incomplete; too many class changes: tell the user. Never rebuild or silently change part. collision: a second palette or fonts op in one call, or a second class or media op on one element (repeated text/attr ops: last wins): merge them into one. A media or fonts item that is not in the library or the user's store, or that this run may not use, is refused: take ids only from search_library or get_selection. An op on an element a later remove_element deletes is still checked and can refuse. Spends one edit unit per call, refused or not; read_site is free.",
+  duplicate_site:
+    "Copy a built site into a new site frame beside it, with its own make and its own copy of the current version, for a variant or remix. frameId: the site's own frame (one you made or the user selected). Changes to the copy never touch the original. Refused when the site has no built version.",
   edit_site: "Edit text, links or alt text of a built site by data-stash-id. One new version per call; refused when rev is not current (the error names the current rev).",
   rebuild_site_section:
     "Replace one section of a built site by its key, on any page (the keys come from build_site's pages[].sections[].key, or from get_selection's site.pages for a selected site frame). Same HTML rules as build_site. Every other section, the shared header and footer, and every other page stay exactly as they are, text edits included. One new version per call; refused when rev is not current, or when an older site uses the key for two sections (then rebuild the whole site).",

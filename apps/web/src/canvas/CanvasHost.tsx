@@ -1756,6 +1756,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     focusNodes([id]);
   };
   const pickLayer = useCallback((id: string) => pickNow.current(id), []);
+  /** Layers rename and reorder (W2-4b): the same step() (one undo step, its refusal notice) and the canvas undo. */
+  const stepNow = useRef(step);
+  stepNow.current = step;
+  const undoNow = useRef(stepUndo);
+  undoNow.current = stepUndo;
+  const layerEdit = useMemo(
+    () => (doc ? { doc, run: (what: string, fn: () => void) => stepNow.current(what, fn), undo: (dir: "undo" | "redo") => undoNow.current(dir) } : null),
+    [doc],
+  );
   /** Agent highlight (dock.md §8): a calm off-white outline on these items and frames; [] clears it. */
   const highlightNodeIds = useCallback((ids: readonly string[]) => setHighlighted(ids.length ? [...new Set(ids)] : []), []);
   const fitFrame = (id: string, withInspector: boolean) => {
@@ -1997,6 +2006,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           items={nodes}
           selected={sel}
           onPick={pickLayer}
+          edit={layerEdit}
           onOpenDock={() => narrow && setInspectorOpen(false)}
           onAdd={(s) => {
             run("Place", () => setSelected([placeFree(s)]));

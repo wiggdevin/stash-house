@@ -19,7 +19,7 @@ export interface LastBuilt {
   title: string;
 }
 
-export const SITE_MAKE_TOOLS: ReadonlySet<string> = new Set(["build_site", "edit_site", "rebuild_site_section", "change_site"]);
+export const SITE_MAKE_TOOLS: ReadonlySet<string> = new Set(["build_site", "edit_site", "rebuild_site_section", "change_site", "duplicate_site"]);
 const MAKE_MARK = /, make ([A-Za-z0-9_-]{1,100})$/;
 
 /** The tool line suffix that records a built make; "" for an id that does not look like one. */

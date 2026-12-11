@@ -424,6 +424,9 @@ export function summarize(name: AgentToolName, text: string): string {
       const mark = makeMark(data.makeId);
       return `site rev ${Number(data.rev) || 0}${mark && (name === "build_site" || name === "change_site") ? warningsNote(data.warnings) : ""}${mark}`;
     }
+    case "duplicate_site":
+      // W2-5b fix batch 1: the copy's make id is marked, so a follow-up revises the copy (the selection still wins).
+      return `site copy rev ${Number(data.rev) || 0}${makeMark(data.makeId)}`;
     case "read_site": {
       // A read is not a mutation: no make mark, so lastBuilt never follows it (S3b-2b decision 9).
       const els = Array.isArray(data.fragments) ? data.fragments.reduce((k: number, f: { elements?: unknown }) => k + n(f?.elements), 0) : 0;

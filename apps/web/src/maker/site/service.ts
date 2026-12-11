@@ -6,20 +6,25 @@ import type { StoreScope } from "@stash/schema";
  * (commitMakeVersion); a failed commit removes the folder again. One writer per make in this process (withMakeLock);
  * the rev check refuses stale writers from anywhere else (409).
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { commitMakeVersion, getMakeVersion, getStore, listMakeVersions, MakeRevConflict, MakeStore, type Store } from "@stash/data";
+import { constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { uuidv7 } from "@stash/doc";
+import { commitMakeVersion, getMakeVersion, getStore, listMakeVersions, MakeRevConflict, makePath, MakeStore, type Store } from "@stash/data";
 import {
   BoundMediaMissing,
   boundFontsOnDisk,
   buildSite,
   canonicalSiteSpec,
   copyScrollRuntime,
+  cssMediaNames,
   encodeScrubVideo,
   exportSite,
   isScrollSiteDir,
   mediaBindingKey,
   pageFile,
+  pageMediaNames,
+  plainFile,
+  readStoredScrollRuntime,
   newPlaceholderHits,
   ScrollRuntimeError,
   ScrubEncodeError,
@@ -49,7 +54,10 @@ import {
   SitePagePathSchema,
   type SiteChangeRequest,
   MadeFromSchema,
+  SITE_BUILD_MAX_BYTES,
+  SITE_FONT_FILES_MAX,
   SITE_MEDIA_MAX,
+  SITE_PAGES_MAX,
   SITE_SECTION_HTML_MAX,
   SITE_SPEC_KEPT_WARNINGS,
   publicSiteSpec,
@@ -64,13 +72,14 @@ import {
   type SiteSpec,
   type SiteState,
   type SiteVersion,
+  type SiteDuplicateResponse,
   type SiteWriteResponse,
 } from "@stash/schema";
 import { z } from "zod";
 import { readSiteFrames } from "./canvas-read";
 import { siteSpecFromFrames } from "./from-canvas";
 import { readSitePlan } from "./plan-store";
-import { defaultSiteFontFile, lastExportFile, siteExportDir, siteMediaDir, siteRevDir, siteScrubCacheDir, siteStageDir, siteTailwindDir, withMakeLock } from "./paths";
+import { defaultSiteFontFile, lastExportFile, siteExportDir, siteMediaDir, sitePlanFile, sitePlanRolesFile, siteRevDir, siteScrubCacheDir, siteStageDir, siteTailwindDir, withMakeLock } from "./paths";
 import { resolveSiteFonts, resolveSiteMedia } from "./resolve";
 
 /** A refusal with a status; messages are ours and safe to show. */
@@ -628,9 +637,13 @@ function readProvenance(revDir: string): Provenance | null {
 function copyRev(from: string, to: string): void {
   if (!existsSync(from)) throw new SiteHttpError(404, "that version's files are gone");
   for (const f of readdirSync(from)) if (f.endsWith(".html") || f === "styles.css") cpSync(join(from, f), join(to, f));
-  if (!isScrollSiteDir(from)) return;
+  if (isScrollSiteDir(from)) writeRuntime(to);
+}
+
+/** The pinned scroll runtime, written into `to` (never copied from an old rev). Returns the bytes written. */
+function writeRuntime(to: string): number {
   try {
-    copyScrollRuntime(to);
+    return copyScrollRuntime(to);
   } catch (e) {
     if (e instanceof ScrollRuntimeError) throw new SiteHttpError(500, e.message);
     throw e;
@@ -842,6 +855,173 @@ export async function restoreSiteRev(storeScope: StoreScope, makeId: string, inp
       scrubFallback: prov?.scrubFallback,
       specSync: old.specSync === true && !!prov?.spec,
     };
+  });
+}
+
+/** A plain directory: not a link (W2-5b fix batch 1). */
+function plainDir(p: string): boolean {
+  try {
+    const st = lstatSync(p);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** A page that loads the scroll runtime: the builder writes these tags into every page of a scroll build. */
+const RUNTIME_REF = /\b(?:src|href)\s*=\s*["']?runtime\//;
+const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
+
+/**
+ * What a copy of rev `rev` needs (W2-5b fix batches 1 and 2, BLOCK 1 + WARN 1): its recorded page files and
+ * styles.css, the media those files reference (the export parsers: `pageMediaNames`, `cssMediaNames`), the pinned
+ * scroll runtime when its pages load it, and the plan files. One preflight, reads only, before any make exists:
+ * - every file is a plain file (no link) directly in its make folder, sized by lstat before it is read;
+ * - the version's bytes are counted as a build counts them (pages, styles.css, media, runtime: build.ts buildPages);
+ *   plan files and provenance are not part of that payload but count toward the same limit for the refusal;
+ * - the page, media and font counts stay within a build's limits (fonts: the font files styles.css loads).
+ * Refuses (409) with the first problem; a refusal leaves nothing behind.
+ */
+function duplicatePlan(makeId: string, rev: number, pages: readonly { file: string }[]) {
+  const revDir = siteRevDir(makeId, rev);
+  if (!plainDir(revDir)) throw new SiteHttpError(404, "that version's files are gone");
+  const refuse = (msg: string) => new SiteHttpError(409, `${msg}; rebuild the site, then copy it`, { code: "copy_incomplete" });
+  const tooLarge = (msg: string) => new SiteHttpError(409, msg, { code: "too_large" });
+  if (pages.length > SITE_PAGES_MAX) throw tooLarge(`the version lists more than ${SITE_PAGES_MAX} pages`);
+  let bytes = 0;
+  let extra = 0;
+  const add = (n: number, payload = true) => {
+    if (payload) bytes += n;
+    else extra += n;
+    if (bytes + extra > SITE_BUILD_MAX_BYTES) throw tooLarge(`the site is larger than ${Math.round(SITE_BUILD_MAX_BYTES / 1048576)} MB`);
+  };
+  const sized = (p: string, label: string) => {
+    if (!lstatSync(p, { throwIfNoEntry: false })) throw refuse(`${label} is missing`);
+    const size = plainFile(p);
+    if (size === null) throw refuse(`${label} is not a plain file`);
+    return size;
+  };
+  const files: { name: string; size: number }[] = [];
+  for (const name of [...new Set([...pages.map((p) => p.file), "styles.css"])]) {
+    if (basename(name) !== name || !(name.endsWith(".html") || name === "styles.css")) throw refuse(`${name} is not a page file`);
+    const size = sized(join(revDir, name), name);
+    add(size);
+    files.push({ name, size });
+  }
+  // Sizes first: no file is read before the total of every page and the stylesheet is within the limit.
+  const media = new Set<string>();
+  const fonts = new Set<string>();
+  let scroll = false;
+  for (const f of files) {
+    const text = readFileSync(join(revDir, f.name), "utf8");
+    if (f.name === "styles.css") for (const m of cssMediaNames(text)) (FONT_FILE.test(m) ? fonts : media).add(m);
+    else {
+      scroll ||= RUNTIME_REF.test(text);
+      for (const m of pageMediaNames(text)) media.add(m);
+    }
+  }
+  for (const m of fonts) media.delete(m);
+  if (media.size > SITE_MEDIA_MAX) throw tooLarge(`the site uses more than ${SITE_MEDIA_MAX} media files`);
+  if (fonts.size > SITE_FONT_FILES_MAX) throw tooLarge(`the site uses more than ${SITE_FONT_FILES_MAX} font files`);
+  if (scroll) {
+    try {
+      add([...readStoredScrollRuntime().values()].reduce((n, b) => n + b.byteLength, 0));
+    } catch (e) {
+      if (e instanceof ScrollRuntimeError) throw new SiteHttpError(500, e.message);
+      throw e;
+    }
+  }
+  const mediaDir = siteMediaDir(makeId);
+  if (media.size + fonts.size && !plainDir(mediaDir)) throw refuse("the media folder is missing");
+  const mediaFiles: { name: string; size: number }[] = [];
+  for (const name of [...media, ...fonts].sort()) {
+    const size = sized(join(mediaDir, name), `media/${name}`);
+    add(size);
+    mediaFiles.push({ name, size });
+  }
+  const plans = [sitePlanFile(makeId), sitePlanRolesFile(makeId)].filter((p) => lstatSync(p, { throwIfNoEntry: false }));
+  for (const p of plans) add(sized(p, basename(p)), false);
+  const prov = join(revDir, PROVENANCE_FILE);
+  if (lstatSync(prov, { throwIfNoEntry: false })) add(sized(prov, PROVENANCE_FILE), false);
+  return { revDir, mediaDir, files, mediaFiles, plans, scroll, bytes };
+}
+
+/**
+ * W2-5b: copy the current rev of site make `makeId` into a new make on the same canvas, as the new make's rev 1 (its
+ * own make_versions row, its own pages, styles.css, provenance and runtime). Fix batch 1: only what that rev needs is
+ * copied (its page files, styles.css, the media they reference, the plan files), each checked first (duplicatePlan);
+ * the version's bytes are the bytes copied. The server picks the new frame id (a fresh uuidv7, so it names no node
+ * yet); the caller places the frame with it. `live`, for an agent run, is checked again once the source lock is held
+ * and inside the write: a run that ended while queued copies nothing. Version kind "build" when the source rev has no
+ * targeted changes on top of its build, else "edit" (an agent full rebuild of another description then fails closed).
+ * Under the source's writer lock; a failed copy deletes the new make row and folder. Nothing of the source is written.
+ */
+export async function duplicateSiteRev(storeScope: StoreScope, makeId: string, deps: { store?: Store; canvasId?: string; live?: () => boolean; newFrameId?: () => string } = {}): Promise<SiteDuplicateResponse> {
+  const store = deps.store ?? getStore(storeScope);
+  const stillLive = () => {
+    if (deps.live && !deps.live()) throw new SiteHttpError(403, "this agent run is no longer live; nothing was copied");
+  };
+  return withMakeLock(makeId, async () => {
+    stillLive();
+    const src = siteMake(makeId, store);
+    if (deps.canvasId !== undefined && src.canvasId !== deps.canvasId) throw new SiteHttpError(403, "this site is on another canvas");
+    if (src.rev < 1) throw new SiteHttpError(409, "the site has no built version yet; build it first", { code: "not_built" });
+    const current = versionsOf(store, makeId).find((v) => v.rev === src.rev);
+    if (!current) throw new SiteHttpError(409, "the site has no built version yet; build it first", { code: "not_built" });
+    const plan = duplicatePlan(makeId, src.rev, current.pages);
+    let kind: SiteVersion["kind"];
+    try {
+      kind = targetedChangesAt(store, makeId, src.rev) === 0 ? "build" : "edit";
+    } catch (e) {
+      if (!(e instanceof SiteHttpError)) throw e;
+      kind = "edit";
+    }
+    const spec = SiteStoredSpecSchema.safeParse(src.spec);
+    const makes = new MakeStore(store);
+    // Fix batch 2: the destination is strictly new. `ensure` is get-or-create, so a minted id that already has a make
+    // is skipped (a few tries, then 409); the check and the insert run with no await between them.
+    const mint = deps.newFrameId ?? uuidv7;
+    let frameId: string | undefined;
+    for (let i = 0; i < 3 && frameId === undefined; i++) {
+      const id = mint();
+      if (!makes.byFrame(src.canvasId, id)) frameId = id;
+    }
+    if (frameId === undefined) throw new SiteHttpError(409, "no new frame id was free for the copy; nothing was copied", { code: "frame_taken" });
+    const copy = makes.ensure({ canvasId: src.canvasId, frameId, makeType: "site", title: `${src.title} copy`.slice(0, 200) });
+    try {
+      const out = await writeRev(copy.id, 0, kind, store, async (stage, _make, newMedia) => {
+        stillLive();
+        const clone = (from: string, to: string) => copyFileSync(from, to, fsConstants.COPYFILE_FICLONE);
+        for (const f of plan.files) clone(join(plan.revDir, f.name), join(stage, f.name));
+        // The runtime the pages load, written from the pinned copy (the rev's own folder may be gone); counted above.
+        if (plan.scroll) writeRuntime(stage);
+        if (plan.mediaFiles.length) mkdirSync(newMedia, { recursive: true });
+        for (const f of plan.mediaFiles) clone(join(plan.mediaDir, f.name), join(newMedia, f.name));
+        for (const p of plan.plans) clone(p, p === sitePlanFile(makeId) ? sitePlanFile(copy.id) : sitePlanRolesFile(copy.id));
+        const prov = readProvenance(plan.revDir);
+        return {
+          pages: current.pages,
+          bytes: plan.bytes,
+          warnings: current.warnings,
+          note: `Copied from ${src.title} version ${src.rev}`,
+          fromRev: null,
+          source: current.source ?? undefined,
+          patch: { ...(spec.success ? { spec: spec.data } : {}), madeFrom: src.madeFrom },
+          bindings: prov?.bindings ?? null,
+          siteWarnings: prov?.siteWarnings ?? [],
+          scrubFallback: prov?.scrubFallback,
+          specSync: current.specSync === true,
+          placeholderScan: false,
+        };
+      });
+      return { ...out, sourceRev: src.rev };
+    } catch (e) {
+      // Only an untouched draft is removed (as build_site's dropOwnDraft): never a make another writer has built.
+      if ((makes.get(copy.id)?.rev ?? 0) !== 0) throw e;
+      makes.delete(copy.id);
+      rmSync(makePath(copy.id, "", store.scope).abs, { recursive: true, force: true });
+      throw e;
+    }
   });
 }
 

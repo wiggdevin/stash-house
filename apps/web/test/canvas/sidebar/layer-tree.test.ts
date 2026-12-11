@@ -1,7 +1,7 @@
 /** W2-4a D1: the sidebar's Layers tree (pure): frames with their layers, loose cards, sections, storyboard shots, row names. */
 import type { CanvasItemNode, FrameNode, NativeNode } from "@stash/schema";
 import { describe, expect, it } from "vitest";
-import { buildLayerRows, nodeName, sameLayerInput, shotNumbers, type LayerTreeInput, type SectionLite } from "@/canvas/sidebar/layer-tree";
+import { buildLayerRows, isSlotName, nodeName, sameLayerInput, shotNumbers, type LayerTreeInput, type SectionLite } from "@/canvas/sidebar/layer-tree";
 
 const box = { left: 0, top: 0, width: 100, height: 100, scaleX: 1, scaleY: 1, angle: 0, visible: true, locked: false };
 let order = 0;
@@ -134,5 +134,52 @@ describe("sameLayerInput (review W4): never keeps a stale tree", () => {
     const next: LayerTreeInput = { frames: B.frames.map(move), children: kids((k) => k.map(move)), items: B.items.map(move), sections: B.sections };
     expect(rows(next)).toBe(rows(B));
     expect(sameLayerInput(B, next)).toBe(true);
+  });
+});
+
+describe("custom names (W2-4b)", () => {
+  it("only the engines' own slot prefixes (slotNodes' startsWith) are slot names; a file-like title is not", () => {
+    // Fix B1: the makers find their nodes by `name.startsWith(prefix)` with "ad.", "brand." and STILL_SLOT.
+    for (const n of ["ad.headline", "ad.cta", "ad.", "brand.swatch.0", "brand.asset.2", "brand.", "sb.still", "sb.still.2"]) expect(isSlotName(n)).toBe(true);
+    // app.statusbar.* is a display label only; no engine looks a node up by it.
+    for (const n of ["photo.jpg", "hero.png", "v1.2", "Headline", "ad", "brand", "app.statusbar.time"]) expect(isSlotName(n)).toBe(false);
+  });
+  it("a name a person typed wins over the words and the title; derived and default names do not", () => {
+    expect(nodeName(text("t", "f", "Big sale", { name: "Headline" }))).toBe("Headline");
+    expect(nodeName(text("t", "f", "Big sale", { name: "Big sale" }))).toBe("Big sale");
+    expect(nodeName(text("t", "f", "Big sale", { name: "text" }))).toBe("Big sale");
+    // A font drop names the text after its family: still labelled by its words (4a).
+    expect(nodeName(text("t", "f", "Sample words", { name: "Inter", fontFamily: "Inter" } as Partial<NativeNode>))).toBe("Sample words");
+    expect(nodeName(layer("l", "f", { name: "Hero", cache: { title: "Red chair" } }))).toBe("Hero");
+    expect(nodeName(layer("l", "f", { name: "layer", cache: { title: "Red chair" } }))).toBe("Red chair");
+    // An engine slot is never custom: it keeps its 4a label.
+    expect(nodeName(layer("l", "f", { name: "sb.still", cache: { title: "Red chair" } }))).toBe("Red chair");
+  });
+  it("a row carries what a rename needs: custom, the name clearing writes back, and a slot block", () => {
+    const f = frame("f1");
+    const kids = [text("t1", "f1", "Big sale", { name: "Headline" }), layer("l1", "f1", { name: "ad.headline" })];
+    const rows = buildLayerRows({ frames: [f], children: new Map([["f1", kids]]), items: [card("c1", "Chair", null, { name: "Mine" } as Partial<CanvasItemNode>)], sections: [] });
+    const by = new Map(rows.map((r) => [r.id, r]));
+    expect(by.get("t1")).toMatchObject({ band: "layer", custom: true, resetName: "Big sale", renameBlock: null });
+    expect(by.get("l1")).toMatchObject({ custom: false, renameBlock: "slot" });
+    expect(by.get("c1")).toMatchObject({ band: "card", name: "Mine", custom: true, resetName: "Chair" });
+    expect(by.get("f1")).toMatchObject({ band: "frame", custom: false, renameBlock: null });
+  });
+  it("an exploded part's derived name is not custom; a ' · ' in an ordinary card's own name is (fix NIT: the card's real part)", () => {
+    const rows = buildLayerRows({
+      frames: [],
+      children: new Map(),
+      items: [
+        card("p1", "Poster · Palette", "c0", { name: "Mine · Palette", part: "palette" } as Partial<CanvasItemNode>),
+        card("c0", "Poster"),
+        card("c2", "Poster", null, { name: "Shoot · Day 2" } as Partial<CanvasItemNode>),
+        card("c3", "Poster", null, { name: "Poster · Day 2" } as Partial<CanvasItemNode>),
+      ],
+      sections: [],
+    });
+    const by = new Map(rows.map((r) => [r.id, r]));
+    expect(by.get("p1")).toMatchObject({ name: "Poster · Palette", custom: false });
+    expect(by.get("c2")).toMatchObject({ name: "Shoot · Day 2", custom: true, resetName: "Poster" });
+    expect(by.get("c3")).toMatchObject({ name: "Poster · Day 2", custom: true, resetName: "Poster" });
   });
 });
