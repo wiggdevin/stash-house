@@ -21,8 +21,11 @@ import {
 } from "@stash/schema";
 import { nearestAspect } from "./types";
 
-/** A model row as written in a provider table: what the client sees plus the server-only aspects and pinned flags. */
-export interface ModelRow extends GenModelOption {
+/**
+ * A model row as written in a provider table: what the client sees plus the server-only aspects and pinned flags. The
+ * catalog declarations (settings, slots, limits) are made from the row in `catalogEntry`, not written in it.
+ */
+export interface ModelRow extends Omit<GenModelOption, "settings" | "slots" | "limits"> {
   /** Aspect ratios this model offers; the request's width:height maps to the nearest one. Never "auto". */
   aspects: readonly string[];
   /** Provider flags pinned on every call (cost and create alike): batch size 1, PNG output, a default thinking level. */
@@ -179,7 +182,8 @@ export function normalizeChoice(table: ProviderTable, mode: GenMode, req: Choice
 
 /**
  * The client's view of a table (GET /api/generate/options): no aspects, no pinned flags, no prices. An explicit pick,
- * so a catalog field reaches the client only when it is added here (W2-1a: the output is unchanged).
+ * so a catalog field reaches the client only when it is added here (W2-1b: settings, slots and limits, after the base
+ * fields). Aspects and pinned flags stay on the server.
  */
 export function publicOptions(table: ProviderTable, paidRun: boolean): GenOptions {
   return {
@@ -196,6 +200,10 @@ export function publicOptions(table: ProviderTable, paidRun: boolean): GenOption
       resolution: m.resolution,
       quality: m.quality,
       maxSources: m.maxSources,
+      // W2-1b: the declarations the make bar is built from (after the base fields, so those stay byte for byte).
+      settings: m.settings.map((x) => ({ ...x })),
+      slots: m.slots.map((x) => ({ ...x, requiredIn: [...x.requiredIn] })),
+      limits: { ...m.limits },
     })),
   };
 }

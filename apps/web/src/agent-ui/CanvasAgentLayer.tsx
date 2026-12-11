@@ -37,11 +37,13 @@ import { toolbarReserve, visibleBand } from "./dock/visibleBand";
 import type { Stub } from "./dock/Stubs";
 import { EstimateConfirm } from "./EstimateConfirm";
 import { cachedGenOptions, choiceFields, choiceOf, resolveChoice, storeChoice, storedChoice, useGenOptions } from "./genOptions";
-import { GenerationStatus } from "./GenerationStatus";
+import { GenerationStatus, showsStatus } from "./GenerationStatus";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import type { ResultCardItem } from "./thread/ResultCard";
 import { scopeText } from "./thread";
 import { useGeneration } from "./useGeneration";
+import { batchTotal, sameQuotes, useMakeBatch } from "./makeBar";
+import { MakeBatchStatus } from "./MakeBatchStatus";
 
 /**
  * The frame chat panels act on: the selected frame, or the frame a selected pinned panel applies to. Pinning a panel
@@ -147,6 +149,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   const layerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const gen = useGeneration();
+  // W2-1b: count > 1 is N jobs under one cost confirm (count 1 and Remix stay on `gen`).
+  const batch = useMakeBatch();
   // Loaded by the image form when it opens (not on page load); read here at click time.
   const genOptions = useGenOptions(capabilities.generation&&gen.flow.phase !== "idle");
   /** The image field the cost confirm returns focus to (set when Generate or Remix asks for the price). */
@@ -250,7 +254,13 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
     return { canvasId, x: Math.round(c.x), y: Math.round(c.y) };
   };
 
-  const start = (mode: "generate" | "remix") => {
+  // One hold for both count paths (fix batch 1, B1): after a start with an unknown outcome, no paid ask until the owner
+  // says they checked the canvas.
+  const held = gen.flow.phase === "held" || batch.held;
+  /** The prompt a count-1 run was asked with: only that draft is cleared when its job finishes (W5). */
+  const genDraft = useRef<string | null>(null);
+  const start = (mode: "generate" | "remix", n = 1) => {
+    if (held) return;
     const text = prompt.trim();
     if (!text) return inputRef.current?.focus();
     const sources: GenSource[] = mode === "remix" ? remixNodes.map((n) => ({ itemId: n.itemId, part: n.part ?? null })) : [];
@@ -260,7 +270,15 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
     const req: GenEstimateRequest = { mode, prompt: text, sources, canvas: target(mode), ...choice };
     // The cost confirm's Cancel returns to this dock's image field, not to the button that opened it.
     promptField.current = inputRef.current?.closest('[data-testid="agent-dock"]')?.querySelector<HTMLElement>('[data-testid="prompt-input"]') ?? null;
-    void gen.ask(req);
+    batch.reset();
+    if (mode === "generate" && n > 1) {
+      // One confirm at a time: a count-1 estimate still open is dropped.
+      gen.cancelPending();
+      void batch.ask(req, n);
+    } else {
+      genDraft.current = text;
+      void gen.ask(req);
+    }
   };
 
   const flow = gen.flow;
@@ -276,10 +294,22 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   useEffect(() => {
     if (pendingPrompt !== null && prompt.trim() !== pendingPrompt) gen.cancelPending();
   }, [prompt, pendingPrompt, gen.cancelPending]);
-  // A finished run clears the prompt once (typing a new one afterwards is kept).
-  const doneJob = gen.flow.phase === "done" && gen.flow.job.status === "success" ? gen.flow.job.id : null;
+  // The same for the count > 1 confirm: a prompt edit drops its N estimates.
+  const b = batch.batch;
+  const batchPrompt = b.phase === "confirm" || b.phase === "estimating" ? b.req.prompt : null;
   useEffect(() => {
-    if (doneJob) setPrompt("");
+    if (batchPrompt !== null && prompt.trim() !== batchPrompt) batch.reset();
+  }, [prompt, batchPrompt, batch.reset]);
+  // A finished count-1 run clears its own prompt once: a newer prompt, or one an open batch confirm priced, is kept (W5).
+  const doneJob = gen.flow.phase === "done" && gen.flow.job.status === "success" ? gen.flow.job.id : null;
+  const batchOpen = useRef(false);
+  batchOpen.current = b.phase === "estimating" || b.phase === "confirm" || b.phase === "starting";
+  useEffect(() => {
+    if (!doneJob) return;
+    const mine = genDraft.current;
+    genDraft.current = null;
+    if (mine === null || batchOpen.current) return;
+    setPrompt((p) => (p.trim() === mine ? "" : p));
   }, [doneJob]);
 
   // ---- result cards (slice 1Y): Place on this doc, hover outlines the item's live nodes (Open is the thread's own)
@@ -316,7 +346,10 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   }, [doc, highlightNodeIds, viewport, pinned, trayWidth]);
 
   const busy = gen.flow.phase === "estimating" || gen.flow.phase === "starting";
-  const busyMode = busy && "req" in gen.flow ? gen.flow.req.mode : null;
+  const batchBusy = b.phase === "estimating" || b.phase === "starting";
+  const busyMode = busy && "req" in gen.flow ? gen.flow.req.mode : batchBusy ? "generate" : null;
+  // A cost confirm or a start is open: the bar's live price waits.
+  const makePaused = flow.phase === "confirm" || flow.phase === "stale" || busy || b.phase === "confirm" || batchBusy;
   const count = focus?.via === "selected" && focus.frameCount === 1 ? `Frame: ${focus.frames[0]?.name || "Untitled"}` : inspiration.selected ? `${inspiration.selected} selected` : null;
 
   // The item view (/i/<id>) opens over the canvas: the dock steps out under it, not over it (review BLOCK 1).
@@ -355,11 +388,25 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
             canRemix,
             remixCount: remixNodes.length,
             busyMode,
-            onGenerate: () => start("generate"),
+            held,
+            onGenerate: (n) => start("generate", n),
             onRemix: () => start("remix"),
-            onClose: gen.cancelPending,
+            onClose: () => {
+              gen.cancelPending();
+              batch.reset();
+            },
+            paused: makePaused,
+            scope: canvasId,
+            // A held batch says so in its status pill (with "I checked"), not twice.
+            message: b.phase === "done" && !b.held ? { text: b.message, error: b.error } : null,
+            // A new count drops a confirm priced for the old one.
+            onCount: () => {
+              gen.cancelPending();
+              if (b.phase === "confirm" || b.phase === "estimating" || b.phase === "done") batch.reset();
+            },
             // Any edit invalidates the shown estimate (G-A3): a new choice re-prices the open confirm.
             onChoice: (c) => {
+              if (b.phase === "confirm" || b.phase === "estimating" || b.phase === "done") batch.reset();
               const f = gen.flow;
               if ((f.phase !== "confirm" && f.phase !== "stale") || !f.estimate) return;
               const r = genOptions ? resolveChoice(genOptions, f.req.mode, c) : c;
@@ -367,7 +414,25 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
             },
           }:undefined}
           confirm={
-            capabilities.generation && shown && (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale") ? (
+            capabilities.generation && (b.phase === "confirm" || b.phase === "starting") ? (
+              <EstimateConfirm
+                estimate={b.cards[0]!.estimate}
+                title={`Generate ${b.cards.length} images`}
+                busy={b.phase === "starting"}
+                options={genOptions}
+                mode="generate"
+                count={b.cards.length}
+                total={batchTotal(b.cards)}
+                lines={sameQuotes(b.cards.map((c) => c.estimate)) ? undefined : b.cards.map((c) => c.estimate)}
+                quotes={b.cards.map((c) => c.estimate)}
+                returnRef={promptField}
+                onRun={() => void batch.run()}
+                onCancel={() => {
+                  batch.reset();
+                  (promptField.current?.isConnected ? promptField.current : inputRef.current)?.focus();
+                }}
+              />
+            ) : capabilities.generation && shown && (flow.phase === "confirm" || flow.phase === "starting" || flow.phase === "stale") ? (
               <EstimateConfirm
                 estimate={shown}
                 title={confirmTitle}
@@ -393,7 +458,15 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
               />
             ) : null
           }
-          status={capabilities.generation?<GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} onClearHeld={gen.clearHeld} />:null}
+          status={
+            // No wrapper when neither pill has anything to show (NN1).
+            capabilities.generation && (showsStatus(gen.flow) || batch.sent.length > 0 || batch.held) ? (
+              <div data-testid="make-status-slot" className="flex flex-col items-center gap-1.5">
+                <GenerationStatus flow={gen.flow} where="canvas" onDismiss={gen.reset} onClearHeld={gen.clearHeld} />
+                <MakeBatchStatus sent={batch.sent} held={batch.held} heldText={b.phase === "done" && b.held ? b.message : null} onClearHeld={batch.clearHeld} onDismiss={batch.dismiss} />
+              </div>
+            ) : null
+          }
         />:null}
         {itemOpen ? null : <GetDirection itemIds={selectedItemIds(nodes, selectedNodeIds)} leftInset={trayWidth} />}
         </ResultCardActionsContext.Provider>

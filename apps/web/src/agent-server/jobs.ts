@@ -341,8 +341,12 @@ function retire(storeScope: StoreScope, key: string): { old: Approval | null; re
 
 export type EstimateRouteArgs = Parameters<typeof estimateWithSources>[1] & { canvas?: GenEstimateRequest["canvas"] };
 
-/** Estimate for an estimate route call; pushes it into the run when an agent asked. */
-export async function estimateForRequest(storeScope: StoreScope, input: EstimateRouteArgs, runId?: string, replaces?: string): Promise<GenEstimate> {
+/**
+ * Estimate for an estimate route call; pushes it into the run when an agent asked. `preview` (W2-1b fix batch 1, W1):
+ * the price only. It mints no approval key, writes nothing to the key book and pushes nothing into a run, so a live
+ * price while typing can never evict a key a confirm already holds. The confirm still asks without `preview`.
+ */
+export async function estimateForRequest(storeScope: StoreScope, input: EstimateRouteArgs, runId?: string, replaces?: string, preview = false): Promise<GenEstimate> {
   recoverOpenJobs(storeScope);
   const run = liveRun(runId);
   checkReferences(input);
@@ -365,6 +369,10 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
     const target = canvasId && frameId ? await readTarget(canvasId, frameId, agent) : null;
     if (run) await checkRunSources(run, args.sources);
     const { estimate: priced, choice } = await estimateWithSources(agentStore(storeScope), { ...args, frame: target?.frame });
+    if (preview) {
+      const { approvalKey: _none, ...price } = priced;
+      return price;
+    }
     const key = `a_${hex32()}`;
     const { approvals } = book();
     approvals.set(key, {

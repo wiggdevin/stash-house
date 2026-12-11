@@ -15,6 +15,7 @@
 import { isFinalGenStatus } from "@stash/schema";
 import { useMemo, useSyncExternalStore } from "react";
 import { generationCap, keyStatus } from "./client";
+import { __resetPreviews } from "./previewFlight";
 import {
   __resetKeys,
   claimKey,
@@ -171,18 +172,12 @@ async function execute(id: string, cards: readonly RunAllCard[], opts: { pollMs?
     if (gone()) return done();
 
     // 2. The total against what is left of today's cap, read now: over it, nothing starts.
-    const total = todo.reduce((n, c) => n + c.estimate.credits, 0);
-    if (total > 0) {
-      const cap = await generationCap(signal).catch(() => undefined);
-      const refuse = (message: string): RunAllState => {
-        for (const c of todo) releaseKey(c.key);
-        if (at === pageEpoch()) setRun(id, { phase: "refused", message });
-        return { phase: "refused", message };
-      };
-      if (gone()) return (todo.forEach((c) => releaseKey(c.key)), done());
-      if (!cap) return refuse("The daily cap could not be read, so nothing started. Try again.");
-      const left = Math.max(0, cap.dailyCap - cap.spentToday);
-      if (total > left) return refuse(`${plural(todo.length, "picture costs", "pictures cost")} ${plural(total, "credit", "credits")}; ${left} ${left === 1 ? "is" : "are"} left today.`);
+    const message = await capRefusal(todo, signal);
+    if (gone()) return (todo.forEach((c) => releaseKey(c.key)), done());
+    if (message) {
+      for (const c of todo) releaseKey(c.key);
+      if (at === pageEpoch()) setRun(id, { phase: "refused", message });
+      return { phase: "refused", message };
     }
 
     // 3. At most four at a time, each through the card's own start; each waits until its key settles.
@@ -208,6 +203,20 @@ async function execute(id: string, cards: readonly RunAllCard[], opts: { pollMs?
   }
 }
 
+/**
+ * The total of `cards` against what is left of today's cap, read fresh (Run all and the make bar's count). null when
+ * they may start (a free total needs no read); else why nothing starts, in words.
+ */
+export async function capRefusal(cards: readonly RunAllCard[], signal?: AbortSignal): Promise<string | null> {
+  const total = cards.reduce((n, c) => n + c.estimate.credits, 0);
+  if (total <= 0) return null;
+  const cap = await generationCap(signal).catch(() => undefined);
+  if (!cap) return "The daily cap could not be read, so nothing started. Try again.";
+  const left = Math.max(0, cap.dailyCap - cap.spentToday);
+  if (total > left) return `${plural(cards.length, "picture costs", "pictures cost")} ${plural(total, "credit", "credits")}; ${left} ${left === 1 ? "is" : "are"} left today.`;
+  return null;
+}
+
 /** A key a run is done with: not starting, and no confirmed job still open. */
 function settled(key: string): boolean {
   const s = keyState(key);
@@ -230,4 +239,5 @@ export function __resetRunAll(): void {
   active.clear();
   stops.clear();
   __resetKeys();
+  __resetPreviews();
 }

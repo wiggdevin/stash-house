@@ -11,6 +11,9 @@ import { GEN_ERROR_WORDS, isMockJob } from "./thread";
 import type { GenFlow } from "./useGeneration";
 import { cn } from "@/lib/cn";
 
+/** True when the pill has something to show (a start, a run, an outcome or a hold). */
+export const showsStatus = (flow: { phase: string }) => ["running", "done", "error", "starting", "held"].includes(flow.phase);
+
 export function GenerationStatus({
   flow,
   onDismiss,
@@ -24,7 +27,7 @@ export function GenerationStatus({
   where: "canvas" | "library";
   className?: string;
 }) {
-  if (flow.phase !== "running" && flow.phase !== "done" && flow.phase !== "error" && flow.phase !== "starting" && flow.phase !== "held") return null;
+  if (!showsStatus(flow)) return null;
   const job = flow.phase === "running" || flow.phase === "done" ? flow.job : null;
   const held = flow.phase === "held";
   const failed = flow.phase === "error" || held || job?.status === "failure";

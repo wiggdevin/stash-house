@@ -48,6 +48,8 @@ async function openConfirm() {
 }
 
 const level = (root: HTMLElement, i: number) => fireEvent.change(within(root).getByTestId("gen-level"), { target: { value: String(i) } });
+/** W2-1b: the bar's settings sit behind its settings chip. */
+const openChip = () => fireEvent.click(screen.getByTestId("make-settings-chip"));
 const runButton = () => screen.getByTestId("estimate-run") as HTMLButtonElement;
 
 describe("image form and cost confirm", () => {
@@ -97,6 +99,7 @@ describe("image form and cost confirm", () => {
   it("a level change in the form while the confirm is open re-prices the confirm; a prompt edit drops it", async () => {
     mockFetch({ "POST /api/generate/estimate": (c) => json({ estimate: priced(c.body as Body) }) });
     await openConfirm();
+    openChip();
     level(screen.getByTestId("prompt-bar"), 1);
     expect(runButton().disabled).toBe(true);
     await waitFor(() => expect(screen.getByTestId("estimate-credits").textContent).toBe("2 credits"));
@@ -121,7 +124,9 @@ describe("image form and cost confirm", () => {
     fireEvent.change(menu, { target: { value: "mock-image-lite" } });
     expect(screen.queryByTestId("gen-level")).toBeNull();
     expect(screen.queryByTestId("gen-quality")).toBeNull();
+    expect((screen.getByTestId("make-settings-chip") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(menu, { target: { value: "mock-image-hq" } });
+    openChip();
     expect(screen.getByTestId("gen-level")).toBeTruthy();
     expect(screen.getByTestId("gen-quality")).toBeTruthy();
   });

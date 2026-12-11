@@ -312,7 +312,7 @@ export const GenMediaKindSchema = z.enum(GEN_MEDIA_KINDS);
 export type GenMediaKind = z.infer<typeof GenMediaKindSchema>;
 
 /**
- * Catalog declarations (W2-1a). Server-side today: `publicOptions` does not send them yet; a make bar reads them later.
+ * Catalog declarations (W2-1a). `publicOptions` sends them since W2-1b, for the make bar.
  * An input slot a model takes: `max` items (the prompt is one), needed in the modes listed in `requiredIn`. The start
  * and end frame slots are declared types only: no model has them yet.
  */
@@ -359,6 +359,13 @@ export const GenModelOptionSchema = z.object({
   quality: GenOptionParamSchema.nullable(),
   /** Most source images one call takes (0: none). */
   maxSources: z.number().int().nonnegative(),
+  /**
+   * The catalog declarations (W2-1b: the make bar reads them). Absent from an older server. `settings` are the same
+   * values as `resolution` and `quality`; `limits` are the checks the server holds a request to.
+   */
+  settings: z.array(GenSettingSchema).optional(),
+  slots: z.array(GenInputSlotSchema).optional(),
+  limits: GenLimitsSchema.optional(),
 });
 export type GenModelOption = z.infer<typeof GenModelOptionSchema>;
 

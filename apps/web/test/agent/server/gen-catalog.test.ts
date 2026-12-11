@@ -4,7 +4,7 @@
  *
  * 1. Each catalog entry declares media kind, modes, input slots, settings, aspects, limits and pinned flags; every
  *    declared limit is the one the code enforces today. publicOptions sends exactly what it sent on the base code
- *    (ec6f1810; raw JSON captured there, below).
+ *    (ec6f1810; raw JSON captured there, below), plus settings, slots and limits since W2-1b.
  * 2. Every refusal the request check has today happens before any provider call.
  * 3. The exact `generate cost` and `generate create` argv for every Higgsfield model x mode x level x quality x aspect,
  *    captured on the base code by value (PINS), comes from one pure builder, and the provider sends exactly it. Kie's
@@ -18,7 +18,7 @@ import { mkdtempSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GEN_MAX_SOURCES, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "@stash/schema";
+import { GEN_MAX_SOURCES, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN, GenOptionsSchema } from "@stash/schema";
 import { post, tempStore, withApproval } from "./helpers";
 
 const execCalls: string[][] = [];
@@ -138,10 +138,27 @@ describe("1. each model declares slots, settings, aspects and limits", () => {
     expect(kie.KIE_TABLE.models.map((m) => m.fixed)).toEqual([{ output_format: "png" }, { output_format: "png" }]);
   });
 
-  it("publicOptions output is byte for byte what the base code sent (no new field reaches the client)", () => {
-    expect(JSON.stringify(publicOptions(HIGGSFIELD_TABLE, true))).toBe(BASE_PUBLIC.higgsfield);
-    expect(JSON.stringify(publicOptions(MOCK_TABLE, true))).toBe(BASE_PUBLIC.mock);
-    expect(JSON.stringify(publicOptions(kie.KIE_TABLE, false))).toBe(BASE_PUBLIC.kie);
+  // W2-1b changed this test: publicOptions now also sends each model's settings, slots and limits (the make bar reads
+  // them). Every base field is still byte for byte what the base code sent; aspects and pinned flags never leave.
+  it("publicOptions keeps every base field byte for byte and adds exactly settings, slots and limits from the entry", () => {
+    const strip = (o: ReturnType<typeof publicOptions>) => ({ ...o, models: o.models.map(({ settings: _s, slots: _l, limits: _m, ...rest }) => rest) });
+    const cases = [
+      [HIGGSFIELD_TABLE, true, BASE_PUBLIC.higgsfield],
+      [MOCK_TABLE, true, BASE_PUBLIC.mock],
+      [kie.KIE_TABLE, false, BASE_PUBLIC.kie],
+    ] as const;
+    for (const [table, paid, base] of cases) {
+      const out = publicOptions(table, paid);
+      expect(JSON.stringify(strip(out))).toBe(base);
+      out.models.forEach((m, i) => {
+        const entry = table.models[i]!;
+        expect({ settings: m.settings, slots: m.slots, limits: m.limits }, m.id).toEqual({ settings: entry.settings, slots: entry.slots, limits: entry.limits });
+        expect(Object.keys(m), m.id).not.toContain("aspects");
+        expect(Object.keys(m), m.id).not.toContain("fixed");
+      });
+      // The client schema reads it back whole (no field dropped by the parse).
+      expect(GenOptionsSchema.parse(JSON.parse(JSON.stringify(out)))).toEqual(JSON.parse(JSON.stringify(out)));
+    }
   });
 });
 

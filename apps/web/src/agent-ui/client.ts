@@ -148,6 +148,12 @@ export async function estimate(req: GenEstimateRequest, signal?: AbortSignal, re
   return r.estimate;
 }
 
+/** POST /api/generate/estimate as a preview (W2-1b fix batch 1, W1): the price only; the server mints no approval key. */
+export async function previewEstimate(req: GenEstimateRequest, signal?: AbortSignal): Promise<GenEstimate> {
+  const r = await request(appPath("/api/generate/estimate"), GenEstimateResponseSchema, { method: "POST", body: JSON.stringify({ ...req, preview: true }), signal });
+  return r.estimate;
+}
+
 /** GET /api/generate/:approvalKey: the job that key started, or whether it is unused, replaced or unknown (B-05). */
 export async function keyStatus(key: string, signal?: AbortSignal): Promise<GenKeyStatus> {
   return (await request(appPath(`/api/generate/${encodeURIComponent(key)}`), GenKeyStatusResponseSchema, { signal, cache: "no-store" })).key;

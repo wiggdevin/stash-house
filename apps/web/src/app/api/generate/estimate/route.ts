@@ -18,12 +18,15 @@ async function handlePOST(req: Request) {
     const runId = agentRunOf(req);
     // `replaces` (fix batch 1, B-05): the approval key of the card this estimate prices again. Not part of the request.
     const body = await readJson(req);
-    const { replaces, ...fields } = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : { replaces: undefined };
+    // `preview` (W2-1b fix batch 1, W1): the price only, no approval key minted (the make bar's live price).
+    const { replaces, preview, ...fields } = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : { replaces: undefined, preview: undefined };
     if (replaces !== undefined && (typeof replaces !== "string" || !APPROVAL_KEY_RE.test(replaces))) return badInput("bad replaces key");
+    if (preview !== undefined && preview !== true) return badInput("bad preview flag");
+    if (preview && replaces !== undefined) return badInput("a preview replaces no key");
     const parsed = GenEstimateRequestSchema.safeParse(body && typeof body === "object" && !Array.isArray(body) ? fields : body);
     if (!parsed.success) return badInput(parsed.error.issues);
     if (parsed.data.canvas && !CANVAS_ID_PATTERN.test(parsed.data.canvas.canvasId)) return badInput("bad canvas id");
-    return Response.json({ estimate: await estimateForRequest(requestStoreScope(req), parsed.data, runId, replaces) });
+    return Response.json({ estimate: await estimateForRequest(requestStoreScope(req), parsed.data, runId, replaces as string | undefined, preview === true) });
   } catch (e) {
     return errorResponse(e);
   }

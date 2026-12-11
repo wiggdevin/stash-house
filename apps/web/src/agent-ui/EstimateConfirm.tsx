@@ -7,6 +7,10 @@
  * `returnRef`, the image field, when the caller gives one).
  * G1: with `options`, the model menu and level sliders sit in the card; a change marks the price stale (`stale`: Run off,
  * the old numbers greyed) until the new estimate arrives. A provider without a live quote (Kie) says its price is fixed.
+ * W2-1b: `count` > 1 (the make bar's count) shows N jobs of the same request: the total is count × the per-job credits
+ * of `estimate` (the server prices each job; `total` when the caller has the sum), and a total above what is left
+ * today disables Run with the reason. Fix batch 1 (W3): `lines`, the N quotes when they differ in choice or credits: each
+ * line shows its own choice and credits, then the true sum; every quote must be allowed.
  */
 import { PAID_RUN_OFF_MESSAGE, type GenEstimate, type GenMode, type GenOptions } from "@stash/schema";
 import { ImageUp, Loader2 } from "lucide-react";
@@ -58,6 +62,10 @@ export function EstimateConfirm({
   stale = false,
   error,
   returnRef,
+  count = 1,
+  total: totalIn,
+  lines,
+  quotes,
 }: {
   estimate: GenEstimate;
   title: string;
@@ -74,6 +82,12 @@ export function EstimateConfirm({
   stale?: boolean;
   error?: string | null;
   returnRef?: RefObject<HTMLElement | null>;
+  count?: number;
+  total?: number;
+  /** The N quotes, given only when they differ (then no "N × P" is shown). */
+  lines?: readonly GenEstimate[];
+  /** Every quote of a batch, however the lines are grouped for display: any one not allowed disables Run (NW2). */
+  quotes?: readonly GenEstimate[];
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // Paid Run is off in this build (the table says so): the price and the picker still show, Run cannot be pressed.
@@ -94,7 +108,17 @@ export function EstimateConfirm({
     return () => document.removeEventListener("keydown", onKey, true);
   }, [onCancel, busy]);
 
-  const after = estimate.spentToday + estimate.credits;
+  const many = count > 1;
+  const total = totalIn ?? (lines ? lines.reduce((n, l) => n + l.credits, 0) : estimate.credits * count);
+  const after = estimate.spentToday + total;
+  const left = Math.max(0, estimate.dailyCap - estimate.spentToday);
+  // One job's estimate says whether one fits; N jobs must fit together.
+  const refusedLine = (quotes ?? lines)?.find((l) => !l.allowed);
+  const allowed = estimate.allowed && !refusedLine && (!many || total <= left);
+  const reason = !estimate.allowed || refusedLine
+    ? ((refusedLine ?? estimate).reason ?? "Not allowed right now.")
+    : `${count} pictures cost ${total} ${total === 1 ? "credit" : "credits"}; ${left} ${left === 1 ? "is" : "are"} left today.`;
+  const words = (n: number) => `${n} ${n === 1 ? "credit" : "credits"}`;
   return (
     <div
       ref={ref}
@@ -103,7 +127,7 @@ export function EstimateConfirm({
       aria-label={`${title}: confirm cost`}
       data-hotkey-boundary=""
       data-testid="estimate-confirm"
-      data-allowed={estimate.allowed}
+      data-allowed={allowed}
       onPointerDown={(e) => e.stopPropagation()}
       className={cn(
         "z-50 w-[min(360px,calc(100vw-1rem))] rounded-2xl border-[1.5px] border-white/10 bg-gray-950/90 p-4 text-sm text-white shadow-2xl backdrop-blur-[50px]",
@@ -111,9 +135,22 @@ export function EstimateConfirm({
       )}
     >
       <p className="font-medium text-white">{title}</p>
-      <p data-testid="estimate-choice" className="mt-0.5 text-xs text-muted-foreground">
-        {estimate.provider} · {choiceLine(estimate, options)}
-      </p>
+      {lines ? (
+        <ol data-testid="estimate-lines" className="mt-1 flex flex-col gap-0.5 text-xs text-muted-foreground">
+          {lines.map((l, i) => (
+            <li key={l.approvalKey ?? i} data-testid="estimate-line" className="flex justify-between gap-3">
+              <span className="min-w-0 truncate">
+                {i + 1}. {l.provider} · {choiceLine(l, options)}
+              </span>
+              <span className="shrink-0 text-white tabular-nums">{l.credits === 1 ? "1 credit" : `${l.credits} credits`}</span>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p data-testid="estimate-choice" className="mt-0.5 text-xs text-muted-foreground">
+          {estimate.provider} · {choiceLine(estimate, options)}
+        </p>
+      )}
 
       {options && onChoice ? (
         <GenOptionsControls
@@ -129,12 +166,12 @@ export function EstimateConfirm({
       <dl data-stale={stale || undefined} className={cn("mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-xs", stale && "opacity-50")}>
         <dt className="text-muted-foreground">Estimate</dt>
         <dd data-testid="estimate-credits" className="text-right text-white tabular-nums">
-          {estimate.credits} {estimate.credits === 1 ? "credit" : "credits"}
+          {lines ? `Total ${words(total)}` : many ? `${count} × ${words(estimate.credits)} = ${words(total)}` : words(estimate.credits)}
         </dd>
         <dt className="text-muted-foreground">Spent today</dt>
         <dd data-testid="estimate-spend" className="text-right tabular-nums">
           {estimate.spentToday} of {estimate.dailyCap}
-          {estimate.allowed ? <span className="text-muted-foreground"> → {after}</span> : null}
+          {allowed ? <span className="text-muted-foreground"> → {after}</span> : null}
         </dd>
       </dl>
 
@@ -154,9 +191,9 @@ export function EstimateConfirm({
           {PAID_RUN_OFF_MESSAGE}
         </p>
       ) : null}
-      {!estimate.allowed ? (
+      {!allowed ? (
         <p data-testid="estimate-reason" role="alert" className="mt-3 text-xs text-destructive">
-          {estimate.reason ?? "Not allowed right now."}
+          {reason}
         </p>
       ) : null}
 
@@ -195,13 +232,13 @@ export function EstimateConfirm({
         <button
           type="button"
           data-testid="estimate-run"
-          disabled={!estimate.allowed || busy || stale || paidOff}
+          disabled={!allowed || busy || stale || paidOff}
           aria-busy={busy || undefined}
           onClick={onRun}
           className="inline-flex h-9 items-center gap-2 rounded-full bg-white px-4 font-medium max-sm:h-11 text-black transition-colors duration-over hover:bg-gray-200 disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-muted-foreground"
         >
           {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
-          Run · {estimate.credits} {estimate.credits === 1 ? "credit" : "credits"}
+          {many ? `Run ${count} · ${words(total)}` : `Run · ${words(estimate.credits)}`}
         </button>
       </div>
     </div>

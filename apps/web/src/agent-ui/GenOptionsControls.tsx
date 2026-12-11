@@ -12,7 +12,7 @@ import { findModel, resolveChoice, type GenChoice } from "./genOptions";
 
 const stopName = (v: string) => (/^\d+(\.\d+)?k$/i.test(v) ? v.toUpperCase() : v.charAt(0).toUpperCase() + v.slice(1));
 
-function Stops({ label, param, value, disabled, testid, onChange }: { label: string; param: GenOptionParam; value: string; disabled?: boolean; testid: string; onChange: (v: string) => void }) {
+export function Stops({ label, param, value, disabled, testid, onChange }: { label: string; param: GenOptionParam; value: string; disabled?: boolean; testid: string; onChange: (v: string) => void }) {
   const id = useId();
   const i = Math.max(0, param.values.indexOf(value));
   return (

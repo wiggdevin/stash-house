@@ -506,7 +506,7 @@ export function DockShell(props: DockShellProps) {
       const aside = asideRef.current;
       if (!aside || !at || !aside.contains(at)) return;
       // A popover in the dock (the cost confirm, the board picker) takes Esc first.
-      if (at.closest('[data-testid="estimate-confirm"], [data-testid="agent-save-picker"], [data-testid="agent-thread-rename"], [data-testid="agent-delete-confirm"]')) return;
+      if (at.closest('[data-testid="estimate-confirm"], [data-testid="make-settings"], [data-testid="make-settings-chip"][aria-expanded="true"], [data-testid="agent-save-picker"], [data-testid="agent-thread-rename"], [data-testid="agent-delete-confirm"]')) return;
       e.stopPropagation();
       e.preventDefault();
       // The image form closes before the dock wherever focus is in it (dock intent decision 1, Neon WARN 7); focus goes
