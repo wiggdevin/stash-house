@@ -29,14 +29,18 @@ export function visibleBand(
   h: number,
   panel: ScreenRect | null,
   bottom = 0,
+  left = 0,
 ): { x: number; y: number; width: number; height: number } | null {
   h -= Math.max(0, bottom);
-  let regions = [{ x: 0, y: 0, w, h }];
-  if (panel && panel.right > panel.left && panel.bottom > panel.top && panel.left < w && panel.right > 0 && panel.top < h) {
+  // `left`: the screen width the canvas sidebar column takes on the left (W2-4a fix 1, W6).
+  left = Math.max(0, left);
+  let regions = [{ x: left, y: 0, w: w - left, h }];
+  if (panel && panel.right > panel.left && panel.bottom > panel.top && panel.left < w && panel.right > left && panel.top < h) {
+    const pr = Math.max(panel.right, left);
     regions = [
-      { x: 0, y: 0, w, h: panel.top },
-      { x: 0, y: 0, w: panel.left, h },
-      { x: panel.right, y: 0, w: w - panel.right, h },
+      { x: left, y: 0, w: w - left, h: panel.top },
+      { x: left, y: 0, w: panel.left - left, h },
+      { x: pr, y: 0, w: w - pr, h },
     ];
   }
   const best = regions

@@ -92,7 +92,8 @@ export interface CanvasAgentLayerProps {
   onOpenChange?: (open: boolean) => void;
   /** Bump to unpin and close the dock (the Inspect toggle). */
   closeRequest?: number;
-  /** Width of the open library tray in px (0 when closed): the Direction card sits beside it. */
+  /** Width the open canvas sidebar takes on wide screens in px (0 when closed or a sheet): the Direction card sits beside
+   * it and remix lands right of it. */
   trayWidth?: number;
 }
 
@@ -106,20 +107,27 @@ const SUGGESTIONS = ["What is on this canvas?", "Find three references like the 
 
 /**
  * The screen centre of the largest canvas area the open dock panel leaves free (above it, left of it or right of it).
- * The plain centre when the dock is closed. `w` already excludes a pinned column.
+ * The plain centre when the dock is closed. `w` already excludes a pinned column; `left` is the open canvas
+ * sidebar's width (W2-4a): nothing lands under it.
  */
-export function clearOfDock(w: number, h: number, panel: Pick<DOMRect, "top" | "left" | "right" | "width" | "height"> | null): { x: number; y: number } {
-  const centre = { x: w / 2, y: h / 2 };
+export function clearOfDock(w: number, h: number, panel: Pick<DOMRect, "top" | "left" | "right" | "width" | "height"> | null, left = 0): { x: number; y: number } {
+  const centre = { x: left + (w - left) / 2, y: h / 2 };
   if (!panel || panel.width <= 0 || panel.height <= 0) return centre;
   const covers = panel.left < centre.x && panel.right > centre.x && panel.top < centre.y;
   if (!covers) return centre;
+  const pr = Math.max(panel.right, left);
   const regions = [
-    { x: 0, y: 0, w, h: panel.top },
-    { x: 0, y: 0, w: panel.left, h },
-    { x: panel.right, y: 0, w: w - panel.right, h },
+    { x: left, y: 0, w: w - left, h: panel.top },
+    { x: left, y: 0, w: panel.left - left, h },
+    { x: pr, y: 0, w: w - pr, h },
   ].filter((r) => r.w > 0 && r.h > 0);
   const best = regions.reduce<(typeof regions)[number] | null>((a, r) => (!a || r.w * r.h > a.w * a.h ? r : a), null);
   return best ? { x: best.x + best.w / 2, y: best.y + best.h / 2 } : centre;
+}
+
+/** The open dock's panel rect. The dock portals out of this layer, so it is read from the document (W2-4a fix 1, W6). */
+function dockPanelRect(): DOMRect | null {
+  return document.querySelector<HTMLElement>('[data-testid="agent-dock"] [data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
 }
 
 export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0 }: CanvasAgentLayerProps) {
@@ -175,6 +183,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   // Latest values for the send-time context (the dock reads it when the user presses Enter).
   const live = useRef({ selectedNodes, selectedNodeIds, viewport });
   live.current = { selectedNodes, selectedNodeIds, viewport };
+  const trayRef = useRef(trayWidth);
+  trayRef.current = trayWidth;
   const getContext = useCallback(
     (excluded: ReadonlySet<string>, checked?: SiteSelectionContext | null): AgentContext => {
       const { selectedNodes: sel, selectedNodeIds: ids, viewport: vp } = live.current;
@@ -185,9 +195,9 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
       const siteSelection = checked === undefined ? getSiteSelection() : checked;
       // The world band the person can see clear of the open dock and the pinned column: place_item lands in it.
       const w = window.innerWidth - (pinnedRef.current && window.innerWidth >= 640 ? PIN_WIDTH : 0);
-      const panel = layerRef.current?.querySelector<HTMLElement>('[data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
+      const panel = dockPanelRect();
       const toolbar = document.querySelector<HTMLElement>('[data-testid="canvas-toolbar"]')?.getBoundingClientRect();
-      const visible = visibleBand(vp, w, window.innerHeight, panel, toolbarReserve(toolbar, window.innerHeight));
+      const visible = visibleBand(vp, w, window.innerHeight, panel, toolbarReserve(toolbar, window.innerHeight), trayRef.current);
       return {
         surface: "canvas",
         // Every selected id, frames and native layers included: the agent reads them with get_selection (audit 2026-12-09 #99).
@@ -222,16 +232,21 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
 
   /** Where the server puts the placeholder: right of the remixed nodes, else the middle of the free canvas. */
   const target = (mode: "generate" | "remix") => {
-    if (mode === "remix" && remixNodes.length) {
-      const right = Math.max(...remixNodes.map((n) => n.left + (n.width * (n.scaleX || 1)) / 2));
-      const top = remixNodes[0]!.top;
-      return { canvasId, x: Math.round(right + 200), y: Math.round(top) };
-    }
     const w = typeof window !== "undefined" ? window.innerWidth - (pinned && window.innerWidth >= 640 ? PIN_WIDTH : 0) : 1280;
     const h = typeof window !== "undefined" ? window.innerHeight : 800;
     // Clear of the open dock panel, so the new node and its hover outline are not hidden behind it (review WARN 10).
-    const panel = layerRef.current?.querySelector<HTMLElement>('[data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
-    const c = screenToWorld(viewport, clearOfDock(w, h, panel));
+    const panel = typeof document !== "undefined" ? dockPanelRect() : null;
+    if (mode === "remix" && remixNodes.length) {
+      const right = Math.max(...remixNodes.map((n) => n.left + (n.width * (n.scaleX || 1)) / 2));
+      const want = { x: right + 200, y: remixNodes[0]!.top };
+      // Right of the source while that is in the free band; else the nearest point in it (W2-4a fix 1, W6).
+      const band = visibleBand(viewport, w, h, panel, 0, trayWidth);
+      const at = band
+        ? { x: Math.min(Math.max(want.x, band.x), band.x + band.width), y: Math.min(Math.max(want.y, band.y), band.y + band.height) }
+        : want;
+      return { canvasId, x: Math.round(at.x), y: Math.round(at.y) };
+    }
+    const c = screenToWorld(viewport, clearOfDock(w, h, panel, trayWidth));
     return { canvasId, x: Math.round(c.x), y: Math.round(c.y) };
   };
 
@@ -297,8 +312,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
         highlightNodeIds?.(card ? liveNodeIds(card) : []);
       },
     };
-    // target() reads the current viewport and pin state through its closure; the memo follows them.
-  }, [doc, highlightNodeIds, viewport, pinned]);
+    // target() reads the current viewport, pin state and sidebar width through its closure; the memo follows them.
+  }, [doc, highlightNodeIds, viewport, pinned, trayWidth]);
 
   const busy = gen.flow.phase === "estimating" || gen.flow.phase === "starting";
   const busyMode = busy && "req" in gen.flow ? gen.flow.req.mode : null;

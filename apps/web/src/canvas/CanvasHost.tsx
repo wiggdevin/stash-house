@@ -30,7 +30,7 @@ import {
   type ItemNode,
   type OpOrigin,
 } from "@stash/doc";
-import { appPath, CANVAS_SPEC, FRAME_EDGE_MAX, ItemSummarySchema, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
+import { appPath, CANVAS_SPEC, FRAME_EDGE_MAX, ItemSummarySchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, Trash2, Type, Unlink } from "lucide-react";
@@ -73,7 +73,9 @@ import { pinFrameFor, registerPinHost } from "@/genui/canvas/pin";
 import { installLivePanelQa } from "@/genui/canvas/qa";
 import { clearFileIn, fileIn, onScreen } from "@/agent-ui/dock/fileIn";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
-import { CanvasTray, STASH_ITEM_MIME } from "./CanvasTray";
+import { STASH_ITEM_MIME } from "./CanvasTray";
+import { CanvasSidebar, SidebarToggle } from "./sidebar/CanvasSidebar";
+import { useCanvasSidebar } from "./sidebar/useCanvasSidebar";
 import {
   currentRequestScope,
   droppedFiles,
@@ -96,7 +98,7 @@ import { cacheFromSummary, summaryFromItem } from "./summary";
 import { dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-drop";
 import { frameDropTarget } from "@/maker/site/page-view";
 import { REFUSED_MESSAGE, REFUSED_PENDING_MESSAGE, REFUSED_STOPPED_MESSAGE, useCanvasDoc, useItemNodes } from "./useCanvasDoc";
-import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, toolbarTransition } from "./layout";
+import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, sidebarFit, toolbarCentre, toolbarTransition } from "./layout";
 import { useChrome } from "./useChrome";
 import { beginGesture, beginMoveGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
 import { Handles } from "./Handles";
@@ -223,8 +225,6 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
    * (its plan stays open for a release over a section row). Only those two read it; every key and tool uses `sel`.
    */
   const [hold, setHold] = useState<string[] | null>(null);
-  const [tray, setTray] = useState(trayOpen);
-  const [trayWidth, setTrayWidth] = useState(0);
   const [error, setError] = useState<string | null>(null);
   // The server refused this tab's changes: say so in the error line, first while the canvas reloads, then once the
   // saved version shows. A stopped tab shows its own persistent notice instead (below), which a press does not clear.
@@ -420,31 +420,61 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     return bounds ? { members, bounds, allMedia: members.every((m) => m.media) } : null;
   }, [sel, byId, maker, panelById]);
   const narrow = size.width < NARROW_PX;
+  /** W2-4a: the left sidebar (Layers, Chats, Assets) in the tray's slot; `leftW` (below) is what it takes from the canvas. */
+  const sidebar = useCanvasSidebar({ initialAssets: trayOpen, narrow });
   const toolbarScroll = useEdgeFade<HTMLDivElement>();
   const fonts = useLibraryFonts(maker.frames.length > 0);
   /** One right-hand dock (audit #1): the inspector, holding the make panel, yields to the chat and the bottom chrome. */
   const chromeM = useChrome(hostRef);
-  const layoutFor = (makeType: string | null, docked: boolean) =>
-    dockLayout(size, {
-      docked,
-      panel: !!makeType && makeType !== "board" && !!MAKER_PANELS[makeType as keyof typeof MAKER_PANELS],
-      chatWidth: narrow ? 0 : chromeM.chatWidth,
-      chrome: chromeM.chrome,
-    });
   // The pinned agent dock and the Inspector share one right slot; the Inspector also yields when it would be squashed.
   const [dockPinned, setDockPinned] = useState(false);
   const [inspectWins, setInspectWins] = useState(false);
+  // The pinned dock column covers the right edge of the canvas: pins centre and reveal in the part left of it.
+  const pinColumn = dockPinned && !narrow ? PIN_WIDTH : 0;
+  /** The chat width the layout keeps clear: the measure, but never less than the pinned column (a sheet hides the dock). */
+  const chatW = narrow ? 0 : Math.max(chromeM.chatWidth, pinColumn);
+  const layoutFor = (makeType: string | null, docked: boolean, leftWidth: number, chatWidth = chatW) =>
+    dockLayout(size, {
+      docked,
+      panel: !!makeType && makeType !== "board" && !!MAKER_PANELS[makeType as keyof typeof MAKER_PANELS],
+      chatWidth,
+      chrome: chromeM.chrome,
+      leftWidth,
+    });
+  /**
+   * The right column the sidebar's mode is chosen beside (W2-4a fix 2, R2): logical state only, the pinned dock and an
+   * Inspector docked for the selection (`makeType` set), never a measure of chrome the sidebar's own sheet hides.
+   */
+  const sidebarRight = (makeType: string | null, inspector: boolean) =>
+    narrow ? 0 : pinColumn + (inspector && !(dockPinned && !inspectWins) ? layoutFor(makeType, true, 0, 0).fitRight : 0);
+  /** One width budget (W2-4a fix 1, B2; fix 2, R2): a column beside the right column, else a sheet. */
+  const fitSidebar = (right: number) => sidebarFit({ viewport: size.width, right, width: sidebar.width, open: sidebar.open, narrow, min: TRAY_WIDTH.min });
   const [dockClose, setDockClose] = useState(0);
   const onDockPinned = useCallback((p: boolean) => {
     setDockPinned(p);
     if (p) setInspectWins(false);
   }, []);
-  const onDockOpen = useCallback((o: boolean) => {
-    if (o) setInspectWins(false);
-  }, []);
-  const dockedLayout = layoutFor(panelFrame?.makeType ?? null, !!panelFrame && !narrow);
+  const hideSidebar = sidebar.hide;
+  // Stable (narrow read through its ref): the dock reports its open state again whenever this callback changes.
+  const onDockOpen = useCallback(
+    (o: boolean) => {
+      if (o) setInspectWins(false);
+      // On a phone the sheets never stack (W2-4a fix 1, W2): the dock opened last shows.
+      if (o && narrowRef.current) hideSidebar(false);
+    },
+    [hideSidebar],
+  );
+  const dockedLayout = layoutFor(panelFrame?.makeType ?? null, !!panelFrame && !narrow, 0);
   const inspectorYielded = !!panelFrame && inspectorYields(size, dockedLayout, { narrow, pinned: dockPinned, inspectWins });
-  const layout = inspectorYielded ? layoutFor(panelFrame?.makeType ?? null, false) : dockedLayout;
+  const rightLayout = inspectorYielded ? layoutFor(panelFrame?.makeType ?? null, false, 0) : dockedLayout;
+  const sideFit = fitSidebar(sidebarRight(panelFrame?.makeType ?? null, !!panelFrame));
+  /** What the open sidebar takes from the canvas on the left: 0 when it floats over it, is a sheet or is closed. */
+  const leftW = sideFit.reserve;
+  /** The sidebar covers the screen (a phone, or no room beside the right column): it acts as the phone sheet. */
+  const sidebarSheet = sideFit.mode === "sheet";
+  const sheetNow = useRef(sidebarSheet);
+  sheetNow.current = sidebarSheet;
+  const layout = { ...rightLayout, fitLeft: leftW };
   // The Inspect chip sits left of the pinned column from the first frame (the measured chat width arrives a frame later).
   const inspectorDock = inspectorYielded && dockPinned ? { ...layout, right: Math.max(layout.right, DOCK_GAP + PIN_WIDTH) } : layout;
   // The status pill moves left of the Inspect chip while the chip shows (they share the top-right corner).
@@ -454,13 +484,31 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const slide = { duration: reduceMotion ? 0 : 0.35, ease: [0.16, 1, 0.3, 1] as const };
   /** The toolbar centres in the space the pinned dock leaves, on the dock's own pin spring (instant under reduced motion). */
   const toolbarMove = toolbarTransition(!!reduceMotion);
-  const toolbarLeft = (size.width - (narrow ? 0 : chromeM.chatWidth)) / 2;
+  const toolbarLeft = toolbarCentre(size.width, leftW, chatW);
+  // Between a pinned sidebar and a pinned dock the capsule can be wider than the free area: it scrolls inside it instead.
+  const toolbarMax = Math.max(0, size.width - leftW - chatW - 32);
   // The New Frame menu opens above the bottom chrome band (toolbar and agent pill), not under the pill (3x seam). A tall
   // open dock leaves too little room: then it keeps its own spot (80px up, on top).
   const bandBottom = chromeM.chrome ? Math.round(size.height - chromeM.chrome.top + DOCK_GAP) : undefined;
   const newFrameMenuBottom = bandBottom !== undefined && size.height - bandBottom - 56 >= 240 ? bandBottom : undefined;
   /** Under 640px the open inspector is the one bottom sheet: the toolbar and prompt bar it would cover step aside. */
   const sheetOpen = narrow && !!panelFrame && inspectorOpen;
+  // On a phone the sidebar and Inspector sheets never stack (W2-4a fix 1, W2): the one opened last shows. A resize
+  // to a phone with both open keeps the sidebar.
+  useEffect(() => {
+    if (narrow && sidebar.open) setInspectorOpen(false);
+  }, [narrow, sidebar.open]);
+  useEffect(() => {
+    if (narrow && inspectorOpen) hideSidebar(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the Inspector opens
+  }, [inspectorOpen]);
+  // A board selected on the canvas never turns the open sidebar column into a sheet over that board: the sidebar
+  // closes (W2-4a lead fix). Opening the sidebar while a board is selected still gives the sheet the person asked for.
+  const panelFrameId = panelFrame?.id ?? null;
+  useEffect(() => {
+    if (panelFrameId && !narrow && sidebar.open && sheetNow.current && fitSidebar(sidebarRight(null, false)).mode === "column") hideSidebar(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the selected board changes
+  }, [panelFrameId]);
   /** N11: the Inspector is open and shows a drop row (a collapsed or yielded one keeps its rows mounted but hidden). */
   const dropRowsShown = useCallback(() => {
     if (narrow ? !inspectorOpen : inspectorYielded) return false;
@@ -710,8 +758,6 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   activeFrameId.current = activeFrame?.id ?? null;
   const selRef = useRef(sel);
   selRef.current = sel;
-  // The pinned dock column covers the right edge of the canvas: pins centre and reveal in the part left of it.
-  const pinColumn = dockPinned && !narrow ? PIN_WIDTH : 0;
   const revealRef = useRef<(r: Rect) => void>(() => {});
   // On a phone a pin opens at 100% (slice 2x request 10 d): below it a panel's 44px targets shrink on screen. Instant, no tween.
   // A box wider than the inset band is centred there (360 at 390: x 15..375), so its resize handles stay on screen.
@@ -725,12 +771,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const dock = document.querySelector<HTMLElement>("[data-testid=agent-dock]:not([data-pinned]) [data-testid=agent-panel]")?.getBoundingClientRect();
       const hostTop = hostRef.current?.getBoundingClientRect().top ?? 0;
       const bottom = dock && dock.height > 0 ? Math.max(band.bottom, size.height - (dock.top - hostTop) + DOCK_GAP) : band.bottom;
-      return revealViewport(at, size, r, { ...band, bottom, right: Math.max(band.right, pinColumn + DOCK_GAP) });
+      return revealViewport(at, size, r, { ...band, bottom, left: Math.max(band.left, leftW ? leftW + DOCK_GAP : 0), right: Math.max(band.right, pinColumn + DOCK_GAP) });
     });
   const narrowRef = useRef(narrow);
   narrowRef.current = narrow;
   const pinCentreRef = useRef(viewCentre);
-  pinCentreRef.current = () => screenToWorld(vpRef.current, { x: (size.width - pinColumn) / 2, y: size.height / 2 });
+  pinCentreRef.current = () => screenToWorld(vpRef.current, { x: toolbarCentre(size.width, leftW, pinColumn), y: size.height / 2 });
   useEffect(() => {
     if (!doc) return;
     const host = hostRef.current;
@@ -1306,7 +1352,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
   // ---------- keys ----------
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (!doc) return;
+    // The sidebar sheet covers the canvas: host keys (Delete, arrows, Escape) do not reach what it hides (fix 2, R5).
+    if (!doc || sidebarSheet) return;
     const t = e.target as HTMLElement;
     const mod = e.metaKey || e.ctrlKey;
     // Cmd+Z inside the inspector and its maker panels undoes the canvas (integrator 3x, request e), except in a text
@@ -1542,6 +1589,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const onMove = (ev: PointerEvent) => {
         if (ev.pointerId !== pointerId) return;
         if (!active && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 5) return;
+        // A drag out of the sidebar sheet closes it as it starts, so the drop lands on the canvas (fix 2, R2).
+        if (!active && sheetNow.current) hideSidebar(false);
         active = true;
         const hit = frameUnder(ev.clientX, ev.clientY);
         setGhost({ s, x: ev.clientX, y: ev.clientY, frameId: hit && "frame" in hit ? hit.frame.id : null });
@@ -1557,7 +1606,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       window.addEventListener("pointercancel", onCancel);
       trayStop.current = stop;
     },
-    [dropAt, frameUnder],
+    [dropAt, frameUnder, hideSidebar],
   );
 
   // ---------- files dropped from the desktop (N1a) ----------
@@ -1667,7 +1716,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const insets = (withInspector: boolean, makeType: string | null = activeFrame?.makeType ?? null) => {
     // Frames also clear the agent prompt bar above the toolbar.
     const base = { ...fitInsets(size), bottom: Math.max(fitInsets(size).bottom, 150) };
-    return dockInsets(base, size, layoutFor(makeType, withInspector && !narrow && !inspectorYielded), narrow, withInspector && !inspectorYielded);
+    // Whether the target frame's Inspector docks, read for that frame now: the render's inspectorYielded still describes
+    // the previous selection, and reserving a yielded Inspector beside a pinned dock and sidebar squeezed the fit (W2-4a).
+    const docked = withInspector && !narrow && !inspectorYields(size, layoutFor(makeType, true, 0), { narrow, pinned: dockPinned, inspectWins });
+    const right = layoutFor(makeType, docked, 0);
+    return dockInsets(base, size, { ...right, fitLeft: fitSidebar(sidebarRight(makeType, withInspector)).reserve }, narrow, withInspector && (narrow || docked));
   };
   const allRect = (): Rect | null => {
     const a = contentRect(nodes);
@@ -1683,15 +1736,26 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     const found = [...nodes.filter((n) => want.has(n.id)), ...ids.flatMap((id) => maker.byId.get(id) ?? [])] as unknown as CanvasItemNode[];
     if (!found.length) return;
     setSelected(found.map((n) => n.id));
-    // One frame selected opens its inspector (a flow-map tile, a shot chip): fit it clear of the inspector.
-    const one = found.length === 1 ? maker.byId.get(found[0]!.id) : undefined;
-    const frame = one?.type === "frame" ? one : null;
+    // One frame or one frame layer selected opens that frame's inspector (a flow-map tile, a shot chip, a Layers row):
+    // fit it clear of the inspector (W2-4a fix 1, W1: a native child uses its parent frame's inset).
+    const frame = found.length === 1 ? frameOf([found[0]!.id]) : null;
     setVp(fitViewport(contentRect(found), size, frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false)));
   };
   // Pinned panels are memoised: hand them one stable function that calls the latest focusNodes.
   const focusRef = useRef(focusNodes);
   focusRef.current = focusNodes;
   const focusNodesStable = useCallback((ids: readonly string[]) => focusRef.current(ids), []);
+  /**
+   * A sidebar layer row: select and frame that node (stable, so the memoised rows do not redraw). When the Inspector the
+   * pick opens leaves no room for the column, the sidebar closes first and the fit uses the whole canvas (fix 2, R2).
+   */
+  const pickNow = useRef((id: string) => void id);
+  pickNow.current = (id) => {
+    const f = frameOf([id]);
+    if (fitSidebar(sidebarRight(f?.makeType ?? null, !!f)).mode === "sheet") hideSidebar(false);
+    focusNodes([id]);
+  };
+  const pickLayer = useCallback((id: string) => pickNow.current(id), []);
   /** Agent highlight (dock.md §8): a calm off-white outline on these items and frames; [] clears it. */
   const highlightNodeIds = useCallback((ids: readonly string[]) => setHighlighted(ids.length ? [...new Set(ids)] : []), []);
   const fitFrame = (id: string, withInspector: boolean) => {
@@ -1747,7 +1811,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       aria-label={`Canvas ${canvasId}`}
       aria-roledescription="infinite canvas"
       tabIndex={-1}
-      data-sheet-open={sheetOpen || undefined}
+      data-sheet-open={sheetOpen || sidebarSheet || undefined}
       data-hand={panning ? "grabbing" : spaceDown ? "grab" : undefined}
       className="relative h-dvh w-full touch-none overflow-clip bg-page outline-none data-sheet-open:[&_[data-testid=agent-layer]]:invisible data-[hand=grab]:cursor-grab data-[hand=grab]:[&_[data-testid=canvas-world]_*]:cursor-grab data-[hand=grabbing]:cursor-grabbing data-[hand=grabbing]:[&_*]:cursor-grabbing"
       onPointerDownCapture={onPointerDownCapture}
@@ -1922,15 +1986,28 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         </div>
       ) : null}
 
-      {tray ? (
-        <CanvasTray
-          onAdd={(s) => run("Place", () => setSelected([placeFree(s)]))}
+      {sidebar.open ? (
+        <CanvasSidebar
+          model={sidebar}
+          narrow={sidebarSheet}
+          fit={sideFit}
+          canvasId={canvasId}
+          doc={doc}
+          maker={maker}
+          items={nodes}
+          selected={sel}
+          onPick={pickLayer}
+          onOpenDock={() => narrow && setInspectorOpen(false)}
+          onAdd={(s) => {
+            run("Place", () => setSelected([placeFree(s)]));
+            // A sheet covers the canvas: it closes once the card is placed (fix 2, R2).
+            if (sidebarSheet) hideSidebar(false);
+          }}
           onDragStart={startTrayDrag}
-          onClose={() => setTray(false)}
           onSeen={onSeen}
-          onWidthChange={setTrayWidth}
         />
       ) : null}
+      <SidebarToggle model={sidebar} low={narrow && !!panelFrame} />
 
       <CanvasAgentLayer
         canvasId={canvasId}
@@ -1943,7 +2020,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         onPinnedChange={onDockPinned}
         onOpenChange={onDockOpen}
         closeRequest={dockClose}
-        trayWidth={tray ? trayWidth : 0}
+        trayWidth={sidebarSheet ? size.width : leftW}
       />
       {doc && panelFrame ? (
         <Inspector
@@ -1997,7 +2074,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         initial={false}
         animate={{ left: toolbarLeft }}
         transition={toolbarMove}
-        style={{ left: toolbarLeft }}
+        style={{ left: toolbarLeft, maxWidth: toolbarMax }}
         hidden={sheetOpen}
         className="absolute bottom-4 z-30 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-full bg-gray-900 p-1.5 shadow-xl sm:bottom-6"
       >
@@ -2010,7 +2087,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           style={fadeMask(toolbarScroll.fade)}
           className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] sm:gap-1 [&::-webkit-scrollbar]:hidden"
         >
-        <Tool name="tray" label={tray ? "Hide library" : "Show library"} pressed={tray} onClick={() => setTray((t) => !t)}>
+        <Tool name="tray" label={sidebar.open && sidebar.tab === "assets" ? "Hide library" : "Show library"} pressed={sidebar.open && sidebar.tab === "assets"} onClick={sidebar.library}>
           <Library className="size-4" aria-hidden />
         </Tool>
         <Sep />

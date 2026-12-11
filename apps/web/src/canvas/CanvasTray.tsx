@@ -50,11 +50,16 @@ export interface CanvasTrayProps {
   canvasId?: string;
   /** The tray's current width in px, on mount and on every resize (the host keeps the Direction card beside it). */
   onWidthChange?: (width: number) => void;
+  /**
+   * W2-4a: the tray body inside the canvas sidebar's Assets tab. The sidebar owns the left slot, the width and the
+   * resize handle; the body fills it. Without it the tray stands alone as before (docked left, its own width).
+   */
+  embedded?: { width: number };
 }
 
 const otherRole = (p: PickT) => (p.role === "background" ? "component" : "background");
 
-export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: givenCanvasId, onWidthChange }: CanvasTrayProps) {
+export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: givenCanvasId, onWidthChange, embedded }: CanvasTrayProps) {
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
   useEffect(() => {
@@ -65,8 +70,9 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
   const [place, setPlace] = useState<TrayPlace>(TRAY_START);
   const query = trayQuery(debounced, place, filters);
 
-  const [width, setWidth] = useState<number>(TRAY_WIDTH.default);
+  const [ownWidth, setWidth] = useState<number>(TRAY_WIDTH.default);
   useEffect(() => setWidth(readTrayWidth()), []);
+  const width = embedded?.width ?? ownWidth;
   useEffect(() => onWidthChange?.(width), [width, onWidthChange]);
   const cols = trayColumns(width);
 
@@ -136,13 +142,18 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
     return debounced ? "No items match" : "No items";
   };
 
+  const Root = embedded ? "div" : "aside";
   return (
-    <aside
+    <Root
       data-testid="canvas-tray"
       data-hotkey-boundary
       aria-label="Library"
-      style={{ width }}
-      className="absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col rounded-r-[20px] border-r border-white/[.06] bg-[#151515] shadow-[8px_0_40px_rgba(0,0,0,.35)] max-[640px]:!w-full max-[640px]:rounded-none max-[640px]:z-[45]"
+      style={embedded ? undefined : { width }}
+      className={
+        embedded
+          ? "flex min-h-0 flex-1 flex-col"
+          : "absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col rounded-r-[20px] border-r border-white/[.06] bg-[#151515] shadow-[8px_0_40px_rgba(0,0,0,.35)] max-[640px]:!w-full max-[640px]:rounded-none max-[640px]:z-[45]"
+      }
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
@@ -150,7 +161,7 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
         if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))) onClose();
       }}
     >
-      <ResizeHandle width={width} onWidth={setWidth} onCommit={writeTrayWidth} />
+      {embedded ? null : <ResizeHandle width={width} onWidth={setWidth} onCommit={writeTrayWidth} />}
       <div className="flex items-center gap-2 px-3 pt-3 pb-2">
         <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-white/[.06] px-3.5 text-sm focus-within:ring-1 focus-within:ring-white/20">
           <Search className="size-4 shrink-0 text-[#737373]" aria-hidden />
@@ -302,6 +313,6 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
           onClear={() => clearPicks(canvasId)}
         />
       )}
-    </aside>
+    </Root>
   );
 }

@@ -27,6 +27,7 @@ import { cn } from "@/lib/cn";
 import { activityOf, announcement, ModelPicker, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
 import { useDockTrap } from "../Dock";
 import { getSession, resetSession, sendBlocked, sendTarget, startChat, stopChat, type SendTarget, type ThreadOpKind } from "../store";
+import { registerDockThreadActions, type DockThreadActions } from "../thread-actions";
 import { turnText } from "../thread";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
 import { Composer, rowsOf } from "./Composer";
@@ -336,6 +337,22 @@ export function DockShell(props: DockShellProps) {
     ctl.setView("thread");
     inputRef.current?.focus();
   };
+  // The canvas sidebar's Chats tab acts through these same actions, and the dock opens on the result (W2-4a fix 1, B1).
+  const hostActions = useRef<DockThreadActions | null>(null);
+  hostActions.current = {
+    open: async (c) => {
+      const r = await ctl.openConversation(c);
+      if (r !== "stale") apply(dispatch({ type: "open", thread: hasThread() }));
+      return r;
+    },
+    newChat: () => {
+      newChat();
+      apply(dispatch({ type: "open", thread: false }));
+      apply("composer");
+    },
+    remove: threadCtl.deleteConversation,
+  };
+  useEffect(() => registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), remove: (id) => hostActions.current!.remove(id) }), [scope]);
   const stop = useCallback(() => {
     cancelWaiting();
     stopChat(scope);
@@ -523,7 +540,8 @@ export function DockShell(props: DockShellProps) {
   // The 390 sheet is a modal dialog with a Tab trap (S3/S5); over the item modal the dock holds Tab too.
   const overTrap = useDockTrap(open && !!trapOver, trapOver);
   const trap = open && (sheet || (!!trapOver && overTrap));
-  useFocusTrap(asideRef, trap && !!container, toggleRef);
+  // A host sheet over the hidden dock (the canvas sidebar or Inspector at 390) holds Tab instead (W2-4a fix 1, W2).
+  useFocusTrap(asideRef, trap && !!container && !hostSheetOpen, toggleRef);
 
   // Declared after the trap: its cleanup returns focus to the opener first, then this moves it to the target.
   useEffect(() => {
