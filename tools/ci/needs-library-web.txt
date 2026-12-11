@@ -25,3 +25,5 @@ test/maker/picks-allowed.test.ts
 test/canvas/file-drop-sync-n1a.test.ts
 test/agent/server/generate-frame.test.ts
 test/agent/server/run-all.test.ts
+test/agent/server/generate-restart.test.ts
+test/agent/server/paid-run-safety.test.ts
