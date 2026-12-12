@@ -28,3 +28,4 @@ test/agent/server/run-all.test.ts
 test/agent/server/generate-restart.test.ts
 test/agent/server/paid-run-safety.test.ts
 test/canvas/snapshot-library-c2.test.ts
+test/agent/server/view-motion.test.ts
