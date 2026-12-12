@@ -1,4 +1,5 @@
 "use client";
+import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 /**
  * Side panel for a brand-kit frame (owner: Maker-C). Builds a kit from the tray picks (Background picks give colour
@@ -6,8 +7,8 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
  * contrast grades, display and text faces, the type ramp, corner radius and voice. Exports DESIGN.md and tokens.css
  * as downloads, and saves them to the make when the frame has one. Escape collapses the panel.
  */
-import { designMd, tokensCss, typefaceFor, type FontOption } from "@stash/maker/brand";
-import type { BrandKitSpec, BrandTypeface } from "@stash/schema";
+import { designMd, isLocalImage, tokensCss, typefaceFor, type FontOption } from "@stash/maker/brand";
+import type { BrandKitSpec, BrandTypeface, ItemSummary, PickRole } from "@stash/schema";
 import { Download, FileCheck2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useItemTitles } from "../brand/data";
@@ -16,7 +17,7 @@ import { PaletteEditor } from "../brand/palette-editor";
 import { TYPE_RATIOS } from "../brand/read";
 import { Button, EmptyState, Group, Notes, NumberField, PanelShell, PickChip, SelectField, TextField } from "../brand/ui";
 import { useBrandKit } from "../brand/use-brand-kit";
-import { usePicks } from "../picks";
+import { addPick, usePicks } from "../picks";
 import type { MakerPanel, MakerPanelProps } from "../types";
 
 const VOICE_MAX = 8;
@@ -56,46 +57,60 @@ function BrandKitPanel({ canvasId, doc, frame }: MakerPanelProps) {
   const text = spec ? typefaceFor(spec.typefaces, "text") : null;
   const build = () => void kit.build(name.trim() || "Brand kit", active);
 
+  const receive = (role: PickRole) => (items: ItemSummary[]) => {
+    if (role === "component" && !items.every(isLocalImage)) return "Drop local images for logos.";
+    for (const item of items) addPick(canvasId, { itemId: item.id, part: null, role });
+    setOff((prev) => {
+      const next = new Set(prev);
+      for (const item of items) next.delete(item.id);
+      return next;
+    });
+  };
+
   return (
     <PanelShell testId="maker-panel-brand-kit" title="Brand kit" subtitle={spec ? spec.name : "Palette, type and components from your picks"} collapsed={collapsed} onCollapsedChange={setCollapsed}>
-      <Group label="Sources" aside={<span className="text-[12px] text-[#737373]">{active.length} of {picks.length}</span>}>
-        {picks.length ? (
-          <div className="flex flex-wrap gap-1.5" data-testid="brand-picks">
-            {picks.map((p) => (
-              <PickChip
-                key={`${p.itemId}:${p.part ?? ""}`}
-                testId={`brand-pick-${p.itemId}`}
-                title={titles.get(p.itemId) ?? "Loading…"}
-                role={p.role}
-                pressed={!off.has(p.itemId)}
-                onClick={() =>
-                  setOff((s) => {
-                    const n = new Set(s);
-                    if (n.has(p.itemId)) n.delete(p.itemId);
-                    else n.add(p.itemId);
-                    return n;
-                  })
-                }
-              />
-            ))}
+      <ItemDrop label="Brand sources" onItems={receive("background")}>
+        <Group label="Sources" aside={<span className="text-xs text-muted-foreground">{active.length} of {picks.length}</span>}>
+          {picks.length ? (
+            <div className="flex flex-wrap gap-1.5" data-testid="brand-picks">
+              {picks.map((p) => (
+                <PickChip
+                  key={`${p.itemId}:${p.part ?? ""}`}
+                  testId={`brand-pick-${p.itemId}`}
+                  title={titles.get(p.itemId) ?? "Loading…"}
+                  role={p.role}
+                  pressed={!off.has(p.itemId)}
+                  onClick={() =>
+                    setOff((s) => {
+                      const n = new Set(s);
+                      if (n.has(p.itemId)) n.delete(p.itemId);
+                      else n.add(p.itemId);
+                      return n;
+                    })
+                  }
+                />
+              ))}
+            </div>
+          ) : (
+            <EmptyState testId="brand-empty" title={spec ? "No picks in the tray" : "Pick what the brand looks like"}>
+              Drop references here for colour and type, or build a neutral kit.
+            </EmptyState>
+          )}
+          <ItemDrop label="Brand logos" onItems={receive("component")}>
+            <div className="mt-2 rounded-[10px] border border-dashed border-gray-700 p-2 text-center text-xs text-muted-foreground">Drop logos here</div>
+          </ItemDrop>
+          <div className="mt-3">
+            <TextField testId="brand-name" label="Kit name" value={name} maxLength={120} onChange={setName} onEnter={build} />
           </div>
-        ) : (
-          <EmptyState testId="brand-empty" title={spec ? "No picks in the tray" : "Pick what the brand looks like"}>
-            Add items from the tray. Background picks give colour and type; Component picks are drawn on the page. You can also build a neutral kit and edit it here.
-          </EmptyState>
-        )}
-        <div className="mt-3">
-          <TextField testId="brand-name" label="Kit name" value={name} maxLength={120} onChange={setName} onEnter={build} />
-        </div>
-        <div className="mt-1 flex gap-2">
-          <Button testId="brand-build" onClick={build} busy={kit.busy === "build"} disabled={!!kit.busy}>
-            {spec ? "Rebuild from picks" : "Build kit"}
-          </Button>
-        </div>
-        <Notes testId="brand-notes" notes={kit.notes} />
-        <Notes testId="brand-error" notes={kit.error ? [kit.error] : []} tone="error" />
-      </Group>
-
+          <div className="mt-1 flex gap-2">
+            <Button testId="brand-build" onClick={build} busy={kit.busy === "build"} disabled={!!kit.busy}>
+              {spec ? "Rebuild from picks" : "Build kit"}
+            </Button>
+          </div>
+          <Notes testId="brand-notes" notes={kit.notes} />
+          <Notes testId="brand-error" notes={kit.error ? [kit.error] : []} tone="error" />
+        </Group>
+      </ItemDrop>
       {spec && display && text ? (
         <>
           <Group label="Palette">

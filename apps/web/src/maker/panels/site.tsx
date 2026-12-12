@@ -47,7 +47,7 @@ function SitePanel({ canvasId, doc, frame }: MakerPanelProps) {
         data-testid="site-panel-open"
       >
         <Globe className="size-4" aria-hidden />
-        Site: {frame.name || "Untitled"}
+        Show site tools
       </button>
     );
 
@@ -80,7 +80,7 @@ function SitePanel({ canvasId, doc, frame }: MakerPanelProps) {
             onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
             data-testid="site-panel-start"
           >
-            <h2 className="text-[18px] leading-6 font-medium">{frame.name || "Site"}</h2>
+            <h3 className="text-xs font-medium">Site plan</h3>
             <p className="text-[15px] leading-[22px] text-gray-400">
               Put text, images and swatches in site frames, then start the site. Each frame becomes one section of the page; the preview and every version stay on this Mac.
             </p>

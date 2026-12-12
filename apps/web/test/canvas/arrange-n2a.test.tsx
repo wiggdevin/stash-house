@@ -50,6 +50,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  sessionStorage.removeItem("stash:inspector:advanced");
   vi.unstubAllGlobals();
 });
 
@@ -112,6 +113,7 @@ describe("lock a frame (N2a)", () => {
     const f = frame(doc, 0, "Board");
     const host = renderHost(doc);
     pick(`maker-frame-${f}`);
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
     expect(screen.getByTestId(`maker-resize-${f}`)).toBeTruthy();
     fireEvent.click(screen.getByTestId("maker-frame-lock"));
     expect(getFrame(doc, f)!.locked).toBe(true);
@@ -172,6 +174,7 @@ describe("stack order (N2a)", () => {
     const k = card(doc, 0, "Over");
     renderHost(doc);
     pick(`maker-frame-${f3}`);
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
     fireEvent.click(screen.getByTestId("maker-frame-arrange-back"));
     expect(frames(doc)).toEqual([f3, f1, f2]);
     fireEvent.click(screen.getByTestId("maker-frame-arrange-forward"));
@@ -262,6 +265,7 @@ describe("arrange and lock keys (N2a)", () => {
     expect(key(document.body, "L", { metaKey: true, shiftKey: true })).toBe(true);
     expect([frames(doc), getFrame(doc, f1)!.locked]).toEqual([[f1, f2], false]);
     // On an inspector control (a hotkey boundary, where Delete does nothing either): the browser keeps it.
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
     const lockButton = screen.getByTestId("maker-frame-lock");
     lockButton.focus();
     expect(key(lockButton, "]")).toBe(true);
@@ -365,6 +369,7 @@ describe("undo (N2a)", () => {
     const [f1, f2] = [frame(doc, 0, "F1"), frame(doc, 3000, "F2")];
     const host = renderHost(doc);
     pick(`maker-frame-${f1}`);
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
     fireEvent.click(screen.getByTestId("maker-frame-arrange-front"));
     fireEvent.click(screen.getByTestId("maker-frame-lock"));
     undo(host);
@@ -597,6 +602,7 @@ describe("the layer inspector's Arrange and row Lock use the guarded path (N2a f
     addShape(doc, { frameId: f, shape: "rect", x: 600, y: 100, width: 100, height: 100 }, LOCAL);
     const host = renderHost(doc);
     pick(`maker-node-${t}`);
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
     const before = layers(doc, f);
     press(screen.getByTestId(`maker-node-${t}`));
     motion(host);
@@ -634,6 +640,7 @@ describe("the layer inspector's Arrange and row Lock use the guarded path (N2a f
     addShape(doc, { frameId: f, shape: "rect", x: 600, y: 100, width: 100, height: 100 }, LOCAL);
     const host = renderHost(doc);
     pick(`maker-node-${t}`);
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
     const before = layers(doc, f);
     press(screen.getByTestId(`maker-node-${t}`), 4, 200, 250);
     motion(host, 4, 500, 300);
@@ -656,6 +663,7 @@ describe("the layer inspector's Arrange and row Lock use the guarded path (N2a f
     const order = () => layers(doc, f).map((id) => ids.indexOf(id));
     const host = renderHost(doc);
     pick(`maker-node-${ids[0]}`);
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
     fireEvent.click(button("maker-arrange-forward"));
     expect(order()).toEqual([1, 0, 2]);
     fireEvent.click(button("maker-arrange-forward"));

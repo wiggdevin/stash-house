@@ -1,4 +1,5 @@
 "use client";
+import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 import { appPath } from "@stash/schema";
 /**
@@ -19,7 +20,7 @@ import { splitStateName, type AppState } from "../app/flow";
 import { appIntents, type AppIntentCtx } from "../app/intents";
 import { useFlow } from "../app/use-flow";
 import { makeActionsApi } from "../make-actions-api";
-import { usePicks } from "../picks";
+import { addPick, usePicks } from "../picks";
 import type { MakerPanel, MakerPanelProps } from "../types";
 import { FootBar } from "@/maker-canvas/panel-slot";
 
@@ -181,18 +182,22 @@ function Flow({ canvasId, doc, frame, selectedNodeIds, focusNodes, makeId }: Pro
       <Group label={`States of ${base}`}>
         <ScreenStates have={have} disabled={!!screen.locked} onAdd={(state) => report(appIntents["app.addState"]({ frameId: screen.id, state }, ctx))} />
       </Group>
-      <Group label="References">
-        <ReferenceShortlist
-          picks={picks}
-          items={items}
-          busy={busy}
-          onPlace={(item) => {
-            setBusy(item.id);
-            report(appIntents["app.placeReference"]({ frameId: screen.id, item }, ctx));
-            setBusy(null);
-          }}
-        />
-      </Group>
+      <ItemDrop label="Screen references" onItems={(refs) => {
+        for (const item of refs) addPick(canvasId, { itemId: item.id, part: null, role: "component" });
+      }}>
+        <Group label="References">
+          <ReferenceShortlist
+            picks={picks.slice(-6)}
+            items={items}
+            busy={busy}
+            onPlace={(item) => {
+              setBusy(item.id);
+              report(appIntents["app.placeReference"]({ frameId: screen.id, item }, ctx));
+              setBusy(null);
+            }}
+          />
+        </Group>
+      </ItemDrop>
       <FootBar doc={doc} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex flex-wrap items-center gap-2 border-t border-white/[.06] bg-[#151515] px-4 pt-3 pb-4">
         <button type="button" data-testid="app-play" className={cn(PANEL_BUTTON, "inline-flex items-center gap-1.5")} disabled={!n} onClick={() => report(appIntents["app.play"]({}, ctx))}>
           <Play aria-hidden className="size-3.5" fill="currentColor" /> Play flow

@@ -5,6 +5,12 @@
 const STATUS_BAR: Record<string, string> = { time: "Time", battery: "Battery", "battery-level": "Battery level" };
 
 export function layerLabel(name: string): string {
+  if (name === "ad.headline") return "Headline";
+  if (name === "ad.subline") return "Subline";
+  if (name === "ad.cta") return "Call to action";
+  if (name === "ad.cta.pill") return "Button background";
+  if (name === "ad.background") return "Background";
+  if (name === "ad.scrim") return "Overlay";
   if (name === "sb.still") return "Still image";
   const bar = /^app\.statusbar\.(.+)$/.exec(name)?.[1];
   if (bar) {

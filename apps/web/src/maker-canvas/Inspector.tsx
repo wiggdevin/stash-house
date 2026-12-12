@@ -28,17 +28,20 @@ import {
   LockOpen,
   Shapes,
   SlidersHorizontal,
-  Square,
+  PenLine,
+  X,
   Trash2,
   Type,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { bottomFadeMask, useMoreBelow } from "@/canvas/useEdgeFade";
-import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type * as Y from "yjs";
 import { ColorField, IconButton, NumField, Section, Segments, SelectField, TextField } from "./fields";
 import { NODE_LABEL } from "./FrameLayer";
-import { useActionsRef, useFootRef, useSlotRef } from "./panel-slot";
+import { useInspectorDrops } from "./ItemDrop";
+import { MAKE_LABEL } from "./insert";
+import { useAdvancedRef, useHeaderRef, useActionsRef, useFootRef, useSlotRef } from "./panel-slot";
 import type { FontChoice } from "./useLibraryFonts";
 
 export const INSPECTOR_WIDTH = 280;
@@ -75,15 +78,28 @@ export interface InspectorProps {
 
 export function Inspector(p: InspectorProps) {
   const { frame, node } = p;
-  // Make-first (3z WARN 6): a motion, storyboard or app frame opens on its make panel; the generic frame fields wait
-  // behind a collapsed "Frame settings" below it.
-  const slotFirst = MAKE_FIRST.has(frame.makeType);
+  const layerFirst = node && !MAKE_FIRST.has(frame.makeType);
+  const headerRef = useHeaderRef(p.doc);
+  const advancedRef = useAdvancedRef(p.doc);
   const slotRef = useSlotRef(p.doc);
   const actionsRef = useActionsRef(p.doc);
   const footRef = useFootRef(p.doc);
   const reduce = useReducedMotion();
   const body = useMoreBelow<HTMLDivElement>();
-  if ((p.narrow && !p.open) || (!p.narrow && p.yielded)) {
+  const hidden = p.narrow ? !p.open : !!p.yielded;
+  const drops = useInspectorDrops(p.doc, hidden ? "" : frame.id);
+  const chip = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return;
+    const next = hidden ? chip.current : drops.root.current?.querySelector<HTMLButtonElement>("header button");
+    next?.focus({ preventScroll: true });
+    restoreFocus.current = false;
+  }, [hidden, drops.root]);
+  useLayoutEffect(() => {
+    if (body.el) body.el.scrollTop = 0;
+  }, [body.el, frame.id, node?.id]);
+  if (hidden) {
     return (
       <>
         {/* The make panel stays mounted (and hidden) while the inspector is collapsed. */}
@@ -91,11 +107,15 @@ export function Inspector(p: InspectorProps) {
         <div ref={actionsRef} hidden data-testid="maker-actions-slot" />
         <button
           type="button"
+          ref={chip}
           data-testid="maker-inspector-open"
           aria-label={`Open inspector for ${node ? NODE_LABEL[node.type].toLowerCase() : "frame"} ${node ? layerLabel(node.name) : frame.name}`}
           aria-expanded={false}
           onPointerDown={(e) => e.stopPropagation()}
-          onClick={() => p.onOpenChange(true)}
+          onClick={() => {
+            restoreFocus.current = true;
+            p.onOpenChange(true);
+          }}
           // Narrow: top left, right of the rail. Wide (yielded): top right, left of the pinned agent dock.
           style={p.narrow ? { left: p.phoneLeft ?? 12 } : { right: p.dock?.right ?? 12 }}
           className="absolute top-3 z-30 flex h-9 items-center gap-1.5 rounded-full bg-gray-950 px-3 text-[13px] font-medium text-foreground shadow-xl max-sm:h-11"
@@ -106,16 +126,18 @@ export function Inspector(p: InspectorProps) {
       </>
     );
   }
+  const actions = <div ref={actionsRef} data-testid="maker-actions-slot" />;
   const dock = p.dock ?? { right: 12, bottom: 12, width: INSPECTOR_WIDTH };
   return (
     <motion.aside
+      ref={drops.root}
       data-testid="maker-inspector"
       data-hotkey-boundary
       data-canvas-undo
       aria-label="Inspector"
       onPointerDown={(e) => e.stopPropagation()}
       className={
-        "absolute z-40 flex flex-col overflow-hidden bg-gray-950 shadow-2xl motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)] " +
+        "absolute z-40 flex flex-col overflow-clip bg-gray-950 shadow-2xl [&_[data-drop-active]]:bg-white/[.06] [&_[data-drop-active]]:ring-2 [&_[data-drop-active]]:ring-gray-400 [&_[data-drop-active]]:ring-inset motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)] " +
         (p.narrow ? "inset-x-2 bottom-2 max-h-[46dvh] rounded-[20px]" : "top-3 rounded-2xl")
       }
       // The dock slides when the chat opens or the bottom chrome needs room: duration-slide, ease-out-expo (DESIGN.md).
@@ -124,41 +146,44 @@ export function Inspector(p: InspectorProps) {
       transition={{ duration: reduce ? 0 : 0.35, ease: [0.16, 1, 0.3, 1] }}
       style={p.narrow ? undefined : { right: dock.right, bottom: dock.bottom, width: dock.width }}
     >
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-gray-900 pr-1.5 pl-3">
-        {node ? <NodeIcon type={node.type} /> : <Square className="size-4 text-muted-foreground" aria-hidden />}
-        <h2 className="min-w-0 flex-1 truncate text-[14px] font-medium" data-testid="maker-inspector-title">
-          {node ? layerLabel(node.name) : frame.makeType === "storyboard" && frame.makeId ? <ShotTitle doc={p.doc} frame={frame} makeId={frame.makeId} /> : frame.name}
-        </h2>
-        {p.narrow ? (
-          <IconButton testid="maker-inspector-close" label="Close inspector" onClick={() => p.onOpenChange(false)}>
-            <ChevronDown className="size-4" aria-hidden />
-          </IconButton>
-        ) : null}
+      <header className="flex shrink-0 items-center gap-1 border-b border-white/[.06] px-3 pt-3 pb-2">
+        <InspectorTitle key={node?.id ?? frame.id} {...p} />
+        <div ref={headerRef} className="empty:hidden" />
+        <button
+          type="button"
+          data-testid="maker-inspector-close"
+          aria-label={p.narrow ? "Close inspector" : "Close inspector and clear selection"}
+          onClick={() => {
+            if (p.narrow) {
+              restoreFocus.current = true;
+              p.onOpenChange(false);
+            } else {
+              drops.root.current?.closest<HTMLElement>("[data-testid=canvas-host]")?.focus();
+              p.onSelect([]);
+            }
+          }}
+          className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 max-sm:size-11"
+        >
+          <X className="size-4" aria-hidden />
+        </button>
       </header>
+      {drops.error && <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">{drops.error}</p>}
       {/* A bottom fade while more sections sit below (review design/1d NIT 22). */}
       <div ref={body.ref} data-testid="maker-inspector-body" data-more={body.more || undefined} style={bottomFadeMask(body.more)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {/* A motion layer is edited in its motion panel first: its steps sit above the generic layer fields (3x m). */}
-        {slotFirst ? (
-          <>
-            <div ref={slotRef} data-testid="maker-panel-slot" />
-            <div ref={actionsRef} data-testid="maker-actions-slot" />
-          </>
-        ) : null}
-        {node ? <NodeSections {...p} node={node} /> : null}
+        {layerFirst ? <NodeSections {...p} node={node} /> : null}
+        <div ref={slotRef} data-testid="maker-panel-slot" />
+        {node && !layerFirst ? <NodeSections {...p} node={node} /> : null}
         {!node && p.selectedIds.length > 1 ? (
-          <p className="px-3 py-2 text-[13px] text-muted-foreground" data-testid="maker-inspector-multi">
-            {p.selectedIds.length} layers selected. Drag to move them together, or pick one to edit its style.
+          <p className="px-3 py-2 text-xs text-muted-foreground" data-testid="maker-inspector-multi">
+            Drag to move together, or pick a layer to edit its style.
           </p>
         ) : null}
-        {!node ? slotFirst ? <FrameSettings key={frame.id} {...p} /> : <FrameSections {...p} /> : null}
-        {!node && p.selectedIds.length === 1 && p.selectedIds[0] === frame.id ? <FrameArrange {...p} /> : null}
-        {slotFirst ? null : (
-          <>
-            <div ref={slotRef} data-testid="maker-panel-slot" />
-            <div ref={actionsRef} data-testid="maker-actions-slot" />
-          </>
-        )}
-        <LayersList {...p} />
+        <Advanced actions={frame.makeType === "ad" && actions} extras={<div ref={advancedRef} className="px-3 empty:hidden" />}>
+          {node ? <NodeSettings {...p} node={node} /> : <FrameSections {...p} />}
+          {!node && p.selectedIds.length === 1 && p.selectedIds[0] === frame.id ? <FrameArrange {...p} /> : null}
+        </Advanced>
+        {frame.makeType !== "ad" && actions}
+        {p.kids.length ? <LayersList {...p} /> : null}
       </div>
       {/* The make panel's export or render bar draws here, outside the faded scroller, fully opaque (3z BLOCK 3). */}
       <div ref={footRef} data-testid="maker-inspector-foot" className="shrink-0 empty:hidden" />
@@ -181,7 +206,63 @@ function NodeIcon({ type }: { type: NativeNode["type"] }) {
 
 const MAKE_FIRST = new Set<FrameNode["makeType"]>(["motion", "storyboard", "app-screen"]);
 
-/** The frame fields behind one disclosure, for make-first frames (3z WARN 6). Closed each time a frame is selected. */
+function InspectorTitle({ node, frame, selectedIds, act, doc }: InspectorProps) {
+  const [editing, setEditing] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const multi = selectedIds.length > 1;
+  const kind = MAKE_LABEL[frame.makeType];
+  const box = node ? frameLocalBox(frame, node) : frame;
+  const title = node ? layerLabel(node.name) : multi ? `${selectedIds.length} layers selected` : frame.name;
+  const label = node ? NODE_LABEL[node.type] : title === kind || title.startsWith(kind + " · ") ? "Frame" : kind;
+  const finish = (value: string, focus: boolean) => {
+    const name = value.trim();
+    if (name && name !== frame.name) act("Rename", () => rename(doc, frame.id, name, LOCAL));
+    setEditing(false);
+    if (focus) requestAnimationFrame(() => button.current?.focus());
+  };
+  return (
+    <div className="min-w-0 flex-1">
+      <h2 data-testid="maker-inspector-title" className="truncate text-sm font-medium text-white">
+        {node || multi || frame.locked ? title : editing ? (
+          <input
+            autoFocus
+            aria-label="Frame name"
+            data-testid="maker-frame-name"
+            maxLength={120}
+            defaultValue={frame.name}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={(e) => finish(e.currentTarget.value, false)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter" || e.key === "Escape") {
+                e.preventDefault();
+                finish(e.key === "Escape" ? "" : e.currentTarget.value, true);
+              }
+            }}
+            className="block h-8 max-sm:h-11 w-full rounded-md bg-gray-900 px-2 outline-none ring-2 ring-gray-400 ring-inset"
+          />
+        ) : (
+          <button
+            type="button"
+            ref={button}
+            aria-label={`Rename frame ${title}`}
+            title={title}
+            onClick={() => setEditing(true)}
+            className="flex h-8 max-w-full items-center gap-2 rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-inset max-sm:h-11"
+          >
+            <span className="truncate">{title}</span><PenLine className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          </button>
+        )}
+      </h2>
+      <p className="truncate text-xs text-muted-foreground tabular-nums">
+        {multi ? frame.name : frame.makeType === "storyboard" && frame.makeId && !node
+          ? <span data-testid="maker-inspector-shot"><ShotTitle doc={doc} frame={frame} makeId={frame.makeId} /></span>
+          : label} · {Math.round(box.width)} × {Math.round(box.height)} px
+      </p>
+    </div>
+  );
+}
+
 /** A storyboard's heading names the shot being edited, which the strip can move off the canvas selection (3z WARN 9). */
 function ShotTitle({ doc, frame, makeId }: { doc: Y.Doc; frame: FrameNode; makeId: string }) {
   const sub = useCallback((l: () => void) => (doc.on("update", l), () => doc.off("update", l)), [doc]);
@@ -189,40 +270,47 @@ function ShotTitle({ doc, frame, makeId }: { doc: Y.Doc; frame: FrameNode; makeI
   const ids = order ? order.split(" ") : [];
   const view = useBoardView(makeId);
   const i = view.current && ids.includes(view.current) ? ids.indexOf(view.current) : ids.indexOf(frame.id);
-  return i < 0 ? frame.name : `Shot ${i + 1} of ${ids.length}`;
+  return i < 0 ? "Storyboard" : `Shot ${i + 1} of ${ids.length}`;
 }
 
-function FrameSettings(p: InspectorProps) {
-  const [open, setOpen] = useState(false);
-  const id = `maker-frame-settings-${p.frame.id}`;
+const ADVANCED_KEY = "stash:inspector:advanced";
+
+function Advanced({ children, extras, actions }: { children: ReactNode; extras: ReactNode; actions: ReactNode }) {
+  const [open, setOpen] = useState(() => {
+    try { return sessionStorage.getItem(ADVANCED_KEY) === "open"; } catch { return false; }
+  });
+  const toggle = () => {
+    setOpen(!open);
+    try { sessionStorage.setItem(ADVANCED_KEY, open ? "closed" : "open"); } catch { /* Storage is optional. */ }
+  };
   return (
-    <section data-testid="maker-frame-settings" aria-label="Frame settings" className="border-t border-gray-900">
+    <section data-testid="maker-frame-settings" aria-label="Advanced" className="border-t border-white/[.06] py-1">
       <button
         type="button"
         data-testid="maker-frame-settings-toggle"
         aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen((o) => !o)}
-        className="flex h-9 w-full items-center justify-between px-3 text-[11px] font-medium tracking-wide text-muted-foreground uppercase outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-[rgb(var(--brand))] pointer-coarse:h-11"
+        aria-controls="maker-advanced"
+        onClick={toggle}
+        className="mx-2 flex h-8 w-[calc(100%-1rem)] items-center justify-between rounded-[10px] px-1 text-xs font-medium text-foreground outline-none hover:bg-white/[.06] focus-visible:ring-2 focus-visible:ring-gray-400 max-sm:h-11 pointer-coarse:h-11"
       >
-        Frame settings
-        <ChevronDown className={"size-3.5 transition-transform duration-150" + (open ? " rotate-180" : "")} aria-hidden />
+        Advanced
+        <ChevronDown className={"size-4 text-muted-foreground transition-transform duration-150" + (open ? " rotate-180" : "")} aria-hidden />
       </button>
-      {open ? (
-        <div id={id}>
-          <FrameSections {...p} />
-        </div>
-      ) : null}
+      <div id="maker-advanced" hidden={!open}>
+        {extras}
+        {open && children}
+        {actions}
+      </div>
     </section>
   );
 }
 
-function FrameSections({ doc, frame, act }: InspectorProps) {
+function FrameSections({ doc, frame, act, selectedIds }: InspectorProps) {
   const presets = FRAME_PRESETS.filter((x) => x.makeType === frame.makeType);
   const locked = frame.locked;
   return (
-    <>
-      <Section title="Frame" testid="maker-inspector-frame">
+    <Section title="Frame" testid="maker-inspector-frame">
+      {selectedIds.length > 1 ? (
         <TextField
           id="maker-frame-name"
           label="Name"
@@ -231,50 +319,50 @@ function FrameSections({ doc, frame, act }: InspectorProps) {
           disabled={locked}
           onCommit={(v) => v && act("Rename", () => rename(doc, frame.id, v, LOCAL))}
         />
-        <SelectField
-          id="maker-frame-preset"
-          label="Size"
-          value={frame.presetId}
+      ) : null}
+      <SelectField
+        id="maker-frame-preset"
+        label="Size"
+        value={frame.presetId}
+        disabled={locked}
+        options={[...presets.map((x) => ({ value: x.id, label: x.id === frame.presetId ? x.label.replace(/\s*\d+ × \d+$/, "") : x.label })), { value: "custom", label: "Custom" }]}
+        onCommit={(v) => v !== "custom" && act("Resize", () => resizeFrame(doc, frame.id, { presetId: v }, LOCAL))}
+      />
+      <div className="grid grid-cols-2 gap-x-2">
+        <NumField
+          id="maker-frame-w"
+          tight
+          label="W"
+          value={frame.width}
+          min={16}
+          max={FRAME_EDGE_MAX}
           disabled={locked}
-          options={[...presets.map((x) => ({ value: x.id, label: x.label })), { value: "custom", label: "Custom" }]}
-          onCommit={(v) => v !== "custom" && act("Resize", () => resizeFrame(doc, frame.id, { presetId: v }, LOCAL))}
+          onCommit={(v) => act("Resize", () => resizeFrame(doc, frame.id, { width: v }, LOCAL))}
         />
-        <div className="grid grid-cols-2 gap-x-2">
-          <NumField
-            id="maker-frame-w"
-            tight
-            label="W"
-            value={frame.width}
-            min={16}
-            max={FRAME_EDGE_MAX}
-            disabled={locked}
-            onCommit={(v) => act("Resize", () => resizeFrame(doc, frame.id, { width: v }, LOCAL))}
-          />
-          <NumField
-            id="maker-frame-h"
-            tight
-            label="H"
-            value={frame.height}
-            min={16}
-            max={FRAME_EDGE_MAX}
-            disabled={locked}
-            onCommit={(v) => act("Resize", () => resizeFrame(doc, frame.id, { height: v }, LOCAL))}
-          />
-        </div>
-        <ColorField
-          id="maker-frame-bg"
-          label="Fill"
-          value={frame.background}
-          allowNone
+        <NumField
+          id="maker-frame-h"
+          tight
+          label="H"
+          value={frame.height}
+          min={16}
+          max={FRAME_EDGE_MAX}
           disabled={locked}
-          onCommit={(v) => act("Fill", () => setStyle(doc, [frame.id], { background: v }, LOCAL))}
+          onCommit={(v) => act("Resize", () => resizeFrame(doc, frame.id, { height: v }, LOCAL))}
         />
-      </Section>
-    </>
+      </div>
+      <ColorField
+        id="maker-frame-bg"
+        label="Fill"
+        value={frame.background}
+        allowNone
+        disabled={locked}
+        onCommit={(v) => act("Fill", () => setStyle(doc, [frame.id], { background: v }, LOCAL))}
+      />
+    </Section>
   );
 }
 
-/** The frame's stack place among frames and its lock (N2a): the layer Arrange row's buttons, plus Lock. Never behind "Frame settings". */
+/** The frame's stack place among frames and its lock (N2a): the layer Arrange row's buttons, plus Lock. */
 function FrameArrange({ frame, onArrange, onLock }: InspectorProps) {
   const dis = frame.locked || !onArrange;
   const go = (where: "front" | "forward" | "backward" | "back") => () => onArrange?.(where);
@@ -311,7 +399,157 @@ function FrameArrange({ frame, onArrange, onLock }: InspectorProps) {
 // ---------- the selected layer ----------
 
 function NodeSections(p: InspectorProps & { node: NativeNode }) {
+  const { doc, node: n, act } = p;
+  const style = (s: StylePatch) => act("Style", () => setStyle(doc, [n.id], s, LOCAL));
+  const dis = n.locked;
+  return (
+    <>
+      {n.type === "text" ? (
+        <Section title="Type" testid="maker-inspector-type">
+          <SelectField
+            id="maker-text-font"
+            label="Font"
+            value={n.fontItemId ?? ""}
+            disabled={dis}
+            options={[
+              {
+                value: "",
+                label: p.fonts.loading ? "Inter (loading library…)" : "Inter",
+              },
+              ...(n.fontItemId && !p.fonts.choices.some((c) => c.itemId === n.fontItemId) ? [{ value: n.fontItemId, label: n.fontFamily }] : []),
+              ...p.fonts.choices.map((c) => ({
+                value: c.itemId,
+                label: c.name,
+              })),
+            ]}
+            onCommit={(v) => {
+              const c = p.fonts.choices.find((x) => x.itemId === v);
+              style(c ? { fontItemId: c.itemId, fontFamily: c.name.slice(0, 120) } : { fontItemId: null, fontFamily: "Inter Variable" });
+            }}
+          />
+          {p.fonts.error ? (
+            <p role="status" className="pl-18 text-[12px] text-muted-foreground" data-testid="maker-fonts-error">
+              {p.fonts.error}; Inter is used.
+            </p>
+          ) : null}
+          <div className="flex flex-col gap-1">
+            <NumField id="maker-text-size" label="Size" value={n.fontSize} min={4} max={800} disabled={dis} onCommit={(v) => style({ fontSize: v })} />
+            <SelectField
+              id="maker-text-weight"
+              label="Weight"
+              value={String(n.fontWeight)}
+              disabled={dis}
+              options={[100, 200, 300, 400, 500, 600, 700, 800, 900].map((w) => ({ value: String(w), label: String(w) }))}
+              onCommit={(v) => style({ fontWeight: Number(v) })}
+            />
+          </div>
+          <ColorField id="maker-text-color" label="Colour" value={n.color} disabled={dis} onCommit={(v) => v && style({ color: v })} />
+          <Segments
+            id="maker-text-align"
+            label="Align"
+            value={n.align}
+            disabled={dis}
+            options={[
+              {
+                value: "left",
+                label: "Align left",
+                icon: <AlignLeft className="size-3.5" aria-hidden />,
+              },
+              {
+                value: "center",
+                label: "Align centre",
+                icon: <AlignCenter className="size-3.5" aria-hidden />,
+              },
+              {
+                value: "right",
+                label: "Align right",
+                icon: <AlignRight className="size-3.5" aria-hidden />,
+              },
+            ]}
+            onCommit={(v) => style({ align: v })}
+          />
+        </Section>
+      ) : null}
+      {n.type === "layer" ? (
+        <Section title="Media" testid="maker-inspector-media">
+          <Segments
+            id="maker-layer-fit"
+            label="Fit"
+            value={n.fit}
+            disabled={dis}
+            options={[
+              { value: "cover", label: "Cover" },
+              { value: "contain", label: "Contain" },
+              { value: "fill", label: "Fill" },
+            ]}
+            onCommit={(v) => style({ fit: v })}
+          />
+          <Segments
+            id="maker-layer-role"
+            label="Role"
+            value={n.role ?? "none"}
+            disabled={dis}
+            options={[
+              { value: "none", label: "None" },
+              { value: "background", label: "Background" },
+              { value: "component", label: "Component" },
+            ]}
+            onCommit={(v) => style({ role: v === "none" ? null : v })}
+          />
+          <NumField id="maker-layer-radius" label="Radius" value={n.radius ?? 0} min={0} max={4096} disabled={dis} onCommit={(v) => style({ radius: v })} />
+        </Section>
+      ) : null}
+      {n.type === "shape" ? (
+        <Section title="Shape" testid="maker-inspector-shape">
+          <ColorField id="maker-shape-stroke" label="Stroke" value={n.stroke} allowNone disabled={dis} onCommit={(v) => style({ stroke: v })} />
+          <NumField
+            id="maker-shape-stroke-width"
+            label="Stroke px"
+            value={n.strokeWidth}
+            min={0}
+            max={200}
+            disabled={dis}
+            onCommit={(v) => style({ strokeWidth: v })}
+          />
+          {n.shape === "rect" ? (
+            <NumField id="maker-shape-radius" label="Radius" value={n.radius} min={0} max={4096} disabled={dis} onCommit={(v) => style({ radius: v })} />
+          ) : null}
+        </Section>
+      ) : null}
+      {n.type === "swatch" ? (
+        <Section title="Swatch" testid="maker-inspector-swatch">
+          <ColorField
+            id="maker-swatch-hex"
+            label="Colour"
+            value={n.hex}
+            disabled={dis}
+            onCommit={(v) =>
+              v &&
+              style({
+                hex: v,
+                label: n.label === n.hex || !n.label ? v : n.label,
+              })
+            }
+          />
+          <TextField id="maker-swatch-label" label="Label" value={n.label ?? ""} max={80} disabled={dis} onCommit={(v) => style({ label: v || null })} />
+          <TextField
+            id="maker-swatch-role"
+            label="Role"
+            value={n.swatchRole ?? ""}
+            max={40}
+            placeholder="primary, accent…"
+            disabled={dis}
+            onCommit={(v) => style({ swatchRole: v || null })}
+          />
+        </Section>
+      ) : null}
+    </>
+  );
+}
+
+function NodeSettings(p: InspectorProps & { node: NativeNode }) {
   const { doc, frame, node: n, act } = p;
+  const dis = n.locked;
   const style = (s: StylePatch) => act("Style", () => setStyle(doc, [n.id], s, LOCAL));
   const b = frameLocalBox(frame, n);
   const box = (patch: Partial<typeof b>) => {
@@ -329,9 +567,55 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
       ),
     );
   };
-  const dis = n.locked;
   return (
     <>
+      {n.type === "text" ? (
+        <Section title="Typography">
+          <NumField
+            id="maker-text-leading"
+            label="Leading"
+            value={n.lineHeight}
+            min={0.5}
+            max={4}
+            step={0.05}
+            disabled={dis}
+            onCommit={(v) => style({ lineHeight: v })}
+          />
+          <NumField
+            id="maker-text-tracking"
+            label="Tracking"
+            value={n.letterSpacing}
+            min={-0.5}
+            max={2}
+            step={0.01}
+            disabled={dis}
+            onCommit={(v) => style({ letterSpacing: v })}
+          />
+          <Segments
+            id="maker-text-style"
+            label="Style"
+            value={n.fontStyle}
+            disabled={dis}
+            options={[
+              { value: "normal", label: "Roman" },
+              { value: "italic", label: "Italic" },
+            ]}
+            onCommit={(v) => style({ fontStyle: v })}
+          />
+          <SelectField
+            id="maker-text-case"
+            label="Case"
+            value={n.textTransform ?? "none"}
+            disabled={dis}
+            options={[
+              { value: "none", label: "As typed" },
+              { value: "uppercase", label: "UPPERCASE" },
+              { value: "lowercase", label: "lowercase" },
+            ]}
+            onCommit={(v) => style({ textTransform: v })}
+          />
+        </Section>
+      ) : null}
       <Section title="Position" testid="maker-inspector-node">
         <div className="grid grid-cols-2 gap-x-2">
           <NumField
@@ -375,7 +659,9 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
             onCommit={(v) => box({ height: v })}
           />
         </div>
-        {n.type !== "swatch" ? (
+      </Section>
+      {n.type !== "swatch" && (
+        <Section title="Appearance">
           <NumField
             id="maker-node-opacity"
             label="Opacity %"
@@ -385,193 +671,11 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
             disabled={dis}
             onCommit={(v) => style({ opacity: v / 100 })}
           />
-        ) : null}
-      </Section>
-      {n.type === "text" ? (
-        <Section title="Type" testid="maker-inspector-type">
-          <SelectField
-            id="maker-text-font"
-            label="Font"
-            value={n.fontItemId ?? ""}
-            disabled={dis}
-            options={[
-              {
-                value: "",
-                label: p.fonts.loading ? "Inter (loading library…)" : "Inter",
-              },
-              ...(n.fontItemId && !p.fonts.choices.some((c) => c.itemId === n.fontItemId) ? [{ value: n.fontItemId, label: n.fontFamily }] : []),
-              ...p.fonts.choices.map((c) => ({
-                value: c.itemId,
-                label: c.name,
-              })),
-            ]}
-            onCommit={(v) => {
-              const c = p.fonts.choices.find((x) => x.itemId === v);
-              style(c ? { fontItemId: c.itemId, fontFamily: c.name.slice(0, 120) } : { fontItemId: null, fontFamily: "Inter Variable" });
-            }}
-          />
-          {p.fonts.error ? (
-            <p role="status" className="pl-22 text-[12px] text-muted-foreground" data-testid="maker-fonts-error">
-              {p.fonts.error}; Inter is used.
-            </p>
-          ) : null}
-          <div className="flex flex-col gap-1">
-            <NumField id="maker-text-size" label="Size" value={n.fontSize} min={4} max={800} disabled={dis} onCommit={(v) => style({ fontSize: v })} />
-            <SelectField
-              id="maker-text-weight"
-              label="Weight"
-              value={String(n.fontWeight)}
-              disabled={dis}
-              options={[100, 200, 300, 400, 500, 600, 700, 800, 900].map((w) => ({ value: String(w), label: String(w) }))}
-              onCommit={(v) => style({ fontWeight: Number(v) })}
-            />
-            <NumField
-              id="maker-text-leading"
-              label="Leading"
-              value={n.lineHeight}
-              min={0.5}
-              max={4}
-              step={0.05}
-              disabled={dis}
-              onCommit={(v) => style({ lineHeight: v })}
-            />
-            <NumField
-              id="maker-text-tracking"
-              label="Tracking"
-              value={n.letterSpacing}
-              min={-0.5}
-              max={2}
-              step={0.01}
-              disabled={dis}
-              onCommit={(v) => style({ letterSpacing: v })}
-            />
-          </div>
-          <ColorField id="maker-text-color" label="Colour" value={n.color} disabled={dis} onCommit={(v) => v && style({ color: v })} />
-          <Segments
-            id="maker-text-align"
-            label="Align"
-            value={n.align}
-            disabled={dis}
-            options={[
-              {
-                value: "left",
-                label: "Align left",
-                icon: <AlignLeft className="size-3.5" aria-hidden />,
-              },
-              {
-                value: "center",
-                label: "Align centre",
-                icon: <AlignCenter className="size-3.5" aria-hidden />,
-              },
-              {
-                value: "right",
-                label: "Align right",
-                icon: <AlignRight className="size-3.5" aria-hidden />,
-              },
-            ]}
-            onCommit={(v) => style({ align: v })}
-          />
-          <Segments
-            id="maker-text-style"
-            label="Style"
-            value={n.fontStyle}
-            disabled={dis}
-            options={[
-              { value: "normal", label: "Roman" },
-              { value: "italic", label: "Italic" },
-            ]}
-            onCommit={(v) => style({ fontStyle: v })}
-          />
-          <SelectField
-            id="maker-text-case"
-            label="Case"
-            value={n.textTransform ?? "none"}
-            disabled={dis}
-            options={[
-              { value: "none", label: "As typed" },
-              { value: "uppercase", label: "UPPERCASE" },
-              { value: "lowercase", label: "lowercase" },
-            ]}
-            onCommit={(v) => style({ textTransform: v })}
-          />
-        </Section>
-      ) : null}
-      {n.type === "layer" ? (
-        <Section title="Media" testid="maker-inspector-media">
-          <Segments
-            id="maker-layer-fit"
-            label="Fit"
-            value={n.fit}
-            disabled={dis}
-            options={[
-              { value: "cover", label: "Cover" },
-              { value: "contain", label: "Contain" },
-              { value: "fill", label: "Fill" },
-            ]}
-            onCommit={(v) => style({ fit: v })}
-          />
-          <Segments
-            id="maker-layer-role"
-            label="Role"
-            value={n.role ?? "none"}
-            disabled={dis}
-            options={[
-              { value: "none", label: "None" },
-              { value: "background", label: "Background" },
-              { value: "component", label: "Component" },
-            ]}
-            onCommit={(v) => style({ role: v === "none" ? null : v })}
-          />
-          <NumField id="maker-layer-radius" label="Radius" value={n.radius ?? 0} min={0} max={4096} disabled={dis} onCommit={(v) => style({ radius: v })} />
-        </Section>
-      ) : null}
-      {n.type === "shape" ? (
-        <Section title="Shape" testid="maker-inspector-shape">
-          {n.shape !== "line" ? (
+          {n.type === "shape" && n.shape !== "line" ? (
             <ColorField id="maker-shape-fill" label="Fill" value={n.fill} allowNone disabled={dis} onCommit={(v) => style({ fill: v })} />
           ) : null}
-          <ColorField id="maker-shape-stroke" label="Stroke" value={n.stroke} allowNone disabled={dis} onCommit={(v) => style({ stroke: v })} />
-          <NumField
-            id="maker-shape-stroke-width"
-            label="Stroke px"
-            value={n.strokeWidth}
-            min={0}
-            max={200}
-            disabled={dis}
-            onCommit={(v) => style({ strokeWidth: v })}
-          />
-          {n.shape === "rect" ? (
-            <NumField id="maker-shape-radius" label="Radius" value={n.radius} min={0} max={4096} disabled={dis} onCommit={(v) => style({ radius: v })} />
-          ) : null}
         </Section>
-      ) : null}
-      {n.type === "swatch" ? (
-        <Section title="Swatch" testid="maker-inspector-swatch">
-          <ColorField
-            id="maker-swatch-hex"
-            label="Colour"
-            value={n.hex}
-            disabled={dis}
-            onCommit={(v) =>
-              v &&
-              style({
-                hex: v,
-                label: n.label === n.hex || !n.label ? v : n.label,
-              })
-            }
-          />
-          <TextField id="maker-swatch-label" label="Label" value={n.label ?? ""} max={80} disabled={dis} onCommit={(v) => style({ label: v || null })} />
-          <TextField
-            id="maker-swatch-role"
-            label="Role"
-            value={n.swatchRole ?? ""}
-            max={40}
-            placeholder="primary, accent…"
-            disabled={dis}
-            onCommit={(v) => style({ swatchRole: v || null })}
-          />
-        </Section>
-      ) : null}
+      )}
       <Section title="Arrange" testid="maker-inspector-arrange">
         <div className="flex flex-wrap items-center gap-0.5">
           <IconButton
@@ -635,34 +739,28 @@ function LayersList({ doc, frame, kids, selectedIds, act, guarded, onSelect }: I
   const rows = [...kids].reverse(); // front-most first, as in every design tool
   return (
     <Section title={`Layers · ${kids.length}`} testid="maker-layers">
-      {rows.length ? (
-        <ul aria-label={`Layers in ${frame.name}`} className="-mx-1 flex flex-col">
-          {rows.map((k) => (
-            <LayerRow key={k.id} n={k} selected={selectedIds.includes(k.id)} onSelect={(add) => onSelect(add ? toggle(selectedIds, k.id) : [k.id])}>
-              <IconButton
-                testid={`maker-layer-visible-${k.id}`}
-                label={k.visible === false ? `Show ${layerLabel(k.name)}` : `Hide ${layerLabel(k.name)}`}
-                pressed={k.visible === false}
-                onClick={() => act("Visibility", () => setVisible(doc, [k.id], k.visible === false, LOCAL))}
-              >
-                {k.visible === false ? <EyeOff className="size-3.5" aria-hidden /> : <Eye className="size-3.5" aria-hidden />}
-              </IconButton>
-              <IconButton
-                testid={`maker-layer-lock-${k.id}`}
-                label={k.locked ? `Unlock ${layerLabel(k.name)}` : `Lock ${layerLabel(k.name)}`}
-                pressed={k.locked}
-                onClick={() => guarded("Lock", () => setLocked(doc, [k.id], !k.locked, LOCAL))}
-              >
-                {k.locked ? <Lock className="size-3.5" aria-hidden /> : <LockOpen className="size-3.5" aria-hidden />}
-              </IconButton>
-            </LayerRow>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-[13px] text-muted-foreground" data-testid="maker-layers-empty">
-          No layers yet. Drag an item from the library into the frame, or add text or a shape.
-        </p>
-      )}
+      <ul aria-label={`Layers in ${frame.name}`} className="-mx-1 flex flex-col">
+        {rows.map((k) => (
+          <LayerRow key={k.id} n={k} selected={selectedIds.includes(k.id)} onSelect={(add) => onSelect(add ? toggle(selectedIds, k.id) : [k.id])}>
+            <IconButton
+              testid={`maker-layer-visible-${k.id}`}
+              label={k.visible === false ? `Show ${layerLabel(k.name)}` : `Hide ${layerLabel(k.name)}`}
+              pressed={k.visible === false}
+              onClick={() => act("Visibility", () => setVisible(doc, [k.id], k.visible === false, LOCAL))}
+            >
+              {k.visible === false ? <EyeOff className="size-3.5" aria-hidden /> : <Eye className="size-3.5" aria-hidden />}
+            </IconButton>
+            <IconButton
+              testid={`maker-layer-lock-${k.id}`}
+              label={k.locked ? `Unlock ${layerLabel(k.name)}` : `Lock ${layerLabel(k.name)}`}
+              pressed={k.locked}
+              onClick={() => guarded("Lock", () => setLocked(doc, [k.id], !k.locked, LOCAL))}
+            >
+              {k.locked ? <Lock className="size-3.5" aria-hidden /> : <LockOpen className="size-3.5" aria-hidden />}
+            </IconButton>
+          </LayerRow>
+        ))}
+      </ul>
     </Section>
   );
 }
@@ -684,7 +782,7 @@ function LayerRow({ n, selected, onSelect, children }: { n: NativeNode; selected
         }
       }}
       className={
-        "flex h-8 cursor-default items-center gap-2 rounded-[10px] pr-0.5 pl-2 text-[13px] transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] outline-none focus-visible:ring-1 focus-visible:ring-[rgb(var(--brand))] " +
+        "flex h-8 max-sm:h-11 pointer-coarse:h-11 cursor-default items-center gap-2 rounded-[10px] pr-0.5 pl-2 text-[13px] transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] outline-none focus-visible:ring-2 focus-visible:ring-gray-400 " +
         (selected ? "bg-gray-900 text-foreground" : "text-muted-foreground hover:bg-gray-900/60 hover:text-foreground") +
         (n.visible === false ? " opacity-50" : "")
       }

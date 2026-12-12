@@ -267,7 +267,7 @@ describe("tray drag and placement", () => {
     const card = () => screen.getByTestId("inspo-direction").style.getPropertyValue("--dir-left");
     // Beside the left rail (64) and the open tray (360); closed, beside the rail alone (2026-12-11).
     await waitFor(() => expect(card()).toBe("440px"));
-    fireEvent.click(screen.getByTestId("canvas-tray-close"));
+    fireEvent.click(screen.getByTestId("canvas-sidebar-close"));
     await waitFor(() => expect(card()).toBe("80px"));
   });
 

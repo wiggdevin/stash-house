@@ -133,28 +133,28 @@ describe("canvas tray filters", () => {
     // The star on the tile shows the favourite.
     await waitFor(() => expect(screen.getByTestId(`favorite-${image.id}`).getAttribute("aria-pressed")).toBe("true"));
 
-    const fav = screen.getByTestId("canvas-tray-filter-favorite");
-    expect(fav.getAttribute("aria-pressed")).toBe("false");
+    const fav = screen.getByTestId("canvas-tray-tab-favourites");
+    expect(fav.getAttribute("aria-selected")).toBe("false");
     fireEvent.click(fav);
-    expect(fav.getAttribute("aria-pressed")).toBe("true");
+    expect(fav.getAttribute("aria-selected")).toBe("true");
     await waitFor(() => expect(itemUrls().some((p) => p.get("favorite") === "1")).toBe(true));
 
-    const boardSelect = screen.getByTestId("canvas-tray-filter-board") as HTMLSelectElement;
-    await waitFor(() => expect(boardSelect.querySelectorAll("option")).toHaveLength(3));
-    expect(boardSelect.querySelector("optgroup")!.getAttribute("label")).toBe("Your boards");
-    fireEvent.change(boardSelect, { target: { value: "b_mine" } });
+    fireEvent.click(screen.getByTestId("canvas-tray-tab-boards"));
+    for (const board of BOARDS) expect(await screen.findByTestId(`canvas-tray-board-${board.id}`)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("canvas-tray-board-b_mine"));
     await waitFor(() => expect(itemUrls().some((p) => p.get("board") === "b_mine" && p.get("favorite") === "1")).toBe(true));
 
-    fireEvent.change(screen.getByTestId("canvas-tray-filter-kind"), { target: { value: "image" } });
+    fireEvent.click(screen.getByTestId("canvas-tray-tab-kinds"));
+    fireEvent.click(await screen.findByTestId("canvas-tray-kind-image"));
     await waitFor(() =>
       expect(itemUrls().some((p) => p.get("kind") === "image" && p.get("board") === "b_mine" && p.get("favorite") === "1")).toBe(true),
     );
 
     const before = itemUrls().length;
-    fireEvent.click(screen.getByTestId("canvas-tray-filter-clear"));
-    expect(fav.getAttribute("aria-pressed")).toBe("false");
-    expect(boardSelect.value).toBe("");
-    expect(screen.queryByTestId("canvas-tray-filter-clear")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(fav.getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByTestId("canvas-tray-tab-all").getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     await screen.findByTestId(`canvas-tray-item-${image.id}`);
     // The cleared query is the cached first one: no new filter params were sent.
     for (const p of itemUrls().slice(before)) expect([p.get("favorite"), p.get("board"), p.get("kind")]).toEqual([null, null, null]);
@@ -172,9 +172,8 @@ describe("canvas tray filters", () => {
     expect(starBtn.getAttribute("aria-label")).toBe("Add to favourites");
     fireEvent.pointerDown(starBtn, { button: 0 });
     expect(onDragStart).not.toHaveBeenCalled();
-    for (const id of ["favorite", "board", "kind"]) expect(screen.getByTestId(`canvas-tray-filter-${id}`)).toBeTruthy();
-    expect(screen.getByTestId("canvas-tray-filter-board").getAttribute("aria-label")).toBe("Board");
-    expect(screen.getByTestId("canvas-tray-filter-kind").getAttribute("aria-label")).toBe("Kind");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    for (const name of ["Favorites", "Boards", "Kind"]) expect(screen.getByRole("tab", { name })).toBeTruthy();
   });
 
   it("says so when there are no favourites", async () => {
@@ -188,7 +187,7 @@ describe("canvas tray filters", () => {
     const { ui } = wrap(<CanvasTray onAdd={vi.fn()} onDragStart={vi.fn()} onClose={vi.fn()} onSeen={vi.fn()} />);
     render(ui);
     await screen.findByTestId(`canvas-tray-item-${image.id}`);
-    fireEvent.click(screen.getByTestId("canvas-tray-filter-favorite"));
+    fireEvent.click(screen.getByTestId("canvas-tray-tab-favourites"));
     expect((await screen.findByTestId("canvas-tray-empty")).textContent).toBe("No favourites yet");
   });
 });

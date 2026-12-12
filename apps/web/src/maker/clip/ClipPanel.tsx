@@ -1,18 +1,20 @@
 "use client";
+import { ItemDrop } from "@/maker-canvas/ItemDrop";
 /**
  * Clip panel (Maker-E): shell, make states and the editor. Panel surface #151515, r16 (DESIGN.md "Tray v2 and maker
  * panels"), drawn in the canvas inspector's panel slot (one right-hand dock; the inspector's bottom sheet under 640px).
  * data-hotkey-boundary keeps the canvas host's wheel and keys and the page hotkeys out.
  */
 import { frameChildren, setFrameMake } from "@stash/doc";
-import type { FrameNode, LayerNode } from "@stash/schema";
+import type { FrameNode, LayerNode, ItemSummary } from "@stash/schema";
 import { Clapperboard, Loader2, Pause, Play, Plus, Redo2, RefreshCw, Type, Undo2, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { PanelHeader } from "@/maker-canvas/panel-slot";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import type * as Y from "yjs";
 import { clipApi, ClipHttpError, type ClipApi } from "./client";
 import type { ClipController, ClipView } from "./controller";
 import { Inspector } from "./Inspector";
-import { clipKindOf, usePicked, type Picked } from "./picked";
+import { clipKindOf, MEDIA_KINDS, RECIPE_KINDS, usePicked, type Picked } from "./picked";
 import { Preview } from "./Preview";
 import { RecipeSection } from "./RecipeSection";
 import { OutputSection, RenderBar } from "./RenderBar";
@@ -26,6 +28,7 @@ import { usePlayback } from "./usePlayback";
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
 
 function Shell({ title, children, status }: { title: string; children: ReactNode; status?: ReactNode }) {
+  const embedded = useContext(PanelHeader);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   if (!mounted) return null;
@@ -39,13 +42,13 @@ function Shell({ title, children, status }: { title: string; children: ReactNode
       onWheel={(e) => e.stopPropagation()}
       className="mx-2 my-2 flex flex-col overflow-hidden rounded-2xl bg-[#151515] text-white ring-1 ring-white/[0.06]"
     >
-      <header className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4">
+      {embedded ? (status && <div className="flex justify-end px-3 py-2">{status}</div>) : <header className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4">
         <Clapperboard className="size-4 shrink-0 text-gray-400" aria-hidden />
         <h2 className="min-w-0 flex-1 truncate text-sm2 font-medium" data-testid="clip-title">
           {title}
         </h2>
         {status}
-      </header>
+      </header>}
       <div>{children}</div>
     </aside>
   );
@@ -81,6 +84,11 @@ function Banner({ tone, children, action, testId }: { tone: "error" | "info"; ch
       {action}
     </div>
   );
+}
+
+function mediaDrop(items: ItemSummary[], apply: (segments: E.NewSegment[]) => void) {
+  if (items.some((item) => !MEDIA_KINDS.has(item.kind))) return "Drop images or videos here.";
+  apply(items.map((item) => ({ itemId: item.id, part: null, kind: item.kind === "image" ? "image" : "video" })));
 }
 
 function Editor({ doc, c, view, picked }: { doc: Y.Doc; c: ClipController; view: ClipView; picked: Picked[] }) {
@@ -165,45 +173,52 @@ function Editor({ doc, c, view, picked }: { doc: Y.Doc; c: ClipController; view:
         <Preview timeline={t} sources={view.sources} time={pb.time} playing={pb.playing} />
       </div>
 
-      <div className="flex items-center gap-1 px-3 pt-2 pb-1">
-        <IconButton label={pb.playing ? "Pause" : "Play"} data-testid="clip-play" onClick={pb.toggle} className="bg-white/[0.08] text-white">
-          {pb.playing ? <Pause className="size-4" aria-hidden /> : <Play className="size-4 translate-x-[1px]" aria-hidden />}
-        </IconButton>
-        <span className="px-1.5 text-xs text-gray-300 tabular-nums" data-testid="clip-time">
-          {E.formatTime(pb.time)} <span className="text-gray-500">/ {E.formatTime(totalS)}</span>
-        </span>
-        <span className="flex-1" />
-        <IconButton
-          label="Add text at the playhead"
-          data-testid="clip-add-text"
-          onClick={() => {
-            let id: string | null = null;
-            const ok = c.edit((x) => {
-              const r = x && E.addOverlay(x, pb.time);
-              if (r && "timeline" in r) id = r.timeline.overlays.at(-1)!.id;
-              return r;
-            });
-            if (ok && id) setSelection({ kind: "overlay", id });
-          }}
-        >
-          <Type className="size-4" aria-hidden />
-        </IconButton>
-        <IconButton
-          label={media.length ? `Add ${media.length} tray pick${media.length === 1 ? "" : "s"} to the end` : "Add tray picks (pick images or videos first)"}
-          data-testid="clip-add-picks"
-          disabled={!media.length}
-          onClick={() => c.edit((x) => x && E.appendSegments(x, media.map((p) => ({ itemId: p.itemId, part: p.part, kind: clipKindOf(p) }))))}
-        >
-          <Plus className="size-4" aria-hidden />
-        </IconButton>
-      </div>
+      <ItemDrop label="Append clip media" onItems={(items) => mediaDrop(items, (segments) => c.edit((x) => x && E.appendSegments(x, segments)))}>
+        <div className="flex items-center gap-1 px-3 pt-2 pb-1">
+          <IconButton label={pb.playing ? "Pause" : "Play"} data-testid="clip-play" onClick={pb.toggle} className="bg-white/[0.08] text-white">
+            {pb.playing ? <Pause className="size-4" aria-hidden /> : <Play className="size-4 translate-x-[1px]" aria-hidden />}
+          </IconButton>
+          <span className="px-1.5 text-xs text-gray-300 tabular-nums" data-testid="clip-time">
+            {E.formatTime(pb.time)} <span className="text-gray-500">/ {E.formatTime(totalS)}</span>
+          </span>
+          <span className="flex-1" />
+          <IconButton
+            label="Add text at the playhead"
+            data-testid="clip-add-text"
+            onClick={() => {
+              let id: string | null = null;
+              const ok = c.edit((x) => {
+                const r = x && E.addOverlay(x, pb.time);
+                if (r && "timeline" in r) id = r.timeline.overlays.at(-1)!.id;
+                return r;
+              });
+              if (ok && id) setSelection({ kind: "overlay", id });
+            }}
+          >
+            <Type className="size-4" aria-hidden />
+          </IconButton>
+          <IconButton
+            label={media.length ? `Add ${media.length} tray pick${media.length === 1 ? "" : "s"} to the end` : "Add tray picks (pick images or videos first)"}
+            data-testid="clip-add-picks"
+            disabled={!media.length}
+            onClick={() => c.edit((x) => x && E.appendSegments(x, media.map((p) => ({ itemId: p.itemId, part: p.part, kind: clipKindOf(p) }))))}
+          >
+            <Plus className="size-4" aria-hidden />
+          </IconButton>
+        </div>
 
-      <div className="px-4 pb-3">
-        <Timeline timeline={t} sources={view.sources} problems={new Set(problemMap.keys())} time={pb.time} selection={sel} onSelect={setSelection} onSeek={(s) => { pb.pause(); pb.seek(s); }} />
-      </div>
+        <div className="px-4 pb-3">
+          <Timeline timeline={t} sources={view.sources} problems={new Set(problemMap.keys())} time={pb.time} selection={sel} onSelect={setSelection} onSeek={(s) => { pb.pause(); pb.seek(s); }} />
+        </div>
 
+      </ItemDrop>
       <Inspector c={c} timeline={t} sources={view.sources} problems={problemMap} selection={sel} onSelect={setSelection} />
-      <RecipeSection c={c} view={view} picked={picked} />
+      <ItemDrop label="Preview recipe" onItems={([item, ...others]) => {
+        if (!item || others.length || !RECIPE_KINDS.has(item.kind)) return "Drop one recipe or editing tactic.";
+        void c.previewRecipe(item.id);
+      }}>
+        <RecipeSection c={c} view={view} picked={picked} />
+      </ItemDrop>
       <OutputSection view={view} />
       <span className="flex-1" />
       <RenderBar doc={doc} c={c} view={view} totalS={totalS} blocked={blocked} />
@@ -235,7 +250,9 @@ function MakeView({ doc, makeId, frame, layers, canvasId, api }: { doc: Y.Doc; m
     ) : view.history.present ? (
       <Editor doc={doc} c={c} view={view} picked={picked} />
     ) : (
-      <StartClip c={c} frame={frame} layers={layers} picked={picked} notice={view.notice} />
+      <ItemDrop label="Start clip with media" onItems={(items) => mediaDrop(items, (segments) => c.edit(() => E.newTimeline(frame, segments)))}>
+        <StartClip c={c} frame={frame} layers={layers} picked={picked} notice={view.notice} />
+      </ItemDrop>
     );
   return (
     <Shell title={title} status={view.phase === "ready" && view.history.present ? <SaveChip view={view} c={c} /> : null}>

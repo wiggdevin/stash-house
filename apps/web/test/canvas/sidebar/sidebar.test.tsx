@@ -3,7 +3,7 @@
  * it in the dock; Assets is the tray body and a tile drag starts; hide, show, pin, Cmd/Ctrl+\ and persistence.
  * No API server: fetch is stubbed; chat runs on a stubbed agent API (no real turn).
  */
-import { addText, createCanvasDoc, createFrame, LOCAL, ops } from "@stash/doc";
+import { addText, createSection, createCanvasDoc, createFrame, LOCAL, ops, setParent } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -111,6 +111,66 @@ describe("canvas sidebar (W2-4a)", () => {
     fireEvent.click(screen.getByTestId(`canvas-layer-row-${card}`));
     await waitFor(() => expect(screen.getByTestId(`canvas-node-${card}`).dataset.selected).toBe("true"));
     expect(screen.getByTestId(`canvas-layer-row-${card}`).getAttribute("aria-current")).toBe("true");
+  });
+
+  it("groups by section and frame, reveals the selected child and reuses the canvas highlight", () => {
+    const doc = createCanvasDoc();
+    const section = createSection(doc, { name: "Print", left: 0, top: 0 }, LOCAL);
+    const frame = createFrame(doc, { name: "Summer", makeType: "ad", presetId: "ad-square", x: 0, y: 0, parentId: section }, LOCAL);
+    const text = addText(doc, { frameId: frame, text: "Tickets", x: 300, y: 300, width: 180, height: 60 }, LOCAL);
+    const card = ops.placeItem(doc, { itemId: "item-a", itemKind: "image", x: 950, y: 0, cache: { title: "Blue chair" } }, LOCAL);
+    localStorage.setItem(SIDEBAR_KEY, JSON.stringify({ open: true, tab: "layers", pinned: true }));
+    renderHost(doc);
+    const row = (id: string) => screen.getByTestId(`canvas-layer-row-${id}`);
+    expect(row(section).textContent).toContain("Section · 1");
+    expect(row(frame).textContent).toContain("Ad · 1");
+    fireEvent.pointerOver(row(frame));
+    expect(screen.getByTestId(`canvas-highlight-${frame}`)).toBeTruthy();
+    fireEvent.pointerLeave(screen.getByTestId("canvas-layers"));
+    expect(screen.queryByTestId(`canvas-highlight-${frame}`)).toBeNull();
+    fireEvent.click(screen.getByTestId("canvas-layer-loose"));
+    expect(screen.queryByTestId(`canvas-layer-row-${card}`)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Summer" }));
+    expect(screen.queryByTestId(`canvas-layer-row-${text}`)).toBeNull();
+    fireEvent.click(row(section));
+    expect(screen.queryByTestId(`canvas-layer-row-${frame}`)).toBeNull();
+    const scroll = HTMLElement.prototype.scrollIntoView;
+    const seen: HTMLElement[] = [];
+    try {
+      HTMLElement.prototype.scrollIntoView = function () { seen.push(this); };
+      fireEvent.pointerDown(screen.getByTestId(`maker-node-${text}`), { button: 0, pointerId: 7 });
+      fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 7 });
+      expect(row(section).getAttribute("aria-expanded")).toBe("true");
+      expect(row(text).getAttribute("aria-current")).toBe("true");
+      expect(seen).toContain(row(text));
+      expect(screen.getByTestId("canvas-layer-loose").getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll;
+    }
+  });
+
+  it("reveals a peer-reparented selection but respects manual folds for unchanged ancestry", () => {
+    const doc = createCanvasDoc();
+    const section = createSection(doc, { name: "Print", left: 0, top: 0 }, LOCAL);
+    const frame = (name: string, parentId?: string) => createFrame(doc, { name, parentId, makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, LOCAL);
+    const from = frame("Summer");
+    const to = frame("Winter", section);
+    const text = addText(doc, { frameId: from, text: "Tickets", width: 150, height: 40 }, LOCAL);
+    addText(doc, { frameId: to, text: "Other", width: 150, height: 40 }, LOCAL);
+    localStorage.setItem(SIDEBAR_KEY, JSON.stringify({ open: true, tab: "layers", pinned: true }));
+    renderHost(doc);
+    const row = (id: string) => screen.queryByTestId(`canvas-layer-row-${id}`);
+    fireEvent.click(row(text)!);
+    expect(row(text)?.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Winter" }));
+    fireEvent.click(row(section)!);
+    act(() => { setParent(doc, [text], to, "server"); });
+    expect(row(text)?.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Winter" }));
+    act(() => { addText(doc, { frameId: from, text: "Unrelated", width: 150, height: 40 }, "server"); });
+    expect(row(text)).toBeNull();
+    act(() => { setParent(doc, [to], null, "server"); });
+    expect(row(text)?.getAttribute("aria-current")).toBe("true");
   });
 
   it("Chats lists the canvas's threads; a click opens that thread in the dock; New chat starts one", async () => {

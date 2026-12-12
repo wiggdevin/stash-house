@@ -21,6 +21,7 @@ import { AnimatePresence, motion, MotionConfig, useIsPresent, useMotionValue, us
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useKeyboardInset } from "@/lib/useKeyboardInset";
 import { useFocusTrap } from "@/library/focus-trap";
 import { onOpenAgentDock } from "@/library/hotkeys";
 import { cn } from "@/lib/cn";
@@ -143,24 +144,6 @@ function useAnchorBox(anchorRef?: RefObject<HTMLElement | null>): Box | null {
     };
   }, [anchorRef]);
   return box;
-}
-
-/** Height the on-screen keyboard takes from the bottom (visualViewport), 0 without one. */
-function useKeyboardInset(on: boolean): number {
-  const [inset, setInset] = useState(0);
-  useEffect(() => {
-    const vv = typeof window !== "undefined" ? window.visualViewport : null;
-    if (!on || !vv) return setInset(0);
-    const read = () => setInset(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
-    read();
-    vv.addEventListener("resize", read);
-    vv.addEventListener("scroll", read);
-    return () => {
-      vv.removeEventListener("resize", read);
-      vv.removeEventListener("scroll", read);
-    };
-  }, [on]);
-  return inset;
 }
 
 /** CanvasHost hides the agent layer while a sheet is open (`data-sheet-open`); the portalled dock follows it. */

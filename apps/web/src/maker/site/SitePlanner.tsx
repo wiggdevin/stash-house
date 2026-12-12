@@ -1,4 +1,5 @@
 "use client";
+import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { appPath } from "@stash/schema";
 /**
  * The site plan (Maker-D): the sections list, references per section, palette and fonts, and the Build / Rebuild
@@ -34,7 +35,7 @@ import { TOOL_LABELS, type AssistantTurn } from "@/agent-ui/thread";
 import { loadFonts, useItemTitles } from "../brand/data";
 import { Group, PillChoice } from "../brand/ui";
 import { usePicks } from "../picks";
-import { droppedItems, ITEM_DROP_ATTR, ITEM_DROP_EVENT } from "./item-drop";
+import { beginItemDrop, droppedItems, ITEM_DROP_ATTR, ITEM_DROP_EVENT } from "./item-drop";
 import {
   adoptBuiltSections,
   addRefs,
@@ -675,6 +676,7 @@ function SectionRow({
 
   const take = useCallback((items: readonly ItemSummary[]) => {
     if (!items.length) return;
+    if (row.current) beginItemDrop(row.current);
     change((p) => addRefs(p, s.key, items.map((it) => ({ itemId: it.id, part: null, role: "component" as const }))));
   }, [change, s.key]);
 
@@ -959,82 +961,87 @@ function PalettePicker({ plan, change }: { plan: SitePlan; change: Change }) {
     setOpen(false);
   };
   return (
-    <Group
-      label="Palette"
-      aside={
-        <button type="button" className={icon} aria-label={open ? "Close the palette list" : "Choose a palette"} aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="site-plan-palette-open">
-          <ChevronDown className={cn("size-4 transition-transform duration-150", open && "rotate-180")} aria-hidden />
-        </button>
-      }
-    >
-      {plan.palette ? (
-        <div className="flex items-center gap-2" data-testid="site-plan-palette-current">
-          <Swatches hexes={plan.palette.hexes} />
-          <span className="min-w-0 flex-1 truncate text-[14px] leading-5 text-[#d4d4d4]">{plan.palette.title}</span>
-          <button type="button" className={icon} aria-label="Clear the palette" onClick={() => change((p) => ({ ...p, palette: null }))} data-testid="site-plan-palette-clear">
-            <X className="size-4" aria-hidden />
+    <ItemDrop label="Site palette" onItems={([item, ...others]) => {
+      if (!item?.colors.length || others.length) return "Drop one item with colours.";
+      pick(item);
+    }}>
+      <Group
+        label="Palette"
+        aside={
+          <button type="button" className={icon} aria-label={open ? "Close the palette list" : "Choose a palette"} aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid="site-plan-palette-open">
+            <ChevronDown className={cn("size-4 transition-transform duration-150", open && "rotate-180")} aria-hidden />
           </button>
-        </div>
-      ) : (
-        <p className="text-[14px] leading-5 text-[#a3a3a3]" data-testid="site-plan-palette-none">
-          None: the agent picks colours from the references.
-        </p>
-      )}
-      {open ? (
-        <div className="mt-2 flex flex-col gap-2" data-testid="site-plan-palette-list">
-          <PillChoice
-            testId="site-plan-palette-source"
-            label="Palette source"
-            value={source}
-            options={[
-              { id: "library", label: "Palettes and kits" },
-              { id: "made", label: "Made" },
-            ]}
-            onChange={setSource}
-          />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search palettes"
-            aria-label="Search palettes"
-            maxLength={120}
-            className={cn(field, "h-[34px]")}
-            data-testid="site-plan-palette-search"
-          />
-          {list.isPending ? (
-            <p className="flex items-center gap-1.5 text-[13px] leading-4 text-[#a3a3a3]" data-testid="site-plan-palette-loading">
-              <Loader2 className="size-3.5 animate-spin" aria-hidden />
-              Loading palettes…
-            </p>
-          ) : list.isError ? (
-            <p role="alert" className="text-[13px] leading-4 text-red-300" data-testid="site-plan-palette-error">
-              {list.error.message}
-            </p>
-          ) : list.data.length === 0 ? (
-            <p className="text-[13px] leading-4 text-[#a3a3a3]" data-testid="site-plan-palette-empty">
-              {source === "made" ? "Nothing on the Made board has colours yet. Save a brand kit first." : "No palette matches."}
-            </p>
-          ) : (
-            <ul className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto overscroll-contain">
-              {list.data.map((s) => (
-                <li key={s.id}>
-                  <button
-                    type="button"
-                    onClick={() => pick(s)}
-                    aria-pressed={plan.palette?.itemId === s.id}
-                    className="flex h-[34px] w-full items-center gap-2 rounded-[10px] px-2 text-left text-[14px] leading-5 text-[#d4d4d4] transition-colors duration-100 hover:bg-white/[.06] aria-pressed:bg-white/[.08] aria-pressed:text-white"
-                    data-testid={`site-plan-palette-${s.id}`}
-                  >
-                    <Swatches hexes={s.colors} size="size-3.5" />
-                    <span className="min-w-0 flex-1 truncate">{s.title || "Untitled"}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      ) : null}
-    </Group>
+        }
+      >
+        {plan.palette ? (
+          <div className="flex items-center gap-2" data-testid="site-plan-palette-current">
+            <Swatches hexes={plan.palette.hexes} />
+            <span className="min-w-0 flex-1 truncate text-[14px] leading-5 text-[#d4d4d4]">{plan.palette.title}</span>
+            <button type="button" className={icon} aria-label="Clear the palette" onClick={() => change((p) => ({ ...p, palette: null }))} data-testid="site-plan-palette-clear">
+              <X className="size-4" aria-hidden />
+            </button>
+          </div>
+        ) : (
+          <p className="text-[14px] leading-5 text-[#a3a3a3]" data-testid="site-plan-palette-none">
+            None: the agent picks colours from the references.
+          </p>
+        )}
+        {open ? (
+          <div className="mt-2 flex flex-col gap-2" data-testid="site-plan-palette-list">
+            <PillChoice
+              testId="site-plan-palette-source"
+              label="Palette source"
+              value={source}
+              options={[
+                { id: "library", label: "Palettes and kits" },
+                { id: "made", label: "Made" },
+              ]}
+              onChange={setSource}
+            />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search palettes"
+              aria-label="Search palettes"
+              maxLength={120}
+              className={cn(field, "h-[34px]")}
+              data-testid="site-plan-palette-search"
+            />
+            {list.isPending ? (
+              <p className="flex items-center gap-1.5 text-[13px] leading-4 text-[#a3a3a3]" data-testid="site-plan-palette-loading">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                Loading palettes…
+              </p>
+            ) : list.isError ? (
+              <p role="alert" className="text-[13px] leading-4 text-red-300" data-testid="site-plan-palette-error">
+                {list.error.message}
+              </p>
+            ) : list.data.length === 0 ? (
+              <p className="text-[13px] leading-4 text-[#a3a3a3]" data-testid="site-plan-palette-empty">
+                {source === "made" ? "Nothing on the Made board has colours yet. Save a brand kit first." : "No palette matches."}
+              </p>
+            ) : (
+              <ul className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto overscroll-contain">
+                {list.data.map((s) => (
+                  <li key={s.id}>
+                    <button
+                      type="button"
+                      onClick={() => pick(s)}
+                      aria-pressed={plan.palette?.itemId === s.id}
+                      className="flex h-[34px] w-full items-center gap-2 rounded-[10px] px-2 text-left text-[14px] leading-5 text-[#d4d4d4] transition-colors duration-100 hover:bg-white/[.06] aria-pressed:bg-white/[.08] aria-pressed:text-white"
+                      data-testid={`site-plan-palette-${s.id}`}
+                    >
+                      <Swatches hexes={s.colors} size="size-3.5" />
+                      <span className="min-w-0 flex-1 truncate">{s.title || "Untitled"}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+      </Group>
+    </ItemDrop>
   );
 }
 
@@ -1078,22 +1085,27 @@ function FontPicker({ plan, change }: { plan: SitePlan; change: Change }) {
 function FontSelect({ testId, label, value, options, onChange, disabled }: { testId: string; label: string; value: string; options: readonly { value: string; label: string }[]; onChange: (v: string) => void; disabled?: boolean }) {
   const id = useId();
   return (
-    <label htmlFor={id} className="flex h-[34px] items-center justify-between gap-3">
-      <span className="shrink-0 text-[14px] leading-5 text-[#d4d4d4]">{label}</span>
-      <select
-        id={id}
-        data-testid={testId}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-[30px] min-w-0 max-w-[190px] flex-1 truncate rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-2 text-[14px] text-[#fdfdfd] focus:border-[#737373] focus:outline-none disabled:opacity-40"
-      >
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </label>
+    <ItemDrop label={`${label} font`} onItems={([item, ...others]) => {
+      if (disabled || !item || others.length || !options.some((o) => o.value === item.id)) return "Choose an available library font.";
+      onChange(item.id);
+    }}>
+      <label htmlFor={id} className="flex h-[34px] items-center justify-between gap-3">
+        <span className="shrink-0 text-[14px] leading-5 text-[#d4d4d4]">{label}</span>
+        <select
+          id={id}
+          data-testid={testId}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-[30px] min-w-0 max-w-[190px] flex-1 truncate rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-2 text-[14px] text-[#fdfdfd] focus:border-[#737373] focus:outline-none disabled:opacity-40"
+        >
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </ItemDrop>
   );
 }

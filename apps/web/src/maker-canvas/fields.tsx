@@ -4,17 +4,19 @@
  * 100ms standard row transitions). Inputs keep a local draft and commit on Enter or blur, so typing "1" on the way
  * to "120" never writes a 1px font. Escape restores the doc value.
  */
+import { tabClass } from "@/tray/style";
+import { cn } from "@/lib/cn";
 import { useEffect, useState, type ReactNode } from "react";
 
-const ROW = "flex min-h-8 items-center gap-2 text-[13px] leading-4";
+const ROW = "flex min-h-8 min-w-0 items-center gap-2 text-[13px] leading-4";
 export const INPUT =
-  "h-7 min-w-0 flex-1 rounded-[10px] bg-gray-900 px-2 text-[13px] text-foreground outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:ring-1 focus-visible:ring-[rgb(var(--brand))] disabled:opacity-40";
+  "h-8 max-sm:h-11 pointer-coarse:h-11 min-w-0 flex-1 rounded-[10px] bg-gray-900 px-2 text-[13px] text-foreground outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:ring-2 focus-visible:ring-gray-400 disabled:opacity-40";
 
 /** `tight` is for one-letter labels in a two-column pair (X/Y, W/H). */
 export function Row({ label, htmlFor, tight, children }: { label: string; htmlFor?: string; tight?: boolean; children: ReactNode }) {
   return (
     <div className={ROW}>
-      <label htmlFor={htmlFor} className={(tight ? "w-4" : "w-20") + " shrink-0 text-muted-foreground"}>
+      <label htmlFor={htmlFor} className={(tight ? "w-4" : "w-16") + " shrink-0 text-muted-foreground"}>
         {label}
       </label>
       {children}
@@ -24,8 +26,8 @@ export function Row({ label, htmlFor, tight, children }: { label: string; htmlFo
 
 export function Section({ title, children, testid }: { title: string; children: ReactNode; testid?: string }) {
   return (
-    <section data-testid={testid} aria-label={title} className="flex flex-col gap-1 border-t border-gray-900 px-3 py-2.5 first:border-t-0">
-      <h3 className="pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{title}</h3>
+    <section data-testid={testid} aria-label={title} className="flex flex-col gap-1 border-t border-white/[.06] px-3 py-3 first:border-t-0">
+      <h3 className="pb-1 text-xs font-medium text-white">{title}</h3>
       {children}
     </section>
   );
@@ -141,7 +143,7 @@ export function ColorField(props: {
         disabled={props.disabled}
         value={(props.value ?? "#000000").slice(0, 7)}
         onChange={(e) => commit(e.target.value + ((props.value?.length ?? 0) === 9 ? props.value!.slice(7) : ""))}
-        className="size-7 shrink-0 cursor-pointer rounded-[10px] border border-gray-800 bg-transparent p-0.5 disabled:opacity-40"
+        className="size-8 max-sm:size-11 pointer-coarse:size-11 focus-visible:ring-2 focus-visible:ring-gray-400 shrink-0 cursor-pointer rounded-[10px] border border-gray-800 bg-transparent p-0.5 disabled:opacity-40"
       />
       <input
         id={props.id}
@@ -178,7 +180,7 @@ export function SelectField<T extends string>(props: {
         value={props.value}
         disabled={props.disabled}
         onChange={(e) => props.onCommit(e.target.value as T)}
-        className={INPUT + " appearance-none"}
+        className={INPUT + " truncate"}
       >
         {props.options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -201,7 +203,7 @@ export function Segments<T extends string>(props: {
 }) {
   return (
     <div className={ROW}>
-      <span className="w-20 shrink-0 text-muted-foreground" id={`${props.id}-label`}>
+      <span className="w-16 shrink-0 text-muted-foreground" id={`${props.id}-label`}>
         {props.label}
       </span>
       <div role="radiogroup" aria-labelledby={`${props.id}-label`} className="flex flex-wrap gap-1">
@@ -216,7 +218,7 @@ export function Segments<T extends string>(props: {
             data-testid={`${props.id}-${o.value}`}
             disabled={props.disabled}
             onClick={() => props.onCommit(o.value)}
-            className="grid h-6 min-w-6 place-items-center rounded-full px-2 text-[13px] leading-4 font-medium text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(.4,0,.2,1)] hover:text-foreground disabled:opacity-40 aria-checked:bg-[#fdfdfd]/85 aria-checked:text-[#0e0e0e]"
+            className={cn(tabClass(props.value === o.value), "justify-center px-2 max-sm:h-11 max-sm:min-w-11 pointer-coarse:h-11 disabled:opacity-40")}
           >
             {o.icon ?? o.label}
           </button>
@@ -236,7 +238,7 @@ export function IconButton(props: { testid: string; label: string; onClick: () =
       aria-pressed={props.pressed}
       disabled={props.disabled}
       onClick={props.onClick}
-      className="grid size-7 shrink-0 place-items-center rounded-[10px] text-muted-foreground transition-colors duration-100 hover:bg-gray-900 hover:text-foreground disabled:opacity-35 disabled:hover:bg-transparent aria-pressed:text-foreground"
+      className="grid size-8 max-sm:size-11 pointer-coarse:size-11 focus-visible:ring-2 focus-visible:ring-gray-400 shrink-0 place-items-center rounded-[10px] text-muted-foreground transition-colors duration-100 hover:bg-gray-900 hover:text-foreground disabled:opacity-35 disabled:hover:bg-transparent aria-pressed:text-foreground"
     >
       {props.children}
     </button>

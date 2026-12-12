@@ -10,7 +10,7 @@ import { ScopedAnchor, ScopedVideo } from "@/lib/auth/scoped-tags";
  */
 import { frameChildren, getFrame, setFrameMake, LOCAL } from "@stash/doc";
 import { isRenderActive, MOTION_DEFAULTS, type FrameNode, type MotionPreset, type NativeNode } from "@stash/schema";
-import { Download, Film, Image as ImageIcon, Loader2, Pause, Play, Repeat, Square, X } from "lucide-react";
+import { Download, Image as ImageIcon, Loader2, Pause, Play, Repeat, Square, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import type { MotionIntentName } from "@/genui/intents";
@@ -440,15 +440,10 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
       onKeyDown={onKeyDown}
       className="mx-2 my-2 flex flex-col overflow-clip rounded-2xl bg-[#151515] text-white ring-1 ring-white/[0.06]"
     >
-      <header className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4">
-        <Film className="size-4 shrink-0 text-gray-400" aria-hidden />
-        <h2 className="min-w-0 flex-1 truncate text-sm2 font-medium" data-testid="motion-title">
-          {frame.name || "Motion"}
-        </h2>
-        <span className="pr-2 text-xs text-gray-500 tabular-nums">
-          {fmt(durationS)} s · {fps} fps
-        </span>
-      </header>
+      <div className="flex items-center justify-between px-3 py-2 text-xs">
+        <h3 className="font-medium">Playback</h3>
+        <span className="text-muted-foreground tabular-nums">{fmt(durationS)} s · {fps} fps</span>
+      </div>
       <MotionContext.Provider value={host}>
         <Transport canvasId={canvasId} frame={frame} player={player} />
         {status ? <Status {...status} /> : null}

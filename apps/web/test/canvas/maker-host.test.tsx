@@ -101,7 +101,8 @@ describe("frames on the canvas", () => {
     fireEvent.keyDown(toggle, { key: "z", metaKey: true, shiftKey: true });
     expect(visible()).toBe(false);
     // A text field in the inspector keeps Cmd+Z for its own text: the canvas does not undo.
-    const name = within(screen.getByTestId("maker-inspector")).getByLabelText("Name") as HTMLInputElement;
+    fireEvent.click(screen.getByRole("button", { name: "Rename frame Moodboard" }));
+    const name = within(screen.getByTestId("maker-inspector")).getByLabelText("Frame name") as HTMLInputElement;
     fireEvent.keyDown(name, { key: "z", metaKey: true });
     expect(visible()).toBe(false);
   });
@@ -136,6 +137,35 @@ describe("frames on the canvas", () => {
     };
     expect(order("motion", "motion-wide")).toBe(true);
     expect(order("board", "board-free")).toBe(false);
+  });
+
+  it("keeps type, media, shape and swatch editing visible and groups geometry with layer actions", () => {
+    const { doc, text, layer, shape, swatch } = seeded();
+    renderHost(doc);
+    const select = (id: string) => {
+      fireEvent.pointerDown(screen.getByTestId(`maker-node-${id}`), { button: 0, pointerId: 1 });
+      fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
+    };
+    for (const [id, control] of [[text, "maker-text-size"], [layer, "maker-layer-fit-cover"], [swatch, "maker-swatch-hex"], [shape, "maker-shape-stroke"]] as const) {
+      select(id);
+      expect(screen.getByTestId(control)).toBeTruthy();
+      expect(screen.queryByTestId("maker-node-w")).toBeNull();
+      expect(screen.queryByTestId("maker-node-h")).toBeNull();
+      expect(screen.queryByTestId("maker-shape-fill")).toBeNull();
+    }
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
+    for (const id of ["maker-node-x", "maker-node-y", "maker-node-w", "maker-node-h", "maker-node-opacity", "maker-shape-fill", "maker-node-delete", "maker-node-duplicate"]) {
+      expect(screen.getByTestId(id)).toBeTruthy();
+    }
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
+    fireEvent.click(screen.getByTestId(`maker-layer-row-${text}`), { shiftKey: true });
+    expect(screen.getByTestId("maker-inspector-title").textContent).toBe("2 layers selected");
+    expect(screen.getByTestId("maker-layers").querySelectorAll('[aria-current="true"]')).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
+    expect(screen.getByTestId("maker-frame-name")).toBeTruthy();
+    expect(screen.getByTestId("maker-frame-preset")).toBeTruthy();
+    expect(screen.queryByTestId("maker-frame-lock")).toBeNull();
+    fireEvent.click(screen.getByTestId("maker-frame-settings-toggle"));
   });
 
   it("hides and locks a layer from the layers list", () => {

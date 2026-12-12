@@ -112,7 +112,7 @@ export function Section({ title, children, action }: { title: string; children: 
   return (
     <section className="flex flex-col gap-2.5 border-t border-white/[0.06] px-4 py-3.5" aria-label={title}>
       <div className="flex h-6 items-center justify-between">
-        <h3 className="text-xs font-medium tracking-wide text-gray-400 uppercase">{title}</h3>
+        <h3 className="text-xs font-medium text-white">{title}</h3>
         {action}
       </div>
       {children}

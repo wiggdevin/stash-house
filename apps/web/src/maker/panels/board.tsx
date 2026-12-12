@@ -1,4 +1,5 @@
 "use client";
+import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { appPath } from "@stash/schema";
 /**
  * Side panel for a free board frame (owner: Maker-A): one-click layouts for the frame's layers, and colour from a
@@ -49,6 +50,7 @@ function BoardPanel({ doc, frame }: MakerPanelProps) {
   const qc = useQueryClient();
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [paletteId, setPaletteId] = useState("");
+  const [dropped, setDropped] = useState<ItemSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const palettes = useQuery({
     queryKey: ["maker-board-palettes"],
@@ -104,8 +106,8 @@ function BoardPanel({ doc, frame }: MakerPanelProps) {
 
   return (
     <InSlot doc={doc}>
-      <section data-testid="maker-board-panel" aria-label="Board" className="flex flex-col gap-2 border-t border-gray-900 px-3 py-2.5">
-        <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Layout</h3>
+      <section data-testid="maker-board-panel" aria-label="Board" className="flex flex-col gap-2 px-3 py-3">
+        <h3 className="text-xs font-medium text-white">Layout</h3>
         <div role="group" aria-label="Layout" className="flex flex-wrap gap-1">
           {FRAME_LAYOUTS.map((l) => (
             <button
@@ -116,13 +118,13 @@ function BoardPanel({ doc, frame }: MakerPanelProps) {
               title={LAYOUT_UI[l].label}
               disabled={locked || !kids.length}
               onClick={() => layout(l)}
-              className="grid size-8 place-items-center rounded-[10px] bg-gray-900 text-muted-foreground transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] hover:text-foreground disabled:opacity-35"
+              className="grid size-8 max-sm:size-11 pointer-coarse:size-11 place-items-center rounded-[10px] bg-gray-900 text-muted-foreground transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] hover:text-foreground disabled:opacity-35"
             >
               {LAYOUT_UI[l].icon}
             </button>
           ))}
         </div>
-        <h3 className="pt-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Colour</h3>
+        <h3 className="pt-1 text-xs font-medium text-white">Colour</h3>
         <button
           type="button"
           data-testid="maker-board-apply-swatches"
@@ -131,45 +133,52 @@ function BoardPanel({ doc, frame }: MakerPanelProps) {
           className="flex h-8 items-center gap-2 rounded-[10px] bg-gray-900 px-2.5 text-[13px] text-foreground transition-colors duration-100 hover:bg-gray-800 disabled:opacity-35"
         >
           <Palette className="size-4" aria-hidden />
-          {swatches.length ? `Use the frame's ${swatches.length} swatch${swatches.length === 1 ? "" : "es"}` : "Add swatches to use them here"}
+          {swatches.length ? `Use the frame's ${swatches.length} swatch${swatches.length === 1 ? "" : "es"}` : "No swatches in this frame"}
         </button>
-        <div className="flex items-center gap-1.5">
-          <label htmlFor="maker-board-palette" className="sr-only">
-            Library palette
-          </label>
-          <select
-            id="maker-board-palette"
-            data-testid="maker-board-palette"
-            value={paletteId}
-            disabled={locked || palettes.isLoading || !palettes.data?.length}
-            onChange={(e) => setPaletteId(e.target.value)}
-            className="h-8 min-w-0 flex-1 appearance-none rounded-[10px] bg-gray-900 px-2 text-[13px] text-foreground disabled:opacity-40"
-          >
-            <option value="">
-              {palettes.isLoading
-                ? "Loading palettes…"
-                : palettes.isError
-                  ? "Palettes could not load"
-                  : palettes.data?.length
-                    ? "Library palette…"
-                    : "No palettes in the library"}
-            </option>
-            {palettes.data?.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.title}
+        <ItemDrop label="Board palette" onItems={([item, ...others]) => {
+          if (!item || others.length || !PALETTE_KINDS.some((kind) => item.kind === kind)) return "Drop one palette, kit or brand guideline.";
+          setDropped(item);
+          setPaletteId(item.id);
+        }}>
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="maker-board-palette" className="sr-only">
+              Library palette
+            </label>
+            <select
+              id="maker-board-palette"
+              data-testid="maker-board-palette"
+              value={paletteId}
+              disabled={locked || (!dropped && !palettes.data?.length)}
+              onChange={(e) => setPaletteId(e.target.value)}
+              className="h-8 min-w-0 flex-1 appearance-none rounded-[10px] bg-gray-900 px-2 text-[13px] text-foreground disabled:opacity-40"
+            >
+              {dropped && !palettes.data?.some((p) => p.id === dropped.id) && <option value={dropped.id}>{dropped.title}</option>}
+              <option value="">
+                {palettes.isLoading
+                  ? "Loading palettes…"
+                  : palettes.isError
+                    ? "Palettes could not load"
+                    : palettes.data?.length
+                      ? "Library palette…"
+                      : "No palettes in the library"}
               </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            data-testid="maker-board-apply-palette"
-            disabled={locked || !paletteId || busy}
-            onClick={() => void applyLibrary()}
-            className="h-8 shrink-0 rounded-[10px] bg-[#fdfdfd] px-3 text-[13px] font-medium text-[#0e0e0e] transition-opacity duration-100 disabled:opacity-35"
-          >
-            {busy ? "Applying…" : "Apply"}
-          </button>
-        </div>
+              {palettes.data?.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.title}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              data-testid="maker-board-apply-palette"
+              disabled={locked || !paletteId || busy}
+              onClick={() => void applyLibrary()}
+              className="h-8 shrink-0 rounded-[10px] bg-[#fdfdfd] px-3 text-[13px] font-medium text-[#0e0e0e] transition-opacity duration-100 disabled:opacity-35"
+            >
+              {busy ? "Applying…" : "Apply"}
+            </button>
+          </div>
+        </ItemDrop>
         {note ? (
           <p
             role={note.error ? "alert" : "status"}

@@ -177,7 +177,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
     <div onKeyDown={onKeyDown} className="flex min-h-0 flex-col gap-4" data-testid="site-editor">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="truncate text-[18px] leading-6 font-medium text-white">{state?.title || title || "Site"}</h2>
+          {variant === "page" ? <h2 className="truncate text-[18px] leading-6 font-medium text-white">{state?.title || title || "Site"}</h2> : <h3 className="text-xs font-medium text-white">Site plan</h3>}
           <p className="text-[13px] leading-4 text-muted-foreground" role="status" aria-live="polite" data-testid="site-status">
             {status}
           </p>

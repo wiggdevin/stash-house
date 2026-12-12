@@ -8,6 +8,18 @@ import { ItemSummarySchema, type ItemSummary } from "@stash/schema";
 export const ITEM_DROP_EVENT = "stash:item-drop";
 export const ITEM_DROP_ATTR = "data-item-drop";
 
+// Reserve at release, before any library lookup. Multiple zones can feed the same field in one Inspector.
+const latest = new WeakMap<Element, Map<string, symbol>>();
+export function beginItemDrop(target: Element) {
+  const panel = target.closest("[data-testid=maker-inspector]") ?? target;
+  const key = target.getAttribute(ITEM_DROP_ATTR)!;
+  const requests = latest.get(panel) ?? new Map<string, symbol>();
+  latest.set(panel, requests);
+  const request = Symbol();
+  requests.set(key, request);
+  return () => requests.get(key) === request;
+}
+
 /** Give the summaries to the drop target under (x, y); true when one took them. */
 export function dropOnTarget(under: Element | null, list: readonly ItemSummary[]): boolean {
   const target = under?.closest(`[${ITEM_DROP_ATTR}]`);

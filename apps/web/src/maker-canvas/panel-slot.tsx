@@ -5,9 +5,21 @@
  * tests) it renders in place. A module store, not context, so CanvasHost's MakerPanelHost line stays as the
  * integrator wrote it.
  */
-import { useCallback, useSyncExternalStore, type HTMLAttributes, type ReactNode } from "react";
+import { createContext, useCallback, useSyncExternalStore, type HTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type * as Y from "yjs";
+
+// A maker may contribute its collapse button and optional fields to the single Inspector header and disclosure.
+const headers = new WeakMap<Y.Doc, HTMLElement>();
+const advanced = new WeakMap<Y.Doc, HTMLElement>();
+export const PanelHeader = createContext<HTMLElement | null>(null);
+export const useHeaderRef = (doc: Y.Doc) => useRegister(headers, doc);
+export const useAdvancedRef = (doc: Y.Doc) => useRegister(advanced, doc);
+
+export function AdvancedFields({ doc, children, hidden }: { doc: Y.Doc; children: ReactNode; hidden?: boolean }) {
+  const target = useRegistered(advanced, doc);
+  return target ? createPortal(<div hidden={hidden} onPointerDown={(e) => e.stopPropagation()}>{children}</div>, target) : children;
+}
 
 const slots = new WeakMap<Y.Doc, HTMLElement>();
 /** The inspector's action footer, outside its faded scroller (3z BLOCK 3). */
@@ -56,7 +68,8 @@ export function InSlot({ doc, actions, children }: { doc: Y.Doc; /** The make ac
   const panel = useSlot(doc);
   const after = useRegistered(actionSlots, doc);
   const slot = actions ? (after ?? panel) : panel;
-  const body = <div onPointerDown={(e) => e.stopPropagation()}>{children}</div>;
+  const header = useRegistered(headers, doc);
+  const body = <div onPointerDown={(e) => e.stopPropagation()}><PanelHeader value={header}>{children}</PanelHeader></div>;
   return slot ? createPortal(body, slot) : body;
 }
 

@@ -32,7 +32,7 @@ import {
   type ItemNode,
   type OpOrigin,
 } from "@stash/doc";
-import { appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, type CardKind, FRAME_EDGE_MAX, ItemSummarySchema, PartSnapshotSchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type StashItem } from "@stash/schema";
+import { appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, type CardKind, FRAME_EDGE_MAX, ItemSummarySchema, PartSnapshotSchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type LayerNode, type StashItem } from "@stash/schema";
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, StickyNote, ListChecks, Trash2, Type, Unlink } from "lucide-react";
@@ -102,7 +102,7 @@ import { rememberCanvas } from "./recent";
 import { contentRect, cullNodes, revealViewport } from "./cull";
 import type { CanvasHostProps } from "./index";
 import { cacheFromSummary, summaryFromItem } from "./summary";
-import { dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-drop";
+import { beginItemDrop, dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-drop";
 import { frameDropTarget } from "@/maker/site/page-view";
 import { OFFLINE_SAVE_FAILED_MESSAGE, REFUSED_MESSAGE, REFUSED_PENDING_MESSAGE, REFUSED_STOPPED_MESSAGE, useCanvasDoc, useItemNodes } from "./useCanvasDoc";
 import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, railWidth, sidebarFit, toolbarCentre } from "./layout";
@@ -309,6 +309,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const spaceRef = useRef(false);
   const [panning, setPanning] = useState(false);
   const [marquee, setMarquee] = useState<Rect | null>(null);
+  const [hoveredLayers, setHoveredLayers] = useState<string[]>([]);
   /** Node ids the agent asked to highlight; cleared by the next press anywhere in the host (canvas, toolbar, tray). */
   const [highlighted, setHighlighted] = useState<string[]>([]);
   const queryClient = useQueryClient();
@@ -1227,7 +1228,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const next = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]) : sel.includes(id) ? sel : [id];
       // N11: a plain press on an unselected card while one frame shows its drop rows (the site plan) holds that frame
       // in the Inspector until the gesture ends, so a release can land on a section. The selection itself moves as ever.
-      const card = byId.get(id);
+      const source = byId.get(id) ?? maker.byId.get(id);
+      const card = source?.type === "item" || source?.type === "layer" ? source : null;
       const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey;
       const keep = plain && !sel.includes(id) && !!card && !card.locked && sel.length === 1 && maker.byId.get(sel[0]!)?.type === "frame" && dropRowsShown() ? sel : undefined;
       setSelected(next);
@@ -1781,7 +1783,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   /**
    * N11: a move released over a maker drop target (a site plan section row) gives its cards' library items to it as a
    * tray drop does (dropOnTarget, same event and limit), and the nodes go back whole: no move, no undo step, no frame
-   * membership change. Frames, layers, panels and generation placeholders are not given; with no card it is a move.
+   * membership change. Frames, non-media layers, panels and generation placeholders are not given; with no card it is a move.
    * Items not in the query cache are read first; when one is gone nothing is given and the reason shows.
    */
   const handOver = (d: Extract<Drag, { kind: "move" }>, clientX: number, clientY: number): boolean => {
@@ -1795,8 +1797,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     }
     // Read now, not at the press: a peer may have locked or removed a card meanwhile (it is then left out).
     const ids = [...new Set(d.ids.flatMap((id) => {
-      const n = getEntity<ItemNode>(doc, "artboards", id);
-      return n?.type === "item" && !n.locked && !n.genJobId ? [n.itemId] : [];
+      const n = getEntity<ItemNode | LayerNode>(doc, "artboards", id);
+      return n && !n.locked && (n.type === "layer" || (n.type === "item" && !n.genJobId)) ? [n.itemId] : [];
     }))].slice(0, TRAY_DRAG_MAX);
     if (!ids.length) return false;
     endGesture(false);
@@ -1810,7 +1812,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       give(ids.map((id) => known.get(id)!));
       return true;
     }
-    const current = () => docRef.current === doc && !doc.isDestroyed && target.isConnected;
+    const latest = beginItemDrop(target);
+    const current = () => latest() && docRef.current === doc && !doc.isDestroyed && target.isConnected;
     fetchItems(need).then(
       (items) => {
         if (!current()) return;
@@ -2286,6 +2289,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           canvasCards={cards}
           selected={sel}
           onPick={pickLayer}
+          onHover={setHoveredLayers}
           edit={layerEdit}
           onOpenDock={() => narrow && setInspectorOpen(false)}
           onAdd={(s) => {
@@ -2437,8 +2441,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             </div>
           </div>
         ) : null}
-        {highlighted.map((id) => {
-          const n = byId.get(id) ?? floatById.get(id) ?? (maker.byId.get(id)?.type === "frame" ? maker.byId.get(id) : undefined);
+        {(hoveredLayers.length ? hoveredLayers : highlighted).map((id) => {
+          const n = byId.get(id) ?? floatById.get(id) ?? maker.byId.get(id);
           if (!n) return null;
           const b = boxOf(n);
           // 6 screen px outside the node, so it reads apart from the brand selection ring the focus also draws.

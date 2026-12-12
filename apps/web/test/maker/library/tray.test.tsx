@@ -5,7 +5,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { FIXTURES } from "@stash/schema/fixtures";
-import { TRAY_WIDTH, type Board, type ItemSummary } from "@stash/schema";
+import { ITEM_KINDS, TRAY_WIDTH, type Board, type ItemSummary } from "@stash/schema";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -163,21 +163,53 @@ describe("CanvasTray v2", () => {
     expect(outer).not.toHaveBeenCalled();
   });
 
-  it("tabs move with the arrow keys, only the active tab is a tab stop, Escape closes (#178)", async () => {
+  it("arrows move focus, only the active tab is a tab stop, Escape closes (#178)", async () => {
     const h = renderTray();
     await screen.findByTestId("canvas-tray-item-it_1");
     const all = screen.getByTestId("canvas-tray-tab-all");
     expect(all.tabIndex).toBe(0);
     expect(screen.getByTestId("canvas-tray-tab-made").tabIndex).toBe(-1);
+    const favorites = screen.getByTestId("canvas-tray-tab-favourites");
     fireEvent.keyDown(all, { key: "ArrowRight" });
-    await waitFor(() => expect(screen.getByTestId("canvas-tray-tab-favourites").getAttribute("aria-selected")).toBe("true"));
-    fireEvent.keyDown(screen.getByTestId("canvas-tray-tab-favourites"), { key: "ArrowLeft" });
-    await waitFor(() => expect(screen.getByTestId("canvas-tray-tab-all").getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(favorites);
+    expect(all.tabIndex).toBe(0);
+    fireEvent.click(favorites);
+    expect(favorites.tabIndex).toBe(0);
+    fireEvent.keyDown(favorites, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(all);
+    expect(favorites.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(favorites);
+    expect(all.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("canvas-tray").hasAttribute("data-hotkey-boundary")).toBe(true);
     fireEvent.keyDown(screen.getByTestId("canvas-tray-search"), { key: "Escape" });
     expect(h.onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByTestId("canvas-tray-tab-all"), { key: "Escape" });
     expect(h.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves focus past Favorites without activating it and removes only Favorites from a combined filter", async () => {
+    renderTray();
+    await screen.findByTestId("canvas-tray-item-it_1");
+    const tab = (id: string) => screen.getByTestId(`canvas-tray-tab-${id}`);
+    tab("all").focus();
+    fireEvent.keyDown(tab("all"), { key: "ArrowRight" });
+    await waitFor(() => expect(document.activeElement === tab("favourites")).toBe(true));
+    fireEvent.keyDown(tab("favourites"), { key: "ArrowRight" });
+    await waitFor(() => expect(document.activeElement === tab("boards")).toBe(true));
+    expect.soft(tab("all").getAttribute("aria-selected")).toBe("true");
+    expect.soft(itemCalls().some((p) => p.has("favorite"))).toBe(false);
+    fireEvent.click(tab("all"));
+    fireEvent.click(tab("favourites"));
+    fireEvent.click(tab("boards"));
+    fireEvent.click(await screen.findByTestId("canvas-tray-board-b_mine"));
+    fireEvent.click(tab("kinds"));
+    fireEvent.click(await screen.findByTestId("canvas-tray-kind-image"));
+    const latest = () => itemCalls().at(-1)!;
+    await waitFor(() => expect(latest().get("kind")).toBe("image"));
+    expect(latest().get("favorite")).toBe("1");
+    fireEvent.click(tab("favourites"));
+    await waitFor(() => expect(latest().has("favorite")).toBe(false));
+    expect([latest().get("board"), latest().get("kind")]).toEqual(["b_mine", "image"]);
   });
 
   it("switches tabs: favourites, made (empty text), boards then a board, kinds then a kind", async () => {
@@ -201,9 +233,35 @@ describe("CanvasTray v2", () => {
 
     fireEvent.click(screen.getByTestId("canvas-tray-tab-kinds"));
     expect(await screen.findByTestId("canvas-tray-kind-image")).toBeTruthy();
-    expect(screen.queryByTestId("canvas-tray-kind-gif")).toBeNull(); // zero counts stay out
+    for (const kind of ITEM_KINDS) expect(screen.getByTestId(`canvas-tray-kind-${kind}`)).toBeTruthy(); // include zero counts
     fireEvent.click(screen.getByTestId("canvas-tray-kind-video"));
     await waitFor(() => expect(itemCalls().some((p) => p.get("kinds") === "video")).toBe(true));
+  });
+
+  it("floats search after the grid, keeps Select all inside it, and follows the phone keyboard", async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0 });
+    vi.stubGlobal("innerHeight", 844);
+    vi.stubGlobal("visualViewport", viewport);
+    renderTray({ embedded: { width: 390 } });
+    await screen.findByTestId("canvas-tray-item-it_1");
+    const tray = screen.getByTestId("canvas-tray");
+    expect(tray.querySelector("select")).toBeNull();
+    expect(screen.queryByTestId("canvas-tray-close")).toBeNull();
+    const search = screen.getByRole("search", { name: "Assets" });
+    const list = screen.getByTestId("canvas-tray-list");
+    expect(list.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list.classList.contains("pb-20")).toBe(true);
+    expect(within(search).getByLabelText("Search the library")).toBeTruthy();
+    fireEvent.click(within(search).getByRole("button", { name: "Select all loaded items" }));
+    expect(screen.getByTestId("canvas-tray-selection").textContent).toContain(`${PAGE1.length} selected`);
+    fireEvent.click(within(search).getByRole("button", { name: "Deselect all loaded items" }));
+    expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
+    viewport.height = 530;
+    act(() => { viewport.dispatchEvent(new Event("resize")); });
+    expect(tray.style.marginBottom).toBe("314px");
+    viewport.offsetTop = 70;
+    act(() => { viewport.dispatchEvent(new Event("scroll")); });
+    expect(tray.style.marginBottom).toBe("244px");
   });
 
   it("loads the next page when the list nears its end", async () => {

@@ -97,6 +97,7 @@ export interface CanvasSidebarProps {
   selected: readonly string[];
   /** A layer row was clicked: select it and bring it into view (CanvasHost's focusNodes). */
   onPick: (id: string) => void;
+  onHover?: (ids: string[]) => void;
   /** Layers rename and reorder through the host's step() and undo (W2-4b); null: read only. */
   edit?: LayerEdit | null;
   /** Open the chat dock on the thread the Chats tab just loaded. */
@@ -107,7 +108,7 @@ export interface CanvasSidebarProps {
   onSeen: (items: ItemSummary[]) => void;
 }
 
-export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, maker, items, canvasCards, selected, onPick, edit = null, onOpenDock, onAdd, onDragStart, onSeen }: CanvasSidebarProps) {
+export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, maker, items, canvasCards, selected, onPick, onHover, edit = null, onOpenDock, onAdd, onDragStart, onSeen }: CanvasSidebarProps) {
   const onLayers = model.tab === "layers";
   // The sections observer runs only while Layers shows (review W4).
   const sections = useSections(onLayers ? doc : null);
@@ -180,7 +181,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
       tabIndex={-1}
       style={narrow ? undefined : { width, left }}
       className={cn(
-        "absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col border-r border-white/[.06] bg-[#151515]",
+        "absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col border-r border-white/[.06] bg-gray-950",
         narrow ? "!w-full rounded-none z-[45]" : floating ? "rounded-r-[20px] shadow-[8px_0_40px_rgba(0,0,0,.35)]" : "rounded-none",
       )}
       onPointerDown={(e) => e.stopPropagation()}
@@ -254,7 +255,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
       <div id="canvas-sidebar-panel" role="tabpanel" aria-labelledby={`canvas-sidebar-tab-${model.tab}`} className="flex min-h-0 flex-1 flex-col">
         {model.tab === "layers" ? (
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-            <LayersPanel rows={rows} selected={selected} onPick={pick} edit={edit} sheet={narrow} />
+            <LayersPanel rows={rows} selected={selected} onPick={pick} onHover={onHover} edit={edit} sheet={narrow} />
           </div>
         ) : model.tab === "chats" ? (
           <div className="min-h-0 flex-1 overflow-y-auto">

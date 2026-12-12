@@ -63,10 +63,15 @@ export function cleanLabel(raw: string, max = 40): string | null {
 
 export const isLogoSource = (s: BrandSource) => s.packetType === "logo" || LOGO_WORDS.test(s.tags.join(" ")) || LOGO_WORDS.test(s.title);
 
+/** Cover art from another kind is a preview, not an image layer. */
+export function isLocalImage(s: Pick<BrandSource, "kind" | "cover">): s is { kind: "image"; cover: SizedMedia & { media: BrandAsset["media"] } } {
+  return s.kind === "image" && !!s.cover && s.cover.media.root !== "remote";
+}
+
 /** A source's cover as a brand asset; null when it has no local image. */
 export function sourceAsset(s: BrandSource, role: BrandAsset["role"]): BrandAsset | null {
+  if (!isLocalImage(s)) return null;
   const c = s.cover;
-  if (!c || c.media.root === "remote") return null;
   return { itemId: s.id, part: null, role, itemKind: s.kind, title: s.title.slice(0, 200), media: c.media, mediaKind: "image", width: c.width, height: c.height };
 }
 

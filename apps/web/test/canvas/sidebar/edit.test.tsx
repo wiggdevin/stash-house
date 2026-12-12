@@ -7,7 +7,7 @@ import { addLayer, addText, applySlotPlan, createCanvasDoc, createFrame, createS
 import { FIXTURES } from "@stash/schema/fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { CanvasHost } from "@/canvas/CanvasHost";
 import { LayersPanel } from "@/canvas/sidebar/LayersPanel";
@@ -98,6 +98,10 @@ const flush = () => act(async () => void (await Promise.resolve()));
 
 /** Rows 32px tall from 0; the list 0..300 x 0..1000. */
 function mockRects() {
+  // jsdom has no hit testing. Use the same synthetic 32px layout as the rects below.
+  const hit = document.elementFromPoint;
+  onTestFinished(() => { document.elementFromPoint = hit; });
+  document.elementFromPoint = (_x, y) => document.querySelectorAll('[data-testid^="canvas-layer-row-"]')[Math.floor(y / ROW_H)] ?? null;
   const real = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const ul = this.closest<HTMLElement>('[data-testid="canvas-layers"]');

@@ -1,4 +1,4 @@
-/** NIT 22 (design/1d): the phone Inspector closes with a down chevron, and the Inspector body and the agent thread
+/** NIT 22 (design/1d): the phone Inspector closes with the sidebar X, and the Inspector body and the agent thread
  * fade at the bottom while more sits below, updated on content and size changes as well as on scroll. */
 import { createCanvasDoc, createFrame, addText, LOCAL } from "@stash/doc";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -64,7 +64,7 @@ describe("bottom fade", () => {
 });
 
 describe("phone inspector", () => {
-  it("closes with a down chevron, not a sidebar icon", () => {
+  it("closes with the sidebar X, not a sidebar icon", () => {
     const doc = createCanvasDoc();
     const frame = createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0, name: "Moodboard" }, LOCAL);
     addText(doc, { frameId: frame, text: "Hello", x: 100, y: 100, width: 600, height: 120 }, LOCAL);
@@ -79,7 +79,7 @@ describe("phone inspector", () => {
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
     fireEvent.click(screen.getByTestId("maker-inspector-open"));
     const close = screen.getByTestId("maker-inspector-close");
-    expect(close.querySelector("svg")?.getAttribute("class")).toContain("lucide-chevron-down");
+    expect(close.querySelector("svg")?.getAttribute("class")).toContain("lucide-x");
     expect(close.querySelector(".lucide-panel-right-close")).toBeNull();
     expect(screen.getByTestId("maker-inspector-body")).toBeTruthy();
   });

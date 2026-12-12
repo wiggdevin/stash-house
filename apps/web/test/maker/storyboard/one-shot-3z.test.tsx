@@ -44,7 +44,7 @@ function pick(id: string) {
   fireEvent.pointerDown(screen.getByTestId(`maker-frame-${id}`), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
   fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
 }
-const title = () => screen.getByTestId("maker-inspector-title").textContent;
+const title = () => screen.getByTestId("maker-inspector-shot").textContent;
 const clock = () => screen.getByTestId("sb-clock").textContent ?? "";
 
 describe("3z WARN 9: one edited shot", () => {
