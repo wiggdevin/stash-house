@@ -55,8 +55,23 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
 /** A move with neighbours that do not fit the board (PATCH /api/saves/:id answers 400). */
 export class MoveSaveError extends Error {}
 
+export const STORE_ACCESS_ERROR_BRAND = Symbol.for("stash.StoreAccessError");
+
+export function storeAccessMessage(status: 403 | 404): "forbidden" | "not found" {
+  return status === 403 ? "forbidden" : "not found";
+}
+
 export class StoreAccessError extends Error {
-  constructor(readonly status: 403 | 404) { super(status === 403 ? "forbidden" : "not found"); }
+  readonly [STORE_ACCESS_ERROR_BRAND] = true;
+  override readonly name = "StoreAccessError";
+  constructor(readonly status: 403 | 404) { super(storeAccessMessage(status)); }
+}
+
+export function isStoreAccessError(e: unknown): e is StoreAccessError {
+  if (e instanceof StoreAccessError) return true;
+  if (!(e instanceof Error)) return false;
+  const candidate = e as Error & { status?: unknown; [STORE_ACCESS_ERROR_BRAND]?: unknown };
+  return candidate[STORE_ACCESS_ERROR_BRAND] === true && (candidate.status === 403 || candidate.status === 404);
 }
 const strictWorkspace = () => process.env.STASH_AUTH_MODE === "google";
 

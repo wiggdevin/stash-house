@@ -31,10 +31,12 @@ export interface AgentMcpConfig {
    */
   grantFrameIds?: readonly string[];
   /**
-   * Outside agents only (the Connect route sets it): card writes are refused while the encoded canvas is over this many
-   * bytes, so the browser's offline cache can still save it. Missing: no cap (the in-app chat).
+   * Outside agents only (the Connect route sets it): card and canvas writes are capped at this many encoded bytes, and
+   * stricter outside-agent authority checks apply. Missing: in-app chat (no cap).
    */
   maxCardCanvasBytes?: number;
+  /** Explicit flag for Connect / companion outside-agent calls. */
+  outsideAgent?: boolean;
 }
 
 export const MCP_SETTING_KEYS = [

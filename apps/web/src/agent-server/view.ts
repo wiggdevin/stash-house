@@ -34,7 +34,7 @@ import { framePageUrl } from "@/library/server/export/make-export";
 import { holdSnapshot, SnapshotLimitError, withHeld } from "@/maker/motion/server/snapshots";
 import { isSitePageView } from "@stash/doc";
 import { EXPORT_LIMITS, UPLOAD_MAX_BYTES } from "@stash/schema";
-import {RequestScopeError} from "@/lib/auth/errors";
+import {isRequestScopeError, RequestScopeError} from "@/lib/auth/errors";
 import { AgentHttpError } from "./errors";
 import { inspectImage } from "./providers/types";
 import { VIEW_IMAGE_MIMES, resolveItemImage, resolveVideoMedia } from "./sources";
@@ -262,7 +262,7 @@ export async function viewItems(storeScope: StoreScope,
       bytes += jpeg.byteLength;
       out.images.push({ itemId: item.id, part, title: item.title, width: info.width, height: info.height, mimeType: "image/jpeg", data: Buffer.from(jpeg).toString("base64") });
     } catch (e) {
-      if (e instanceof RequestScopeError || e instanceof AgentHttpError && e.status === 501) throw e;
+      if (isRequestScopeError(e) || e instanceof AgentHttpError && e.status === 501) throw e;
       if (signal?.aborted) throw new AgentHttpError(409, "the run has ended");
       skip(reasonOf(e));
     } finally {

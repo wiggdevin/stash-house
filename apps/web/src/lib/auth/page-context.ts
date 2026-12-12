@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { forbidden, unauthorized } from "next/navigation";
-import { requestStoreScope,operatorAllowed, RequestScopeError } from "./context";
+import { requestStoreScope,operatorAllowed, isRequestScopeError } from "./context";
 import {readAuthConfig} from "./config";
 import type {AgentCapabilities} from "@/agent-ui/capabilities";
 import { enforcePolicy } from "./route-boundary";
@@ -14,7 +14,7 @@ export async function pageStoreScope(policy: RoutePolicy = "shared"): Promise<Ro
     enforcePolicy(req, policy);
     return requestStoreScope(req);
   } catch (e) {
-    if (e instanceof RequestScopeError) {
+    if (isRequestScopeError(e)) {
       if (e.status === 403) forbidden();
       unauthorized();
     }

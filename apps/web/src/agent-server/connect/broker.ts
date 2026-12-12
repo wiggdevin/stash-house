@@ -36,8 +36,10 @@ const id = () => randomBytes(16).toString("hex");
 const COOKIE = "stash_v2_agent_owner";
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const KEY = Symbol.for("stash.v2.connection-broker");
-const g = globalThis as typeof globalThis & { [KEY]?: Map<string, Connection> };
+const CANVAS_KEY = Symbol.for("stash.v2.connection-canvas-locks");
+const g = globalThis as typeof globalThis & { [KEY]?: Map<string, Connection>; [CANVAS_KEY]?: Map<string, Promise<void>> };
 const connections = () => (g[KEY] ??= new Map());
+const canvasLocks = () => (g[CANVAS_KEY] ??= new Map());
 export class ConnectError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 function sweep() {
   const now = Date.now();
@@ -119,7 +121,7 @@ export function work(c: Connection,input: z.infer<typeof WORKER>) {
   delete job.runHash; job.status=input.ok ? "done":"error"; job.text=input.text;
   return { ok:true };
 }
-/** Bounded per-connection FIFO: canvas updates are sequential, and authorization is rechecked after waiting. */
+/** Bounded per-connection and per-canvas FIFO: canvas cap checks and writes are sequential across pairings, and authorization is rechecked after waiting. */
 export async function beginMcp(req:Request, isCall:boolean) {
   const c=authenticate(req,"mcp");
   if(c.queued>=4)throw new ConnectError(429,"Too many concurrent requests");
@@ -129,11 +131,28 @@ export async function beginMcp(req:Request, isCall:boolean) {
   let unlock!:()=>void;
   const gate=new Promise<void>(resolve=>{unlock=resolve;});
   c.tail=prior.then(()=>gate);c.queued++;c.busy=true;
-  const release=()=>{c.queued--;c.busy=c.queued>0;unlock();};
+  let releaseCanvas=()=> {};
+  const release=()=>{releaseCanvas();releaseCanvas=()=>{};c.queued--;c.busy=c.queued>0;unlock();};
   await prior;
-  try { if(req.signal.aborted)throw new ConnectError(409,"Request cancelled"); if(authenticate(req,"mcp")!==c)throw new ConnectError(401,"Connection revoked"); }
+  try {
+    if(req.signal.aborted)throw new ConnectError(409,"Request cancelled");
+    if(authenticate(req,"mcp")!==c)throw new ConnectError(401,"Connection revoked");
+    if(isCall && c.scope.type==="canvas"){
+      const canvasId=c.scope.canvasId;
+      const locks=canvasLocks();
+      const priorCanvas=locks.get(canvasId)??Promise.resolve();
+      let unlockCanvas!:()=>void;
+      const canvasGate=new Promise<void>(resolve=>{unlockCanvas=resolve;});
+      const tailCanvas=priorCanvas.then(()=>canvasGate);
+      locks.set(canvasId,tailCanvas);
+      releaseCanvas=()=>{if(locks.get(canvasId)===tailCanvas)locks.delete(canvasId);unlockCanvas();};
+      await priorCanvas;
+      if(req.signal.aborted)throw new ConnectError(409,"Request cancelled");
+      if(authenticate(req,"mcp")!==c)throw new ConnectError(401,"Connection revoked");
+    }
+  }
   catch(e){release();throw e;}
   c.lastSeen=Date.now();
   return {connection:c,release};
 }
-export function resetBrokerForTests() { connections().clear(); }
+export function resetBrokerForTests() { connections().clear(); canvasLocks().clear(); }

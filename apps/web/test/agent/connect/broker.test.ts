@@ -16,7 +16,7 @@ const creation=async(cookie:string,kind:"mcp"|"companion"="mcp",scope:unknown={t
 };
 const rpc={jsonrpc:"2.0",id:1,method:"tools/list",params:{}};
 const auth=(token:string)=>({authorization:"Bearer "+token});
-beforeEach(()=>{vi.stubEnv("STASH_ENABLE_BYOA","1"); resetBrokerForTests();remote.mockClear();});
+beforeEach(()=>{vi.stubEnv("STASH_ENABLE_BYOA","1");vi.stubEnv("STASH_WEB_PORT","5910"); resetBrokerForTests();remote.mockClear();});
 afterEach(()=>vi.unstubAllEnvs());
 describe("bring your own agent",()=>{
   it("creates a private browser-owned connection, returns a token once, and revokes access",async()=>{

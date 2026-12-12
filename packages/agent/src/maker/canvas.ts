@@ -22,6 +22,7 @@ import {
   fitLayerBox,
   fontOf,
   frameChildIds,
+  frameChildren,
   getFrame,
   layerEditProblem,
   layerSourceFor,
@@ -39,6 +40,7 @@ import { FRAME_PRESETS, MAKER_RUN_CAPS, STORYBOARD_FILL, framePreset, mediaUrl, 
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { bandOf } from "../placement";
+import { isOutsideAgent, runWithCanvasCap } from "../room";
 import type { ToolContext, ToolHandlers } from "../tools";
 
 type Names = "create_frame" | "add_text" | "add_layer" | "add_shape" | "set_style" | "set_text" | "replace_image" | "apply_palette" | "layout_frame";
@@ -83,6 +85,32 @@ function assertLayerEditable(ctx: ToolContext, doc: Doc, id: string, want: "text
   const grantFrameIds = ctx.config.mode === "google" ? [] : (ctx.config.grantFrameIds ?? []);
   const why = agentEditRefusal(doc, id, me(ctx), ctx.config.context.selectedNodeIds, { grantFrameIds }) ?? layerEditProblem(doc, id, want);
   if (why) throw new ToolError(`${why}. Change only layers you made or the user selected.`);
+  if (isOutsideAgent(ctx)) assertOutsideParentFrames(ctx, doc, [id]);
+}
+
+/** For outside-agent calls, editing a frame layer also requires the enclosing frame to be editable (unlocked, own/selected). */
+function assertOutsideParentFrames(ctx: ToolContext, doc: Doc, nodeIds: readonly string[]): void {
+  const parentIds = new Set<string>();
+  const artboards = doc.getMap("artboards");
+  for (const id of nodeIds) {
+    const n = artboards.get(id) as { get(k: string): unknown } | undefined;
+    const pid = n?.get("parentId");
+    if (typeof pid === "string" && getFrame(doc, pid)) parentIds.add(pid);
+  }
+  const problems = [...parentIds].flatMap((pid) => {
+    const why = agentEditRefusal(doc, pid, me(ctx), ctx.config.context.selectedNodeIds);
+    return why ? [why] : [];
+  });
+  if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. Work in frames you created or the user selected.`);
+}
+
+/** For outside-agent calls, every child node that a frame-wide op will change must also be editable (unlocked, own/selected). */
+function assertOutsideNodesEditable(ctx: ToolContext, doc: Doc, ids: readonly string[], action: string): void {
+  const problems = [...new Set(ids)].flatMap((id) => {
+    const why = agentEditRefusal(doc, id, me(ctx), ctx.config.context.selectedNodeIds);
+    return why ? [why] : [];
+  });
+  if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. ${action} only nodes you made or the user selected.`);
 }
 
 /**
@@ -170,78 +198,108 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const width = r(input.width ?? preset?.width ?? fallback.width);
     const height = r(input.height ?? preset?.height ?? fallback.height);
     const presetId = input.width !== undefined || input.height !== undefined ? (preset && preset.width === width && preset.height === height ? preset.id : "custom") : (preset ?? fallback).id;
-    takeNodes(ctx, 1);
-    let at: { x: number; y: number };
-    if (input.x !== undefined && input.y !== undefined) at = { x: input.x, y: input.y };
-    else {
-      // The middle of what the person can see when the browser sent it (S2a), else the middle of the content.
-      const band = bandOf(ctx.config.context.visible);
-      const obs = obstacles(doc);
-      const near = band
-        ? { x: band.x + band.width / 2, y: band.y + band.height / 2 }
-        : obs.length
-        ? { x: (Math.min(...obs.map((b) => b.left)) + Math.max(...obs.map((b) => b.left + b.width))) / 2, y: (Math.min(...obs.map((b) => b.top)) + Math.max(...obs.map((b) => b.top + b.height))) / 2 }
-        : { x: 0, y: 0 };
-      at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4 });
+    const refund = takeNodes(ctx, 1);
+    try {
+      let at: { x: number; y: number };
+      if (input.x !== undefined && input.y !== undefined) at = { x: input.x, y: input.y };
+      else {
+        // The middle of what the person can see when the browser sent it (S2a), else the middle of the content.
+        const band = bandOf(ctx.config.context.visible);
+        const obs = obstacles(doc);
+        const near = band
+          ? { x: band.x + band.width / 2, y: band.y + band.height / 2 }
+          : obs.length
+          ? { x: (Math.min(...obs.map((b) => b.left)) + Math.max(...obs.map((b) => b.left + b.width))) / 2, y: (Math.min(...obs.map((b) => b.top)) + Math.max(...obs.map((b) => b.top + b.height))) / 2 }
+          : { x: 0, y: 0 };
+        at = findFreeCentre(doc, { near: { x: input.x ?? near.x, y: input.y ?? near.y }, width, height, gap: PLACEMENT_GAP * 4 });
+      }
+      const id = op(() =>
+        runWithCanvasCap(ctx, doc, (target) =>
+          createFrame(target, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, me(ctx)),
+        ),
+      );
+      return flushed(ctx, { frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." });
+    } catch (e) {
+      refund(1);
+      throw e;
     }
-    const id = op(() => createFrame(doc, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, me(ctx)));
-    return flushed(ctx, { frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." });
   },
 
   async add_text(ctx, input) {
     const doc = needCanvas(ctx);
     const frame = editableFrame(ctx, doc, input.frameId);
-    takeNodes(ctx, 1);
+    const refund = takeNodes(ctx, 1);
     let style: StylePatch = { ...(input.style ?? {}) };
-    if (style.fontItemId && !style.fontFamily) {
-      const font = fontOf(await fetchItem(ctx, style.fontItemId));
-      if (!font) throw new ToolError(`item ${style.fontItemId} is not a font family with a font file`);
-      style = { ...style, fontFamily: font.fontFamily };
+    try {
+      if (style.fontItemId && !style.fontFamily) {
+        const font = fontOf(await fetchItem(ctx, style.fontItemId));
+        if (!font) throw new ToolError(`item ${style.fontItemId} is not a font family with a font file`);
+        style = { ...style, fontFamily: font.fontFamily };
+      }
+      const pad = padOf(frame);
+      const fontSize = style.fontSize ?? 48;
+      const lineHeight = style.lineHeight ?? 1.2;
+      const x = r(input.x ?? pad);
+      const width = r(input.width ?? Math.max(fontSize, frame.width - x - pad));
+      const height = textHeight(input.text, width, fontSize, lineHeight);
+      const bottom = contentBottom(doc, frame);
+      const y = r(input.y ?? (bottom === null ? pad : Math.min(bottom + r(pad / 2), Math.max(pad, frame.height - pad - height))));
+      const fresh = editableFrame(ctx, doc, input.frameId);
+      const id = op(() =>
+        runWithCanvasCap(ctx, doc, (target) => addText(target, { frameId: fresh.id, text: input.text, x, y, width, height, style }, me(ctx))),
+      );
+      return flushed(ctx, { nodeId: id, frameId: fresh.id, x, y, width, height });
+    } catch (e) {
+      refund(1);
+      throw e;
     }
-    const pad = padOf(frame);
-    const fontSize = style.fontSize ?? 48;
-    const lineHeight = style.lineHeight ?? 1.2;
-    const x = r(input.x ?? pad);
-    const width = r(input.width ?? Math.max(fontSize, frame.width - x - pad));
-    const height = textHeight(input.text, width, fontSize, lineHeight);
-    const bottom = contentBottom(doc, frame);
-    const y = r(input.y ?? (bottom === null ? pad : Math.min(bottom + r(pad / 2), Math.max(pad, frame.height - pad - height))));
-    const fresh = editableFrame(ctx, doc, input.frameId);
-    const id = op(() => addText(doc, { frameId: fresh.id, text: input.text, x, y, width, height, style }, me(ctx)));
-    return flushed(ctx, { nodeId: id, frameId: fresh.id, x, y, width, height });
   },
 
   async add_layer(ctx, input) {
     const doc = needCanvas(ctx);
     editableFrame(ctx, doc, input.frameId);
-    takeNodes(ctx, 1);
-    const item = await fetchItem(ctx, input.itemId);
-    const src = layerSourceFor(item, input.part ?? null);
-    if (typeof src === "string") throw new ToolError(src);
-    const frame = editableFrame(ctx, doc, input.frameId);
-    const cover = input.role === "background" && input.width === undefined && input.height === undefined;
-    const box = cover ? { x: 0, y: 0, width: frame.width, height: frame.height } : fitLayerBox(frame, input.width ?? src.width, input.height ?? src.height);
-    if (input.width !== undefined) box.width = r(input.width);
-    if (input.height !== undefined) box.height = r(input.height);
-    if (input.x !== undefined) box.x = r(input.x);
-    if (input.y !== undefined) box.y = r(input.y);
-    const id = op(() =>
-      addLayer(
-        doc,
-        { frameId: frame.id, itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, item, fit: input.fit ?? "cover", role: input.role ?? null, ...box, name: (item.title ?? item.id).slice(0, 200) },
-        me(ctx),
-      ),
-    );
-    return flushed(ctx, untrusted({ nodeId: id, frameId: frame.id, itemId: item.id, title: (item.title ?? "").slice(0, 200), part: src.part, mediaKind: src.mediaKind, ...box }));
+    const refund = takeNodes(ctx, 1);
+    try {
+      const item = await fetchItem(ctx, input.itemId);
+      const src = layerSourceFor(item, input.part ?? null);
+      if (typeof src === "string") throw new ToolError(src);
+      const frame = editableFrame(ctx, doc, input.frameId);
+      const cover = input.role === "background" && input.width === undefined && input.height === undefined;
+      const box = cover ? { x: 0, y: 0, width: frame.width, height: frame.height } : fitLayerBox(frame, input.width ?? src.width, input.height ?? src.height);
+      if (input.width !== undefined) box.width = r(input.width);
+      if (input.height !== undefined) box.height = r(input.height);
+      if (input.x !== undefined) box.x = r(input.x);
+      if (input.y !== undefined) box.y = r(input.y);
+      const id = op(() =>
+        runWithCanvasCap(ctx, doc, (target) =>
+          addLayer(
+            target,
+            { frameId: frame.id, itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, item, fit: input.fit ?? "cover", role: input.role ?? null, ...box, name: (item.title ?? item.id).slice(0, 200) },
+            me(ctx),
+          ),
+        ),
+      );
+      return flushed(ctx, untrusted({ nodeId: id, frameId: frame.id, itemId: item.id, title: (item.title ?? "").slice(0, 200), part: src.part, mediaKind: src.mediaKind, ...box }));
+    } catch (e) {
+      refund(1);
+      throw e;
+    }
   },
 
   async add_shape(ctx, input) {
     const doc = needCanvas(ctx);
     const frame = editableFrame(ctx, doc, input.frameId);
-    takeNodes(ctx, 1);
-    const box = { x: r(input.x), y: r(input.y), width: r(input.width), height: r(input.height) };
-    const id = op(() => addShape(doc, { frameId: frame.id, shape: input.shape, ...box, style: input.style }, me(ctx)));
-    return flushed(ctx, { nodeId: id, frameId: frame.id, shape: input.shape, ...box });
+    const refund = takeNodes(ctx, 1);
+    try {
+      const box = { x: r(input.x), y: r(input.y), width: r(input.width), height: r(input.height) };
+      const id = op(() =>
+        runWithCanvasCap(ctx, doc, (target) => addShape(target, { frameId: frame.id, shape: input.shape, ...box, style: input.style }, me(ctx))),
+      );
+      return flushed(ctx, { nodeId: id, frameId: frame.id, shape: input.shape, ...box });
+    } catch (e) {
+      refund(1);
+      throw e;
+    }
   },
 
   async set_style(ctx, input) {
@@ -251,7 +309,12 @@ export const handlers: Pick<ToolHandlers, Names> = {
       return why ? [why] : [];
     });
     if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. Style only nodes you made or the user selected.`);
-    const changed = op(() => setStyle(doc, input.nodeIds, input.style, me(ctx)));
+    if (isOutsideAgent(ctx)) assertOutsideParentFrames(ctx, doc, input.nodeIds);
+    const changed = op(() =>
+      runWithCanvasCap(ctx, doc, (target) => setStyle(target, input.nodeIds, input.style, me(ctx)), {
+        allowOverCap: ({ beforeBytes, afterBytes }) => afterBytes <= beforeBytes,
+      }),
+    );
     return flushed(ctx, { changed, keys: Object.keys(input.style) });
   },
 
@@ -259,7 +322,13 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const doc = needCanvas(ctx);
     assertLayerEditable(ctx, doc, input.nodeId, "text"); // sync check, no await before setText
     const before = String((doc.getMap("artboards").get(input.nodeId) as { get(k: string): unknown }).get("text") ?? "");
-    op(() => setText(doc, input.nodeId, input.text, me(ctx)));
+    const strictlyShrinking = Buffer.byteLength(input.text) < Buffer.byteLength(before);
+    op(() =>
+      runWithCanvasCap(ctx, doc, (target) => setText(target, input.nodeId, input.text, me(ctx)), {
+        allowOverCap: ({ beforeBytes, afterBytes }) =>
+          afterBytes <= beforeBytes || (strictlyShrinking && afterBytes <= beforeBytes + 64),
+      }),
+    );
     return flushed(ctx, untrusted({ nodeId: input.nodeId, changed: "text", before: clipText(before), after: clipText(input.text) }));
   },
 
@@ -275,17 +344,34 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const now = doc.getMap("artboards").get(input.nodeId) as typeof target;
     if (now !== target || bindingOf(now) !== was) throw new ToolError(`layer ${input.nodeId} changed while item ${input.itemId} was read; look at it again before you replace its picture`);
     const card = { cache: cardDrawOf(ctx, item as never), parts: (item as { canvas?: { parts?: string[] } }).canvas?.parts ?? [] };
-    const out = op(() => replaceLayerItem(doc, input.nodeId, { item, part: input.part ?? null, card }, me(ctx)));
+    const out = op(() =>
+      runWithCanvasCap(
+        ctx,
+        doc,
+        (d) => replaceLayerItem(d, input.nodeId, { item, part: input.part ?? null, card }, me(ctx)),
+        { allowOverCap: ({ beforeBytes, afterBytes }) => afterBytes <= beforeBytes },
+      ),
+    );
     return flushed(ctx, untrusted({ nodeId: out.nodeId, changed: "image", before: out.before, after: { ...out.after, title: (item.title ?? "").slice(0, CLIP) } }));
   },
 
   async apply_palette(ctx, input) {
     const doc = needCanvas(ctx);
+    const checkPaletteTargets = (frameId: string) => {
+      if (!isOutsideAgent(ctx)) return;
+      const recolored = frameChildren(doc, frameId)
+        .filter((n) => !n.locked && (n.type === "text" || n.type === "shape"))
+        .map((n) => n.id);
+      assertOutsideNodesEditable(ctx, doc, recolored, "Recolour");
+    };
     editableFrame(ctx, doc, input.frameId);
+    checkPaletteTargets(input.frameId);
     if (!input.swatches?.length && !input.paletteItemId) throw new ToolError("give swatches (hex colours) or a paletteItemId");
     const refund = takeNodes(ctx, input.addSwatches ? 12 : 0);
     let swatches = input.swatches ?? [];
     let title: string | null = null;
+    let frame: FrameNode;
+    let res: ReturnType<typeof applyPalette>;
     try {
       if (!swatches.length && input.paletteItemId) {
         const item = await fetchItem(ctx, input.paletteItemId);
@@ -293,12 +379,21 @@ export const handlers: Pick<ToolHandlers, Names> = {
         title = (item.title ?? "").slice(0, 200);
         if (!swatches.length) throw new ToolError(`item ${input.paletteItemId} has no colours`);
       }
+      frame = editableFrame(ctx, doc, input.frameId);
+      checkPaletteTargets(frame.id);
+      res = op(() =>
+        runWithCanvasCap(
+          ctx,
+          doc,
+          (target) => applyPalette(target, frame.id, swatches, { addSwatches: input.addSwatches }, me(ctx)),
+          // Re-applying existing swatches or recoloring without adding swatches does not grow the canvas.
+          { allowOverCap: ({ result, beforeBytes, afterBytes }) => result.added.length === 0 || afterBytes <= beforeBytes },
+        ),
+      );
     } catch (e) {
       refund(input.addSwatches ? 12 : 0);
       throw e;
     }
-    const frame = editableFrame(ctx, doc, input.frameId);
-    const res = op(() => applyPalette(doc, frame.id, swatches, { addSwatches: input.addSwatches }, me(ctx)));
     refund(input.addSwatches ? 12 - res.added.length : 0);
     const out = { frameId: frame.id, background: res.background, text: res.text, accents: res.accents, changed: res.changed, addedSwatches: res.added };
     return flushed(ctx, title === null ? out : untrusted({ ...out, palette: title }));
@@ -311,6 +406,24 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const kids = new Set(frameChildIds(doc, frame.id));
       const stray = input.nodeIds.filter((id) => !kids.has(id));
       if (stray.length) throw new ToolError(`not layers of frame ${frame.id}: ${stray.slice(0, 5).join(", ")}`);
+    }
+    if (isOutsideAgent(ctx)) {
+      const wanted = input.nodeIds ? new Set(input.nodeIds) : null;
+      const active = frameChildren(doc, frame.id).filter((n) => !n.locked && n.visible !== false && (!wanted || wanted.has(n.id)));
+      const movedIds =
+        input.layout === "background-cover"
+          ? (() => {
+              const ordered = [
+                ...active.filter((n) => n.type === "layer" && n.role === "background"),
+                ...active.filter((n) => n.type === "layer"),
+                ...active,
+              ];
+              const pick = ordered.find((n) => n.type === "layer") ?? ordered[0];
+              return pick ? [pick.id] : [];
+            })()
+          : active.map((n) => n.id);
+      const targets = input.nodeIds ? [...input.nodeIds, ...movedIds] : movedIds;
+      assertOutsideNodesEditable(ctx, doc, targets, "Arrange");
     }
     const moved = op(() => layoutFrame(doc, frame.id, input.layout, { gap: input.gap, padding: input.padding, nodeIds: input.nodeIds }, me(ctx)));
     const top0 = frame.top - frame.height / 2,

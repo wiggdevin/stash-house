@@ -41,8 +41,9 @@ import {
   type OpOrigin,
 } from "@stash/doc";
 import { AGENT_TOOL_NAMES, MAKER_RUN_CAPS, mediaUrl, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob, type MediaRef } from "@stash/schema";
-import { encodeStateAsUpdate, type Doc } from "yjs";
+import type { Doc } from "yjs";
 import type { AgentMcpConfig } from "./config";
+import { isOutsideAgent, runWithCanvasCap } from "./room";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
 import * as makerClip from "./maker/clip";
@@ -261,15 +262,9 @@ function cardOp<T>(fn: () => T): T {
   try {
     return fn();
   } catch (e) {
+    if (e instanceof ToolError) throw e;
     throw new ToolError(e instanceof Error ? e.message.slice(0, 200) : "the card edit was refused");
   }
-}
-
-/** Outside agents add or change cards only while the canvas is under its cap (`maxCardCanvasBytes`), checked per canvas. */
-function assertCardRoom(ctx: ToolContext, doc: Doc): void {
-  const cap = ctx.config.maxCardCanvasBytes;
-  if (cap !== undefined && encodeStateAsUpdate(doc).byteLength > cap)
-    throw new ToolError("canvas is too large for more cards from an outside agent; ask the person to add or tidy cards in Stash House");
 }
 
 /** Throws unless `id` is a card this agent may edit (own or selected, unlocked). */
@@ -394,6 +389,49 @@ function assertEditable(ctx: ToolContext, doc: Doc, ids: readonly string[], inPl
 
 function nodeExists(doc: Doc, id: string): boolean {
   return root(doc, "artboards").has(id) || root(doc, "sections").has(id);
+}
+
+/** Joining a section changes it as edits do: the target must be an existing section this agent may edit (own or selected, unlocked). */
+function assertSectionParent(ctx: ToolContext, doc: Doc, parentId: string | null | undefined): void {
+  if (!parentId) return;
+  if (!root(doc, "sections").has(parentId)) throw new ToolError(`section ${parentId} not found`);
+  assertEditable(ctx, doc, [parentId]);
+}
+
+/**
+ * Every node an outside-agent `move_nodes` call would touch: the requested nodes, every descendant that moves with a
+ * moved frame/section/item (including locked native layers inside a frame, which `moveBy` displaces), and any
+ * enclosing non-section parent (frame or parent item) whose child is moved directly.
+ */
+function outsideMoveTargets(doc: Doc, ids: readonly string[]): string[] {
+  const artboards = root(doc, "artboards");
+  const sections = root(doc, "sections");
+  const childrenOf = (pid: string): string[] => {
+    const out: string[] = [];
+    for (const [cid, m] of artboards) {
+      const n = (m as { toJSON(): Json }).toJSON();
+      if (n.parentId === pid && !(n.type === "item" && n.detachedFrom)) out.push(cid);
+    }
+    return out;
+  };
+  const checked = new Set<string>();
+  const visitDescendants = (id: string) => {
+    for (const c of childrenOf(id)) {
+      if (checked.has(c)) continue;
+      checked.add(c);
+      visitDescendants(c);
+    }
+  };
+  for (const id of ids) {
+    checked.add(id);
+    const m = (artboards.get(id) ?? sections.get(id)) as { toJSON(): Json } | undefined;
+    if (m) {
+      const n = m.toJSON();
+      if (typeof n.parentId === "string" && !sections.has(n.parentId)) checked.add(n.parentId);
+      visitDescendants(id);
+    }
+  }
+  return [...checked];
 }
 
 /**
@@ -636,30 +674,36 @@ export const TOOL_HANDLERS: ToolHandlers = {
 
   async place_item(ctx, input) {
     const doc = needCanvas(ctx);
+    const outside = isOutsideAgent(ctx);
+    if (outside) assertSectionParent(ctx, doc, input.parentId);
     const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
     if (input.part && !(item.canvas?.parts ?? []).includes(input.part)) throw new ToolError(`item ${input.itemId} has no part ${input.part}`);
-    if (input.parentId && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
+    // Outside agents stay restricted to editable sections (re-checked after await); in-app chat keeps base parentId rules.
+    if (outside) assertSectionParent(ctx, doc, input.parentId);
+    else if (input.parentId && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
     // Same draw-before-load cache as the canvas UI (makerCanvas.cardDrawOf). This goes to the doc, not to the model:
     // tool results still carry only /media URLs.
     const cache = makerCanvas.cardDrawOf(ctx, item);
     // No position from the agent: the free spot inside what the person can see, clear of the open dock (slice 2G).
     const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, placedSize({ cache })) : { x: input.x, y: input.y };
-    const nodeId = agentPlaceItem(
-      doc,
-      {
-        itemId: item.id,
-        itemKind: item.kind,
-        part: input.part ?? null,
-        display: input.display,
-        parentId: input.parentId ?? null,
-        x: at.x,
-        y: at.y,
-        name: item.title,
-        cache,
-        parts: item.canvas?.parts ?? [],
-      },
-      origin(ctx),
+    const nodeId = runWithCanvasCap(ctx, doc, (target) =>
+      agentPlaceItem(
+        target,
+        {
+          itemId: item.id,
+          itemKind: item.kind,
+          part: input.part ?? null,
+          display: input.display,
+          parentId: input.parentId ?? null,
+          x: at.x,
+          y: at.y,
+          name: item.title,
+          cache,
+          parts: item.canvas?.parts ?? [],
+        },
+        origin(ctx),
+      ),
     );
     // itemId is the store's id, so the chat can show a result card for the placed node (slice 1Y).
     return flushed(ctx, { nodeId, itemId: item.id });
@@ -668,7 +712,8 @@ export const TOOL_HANDLERS: ToolHandlers = {
   async move_nodes(ctx, input) {
     const doc = needCanvas(ctx);
     // Check and local write stay synchronous (no await between them); the sync server does not re-check (BLOCK 2).
-    assertEditable(ctx, doc, input.nodeIds, true);
+    if (isOutsideAgent(ctx)) assertEditable(ctx, doc, outsideMoveTargets(doc, input.nodeIds), false);
+    else assertEditable(ctx, doc, input.nodeIds, true);
     moveBy(doc, input.nodeIds, input.dx, input.dy, origin(ctx));
     return flushed(ctx, { moved: input.nodeIds });
   },
@@ -676,7 +721,14 @@ export const TOOL_HANDLERS: ToolHandlers = {
   async resize_node(ctx, input) {
     const doc = needCanvas(ctx);
     // Check and local write stay synchronous (no await between them); the sync server does not re-check (BLOCK 2).
-    assertEditable(ctx, doc, [input.nodeId], true);
+    if (isOutsideAgent(ctx)) {
+      const m = root(doc, "artboards").get(input.nodeId) as { toJSON(): Json } | undefined;
+      const pid = m?.toJSON?.().parentId;
+      const ids = typeof pid === "string" && !root(doc, "sections").has(pid) ? [input.nodeId, pid] : [input.nodeId];
+      assertEditable(ctx, doc, ids, false);
+    } else {
+      assertEditable(ctx, doc, [input.nodeId], true);
+    }
     resizeNode(doc, input.nodeId, input.width, input.height, origin(ctx));
     return flushed(ctx, { resized: input.nodeId });
   },
@@ -687,8 +739,15 @@ export const TOOL_HANDLERS: ToolHandlers = {
     assertEditable(ctx, doc, [input.nodeId]);
     let parts: string[];
     try {
-      parts = explode(doc, input.nodeId, origin(ctx));
-    } catch {
+      parts = runWithCanvasCap(
+        ctx,
+        doc,
+        (target) => explode(target, input.nodeId, origin(ctx)),
+        // Repeating an already-completed explode adds no nodes and leaves encoded size unchanged.
+        { allowOverCap: ({ beforeBytes, afterBytes }) => afterBytes <= beforeBytes },
+      );
+    } catch (e) {
+      if (e instanceof ToolError) throw e;
       throw new ToolError(`node ${input.nodeId} cannot be exploded`);
     }
     return flushed(ctx, { partNodeIds: parts });
@@ -696,11 +755,24 @@ export const TOOL_HANDLERS: ToolHandlers = {
 
   async create_section(ctx, input) {
     const doc = needCanvas(ctx);
-    if (input.nodeIds?.length) assertEditable(ctx, doc, input.nodeIds);
+    if (input.nodeIds?.length) {
+      if (isOutsideAgent(ctx)) {
+        const ids = [...input.nodeIds];
+        for (const id of input.nodeIds) {
+          const m = root(doc, "artboards").get(id) as { toJSON(): Json } | undefined;
+          const pid = m?.toJSON?.().parentId;
+          if (typeof pid === "string") ids.push(pid);
+        }
+        assertEditable(ctx, doc, ids, false);
+      } else {
+        assertEditable(ctx, doc, input.nodeIds);
+      }
+    }
     let id: string;
     try {
-      id = agentCreateSection(doc, input, origin(ctx));
+      id = runWithCanvasCap(ctx, doc, (target) => agentCreateSection(target, input, origin(ctx)));
     } catch (e) {
+      if (e instanceof ToolError) throw e;
       throw new ToolError(e instanceof Error ? e.message.slice(0, 200) : "could not create the section");
     }
     return flushed(ctx, { sectionId: id });
@@ -738,15 +810,14 @@ export const TOOL_HANDLERS: ToolHandlers = {
 
   async add_card(ctx, input) {
     const doc = needCanvas(ctx);
-    if (input.parentId && !root(doc, "sections").has(input.parentId)) throw new ToolError(`section ${input.parentId} not found`);
-    // Joining a section changes it as edits do: own or selected, unlocked.
-    if (input.parentId) assertEditable(ctx, doc, [input.parentId]);
-    assertCardRoom(ctx, doc);
+    assertSectionParent(ctx, doc, input.parentId);
     const size = { width: 280, height: input.cardKind === "note" ? 200 : 260 };
     // No position from the agent: the free spot inside what the person can see, as place_item.
     const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, size) : { x: input.x, y: input.y };
-    const nodeId = cardOp(() => addCard(doc, { ...input, x: at.x, y: at.y }, origin(ctx)));
+    const nodeId = cardOp(() =>
+      runWithCanvasCap(ctx, doc, (target) => addCard(target, { ...input, x: at.x, y: at.y }, origin(ctx)), { kind: "cards" }),
+    );
     return flushed(ctx, { nodeId, card: compactCard(getCard(doc, nodeId)!, origin(ctx)) });
   },
 
@@ -754,8 +825,24 @@ export const TOOL_HANDLERS: ToolHandlers = {
     const doc = needCanvas(ctx);
     // Check and local write stay synchronous (no await between them).
     assertCard(ctx, doc, input.nodeId);
-    assertCardRoom(ctx, doc);
-    const changed = cardOp(() => setCardFields(doc, input.nodeId, { title: input.title, body: input.body }, origin(ctx)));
+    const card = getCard(doc, input.nodeId)!;
+    const titleShrinks = input.title !== undefined && Buffer.byteLength(input.title) < Buffer.byteLength(card.title);
+    const titleGrows = input.title !== undefined && Buffer.byteLength(input.title) > Buffer.byteLength(card.title);
+    const bodyShrinks = input.body !== undefined && card.cardKind === "note" && Buffer.byteLength(input.body) < Buffer.byteLength(card.body ?? "");
+    const bodyGrows = input.body !== undefined && card.cardKind === "note" && Buffer.byteLength(input.body) > Buffer.byteLength(card.body ?? "");
+    const strictlyShrinking = !titleGrows && !bodyGrows && (titleShrinks || bodyShrinks);
+    const changed = cardOp(() =>
+      runWithCanvasCap(
+        ctx,
+        doc,
+        (target) => setCardFields(target, input.nodeId, { title: input.title, body: input.body }, origin(ctx)),
+        {
+          kind: "cards",
+          allowOverCap: ({ result, beforeBytes, afterBytes }) =>
+            !result || afterBytes <= beforeBytes || (strictlyShrinking && afterBytes <= beforeBytes + 64),
+        },
+      ),
+    );
     return flushed(ctx, { nodeId: input.nodeId, changed });
   },
 
@@ -763,16 +850,34 @@ export const TOOL_HANDLERS: ToolHandlers = {
     const doc = needCanvas(ctx);
     if (input.done === undefined && input.text === undefined) throw new ToolError("pass done, text or both");
     assertCard(ctx, doc, input.nodeId);
-    assertCardRoom(ctx, doc);
-    const changed = cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done, text: input.text }, origin(ctx)));
+    if (input.text === undefined) {
+      // Ticking or unticking an existing checklist row never adds text and stays allowed over the cap.
+      const changed = cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done }, origin(ctx)));
+      return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed });
+    }
+    const existing = cardView(getCard(doc, input.nodeId)!).rows.find((r) => r.id === input.rowId);
+    const strictlyShrinking = existing !== undefined && Buffer.byteLength(input.text) < Buffer.byteLength(existing.text);
+    const changed = cardOp(() =>
+      runWithCanvasCap(
+        ctx,
+        doc,
+        (target) => setCardRow(target, input.nodeId, input.rowId, { done: input.done, text: input.text }, origin(ctx)),
+        {
+          kind: "cards",
+          allowOverCap: ({ result, beforeBytes, afterBytes }) =>
+            !result || afterBytes <= beforeBytes || (strictlyShrinking && afterBytes <= beforeBytes + 64),
+        },
+      ),
+    );
     return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed });
   },
 
   async add_card_row(ctx, input) {
     const doc = needCanvas(ctx);
     assertCard(ctx, doc, input.nodeId);
-    assertCardRoom(ctx, doc);
-    const rowId = cardOp(() => addCardRow(doc, input.nodeId, { text: input.text, done: input.done }, origin(ctx)));
+    const rowId = cardOp(() =>
+      runWithCanvasCap(ctx, doc, (target) => addCardRow(target, input.nodeId, { text: input.text, done: input.done }, origin(ctx)), { kind: "cards" }),
+    );
     return flushed(ctx, { nodeId: input.nodeId, rowId });
   },
 

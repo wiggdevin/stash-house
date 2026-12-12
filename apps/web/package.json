@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "if [ \"$STASH_AUTH_MODE\" = google ]; then : \"${STASH_WEB_PORT:?required}\" \"${STASH_SYNC_URL:?required}\"; else export STASH_SYNC_URL=${STASH_SYNC_URL:-ws://127.0.0.1:5341} NEXT_PUBLIC_STASH_SYNC_URL=${NEXT_PUBLIC_STASH_SYNC_URL:-ws://127.0.0.1:5341}; fi; next dev --hostname 127.0.0.1 --port ${STASH_WEB_PORT:-5340}",
+    "dev": "if [ \"$STASH_AUTH_MODE\" = google ]; then : \"${STASH_WEB_PORT:?required}\" \"${STASH_SYNC_URL:?required}\"; else export STASH_WEB_PORT=${STASH_WEB_PORT:-5340} STASH_SYNC_URL=${STASH_SYNC_URL:-ws://127.0.0.1:${STASH_SYNC_PORT:-5341}} NEXT_PUBLIC_STASH_SYNC_URL=${NEXT_PUBLIC_STASH_SYNC_URL:-ws://127.0.0.1:${STASH_SYNC_PORT:-5341}}; fi; next dev --hostname 127.0.0.1 --port $STASH_WEB_PORT",
     "build": "next build",
-    "start": "if [ \"$STASH_AUTH_MODE\" = google ]; then : \"${STASH_WEB_PORT:?required}\" \"${STASH_SYNC_URL:?required}\"; fi; next start --hostname 127.0.0.1 --port ${STASH_WEB_PORT:-5340}",
+    "start": "if [ \"$STASH_AUTH_MODE\" = google ]; then : \"${STASH_WEB_PORT:?required}\" \"${STASH_SYNC_URL:?required}\"; else export STASH_WEB_PORT=${STASH_WEB_PORT:-5340}; if [ -z \"$STASH_SYNC_PORT\" ] && [ -z \"$STASH_SYNC_URL\" ]; then export STASH_SYNC_PORT=5341 STASH_SYNC_URL=ws://127.0.0.1:5341; fi; fi; next start --hostname 127.0.0.1 --port $STASH_WEB_PORT",
     "typecheck": "STASH_AUTH_MODE=open next typegen && tsc --noEmit",
     "test": "vitest run"
   },

@@ -170,7 +170,9 @@ describe("Connect card limits (fix round 1)", () => {
     }
     expect(refused).toContain("canvas is too large for more cards from an outside agent");
     const state = await withFixtureDoc(sync.hocuspocus, BIG, (doc) => encodeStateAsUpdate(doc));
-    expect(state.byteLength).toBeGreaterThan(OUTSIDE_AGENT_CARD_CANVAS_MAX_BYTES);
+    // Post-write cap refuses the write that would cross OUTSIDE_AGENT_CARD_CANVAS_MAX_BYTES instead of overshooting.
+    expect(state.byteLength).toBeLessThanOrEqual(OUTSIDE_AGENT_CARD_CANVAS_MAX_BYTES);
+    expect(state.byteLength).toBeGreaterThan(OUTSIDE_AGENT_CARD_CANVAS_MAX_BYTES - 70_000);
     // The real offline cache writer still saves this canvas (fake storage: this file runs in node).
     const store = new Map<string, string>();
     vi.stubGlobal("window", { localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) } });
@@ -183,6 +185,6 @@ describe("Connect card limits (fix round 1)", () => {
     } finally { vi.stubGlobal("window", undefined); }
     // A fresh pairing (a new 120 call budget) is refused too: the cap is per canvas.
     const b = await pair({ type: "canvas", canvasId: BIG });
-    expect(await refusal(b, "add_card", { cardKind: "note", title: "One more" })).toContain("canvas is too large");
+    expect(await refusal(b, "add_card", { cardKind: "checklist", title: "One more", rows })).toContain("canvas is too large");
   }, 60000);
 });

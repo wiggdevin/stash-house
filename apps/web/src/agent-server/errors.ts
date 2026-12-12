@@ -1,7 +1,7 @@
-import { StoreAccessError } from "@stash/data";
+import { isStoreAccessError, storeAccessMessage } from "@stash/data";
 /** A refusal with an HTTP status and (when it is a generation failure) a GenErrorCode. Messages are ours, safe to return. */
 import type { GenErrorCode } from "@stash/schema";
-import { RequestScopeError } from "@/lib/auth/errors";
+import { isRequestScopeError, requestScopeMessage } from "@/lib/auth/errors";
 
 export class AgentHttpError extends Error {
   constructor(
@@ -17,7 +17,8 @@ export class AgentHttpError extends Error {
 export function errorResponse(e: unknown): Response {
   if (e instanceof AgentHttpError) return Response.json({ error: e.message, code: e.code, ...e.extra }, { status: e.status });
   // A denied request scope keeps its own status (401 or 403) in every wrapper that ends here, as in guarded().
-  if (e instanceof RequestScopeError || e instanceof StoreAccessError) return Response.json({ error: e.message }, { status: e.status });
+  if (isRequestScopeError(e)) return Response.json({ error: requestScopeMessage(e.status) }, { status: e.status });
+  if (isStoreAccessError(e)) return Response.json({ error: storeAccessMessage(e.status) }, { status: e.status });
   console.error("[agent] internal error:", e instanceof Error ? e.name : typeof e);
   return Response.json({ error: "internal error", code: "internal" }, { status: 500 });
 }

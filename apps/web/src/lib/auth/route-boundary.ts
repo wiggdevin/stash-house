@@ -1,9 +1,9 @@
-import { StoreAccessError } from "@stash/data";
+import { isStoreAccessError, storeAccessMessage } from "@stash/data";
 import { readAuthConfig } from "./config";
 import { remoteWebProblem } from "./remote-open";
 import { operatorAllowed, requestContext } from "./context";
 import { runOnlyPath, runOperation } from "./run-context";
-import { RequestScopeError } from "./errors";
+import { isRequestScopeError, requestScopeMessage, RequestScopeError } from "./errors";
 import { policyForMethod, routePolicies, type RoutePolicy } from "./route-policy";
 
 export function enforcePolicy(req: Request, policy: RoutePolicy | undefined, path?:string, method?:string) {
@@ -25,8 +25,9 @@ export function enforcePolicy(req: Request, policy: RoutePolicy | undefined, pat
 }
 
 function responseForError(e: unknown): Response {
-  if (!(e instanceof RequestScopeError || e instanceof StoreAccessError)) throw e;
-  return Response.json({error: e.message}, {status: e.status});
+  if (isRequestScopeError(e)) return Response.json({error: requestScopeMessage(e.status)}, {status: e.status});
+  if (isStoreAccessError(e)) return Response.json({error: storeAccessMessage(e.status)}, {status: e.status});
+  throw e;
 }
 function finish(response: Response): Response {
   if (readAuthConfig().mode === "google") response.headers.set("cache-control", "private, no-store");

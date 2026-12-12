@@ -1,4 +1,4 @@
-import { getIdentityStore,getStore,requireCanvasPhase,StoreAccessError } from "@stash/data";
+import { getIdentityStore,getStore,isStoreAccessError,requireCanvasPhase } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
 import { pageStoreScope,pageAgentCapabilities } from "@/lib/auth/page-context";
 import { notFound } from "next/navigation";
@@ -13,7 +13,7 @@ export default async function CanvasPage({ params }: { params: Promise<{ canvasI
   const { canvasId } = await params;
   // The sync server refuses any other doc name; a bad id would otherwise sit on "connecting" forever.
   if (!CANVAS_ID_RE.test(canvasId)) notFound();
-  try {getStore(scope).assertCanvasReference(canvasId);} catch(e) {if(e instanceof StoreAccessError && e.status===404)notFound();throw e;}
+  try {getStore(scope).assertCanvasReference(canvasId);} catch(e) {if(isStoreAccessError(e) && e.status===404)notFound();throw e;}
   const host=<CanvasHost key={JSON.stringify([scope.workspaceId,scope.userId,canvasId])} canvasId={canvasId} authority={{...scope,mode}} />;
   const capabilities=await pageAgentCapabilities(scope);
   return <AgentCapabilityProvider capabilities={capabilities} key={capabilities.authorityKey}>{host}</AgentCapabilityProvider>;

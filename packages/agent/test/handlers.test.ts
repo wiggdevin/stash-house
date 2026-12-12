@@ -172,6 +172,20 @@ describe("canvas tools", () => {
     expect(listItemNodes(doc).find((x) => x.id === pinned)!.left).toBe(0);
   });
 
+  it("place_item lets in-app chat attach to a selected item card while outside agents stay restricted to editable sections (review 3)", async () => {
+    const doc = createCanvasDoc();
+    const cardId = ops.placeItem(doc, { itemId: "lib-1", itemKind: "image", x: 0, y: 0, width: 100, height: 100 }, "local-user");
+    const { ctx: chatCtx } = makeCtx({
+      canvas: doc,
+      settings: { STASH_AGENT_CONTEXT: JSON.stringify({ surface: "canvas", selectedNodeIds: [cardId], itemIds: [] }) },
+    });
+    const placed = (await H.place_item(chatCtx, { itemId: "lib-1", parentId: cardId, x: 20, y: 20 })) as { nodeId: string };
+    expect(listItemNodes(doc).find((n) => n.id === placed.nodeId)?.parentId).toBe(cardId);
+
+    const outsideCtx = { ...chatCtx, config: { ...chatCtx.config, maxCardCanvasBytes: 750_000 } };
+    await expect(H.place_item(outsideCtx, { itemId: "lib-1", parentId: cardId, x: 40, y: 40 })).rejects.toThrow(/section .* not found/);
+  });
+
   it("remove_nodes removes only its own nodes and enforces maxRemovals", async () => {
     const { ctx } = makeCtx({ settings: { STASH_AGENT_MAX_REMOVE: "1" } });
     const theirs = ops.placeItem(ctx.canvas!, { itemId: "x", itemKind: "image", x: 0, y: 0, width: 100, height: 100 }, "local-user");

@@ -113,19 +113,22 @@ describe("agent card tools", () => {
     await expect(H.add_card(selected, { cardKind: "note", parentId: theirs })).rejects.toThrow(/locked/);
   });
 
-  it("refuses card writes over maxCardCanvasBytes and has no cap without it", async () => {
+  it("refuses growing card writes over maxCardCanvasBytes, allows non-growing row ticks, and has no cap without it", async () => {
     const doc = createCanvasDoc();
     const free = makeCtx([], doc);
-    const { nodeId } = (await H.add_card(free, { cardKind: "checklist", rows: [{ text: "x".repeat(500) }] })) as { nodeId: string };
+    const { nodeId } = (await H.add_card(free, { cardKind: "checklist", rows: [{ text: "x".repeat(400) }] })) as { nodeId: string };
+    const rowId = cardRows(getCard(doc, nodeId)!)[0]!.id;
     const capped: ToolContext = { ...free, config: { ...free.config, maxCardCanvasBytes: 100 } };
     for (const run of [
       () => H.add_card(capped, { cardKind: "note" }),
       () => H.update_card(capped, { nodeId, title: "x" }),
       () => H.add_card_row(capped, { nodeId, text: "y" }),
-      () => H.set_card_row(capped, { nodeId, rowId: cardRows(getCard(doc, nodeId)!)[0]!.id, done: true }),
+      () => H.set_card_row(capped, { nodeId, rowId, text: "x".repeat(450) }),
     ])
       await expect(run()).rejects.toThrow(/canvas is too large for more cards from an outside agent/);
-    expect(rows(free, nodeId)).toEqual([["x".repeat(500), false]]);
+    // Ticking an existing row does not grow the canvas and stays allowed over the cap.
+    await H.set_card_row(capped, { nodeId, rowId, done: true });
+    expect(rows(free, nodeId)).toEqual([["x".repeat(400), true]]);
     await H.add_card_row(free, { nodeId, text: "y" });
     expect(rows(free, nodeId)).toHaveLength(2);
   });

@@ -1,5 +1,5 @@
 import { RequestScopeError } from "./errors";
-export { RequestScopeError } from "./errors";
+export { isRequestScopeError, requestScopeMessage, RequestScopeError } from "./errors";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { ensurePersonalOwner, getIdentityStore, listWorkspaceMemberships, isBoundOperator, PERSONAL_WORKSPACE_ID, readAuthSession, type AuthSession } from "@stash/data";
 import type { RequestContext, StoreScope, WorkspaceRole } from "@stash/schema";

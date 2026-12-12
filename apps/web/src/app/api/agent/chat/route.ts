@@ -1,11 +1,11 @@
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
-import { requestStoreScope, requestContext,operatorAllowed, RequestScopeError } from "@/lib/auth/context";
+import { requestStoreScope, requestContext,operatorAllowed, isRequestScopeError, requestScopeMessage, RequestScopeError } from "@/lib/auth/context";
 /**
  * POST /api/agent/chat: ChatRequest in, NDJSON stream of ChatEvent out (application/x-ndjson). Owner: Agent-A.
  * Refusals before the run starts (bad input 400, unknown conversation 404, busy scope 409) answer with that status and
  * one NDJSON error event. A client disconnect (request.signal) or a cancelled stream kills the run.
  */
-import {StoreAccessError} from "@stash/data";
+import { isStoreAccessError, storeAccessMessage } from "@stash/data";
 import {privateRequestOrigin,readAuthConfig} from "@/lib/auth/config";
 import { ChatRequestSchema, type ChatEvent } from "@stash/schema";
 import { ChatRefused, runChat } from "@/agent-server/runner";
@@ -53,7 +53,8 @@ async function POST(req: Request) {
     events = runChat(scope, parsed.data, { apiBase:privateRequestOrigin(req), signal: stop.signal,sessionId:actor?.sessionId });
   } catch (e) {
     req.signal.removeEventListener("abort", onAbort);
-    if (e instanceof RequestScopeError || e instanceof StoreAccessError) return Response.json({ error: e.message }, { status: e.status });
+    if (isRequestScopeError(e)) return Response.json({ error: requestScopeMessage(e.status) }, { status: e.status });
+    if (isStoreAccessError(e)) return Response.json({ error: storeAccessMessage(e.status) }, { status: e.status });
     if (e instanceof ChatRefused) return new Response(line(e.event), { status: e.status, headers: HEADERS });
     console.warn("[agent] chat failed", e instanceof Error ? e.name : "");
     return refused(500, "the agent could not start", "agent_error");

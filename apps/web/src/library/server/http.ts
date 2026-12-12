@@ -1,9 +1,9 @@
 import { openPlaceProblem } from "@stash/schema";
 export { isLoopbackHost } from "@stash/schema";
-import { StoreAccessError } from "@stash/data";
+import { isStoreAccessError, storeAccessMessage } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
 import { requestStoreScope } from "@/lib/auth/context";
-import { RequestScopeError } from "@/lib/auth/errors";
+import { isRequestScopeError, requestScopeMessage } from "@/lib/auth/errors";
 /** Small JSON response helpers for the route handlers (owner: A). Error bodies match ApiErrorSchema. */
 
 /** Largest JSON body a route reads (items with recipe steps are the biggest; media goes through /api/uploads). */
@@ -95,7 +95,8 @@ export function rejectForeignCaller(req: Request): Response | null {
   if (cfg.mode === "google") {
     try { requestStoreScope(req); return null; }
     catch (e) {
-      if (e instanceof RequestScopeError || e instanceof StoreAccessError) return Response.json({error:e.message},{status:e.status});
+      if (isRequestScopeError(e)) return Response.json({error:requestScopeMessage(e.status)},{status:e.status});
+      if (isStoreAccessError(e)) return Response.json({error:storeAccessMessage(e.status)},{status:e.status});
       throw e;
     }
   }
@@ -137,7 +138,8 @@ export function guarded<A extends unknown[]>(handler: (...args: A) => Promise<Re
     try {
       return await handler(...args);
     } catch (e) {
-      if (e instanceof RequestScopeError || e instanceof StoreAccessError) return Response.json({error:e.message},{status:e.status});
+      if (isRequestScopeError(e)) return Response.json({error:requestScopeMessage(e.status)},{status:e.status});
+      if (isStoreAccessError(e)) return Response.json({error:storeAccessMessage(e.status)},{status:e.status});
       console.error("route failed:", e instanceof Error ? e.message : e);
       return Response.json({ error: "internal error" }, { status: 500 });
     }
