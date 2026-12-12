@@ -1,5 +1,5 @@
 /** W3 cards slice 1: the agent's card tools against a real Y doc (no API calls, nothing spent). */
-import { addCard, createCanvasDoc, getCard, LOCAL, setLocked } from "@stash/doc";
+import { addCard, createCanvasDoc, createSection, getCard, LOCAL, setLocked } from "@stash/doc";
 import { cardRows } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { readConfig } from "../src/config";
@@ -99,6 +99,35 @@ describe("agent card tools", () => {
     expect(out.refused).toContain(theirs);
     const own = (await H.add_card(selected, { cardKind: "note", x: 900, y: 0 })) as { nodeId: string };
     expect(await H.remove_nodes(selected, { nodeIds: [own.nodeId] })).toMatchObject({ removed: [own.nodeId] });
+  });
+
+  it("add_card joins a section only when the agent may edit it: own or selected, never locked", async () => {
+    const doc = createCanvasDoc();
+    const theirs = createSection(doc, { left: 0, top: 0, name: "Theirs" }, LOCAL);
+    await expect(H.add_card(makeCtx([], doc), { cardKind: "note", parentId: theirs })).rejects.toThrow(/not made by this agent and is not selected/);
+    // The in-app chat keeps placing into the section the person selected.
+    const selected = makeCtx([theirs], doc);
+    const placed = (await H.add_card(selected, { cardKind: "note", parentId: theirs })) as { nodeId: string };
+    expect(getCard(doc, placed.nodeId)!.parentId).toBe(theirs);
+    setLocked(doc, [theirs], true, LOCAL);
+    await expect(H.add_card(selected, { cardKind: "note", parentId: theirs })).rejects.toThrow(/locked/);
+  });
+
+  it("refuses card writes over maxCardCanvasBytes and has no cap without it", async () => {
+    const doc = createCanvasDoc();
+    const free = makeCtx([], doc);
+    const { nodeId } = (await H.add_card(free, { cardKind: "checklist", rows: [{ text: "x".repeat(500) }] })) as { nodeId: string };
+    const capped: ToolContext = { ...free, config: { ...free.config, maxCardCanvasBytes: 100 } };
+    for (const run of [
+      () => H.add_card(capped, { cardKind: "note" }),
+      () => H.update_card(capped, { nodeId, title: "x" }),
+      () => H.add_card_row(capped, { nodeId, text: "y" }),
+      () => H.set_card_row(capped, { nodeId, rowId: cardRows(getCard(doc, nodeId)!)[0]!.id, done: true }),
+    ])
+      await expect(run()).rejects.toThrow(/canvas is too large for more cards from an outside agent/);
+    expect(rows(free, nodeId)).toEqual([["x".repeat(500), false]]);
+    await H.add_card_row(free, { nodeId, text: "y" });
+    expect(rows(free, nodeId)).toHaveLength(2);
   });
 
   it("refuses card tools outside a canvas and an unknown card", async () => {

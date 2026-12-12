@@ -29,6 +29,15 @@ import { cardRowMap, docInternals, findFreeCentre, nextOrderIndex, root, PLACEME
 
 const { tx, patch, get, put, values, touch } = docInternals;
 
+/** The browser's offline cache keeps a canvas state up to this many base64 characters (useCanvasDoc). */
+export const OFFLINE_CACHE_MAX_CHARS = 2_000_000;
+/**
+ * Outside agents (Connect pairings and companion jobs) write cards only while the encoded canvas is at most this many
+ * bytes: half of what the offline cache holds (base64 is 4 chars per 3 bytes). One card write adds at most about 200 KB,
+ * so the canvas stays well inside the cache however many pairings write to it.
+ */
+export const OUTSIDE_AGENT_CARD_CANVAS_MAX_BYTES = Math.floor((OFFLINE_CACHE_MAX_CHARS * 3) / 4 / 2);
+
 /** Default card sizes in world units. */
 export const CARD_SIZE: Record<CardKind, { width: number; height: number }> = {
   note: { width: 280, height: 200 },

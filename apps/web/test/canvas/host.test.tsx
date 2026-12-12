@@ -7,6 +7,7 @@ import { CanvasHost } from "@/canvas/CanvasHost";
 import { cullNodes, lodFor, tileSizeFor } from "@/canvas/cull";
 import { summaryFromItem } from "@/canvas/summary";
 import { fitInsets, fitViewport, screenToWorld, worldToScreen, zoomAt } from "@/canvas/viewport";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1000, height: 800 };
 
@@ -173,14 +174,14 @@ describe("CanvasHost", () => {
     setItemParts(doc, id, ["palette", "typefaces[0]"], LOCAL);
     renderHost(doc, { initialViewport: { x: 300, y: 400, zoom: 0.5 } });
     fireEvent.pointerDown(screen.getByTestId(`canvas-node-${id}`), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
-    fireEvent.click(screen.getByTestId("canvas-tool-explode"));
+    fireEvent.click(moreTool("canvas-tool-explode"));
     await waitFor(() => expect(ops.listItemNodes(doc)).toHaveLength(3));
     const palette = ops.listItemNodes(doc).find((n) => n.part === "palette")!;
     expect(palette.parentId).toBe(id);
     // Explode selects all parts; a plain click narrows the selection to one part on release.
     fireEvent.pointerDown(screen.getByTestId(`canvas-node-${palette.id}`), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
-    fireEvent.click(screen.getByTestId("canvas-tool-detach"));
+    fireEvent.click(moreTool("canvas-tool-detach"));
     await waitFor(() => expect(ops.listItemNodes(doc).find((n) => n.part === "palette")!.detachedFrom).toBe(id));
     // The detached copy has a new id (canvas audit B04 review) and is the selection.
     const after = ops.listItemNodes(doc).find((n) => n.part === "palette")!;
@@ -202,7 +203,7 @@ describe("CanvasHost", () => {
     const id = ops.placeItem(doc, { itemId: kit.id, itemKind: "design-kit", x: 0, y: 0, cache: { title: kit.title, width: 1600, height: 1200 } }, LOCAL);
     renderHost(doc);
     fireEvent.pointerDown(screen.getByTestId(`canvas-node-${id}`), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
-    fireEvent.click(screen.getByTestId("canvas-tool-explode"));
+    fireEvent.click(moreTool("canvas-tool-explode"));
     await waitFor(() => expect(ops.listItemNodes(doc).map((n) => n.part)).toEqual([null, ...kit.canvas.parts]));
   });
 
@@ -264,9 +265,10 @@ describe("tray drag and placement", () => {
     renderHost(undefined, { trayOpen: true });
     await screen.findByTestId("canvas-tray");
     const card = () => screen.getByTestId("inspo-direction").style.getPropertyValue("--dir-left");
-    await waitFor(() => expect(card()).toBe("376px"));
+    // Beside the left rail (64) and the open tray (360); closed, beside the rail alone (2026-12-11).
+    await waitFor(() => expect(card()).toBe("440px"));
     fireEvent.click(screen.getByTestId("canvas-tray-close"));
-    await waitFor(() => expect(card()).toBe("16px"));
+    await waitFor(() => expect(card()).toBe("80px"));
   });
 
   it("drags a tray tile with the pointer and drops it centred under the pointer", async () => {

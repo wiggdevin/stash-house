@@ -38,10 +38,12 @@ export function measure(host: HTMLElement): ChromeMeasure {
   const chat = doc.querySelector<HTMLElement>('[data-testid="agent-dock"]');
   if (chat && chat.style.visibility !== "hidden") {
     const r = chat.getBoundingClientRect();
-    // A full-screen chat (phones) or the floating dock laid over the canvas covers everything; only a side panel takes width.
-    if (r.width > 0 && r.left > h.left + 1) chatWidth = Math.max(0, Math.round(h.right - r.left));
+    // Only the pinned column takes width. The floating dock and the phone sheet lie over the canvas, wherever their
+    // box starts (review rail BLOCK 1: a floating dock inset past the rail read as a 1,376 px column).
+    if (chat.hasAttribute("data-pinned") && r.width > 0 && r.left > h.left + 1) chatWidth = Math.max(0, Math.round(h.right - r.left));
   }
-  const parts = [host.querySelector<HTMLElement>('[data-testid="canvas-toolbar"]'), ...host.querySelectorAll<HTMLElement>('[data-testid="prompt-bar"]'), ...dockParts(doc)];
+  // The canvas tools left the bottom band for the left rail (2026-12-11): only the chat box parts remain.
+  const parts = [...host.querySelectorAll<HTMLElement>('[data-testid="prompt-bar"]'), ...dockParts(doc)];
   let band: ChromeBand | null = null;
   for (const el of parts) {
     const r = el?.getBoundingClientRect();

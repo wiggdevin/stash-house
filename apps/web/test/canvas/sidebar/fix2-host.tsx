@@ -18,14 +18,29 @@ const real = HTMLElement.prototype.getBoundingClientRect;
 const rect = (left: number, top: number, right: number, bottom: number) =>
   ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
 
-/** Install the geometry: the host is the window; the dock is a column while pinned and shown, else measured as before. */
+/** The chat capsule's height on a phone (a multi-row draft grows it). */
+export const phone = { pillH: 52 };
+
+/**
+ * Install the geometry: the host and the agent layer are the window. The dock's anchor and the open dock get the box
+ * their inline style gives them (review 2026-12-11: a zero-size anchor fell back to the window and hid the unpin bug);
+ * a pinned dock is a column at the right edge while it shows; a phone capsule sits 16px above the bottom.
+ */
 export function installGeometry() {
-  // Reduced motion: the toolbar moves at once, so a settled read is its target, not a frame of its spring.
+  // Reduced motion: chrome moves at once, so a settled read is its target, not a frame of its spring.
   window.matchMedia = ((q: string) => ({ matches: q.includes("reduce"), media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
   HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-    if (this.dataset.testid === "canvas-host") return rect(0, 0, view.width, H);
-    if (this.dataset.testid === "agent-dock" && this.hasAttribute("data-pinned"))
+    const id = this.dataset.testid;
+    if (id === "canvas-host" || id === "agent-layer") return rect(0, 0, view.width, H);
+    // Any box inside the agent layer placed by an inline left (an anchor that starts right of the rail).
+    if (!id && this.parentElement?.dataset.testid === "agent-layer" && this.style.left) return rect(parseFloat(this.style.left), 0, view.width, H);
+    if (id === "agent-dock" && this.hasAttribute("data-pinned"))
       return this.style.visibility === "hidden" ? rect(0, 0, 0, 0) : rect(view.width - PIN, 0, view.width, H);
+    if (id === "agent-dock" && this.style.visibility !== "hidden") {
+      const left = parseFloat(this.style.left) || 0;
+      return rect(left, 0, left + (parseFloat(this.style.width) || view.width - left), H);
+    }
+    if (id === "agent-pill" && view.width < 640 && !this.closest("aside[data-pinned]")) return rect(8, H - 16 - phone.pillH, view.width - 8, H - 16);
     return real.call(this);
   };
 }
@@ -68,7 +83,6 @@ export async function settle() {
 
 export const dock = () => document.querySelector<HTMLElement>("aside[data-dock-view]")!;
 export const sidebar = () => screen.queryByTestId("canvas-sidebar");
-export const toolbar = () => screen.getByTestId("canvas-toolbar");
 
 export async function pinDock() {
   fireEvent.click(screen.getByTestId("agent-dock-toggle"));

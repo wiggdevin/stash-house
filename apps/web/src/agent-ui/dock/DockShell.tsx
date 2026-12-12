@@ -71,6 +71,9 @@ export interface DockShellProps {
   placeholder: string;
   /** The element the dock centres on (the canvas area). Without it, the viewport. */
   anchorRef?: RefObject<HTMLElement | null>;
+  /** Space a left rail takes inside the anchor: the floating (unpinned, wide) dock centres right of it. The phone
+   *  test and the pinned column still use the whole anchor, so a rail never makes a wide window read as a phone. */
+  insetLeft?: number;
   /** Capsule bottom offset at 1440 and at ≤640. */
   bottom: { wide: number; narrow: number };
   canPin?: boolean;
@@ -111,6 +114,9 @@ interface Box {
   width: number;
   height: number;
 }
+
+/** The widest floating part (the 520 composer) plus its margins: the rail inset never squeezes it below this. */
+const FLOAT_MIN = 536;
 
 /** The anchor's viewport box, kept live (resize of the anchor or the window). */
 function useAnchorBox(anchorRef?: RefObject<HTMLElement | null>): Box | null {
@@ -184,6 +190,7 @@ export function DockShell(props: DockShellProps) {
     countLabel,
     placeholder,
     anchorRef,
+    insetLeft = 0,
     bottom,
     canPin = false,
     hidden = false,
@@ -793,7 +800,11 @@ export function DockShell(props: DockShellProps) {
         >
           <motion.div
             data-testid="agent-dock-stack"
-            style={{ bottom: pinned ? 0 : sheet ? kb : (narrow ? bottom.narrow : bottom.wide) + kb, y: sheet ? drag.y : 0 }}
+            style={{
+              bottom: pinned ? 0 : sheet ? kb : (narrow ? bottom.narrow : bottom.wide) + kb,
+              left: pinned || narrow ? 0 : Math.max(0, Math.min(insetLeft, box.width - FLOAT_MIN)),
+              y: sheet ? drag.y : 0,
+            }}
             className={cn(
               "absolute inset-x-0 flex flex-col-reverse",
               pinned ? "top-0 gap-3 px-3 pb-3" : sheet ? "items-stretch" : "items-center gap-2",

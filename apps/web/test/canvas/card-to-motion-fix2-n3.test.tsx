@@ -12,6 +12,7 @@ import * as Y from "yjs";
 import { CanvasHost } from "@/canvas/CanvasHost";
 import { itemQueryKey } from "@/canvas/CanvasNode";
 import { cardToMotion } from "@/maker-canvas/card-to-motion";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1200, height: 800 };
 type Doc = ReturnType<typeof createCanvasDoc>;
@@ -77,7 +78,7 @@ function pick(testId: string, pointerId = 1) {
   fireEvent.pointerDown(screen.getByTestId(testId), { button: 0, clientX: 10, clientY: 10, pointerId });
   fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId });
 }
-const tool = () => screen.getByTestId("canvas-tool-motion") as HTMLButtonElement;
+const tool = () => moreTool("canvas-tool-motion") as HTMLButtonElement;
 const notice = () => screen.queryByTestId("canvas-error")?.textContent ?? "";
 const selected = (id: string) => screen.getByTestId(`canvas-node-${id}`).getAttribute("data-selected");
 

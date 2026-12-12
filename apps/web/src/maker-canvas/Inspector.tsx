@@ -53,6 +53,8 @@ export interface InspectorProps {
   selectedIds: string[];
   fonts: { choices: FontChoice[]; loading: boolean; error: string | null };
   narrow: boolean;
+  /** Phones: the Inspect chip's left edge, right of the canvas's left rail (review rail WARN 3). Default 12. */
+  phoneLeft?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Wide screens: where the host docks the inspector (it yields to the chat and the bottom chrome). Default: top-right, full height. */
@@ -94,12 +96,9 @@ export function Inspector(p: InspectorProps) {
           aria-expanded={false}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => p.onOpenChange(true)}
-          // Narrow: top left. Wide (yielded): top right, left of the pinned agent dock.
-          style={p.narrow ? undefined : { right: p.dock?.right ?? 12 }}
-          className={
-            "absolute top-3 z-30 flex h-9 items-center gap-1.5 rounded-full bg-gray-950 px-3 text-[13px] font-medium text-foreground shadow-xl max-sm:h-11 " +
-            (p.narrow ? "left-3" : "")
-          }
+          // Narrow: top left, right of the rail. Wide (yielded): top right, left of the pinned agent dock.
+          style={p.narrow ? { left: p.phoneLeft ?? 12 } : { right: p.dock?.right ?? 12 }}
+          className="absolute top-3 z-30 flex h-9 items-center gap-1.5 rounded-full bg-gray-950 px-3 text-[13px] font-medium text-foreground shadow-xl max-sm:h-11"
         >
           <SlidersHorizontal className="size-4" aria-hidden />
           Inspect

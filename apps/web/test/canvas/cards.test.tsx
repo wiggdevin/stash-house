@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1440, height: 900 };
 const view = (doc: Y.Doc, id: string) => cardView(getCard(doc, id)!);
@@ -143,7 +144,7 @@ describe("note and checklist cards on the canvas", () => {
     // Lock from the toolbar: a drag and Delete do nothing.
     fireEvent.pointerDown(node(), { button: 0, clientX: 760, clientY: 430, pointerId: 3 });
     fireEvent.pointerUp(host, { clientX: 760, clientY: 430, pointerId: 3 });
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    fireEvent.click(moreTool("canvas-tool-lock"));
     expect(getCard(doc, id)!.locked).toBe(true);
     const at = { left: getCard(doc, id)!.left, top: getCard(doc, id)!.top };
     fireEvent.pointerDown(node(), { button: 0, clientX: 760, clientY: 430, pointerId: 4 });

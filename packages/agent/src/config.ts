@@ -30,6 +30,11 @@ export interface AgentMcpConfig {
    * send time from its read of the canvas (STASH_AGENT_FRAME_GRANTS). Missing or empty: none. Never in Google mode.
    */
   grantFrameIds?: readonly string[];
+  /**
+   * Outside agents only (the Connect route sets it): card writes are refused while the encoded canvas is over this many
+   * bytes, so the browser's offline cache can still save it. Missing: no cap (the in-app chat).
+   */
+  maxCardCanvasBytes?: number;
 }
 
 export const MCP_SETTING_KEYS = [

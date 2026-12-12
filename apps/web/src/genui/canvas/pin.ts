@@ -27,9 +27,14 @@ export interface PinHost {
   nodeEl(id: string): HTMLElement | null;
   /** Pan the view, if needed, so this world rect is on screen (a panel pinned off screen would be culled, unseen). */
   reveal(r: { left: number; top: number; right: number; bottom: number }): void;
-  /** A phone viewport (<640px): pins are 360 wide and reveal at 100% zoom. */
+  /** A phone viewport (<640px): pins are at most 360 wide and reveal at 100% zoom. */
   narrow?(): boolean;
+  /** Phones: the widest pin whose box and resize handles fit right of the canvas's left rail. */
+  phoneWidth?(): number;
 }
+
+/** A new pin's width on a phone: 360, or narrower so it fits beside the rail at 100% (review rail WARN 5). */
+const phoneWidth = (h: PinHost): number => Math.min(LIVE_PANEL_SIZE.width, h.phoneWidth?.() ?? LIVE_PANEL_SIZE.width);
 
 export interface PinPanelInput {
   libraryId: string;
@@ -163,7 +168,7 @@ export function pinGeneratedPanel(panel: PinPanelInput, fromEl?: Element | null)
   if (panel.libraryId === campaignLibraryId || panel.libraryId === storyboardLibraryId) {
     // A campaign brief binds the ad frames it names (not the selection) and sits beside them (slice 2C); a storyboard
     // panel binds the shots it names and sits under them, a beat sheet at the view centre (S1).
-    const width = h.narrow?.() ? { width: LIVE_PANEL_SIZE.width } : {};
+    const width = h.narrow?.() ? { width: phoneWidth(h) } : {};
     const r = panel.libraryId === campaignLibraryId ? pinCampaignBrief(h.doc, panel.source, width) : pinStoryboardPanel(h.doc, panel.source, { near: h.viewCentre(), ...width });
     if (!r.ok) return { ok: false, reason: "failed", message: r.message };
     h.select([r.id]);
@@ -175,7 +180,7 @@ export function pinGeneratedPanel(panel: PinPanelInput, fromEl?: Element | null)
   const named = namedFramePin(h.doc, panel);
   if (named && "error" in named) return { ok: false, reason: "failed", message: named.error };
   const frameId = named ? named.targetIds[0]! : h.frameId();
-  const size = pinnedSize(panel.source);
+  const size = h.narrow?.() ? { ...pinnedSize(panel.source), width: phoneWidth(h) } : pinnedSize(panel.source);
   const at = pinSpot(h.doc, frameId, h.viewCentre(), size);
   const title = named?.name ?? livePanelTitle(panel);
   let id: string;

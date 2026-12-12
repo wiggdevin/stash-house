@@ -1,6 +1,7 @@
 import { scopedRoute, scopedSyncRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { remoteMcp } from "@stash/agent/remote";
 import { beginMcp, CONNECT_TOOLS } from "@/agent-server/connect/broker";
+import { OUTSIDE_AGENT_CARD_CANVAS_MAX_BYTES } from "@stash/doc";
 import { connectGuard,connectError } from "@/agent-server/connect/http";
 import { readJson } from "@/library/server/http";
 export const dynamic="force-dynamic";
@@ -18,7 +19,7 @@ async function POST(req:Request) {
       const name="byoa."+connection.id;
       return await remoteMcp(req,body,{
         api:`http://127.0.0.1:${port(process.env.STASH_WEB_PORT,5340)}/api`,sync:`ws://127.0.0.1:${port(process.env.STASH_SYNC_PORT,5341)}`,
-        scope:connection.scope,agentName:name,runId:name,allowGeneration:false,maxGenerations:0,maxRemovals:0,
+        scope:connection.scope,agentName:name,runId:name,allowGeneration:false,maxGenerations:0,maxRemovals:0,maxCardCanvasBytes:OUTSIDE_AGENT_CARD_CANVAS_MAX_BYTES,
         context:{surface:connection.scope.type==="canvas"?"canvas":"library",selectedNodeIds:[],itemIds:[]},
         tools:new Set(CONNECT_TOOLS),maxCalls:1,
       },connection.budget);

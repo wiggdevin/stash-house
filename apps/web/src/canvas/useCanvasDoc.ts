@@ -13,7 +13,7 @@
  * shared offline cache. A fresh replica drops the undo history that could re-create a refused change.
  */
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { canvasDocName, createCanvasDoc, listItemNodes, UPDATE_REFUSED_REASON } from "@stash/doc";
+import { canvasDocName, createCanvasDoc, listItemNodes, OFFLINE_CACHE_MAX_CHARS, UPDATE_REFUSED_REASON } from "@stash/doc";
 import type { CanvasItemNode } from "@stash/schema";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
@@ -54,7 +54,7 @@ export function syncUrl(legacyOverride?: string): string | null {
 
 const OFFLINE_KEY = (canvasId: string) => `stash:canvas-state:${canvasId}`;
 /** Bigger states are not cached (localStorage holds about 5 MB per origin). */
-const OFFLINE_MAX_CHARS = 2_000_000;
+const OFFLINE_MAX_CHARS = OFFLINE_CACHE_MAX_CHARS;
 export const OFFLINE_ORIGIN = "offline-cache";
 
 function toBase64(bytes: Uint8Array): string {

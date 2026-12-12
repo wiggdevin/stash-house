@@ -197,6 +197,16 @@ describe("Make from this: the toolbar menu", () => {
     expect(screen.getAllByRole("menuitem").map((b) => b.dataset.testid)).toEqual(["recipe-remix", "recipe-reference"]);
     expect(screen.getByTestId("recipe-none").textContent).toBe("No recipe: not a generated image");
   });
+  it("a window resize closes the open menu, focus back on the tool (review rail WARN 7)", async () => {
+    server({ [RESULT]: itemWith(record()) });
+    renderMenu();
+    const tool = screen.getByTestId("canvas-tool-recipe");
+    fireEvent.click(tool);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("recipe-rerun")));
+    act(() => void window.dispatchEvent(new Event("resize")));
+    expect(screen.queryByTestId("recipe-menu")).toBeNull();
+    expect(document.activeElement).toBe(tool);
+  });
   it("a generated picture offers all four, keyboard reachable, labelled", async () => {
     server({ [RESULT]: itemWith(record()) });
     renderMenu();

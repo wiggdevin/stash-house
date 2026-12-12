@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { CanvasHost } from "@/canvas/CanvasHost";
 import { motionPresetFor } from "@/maker-canvas/card-to-motion";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1200, height: 800 };
 type Doc = ReturnType<typeof createCanvasDoc>;
@@ -60,7 +61,7 @@ function pick(testId: string, pointerId = 1, shiftKey = false) {
   fireEvent.pointerDown(screen.getByTestId(testId), { button: 0, clientX: 10, clientY: 10, pointerId, shiftKey });
   fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId });
 }
-const tool = () => screen.getByTestId("canvas-tool-motion") as HTMLButtonElement;
+const tool = () => moreTool("canvas-tool-motion") as HTMLButtonElement;
 const key = (host: HTMLElement, k: string, extra: Partial<KeyboardEventInit> = {}) => {
   host.focus();
   fireEvent.keyDown(host, { key: k, ...extra });
@@ -122,17 +123,22 @@ describe("Make motion: when it is offered (N3)", () => {
     expect(listFrames(doc).map((x) => x.id)).toEqual([f]);
   });
 
-  it("on a narrow screen is hidden while blocked and shown when offered", () => {
+  // Round 2 (2026-12-11): the tool moved from the rail into More, which has room, so a phone no longer hides it: it
+  // shows off with its reason while blocked, as on a wide screen, and is never on the rail.
+  it("on a narrow screen sits in More: off with its reason while blocked, on when offered", () => {
     const doc = createCanvasDoc();
     const a = card(doc, WIDE, 0);
     const pal = ops.placeItem(doc, { itemId: "fx-palette", itemKind: "palette", x: 0, y: 900, cache: { title: "Palette" } }, LOCAL);
     renderHost(doc, { width: 500, height: 800 });
 
     expect(screen.queryByTestId("canvas-tool-motion")).toBeNull();
+    expect(tool().disabled).toBe(true);
+    expect(tool().closest("[role=menu]")).toBeTruthy();
     pick(`canvas-node-${a}`);
     expect(tool().disabled).toBe(false);
     pick(`canvas-node-${pal}`);
-    expect(screen.queryByTestId("canvas-tool-motion")).toBeNull();
+    expect(tool().disabled).toBe(true);
+    expect(tool().getAttribute("aria-label")).toMatch(/^Make motion \(.+\)$/);
   });
 
   it("picks the motion preset nearest the ratio", () => {

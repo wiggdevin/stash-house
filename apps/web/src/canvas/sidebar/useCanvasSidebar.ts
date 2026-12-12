@@ -12,8 +12,11 @@ const SIDEBAR = '[data-testid="canvas-sidebar"]';
 /** A modal or popover boundary; the shortcut works inside one only when it is the dock or the sidebar (fix 2, R3). */
 const MODAL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
 const OWN = `[data-testid="agent-dock"], ${SIDEBAR}`;
-/** Presses here never count as outside: the sidebar, its toggle and the toolbar's library tool (they toggle it). */
-const INSIDE = `${SIDEBAR}, [data-testid="canvas-sidebar-toggle"], [data-testid="canvas-tool-tray"]`;
+/**
+ * Presses here never count as outside: the sidebar and the left rail (its toggle, switches and tools sit beside it),
+ * and the rail's More menu, whose rows are rail tools (round 2).
+ */
+const INSIDE = `${SIDEBAR}, [data-testid="canvas-rail"], [data-testid="canvas-sidebar-toggle"], [data-testid="canvas-tool-tray"], [data-testid="canvas-more-menu"]`;
 
 export interface CanvasSidebar {
   open: boolean;
@@ -100,7 +103,8 @@ export function useCanvasSidebar({ initialAssets, narrow }: { initialAssets: boo
   const open = s.open;
   const tab = s.tab;
   const toggle = useCallback(() => (open ? hide() : show()), [open, hide, show]);
-  const library = useCallback(() => (open && tab === "assets" ? hide() : show("assets")), [open, tab, hide, show]);
+  // A rail tool: pressing it again keeps focus on it.
+  const library = useCallback(() => (open && tab === "assets" ? hide(false) : show("assets")), [open, tab, hide, show]);
   const setTab = useCallback((t: SidebarTab) => change((p) => (p.tab === t ? p : { ...p, tab: t })), [change]);
   const setPinned = useCallback((pinned: boolean) => change((p) => (p.pinned === pinned ? p : { ...p, pinned })), [change]);
 

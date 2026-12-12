@@ -10,6 +10,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import { CanvasHost } from "@/canvas/CanvasHost";
 import { itemQueryKey } from "@/canvas/CanvasNode";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1000, height: 800 };
 const kit = FIXTURES["design-kit"];
@@ -47,7 +48,7 @@ it("a detached palette keeps its swatches when the source item changes", async (
   const { doc, client, part, setItem } = setup();
   await waitFor(() => expect(screen.getByTestId(`canvas-node-${part}`).textContent).toContain("#0A1224"));
   fireEvent.keyDown(screen.getByTestId(`canvas-node-${part}`), { key: "Enter" });
-  fireEvent.click(screen.getByTestId("canvas-tool-detach"));
+  fireEvent.click(moreTool("canvas-tool-detach"));
   await waitFor(() => expect(detached(doc)).toBeTruthy());
   const copy = detached(doc)!;
   expect(copy.embedded).toEqual({ palette: [{ name: "Ink", hex: "#0A1224", role: "text", usage: null }] });
@@ -71,7 +72,7 @@ it("Detach of a part whose item is gone writes nothing and says so", async () =>
   await waitFor(() => expect(screen.getByTestId(`canvas-node-${part}`).textContent).toContain("#0A1224"));
   setItem(null);
   fireEvent.keyDown(screen.getByTestId(`canvas-node-${part}`), { key: "Enter" });
-  fireEvent.click(screen.getByTestId("canvas-tool-detach"));
+  fireEvent.click(moreTool("canvas-tool-detach"));
   await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toMatch(/Detach: .*no longer in the library/));
   expect(detached(doc)).toBeUndefined();
 });

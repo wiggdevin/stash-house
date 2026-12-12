@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { moreTool } from "../more-tool";
 
 const store = vi.hoisted(() => ({
   openThread: vi.fn(async () => "opened" as const),
@@ -51,7 +52,6 @@ function renderHost(doc = createCanvasDoc(), extra: Partial<Parameters<typeof Ca
   return { ...utils, doc };
 }
 
-const toolbarLeft = () => parseFloat(screen.getByTestId("canvas-toolbar").style.left);
 
 beforeEach(() => {
   localStorage.clear();
@@ -131,13 +131,13 @@ describe("canvas sidebar (W2-4a)", () => {
 
   it("the toolbar's library tool opens Assets: the tray body, whose tile drag places an item", async () => {
     const { doc } = renderHost();
-    const tool = screen.getByTestId("canvas-tool-tray");
-    expect(tool.getAttribute("aria-pressed")).toBe("false");
+    const tool = moreTool("canvas-tool-tray");
+    expect(tool.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(tool);
     const bar = await screen.findByTestId("canvas-sidebar");
     expect(bar.dataset.tab).toBe("assets");
     expect(within(bar).getByTestId("canvas-tray")).toBeTruthy();
-    expect(screen.getByTestId("canvas-tool-tray").getAttribute("aria-pressed")).toBe("true");
+    expect(moreTool("canvas-tool-tray").getAttribute("aria-checked")).toBe("true");
     const tile = await screen.findByTestId(`canvas-tray-item-${image.id}`);
     fireEvent.pointerDown(tile, { button: 0, clientX: 60, clientY: 60, pointerId: 7, pointerType: "mouse" });
     fireEvent.pointerMove(window, { clientX: 800, clientY: 500, pointerId: 7 });
@@ -146,22 +146,21 @@ describe("canvas sidebar (W2-4a)", () => {
     await waitFor(() => expect(ops.listItemNodes(doc).map((n) => n.itemId)).toEqual([image.id]));
     // From another tab the tool switches to Assets; on Assets it hides the sidebar.
     fireEvent.click(screen.getByTestId("canvas-sidebar-tab-layers"));
-    fireEvent.click(screen.getByTestId("canvas-tool-tray"));
+    fireEvent.click(moreTool("canvas-tool-tray"));
     expect(screen.getByTestId("canvas-sidebar").dataset.tab).toBe("assets");
-    fireEvent.click(screen.getByTestId("canvas-tool-tray"));
+    fireEvent.click(moreTool("canvas-tool-tray"));
     expect(screen.queryByTestId("canvas-sidebar")).toBeNull();
   });
 
-  it("Cmd/Ctrl+\\ toggles it, but not while typing; the toolbar centres in the free area", async () => {
+  it("Cmd/Ctrl+\\ toggles it, but not while typing; the panel opens right of the left rail", async () => {
     renderHost();
     const mac = /Mac/.test(navigator.platform);
     const combo = mac ? { metaKey: true } : { ctrlKey: true };
-    expect(toolbarLeft()).toBe(600);
+    // The tools moved from a bottom capsule to the left rail (2026-12-11): the panel now starts right of the rail.
+    expect(screen.getByTestId("canvas-rail").contains(screen.getByTestId("canvas-toolbar"))).toBe(true);
     fireEvent.keyDown(window, { key: "\\", code: "Backslash", ...combo });
-    expect(await screen.findByTestId("canvas-sidebar")).toBeTruthy();
-    // Default width 360: the toolbar centres in 360..1200 and scrolls inside it rather than slide under the sidebar.
-    await waitFor(() => expect(toolbarLeft()).toBe(780));
-    expect(screen.getByTestId("canvas-toolbar").style.maxWidth).toBe("808px");
+    const opened = await screen.findByTestId("canvas-sidebar");
+    expect(opened.style.left).toBe("64px");
     const search = document.createElement("input");
     document.body.appendChild(search);
     fireEvent.keyDown(search, { key: "\\", code: "Backslash", ...combo });
@@ -169,7 +168,7 @@ describe("canvas sidebar (W2-4a)", () => {
     search.remove();
     fireEvent.keyDown(window, { key: "\\", code: "Backslash", ...combo });
     expect(screen.queryByTestId("canvas-sidebar")).toBeNull();
-    await waitFor(() => expect(toolbarLeft()).toBe(600));
+    expect(screen.getByTestId("canvas-sidebar-toggle").getAttribute("aria-expanded")).toBe("false");
     // Opened from nowhere (focus on the page), Escape closes it and focus lands on the toggle chip, not the page.
     (document.activeElement as HTMLElement | null)?.blur();
     fireEvent.keyDown(window, { key: "\\", code: "Backslash", ...combo });
@@ -213,7 +212,8 @@ describe("canvas sidebar (W2-4a)", () => {
     const bar = await screen.findByTestId("canvas-sidebar");
     expect(bar.className).toContain("!w-full");
     expect(screen.queryByTestId("canvas-sidebar-pin")).toBeNull();
-    expect(toolbarLeft()).toBe(195);
+    // The sheet covers the screen, rail included: it has no left offset.
+    expect(bar.style.left).toBe("");
     // As the inspector's sheet: the host marks a sheet open, which hides the agent layer (the dock follows it).
     expect(screen.getByTestId("canvas-host").hasAttribute("data-sheet-open")).toBe(true);
     // The sheet covers the canvas: a layer pick closes it so the picked node shows.

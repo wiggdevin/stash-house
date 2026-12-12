@@ -11,6 +11,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1000, height: 800 };
 const kit = FIXTURES["design-kit"];
@@ -40,7 +41,7 @@ it("Undo of a detach whose copy a peer's concurrent detach replaced is refused, 
   const host = screen.getByTestId("canvas-host");
   await waitFor(() => expect(screen.getByTestId(`canvas-node-${part}`).textContent).toContain("#0A1224"));
   fireEvent.keyDown(screen.getByTestId(`canvas-node-${part}`), { key: "Enter" });
-  fireEvent.click(screen.getByTestId("canvas-tool-detach"));
+  fireEvent.click(moreTool("canvas-tool-detach"));
   await waitFor(() => expect(partsOf(doc, parent!)).toHaveLength(0));
   ops.detach(peer, part!, LOCAL, { palette: [{ name: "Peer", hex: "#222222", role: null, usage: null }] });
   pull(doc, peer);

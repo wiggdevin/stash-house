@@ -168,16 +168,24 @@ describe("frames on the canvas", () => {
     expect(screen.getByTestId("maker-inspector-title").textContent).toBe("Block");
   });
 
-  it("opens the New frame menu above the measured bottom chrome, else 80px up (3x seam: no row under the agent pill)", () => {
-    const { unmount } = render(<NewFrameMenu onCreate={() => {}} bottom={148} />);
-    fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
+  it("opens the New frame menu right of the left rail, from its button down, inside the screen (2026-12-11)", () => {
+    const { unmount } = render(<NewFrameMenu onCreate={() => {}} side={64} />);
+    const tool = screen.getByTestId("canvas-tool-new-frame");
+    tool.getBoundingClientRect = () => ({ top: 100, bottom: 136, left: 14, right: 50, width: 36, height: 36, x: 14, y: 100, toJSON() {} }) as DOMRect;
+    fireEvent.click(tool);
     const menu = screen.getByTestId("maker-new-frame-menu");
-    expect(menu.style.bottom).toBe("148px");
-    expect(menu.style.maxHeight).toContain("100dvh - 204px");
+    expect(menu.style.left).toBe("72px");
+    expect(menu.style.top).toBe("100px");
+    expect(menu.style.bottom).toBe("auto");
+    expect(menu.style.maxHeight).toBe("min(70dvh, 100dvh - 112px, 560px)");
+    // Its place belongs to the window it opened in: a resize closes it, focus back on the tool (review rail WARN 7).
+    act(() => void window.dispatchEvent(new Event("resize")));
+    expect(screen.queryByTestId("maker-new-frame-menu")).toBeNull();
+    expect(document.activeElement).toBe(tool);
     unmount();
     render(<NewFrameMenu onCreate={() => {}} />);
     fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
-    expect(screen.getByTestId("maker-new-frame-menu").style.bottom).toBe("");
+    expect(screen.getByTestId("maker-new-frame-menu").style.left).toBe("");
   });
 
   it("creates a phone frame from the New frame menu, then adds text and edits it in place", () => {

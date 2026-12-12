@@ -8,15 +8,17 @@ import { FRAME_PRESETS, MAKE_TYPES, type MakeType } from "@stash/schema";
 import { Frame } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { railMenuPlace } from "@/canvas/layout";
 import { bottomFadeMask, useMoreBelow } from "@/canvas/useEdgeFade";
 import { MAKE_LABEL } from "./insert";
 
 /**
- * `bottom`: viewport px from the bottom edge to just above the bottom chrome (toolbar, agent pill, dock parts), measured
- * by the canvas host; the menu opens above it so no row sits under the pill (3x seam). Without it, 80px.
+ * `side`: the canvas rail's right edge (viewport px); the menu opens right of the rail, level with the tool and kept on
+ * screen. Without it, centred 80px above the bottom.
  */
-export function NewFrameMenu({ onCreate, bottom }: { onCreate: (makeType: MakeType, presetId: string) => void; bottom?: number }) {
+export function NewFrameMenu({ onCreate, side }: { onCreate: (makeType: MakeType, presetId: string) => void; side?: number }) {
   const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const menuId = useId();
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -27,8 +29,17 @@ export function NewFrameMenu({ onCreate, bottom }: { onCreate: (makeType: MakeTy
     const close = (e: PointerEvent) => {
       if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
     };
+    // Its place was measured beside the tool at open: a resize closes it, focus back on the tool (review rail WARN 7).
+    const resize = () => {
+      if (menu.current?.contains(document.activeElement)) btn.current?.focus();
+      setOpen(false);
+    };
     window.addEventListener("pointerdown", close, true);
-    return () => window.removeEventListener("pointerdown", close, true);
+    window.addEventListener("resize", resize);
+    return () => {
+      window.removeEventListener("pointerdown", close, true);
+      window.removeEventListener("resize", resize);
+    };
   }, [open]);
   const items = () => [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
   return (
@@ -42,7 +53,10 @@ export function NewFrameMenu({ onCreate, bottom }: { onCreate: (makeType: MakeTy
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          if (side !== undefined) setPlace(railMenuPlace(btn.current?.getBoundingClientRect(), side, window.innerHeight, Math.min(560, window.innerHeight * 0.7)));
+          setOpen((o) => !o);
+        }}
         className="grid size-11 place-items-center rounded-full text-foreground hover:bg-gray-800 aria-expanded:bg-gray-800 sm:size-9"
       >
         <Frame className="size-4" aria-hidden />
@@ -71,10 +85,15 @@ export function NewFrameMenu({ onCreate, bottom }: { onCreate: (makeType: MakeTy
                   list[(i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]?.focus();
                 }
               }}
-              // Clear of the status pill at the top (56px) when it opens above the measured chrome.
-              // A bottom fade while more make types sit below the scroll edge (3z WARN 11).
+              // Beside the rail tool, never past the bottom edge. A bottom fade while more make types sit below the
+              // scroll edge (3z WARN 11).
               data-more={fade.more || undefined}
-              style={{ ...(bottom === undefined ? {} : { bottom, maxHeight: `min(70dvh, 560px, calc(100dvh - ${bottom + 56}px))` }), ...bottomFadeMask(fade.more) }}
+              style={{
+                ...(side !== undefined && place
+                  ? { left: place.left, top: place.top, bottom: "auto", translate: "none", width: `min(300px, calc(100vw - ${place.left + 12}px))`, maxHeight: `min(70dvh, 560px, calc(100dvh - ${place.top + 12}px))` }
+                  : {}),
+                ...bottomFadeMask(fade.more),
+              }}
               className="fixed bottom-20 left-1/2 z-50 max-h-[min(70dvh,560px)] w-[min(300px,calc(100vw-32px))] -translate-x-1/2 overflow-y-auto rounded-2xl bg-gray-950 p-1.5 shadow-2xl motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]"
             >
               {MAKE_TYPES.map((t) => (

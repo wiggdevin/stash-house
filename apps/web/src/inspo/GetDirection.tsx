@@ -52,7 +52,17 @@ export function cardMotion(reduced: boolean) {
   };
 }
 
-export function GetDirection({ itemIds, leftInset = 0 }: { itemIds: readonly string[]; /** Open tray width (px): the card sits 16px right of it on wide screens. */ leftInset?: number }) {
+export function GetDirection({
+  itemIds,
+  leftInset = 0,
+  phoneLeft = 8,
+}: {
+  itemIds: readonly string[];
+  /** Open tray width (px): the card sits 16px right of it on wide screens. */
+  leftInset?: number;
+  /** Phones: the card's left edge (px), right of the canvas's left rail; it still ends 8px from the right. */
+  phoneLeft?: number;
+}) {
   const capabilities=useAgentCapabilities();
   const reduced = useReducedMotion() ?? false;
   const [open, setOpen] = useState<DirectionAnswer | null>(null);
@@ -87,8 +97,8 @@ export function GetDirection({ itemIds, leftInset = 0 }: { itemIds: readonly str
       data-hotkey-boundary=""
       onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
-      style={{ "--dir-left": `${leftInset + 16}px` } as CSSProperties}
-      className="pointer-events-none fixed top-[72px] left-(--dir-left) z-40 flex w-[380px] flex-col items-start gap-2 max-sm:inset-x-2 max-sm:top-16 max-sm:w-auto"
+      style={{ "--dir-left": `${leftInset + 16}px`, "--dir-phone-left": `${phoneLeft}px` } as CSSProperties}
+      className="pointer-events-none fixed top-[72px] left-(--dir-left) z-40 flex w-[380px] flex-col items-start gap-2 max-sm:right-2 max-sm:left-(--dir-phone-left) max-sm:top-16 max-sm:w-auto"
     >
       {!open && fits ? (
         <button type="button" data-testid="inspo-get-direction" className={`${chip} ${material}`} disabled={busy} onClick={() => void get()}>

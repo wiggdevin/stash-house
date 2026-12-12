@@ -93,6 +93,17 @@ it("denies a cancelled approved job and expires a connection",async()=>{
  vi.spyOn(Date,"now").mockReturnValue(Date.now()+25*3600_000);
  try{expect((await worker(req({action:"poll"},auth(c.token)))).status).toBe(401);}finally{vi.restoreAllMocks();}
 });
+it("counts card tool calls against the 120 call budget",async()=>{
+ const cookie=session();const c=await creation(cookie,"mcp",{type:"canvas",canvasId:"main"});
+ const card=(name:string)=>mcp(req({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:{}}},auth(c.token)));
+ const names=["add_card","update_card","add_card_row","set_card_row"];
+ for(let i=0;i<120;i++)expect((await card(names[i%4]!)).status).toBe(200);
+ expect((await card("add_card")).status).toBe(429);
+ expect(remote).toHaveBeenCalledTimes(120);
+ const cfg=remote.mock.calls[0] as unknown as [unknown,unknown,{tools:Set<string>;maxRemovals:number;maxGenerations:number;allowGeneration:boolean}];
+ for(const n of names)expect(cfg[2].tools.has(n)).toBe(true);
+ expect(cfg[2]).toMatchObject({allowGeneration:false,maxGenerations:0,maxRemovals:0});
+});
 it("blocks foreign requests and enforces the per-browser connection cap",async()=>{
  const cookie=session();
  expect((await POST(req({action:"create",name:"New",kind:"mcp",scope:{type:"library"}},{cookie,origin:"https://example.com"}))).status).toBe(403);

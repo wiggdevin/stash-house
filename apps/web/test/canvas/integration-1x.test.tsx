@@ -40,7 +40,8 @@ function dockRoot(opts: { pinned?: boolean; hidden?: boolean; panel?: boolean } 
   const aside = document.createElement("aside");
   if (opts.pinned) aside.dataset.pinned = "true";
   if (opts.hidden) aside.style.visibility = "hidden";
-  aside.getBoundingClientRect = opts.pinned ? rect(1040, 0, 400, 900) : rect(0, 0, 1440, 900);
+  // The floating dock may start right of the 64 px left rail (review rail BLOCK 1): it still takes no chat width.
+  aside.getBoundingClientRect = opts.pinned ? rect(1040, 0, 400, 900) : rect(64, 0, 1376, 900);
   if (opts.pinned || opts.panel) aside.dataset.testid = "agent-dock";
   const pill = document.createElement("div");
   pill.dataset.testid = "agent-pill";
@@ -91,11 +92,12 @@ describe("fix 1: the bottom chrome band counts the portalled dock", () => {
 
   it("counts a pinned dock as chat width, not band, and a hidden dock (phone sheet open) as nothing", () => {
     const h = host();
+    // The canvas tools left the bottom band for the left rail (2026-12-11): a canvas-toolbar is no longer band.
     dockRoot({ pinned: true });
-    expect(measure(h)).toEqual({ chatWidth: 400, chrome: { left: 520, right: 920, top: 828 } });
+    expect(measure(h)).toEqual({ chatWidth: 400, chrome: null });
     for (const r of document.querySelectorAll("[data-agent-dock-root]")) r.remove();
     dockRoot({ hidden: true, panel: true });
-    expect(measure(h)).toEqual({ chatWidth: 0, chrome: { left: 520, right: 920, top: 828 } });
+    expect(measure(h)).toEqual({ chatWidth: 0, chrome: null });
     h.remove();
   });
 });

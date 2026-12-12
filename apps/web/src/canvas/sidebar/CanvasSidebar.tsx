@@ -7,7 +7,7 @@
  * count a press here as outside.
  */
 import type { CanvasCardNode, CanvasItemNode, ItemSummary } from "@stash/schema";
-import { PanelLeft, Pin, PinOff, X } from "lucide-react";
+import { Pin, PinOff, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
 import { useFocusTrap } from "@/library/focus-trap";
@@ -86,6 +86,8 @@ export interface CanvasSidebarProps {
   narrow: boolean;
   /** How it fits beside the right column (B2): the width it shows at; `overlay` floats over the canvas even pinned. */
   fit: SidebarFit;
+  /** Its left edge: the rail's width beside the rail, 0 as a sheet. */
+  left?: number;
   canvasId: string;
   doc: Y.Doc | null;
   maker: MakerNodes;
@@ -105,7 +107,7 @@ export interface CanvasSidebarProps {
   onSeen: (items: ItemSummary[]) => void;
 }
 
-export function CanvasSidebar({ model, narrow, fit, canvasId, doc, maker, items, canvasCards, selected, onPick, edit = null, onOpenDock, onAdd, onDragStart, onSeen }: CanvasSidebarProps) {
+export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, maker, items, canvasCards, selected, onPick, edit = null, onOpenDock, onAdd, onDragStart, onSeen }: CanvasSidebarProps) {
   const onLayers = model.tab === "layers";
   // The sections observer runs only while Layers shows (review W4).
   const sections = useSections(onLayers ? doc : null);
@@ -176,7 +178,7 @@ export function CanvasSidebar({ model, narrow, fit, canvasId, doc, maker, items,
       data-tab={model.tab}
       aria-label="Canvas sidebar"
       tabIndex={-1}
-      style={narrow ? undefined : { width }}
+      style={narrow ? undefined : { width, left }}
       className={cn(
         "absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col border-r border-white/[.06] bg-[#151515]",
         narrow ? "!w-full rounded-none z-[45]" : floating ? "rounded-r-[20px] shadow-[8px_0_40px_rgba(0,0,0,.35)]" : "rounded-none",
@@ -263,28 +265,5 @@ export function CanvasSidebar({ model, narrow, fit, canvasId, doc, maker, items,
         )}
       </div>
     </aside>
-  );
-}
-
-/** Shows the sidebar while it is hidden: the same round chip as the Inspect toggle, top left. */
-export function SidebarToggle({ model, low }: { model: SidebarModel; low: boolean }) {
-  if (model.open) return null;
-  return (
-    <button
-      ref={model.toggleRef}
-      type="button"
-      data-testid="canvas-sidebar-toggle"
-      aria-label="Show sidebar"
-      aria-keyshortcuts="Meta+Backslash Control+Backslash"
-      title="Show sidebar (⌘\\)"
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={() => model.show()}
-      className={cn(
-        "absolute left-3 z-30 grid size-9 place-items-center rounded-full bg-gray-950 text-foreground shadow-xl outline-none transition-colors duration-150 hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-gray-400",
-        low ? "top-[64px]" : "top-3",
-      )}
-    >
-      <PanelLeft className="size-4" aria-hidden />
-    </button>
   );
 }

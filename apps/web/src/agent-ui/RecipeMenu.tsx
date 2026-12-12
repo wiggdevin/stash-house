@@ -13,6 +13,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type * as Y from "yjs";
 import { fetchItem, itemQueryKey } from "@/canvas/CanvasNode";
+import { railMenuPlace } from "@/canvas/layout";
 import { useAgentCapabilities } from "./capabilities";
 import { ACTION_LABEL, actionsFor, type RecipeAction, type RecipeAnchor } from "./recipe";
 
@@ -54,7 +55,9 @@ export function recipeAnchor(doc: Y.Doc | null, selectedIds: readonly string[], 
   return "select one image";
 }
 
-export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, bottom }: { canvasId: string; doc: Y.Doc | null; selectedIds: readonly string[]; nodes: ReadonlyMap<string, CanvasItemNode>; narrow: boolean; bottom?: number }) {
+export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, side }: { canvasId: string; doc: Y.Doc | null; selectedIds: readonly string[]; nodes: ReadonlyMap<string, CanvasItemNode>; narrow: boolean; side?: number }) {
+  // Beside the canvas rail (its right edge, `side`), level with the tool; without it, centred 80px above the bottom.
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const capabilities = useAgentCapabilities();
   const anchor = recipeAnchor(doc, selectedIds, nodes);
   const ok = typeof anchor !== "string";
@@ -71,8 +74,17 @@ export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, bottom }
     const close = (e: PointerEvent) => {
       if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
     };
+    // Its place was measured beside the tool at open: a resize closes it, focus back on the tool (review rail WARN 7).
+    const resize = () => {
+      if (menu.current?.contains(document.activeElement)) btn.current?.focus();
+      setOpen(false);
+    };
     window.addEventListener("pointerdown", close, true);
-    return () => window.removeEventListener("pointerdown", close, true);
+    window.addEventListener("resize", resize);
+    return () => {
+      window.removeEventListener("pointerdown", close, true);
+      window.removeEventListener("resize", resize);
+    };
   }, [open]);
   const loaded = ok && q.isFetched;
   // Focus goes into the menu as it opens (W8): while it reads, the menu itself holds focus, so Escape and the canvas
@@ -116,7 +128,10 @@ export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, bottom }
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         disabled={!ok}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          if (side !== undefined) setPlace(railMenuPlace(btn.current?.getBoundingClientRect(), side, window.innerHeight, 260));
+          setOpen((o) => !o);
+        }}
         onKeyDown={(e) => {
           // Escape on the tool with its menu open closes the menu only; the canvas keeps its selection (W8).
           if (e.key !== "Escape" || !open) return;
@@ -159,7 +174,7 @@ export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, bottom }
                   list[(i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]?.focus();
                 }
               }}
-              style={bottom === undefined ? undefined : { bottom }}
+              style={side !== undefined && place ? { left: place.left, top: place.top, bottom: "auto", translate: "none", width: `min(300px, calc(100vw - ${place.left + 12}px))` } : undefined}
               className="fixed bottom-20 left-1/2 z-50 w-[min(300px,calc(100vw-32px))] -translate-x-1/2 rounded-2xl bg-gray-950 p-1.5 shadow-2xl outline-none motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]"
             >
               {!loaded ? (

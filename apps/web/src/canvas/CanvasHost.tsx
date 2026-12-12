@@ -79,7 +79,9 @@ import { installLivePanelQa } from "@/genui/canvas/qa";
 import { clearFileIn, fileIn, onScreen } from "@/agent-ui/dock/fileIn";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
-import { CanvasSidebar, SidebarToggle } from "./sidebar/CanvasSidebar";
+import { CanvasSidebar } from "./sidebar/CanvasSidebar";
+import { CanvasRail } from "./sidebar/CanvasRail";
+import { RailMoreMenu } from "./sidebar/RailMoreMenu";
 import { useCanvasSidebar } from "./sidebar/useCanvasSidebar";
 import {
   currentRequestScope,
@@ -103,13 +105,12 @@ import { cacheFromSummary, summaryFromItem } from "./summary";
 import { dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-drop";
 import { frameDropTarget } from "@/maker/site/page-view";
 import { OFFLINE_SAVE_FAILED_MESSAGE, REFUSED_MESSAGE, REFUSED_PENDING_MESSAGE, REFUSED_STOPPED_MESSAGE, useCanvasDoc, useItemNodes } from "./useCanvasDoc";
-import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, sidebarFit, toolbarCentre, toolbarTransition } from "./layout";
+import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, railWidth, sidebarFit, toolbarCentre } from "./layout";
 import { useChrome } from "./useChrome";
 import { beginGesture, beginMoveGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
 import { Handles } from "./Handles";
 import { canvasEmpty, statusLabel } from "./status-label";
 import { partCaption, partCaptionText, partRatios, partSnapshot } from "./part";
-import { fadeMask, useEdgeFade } from "./useEdgeFade";
 import { boundsFromBox, boundsOf, boxOf, groupLocksRatio, isMediaNode, resizeBox, resizeGroup, type Box, type Handle } from "./resize";
 import { centredViewport, clampZoom, fitInsets, fitViewport, screenToWorld, visibleWorldRect, zoomAt, type Rect, type Size, type Viewport } from "./viewport";
 
@@ -130,6 +131,12 @@ export const SNAP_KEY = "s";
 export const ARRANGE_KEYS = { forward: "]", backward: "[", lock: "l" } as const;
 type ArrangeWhere = "front" | "back" | "forward" | "backward";
 const TRAY_DROP_STEP = 440;
+/** A live panel's resize handles overhang its box by 9px. */
+const PIN_HANDLE = 9;
+/** Phones: the rail's end at rest (16px chat offset + 52px capsule + 8px), and the height it always keeps (toggle and
+ *  switches, 4 x 44px + padding) when a chat panel stands tall. */
+const PHONE_RAIL_BOTTOM = 76;
+const PHONE_RAIL_MIN = 200;
 
 export interface CanvasHostTestProps {
   /** Use this doc and do not connect to the sync server (tests, storybook-style previews). */
@@ -278,6 +285,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       return !on;
     });
   }, []);
+  const snapLabel = snapOn ? "Snapping on (S; hold Alt to drag without)" : "Snapping off (S; hold Alt to snap)";
+  // Off: the magnet is struck through, so the state shows without the pressed fill (review NIT 1).
+  const snapIcon = (
+    <span className="relative grid place-items-center" aria-hidden>
+      <Magnet className="size-4" />
+      {!snapOn && <Slash data-testid="canvas-snap-off-mark" className="absolute size-4" />}
+    </span>
+  );
   /** The frame a card or layer being moved would join on release (N4): marked like a tray drop target. */
   const [moveTarget, setMoveTarget] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -456,7 +471,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const narrow = size.width < NARROW_PX;
   /** W2-4a: the left sidebar (Layers, Chats, Assets) in the tray's slot; `leftW` (below) is what it takes from the canvas. */
   const sidebar = useCanvasSidebar({ initialAssets: trayOpen, narrow });
-  const toolbarScroll = useEdgeFade<HTMLDivElement>();
+  /** The always-shown left rail (the old bottom toolbar's tools and the sidebar switches) is never under the canvas. */
+  const railW = railWidth(narrow);
   const fonts = useLibraryFonts(maker.frames.length > 0);
   /** One right-hand dock (audit #1): the inspector, holding the make panel, yields to the chat and the bottom chrome. */
   const chromeM = useChrome(hostRef);
@@ -482,7 +498,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const sidebarRight = (makeType: string | null, inspector: boolean) =>
     narrow ? 0 : pinColumn + (inspector && !(dockPinned && !inspectWins) ? layoutFor(makeType, true, 0, 0).fitRight : 0);
   /** One width budget (W2-4a fix 1, B2; fix 2, R2): a column beside the right column, else a sheet. */
-  const fitSidebar = (right: number) => sidebarFit({ viewport: size.width, right, width: sidebar.width, open: sidebar.open, narrow, min: TRAY_WIDTH.min });
+  const fitSidebar = (right: number) => sidebarFit({ viewport: size.width - railW, right, width: sidebar.width, open: sidebar.open, narrow, min: TRAY_WIDTH.min });
   const [dockClose, setDockClose] = useState(0);
   const onDockPinned = useCallback((p: boolean) => {
     setDockPinned(p);
@@ -502,8 +518,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const inspectorYielded = !!panelFrame && inspectorYields(size, dockedLayout, { narrow, pinned: dockPinned, inspectWins });
   const rightLayout = inspectorYielded ? layoutFor(panelFrame?.makeType ?? null, false, 0) : dockedLayout;
   const sideFit = fitSidebar(sidebarRight(panelFrame?.makeType ?? null, !!panelFrame));
-  /** What the open sidebar takes from the canvas on the left: 0 when it floats over it, is a sheet or is closed. */
-  const leftW = sideFit.reserve;
+  /** What the rail and the open sidebar take from the canvas on the left (a sheet or a closed panel adds nothing). */
+  const leftW = railW + sideFit.reserve;
   /** The sidebar covers the screen (a phone, or no room beside the right column): it acts as the phone sheet. */
   const sidebarSheet = sideFit.mode === "sheet";
   const sheetNow = useRef(sidebarSheet);
@@ -516,17 +532,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const reduceMotion = useReducedMotion();
   /** Chrome slides with the chat dock: duration-slide, ease-out-expo (DESIGN.md); instant under reduced motion. */
   const slide = { duration: reduceMotion ? 0 : 0.35, ease: [0.16, 1, 0.3, 1] as const };
-  /** The toolbar centres in the space the pinned dock leaves, on the dock's own pin spring (instant under reduced motion). */
-  const toolbarMove = toolbarTransition(!!reduceMotion);
-  const toolbarLeft = toolbarCentre(size.width, leftW, chatW);
-  // Between a pinned sidebar and a pinned dock the capsule can be wider than the free area: it scrolls inside it instead.
-  const toolbarMax = Math.max(0, size.width - leftW - chatW - 32);
-  // The New Frame menu opens above the bottom chrome band (toolbar and agent pill), not under the pill (3x seam). A tall
-  // open dock leaves too little room: then it keeps its own spot (80px up, on top).
-  const bandBottom = chromeM.chrome ? Math.round(size.height - chromeM.chrome.top + DOCK_GAP) : undefined;
-  const newFrameMenuBottom = bandBottom !== undefined && size.height - bandBottom - 56 >= 240 ? bandBottom : undefined;
-  /** Under 640px the open inspector is the one bottom sheet: the toolbar and prompt bar it would cover step aside. */
+  /** Under 640px the open inspector is the one bottom sheet: the prompt bar steps aside; the rail ends above it. */
   const sheetOpen = narrow && !!panelFrame && inspectorOpen;
+  // Phones: the rail ends 8px above the chat box (16px offset + 52px capsule at rest) and follows it as a draft grows;
+  // above the Inspector sheet (8px off the bottom, at most 46dvh) while that shows. It keeps room for its switches.
+  const railBottom = sheetOpen
+    ? "calc(46dvh + 16px)"
+    : Math.min(Math.max(PHONE_RAIL_BOTTOM, chromeM.chrome ? Math.round(size.height - chromeM.chrome.top + 8) : 0), size.height - PHONE_RAIL_MIN);
   // On a phone the sidebar and Inspector sheets never stack (W2-4a fix 1, W2): the one opened last shows. A resize
   // to a phone with both open keeps the sidebar.
   useEffect(() => {
@@ -944,23 +956,29 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   selRef.current = sel;
   const revealRef = useRef<(r: Rect) => void>(() => {});
   // On a phone a pin opens at 100% (slice 2x request 10 d): below it a panel's 44px targets shrink on screen. Instant, no tween.
-  // A box wider than the inset band is centred there (360 at 390: x 15..375), so its resize handles stay on screen.
+  // It is centred in the band right of the 52px rail (a new pin is made narrow enough: phonePinWidth), so its 9px
+  // resize handles stay on screen on both sides (review rail WARN 5).
   revealRef.current = (r) =>
     setVp((v) => {
       const at = narrow && v.zoom < 1 ? { ...v, zoom: 1 } : v;
       const base = insets(false);
-      const side = narrow ? Math.max(0, Math.min(base.left, Math.floor((size.width - (r.right - r.left) * at.zoom) / 2))) : null;
-      const band = side === null ? base : { ...base, left: side, right: side };
+      const w = (r.right - r.left) * at.zoom;
+      const left = narrow ? Math.max(railW + PIN_HANDLE, railW + Math.floor((size.width - railW - w) / 2)) : 0;
+      const band = narrow ? { ...base, left, right: Math.max(0, size.width - left - w) } : base;
       // 3z WARN 7: an open (unpinned) chat panel covers the foot of the screen: frame the panel above it.
       const dock = document.querySelector<HTMLElement>("[data-testid=agent-dock]:not([data-pinned]) [data-testid=agent-panel]")?.getBoundingClientRect();
       const hostTop = hostRef.current?.getBoundingClientRect().top ?? 0;
       const bottom = dock && dock.height > 0 ? Math.max(band.bottom, size.height - (dock.top - hostTop) + DOCK_GAP) : band.bottom;
-      return revealViewport(at, size, r, { ...band, bottom, left: Math.max(band.left, leftW ? leftW + DOCK_GAP : 0), right: Math.max(band.right, pinColumn + DOCK_GAP) });
+      return revealViewport(at, size, r, { ...band, bottom, left: narrow ? band.left : Math.max(band.left, leftW + DOCK_GAP), right: Math.max(band.right, pinColumn + DOCK_GAP) });
     });
   const narrowRef = useRef(narrow);
   narrowRef.current = narrow;
+  /** Phones: a new pin's widest box with its 9px handles and 4px air on each side, right of the rail (312 at 390). */
+  const phonePinWidthRef = useRef(0);
+  phonePinWidthRef.current = size.width - railW - 2 * (PIN_HANDLE + 4);
   const pinCentreRef = useRef(viewCentre);
-  pinCentreRef.current = () => screenToWorld(vpRef.current, { x: toolbarCentre(size.width, leftW, pinColumn), y: size.height / 2 });
+  // Pins centre in the canvas right of the rail (and the open column on wide screens).
+  pinCentreRef.current = () => screenToWorld(vpRef.current, { x: toolbarCentre(size.width, narrow ? railW : leftW, pinColumn), y: size.height / 2 });
   useEffect(() => {
     if (!doc) return;
     const host = hostRef.current;
@@ -972,6 +990,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       nodeEl: (id) => host?.querySelector<HTMLElement>(`[data-live-panel-id="${CSS.escape(id)}"]`) ?? null,
       reveal: (r) => revealRef.current(r),
       narrow: () => narrowRef.current,
+      phoneWidth: () => phonePinWidthRef.current,
     });
     const offQa = installLivePanelQa(doc);
     return () => {
@@ -1010,7 +1029,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // Let the tray, toolbar, open sheets and agent overlays (dock, cost confirm) scroll natively; ctrl/meta still zooms on the canvas.
       const t = e.target as Element | null;
       if (t?.closest?.("[data-hotkey-boundary]")) return;
-      if (!e.ctrlKey && !e.metaKey && t?.closest?.('[data-testid="canvas-tray"], [data-testid="canvas-toolbar"], [data-lod="sheet"]')) return;
+      if (!e.ctrlKey && !e.metaKey && t?.closest?.('[data-testid="canvas-tray"], [data-testid="canvas-rail"], [data-lod="sheet"]')) return;
       // A pinned panel's body scrolls under the wheel while it can move that way (slice 2x request 10 d); at its end the canvas pans.
       if (!e.ctrlKey && !e.metaKey && e.deltaY && panelCanScroll(t?.closest?.<HTMLElement>("[data-panel-scroll]") ?? null, e.deltaY)) return;
       e.preventDefault();
@@ -1729,7 +1748,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (clientX < r.left || clientX >= r.right || clientY < r.top || clientY >= r.bottom) return null;
     const at = screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
     const under = typeof document.elementFromPoint === "function" ? document.elementFromPoint(clientX, clientY) : null;
-    if (under?.closest('[data-testid="canvas-tray"], [data-testid="canvas-toolbar"], [data-hotkey-boundary]')) return { at, frameId: null };
+    if (under?.closest('[data-testid="canvas-tray"], [data-testid="canvas-rail"], [data-hotkey-boundary]')) return { at, frameId: null };
     const hit = frameUnder(clientX, clientY);
     return { at, frameId: hit && "frame" in hit ? hit.frame.id : null };
   };
@@ -1830,7 +1849,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const under = typeof document.elementFromPoint === "function" ? document.elementFromPoint(clientX, clientY) : null;
       // A maker panel drop target (the site plan's sections) takes the items instead of the canvas.
       if (dropOnTarget(under, list)) return;
-      if (under?.closest('[data-testid="canvas-tray"], [data-testid="canvas-toolbar"], [data-hotkey-boundary]')) return;
+      if (under?.closest('[data-testid="canvas-tray"], [data-testid="canvas-rail"], [data-hotkey-boundary]')) return;
       // Over a frame the items become layers in it (layer drop mode).
       const hit = frameUnder(clientX, clientY);
       if (hit && "frame" in hit) return void dropInFrame(list, hit.frame.id, hit.at);
@@ -1941,7 +1960,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     // Read everything now: the DataTransfer is empty after this event, and the view may move before the uploads end.
     const files = droppedFiles(e.dataTransfer);
     if (!files.length) return;
-    if ((e.target as Element | null)?.closest?.('[data-testid="canvas-tray"], [data-testid="canvas-toolbar"], [data-hotkey-boundary]')) {
+    if ((e.target as Element | null)?.closest?.('[data-testid="canvas-tray"], [data-testid="canvas-rail"], [data-hotkey-boundary]')) {
       return setError("Drop: drop files on the canvas, not on a panel");
     }
     const r = host.getBoundingClientRect();
@@ -1987,8 +2006,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const zoomBy = (f: number) => setVp((v) => zoomAt(v, clampZoom(v.zoom * f), { x: size.width / 2, y: size.height / 2 }));
   /** Fit insets keep content clear of the docked inspector and the chat (wide) or the inspector's bottom sheet (narrow). */
   const insets = (withInspector: boolean, makeType: string | null = activeFrame?.makeType ?? null) => {
-    // Frames also clear the agent prompt bar above the toolbar.
-    const base = { ...fitInsets(size), bottom: Math.max(fitInsets(size).bottom, 150) };
+    // Frames also clear the chat box at the foot; everything clears the left rail (on phones too).
+    const base = { ...fitInsets(size), bottom: Math.max(fitInsets(size).bottom, 150), left: fitInsets(size).left + railW };
     // Whether the target frame's Inspector docks, read for that frame now: the render's inspectorYielded still describes
     // the previous selection, and reserving a yielded Inspector beside a pinned dock and sidebar squeezed the fit (W2-4a).
     const docked = withInspector && !narrow && !inspectorYields(size, layoutFor(makeType, true, 0), { narrow, pinned: dockPinned, inspectWins });
@@ -2134,6 +2153,153 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         backgroundPosition: `${vp.x}px ${vp.y}px`,
       }}
     >
+      {/* The left rail and its panel come first: focus runs rail, panel, canvas, then the chat box (2026-12-11). */}
+      <CanvasRail model={sidebar} narrow={narrow} bottom={railBottom}>
+        {/* Round 2 (2026-12-11): the rail fits 900px (and 390x844) without scrolling. View and make tools stay; the library
+            switch (the Assets switch already opens it), the selection transforms and the arrange tools sit in More, in
+            their old order. Phones also move the zoom buttons, Fit and Snap there (pinch zooms; the % button fits). */}
+        {narrow ? null : (
+          <Tool name="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.25)}>
+            <Minus className="size-4" aria-hidden />
+          </Tool>
+        )}
+        <button
+          type="button"
+          data-testid="canvas-tool-zoom"
+          aria-label={`Zoom ${Math.round(vp.zoom * 100)}%, fit to content`}
+          onClick={fit}
+          className="h-11 min-w-14 shrink-0 rounded-full px-2 text-xs text-foreground tabular-nums hover:bg-gray-800 sm:h-9"
+        >
+          {Math.round(vp.zoom * 100)}%
+        </button>
+        {narrow ? null : (
+          <>
+            <Tool name="zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)}>
+              <Plus className="size-4" aria-hidden />
+            </Tool>
+            <Tool name="fit" label="Fit to content" onClick={fit}>
+              <Maximize2 className="size-4" aria-hidden />
+            </Tool>
+            <Tool name="snap" label={snapLabel} pressed={snapOn} onClick={toggleSnap}>
+              {snapIcon}
+            </Tool>
+          </>
+        )}
+        <Sep />
+        <NewFrameMenu onCreate={createFrame} side={railW} />
+        <Tool name="add-note" label="Add note card" disabled={!doc} hidden={narrow && !!activeFrame && !activeFrame.locked} onClick={() => createCard("note")}>
+          <StickyNote className="size-4" aria-hidden />
+        </Tool>
+        <Tool name="add-checklist" label="Add checklist card" disabled={!doc} hidden={narrow && !!activeFrame && !activeFrame.locked} onClick={() => createCard("checklist")}>
+          <ListChecks className="size-4" aria-hidden />
+        </Tool>
+        {INSERTS.map(([kind, label, Icon]) => (
+          <Tool
+            key={kind}
+            name={`add-${kind}`}
+            label={activeFrame ? `Add ${label}` : `Add ${label} (select a frame first)`}
+            disabled={!activeFrame || activeFrame.locked}
+            hidden={narrow && (!activeFrame || activeFrame.locked)}
+            onClick={() => insert(kind)}
+          >
+            <Icon className="size-4" aria-hidden />
+          </Tool>
+        ))}
+        <Sep />
+        {/* W2-3 slot (Agent-B): recipe actions for one selected image open the make bar pre-filled. */}
+        <RecipeMenu canvasId={canvasId} doc={doc} selectedIds={sel} nodes={byId} narrow={narrow} side={railW} />
+        <Tool
+          name="delete"
+          label="Delete selection"
+          disabled={!canDelete}
+          hidden={narrow && !canDelete}
+          onClick={() => {
+            if (!doc) return;
+            deleteSelection();
+            // A click that did not move focus leaves it on a node this delete removes, then on body; keep Cmd+Z working.
+            const a = document.activeElement;
+            if (!a || !hostRef.current?.contains(a) || a.closest("[data-testid^=canvas-node-]")) hostRef.current?.focus();
+          }}
+        >
+          <Trash2 className="size-4" aria-hidden />
+        </Tool>
+        <RailMoreMenu
+          side={railW}
+          items={[
+            { name: "tray", label: sidebar.open && sidebar.tab === "assets" ? "Hide library" : "Show library", checked: sidebar.open && sidebar.tab === "assets", icon: <Library className="size-4" />, onClick: sidebar.library },
+            ...(narrow
+              ? [
+                  { name: "zoom-out", label: "Zoom out", icon: <Minus className="size-4" />, onClick: () => zoomBy(1 / 1.25) },
+                  { name: "zoom-in", label: "Zoom in", icon: <Plus className="size-4" />, onClick: () => zoomBy(1.25) },
+                  { name: "fit", label: "Fit to content", icon: <Maximize2 className="size-4" />, onClick: fit },
+                  { name: "snap", label: snapLabel, keys: KEYS.snap, checked: snapOn, icon: snapIcon, onClick: toggleSnap },
+                ]
+              : []),
+            {
+              name: "display",
+              label: one?.locked ? "Display (locked: unlock it first)" : one?.display === "sheet" ? "Show as card" : "Open as sheet",
+              checked: one?.display === "sheet",
+              disabled: !one || one.locked,
+              icon: <Layers className="size-4" />,
+              onClick: () => one && doc && !refuseHeld("Display") && run("Display", () => ops.setDisplay(doc, one.id, one.display === "sheet" ? "card" : "sheet", LOCAL)),
+            },
+            { name: "explode", label: "Explode into parts", disabled: !canExplode, icon: <Scissors className="size-4" />, onClick: () => one && !refuseHeld("Explode") && void explodeNode(one.id) },
+            { name: "detach", label: "Detach part", disabled: !canDetach, icon: <Unlink className="size-4" />, onClick: () => one && void detachPart(one) },
+            {
+              name: "motion",
+              label: motionWhy ? `Make motion (${motionWhy})` : motionReading ? "Make motion (reading the item…)" : "Make motion",
+              disabled: !!motionWhy || motionReading,
+              icon: <Film className="size-4" />,
+              onClick: () => void makeMotion(),
+            },
+            // Lock and stack order for the selection (N2a), with the inspector's icons.
+            {
+              name: "lock",
+              label: allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)",
+              keys: KEYS.lock,
+              checked: allLocked,
+              disabled: !lockable.length,
+              icon: allLocked ? <Lock className="size-4" /> : <LockOpen className="size-4" />,
+              onClick: toggleLock,
+            },
+            ...ARRANGE_TOOLS.map(([where, label, Icon]) => ({
+              name: `arrange-${where}`,
+              label,
+              keys: KEYS[where],
+              disabled: !arrangeable || arrangeable.locked,
+              icon: <Icon className="size-4" />,
+              onClick: () => arrange(where),
+            })),
+          ]}
+        />
+      </CanvasRail>
+      {sidebar.open ? (
+        <CanvasSidebar
+          model={sidebar}
+          narrow={sidebarSheet}
+          fit={sideFit}
+          left={sidebarSheet ? 0 : railW}
+          canvasId={canvasId}
+          doc={doc}
+          maker={maker}
+          items={nodes}
+          canvasCards={cards}
+          selected={sel}
+          onPick={pickLayer}
+          edit={layerEdit}
+          onOpenDock={() => narrow && setInspectorOpen(false)}
+          onAdd={(s) => {
+            // A sheet covers the canvas: it closes once the card is placed, and stays open with the notice when the
+            // placement is refused (fix 2, R2; B02 review).
+            addTray(s, () => {
+              if (sheetNow.current) hideSidebar(false);
+            });
+          }}
+          onDragStart={startTrayDrag}
+          onSeen={onSeen}
+        />
+      ) : null}
+
       <div
         data-testid="canvas-world"
         className="absolute top-0 left-0 origin-top-left"
@@ -2311,37 +2477,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       {fonts.css ? <style data-testid="maker-font-faces">{fonts.css}</style> : null}
 
       {doc && canvasEmpty(nodes.length, maker.frames.length, floats.length) ? (
-        <div data-testid="canvas-empty" className="pointer-events-none absolute inset-0 grid place-items-center">
-          <p className="text-sm text-muted-foreground">Drag items from the library onto the canvas, or start a frame from the toolbar.</p>
+        // Centred in the free canvas between the rail with its open column and the pinned chat (review rail WARN 6).
+        <div data-testid="canvas-empty" className="pointer-events-none absolute inset-0 grid place-items-center px-4" style={{ left: sidebarSheet ? railW : leftW, right: narrow ? 0 : chatW }}>
+          <p className="text-center text-sm text-muted-foreground">Drag items from the library onto the canvas, or start a frame from the toolbar.</p>
         </div>
       ) : null}
 
-      {sidebar.open ? (
-        <CanvasSidebar
-          model={sidebar}
-          narrow={sidebarSheet}
-          fit={sideFit}
-          canvasId={canvasId}
-          doc={doc}
-          maker={maker}
-          items={nodes}
-          canvasCards={cards}
-          selected={sel}
-          onPick={pickLayer}
-          edit={layerEdit}
-          onOpenDock={() => narrow && setInspectorOpen(false)}
-          onAdd={(s) => {
-            // A sheet covers the canvas: it closes once the card is placed, and stays open with the notice when the
-            // placement is refused (fix 2, R2; B02 review).
-            addTray(s, () => {
-              if (sheetNow.current) hideSidebar(false);
-            });
-          }}
-          onDragStart={startTrayDrag}
-          onSeen={onSeen}
-        />
-      ) : null}
-      <SidebarToggle model={sidebar} low={narrow && !!panelFrame} />
 
       <CanvasAgentLayer
         canvasId={canvasId}
@@ -2355,6 +2496,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         onOpenChange={onDockOpen}
         closeRequest={dockClose}
         trayWidth={sidebarSheet ? size.width : leftW}
+        dockLeft={narrow || sidebarSheet ? 0 : leftW}
+        phoneLeft={railW + 8}
       />
       {doc && panelFrame ? (
         <Inspector
@@ -2365,6 +2508,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           selectedIds={panelSel}
           fonts={fonts}
           narrow={narrow}
+          phoneLeft={railW + 8}
           open={inspectorOpen}
           yielded={inspectorYielded}
           dock={inspectorDock}
@@ -2400,137 +2544,6 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         </div>
       ) : null}
 
-      <motion.div
-        data-testid="canvas-toolbar"
-        role="toolbar"
-        aria-label="Canvas tools"
-        onPointerDown={(e) => e.stopPropagation()}
-        initial={false}
-        animate={{ left: toolbarLeft }}
-        transition={toolbarMove}
-        style={{ left: toolbarLeft, maxWidth: toolbarMax }}
-        hidden={sheetOpen}
-        className="absolute bottom-4 z-30 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-full bg-gray-900 p-1.5 shadow-xl sm:bottom-6"
-      >
-        {/* The tools scroll inside the capsule; a fade marks the side with more (review design/1d WARN 13). */}
-        <div
-          ref={toolbarScroll.ref}
-          data-testid="canvas-toolbar-scroll"
-          data-fade-start={toolbarScroll.fade.start || undefined}
-          data-fade-end={toolbarScroll.fade.end || undefined}
-          style={fadeMask(toolbarScroll.fade)}
-          className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] sm:gap-1 [&::-webkit-scrollbar]:hidden"
-        >
-        <Tool name="tray" label={sidebar.open && sidebar.tab === "assets" ? "Hide library" : "Show library"} pressed={sidebar.open && sidebar.tab === "assets"} onClick={sidebar.library}>
-          <Library className="size-4" aria-hidden />
-        </Tool>
-        <Sep />
-        <Tool name="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.25)}>
-          <Minus className="size-4" aria-hidden />
-        </Tool>
-        <button
-          type="button"
-          data-testid="canvas-tool-zoom"
-          aria-label={`Zoom ${Math.round(vp.zoom * 100)}%, fit to content`}
-          onClick={fit}
-          className="h-11 min-w-14 shrink-0 rounded-full px-2 text-xs text-foreground tabular-nums hover:bg-gray-800 sm:h-9"
-        >
-          {Math.round(vp.zoom * 100)}%
-        </button>
-        <Tool name="zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)}>
-          <Plus className="size-4" aria-hidden />
-        </Tool>
-        <Tool name="fit" label="Fit to content" onClick={fit}>
-          <Maximize2 className="size-4" aria-hidden />
-        </Tool>
-        <Tool name="snap" label={snapOn ? "Snapping on (S; hold Alt to drag without)" : "Snapping off (S; hold Alt to snap)"} pressed={snapOn} onClick={toggleSnap}>
-          {/* Off: the magnet is struck through, so the state shows without the pressed fill (review NIT 1). */}
-          <span className="relative grid place-items-center" aria-hidden>
-            <Magnet className="size-4" />
-            {!snapOn && <Slash data-testid="canvas-snap-off-mark" className="absolute size-4" />}
-          </span>
-        </Tool>
-        <Sep />
-        <NewFrameMenu onCreate={createFrame} bottom={newFrameMenuBottom} />
-        <Tool name="add-note" label="Add note card" disabled={!doc} hidden={narrow && !!activeFrame && !activeFrame.locked} onClick={() => createCard("note")}>
-          <StickyNote className="size-4" aria-hidden />
-        </Tool>
-        <Tool name="add-checklist" label="Add checklist card" disabled={!doc} hidden={narrow && !!activeFrame && !activeFrame.locked} onClick={() => createCard("checklist")}>
-          <ListChecks className="size-4" aria-hidden />
-        </Tool>
-        {INSERTS.map(([kind, label, Icon]) => (
-          <Tool
-            key={kind}
-            name={`add-${kind}`}
-            label={activeFrame ? `Add ${label}` : `Add ${label} (select a frame first)`}
-            disabled={!activeFrame || activeFrame.locked}
-            hidden={narrow && (!activeFrame || activeFrame.locked)}
-            onClick={() => insert(kind)}
-          >
-            <Icon className="size-4" aria-hidden />
-          </Tool>
-        ))}
-        {narrow && !one && !sel.length ? null : <Sep />}
-        <Tool
-          name="display"
-          label={one?.locked ? "Display (locked: unlock it first)" : one?.display === "sheet" ? "Show as card" : "Open as sheet"}
-          pressed={one?.display === "sheet"}
-          disabled={!one || one.locked}
-          hidden={narrow && !one}
-          onClick={() => one && doc && !refuseHeld("Display") && run("Display", () => ops.setDisplay(doc, one.id, one.display === "sheet" ? "card" : "sheet", LOCAL))}
-        >
-          <Layers className="size-4" aria-hidden />
-        </Tool>
-        <Tool name="explode" label="Explode into parts" disabled={!canExplode} hidden={narrow && !canExplode} onClick={() => one && !refuseHeld("Explode") && void explodeNode(one.id)}>
-          <Scissors className="size-4" aria-hidden />
-        </Tool>
-        <Tool name="detach" label="Detach part" disabled={!canDetach} hidden={narrow && !canDetach} onClick={() => one && void detachPart(one)}>
-          <Unlink className="size-4" aria-hidden />
-        </Tool>
-        <Tool
-          name="motion"
-          label={motionWhy ? `Make motion (${motionWhy})` : motionReading ? "Make motion (reading the item…)" : "Make motion"}
-          disabled={!!motionWhy || motionReading}
-          hidden={narrow && !!motionWhy}
-          onClick={() => void makeMotion()}
-        >
-          <Film className="size-4" aria-hidden />
-        </Tool>
-        {/* W2-3 slot (Agent-B): recipe actions for one selected image open the make bar pre-filled. */}
-        <RecipeMenu canvasId={canvasId} doc={doc} selectedIds={sel} nodes={byId} narrow={narrow} bottom={newFrameMenuBottom} />
-        {/* Lock and stack order for the selection (N2a), with the inspector's icons. */}
-        <Tool
-          name="lock"
-          label={allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)"}
-          pressed={allLocked}
-          disabled={!lockable.length}
-          hidden={narrow && !lockable.length}
-          onClick={toggleLock}
-        >
-          {allLocked ? <Lock className="size-4" aria-hidden /> : <LockOpen className="size-4" aria-hidden />}
-        </Tool>
-        {ARRANGE_TOOLS.map(([where, label, Icon]) => (
-          <Tool key={where} name={`arrange-${where}`} label={label} disabled={!arrangeable || arrangeable.locked} hidden={narrow && (!arrangeable || arrangeable.locked)} onClick={() => arrange(where)}>
-            <Icon className="size-4" aria-hidden />
-          </Tool>
-        ))}
-        <Tool
-          name="delete"
-          label="Delete selection"
-          disabled={!canDelete}
-          hidden={narrow && !canDelete}
-          onClick={() => {
-            if (!doc) return;
-            deleteSelection();
-            // A click that did not move focus leaves it on a node this delete removes, then on body; keep Cmd+Z working.
-            const a = document.activeElement;
-            if (!a || !hostRef.current?.contains(a) || a.closest("[data-testid^=canvas-node-]")) hostRef.current?.focus();
-          }}
-        >
-          <Trash2 className="size-4" aria-hidden />
-        </Tool>
-        </div>
-      </motion.div>
 
       {/* Above an open full-width sheet (z-[45]) so a refused Add says why while the sheet stays (B02 review). */}
       <motion.div
@@ -2545,7 +2558,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           role="status"
           aria-label={`Sync ${status}`}
           // A ring and shadow lift the pill off a pinned panel under it (same gray-900 fill as the panels).
-          className="rounded-full bg-gray-900 px-3 py-1 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800"
+          // Over the full-width sheet the sync pill would cover the sheet's tabs and close button: it steps aside there
+          // (notices and alerts below it still show over the sheet).
+          className={`rounded-full bg-gray-900 px-3 py-1 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800 ${sidebarSheet && sidebar.open ? "hidden" : ""}`}
         >
           {statusLabel(status, nodes.length, maker.frames.length)}
         </span>
@@ -2659,6 +2674,16 @@ const ARRANGE_TOOLS: [ArrangeWhere, string, typeof Type][] = [
   ["backward", "Send backward ([)", ArrowDown],
   ["back", "Send to back (Cmd+[)", ArrowDownToLine],
 ];
+
+/** The shortcuts the More menu shows (the host's keydown handles them, menu open or not). */
+const KEYS = {
+  snap: { show: "S", aria: "S" },
+  lock: { show: "⇧⌘L", aria: "Meta+Shift+L Control+Shift+L" },
+  front: { show: "⌘]", aria: "Meta+BracketRight Control+BracketRight" },
+  forward: { show: "]", aria: "BracketRight" },
+  backward: { show: "[", aria: "BracketLeft" },
+  back: { show: "⌘[", aria: "Meta+BracketLeft Control+BracketLeft" },
+} as const;
 
 const Sep = () => <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-gray-800" />;
 

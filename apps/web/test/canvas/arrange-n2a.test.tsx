@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1200, height: 800 };
 type Doc = ReturnType<typeof createCanvasDoc>;
@@ -59,9 +60,9 @@ describe("lock a card (N2a)", () => {
     const host = renderHost(doc);
     pick(`canvas-node-${id}`);
     expect(screen.getByTestId(`canvas-node-resize-${id}`)).toBeTruthy();
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    fireEvent.click(moreTool("canvas-tool-lock"));
     expect(cardOf(doc, id).locked).toBe(true);
-    expect(screen.getByTestId("canvas-tool-lock").getAttribute("aria-pressed")).toBe("true");
+    expect(moreTool("canvas-tool-lock").getAttribute("aria-checked")).toBe("true");
     expect(screen.getByTestId(`canvas-node-lock-${id}`).className).toContain("opacity-100");
     expect(screen.queryByTestId(`canvas-node-resize-${id}`)).toBeNull();
     const at = [cardOf(doc, id).left, cardOf(doc, id).top];
@@ -96,11 +97,11 @@ describe("lock a card (N2a)", () => {
     fireEvent.pointerDown(screen.getByTestId(`maker-frame-${f}`), { button: 0, clientX: 10, clientY: 10, pointerId: 3, shiftKey: true });
     fireEvent.pointerUp(host, { pointerId: 3 });
     // Mixed selection: Lock locks all; the order buttons wait for one node.
-    expect(screen.getByTestId("canvas-tool-lock").getAttribute("aria-pressed")).toBe("false");
-    expect((screen.getByTestId("canvas-tool-arrange-front") as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    expect(moreTool("canvas-tool-lock").getAttribute("aria-checked")).toBe("false");
+    expect((moreTool("canvas-tool-arrange-front") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(moreTool("canvas-tool-lock"));
     expect([cardOf(doc, a).locked, getFrame(doc, f)!.locked]).toEqual([true, true]);
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    fireEvent.click(moreTool("canvas-tool-lock"));
     expect([cardOf(doc, a).locked, getFrame(doc, f)!.locked]).toEqual([false, false]);
   });
 });
@@ -155,13 +156,13 @@ describe("stack order (N2a)", () => {
     const [a, b, c] = [card(doc, 0, "A"), card(doc, 100, "B"), card(doc, 200, "C")];
     renderHost(doc);
     pick(`canvas-node-${a}`);
-    fireEvent.click(screen.getByTestId("canvas-tool-arrange-forward"));
+    fireEvent.click(moreTool("canvas-tool-arrange-forward"));
     expect(cards(doc)).toEqual([b, a, c]);
-    fireEvent.click(screen.getByTestId("canvas-tool-arrange-front"));
+    fireEvent.click(moreTool("canvas-tool-arrange-front"));
     expect(cards(doc)).toEqual([b, c, a]);
-    fireEvent.click(screen.getByTestId("canvas-tool-arrange-backward"));
+    fireEvent.click(moreTool("canvas-tool-arrange-backward"));
     expect(cards(doc)).toEqual([b, a, c]);
-    fireEvent.click(screen.getByTestId("canvas-tool-arrange-back"));
+    fireEvent.click(moreTool("canvas-tool-arrange-back"));
     expect(cards(doc)).toEqual([a, b, c]);
   });
 
@@ -177,7 +178,7 @@ describe("stack order (N2a)", () => {
     expect(frames(doc)).toEqual([f1, f3, f2]);
     fireEvent.click(screen.getByTestId("maker-frame-arrange-front"));
     expect(frames(doc)).toEqual([f1, f2, f3]);
-    fireEvent.click(screen.getByTestId("canvas-tool-arrange-backward"));
+    fireEvent.click(moreTool("canvas-tool-arrange-backward"));
     expect(frames(doc)).toEqual([f1, f3, f2]);
     expect(cards(doc)).toEqual([k]);
     // The DOM draws the frame band below the card band.
@@ -192,7 +193,7 @@ describe("stack order (N2a)", () => {
     setLocked(doc, [a], true, LOCAL);
     const host = renderHost(doc);
     pick(`canvas-node-${a}`);
-    expect((screen.getByTestId("canvas-tool-arrange-front") as HTMLButtonElement).disabled).toBe(true);
+    expect((moreTool("canvas-tool-arrange-front") as HTMLButtonElement).disabled).toBe(true);
     host.focus();
     key(host, "]");
     expect(cards(doc)).toEqual([a, b]);
@@ -291,7 +292,8 @@ describe("arrange and lock keys (N2a)", () => {
     expect(cards(doc)).toEqual([b, a]);
     expect(key(handle, "[", { metaKey: true })).toBe(false);
     expect(cards(doc)).toEqual([a, b]);
-    const tool = screen.getByTestId("canvas-tool-arrange-front");
+    // A rail button: More, where focus lands after a pick from its menu (round 2).
+    const tool = screen.getByTestId("canvas-tool-more");
     tool.focus();
     expect(key(tool, "]", { metaKey: true })).toBe(false);
     expect(cards(doc)).toEqual([b, a]);
@@ -386,7 +388,7 @@ describe("no lock or arrange during a pointer gesture (N2a review B2)", () => {
     expect(cardOf(doc, a).left).not.toBe(0);
     key(host, "L", { metaKey: true, shiftKey: true });
     expect(cardOf(doc, a).locked).toBe(false);
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    fireEvent.click(moreTool("canvas-tool-lock"));
     expect(cardOf(doc, a).locked).toBe(false);
     key(host, "Escape");
     expect([cardOf(doc, a).left, cardOf(doc, a).locked]).toEqual([0, false]);
@@ -454,7 +456,7 @@ describe("no lock or arrange during a pointer gesture (N2a review B2)", () => {
     expect(cardOf(doc, a).locked).toBe(false);
     key(host, "]");
     expect(cards(doc)).toEqual(order);
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    fireEvent.click(moreTool("canvas-tool-lock"));
     expect(cardOf(doc, a).locked).toBe(false);
   });
 
@@ -501,16 +503,16 @@ describe("lock blocks the Display resize, keeps a locked part, shows its mark, a
     const a = card(doc, 0, "A");
     renderHost(doc);
     pick(`canvas-node-${a}`);
-    const display = () => screen.getByTestId("canvas-tool-display") as HTMLButtonElement;
+    const display = () => moreTool("canvas-tool-display") as HTMLButtonElement;
     for (const to of ["sheet", "card"] as const) {
-      fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+      fireEvent.click(moreTool("canvas-tool-lock"));
       const before = cardOf(doc, a);
       expect(display().disabled).toBe(true);
       expect(display().getAttribute("aria-label") ?? display().title).toMatch(/locked/i);
       fireEvent.click(display());
       expect([cardOf(doc, a).display, cardOf(doc, a).width, cardOf(doc, a).height]).toEqual([before.display, before.width, before.height]);
       // Unlocked, Display works: card -> sheet, then (next round) sheet -> card.
-      fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+      fireEvent.click(moreTool("canvas-tool-lock"));
       expect(display().disabled).toBe(false);
       fireEvent.click(display());
       expect(cardOf(doc, a).display).toBe(to);
@@ -528,7 +530,7 @@ describe("lock blocks the Display resize, keeps a locked part, shows its mark, a
     const other = card(doc, 2000, "Other");
     const host = renderHost(doc);
     pick(`canvas-node-${p}`);
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    fireEvent.click(moreTool("canvas-tool-lock"));
     pick(`canvas-node-${kit}`);
     host.focus();
     key(host, "Delete");
@@ -550,7 +552,7 @@ describe("lock blocks the Display resize, keeps a locked part, shows its mark, a
     ops.resizeNode(doc, a, 40, 50, LOCAL);
     const host = renderHost(doc);
     pick(`canvas-node-${a}`);
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    fireEvent.click(moreTool("canvas-tool-lock"));
     expect(screen.getByTestId(`canvas-node-${a}`).getAttribute("data-lod")).toBe("dot");
     expect(screen.getByTestId(`canvas-node-lock-${a}`).className).toContain("opacity-100");
     host.focus();
@@ -563,7 +565,7 @@ describe("lock blocks the Display resize, keeps a locked part, shows its mark, a
     const [a, b] = [card(doc, 0, "A"), card(doc, 600, "B")];
     const host = renderHost(doc);
     pick(`canvas-node-${a}`);
-    fireEvent.click(screen.getByTestId("canvas-tool-lock"));
+    fireEvent.click(moreTool("canvas-tool-lock"));
     const del = screen.getByTestId("canvas-tool-delete") as HTMLButtonElement;
     expect(del.disabled).toBe(true);
     host.focus();

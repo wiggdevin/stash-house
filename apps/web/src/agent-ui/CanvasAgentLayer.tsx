@@ -33,7 +33,7 @@ import { selectedFrame } from "@/maker/MakerPanelHost";
 import {useAgentCapabilities} from "./capabilities";
 import { GetDirection, selectedItemIds } from "@/inspo/GetDirection";
 import { DockShell, PIN_WIDTH } from "./dock/DockShell";
-import { toolbarReserve, visibleBand } from "./dock/visibleBand";
+import { visibleBand } from "./dock/visibleBand";
 import type { Stub } from "./dock/Stubs";
 import { EstimateConfirm } from "./EstimateConfirm";
 import { cachedGenOptions, choiceFields, choiceOf, resolveChoice, storeChoice, storedChoice, useGenOptions, useStoredChoice, type GenChoice } from "./genOptions";
@@ -149,6 +149,11 @@ export interface CanvasAgentLayerProps {
   /** Width the open canvas sidebar takes on wide screens in px (0 when closed or a sheet): the Direction card sits beside
    * it and remix lands right of it. */
   trayWidth?: number;
+  /** Space the canvas's left rail and an open column take, in px: the floating chat box centres right of it (0 on
+   * phones, where the dock spans the screen). The dock still anchors on the whole layer. */
+  dockLeft?: number;
+  /** Phones: the left edge of the canvas chips (Get direction), right of the left rail. */
+  phoneLeft?: number;
 }
 
 /** A node Remix can use: an image, or a video with a poster; never a running or failed placeholder. */
@@ -184,7 +189,7 @@ function dockPanelRect(): DOMRect | null {
   return document.querySelector<HTMLElement>('[data-testid="agent-dock"] [data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
 }
 
-export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0 }: CanvasAgentLayerProps) {
+export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0, dockLeft = 0, phoneLeft }: CanvasAgentLayerProps) {
   const capabilities=useAgentCapabilities();
   const [pinned, setPinnedState] = useState(false);
   // getContext is memoised on canvasId only; it reads the pin state through this ref (slice 2G request b).
@@ -273,8 +278,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
       // The world band the person can see clear of the open dock and the pinned column: place_item lands in it.
       const w = window.innerWidth - (pinnedRef.current && window.innerWidth >= 640 ? PIN_WIDTH : 0);
       const panel = dockPanelRect();
-      const toolbar = document.querySelector<HTMLElement>('[data-testid="canvas-toolbar"]')?.getBoundingClientRect();
-      const visible = visibleBand(vp, w, window.innerHeight, panel, toolbarReserve(toolbar, window.innerHeight), trayRef.current);
+      // The canvas tools sit in the left rail (2026-12-11), inside trayWidth: nothing is reserved at the foot.
+      const visible = visibleBand(vp, w, window.innerHeight, panel, 0, trayRef.current);
       return {
         surface: "canvas",
         // Every selected id, frames and native layers included: the agent reads them with get_selection (audit 2026-12-09 #99).
@@ -547,7 +552,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
           countLabel={count}
           placeholder="Ask, or describe what to make"
           anchorRef={layerRef}
-          bottom={{ wide: 84, narrow: 76 }}
+          insetLeft={dockLeft}
+          bottom={{ wide: 24, narrow: 16 }}
           canPin
           kbd="A"
           hotkey
@@ -662,7 +668,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
             ) : null
           }
         />:null}
-        {itemOpen ? null : <GetDirection itemIds={selectedItemIds(nodes, selectedNodeIds)} leftInset={trayWidth} />}
+        {itemOpen ? null : <GetDirection itemIds={selectedItemIds(nodes, selectedNodeIds)} leftInset={trayWidth} phoneLeft={phoneLeft} />}
         </ResultCardActionsContext.Provider>
       </PanelCanvas.Provider>
     </div>

@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1000, height: 800 };
 
@@ -145,7 +146,7 @@ describe("B01 toolbar and menu actions during a held drag (review BLOCK)", () =>
     const host = renderHost(doc);
     const before = JSON.stringify(doc.getMap("artboards").toJSON());
     holdDrag(host, a);
-    fireEvent.click(screen.getByTestId(`canvas-tool-${tool}`));
+    fireEvent.click(moreTool(`canvas-tool-${tool}`));
     expect(screen.getByTestId("canvas-error").textContent).toBe(`${what} ${HELD}`);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(JSON.stringify(doc.getMap("artboards").toJSON())).toBe(before);
@@ -169,7 +170,7 @@ describe("B01 toolbar and menu actions during a held drag (review BLOCK)", () =>
     const k = ops.placeItem(doc, { itemId: "kit-1", itemKind: "design-kit", x: 0, y: 0, width: 200, height: 200, parts: ["palette", "prompt"], cache: { title: "Kit" } }, LOCAL);
     const host = renderHost(doc);
     holdDrag(host, k);
-    fireEvent.click(screen.getByTestId("canvas-tool-explode"));
+    fireEvent.click(moreTool("canvas-tool-explode"));
     expect(screen.getByTestId("canvas-error").textContent).toBe(`Explode ${HELD}`);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(ops.listItemNodes(doc).map((n) => n.id)).toEqual([k]);
@@ -181,7 +182,7 @@ describe("B01 toolbar and menu actions during a held drag (review BLOCK)", () =>
     const [palette] = ops.explode(doc, k, LOCAL);
     const host = renderHost(doc);
     holdDrag(host, palette!);
-    fireEvent.click(screen.getByTestId("canvas-tool-detach"));
+    fireEvent.click(moreTool("canvas-tool-detach"));
     expect(screen.getByTestId("canvas-error").textContent).toBe(`Detach ${HELD}`);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(ops.listItemNodes(doc).find((n) => n.part === "palette")).toMatchObject({ id: palette, detachedFrom: null, parentId: k });
@@ -200,7 +201,7 @@ describe("B01 Lock, Arrange and Make motion during a held drag", () => {
     const host = renderHost(doc);
     const before = JSON.stringify(doc.getMap("artboards").toJSON());
     holdDrag(host, a);
-    fireEvent.click(screen.getByTestId(`canvas-tool-${tool}`));
+    fireEvent.click(moreTool(`canvas-tool-${tool}`));
     expect(screen.getByTestId("canvas-error").textContent).toBe(`${what} did nothing while a drag was held. Try again.`);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(JSON.stringify(doc.getMap("artboards").toJSON())).toBe(before);

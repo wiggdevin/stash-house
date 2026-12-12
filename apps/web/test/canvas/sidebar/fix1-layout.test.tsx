@@ -1,15 +1,15 @@
 /**
  * W2-4a fix batch 1, B2: one width budget for the left sidebar and the right column (pinned dock or docked Inspector).
  * The sidebar column is clamped so MIN_FREE (220px) of canvas stays free; when the minimum sidebar cannot fit beside
- * it, the sidebar covers the screen (sheet) and reserves nothing (fix batch 2 deleted the overlay mode). The toolbar
- * centres in and is capped to the real free band (never a negative band hidden as "no limit").
+ * it, the sidebar covers the screen (sheet) and reserves nothing (fix batch 2 deleted the overlay mode). Since the
+ * left rail (2026-12-11) the host budgets the width right of the rail.
  */
 import { createCanvasDoc, createFrame, LOCAL } from "@stash/doc";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CanvasHost } from "@/canvas/CanvasHost";
-import { MIN_FREE, sidebarFit } from "@/canvas/layout";
+import { MIN_FREE, RAIL_WIDTH, sidebarFit } from "@/canvas/layout";
 
 const PIN = 400;
 /** A docked board Inspector: DOCK_WIDTH 280 + DOCK_GAP 12. */
@@ -67,7 +67,7 @@ function renderAt(w: number, width: number) {
   fireEvent.pointerUp(host, { pointerId: 1 });
 }
 
-const toolbar = () => screen.getByTestId("canvas-toolbar");
+const rail = () => screen.getByTestId("canvas-rail");
 
 beforeEach(() => {
   localStorage.clear();
@@ -83,27 +83,23 @@ afterEach(() => {
  * measured dock cannot drive it: the dock rows run with the real pinned dock in fix2-width.test.tsx.
  */
 describe("B2: the host shares one budget between the sidebar and the right column", () => {
-  it.each(TABLE.filter((r) => r.right === "inspector"))("$w px, width $width, $right: $mode, the toolbar in the free band", async ({ w, width, mode, shown, reserve }) => {
+  // The left rail (2026-12-11) holds the tools and is always shown: the host budgets the space right of it.
+  it.each(TABLE.filter((r) => r.right === "inspector"))("$w px, width $width, $right: the panel fits right of the rail", async ({ w, width }) => {
+    const want = sidebarFit({ viewport: w - RAIL_WIDTH, right: INSPECTOR, width, open: true, narrow: false, min: 280 });
     renderAt(w, width);
-    if (mode === "sheet") {
+    if (want.mode === "sheet") {
       // No room beside the Inspector the selection opened: the sidebar closes, it never covers the board (lead fix).
       await waitFor(() => expect(screen.queryByTestId("canvas-sidebar")).toBeNull());
       expect(screen.getByTestId("canvas-host").hasAttribute("data-sheet-open")).toBe(false);
       return;
     }
     const bar = await screen.findByTestId("canvas-sidebar");
-    await waitFor(() => expect(bar.dataset.fit).toBe(mode));
-    {
-      await waitFor(() => expect(bar.style.width).toBe(`${shown}px`));
-      expect(screen.getByTestId("canvas-host").hasAttribute("data-sheet-open")).toBe(false);
-    }
-    // The docked Inspector stops above the toolbar, so the toolbar shares the bottom with nothing on the right.
-    const chat = 0;
-    await waitFor(() => expect(parseFloat(toolbar().style.left)).toBe(reserve + (w - reserve - chat) / 2));
-    const max = parseFloat(toolbar().style.maxWidth);
-    expect(max).toBe(w - reserve - chat - 32);
-    expect(max).toBeGreaterThan(0);
-    // No overlap: the sidebar's reserved column and the toolbar's band never cross.
-    expect(parseFloat(toolbar().style.left) - max / 2).toBeGreaterThanOrEqual(reserve);
+    await waitFor(() => expect(bar.dataset.fit).toBe(want.mode));
+    await waitFor(() => expect(bar.style.width).toBe(`${want.width}px`));
+    expect(bar.style.left).toBe(`${RAIL_WIDTH}px`);
+    expect(screen.getByTestId("canvas-host").hasAttribute("data-sheet-open")).toBe(false);
+    // A column still leaves the free band beside the rail, the panel and the Inspector.
+    expect(w - RAIL_WIDTH - want.reserve - INSPECTOR).toBeGreaterThanOrEqual(MIN_FREE);
+    expect(rail().contains(screen.getByTestId("canvas-toolbar"))).toBe(true);
   });
 });

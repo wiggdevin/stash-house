@@ -12,9 +12,12 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BAND_MARGIN } from "@/agent-ui/dock/visibleBand";
 import { __resetAgentStores } from "@/agent-ui/store";
-import { MIN_FREE, sidebarFit } from "@/canvas/layout";
+import { MIN_FREE, RAIL_WIDTH, sidebarFit } from "@/canvas/layout";
+
+/** The always-shown left rail (2026-12-11): the host budgets the width right of it. */
+const R = RAIL_WIDTH;
 import { estimateOf, json, mockFetch } from "../../agent/ui/helpers";
-import { dock, installGeometry, layerBox, PIN, pinDock, removeGeometry, renderHost, setWindow, settle, sidebar, toolbar } from "./fix2-host";
+import { dock, installGeometry, layerBox, PIN, pinDock, removeGeometry, renderHost, setWindow, settle, sidebar } from "./fix2-host";
 
 const reader: { current: (() => AgentContext) | null } = { current: null };
 vi.mock("@/maker/site/start", async (orig) => ({
@@ -116,16 +119,16 @@ describe("R1: the stored width is kept apart from the shown width", () => {
     await waitFor(() => expect(shownWidth()).toBe(640));
     await h.resize(760);
     expect(sidebar()!.dataset.fit).toBe("column");
-    expect(shownWidth()).toBe(760 - MIN_FREE);
-    // End at 760 asks for 640: it stops at the allowed maximum (540), and that is what it stores.
+    expect(shownWidth()).toBe(760 - R - MIN_FREE);
+    // End at 760 asks for 640: it stops at the allowed maximum (476 right of the rail), and that is what it stores.
     fireEvent.keyDown(handle(), { key: "End" });
-    expect(shownWidth()).toBe(540);
+    expect(shownWidth()).toBe(476);
     await h.resize(1440);
-    expect(shownWidth()).toBe(540);
+    expect(shownWidth()).toBe(476);
     localStorage.setItem(WIDTH, "640");
     cleanup();
     const h2 = renderHost(760, createCanvasDoc());
-    await waitFor(() => expect(shownWidth()).toBe(540));
+    await waitFor(() => expect(shownWidth()).toBe(476));
     await h2.resize(1440);
     expect(shownWidth()).toBe(640);
   });
@@ -137,7 +140,7 @@ const snapshot = () => ({
   width: sidebar()?.style.width ?? "",
   dockHidden: dock().style.visibility === "hidden",
   sheetAttr: screen.getByTestId("canvas-host").hasAttribute("data-sheet-open"),
-  toolbar: toolbar().style.left,
+  left: sidebar()?.style.left ?? "",
 });
 
 /** The world band from the agent's send-time context, in screen x. */
@@ -149,7 +152,8 @@ function visibleScreenX(): { left: number; right: number } | null {
   return { left: v.x * z + x, right: (v.x + v.width) * z + x };
 }
 
-const WIDTHS = [640, 660, 679, 680, 799, 800, 899, 900, 1024];
+// The column needs RAIL 64 + 280 + PIN 400 + MIN_FREE 220 = 964 px.
+const WIDTHS = [640, 660, 679, 680, 799, 800, 899, 900, 963, 964, 1024];
 
 describe("R2: with the real pinned dock the mode settles, and each mode keeps the canvas it reports clear", () => {
   beforeEach(() => {
@@ -165,9 +169,9 @@ describe("R2: with the real pinned dock the mode settles, and each mode keeps th
     const h = renderHost(1440, doc);
     await pinDock();
     await h.resize(w);
-    const column = w - PIN - MIN_FREE >= 280;
-    const reserve = column ? Math.min(360, w - PIN - MIN_FREE) : 0;
-    // Stable across two more measure cycles: no flip of mode, width, the dock's visibility or the toolbar.
+    const column = w - R - PIN - MIN_FREE >= 280;
+    const reserve = column ? Math.min(360, w - R - PIN - MIN_FREE) : 0;
+    // Stable across two more measure cycles: no flip of mode, width, the dock's visibility or the panel's edge.
     const a = snapshot();
     await settle();
     const b = snapshot();
@@ -179,14 +183,11 @@ describe("R2: with the real pinned dock the mode settles, and each mode keeps th
     expect(a.sheetAttr).toBe(!column);
     if (column) {
       expect(a.width).toBe(`${reserve}px`);
-      // The toolbar centres in the band between the column and the pinned dock.
-      const centre = parseFloat(a.toolbar);
-      expect(centre).toBe(reserve + (w - reserve - PIN) / 2);
-      expect(centre).toBeGreaterThan(reserve);
-      expect(centre).toBeLessThan(w - PIN);
+      // The column starts right of the rail.
+      expect(a.left).toBe(`${R}px`);
       // The agent's visible band is in the exposed band.
       const band = visibleScreenX()!;
-      expect(band.left).toBeGreaterThanOrEqual(reserve + BAND_MARGIN - 1);
+      expect(band.left).toBeGreaterThanOrEqual(R + reserve + BAND_MARGIN - 1);
       expect(band.right).toBeLessThanOrEqual(w - PIN - BAND_MARGIN + 1);
     } else {
       // The sheet covers the canvas: the agent is told nothing is visible.
@@ -199,14 +200,14 @@ describe("R2: with the real pinned dock the mode settles, and each mode keeps th
     else expect(sidebar()).toBeNull();
     expect(dock().style.visibility).not.toBe("hidden");
     const box = layerBox(doc, frame, text);
-    expect(box.left).toBeGreaterThanOrEqual(reserve - 1);
+    expect(box.left).toBeGreaterThanOrEqual((column ? R + reserve : 0) - 1);
     expect(box.right).toBeLessThanOrEqual(w - PIN + 1);
   });
 
-  it("resizing across the switch both ways (900 ↔ 899 ↔ 660) settles each time", async () => {
+  it("resizing across the switch both ways (964 ↔ 963 ↔ 660) settles each time", async () => {
     const h = renderHost(1440, createCanvasDoc());
     await pinDock();
-    for (const [w, mode] of [[900, "column"], [899, "sheet"], [660, "sheet"], [900, "column"], [899, "sheet"], [1024, "column"]] as const) {
+    for (const [w, mode] of [[964, "column"], [963, "sheet"], [660, "sheet"], [964, "column"], [963, "sheet"], [1024, "column"]] as const) {
       await h.resize(w);
       const a = snapshot();
       await settle();
@@ -216,11 +217,11 @@ describe("R2: with the real pinned dock the mode settles, and each mode keeps th
     }
   });
 
-  it.each([900, 1024])("%i px column: generation is placed in the exposed band", async (w) => {
+  it.each([964, 1024])("%i px column: generation is placed in the exposed band", async (w) => {
     const h = renderHost(1440, createCanvasDoc(), true);
     await pinDock();
     await h.resize(w);
-    const reserve = Math.min(360, w - PIN - MIN_FREE);
+    const reserve = R + Math.min(360, w - R - PIN - MIN_FREE);
     fireEvent.click(within(dock()).getByTestId("agent-image-toggle"));
     fireEvent.change(await within(dock()).findByTestId("prompt-input"), { target: { value: "a chair" } });
     fireEvent.click(within(dock()).getByTestId("prompt-generate"));
@@ -263,16 +264,16 @@ describe("R2: with the real pinned dock the mode settles, and each mode keeps th
     expect(screen.getByTestId("canvas-host").hasAttribute("data-sheet-open")).toBe(false);
   });
 
-  it("an Inspector on the right counts as logical state too: 800 px with a board selected is a 288 column", async () => {
+  it("an Inspector on the right counts as logical state too: 900 px with a board selected is a 324 column", async () => {
     const { doc, frame } = scene();
-    renderHost(800, doc);
+    renderHost(900, doc);
     fireEvent.pointerDown(screen.getByTestId(`maker-frame-${frame}`), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
     await settle();
     const a = snapshot();
     await settle();
     expect(snapshot()).toEqual(a);
-    expect(a).toMatchObject({ fit: "column", width: `${800 - INSPECTOR - MIN_FREE}px`, sheetAttr: false });
+    expect(a).toMatchObject({ fit: "column", width: `${900 - R - INSPECTOR - MIN_FREE}px`, sheetAttr: false });
     act(() => undefined);
   });
 });

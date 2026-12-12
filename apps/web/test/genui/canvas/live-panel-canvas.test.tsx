@@ -281,8 +281,9 @@ describe("pin to canvas", () => {
     await waitFor(() => expect(screen.getByTestId("agent-dock").dataset.pinned).toBe("true"));
     act(() => void pinGeneratedPanel({ libraryId: "chat", version: 1, source: PALETTE }));
     const [p] = listLivePanels(doc);
-    // 1200 wide, 400 pinned: the free canvas centre is screen x 400, world x 400 - 600 = -200 at zoom 1.
-    expect(p!.left).toBeCloseTo(-200, 0);
+    // 1200 wide, the 64px left rail, 400 pinned (2026-12-11): the free canvas centre is screen x (64 + 800) / 2 = 432,
+    // world x 432 - 600 = -168 at zoom 1.
+    expect(p!.left).toBeCloseTo(-168, 0);
     expect(p!.left + p!.width / 2 + 600).toBeLessThanOrEqual(1200 - 400);
   });
 
@@ -314,12 +315,13 @@ describe("pin to canvas", () => {
     expect(await screen.findByTestId("campaign-update")).toBeTruthy();
   });
 
-  it("on a phone a pin is 360 wide and opens at 100%, centred with its handles on screen; on a desktop the campaign keeps 400 and the zoom (request 10 d)", () => {
+  it("on a phone a pin fits right of the rail at 100%, centred with its handles on screen; on a desktop the campaign keeps 400 and the zoom (request 10 d, review rail WARN 5)", () => {
     const world = () => {
       const m = /translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(screen.getByTestId("canvas-world").style.transform)!;
       return { x: Number(m[1]), zoom: Number(m[3]) };
     };
-    for (const [width, expectWidth, expectZoom] of [[390, 360, 1], [1200, 400, 0.5]] as const) {
+    // 390: the band right of the 52px rail less 9px handle + 4px air on each side is 312 wide.
+    for (const [width, expectWidth, expectZoom] of [[390, 390 - 52 - 2 * 13, 1], [1200, 400, 0.5]] as const) {
       const doc = createCanvasDoc();
       const sq = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 0, y: 0, name: "Square" }, LOCAL);
       const st = createFrame(doc, { makeType: "ad", presetId: "ad-story", x: 1200, y: 0, name: "Story" }, LOCAL);
@@ -332,10 +334,11 @@ describe("pin to canvas", () => {
       if (width === 390) {
         const left = (p!.left - p!.width / 2) * v.zoom + v.x;
         const right = left + p!.width * v.zoom;
-        // Centred (x 15..375), so the 18px resize handles that overhang the box by 9px stay on screen too.
-        expect(Math.abs(left - (390 - right))).toBeLessThanOrEqual(1);
-        expect(left).toBeGreaterThanOrEqual(9);
-        expect(right).toBeLessThanOrEqual(390 - 9);
+        // Centred in the band right of the 52px rail (x 65..377), so the resize handles that overhang the box by 9px
+        // stay clear of the rail and on screen.
+        expect(Math.abs(left - 52 - (390 - right))).toBeLessThanOrEqual(1);
+        expect(left - 9).toBeGreaterThanOrEqual(52);
+        expect(right + 9).toBeLessThanOrEqual(390);
       }
       cleanup();
     }

@@ -41,7 +41,7 @@ import {
   type OpOrigin,
 } from "@stash/doc";
 import { AGENT_TOOL_NAMES, MAKER_RUN_CAPS, mediaUrl, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob, type MediaRef } from "@stash/schema";
-import type { Doc } from "yjs";
+import { encodeStateAsUpdate, type Doc } from "yjs";
 import type { AgentMcpConfig } from "./config";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
@@ -263,6 +263,13 @@ function cardOp<T>(fn: () => T): T {
   } catch (e) {
     throw new ToolError(e instanceof Error ? e.message.slice(0, 200) : "the card edit was refused");
   }
+}
+
+/** Outside agents add or change cards only while the canvas is under its cap (`maxCardCanvasBytes`), checked per canvas. */
+function assertCardRoom(ctx: ToolContext, doc: Doc): void {
+  const cap = ctx.config.maxCardCanvasBytes;
+  if (cap !== undefined && encodeStateAsUpdate(doc).byteLength > cap)
+    throw new ToolError("canvas is too large for more cards from an outside agent; ask the person to add or tidy cards in Stash House");
 }
 
 /** Throws unless `id` is a card this agent may edit (own or selected, unlocked). */
@@ -732,6 +739,9 @@ export const TOOL_HANDLERS: ToolHandlers = {
   async add_card(ctx, input) {
     const doc = needCanvas(ctx);
     if (input.parentId && !root(doc, "sections").has(input.parentId)) throw new ToolError(`section ${input.parentId} not found`);
+    // Joining a section changes it as edits do: own or selected, unlocked.
+    if (input.parentId) assertEditable(ctx, doc, [input.parentId]);
+    assertCardRoom(ctx, doc);
     const size = { width: 280, height: input.cardKind === "note" ? 200 : 260 };
     // No position from the agent: the free spot inside what the person can see, as place_item.
     const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
@@ -744,6 +754,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
     const doc = needCanvas(ctx);
     // Check and local write stay synchronous (no await between them).
     assertCard(ctx, doc, input.nodeId);
+    assertCardRoom(ctx, doc);
     const changed = cardOp(() => setCardFields(doc, input.nodeId, { title: input.title, body: input.body }, origin(ctx)));
     return flushed(ctx, { nodeId: input.nodeId, changed });
   },
@@ -752,6 +763,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
     const doc = needCanvas(ctx);
     if (input.done === undefined && input.text === undefined) throw new ToolError("pass done, text or both");
     assertCard(ctx, doc, input.nodeId);
+    assertCardRoom(ctx, doc);
     const changed = cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done, text: input.text }, origin(ctx)));
     return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed });
   },
@@ -759,6 +771,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
   async add_card_row(ctx, input) {
     const doc = needCanvas(ctx);
     assertCard(ctx, doc, input.nodeId);
+    assertCardRoom(ctx, doc);
     const rowId = cardOp(() => addCardRow(doc, input.nodeId, { text: input.text, done: input.done }, origin(ctx)));
     return flushed(ctx, { nodeId: input.nodeId, rowId });
   },

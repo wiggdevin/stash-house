@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { moreTool } from "./more-tool";
 
 const SIZE = { width: 1000, height: 800 };
 const kit = FIXTURES["design-kit"];
@@ -49,7 +50,7 @@ it("a Detach whose part a peer detached and re-exploded during the read leaves t
   await waitFor(() => expect(el.textContent).toContain("#111111"));
   fireEvent.keyDown(el, { key: "Enter" });
   wait = true;
-  fireEvent.click(screen.getByTestId("canvas-tool-detach"));
+  fireEvent.click(moreTool("canvas-tool-detach"));
   await waitFor(() => expect(answer).toBeTypeOf("function"));
   const peer = new Y.Doc();
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
@@ -74,7 +75,7 @@ it("a Detach whose fresh item no longer has the palette writes no empty copy and
   await waitFor(() => expect(el.textContent).toContain("#111111"));
   fireEvent.keyDown(el, { key: "Enter" });
   data = { ...data, canvas: { ...data.canvas, parts: [] }, payload: { ...data.payload, palette: [] } };
-  fireEvent.click(screen.getByTestId("canvas-tool-detach"));
+  fireEvent.click(moreTool("canvas-tool-detach"));
   await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toMatch(/^Detach: its palette is no longer in .*nothing was detached/));
   expect(copies(doc)).toHaveLength(0);
   expect(doc.getMap("artboards").has(part!)).toBe(true);
