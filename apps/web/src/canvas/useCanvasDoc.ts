@@ -21,7 +21,23 @@ import { SYNC_URL } from "./index";
 import { CANVAS_SYNC_ATTRIBUTE, chooseCanvasSyncUrl } from "./sync-address";
 import { CanvasGrantRefused, fetchCanvasGrant, type CanvasAuthority } from "./sync-grant";
 
-export type SyncStatus = "local" | "connecting" | "connected" | "synced" | "disconnected";
+export type SyncStatus = "local" | "connecting" | "connected" | "syncing" | "synced" | "disconnected";
+
+// Hocuspocus resets its counter to one for the handshake. Updates sent while the grant
+// was pending still get individual acknowledgments on this socket, in addition to that one.
+class CanvasProvider extends HocuspocusProvider {
+  override startSync() {
+    const queued = this.unsyncedChanges;
+    super.startSync();
+    this.unsyncedChanges += queued;
+  }
+
+  override onClose() {
+    // A new socket reconciles the old socket's outstanding writes in its handshake.
+    this.unsyncedChanges = 0;
+    super.onClose();
+  }
+}
 
 export const OFFLINE_SAVE_FAILED_MESSAGE =
   "This tab's offline copy could not be saved. Closing this tab while offline will lose unsent edits.";
@@ -144,6 +160,11 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
     let steadyTimer:ReturnType<typeof setTimeout>|undefined;
     let grantFailure:"refused"|"transient"|null=null;
     let socketConnected=false;
+    // The offline snapshot also holds clean server state. Guard only this tab's local writes.
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
     const flush=()=>{
       clearTimeout(saveTimer);
       saveTimer=undefined;
@@ -153,10 +174,13 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
     const publish=(status:SyncStatus,visible=mode==="open" || status==="synced")=>{
       if(alive) setState({key,status,doc:visible?doc:null});
     };
+    // A handshake makes a Google doc visible. Only an acknowledgment finishes a write.
+    const publishSync = () => publish(provider?.hasUnsyncedChanges ? "syncing" : "synced", true);
     const dispose=(denied=false,cache: "save" | "clear" | "skip" = "save")=>{
       if(!alive) return;
       if(denied) setState({key,status:"disconnected",doc:null});
       alive=false;
+      window.removeEventListener("beforeunload", guard);
       abort.abort();
       clearTimeout(retryTimer);
       clearTimeout(steadyTimer);
@@ -203,6 +227,7 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
         refused("local-size");
         return;
       }
+      if (origin !== provider) window.addEventListener("beforeunload", guard);
       Y.applyUpdate(checkpoint, update);
       if (mode === "open" && saveTimer === undefined) saveTimer = setTimeout(flush, 400);
     };
@@ -223,7 +248,7 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
     doc.on("update", onUpdate);
     if (mode === "open") window.addEventListener("pagehide", flush);
     publish("connecting");
-    provider=new HocuspocusProvider({
+    provider=new CanvasProvider({
       url,name,document:doc,
       token:async()=>{
         grantFailure=null;
@@ -235,9 +260,14 @@ export function useCanvasDoc(canvasId: string, injected?: Y.Doc, authority?: Can
         if(!synced)return;
         clearTimeout(steadyTimer);
         steadyTimer=setTimeout(()=>{retryDelay=500;},STEADY_MS);
-        publish("synced");
+        publishSync();
         // The replacement doc has synced.
         if(recovery&&alive)setRefusal(r=>r?.key===key&&!r.value.recovered?{key,value:{...r.value,recovered:true}}:r);
+      },
+      onUnsyncedChanges: ({ number }) => {
+        if (!alive) return;
+        if (number === 0) window.removeEventListener("beforeunload", guard);
+        if (provider?.isSynced && number <= 1) publishSync();
       },
       onAuthenticationFailed:()=>{if(grantFailure==="transient")retry();else dispose(true);},
       onClose:({event})=>{

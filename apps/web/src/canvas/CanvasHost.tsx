@@ -1004,7 +1004,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   // ---------- file-in: an item placed from a result card that is on screen flies in from it (dock.md) ----------
   /** Item node ids this host has already shown; only the first appearance of an id flies (not undo, not hydrate). */
   const shown = useRef<{ doc: Y.Doc | null; ids: Set<string> }>({ doc: null, ids: new Set() });
-  const ready = status === "synced" || status === "local";
+  const ready = status === "synced" || status === "syncing" || status === "local";
   useLayoutEffect(() => {
     const s = shown.current;
     if (s.doc !== doc) shown.current = { doc, ids: new Set(nodes.map((n) => n.id)) };

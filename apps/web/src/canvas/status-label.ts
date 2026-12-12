@@ -1,7 +1,7 @@
 /** The canvas sync pill: the sync state, then what is on the canvas, counted with plain plurals. */
-export type SyncState = "synced" | "local" | "connected" | "connecting" | "offline";
+export type SyncState = "synced" | "local" | "connected" | "syncing" | "connecting" | "offline";
 
-const SYNC: Record<SyncState, string> = { synced: "Synced", local: "Local", connected: "Syncing", connecting: "Connecting", offline: "Offline" };
+const SYNC: Record<SyncState, string> = { synced: "Synced", local: "Local", connected: "Syncing", syncing: "Syncing", connecting: "Connecting", offline: "Offline" };
 
 export const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 

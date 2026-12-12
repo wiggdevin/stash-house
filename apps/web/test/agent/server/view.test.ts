@@ -11,7 +11,7 @@ import { AgentModelsResponseSchema } from "@stash/schema";
 import { BASE, post, tempStore } from "./helpers";
 
 const dir = tempStore("view");
-const { dataHome } = await import("@stash/data");
+const { buildUserItem, dataHome, getStore } = await import("@stash/data");
 const { agentServerConfig } = await import("@/agent-server/config");
 const { agentModels, runnerAvailability } = await import("@/agent-server/models");
 const { downscale, VIEW_MAX_BYTES, VIEW_MAX_CALLS, VIEW_MAX_SIDE, viewItems } = await import("@/agent-server/view");
@@ -24,11 +24,10 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function picks() {
   const raw = JSON.parse(readFileSync(join(dataHome(), "library.json"), "utf8"));
-  const items: { id: string; kind: string; file?: string | null; remote?: string | null }[] = Array.isArray(raw) ? raw : raw.items;
+  const items: { id: string; kind: string; file?: string | null }[] = Array.isArray(raw) ? raw : raw.items;
   const local = items.filter((i) => i.kind === "image" && /\.(jpe?g|png)$/i.test(i.file ?? "")).map((i) => i.id);
-  const remote = items.find((i) => i.kind === "image" && !i.file && i.remote)?.id;
-  if (local.length < 2 || !remote) throw new Error("the data home needs two local and one remote-only image item");
-  return { a: local[0]!, b: local[1]!, remote };
+  if (local.length < 2) throw new Error("the data home needs two local image items");
+  return { a: local[0]!, b: local[1]! };
 }
 
 /** A minimal JPEG (SOF0 header only) that inspectImage reads as 800 x 600, padded to `size` bytes. */
@@ -43,17 +42,25 @@ function jpeg(size = 64): Uint8Array {
 const run = () => ({ views: 0 }) as unknown as LiveRun;
 
 describe("view_items (server)", () => {
-  const { a, b, remote } = picks();
+  const { a, b } = picks();
 
   it("downscales local media, skips remote media and unknown items, and never fetches a URL", async () => {
+    const scope = fixtureScope();
+    const remoteOnly = getStore(scope).putItem(
+      buildUserItem({
+        kind: "image",
+        title: "Remote Only",
+        payload: { media: { root: "remote", url: "https://cdn.example.test/remote.png" }, width: 800, height: 600 },
+      }),
+    );
     const files: string[] = [];
-    const out = await viewItems(fixtureScope(), run(), [{ itemId: a }, { itemId: remote }, { itemId: "no-such-item" }], async (file) => {
+    const out = await viewItems(scope, run(), [{ itemId: a }, { itemId: remoteOnly.id }, { itemId: "no-such-item" }], async (file) => {
       files.push(file);
       return jpeg();
     });
     expect(out.images).toEqual([{ itemId: a, part: null, title: expect.any(String), width: 800, height: 600, mimeType: "image/jpeg", data: expect.any(String) }]);
     expect(out.skipped).toEqual([
-      { itemId: remote, part: null, reason: expect.stringContaining("remote") },
+      { itemId: remoteOnly.id, part: null, reason: expect.stringContaining("remote") },
       { itemId: "no-such-item", part: null, reason: "item not found" },
     ]);
     expect(files).toHaveLength(1);

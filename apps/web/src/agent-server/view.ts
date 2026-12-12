@@ -1,5 +1,15 @@
-import type { MediaRef, StoreScope } from "@stash/schema";
-import { getStore as scopedStore,getIdentityStore,liveAgentRun,dataHome,resolveMediaPath,workspaceMediaPath } from "@stash/data";
+import type { MediaRef, StashItem, StoreScope } from "@stash/schema";
+import {
+  getLibrary,
+  getStore as scopedStore,
+  getIdentityStore,
+  liveAgentRun,
+  dataHome,
+  resolveAuthorizedStoreMedia,
+  resolveMediaPath,
+  workspaceMediaPath,
+  type Store,
+} from "@stash/data";
 /**
  * view_items on the server (owner: Agent-A): an item (or part) to a small JPEG the model can look at.
  * The file comes from resolveItemImage, the same rule as generation sources (library or store media only, no
@@ -16,17 +26,18 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveFfmpeg } from "@stash/maker/clip";
 import { ExportBusyError, ExportLimitError, ExportUnavailableError, renderPage } from "@stash/maker/export";
 import { findItem } from "@/library/server/catalog";
 import { posterLookup, readFrame, type FrameSnapshot } from "@/library/server/export/frame-source";
 import { framePageUrl } from "@/library/server/export/make-export";
 import { holdSnapshot, SnapshotLimitError, withHeld } from "@/maker/motion/server/snapshots";
 import { isSitePageView } from "@stash/doc";
-import { EXPORT_LIMITS } from "@stash/schema";
+import { EXPORT_LIMITS, UPLOAD_MAX_BYTES } from "@stash/schema";
 import {RequestScopeError} from "@/lib/auth/errors";
 import { AgentHttpError } from "./errors";
 import { inspectImage } from "./providers/types";
-import { VIEW_IMAGE_MIMES, resolveItemImage } from "./sources";
+import { VIEW_IMAGE_MIMES, resolveItemImage, resolveVideoMedia } from "./sources";
 import type { LiveRun } from "./state";
 
 export const VIEW_MAX_ITEMS = 6;
@@ -80,6 +91,111 @@ export async function downscale(file: string, signal?: AbortSignal): Promise<Uin
 
 const reasonOf = (e: unknown) => (e instanceof AgentHttpError ? e.message : "the image could not be read");
 
+/** Decoder pixel cap for ffmpeg video frame grabs (4096 x 4096; covers 4K while blocking pixel bombs). */
+export const VIEW_VIDEO_MAX_PIXELS = 16_777_216;
+/** Input demuxers allowed for video frame grabs: only mp4/mov and webm/matroska containers. */
+export const VIEW_VIDEO_FORMAT_WHITELIST = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm";
+
+/** Fixed ffmpeg argv for extracting one scaled still JPEG frame from a verified local video. */
+export function videoFrameArgs(inputFile: string, outputFile: string): string[] {
+  return [
+    "-v",
+    "error",
+    "-max_pixels",
+    String(VIEW_VIDEO_MAX_PIXELS),
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    VIEW_VIDEO_FORMAT_WHITELIST,
+    "-i",
+    `file:${inputFile}`,
+    "-frames:v",
+    "1",
+    "-vf",
+    `scale=min(${VIEW_MAX_SIDE}\\,iw):min(${VIEW_MAX_SIDE}\\,ih):force_original_aspect_ratio=decrease`,
+    "-q:v",
+    "4",
+    "-y",
+    `file:${outputFile}`,
+  ];
+}
+
+function resolveLocalViewRef(ref: MediaRef | null | undefined, store: Store): string | null {
+  if (!ref || ref.root === "remote") return null;
+  try {
+    const resolved = ref.root === "library" ? resolveMediaPath(dataHome(), ref.path) : resolveAuthorizedStoreMedia(store, ref.path);
+    return VIEW_IMAGE_MIMES.has(resolved.mime) ? resolved.path : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Private view_items-only image fallbacks that do not alter generation/remix sources or library covers:
+ * - remote-only library rows with a local `poster` on disk in library.json (e.g. rebrand-* motion stills)
+ * - gif items with local poster/media, video/motion items with local payload.poster, or gif/remote assets[n] parts.
+ */
+function viewFallbackImage(item: StashItem, part: string | null, store: Store): string | null {
+  if (part) {
+    const m = /^assets\[(\d+)\]$/.exec(part);
+    if (!m) return null;
+    const a = item.assets[Number(m[1])];
+    if (!a) return null;
+    if (a.kind === "gif") return resolveLocalViewRef(a.poster, store) ?? resolveLocalViewRef(a.media, store);
+    if (a.kind === "image" && a.media.root === "remote") return resolveLocalViewRef(a.poster, store);
+    return null;
+  }
+  if (item.provenance.origin === "library") {
+    try {
+      const poster = getLibrary().row(item.id)?.poster;
+      if (poster) {
+        const hit = resolveLocalViewRef({ root: "library", path: poster }, store);
+        if (hit) return hit;
+      }
+    } catch {
+      // Data home unavailable or row missing: fall through.
+    }
+  }
+  const payload = item.payload as { media?: MediaRef | null; poster?: MediaRef | null };
+  if (item.kind === "gif") {
+    return resolveLocalViewRef(payload.poster, store) ?? resolveLocalViewRef(payload.media, store);
+  }
+  if (item.kind === "video" || item.kind === "motion") {
+    return resolveLocalViewRef(payload.poster, store);
+  }
+  return null;
+}
+
+/** Grab one scaled still JPEG frame from a local video using ffmpeg when no usable poster exists. Null when unavailable or undecodable. */
+async function grabVideoFrame(file: string, signal?: AbortSignal): Promise<{ dir: string; framePath: string } | null> {
+  const tools = resolveFfmpeg();
+  if (!tools) return null;
+  if ((await stat(file)).size > UPLOAD_MAX_BYTES) throw new AgentHttpError(413, "the video file is too large to extract a frame");
+  signal?.throwIfAborted();
+  const dir = await mkdtemp(join(tmpdir(), "stash-view-video-"));
+  const framePath = join(dir, "frame.jpg");
+  try {
+    await new Promise<void>((resolve, reject) => {
+      execFile(
+        tools.ffmpeg,
+        videoFrameArgs(file, framePath),
+        { timeout: SIPS_TIMEOUT_MS, killSignal: "SIGKILL", signal, env: { PATH: "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv, maxBuffer: 64 * 1024 },
+        (err) => (err ? reject(err) : resolve()),
+      );
+    });
+    const sz = (await stat(framePath)).size;
+    if (sz <= 0 || sz > VIEW_MAX_BYTES) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      return null;
+    }
+    return { dir, framePath };
+  } catch (e) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    if (signal?.aborted) throw e;
+    return null;
+  }
+}
+
 /** Count the call against the run, then resolve and downscale each item in order, inside the byte cap. */
 export async function viewItems(storeScope: StoreScope,
   run: LiveRun,
@@ -94,19 +210,44 @@ export async function viewItems(storeScope: StoreScope,
   countView(run);
   const out: ViewResult = { images: [], skipped: [] };
   let bytes = 0;
+  const store = scopedStore(storeScope);
   for (const it of items.slice(0, VIEW_MAX_ITEMS)) {
     if(!authority())throw new RequestScopeError(403);
     if (signal?.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");
     const part = it.part ?? null;
     const skip = (reason: string) => out.skipped.push({ itemId: it.itemId, part, reason });
-    const item = findItem(it.itemId, scopedStore(storeScope));
+    const item = findItem(it.itemId, store);
     if (!item) {
       skip("item not found");
       continue;
     }
+    let tempDir: string | null = null;
     try {
-      const src = resolveItemImage(item, part,scopedStore(storeScope), VIEW_IMAGE_MIMES);
-      const jpeg = await shrink(src.file, signal);
+      let imageFile: string;
+      try {
+        imageFile = resolveItemImage(item, part, store, VIEW_IMAGE_MIMES).file;
+      } catch (e) {
+        if (!(e instanceof AgentHttpError && (e.code === "source_not_image" || e.code === "source_not_found"))) throw e;
+        const fallback = viewFallbackImage(item, part, store);
+        if (fallback) {
+          imageFile = fallback;
+        } else {
+          const video = resolveVideoMedia(item, part, store);
+          if (!video) throw e;
+          if (video.kind === "remote") {
+            skip(`video ${item.id} has no local poster and remote videos cannot be fetched`);
+            continue;
+          }
+          const grabbed = await grabVideoFrame(video.file, signal);
+          if (!grabbed) {
+            skip(`video ${item.id} has no stored poster and a still frame could not be extracted`);
+            continue;
+          }
+          tempDir = grabbed.dir;
+          imageFile = grabbed.framePath;
+        }
+      }
+      const jpeg = await shrink(imageFile, signal);
       if(!authority())throw new RequestScopeError(403);
       const info = inspectImage(jpeg);
       // The label says JPEG, so it must be one, inside the side cap.
@@ -124,6 +265,8 @@ export async function viewItems(storeScope: StoreScope,
       if (e instanceof RequestScopeError || e instanceof AgentHttpError && e.status === 501) throw e;
       if (signal?.aborted) throw new AgentHttpError(409, "the run has ended");
       skip(reasonOf(e));
+    } finally {
+      if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
   return out;

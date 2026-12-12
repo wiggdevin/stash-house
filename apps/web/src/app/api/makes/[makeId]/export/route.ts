@@ -12,6 +12,7 @@ import { exportMake } from "@/library/server/export/make-export";
 import { makeErrorResponse, ownOrigin } from "@/library/server/export/errors";
 
 type Ctx = { params: Promise<{ makeId: string }> };
+const ExportRequestSchema = ExportFrameInputSchema.extend({ expectFrame: z.string().regex(/^[0-9a-f]{8}$/).optional() });
 const ExportResponseSchema = z.object({ make: MakeSchema, output: MakeOutputSchema, url: z.string() });
 
 async function handlePOST(req: Request, ctx: Ctx) {
@@ -20,7 +21,7 @@ async function handlePOST(req: Request, ctx: Ctx) {
   const id = safeDecode((await ctx.params).makeId);
   const make = MakeIdSchema.safeParse(id).success ? new MakeStore(getStore(requestStoreScope(req))).get(id) : null;
   if (!make) return notFound("unknown make");
-  const parsed = ExportFrameInputSchema.safeParse(await readJson(req));
+  const parsed = ExportRequestSchema.safeParse(await readJson(req));
   if (!parsed.success) return badInput(parsed.error.issues);
   try {
     const done = await exportMake(requestStoreScope(req), make, parsed.data, ownOrigin(req));

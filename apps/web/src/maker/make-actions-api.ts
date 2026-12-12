@@ -79,7 +79,7 @@ export const makeActionsApi = {
     return made;
   },
   /** `frameId`: which frame of the make to export (default the make's own frame). */
-  exportPng: (makeId: string, scale: 1 | 2 = 1, frameId?: string) =>
-    call(appPath(`/api/makes/${encodeURIComponent(makeId)}/export`), ExportSchema, { format: "png", scale, ...(frameId ? { frameId } : {}) }),
-  save: (makeId: string, expectRev?: number) => call(appPath(`/api/makes/${encodeURIComponent(makeId)}/save`), SaveSchema, expectRev === undefined ? {} : { expectRev }),
+  exportPng: (makeId: string, scale: 1 | 2 = 1, frameId?: string, expectFrame?: string) =>
+    call(appPath(`/api/makes/${encodeURIComponent(makeId)}/export`), ExportSchema, { format: "png", scale, frameId, expectFrame }),
+  save: (makeId: string, expectRev?: number, expectFrame?: string) => call(appPath(`/api/makes/${encodeURIComponent(makeId)}/save`), SaveSchema, { expectRev, expectFrame }),
 };

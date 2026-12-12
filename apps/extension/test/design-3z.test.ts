@@ -26,9 +26,9 @@ test("a failed hover save names the next step and keeps the worker's reason (3z 
   assert.match(hover, /btn\.title = f\.reason;/);
   assert.match(hover, /btn\.setAttribute\("aria-label", f\.aria\);/);
   assert.match(hover, /button\[data-state="error"\] \{[^}]*width: auto;/);
-  assert.match(hover, /=== "error" \? 3200 : 1200/);
+  assert.match(hover, /=== "error" \? 3200 : STASHED_MS/);
   // A new hover starts clean.
-  assert.match(hover, /btn\.removeAttribute\("title"\);[\s\S]*?say\("stash"\);/);
+  assert.match(hover, /btn\.removeAttribute\("title"\);[\s\S]*?nextWord[\s\S]*?"stash"[\s\S]*?say\(nextWord\);/);
   assert.match(hover, /w === "stash" \? "Stash to Stash House"/);
 });
 

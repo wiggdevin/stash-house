@@ -10,7 +10,7 @@ import { useInvalidateLibrary, useLatestMutation } from "./queries";
 
 type Mode = "idle" | "rename" | "sub" | "delete";
 
-export function BoardActions({ board }: { board: Board }) {
+export function BoardActions({ board, subBoardCount }: { board: Board; subBoardCount: number }) {
   const router = useRouter();
   const invalidate = useInvalidateLibrary();
   const [mode, setMode] = useState<Mode>("idle");
@@ -103,7 +103,9 @@ export function BoardActions({ board }: { board: Board }) {
             onClick={() => del.mutate(undefined, onErr)}
             className="inline-flex h-10 items-center rounded-full bg-destructive px-4 text-sm text-white disabled:opacity-60"
           >
-            Delete board and its saves?
+            {subBoardCount === 0
+              ? "Delete this board and its saves?"
+              : "Delete this board, all its sub-boards and every save on these boards?"} Items stay in the library and on other boards.
           </button>
           <button
             type="button"

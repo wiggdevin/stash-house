@@ -12,16 +12,19 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { MakeStore, buildMadeItem, getStore, workspaceMediaPath, type Store } from "@stash/data";
 import { ExportUnavailableError } from "@stash/maker/export";
-import { MADE_BOARD_ID, MULTI_FRAME_MAKE_TYPES, animSettleS, isSheetOutput, type AnimStep, type MadeFrom, type Make, type MakeOutput, type NativeNode, type Rights, type StashItem } from "@stash/schema";
+import { MADE_BOARD_ID, MULTI_FRAME_MAKE_TYPES, animSettleS, isSheetOutput, type AnimStep, type MadeFrom, type Make, type MakeOutput, type Rights, type StashItem } from "@stash/schema";
 import { findItem } from "../catalog";
 import { clipPoster, type ClipPoster } from "./clip-poster";
 import { FileJournal } from "./file-journal";
 import { exportMake, MakeExportError, readyForOutput, type ExportDeps } from "./make-export";
 import { framesFingerprint, readFrame, readMakeFrames, type FrameSnapshot } from "./frame-source";
-import { motionFingerprint, motionSpec } from "@/maker/motion/fingerprint";
+import { motionFingerprint, motionSpec, type MotionSpec } from "@/maker/motion/fingerprint";
 import { SavePayloadError, brandKitSave, clipMadeFrom, siteSave } from "./make-save-payloads";
+import { MADE_FROM_MAX, madeFromNodes } from "./sheet-provenance";
 
-export type SaveInput = { title?: string; boardIds?: string[] };
+export { MADE_FROM_MAX, madeFromNodes };
+
+export type SaveInput = { title?: string; boardIds?: string[]; expectFrame?: string };
 export type SaveDeps = ExportDeps & {
   store?: Store;
   lookup?: (id: string) => StashItem | null;
@@ -58,18 +61,6 @@ async function readSnaps(make: Make, deps: SaveDeps): Promise<FrameSnapshot[]> {
   return [...byId.values()].sort((a, b) => a.frame.page - b.frame.page || (a.frame.id === make.frameId ? -1 : b.frame.id === make.frameId ? 1 : 0));
 }
 
-/** Library items the frame used: layers by their pick role (else "media"), text fonts as "font". Deduped. */
-export function madeFromNodes(children: readonly NativeNode[], prior: readonly MadeFrom[] = []): MadeFrom[] {
-  const out = new Map<string, MadeFrom>();
-  const add = (m: MadeFrom) => out.set(`${m.itemId}\u0000${m.part ?? ""}\u0000${m.role}`, m);
-  for (const m of prior) add(m);
-  for (const n of children) {
-    if (n.type === "layer") add({ itemId: n.itemId, part: n.part ?? null, role: n.role ?? "media" });
-    else if (n.type === "text" && n.fontItemId) add({ itemId: n.fontItemId, part: null, role: "font" });
-  }
-  return [...out.values()];
-}
-
 /** The saved item's colours: frame background, swatches, shape fills, text colours (#rrggbb, first 8). */
 export function frameColors(snap: FrameSnapshot | null): string[] {
   if (!snap) return [];
@@ -94,23 +85,34 @@ const UNRESOLVED_RIGHTS: Rights = {
   setAt: "",
 };
 
+/** Fallback export whose sources were not recorded at export time: never claim commercial use (A-05). */
+const UNKNOWN_OUTPUT_RIGHTS: Rights = {
+  use: "educational",
+  educationalUse: true,
+  commercialUse: false,
+  redistribution: false,
+  attribution: "Unknown: this image was exported before Stash House recorded its sources.",
+  note: "Export sources unknown.",
+  basis: "maker: unknown export provenance",
+  setAt: "",
+};
+
 /** Rights of each distinct source item; an unresolved source counts as reference only. */
 export function sourceRights(madeFrom: readonly MadeFrom[], lookup: (id: string) => StashItem | null): { itemId: string; rights: Rights }[] {
   const ids = [...new Set(madeFrom.map((m) => m.itemId))];
   return ids.map((itemId) => ({ itemId, rights: lookup(itemId)?.rights ?? UNRESOLVED_RIGHTS }));
 }
 
-/** Provenance keeps at most this many entries (ProvenanceSchema); rights are still computed from every source. */
-export const MADE_FROM_MAX = 200;
-
 const newest = (make: Make, kinds: MakeOutput["kind"][]) => [...make.outputs].reverse().find((o) => kinds.includes(o.kind)) ?? null;
 
-async function imageOutput(storeScope: StoreScope, make: Make, origin: string, deps: SaveDeps, frameId?: string): Promise<MakeOutput> {
+async function imageOutput(storeScope: StoreScope, make: Make, origin: string, deps: SaveDeps, frameId?: string, expectFrame?: string): Promise<{ output: MakeOutput; fallback: boolean }> {
   try {
-    return (await exportMake(storeScope, make, { format: "png", scale: 1, ...(frameId ? { frameId } : {}) }, origin, deps)).output;
+    return { output: (await exportMake(storeScope, make, { format: "png", scale: 1, frameId, expectFrame }, origin, deps)).output, fallback: false };
   } catch (e) {
-    const fallback = newest(make, ["png", "jpg"]);
-    if ((e instanceof ExportUnavailableError || (e instanceof MakeExportError && e.status === 404)) && fallback) return fallback;
+    const fallback = expectFrame
+      ? make.outputs.findLast(o => (o.kind === "png" || o.kind === "jpg") && o.frameFingerprint === expectFrame)
+      : newest(make, ["png", "jpg"]);
+    if ((e instanceof ExportUnavailableError || (e instanceof MakeExportError && e.status === 404)) && fallback) return { output: fallback, fallback: true };
     throw e;
   }
 }
@@ -128,13 +130,14 @@ function checkBoards(store: Store, boardIds: readonly string[]): string[] {
  * A motion MP4 is current only when the render route stored a fingerprint for exactly that file and the frame still
  * hashes to it (audit W3 k). An MP4 with no stored fingerprint cannot be shown to match, so it is refused too.
  */
-function checkMotionFresh(make: Make, video: MakeOutput, snap: FrameSnapshot | null): void {
+function checkMotionFresh(make: Make, video: MakeOutput, snap: FrameSnapshot | null): MotionSpec {
   const spec = motionSpec(make);
   const path = video.media.root === "remote" ? null : video.media.path;
   if (!snap) throw new MakeSaveError("the motion frame is gone from the canvas; it cannot be checked against the video", 409);
   if (!spec || spec.path !== path || spec.fingerprint !== motionFingerprint(snap.frame, snap.children)) {
     throw new MakeSaveError("the frame changed since the motion graphic was rendered; render it again before saving", 409);
   }
+  return spec;
 }
 
 /**
@@ -207,17 +210,19 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
   const read = async (_canvasId: string, frameId: string) => snaps.find((s) => s.frame.id === frameId) ?? null;
   const title = input.title ?? make.title;
   let prepared: Pick<Parameters<typeof buildMadeItem>[0], "payload" | "cover" | "links" | "size">;
+  let fallbackOutput: MakeOutput | null = null;
+  let checkedVideoPath: string | null = null;
+  let checkedMotion: MotionSpec | null = null;
   const sheet = SHEET_TYPES.has(make.makeType) ? [...make.outputs].reverse().find((o) => o.kind === "png" && isSheetOutput(o)) : undefined;
   if (sheet) checkSheetFresh(make, sheet, snaps);
-  const madeFrom = make.makeType === "clip"
-    ? [...make.madeFrom.filter((source) => source.role === "recipe"), ...clipMadeFrom(make)]
-    : madeFromNodes(snaps.flatMap((s) => s.children), [...make.madeFrom, ...(sheet?.provenance?.madeFrom ?? [])]);
-  const common = { title, colors: frameColors(snap), sources: sourceRights(madeFrom, lookup), madeFrom: madeFrom.slice(0, MADE_FROM_MAX) };
 
   if (IMAGE_TYPES.has(make.makeType)) {
     // Frame 0 is the lowest page (not always make.frameId: shots can be reordered).
-    const output = sheet ?? await imageOutput(storeScope, make, origin, { ...deps, makes, read }, SHEET_TYPES.has(make.makeType) ? snaps[0]?.frame.id : undefined);
-    const media = { media: output.media, width: output.width, height: output.height };
+    const picked = sheet
+      ? { output: sheet, fallback: false }
+      : await imageOutput(storeScope, make, origin, { ...deps, makes, read }, SHEET_TYPES.has(make.makeType) ? snaps[0]?.frame.id : undefined, input.expectFrame);
+    if (picked.fallback) fallbackOutput = picked.output;
+    const media = { media: picked.output.media, width: picked.output.width, height: picked.output.height };
     prepared = { payload: media, cover: media, size: { width: media.width, height: media.height } };
   } else if (make.makeType === "brand-kit" || make.makeType === "site") {
     let built;
@@ -225,7 +230,8 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
       if (make.makeType === "site") built = await siteSave(make, origin, { render: deps.render, store, now: deps.now, journal });
       else {
         const shot = snap?.children.length ? await imageOutput(storeScope, make, origin, { ...deps, makes, read }).catch(() => null) : null;
-        const cover = shot ? { media: shot.media, width: shot.width, height: shot.height } : null;
+        if (shot?.fallback) fallbackOutput = shot.output;
+        const cover = shot ? { media: shot.output.media, width: shot.output.width, height: shot.output.height } : null;
         built = brandKitSave(make, store, cover, snap, journal);
       }
     } catch (e) {
@@ -242,17 +248,19 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
     // its rev only moves when a render bumps it (readyForOutput), so checkMotionFresh compares the frame with the
     // fingerprint the render stored in `spec.motion`.
     if (video.rev !== make.rev) throw new MakeSaveError(`the ${what} changed since it was last rendered; render it again before saving`, 409);
-    if (make.makeType === "motion") checkMotionFresh(make, video, snap);
+    if (make.makeType === "motion") checkedMotion = checkMotionFresh(make, video, snap);
     // A still is the cover only when it is provably of this frame state (3z B1). A motion graphic's cover is the frame
     // grabbed from the MP4 just checked (verify R1); a separate poster export is the fallback only when that grab fails,
     // and only while its recorded fingerprint is still the frame's.
     const newestStill = newest(make, ["png", "jpg"]);
     const freshStill = make.makeType === "motion" ? (newestStill && motionPosterFresh(make, newestStill, snap) ? newestStill : null) : newestStill;
     if (video.media.root === "remote") throw new MakeSaveError(`the ${what} is not a local file`, 409);
+    checkedVideoPath = video.media.path;
     // A motion graphic's grabbed thumbnail is taken once its entrances have ended (3z BLOCK 1), not near the start.
     const at = make.makeType === "motion" && snap ? animSettleS(snap.children.map((c) => (c as { anim?: AnimStep[] }).anim)) : undefined;
     const grabbed = await (deps.poster ? deps.poster(video, at ? { at } : undefined) : clipPoster(video, { at, scope: storeScope, journal }));
-    const still = make.makeType === "motion" && grabbed.poster ? null : freshStill;
+    const still = (make.makeType === "motion" || (freshStill && !freshStill.provenance)) && grabbed.poster ? null : freshStill;
+    if (make.makeType === "clip" && still) fallbackOutput = still;
     const cover = still ? { media: still.media, width: still.width, height: still.height } : grabbed.poster;
     prepared = {
       payload: { media: video.media, poster: still?.media ?? grabbed.poster?.media ?? null, width: video.width, height: video.height, durationS: grabbed.durationS, chapters: [] },
@@ -263,13 +271,44 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
     throw new MakeSaveError(`no save for ${make.makeType} makes`, 409);
   }
 
+  const madeFrom = make.makeType === "clip"
+    ? madeFromNodes([], [
+        ...make.madeFrom.filter((source) => source.role === "recipe"),
+        ...clipMadeFrom(make),
+        ...(fallbackOutput?.provenance?.madeFrom ?? []),
+      ])
+    : madeFromNodes(snaps.flatMap((s) => s.children), [
+        ...make.madeFrom,
+        ...(sheet?.provenance?.madeFrom ?? []),
+        ...(fallbackOutput?.provenance?.madeFrom ?? []),
+      ]);
+  const sources = sourceRights(madeFrom, lookup);
+  if (fallbackOutput && !fallbackOutput.provenance) {
+    sources.push({ itemId: "earlier export (unknown sources)", rights: UNKNOWN_OUTPUT_RIGHTS });
+  }
+  const common = { title, colors: frameColors(snap), sources, madeFrom: madeFrom.slice(0, MADE_FROM_MAX) };
+
   // Resolve the current link after rendering, under the same write lock as the item and board updates.
   return store.transaction(() => {
     const live = makes.get(make.id);
     if (!live) throw new MakeSaveError("unknown make", 404);
-    if (live.rev !== make.rev && (make.makeType === "site" || make.makeType === "brand-kit" || make.makeType === "clip")) {
-      const what = make.makeType === "brand-kit" ? "kit" : make.makeType;
+    if (live.rev !== make.rev && (make.makeType === "site" || make.makeType === "brand-kit" || make.makeType === "clip" || make.makeType === "motion")) {
+      const what = make.makeType === "brand-kit" ? "kit" : make.makeType === "motion" ? "motion graphic" : make.makeType;
       throw new MakeSaveError(`This ${what} changed while it was saving. Save again.`, 409);
+    }
+    if (checkedVideoPath) {
+      const liveVideo = newest(live, ["mp4"]);
+      const liveVideoPath = liveVideo && liveVideo.media.root !== "remote" ? liveVideo.media.path : null;
+      if (liveVideoPath !== checkedVideoPath) {
+        const what = make.makeType === "motion" ? "motion graphic" : "clip";
+        throw new MakeSaveError(`This ${what} changed while it was saving. Save again.`, 409);
+      }
+    }
+    if (checkedMotion) {
+      const liveSpec = motionSpec(live);
+      if (!liveSpec || liveSpec.path !== checkedMotion.path || liveSpec.fingerprint !== checkedMotion.fingerprint) {
+        throw new MakeSaveError("This motion graphic changed while it was saving. Save again.", 409);
+      }
     }
     const prior = live.itemId ? lookup(live.itemId) : null;
     if (prior && (prior.provenance.sourceMeta as { makeId?: unknown } | null | undefined)?.makeId !== make.id) {

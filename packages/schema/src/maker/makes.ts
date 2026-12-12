@@ -88,6 +88,8 @@ export type MakeOutputKind = z.infer<typeof MakeOutputKindSchema>;
 export const MakeOutputSchema = z.object({
   kind: MakeOutputKindSchema,
   media: MediaRefSchema,
+  /** Rendered frame and layers for PNG/JPG fallback. Older exports have no fingerprint. */
+  frameFingerprint: z.string().regex(/^[0-9a-f]{8}$/).optional(),
   width: z.number().positive().nullable(),
   height: z.number().positive().nullable(),
   bytes: z.number().int().nonnegative(),

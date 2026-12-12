@@ -6,7 +6,7 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
  * keyboard and focus rules. Results and errors are announced in a polite live region with a link to the file or item.
  * Values: DESIGN.md "Maker layer patterns" (panel rows 34px, pill buttons, off-white primary, 100ms standard).
  */
-import { getFrame } from "@stash/doc";
+import { frameChildren, getFrame } from "@stash/doc";
 import type { FrameNode } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
@@ -19,6 +19,7 @@ import { useInvalidateLibrary } from "@/library/queries";
 import { kitEdit, onKitEdits } from "./brand/kit-edits";
 import { clipEditor } from "./clip/useClip";
 import { MakeActionError, assertLiveFrame, makeActionsApi } from "./make-actions-api";
+import { motionFingerprint } from "./motion/fingerprint";
 import { getMotionFreshness, onMotionFreshness, requestMotionRender } from "./motion/render-request";
 
 const EXPORTS = new Set<FrameNode["makeType"]>(["ad", "board"]);
@@ -70,8 +71,10 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
       ensured = true;
       // B2: the frame again, right before the request (a peer may have turned it into a page view).
       assertLiveFrame(live);
+      // PNG actions must render the same frame and layers that are visible here, even if sync is delayed.
+      const expectFrame = EXPORTS.has(frame.makeType) ? motionFingerprint(live()!, frameChildren(doc, frame.id)) : undefined;
       if (what === "export") {
-        const done = await makeActionsApi.exportPng(make.id, 1, frame.id);
+        const done = await makeActionsApi.exportPng(make.id, 1, frame.id, expectFrame);
         setResult({ kind: "export", url: done.url, size: `${done.output.width}×${done.output.height}` });
       } else {
         if (kitPending()) return;
@@ -82,11 +85,15 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
           do {
             rev = await editor.flush();
           } while (rev !== null && editor.get().save === "pending");
-          if (rev === null) throw new MakeActionError(409, "Save the clip before saving it to Made.");
+          if (rev === null) throw new MakeActionError(409, editor.get().save === "conflict"
+            ? "This clip changed elsewhere. Reload it before saving to Made. Reloading discards unsaved edits."
+            : "Save the clip before saving it to Made.");
           expectRev = rev;
           assertLiveFrame(live);
         }
-        const done = await makeActionsApi.save(make.id, expectRev);
+        const done = expectFrame
+          ? await makeActionsApi.save(make.id, undefined, expectFrame)
+          : await makeActionsApi.save(make.id, expectRev);
         invalidateLibrary();
         void queries.invalidateQueries({ queryKey: ["canvas-tray"] });
         void queries.invalidateQueries({ queryKey: keys.item(done.item.id) });

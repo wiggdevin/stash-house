@@ -41,6 +41,7 @@ const boardRoute = await import("@/app/api/boards/[id]/route");
 const { useFocusTrap } = await import("@/library/focus-trap");
 const { Nav } = await import("@/library/Nav");
 const { BoardActions } = await import("@/library/BoardActions");
+const { childBoards } = await import("@/library/server/catalog");
 const { SaveButton } = await import("@/library/SaveToBoard");
 const { MasonryGrid, scrollerOf, HOVER_ACTION } = await import("@/library/MasonryGrid");
 const { FIXTURES } = await import("@stash/schema/fixtures");
@@ -154,9 +155,26 @@ async function userBoard(title: string) {
 }
 
 describe("board delete confirm", () => {
+  it.each(["none", "child", "grandchild"] as const)("explains deletion with descendants through %s", async (depth) => {
+    const store = getStore(fixtureScope());
+    const board = store.createBoard({ title: "Root" });
+    if (depth !== "none") {
+      const child = store.createBoard({ title: "Child", parentId: board.id });
+      if (depth === "grandchild") store.createBoard({ title: "Grandchild", parentId: child.id });
+    }
+    render(wrap(<BoardActions board={board} subBoardCount={childBoards(board.id, store).length} />));
+    fireEvent.click(screen.getByTestId("board-delete"));
+    const question = depth === "none"
+      ? "Delete this board and its saves?"
+      : "Delete this board, all its sub-boards and every save on these boards?";
+    expect(screen.getByTestId("board-delete-confirm").textContent).toBe(
+      `${question} Items stay in the library and on other boards.`,
+    );
+  });
+
   it("can be cancelled with a button or Escape and shows a failed delete", async () => {
     const board = await userBoard("Review delete");
-    render(wrap(<BoardActions board={board} />));
+    render(wrap(<BoardActions board={board} subBoardCount={0} />));
     fireEvent.click(screen.getByTestId("board-delete"));
     fireEvent.click(screen.getByTestId("board-delete-cancel"));
     expect(screen.queryByTestId("board-delete-confirm")).toBeNull();

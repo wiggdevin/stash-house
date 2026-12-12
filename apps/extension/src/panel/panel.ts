@@ -58,6 +58,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string,
 let status: Status | null = null;
 let boards: BoardRef[] = [];
 let boardId: string | null = null;
+/** Bumped on an explicit user board choice in this panel so an older refresh does not clobber it. */
+let boardChoiceGen = 0;
+/** Bumped when pairing state drops so a late createBoard reply is never adopted after Unpair. */
+let pairingGen = 0;
 /** The shown scan: its tab, window and document, its thumbnail number and its watch generation (live-fix review). */
 let scan: (ScanResult & { documentId: string; tabId: number; windowId: number; scanId: number; gen: number }) | null = null;
 /** Live-test fix 2: the scan is dropped when its page reloads or navigates, its tab closes or another tab is active. */
@@ -108,13 +112,20 @@ const host = (origin: string) => origin.replace(/^https?:\/\//, "").replace(/\/\
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 async function refresh() {
+  const choiceGen = boardChoiceGen;
   try {
     status = await ask<Status>({ type: "status" });
+    if (!status.paired) pairingGen++;
     if (status.note) error = status.note;
     // No data calls while Chrome withholds the server's access: the access row asks for it again (fix 1 WARN 1).
     if (status.paired && !status.offline && !status.noAccess) {
       boards = await ask<BoardRef[]>({ type: "boards" });
-      boardId ??= status.defaultBoardId && boards.some((b) => b.id === status!.defaultBoardId) ? status.defaultBoardId : (boards[0]?.id ?? null);
+      const got = await ask<string | null>({ type: "defaultBoard" }).catch(() => null);
+      const workerDefault = typeof got === "string" ? got : status.defaultBoardId;
+      status.defaultBoardId = workerDefault;
+      if (boardChoiceGen === choiceGen) {
+        boardId = workerDefault && boards.some((b) => b.id === workerDefault) ? workerDefault : (boards[0]?.id ?? null);
+      }
       recent = await ask<SavedItem[]>({ type: "recent" });
       void loadRecentThumbs(recent);
     }
@@ -216,7 +227,7 @@ function boardsView(): Node {
       ...boards
         .filter((b) => b.title.toLowerCase().includes(search.value.trim().toLowerCase()))
         .map((b) =>
-          el("button", { className: "board", ariaPressed: String(b.id === boardId), dataset: { boardId: b.id }, onclick: () => { boardId = b.id; void ask({ type: "setDefaultBoard", boardId: b.id }); render(); } }, el("span", {}, b.title), el("span", { className: "muted" }, String(b.count))),
+          el("button", { className: "board", ariaPressed: String(b.id === boardId), dataset: { boardId: b.id }, onclick: () => { boardChoiceGen++; boardId = b.id; if (status) status.defaultBoardId = b.id; void ask({ type: "setDefaultBoard", boardId: b.id }).catch((e) => { error = e instanceof Error ? e.message : String(e); render(); }); render(); } }, el("span", {}, b.title), el("span", { className: "muted" }, String(b.count))),
         ),
     );
   };
@@ -225,9 +236,13 @@ function boardsView(): Node {
   const title = el("input", { type: "text", placeholder: "New board", ariaLabel: "New board title", maxLength: 200 });
   const add = el("button", { disabled: busy, onclick: () => run(async () => {
     if (!title.value.trim()) return;
+    const pGen = pairingGen;
     const b = await ask<BoardRef>({ type: "createBoard", title: title.value.trim() });
+    if (pGen !== pairingGen || !status?.paired) return;
+    boardChoiceGen++;
     boards = [b, ...boards];
     boardId = b.id;
+    if (status) status.defaultBoardId = b.id;
   }) }, "Add");
   return el("section", {}, el("h2", {}, "Board"), search, list, el("div", { className: "row", style: "margin-top:8px" }, title, add));
 }
@@ -651,6 +666,7 @@ function render() {
     life.end();
     scan = null;
     boardId = null;
+    pairingGen++;
     pageNote = null;
     await refresh();
   }) }, "Unpair") : "")];

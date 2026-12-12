@@ -10,6 +10,7 @@ import { ExportLimitError, renderPage } from "@stash/maker/export";
 import { MULTI_FRAME_MAKE_TYPES, type ExportFrameInput, type Make, type MakeOutput } from "@stash/schema";
 import { FileJournal } from "./file-journal";
 import { linkFrameToMake, readFrame, type FrameSnapshot } from "./frame-source";
+import { frameProvenance } from "./sheet-provenance";
 import { motionFingerprint } from "@/maker/motion/fingerprint";
 import { holdSnapshot, withHeld } from "@/maker/motion/server/snapshots";
 
@@ -59,11 +60,16 @@ export function readyForOutput(makes: MakeStore, make: Make): Make {
   }
 }
 
-export async function exportMake(storeScope: StoreScope, make: Make, input: ExportFrameInput, origin: string, deps: ExportDeps = {}): Promise<{ make: Make; output: MakeOutput }> {
+export async function exportMake(storeScope: StoreScope, make: Make, input: ExportFrameInput & { expectFrame?: string }, origin: string, deps: ExportDeps = {}): Promise<{ make: Make; output: MakeOutput }> {
   const makes = deps.makes ?? new MakeStore(getStore(storeScope));
   // Any frame of a multi-frame make (shot 2, screen 2) by its node `makeId`; default the make's own frame.
   const frameId = input.frameId ?? make.frameId;
   const snap = await (deps.read ?? readFrame)(make.canvasId, frameId);
+  const frameFingerprint = snap && (input.format !== "pdf" || input.expectFrame)
+    ? motionFingerprint(snap.frame, snap.children) : undefined;
+  if (input.expectFrame && frameFingerprint !== input.expectFrame) {
+    throw new MakeExportError("The frame is still syncing. Wait for sync, then try again.", 409);
+  }
   if (!snap) throw new MakeExportError("the make's frame is no longer on its canvas", 404);
   // A page view (S3a-2a decision 10) has no layers: its PNG would be blank. The site export covers every page.
   if (snap.frame.makeType === "site" && typeof snap.frame.sitePage === "string") {
@@ -99,12 +105,15 @@ export async function exportMake(storeScope: StoreScope, make: Make, input: Expo
   mkdirSync(dirname(abs), { recursive: true });
   deps.journal?.touch(abs);
   writeFileSync(abs, result.bytes);
+  const provenance = frameProvenance(snap, make.madeFrom);
   const file = {
     kind: input.format,
     media: { root: "store" as const, path: mediaPath },
+    ...(input.format !== "pdf" ? { frameFingerprint } : {}),
     width: input.format === "pdf" ? width : width * scale,
     height: input.format === "pdf" ? height : height * scale,
     bytes: result.bytes.byteLength,
+    ...(provenance ? { provenance } : {}),
   };
   let next = make;
   let output: MakeOutput;

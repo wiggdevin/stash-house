@@ -279,15 +279,15 @@ const VERDICT: Record<Exclude<VideoFileVerdict, "clear">, string> = {
 };
 
 /** `docUrl`: the address of the document the candidate came from, as recorded then; none means "never use the link". */
-type Base = { pageUrl: string; pageTitle: string; boardId?: string; method: SaveMethod; docUrl?: string };
+type Base = { pageUrl: string; pageTitle: string; boardId?: string; method: SaveMethod; docUrl?: string; clientSaveId?: string };
 
 /**
  * The page a stash names as its source (capture 2, review W2): the media's nearest link when sourcePage accepts it
  * against the address of the document the media came from (the hover sender's document, the menu's frame, the panel
  * scan's document, recorded by the worker), else the page address it had. A later chrome.tabs.get is never compared.
  */
-/** The fields of Base the server gets (docUrl stays in the worker). */
-const sent = ({ docUrl: _doc, ...rest }: Base) => rest;
+/** The fields of Base the server gets (docUrl and clientSaveId are handled explicitly). */
+const sent = ({ docUrl: _doc, clientSaveId: _id, ...rest }: Base) => rest;
 function pageFor(base: Base, link: string | undefined): string {
   if (!link || !base.docUrl) return base.pageUrl;
   const page = sourcePage(link, base.docUrl);
@@ -473,7 +473,7 @@ async function drawSvg(t: Target, source: SvgSource, size: (w: number, h: number
 async function saveSvg(t: Target, s: { index: number; hash: number; w: number; h: number; link?: string }, base: Base, cl?: Client): Promise<SavedItem> {
   const c0 = cl ?? (await client());
   const png = await svgPng(t, { index: s.index, hash: s.hash }, rasterSize);
-  const meta: SaveMeta = { kind: "image", ...sent(base), pageUrl: pageFor(base, s.link), width: png.w, height: png.h, clientSaveId: crypto.randomUUID(), extVersion: VERSION };
+  const meta: SaveMeta = { kind: "image", ...sent(base), pageUrl: pageFor(base, s.link), width: png.w, height: png.h, clientSaveId: base.clientSaveId ?? crypto.randomUUID(), extVersion: VERSION };
   return c0.save(meta, png.blob);
 }
 const looksSvg = async (b: Blob) => /svg/i.test(b.type) || /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(await b.slice(0, 512).text());
@@ -487,7 +487,7 @@ async function saveOne(t: Target, c: Candidate, base: Base, cl?: Client): Promis
   if (kind === "video" && (/^(blob|mediasource):/i.test(c.url) || /\.(m3u8|mpd)(?:$|[?#])/i.test(c.url))) throw new MediaError(STREAMED_VIDEO, true);
   const c0 = cl ?? (await client());
   const pageUrl = pageFor(base, c.link);
-  const meta: SaveMeta = { kind, ...sent(base), pageUrl, assetUrl: c.url, alt: c.alt || undefined, width: c.w || undefined, height: c.h || undefined, clientSaveId: crypto.randomUUID(), extVersion: VERSION };
+  const meta: SaveMeta = { kind, ...sent(base), pageUrl, assetUrl: c.url, alt: c.alt || undefined, width: c.w || undefined, height: c.h || undefined, clientSaveId: base.clientSaveId ?? crypto.randomUUID(), extVersion: VERSION };
   if (kind === "image") {
     // Best source (capture 2): the largest srcset or <picture> file, a Next.js optimiser address unwrapped when the
     // inner address passes the policy; when that read fails with a 404, a 410 or on the network, once the address the
@@ -749,7 +749,8 @@ async function handleContent(msg: unknown, tab: chrome.tabs.Tab, sender: chrome.
   const b = await bound(s);
   const cl = new Client(b.origin, b.token);
   const at: Target = { tabId: tab.id, frameId: sender.frameId ?? 0, documentId: sender.documentId };
-  const base: Base = { pageUrl: tab.url, pageTitle: tab.title ?? "", boardId: s.defaultBoardId, method: "hover", docUrl: sender.url };
+  const clientSaveId = save?.clientSaveId ?? svg?.clientSaveId;
+  const base: Base = { pageUrl: tab.url, pageTitle: tab.title ?? "", boardId: s.defaultBoardId, method: "hover", docUrl: sender.url, ...(clientSaveId ? { clientSaveId } : {}) };
   if (svg) return saveSvg(at, svg, base, cl);
   if (!save) throw new Error("Unknown message");
   return saveOne(at, { url: save.url, kind: save.kind, w: save.w, h: save.h, alt: save.alt, ...(save.best ? { best: save.best } : {}), ...(save.link ? { link: save.link } : {}) }, base, cl);
@@ -940,6 +941,7 @@ type Msg =
   | { type: "pollPair" }
   | { type: "unpair" }
   | { type: "boards"; q?: string }
+  | { type: "defaultBoard" }
   | { type: "createBoard"; title: string }
   | { type: "setDefaultBoard"; boardId: string }
   | { type: "scan"; tabId: number; cap?: number }
@@ -981,12 +983,38 @@ async function handle(msg: Msg): Promise<unknown> {
         // After the revoke (it needs the access): the server's host permission is given back, and a pending attempt's.
         return { ok: true, revoked, released: await forgetPairing(s) };
       });
-    case "boards":
-      return (await client()).boards(msg.q ?? "");
-    case "createBoard":
-      return (await client()).createBoard(msg.title);
+    case "boards": {
+      const at = await bound();
+      const list = await new Client(at.origin, at.token).boards(msg.q ?? "");
+      if (!msg.q && list.length) {
+        await pairing.run(async () => {
+          const cur = await load();
+          if (!samePairing(cur, at)) return;
+          if (!cur.defaultBoardId || !list.some((b) => b.id === cur.defaultBoardId)) {
+            await chrome.storage.local.set({ defaultBoardId: list[0]!.id });
+          }
+        });
+      }
+      return list;
+    }
+    case "defaultBoard":
+      return (await load()).defaultBoardId ?? null;
+    case "createBoard": {
+      const at = await bound();
+      const board = await new Client(at.origin, at.token).createBoard(msg.title);
+      let kept = false;
+      await pairing.run(async () => {
+        if (!samePairing(await load(), at)) return;
+        await chrome.storage.local.set({ defaultBoardId: board.id });
+        kept = true;
+      });
+      if (!kept) throw new PairingChanged(PAIRING_CHANGED);
+      return board;
+    }
     case "setDefaultBoard":
-      await chrome.storage.local.set({ defaultBoardId: msg.boardId });
+      await pairing.run(async () => {
+        if ((await load()).token) await chrome.storage.local.set({ defaultBoardId: msg.boardId });
+      });
       return { ok: true };
     case "scan": {
       // Before the try: its catch reads every failure as "click the icon". A tab the Saver cannot see on an https

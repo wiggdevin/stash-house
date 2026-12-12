@@ -44,6 +44,15 @@ declare global {
 type Word = keyof typeof WORDS;
 /** The pill's padding, icon and gap around the word (mockup round 2, row C5). */
 const PILL_EXTRA = 11 + 14 + 6 + 13;
+/** How long the green "Stashed" confirmation stays visible (and suppresses immediate re-stashing of the same media). */
+const STASHED_MS = 2500;
+
+/** Generate a UUIDv4 for hover-save idempotency (falls back when run in a minimal test VM without global crypto). */
+function newSaveId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const hex = (n: number) => Math.floor(Math.random() * 16 ** n).toString(16).padStart(n, "0");
+  return `${hex(8)}-${hex(4)}-4${hex(3)}-${(8 + Math.floor(Math.random() * 4)).toString(16)}${hex(3)}-${hex(6)}${hex(6)}`;
+}
 
 (function start() {
   if (window.top !== window || window.__stashHover) return;
@@ -95,11 +104,36 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
   let resolved: Media | null = null;
   /** What the button was shown for: a click stashes only this, and only while the target still names it. */
   let shownUrl: string | null = null;
+  let shownKey: string | null = null;
   let intent: ReturnType<typeof setTimeout> | undefined;
-  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Pointer-exit grace timer (180 ms), kept separate from confirmation auto-hide. */
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Auto-hide timer for "stashed" / "error" confirmation on the currently shown media. */
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
   let shown = false;
   let anim: Animation | null = null;
   let probe = false;
+  /** Per-media-identity save state: one clientSaveId while pending or in the "stashed" confirmation window. */
+  type MediaSave =
+    | { state: "stashing"; clientSaveId: string }
+    | { state: "stashed"; clientSaveId: string; until: number };
+  const saves = new Map<string, MediaSave>();
+  const saveKey = (m: Media, url: string): string => `${m instanceof HTMLVideoElement ? "video" : "image"} ${url}`;
+  const saveStateOf = (key: string): MediaSave | null => {
+    const entry = saves.get(key);
+    if (!entry) return null;
+    if (entry.state === "stashing") return entry;
+    if (entry.until <= Date.now()) {
+      saves.delete(key);
+      return null;
+    }
+    return entry;
+  };
+  const pruneSaves = () => {
+    if (saves.size <= 50) return;
+    const t = Date.now();
+    for (const [k, v] of saves) if (v.state === "stashed" && v.until <= t) saves.delete(k);
+  };
   void chrome.runtime.sendMessage({ type: "hover-probe-on" }).then((r) => (probe = (r as { data?: unknown } | undefined)?.data === true)).catch(() => undefined);
 
   /** QA only: sample the button's rect and opacity every frame while an animation runs. */
@@ -130,22 +164,31 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
       hide(true);
       return;
     }
-    clearTimeout(hideTimer);
+    clearTimeout(exitTimer);
+    clearTimeout(confirmTimer);
+    const key = saveKey(m, url);
     target = m;
     shownUrl = url;
+    shownKey = key;
     btn.removeAttribute("title");
     btn.toggleAttribute("data-compact", compact);
     btn.style.transform = `translate(${p.x}px, ${p.y}px)`;
+    const cur = saveStateOf(key);
+    const nextState = cur ? cur.state : "";
+    const nextWord: Word = cur ? cur.state : "stash";
+    const left = cur?.state === "stashed" ? Math.max(1, cur.until - Date.now()) : 0;
     if (shown) {
       if (anim?.playState === "running") anim.finish(); // moved to another image mid-spring: land at the new place
-      btn.dataset.state = "";
-      say("stash");
+      btn.dataset.state = nextState;
+      say(nextWord);
+      if (left > 0) confirmTimer = setTimeout(() => hide(true), left);
       return;
     }
     shown = true;
-    btn.dataset.state = "";
-    say("stash");
+    btn.dataset.state = nextState;
+    say(nextWord);
     btn.style.display = "flex";
+    if (left > 0) confirmTimer = setTimeout(() => hide(true), left);
     anim?.cancel();
     // The spring runs on an inner property set (scale and rise) composed after the placement transform.
     const e = enterAnimation(reduced.matches);
@@ -154,12 +197,15 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
   }
   function hide(now = false) {
     clearTimeout(intent);
-    clearTimeout(hideTimer);
+    clearTimeout(exitTimer);
     if (!shown) return;
     const go = () => {
+      clearTimeout(exitTimer);
+      clearTimeout(confirmTimer);
       shown = false;
       target = null;
       shownUrl = null;
+      shownKey = null;
       resolved = null; // a move on the same media after a hide shows the button again (verify WARN 4)
       anim?.cancel();
       const base = btn.style.transform;
@@ -170,8 +216,10 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
         if (!shown) btn.style.display = "none";
       };
     };
-    if (now) go();
-    else hideTimer = setTimeout(go, 180);
+    if (now) {
+      clearTimeout(confirmTimer);
+      go();
+    } else exitTimer = setTimeout(go, 180);
   }
 
   const isImg = (n: unknown): n is HTMLImageElement => n instanceof HTMLImageElement;
@@ -272,9 +320,9 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
     return got && got !== img.currentSrc ? got : undefined;
   };
   /** The message that stashes `m` at its current address `url`. */
-  const messageFor = (m: Media, url: string): object => {
+  const messageFor = (m: Media, url: string, clientSaveId: string): object => {
     const link = linkOf(m);
-    const at = link ? { link } : {};
+    const at = { ...(link ? { link } : {}), clientSaveId };
     if (m instanceof HTMLVideoElement) return { type: "hover-save", url, kind: "video", alt: "", w: m.videoWidth, h: m.videoHeight, ...at };
     if (isImg(m)) {
       const best = bestOf(m);
@@ -291,7 +339,7 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
   const onOver = (e: PointerEvent) => {
     if (!e.isTrusted) return; // a page cannot place the button with a synthetic event (review W2)
     if (e.composedPath()[0] === btn || e.target === host) {
-      clearTimeout(hideTimer);
+      clearTimeout(exitTimer);
       return;
     }
     const m = mediaAt(e);
@@ -302,7 +350,7 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
       return;
     }
     if (m === target && shown) {
-      clearTimeout(hideTimer);
+      clearTimeout(exitTimer);
       return;
     }
     intent = setTimeout(() => show(m), HOVER_INTENT_MS);
@@ -334,7 +382,7 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
   const onClick = (e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!e.isTrusted || !target || btn.dataset.state === "stashing") return;
+    if (!e.isTrusted || !target || btn.dataset.state === "stashing" || btn.dataset.state === "stashed") return;
     const m = target;
     // Stash only what the button was shown for: the same element, still on the page, still naming the same file
     // (review W2). A video that became streamed or protected says why (review W1).
@@ -344,20 +392,44 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
       fail({ error: why ?? "Hover again: the video or image changed" });
       return;
     }
+    const key = saveKey(m, now);
+    const existing = saveStateOf(key);
+    if (existing) {
+      btn.dataset.state = existing.state;
+      say(existing.state);
+      return;
+    }
+    const clientSaveId = newSaveId();
+    pruneSaves();
+    saves.set(key, { state: "stashing", clientSaveId });
+    clearTimeout(confirmTimer);
     btn.dataset.state = "stashing";
     say("stashing");
+    const isStillShowing = () => shown && shownKey === key;
     chrome.runtime
-      .sendMessage(messageFor(m, now))
+      .sendMessage(messageFor(m, now, clientSaveId))
       .then((r) => {
         const res = r as { ok?: boolean } | undefined;
-        if (res?.ok !== true) return fail(r, false);
-        btn.dataset.state = "stashed";
-        say("stashed");
+        if (res?.ok !== true) {
+          if (saves.get(key)?.clientSaveId === clientSaveId) saves.delete(key);
+          if (isStillShowing()) fail(r, false);
+          return;
+        }
+        saves.set(key, { state: "stashed", clientSaveId, until: Date.now() + STASHED_MS });
+        if (isStillShowing()) {
+          btn.dataset.state = "stashed";
+          say("stashed");
+        }
       })
-      .catch((e: unknown) => fail({ error: e instanceof Error ? e.message : undefined }, false))
+      .catch((e: unknown) => {
+        if (saves.get(key)?.clientSaveId === clientSaveId) saves.delete(key);
+        if (isStillShowing()) fail({ error: e instanceof Error ? e.message : undefined }, false);
+      })
       .finally(() => {
+        if (!isStillShowing()) return;
         // A failure stays up longer: it carries a next step to read.
-        hideTimer = setTimeout(() => hide(true), btn.dataset.state === "error" ? 3200 : 1200);
+        clearTimeout(confirmTimer);
+        confirmTimer = setTimeout(() => hide(true), btn.dataset.state === "error" ? 3200 : STASHED_MS);
       });
   };
   /**
@@ -376,7 +448,10 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
       const p = placeButton(target.getBoundingClientRect(), innerWidth, innerHeight, btn.offsetWidth);
       btn.style.transform = `translate(${p.x}px, ${p.y}px)`;
     }
-    if (hideSoon) hideTimer = setTimeout(() => hide(true), 2400);
+    if (hideSoon) {
+      clearTimeout(confirmTimer);
+      confirmTimer = setTimeout(() => hide(true), 2400);
+    }
   }
   const opts = { capture: true, passive: true } as const;
   document.addEventListener("pointerover", onOver, opts);
@@ -388,7 +463,8 @@ const PILL_EXTRA = 11 + 14 + 6 + 13;
 
   function teardown() {
     clearTimeout(intent);
-    clearTimeout(hideTimer);
+    clearTimeout(exitTimer);
+    clearTimeout(confirmTimer);
     document.removeEventListener("pointerover", onOver, opts);
     document.removeEventListener("pointerout", onOut, opts);
     document.removeEventListener("pointermove", onMove, opts);

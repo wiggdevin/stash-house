@@ -145,8 +145,10 @@ export interface HoverSave {
   h: number;
   best?: string;
   link?: string;
+  clientSaveId?: string;
 }
 const httpUrl = (v: unknown): v is string => typeof v === "string" && v.length <= 2048 && /^https?:\/\//i.test(v);
+const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const count = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 100_000 ? v : 0);
 export function asHoverSave(m: unknown): HoverSave | null {
   if (typeof m !== "object" || m === null) return null;
@@ -163,6 +165,7 @@ export function asHoverSave(m: unknown): HoverSave | null {
     h: count(o.h),
     ...(httpUrl(o.best) ? { best: o.best } : {}),
     ...(httpUrl(o.link) ? { link: o.link } : {}),
+    ...(uuid(o.clientSaveId) ? { clientSaveId: o.clientSaveId } : {}),
   };
 }
 /**
@@ -176,13 +179,22 @@ export interface HoverSvg {
   w: number;
   h: number;
   link?: string;
+  clientSaveId?: string;
 }
 export function asHoverSvg(m: unknown): HoverSvg | null {
   if (typeof m !== "object" || m === null) return null;
   const o = m as Record<string, unknown>;
   const int = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
   if (o.type !== "hover-save-svg" || !int(o.index) || !int(o.hash)) return null;
-  return { type: "hover-save-svg", index: o.index as number, hash: o.hash as number, w: count(o.w), h: count(o.h), ...(httpUrl(o.link) ? { link: o.link } : {}) };
+  return {
+    type: "hover-save-svg",
+    index: o.index as number,
+    hash: o.hash as number,
+    w: count(o.w),
+    h: count(o.h),
+    ...(httpUrl(o.link) ? { link: o.link } : {}),
+    ...(uuid(o.clientSaveId) ? { clientSaveId: o.clientSaveId } : {}),
+  };
 }
 /**
  * The page a stash came from (capture 2, review W2): the nearest enclosing link when it is http(s) with the same scheme

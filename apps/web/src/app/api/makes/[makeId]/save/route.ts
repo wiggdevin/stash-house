@@ -13,7 +13,10 @@ import { makeErrorResponse, ownOrigin } from "@/library/server/export/errors";
 
 type Ctx = { params: Promise<{ makeId: string }> };
 const SaveResponseSchema = z.object({ make: MakeSchema, item: StashItemSchema });
-const SaveRequestSchema = SaveMakeInputSchema.extend({ expectRev: z.number().int().nonnegative().optional() });
+const SaveRequestSchema = SaveMakeInputSchema.extend({
+  expectRev: z.number().int().nonnegative().optional(),
+  expectFrame: z.string().regex(/^[0-9a-f]{8}$/).optional(),
+});
 
 async function handlePOST(req: Request, ctx: Ctx) {
   const denied = rejectForeignCaller(req);
@@ -25,7 +28,7 @@ async function handlePOST(req: Request, ctx: Ctx) {
   if (!parsed.success) return badInput(parsed.error.issues);
   try {
     if (make.makeType === "clip" && parsed.data.expectRev !== undefined && parsed.data.expectRev !== make.rev) {
-      throw new MakeSaveError("This clip changed while it was saving. Save again.", 409);
+      throw new MakeSaveError("This clip changed elsewhere. Reload the page before saving to Made.", 409);
     }
     return Response.json(SaveResponseSchema.parse(await saveMake(requestStoreScope(req), make, parsed.data, ownOrigin(req))), { status: 201 });
   } catch (e) {

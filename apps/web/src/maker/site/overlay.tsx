@@ -868,7 +868,13 @@ function StartCard({ canvasId, frame, zoom, px }: { canvasId: string; frame: Fra
         data-compact={compact || undefined}
         className={cn("pointer-events-auto absolute top-0 left-0 flex flex-col rounded-[16px] border border-[#2f2f2f] bg-[#151515] text-[#fdfdfd] shadow-xl", compact ? "gap-2 p-3" : "gap-3 p-4")}
         style={{ width: Math.min(CARD_W, w - 24), transform: `translate(-50%, -50%) scale(${px})` }}
-        onPointerDown={stop}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          if ((e.target as Element).closest("button, textarea, label")) return;
+          // The overlay is a sibling of the frame. Let the frame start its normal captured drag.
+          e.preventDefault();
+          frameEl(frame.id)?.dispatchEvent(new PointerEvent("pointerdown", e.nativeEvent));
+        }}
         onKeyDown={(e) => backToFrame(e, frame.id)}
         onSubmit={(e) => (e.preventDefault(), submit())}
       >

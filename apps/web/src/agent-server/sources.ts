@@ -16,8 +16,9 @@ import { findItem } from "@/library/server/catalog";
 import { AgentHttpError } from "./errors";
 
 const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
-/** view_items only: sips turns these into a JPEG on the server, so nothing in another format leaves it. */
-export const VIEW_IMAGE_MIMES: ReadonlySet<string> = new Set([...IMAGE_MIMES, "image/avif"]);
+/** view_items only: sips turns these (including GIF first frame) into a JPEG on the server, so nothing in another format leaves it. */
+export const VIEW_IMAGE_MIMES: ReadonlySet<string> = new Set([...IMAGE_MIMES, "image/avif", "image/gif"]);
+const VIDEO_MIMES: ReadonlySet<string> = new Set(["video/mp4", "video/webm", "video/quicktime"]);
 const PART_RE = /^([A-Za-z]+)(?:\[(\d+)\])?$/;
 
 export interface ResolvedSource {
@@ -47,15 +48,43 @@ function refFor(item: StashItem, part: string | null): MediaRef | null {
   return item.cover?.media ?? null;
 }
 
+/** The video media behind a video/motion item (or video asset part), used by view_items when no poster exists. */
+export function resolveVideoMedia(
+  item: StashItem,
+  part: string | null,
+  store: Store,
+): { kind: "local"; file: string; mime: string } | { kind: "remote" } | null {
+  let ref: MediaRef | null = null;
+  if (part) {
+    const m = PART_RE.exec(part);
+    if (m?.[1] === "assets" && m[2] !== undefined) {
+      const a = item.assets[Number(m[2])];
+      if (a?.kind === "video") ref = a.media;
+    }
+  } else if (item.kind === "video" || item.kind === "motion") {
+    const payload = item.payload as { media?: MediaRef | null };
+    ref = payload.media ?? null;
+  }
+  if (!ref) return null;
+  if (ref.root === "remote") return { kind: "remote" };
+  try {
+    const resolved = ref.root === "library" ? resolveMediaPath(dataHome(), ref.path) : resolveAuthorizedStoreMedia(store, ref.path);
+    if (!VIDEO_MIMES.has(resolved.mime)) return null;
+    return { kind: "local", file: resolved.path, mime: resolved.mime };
+  } catch {
+    return null;
+  }
+}
+
 export function resolveSource(storeScope: StoreScope, src: GenSource): ResolvedSource {
   const part = src.part ?? null;
   const item = findItem(src.itemId, scopedStore(storeScope));
   if (!item) throw new AgentHttpError(404, `source ${src.itemId} not found`, "source_not_found");
-  return resolveItemImage(item, part,scopedStore(storeScope));
+  return resolveItemImage(item, part, scopedStore(storeScope));
 }
 
 /** The local image file behind an item (or part). view_items and generation share it, so one rule decides both. */
-export function resolveItemImage(item: StashItem, part: string | null,store:Store, mimes: ReadonlySet<string> = IMAGE_MIMES): ResolvedSource {
+export function resolveItemImage(item: StashItem, part: string | null, store: Store, mimes: ReadonlySet<string> = IMAGE_MIMES): ResolvedSource {
   const src = { itemId: item.id };
   const ref = refFor(item, part);
   if (!ref) throw new AgentHttpError(422, `source ${src.itemId}${part ? ` part ${part}` : ""} has no image`, "source_not_image");

@@ -66,7 +66,7 @@ export default async function BoardPage({ params }: Props) {
         </div>
         <div className="col-span-2 row-start-3 flex min-w-0 flex-wrap items-center justify-center gap-1.5 sm:gap-2 xl:col-span-1 xl:col-start-3 xl:row-start-1 xl:justify-end">
           <BoardTools board={{ id: board.id, title: board.title, origin: board.origin, itemCount: board.itemCount }} />
-          {board.origin === "user" ? <BoardActions board={board} /> : null}
+          {board.origin === "user" ? <BoardActions board={board} subBoardCount={children.length} /> : null}
           <ShareButton path={`/b/${encodeURIComponent(board.id)}`} />
         </div>
       </div>

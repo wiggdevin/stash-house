@@ -17,16 +17,27 @@ export function AgentConnections({initialCanvas}:{initialCanvas:string}){
   const [canvas,setCanvas]=useState(initialCanvas);const [library,setLibrary]=useState(false);
   const [token,setToken]=useState<{value:string;kind:"mcp"|"companion"}|null>(null);
   const [error,setError]=useState("");const [busy,setBusy]=useState(false);
-  const [draft,setDraft]=useState("");const [selected,setSelected]=useState("");
+  const [drafts,setDrafts]=useState<Record<string,string>>({});
+  const [selected,setSelected]=useState("");
+  const draft=drafts[selected]??"";
   const [origin,setOrigin]=useState("");
+  function clearDraft(id:string,submitted?:string){
+    setDrafts(current=>{
+      if(submitted!==undefined&&current[id]!==submitted)return current;
+      const next={...current};
+      delete next[id];
+      return next;
+    });
+  }
   useEffect(()=>{
     setOrigin(window.location.origin);let active=true;
     const load=()=>{const ticket=++sequence.current;return call<{connections:Connection[]}>().then(d=>{if(active&&ticket===sequence.current){setConnections(d.connections);setReady(true);}}).catch(()=>{if(active&&ticket===sequence.current)setError("Agent connections are not available.");});};
     void load();const timer=setInterval(load,1500);return()=>{active=false;clearInterval(timer);};
   },[]);
-  async function action(body:unknown){
+  async function action(body:unknown,onAccepted?:()=>void){
     setBusy(true);setError("");++sequence.current;
     try{const result=await call<{token?:string;connection?:Connection}>(body);
+      onAccepted?.();
       if(result.token&&result.connection){setToken({value:result.token,kind:result.connection.kind});setSelected(result.connection.id);}
       const ticket=++sequence.current;const list=await call<{connections:Connection[]}>();if(ticket===sequence.current)setConnections(list.connections);
     }catch(e){setError(e instanceof Error?e.message:"Request failed");}finally{setBusy(false);}
@@ -61,13 +72,24 @@ export function AgentConnections({initialCanvas}:{initialCanvas:string}){
       {connections.map(c=><div key={c.id} className="flex items-center gap-3 rounded-lg border border-border p-3">
         <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{c.name}</p><p className="text-xs text-muted-foreground">{c.kind} · {c.scope.type==="canvas"?c.scope.canvasId:"Library"} · {((c.job?.status==="running"||c.job?.status==="awaiting")||c.lastSeen&&Date.now()-c.lastSeen<10000)?"Connected":"Not connected"}</p></div>
         {c.kind==="companion"&&<button className="text-sm underline" onClick={()=>setSelected(c.id)}>Chat</button>}
-        <button aria-label={"Revoke "+c.name} disabled={busy} className="text-muted-foreground hover:text-white" onClick={()=>{setToken(null);void action({action:"revoke",id:c.id});}}><Trash2 className="size-4"/></button>
+        <button aria-label={"Revoke "+c.name} disabled={busy} className="text-muted-foreground hover:text-white" onClick={()=>{setToken(null);void action({action:"revoke",id:c.id},()=>clearDraft(c.id));}}><Trash2 className="size-4"/></button>
       </div>)}
     </section>
     {active&&<section className="space-y-3 rounded-xl border border-border p-5"><h2 className="font-semibold">Chat with {active.name}</h2>
       {active.history.map((h,i)=><div key={i} className="space-y-2 border-b border-border pb-3 text-sm"><p className="whitespace-pre-wrap">{h.message}</p><p className="whitespace-pre-wrap rounded-lg bg-white/5 p-3">{h.text}</p></div>)}
       {active.job&&<div className="space-y-2 text-sm"><p className="whitespace-pre-wrap">{active.job.message}</p><p className="text-xs text-muted-foreground">{active.job.status==="awaiting"?"Waiting for your local approval":active.job.status}</p>{active.job.text&&<p className="whitespace-pre-wrap rounded-lg bg-white/5 p-3">{active.job.text}</p>}{active.job.status==="error"&&<p className="text-xs text-muted-foreground">A companion downloaded before Stash House added tools stops its runs. If this keeps happening, <ScopedAnchor href={appPath("/api/agent/connect/download")} className="underline">download the companion again</ScopedAnchor>.</p>}</div>}
-      {active.job&&["queued","awaiting","running"].includes(active.job.status)?<button className={button} disabled={busy} onClick={()=>void action({action:"cancel",id:active.id})}>Cancel request</button>:<form className="space-y-2" onSubmit={e=>{e.preventDefault();if(draft.trim()){void action({action:"send",id:active.id,message:draft});setDraft("");}}}><textarea aria-label="Message" className={input} value={draft} onChange={e=>setDraft(e.target.value)} maxLength={4000} rows={3} required/><button className={button} disabled={busy||!draft.trim()}>Send to my agent</button></form>}
+      {active.job&&["queued","awaiting","running"].includes(active.job.status)?<button className={button} disabled={busy} onClick={()=>void action({action:"cancel",id:active.id})}>Cancel request</button>:(
+        <form className="space-y-2" onSubmit={e=>{
+          e.preventDefault();
+          if(draft.trim())void action({action:"send",id:active.id,message:draft},()=>clearDraft(active.id,draft));
+        }}>
+          <textarea aria-label="Message" className={input} value={draft} onChange={e=>{
+            const value=e.target.value;
+            setDrafts(current=>({...current,[active.id]:value}));
+          }} maxLength={4000} rows={3} required/>
+          <button className={button} disabled={busy||!draft.trim()}>Send to my agent</button>
+        </form>
+      )}
     </section>}
   </div>;
 }
