@@ -79,6 +79,7 @@ import { installLivePanelQa } from "@/genui/canvas/qa";
 import { clearFileIn, fileIn, onScreen } from "@/agent-ui/dock/fileIn";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
+import { CanvasDots } from "./CanvasDots";
 import { CanvasSidebar } from "./sidebar/CanvasSidebar";
 import { CanvasRail } from "./sidebar/CanvasRail";
 import { RailMoreMenu } from "./sidebar/RailMoreMenu";
@@ -2150,12 +2151,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (e.dataTransfer.types.includes(STASH_ITEM_MIME) || hasFiles(e.dataTransfer)) e.preventDefault();
       }}
       onDrop={onDrop}
-      style={{
-        backgroundImage: "radial-gradient(rgb(var(--gray-800)) 1px, transparent 1px)",
-        backgroundSize: `${24 * vp.zoom}px ${24 * vp.zoom}px`,
-        backgroundPosition: `${vp.x}px ${vp.y}px`,
-      }}
     >
+      <CanvasDots viewport={vp} />
       {/* The left rail and its panel come first: focus runs rail, panel, canvas, then the chat box (2026-12-11). */}
       <CanvasRail model={sidebar} narrow={narrow} bottom={railBottom}>
         {/* Round 2 (2026-12-11): the rail fits 900px (and 390x844) without scrolling. View and make tools stay; the library
