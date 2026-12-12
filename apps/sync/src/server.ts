@@ -121,6 +121,27 @@ function append(runtime: Runtime, context: Context, update: Uint8Array, reserved
 function refused(problem: string): never {
   throw Object.assign(new Error("invalid canvas update: "+problem),{code:4400,reason:UPDATE_REFUSED_REASON});
 }
+function updateAlreadyApplied(doc: Y.Doc, update: Uint8Array): boolean {
+  try {
+    return Y.snapshotContainsUpdate(Y.snapshot(doc), update);
+  } catch {
+    return false;
+  }
+}
+
+function captureUpdates<T>(doc: Y.Doc, fn: () => T): { value: T; delta: Uint8Array | null } {
+  const emitted: Uint8Array[] = [];
+  const collect = (u: Uint8Array) => { emitted.push(u); };
+  doc.on("update", collect);
+  try {
+    const value = fn();
+    const delta = emitted.length === 0 ? null : emitted.length === 1 ? emitted[0]! : Y.mergeUpdates(emitted);
+    return { value, delta };
+  } finally {
+    doc.off("update", collect);
+  }
+}
+
 function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, update: Uint8Array, connection?: Connection) {
   if (context.identity.subdocGuid!==null) {
     const scratch=new Y.Doc();
@@ -206,6 +227,7 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       const actor=checked(runtime,context,documentName);
       if (!document.hasConnection(connection)) return denied();
       if (type!==1 && type!==2) return;
+      if (updateAlreadyApplied(document as unknown as Y.Doc,payload)) return;
       const reservedItem=verifyUpdate(runtime,actor,document as unknown as Y.Doc,payload,connection);
       // HP awaits beforeSync; the update is committed here, before the receiver applies/broadcasts/acks it.
       append(runtime,actor,payload,reservedItem);
@@ -220,10 +242,8 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
         const scratch=new Y.Doc();
         try {
           if (state) Y.applyUpdate(scratch,state);
-          const vector=Y.encodeStateVector(scratch);
-          initDoc(scratch,"server");
-          const delta=Y.encodeStateAsUpdate(scratch,vector);
-          if (delta.length>2) {
+          const {delta}=captureUpdates(scratch,()=>initDoc(scratch,"server"));
+          if (delta && !updateAlreadyApplied(document as unknown as Y.Doc,delta)) {
             append(runtime,actor,delta);
             Y.applyUpdate(document as unknown as Y.Doc,delta);
           }
@@ -287,10 +307,15 @@ export async function withDoc<T>(hocus: Hocuspocus, name: string, grant: Checked
     const live=conn.document as unknown as Y.Doc;
     Y.applyUpdate(scratch,Y.encodeStateAsUpdate(live));
     const vector=Y.encodeStateVector(scratch);
-    const value=fn(scratch);
-    if (value instanceof Promise) throw new Error("direct document callbacks must be synchronous");
-    const delta=Y.encodeStateAsUpdate(scratch,vector);
-    if(delta.length>2){
+    const hadPending=scratch.store.pendingStructs!==null||scratch.store.pendingDs!==null;
+    const {value,delta:captured}=captureUpdates(scratch,()=>{
+      const out=fn(scratch);
+      if (out instanceof Promise) throw new Error("direct document callbacks must be synchronous");
+      return out;
+    });
+    const hasPending=hadPending||scratch.store.pendingStructs!==null||scratch.store.pendingDs!==null;
+    const delta=hasPending ? Y.encodeStateAsUpdate(scratch,vector) : captured;
+    if(delta && delta.length>2 && !updateAlreadyApplied(live,delta)){
       const reservedItem=verifyUpdate(runtime,context,live,delta);
       append(runtime,context,delta,reservedItem);
       await conn.transact(doc=>Y.applyUpdate(doc as unknown as Y.Doc,delta));

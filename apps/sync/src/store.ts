@@ -38,12 +38,39 @@ export function appendUpdate(db: CanvasDb, identity: DocumentIdentity, update: U
     .run(identity.name,identity.workspaceId,identity.canvasId,identity.subdocGuid,update,Date.now());
 }
 
-/** Replace a doc's rows with one full-state update, in one SQLite transaction. */
+/** Re-encode committed state through a garbage-collecting Y.Doc when all causal dependencies are complete. */
+export function compactState(state: Uint8Array): Uint8Array {
+  const doc = new Y.Doc({ gc: true });
+  try {
+    Y.applyUpdate(doc, state);
+    if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) return state;
+    const compacted = Y.encodeStateAsUpdate(doc);
+    return compacted.byteLength <= state.byteLength ? compacted : state;
+  } finally {
+    doc.destroy();
+  }
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Replace a doc's rows with one garbage-collected full-state update, in one SQLite transaction. */
 export function compactDoc(db: CanvasDb, identity: DocumentIdentity, state: Uint8Array): void {
+  const compacted = compactState(state);
   db.exec("BEGIN IMMEDIATE");
   try {
-    db.prepare("DELETE FROM doc_updates WHERE workspace_id=? AND name=?").run(identity.workspaceId,identity.name);
-    appendUpdate(db,identity,state);
+    const existing = db
+      .prepare("SELECT data FROM doc_updates WHERE workspace_id=? AND name=? ORDER BY seq")
+      .all(identity.workspaceId, identity.name) as { data: Uint8Array }[];
+    if (existing.length === 1 && bytesEqual(new Uint8Array(existing[0]!.data), compacted)) {
+      db.exec("COMMIT");
+      return;
+    }
+    db.prepare("DELETE FROM doc_updates WHERE workspace_id=? AND name=?").run(identity.workspaceId, identity.name);
+    appendUpdate(db, identity, compacted);
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
