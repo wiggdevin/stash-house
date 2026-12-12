@@ -79,3 +79,6 @@ live runs): `docs/agents/project.md`.
 - Read `docs/CONTRACT.md` before editing. Stay inside your owner folders. Builders add no dependencies.
 - Before commit: `pnpm -r typecheck && pnpm -r test`. Conventional commits, no AI attribution.
 - Log discoveries in `memory/findings.md`, choices in `memory/decisions.md`, and runs in `memory/progress.md`.
+- CI has no library data. A new web test that needs it must, when you write it, be listed in
+  `tools/ci/needs-library-web.txt` or use `skipIf` on `STASH_CI_NO_LIBRARY`. Missed twice: 9f3bb90
+  (fixed by f2f6f4c) and d52577b (fixed by 806ff1a).
