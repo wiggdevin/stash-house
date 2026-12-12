@@ -8,6 +8,7 @@ import {
   addCard,
   CARD_SIZE,
   createUndoManager,
+  DETACH_META,
   duplicate,
   findFreeCentre,
   getFrame,
@@ -49,11 +50,13 @@ import {
 import type * as Y from "yjs";
 import { CanvasAgentLayer } from "@/agent-ui/CanvasAgentLayer";
 import { RecipeMenu } from "@/agent-ui/RecipeMenu";
+import { visibleBand } from "@/agent-ui/dock/visibleBand";
 import { PIN_WIDTH } from "@/agent-ui/dock/DockShell";
 import { ResultCardActionsContext, type ResultCardActions } from "@/agent-ui/thread/actions";
 import { EO, REDUCED } from "@/agent-ui/dock/motion";
 import { AGENT_DOCK_KEY, openAgentDock } from "@/library/hotkeys";
 import { installStashApi, type StashCanvasAgent } from "@/contracts";
+import { itemDragOver } from "@/maker-canvas/ItemDrop";
 import { MakerPanelHost } from "@/maker/MakerPanelHost";
 import { MAKER_OVERLAYS, MAKER_PANELS } from "@/maker/registry";
 import { isInteracting } from "@/maker/site/interact";
@@ -100,7 +103,7 @@ import {
 } from "./file-drop";
 import type { RequestScope } from "@/app/(library)/(browse)/new/_lib/client";
 import { rememberCanvas } from "./recent";
-import { contentRect, cullNodes, revealViewport } from "./cull";
+import { contentRect, cullNodes, nodeRect, revealViewport } from "./cull";
 import type { CanvasHostProps } from "./index";
 import { cacheFromSummary, summaryFromItem } from "./summary";
 import { beginItemDrop, dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-drop";
@@ -352,8 +355,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const undoBusy = useRef(false);
   /**
    * Undo or redo, unless the step Yjs would take leaves an invalid document (a layer back into a frame a peer deleted
-   * since, a key a peer wrote at the same time, a library item that is gone): then nothing changes, the stack stays as
-   * it was, and the reason shows (review B2; BLOCK 2). A frame membership step first reads its items from the server.
+   * since, a key a peer wrote at the same time, a library item that is gone): then the doc stays as it was and the
+   * reason shows (review B2; BLOCK 2). A frame membership step first reads its items from the server.
    */
   const stepUndo = useCallback(
     (dir: "undo" | "redo") => {
@@ -364,7 +367,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         if (docRef.current !== doc) return;
         if (heldRef.current()) return setError(`${dir === "undo" ? "Undo" : "Redo"} ${HELD_NOTICE}`);
         const problem = membershipUndoProblem(doc, undo, dir, opts);
-        if (problem) return setError(`${dir === "undo" ? "Undo" : "Redo"}: ${problem}`);
+        if (problem) {
+          // A peer won the detached copy. Skip this impossible undo (and any no-ops Yjs
+          // skipped above it) without writing the doc or putting the detach on redo.
+          if (dir === "undo" && problem.startsWith("someone else detached this part")) {
+            const index = undo.undoStack.findLastIndex((item) => item.meta.has(DETACH_META));
+            if (index >= 0) undo.undoStack.splice(index);
+          }
+          return setError(`${dir === "undo" ? "Undo" : "Redo"}: ${problem}`);
+        }
         if (dir === "undo") undo.undo();
         else undo.redo();
       };
@@ -462,14 +473,18 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const panelKids = panelFrame ? (maker.children.get(panelFrame.id) ?? []) : [];
   const oneMaker = panelSel.length === 1 ? maker.byId.get(panelSel[0]!) : undefined;
   /** Two or more unlocked items and frames selected: one group box with its own handles (audit #4). */
-  const group = useMemo(() => {
-    const members = sel
+  const resizeMembers = useMemo(
+    () => sel
       .map((id) => byId.get(id) ?? floatById.get(id) ?? (maker.byId.get(id)?.type === "frame" ? maker.byId.get(id) : undefined))
       .filter((n): n is NonNullable<typeof n> => !!n && !n.locked)
-      .map((n) => ({ id: n.id, box: boxOf(n), media: isMediaNode(n) }));
+      .map((n) => ({ id: n.id, box: boxOf(n), media: isMediaNode(n) })),
+    [sel, byId, maker, floatById],
+  );
+  const group = useMemo(() => {
+    const members = resizeMembers;
     const bounds = members.length >= 2 ? boundsOf(members.map((m) => m.box)) : null;
     return bounds ? { members, bounds, allMedia: members.every((m) => m.media) } : null;
-  }, [sel, byId, maker, floatById]);
+  }, [resizeMembers]);
   const narrow = size.width < NARROW_PX;
   /** W2-4a: the left sidebar (Layers, Chats, Assets) in the tray's slot; `leftW` (below) is what it takes from the canvas. */
   const sidebar = useCanvasSidebar({ initialAssets: trayOpen, narrow });
@@ -963,7 +978,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   revealRef.current = (r) =>
     setVp((v) => {
       const at = narrow && v.zoom < 1 ? { ...v, zoom: 1 } : v;
-      const base = insets(false);
+      const base = insets(false, null, null);
       const w = (r.right - r.left) * at.zoom;
       const left = narrow ? Math.max(railW + PIN_HANDLE, railW + Math.floor((size.width - railW - w) / 2)) : 0;
       const band = narrow ? { ...base, left, right: Math.max(0, size.width - left - w) } : base;
@@ -1108,7 +1123,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const cancelRef = useRef<() => boolean>(() => false);
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !cancelRef.current()) return;
+      if (e.key !== "Escape") return;
+      if (trayStop.current) trayStop.current();
+      else if (!cancelRef.current()) return;
       e.preventDefault();
       e.stopPropagation();
     };
@@ -1354,6 +1371,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     watchPeers(drag.current);
     hostRef.current?.setPointerCapture?.(e.pointerId);
   };
+  const resizeMembersBy = (members: { id: string; box: Box }[], handle: Handle, dx: number, dy: number, lock: boolean) => {
+    if (!doc) return;
+    const boxes = members.length === 1
+      ? [resizeBox(members[0]!.box, handle, dx, dy, { lock })]
+      : resizeGroup(members.map((m) => m.box), handle, dx, dy, { lock });
+    doc.transact(() => {
+      members.forEach((m, i) => setBounds(doc, m.id, boundsFromBox(boxes[i]!), LOCAL));
+    }, LOCAL);
+  };
   const onPointerMove = (e: ReactPointerEvent) => {
     if (touches.current.has(e.pointerId)) touches.current.set(e.pointerId, hostPoint(e));
     const d = drag.current;
@@ -1381,7 +1407,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const hits = marqueeHits({ left: a.x, top: a.y, right: b.x, bottom: b.y }, [...nodes, ...maker.frames, ...floats]);
       setSelected(unionIds(d.base, hits));
     } else if (d.kind === "move") {
-      if (!d.settling) moveTo(d, e.clientX, e.clientY, e.altKey);
+      if (!d.settling) {
+        moveTo(d, e.clientX, e.clientY, e.altKey);
+        if (panelFrame && d.moved && !d.noDrop && d.ids.some((id) => {
+          const n = byId.get(id) ?? maker.byId.get(id);
+          return n && !n.locked && (n.type === "layer" || (n.type === "item" && !n.genJobId));
+        })) itemDragOver(hostRef.current, e.nativeEvent);
+      }
     } else if (d.kind === "locked") {
       if (e.clientX === d.x && e.clientY === d.y) return;
       d.moved = true;
@@ -1394,12 +1426,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // the smallest member reaches the smallest edge (review 1z W11), all in one transaction. A corner drag on media
       // only keeps the ratio unless Shift is held (design/1d WARN 12).
       const lock = groupLocksRatio(d.handle, d.allMedia, e.shiftKey);
-      const out = resizeGroup(d.boxes.map((m) => m.box), d.handle, (e.clientX - d.x) / z, (e.clientY - d.y) / z, { lock });
-      runHeld("Resize", () =>
-        doc.transact(() => {
-          d.boxes.forEach((m, i) => setBounds(doc, m.id, boundsFromBox(out[i]!), LOCAL));
-        }, LOCAL),
-      );
+      runHeld("Resize", () => resizeMembersBy(d.boxes, d.handle, (e.clientX - d.x) / z, (e.clientY - d.y) / z, lock));
     }
   };
   /** Carry a resize to the client point: from the drag-start box, in one transaction; setBounds moves only this node. */
@@ -1595,9 +1622,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       showGuides([]);
       return releaseMove(d, e.clientX, e.clientY);
     }
-    // A started resize released with another snap mode (Alt on the release alone) ends where that mode puts it; a
-    // plain click on a handle (no `last`) still writes nothing (verify WARN).
-    if (e.type === "pointerup" && d.kind === "resize" && d.last && !d.peer && snapping(e.altKey) !== d.last.on) resizeTo(d, e.clientX, e.clientY, e.shiftKey, e.altKey);
+    // The release may carry the final delta. A click without a move still writes nothing.
+    if (e.type === "pointerup" && d.kind === "resize" && d.last &&
+      (e.clientX !== d.last.x || e.clientY !== d.last.y || (!d.peer && snapping(e.altKey) !== d.last.on))) {
+      resizeTo(d, e.clientX, e.clientY, e.shiftKey, e.altKey);
+    }
     endGesture(e.type === "pointerup");
   };
 
@@ -1616,7 +1645,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (!canvasUndo && t !== e.currentTarget && t.closest("[data-hotkey-boundary]")) return;
     const onControl = !!t.closest("button, a[href], [role=button], [role=menuitem], [role=option], [role=radio], [role=tab]");
     const navKey = e.key === "Delete" || e.key === "Backspace" || e.key === "Enter" || e.key === " " || e.key.startsWith("Arrow");
-    if (onControl && navKey) return;
+    const resizeKey = e.key.startsWith("Arrow") && !!t.closest('button[data-handle="se"]');
+    if (onControl && navKey && !resizeKey) return;
     // The arrange and lock keys act in the canvas, not in a field or a hotkey boundary panel (N2a review B3). Unlike
     // Delete and the nudge keys they also act with focus on a canvas control (a resize handle after a resize, a toolbar
     // button after a click): a button has no use for them, and Cmd+[ must not reach the browser as Back.
@@ -1655,7 +1685,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     } else if (sel.length && e.key.startsWith("Arrow")) {
       e.preventDefault();
       // Not while a locked node is pressed: that press moves nothing, by pointer or by key (review WARN 1).
-      if (drag.current?.kind === "locked" || held("Move")) return;
+      if (drag.current?.kind === "locked" || held(resizeKey ? "Resize" : "Move")) return;
       const step = (e.shiftKey ? 50 : 10) / vp.zoom;
       const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
       const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
@@ -1663,10 +1693,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // or focus loss (one nudge run, one undo; W05, C2 review WARN 7). Every other action starts a new step.
       if (!e.repeat) capture.current = null;
       try {
-        captured("arrow", () => ops.moveNodes(doc, movableOf(sel), dx, dy, LOCAL));
+        if (resizeKey) captured("resize", () => resizeMembersBy(resizeMembers, "se", dx, dy, !!group?.allMedia));
+        else captured("arrow", () => ops.moveNodes(doc, movableOf(sel), dx, dy, LOCAL));
         setError(null);
       } catch (err) {
-        setError(`Move: ${err instanceof Error ? err.message : String(err)}`);
+        setError(`${resizeKey ? "Resize" : "Move"}: ${err instanceof Error ? err.message : String(err)}`);
       }
     } else if (!mod && !e.shiftKey && !e.altKey && !e.repeat && !e.nativeEvent.isComposing && e.keyCode !== 229 && e.key.toLowerCase() === SNAP_KEY) {
       e.preventDefault();
@@ -1880,6 +1911,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("blur", stop);
         setGhost(null);
       };
       const onMove = (ev: PointerEvent) => {
@@ -1888,6 +1920,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         // A drag out of the sidebar sheet closes it as it starts, so the drop lands on the canvas (fix 2, R2).
         if (!active && sheetNow.current) hideSidebar(false);
         active = true;
+        itemDragOver(hostRef.current, ev);
         const hit = frameUnder(ev.clientX, ev.clientY);
         setGhost({ s, x: ev.clientX, y: ev.clientY, frameId: hit && "frame" in hit ? hit.frame.id : null });
       };
@@ -1900,6 +1933,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("blur", stop);
       trayStop.current = stop;
     },
     [dropAt, frameUnder, hideSidebar],
@@ -2008,16 +2042,73 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
 
   const zoomBy = (f: number) => setVp((v) => zoomAt(v, clampZoom(v.zoom * f), { x: size.width / 2, y: size.height / 2 }));
-  /** Fit insets keep content clear of the docked inspector and the chat (wide) or the inspector's bottom sheet (narrow). */
-  const insets = (withInspector: boolean, makeType: string | null = activeFrame?.makeType ?? null) => {
+  /** The open floating thread in canvas-host coordinates. */
+  const floatingThread = () => {
+    if (narrow || dockPinned || sidebarSheet) return null;
+    const dock = document.querySelector<HTMLElement>('[data-testid="agent-dock"][data-dock-view="thread"]:not([data-pinned])');
+    const panel = dock?.querySelector('[data-testid="agent-panel"]')?.getBoundingClientRect();
+    const host = hostRef.current?.getBoundingClientRect();
+    if (!host || !dock || !panel?.width || !panel.height || dock.style.visibility === "hidden") return null;
+    return { dock, left: panel.left - host.left, right: panel.right - host.left, top: panel.top - host.top, bottom: panel.bottom - host.top };
+  };
+  /** Fit and focus clear the floating thread as well as the docked chrome. Pins have their own reveal above chat. */
+  const insets = (withInspector: boolean, makeType: string | null = activeFrame?.makeType ?? null, panel = floatingThread()) => {
     // Frames also clear the chat box at the foot; everything clears the left rail (on phones too).
     const base = { ...fitInsets(size), bottom: Math.max(fitInsets(size).bottom, 150), left: fitInsets(size).left + railW };
     // Whether the target frame's Inspector docks, read for that frame now: the render's inspectorYielded still describes
     // the previous selection, and reserving a yielded Inspector beside a pinned dock and sidebar squeezed the fit (W2-4a).
     const docked = withInspector && !narrow && !inspectorYields(size, layoutFor(makeType, true, 0), { narrow, pinned: dockPinned, inspectWins });
     const right = layoutFor(makeType, docked, 0);
-    return dockInsets(base, size, { ...right, fitLeft: fitSidebar(sidebarRight(makeType, withInspector)).reserve }, narrow, withInspector && (narrow || docked));
+    const padding = dockInsets(base, size, { ...right, fitLeft: fitSidebar(sidebarRight(makeType, withInspector)).reserve }, narrow, withInspector && (narrow || docked));
+    if (!panel) return padding;
+    // Use the same unobscured rectangle as agent placement, in screen coordinates.
+    const band = visibleBand({ x: 0, y: 0, zoom: 1 }, size.width - padding.right, size.height, panel, padding.bottom, padding.left);
+    if (!band) return padding;
+    return { left: band.x, top: Math.max(padding.top, band.y), right: size.width - band.x - band.width, bottom: size.height - band.y - band.height };
   };
+  // A thread may still be growing on the first measure. Allow one reveal through
+  // the dock's settle ping, unless the user has already moved the viewport.
+  const openingView = useRef<Viewport | null>(null);
+  const revealedThread = useRef(false);
+  useEffect(() => {
+    const panel = floatingThread();
+    if (!panel) {
+      openingView.current = null;
+      revealedThread.current = false;
+      return;
+    }
+    if (revealedThread.current) return;
+    openingView.current ??= vpRef.current;
+    const v = openingView.current;
+    const reveal = (rect: typeof panel) => {
+      if (vpRef.current !== v || drag.current || trayStop.current) return;
+      const covered = [...nodes, ...maker.frames, ...floats].filter((n) => {
+        if (n.visible === false) return false;
+        const r = nodeRect(n);
+        return r.left * v.zoom + v.x >= rect.left && r.right * v.zoom + v.x <= rect.right &&
+          r.top * v.zoom + v.y >= rect.top && r.bottom * v.zoom + v.y <= rect.bottom;
+      });
+      const bounds = contentRect(covered);
+      if (!bounds) return;
+      revealedThread.current = true;
+      setVp(revealViewport(v, size, bounds, insets(!!activeFrame, activeFrame?.makeType, rect)));
+    };
+    reveal(panel);
+    if (revealedThread.current) return;
+    // The settled rect can be identical to the first one, so useChrome may skip a render.
+    const settle = (event: Event) => {
+      if (event.target !== panel.dock) return;
+      panel.dock.removeEventListener("transitionend", settle);
+      const final = floatingThread();
+      if (!final) return;
+      reveal(final);
+      revealedThread.current = true;
+    };
+    panel.dock.addEventListener("transitionend", settle);
+    return () => panel.dock.removeEventListener("transitionend", settle);
+    // Only a change to the measured dock can trigger the reveal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chromeM.chrome]);
   const allRect = (): Rect | null => {
     // Items, frames and note/checklist cards (W3 cards slice 1: a canvas of only cards fits too).
     const rects = [contentRect(nodes), contentRect(maker.frames as unknown as CanvasItemNode[]), contentRect(cards as unknown as CanvasItemNode[])].filter((r): r is Rect => !!r);
@@ -2563,7 +2654,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           // (notices and alerts below it still show over the sheet).
           className={`rounded-full bg-gray-900 px-3 py-1 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800 ${sidebarSheet && sidebar.open ? "hidden" : ""}`}
         >
-          {statusLabel(status, nodes.length, maker.frames.length)}
+          {statusLabel(status, nodes.length + cards.length, maker.frames.length)}
         </span>
         {refusal?.stopped ? (
           <span data-testid="canvas-sync-stopped" role="alert" className="max-w-80 rounded-grid bg-gray-900 px-3 py-2 text-xs text-[rgb(var(--destructive))]">

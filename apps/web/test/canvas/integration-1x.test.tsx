@@ -226,7 +226,7 @@ describe("fix 6: frames get the eight resize handles", () => {
     const bottom = before.top + before.height / 2;
     fireEvent.pointerDown(screen.getByTestId(`maker-resize-${frame}-nw`), { button: 0, clientX: 100, clientY: 100, pointerId: 2 });
     fireEvent.pointerMove(screen.getByTestId("canvas-host"), { clientX: 140, clientY: 160, pointerId: 2 });
-    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 2 });
+    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { clientX: 140, clientY: 160, pointerId: 2 });
     const after = getFrame(doc, frame)!;
     expect(after.width).toBe(before.width - 40);
     expect(after.height).toBe(before.height - 60);

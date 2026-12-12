@@ -24,7 +24,7 @@ afterEach(() => {
   delete window.stash;
 });
 
-it("Undo of a detach whose copy a peer's concurrent detach replaced is refused, and the part stays", async () => {
+it("refuses a concurrent detach undo and lets the next Undo reach the preceding note", async () => {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.startsWith(`/api/items/${kit.id}`) ? Response.json({ item }) : new Response("{}", { status: 404 }))));
   const doc = createCanvasDoc();
   doc.clientID = 10;
@@ -40,6 +40,8 @@ it("Undo of a detach whose copy a peer's concurrent detach replaced is refused, 
   );
   const host = screen.getByTestId("canvas-host");
   await waitFor(() => expect(screen.getByTestId(`canvas-node-${part}`).textContent).toContain("#0A1224"));
+  fireEvent.click(screen.getByRole("button", { name: "Add note card" }));
+  expect(screen.getByRole("group", { name: "Note" })).toBeTruthy();
   fireEvent.keyDown(screen.getByTestId(`canvas-node-${part}`), { key: "Enter" });
   fireEvent.click(moreTool("canvas-tool-detach"));
   await waitFor(() => expect(partsOf(doc, parent!)).toHaveLength(0));
@@ -53,5 +55,12 @@ it("Undo of a detach whose copy a peer's concurrent detach replaced is refused, 
   fireEvent.keyDown(host, { key: "z", metaKey: true });
   await waitFor(() => expect(screen.getByTestId("canvas-error").textContent).toMatch(/^Undo: someone else detached this part/));
   expect(partsOf(doc, parent!)).toHaveLength(0);
+  expect(copies()).toHaveLength(1);
+  fireEvent.keyDown(host, { key: "z", metaKey: true });
+  expect(screen.queryAllByRole("group", { name: "Note" })).toHaveLength(0);
+  expect(copies()).toHaveLength(1);
+  expect(partsOf(doc, parent)).toHaveLength(0);
+  fireEvent.keyDown(host, { key: "z", metaKey: true, shiftKey: true });
+  expect(screen.getByRole("group", { name: "Note" })).toBeTruthy();
   expect(copies()).toHaveLength(1);
 });

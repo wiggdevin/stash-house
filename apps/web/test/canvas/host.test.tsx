@@ -220,7 +220,7 @@ describe("CanvasHost", () => {
     fireEvent.pointerDown(screen.getByTestId(`canvas-node-resize-${id}`), { button: 0, clientX: 100, clientY: 50, pointerId: 2 });
     fireEvent.pointerMove(host, { clientX: 140, clientY: 70, pointerId: 2 });
     fireEvent.pointerMove(host, { clientX: 150, clientY: 80, pointerId: 2 });
-    fireEvent.pointerUp(host, { pointerId: 2 });
+    fireEvent.pointerUp(host, { clientX: 150, clientY: 80, pointerId: 2 });
     const n = ops.listItemNodes(doc).find((x) => x.id === id)!;
     expect([n.width, n.height, n.left - n.width / 2, n.top - n.height / 2]).toEqual([250, 130, -100, -50]);
     const after = ops.listItemNodes(doc).find((x) => x.id === part)!;
@@ -286,6 +286,21 @@ describe("tray drag and placement", () => {
     const nodes = ops.listItemNodes(doc);
     // Viewport {x:500, y:400, zoom:1}: screen (600,500) is world (100,100).
     expect([nodes[0]!.itemId, nodes[0]!.left, nodes[0]!.top]).toEqual([image.id, 100, 100]);
+  });
+
+  it.each(["Escape", "blur"])("%s cancels an Assets drag before release", async (cancel) => {
+    const { doc } = renderHost(undefined, { trayOpen: true });
+    const tile = await screen.findByTestId(`canvas-tray-item-${image.id}`);
+    fireEvent.pointerDown(tile, { button: 0, pointerId: 1, clientX: 100, clientY: 100, pointerType: "mouse" });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 700, clientY: 450, buttons: 1 });
+    expect(screen.getByTestId("canvas-drag-ghost")).toBeTruthy();
+    if (cancel === "Escape") fireEvent.keyDown(window, { key: "Escape" });
+    else fireEvent.blur(window);
+    await act(async () => {
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 700, clientY: 450 });
+    });
+    expect(ops.listItemNodes(doc)).toHaveLength(0);
+    expect(screen.queryByTestId("canvas-drag-ghost")).toBeNull();
   });
 
   it("removes the window listeners of a tray drag when the host unmounts mid-drag", async () => {

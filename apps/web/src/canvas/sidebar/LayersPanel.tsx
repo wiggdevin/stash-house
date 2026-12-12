@@ -12,6 +12,7 @@
 import { ChevronRight, Layers, EyeOff, Folder, Frame, GripVertical, Image as ImageIcon, ListChecks, Lock, PenLine, RectangleHorizontal, Shapes, Type } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
+import { itemDragOver } from "@/maker-canvas/ItemDrop";
 import { cn } from "@/lib/cn";
 import { arrangeRefusal, blockReason, commitRename, editStart, moveAmong, NAME_MAX, renameRefusal, renameValue, siblingsOf, type EditStart } from "./layer-edit";
 import type { LayerKind, LayerRow } from "./layer-tree";
@@ -249,6 +250,7 @@ interface Drag {
   /** The source's container at the press: a release applies only while the source is still there (fix W1). */
   parentId: string | null;
   pointerId: number;
+  x0: number;
   y0: number;
   /** The pressed element: it holds the pointer capture once the drag starts. */
   el: Element | null;
@@ -461,7 +463,7 @@ export const LayersPanel = memo(function LayersPanel({
         if (drag.current || e.button !== 0 || (!handle && e.pointerType === "touch") || !editRef.current) return;
         const row = byIdRef.current.get(id);
         if (!row) return;
-        drag.current = { id, parentId: row.parentId, pointerId: e.pointerId, y0: e.clientY, el: e.currentTarget, started: false, cancelled: false, target: null };
+        drag.current = { id, parentId: row.parentId, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, el: e.currentTarget, started: false, cancelled: false, target: null };
       },
     }),
     [],
@@ -557,7 +559,7 @@ export const LayersPanel = memo(function LayersPanel({
       const d = drag.current;
       if (!d || e.pointerId !== d.pointerId || d.cancelled) return;
       if (!d.started) {
-        if (Math.abs(e.clientY - d.y0) < DRAG_START) return;
+        if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < DRAG_START) return;
         d.started = true;
         const row = byIdRef.current.get(d.id);
         const refused = row ? arrangeRefusal(row) : null;
@@ -578,6 +580,8 @@ export const LayersPanel = memo(function LayersPanel({
         setDragId(d.id);
       }
       e.preventDefault();
+      const row = byIdRef.current.get(d.id);
+      if (e.pointerType !== "touch" && (row?.kind === "card" || row?.kind === "layer")) itemDragOver(d.el, e);
       d.target = where(e.clientX, e.clientY, d);
       setLine(d.target ? lineFor(d, d.target) : null);
     };

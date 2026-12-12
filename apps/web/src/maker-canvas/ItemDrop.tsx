@@ -36,6 +36,13 @@ export function ItemDrop({ label, destination = label, onItems, children }: {
   );
 }
 
+const ITEM_DRAG_OVER = "stash:item-drag-over";
+
+/** Only a drag that can deliver a library item should light up the Inspector in its own host. */
+export function itemDragOver(source: Element | null, pointer: PointerEvent) {
+  source?.closest("[data-testid=canvas-host]")?.dispatchEvent(new CustomEvent(ITEM_DRAG_OVER, { detail: pointer }));
+}
+
 /**
  * CanvasHost already delivers Assets and canvas drops. Layers captures the pointer on its source button only once
  * a reorder starts. A release outside its list does no reordering, so we can reuse that row's item on the same drop.
@@ -61,9 +68,10 @@ export function useInspectorDrops(doc: Y.Doc, frameId: string) {
     const start = () => { cancelled = false; setError(""); };
     const cancel = () => { cancelled = true; clear(); };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") cancel(); };
-    const move = (e: PointerEvent) => {
-      if (cancelled || !(e.buttons & 1) || (e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))) return;
-      const target = at(e);
+    const host = panel.closest("[data-testid=canvas-host]");
+    const move = (e: Event) => {
+      if (cancelled) return;
+      const target = at((e as CustomEvent<PointerEvent>).detail);
       if (over === target) return;
       clear();
       over = target;
@@ -89,7 +97,7 @@ export function useInspectorDrops(doc: Y.Doc, frameId: string) {
       else setError("Could not load that library item.");
     };
     window.addEventListener("pointerdown", start, true);
-    window.addEventListener("pointermove", move, true);
+    host?.addEventListener(ITEM_DRAG_OVER, move);
     window.addEventListener("pointerup", release, true);
     window.addEventListener("pointercancel", cancel);
     window.addEventListener("keydown", key, true);
@@ -98,7 +106,7 @@ export function useInspectorDrops(doc: Y.Doc, frameId: string) {
       active = false;
       clear();
       window.removeEventListener("pointerdown", start, true);
-      window.removeEventListener("pointermove", move, true);
+      host?.removeEventListener(ITEM_DRAG_OVER, move);
       window.removeEventListener("pointerup", release, true);
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("keydown", key, true);

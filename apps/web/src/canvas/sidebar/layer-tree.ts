@@ -131,7 +131,7 @@ function nodeReset(n: NativeNode): string | null {
  * A card's own name when it is custom: not its title or its item id, and for an exploded part not the explode's derived
  * `<parent name> · <part label>` (ops.ts explode: the part card's title ends with the same ` · <part label>`).
  */
-function cardCustom(c: CanvasItemNode): string | null {
+export function cardCustom(c: CanvasItemNode): string | null {
   const name = (c as { name?: string }).name?.trim() ?? "";
   const title = c.cache?.title?.trim() ?? "";
   if (!name || name === title || name === c.itemId) return null;

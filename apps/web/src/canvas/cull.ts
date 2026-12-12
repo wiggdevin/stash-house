@@ -52,7 +52,7 @@ export function tileSizeFor(screenWidth: number): TileSize {
 }
 
 /** World bounds of all nodes, or null for an empty canvas. */
-export function contentRect(nodes: CanvasItemNode[]): Rect | null {
+export function contentRect(nodes: readonly CullBox[]): Rect | null {
   if (!nodes.length) return null;
   const rs = nodes.map(nodeRect);
   return {

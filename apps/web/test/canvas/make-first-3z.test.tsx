@@ -184,7 +184,58 @@ describe("3z WARN 6: make-first inspector", () => {
     expect(compose()).toBeTruthy();
   });
 
-  it("gives a captured Layers row to the drop target, respects Escape and leaves the card in place", async () => {
+  it("wraps Tab and Shift+Tab inside the phone Inspector", () => {
+    open("board", { width: 390, height: 844 });
+    const inspector = screen.getByTestId("maker-inspector");
+    const first = inspector.querySelector<HTMLElement>("header button")!;
+    first.focus();
+    expect(fireEvent.keyDown(first, { key: "Tab", shiftKey: true })).toBe(false);
+    const last = document.activeElement!;
+    expect(inspector.contains(last) && last !== first).toBe(true);
+    expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("reverts the phone Inspector field on first Escape and closes on second Escape", () => {
+    open("board", { width: 390, height: 844 });
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    const field = screen.getByTestId<HTMLInputElement>("maker-frame-w");
+    field.focus();
+    const original = field.value;
+    fireEvent.change(field, { target: { value: "123" } });
+    expect(field.value).toBe("123");
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(screen.queryByTestId("maker-inspector")).toBeTruthy();
+    expect(field.value).toBe(original);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByTestId("maker-inspector")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("maker-inspector-open"));
+  });
+
+  it("closes the phone Inspector on Escape and restores focus to Inspect", () => {
+    open("board", { width: 390, height: 844 });
+    const close = screen.getByTestId("maker-inspector-close");
+    close.focus();
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(screen.queryByTestId("maker-inspector")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("maker-inspector-open"));
+  });
+
+  it("ignores a plain left-button drag across an Inspector drop zone", () => {
+    open("ad", { width: 1440, height: 900 });
+    const target = screen.getByRole("group", { name: "Background" });
+    const hit = document.elementFromPoint;
+    try {
+      document.elementFromPoint = () => target;
+      fireEvent.pointerDown(document.body, { button: 0, pointerId: 2, clientX: 50, clientY: 50 });
+      fireEvent.pointerMove(window, { pointerId: 2, clientX: 1200, clientY: 200, buttons: 1 });
+      expect(target.hasAttribute("data-drop-active")).toBe(false);
+    } finally {
+      document.elementFromPoint = hit;
+    }
+  });
+
+  it.each([["vertical", 100, 290], ["horizontal", 1200, 202]] as const)("delivers a %s Layers drag to the Inspector and respects Escape", async (_, x, y) => {
     const { doc } = open("ad", { width: 1440, height: 900 });
     const item = { ...FIXTURES.image, cover: FIXTURES.image.payload };
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ item })));
@@ -200,8 +251,8 @@ describe("3z WARN 6: make-first inspector", () => {
     row.releasePointerCapture = () => { captured = false; };
     row.hasPointerCapture = () => captured;
     const drag = (pointerId: number) => {
-      fireEvent.pointerDown(row, { pointerId, button: 0, clientY: 10 });
-      fireEvent.pointerMove(row, { pointerId, buttons: 1, clientY: 100 });
+      fireEvent.pointerDown(row, { pointerId, button: 0, clientX: 100, clientY: 200 });
+      fireEvent.pointerMove(row, { pointerId, buttons: 1, clientX: x, clientY: y });
       expect(captured).toBe(true);
     };
     const target = screen.getByRole("group", { name: "Background" });
@@ -215,7 +266,7 @@ describe("3z WARN 6: make-first inspector", () => {
       expect(target.hasAttribute("data-drop-active")).toBe(false);
       expect(getPicks("test")).toHaveLength(0);
       drag(3);
-      fireEvent.pointerUp(row, { pointerId: 3 });
+      fireEvent.pointerUp(row, { pointerId: 3, clientX: x, clientY: y });
       await waitFor(() => expect(getPicks("test")[0]?.itemId).toBe(item.id));
       expect(ops.listItemNodes(doc)).toEqual(before);
     } finally {

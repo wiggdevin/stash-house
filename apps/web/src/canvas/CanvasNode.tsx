@@ -22,6 +22,7 @@ import { Handles } from "./Handles";
 import { LockMark } from "./LockMark";
 import { PartBody, partCaption, partCaptionText } from "./part";
 import type { Handle } from "./resize";
+import { cardCustom } from "./sidebar/layer-tree";
 import { summaryFromItem } from "./summary";
 
 export const itemQueryKey = (itemId: string) => ["canvas-item", itemId] as const;
@@ -71,7 +72,8 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
   // A part is named in plain words ("Palette", "Asset 2 · logo"), never by its path "assets[1]" (review WARN 11).
   const part = node.part ? partCaption(item, node.part) : null;
   const partText = part ? partCaptionText(part) : "";
-  const title = part ? `${node.cache.title}: ${partText}` : node.cache.title;
+  const custom = cardCustom(node);
+  const title = custom ?? (part ? `${node.cache.title}: ${partText}` : node.cache.title);
   // Whole items and parts get a caption above the box once it is wide enough to read.
   const showCaption = lod !== "dot" && screenWidth >= 72;
 
@@ -134,7 +136,7 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
           style={{ width: screenWidth, transform: `scale(${1 / zoom})`, transformOrigin: "bottom left" }}
         >
           <span className="font-medium text-muted-foreground uppercase">{part ? part.kind : renderer.label}</span>
-          <span className="truncate text-foreground">{part ? `${part.detail}${node.detachedFrom ? `${part.detail ? " " : ""}(detached)` : ""}` : node.cache.title}</span>
+          <span className="truncate text-foreground">{part ? `${custom ?? part.detail}${node.detachedFrom ? `${custom || part.detail ? " " : ""}(detached)` : ""}` : title}</span>
         </div>
       ) : null}
       {/* Sheets are interactive; cards are pictures, so they do not take pointer events from the drag. */}

@@ -5,6 +5,7 @@
  * Every write is one @stash/doc op with origin local-user, so Cmd+Z undoes it. Under 640px it starts collapsed to a
  * chip, and opens as a bottom sheet the host keeps the frame clear of. Panel look: DESIGN "Maker layer patterns".
  */
+import { useFocusTrap } from "@/library/focus-trap";
 import { layerLabel } from "./layer-label";
 import { duplicate, LOCAL, rename, reorderInFrame, resizeFrame, setBounds, setLocked, setStyle, setVisible, toWorld, remove } from "@stash/doc";
 import { FRAME_EDGE_MAX, FRAME_PRESETS, type FrameNode, type NativeNode, type StylePatch } from "@stash/schema";
@@ -88,6 +89,7 @@ export function Inspector(p: InspectorProps) {
   const body = useMoreBelow<HTMLDivElement>();
   const hidden = p.narrow ? !p.open : !!p.yielded;
   const drops = useInspectorDrops(p.doc, hidden ? "" : frame.id);
+  useFocusTrap(drops.root, p.narrow && !hidden, drops.root);
   const chip = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
   useLayoutEffect(() => {
@@ -126,6 +128,10 @@ export function Inspector(p: InspectorProps) {
       </>
     );
   }
+  const closeSheet = () => {
+    restoreFocus.current = true;
+    p.onOpenChange(false);
+  };
   const actions = <div ref={actionsRef} data-testid="maker-actions-slot" />;
   const dock = p.dock ?? { right: 12, bottom: 12, width: INSPECTOR_WIDTH };
   return (
@@ -135,6 +141,15 @@ export function Inspector(p: InspectorProps) {
       data-hotkey-boundary
       data-canvas-undo
       aria-label="Inspector"
+      role={p.narrow ? "dialog" : undefined}
+      aria-modal={p.narrow || undefined}
+      tabIndex={p.narrow ? -1 : undefined}
+      onKeyDown={(e) => {
+        if (!p.narrow || e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeSheet();
+      }}
       onPointerDown={(e) => e.stopPropagation()}
       className={
         "absolute z-40 flex flex-col overflow-clip bg-gray-950 shadow-2xl [&_[data-drop-active]]:bg-white/[.06] [&_[data-drop-active]]:ring-2 [&_[data-drop-active]]:ring-gray-400 [&_[data-drop-active]]:ring-inset motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)] " +
@@ -155,8 +170,7 @@ export function Inspector(p: InspectorProps) {
           aria-label={p.narrow ? "Close inspector" : "Close inspector and clear selection"}
           onClick={() => {
             if (p.narrow) {
-              restoreFocus.current = true;
-              p.onOpenChange(false);
+              closeSheet();
             } else {
               drops.root.current?.closest<HTMLElement>("[data-testid=canvas-host]")?.focus();
               p.onSelect([]);

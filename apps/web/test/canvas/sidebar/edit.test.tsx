@@ -149,6 +149,21 @@ describe("rename (W2-4b)", () => {
     expect(screen.queryByTestId(`canvas-layer-rename-${id}`)).toBeNull();
   });
 
+  it("updates the canvas caption and accessible label on card rename and undo", () => {
+    const s = seed();
+    renderHost(s);
+    const input = startRename(s.two);
+    type(input, "Custom card");
+    fireEvent.keyDown(input, { key: "Enter" });
+    const caption = screen.getByTestId(`canvas-node-caption-${s.two}`);
+    const node = screen.getByTestId(`canvas-node-${s.two}`);
+    expect(caption.textContent).toContain("Custom card");
+    expect(node.getAttribute("aria-label")).toBe("Image: Custom card");
+    undoKey(s.two);
+    expect(caption.textContent).toContain("Card two");
+    expect(node.getAttribute("aria-label")).toBe("Image: Card two");
+  });
+
   it("a real double-click (click, click, dblclick) at desktop width: the clicks pick (4a) and the dblclick opens the field; the rename keeps that view", () => {
     const s = seed();
     renderHost(s);

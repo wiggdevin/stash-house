@@ -69,7 +69,10 @@ export function NumField(props: {
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === "Enter") commit();
-          else if (e.key === "Escape") setDraft(fmt(props.value));
+          else if (e.key === "Escape" && draft !== fmt(props.value)) {
+            e.preventDefault();
+            setDraft(fmt(props.value));
+          }
         }}
         className={INPUT + " tabular-nums"}
       />
@@ -106,7 +109,10 @@ export function TextField(props: {
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === "Enter") commit();
-          else if (e.key === "Escape") setDraft(props.value);
+          else if (e.key === "Escape" && draft !== props.value) {
+            e.preventDefault();
+            setDraft(props.value);
+          }
         }}
         className={INPUT}
       />
@@ -156,7 +162,10 @@ export function ColorField(props: {
         onBlur={(e) => commit(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") commit((e.target as HTMLInputElement).value);
-          else if (e.key === "Escape") setDraft(props.value ?? "");
+          else if (e.key === "Escape" && draft !== (props.value ?? "")) {
+            e.preventDefault();
+            setDraft(props.value ?? "");
+          }
         }}
         className={INPUT + " font-mono"}
       />

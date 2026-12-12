@@ -101,6 +101,15 @@ describe("note and checklist cards on the canvas", () => {
     expect(within(node).queryByTestId("canvas-card-add-row")).toBeNull();
   });
 
+  it("counts notes and checklists in the canvas status", () => {
+    const doc = createCanvasDoc();
+    addCard(doc, { cardKind: "note", title: "Note", body: "Text" }, LOCAL);
+    renderHost(doc);
+    expect(screen.getByTestId("canvas-status").textContent).toBe("Local · 1 item");
+    act(() => { addCard(doc, { cardKind: "checklist", rows: [{ text: "Task" }] }, LOCAL); });
+    expect(screen.getByTestId("canvas-status").textContent).toBe("Local · 2 items");
+  });
+
   it("fits the view to a canvas that holds only cards", () => {
     const doc = createCanvasDoc();
     const far = addCard(doc, { cardKind: "note", title: "Far", x: 5000, y: 3000 }, LOCAL);

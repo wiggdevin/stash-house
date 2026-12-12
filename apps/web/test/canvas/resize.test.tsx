@@ -131,8 +131,40 @@ describe("CanvasHost resize", () => {
     const host = screen.getByTestId("canvas-host");
     fireEvent.pointerDown(handle, { button: 0, clientX: from[0], clientY: from[1], pointerId: 7 });
     fireEvent.pointerMove(host, { clientX: to[0], clientY: to[1], pointerId: 7, ...init });
-    fireEvent.pointerUp(host, { pointerId: 7 });
+    fireEvent.pointerUp(host, { clientX: to[0], clientY: to[1], pointerId: 7, ...init });
   };
+
+  it("resizes from the focused SE handle with arrows and Shift, one undo per press", () => {
+    const { place, view, box } = setup();
+    const id = place(0, 0, 300, 200);
+    view();
+    fireEvent.pointerDown(screen.getByTestId(`canvas-node-${id}`), { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
+    const handle = screen.getByTestId(`canvas-node-resize-${id}`);
+    handle.focus();
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(box(id)).toEqual([-150, -100, 310, 200]);
+    fireEvent.keyDown(handle, { key: "ArrowDown", shiftKey: true });
+    expect(box(id)).toEqual([-150, -100, 310, 250]);
+    fireEvent.keyDown(handle, { key: "z", metaKey: true });
+    expect(box(id)).toEqual([-150, -100, 310, 200]);
+  });
+
+  it("uses the final pointerup coordinates even when Alt stays held", () => {
+    const { place, view, box } = setup();
+    const id = place(0, 0, 300, 200);
+    view();
+    const host = screen.getByTestId("canvas-host");
+    fireEvent.pointerDown(screen.getByTestId(`canvas-node-${id}`), { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(host, { pointerId: 1 });
+    const handle = screen.getByTestId(`canvas-node-resize-${id}`);
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 2, clientX: 650, clientY: 500 });
+    fireEvent.pointerMove(host, { pointerId: 2, clientX: 680, clientY: 500, altKey: true });
+    fireEvent.pointerUp(host, { pointerId: 2, clientX: 760, clientY: 500, altKey: true });
+    expect(box(id)[2]).toBe(410);
+    fireEvent.keyDown(host, { key: "z", metaKey: true });
+    expect(box(id)[2]).toBe(300);
+  });
 
   it("shows eight handles on a selected node and resizes from a corner, an edge and with Shift", () => {
     const { place, view, box } = setup();
