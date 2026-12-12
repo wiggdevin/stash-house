@@ -5,8 +5,8 @@
  * anything else draws its cover. Items without local media are skipped with a reason. Several items cascade from
  * the drop point, 4% of the frame apart. One transaction per drop (one undo step).
  */
-import { addLayer, addSwatch, addText, fitLayerBox, fontOf, getFrame, layerSourceFor, paletteOf, LOCAL, type LayerSourceItem } from "@stash/doc";
-import type { FrameNode, StashItem } from "@stash/schema";
+import { addLayer, addSwatch, addText, fitLayerBox, fontOf, frameChildIds, getFrame, layerSourceFor, paletteOf, LOCAL, type LayerSourceItem } from "@stash/doc";
+import { FRAME_CHILDREN_MAX, type FrameNode, type StashItem } from "@stash/schema";
 import type * as Y from "yjs";
 import { headlineSize } from "./insert";
 
@@ -58,6 +58,10 @@ function dropOne(doc: Y.Doc, frame: FrameNode, item: LayerSourceItem, placeBox: 
   if (item.kind === "font-family") throw new Error("this font family has no font file, only specimen images");
   const colours = item.kind === "palette" || item.kind === "design-kit" || item.kind === "brand-guideline" ? paletteOf(item) : [];
   if (colours.length) {
+    // Yjs does not roll back earlier swatches when a later addSwatch throws.
+    if (frameChildIds(doc, frame.id).length + colours.length > FRAME_CHILDREN_MAX) {
+      throw new Error(`frame ${frame.id} has no room for ${colours.length} swatches (${FRAME_CHILDREN_MAX} nodes at most)`);
+    }
     const size = Math.max(24, Math.round(Math.min(frame.width, frame.height) / 10));
     const gap = Math.round(size / 4);
     const row = placeBox(colours.length * size + (colours.length - 1) * gap, size);

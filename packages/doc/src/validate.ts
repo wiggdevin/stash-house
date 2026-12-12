@@ -11,7 +11,9 @@ import * as Y from "yjs";
 import { layerBindingProblem, type LayerSourceItem } from "./maker-ops.ts";
 import { isSitePageView } from "./ops.ts";
 import {
+  CANVAS_SPEC,
   CanvasItemNodeSchema,
+  type CanvasItemNode,
   PartSnapshotSchema,
   encodeMediaPath,
   CanvasSectionSchema,
@@ -133,6 +135,8 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
       if (!(entry instanceof Y.Map)) return `${key}: not a Y.Map`;
       // A checklist row is its own shared map, so a tick and a text edit on one row both survive (cards fix round 1).
       if (t.map === "artboards" && entry.get("type") === CANVAS_CARD_NODE_TYPE) {
+        // Y.Map.toJSON() loses this key when assigning it to an ordinary object.
+        if (entry.has("__proto__")) return `${key}: __proto__ unknown key`;
         for (const [k, v] of entry) if (isCardRowKey(k) && !(v instanceof Y.Map)) return `${key}: ${k} is not a shared map`;
       }
       const json = entry.toJSON();
@@ -247,6 +251,20 @@ function snapshotProblem(before: Y.Doc, map: "artboards" | "sections", id: strin
   return r.success ? null : `${map}/${id}: embedded is not a valid part snapshot`;
 }
 
+/** A lookup miss can also mean out of scope. Only copy a reference already on the canvas before this update. */
+function isSnapshotCopy(before: Y.Doc, node: CanvasItemNode): boolean {
+  const { part } = node;
+  if (!node.detachedFrom || node.subdocGuid != null || node.cache.cover != null) return false;
+  if ((part !== "palette" && part !== "prompt") || !CANVAS_SPEC[node.itemKind].detachable.includes(part)) return false;
+  const snapshot = PartSnapshotSchema.safeParse(node.embedded);
+  if (!snapshot.success || !Object.hasOwn(snapshot.data, part)) return false;
+  for (const source of before.getMap("artboards").values()) {
+    if (source instanceof Y.Map && source.get("type") === "item" && source.get("itemId") === node.itemId &&
+        source.get("itemKind") === node.itemKind && source.get("part") === part) return true;
+  }
+  return false;
+}
+
 /** A layer the update adds, or whose item, part or media it changes, must be bound to the item it names. */
 function bindingProblem(before: Y.Doc, opts: UpdateCheckOptions, map: "artboards" | "sections", id: string, value: unknown): string | null {
   if (map !== "artboards") return null;
@@ -262,8 +280,12 @@ function bindingProblem(before: Y.Doc, opts: UpdateCheckOptions, map: "artboards
     if (v.type === "item") {
       const cover=(v.cache as {cover?:unknown})?.cover;
       const oldCover=(old.cache as {cover?:unknown})?.cover;
-      if (old.type !== "item" || old.itemId !== v.itemId || old.itemKind !== v.itemKind || old.part !== v.part || oldCover !== cover) {
+      // Losing the detach marker or the snapshot would turn a copy back into a live reference.
+      const snapshotChanged = old.detachedFrom !== v.detachedFrom ||
+        (old.detachedFrom && (old.subdocGuid !== v.subdocGuid || JSON.stringify(old.embedded) !== JSON.stringify(v.embedded)));
+      if (old.type !== "item" || old.itemId !== v.itemId || old.itemKind !== v.itemKind || old.part !== v.part || oldCover !== cover || snapshotChanged) {
         const item=opts.resolveItem(String(v.itemId));
+        if (!item && prior === undefined && isSnapshotCopy(before, v as CanvasItemNode)) return null;
         if (!item && v.itemKind==="image" && v.part==null && cover==null && opts.allowMissingGeneratedItem?.(String(v.itemId))) return null;
         if (!item || item.kind!==v.itemKind) return `${map}/${id}: item not found or wrong kind`;
         if (cover!=null) {

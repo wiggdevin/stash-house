@@ -1,6 +1,6 @@
-import { createCanvasDoc, createFrame, frameChildren, getFrame, LOCAL } from "@stash/doc";
+import { addText, createCanvasDoc, createFrame, frameChildren, getFrame, LOCAL } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
-import type { StashItem } from "@stash/schema";
+import { FRAME_CHILDREN_MAX, type StashItem } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { frameLocalBox } from "@/maker/node-css";
 import { dropIntoFrame } from "@/maker-canvas/drop";
@@ -89,6 +89,25 @@ describe("dropIntoFrame", () => {
     expect(kids.filter((k) => k.type === "swatch").length).toBeGreaterThan(0);
     expect(r.ids.length).toBe(kids.length);
     expect(r.skipped.map((s) => s.title)).toContain("Far away");
+  });
+
+  it("skips the entire palette when only two of four swatches fit", () => {
+    const doc = createCanvasDoc();
+    const frameId = createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0, name: "Full" }, LOCAL);
+    for (let i = 0; i < FRAME_CHILDREN_MAX - 2; i++) {
+      addText(doc, { frameId, text: `L${i}`, x: 0, y: 0, width: 50, height: 20 }, LOCAL);
+    }
+    const swatches = ["#111111", "#222222", "#333333", "#444444"].map((hex) => ({ name: hex, hex, role: null, usage: null }));
+    const palette: StashItem = { ...FIXTURES.palette, kind: "palette", payload: { swatches } };
+    const before = frameChildren(doc, frameId).length;
+    const res = dropIntoFrame(doc, frameId, [palette], { x: 0, y: 0 });
+    const after = frameChildren(doc, frameId).length;
+    expect({ reportedIds: res.ids.length, addedToDoc: after - before }).toEqual({ reportedIds: 0, addedToDoc: 0 });
+    expect(res.skipped.map((s) => s.itemId)).toEqual([palette.id]);
+
+    const fits = { ...palette, payload: { swatches: swatches.slice(0, 2) } };
+    expect(dropIntoFrame(doc, frameId, [fits], { x: 0, y: 0 }).ids).toHaveLength(2);
+    expect(frameChildren(doc, frameId)).toHaveLength(FRAME_CHILDREN_MAX);
   });
 
   it("refuses a frame that is gone", () => {

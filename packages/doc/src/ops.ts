@@ -733,9 +733,15 @@ function renewSubdocs(n: Json, copies: SubdocCopy[]): void {
 
 /** Duplicate: +50,+50, " (copy)", new ids. Copies of an item node stay references to the same itemId. */
 export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[] {
-  const copies: SubdocCopy[] = [];
   const wanted = new Set(ids);
-  const out = tx(doc, origin, () => {
+  return tx(doc, origin, () => {
+    // A new body must be registered before the parent update. Duplicate cannot do that synchronously,
+    // and Yjs will not roll back earlier writes if a later node fails.
+    for (const id of wanted) {
+      if (root(doc, nodeMap(doc, id)).get(id)?.get("subdocGuid") != null) {
+        throw new Error("Cannot duplicate a selection containing a legacy body");
+      }
+    }
     const out: string[] = [];
     for (const id of ids) {
       const mapName = nodeMap(doc, id);
@@ -766,7 +772,6 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
         copy.top = e.top;
       }
       withoutAgentKeys(copy);
-      renewSubdocs(copy, copies);
       put(doc, mapName, copy as Entity);
       out.push(copy.id as string);
       // A duplicated frame gets copies of its native nodes, same offset, in the same stacking order.
@@ -781,8 +786,6 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
     touch(doc);
     return out;
   });
-  notifyCopies(doc, copies);
-  return out;
 }
 
 /**
@@ -1058,6 +1061,10 @@ export function clipCenter(c: Clipboard): { x: number; y: number } | null {
 
 /** Insert a clip with fresh ids, shifted by (dx, dy), on top of the stack. Returns the new node ids. */
 export function paste(doc: Y.Doc, clip: Clipboard, dx: number, dy: number, origin: OpOrigin): string[] {
+  // As with Duplicate, a legacy body cannot be registered before the parent update.
+  if ([...clip.sections, ...clip.artboards].some((node) => node.subdocGuid != null)) {
+    throw new Error("Cannot paste a selection containing a legacy body");
+  }
   const c: Clipboard = structuredClone(clip);
   const copies: SubdocCopy[] = [];
   const out = tx(doc, origin, () => {

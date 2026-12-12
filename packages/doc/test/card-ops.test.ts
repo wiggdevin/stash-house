@@ -29,6 +29,17 @@ import {
 const sync = (from: Y.Doc, to: Y.Doc) => Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
 
 describe("card ops", () => {
+  it("refuses a card with a __proto__ key in its shared map", () => {
+    const doc = createCanvasDoc();
+    const id = addCard(doc, { cardKind: "note", x: 0, y: 0 }, LOCAL);
+    const server = createCanvasDoc();
+    sync(doc, server);
+    const card = doc.getMap("artboards").get(id) as Y.Map<unknown>;
+    card.set("__proto__", {});
+    const update = Y.encodeStateAsUpdate(doc, Y.encodeStateVector(server));
+    expect(updateProblem(server, update)).toEqual(expect.stringContaining("__proto__"));
+  });
+
   it("adds a note and a checklist that pass the sync check", () => {
     const doc = createCanvasDoc();
     const n = addCard(doc, { cardKind: "note", title: "Idea", body: "Try a grid", x: 0, y: 0 }, LOCAL);

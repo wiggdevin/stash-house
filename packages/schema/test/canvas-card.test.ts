@@ -63,6 +63,19 @@ describe("canvas card schema", () => {
     }
   });
 
+  it("rejects an own __proto__ key parsed from JSON", () => {
+    const raw = JSON.parse(
+      JSON.stringify({
+        ...base,
+        cardKind: "note",
+        title: "T",
+        body: "B",
+      }).replace(/\}$/, ',"__proto__":{"text":"x","done":false,"order":"a0"}}'),
+    );
+    const parsed = CanvasCardNodeSchema.safeParse(raw);
+    expect(parsed.success).toBe(false);
+  });
+
   it("sorts rows by order then id, and names the card", () => {
     const card = { row_b: { text: "b", done: false, order: "a1" }, row_a: { text: "a", done: true, order: "a1" }, row_c: { text: "c", done: false, order: "a0" } };
     expect(cardRows(card).map((r) => r.id)).toEqual(["c", "a", "b"]);

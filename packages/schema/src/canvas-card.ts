@@ -49,7 +49,7 @@ const CardFieldsSchema = z.object({
   body: z.string().max(CARD_LIMITS.body).optional(),
 });
 
-export const CanvasCardNodeSchema = CardFieldsSchema.catchall(CardRowSchema)
+const CardWithRowsSchema = CardFieldsSchema.catchall(CardRowSchema)
   .superRefine((v, ctx) => {
     let rows = 0;
     for (const k of Object.keys(v)) {
@@ -65,6 +65,15 @@ export const CanvasCardNodeSchema = CardFieldsSchema.catchall(CardRowSchema)
     if (rows > CARD_ROWS_STORED_MAX) ctx.addIssue({ code: "custom", path: ["(root)"], message: `more than ${CARD_ROWS_STORED_MAX} rows` });
     if (v.body !== undefined && v.cardKind !== "note") ctx.addIssue({ code: "custom", path: ["body"], message: "only a note has a body" });
   });
+
+// Zod omits __proto__ when parsing object keys, before the row check can see it.
+export const CanvasCardNodeSchema = z.preprocess((value, ctx) => {
+  if (value !== null && typeof value === "object" && Object.hasOwn(value, "__proto__")) {
+    ctx.addIssue({ code: "custom", path: ["__proto__"], message: "unknown key" });
+    return z.NEVER;
+  }
+  return value;
+}, CardWithRowsSchema);
 
 /** A card's named fields. Its rows are the `row_<id>` keys beside them: read them with cardRows(). */
 export type CanvasCardNode = z.infer<typeof CardFieldsSchema>;
