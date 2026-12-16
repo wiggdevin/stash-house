@@ -125,6 +125,9 @@ export function scanPage(check?: string, cap = 60): ScanResult {
         if (s.tagName !== "SOURCE") continue;
         const media = s.getAttribute("media") ?? "";
         if (media && typeof matchMedia === "function" && !matchMedia(media).matches) continue;
+        // A typed source the server cannot take (JXL, HEIC...) is skipped; an SVG is drawn to a PNG on save.
+        const type = (s.getAttribute("type") ?? "").split(";")[0]!.trim().toLowerCase();
+        if (type && !/^image\/(jpe?g|pjpeg|a?png|webp|gif|avif|svg\+xml)$/.test(type)) continue;
         const set = s.getAttribute("srcset") ?? "";
         if (set) return largest([set], shown);
       }

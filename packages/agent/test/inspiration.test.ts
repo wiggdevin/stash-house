@@ -101,10 +101,11 @@ describe("view_items", () => {
       expect((await call()).isError).toBeFalsy();
       expect((await call()).isError).toBeFalsy();
       expect(readFileSync(file, "utf8")).toBe(hash.repeat(2));
-      writeFileSync(file, hash.repeat(47));
+      // The cap is every image a run may view: 8 calls of 6, plus the 2 site review images (audit 2026-12-15).
+      writeFileSync(file, hash.repeat(49));
       expect((await call()).isError).toBeFalsy();
       expect((await call()).isError).toBe(true);
-      expect(readFileSync(file, "utf8")).toBe(hash.repeat(48));
+      expect(readFileSync(file, "utf8")).toBe(hash.repeat(50));
     } finally {
       if (previous === undefined) delete process.env.STASH_AGY_VIEWS;
       else process.env.STASH_AGY_VIEWS = previous;

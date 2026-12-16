@@ -4,7 +4,7 @@ import type { StoreScope } from "@stash/schema";
  * off) once, screenshots it (PNG) or prints it (PDF), and the make records the file as an output named `sheet-…`, which
  * make-save uses as the storyboard's cover.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { MakeStore, getStore, makePath } from "@stash/data";
 import { ExportLimitError, renderPage } from "@stash/maker/export";
@@ -54,16 +54,24 @@ export async function exportSheet(storeScope: StoreScope, make: Make, input: { f
   const provenance = sheetProvenance(frames);
   const stamp = (deps.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
   const { abs, mediaPath } = makePath(make.id, `${SHEET_OUTPUT_PREFIX}${stamp}-${scale}x.${input.format}`,storeScope);
+  // The make can be deleted while Chromium works (no render job guards a sheet): writing then would recreate its
+  // folder with an orphan file. No await from this check to addOutput, so nothing can delete it in between (audit wave 3).
+  if (!makes.get(make.id)) throw new MakeExportError("the storyboard was deleted during the export", 404);
   mkdirSync(dirname(abs), { recursive: true });
   writeFileSync(abs, result.bytes);
-  readyForOutput(makes, make);
-  const next = makes.addOutput(make.id, {
-    kind: input.format,
-    media: { root: "store", path: mediaPath },
-    width: input.format === "pdf" ? g.width : g.width * scale,
-    height: input.format === "pdf" ? g.height : g.height * scale,
-    bytes: result.bytes.byteLength,
-    provenance,
-  });
-  return { make: next, output: next.outputs[next.outputs.length - 1]! };
+  try {
+    readyForOutput(makes, make);
+    const next = makes.addOutput(make.id, {
+      kind: input.format,
+      media: { root: "store", path: mediaPath },
+      width: input.format === "pdf" ? g.width : g.width * scale,
+      height: input.format === "pdf" ? g.height : g.height * scale,
+      bytes: result.bytes.byteLength,
+      provenance,
+    });
+    return { make: next, output: next.outputs[next.outputs.length - 1]! };
+  } catch (e) {
+    rmSync(abs, { force: true });
+    throw e;
+  }
 }

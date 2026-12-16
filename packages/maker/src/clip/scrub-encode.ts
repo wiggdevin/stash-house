@@ -26,7 +26,9 @@ export function scrubEncodeArgs(input: string, output: string): string[] {
     "-i", input,
     "-t", String(SCRUB_MAX_SECONDS),
     "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1",
-    "-vf", `scale='min(${SCRUB_MAX_WIDTH},iw)':-2:flags=lanczos,format=yuv420p`,
+    // Width rounded down to even as -2 does for the height: libx264 4:2:0 refuses an odd width (853 px). An even
+    // source encodes as before, and an odd one never reached the cache, so SCRUB_PRESET stays (audit wave 3).
+    "-vf", `scale='trunc(min(${SCRUB_MAX_WIDTH},iw)/2)*2':-2:flags=lanczos,format=yuv420p`,
     "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-profile:v", "high",
     "-g", "8", "-keyint_min", "8", "-sc_threshold", "0", "-bf", "0",
     "-movflags", "+faststart",

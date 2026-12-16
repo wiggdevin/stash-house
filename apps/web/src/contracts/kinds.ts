@@ -17,7 +17,7 @@ export interface CardProps {
 
 export interface DetailProps<K extends ItemKind = ItemKind> {
   item: ItemOfKind<K>;
-  /** Open a sub-part (e.g. "palette", "assets[3]"). */
+  /** Select a sub-part (e.g. "palette", "assets[3]"). */
   part?: string | null;
   onPartChange?: (part: string | null) => void;
 }

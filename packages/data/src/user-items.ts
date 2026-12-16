@@ -272,6 +272,11 @@ export function applyItemPatch(existing: StashItem, patch: UpdateItemInput, now:
     cover = built.cover;
     canvas = canvasRepresentation(existing.kind, built.size, built.parts);
     if (existing.kind === "palette") derivedColors = built.colors;
+    // A site-template's colors come from its palette unless the user chose others: follow the new palette.
+    if (existing.kind === "site-template") {
+      const oldHexes = (existing.payload as { palette: { hex: string }[] }).palette.map((s) => s.hex.slice(0, 7));
+      if (existing.colors.join() === oldHexes.join()) derivedColors = built.colors;
+    }
   }
   // A link's destination also lives in links[0] and provenance.sourceUrl: keep them on the new URL.
   let links = existing.links;
@@ -280,6 +285,14 @@ export function applyItemPatch(existing: StashItem, patch: UpdateItemInput, now:
     const p = payload as { url: string; domain: string };
     links = [{ label: p.domain, url: p.url }, ...existing.links.slice(1)];
     provenance = { ...existing.provenance, sourceUrl: p.url };
+  }
+  // A site-template's demo URL also lives in links[0] and, unless a server origin set it, provenance.sourceUrl.
+  if (existing.kind === "site-template" && patch.payload !== undefined) {
+    const oldUrl = (existing.payload as { demoUrl: string | null }).demoUrl;
+    const url = (payload as { demoUrl: string }).demoUrl;
+    // Only where they still hold the old demo URL: a saved Made site has none and keeps its Preview link and null source.
+    if (oldUrl && existing.links[0]?.url === oldUrl) links = [{ label: new URL(url).hostname.replace(/^www\./, ""), url }, ...existing.links.slice(1)];
+    if (oldUrl && existing.provenance.sourceUrl === oldUrl) provenance = { ...existing.provenance, sourceUrl: url };
   }
   // A saved make answers to its sources: "I own this" cannot lift the restrictions of the items it was made from.
   if (patch.owned === true && (existing.provenance.madeFrom?.length ?? 0) > 0) {

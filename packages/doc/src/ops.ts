@@ -826,12 +826,14 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
       // A duplicated part is its own node; it is not a second attached part of the source.
       if (copy.type === "item" && copy.part != null && copy.parentId && !copy.detachedFrom) copy.parentId = null;
       // Maker layer: a frame copy is a new make (one make per frame) and goes beside its source, not on top of it.
-      const frameShift = copy.type === "frame" ? e.width + FRAME_DUPLICATE_GAP - off : 0;
-      if (copy.type === "frame") {
+      // One shift for the frame and its layers, kept inside the world: the sync server refuses a left past WORLD_LIMIT
+      // (audit 2026-12-15), and a shift clamped layer by layer would pile its layers up at the edge (Astra review WARN 3).
+      const frameShift = copy.type === "frame" ? frameCopyShift(doc, e, e.width + FRAME_DUPLICATE_GAP, 0) : null;
+      if (frameShift) {
         copy.makeId = null;
         // A copy of a page view is a plain frame (S3a-2a decision 3).
         delete copy.sitePage;
-        copy.left = e.left + e.width + FRAME_DUPLICATE_GAP;
+        copy.left = e.left + frameShift.dx;
         copy.top = e.top;
       }
       withoutAgentKeys(copy);
@@ -839,7 +841,7 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
       out.push(copy.id as string);
       if (typeof copy.parentId === "string" && root(doc, "sections").has(copy.parentId)) refit.add(copy.parentId);
       // A duplicated frame gets copies of its native nodes, same offset, in the same stacking order.
-      if (copy.type === "frame") copyLayers(doc, id, copy.id, off + frameShift, 0);
+      if (frameShift) copyLayers(doc, id, copy.id, frameShift.dx, 0);
       // A duplicated group gets copies of its members (frames with their layers), same offset, in the same order.
       if (mapName === "sections") {
         const members = (index.get(id) ?? [])
@@ -848,6 +850,8 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
           .sort(byOrder as (a: Json, b: Json) => number);
         const renamed = new Map<string, string>();
         const copies: Json[] = [];
+        /** A member frame and its layers move by one shift, kept inside the world (Astra review WARN 3). */
+        const shifts = new Map<string, { dx: number; dy: number }>();
         // Copies are put after the loop, so each takes the key after the last one: their stacking order is the members'.
         let key: string | null = null;
         const nextKey = () => (key = key === null ? nextOrderIndex(doc) : generateKeyBetween(key, null));
@@ -858,6 +862,10 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
           if (mc.type === "frame") {
             mc.makeId = null;
             delete mc.sitePage;
+            const sh = frameCopyShift(doc, m, off, off);
+            shifts.set(m.id, sh);
+            mc.left = m.left + sh.dx;
+            mc.top = m.top + sh.dy;
           }
           copies.push(mc);
           // An exploded kit keeps its attached parts (review W3).
@@ -872,7 +880,10 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
           if (Array.isArray(mc.targetIds)) mc.targetIds = mc.targetIds.map((t: string) => renamed.get(t) ?? t);
           put(doc, "artboards", withoutAgentKeys(mc) as Entity);
         }
-        for (const m of members) if (m.type === "frame") copyLayers(doc, m.id, renamed.get(m.id)!, off, off);
+        for (const m of members) {
+          const sh = shifts.get(m.id);
+          if (sh) copyLayers(doc, m.id, renamed.get(m.id)!, sh.dx, sh.dy);
+        }
         refit.add(copy.id as string);
       }
     }
@@ -887,6 +898,22 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
  * server refuses a copy. Duplicate and paste skip it (audit 2026-12-15), as membership and replace refuse it.
  */
 const generating = (n: Json) => n.genJobId != null;
+
+/**
+ * The shift, up to (dx, dy) and never negative, that keeps a copy of frame `f` and of every layer in it inside the world.
+ * One shift for all of them keeps each layer's place in its frame (Astra review WARN 3).
+ */
+function frameCopyShift(doc: Y.Doc, f: Json, dx: number, dy: number): { dx: number; dy: number } {
+  let left = f.left as number;
+  let top = f.top as number;
+  for (const cid of frameChildIds(doc, f.id)) {
+    const c = get<Json>(doc, "artboards", cid);
+    if (!c) continue;
+    left = Math.max(left, c.left);
+    top = Math.max(top, c.top);
+  }
+  return { dx: Math.max(0, Math.min(dx, WORLD_LIMIT - left)), dy: Math.max(0, Math.min(dy, WORLD_LIMIT - top)) };
+}
 
 /** Copies of frame `from`'s layers into frame `to`, shifted by (dx, dy), in the same stacking order. */
 function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number): void {

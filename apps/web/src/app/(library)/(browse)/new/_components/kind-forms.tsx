@@ -9,6 +9,14 @@ import { ImageAddressField, useImageAddress } from "./image-address";
 
 type Set = (fn: (d: Draft) => Draft) => void;
 
+/** New media in the shared draft: an address a fetch filled in no longer describes it, so it goes unless edited. */
+const withMedia = (d: Draft, media: LocalMedia | null): Draft => ({
+  ...d,
+  media,
+  sourceUrl: d.fetchedSourceUrl !== null && d.sourceUrl === d.fetchedSourceUrl ? "" : d.sourceUrl,
+  fetchedSourceUrl: null,
+});
+
 export function KindForm({
   kind,
   draft,
@@ -41,7 +49,7 @@ export function KindForm({
     case "video":
       return (
         <Group title="Video">
-          <MediaPicker value={draft.media} onChange={(media) => set((d) => ({ ...d, media }))} accept="video" label="Choose a video" testId="new-media-file" />
+          <MediaPicker value={draft.media} onChange={(media) => set((d) => withMedia(d, media))} accept="video" label="Choose a video" testId="new-media-file" />
           <p className="text-xs text-muted-foreground">The poster is a frame taken from the video in your browser.</p>
         </Group>
       );
@@ -54,12 +62,7 @@ function ImageForm({ draft, set, saveByAddress, onFetching }: { draft: Draft; se
   const byAddress = useImageAddress((media, address) => set((d) => ({ ...d, media, sourceUrl: address, fetchedSourceUrl: address })));
   const pick = (media: LocalMedia | null) => {
     byAddress.cancel();
-    set((d) => ({
-      ...d,
-      media,
-      sourceUrl: d.fetchedSourceUrl !== null && d.sourceUrl === d.fetchedSourceUrl ? "" : d.sourceUrl,
-      fetchedSourceUrl: null,
-    }));
+    set((d) => withMedia(d, media));
   };
   // Save waits while a fetch runs; leaving the form (a kind switch) cancels the fetch.
   const report = useRef(onFetching);
@@ -108,7 +111,7 @@ function SiteForm({ draft, set }: { draft: Draft; set: Set }) {
           <TextInput id={id} data-testid="new-site-url" type="url" inputMode="url" placeholder="https://" value={draft.link.url} onChange={(e) => set((d) => ({ ...d, link: { ...d.link, url: e.target.value } }))} />
         )}
       </Field>
-      <MediaPicker value={draft.media} onChange={(media) => set((d) => ({ ...d, media }))} accept="image" label="Choose a screenshot" testId="new-site-shot" />
+      <MediaPicker value={draft.media} onChange={(media) => set((d) => withMedia(d, media))} accept="image" label="Choose a screenshot" testId="new-site-shot" />
       <Field label="Built with" hint="optional, comma separated">
         {(id) => <TextInput id={id} data-testid="new-site-tech" placeholder="e.g. Webflow, GSAP" value={draft.site.tech} onChange={(e) => set((d) => ({ ...d, site: { tech: e.target.value } }))} />}
       </Field>

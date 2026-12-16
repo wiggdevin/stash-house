@@ -112,7 +112,7 @@ export function Nav() {
           <Shapes aria-hidden className="size-4 sm:hidden" />
           <span className="hidden sm:inline">Canvas</span>
         </Link>
-        <Link href="/new" data-testid="nav-new" aria-label="New item" className={cn(link("/new", pathname === "/new"), "hidden md:inline-flex")}>
+        <Link href="/new" data-testid="nav-new" aria-label="New item" className={cn(link("/new", pathname === "/new"), "hidden sm:inline-flex")}>
           <SquarePlus aria-hidden className="size-4" />
         </Link>
         <div className="relative sm:hidden">

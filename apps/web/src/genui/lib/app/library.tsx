@@ -33,7 +33,7 @@ const FlowMap = defineComponent({
         {host?.screens.length ? (
           <FlowMapPart screens={host.screens} kids={host.kids} current={host.current} links={host.links} targets={host.targets} onFocus={host.onFocus} />
         ) : (
-          <p className="text-sm text-gray-300">{host ? "Its screens are no longer on this canvas." : `${n} ${n === 1 ? "screen" : "screens"}. Open the canvas to see them.`}</p>
+          <p className="text-sm text-gray-300">{host ? (host.empty ?? "Its screens are no longer on this canvas.") : `${n} ${n === 1 ? "screen" : "screens"}. Open the canvas to see them.`}</p>
         )}
       </div>
     );

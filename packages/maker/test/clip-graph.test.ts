@@ -57,9 +57,11 @@ describe("buildClipArgs", () => {
     expect(silent[silent.indexOf("-filter_complex") + 1]).not.toContain("[2:a]");
   });
 
-  it("enables each overlay only in its time range, clamped to the clip", () => {
+  it("enables each overlay only in its time range, end exclusive like the preview, clamped to the clip", () => {
     const g = buildClipArgs(tl(), inputs, [{ path: "/w/o.png", startS: 4, endS: 59 }], "/o.mp4").args;
-    expect(g[g.indexOf("-filter_complex") + 1]).toContain("overlay=0:0:enable='between(t,4.000,5.500)'");
+    // between() includes its end, so a frame at exactly endS (30 * 1/30 = 1.0) showed the caption the preview hides
+    // (astra-pkg-maker-r1-3).
+    expect(g[g.indexOf("-filter_complex") + 1]).toContain("overlay=0:0:enable='gte(t,4.000)*lt(t,5.500)'");
   });
 
   it("refuses relative paths and a wrong number of inputs", () => {

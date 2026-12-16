@@ -206,6 +206,70 @@ describe("chat runner", () => {
     expect(agentGlobals().busy.size).toBe(0);
   });
 
+  it("keeps the stored session when the user stops a resumed turn before the CLI's init (audit 2026-12-15, wave 3)", async () => {
+    const first = (await all(await send("ok")))[0] as Extract<ChatEvent, { type: "start" }>;
+    // The resumed CLI has started (it recorded its argv) but has not reported init when the user presses Stop.
+    const before = runs().length;
+    const stop = new AbortController();
+    const res = await send("preinit", { conversationId: first.conversationId }, stop.signal);
+    while (runs().length === before) await new Promise((r) => setTimeout(r, 10));
+    expect(runs().at(-1)!.argv.slice(-2)).toEqual(["--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
+    stop.abort();
+    const stopped = await all(res);
+    expect(stopped.map((e) => e.type)).not.toContain("tools");
+    expect(stopped.at(-1)).toMatchObject({ type: "error", code: "stopped" });
+    for (let i = 0; i < 200 && agentGlobals().runs.size; i++) await new Promise((r) => setTimeout(r, 25));
+    await all(await send("ok", { conversationId: first.conversationId }));
+    expect(runs().at(-1)!.argv.slice(-2)).toEqual(["--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
+  });
+
+  it("keeps the stored session when the ceiling ends a resumed turn during setup, before the CLI launched (review round 1)", async () => {
+    const { createServer } = await import("node:net");
+    (await import("../../fixture-store")).fixtureScope("c_setup");
+    // A sync server that takes the connection and never answers: the canvas read stalls the run's setup.
+    const held: import("node:net").Socket[] = [];
+    const sync = createServer((s) => held.push(s));
+    await new Promise<void>((r) => sync.listen(0, "127.0.0.1", r));
+    const port = (sync.address() as import("node:net").AddressInfo).port;
+    const env = { url: process.env.STASH_SYNC_URL, read: process.env.STASH_AGENT_CANVAS_READ_MS };
+    process.env.STASH_SYNC_URL = `ws://127.0.0.1:${port}`;
+    const canvas = { scope: { type: "canvas", canvasId: "c_setup" }, context: { surface: "canvas", selectedNodeIds: [], itemIds: [] } };
+    try {
+      process.env.STASH_AGENT_CANVAS_READ_MS = "50";
+      const first = (await all(await send("ok", canvas)))[0] as Extract<ChatEvent, { type: "start" }>;
+      expect(runs().at(-1)!.argv).not.toContain("--resume");
+      const before = runs().length;
+      // The resumed turn: the canvas read outlasts the ceiling, so the run ends before any CLI starts.
+      process.env.STASH_AGENT_CANVAS_READ_MS = "5000";
+      process.env.STASH_AGENT_TIMEOUT_MS = "300";
+      const cut = await all(await send("ok", { ...canvas, conversationId: first.conversationId }));
+      expect(cut.at(-1)).toMatchObject({ type: "error", code: "timeout" });
+      expect(runs().length).toBe(before);
+      for (let i = 0; i < 200 && agentGlobals().runs.size; i++) await new Promise((r) => setTimeout(r, 25));
+      process.env.STASH_AGENT_CANVAS_READ_MS = "50";
+      delete process.env.STASH_AGENT_TIMEOUT_MS;
+      await all(await send("ok", { ...canvas, conversationId: first.conversationId }));
+      expect(runs().at(-1)!.argv.slice(-2)).toEqual(["--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
+    } finally {
+      for (const [k, v] of [["STASH_SYNC_URL", env.url], ["STASH_AGENT_CANVAS_READ_MS", env.read]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      held.forEach((s) => s.destroy());
+      await new Promise((r) => sync.close(r));
+    }
+  }, 20_000);
+
+  it("still starts fresh after a resumed CLI that launched fails before init (owner decision, review round 1)", async () => {
+    const first = (await all(await send("ok")))[0] as Extract<ChatEvent, { type: "start" }>;
+    const failed = await all(await send("noinit", { conversationId: first.conversationId }));
+    expect(runs().at(-1)!.argv.slice(-2)).toEqual(["--resume", "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a"]);
+    expect(failed.at(-1)).toMatchObject({ type: "error", code: "tool_violation" });
+    for (let i = 0; i < 200 && agentGlobals().runs.size; i++) await new Promise((r) => setTimeout(r, 25));
+    await all(await send("ok", { conversationId: first.conversationId }));
+    expect(runs().at(-1)!.argv).not.toContain("--resume");
+  });
+
   it("fails closed when the agent talks before init", async () => {
     const events = await all(await send("noinit"));
     expect(events.at(-1)).toMatchObject({ type: "error", code: "tool_violation" });

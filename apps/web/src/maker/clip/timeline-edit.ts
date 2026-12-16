@@ -24,6 +24,8 @@ export const CLIP_BACKGROUND = "#0e0e0e";
 const round = (n: number) => Math.round(n * 100) / 100;
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const CLIP_MAX_EDGE = 3840;
+/** ClipSegmentSchema's bound on `inS` (10 h into a source); a larger typed value would fail the autosave. */
+const MAX_IN_S = 36_000;
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 const sumS = (segs: readonly ClipSegment[]) => segs.reduce((s, x) => s + x.durationS, 0);
 /** Room left under the limit, rounded down to 0.01 s: a length clamped to it never rounds past it (audit 2026-12-15). */
@@ -46,11 +48,17 @@ export interface NewSegment {
 /** First segment is a cut; the rest keep their transition. */
 const fixFirst = (segs: ClipSegment[]): ClipSegment[] => segs.map((s, i) => (i === 0 && s.transition !== "cut" ? { ...s, transition: "cut" } : s));
 
-/** Overlays clipped to the clip length; ones that would start at or after the end are dropped. */
+/**
+ * Overlays clipped to the clip length. One that already ends inside the clip is kept as made, however close to the end
+ * it starts (an agent caption may start in the last 50 ms); one the clip now cuts is dropped when under 50 ms would be
+ * left of it (audit wave 3, 2026-12-15).
+ */
 function fitOverlays(overlays: readonly ClipOverlay[], totalS: number): ClipOverlay[] {
-  return overlays
-    .filter((o) => o.startS < totalS - 0.05)
-    .map((o) => (o.endS > totalS ? { ...o, endS: round(totalS) } : o));
+  const end = round(totalS);
+  // "Inside" is checked against the exact length too: rounding a 2.004 s clip to 2.00 would cut a caption that ends at
+  // 2.004 (review round 1). 1e-6 absorbs float error in the summed lengths.
+  const inside = Math.max(totalS, end) + 1e-6;
+  return overlays.flatMap((o) => (o.endS <= inside ? [o] : o.startS < totalS - 0.05 ? [{ ...o, endS: end }] : []));
 }
 
 /**
@@ -120,7 +128,7 @@ export function updateSegment(t: ClipTimeline, id: string, patch: Partial<Pick<C
     if (s.id !== id) return s;
     const next = { ...s, ...patch };
     if (patch.durationS !== undefined) next.durationS = round(clamp(patch.durationS, CLIP_MIN_SEGMENT_S, roomS(others)));
-    if (patch.inS !== undefined) next.inS = round(Math.max(0, patch.inS));
+    if (patch.inS !== undefined) next.inS = round(clamp(patch.inS, 0, MAX_IN_S));
     return next;
   });
   return finish({ ...t, segments }, id);

@@ -533,7 +533,8 @@ async function saveOne(t: Target, c: Candidate, base: Base, cl?: Client): Promis
         file = await bytesOf(t, c.url, kind, undefined, undefined, left());
       }
     } catch (e) {
-      if (networkFailure(e) && !(await chrome.permissions.contains({ origins: [originPattern(used)] }).catch(() => true))) throw new AccessError(originPattern(used), new URL(used).hostname);
+      // Only https sites can be allowed (optional_host_permissions); a plain-http read error is said as it is.
+      if (networkFailure(e) && new URL(used).protocol === "https:" && !(await chrome.permissions.contains({ origins: [originPattern(used)] }).catch(() => true))) throw new AccessError(originPattern(used), new URL(used).hostname);
       throw e;
     }
     meta.assetUrl = used;
@@ -984,6 +985,8 @@ const pairing = new Pairing<Pair>({
   },
   forget: async (got) => {
     if ((await load()).tokenId === got.tokenId) await chrome.storage.local.remove(["token", "tokenId", "expiresAt"]);
+    // keep() registered hover for the token; with it gone the content script goes too.
+    await reconcileHover().catch(() => undefined);
   },
   drop: dropAttempt,
   revoke: async (got, pair) => new Client(checkedOrigin(pair.origin), got.token).revokeSelf(),

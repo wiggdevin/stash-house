@@ -31,7 +31,8 @@ const clipName = (v: unknown) => {
 /** Bytes of a value as buildPrompt sends it. */
 export const sentBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v).replace(/</g, "\\u003c"));
 const originOf = (conversationId: string) => `agent:chat.${conversationId}`;
-const WRITE_TOOLS: ReadonlySet<string> = new Set([...CANVAS_WRITE_TOOLS, ...SITE_MAKE_TOOLS]);
+/** CANVAS_WRITE_TOOLS is the canvas-scope gate, so it also holds read_site, which changes nothing. */
+const WRITE_TOOLS: ReadonlySet<string> = new Set([...CANVAS_WRITE_TOOLS, ...SITE_MAKE_TOOLS].filter((n) => n !== "read_site"));
 
 // ---------------------------------------------------------------- canvas snapshot (one peer read)
 

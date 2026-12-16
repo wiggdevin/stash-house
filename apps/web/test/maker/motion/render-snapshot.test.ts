@@ -123,6 +123,21 @@ describe.skipIf(!hasFfmpeg)("3z B2: one snapshot for the whole motion render", (
     }
   });
 
+  it("a finished render keeps the poster an earlier export recorded (audit wave 3, neon-maker-media-r1-7)", async () => {
+    const makes = new MakeStore(getStore(fixtureScope()));
+    const cur = makes.get(makeId)!;
+    const spec = (cur.spec ?? {}) as Record<string, unknown>;
+    const poster = { path: `makes/${makeId}/poster-0.png`, fingerprint: "0badf00d" };
+    makes.update(makeId, { spec: { ...spec, motion: { ...((spec.motion as object) ?? {}), poster } } });
+    expect((await route.POST(req("POST", "/x"), ctx(makeId))).status).toBe(202);
+    await settleRenders();
+    const state = (await (await route.GET(req("GET", "/x"), ctx(makeId))).json()) as { job: { status: string } };
+    expect(state.job.status).toBe("done");
+    const motion = (makes.get(makeId)!.spec as { motion: Record<string, unknown> }).motion;
+    expect(motion.poster).toEqual(poster);
+    expect([typeof motion.fingerprint, typeof motion.path]).toEqual(["string", "string"]);
+  });
+
   it("the frame page still answers the live frame when no snapshot is named", async () => {
     setText(doc, textId, "Live text", LOCAL);
     const res = await pageRoute.GET(new Request(`http://127.0.0.1:5342/export/frame/c_snap/${frameId}`), { params: Promise.resolve({ canvasId: "c_snap", nodeId: frameId }) });

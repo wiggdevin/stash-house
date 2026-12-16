@@ -556,7 +556,7 @@ export class Store {
 
   /**
    * Delete a user item and everything that points at it in this store: its saves on every board and its kit
-   * memberships (as member or as kit). Returns null when the id is not a user item. Files are the caller's job.
+   * memberships (as member or as kit), and any board cover set to it. Returns null when the id is not a user item. Files are the caller's job.
    */
   deleteItem(id: string): { removedSaves: number } | null {
     if (strictWorkspace()) this.assertOwner();
@@ -565,6 +565,7 @@ export class Store {
       const removedSaves = Number(this.prepare("DELETE FROM saves WHERE workspace_id = :workspace AND item_id = ?").run(id).changes);
       this.prepare("DELETE FROM memberships WHERE workspace_id = :workspace AND (item_id = ? OR kit_id = ?)").run(id, id);
       this.prepare("DELETE FROM items WHERE workspace_id = :workspace AND id = ?").run(id);
+      this.prepare("UPDATE boards SET cover = NULL WHERE workspace_id = :workspace AND cover = ?").run(id);
       return { removedSaves };
     });
   }

@@ -25,7 +25,7 @@ export function highlight(text: string): ReactNode[] {
 }
 
 export function fillPrompt(text: string, values: Record<string, string>): string {
-  return text.replace(VAR_RE, (whole, name: string) => (values[name] ? values[name] : whole));
+  return text.replace(VAR_RE, (whole, name: string) => (Object.hasOwn(values, name) && values[name] ? values[name] : whole));
 }
 
 export function PromptCard({ summary, size, inView }: CardProps) {

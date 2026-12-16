@@ -36,6 +36,7 @@ import {
   AGENT_MAX_GENERATIONS_PER_RUN,
   AGENT_MAX_REMOVALS_PER_RUN,
   AGENT_MODEL_REGISTRY,
+  StoredAgentModelSchema,
   AGENT_ACTIVE_TOOL_NAMES,
   MAKER_TOOL_INPUTS,
   MotionRenderRefSchema,
@@ -526,10 +527,11 @@ export function allowedTools(req: ChatRequest, vision = true, panels = true): Se
   return new Set(scoped.filter(n=>(vision||!IMAGE_TOOLS.has(n))&&(process.env.STASH_AUTH_MODE!=="google"||!GOOGLE_DENIED.has(n))));
 }
 
-/** The provider a stored session belongs to (a legacy bare session id was always Claude). */
-function sessionProvider(model: string | null): AgentProvider | null {
+/** The provider a stored session belongs to (a legacy bare session id was always Claude; a retired id reads as its successor). */
+export function sessionProvider(model: string | null): AgentProvider | null {
   if (model === null) return "claude";
-  return AGENT_MODEL_REGISTRY.find((m) => m.id === model)?.provider ?? null;
+  const id = StoredAgentModelSchema.safeParse(model);
+  return id.success ? (AGENT_MODEL_REGISTRY.find((m) => m.id === id.data)?.provider ?? null) : null;
 }
 
 // ---------------------------------------------------------------- tool result summaries
@@ -948,6 +950,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   let finished = false;
   let cleaned = false;
   let initDone = false;
+  /** A CLI process of this run has started (its "spawn" event): only then can a resume have failed. */
+  let launched = false;
   /** 1E: calls the CLI refused because the model left out the `mcp__stash__` prefix (BARE_CALLS_MAX). */
   let bareCalls = 0;
   /**
@@ -1128,8 +1132,12 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       saveReply(visibleText(), [...stored, e]);
       emit(e);
       finished = true;
-      // A resume that failed before init leaves a session that cannot be continued: start fresh next time.
-      if (resume && !initDone) saveSession(null);
+      // A resume that failed before init leaves a session that cannot be continued: start fresh next time. A user Stop
+      // before init, or a run that ended before the resumed CLI launched (a limit during setup), says nothing about the
+      // session, so it is kept (audit 2026-12-15; review round 1).
+      if (resume && !initDone) {
+        if (launched && !(e.type === "error" && e.code === "stopped")) saveSession(null);
+      }
       else if (panel || sessionId) saveSession(panel ? null : sessionId);
     }
     for (const p of own) killGroup(p, "SIGKILL");
@@ -1210,6 +1218,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     log("corrective attempt", bareCalls);
     record((l) => l.tool(runId, "corrective_attempt", 0, "short tool names only; resumed once with the corrective turn"), storeScope.workspaceId);
     initDone = false;
+    // Per attempt: a limit during the corrective prepare has not launched the resumed CLI.
+    launched = false;
     let run: DriverRun;
     try {
       // The resumed CLI starts a fresh MCP server: it gets what is left of the run's call budget, friction included.
@@ -1547,6 +1557,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       return stop("spawn_failed", `Could not start the ${driver.label}.`);
     }
     const proc = child;
+    proc.once("spawn", () => (launched = true));
     if (proc.pid) opts.seat?.onChild?.(proc.pid);
     armIdle(Date.now());
 

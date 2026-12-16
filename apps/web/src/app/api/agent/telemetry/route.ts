@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BrowserReportSchema, TelemetryQuery } from "@stash/schema";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { requestStoreScope } from "@/lib/auth/context";
-import { guarded, readJson, rejectForeignCaller } from "@/library/server/http";
+import { firstParams, guarded, readJson, rejectForeignCaller } from "@/library/server/http";
 import { localLogHost, telemetry } from "@/agent-server/telemetry";
 
 export const dynamic = "force-dynamic";
@@ -33,7 +33,7 @@ export const POST = scopedRoute(path,"POST",guarded(async (req: Request) => {
 export const GET = scopedRoute(path,"GET",guarded(async (req: Request) => {
   const log = owner(req);
   if (!log) return denied();
-  const parsed = TelemetryQuery.safeParse(Object.fromEntries(new URL(req.url).searchParams));
+  const parsed = TelemetryQuery.safeParse(firstParams(new URL(req.url).searchParams));
   if (!parsed.success) return invalid(parsed.error.issues[0]?.path[0]);
   const records = log.list(parsed.data);
   return parsed.data.format==="jsonl"

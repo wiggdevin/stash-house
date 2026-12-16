@@ -292,12 +292,17 @@ export type StylePatch = z.infer<typeof StylePatchSchema>;
 
 export const TEXT_STROKE_PX = 1;
 
-/** Extra fields for a text edit. An explicit zero clears even when the patch also sets a colour. */
-export function textStrokeAdjustment(node: Pick<TextNode, "strokeWidth" | "noFill">, patch: StylePatch): StylePatch | undefined {
+/**
+ * Extra fields for a text edit. An explicit zero clears even when the patch also sets a colour. Hollow text needs a
+ * live stroke (a colour and a width): without one it renders filled, so noFill does not stay on.
+ */
+export function textStrokeAdjustment(node: Pick<TextNode, "stroke" | "strokeWidth" | "noFill">, patch: StylePatch): StylePatch | undefined {
   if (patch.stroke === undefined && patch.strokeWidth === undefined && patch.noFill === undefined) return;
   const hollow = patch.noFill ?? node.noFill;
   const width = patch.strokeWidth ?? node.strokeWidth ?? 0;
+  const stroke = patch.stroke === undefined ? (node.stroke ?? null) : patch.stroke;
   if (patch.stroke === null || patch.strokeWidth === 0) return hollow ? { noFill: false } : undefined;
   if (patch.stroke && width === 0) return { strokeWidth: TEXT_STROKE_PX };
+  if (hollow && (!stroke || width === 0)) return { noFill: false };
   if (hollow && width > 0 && width < TEXT_STROKE_PX) return { strokeWidth: TEXT_STROKE_PX };
 }

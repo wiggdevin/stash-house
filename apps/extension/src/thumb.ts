@@ -73,6 +73,44 @@ function indexOf(b: Uint8Array, tag: string): number {
   return -1;
 }
 
+/**
+ * A JPEG's EXIF Orientation (1–8) from its APP1 segment, or 1 when there is none. Chrome decodes the image turned
+ * (createImageBitmap's default imageOrientation "from-image"), so for 5–8 the shown width and height are swapped.
+ */
+export function jpegOrientation(b: Uint8Array): number {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return 1;
+  let i = 2;
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const m = b[i + 1]!;
+    if (m === 0xff) {
+      i++;
+      continue;
+    }
+    if (m === 0xda || m === 0xd9 || (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc)) return 1;
+    const len = u16be(b, i + 2);
+    if (len < 2) return 1;
+    const at = i + 4;
+    if (m === 0xe1 && at + 14 <= b.length && ascii(b, at, 6) === "Exif\0\0") {
+      const t = at + 6;
+      const le = ascii(b, t, 2) === "II";
+      if (!le && ascii(b, t, 2) !== "MM") return 1;
+      const r16 = (k: number) => (le ? u16le(b, k) : u16be(b, k));
+      const r32 = (k: number) => (le ? (u16le(b, k) + u16le(b, k + 2) * 65536) : u32be(b, k));
+      const ifd = t + r32(t + 4);
+      if (ifd + 2 > b.length) return 1;
+      const n = r16(ifd);
+      for (let e = ifd + 2; e + 12 <= b.length && e < ifd + 2 + n * 12; e += 12) {
+        if (r16(e) !== 0x0112) continue;
+        const o = r16(e + 8);
+        return o >= 1 && o <= 8 ? o : 1;
+      }
+      return 1;
+    }
+    i += 2 + len;
+  }
+  return 1;
+}
+
 /** True when an image of this size may be decoded for a thumbnail. */
 export function decodeAllowed(w: number, h: number): boolean {
   return Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 && w <= THUMB_MAX_SIDE && h <= THUMB_MAX_SIDE && w * h <= THUMB_MAX_PIXELS;
@@ -103,7 +141,9 @@ export async function thumbDataUrl(blob: Blob, deps: ThumbDeps = browserDeps(), 
   const size = imageSize(head);
   if (!size) throw new MediaError("No preview for this image type", true);
   if (!decodeAllowed(size.w, size.h)) throw new MediaError("Image is too large to preview", true);
-  const t = thumbSize(size.w, size.h, edge);
+  // An EXIF-turned JPEG is decoded turned: the thumbnail takes the turned shape, or the picture comes out squashed.
+  const turned = jpegOrientation(head) >= 5;
+  const t = thumbSize(turned ? size.h : size.w, turned ? size.w : size.h, edge);
   const bitmap = await deps.createImageBitmap(blob, { resizeWidth: t.w, resizeHeight: t.h, resizeQuality: "medium" });
   try {
     const c = deps.canvas(t.w, t.h);

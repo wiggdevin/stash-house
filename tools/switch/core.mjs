@@ -7,7 +7,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
@@ -27,6 +27,9 @@ export const OUTCOMES = {
 };
 /** `switch` refused on its baseline probe: nothing was stopped and nothing was opened. */
 export const REFUSED_EXIT = 40;
+/** An unknown command: nothing was observed or touched (sysexits EX_USAGE). */
+export const USAGE_EXIT = 64;
+const COMMANDS = ["status", "switch", "start-old"];
 export const ONE_JOB_UP_ACTION = "boot out both jobs, prove stopped, re-run status";
 /** Checked configs by identity: a copy (spread or otherwise) is never trusted and must pass checkConfig again. */
 const CHECKED = new WeakSet();
@@ -39,13 +42,10 @@ export class Stopped extends Error {}
 
 // ---------- config guard ----------
 
-/** Live values are read as text from live.mjs (never imported): the JSON between the two markers. */
-export function liveValues(file = new URL("./live.mjs", import.meta.url)) {
-  const text = readFileSync(file, "utf8");
-  const match = /\/\* LIVE-JSON-BEGIN \*\/([\s\S]*?)\/\* LIVE-JSON-END \*\//.exec(text);
-  if (!match) throw new Error("live.mjs has no LIVE-JSON block");
-  return JSON.parse(match[1]);
-}
+// Live values are read as text from live.mjs (never imported), in a module with no other imports so that
+// tools/check.sh reads the same values.
+export { liveValues } from "./live-values.mjs";
+import { liveValues } from "./live-values.mjs";
 
 const norm = value => typeof value === "string" ? resolve(value) : String(value);
 
@@ -452,11 +452,15 @@ export async function status(cfg, deps) {
   } finally { try { db?.close(); } catch {} }
 }
 
-/** Row 2 action: prove stopped (bootout first), start the old release, probe. Old does not start: hold. */
+/**
+ * Row 2 action: prove stopped (bootout first), file checks, start the old release, probe. Files that fail the
+ * checks once both jobs are down hold (throws Hold): never boot the old release on them. Old does not start: hold.
+ */
 export async function startOld(cfg, deps) {
   checked(cfg); deps = withDeps(deps);
   const stop = await stopJobs(cfg, deps);
   if (!stop.stopped) throw new Hold("cannot prove stopped: " + stop.reasons.join("; "));
+  fileChecks(cfg.db);
   const p = await startRelease(cfg, "old", deps);
   if (!p.ok) { await stopJobs(cfg, deps); throw new Hold("old release does not serve"); }
   return { release: "old", probe: p };
@@ -502,6 +506,7 @@ export async function runSwitch(cfg, deps) {
   catch (e) { p = { ok: false, error: e.message }; }
   if (p.ok) { step("new-ready", { probe: p }); return { result: "new", stopToReadyMs: Date.now() - t0, backup: saved.dir, steps }; }
   step("new-failed", { probe: p });
+  // startOld stops both jobs first, then runs the file checks; files that fail them hold with nothing running.
   const old = await startOld(cfg, deps);
   step("old-started", old);
   return { result: "old", reason: "new release failed its probes", backup: saved.dir, steps };
@@ -511,17 +516,18 @@ export async function runSwitch(cfg, deps) {
  * CLI body shared by live.mjs and the test driver. status: the outcome's exit (0, 10, 20, 30).
  * switch: 0 new release running, 10 old release running (rollback or open jobs), 20 a start failed and nothing
  * is running (both jobs booted out, proven stopped, file checks pass), 30 hold, 40 refused (nothing stopped).
- * start-old: 10 old release running, 20 a start failed and nothing is running, 30 hold.
+ * start-old: 10 old release running, 20 a start failed and nothing is running, 30 hold. Any other command: 64, nothing
+ * observed or touched.
  */
 export async function main(config, argv, deps) {
   const cfg = checkConfig(config);
   const command = argv[0];
   const out = withDeps(deps).log;
+  if (!COMMANDS.includes(command)) { out({ usage: true, error: "usage: status | switch | start-old" }); return USAGE_EXIT; }
   try {
     if (command === "status") { const s = await status(cfg, deps); out(s); return s.exit; }
     if (command === "switch") { const r = await runSwitch(cfg, deps); out(r); return r.result === "new" ? 0 : 10; }
-    if (command === "start-old") { out(await startOld(cfg, deps)); return 10; }
-    throw new Error("usage: status | switch | start-old");
+    out(await startOld(cfg, deps)); return 10; // start-old
   } catch (e) {
     if (e instanceof Stopped) { out({ outcome: "STOPPED", nothingRunning: true, error: e.message, text: "STOPPED after a failed start: nothing is running. Run status and follow its outcome." }); return OUTCOMES.STOPPED.exit; }
     if (e instanceof Refused) { out({ refused: true, error: e.message }); return REFUSED_EXIT; }

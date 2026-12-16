@@ -48,7 +48,10 @@ export function useArrivals(limit = TRAY_LIMIT, refresh = 0): Load {
           }
         }),
       );
-      if (!c.signal.aborted) setState({ status: "ready", entries: got.filter((e): e is TrayEntry => !!e) });
+      const entries = got.filter((e): e is TrayEntry => !!e);
+      // Saves exist but none could be read: that is a failed load (Try again), not an empty tray.
+      if (got.length && !entries.length) throw new Error("items");
+      if (!c.signal.aborted) setState({ status: "ready", entries });
     })().catch(() => {
       if (!c.signal.aborted) setState({ status: "error" });
     });

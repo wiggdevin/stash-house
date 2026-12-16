@@ -96,7 +96,7 @@ export function DesignKitDetail({ item, part, onPartChange }: DetailProps<"desig
       ) : null}
       {item.assets.length > 0 ? (
         <Section title={`Assets (${item.assets.length})`} testId="kit-assets">
-          <AssetGrid assets={item.assets} testId="kit-asset-grid" onOpen={onPartChange ? (i) => onPartChange(`assets[${i}]`) : undefined} />
+          <AssetGrid assets={item.assets} testId="kit-asset-grid" onSelect={onPartChange ? (i) => onPartChange(`assets[${i}]`) : undefined} />
         </Section>
       ) : null}
     </DetailShell>

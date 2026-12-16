@@ -250,11 +250,12 @@ const ShotStillPicker = defineComponent({
     const shot = board && at >= 0 ? board.shots[at]! : null;
     if (!host || !board || !shot) return <Away kind="Still" title={props.title} text={host?.missing ?? (board ? "That shot is no longer on the board." : NO_CANVAS)} />;
     const key = (c: { itemId: string; part: string | null }) => `${c.itemId}:${c.part ?? ""}`;
-    const pick = host.picks.find((c) => key(c) === chosen && !c.why) ?? null;
     // The shot's applied still, so its pick reads "Current still" and the rest read as the choice of another (3z WARN 10).
     const still = (board.kids.get(shot.id) ?? []).find((k) => k.name === STILL_SLOT) as { itemId?: string; part?: string | null } | undefined;
     const isCurrent = (c: { itemId: string; part: string | null }) => !!still?.itemId && still.itemId === c.itemId && (still.part ?? null) === c.part;
     const current = host.picks.find(isCurrent);
+    // Once the chosen pick is the shot's still it is no longer a choice: no ring, and Set as still has nothing to do.
+    const pick = host.picks.find((c) => key(c) === chosen && !c.why && !isCurrent(c)) ?? null;
     const w = 132;
     const h = Math.round((w * shot.frame.height) / shot.frame.width);
     return (
@@ -272,8 +273,8 @@ const ShotStillPicker = defineComponent({
         {host.picks.length ? (
           <div role="radiogroup" aria-label="Canvas picks" className="grid grid-cols-3 gap-2">
             {host.picks.map((c) => {
-              const on = key(c) === chosen;
               const now = isCurrent(c);
+              const on = key(c) === chosen && !now;
               return (
                 <button
                   key={key(c)}

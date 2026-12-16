@@ -95,6 +95,8 @@ function Board({ canvasId, doc, frame, makeId }: MakerPanelProps & { makeId: str
 
   // Selecting a shot on the canvas makes it the current shot.
   useEffect(() => setBoardView(makeId, { current: frame.id }), [makeId, frame.id]);
+  // Playback stops with the panel: so does the amber playing mark on the canvas (audit 2026-12-15).
+  useEffect(() => () => setBoardView(makeId, { playing: false, playingId: null }), [makeId]);
   useEffect(() => {
     let live = true;
     const version = animaticVersion.current;

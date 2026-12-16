@@ -36,8 +36,12 @@ function motionFrame(ctx: MotionIntentCtx): FrameNode | null {
   return f && f.makeType === "motion" ? f : null;
 }
 
-/** Every id is an unlocked node of the frame, or the reason it is not (in words, no ids). */
+/**
+ * Every id is an unlocked node of an unlocked frame, or the reason it is not (in words, no ids). Locking a frame does not
+ * lock its layers, so the frame is checked here as setTiming checks it (audit wave 3).
+ */
 function checkNodes(ctx: MotionIntentCtx, ids: readonly string[]): string | null {
+  if (getFrame(ctx.doc, ctx.frameId)?.locked) return "This motion frame is locked. Unlock it to animate it.";
   const mine = new Set(frameChildIds(ctx.doc, ctx.frameId));
   const kids = new Map(frameChildren(ctx.doc, ctx.frameId).map((n) => [n.id, n]));
   for (const id of ids) {

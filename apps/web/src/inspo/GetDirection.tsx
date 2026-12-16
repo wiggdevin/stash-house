@@ -67,10 +67,12 @@ export function GetDirection({
   const reduced = useReducedMotion() ?? false;
   const [open, setOpen] = useState<DirectionAnswer | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /** The last failure, with the selection it was for: it shows only while that selection is still the one shown. */
+  const [error, setError] = useState<{ ids: string; message: string } | null>(null);
   const inFlight = useRef(false);
   const body = useEdgeFadeY<HTMLDivElement>();
   const fits = itemIds.length >= DIRECTION_REFS_MIN && itemIds.length <= DIRECTION_REFS_MAX;
+  const selection = itemIds.join(",");
 
   const get = async () => {
     if (!fits || inFlight.current) return;
@@ -82,7 +84,7 @@ export function GetDirection({
       const [answer] = await Promise.all([inspoApi.direction(itemIds), preloadDirectionRenderer()]);
       setOpen(answer);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not build a direction.");
+      setError({ ids: selection, message: e instanceof Error ? e.message : "Could not build a direction." });
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -106,7 +108,7 @@ export function GetDirection({
           Get direction · {itemIds.length}
         </button>
       ) : null}
-      {!open && error ? <p role="alert" className={`pointer-events-auto rounded-xl px-3 py-2 text-xs text-destructive ${material}`}>{error}</p> : null}
+      {!open && error?.ids === selection ? <p role="alert" className={`pointer-events-auto rounded-xl px-3 py-2 text-xs text-destructive ${material}`}>{error.message}</p> : null}
       <AnimatePresence>
         {open ? (
           <motion.aside

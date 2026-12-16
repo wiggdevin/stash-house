@@ -511,3 +511,40 @@ describe("the notes row of round 2 (fix batch 2)", () => {
     ]);
   });
 });
+
+const { remove, setLocked } = await import("@stash/doc");
+describe("the notes card goes away or is locked mid-loop (audit 2026-12-15, wave 3)", () => {
+  it("a removed notes card: the loop finishes every round and writes the later rows to a new notes card", { timeout: 60_000 }, async () => {
+    const hold = barrier();
+    const res = await postLoop(loopBody({ s1r1: { answer: "Note: one" }, s2r1: { answer: "Note: two" }, s1r2: { hold: hold.path, answer: "Note: three" }, s2r2: { answer: "Note: four" } }));
+    const s = stream(res);
+    const r1 = (await s.until((e) => e.type === "round_done")) as Extract<LoopEvent, { type: "round_done" }>;
+    await holding([hold.path]);
+    await withFixtureDoc(sync.hocuspocus, CANVAS, (doc) => remove(doc, [r1.notesCardId!], U));
+    hold.release();
+    const events = await s.rest();
+    const done = loopDone(events)[0]!;
+    expect(done.status).toBe("complete");
+    expect(done.notesCardId).not.toBe(r1.notesCardId);
+    expect(await notes(done.notesCardId)).toEqual([expect.stringMatching(/^Round 2 · seat 1 · .*Own note: three$/), expect.stringMatching(/^Round 2 · seat 2 · .*Own note: four$/)]);
+  });
+
+  it("a locked notes card: the loop finishes every round, leaves the locked card as it is and keeps its id", { timeout: 60_000 }, async () => {
+    const hold = barrier();
+    const res = await postLoop(loopBody({ s1r1: { answer: "Note: one" }, s2r1: { answer: "Note: two" }, s1r2: { hold: hold.path, answer: "Note: three" }, s2r2: { answer: "Note: four" } }));
+    const s = stream(res);
+    const r1 = (await s.until((e) => e.type === "round_done")) as Extract<LoopEvent, { type: "round_done" }>;
+    await holding([hold.path]);
+    await withFixtureDoc(sync.hocuspocus, CANVAS, (doc) => setLocked(doc, [r1.notesCardId!], true, U));
+    hold.release();
+    const events = await s.rest();
+    const done = loopDone(events)[0]!;
+    expect(done.status).toBe("complete");
+    expect(done.notesCardId).toBe(r1.notesCardId);
+    expect(await notes(done.notesCardId)).toEqual([expect.stringMatching(/ · one$/), expect.stringMatching(/ · two$/)]);
+    await withFixtureDoc(sync.hocuspocus, CANVAS, (doc) => {
+      setLocked(doc, [r1.notesCardId!], false, U);
+      remove(doc, [r1.notesCardId!], U);
+    });
+  });
+});

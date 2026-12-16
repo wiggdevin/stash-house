@@ -300,6 +300,28 @@ describe("reference fields in the digest", () => {
       expect(atCap).toContain("remaining 5 cannot be listed");
     });
 
+    it("unselected canvas whose only references are 45 layers of one frame: no tool is promised for the 5 get_canvas cannot list (audit 2026-12-15, wave 3)", async () => {
+      const uDoc = createCanvasDoc();
+      const uIds = ids(45);
+      const fid = createFrame(uDoc, { makeType: "board" as never, presetId: "board-free", name: "Syn frame", x: 0, y: 0 }, "local-user");
+      for (const [i, itemId] of uIds.entries()) {
+        addLayer(uDoc, { frameId: fid, itemId, itemKind: "image", media: { root: "store", path: `syn/${i}.jpg` }, mediaKind: "image", x: i * 10, y: 0, width: 80, height: 80, fit: "contain", name: `L ${i}` }, "local-user");
+      }
+      const uInsp = await buildInspiration(fixtureScope(), req([]), {
+        agentOrigin: "agent:chat",
+        readCanvas: async (_id, sel = []) => ({ entries: canvasEntries(uDoc), focus: canvasFocus(uDoc, sel) }),
+      });
+      expect(uInsp.digest!.source).toBe("canvas");
+      expect(uInsp.digest!.total).toBe(45);
+      expect(uInsp.digest!.shown).toBe(40);
+      const uCut = cutSentence(uInsp.digest!.note);
+      // get_canvas lists the same first 40 layers of the frame: the last 5 are in neither.
+      const listed = parseTool(await TOOL_HANDLERS.get_canvas(toolCtx(uDoc, []), {} as never)).frames[0].children.map((c: { itemId?: string }) => c.itemId);
+      expect(listed).toEqual(uIds.slice(0, 40));
+      expect(uCut).not.toMatch(/call get_canvas/);
+      expect(uCut).toContain("the remaining 5 are frame layers past what get_canvas lists");
+    });
+
     it("unselected canvas of 400 items: note gives arguments past the default 200 and returns omitted items past 200", async () => {
       const cDoc = createCanvasDoc();
       const cIds = ids(400);

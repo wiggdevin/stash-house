@@ -18,6 +18,7 @@ import { clipPoster, type ClipPoster } from "./clip-poster";
 import { FileJournal } from "./file-journal";
 import { exportMake, MakeExportError, readyForOutput, type ExportDeps } from "./make-export";
 import { framesFingerprint, readFrame, readMakeFrames, type FrameSnapshot } from "./frame-source";
+import { CanvasPeerError } from "@/agent-server/canvas-peer";
 import { motionFingerprintMatches, motionSpec, type MotionSpec } from "@/maker/motion/fingerprint";
 import { SavePayloadError, brandKitSave, clipMadeFrom, siteSave } from "./make-save-payloads";
 import { MADE_FROM_MAX, madeFromNodes } from "./sheet-provenance";
@@ -52,8 +53,13 @@ const SHEET_TYPES = new Set<Make["makeType"]>(["storyboard", "app-screen"]);
  * page. A single-frame make reads only its own frame. A multi-frame read that fails fails the save, so a source on a
  * frame that could not be read never drops out of the rights check.
  */
-async function readSnaps(make: Make, deps: SaveDeps): Promise<FrameSnapshot[]> {
-  const own = await (deps.read ?? readFrame)(make.canvasId, make.frameId).catch(() => null);
+async function readSnaps(make: Make, deps: SaveDeps, needsFrame: boolean): Promise<FrameSnapshot[]> {
+  // readFrame already answers null for a missing frame. A canvas outage is not "no frame" when the save must check
+  // the frame itself: rethrow it so the route answers 503 canvas unavailable, not "still syncing" (audit 2026-12-15).
+  const own = await (deps.read ?? readFrame)(make.canvasId, make.frameId).catch((e) => {
+    if (needsFrame && e instanceof CanvasPeerError) throw e;
+    return null;
+  });
   const multi = (MULTI_FRAME_MAKE_TYPES as readonly string[]).includes(make.makeType);
   const rest = multi ? await (deps.frames ?? readMakeFrames)(make.canvasId, make.id) : [];
   const byId = new Map<string, FrameSnapshot>();
@@ -190,7 +196,7 @@ const priorPoster = (store: Store, itemId: string): string | null => posterPath(
  * Each save grabs its poster under its own name, so a re-save would leave the old JPG behind (review M1 W2). Once the
  * new item is committed, remove the poster the item used before: only a per-save poster in this make's folder.
  */
-export function dropOldPoster(scope: StoreScope, makeId: string, prior: string | null, item: StashItem): void {
+export function dropOldPoster(scope: StoreScope, makeId: string, prior: string | null, item: StashItem | null): void {
   if (!prior || prior === posterPath(item)) return;
   if (!prior.startsWith(`makes/${makeId}/`) || !/-poster-[0-9a-f-]{36}\.jpg$/.test(prior)) return;
   try {
@@ -204,7 +210,8 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
   const { store, makes } = deps;
   const lookup = deps.lookup ?? ((id: string) => findItem(id,store));
   const boardIds = checkBoards(store, input.boardIds ?? []);
-  const snaps = await readSnaps(make, deps);
+  // A frame save with expectFrame and a motion save check the live frame; others may fall back to an earlier export.
+  const snaps = await readSnaps(make, deps, make.makeType === "motion" || (IMAGE_TYPES.has(make.makeType) && !!input.expectFrame));
   const snap = snaps.find((s) => s.frame.id === make.frameId) ?? null;
   // Exports below read from these snapshots, by the frame id they ask for.
   const read = async (_canvasId: string, frameId: string) => snaps.find((s) => s.frame.id === frameId) ?? null;
@@ -262,6 +269,8 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
     const still = (make.makeType === "motion" || (freshStill && !freshStill.provenance)) && grabbed.poster ? null : freshStill;
     if (make.makeType === "clip" && still) fallbackOutput = still;
     const cover = still ? { media: still.media, width: still.width, height: still.height } : grabbed.poster;
+    // The per-save JPEG is only used when it is the poster; otherwise it would stay behind on every save.
+    if (still && grabbed.poster) dropOldPoster(storeScope, make.id, grabbed.poster.media.root === "store" ? grabbed.poster.media.path : null, null);
     prepared = {
       payload: { media: video.media, poster: still?.media ?? grabbed.poster?.media ?? null, width: video.width, height: video.height, durationS: grabbed.durationS, chapters: [] },
       cover,
@@ -290,6 +299,8 @@ async function saveMakeSteps(storeScope: StoreScope, make: Make, input: SaveInpu
 
   // Resolve the current link after rendering, under the same write lock as the item and board updates.
   return store.transaction(() => {
+    // A board can be deleted while the make renders: check again under the write lock (400, not a store error's 500).
+    checkBoards(store, boardIds);
     const live = makes.get(make.id);
     if (!live) throw new MakeSaveError("unknown make", 404);
     if (live.rev !== make.rev && (make.makeType === "site" || make.makeType === "brand-kit" || make.makeType === "clip" || make.makeType === "motion")) {

@@ -168,7 +168,8 @@ export function rebuildSvg(index: number, hash: number, text: string | null): { 
     if (live && name !== "title" && name !== "desc" && typeof getComputedStyle === "function") {
       const cs = getComputedStyle(n as unknown as Element);
       const get = (p: string) => String(cs.getPropertyValue(p) ?? "").trim();
-      for (const p of COMPUTED) {
+      // A gradient stop's colour from page CSS too (only on stops: every element reports a stop-color).
+      for (const p of name === "stop" ? [...COMPUTED, "stop-color", "stop-opacity"] : COMPUTED) {
         const v = cs.getPropertyValue(p);
         if (v) attrs.set(p, value(p, v));
       }

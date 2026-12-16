@@ -1083,8 +1083,8 @@ test("last B1: the panel asks in the click, says the grant is standing, retries 
   assert.match(row, /"Allowed until you turn hover off or remove it in Chrome settings\."/);
   assert.doesNotMatch(row, /stays allowed/);
   assert.match(row, /if \(!\(await asked\)\) throw new Error\(`Chrome did not allow reading \$\{name\}\. Nothing was stashed from it\.`\)/);
-  assert.match(row, /await stashItems\(b\.items\);/);
-  assert.match(panel, /async function stashItems\(items: Candidate\[\]\)/);
+  assert.match(row, /await stashItems\(b\.items, b\.origin\);/);
+  assert.match(panel, /async function stashItems\(items: Candidate\[\], retried\?: string\)/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1872,4 +1872,76 @@ test("review NIT 1: a panel save without a document id or a window is refused, n
 test("review WARN 6: hover is https only, and the comments no longer say http and https", () => {
   assert.doesNotMatch(src("src/hover-logic.ts"), /every http and\s*\*?\s*https page/);
   assert.match(src("src/panel/panel.ts"), /"Show Stash on images and videos on https pages"/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Wave 3 audit fixes (2026-12-15): low and plausible findings, one test per finding id.
+test("neon-extension-r1-6 (scan): a <picture> <source> of a type the server cannot take (JXL, HEIC) is skipped", () => {
+  const pic = new El("picture", {}, [
+    new El("source", { type: "image/jxl", srcset: "/a.jxl 2x" }),
+    new El("source", { type: "image/heic", srcset: "/a.heic 2x" }),
+    new El("source", { type: "IMAGE/WEBP; codecs=x", srcset: "/a.webp 2x" }),
+    img("/a.jpg", 300, 200),
+  ]);
+  const r = inPage(scan.scanPage, new El("body", {}, [pic]));
+  assert.equal(r.items[0]!.best, "https://page.example/a.webp", "the first source Chrome shows and the server accepts");
+  const untyped = new El("picture", {}, [new El("source", { srcset: "/b.avif 2x" }), img("/b.jpg", 300, 200)]);
+  assert.equal(inPage(scan.scanPage, new El("body", {}, [untyped])).items[0]!.best, "https://page.example/b.avif", "a source with no type is kept");
+  const svgSource = new El("picture", {}, [new El("source", { type: "image/svg+xml", srcset: "/c.svg" }), img("/c.png", 300, 200)]);
+  assert.equal(inPage(scan.scanPage, new El("body", {}, [svgSource])).items[0]!.best, "https://page.example/c.svg", "an SVG source is kept (drawn to PNG on save)");
+});
+test("neon-extension-r1-6 (hover): the hover's best source skips a <source> type the server cannot take", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const p = await hoverPage();
+  p.ctx.URL = URL; // largestSrc resolves addresses with URL, which the page context needs
+  const pic = new p.ctx.HTMLElement("picture");
+  for (const [type, srcset] of [["image/jxl", "https://cdn.example/a.jxl 2x"], ["image/webp", "https://cdn.example/a.webp 2x"]]) {
+    const s = new p.ctx.Element("source");
+    s.attrs = { type, srcset };
+    pic.append(s);
+  }
+  const i = p.img("https://cdn.example/a.jpg");
+  pic.append(i);
+  p.add(pic, { left: 100, top: 100, width: 400, height: 300 });
+  i.rect = { left: 100, top: 100, width: 400, height: 300 };
+  p.over(i, 200, 200);
+  t.mock.timers.tick(200);
+  p.click();
+  await Promise.resolve();
+  assert.equal(p.sent.find((m) => m.type === "hover-save")?.best, "https://cdn.example/a.webp");
+});
+test("opus-extension-r3-0: a best srcset address over 2,048 characters is not sent (the worker would drop it and refuse a board pick)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const p = await hoverPage();
+  p.ctx.URL = URL; // largestSrc resolves addresses with URL, which the page context needs
+  const long = `https://cdn.example/signed/a.jpg?sig=${"s".repeat(2100)}`;
+  const i = p.add(p.img("https://cdn.example/a.jpg"), { left: 100, top: 100, width: 400, height: 300 });
+  i.attrs.srcset = `https://cdn.example/a.jpg 1x, ${long} 2x`;
+  p.over(i, 200, 200);
+  t.mock.timers.tick(200);
+  p.click();
+  await Promise.resolve();
+  const sent = p.sent.find((m) => m.type === "hover-save");
+  assert.ok(sent, "a save was sent");
+  assert.equal(sent.best, undefined, "no best over 2,048 characters");
+  // The worker's pick check accepts what this content script now sends.
+  const msg = { ...sent, pick: { id: "b1", title: "Board" } };
+  assert.equal(hoverLogic.validPickMessage(msg, hoverLogic.asHoverSave(msg)), true);
+});
+test("astra-extension-r1-5: an inline SVG gradient keeps the stop colours page CSS gives it", async () => {
+  const stop = cs(sv("stop", { offset: "0", class: "brand" }), { "stop-color": "rgb(255, 0, 128)", "stop-opacity": "0.5" });
+  const got = await rebuilt(sv("svg", { viewBox: "0 0 30 10" }, [sv("defs", {}, [sv("linearGradient", { id: "g" }, [stop])]), sv("rect", { width: "30", height: "10", fill: "url(#g)" })]));
+  assert.equal(got.refused, undefined, got.why);
+  assert.match(got.svg, /<stop offset="0"[^>]* stop-color="rgb\(255, 0, 128\)"/);
+  assert.match(got.svg, /<stop offset="0"[^>]* stop-opacity="0.5"/);
+  assert.doesNotMatch(got.svg, /<rect[^>]*stop-color/, "only stops get the stop properties");
+});
+test("neon-extension-r1-2: a blocked plain-http image offers no Allow button (Chrome cannot grant http here); the read error is said", async () => {
+  const HTTP_IMG = { url: "http://cdn.plain.example/a.png", kind: "image", w: 0, h: 0, alt: "" };
+  const w = await worker(() => Promise.reject(new TypeError("Failed to fetch")), {}, { perms: new Set<string>(), store: noHover() });
+  const r = await w.panel([HTTP_IMG]);
+  assert.equal(r.data[0].needsAccess, undefined, "no permission row for an origin outside optional_host_permissions");
+  assert.match(r.data[0].error, /Could not read/);
+  const https = await w.panel([OTHER]);
+  assert.equal(https.data[0].needsAccess, SITE, "an https site still gets its Allow row");
 });

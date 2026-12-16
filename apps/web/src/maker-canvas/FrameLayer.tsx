@@ -71,9 +71,11 @@ export function FrameLayer(p: FrameLayerProps) {
     f.left - f.width / 2 < p.view.right + margin &&
     f.top + f.height / 2 > p.view.top - margin &&
     f.top - f.height / 2 < p.view.bottom + margin;
+  // The frame holding the open text editor stays mounted out of view: unmounting would drop the draft (audit 2026-12-15).
+  const editingFrame = p.editingId ? [...p.childrenOf].find(([, kids]) => kids.some((k) => k.id === p.editingId))?.[0] : undefined;
   return (
     <>
-      {p.frames.filter(inView).map((f) => (
+      {p.frames.filter((f) => inView(f) || f.id === editingFrame).map((f) => (
         <FrameView
           key={f.id}
           frame={f}

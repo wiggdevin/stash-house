@@ -19,8 +19,8 @@ const iconBtn =
 
 export function PillMenu({ pills, focus, onDone }: { pills: Pill[]; focus: string | null; onDone: () => void }) {
   const [view, setView] = useState<"manage" | "new">("manage");
-  const m = usePillMutations();
-  const error = [m.create.error, m.update.error, m.remove.error].find(Boolean);
+  // Each row runs its own mutations; they report here so the panel shows the newest failure (audit 2026-12-15).
+  const [error, setError] = useState<Error | null>(null);
   const sorted = [...pills].sort((a, b) => (a.position < b.position ? -1 : 1));
   return view === "new" ? (
     <NewPill onCancel={() => setView("manage")} onDone={onDone} />
@@ -32,7 +32,7 @@ export function PillMenu({ pills, focus, onDone }: { pills: Pill[]; focus: strin
       <div className="my-1.5 h-px bg-white/[.07]" />
       <ul aria-label="Pills" className="max-h-[min(420px,60vh)] overflow-y-auto">
         {sorted.map((p, i) => (
-          <PillRowItem key={p.id} pill={p} prev={sorted[i - 1]} next={sorted[i + 1]} focused={focus === p.id} />
+          <PillRowItem key={p.id} pill={p} prev={sorted[i - 1]} next={sorted[i + 1]} focused={focus === p.id} onResult={setError} />
         ))}
       </ul>
       {error && (
@@ -44,8 +44,9 @@ export function PillMenu({ pills, focus, onDone }: { pills: Pill[]; focus: strin
   );
 }
 
-function PillRowItem({ pill, prev, next, focused }: { pill: Pill; prev?: Pill; next?: Pill; focused: boolean }) {
+function PillRowItem({ pill, prev, next, focused, onResult }: { pill: Pill; prev?: Pill; next?: Pill; focused: boolean; onResult: (e: Error | null) => void }) {
   const m = usePillMutations();
+  const report = { onSuccess: () => onResult(null), onError: (e: Error) => onResult(e) };
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState(pill.label);
   const ref = useRef<HTMLLIElement>(null);
@@ -56,7 +57,7 @@ function PillRowItem({ pill, prev, next, focused }: { pill: Pill; prev?: Pill; n
   const save = (e: FormEvent) => {
     e.preventDefault();
     const t = label.trim();
-    if (t && t !== pill.label) m.update.mutate({ id: pill.id, patch: { label: t } });
+    if (t && t !== pill.label) m.update.mutate({ id: pill.id, patch: { label: t } }, report);
     setEditing(false);
   };
   return (
@@ -65,6 +66,7 @@ function PillRowItem({ pill, prev, next, focused }: { pill: Pill; prev?: Pill; n
         <form onSubmit={save} className="flex min-w-0 flex-1 items-center gap-1">
           <input
             autoFocus
+            data-escape-local
             data-testid={`pill-rename-input-${pill.slug}`}
             aria-label={`New name for ${pill.label}`}
             value={label}
@@ -94,7 +96,7 @@ function PillRowItem({ pill, prev, next, focused }: { pill: Pill; prev?: Pill; n
             data-testid={`pill-left-${pill.slug}`}
             disabled={!prev || busy}
             className={iconBtn}
-            onClick={() => prev && m.update.mutate({ id: pill.id, patch: { after: prev.id } })}
+            onClick={() => prev && m.update.mutate({ id: pill.id, patch: { after: prev.id } }, report)}
           >
             <ArrowLeft aria-hidden className="size-3.5" />
           </button>
@@ -104,7 +106,7 @@ function PillRowItem({ pill, prev, next, focused }: { pill: Pill; prev?: Pill; n
             data-testid={`pill-right-${pill.slug}`}
             disabled={!next || busy}
             className={iconBtn}
-            onClick={() => next && m.update.mutate({ id: pill.id, patch: { before: next.id } })}
+            onClick={() => next && m.update.mutate({ id: pill.id, patch: { before: next.id } }, report)}
           >
             <ArrowRight aria-hidden className="size-3.5" />
           </button>
@@ -115,12 +117,12 @@ function PillRowItem({ pill, prev, next, focused }: { pill: Pill; prev?: Pill; n
             data-testid={`pill-hide-${pill.slug}`}
             disabled={pill.slug === "all" || busy}
             className={iconBtn}
-            onClick={() => m.update.mutate({ id: pill.id, patch: { hidden: !pill.hidden } })}
+            onClick={() => m.update.mutate({ id: pill.id, patch: { hidden: !pill.hidden } }, report)}
           >
             {pill.hidden ? <EyeOff aria-hidden className="size-3.5" /> : <Eye aria-hidden className="size-3.5" />}
           </button>
           {pill.source === "saved" && (
-            <button type="button" aria-label={`Delete ${pill.label}`} data-testid={`pill-delete-${pill.slug}`} disabled={busy} className={iconBtn} onClick={() => m.remove.mutate(pill.id)}>
+            <button type="button" aria-label={`Delete ${pill.label}`} data-testid={`pill-delete-${pill.slug}`} disabled={busy} className={iconBtn} onClick={() => m.remove.mutate(pill.id, report)}>
               <Trash2 aria-hidden className="size-3.5" />
             </button>
           )}

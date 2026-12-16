@@ -29,7 +29,12 @@ async function handlePOST(req: Request) {
     if (!parsed.success) return badInput(parsed.error.issues);
     if (parsed.data.action === "release") return Response.json({ released: loop.lock.release(runId, parsed.data.lease) });
     const lease = await loop.lock.acquire(runId);
-    if (!lease || !liveRun(runId)) throw new AgentHttpError(409, "the canvas write turn did not come in time");
+    if (!lease || !liveRun(runId) || req.signal.aborted) {
+      // A turn granted to a seat run that ended meanwhile (its cleanup drop came first) or to a caller that went away
+      // would hold the canvas until the TTL or the run's end: give it back now.
+      if (lease) loop.lock.release(runId, lease);
+      throw new AgentHttpError(409, "the canvas write turn did not come in time");
+    }
     return Response.json({ lease }, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     return errorResponse(e);

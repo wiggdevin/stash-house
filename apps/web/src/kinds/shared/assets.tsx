@@ -12,11 +12,12 @@ export function assetStill(a: Asset): string | null {
   return a.poster ? displayUrl(a.poster) : null;
 }
 
-export function AssetGrid({ assets, limit = 24, testId = "asset-grid", onOpen }: {
+export function AssetGrid({ assets, limit = 24, testId = "asset-grid", onSelect }: {
   assets: readonly Asset[];
   limit?: number;
   testId?: string;
-  onOpen?: (index: number) => void;
+  /** Selects asset `index` as the item's part (marks it in the Parts list); it opens no view of its own. */
+  onSelect?: (index: number) => void;
 }) {
   const shown = assets.map((a, i) => ({ a, i })).filter(({ a }) => assetStill(a) !== null).slice(0, limit);
   if (shown.length === 0) return null;
@@ -37,8 +38,8 @@ export function AssetGrid({ assets, limit = 24, testId = "asset-grid", onOpen }:
         );
         return (
           <li key={`${a.label}-${i}`} className="break-inside-avoid">
-            {onOpen ? (
-              <button type="button" data-testid={`${testId}-open-${i}`} aria-label={`Open ${a.label}`} onClick={() => onOpen(i)} className="block w-full">
+            {onSelect ? (
+              <button type="button" data-testid={`${testId}-open-${i}`} aria-label={`Select ${a.label}`} onClick={() => onSelect(i)} className="block w-full">
                 {img}
               </button>
             ) : (
@@ -88,7 +89,7 @@ export function partNamer(assets: readonly Asset[], typefaces: readonly { name: 
   };
 }
 
-/** Explode-ready parts list ("palette", "typefaces[0]", "assets[3]"). Buttons open a part when onPick is set. */
+/** Explode-ready parts list ("palette", "typefaces[0]", "assets[3]"). With onPick set, a chip selects its part (aria-pressed). */
 export function PartsList({ parts, active, onPick, describe }: {
   parts: readonly string[];
   active?: string | null;
@@ -107,7 +108,7 @@ export function PartsList({ parts, active, onPick, describe }: {
               <button
                 type="button"
                 data-testid={`kit-part-${part}`}
-                aria-label={`Open part ${label}`}
+                aria-label={`Select part ${label}`}
                 title={label}
                 aria-pressed={on}
                 onClick={() => onPick(on ? null : part)}

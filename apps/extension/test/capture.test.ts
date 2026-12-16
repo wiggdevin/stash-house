@@ -111,3 +111,35 @@ test("captureStep: begin hides the page scrollbar and smooth scroll before measu
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete g[k]; else g[k] = v;
   }
 });
+
+test("astra-extension-r1-3: a full-page capture turns off root scroll snapping while it scrolls, and gives the page's value back", async () => {
+  const { captureStep } = await import("../src/capture-page.ts");
+  const style = new Map<string, [string, string]>([["scroll-snap-type", ["y mandatory", ""]]]);
+  const root = {
+    scrollHeight: 2400,
+    style: {
+      getPropertyValue: (k: string) => style.get(k)?.[0] ?? "",
+      getPropertyPriority: (k: string) => style.get(k)?.[1] ?? "",
+      setProperty: (k: string, v: string, p = "") => void style.set(k, [v, p]),
+      removeProperty: (k: string) => void style.delete(k),
+    },
+  };
+  const g = globalThis as Record<string, unknown>;
+  const saved = Object.fromEntries(["window", "document", "scrollX", "scrollY", "innerHeight", "innerWidth", "scrollTo", "requestAnimationFrame"].map((k) => [k, g[k]]));
+  // A snapping root (snap points every 1000 px) moves a requested scroll to the next snap point, like Chrome does.
+  const scrollTo = (o: { top: number }) => {
+    const snapping = (style.get("scroll-snap-type")?.[0] ?? "none") !== "none";
+    g.scrollY = snapping ? Math.ceil(o.top / 1000) * 1000 : o.top;
+  };
+  Object.assign(g, { window: g, document: { documentElement: root, body: null, querySelectorAll: () => [] }, scrollX: 0, scrollY: 0, innerHeight: 800, innerWidth: 1200, scrollTo, requestAnimationFrame: (f: () => void) => setTimeout(f, 0) });
+  try {
+    await captureStep("begin");
+    // A snapping root moves a requested scroll to the next snap point, and the frames would leave undrawn bands.
+    assert.equal(await captureStep("scroll", 800), 800, "the scroll lands where it was asked, not on the snap point");
+    assert.deepEqual(style.get("scroll-snap-type"), ["none", "important"]);
+    await captureStep("end");
+    assert.deepEqual(style.get("scroll-snap-type"), ["y mandatory", ""], "the page's own value comes back");
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete g[k]; else g[k] = v;
+  }
+});

@@ -433,6 +433,7 @@ export function boardCard(board: Board, store: Store): BoardCard {
   let coverId = board.cover;
   if (!coverId) {
     if (board.origin === "user") coverId = store.listSaves(board.id)[0]?.itemId ?? null;
+    else if (board.id === MADE_BOARD_ID) coverId = listMade({ board: MADE_BOARD_ID, limit: 1 }, store).items[0]?.id ?? null;
     else coverId = getLibrary().list({ board: board.id, limit: 1 }).items[0]?.id ?? null;
   }
   const cover = coverId ? findSummary(coverId, store)?.cover : null;

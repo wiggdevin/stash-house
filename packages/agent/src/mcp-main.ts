@@ -9,7 +9,7 @@ import { teach, type ConnectionAccess } from "./connect-guide";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { frictionInstructions, AGENT_ACTIVE_TOOL_NAMES, AGENT_MCP_NAME, AGENT_TOOL_INPUTS, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, FENCED_RUN_TOOLS, SEAT_RUN_TOOLS, type AgentToolName } from "@stash/schema";
+import { frictionInstructions, AGENT_ACTIVE_TOOL_NAMES, AGENT_MCP_NAME, AGENT_TOOL_INPUTS, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, FENCED_RUN_TOOLS, SEAT_RUN_TOOLS, SITE_REVIEW_VIEWS, type AgentToolName } from "@stash/schema";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -17,7 +17,7 @@ import { readConfig,googleToolAllowed } from "./config";
 import { ToolError } from "./errors";
 import { assertFencedTool, assertSeatTool, withSeatLock } from "./fence";
 import { CanvasPeer, fetchOpenPeerGrant,fetchRunPeerGrant,freshGrantToken } from "./peer";
-import { ImageResult, TOOL_DESCRIPTIONS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
+import { ImageResult, MAX_VIEW_CALLS, TOOL_DESCRIPTIONS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
 
 /** Tools offered in a scope: canvas tools only when the run is scoped to a canvas; pending maker tools never. */
 export function toolsForScope(scope: ToolContext["config"]["scope"]): AgentToolName[] {
@@ -35,6 +35,12 @@ export function registeredTools(config: ToolContext["config"]): AgentToolName[] 
   return toolsForScope(config.scope).filter(n=>(!config.fenceFrameId||FENCED_RUN_TOOLS.includes(n))&&(!config.seat||SEAT_RUN_TOOLS.includes(n))&&(config.mode==="google"?!!run?.has(n)&&googleToolAllowed(n):!run||run.has(n)));
 }
 
+/**
+ * Image receipts one run can need: 6 images per view call over the shared view calls, plus the one image of each site
+ * review view (audit 2026-12-15). The agy hook's own read cap (AGY_MAX_IMAGE_READS, 60) stays above this.
+ */
+const RECEIPTS_MAX = MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS;
+
 // The agy driver alone supplies this private, pre-created file. Never accept a path from tool input.
 function recordImageReceipts(images: ImageResult["images"]): void {
   const path = process.env.STASH_AGY_VIEWS;
@@ -43,7 +49,7 @@ function recordImageReceipts(images: ImageResult["images"]): void {
   const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o077) || st.size + images.length * 65 > 48 * 65)
+    if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o077) || st.size + images.length * 65 > RECEIPTS_MAX * 65)
       throw new Error("invalid image receipt file");
     writeSync(fd, images.map((i) => createHash("sha256").update(i.data, "base64").digest("hex") + "\n").join(""));
   } finally {

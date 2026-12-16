@@ -9,28 +9,83 @@
 #   STASH_AUTH_MODE=open STASH_DB=$d/stash.db STASH_CANVAS_DB=$d/canvas.db STASH_STORE_MEDIA=$d/store pnpm check
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+unset CDPATH
+root="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fail() { echo "check: $*" >&2; exit 2; }
 
-# Real path of $1, resolved through its nearest existing parent (the target may not exist yet).
+# Real path of $1, resolved through its nearest existing parent (the target may not exist yet). A symbolic link at
+# any level is followed first, a link to a file or a dangling link included.
 real_path() {
-  local p="$1" rest=""
-  while [ ! -d "$p" ]; do
-    rest="/$(basename "$p")$rest"
-    p="$(dirname "$p")"
+  local p="$1" rest="" target hops=0
+  while :; do
+    if [ -L "$p" ]; then
+      hops=$((hops + 1))
+      [ "$hops" -le 40 ] || fail "too many symbolic links in $1"
+      target="$(readlink "$p")"
+      case "$target" in /*) p="$target" ;; *) p="$(dirname "$p")/$target" ;; esac
+    elif [ -d "$p" ]; then
+      break
+    else
+      rest="/$(basename "$p")$rest"
+      p="$(dirname "$p")"
+    fi
   done
-  echo "$(cd "$p" && pwd -P)$rest"
+  # Below a folder that does not exist yet, '..' cannot be resolved; a writer that creates the folder would climb.
+  case "$rest/" in */../*) fail "a path below a folder that does not exist must not contain '..': $1" ;; esac
+  p="$(phys_dir "$p")"
+  echo "${p%/}$rest"
 }
 
-live="$(real_path "$root/data")"
+# Physical path of an existing folder: every link and '..' resolved by the file system, never lexically.
+phys_dir() { (cd -P -- "$1" && pwd -P); }
+
+# $1 with its folder resolved physically and its last part kept as named, never followed (a file or a folder link
+# inside data/ that points out is still in data/).
+parent_path() {
+  local d b rest=""
+  d="$(dirname "$1")"
+  b="$(basename "$1")"
+  while [ ! -d "$d" ]; do
+    rest="/$(basename "$d")$rest"
+    d="$(dirname "$d")"
+  done
+  d="$(phys_dir "$d")"
+  echo "${d%/}$rest/$b"
+}
+
+# The live data folders: this checkout's data/, the main checkout's data/ (in a git worktree, $root/data is not the
+# live one) and the folder of the live database that tools/switch/live.mjs names. That path is read with the switch
+# tool's own parser; if it cannot be read, or is not absolute, nothing runs (a changed format must not drop a root).
+live_roots=("$root/data")
+common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+if [ -n "$common" ]; then live_roots+=("$(dirname "$common")/data"); fi
+live_db="$(node --input-type=module -e '
+  const { pathToFileURL } = await import("node:url");
+  const { liveValues } = await import(pathToFileURL(process.argv[1]).href);
+  const { db } = liveValues(pathToFileURL(process.argv[2]));
+  if (typeof db !== "string" || !db) throw new Error("no db value");
+  process.stdout.write(db);
+' "$root/tools/switch/live-values.mjs" "$root/tools/switch/live.mjs" 2>/dev/null)" ||
+  fail "cannot read the live database path from tools/switch/live.mjs (LIVE-JSON block, \"db\" key); refusing to run"
+case "$live_db" in /*) ;; *) fail "the live database path in tools/switch/live.mjs is not absolute: $live_db" ;; esac
+live_roots+=("$(dirname "$live_db")")
+live=()
+for r in "${live_roots[@]}"; do live+=("$(real_path "$r")"); done
 for name in STASH_DB STASH_CANVAS_DB STASH_STORE_MEDIA; do
   value="${!name:-}"
   [ -n "$value" ] || fail "$name is unset. Point STASH_DB, STASH_CANVAS_DB and STASH_STORE_MEDIA at copies outside data/ (see tools/check.sh)."
   case "$value" in /*) ;; *) fail "$name must be an absolute path (pnpm -r runs each package in its own folder): $value" ;; esac
   case "/$value/" in */../*) fail "$name must not contain '..': $value" ;; esac
-  case "$(real_path "$value")/" in
-    "$live"/*) fail "$name points into the live data/ folder: $value" ;;
-  esac
+  # Both the path as named (a link inside data/ pointing out is still in data/) and the link target are checked.
+  resolved="$(real_path "$value")/"
+  named="$(parent_path "$value")/"
+  for l in "${live[@]}"; do
+    for candidate in "$resolved" "$named"; do
+      case "$candidate" in
+        "$l"/*) fail "$name points into the live data/ folder ($l): $value" ;;
+      esac
+    done
+  done
 done
 for name in STASH_SYNC_URL NEXT_PUBLIC_STASH_SYNC_URL; do
   case "${!name:-}" in *:5340*|*:5341*) fail "$name uses a live port (5340/5341): ${!name}" ;; esac

@@ -134,11 +134,17 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
       if (entry === undefined) continue;
       // Readers use Y.Map getters; a plain object that parses would still break them (audit 2026-12-09).
       if (!(entry instanceof Y.Map)) return `${key}: not a Y.Map`;
+      // Y.Map.toJSON() loses this key when assigning it to an ordinary object, so no schema would see it.
+      if (entry.has("__proto__")) return `${key}: __proto__ unknown key`;
       // A checklist row is its own shared map, so a tick and a text edit on one row both survive (cards fix round 1).
-      if (t.map === "artboards" && entry.get("type") === CANVAS_CARD_NODE_TYPE) {
-        // Y.Map.toJSON() loses this key when assigning it to an ordinary object.
-        if (entry.has("__proto__")) return `${key}: __proto__ unknown key`;
-        for (const [k, v] of entry) if (isCardRowKey(k) && !(v instanceof Y.Map)) return `${key}: ${k} is not a shared map`;
+      // Any other key holds a plain value: toJSON flattens a nested shared type, while the checks below also read raw
+      // values (`type`, `parentId`), so a Y.Text type would pass the schema and skip the frame cap (audit 2026-12-15).
+      const card = t.map === "artboards" && entry.get("type") === CANVAS_CARD_NODE_TYPE;
+      for (const [k, v] of entry) {
+        if (card && isCardRowKey(k)) {
+          if (!(v instanceof Y.Map)) return `${key}: ${k} is not a shared map`;
+          if (v.has("__proto__")) return `${key}: ${k}.__proto__ unknown key`;
+        } else if (v instanceof Y.AbstractType) return `${key}: ${k} is a nested shared type`;
       }
       const json = entry.toJSON();
       const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json) ?? viewProblem(scratch, t.map, t.id, json) ?? snapshotProblem(doc, t.map, t.id, json) ?? sectionProblem(doc, t.map, t.id, json) ?? partProblem(doc, scratch, t.map, t.id, json) ?? orderProblem(doc, t.map, t.id, json);
@@ -173,6 +179,26 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
       for (const fid of grown) {
         const a = after.get(fid) ?? 0;
         if (a > FRAME_CHILDREN_MAX && a > (before.get(fid) ?? 0)) return `artboards/${fid}: a frame holds at most ${FRAME_CHILDREN_MAX} nodes`;
+      }
+    }
+    // A frame retyped in place must not leave its layers under a parent that cannot hold them (audit 2026-12-15). No op
+    // retypes a frame; membership moves retype only cards and layers.
+    const retyped = new Set<string>();
+    for (const key of seen) {
+      if (!key.startsWith("artboards/")) continue;
+      const id = key.slice("artboards/".length);
+      const was = doc.getMap("artboards").get(id);
+      const now = scratch.getMap("artboards").get(id);
+      if (was instanceof Y.Map && now instanceof Y.Map && was.get("type") === "frame" && now.get("type") !== "frame") retyped.add(id);
+    }
+    if (retyped.size) {
+      for (const [id, entry] of scratch.getMap("artboards")) {
+        if (seen.has(`artboards/${id}`) || !(entry instanceof Y.Map)) continue;
+        const pid = entry.get("parentId");
+        if (typeof pid === "string" && retyped.has(pid)) {
+          const problem = parentProblem(scratch, "artboards", id, entry.toJSON());
+          if (problem) return problem;
+        }
       }
     }
     // A removed frame or section must not leave entries pointing at it that the update did not also fix.

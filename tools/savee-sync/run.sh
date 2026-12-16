@@ -20,12 +20,17 @@ else
     [ "$#" = 4 ] && [ "$1" = --workspace ] && [ "$3" = --user ] && [ -n "$2" ] && [ -n "$4" ] || usage
 fi
 db=${STASH_DB:-$root/data/stash.db}
-state="$root/data/savee-sync"
+# The state (export, plan, report, lock and the pre-sync backups it rotates) sits beside the database it syncs, so a
+# run on a staging database never touches the live state or backups. stash.db keeps <its folder>/savee-sync (the
+# installed job's <root>/data/savee-sync); any other file name gets its own savee-sync-<name> folder.
+name=$(basename "$db")
+if [ "$name" = stash.db ]; then state="$(dirname "$db")/savee-sync"; else state="$(dirname "$db")/savee-sync-${name%.db}"; fi
 mkdir -p "$state"
 # One run at a time. lockf holds a kernel lock that dies with the process, so a crash never leaves it stuck;
 # a second run exits 75 (EX_TEMPFAIL) at once.
 if [ -z "${SAVEE_SYNC_LOCKED:-}" ]; then
-    SAVEE_SYNC_LOCKED=1 exec /usr/bin/lockf -k -s -t 0 "$state/run.lock" /bin/sh "$0" "$@"
+    # The script by its absolute path: a relative $0 no longer resolves after the cd to $root.
+    SAVEE_SYNC_LOCKED=1 exec /usr/bin/lockf -k -s -t 0 "$state/run.lock" /bin/sh "$root/tools/savee-sync/run.sh" "$@"
 fi
 echo "savee-sync: start $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 

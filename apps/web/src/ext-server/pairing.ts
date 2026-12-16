@@ -152,9 +152,11 @@ export function pollPair(storeScope: StoreScope, id: string, verifier: string, n
   if (!sameString(challengeOf(verifier), p.challenge)) return { status: 403 };
   if (p.status === "denied" || p.status === "collected" || p.expiresAt <= now) return { status: 410 };
   if (p.status === "pending") return { status: 202 };
-  p.status = "collected";
   // Everything comes from the record: its kind, its bound scope and the grants fixed at start or decide.
   const browser = p.kind === "extension" ? p.browser : null;
   const { credential, token } = createCredential(getStore(p.storeScope ?? storeScope), { kind: p.kind, name: p.clientName, browser, scopes: p.grants }, new Date(now));
+  // Collected only once the token exists (all synchronous, so no second poll runs in between): a failed insert leaves
+  // the approved request for the next poll.
+  p.status = "collected";
   return { status: 200, token, tokenId: credential.id, scopes: credential.scopes, expiresAt: credential.expiresAt };
 }

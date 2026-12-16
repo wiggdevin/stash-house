@@ -8,7 +8,7 @@
  */
 import { AD_TEMPLATES, defaultTemplate } from "@stash/maker/ad";
 import { type ItemSummary, type AdTemplateId } from "@stash/schema";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { loadFonts, useItemTitles } from "../brand/data";
 import { readAd } from "../brand/read";
 import { Button, Group, Notes, PanelShell, PickChip, PillChoice, SelectField, TextField } from "../brand/ui";
@@ -18,13 +18,13 @@ import { ItemDrop } from "@/maker-canvas/ItemDrop";
 import { addPick, usePicks } from "../picks";
 import type { MakerPanel, MakerPanelProps } from "../types";
 import { AdSheet } from "./ad-sheet";
+import { AUTO_STYLE, sheetStyle } from "./ad-sheet-panel";
 import { AdvancedFields, FootBar } from "@/maker-canvas/panel-slot";
 
 const COMPONENTS_MAX = 6;
 
 function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
   const picks = usePicks(canvasId);
-  const titles = useItemTitles(picks.map((p) => p.itemId));
   const ad = useAd({ doc, canvasId, frame });
   const [collapsed, setCollapsed] = useState(false);
   const [fonts, setFonts] = useState<FontOption[]>([]);
@@ -44,6 +44,40 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
   }));
   const [dirty, setDirty] = useState(false);
   const built = onFrame.built || ad.composedTemplate !== null;
+  // The colours and font the frame's ad was made with (its make's spec), so a reopened panel keeps them instead of
+  // restyling the ad on Update. A choice the person made first wins (audit 2026-12-15).
+  const [storedFonts, setStoredFonts] = useState<FontOption[]>([]);
+  // Colours and font are tracked apart: picking one before the read keeps the stored other (review round 1).
+  const touched = useRef({ colors: false, font: false });
+  // Read once for the make the panel opened on: a compose here already holds the person's choices.
+  const [makeId] = useState(frame.makeId);
+  // Nothing composes until the stored style is read or has failed, so Update never restyles with the defaults.
+  const [styleRead, setStyleRead] = useState<"loading" | "done" | string>(makeId ? "loading" : "done");
+  useEffect(() => {
+    if (!makeId) return;
+    let live = true;
+    sheetStyle(doc, frame.id)
+      .then((style) => {
+        if (!live) return;
+        setStyleRead("done");
+        if (style === AUTO_STYLE) return;
+        setStoredFonts(style.fonts);
+        setInputs((s) => ({
+          ...s,
+          ...(touched.current.colors ? {} : { colors: style.colors }),
+          ...(touched.current.font ? {} : { fontItemId: style.fontItemId }),
+        }));
+      })
+      .catch((e: unknown) => live && setStyleRead(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [doc, frame.id, makeId]);
+  const styleLoading = styleRead === "loading";
+  const paletteId = inputs.colors.startsWith("item:") ? inputs.colors.slice(5) : null;
+  // Chips for the frame's own media and its palette are named too, not only the picks (audit 2026-12-15).
+  const titles = useItemTitles([...picks.map((p) => p.itemId), ...(inputs.backgroundItemId ? [inputs.backgroundItemId] : []), ...inputs.componentItemIds, ...(paletteId ? [paletteId] : [])]);
+  const allFonts = useMemo(() => [...fonts, ...storedFonts.filter((x) => !fonts.some((f) => f.itemId === x.itemId))], [fonts, storedFonts]);
 
   useEffect(() => {
     let live = true;
@@ -56,12 +90,18 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
   }, []);
 
   const set = (patch: Partial<AdInputs>) => {
+    if ("colors" in patch) touched.current.colors = true;
+    if ("fontItemId" in patch) touched.current.font = true;
     setInputs((s) => ({ ...s, ...patch }));
     setDirty(true);
   };
   const compose = (next: AdInputs = inputs) => {
+    if (styleLoading) {
+      setDirty(true);
+      return;
+    }
     setDirty(false);
-    void ad.compose(next, fonts);
+    void ad.compose(next, allFonts);
   };
   const hasBg = !!inputs.backgroundItemId;
   const shown: AdTemplateId = ad.composedTemplate ?? inputs.templateId ?? defaultTemplate(hasBg, frame);
@@ -157,7 +197,7 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
             options={[
               { value: "auto", label: "Stash House dark" },
               ...kits.map((k) => ({ value: `kit:${k.frameId}`, label: `Kit: ${k.spec.name}` })),
-              ...picks.map((p) => ({ value: `item:${p.itemId}`, label: `From ${titles.get(p.itemId) ?? "pick"}` })),
+              ...[...picks.map((p) => p.itemId), ...(paletteId && !picks.some((p) => p.itemId === paletteId) ? [paletteId] : [])].map((id) => ({ value: `item:${id}`, label: `From ${titles.get(id) ?? "pick"}` })),
             ]}
             onChange={(colors) => set({ colors })}
           />
@@ -165,20 +205,21 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
             testId="ad-font"
             label="Font"
             value={inputs.fontItemId}
-            options={[{ value: "auto", label: inputs.colors.startsWith("kit:") ? "Kit display face" : "Inter" }, ...fonts.map((f) => ({ value: f.itemId, label: f.family }))]}
+            options={[{ value: "auto", label: inputs.colors.startsWith("kit:") ? "Kit display face" : "Inter" }, ...allFonts.map((f) => ({ value: f.itemId, label: f.family }))]}
             onChange={(fontItemId) => set({ fontItemId })}
           />
         </Group>
 
         <ItemDrop label="Contact sheet background" destination="Background" onItems={background}>
           <Group label="Contact sheet">
-            <AdSheet canvasId={canvasId} doc={doc} frame={frame} inputs={inputs} fonts={fonts} ad={ad} onApplied={(templateId) => setInputs((s) => ({ ...s, templateId }))} />
+            {/* The sheet composes too, so it waits for the stored style like Update does. */}
+            {styleLoading ? null : <AdSheet canvasId={canvasId} doc={doc} frame={frame} inputs={inputs} fonts={allFonts} ad={ad} onApplied={(templateId) => setInputs((s) => ({ ...s, templateId }))} />}
           </Group>
         </ItemDrop>
       </AdvancedFields>
 
       <FootBar doc={doc} hidden={collapsed} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex items-center gap-2 border-t border-white/[.06] bg-gray-950 p-3">
-        <Button testId="ad-compose" onClick={() => compose()} busy={ad.busy} disabled={!inputs.headline.trim()}>
+        <Button testId="ad-compose" onClick={() => compose()} busy={ad.busy} disabled={!inputs.headline.trim() || styleLoading}>
           {built ? "Update ad" : "Compose ad"}
         </Button>
         {dirty && built ? (
@@ -189,6 +230,9 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
       </FootBar>
       <Notes testId="ad-notes" notes={ad.notes} />
       <Notes testId="ad-error" notes={ad.error ? [ad.error] : []} tone="error" />
+      {styleRead !== "loading" && styleRead !== "done" ? (
+        <Notes testId="ad-style-error" notes={[`The ad's saved colours and font could not be read: ${styleRead} Check them under Style before you update.`]} tone="error" />
+      ) : null}
       {ad.make && ad.make.makeId === null ? <Notes testId="ad-make-note" notes={[`${ad.make.reason} The ad lives on this canvas.`]} /> : null}
     </PanelShell>
   );

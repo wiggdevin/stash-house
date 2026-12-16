@@ -75,6 +75,13 @@ export function useChrome(hostRef: RefObject<HTMLElement | null>): ChromeMeasure
           watched.add(root);
           dockMo?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-dock-view", "data-pinned", "data-kind", "data-testid"] });
         }
+        // DockShell sets the aside's inline visibility in its own later commit (audit 2026-12-15): watch that style alone.
+        const aside = root.querySelector<HTMLElement>("aside");
+        if (aside && !watched.has(aside)) {
+          watched.add(aside);
+          shown.set(aside, aside.style.visibility);
+          asideMo?.observe(aside, { attributes: true, attributeFilter: ["style"] });
+        }
         for (const el of root.querySelectorAll<HTMLElement>(DOCK_PARTS)) {
           if (watched.has(el)) continue;
           watched.add(el);
@@ -92,6 +99,19 @@ export function useChrome(hostRef: RefObject<HTMLElement | null>): ChromeMeasure
     };
     const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(update);
     const dockMo = typeof MutationObserver === "undefined" ? null : new MutationObserver(update);
+    // Only a change of visibility measures again, not every animated style write.
+    const shown = new WeakMap<HTMLElement, string>();
+    const asideMo = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
+      let changed = false;
+      for (const r of records) {
+        const el = r.target as HTMLElement;
+        if (shown.get(el) !== el.style.visibility) {
+          shown.set(el, el.style.visibility);
+          changed = true;
+        }
+      }
+      if (changed) update();
+    });
     update();
     mo?.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
     // The chat dock is portalled to <body>: watch body's own children too, and its slide-in transition.
@@ -105,6 +125,7 @@ export function useChrome(hostRef: RefObject<HTMLElement | null>): ChromeMeasure
       cancelAnimationFrame(raf);
       mo?.disconnect();
       dockMo?.disconnect();
+      asideMo?.disconnect();
       ro?.disconnect();
       window.removeEventListener("resize", update);
       host.removeEventListener("transitionend", update);

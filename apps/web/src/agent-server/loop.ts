@@ -303,6 +303,8 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
   const queue = new LoopQueue();
   const seats: Seat[] = input.seats.map((s, i) => ({ seat: i + 1, model: s.model, frameIds: [], lastReply: "", roundText: "", readFrames: new Set<string>() }));
   const pids = new Set<number>();
+  /** Per seat-run pid file, the process groups its runSeat already saw gone. */
+  const goneByFile = new Map<string, Set<number>>();
   const runIds = new Set<string>();
   let notesCardId: string | null = null;
 
@@ -367,6 +369,10 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
         own.add(pid);
       }
       await Promise.all([...own].map((pid) => groupGone(pid)));
+      // Gone: later rounds and the final sweep must not wait on (or signal) these ids again, since the system may reuse
+      // them. The pid file stays: a guard that wrote to it during the wait is still swept at the end.
+      for (const pid of own) pids.delete(pid);
+      goneByFile.set(pidFile, own);
       if (runId) {
         liveHolders.delete(runId);
         lock.drop(runId);
@@ -413,10 +419,14 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
     try {
       const preset = framePreset("site-desktop")!;
       notesCardId = await readCanvas((doc) => {
+        // The card the earlier rounds wrote may be gone (the user removed it) or locked. A removed card is made anew; a
+        // locked one is left as it is and keeps this round's rows off the canvas. Either way the loop goes on.
+        const prior = notesCardId ? getCard(doc, notesCardId) : null;
+        if (prior?.locked) return notesCardId;
         // A note card, not a checklist: a checklist row is one input line and cuts the note off. Right edge half a
         // lane gap left of the first lane, top level with the lanes' top.
         const id =
-          notesCardId ??
+          (prior ? notesCardId : null) ??
           addCard(
             doc,
             {
@@ -450,7 +460,7 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
       // group) is left, then free.
       abort.abort();
       for (let i = 0; i < 2400 && [...runIds].some((id) => g.runs.has(id)); i++) await new Promise((r) => setTimeout(r, 25));
-      for (const f of readdirSync(pidDir)) for (const pid of mcpGroups(join(pidDir, f))) pids.add(pid);
+      for (const f of readdirSync(pidDir)) for (const pid of mcpGroups(join(pidDir, f))) if (!goneByFile.get(join(pidDir, f))?.has(pid)) pids.add(pid);
       await Promise.all([...pids].map((pid) => groupGone(pid)));
       rmSync(pidDir, { recursive: true, force: true });
       lock.close();

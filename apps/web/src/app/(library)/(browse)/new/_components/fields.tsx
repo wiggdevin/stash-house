@@ -2,7 +2,7 @@
 import { ScopedImg } from "@/lib/auth/scoped-tags";
 /** Form primitives for /new, on the Savee tokens: gray-900 fields, rounded-lg, muted labels, white pills. */
 import { ImagePlus, X } from "lucide-react";
-import { useId, useRef, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { cn } from "@/lib/cn";
 import { readLocalMedia, releasePreview } from "../_lib/client";
 import type { LocalMedia } from "../_lib/draft";
@@ -78,10 +78,24 @@ export function MediaPicker({
       : accept === "video"
         ? "video/mp4,video/webm,video/quicktime"
         : "image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime";
+  // Newest pick wins: a slow read (a stalled poster grab waits up to 10 s) never replaces a later pick or a remove.
+  const seq = useRef(0);
+  // Unmounted (the kind switched): a read still in flight belongs to a picker that is gone, so it is dropped too.
+  useEffect(
+    () => () => {
+      seq.current++;
+    },
+    [],
+  );
   const pick = async (file: File | undefined) => {
     if (!file) return;
+    const mine = ++seq.current;
     try {
       const m = await readLocalMedia(file);
+      if (mine !== seq.current) {
+        releasePreview(m);
+        return;
+      }
       if (accept !== "any" && m.kind !== accept) {
         releasePreview(m);
         throw new Error(`Pick a ${accept} file.`);
@@ -89,7 +103,7 @@ export function MediaPicker({
       setError(null);
       onChange(m);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not read that file.");
+      if (mine === seq.current) setError(e instanceof Error ? e.message : "Could not read that file.");
     }
   };
   const thumb = value ? (value.kind === "video" ? (value.poster?.previewUrl ?? null) : value.previewUrl) : null;
@@ -122,7 +136,13 @@ export function MediaPicker({
               {value.durationS ? ` · ${value.durationS.toFixed(1)} s` : ""}
             </p>
           </div>
-          <RemoveButton onClick={() => onChange(null)} label={`Remove ${label}`} />
+          <RemoveButton
+            onClick={() => {
+              seq.current++;
+              onChange(null);
+            }}
+            label={`Remove ${label}`}
+          />
         </div>
       ) : (
         <button

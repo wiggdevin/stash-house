@@ -699,10 +699,11 @@ export function useFrameWorking(canvasId: string | undefined, frameId: string) {
   return useSyncExternalStore(sessions.subscribe, read, read);
 }
 
-export function openFrameRun(scope: AgentScope, run: FrameRun) {
+/** Opens a frame run's thread. False when it was refused (no thread yet, a pending thread operation, a running chat). */
+export function openFrameRun(scope: AgentScope, run: FrameRun): boolean {
   const s = getSession(scope);
   const row = s.frames.find((r) => r.controller === run.controller);
-  if (!row?.conversationId || pendingOp(s) || controllers.has(s.key)) return;
+  if (!row?.conversationId || pendingOp(s) || controllers.has(s.key)) return false;
   rememberThread(THREAD_KEY(scope), row.conversationId);
   update(scope, (x) => ({
     ...x,
@@ -715,6 +716,7 @@ export function openFrameRun(scope: AgentScope, run: FrameRun) {
     frames: x.frames.filter((r) => r !== row || r.live),
   }));
   if (!row.live) void refreshReferences(scope, row.conversationId);
+  return true;
 }
 
 /** A timeout can be continued in the same frame. This hint only matches the exact replayed run. */

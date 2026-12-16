@@ -47,8 +47,12 @@ export function NumberField({ label, value, step = 0.1, min, max, unit, onCommit
           data-testid={testId}
           className="h-full w-full min-w-0 bg-transparent text-sm text-white tabular-nums outline-none"
           onBlur={(e) => {
-            const v = Number(e.currentTarget.value);
-            if (Number.isFinite(v) && v !== value) onCommit(v);
+            const el = e.currentTarget;
+            const raw = el.value.trim();
+            const v = Number(raw);
+            if (raw && Number.isFinite(v) && v !== value) onCommit(v);
+            // An empty or refused entry shows the stored value again; an accepted one re-keys the input (key={value}).
+            el.value = String(Math.round(value * 1000) / 1000);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();

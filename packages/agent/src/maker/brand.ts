@@ -86,12 +86,18 @@ async function frameWithMake(ctx: ToolContext, makeType: MakeType, presetId: str
   }
 }
 
-async function withFrame<T>(ctx: ToolContext, doc: Doc, frameId: string, fn: () => Promise<T>): Promise<T> {
+/**
+ * Runs `fn`; on failure removes the frame this call placed and keeps its make: the make is never deleted here (it may
+ * be another writer's, hold written files, or have been edited meanwhile), so the error names it for a person or an
+ * agent to remove (review round 2, 2026-12-15). An error that is not a ToolError stays "tool failed" to the model.
+ */
+async function withFrame<T>(ctx: ToolContext, doc: Doc, frameId: string, makeId: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
-    removeOwnNodes(doc, [frameId], origin(ctx));
-    throw e;
+    const gone = removeOwnNodes(doc, [frameId], origin(ctx)).removed.includes(frameId);
+    const kept = gone ? `make ${makeId} was kept with no frame linking it` : `make ${makeId} was kept and frame ${frameId} still links it`;
+    throw new ToolError(`${e instanceof ToolError ? e.message : "tool failed"}. ${kept}.`, { cause: e });
   }
 }
 
@@ -101,7 +107,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     needCanvas(ctx);
     takeMakerBudget(ctx, "nodes", 1);
     const { doc, frameId, makeId } = await frameWithMake(ctx, "brand-kit", "brand-page", input.name);
-    return withFrame(ctx, doc, frameId, async () => {
+    return withFrame(ctx, doc, frameId, makeId, async () => {
       const derived = BrandKitDeriveResponseSchema.parse(
         await post(ctx, `/makes/${makeId}/brand-kit`, { action: "derive", name: input.name, sourceItemIds: input.sourceItemIds ?? [], boardId: input.boardId, palette: input.palette, fontItemIds: input.fontItemIds }),
       );
@@ -131,7 +137,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (!preset || preset.makeType !== "ad") throw new ToolError(`${input.presetId} is not an ad preset; use ad-square, ad-portrait, ad-story, ad-link or ad-wide`);
     takeMakerBudget(ctx, "nodes", 1);
     const { doc, frameId, makeId } = await frameWithMake(ctx, "ad", preset.id, input.headline.slice(0, 60));
-    return withFrame(ctx, doc, frameId, async () => {
+    return withFrame(ctx, doc, frameId, makeId, async () => {
       const { presetId: _p, ...rest } = input;
       const composed = AdComposeResponseSchema.parse(await post(ctx, `/makes/${makeId}/brand-kit`, { action: "compose-ad", width: preset.width, height: preset.height, ...rest }));
       takeMakerBudget(ctx, "nodes", composed.plan.length);

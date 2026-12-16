@@ -701,7 +701,13 @@ function SectionRow({
     change((p) => moveSection(p, index, to));
     requestAnimationFrame(() => handle.current?.focus());
   };
+  // Escape blurs inside its own keydown, before the reset to s.name renders: the blur must not save the edit.
+  const nameCancelled = useRef(false);
   const commitName = () => {
+    if (nameCancelled.current) {
+      nameCancelled.current = false;
+      return setName(s.name);
+    }
     const v = name.replace(/\s+/g, " ").trim().slice(0, 80);
     if (!v) return setName(s.name);
     if (v !== s.name) change((p) => updateSection(p, s.key, { name: v }));
@@ -772,10 +778,11 @@ function SectionRow({
           value={name}
           maxLength={80}
           onChange={(e) => setName(e.target.value)}
+          onFocus={() => void (nameCancelled.current = false)}
           onBlur={commitName}
           onKeyDown={(e) => {
             if (e.key === "Enter") (e.preventDefault(), e.currentTarget.blur());
-            else if (e.key === "Escape") (e.stopPropagation(), setName(s.name), e.currentTarget.blur());
+            else if (e.key === "Escape") (e.stopPropagation(), (nameCancelled.current = true), setName(s.name), e.currentTarget.blur());
           }}
           aria-label={`Name of section ${index + 1}`}
           className={cn(field, "h-[30px] min-w-0 flex-1 px-2 text-[14px] leading-5")}

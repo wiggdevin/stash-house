@@ -199,3 +199,35 @@ describe("uploads", () => {
     store.close();
   });
 });
+
+describe("applyItemPatch site-template (audit astra-pkg-data-r1-1)", () => {
+  const siteInput = (demoUrl: string, hex: string) =>
+    CreateItemInputSchema.parse({ ...CREATE_INPUTS["site-template"], payload: { ...(CREATE_INPUTS["site-template"] as { payload: object }).payload, demoUrl, palette: [{ hex }] } });
+  const nextPayload = (demoUrl: string, hex: string) => (siteInput(demoUrl, hex) as { payload: unknown }).payload as never;
+
+  it("moves links[0], provenance.sourceUrl and derived colors to the new demo URL and palette", () => {
+    const site = buildUserItem(siteInput("https://old.example/", "#112233"));
+    const next = applyItemPatch(site, { payload: nextPayload("https://new.example/", "#AABBCC") });
+    expect(next.links[0]).toEqual({ label: "new.example", url: "https://new.example/" });
+    expect(next.provenance.sourceUrl).toBe("https://new.example/");
+    expect(next.colors).toEqual(["#AABBCC"]);
+  });
+
+  it("keeps a server-set sourceUrl and colours the user chose", () => {
+    const rights = buildUserItem(siteInput("https://old.example/", "#112233")).rights;
+    const saved = buildUserItem(CreateItemInputSchema.parse({ ...siteInput("https://old.example/", "#112233"), colors: ["#445566"] }), {
+      origin: { source: "awwwards", sourceUrl: "https://www.awwwards.com/sites/x", sourceMeta: {}, rights },
+    });
+    const next = applyItemPatch(saved, { payload: nextPayload("https://new.example/", "#AABBCC") });
+    expect(next.provenance.sourceUrl).toBe("https://www.awwwards.com/sites/x");
+    expect(next.colors).toEqual(["#445566"]);
+    expect(next.links[0]!.url).toBe("https://new.example/");
+  });
+  it("leaves a Made site's Preview link and null source alone when its demo URL was null", () => {
+    const site = buildUserItem(siteInput("https://old.example/", "#112233"));
+    const made = { ...site, payload: { ...site.payload, demoUrl: null }, links: [{ label: "Preview", url: "/makes/site/m_x/1/index.html" }], provenance: { ...site.provenance, sourceUrl: null } } as typeof site;
+    const next = applyItemPatch(made, { payload: nextPayload("https://new.example/", "#AABBCC") });
+    expect(next.links).toEqual(made.links);
+    expect(next.provenance.sourceUrl).toBeNull();
+  });
+});

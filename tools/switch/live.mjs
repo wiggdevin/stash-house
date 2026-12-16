@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * LIVE constants for the small live switch. Run only by the lead, in a window the owner named in writing as
- * "nobody is using it" (runbook: docs/runbooks/live-switch-small.md). No test and no builder imports or runs this
+ * LIVE constants for the small live switch. Run only by the lead, in a window with no client connected to the
+ * live ports (runbook: docs/runbooks/live-switch-small.md). No test and no builder imports or runs this
  * file; core.mjs reads the JSON block below as text to refuse mixed configs.
  * Usage: node tools/switch/live.mjs status | switch | start-old
  */
@@ -16,8 +16,8 @@ const LIVE = /* LIVE-JSON-BEGIN */ {
   "syncPlist": "/Users/owner/Library/LaunchAgents/com.zs.stash-house-v2.sync.plist",
   "webPort": 5340,
   "syncPort": 5341,
-  "oldRelease": "/Users/owner/.local/share/stash-house-v2/releases/a404d650",
-  "newRelease": "/Users/owner/.local/share/stash-house-v2/releases/3694d63f"
+  "oldRelease": "/Users/owner/.local/share/stash-house-v2/releases/3694d63f",
+  "newRelease": "/Users/owner/.local/share/stash-house-v2/releases/7ec1c8ae"
 } /* LIVE-JSON-END */;
 
 process.exitCode = await main(LIVE, process.argv.slice(2));

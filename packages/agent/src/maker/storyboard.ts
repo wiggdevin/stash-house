@@ -125,7 +125,7 @@ const makeFields = (f: FrameNode): FrameMakeFields => ({
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_storyboard(ctx, input) {
-    const { takeMakerBudget, untrusted } = await tools();
+    const { refundMakerBudget, takeMakerBudget, untrusted } = await tools();
     const { doc, canvasId } = needCanvas(ctx);
     const preset = framePreset(input.presetId);
     if (!preset || preset.makeType !== "storyboard" || !(STORYBOARD_PRESET_IDS as readonly string[]).includes(preset.id))
@@ -151,31 +151,37 @@ export const handlers: Pick<ToolHandlers, Names> = {
     }
     const covered = shots.filter((s) => s.itemId).length + shots.filter((s) => s.text).length;
     // Count every node before the first await: new frames, cover layers and text nodes.
-    takeMakerBudget(ctx, "nodes", shots.length - (reuse ? 1 : 0) + covered);
+    let taken = shots.length - (reuse ? 1 : 0) + covered;
+    takeMakerBudget(ctx, "nodes", taken);
 
     // Cover sources first (the web route holds the run to its allowed items): nothing lands on the canvas if one fails.
     const covers = new Map<string, { item: LayerSourceItem; src: Exclude<ReturnType<typeof layerSourceFor>, string> }>();
-    for (const id of new Set(shots.flatMap((s) => (s.itemId ? [s.itemId] : [])))) {
-      const { item } = await call(ctx, `/items/${encodeURIComponent(id)}?use=make`);
-      const src = layerSourceFor(item as LayerSourceItem, null);
-      if (typeof src === "string") throw new ToolError(src);
-      covers.set(id, { item: item as LayerSourceItem, src });
-    }
-
     // A reused frame's own draft make is kept; any other make rules the frame out.
     let kept: Make | null = null;
-    if (reuse && (reuse as FrameNode).makeId) {
-      let got: Make | string;
-      try {
-        got = await ownDraftMake(ctx, canvasId, reuse);
-      } catch (e) {
-        if (!(e instanceof ToolError)) throw e;
-        got = e.message;
+    try {
+      for (const id of new Set(shots.flatMap((s) => (s.itemId ? [s.itemId] : [])))) {
+        const { item } = await call(ctx, `/items/${encodeURIComponent(id)}?use=make`);
+        const src = layerSourceFor(item as LayerSourceItem, null);
+        if (typeof src === "string") throw new ToolError(src);
+        covers.set(id, { item: item as LayerSourceItem, src });
       }
-      if (typeof got === "string") {
-        skip(got);
-        takeMakerBudget(ctx, "nodes"); // shot 1 is a new frame after all
-      } else kept = got;
+      if (reuse && (reuse as FrameNode).makeId) {
+        let got: Make | string;
+        try {
+          got = await ownDraftMake(ctx, canvasId, reuse);
+        } catch (e) {
+          if (!(e instanceof ToolError)) throw e;
+          got = e.message;
+        }
+        if (typeof got === "string") {
+          skip(got);
+          takeMakerBudget(ctx, "nodes"); // shot 1 is a new frame after all
+          taken++;
+        } else kept = got;
+      }
+    } catch (e) {
+      refundMakerBudget(ctx, "nodes", taken); // nothing was made yet (audit 2026-12-15)
+      throw e;
     }
 
     const o = origin(ctx);
@@ -276,6 +282,9 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const left = rollBack(doc, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev });
       let synced = true;
       await Promise.resolve(ctx.flush?.()).catch(() => (synced = false));
+      // Every node this call made is gone again and the sync confirmed it: its units go back. A node the rollback had
+      // to leave, or a sync that did not answer, keeps them (review round 1, 2026-12-15).
+      if (!left.length && synced) refundMakerBudget(ctx, "nodes", taken);
       const mk = madeMake as string | null;
       if (mk) {
         const linked = makeFrames(doc, mk).map((x) => x.id);

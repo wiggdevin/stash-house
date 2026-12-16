@@ -11,6 +11,8 @@
  * stale rev comes back as a plain error that names the current rev). build_site rollback: any error before the build
  * gives the build back and removes a frame this call made (its node back too); a non-2xx build answer also deletes the
  * draft make this call made when it is still untouched (rev 0), never another writer's; a transport or parse fault after the build POST keeps make and frame (a rev may exist).
+ * Under a Connect pairing's canvas cap the frame and its make link are probed together before any POST; a link that no
+ * longer fits later removes the frame this call made and keeps the make, named in the error.
  * rebuild_site_section: spends one siteEdits unit, same authority as edit_site, then posts one keyed section's new HTML;
  * the route splices it into the current rev and leaves every other section's bytes alone.
  * read_site (S3b-2b decision 7): no unit spent; the exact owner frame's make (selectedSite), the read projection of the
@@ -26,7 +28,8 @@ import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SE
 import { z } from "zod";
 import { ToolError } from "../errors";
 import { bandOf } from "../placement";
-import { isOutsideAgent } from "../room";
+import type { Doc } from "yjs";
+import { isOutsideAgent, runWithCanvasCap } from "../room";
 import { resolvedSelection } from "../seen";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import { MAX_VIEW_CALLS, refundMakerBudget, takeMakerBudget, untrusted, type ToolContext, type ToolHandlers } from "../tools";
@@ -71,6 +74,19 @@ class LinkTaken extends Error {
   constructor(readonly makeId: string) {
     super("link taken");
   }
+}
+
+/** The frame's make link would take a Connect pairing's canvas past its cap (the cap's own message). */
+class LinkTooLarge extends Error {}
+
+/** A make id of the real length (MAKE_ID_PATTERN): the cap probe of a new frame counts its link before the id exists. */
+const LINK_PROBE_ID = "m_" + "0".repeat(32);
+
+/** Probes the make link under the canvas cap without writing it (the real doc is left as it is). */
+function probeLink(ctx: ToolContext, doc: Doc, frameId: string, makeId: string): void {
+  runWithCanvasCap(ctx, doc, (target) => {
+    if (target !== doc) setFrameMake(target, frameId, makeId, originOf(ctx));
+  });
 }
 
 async function api<T>(ctx: ToolContext, path: string, schema: z.ZodType<T>, body?: unknown): Promise<T> {
@@ -148,7 +164,14 @@ function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id:
     // A design loop seat's new frames land in the lane the loop runner gave it (Spec 2B), never near the person's view.
     const near = ctx.config.seat ? ctx.config.seat.lane : band ? { x: band.x + band.width / 2, y: band.y + band.height / 2 } : { x: 0, y: 0 };
     const at = findFreeCentre(doc, { near, width: preset.width, height: preset.height });
-    const id = createFrame(doc, { makeType: "site", presetId: PRESET, name: input.title, x: at.x, y: at.y }, originOf(ctx));
+    // A Connect pairing's new frame is held to its canvas cap like create_frame (audit 2026-12-15). The probe counts
+    // the make link the frame gets after the build too, so a frame that fits only unlinked is refused here, before any
+    // POST (review round 1).
+    const id = runWithCanvasCap(ctx, doc, (target) => {
+      const made = createFrame(target, { makeType: "site", presetId: PRESET, name: input.title, x: at.x, y: at.y }, originOf(ctx));
+      if (target !== doc) setFrameMake(target, made, LINK_PROBE_ID, originOf(ctx));
+      return made;
+    });
     return { id, makeId: null, created: true };
   } catch (e) {
     refundMakerBudget(ctx, "nodes");
@@ -350,14 +373,15 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const directionWarnings = checkDirection(input, sel);
     takeMakerBudget(ctx, "siteBuilds");
     let frame: ReturnType<typeof siteFrame> | undefined;
-    // Undo for a call that wrote no rev: the build back, and a frame this call made removed (and its node back).
+    // Undo for a call that wrote no rev: the build back, and a frame this call made removed (its node back once the
+    // rollback flush answers; a rejected flush keeps the unit and does not replace the caller's error, review round 2).
     // Returns false when that frame could not be removed.
     const undo = async (): Promise<boolean> => {
       refundMakerBudget(ctx, "siteBuilds");
       if (!frame?.created || !ctx.canvas) return true;
       const gone = removeOwnNodes(ctx.canvas, [frame.id], originOf(ctx)).removed.includes(frame.id);
-      if (gone) refundMakerBudget(ctx, "nodes");
-      await ctx.flush?.();
+      const synced = await Promise.resolve(ctx.flush?.()).then(() => true, () => false);
+      if (gone && synced) refundMakerBudget(ctx, "nodes");
       return gone;
     };
     let makeId: string;
@@ -403,7 +427,11 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (isSitePageView(now)) throw new ToolError(`the site was built (make ${makeId}) but frame ${frame!.id} became a page view meanwhile; ${sitePageViewRefusal(now)}`);
       if (now.makeId === makeId) return;
       if (now.makeId) throw new LinkTaken(now.makeId);
-      setFrameMake(doc, frame!.id, makeId, originOf(ctx));
+      try {
+        runWithCanvasCap(ctx, doc, (target) => setFrameMake(target, frame!.id, makeId, originOf(ctx)));
+      } catch (e) {
+        throw e instanceof ToolError ? new LinkTooLarge(e.message) : e;
+      }
       await ctx.flush?.();
     };
     /** Delete the make only when this call made it and it is still untouched (rev 0); never another writer's. */
@@ -411,6 +439,19 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (!makeCreated) return;
       const now = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema).catch(() => null);
       if (now && now.rev === 0) await ctx.api(`/makes/${makeId}`, { method: "DELETE" }).catch(() => null);
+    };
+    /**
+     * The build answered but its link no longer fits the canvas cap (the canvas grew during the build; the probe
+     * before it passed). The frame this call created goes (its node back once the rollback flush answers); the built
+     * make is kept, unlinked, and named so a person or agent can remove it, and the build stays spent. No automatic
+     * make delete (review round 2).
+     */
+    const unlinkable = async (why: string, rev: number): Promise<ToolError> => {
+      const gone = frame!.created ? removeOwnNodes(doc, [frame!.id], originOf(ctx)).removed.includes(frame!.id) : true;
+      const synced = await Promise.resolve(ctx.flush?.()).then(() => true, () => false);
+      if (frame!.created && gone && synced) refundMakerBudget(ctx, "nodes");
+      const frameNote = frame!.created ? (gone ? `frame ${frame!.id} was removed` : `frame ${frame!.id} could not be removed`) : `frame ${frame!.id} was left as it was`;
+      return new ToolError(`${why}. The site was built but linking it to frame ${frame!.id} would pass the canvas size limit: ${frameNote}, and make ${makeId} (rev ${rev}) was kept with no frame linking it${synced ? "" : " (the sync did not answer)"}.`);
     };
     const spec = {
       title: input.title,
@@ -428,6 +469,16 @@ export const handlers: Pick<ToolHandlers, Names> = {
       await undo();
       await dropOwnDraft();
       throw new ToolError(now ? `${sitePageViewRefusal(now)}. Nothing was built.` : `frame ${frame.id} is gone from the canvas. Nothing was built.`);
+    }
+    // The link after the build must fit a Connect pairing's canvas cap too: probe it now, with the real make id.
+    if (now.makeId !== makeId) {
+      try {
+        probeLink(ctx, doc, frame.id, makeId);
+      } catch (e) {
+        // The make is kept and named (no automatic delete, review round 2); the frame this call made goes.
+        await undo();
+        throw e instanceof ToolError ? new ToolError(`${e.message}. Nothing was built; make ${makeId} was kept with no frame linking it.`) : e;
+      }
     }
     let out;
     try {
@@ -450,6 +501,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       await link();
     } catch (e) {
       if (e instanceof ToolError) throw e;
+      if (e instanceof LinkTooLarge) throw await unlinkable(e.message, out.version.rev);
       if (e instanceof LinkTaken) throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but another site was linked to frame ${frame.id} meanwhile (make ${e.makeId}); the frame keeps that one`);
       throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but frame ${frame.id} is gone from the canvas`);
     }
@@ -712,6 +764,8 @@ function specDescribesPages(state: SiteState): boolean {
     const v = state.versions.find((x) => x.rev === rev);
     if (!v) return false;
     if (v.kind === "build") return true;
+    // A copy's first rev has no rev before it: its spec is the source's, verified only when the copy carries specSync.
+    if (v.copiedFrom) return v.specSync === true;
     if (v.kind === "restore") {
       if (v.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w))) return false;
       rev = v.fromRev;

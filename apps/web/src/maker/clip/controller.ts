@@ -73,6 +73,7 @@ export class ClipController {
   private pollTimer: unknown = null;
   private saving: Promise<number | null> | null = null;
   private stopped = false;
+  private startingRender = false;
   private recipePreview = 0;
   private lastMerge: { key: string; at: number } | null = null;
 
@@ -213,19 +214,25 @@ export class ClipController {
 
   // ---------- render ----------
   async render(): Promise<void> {
-    if (isRenderActive(this.view.job)) return;
-    this.set({ renderError: null });
-    const rev = await this.flush();
-    if (rev === null) {
-      this.set({ renderError: this.view.save === "conflict" ? "Reload the clip before you render." : "Save the clip before you render." });
-      return;
-    }
+    // A second click while the first is still saving or starting would only get the server's 429 (audit wave 3).
+    if (this.startingRender || isRenderActive(this.view.job)) return;
+    this.startingRender = true;
     try {
-      const r = await this.api.startRender(this.makeId, rev);
-      this.set({ job: r.job, output: r.output ?? this.view.output });
-      this.poll();
-    } catch (e) {
-      this.set({ renderError: message(e) });
+      this.set({ renderError: null });
+      const rev = await this.flush();
+      if (rev === null) {
+        this.set({ renderError: this.view.save === "conflict" ? "Reload the clip before you render." : "Save the clip before you render." });
+        return;
+      }
+      try {
+        const r = await this.api.startRender(this.makeId, rev);
+        this.set({ job: r.job, output: r.output ?? this.view.output });
+        this.poll();
+      } catch (e) {
+        this.set({ renderError: message(e) });
+      }
+    } finally {
+      this.startingRender = false;
     }
   }
 
@@ -285,8 +292,12 @@ export class ClipController {
     const itemId = this.view.recipe.itemId;
     if (!itemId) return;
     this.set({ recipe: { ...this.view.recipe, busy: true, error: null } });
-    const rev = await this.flush();
-    if (rev === null) return this.set({ recipe: { ...this.view.recipe, busy: false, error: "Save the clip first." } });
+    let rev = await this.flush();
+    // An edit made while that save ran is not on the server yet, and the recipe applies to the stored clip: save it
+    // too first, or the recipe result would replace it unseen (audit wave 3). At most three saves in all, then refuse
+    // while edits keep coming. Edits during the POST are checked below.
+    for (let n = 1; n < 3 && rev !== null && this.view.save === "pending"; n++) rev = await this.flush();
+    if (rev === null || this.view.save !== "saved") return this.set({ recipe: { ...this.view.recipe, busy: false, error: "Save the clip first." } });
     const sent = this.view.history.present;
     try {
       const r = await this.api.applyRecipe(this.makeId, { itemId, rev, dryRun: false });

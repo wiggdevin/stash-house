@@ -7,6 +7,7 @@
  * opens: a Yjs transaction that throws half way is not rolled back.
  */
 import {
+  containerLockProblem,
   addLayer,
   createFrame,
   duplicate,
@@ -291,6 +292,8 @@ export function addShot(doc: Y.Doc, makeId: string, afterId: string, mode: "blan
   if (sumDurations(shots) + addS > STORYBOARD_LIMITS.maxDurationS + 1e-9) return no(`That would run past ${STORYBOARD_LIMITS.maxDurationS} s. Shorten a shot first.`);
   const locked = refuseLocked(shots.map((s) => s.frame));
   if (locked) return locked;
+  // duplicate() throws when the copy would join a locked group or frame; say so instead (audit wave 3).
+  if (mode === "duplicate" && containerLockProblem(doc, src.frame.parentId)) return no("This shot is in a locked group. Unlock it first.");
 
   const frames = shots.map((s) => s.frame);
   // The new shot has the source's size (a blank one after a custom-size shot too: 3z W4).
@@ -367,7 +370,9 @@ export function editShot(doc: Y.Doc, makeId: string, frameId: string, patch: Sho
   const shot = shots.find((s) => s.id === frameId);
   if (!shot) return no("That shot is no longer on the board.");
   if (shot.frame.locked) return no("This shot is locked. Unlock it first.");
-  if (patch.shotDurationS !== undefined && sumDurations(shots) - shot.durationS + patch.shotDurationS > STORYBOARD_LIMITS.maxDurationS + 1e-9)
+  // Only a longer shot is held to the limit: a board merged past it can still be shortened (audit wave 3).
+  const longer = patch.shotDurationS !== undefined && patch.shotDurationS > shot.durationS + 1e-9;
+  if (longer && sumDurations(shots) - shot.durationS + patch.shotDurationS! > STORYBOARD_LIMITS.maxDurationS + 1e-9)
     return no(`That would run past ${STORYBOARD_LIMITS.maxDurationS} s.`);
   try {
     setShot(doc, frameId, patch, origin);

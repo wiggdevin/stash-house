@@ -124,11 +124,11 @@ export async function updateCampaign(doc: Y.Doc, canvasId: string, panelId: stri
   }
   const plans = settled.map((r) => (r as PromiseFulfilledResult<AdPlan>).value);
 
-  const recheck = (): { ok: false; reason: string } | Write[] => {
+  const recheck = (only?: ReadonlySet<string>): { ok: false; reason: string } | Write[] => {
     const now = getLivePanel(doc, panelId);
     if (!now) return { ok: false, reason: "This panel was removed." };
     if (now.locked) return { ok: false, reason: "The panel is locked." };
-    const writes = writable(doc, live, plans);
+    const writes = writable(doc, live, plans).filter((w) => !only || only.has(w.id));
     if (!writes.length) return { ok: false, reason: "Every ad in this campaign is gone. Nothing changed." };
     const problem = rehearse(doc, panelId, writes, state, label);
     return problem ? { ok: false, reason: problem } : writes;
@@ -142,7 +142,8 @@ export async function updateCampaign(doc: Y.Doc, canvasId: string, panelId: stri
   }
   // The canvas may have changed while the specs were stored: check again right before the one write.
   const stored = before.filter((w) => w.plan.commit).map((w) => w.id);
-  const writes = recheck();
+  // Only the ads checked before the store: one left out then (locked or deleted, since undone) has no stored spec (audit 2026-12-15).
+  const writes = recheck(new Set(before.map((w) => w.id)));
   const drawn = new Set(Array.isArray(writes) ? writes.map((w) => w.id) : []);
   const notDrawn = stored.filter((id) => !drawn.has(id)).map(label);
   if (!Array.isArray(writes)) {

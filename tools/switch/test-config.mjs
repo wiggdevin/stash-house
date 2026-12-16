@@ -1,5 +1,5 @@
 /** Test config for the small live switch: test labels, ports 6020/6021, everything under one disposable root. */
-import { mkdirSync, symlinkSync, existsSync } from "node:fs";
+import { lstatSync, mkdirSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -9,7 +9,9 @@ export const RELEASES = join(homedir(), ".local/share/stash-house-v2/releases");
 /** Release folders are reached through symlinks under root, so no test value equals a live string. */
 export function testConfig(root, { oldRelease = join(RELEASES, "d9bf0bd"), newRelease = join(RELEASES, "3720e1cc") } = {}) {
   mkdirSync(join(root, "releases"), { recursive: true });
-  const link = (name, target) => { const path = join(root, "releases", name); if (!existsSync(path)) symlinkSync(target, path); return path; };
+  // lstat, not existsSync: a link whose release folder is missing (dangling) is still there; linking again is EEXIST.
+  const present = path => { try { lstatSync(path); return true; } catch { return false; } };
+  const link = (name, target) => { const path = join(root, "releases", name); if (!present(path)) symlinkSync(target, path); return path; };
   return {
     db: join(root, "data/stash.db"),
     backupRoot: join(root, "backups"),

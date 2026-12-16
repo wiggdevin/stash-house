@@ -286,6 +286,36 @@ describe("PillRow", () => {
   });
 });
 
+describe("pill menu (audit 2026-12-15)", () => {
+  it("Escape in the rename field cancels the rename and keeps the menu open (neon-library-kinds-r1-5)", () => {
+    render(wrap(<PillRow active="all" initial={pills} />));
+    fireEvent.contextMenu(screen.getByTestId("pill-image"));
+    fireEvent.click(within(screen.getByTestId("pill-menu")).getByRole("button", { name: "Rename Mood" }));
+    fireEvent.keyDown(screen.getByLabelText("New name for Mood"), { key: "Escape" });
+    expect(screen.queryByTestId("pill-menu")).not.toBeNull();
+    expect(screen.queryByLabelText("New name for Mood")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByTestId("pill-menu")).toBeNull();
+  });
+
+  it("shows the error of a failed hide, move or delete (opus-library-kinds-r1-1)", async () => {
+    const base = globalThis.fetch;
+    const fail = (error: string) => new Response(JSON.stringify({ error }), { status: 409, headers: { "content-type": "application/json" } });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
+      init?.method === "PATCH" ? fail("the neighbour pill is gone")
+        : init?.method === "DELETE" ? fail("that saved filter was already removed")
+        : base(url, init)));
+    render(wrap(<PillRow active="all" initial={pills} />));
+    fireEvent.contextMenu(screen.getByTestId("pill-image"));
+    const menu = screen.getByTestId("pill-menu");
+    fireEvent.click(within(menu).getByRole("button", { name: "Hide Image" }));
+    await waitFor(() => expect(within(menu).getByRole("alert").textContent).toMatch(/neighbour pill is gone/));
+    fireEvent.click(within(menu).getByRole("button", { name: "Delete Mood" }));
+    await waitFor(() => expect(within(menu).getByRole("alert").textContent).toMatch(/already removed/));
+    expect(within(menu).getAllByRole("alert")).toHaveLength(1);
+  });
+});
+
 describe("recent searches in the nav", () => {
   it("shows on focus, filters as you type, runs a picked search and records submitted ones", async () => {
     render(wrap(<Nav />));

@@ -42,6 +42,17 @@ const EMPTY: readonly string[] = [];
 const latest = new Map<string, number>();
 let ticketSeq = 0;
 let pending = 0;
+/** Writes per item go out one at a time, in click order: the server applies them as they arrive. */
+const queue = new Map<string, Promise<unknown>>();
+function inOrder<T>(itemId: string, send: () => Promise<T>): Promise<T> {
+  const next = (queue.get(itemId) ?? Promise.resolve()).then(send);
+  const tail = next.catch(() => undefined);
+  queue.set(itemId, tail);
+  void tail.then(() => {
+    if (queue.get(itemId) === tail) queue.delete(itemId);
+  });
+  return next;
+}
 
 function writeId(qc: QueryClient, itemId: string, on: boolean): void {
   qc.setQueryData<string[]>(FAVORITES_KEY, (prev = []) => {
@@ -66,7 +77,7 @@ export function useFavorites(): FavoritesApi {
       pending++;
       writeId(qc, itemId, !was);
       try {
-        const now = await sendFavorite(itemId, !was);
+        const now = await inOrder(itemId, () => sendFavorite(itemId, !was));
         if (latest.get(itemId) === ticket) writeId(qc, itemId, now);
       } catch (err) {
         if (latest.get(itemId) === ticket) writeId(qc, itemId, was);

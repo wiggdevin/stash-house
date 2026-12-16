@@ -57,10 +57,11 @@ export async function scanMore(s: ScanMoreSteps, clock: ScanMoreClock = {}): Pro
   const now = clock.now ?? Date.now;
   const timer = clock.timer ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const t0 = now();
-  /** One step, bounded by its own limit and by what is left of the run. */
-  const bounded = async <T>(f: (isLive: () => boolean) => Promise<T>): Promise<T> => {
+  /** One step, bounded by its own limit and (except the restore) by what is left of the run. */
+  const bounded = async <T>(f: (isLive: () => boolean) => Promise<T>, own = false): Promise<T> => {
     let live = true;
-    const ms = Math.max(0, Math.min(SCAN_MORE_STEP_MS, SCAN_MORE_WALL_MS - (now() - t0)));
+    // `own`: the restore has its full step bound, even when the run used up its time.
+    const ms = own ? SCAN_MORE_STEP_MS : Math.max(0, Math.min(SCAN_MORE_STEP_MS, SCAN_MORE_WALL_MS - (now() - t0)));
     const late = timer(ms).then(() => {
       throw new StepTimeout(`A step took longer than ${SCAN_MORE_STEP_MS / 1000} s`);
     });
@@ -116,7 +117,7 @@ export async function scanMore(s: ScanMoreSteps, clock: ScanMoreClock = {}): Pro
   let back = false;
   if (start !== null) {
     const to = start;
-    const at = await bounded(() => Promise.resolve(s.restore(to))).catch(() => undefined);
+    const at = await bounded(() => Promise.resolve(s.restore(to)), true).catch(() => undefined);
     back = typeof at === "number" && Number.isFinite(at) && Math.abs(at - to) <= SCAN_MORE_BACK_PX;
   }
   return { screens, added, reason, ...(error ? { error } : {}), back };

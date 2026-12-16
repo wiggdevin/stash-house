@@ -196,7 +196,7 @@ export function parseListing(html: string): SiteCard[] {
     const thumb = typeof meta.images?.thumbnail === "string" ? meta.images.thumbnail : "";
     if (!THUMB_PATH.test(thumb)) continue;
     const live = card.match(/class="figure-rollover__bt"[^>]*href="(https?:\/\/[^"]+)"/)?.[1];
-    const awards = [...card.matchAll(/budget-tag--([a-z-]+)/g)].map((m) => AWARD_LABELS[m[1]!] ?? m[1]!);
+    const awards = [...card.matchAll(/budget-tag--([a-z-]+)/g)].map((m) => lookupAlias(AWARD_LABELS, m[1]!) ?? clampText(m[1]!, 60));
     const studio = card.match(/avatar-name__title">([^<]+)</)?.[1];
     out.push({
       slug: clampText(meta.slug, 120),

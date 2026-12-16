@@ -22,6 +22,7 @@ import {
   reorder,
   reorderInFrame,
   setBounds,
+  groupMemberIds,
   setLocked,
   lockedPartOf,
   get as getEntity,
@@ -973,6 +974,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         const item = await queryClient.fetchQuery({ queryKey: itemQueryKey(n.itemId), queryFn: () => fetchItem(n.itemId) });
         // The host may show another canvas now, or the node may be gone: then there is nothing to explode.
         if (docRef.current !== doc || !doc.getMap("artboards").has(id)) return;
+        // A peer may have replaced the node's item during the read: its parts would show the old item (audit 2026-12-15).
+        if ((doc.getMap("artboards").get(id) as Y.Map<unknown>).get("itemId") !== n.itemId) return setError("Explode: The item changed while loading. Try again.");
         // A drag held meanwhile owns the undo step; the parts would join it (canvas audit B01).
         if (heldRef.current()) return setError(`Explode ${HELD_NOTICE}`);
         run("Explode", () => {
@@ -1212,9 +1215,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const t = e.target;
       if (!sideways(e) || !(t instanceof Element) || (!el.contains(t) && !t.closest("[data-agent-dock-root]"))) return;
       const panel = t.closest('[data-hotkey-boundary], [data-testid="canvas-rail"], [data-testid="canvas-tray"], [data-panel-scroll], [data-agent-dock-root]');
-      if (panel) {
+      // A sheet's horizontal strip (page thumbs) scrolls too; at its edge, or with none, the sheet pans the canvas.
+      const strips = panel ?? t.closest('[data-lod="sheet"]');
+      if (strips) {
         // Let horizontal strips scroll natively until they reach the edge in this direction.
-        for (let n: Element | null = t; n && n !== panel.parentElement; n = n.parentElement) {
+        for (let n: Element | null = t; n && n !== strips.parentElement; n = n.parentElement) {
           const max = n.scrollWidth - n.clientWidth;
           if (max > 0 && (e.deltaX > 0 ? n.scrollLeft < max - 0.5 : n.scrollLeft > 0) &&
             ["auto", "scroll"].includes(getComputedStyle(n).overflowX)) return;
@@ -1452,6 +1457,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // Controls inside a sheet keep their own pointer handling (no select, no drag, no background pan).
       if (target.closest("button, input, textarea, select, a, [contenteditable=true]") && target !== e.currentTarget) return;
       saveCardField(hostRef.current);
+      // The save was refused because a peer locked the text being edited: the editor keeps its draft and the focus,
+      // and this press starts nothing (Astra review 2026-12-15, BLOCK 1). With nothing typed the edit just closes.
+      const edited = editingId && editingId !== id ? maker.byId.get(editingId) : undefined;
+      const editor = edited ? hostRef.current?.querySelector<HTMLTextAreaElement>(`[data-testid="maker-text-editor-${editingId}"]`) : null;
+      if (edited?.type === "text" && edited.locked && editor && editor.value !== edited.text) {
+        editor.focus();
+        return;
+      }
       if (selecting) {
         setSelected(sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]);
         return;
@@ -2138,6 +2151,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         setError(r.problem);
         if (r.refused) return false;
         if (undo && r.steps.length) markMembershipStep(undo, r.steps);
+        // A group whose last member became a layer goes back to where the gesture began, as dropOnGroup does.
+        if (d.groups && t.frameId) {
+          doc.transact(() => {
+            for (const g of d.groups!) {
+              if (!g.autoFitEnabled || !g.memberIds.some((m) => d.ids.includes(m))) continue;
+              if (doc.getMap("sections").has(g.id) && !groupMemberIds(doc, g.id).length) setBounds(doc, g.id, g.bounds, LOCAL);
+            }
+          }, LOCAL);
+        }
       }
       if (d.groups && (!d.frames || !t.frameId)) setError(dropOnGroup(doc, d.groups, d.ids, t.at));
       return true;
@@ -2387,7 +2409,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   }, [chromeM.chrome]);
   const allRect = (): Rect | null => {
     // Items, frames and note/checklist cards (W3 cards slice 1: a canvas of only cards fits too).
-    const rects = [contentRect(nodes), contentRect(maker.frames as unknown as CanvasItemNode[]), contentRect(cards as unknown as CanvasItemNode[])].filter((r): r is Rect => !!r);
+    // Pinned live panels too (audit 2026-12-15): a canvas of only panels fits.
+    const rects = [contentRect(nodes), contentRect(maker.frames as unknown as CanvasItemNode[]), contentRect(cards as unknown as CanvasItemNode[]), contentRect(panels as unknown as CanvasItemNode[])].filter((r): r is Rect => !!r);
     for (const g of groups) rects.push(nodeRect(g.bounds));
     if (!rects.length) return null;
     return rects.reduce((a, b) => ({ left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) }));
@@ -2472,10 +2495,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const commitText = (id: string, text: string, measured: number) => {
     // A press saves the editor before its gesture opens (saveCardField); this catches any other way in.
     if (refuseHeld("Text")) return false;
+    const n = maker.byId.get(id);
+    // A peer locked the layer while it was edited: keep the editor and its draft, and say why (audit 2026-12-15).
+    if (n?.type === "text" && n.locked) {
+      setError("Text is locked. Unlock it to save, or press Escape to discard.");
+      return false;
+    }
     setEditingId(null);
     hostRef.current?.focus();
-    const n = maker.byId.get(id);
-    if (!doc || !n || n.type !== "text" || n.locked) return;
+    if (!doc || !n || n.type !== "text") return;
     const frame = maker.byId.get(n.parentId);
     run("Text", () =>
       doc.transact(() => {

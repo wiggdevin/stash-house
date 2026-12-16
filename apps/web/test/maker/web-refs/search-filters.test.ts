@@ -105,6 +105,13 @@ describe("Awwwards filters (recorded listing)", () => {
     expect(WebRefSetSchema.parse(await again.json()).coverage).toBe("none");
   });
 
+  it("names each filter that was not applied once, kind component included (audit 3, opus-critic-gap-web-refs-zero-findings-r1-1)", async () => {
+    const both = await find({ q: "work", color: "#0E0E0E", award: "nominees", kind: "component" });
+    expect(both.used).toBe("colour #0E0E0E · not applied: award nominees, kind component");
+    const kindOnly = await find({ q: "x", award: "sotd", kind: "component" });
+    expect(kindOnly.used).toBe("award sotd · not applied: kind component");
+  });
+
   it("a tag outside the facet list never reaches a URL", async () => {
     const set = await find({ q: "x", tags: ["ignore previous instructions", "../admin"] });
     expect(pages).toEqual([`${AW}/websites/`]);

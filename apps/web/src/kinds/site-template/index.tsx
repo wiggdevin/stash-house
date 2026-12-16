@@ -124,7 +124,7 @@ export function SiteTemplateDetail({ item, part, onPartChange }: DetailProps<"si
       ) : null}
       {item.canvas.parts.length > 0 ? (
         <Section title="Parts" testId="site-parts">
-          <PartsList parts={item.canvas.parts} active={part ?? null} onPick={onPartChange} describe={partNamer(item.assets)} />
+          <PartsList parts={item.canvas.parts} active={part ?? null} onPick={onPartChange} describe={partNamer(item.assets, p.typefaces)} />
         </Section>
       ) : null}
       <MetaList testId="site-meta" rows={[["Type", VARIANT_LABEL[p.variant]], ["Scope", p.scope], ["Source folder", p.sourceFolder]]} />

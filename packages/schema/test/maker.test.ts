@@ -144,3 +144,14 @@ describe("web-reference colour filter (review 1z W16)", () => {
     for (const color of ["#ff000080", "#f00", "ff0000", "#ff00zz"]) expect(input.safeParse({ q: "x", color }).success, color).toBe(false);
   });
 });
+
+describe("textStrokeAdjustment (audit neon-pkg-schema-r1-2)", () => {
+  it("does not keep noFill on text with no live stroke, since such text still renders filled", async () => {
+    const { textStrokeAdjustment } = await import("../src/maker/nodes");
+    expect(textStrokeAdjustment({ stroke: null, strokeWidth: 0, noFill: false }, { noFill: true })).toEqual({ noFill: false });
+    expect(textStrokeAdjustment({ stroke: null, strokeWidth: 2, noFill: false }, { noFill: true })).toEqual({ noFill: false });
+    expect(textStrokeAdjustment({}, { noFill: true })).toEqual({ noFill: false });
+    expect(textStrokeAdjustment({ stroke: "#FF6600", strokeWidth: 2, noFill: false }, { noFill: true })).toBeUndefined();
+    expect(textStrokeAdjustment({ stroke: null, strokeWidth: 0, noFill: false }, { noFill: true, stroke: "#FF6600" })).toEqual({ strokeWidth: 1 });
+  });
+});

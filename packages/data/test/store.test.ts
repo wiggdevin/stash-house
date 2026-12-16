@@ -159,3 +159,15 @@ describe("Store.putItem refs to a deleted user item (audit astra-pkg-data-r1-0)"
     expect(s.getItem(recipe.id)!.payload).toEqual(recipe.payload);
   });
 });
+
+describe("Store.deleteItem and board covers (audit opus-pkg-data-r2-0)", () => {
+  it("clears a board cover that points at the deleted user item", () => {
+    const s = tempStore();
+    const image = { ...FIXTURES.image, id: "u_" + "f".repeat(32) };
+    s.putItem(image);
+    const b = s.createBoard({ title: "Covered" });
+    expect(s.updateBoard(b.id, { cover: image.id })!.cover).toBe(image.id);
+    s.deleteItem(image.id);
+    expect(s.getBoard(b.id)!.cover).toBeNull();
+  });
+});

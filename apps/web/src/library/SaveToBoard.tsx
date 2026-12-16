@@ -160,7 +160,15 @@ function SaveDialog({ itemIds, part, removeFrom, wholeItems, onClose }: { itemId
         ) : null}
         <ul className="max-h-72 space-y-1 overflow-y-auto" aria-label="Your boards">
           {boards.isPending ? <li className="py-2 text-sm text-muted-foreground">Loading boards…</li> : null}
-          {!boards.isPending && ordered.length === 0 ? (
+          {boards.isError && !boards.data ? (
+            <li role="alert" data-testid="save-boards-error" className="flex items-center gap-2 py-2 text-sm text-destructive">
+              Could not load your boards.
+              <button type="button" onClick={() => void boards.refetch()} className="text-muted-foreground underline hover:text-white">
+                Try again
+              </button>
+            </li>
+          ) : null}
+          {boards.isSuccess && ordered.length === 0 ? (
             <li className="py-2 text-sm text-muted-foreground">No boards yet. Library boards are read-only; make your own below.</li>
           ) : null}
           {ordered.map((b) => {

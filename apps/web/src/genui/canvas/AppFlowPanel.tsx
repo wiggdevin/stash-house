@@ -46,8 +46,10 @@ export function AppFlowPanel({ doc, source, program, focusNodes }: { doc: Y.Doc;
     }
     const order = new Map(flow.screens.map((s, i) => [s.id, i]));
     const targets = new Map([...to].map(([from, ids]) => [from, [...ids].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))]));
-    return { screens: flow.screens, kids: flow.kids, links, targets, current: anchor?.frameId ?? "", onFocus: focusNodes ? (id) => focusNodes([id]) : undefined };
-  }, [flow, anchor?.frameId, focusNodes]);
+    // A named screen with no make yet (an agent's create_frame) is on the canvas: it has no flow until it gets one.
+    const empty = anchor && !anchor.makeId ? "This screen has no flow yet." : undefined;
+    return { screens: flow.screens, kids: flow.kids, links, targets, current: anchor?.frameId ?? "", empty, onFocus: focusNodes ? (id) => focusNodes([id]) : undefined };
+  }, [flow, anchor?.frameId, anchor?.makeId, focusNodes]);
   return (
     <AppFlowContext.Provider value={host}>
       <AppRenderer program={program} />

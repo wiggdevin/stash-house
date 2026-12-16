@@ -99,7 +99,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     }, o);
     await ctx.flush?.();
     const durationS = input.durationS ?? frame.durationS ?? MOTION_DEFAULTS.durationS;
-    const nodes = plan.map(({ nodeId, steps }) => ({ nodeId, steps: steps.length, endsAtS: Math.round(Math.max(...steps.map((s) => s.t + s.dur)) * 1000) / 1000 }));
+    const nodes = plan.map(({ nodeId, steps }) => ({ nodeId, steps: steps.length, endsAtS: Math.round(Math.max(0, ...steps.map((s) => s.t + s.dur)) * 1000) / 1000 }));
     const late = nodes.filter((n) => n.endsAtS > durationS);
     return untrusted({
       frameId: frame.id,

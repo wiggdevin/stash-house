@@ -65,7 +65,8 @@ Invariants:
 
 - `pnpm install` once.
 - `pnpm check`: typecheck, tests and secret scan (`tools/check.sh`). It refuses to run until `STASH_DB`,
-  `STASH_CANVAS_DB` and `STASH_STORE_MEDIA` are absolute paths outside `data/`, for example
+  `STASH_CANVAS_DB` and `STASH_STORE_MEDIA` are absolute paths outside `data/` (also the main checkout's `data/` and
+  the folder of the database `tools/switch/live.mjs` names; links are followed), for example
   `d=$PWD/.tmp/data-check; mkdir -p $d/store; STASH_DB=$d/stash.db STASH_CANVAS_DB=$d/canvas.db STASH_STORE_MEDIA=$d/store pnpm check`.
 - `pnpm dev` runs on the live `data/` and ports 5340/5341: not in the shared checkout while the live service runs.
 

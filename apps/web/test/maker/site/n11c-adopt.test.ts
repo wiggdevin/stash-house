@@ -237,4 +237,11 @@ describe("specDescribesPages", () => {
     expect(specDescribesPages(st(2, [v(2, "edit")]))).toBe(false);
     expect(specDescribesPages(st(0, []))).toBe(false);
   });
+  it("a copy of an edited site is trusted when its source was verified (audit 3, astra-maker-site-r1-6)", () => {
+    const copiedFrom = { makeId: `m_${"a".repeat(32)}`, rev: 4 };
+    expect(specDescribesPages(st(1, [v(1, "edit", { copiedFrom, specSync: true })]))).toBe(true);
+    expect(specDescribesPages(st(2, [v(1, "edit", { copiedFrom, specSync: true }), v(2, "edit")]))).toBe(true);
+    // An unverified source stays untrusted: the copy cannot walk back to the source's build.
+    expect(specDescribesPages(st(1, [v(1, "edit", { copiedFrom })]))).toBe(false);
+  });
 });

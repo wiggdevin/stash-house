@@ -14,11 +14,12 @@ export interface PageMetrics {
 
 /**
  * One step of a full-page capture.
- * - "begin": remember the scroll position, scroll-behavior and scrollbar-width; hide the page scrollbar (a macOS overlay
- *   thumb shows up in frames taken right after a scroll); returns the page size, measured with the scrollbar gone.
+ * - "begin": remember the scroll position, scroll-behavior, scrollbar-width and scroll-snap-type; turn snapping off;
+ *   hide the page scrollbar (a macOS overlay thumb shows up in frames taken right after a scroll); returns the page
+ *   size, measured with the scrollbar gone.
  * - "scroll": jump (no smooth scroll) to `y`, wait two frames, return the scroll position reached.
  * - "hideFixed": hide fixed and sticky elements (after the first frame, so headers are not repeated down the page).
- * - "end": show them again and restore the scroll position, scroll-behavior and scrollbar-width.
+ * - "end": show them again and restore the scroll position, scroll-behavior, scrollbar-width and scroll-snap-type.
  */
 export async function captureStep(action: "begin" | "scroll" | "hideFixed" | "end", y = 0): Promise<PageMetrics | number | null> {
   type Saved = { x: number; y: number; root: [string, string, string][]; hidden: [HTMLElement, string, string][] };
@@ -26,7 +27,8 @@ export async function captureStep(action: "begin" | "scroll" | "hideFixed" | "en
   const root = document.documentElement;
   const frames = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
   if (action === "begin") {
-    const set: [string, string][] = [["scroll-behavior", "auto"], ["scrollbar-width", "none"]];
+    // Snapping off too: a snapping root would move each requested scroll to a snap point and leave undrawn bands.
+    const set: [string, string][] = [["scroll-behavior", "auto"], ["scrollbar-width", "none"], ["scroll-snap-type", "none"]];
     w.__stashCapture = { x: scrollX, y: scrollY, root: set.map(([k]) => [k, root.style.getPropertyValue(k), root.style.getPropertyPriority(k)]), hidden: [] };
     for (const [k, v] of set) root.style.setProperty(k, v, "important");
     await frames();

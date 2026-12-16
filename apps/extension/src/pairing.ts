@@ -60,7 +60,9 @@ export class Pairing<P> {
       // Cancelled while the token was being stored (verify round): take it back out and revoke it.
       if (asked !== this.cancels) {
         await this.deps.forget(got).catch(() => undefined);
-        return { state: "closed" as const, revoked: await this.revoke(got, pair) };
+        const revoked = await this.revoke(got, pair);
+        // keep() already forgot the attempt, so the queued Cancel finds none: its host grant is given back here.
+        return { state: "closed" as const, revoked, ...released(await this.deps.drop(pair).catch(() => undefined)) };
       }
       return { state: "paired" as const };
     });

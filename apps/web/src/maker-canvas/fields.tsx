@@ -6,21 +6,32 @@
  */
 import { tabClass } from "@/tray/style";
 import { cn } from "@/lib/cn";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 const ROW = "flex min-h-8 min-w-0 items-center gap-2 text-[13px] leading-4";
 export const INPUT =
   "h-8 max-sm:h-11 pointer-coarse:h-11 min-w-0 flex-1 rounded-[10px] bg-gray-900 px-2 text-[13px] text-foreground outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:ring-2 focus-visible:ring-gray-400 disabled:opacity-40";
 
 /** `tight` is for one-letter labels in a two-column pair (X/Y, W/H). */
-export function Row({ label, htmlFor, tight, children }: { label: string; htmlFor?: string; tight?: boolean; children: ReactNode }) {
+export function Row({ label, htmlFor, tight, note, children }: { label: string; htmlFor?: string; tight?: boolean; note?: ReactNode; children: ReactNode }) {
+  // A note wraps onto its own line inside the same row, so the input it follows is never remounted (and keeps focus).
   return (
-    <div className={ROW}>
+    <div className={note ? ROW + " flex-wrap" : ROW}>
       <label htmlFor={htmlFor} className={(tight ? "w-4" : "w-16") + " shrink-0 text-muted-foreground"}>
         {label}
       </label>
       {children}
+      {note || null}
     </div>
+  );
+}
+
+/** Shown under a field whose blur did not write because someone else changed the value while it was typed. */
+function ConflictNote({ id }: { id: string }) {
+  return (
+    <p id={`${id}-conflict`} data-testid={`${id}-conflict`} role="status" className="basis-full text-xs leading-4 text-muted-foreground">
+      Changed by someone else. Enter replaces theirs, Escape takes theirs.
+    </p>
   );
 }
 
@@ -44,17 +55,19 @@ export function NumField(props: {
   tight?: boolean;
   onCommit: (v: number) => void;
 }) {
-  const [draft, setDraft] = useState(fmt(props.value));
-  useEffect(() => setDraft(fmt(props.value)), [props.value]);
-  const commit = () => {
-    const v = Number(draft);
-    if (draft.trim() === "" || !Number.isFinite(v)) return setDraft(fmt(props.value));
+  const f = useDraft(fmt(props.value));
+  /** `replace`: Enter writes even over a peer's change made while typing; a blur does not (Astra review WARN 2). */
+  const commit = (replace: boolean) => {
+    const v = Number(f.draft);
+    // An empty, invalid or untouched draft (typed back to where it began) writes nothing and takes the doc value.
+    if (f.draft.trim() === "" || !Number.isFinite(v) || f.untouched()) return f.settle(fmt(props.value));
+    if (!replace && f.theirs()) return f.setConflict(true);
     const c = Math.min(props.max, Math.max(props.min, v));
-    setDraft(fmt(c));
+    f.settle(fmt(c));
     if (c !== props.value) props.onCommit(c);
   };
   return (
-    <Row label={props.label} htmlFor={props.id} tight={props.tight}>
+    <Row label={props.label} htmlFor={props.id} tight={props.tight} note={f.conflict && <ConflictNote id={props.id} />}>
       <input
         id={props.id}
         data-testid={props.id}
@@ -64,14 +77,15 @@ export function NumField(props: {
         max={props.max}
         step={props.step ?? 1}
         disabled={props.disabled}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
+        value={f.draft}
+        aria-describedby={f.conflict ? `${props.id}-conflict` : undefined}
+        onChange={(e) => f.setDraft(e.target.value)}
+        onBlur={() => commit(false)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-          else if (e.key === "Escape" && draft !== fmt(props.value)) {
+          if (e.key === "Enter") commit(true);
+          else if (e.key === "Escape" && (f.conflict || f.draft !== fmt(props.value))) {
             e.preventDefault();
-            setDraft(fmt(props.value));
+            f.settle(fmt(props.value));
           }
         }}
         className={INPUT + " tabular-nums"}
@@ -80,6 +94,29 @@ export function NumField(props: {
   );
 }
 const fmt = (v: number) => String(Math.round(v * 100) / 100);
+
+/**
+ * A field's draft over its doc value. Untouched, the draft follows the doc. Once typed into, it holds: a peer's or an
+ * agent's change to the same field must not wipe it (audit 2026-12-15). `theirs()` is true when the doc value changed
+ * since the typing began; a blur then does not write over it (`conflict` shows why) until Enter or Escape decides.
+ */
+function useDraft(value: string) {
+  const [draft, setDraft] = useState(value);
+  const [conflict, setConflict] = useState(false);
+  /** The doc value the draft started from. */
+  const base = useRef(value);
+  useEffect(() => {
+    if (draft !== base.current) return;
+    base.current = value;
+    setDraft(value);
+  }, [value]); // eslint-disable-line react-hooks/exhaustive-deps -- only a new doc value re-syncs
+  const settle = (v: string) => {
+    base.current = v;
+    setDraft(v);
+    setConflict(false);
+  };
+  return { draft, setDraft, conflict, setConflict, settle, untouched: () => draft === base.current, theirs: () => draft !== base.current && value !== base.current };
+}
 
 export function TextField(props: {
   id: string;
@@ -90,28 +127,32 @@ export function TextField(props: {
   placeholder?: string;
   onCommit: (v: string) => void;
 }) {
-  const [draft, setDraft] = useState(props.value);
-  useEffect(() => setDraft(props.value), [props.value]);
-  const commit = () => {
-    const v = draft.trim().slice(0, props.max);
+  const f = useDraft(props.value);
+  const commit = (replace: boolean) => {
+    // A draft typed back to where it began is untouched: it writes nothing and takes the doc value.
+    if (f.untouched()) return f.settle(props.value);
+    if (!replace && f.theirs()) return f.setConflict(true);
+    const v = f.draft.trim().slice(0, props.max);
+    f.settle(v);
     if (v !== props.value) props.onCommit(v);
   };
   return (
-    <Row label={props.label} htmlFor={props.id}>
+    <Row label={props.label} htmlFor={props.id} note={f.conflict && <ConflictNote id={props.id} />}>
       <input
         id={props.id}
         data-testid={props.id}
-        value={draft}
+        value={f.draft}
         maxLength={props.max}
         placeholder={props.placeholder}
         disabled={props.disabled}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
+        aria-describedby={f.conflict ? `${props.id}-conflict` : undefined}
+        onChange={(e) => f.setDraft(e.target.value)}
+        onBlur={() => commit(false)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-          else if (e.key === "Escape" && draft !== props.value) {
+          if (e.key === "Enter") commit(true);
+          else if (e.key === "Escape" && (f.conflict || f.draft !== props.value)) {
             e.preventDefault();
-            setDraft(props.value);
+            f.settle(props.value);
           }
         }}
         className={INPUT}

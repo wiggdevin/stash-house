@@ -42,6 +42,8 @@ async function handlePOST(req: Request) {
     try {
       snap = await readFrame(parsed.data.canvasId, parsed.data.frameId);
     } catch {
+      // An unregistered or deleted canvas has no document to read: answer 404 for it, as google mode does.
+      store.assertCanvasReference(parsed.data.canvasId);
       return Response.json({ error: "could not read the canvas to check the frame" }, { status: 503 });
     }
     if (snap && isSitePageView(snap.frame)) return Response.json({ error: "this frame is a page view; select its site owner" }, { status: 409 });

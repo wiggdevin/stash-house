@@ -113,7 +113,7 @@ export function screenRow(doc: Doc, n: number, w: number, h: number, withCards: 
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_app_screens(ctx, input) {
-    const { takeMakerBudget, untrusted } = await tools();
+    const { refundMakerBudget, takeMakerBudget, untrusted } = await tools();
     const { doc, canvasId } = needCanvas(ctx);
     const preset = framePreset(input.presetId);
     if (!preset || preset.makeType !== "app-screen" || !(APP_PRESET_IDS as readonly string[]).includes(preset.id))
@@ -123,13 +123,19 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const barNodes = device === "desktop" ? 0 : STATUS_BAR_NODES;
     const cards = screens.filter((s) => s.referenceItemId).length;
     // Count every node before the first await: screens, status bar nodes and reference cards.
-    takeMakerBudget(ctx, "nodes", screens.length * (1 + barNodes) + cards);
+    const taken = screens.length * (1 + barNodes) + cards;
+    takeMakerBudget(ctx, "nodes", taken);
 
     // References first (the web route holds the run to its allowed items): nothing lands on the canvas if one fails.
     const refs = new Map<string, Json>();
-    for (const id of new Set(screens.flatMap((s) => (s.referenceItemId ? [s.referenceItemId] : [])))) {
-      const { item } = await call(ctx, `/items/${encodeURIComponent(id)}?use=make`);
-      refs.set(id, item as Json);
+    try {
+      for (const id of new Set(screens.flatMap((s) => (s.referenceItemId ? [s.referenceItemId] : [])))) {
+        const { item } = await call(ctx, `/items/${encodeURIComponent(id)}?use=make`);
+        refs.set(id, item as Json);
+      }
+    } catch (e) {
+      refundMakerBudget(ctx, "nodes", taken); // nothing was made (audit 2026-12-15)
+      throw e;
     }
 
     const o = origin(ctx);
@@ -183,9 +189,13 @@ export const handlers: Pick<ToolHandlers, Names> = {
         next: "Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens.",
       });
     } catch (e) {
-      removeOwnNodes(doc, [...cardIds, ...frameIds], o);
-      await ctx.flush?.();
-      if (makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
+      // Give the units back only when every node this call made is gone again (a locked one stays and counts) and the
+      // sync confirmed it (review round 1, 2026-12-15).
+      const gone = !removeOwnNodes(doc, [...cardIds, ...frameIds], o).refused.length;
+      const synced = await Promise.resolve(ctx.flush?.()).then(() => true, () => false);
+      if (gone && synced) refundMakerBudget(ctx, "nodes", taken);
+      // The make delete as before this branch: once the rollback flush answers (a rejected flush used to throw first).
+      if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;
     }
   },

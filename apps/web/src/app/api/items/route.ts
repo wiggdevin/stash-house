@@ -23,7 +23,7 @@ async function handleGET(req: Request) {
   const params = new URL(req.url).searchParams;
   if (params.has("similarTo")) {
     const other = [...params.keys()].find((k) => !SIMILAR_KEYS.has(k));
-    if (other) return badInput(`similarTo combines only with limit; remove ${other}`);
+    if (other !== undefined) return badInput(`similarTo combines only with limit; remove ${other || "(empty key)"}`);
   }
   if (params.getAll("type").length > 1) return badInput("type must be a single value");
   const raw = firstParams(params);

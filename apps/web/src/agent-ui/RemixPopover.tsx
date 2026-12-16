@@ -23,9 +23,15 @@ export const actionBtn =
 export function RemixPopover({ sources, placement, className }: { sources: GenSource[]; placement: "up" | "down"; className?: string }) {
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
-  const gen = useGeneration({ scope: "library" });
-  const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
   const qc = useQueryClient();
+  const gen = useGeneration({
+    scope: "library",
+    // A remix whose status line a newer estimate replaced still refreshes the grid when it succeeds.
+    onDroppedJob: (job) => void (job.status === "success" && qc.invalidateQueries({ queryKey: ["items"] })),
+  });
+  const genOptions = useGenOptions(open || gen.flow.phase !== "idle");
+  /** The prompt this popover sent for an estimate: a finished remix clears the field only while it still holds it. */
+  const asked = useRef<string | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const ids = useId();
@@ -34,7 +40,7 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
   const doneJob = gen.flow.phase === "done" && gen.flow.job.status === "success" ? gen.flow.job.id : null;
   useEffect(() => {
     if (!doneJob) return;
-    setPrompt("");
+    setPrompt((p) => (p === asked.current ? "" : p));
     void qc.invalidateQueries({ queryKey: ["items"] });
   }, [doneJob, qc]);
 
@@ -110,6 +116,7 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
             e.preventDefault();
             const text = prompt.trim();
             if (!text || limit.over) return;
+            asked.current = prompt;
             void gen.ask(remixRequest(text, sources, genOptions, storedChoice()));
           }}
           className={cn(
@@ -129,7 +136,11 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
             rows={3}
             value={prompt}
             placeholder="Describe the remix…"
-            onChange={(e) => setPrompt(e.target.value)}
+            // While the estimate is on its way the text stays as priced: Run sends exactly that prompt.
+            readOnly={estimating}
+            onChange={(e) => {
+              if (!estimating) setPrompt(e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();

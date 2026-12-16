@@ -35,7 +35,8 @@ export function buildAdSpec(input: BuildAdInput): { spec: AdSpec; madeFrom: Made
   const components = usable.slice(0, AD_MAX_COMPONENTS);
   if (usable.length > components.length) notes.push(`Only the first ${AD_MAX_COMPONENTS} components fit the ad; ${usable.length - components.length} were left out.`);
   components.forEach((a) => madeFrom.push({ itemId: a.itemId, part: a.part, role: "component" }));
-  if (input.palette && !input.brand) madeFrom.push({ itemId: input.palette.itemId, part: null, role: "palette" });
+  // adColors uses a palette only from 2 colours; a smaller one is not drawn, so it is not credited (audit 2026-12-15).
+  if (input.palette && input.palette.colors.length >= 2 && !input.brand) madeFrom.push({ itemId: input.palette.itemId, part: null, role: "palette" });
   const colors = adColors({ brand: input.brand?.spec, palette: input.palette?.colors });
   const brandFace = input.brand ? typefaceFor(input.brand.spec.typefaces, "display") : null;
   const family = safeFamily(input.font?.family ?? "") ?? brandFace?.family ?? FALLBACK_FAMILY;

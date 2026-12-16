@@ -147,10 +147,13 @@ export const handlers: Pick<ToolHandlers, Names> = {
       await ctx.flush?.();
       return untrusted({ ...timelineOut(state), next: "Call render_clip with this makeId to make the MP4." });
     } catch (e) {
-      removeOwnNodes(doc, [frameId], origin(ctx));
-      await ctx.flush?.();
-      // No frame, no make: drop the draft make this call created so it does not linger unlinked.
-      if (makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
+      const gone = removeOwnNodes(doc, [frameId], origin(ctx)).removed.includes(frameId);
+      // The units come back only once the sync confirms the frame is gone (review round 1, 2026-12-15).
+      const synced = await Promise.resolve(ctx.flush?.()).then(() => true, () => false);
+      if (gone && synced) refundMakerBudget(ctx, "nodes", 2);
+      // No frame, no make: drop the draft make this call created so it does not linger unlinked. As before this branch,
+      // once the rollback flush answers (a rejected flush used to throw first).
+      if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;
     }
   },

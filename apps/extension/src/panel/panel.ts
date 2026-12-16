@@ -10,7 +10,7 @@ import { HOVER_MIN, HOVER_ORIGINS, HOVER_RELEASE_FAILED, SVG_REFUSED } from "../
 import { scanMore, scanMoreNote } from "../scan-more";
 import { SCAN_NO_ACCESS, SCAN_STALE, ScanLife, dropLine, type ScanDrop, type ScanVerdict } from "../scan-life.ts";
 import { fillCache, keepOnly, ThumbQueue } from "./cache";
-import { blockedRows, type StashResult } from "./results";
+import { blockedRows, retryRows, type StashResult } from "./results";
 import { onPairedServer, pairClick, releaseFailed, serverHost, serverPattern, SERVER_FORMS } from "../server-access.ts";
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string; status: number; noServerAccess?: boolean };
@@ -153,9 +153,11 @@ function stopPolling() {
 
 function startPolling() {
   if (pollTimer) return;
-  pollTimer = setInterval(async () => {
+  const timer = setInterval(async () => {
     try {
       const r = await ask<{ state: string }>({ type: "pollPair" });
+      // Polling stopped (Cancel, or an earlier poll ended it) while this one was out: its answer is stale.
+      if (pollTimer !== timer) return;
       if (r.state === "pending") return;
       clearInterval(pollTimer!);
       pollTimer = null;
@@ -163,10 +165,12 @@ function startPolling() {
       if (r.state === "closed") error = "Pairing was denied or timed out. Try again.";
       await refresh();
     } catch (e) {
+      if (pollTimer !== timer) return;
       error = e instanceof Error ? e.message : String(e);
       render();
     }
   }, 2000);
+  pollTimer = timer;
 }
 
 async function run(fn: () => Promise<void>) {
@@ -384,7 +388,7 @@ function pageView(): Node {
 
 /** Send the chosen items; items Chrome would not let the Saver read are kept for one Allow-and-retry per site. */
 type StashOut = (StashResult & { item?: SavedItem })[];
-async function stashItems(items: Candidate[]) {
+async function stashItems(items: Candidate[], retried?: string) {
   // The board is the one shown at the click.
   const chosen = boardId;
   const board = boards.find((b) => b.id === chosen);
@@ -407,7 +411,8 @@ async function stashItems(items: Candidate[]) {
   // The library is refreshed either way (verify V3).
   if (scan !== s) message = done;
   else {
-    blockedBy = blockedRows(items, out);
+    // A one-site retry (`retried`) keeps the other sites' Allow-and-retry rows.
+    blockedBy = retried === undefined ? blockedRows(items, out) : retryRows(blockedBy, retried, items, out);
     pageNote = bad.length ? { text: `${done} ${bad.map((b) => b.error).join("; ")}`, bad: true } : { text: done, bad: false };
   }
   recent = await ask<SavedItem[]>({ type: "recent" });
@@ -455,7 +460,7 @@ function accessRow(b: { origin: string; items: Candidate[] }): Node {
       const asked = chrome.permissions.request({ origins: [b.origin] });
       void run(async () => {
         if (!(await asked)) throw new Error(`Chrome did not allow reading ${name}. Nothing was stashed from it.`);
-        await stashItems(b.items);
+        await stashItems(b.items, b.origin);
       });
     } }, `Always allow Saver to read ${name}`)),
     el("p", { className: "muted note" }, standing),

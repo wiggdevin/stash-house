@@ -2,14 +2,27 @@
 import { GenJobSchema } from "@stash/schema";
 import { runInTransaction, type IdentityStore } from "./store";
 
+function readJob(json: string) {
+  try {
+    const parsed = GenJobSchema.safeParse(JSON.parse(json));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export function recoverOutstandingGeneration(store: IdentityStore, activeIds: ReadonlySet<string> = new Set(), followAccepted = false) {
   return runInTransaction(store.db, () => {
     const rows = store.db.prepare("SELECT workspace_id,requester_id,id,status,json FROM generation_jobs WHERE status IN ('initiated','in_progress')").all();
     const recovered = [];
     const now = new Date().toISOString();
+    let unreadable = 0;
     for (const row of rows) {
       if (activeIds.has(String(row.id))) continue;
-      const job = GenJobSchema.parse(JSON.parse(String(row.json)));
+      const job = readJob(String(row.json));
+      // An unreadable legacy row is skipped, as listOpenJobs does, so it cannot block every other job.
+      // It keeps its open status and any spend reservation; only the count is logged, never the row.
+      if (!job) { unreadable++; continue; }
       if (followAccepted && job.providerJobId) {
         recovered.push({workspaceId:String(row.workspace_id),userId:String(row.requester_id),job});
         continue;
@@ -23,6 +36,7 @@ export function recoverOutstandingGeneration(store: IdentityStore, activeIds: Re
         .run(JSON.stringify(failed),now,row.workspace_id!,row.requester_id!,row.id!);
       recovered.push({workspaceId:String(row.workspace_id),userId:String(row.requester_id),job:failed});
     }
+    if (unreadable > 0) console.warn(`generation recovery skipped ${unreadable} unreadable open job row(s)`);
     return recovered;
   });
 }

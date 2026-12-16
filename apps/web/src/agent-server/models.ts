@@ -32,7 +32,12 @@ type Check = { available: boolean; reason: string | null };
 export function runnerAvailability(runner: AgentModelEntry["runner"], cfg: AgentServerConfig = agentServerConfig(), home = homedir()): Check {
   const no = (reason: string): Check => ({ available: false, reason });
   if(process.env.STASH_AUTH_MODE==="google"&&runner!=="claude-cli")return no("This CLI is not enabled for private run credentials.");
-  if (runner === "claude-cli") return resolvesBin(cfg.claudeBin) ? { available: true, reason: null } : no("The Claude CLI is not installed.");
+  if (runner === "claude-cli") {
+    if (!resolvesBin(cfg.claudeBin)) return no("The Claude CLI is not installed.");
+    // runChat refuses Claude without USER (its CLI cannot find the login then); the picker says so too.
+    if (!process.env.USER?.trim()) return no("The Claude CLI needs USER to find its login. Set that server environment variable and restart.");
+    return { available: true, reason: null };
+  }
   if (runner === "codex-cli") {
     if (!resolvesBin(cfg.codexBin)) return no("The Codex CLI is not installed.");
     if (!existsSync(join(home, ".codex", "auth.json"))) return no("Codex is not signed in (run codex login).");

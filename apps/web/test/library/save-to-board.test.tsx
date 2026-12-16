@@ -51,3 +51,19 @@ it("does not start another save while creating and saving to a new board", async
   await waitFor(() => expect(existingButton.disabled).toBe(false));
   expect(saves).toEqual([created.id]);
 });
+
+it("says the boards failed to load, not 'No boards yet', and retries (audit astra-library-kinds-r1-6)", async () => {
+  let fail = true;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/boards") return fail ? Response.json({ error: "boom" }, { status: 500 }) : Response.json({ boards: [board("b_one", "One")] });
+    return new Response(null, { status: 404 });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  render(<QueryClientProvider client={client}><SaveButton itemIds={["u_item"]} /></QueryClientProvider>);
+  fireEvent.click(screen.getByTestId("save-button"));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/Could not load your boards/));
+  expect(screen.queryByText(/No boards yet/)).toBeNull();
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("button", { name: "Save to One" });
+});

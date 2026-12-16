@@ -33,7 +33,8 @@ function Media({ seg, src, sourceS, playing, volume = 1, testId }: { seg: ClipSe
     }
     if (playing && v.paused) void v.play().catch(() => {});
     if (!playing && !v.paused) v.pause();
-  }, [sourceS, playing]);
+    // src: a source that resolves after the first render (the first autosave) mounts the video late; seek it then too.
+  }, [sourceS, playing, src?.url]);
   if (!src)
     return (
       <div data-testid={testId} className="absolute inset-0 grid place-items-center text-xs text-gray-500">

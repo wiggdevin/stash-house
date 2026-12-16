@@ -42,7 +42,7 @@ import {
   type TextNode,
 } from "@stash/schema";
 import { uuidv7 } from "./ids.ts";
-import { refitGroupsOf } from "./group-bounds.ts";
+import { liveGroupOf, refitGroupsOf } from "./group-bounds.ts";
 import { FRAME_DUPLICATE_GAP, cleanParts, docInternals, frameChildIds, isSitePageView, nextOrderIndex, obstacles, root, type OpOrigin } from "./ops.ts";
 
 const { tx, patch, get, put, values, touch } = docInternals;
@@ -302,8 +302,9 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
   const shown = new Set(listFrames(doc).filter((f) => isSitePageView(f) && f.makeId === owner.makeId).map((f) => f.sitePage));
   const missing = pages.filter((p, i) => p.path !== "index" && !shown.has(p.path) && pages.findIndex((q) => q.path === p.path) === i);
   if (!missing.length) return [];
-  // The owner's own section is where the views go, not an obstacle.
-  const obs = obstacles(doc, owner.parentId ? [owner.parentId] : []);
+  // The owner's own section is where the views go, not an obstacle. A group a peer deleted reads as none (review BLOCK 2).
+  const group = liveGroupOf(doc, owner.parentId);
+  const obs = obstacles(doc, group ? [group] : []);
   const hit = (l: number, t: number) => (b: { left: number; top: number; width: number; height: number }) =>
     l < b.left + b.width + FRAME_DUPLICATE_GAP && b.left < l + owner.width + FRAME_DUPLICATE_GAP && t < b.top + b.height && b.top < t + owner.height;
   const top = owner.top - owner.height / 2;
@@ -332,7 +333,7 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
           background: owner.background,
           x: spots[i]!.left + owner.width / 2,
           y: owner.top,
-          parentId: owner.parentId,
+          parentId: group,
           makeId: owner.makeId,
           sitePage: p.path,
         },

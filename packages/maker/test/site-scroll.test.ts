@@ -347,6 +347,16 @@ describe.skipIf(!ffmpeg)("scrub encode", () => {
     expect(head.indexOf("moov")).toBeGreaterThan(-1); // faststart: moov before mdat
   }, 60_000);
 
+  it("encodes an odd-width source, made even (audit wave 3, neon-pkg-maker-r1-1)", async () => {
+    const root = tmp();
+    const src = join(root, "odd.mov");
+    // PNG frames in a .mov: an 853 px wide source (testsrc2 would round it to 852; libx264 4:2:0 could not write it).
+    execFileSync(ffmpeg!, ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x3e46ff:size=853x480:rate=24:duration=0.5", "-c:v", "png", src]);
+    const a = await encodeScrubVideo(src, join(root, "cache"));
+    const size = execFileSync(resolveFfmpeg()!.ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", a.video], { encoding: "utf8" }).trim();
+    expect(size).toBe("852,480");
+  }, 60_000);
+
   it("returns the cached pair without encoding again", async () => {
     const root = tmp();
     const src = join(root, "in.mp4");

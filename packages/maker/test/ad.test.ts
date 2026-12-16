@@ -113,3 +113,11 @@ describe("composeAd", () => {
   });
   it("is built", () => expect(AD_MODULE_BUILT).toBe(true));
 });
+
+describe("audit 2026-12-15 wave 3 (maker-rest)", () => {
+  it("does not credit a palette too small to colour the ad (neon-pkg-maker-r1-5)", () => {
+    const r = buildAdSpec({ frame: { width: 1080, height: 1080 }, headline: "Hi", palette: { itemId: "pal1", colors: ["#ff0000"] } });
+    expect(r.spec.colors).toEqual(AD_DEFAULT_COLORS);
+    expect(r.madeFrom).not.toContainEqual(expect.objectContaining({ itemId: "pal1" }));
+  });
+});

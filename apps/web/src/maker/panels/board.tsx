@@ -193,4 +193,5 @@ function BoardPanel({ doc, frame }: MakerPanelProps) {
   );
 }
 
-export const Panel: MakerPanel | null = BoardPanel;
+/** Keyed by frame so selecting another board frame starts without the last one's note, pick and busy state (audit 2026-12-15). */
+export const Panel: MakerPanel | null = (props) => <BoardPanel key={props.frame.id} {...props} />;

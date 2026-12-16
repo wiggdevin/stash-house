@@ -142,6 +142,8 @@ function GeneratedPanel({ libraryId, version, source, live = false }: GeneratedB
         BeatSheet: "Propose the beat sheet again",
         CoverageFlags: "Check the shot coverage again",
         ShotStillPicker: "Pick a still for the shot again",
+        // panelKind's ItemGrid rule needs "show … as a grid"; without this the fallback asked for a palette.
+        ItemGrid: "Show those items as a grid again",
       };
       answer((kind && again[kind]) || "Rebuild the palette panel");
     };

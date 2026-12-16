@@ -83,7 +83,7 @@ export function Composer({
   const id = useId();
   const text = value;
   const set = setValue;
-  const limit = loop ? promptLimitText(text, LOOP_BRIEF_MAX, text.trim().length) : promptLimitText(text, AGENT_MESSAGE_MAX);
+  const limit = loop ? promptLimitText(text, LOOP_BRIEF_MAX, codePointLength(text.trim())) : promptLimitText(text, AGENT_MESSAGE_MAX);
   const submit = () => {
     if (!blocked && !limit.over) onSend();
   };

@@ -63,7 +63,8 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
   const run = async (what: "export" | "save") => {
     setBusy(what);
     setResult(null);
-    // Only the export call's 503 means the Chromium shell is missing; a 503 from make creation carries its own text.
+    // Only an "export unavailable" 503 after ensure means the Chromium shell is missing; a 503 from make creation or a
+    // canvas-sync 503 ("canvas unavailable: …") carries its own text (audit 2026-12-15).
     let ensured = false;
     try {
       const live = () => getFrame(doc, frame.id);
@@ -101,7 +102,7 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
         setResult({ kind: "save", itemId: done.item.id, title: done.item.title });
       }
     } catch (e) {
-      const text = e instanceof MakeActionError ? (e.status === 503 && ensured ? "Export needs the local Chromium shell, which is missing." : e.status === 429 ? "An export is already running. Try again in a moment." : e.message) : "The request failed.";
+      const text = e instanceof MakeActionError ? (e.status === 503 && ensured && e.message.startsWith("export unavailable") ? "Export needs the local Chromium shell, which is missing." : e.status === 429 ? "An export is already running. Try again in a moment." : e.message) : "The request failed.";
       setResult({ kind: "error", text, renderAgain: staleRender(frame, e) });
     } finally {
       setBusy(null);

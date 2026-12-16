@@ -189,16 +189,17 @@ export function Inspector(p: InspectorProps) {
       <div ref={body.ref} data-testid="maker-inspector-body" data-more={body.more || undefined} style={bottomFadeMask(body.more)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11 max-sm:[&_select]:min-h-11 pointer-coarse:[&_select]:min-h-11">
         {p.review}
         {p.insertions}
-        {layerFirst ? <NodeSections {...p} node={node} /> : null}
+        {layerFirst ? <NodeSections key={node.id} {...p} node={node} /> : null}
         <div ref={slotRef} data-testid="maker-panel-slot" />
-        {node && !layerFirst ? <NodeSections {...p} node={node} /> : null}
+        {node && !layerFirst ? <NodeSections key={node.id} {...p} node={node} /> : null}
         {!node && p.selectedIds.length > 1 ? (
           <p className="px-3 py-2 text-xs text-muted-foreground" data-testid="maker-inspector-multi">
             Drag to move together, or pick a layer to edit its style.
           </p>
         ) : null}
         <Advanced actions={frame.makeType === "ad" && actions} extras={<div ref={advancedRef} className="px-3 empty:hidden" />}>
-          {node ? <NodeSettings {...p} node={node} /> : <FrameSections {...p} />}
+          {/* Keyed by entity: a field draft never follows a selection change onto another node (Astra review WARN 2). */}
+          {node ? <NodeSettings key={node.id} {...p} node={node} /> : <FrameSections key={frame.id} {...p} />}
           {!node && p.selectedIds.length === 1 && p.selectedIds[0] === frame.id ? <FrameArrange {...p} /> : null}
         </Advanced>
         {frame.makeType !== "ad" && actions}
@@ -233,9 +234,12 @@ function InspectorTitle({ node, frame, selectedIds, act, doc }: InspectorProps) 
   const box = node ? frameLocalBox(frame, node) : frame;
   const title = node ? layerLabel(node.name) : multi ? `${selectedIds.length} layers selected` : frame.name;
   const label = node ? NODE_LABEL[node.type] : title === kind || title.startsWith(kind + " · ") ? "Frame" : kind;
+  /** The name when editing opened: a blur with no typing must not write it back over a peer's rename (audit 2026-12-15). */
+  const opened = useRef(frame.name);
   const finish = (value: string, focus: boolean) => {
     const name = value.trim();
-    if (name && name !== frame.name) act("Rename", () => rename(doc, frame.id, name, LOCAL));
+    // The raw input first: an untouched name with surrounding spaces trims to something new, but nobody typed it.
+    if (value !== opened.current && name && name !== opened.current && name !== frame.name) act("Rename", () => rename(doc, frame.id, name, LOCAL));
     setEditing(false);
     if (focus) requestAnimationFrame(() => button.current?.focus());
   };
@@ -266,7 +270,10 @@ function InspectorTitle({ node, frame, selectedIds, act, doc }: InspectorProps) 
             ref={button}
             aria-label={`Rename frame ${title}`}
             title={title}
-            onClick={() => setEditing(true)}
+            onClick={() => {
+              opened.current = frame.name;
+              setEditing(true);
+            }}
             className="flex h-8 min-w-11 max-w-full items-center gap-2 rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-inset max-sm:h-11 pointer-coarse:h-11"
           >
             <span className="truncate">{title}</span><PenLine className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />

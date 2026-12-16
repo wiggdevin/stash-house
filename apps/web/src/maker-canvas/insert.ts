@@ -57,10 +57,14 @@ export function insertIntoFrame(doc: Y.Doc, frame: FrameNode, kind: InsertKind, 
       );
     }
     case "swatch": {
-      const size = Math.max(24, Math.round(short(frame) / 8));
+      // At least 24 px, but never wider or taller than the frame's inside (Astra review NIT 4: a 16 px custom frame).
+      const size = Math.max(1, Math.floor(Math.min(Math.max(24, Math.round(short(frame) / 8)), frame.width - 2 * pad, frame.height - 2 * pad)));
       const n = frameChildren(doc, frame.id).filter((c) => c.type === "swatch").length;
-      const x = pad + (n % 8) * Math.round(size * 1.2);
-      const y = frame.height - pad - size - Math.floor(n / 8) * Math.round(size * 1.2);
+      const stride = Math.round(size * 1.2);
+      // Up to 8 to a row, fewer when the frame is not wide enough for them (audit 2026-12-15: square and portrait frames).
+      const perRow = Math.max(1, Math.min(8, Math.floor((frame.width - 2 * pad - size) / stride) + 1));
+      const x = pad + (n % perRow) * stride;
+      const y = frame.height - pad - size - Math.floor(n / perRow) * stride;
       return addSwatch(doc, { frameId: frame.id, hex: "#3e46ff", label: "#3e46ff", x, y: Math.max(0, y), width: size, height: size, name: "Swatch" }, origin);
     }
   }

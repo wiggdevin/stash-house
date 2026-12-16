@@ -107,12 +107,13 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/auth/accept": "!GET",
   "/auth/account": "!GET",
   "/auth/sign-in": "!GET",
-  "/export/app-flow/[canvasId]/[makeId]": "GET",
+  // Only this machine's own renderer loads the sheet pages (CONTRACT: loopback only).
+  "/export/app-flow/[canvasId]/[makeId]": "!GET",
   "/export/font/[file]": "GET",
   "/export/frame/[canvasId]/[nodeId]": "GET",
   // Only this machine's own renderer loads it, for an observer tool that is loopback only.
   "/export/frame-motion/[canvasId]/[nodeId]": "!GET",
-  "/export/storyboard/[canvasId]/[makeId]": "GET",
+  "/export/storyboard/[canvasId]/[makeId]": "!GET",
   "/makes/site/[makeId]/[rev]/[[...path]]": "GET HEAD",
   "/media/library/[...path]": "GET HEAD",
   "/media/store/[...path]": "GET HEAD",

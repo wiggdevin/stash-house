@@ -94,7 +94,8 @@ function searchInspoSet(input: SearchInput, scope:StoreScope, deps: WebRefDeps):
 async function searchAwwwardsSet(input: SearchInput, scope:StoreScope, deps: WebRefDeps): Promise<WebRefSet> {
   const plan = planSearch(input.q, { award: input.award, tags: input.tags, color: input.color, technology: input.technology });
   // Awwwards has no components: a request for them is answered with sites and says so through the coverage.
-  const unchecked = input.kind === "component" ? [...plan.unchecked, "kind component"] : plan.unchecked;
+  const extra = input.kind === "component" ? ["kind component"] : [];
+  const unchecked = [...plan.unchecked, ...extra];
   let html: string;
   try {
     html = await (deps.client ?? awwwardsClient()).page(plan.url);
@@ -112,7 +113,8 @@ async function searchAwwwardsSet(input: SearchInput, scope:StoreScope, deps: Web
     scope,
     deps,
     "awwwards",
-    unchecked.length ? `${plan.used} · not applied: ${unchecked.join(", ")}` : plan.used,
+    // plan.used already names plan.unchecked; only the service's own notes are added to it.
+    extra.length ? `${plan.used}${plan.unchecked.length ? ", " : " · not applied: "}${extra.join(", ")}` : plan.used,
     coverage,
     picked.map((c) => ({
       index: 0,
@@ -133,7 +135,10 @@ async function searchAwwwardsSet(input: SearchInput, scope:StoreScope, deps: Web
 
 export function getWebRefSet(id: string,scope:StoreScope): WebRefSet | null {
   const set = readSet(id,scope);
-  return set ? publicSet(set) : null;
+  if (!set) return null;
+  // A saved item can be deleted later and nothing clears its id here: such a pick reads as unsaved, so it can be saved again.
+  const store = getStore(scope);
+  return publicSet({ ...set, results: set.results.map((r) => (r.savedItemId && !store.getItem(r.savedItemId) ? { ...r, savedItemId: null } : r)) });
 }
 
 function resultOf(setId: string, index: number,scope:StoreScope): { set: StoredSet; result: StoredResult } {
@@ -257,14 +262,15 @@ export function saveWebReference(storeScope: StoreScope, setId: string, index: n
           rights: referenceRights({ title, studio: result.studio, pageUrl: result.pageUrl, setAt: now.slice(0, 10) }),
         },
       });
+      // The set records the id before the item is committed: a failed set write leaves no item to duplicate on a
+      // retry, and a failed put leaves only an id that reads as unsaved (getWebRefSet, the getItem check above).
+      writeSet({ ...set, results: set.results.map((r) => (r.index === index ? { ...r, savedItemId: item.id } : r)) }, storeScope);
       store.putItem(item);
       stored = item;
     } catch (e) {
       deleteUploads([saved.path], store);
       throw e;
     }
-    const results = set.results.map((r) => (r.index === index ? { ...r, savedItemId: stored.id } : r));
-    writeSet({ ...set, results },storeScope);
     return { item: stored, already: false };
   });
 }

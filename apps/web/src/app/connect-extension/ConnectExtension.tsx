@@ -17,18 +17,22 @@ export function ConnectExtension() {
   const [pending, setPending] = useState<Pending[]>([]);
   const [tokens, setTokens] = useState<Token[]>([]);
   const [error, setError] = useState("");
+  // A failed poll is its own state: the next good poll clears it, but never an Approve, Deny or Revoke error.
+  const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
   const load = useCallback(async () => {
     const ticket = ++seq.current;
     try {
       const res = await fetch(appPath("/api/ext/tokens"), { cache: "no-store" });
+      if (!res.ok) throw new Error();
       const data = (await res.json()) as { tokens: Token[]; pending: Pending[] };
       if (ticket !== seq.current) return;
       setPending(data.pending);
       setTokens(data.tokens);
+      setUnavailable(false);
     } catch {
-      if (ticket === seq.current) setError("Extension connections are not available.");
+      if (ticket === seq.current) setUnavailable(true);
     }
   }, []);
   useEffect(() => {
@@ -74,9 +78,9 @@ export function ConnectExtension() {
           </div>
         ))}
       </section>
-      {error && (
+      {(error || unavailable) && (
         <p role="alert" className="text-sm text-red-400">
-          {error}
+          {error || "Extension connections are not available."}
         </p>
       )}
       <section className="space-y-3" aria-labelledby="tokens-h">

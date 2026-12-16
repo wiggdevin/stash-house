@@ -120,14 +120,15 @@ const TOOLS: Record<string, RecipeOp> = {
 
 function mapParam(key: string, value: Value): RecipeOp | string {
   const k = norm(key);
-  const m = KEYS[k];
+  // Own keys only: "constructor" and friends are not settings (audit 2026-12-15).
+  const m = Object.hasOwn(KEYS, k) ? KEYS[k] : undefined;
   if (m) {
     const r = m(value);
     if (typeof r === "string") return `${key}: ${r}`;
     const parsed = RecipeOpSchema.safeParse(r);
     return parsed.success ? parsed.data : `${key}: value out of range`;
   }
-  return UNSUPPORTED[k] ? `${key}: the clip editor has no ${UNSUPPORTED[k]} yet` : `${key}: not a clip setting`;
+  return Object.hasOwn(UNSUPPORTED, k) ? `${key}: the clip editor has no ${UNSUPPORTED[k]} yet` : `${key}: not a clip setting`;
 }
 
 /** 1-based step numbers in the plan; `stepIndexes` are 0-based positions in steps (recipe) or params (tactic). */
@@ -141,7 +142,7 @@ export function planRecipe(item: RecipeItem | EditingTacticItem, stepIndexes?: r
       if (!want(i)) return;
       const step = i + 1;
       const before = plan.applied.length;
-      const tool = s.tool ? TOOLS[norm(s.tool)] : undefined;
+      const tool = s.tool && Object.hasOwn(TOOLS, norm(s.tool)) ? TOOLS[norm(s.tool)] : undefined;
       if (tool) plan.applied.push({ step, op: tool });
       const entries = Object.entries(s.params ?? {}).slice(0, 20);
       for (const [k, v] of entries) push(step, mapParam(k, v));

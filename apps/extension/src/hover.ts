@@ -372,6 +372,9 @@ function newSaveId(): string {
         if (s.tagName !== "SOURCE") continue;
         const media = s.getAttribute("media");
         if (media && !matchMedia(media).matches) continue;
+        // A typed source the server cannot take (JXL, HEIC...) is skipped; an SVG is drawn to a PNG on save.
+        const type = (s.getAttribute("type") ?? "").split(";")[0]!.trim().toLowerCase();
+        if (type && !/^image\/(jpe?g|pjpeg|a?png|webp|gif|avif|svg\+xml)$/.test(type)) continue;
         if (s.getAttribute("srcset")) {
           sets = [s.getAttribute("srcset")!];
           break;
@@ -379,7 +382,8 @@ function newSaveId(): string {
       }
     }
     const got = largestSrc(sets.filter(Boolean), document.baseURI, shown);
-    return got && got !== img.currentSrc ? got : undefined;
+    // Over 2,048 characters the worker drops it (and would refuse a board pick that names it): not sent.
+    return got && got.length <= 2048 && got !== img.currentSrc ? got : undefined;
   };
   /** The message that stashes `m` at its current address `url`. */
   const messageFor = (m: Media, url: string, clientSaveId: string): object => {

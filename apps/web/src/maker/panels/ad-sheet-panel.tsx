@@ -48,7 +48,7 @@ export function sharedApplied(doc: Y.Doc, panelId: string | null | undefined): {
 }
 
 export type SheetStyle = { colors: string; fontItemId: string; fonts: FontOption[] };
-const AUTO_STYLE: SheetStyle = { colors: "auto", fontItemId: "auto", fonts: [] };
+export const AUTO_STYLE: SheetStyle = { colors: "auto", fontItemId: "auto", fonts: [] };
 
 /**
  * The colours and font the frame's ad was made with, read from its make's spec (the nodes do not say which kit they
@@ -109,6 +109,10 @@ export function AdSheetPanel({
   const fid = adFrame?.id ?? null;
   const tw = adFrame?.width;
   const th = adFrame?.height;
+  // The frame's ad content the previews are built from (read each render), so an edit draws them again (audit 2026-12-15).
+  // The layout is left out: each tile sets its own.
+  const onFrame = fid ? readAd(doc, fid) : null;
+  const content = onFrame ? JSON.stringify([onFrame.subline, onFrame.cta, onFrame.backgroundItemId, onFrame.componentItemIds]) : "";
 
   useEffect(() => {
     if (!props) return void setTiles(new Map());
@@ -123,7 +127,7 @@ export function AdSheetPanel({
     return () => {
       live = false;
     };
-  }, [doc, source, props, fid, tw, th]);
+  }, [doc, source, props, fid, tw, th, content]);
 
   const adLayout = (templateId: AdTemplateId) => {
     if (!props || !fid) return;

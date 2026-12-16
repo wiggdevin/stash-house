@@ -62,10 +62,11 @@ export function stitchPlan(ys: readonly number[], viewH: number, docH: number, s
 
 /** A dragged region (CSS px, viewport coordinates) as a device-pixel crop inside a `bw` × `bh` capture. */
 export function cropRect(r: { x: number; y: number; w: number; h: number }, scale: number, bw: number, bh: number): { x: number; y: number; w: number; h: number } | null {
+  // Both edges are clamped: a drag past the top or left edge selects only the part on screen.
   const x = Math.max(0, Math.round(r.x * scale));
   const y = Math.max(0, Math.round(r.y * scale));
-  const w = Math.min(bw - x, Math.round(r.w * scale));
-  const h = Math.min(bh - y, Math.round(r.h * scale));
+  const w = Math.min(bw, Math.round((r.x + r.w) * scale)) - x;
+  const h = Math.min(bh, Math.round((r.y + r.h) * scale)) - y;
   return w >= 2 && h >= 2 ? { x, y, w, h } : null;
 }
 

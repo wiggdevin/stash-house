@@ -18,7 +18,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { AgentHttpError, estimate as fetchEstimate, generate, keyStatus } from "./client";
 import { useAgentCapabilities } from "./capabilities";
 import { cachedGenOptions, choiceFields, choiceOf, refreshGenOptions, resolveChoice } from "./genOptions";
-import { claimKey, errorWords as words, followJob, keyState, keyTiming, learn, releaseKey, trackJob, unsure, useKeyState } from "./key-state";
+import { claimKey, errorWords as words, followJob, keyState, keyTiming, learn, releaseKey, trackJob, unsure, useKeyState, watchKey } from "./key-state";
 import { readSubmitted, submittedStorageKey, subscribeSubmitted, writeSubmitted } from "./submitted-generation";
 import { runBody } from "./run-body";
 
@@ -50,7 +50,14 @@ function unclear(err: unknown): boolean {
 
 const START_TIMEOUT_MS = 120_000;
 
-export function useGeneration(opts: { scope?: string; pollMs?: number; repriceMs?: number; startTimeoutMs?: number } = {}) {
+export function useGeneration(opts: {
+  scope?: string;
+  pollMs?: number;
+  repriceMs?: number;
+  startTimeoutMs?: number;
+  /** A submitted job this flow stopped showing (a new estimate or a reset dropped its record) reached its final state. */
+  onDroppedJob?: (job: GenJob) => void;
+} = {}) {
   const { authorityKey, openActorKey } = useAgentCapabilities();
   const storageKey = opts.scope ? submittedStorageKey(opts.scope, openActorKey ?? authorityKey) : undefined;
   const [local, setFlow] = useState<GenFlow>({ phase: "idle" });
@@ -87,8 +94,20 @@ export function useGeneration(opts: { scope?: string; pollMs?: number; repriceMs
   // before React re-renders, a reset or a close starts or drops nothing.
   const starting = useRef<symbol | null>(null);
   const held = useRef(false);
+  const dropped = useRef(opts.onDroppedJob);
+  dropped.current = opts.onDroppedJob;
   const forget = () => {
-    if (storageKey && readSubmitted(storageKey)) writeSubmitted(storageKey, null);
+    const saved = storageKey ? readSubmitted(storageKey) : null;
+    if (!storageKey || !saved) return;
+    // A job still running keeps being followed for the page, so its end is not lost with the record. Its key stays
+    // watched until then: an unwatched job stops being polled after a few failed reads.
+    const s = keyState(saved.key);
+    const job = s?.state === "job" || s?.state === "unconfirmed" ? s.job : undefined;
+    if (job && !isFinalGenStatus(job.status)) {
+      const off = watchKey(saved.key);
+      void trackJob(job, opts.pollMs, saved.key).then((j) => dropped.current?.(j), () => undefined).finally(off);
+    }
+    writeSubmitted(storageKey, null);
   };
   const locked = (allowUnused = false) => {
     if (starting.current !== null || held.current) return true;

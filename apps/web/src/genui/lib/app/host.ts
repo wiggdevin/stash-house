@@ -14,6 +14,8 @@ export interface AppFlowHost {
   targets?: ReadonlyMap<string, readonly string[]>;
   /** The screen ringed as current (the first named one). */
   current: string;
+  /** Said instead of "no longer on this canvas" when the named screen is there but has no flow (no make) yet. */
+  empty?: string;
   /** Selects and fits a screen on the canvas (CanvasHost focusNodes); absent only with no canvas to focus. */
   onFocus?: (frameId: string) => void;
 }

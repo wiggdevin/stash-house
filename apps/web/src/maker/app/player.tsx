@@ -41,6 +41,11 @@ export function fitScale(w: number, h: number, bezel: number, vp: { w: number; h
 
 type Step = { frameId: string; dir: 1 | -1 };
 
+/** The history the player shows: deleted screens left out, then a screen repeated back to back kept once. */
+function liveHistory(h: readonly string[], screens: readonly FrameNode[]): string[] {
+  return h.filter((id) => screens.some((f) => f.id === id)).filter((id, i, kept) => id !== kept[i - 1]);
+}
+
 export function FlowPlayer({ view, frames, childrenOf }: { view: PlayView; frames: readonly FrameNode[]; childrenOf: ReadonlyMap<string, readonly NativeNode[]> }) {
   const screens = useMemo(() => screensOf(frames, view.makeId), [frames, view.makeId]);
   const byId = useMemo(() => new Map(frames.map((f) => [f.id, f])), [frames]);
@@ -54,17 +59,27 @@ export function FlowPlayer({ view, frames, childrenOf }: { view: PlayView; frame
   useFocusTrap(ref);
 
   // A screen deleted while playing drops out of the history; with no screens left the player closes.
-  const live = history.filter((id) => screens.some((f) => f.id === id));
+  const live = liveHistory(history, screens);
   const currentId = live.at(-1) ?? start?.id;
   const current = currentId ? byId.get(currentId) : undefined;
   useEffect(() => {
     if (!start) appPlayer.close();
   }, [start]);
 
-  const go = useCallback((step: Step) => {
-    setDir(step.dir);
-    setHistory((h) => (step.dir === 1 ? [...h, step.frameId] : h.length > 1 ? h.slice(0, -1) : h));
-  }, []);
+  // Steps act on the history the player shows: deleted screens left out, the fallback start when none is left
+  // (audit 2026-12-15). Back pops one screen of that history.
+  const go = useCallback(
+    (step: Step) => {
+      setDir(step.dir);
+      setHistory((h) => {
+        const kept = liveHistory(h, screens);
+        const now = kept.length || !start ? kept : [start.id];
+        if (step.dir === 1) return [...now, step.frameId];
+        return now.length > 1 ? now.slice(0, -1) : now;
+      });
+    },
+    [screens, start],
+  );
   const back = useCallback(() => {
     if (live.length > 1) go({ frameId: live.at(-2)!, dir: -1 });
   }, [live, go]);

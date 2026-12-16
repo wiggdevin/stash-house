@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ClipTimelineSchema, clipLayout, type EditingTacticItem, type RecipeItem } from "@stash/schema";
 import { FIXTURES as fixtures } from "@stash/schema/fixtures";
-import { applyRecipeOps, planRecipe, RECIPE_MODULE_BUILT } from "../src/recipe";
+import { applyRecipeOps, planRecipe, RecipeError, RECIPE_MODULE_BUILT } from "../src/recipe";
 
 const timeline = () =>
   ClipTimelineSchema.parse({
@@ -106,5 +106,65 @@ describe("applyRecipeOps", () => {
     expect(t.segments.reduce((s, x) => s + x.durationS, 0)).toBeLessThanOrEqual(60);
     expect(t.overlays.map((o) => o.id)).toEqual(["o", "rc1", "rc2"]);
     expect(t.overlays[1]).toMatchObject({ startS: 0, color: "#fdfdfd", fontSize: 65 });
+  });
+});
+
+describe("audit 2026-12-15 wave 3 (maker-rest)", () => {
+  const seg = (id: string, durationS: number, transition: "cut" | "fade" = "cut") => ({ id, itemId: "it", part: null, inS: 0, durationS, fit: "cover" as const, transition });
+
+  it("fit_total reaches the target when segments crossfade (astra-pkg-maker-r1-0)", () => {
+    const o = { id: "o", text: "x", startS: 1.75, endS: 3.5, fontItemId: null, fontSize: 40, color: "#ffffff", position: "top" as const };
+    const faded = ClipTimelineSchema.parse({ ...timeline(), overlays: [o], segments: [seg("a", 2), seg("b", 2, "fade")] });
+    expect(clipLayout(faded).totalS).toBe(3.5);
+    const t = applyRecipeOps(faded, [{ op: "fit_total", seconds: 7 }]);
+    const total = clipLayout(t).totalS;
+    expect(total).toBeCloseTo(7, 1);
+    // The overlay that ran from the middle to the end still does.
+    expect(t.overlays[0]!.startS).toBeCloseTo(total / 2, 1);
+    expect(t.overlays[0]!.endS).toBeCloseTo(total, 2);
+  });
+
+  // Review round 1 (2026-12-15): 24 one-second segments, all crossfading, are 12.5 s long.
+  const faded24 = (overlays: unknown[] = []) =>
+    ClipTimelineSchema.parse({ ...timeline(), overlays, segments: Array.from({ length: 24 }, (_, i) => seg(`s${i}`, 1, i ? "fade" : "cut")) });
+
+  it("fit_total converges on a reachable target with many crossfades (review round 1)", () => {
+    expect(clipLayout(faded24()).totalS).toBe(12.5);
+    for (const target of [14, 7, 30, 41.37]) {
+      const t = applyRecipeOps(faded24(), [{ op: "fit_total", seconds: target }]);
+      expect(Math.abs(clipLayout(t).totalS - target), `target ${target}`).toBeLessThan(0.02);
+    }
+  });
+
+  it("fit_total past the 60 s segment limit keeps a late caption at the same share of the clip (review round 1)", () => {
+    const late = { id: "late", text: "x", startS: 11.25, endS: 12.5, fontItemId: null, fontSize: 40, color: "#ffffff", position: "top" as const };
+    const t = applyRecipeOps(faded24([late]), [{ op: "fit_total", seconds: 60 }]);
+    const total = clipLayout(t).totalS;
+    expect(t.segments.reduce((a, x) => a + x.durationS, 0)).toBeLessThanOrEqual(60);
+    expect(total).toBeCloseTo(48.5, 1);
+    expect(t.overlays).toHaveLength(1);
+    expect(t.overlays[0]!.startS / total).toBeCloseTo(0.9, 2);
+    expect(t.overlays[0]!.endS).toBeCloseTo(total, 2);
+  });
+
+  it("a caption that cannot fit refuses instead of counting as applied (astra-pkg-maker-r1-2)", () => {
+    const o = (i: number) => ({ id: `o${i}`, text: "x", startS: 0, endS: 1, fontItemId: null, fontSize: 40, color: "#ffffff", position: "top" as const });
+    const full = ClipTimelineSchema.parse({ ...timeline(), overlays: Array.from({ length: 24 }, (_, i) => o(i)) });
+    expect(() => applyRecipeOps(full, [{ op: "add_caption", text: "Your caption", position: "bottom" }])).toThrow(RecipeError);
+  });
+
+  it("an op that keeps the length leaves a valid 60 s timeline alone (astra-pkg-maker-r1-1)", () => {
+    const sixty = ClipTimelineSchema.parse({ ...timeline(), overlays: [], segments: Array.from({ length: 24 }, (_, i) => seg(`s${i}`, 2.5)) });
+    const t = applyRecipeOps(sixty, [{ op: "set_fps", fps: 24 }]);
+    expect(t.segments.map((s) => s.durationS)).toEqual(Array(24).fill(2.5));
+  });
+
+  it("a step tool named after an Object.prototype key is not a tool (neon-pkg-maker-r1-2)", () => {
+    const plan = planRecipe(recipe([step(1, "Constructor", {}), step(2, null, { constructor: 3 })]));
+    expect(plan.applied).toEqual([]);
+    expect(plan.skipped).toEqual([
+      { step: 1, reason: "no structured settings (its text is shown, never applied)" },
+      { step: 2, reason: "constructor: not a clip setting" },
+    ]);
   });
 });

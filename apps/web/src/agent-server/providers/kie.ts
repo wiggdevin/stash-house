@@ -95,7 +95,9 @@ async function api(url: string, init: RequestInit, signal: AbortSignal): Promise
     void res.body?.cancel().catch(() => undefined);
     throw bodyCode(res.status);
   }
-  const raw = await readBodyCapped(res, MAX_JSON).catch(() => {
+  const raw = await readBodyCapped(res, MAX_JSON).catch((e: unknown) => {
+    // A cut read (Kie's timeout or a stop) is a timeout or a cancel for the caller to map, not an oversized body.
+    if (signal.aborted) throw e;
     throw new ProviderError("provider_error", "Kie response too large");
   });
   let body: any = null;
@@ -151,7 +153,8 @@ export const kieProvider = {
       if (typeof taskId !== "string" || !/^[\w-]{1,128}$/.test(taskId)) throw new ProviderError("provider_error", "Kie gave no task id");
       return taskId;
     } catch (e) {
-      if (!(e instanceof ProviderError) && signal.aborted && !input.signal.aborted) throw new ProviderError("provider_timeout", "Kie took too long");
+      // Before createTask went out (an upload timed out) the job's credits may go back.
+      if (!(e instanceof ProviderError) && signal.aborted && !input.signal.aborted) throw new ProviderError("provider_timeout", "Kie took too long", !submitted);
       const err = asProviderError(e, input.signal);
       throw !submitted && !err.beforeSubmit ? new ProviderError(err.code, err.message, true) : err;
     }

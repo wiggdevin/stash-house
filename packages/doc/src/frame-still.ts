@@ -9,10 +9,10 @@
  * the state it was approved on, in the same synchronous call as the write, and lands nothing when they differ. Both are
  * pure functions over one Y.Doc.
  */
-import type { FrameNode } from "@stash/schema";
+import { FRAME_CHILDREN_MAX, type FrameNode } from "@stash/schema";
 import type * as Y from "yjs";
 import { addLayer, frameChildren, getFrame, layerBindingProblem, layerSourceFor, makeFrames, reorderInFrame, type LayerSourceItem } from "./maker-ops.ts";
-import { isSitePageView, LOCAL, remove, type OpOrigin } from "./ops.ts";
+import { frameChildIds, isSitePageView, LOCAL, remove, type OpOrigin } from "./ops.ts";
 import { slotNodes, slotPlanIds } from "./slot-plan.ts";
 
 /** The still layer's slot name: make_storyboard's cover layer, the ShotStillPicker's layer and a generated still share it. */
@@ -39,6 +39,8 @@ export function setShotStill(doc: Y.Doc, makeId: string, frameId: string, item: 
   const bound = layerBindingProblem({ itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind }, item);
   if (bound) return no(`That item cannot be a still: ${bound}.`);
   const stale = own.map((x) => x.id);
+  // addLayer throws on a full frame; a still that replaces another keeps the count.
+  if (!stale.length && frameChildIds(doc, frameId).length >= FRAME_CHILDREN_MAX) return no(`This shot is full (${FRAME_CHILDREN_MAX} layers).`);
   const [id] = slotPlanIds(doc, frameId, [{ slot: STILL_SLOT }] as never, new Set(stale));
   doc.transact(() => {
     if (stale.length) remove(doc, stale, origin);
@@ -121,6 +123,8 @@ export function landGeneration(doc: Y.Doc, input: { frameId: string; state: stri
   if (typeof src === "string") return no(`the result cannot be a layer: ${src}`);
   // Bound ad and motion frames keep every layer. A static, frame-sized contain box centres the whole image for the full timeline.
   const onTop = t.fit === "contain";
+  // addLayer throws on a full frame; the job would report that as an unreachable sync server.
+  if (frameChildIds(doc, t.frame.id).length >= FRAME_CHILDREN_MAX) return no(`frame ${t.frame.id} is full (${FRAME_CHILDREN_MAX} nodes)`);
   let id = "";
   doc.transact(() => {
     id = addLayer(

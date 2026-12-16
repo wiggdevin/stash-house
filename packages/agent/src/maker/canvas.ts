@@ -260,12 +260,14 @@ export const handlers: Pick<ToolHandlers, Names> = {
 
   async add_text(ctx, input) {
     const doc = needCanvas(ctx);
-    const frame = editableFrame(ctx, doc, input.frameId);
+    editableFrame(ctx, doc, input.frameId);
     const refund = takeNodes(ctx, 1);
     let style: StylePatch = { ...input.style, ...textStrokeAdjustment({}, input.style ?? {}) };
     try {
       const family = await fontFamilyOf(ctx, style.fontItemId);
       if (family && !style.fontFamily) style = { ...style, fontFamily: family };
+      // Again after the await: the frame can move or resize while the font loads; no await from here to the write.
+      const frame = editableFrame(ctx, doc, input.frameId);
       const pad = padOf(frame);
       const fontSize = style.fontSize ?? 48;
       const lineHeight = style.lineHeight ?? 1.2;
@@ -274,11 +276,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const height = textHeight(input.text, width, fontSize, lineHeight);
       const bottom = contentBottom(doc, frame);
       const y = r(input.y ?? (bottom === null ? pad : Math.min(bottom + r(pad / 2), Math.max(pad, frame.height - pad - height))));
-      const fresh = editableFrame(ctx, doc, input.frameId);
       const id = op(() =>
-        runWithCanvasCap(ctx, doc, (target) => addText(target, { frameId: fresh.id, text: input.text, x, y, width, height, style }, me(ctx))),
+        runWithCanvasCap(ctx, doc, (target) => addText(target, { frameId: frame.id, text: input.text, x, y, width, height, style }, me(ctx))),
       );
-      return flushed(ctx, { nodeId: id, frameId: fresh.id, x, y, width, height });
+      return flushed(ctx, { nodeId: id, frameId: frame.id, x, y, width, height });
     } catch (e) {
       refund(1);
       throw e;

@@ -171,6 +171,8 @@ export function scrubCss(css: string): string {
  * the element is opt-in chrome, and everything else (`value`, `name`, `data-*`, `srcset`, unknown names) is masked. */
 export function maskAttribute(name: string, value: string, element?: Element | null, pageOrigin = location.origin): string {
   const key = name.toLowerCase();
+  // react-markdown names a fenced code block's class after its info string (```acme-launch → language-acme-launch).
+  if (key === "class") return value.replace(/(^|\s)language-\S+/g, "$1language-*");
   if (KEPT_ATTRIBUTES.has(key) || RRWEB_STATE.test(name)) return value;
   if (REFERENCE_ATTRIBUTES.has(key)) return value.replace(/\S+/g, (id) => opaque(id, "r"));
   if (URL_ATTRIBUTES.has(key)) return templateUrl(value, pageOrigin);
@@ -211,9 +213,10 @@ export function placeOf(origin: string): Place | null {
   }
 }
 
-/** Replaces each place's origin, host and hostname, and redacts a search query (`redactSearchQuery`), in every
- * string at any depth. A second line of defence for replay data (inlined CSS URLs, the meta event); the places are
- * the page's own and the configured remote origins, since a loopback page still renders the remote origin. */
+/** Replaces each place's origin, host and hostname, redacts a search query (`redactSearchQuery`) and a concrete
+ * workspace id (`redactWorkspace`), in every string at any depth. A second line of defence for replay data (inlined
+ * CSS URLs, the meta event); the places are the page's own and the configured remote origins, since a loopback page
+ * still renders the remote origin. */
 export function hostScrubber(places: readonly Place[]): (value: unknown) => unknown {
   // Longest first, so an origin is replaced whole before its host or hostname could split it.
   const pairs: [string, string][] = places
@@ -223,7 +226,7 @@ export function hostScrubber(places: readonly Place[]): (value: unknown) => unkn
   const replace = (s: string) => {
     let out = s;
     for (const [from, to] of pairs) if (out.includes(from)) out = out.split(from).join(to);
-    return redactSearchQuery(out);
+    return redactWorkspace(redactSearchQuery(out));
   };
   const walk = (value: unknown): unknown => {
     if (typeof value === "string") return replace(value);
@@ -236,6 +239,12 @@ export function hostScrubber(places: readonly Place[]): (value: unknown) => unkn
     return value;
   };
   return walk;
+}
+
+/** A path that starts with `/w/<id>` (google mode's ingest api_host `/w/<id>/ingest`, which posthog-js copies into
+ * `$lib_custom_api_host` and the replay config event) names the workspace: it becomes `/w/[workspace]`. */
+export function redactWorkspace(s: string): string {
+  return s.includes("/w/") ? s.replace(/(^|[\s"'(=,]|\.invalid)\/w\/[A-Za-z0-9_-]+(?=[/?#"'\s)]|$)/g, "$1" + WORKSPACE_TEMPLATE) : s;
 }
 
 /** The library search puts typed text in the URL (`/search?q=<text>`): the value goes, plain or percent-encoded. */

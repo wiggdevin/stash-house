@@ -27,6 +27,7 @@ const LINKS_NOTE = {
   no_key: "21st.dev search is off on this server. Look it up there:",
   refused: "21st.dev refused the search. Look it up there:",
   unavailable: "21st.dev did not answer. Look it up there:",
+  local_only: "Component search is only available on the Mac running Stash House. Look it up there:",
 } as const;
 
 const pill = "inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 text-xs transition-colors duration-over disabled:opacity-60 max-sm:h-11 max-sm:min-w-11";

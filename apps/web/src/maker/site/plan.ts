@@ -103,6 +103,8 @@ export function specDescribesPages(state: SiteState): boolean {
     const v = state.versions.find((x) => x.rev === rev);
     if (!v) return false;
     if (v.kind === "build") return true;
+    // A copy's first rev has no rev before it: its spec is the source's, verified only when the copy carries specSync.
+    if (v.copiedFrom) return v.specSync === true;
     if (v.kind === "restore") {
       if (v.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w))) return false;
       rev = v.fromRev;

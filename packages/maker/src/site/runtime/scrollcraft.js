@@ -380,6 +380,7 @@
       // horizontal rail
       act.rail = el.querySelector('[data-sc-pan]');
       if (act.rail) act.railExtra = parseFloat(act.rail.getAttribute('data-sc-pan')) || 0;
+      if (act.rail) act.railTransform = act.rail.style.transform; // Stash patch 5
 
       // cues
       Array.prototype.forEach.call(el.querySelectorAll('[data-sc-cue]'), function (c) {
@@ -914,6 +915,12 @@
           if (over > 0) {
             var extra = over * (a.railExtra || 0);
             a.rail.style.transform = 'translate3d(' + (-(over + extra) * a.p).toFixed(2) + 'px,0,0)';
+            a.railMoved = true;
+          } else if (a.railMoved) {
+            // Stash patch 5: a resize that removes the overflow drops the travel this runtime wrote, back to the
+            // rail's own inline transform (none: its classes apply again). A rail that never moved is left alone.
+            a.rail.style.transform = a.railTransform;
+            a.railMoved = false;
           }
         }
 
@@ -982,8 +989,10 @@
             q.el.style.transform = reduce ? 'none'
               : 'translate3d(0,' + ((1 - vis) * 2.4 * q.rise).toFixed(2) + 'vh,0)';
           }
-          var on = vis > 0.5;
-          if (on !== (q.state === 1)) { q.state = on ? 1 : 0; q.el.style.pointerEvents = on ? 'auto' : 'none'; }
+          // Stash patch 5: the first pass (state -1) writes too, so a cue hidden at load takes no clicks. Under reduced
+          // motion the page stylesheet shows every cue, so every cue keeps its clicks.
+          var on = reduce || vis > 0.5;
+          if (on !== (q.state === 1) || q.state === -1) { q.state = on ? 1 : 0; q.el.style.pointerEvents = on ? 'auto' : 'none'; }
         }
 
         // parallax

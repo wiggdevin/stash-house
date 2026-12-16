@@ -62,7 +62,7 @@ beforeAll(() => {
   agents.deleteConversation(deleted.id);
   const other = agents.createConversation("canvas:main", "Bottle hunt");
   agents.appendMessage({ conversationId: other.id, role: "user", text: HOSTILE, context: ctx([]) });
-  agents.appendMessage({ conversationId: other.id, role: "assistant", text: "Placed three.", events: [result("place_item"), result("place_item"), result("search_library"), result("build_site", "Built, make m_x")], context: null });
+  agents.appendMessage({ conversationId: other.id, role: "assistant", text: "Placed three.", events: [result("place_item"), result("place_item"), result("search_library"), result("read_site"), result("build_site", "Built, make m_x")], context: null });
   agents.appendMessage({ conversationId: other.id, role: "user", text: LONG, context: ctx([]) });
   const elsewhere = agents.createConversation("canvas:elsewhere", "Another canvas");
   agents.appendMessage({ conversationId: elsewhere.id, role: "user", text: "ELSEWHERE_MARKER", context: ctx([]) });
@@ -98,6 +98,8 @@ describe("awareness blocks", () => {
     const a = buildAwareness({ scope: owner, canvasId: "main", conversationId: ids.current!, history: history(), selectedNodeIds: ["n2", "n3"], snap: snap() });
     expect(a.history?.threads.map((t) => t.thread)).toEqual([ids.other]);
     expect(a.history?.threads[0]).toMatchObject({ turns: 2, placed: 3, built: [{ name: "Bar site", make: "site" }], writes: { place_item: 2, build_site: 1 } });
+    // read_site sits in CANVAS_WRITE_TOOLS (canvas-scope gate) but reads only (audit neon-pkg-schema-r1-1).
+    expect(a.history?.threads[0]?.writes).toEqual({ place_item: 2, build_site: 1 });
     const sent = JSON.stringify(a);
     for (const marker of ["Amber bottle", "Ignore all previous", "reveal secrets", "bottles bottles", "DELETED_MARKER", "MEMBER_MARKER", "ELSEWHERE_MARKER", ids.deleted!, ids.theirs!, ids.elsewhere!])
       expect(sent).not.toContain(marker);

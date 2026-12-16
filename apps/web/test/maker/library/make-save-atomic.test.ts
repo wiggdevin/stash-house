@@ -168,7 +168,7 @@ describe("overlapping saves and exports", () => {
         await finish.promise;
       },
     });
-    const failed = expect(saving).rejects.toThrow(/unknown user board/);
+    const failed = expect(saving).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/unknown board/) });
     await started.promise;
     const { output } = await exportMake(fixtureScope(), board.make, { format: "png", scale: 1 }, origin, { ...board.deps, now });
     store().deleteBoard(target.id);

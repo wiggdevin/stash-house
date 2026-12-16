@@ -277,3 +277,28 @@ it("completed re-apply checks authority shape, not business-data hashes",()=>{
   expect(result.status).not.toBe(0);
   expect(result.stderr.includes("rebuild from frozen input")).toBe(true);
 });
+
+// Audit 2026-12-15 wave 3 (tools/workspaces/migrate.mjs).
+it("a --dry-run after a publish interrupted at after-publish changes nothing and does not report applied",()=>{
+  const f=fixture("dry-after-publish");
+  expect(f.run("--apply","interrupted",["--interrupt-at","after-publish"]).status).toBe(75);
+  const files=()=>readdirSync(f.data).sort();
+  const before=files(),hashes=f.hashes();
+  const dry=f.run("--dry-run","dry");
+  expect(dry.status,dry.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(join(f.root,"dry.json"),"utf8")).status).toBe("dry-run");
+  expect(files()).toEqual(before); // the staging directory and the open record are still there
+  expect(f.hashes()).toEqual(hashes);
+  const applied=f.run("--apply","recovered");
+  expect(applied.status,applied.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(join(f.root,"recovered.json"),"utf8")).status).toBe("applied");
+});
+it("--verify refuses a receipt inside the --before snapshot and leaves the snapshot intact",()=>{
+  const f=fixture("receipt-in-before");
+  expect(f.run("--apply","apply").status).toBe(0);
+  const target=join(f.before,"stash.db"),original=sha(target);
+  const result=spawnSync(process.execPath,[resolve("../../tools/workspaces/migrate.mjs"),"--phase","canvas","--data",f.data,"--verify","--before",f.before,"--receipt",target],{encoding:"utf8",env:{...process.env,TMPDIR:join(f.root,"tmp")}});
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/receipt must be outside/);
+  expect(sha(target)).toBe(original);
+});

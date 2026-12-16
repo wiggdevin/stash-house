@@ -79,6 +79,7 @@ export function NumberField({
   onCommit: (v: number) => void;
   testId: string;
 }) {
+  const shown = Math.round(value * 100) / 100;
   return (
     <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-gray-400">
       <span>{label}</span>
@@ -87,7 +88,7 @@ export function NumberField({
           key={value}
           type="number"
           inputMode="decimal"
-          defaultValue={Math.round(value * 100) / 100}
+          defaultValue={shown}
           step={step}
           min={min}
           max={max}
@@ -95,8 +96,12 @@ export function NumberField({
           data-testid={testId}
           className="h-full w-full min-w-0 bg-transparent text-sm text-white tabular-nums outline-none"
           onBlur={(e) => {
-            const v = Number(e.currentTarget.value);
-            if (Number.isFinite(v) && v !== value) onCommit(v);
+            // An empty or half-typed field reads as "" (Number("") is 0): put the value back instead of committing 0.
+            // Only a change from the shown, rounded value is an edit; leaving the field untouched commits nothing.
+            const text = e.currentTarget.value.trim();
+            const v = Number(text);
+            if (text === "" || e.currentTarget.validity.badInput || !Number.isFinite(v)) e.currentTarget.value = String(shown);
+            else if (v !== shown) onCommit(v);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();

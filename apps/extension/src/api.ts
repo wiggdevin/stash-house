@@ -185,8 +185,18 @@ export interface SaveMeta {
   extVersion: string;
 }
 
-/** Fit page data to the server's limits (it refuses anything longer). Page text is data and is only cut, never read. */
+/** Shown when a link save's own address does not fit the server: it is refused rather than saved as another address. */
+export const LINK_TOO_LONG = "This address is longer than 2,048 characters, so Stash House cannot keep it as a link";
+
+/**
+ * Fit page data to the server's limits (it refuses anything longer). Page text is data and is only cut, never read.
+ * The page address is provenance and is trimmed, except on a link save, where the address is what gets saved (the
+ * right-clicked link, else the page): one that does not fit throws LINK_TOO_LONG instead of saving another address.
+ */
 export function fitMeta(m: SaveMeta): SaveMeta {
+  // The server saves assetUrl ?? pageUrl; a non-web link (mailto: and the like) is dropped below, leaving the page.
+  const target = m.assetUrl !== undefined && /^https?:/.test(m.assetUrl) ? m.assetUrl : m.pageUrl;
+  if (m.kind === "link" && target.length > 2048) throw new Error(LINK_TOO_LONG);
   const out: SaveMeta = { ...m, pageTitle: m.pageTitle.slice(0, 200) };
   if (m.alt !== undefined) out.alt = m.alt.slice(0, 500);
   for (const k of ["width", "height"] as const) {
@@ -194,7 +204,21 @@ export function fitMeta(m: SaveMeta): SaveMeta {
     if (n === undefined || !Number.isInteger(n) || n <= 0 || n > 100_000) delete out[k];
   }
   if (m.assetUrl !== undefined && (m.assetUrl.length > 2048 || !/^https?:/.test(m.assetUrl))) delete out.assetUrl;
+  if (m.pageUrl.length > 2048) out.pageUrl = fitUrl(m.pageUrl);
   return out;
+}
+/** An address cut to the server's 2,048 characters: without its fragment, then without its query, else its origin. */
+function fitUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    if (u.href.length <= 2048) return u.href;
+    u.search = "";
+    if (u.href.length <= 2048) return u.href;
+    return `${u.origin}/`;
+  } catch {
+    return url;
+  }
 }
 
 export class Client {

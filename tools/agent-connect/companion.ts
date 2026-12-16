@@ -112,13 +112,17 @@ async function main(){
         try{
           const model=choice==="claude"?"claude-sonnet-5-5":choice==="codex"?"gpt-6.3-astra":choice==="agy"?"gemini-4-neon-high":"grok-4.7";
           const {token:runToken}=await call({action:"approve",driver:choice,model,jobId:job.id}) as {token:string};
-          let checking=false, monitorActive=true;
-          const monitor=setInterval(async()=>{
-            if(checking)return;checking=true;
-            try{const s=await call({action:"status",jobId:job.id});if(monitorActive&&!s.active)activeStop?.();}catch{if(monitorActive)activeStop?.();}finally{checking=false;}
-          },2000);
-          try{result=await runJob(choice==="claude"?claudeDriver:choice==="codex"?codexDriver:choice==="agy"?agyDriver:grokDriver,model,origin,{...job,token:runToken});}
-          finally{monitorActive=false;clearInterval(monitor);}
+          // Ctrl-C while approve was in flight: activeStop was not set yet, so never start the agent now.
+          if(stopping)result={ok:false,text:"Companion disconnected before the agent started."};
+          else{
+            let checking=false, monitorActive=true;
+            const monitor=setInterval(async()=>{
+              if(checking)return;checking=true;
+              try{const s=await call({action:"status",jobId:job.id});if(monitorActive&&!s.active)activeStop?.();}catch{if(monitorActive)activeStop?.();}finally{checking=false;}
+            },2000);
+            try{result=await runJob(choice==="claude"?claudeDriver:choice==="codex"?codexDriver:choice==="agy"?agyDriver:grokDriver,model,origin,{...job,token:runToken});}
+            finally{monitorActive=false;clearInterval(monitor);}
+          }
         }catch{console.log("Request expired or was cancelled; no agent was started.");continue;}
       }
       try{await call({action:"finish",jobId:job.id,...result});}catch{console.log("Request expired or was cancelled; reconnect if needed.");}

@@ -52,6 +52,7 @@ import {
 import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { appGuide } from "./app-guide";
 import { frictionInstructions, AGENT_TOOL_NAMES, MAKER_RUN_CAPS, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, mediaUrl, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob, type MediaRef } from "@stash/schema";
+import * as Y from "yjs";
 import type { Doc } from "yjs";
 import type { AgentMcpConfig } from "./config";
 import { isOutsideAgent, runWithCanvasCap } from "./room";
@@ -169,9 +170,16 @@ async function call<T>(ctx: ToolContext, path: string, init?: RequestInit): Prom
   if (!res.ok) {
     const msg = typeof body?.error === "string" ? body.error.slice(0, 300) : `HTTP ${res.status}`;
     const code = typeof body?.code === "string" ? ` (${body.code})` : "";
-    throw new ToolError(`${msg}${code}`);
+    throw new HttpToolError(`${msg}${code}`, res.status);
   }
   return body as T;
+}
+
+/** A refusal the web API answered: the status tells a caller whether the server counted the call. */
+class HttpToolError extends ToolError {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
 }
 
 const post = (body: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -620,7 +628,12 @@ function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json |
   if (!ctx.canvas) return { canvasId };
   const doc = ctx.canvas;
   const nodes = root(doc, "artboards");
-  const ids = new Set(ctx.config.context.selectedNodeIds.map((id) => (nodes.get(id) as Json | undefined)?.parentId ?? id));
+  // A selected frame layer stands for its frame (a section member stays itself). Nodes are Y.Maps: read with get().
+  const frameOf = (id: string) => {
+    const parent = (nodes.get(id) as { get(k: string): unknown } | undefined)?.get("parentId");
+    return typeof parent === "string" && getFrame(doc, parent) ? parent : id;
+  };
+  const ids = new Set(ctx.config.context.selectedNodeIds.map(frameOf));
   const boxes = obstacles(doc).filter((b) => ids.has(b.id));
   if (boxes.length) {
     const top = Math.min(...boxes.map((b) => b.top));
@@ -1125,6 +1138,18 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const doc = needCanvas(ctx);
     const left = ctx.config.maxRemovals - ctx.budget.removals;
     if (input.nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)`);
+    // A frame's layers and an item's parts go with it and count too: measure the whole removal on a copy first, so a
+    // call past the cap removes nothing (audit 2026-12-15).
+    const probe = new Y.Doc();
+    try {
+      Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
+      const dry = removeOwnNodes(probe, input.nodeIds, origin(ctx));
+      const n = dry.removed.length + dry.cascaded.length;
+      if (n > left)
+        throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
+    } finally {
+      probe.destroy();
+    }
     const out = removeOwnNodes(doc, input.nodeIds, origin(ctx));
     // Attached parts go with their node and count against the cap too.
     ctx.budget.removals += out.removed.length + out.cascaded.length;
@@ -1339,7 +1364,18 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
         throw new ToolError(`this run may view images at most ${MAX_VIEW_CALLS} times; only a single site frame written this run can use remaining site views`);
       ctx.budget.siteViews = (ctx.budget.siteViews ?? 0) + 1;
     } else ctx.budget.views = used + 1;
-    const out = await call<{ images: Json[]; skipped: Json[] }>(ctx, "/agent/view", post({ frames: frameIds, timesMs: input.timesMs, site: input.site }));
+    const site = used >= MAX_VIEW_CALLS;
+    let out: { images: Json[]; skipped: Json[] };
+    try {
+      out = await call<{ images: Json[]; skipped: Json[] }>(ctx, "/agent/view", post({ frames: frameIds, timesMs: input.timesMs, site: input.site }));
+    } catch (e) {
+      // The server refuses these before it counts a view (400 bad request, 403 no tool or scope): give it back.
+      if (e instanceof HttpToolError && (e.status === 400 || e.status === 403)) {
+        if (site) ctx.budget.siteViews = Math.max(0, (ctx.budget.siteViews ?? 1) - 1);
+        else ctx.budget.views = Math.max(0, (ctx.budget.views ?? 1) - 1);
+      }
+      throw e;
+    }
     const images = (Array.isArray(out.images) ? out.images : []).filter((i) => typeof i.data === "string" && i.mimeType === "image/jpeg");
     const skipped = (Array.isArray(out.skipped) ? out.skipped : []).slice(0, 3).map((k) => ({ frameId: k.frameId, reason: clip(k.reason, SKIP_REASON_MAX) }));
     if (input.site && images.some(i => !i.site)) {

@@ -23,3 +23,27 @@ describe("recent searches", () => {
     store.close();
   });
 });
+
+describe("recent searches: audit wave 3", () => {
+  it("dedupes non-ASCII letter-case variants (opus-pkg-data-r3-0)", () => {
+    const store = fixtureStore(":memory:");
+    const t0 = Date.UTC(2026, 11, 1);
+    addRecentSearch(store, "Café", new Date(t0));
+    addRecentSearch(store, "CAFÉ", new Date(t0 + 1000));
+    addRecentSearch(store, "Ölfarbe", new Date(t0 + 2000));
+    addRecentSearch(store, "ölfarbe", new Date(t0 + 3000));
+    expect(listRecentSearches(store).map((s) => s.q)).toEqual(["ölfarbe", "CAFÉ"]);
+    clearRecentSearches(store, "café");
+    expect(listRecentSearches(store).map((s) => s.q)).toEqual(["ölfarbe"]);
+    store.close();
+  });
+
+  it("deletes a search sent with its original internal whitespace (astra-pkg-data-r1-3)", () => {
+    const store = fixtureStore(":memory:");
+    addRecentSearch(store, "brand  identity");
+    expect(listRecentSearches(store).map((s) => s.q)).toEqual(["brand identity"]);
+    clearRecentSearches(store, "brand  identity");
+    expect(listRecentSearches(store)).toEqual([]);
+    store.close();
+  });
+});

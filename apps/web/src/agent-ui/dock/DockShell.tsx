@@ -466,6 +466,8 @@ export function DockShell(props: DockShellProps) {
   // person already typed or moved on.
   /** The answer that streamed in this page (the only one the live region reads out). */
   const liveTurn = useRef<string | null>(null);
+  /** The controller of the frame run the dock last showed as running. */
+  const lastFrameRun = useRef<AbortController | null>(null);
   const lastThread = useRef(session.thread);
   useEffect(() => {
     const was = lastThread.current;
@@ -706,7 +708,14 @@ export function DockShell(props: DockShellProps) {
   // W1-C: the folded dock names its thread: title, last line, Show thread.
   const lastTurn = session.turns.at(-1);
   const pendingTurn = choice.stop?.turns.at(-1) ?? lastTurn;
-  const outcome = loop.open ? loop.outcome : lastTurn?.role === "assistant" && lastTurn.status === "done" ? "done" : lastTurn?.role === "assistant" && lastTurn.status === "stopped" ? "stopped" : "error";
+  // The done capsule reports the run that ended. A frame run in a thread that is not open keeps its finished row (and
+  // its own turns) in the session; a plain run, or a frame run in the open thread, ends in the open thread's turns.
+  if (choice.stop) lastFrameRun.current = choice.stop.controller;
+  else if (session.busy) lastFrameRun.current = null;
+  const endedRow = !session.busy && lastFrameRun.current ? session.frames.find((r) => !r.live && r.controller === lastFrameRun.current) : undefined;
+  const endedTurn = endedRow ? endedRow.turns.at(-1) : lastTurn;
+  const ended = endedRow ? activityOf(endedRow.turns) : activity;
+  const outcome = loop.open ? loop.outcome : endedTurn?.role === "assistant" && endedTurn.status === "done" ? "done" : endedTurn?.role === "assistant" && endedTurn.status === "stopped" ? "stopped" : "error";
   if (session.busy) liveTurn.current = lastTurn?.id ?? null;
   const threadLine =
     view === "focus" && !panelTall && lastTurn
@@ -830,12 +839,13 @@ export function DockShell(props: DockShellProps) {
       )}
       <FrameRequests session={session} choice={choice} open={row => {
         loop.setOpen(false);
-        if (row.conversationId !== session.conversationId) {
+        // The draft, the mark and the Parallel choice change only when the row opened (a pending thread operation or
+        // a running chat refuses it).
+        if (row.conversationId !== session.conversationId && openFrameRun(scope, row)) {
           point?.clear();
           choice.clear();
           setNotice(null);
           if (row.conversationId) switchDraft(session.conversationId, row.conversationId);
-          openFrameRun(scope, row);
         }
         ctl.setView("thread");
         apply(dispatch({ type: "openThread" }));
@@ -1045,14 +1055,14 @@ export function DockShell(props: DockShellProps) {
                     <DonePill
                       caption={loop.open ? loop.label : undefined}
                       outcome={outcome}
-                      placed={activity.placed}
+                      placed={ended.placed}
                       narrow={narrow}
-                      showsPlaced={outcome === "done" && !!onViewPlaced && activity.placedIds.length > 0}
+                      showsPlaced={outcome === "done" && !!onViewPlaced && ended.placedIds.length > 0}
                       onView={() => {
                         // With placements on the canvas, View shows them there (focus + highlight) and the dock rests;
                         // otherwise it reopens the thread.
-                        if (outcome === "done" && onViewPlaced && activity.placedIds.length) {
-                          onViewPlaced(activity.placedIds);
+                        if (outcome === "done" && onViewPlaced && ended.placedIds.length) {
+                          onViewPlaced(ended.placedIds);
                           dispatch({ type: "doneTimeout" });
                           apply("capsule");
                         } else apply(dispatch({ type: "openThread" }));

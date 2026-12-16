@@ -27,6 +27,16 @@ describe("parseListing (recorded listing page)", () => {
     expect(parseListing("<html>nothing here</html>")).toEqual([]);
   });
 
+  it("reads an unknown badge class as clamped text, never an inherited property (audit 3, opus-critic-gap-web-refs-zero-findings-r1-2)", () => {
+    const long = "x".repeat(70);
+    const odd = LISTING().replace("budget-tag--dev", "budget-tag--constructor").replace("budget-tag--dev", `budget-tag--${long}`);
+    const cards = parseListing(odd);
+    expect(cards).toHaveLength(3);
+    for (const c of cards) for (const a of c.awards) expect(typeof a === "string" && a.length <= 60).toBe(true);
+    expect(cards[0]!.awards).toContain("constructor");
+    expect(cards[1]!.awards).toContain("x".repeat(60));
+  });
+
   it("builds image URLs only on the asset host", () => {
     expect(thumbnailUrl("submissions/2026/08/a.jpg", 440)).toBe("https://assets.awwwards.com/awards/media/cache/thumb_440_330/submissions/2026/08/a.jpg");
   });

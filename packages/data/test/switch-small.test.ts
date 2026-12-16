@@ -323,3 +323,156 @@ describe("Astra fix batch: file checks before a healthy status, no job left up a
     expect(lines.at(-1)).toMatchObject({ outcome: "STOPPED", nothingRunning: true, error: expect.stringMatching(/nothing running/) });
   });
 });
+
+describe("audit 2026-12-15 wave 3", { timeout: 60000 }, () => {
+  it("switch: a new start that fails with a file check failing holds (30) and never boots the old release", async () => {
+    const cfg = fakeCase("new-fails-files");
+    copyFileSync(seed, cfg.db);
+    mkdirSync(cfg.backupRoot, { recursive: true });
+    const loaded = new Set<string>([cfg.webLabel, cfg.syncLabel]);
+    const boots: string[] = [];
+    let webBoots = 0;
+    const real = core.defaultDeps().run;
+    const run = (cmd: string, args: string[], opts: unknown) => {
+      if (cmd === "launchctl") {
+        if (args[0] === "bootstrap") {
+          const wd = real("plutil", ["-extract", "WorkingDirectory", "raw", args[2]!], opts).stdout.trim();
+          boots.push(wd);
+          if (args[2] === cfg.webPlist && ++webBoots === 1) {
+            writeFileSync(cfg.db + "-journal", ""); // what a crashed writer leaves: the file check after the bootout fails
+            return { ...ok(), status: 5, stderr: "Bootstrap failed: 5" };
+          }
+          loaded.add(args[2] === cfg.webPlist ? cfg.webLabel : cfg.syncLabel);
+          return ok();
+        }
+        if (args[0] === "bootout") { loaded.delete(String(args[1]).split("/").pop()!); return ok(); }
+        if (args[0] === "list") return loaded.has(String(args[1])) ? ok() : { ...ok(), status: 113, stderr: "Could not find service" };
+      }
+      if (cmd === "lsof") return { ...ok(), status: 1 };
+      return real(cmd, args, opts);
+    };
+    const web = (await import("node:http")).createServer((_q, s) => { s.writeHead(200); s.end("ok"); }).listen(cfg.webPort, "127.0.0.1");
+    const sync = createServer().listen(cfg.syncPort, "127.0.0.1");
+    await Promise.all([new Promise(d => web.once("listening", d)), new Promise(d => sync.once("listening", d))]);
+    const lines: any[] = [];
+    try {
+      const exit = await core.main(cfg, ["switch"], { ...deps, run, log: (l: unknown) => lines.push(l), bootstrapTries: 1, probeTries: 2, baselineTries: 2, sleep: async () => {} });
+      expect(exit).toBe(30);
+      expect(lines.at(-1)).toMatchObject({ hold: true, error: expect.stringMatching(/journal/) });
+      expect(boots.every(wd => wd === cfg.newRelease)).toBe(true); // the old release was never bootstrapped
+      expect(loaded.size).toBe(0);
+    } finally {
+      web.closeAllConnections(); await Promise.all([new Promise(d => web.close(d)), new Promise(d => sync.close(d))]);
+    }
+  });
+
+  // The new release bootstraps but fails its probes (its web answers 500). `journal` names when a -journal appears.
+  async function probeFails(name: string, journal: "none" | "on-new-start" | "on-new-bootout") {
+    const cfg = fakeCase(name);
+    copyFileSync(seed, cfg.db);
+    mkdirSync(cfg.backupRoot, { recursive: true });
+    const loaded = new Set<string>([cfg.webLabel, cfg.syncLabel]);
+    const boots: string[] = [];
+    let serving: "old" | "new" = "old";
+    const real = core.defaultDeps().run;
+    const run = (cmd: string, args: string[], opts: unknown) => {
+      if (cmd === "launchctl") {
+        if (args[0] === "bootstrap") {
+          const wd = real("plutil", ["-extract", "WorkingDirectory", "raw", args[2]!], opts).stdout.trim();
+          boots.push(wd);
+          if (args[2] === cfg.webPlist) serving = wd === cfg.newRelease ? "new" : "old";
+          if (journal === "on-new-start" && serving === "new") writeFileSync(cfg.db + "-journal", "");
+          loaded.add(args[2] === cfg.webPlist ? cfg.webLabel : cfg.syncLabel);
+          return ok();
+        }
+        if (args[0] === "bootout") {
+          const label = String(args[1]).split("/").pop()!;
+          // A writer of the new release dies during the shutdown and leaves a -journal behind.
+          if (journal === "on-new-bootout" && serving === "new" && label === cfg.webLabel && loaded.has(label)) writeFileSync(cfg.db + "-journal", "");
+          loaded.delete(label);
+          return ok();
+        }
+        if (args[0] === "list") return loaded.has(String(args[1])) ? ok() : { ...ok(), status: 113, stderr: "Could not find service" };
+      }
+      if (cmd === "lsof") return { ...ok(), status: 1 };
+      return real(cmd, args, opts);
+    };
+    const web = (await import("node:http")).createServer((_q, s) => { s.writeHead(serving === "new" ? 500 : 200); s.end("x"); }).listen(cfg.webPort, "127.0.0.1");
+    const sync = createServer().listen(cfg.syncPort, "127.0.0.1");
+    await Promise.all([new Promise(d => web.once("listening", d)), new Promise(d => sync.once("listening", d))]);
+    const lines: any[] = [];
+    try {
+      const exit = await core.main(cfg, ["switch"], { ...deps, run, log: (l: unknown) => lines.push(l), bootstrapTries: 1, probeTries: 2, baselineTries: 2, probeGapMs: 0, sleep: async () => {} });
+      return { cfg, exit, lines, boots, loaded };
+    } finally {
+      web.closeAllConnections(); await Promise.all([new Promise(d => web.close(d)), new Promise(d => sync.close(d))]);
+    }
+  }
+
+  it("switch: new release fails its probes and a -journal appears during the shutdown: hold (30), both jobs stopped, old never booted", async () => {
+    const { cfg, exit, lines, boots, loaded } = await probeFails("probe-fails-journal", "on-new-bootout");
+    expect(exit).toBe(30);
+    expect(lines.at(-1)).toMatchObject({ hold: true, error: expect.stringMatching(/journal/) });
+    expect(loaded.size).toBe(0);
+    expect(boots.includes(cfg.oldRelease)).toBe(false);
+  });
+
+  it("switch: new release fails its probes with a -journal already present: hold (30) only after both new jobs are stopped", async () => {
+    const { cfg, exit, lines, boots, loaded } = await probeFails("probe-fails-journal-early", "on-new-start");
+    expect(exit).toBe(30);
+    expect(lines.at(-1)).toMatchObject({ hold: true, error: expect.stringMatching(/journal/) });
+    expect(loaded.size).toBe(0);
+    expect(boots.includes(cfg.oldRelease)).toBe(false);
+  });
+
+  it("switch: new release fails its probes and the files are clean: old release started (10)", async () => {
+    const { cfg, exit, boots, loaded } = await probeFails("probe-fails-clean", "none");
+    expect(exit).toBe(10);
+    expect(boots.slice(-2)).toEqual([cfg.oldRelease, cfg.oldRelease]);
+    expect([...loaded].sort()).toEqual([cfg.syncLabel, cfg.webLabel].sort());
+  });
+
+  it("start-old alone holds (30) on a -journal once both jobs are stopped, and never boots the old release", async () => {
+    const cfg = fakeCase("start-old-journal");
+    copyFileSync(seed, cfg.db);
+    writeFileSync(cfg.db + "-journal", "");
+    const loaded = new Set<string>([cfg.webLabel, cfg.syncLabel]);
+    const calls: string[][] = [];
+    const run = (cmd: string, args: string[], opts: unknown) => {
+      if (cmd === "launchctl") {
+        calls.push(args);
+        if (args[0] === "bootout") { loaded.delete(String(args[1]).split("/").pop()!); return ok(); }
+        if (args[0] === "list") return loaded.has(String(args[1])) ? ok() : { ...ok(), status: 113, stderr: "Could not find service" };
+        if (args[0] === "bootstrap") return ok();
+      }
+      if (cmd === "lsof") return { ...ok(), status: 1 };
+      return core.defaultDeps().run(cmd, args, opts);
+    };
+    const lines: any[] = [];
+    expect(await core.main(cfg, ["start-old"], { ...deps, run, log: (l: unknown) => lines.push(l), sleep: async () => {} })).toBe(30);
+    expect(lines.at(-1)).toMatchObject({ hold: true, error: expect.stringMatching(/journal/) });
+    expect(calls.some(a => a[0] === "bootstrap")).toBe(false);
+    expect(loaded.size).toBe(0);
+  });
+
+  it("an unknown command is a usage error (64), not the HOLD instruction, and touches nothing", async () => {
+    const cfg = fakeCase("usage");
+    const calls: string[] = [];
+    const run = (cmd: string) => { calls.push(cmd); throw new Error("no call expected"); };
+    for (const argv of [["stauts"], []]) {
+      const lines: any[] = [];
+      expect(await core.main(cfg, argv, { ...deps, run, log: (l: unknown) => lines.push(l) })).toBe(64);
+      expect(JSON.stringify(lines)).not.toMatch(/HOLD|call the owner/);
+      expect(JSON.stringify(lines)).toMatch(/usage: status \| switch \| start-old/);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("testConfig twice on a root whose release target is missing keeps the dangling link instead of throwing EEXIST", () => {
+    const base = join(work, "dangling");
+    const missing = join(base, "gone-release");
+    const first = testConfig(base, { oldRelease: missing, newRelease: missing });
+    expect(() => testConfig(base, { oldRelease: missing, newRelease: missing })).not.toThrow();
+    expect(testConfig(base, { oldRelease: missing, newRelease: missing }).oldRelease).toBe(first.oldRelease);
+  });
+});

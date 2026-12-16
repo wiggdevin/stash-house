@@ -3,7 +3,7 @@
  * `genui/intents.ts`. Writes use origin local-user and check everything before the first change (a Yjs transaction
  * does not roll back), so one intent is one undo step.
  */
-import { duplicate, get, getFrame, joinMake, LOCAL, makeFrames, moveBy, placeItemFree, rename, setLink, setPages } from "@stash/doc";
+import { containerLockProblem, duplicate, get, getFrame, joinMake, LOCAL, makeFrames, moveBy, placeItemFree, rename, setLink, setPages } from "@stash/doc";
 import { ItemKindSchema, type FrameNode } from "@stash/schema";
 import type * as Y from "yjs";
 import { z } from "zod";
@@ -91,6 +91,8 @@ export const appIntents = {
     const parent = screenOf(ctx.doc, ctx.makeId, p.data.frameId);
     if (typeof parent === "string") return fail(parent);
     if (parent.locked) return fail("Unlock the screen to add a state.");
+    // duplicate refuses a frame in a locked group; say so instead of throwing (audit 2026-12-15).
+    if (containerLockProblem(ctx.doc, parent.parentId)) return fail("Unlock the group to add a state.");
     const all = makeFrames(ctx.doc, ctx.makeId);
     if (all.some((f) => f.locked)) return fail("Unlock every screen of this flow to add a state.");
     const place = statePlacement(all, parent, p.data.state);

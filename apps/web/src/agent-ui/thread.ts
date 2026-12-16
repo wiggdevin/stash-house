@@ -374,9 +374,10 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
       return { ...turn, status: "done", parts: withAnswer.map((p) => (p.kind === "tool" && p.status === "running" ? { ...p, status: "ok" as const } : p)) };
     }
     case "error":
+      // A call the error cut off never finishes: it fails (never "ok", or a cut-off note would list it as saved).
       return {
         ...turn,
-        parts: closeText(parts),
+        parts: closeText(parts).map((p) => (p.kind === "tool" && p.status === "running" ? { ...p, status: "error" as const, error: null } : p)),
         status: e.code === "stopped" ? "stopped" : "error",
         error: e.code === "stopped" ? "Stopped." : e.message || (e.code ? ERROR_WORDS[e.code] : null) || "The agent failed.",
         ...(e.code === "timeout" ? { cutOff: true } : {}),
@@ -384,11 +385,15 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
   }
 }
 
-/** Tools that only read: they save nothing, so a cut-off turn does not list them as saved work (E2). */
+/**
+ * Tools that only read: they save nothing, so a cut-off turn does not list them as saved work (E2). Unlike the
+ * runner's list, `search_web_references` is here: the runner counts it as a write (it spends a search unit and stores
+ * its result set), but it saves nothing the person would look for or redo.
+ */
 const READ_ONLY_TOOLS: ReadonlySet<UiToolName> = new Set<UiToolName>([
   "search_library", "get_item", "list_boards", "get_canvas", "get_selection", "get_card", "get_reference",
   "estimate_generation", "get_generation", "view_items", "view_frame", "get_board", "get_facets", "read_site",
-  "search_web_references",
+  "search_web_references", "get_canvas_history", "get_app_guide", "report_friction",
 ]);
 
 /** Finished calls whose own summary says nothing changed (runner `summarize`). */

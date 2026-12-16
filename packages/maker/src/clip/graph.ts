@@ -105,7 +105,7 @@ export function buildClipArgs(
     args.push(...imageInput(o.path, fps, totalS));
     const nv = `vo${k}`;
     graph.push(`[${idx}:v]format=rgba[o${k}]`);
-    graph.push(`[${v}][o${k}]overlay=0:0:enable='between(t,${num(o.startS)},${num(Math.min(o.endS, totalS))})'[${nv}]`);
+    graph.push(`[${v}][o${k}]overlay=0:0:enable='gte(t,${num(o.startS)})*lt(t,${num(Math.min(o.endS, totalS))})'[${nv}]`);
     v = nv;
   });
   graph.push(`[${v}]format=yuv420p[vout]`);

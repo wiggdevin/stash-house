@@ -34,6 +34,8 @@ const CANVAS_READ_DEFAULT = 200;
 const CANVAS_READ_MAX = 500;
 /** get_selection (page 0, no offset) lists at most 40 child layers per selected frame in selectedFrames. */
 const FRAME_CHILDREN_READ_MAX = 40;
+/** get_canvas lists the latest 50 frames, each with its first 40 child layers (packages/agent tools.ts get_canvas). */
+const CANVAS_FRAMES_READ_MAX = 50;
 
 export interface CanvasEntry {
   nodeId: string;
@@ -44,6 +46,8 @@ export interface CanvasEntry {
   note?: string;
   groupId?: string;
   groupName?: string;
+  /** A frame layer get_canvas does not list: past its frame's first 40 layers, or in a frame older than the latest 50. */
+  unlisted?: true;
 }
 
 /** Reference fields one digest row carries (the first node of that item in focus with any). */
@@ -200,9 +204,14 @@ export function canvasEntries(doc: Y.Doc): CanvasEntry[] {
     ...listItemNodes(doc)
       .filter((n) => !n.genStatus || n.genStatus === "success")
       .map((n) => ({ nodeId: n.id, itemId: n.itemId, createdBy: n.createdBy ?? null, ...refOf(n), ...groupOf(n.parentId) })),
-    ...listFrames(doc).flatMap((f) =>
-      frameChildren(doc, f.id).flatMap((n) =>
-        n.type === "layer" ? [{ nodeId: n.id, itemId: n.itemId, createdBy: n.createdBy ?? null, ...refOf(n as never), ...groupOf(f.parentId) }] : [],
+    ...listFrames(doc).flatMap((f, fi, frames) =>
+      frameChildren(doc, f.id).flatMap((n, i) =>
+        n.type === "layer"
+          ? [{
+              nodeId: n.id, itemId: n.itemId, createdBy: n.createdBy ?? null, ...refOf(n as never), ...groupOf(f.parentId),
+              ...(i >= FRAME_CHILDREN_READ_MAX || fi < frames.length - CANVAS_FRAMES_READ_MAX ? { unlisted: true as const } : {}),
+            }]
+          : [],
       ),
     ),
   ];
@@ -377,6 +386,8 @@ export interface DigestCutHint {
   canvasHasMore?: boolean;
   frameReadableOmitted?: number;
   directOmitted?: number;
+  /** Canvas digest: omitted items that sit only in frame layers get_canvas does not list. */
+  unlistedOmitted?: number;
 }
 
 /** Explains a cut digest without implying the selection, canvas or board ends at the cut, naming only tools that return omitted items. */
@@ -388,14 +399,21 @@ export function digestCutNote(source: AgentInspiration["source"], shown: number,
   }
   if (source === "canvas") {
     const n = hint?.canvasTotal ?? total;
+    // Frame layers past get_canvas's limits (40 layers per frame, the latest 50 frames): no tool lists them.
+    const unlisted = Math.min(more, hint?.unlistedOmitted ?? 0);
+    const past = `frame ${unlisted === 1 ? "layer" : "layers"} past what get_canvas lists (${FRAME_CHILDREN_READ_MAX} layers per frame, the latest ${CANVAS_FRAMES_READ_MAX} frames)`;
+    if (unlisted === more) {
+      return ` The digest shows ${shown} of ${total} (${more} more not listed here; the canvas does not end at ${shown}, but the remaining ${more} ${more === 1 ? "is a" : "are"} ${past} and cannot be listed).`;
+    }
+    const tail = unlisted ? `; ${unlisted} of them ${unlisted === 1 ? "is a" : "are"} ${past} and cannot be listed` : "";
     if (n <= CANVAS_READ_DEFAULT) {
-      return ` The digest shows ${shown} of ${total} (${more} more not listed here; the canvas does not end at ${shown} — call get_canvas to read the rest).`;
+      return ` The digest shows ${shown} of ${total} (${more} more not listed here; the canvas does not end at ${shown} — call get_canvas to read the rest${tail}).`;
     }
     if (n <= CANVAS_READ_MAX) {
-      return ` The digest shows ${shown} of ${total} (${more} more not listed here; the canvas does not end at ${shown} — call get_canvas with limit ${CANVAS_READ_MAX} (default is ${CANVAS_READ_DEFAULT}, max ${CANVAS_READ_MAX}) to read the rest).`;
+      return ` The digest shows ${shown} of ${total} (${more} more not listed here; the canvas does not end at ${shown} — call get_canvas with limit ${CANVAS_READ_MAX} (default is ${CANVAS_READ_DEFAULT}, max ${CANVAS_READ_MAX}) to read the rest${tail}).`;
     }
     const beyond = n - CANVAS_READ_MAX;
-    return ` The digest shows ${shown} of ${total} (${more} more not listed here; the canvas does not end at ${shown} — call get_canvas with limit ${CANVAS_READ_MAX} for up to the latest ${CANVAS_READ_MAX} item nodes; there is no pagination past ${CANVAS_READ_MAX}, so ${beyond} older ${plural(beyond, "node", "nodes")} cannot be listed).`;
+    return ` The digest shows ${shown} of ${total} (${more} more not listed here; the canvas does not end at ${shown} — call get_canvas with limit ${CANVAS_READ_MAX} for up to the latest ${CANVAS_READ_MAX} item nodes; there is no pagination past ${CANVAS_READ_MAX}, so ${beyond} older ${plural(beyond, "node", "nodes")} cannot be listed${tail}).`;
   }
   if (source === "selection" && hint?.origin && hint.origin !== "direct") {
     if (hint.origin === "group") {
@@ -532,9 +550,12 @@ export async function buildInspiration(
       ? inspirationOf(storeScope, "selection", picked, {}, digestReferences(focused), selectionCutHint)
       : focus?.scope.via
         ? inspirationOf(storeScope, "selection", [])
-        : inspirationOf(storeScope, "canvas", unique(entries.map((e) => e.itemId)), {}, digestReferences(entries), (_shown, focusIds) => ({
-            canvasTotal: Math.max(focusIds.length, entries.length),
-          }));
+        : inspirationOf(storeScope, "canvas", unique(entries.map((e) => e.itemId)), {}, digestReferences(entries), (shownIds, focusIds) => {
+            // An item also placed as a node or a listed layer is readable; one only in unlisted layers is not.
+            const listed = new Set(entries.filter((e) => !e.unlisted).map((e) => e.itemId));
+            const unlistedOmitted = focusIds.filter((id) => !shownIds.has(id) && !listed.has(id)).length;
+            return { canvasTotal: Math.max(focusIds.length, entries.length), ...(unlistedOmitted ? { unlistedOmitted } : {}) };
+          });
     if (!focus) return withRule({ chip: r.chip, digest: r.digest, allowed, refresh, grantFrameIds: none });
     const frameEdits = o.frameEdits ?? process.env.STASH_AUTH_MODE !== "google";
     // Google mode: no grants, no make ids (the site tools and get_selection there report none either).

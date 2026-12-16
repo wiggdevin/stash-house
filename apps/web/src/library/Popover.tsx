@@ -1,7 +1,8 @@
 "use client";
 /**
  * Small anchored menu (owner: A) for the grid toolbar and the mobile nav: a dark glass panel like Savee's
- * savers popover (item-savers-1440.png). Closes on Escape, on a click outside, and when `open` turns false.
+ * savers popover (item-savers-1440.png). Closes on Escape (not from a `data-escape-local` field), on a click outside,
+ * and when `open` turns false.
  */
 import { useEffect, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
@@ -30,6 +31,8 @@ export function Popover({
       if (el && !el.parentElement?.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
+      // A field marked data-escape-local (an inline rename) cancels itself on Escape; the panel stays open.
+      if (e.key === "Escape" && (e.target as Element | null)?.closest?.("[data-escape-local]")) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         onClose();

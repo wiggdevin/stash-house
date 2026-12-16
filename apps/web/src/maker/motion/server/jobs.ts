@@ -154,7 +154,9 @@ export async function startMotionRender(storeScope: StoreScope, make: Make, orig
         if (!cur) throw new MotionRenderError("make not found");
         // A motion make stays at rev 0 until its first output (its steps live in Yjs).
         const ready = readyForOutput(ms, cur);
-        ms.update(make.id, { spec: { ...(ready.spec ?? {}), motion: { fingerprint, path: final.mediaPath } satisfies MotionSpec } });
+        // Other motion keys stay: a poster an export recorded carries its own fingerprint, which save checks (audit wave 3).
+        const kept = (ready.spec?.motion ?? {}) as Record<string, unknown>;
+        ms.update(make.id, { spec: { ...(ready.spec ?? {}), motion: { ...kept, ...({ fingerprint, path: final.mediaPath } satisfies MotionSpec) } } });
         ms.addOutput(make.id, { kind: "mp4", media: { root: "store", path: final.mediaPath }, width: out.width, height: out.height, bytes: out.bytes });
         finishRenderJob(store, job.id);
       });

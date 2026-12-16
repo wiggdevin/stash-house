@@ -107,8 +107,11 @@ export const choiceOf = (req: GenEstimateRequest, est?: GenEstimate | null): Par
 const KEY = "stash.gen.choice";
 const listeners = new Set<() => void>();
 let memo: { raw: string | null; value: Partial<GenChoice> | null } = { raw: null, value: null };
+/** A choice storage refused (private mode or full): it holds for this page until a write succeeds. */
+let pageOnly: Partial<GenChoice> | null = null;
 
 function read(): Partial<GenChoice> | null {
+  if (pageOnly) return pageOnly;
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(KEY);
@@ -135,8 +138,10 @@ export function storedChoice(): Partial<GenChoice> | null {
 export function storeChoice(c: GenChoice): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(c));
+    pageOnly = null;
   } catch {
     // Private mode or full storage: the choice holds for this page only.
+    pageOnly = { model: c.model, resolution: c.resolution, quality: c.quality };
   }
   listeners.forEach((l) => l());
 }

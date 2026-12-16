@@ -119,7 +119,8 @@ describe("make_clip", () => {
     await expect(H.make_clip(ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow();
     expect(calls.some((c: { method: string; path: string }) => c.method === "DELETE" && c.path === `/makes/${MAKE}`)).toBe(true);
     expect(listFrames(ctx.canvas!)).toHaveLength(0);
-    expect(ctx.budget.maker?.nodes).toBe(2);
+    // The frame is gone and synced, so its two units came back (audit 2026-12-15, wave 3).
+    expect(ctx.budget.maker?.nodes).toBe(0);
     ctx.budget.maker!.nodes = MAKER_RUN_CAPS.nodes - 1;
     await expect(H.make_clip(ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(/nodes limit/);
   });

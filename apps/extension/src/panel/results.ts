@@ -24,3 +24,22 @@ export function blockedRows(items: readonly Candidate[], out: readonly StashResu
   }
   return rows;
 }
+
+/**
+ * The rows after the retry of one site's row (`origin`, after "Always allow"): the other sites' rows stay as they
+ * were, and the retried items' own row is rebuilt from the retry's results.
+ */
+export function retryRows(
+  prev: readonly { origin: string; items: Candidate[] }[],
+  origin: string,
+  items: readonly Candidate[],
+  out: readonly StashResult[],
+): { origin: string; items: Candidate[] }[] {
+  const rows = prev.filter((r) => r.origin !== origin).map((r) => ({ origin: r.origin, items: [...r.items] }));
+  for (const b of blockedRows(items, out)) {
+    const row = rows.find((r) => r.origin === b.origin);
+    if (row) row.items.push(...b.items.filter((c) => !row.items.includes(c)));
+    else rows.push(b);
+  }
+  return rows;
+}

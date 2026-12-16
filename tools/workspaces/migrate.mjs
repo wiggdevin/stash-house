@@ -769,8 +769,9 @@ function finishCanvasRecovery(root,file,record,args,out,stage,backups,current){
   }finally{for(const db of dbs)db.close();}
   // Immutable opens take no lock: prove nothing wrote to the pair while it was read.
   if(!sameFiles(offlineCanvasPair(root),record.output))throw new Error("published canvas pair changed during verification");
-  const status=args.verify?"verified":record.state==="complete"?"already-applied":"applied";
-  if(record.state!=="complete"){
+  const status=args.verify?"verified":record.state==="complete"?"already-applied":args.apply?"applied":"dry-run";
+  // A dry run only reports: the record stays open and the staging directory stays until --apply (or --verify).
+  if(record.state!=="complete"&&(args.apply||args.verify)){
     record.state="complete";durableRecord(file,record);
     if(existsSync(stage)){checkPrivateStage(stage);rmSync(stage,{recursive:true,force:true});syncFile(root);}
   }
@@ -783,7 +784,7 @@ async function canvasPhase(args){
   if(args["interrupt-at"]&&(!args.apply||!["before-swap","between","after-publish"].includes(args["interrupt-at"])))throw new Error("invalid canvas interruption point");
   const root=safePath(args.data,"data"),out=args.receipt?safePath(args.receipt,"receipt"):null;
   const mediaRoot=process.env.STASH_STORE_MEDIA?resolve(process.env.STASH_STORE_MEDIA):null;
-  if(out&&(contains(root,out)||mediaRoot&&contains(mediaRoot,out)))throw new Error("receipt must be outside data and store roots");
+  if(out&&(contains(root,out)||mediaRoot&&contains(mediaRoot,out)||args.before&&contains(args.before,out)))throw new Error("receipt must be outside data, store and before roots");
   const file=join(root,CANVAS_RECORD);
   if(existsSync(file)){
     if(!lstatSync(file).isFile()||lstatSync(file).isSymbolicLink())throw new Error("unsafe canvas recovery record");

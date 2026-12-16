@@ -17,14 +17,17 @@ const KIND_TEXT:Record<Kind,[string,string]>={
   observer:["Observer · read only","An MCP agent that reads your selection and goal on one canvas."],
 };
 const route=appPath("/api/agent/connect");
-async function call<T>(body?:unknown):Promise<T>{
-  const res=await fetch(route,{...(body===undefined?{}:{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}),cache:"no-store"});
+/** A list read that has not answered by then is given up, so a hung request cannot stop the polling. */
+const LIST_TIMEOUT_MS=10_000;
+const LIST_ERROR="Agent connections are not available.";
+async function call<T>(body?:unknown,signal?:AbortSignal):Promise<T>{
+  const res=await fetch(route,{...(body===undefined?{}:{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}),cache:"no-store",signal});
   const data=await res.json();if(!res.ok)throw Error(data.error??"Connection failed");return data;
 }
 export function AgentConnections({initialCanvas}:{initialCanvas:string}){
   const reviews = usePersonalReviews();
   const [connections,setConnections]=useState<Connection[]>([]);
-  const [ready,setReady]=useState(false);const sequence=useRef(0);
+  const [ready,setReady]=useState(false);const sequence=useRef(0);const reload=useRef(()=>{});
   const [name,setName]=useState("My agent");const [kind,setKind]=useState<Kind>("mcp");
   const [canvas,setCanvas]=useState(initialCanvas);const [library,setLibrary]=useState(false);const [live,setLive]=useState(false);const [task,setTask]=useState("");
   const [seeImages,setSeeImages]=useState(false);
@@ -40,7 +43,7 @@ export function AgentConnections({initialCanvas}:{initialCanvas:string}){
   }
   const [taskEdit,setTaskEdit]=useState<{id:string;text:string}|null>(null);
   const [goalEdit,setGoalEdit]=useState<{canvasId:string;text:string}|null>(null);
-  const [token,setToken]=useState<{value:string;kind:Kind;pixels?:true;motion?:true}|null>(null);
+  const [token,setToken]=useState<{id:string;value:string;kind:Kind;pixels?:true;motion?:true}|null>(null);
   const [error,setError]=useState("");const [busy,setBusy]=useState(false);
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const [revoking,setRevoking]=useState("");
@@ -58,15 +61,24 @@ export function AgentConnections({initialCanvas}:{initialCanvas:string}){
   }
   useEffect(()=>{
     setOrigin(window.location.origin);let active=true;
-    const load=()=>{const ticket=++sequence.current;return call<{connections:Connection[]}>().then(d=>{if(active&&ticket===sequence.current){setConnections(d.connections);setReady(true);}}).catch(()=>{if(active&&ticket===sequence.current)setError("Agent connections are not available.");});};
-    void load();const timer=setInterval(load,1500);return()=>{active=false;clearInterval(timer);};
+    // One shared list read at a time, given up after LIST_TIMEOUT_MS. A poll skips while one is open; a read asked for
+    // after a change drops the open read's answer and runs as soon as it ends.
+    let open:AbortController|null=null;let again=false;
+    const load=()=>{
+      const ctrl=new AbortController();open=ctrl;const ticket=++sequence.current;
+      const limit=setTimeout(()=>ctrl.abort(),LIST_TIMEOUT_MS);
+      call<{connections:Connection[]}>(undefined,ctrl.signal).then(d=>{if(active&&ticket===sequence.current){setConnections(d.connections);setReady(true);setError(e=>e===LIST_ERROR?"":e);}}).catch(()=>{if(active&&ticket===sequence.current)setError(LIST_ERROR);}).finally(()=>{clearTimeout(limit);open=null;if(active&&again){again=false;load();}});
+    };
+    const poll=()=>{if(!open)load();};
+    reload.current=()=>{if(!active)return;++sequence.current;if(open)again=true;else load();};
+    poll();const timer=setInterval(poll,1500);return()=>{active=false;clearInterval(timer);open?.abort();};
   },[]);
   async function action(body:unknown,onAccepted?:()=>void){
     setBusy(true);setError("");++sequence.current;
     try{const result=await call<{token?:string;connection?:Connection}>(body);
       onAccepted?.();
-      if(result.token&&result.connection){setToken({value:result.token,kind:result.connection.kind,pixels:result.connection.pixels,motion:result.connection.motion});setSelected(result.connection.id);}
-      const ticket=++sequence.current;const list=await call<{connections:Connection[]}>();if(ticket===sequence.current)setConnections(list.connections);
+      if(result.token&&result.connection){setToken({id:result.connection.id,value:result.token,kind:result.connection.kind,pixels:result.connection.pixels,motion:result.connection.motion});setSelected(result.connection.id);}
+      reload.current();
     }catch(e){setError(e instanceof Error?e.message:"Request failed");}finally{setBusy(false);}
   }
   // Live selection is a personal, canvas MCP option; it is sent only when shown and ticked.
@@ -99,7 +111,7 @@ export function AgentConnections({initialCanvas}:{initialCanvas:string}){
     {reviews && ready && <SetupList />}
     <form onSubmit={create} className="space-y-4 rounded-xl border border-border p-5">
       <div className={"grid grid-cols-1 gap-3 "+(reviews?"sm:grid-cols-3":"sm:grid-cols-2")}>
-        {(reviews?["mcp","companion","observer"] as const:["mcp","companion"] as const).map(k=><button key={k} type="button" aria-pressed={kind===k} onClick={()=>{if(k!==kind)setPictures(false);setKind(k);setToken(null);}} className={"rounded-lg border p-4 text-left text-sm "+(kind===k?"border-white":"border-border")}>
+        {(reviews?["mcp","companion","observer"] as const:["mcp","companion"] as const).map(k=><button key={k} type="button" aria-pressed={kind===k} onClick={()=>{if(k!==kind){setPictures(false);setToken(null);}setKind(k);}} className={"rounded-lg border p-4 text-left text-sm "+(kind===k?"border-white":"border-border")}>
           {k==="mcp"?<Terminal className="mb-2 size-5"/>:k==="companion"?<Monitor className="mb-2 size-5"/>:<Eye className="mb-2 size-5"/>}
           <strong>{KIND_TEXT[k][0]}</strong><p className="mt-1 text-xs text-muted-foreground">{KIND_TEXT[k][1]}</p>
         </button>)}
@@ -151,8 +163,8 @@ export function AgentConnections({initialCanvas}:{initialCanvas:string}){
         <p className="min-w-0 grow basis-full wrap-anywhere text-sm font-medium sm:basis-auto">Revoke {c.name}?</p>
         <button autoFocus disabled={busy} className="text-sm underline" onClick={()=>setRevoking("")}>Keep connection</button>
         <button disabled={busy} className={button} onClick={()=>{
-          setToken(null);
-          void action({action:"revoke",id:c.id},()=>{clearDraft(c.id);setRevoking("");});
+          // The shown-once token goes only with its own connection, and only once the revoke is accepted.
+          void action({action:"revoke",id:c.id},()=>{clearDraft(c.id);setRevoking("");setToken(t=>t?.id===c.id?null:t);});
         }}>Confirm revoke</button>
       </div>:<div key={c.id} className="flex items-center gap-3 rounded-lg border border-border p-3">
         <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{c.name}</p><p className="text-xs text-muted-foreground">{c.kind} · {c.scope.type==="canvas"?c.scope.canvasId:"Library"}{c.live?" · sees your selection":""}{c.kind==="mcp"&&c.scope.type==="canvas"&&(c.seeImages?" · Images on":" · Images off")}{c.kind==="observer"?" · read only":""} · {((c.job?.status==="running"||c.job?.status==="awaiting")||c.lastSeen&&Date.now()-c.lastSeen<10000)?"Connected":"Not connected"}</p>

@@ -432,7 +432,8 @@ async function writeRev(
       // 2026-12-09). Never served (not a page type) and never exported (export copies pages and styles.css only).
       writeFileSync(
         join(stage, PROVENANCE_FILE),
-        JSON.stringify({ spec: out.patch?.spec ?? make.spec ?? null, madeFrom: out.patch?.madeFrom ?? make.madeFrom, ...(out.bindings ? { bindings: out.bindings } : {}), ...(out.siteWarnings?.length ? { siteWarnings: out.siteWarnings } : {}), ...(out.scrubFallback?.length ? { scrubFallback: out.scrubFallback } : {}) }),
+        // A restore without a stored spec keeps make.spec, which does not describe the restored files: none is recorded.
+        JSON.stringify({ spec: out.patch?.spec ?? (kind === "restore" ? null : make.spec) ?? null, madeFrom: out.patch?.madeFrom ?? make.madeFrom, ...(out.bindings ? { bindings: out.bindings } : {}), ...(out.siteWarnings?.length ? { siteWarnings: out.siteWarnings } : {}), ...(out.scrubFallback?.length ? { scrubFallback: out.scrubFallback } : {}) }),
       );
       const now = siteMake(makeId, store);
       if (now.rev !== make.rev) throw conflict(now.rev);
@@ -851,7 +852,8 @@ export async function restoreSiteRev(storeScope: StoreScope, makeId: string, inp
     return {
       pages: old.pages,
       bytes: old.bytes,
-      warnings,
+      // The kept-spec warning first (specDescribesPages and loadSiteBase read it), then the rev's own site-wide notes.
+      warnings: [...warnings, ...(prov?.siteWarnings ?? [])],
       note: `Restored version ${old.rev}`,
       fromRev: old.rev,
       patch,
