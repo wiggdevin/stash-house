@@ -169,7 +169,7 @@ describe("get_selection pages fit the runner's line", () => {
     });
     const pages = await allPages(ctx);
     expect(pageIds(pages)).toEqual(items);
-  });
+  }, 30_000); // about 1.3 s alone; a loaded machine or a CI runner passed 5 s
 
   it("later pages leave out the node tree; a page past the end is empty", async () => {
     const { ctx } = makeCtx({ nodeItems: ids(25) });
