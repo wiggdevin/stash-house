@@ -98,6 +98,8 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 const CAP = 300;
 /** Rows shown per page of the list; "Show more" adds a page. */
 const PAGE_SIZE = 60;
+/** The worker's cap on one stash (sw.ts stashItems): picking stops here, so no pick is left out unsaid. */
+const STASH_MAX = 20;
 let shown = PAGE_SIZE;
 /** A Scan more run in progress, and whether the person pressed Stop. */
 let more: { stop: boolean } | null = null;
@@ -111,6 +113,13 @@ const ownFile = (url: string) => !!status && onPairedServer(url, status.server);
 const host = (origin: string) => origin.replace(/^https?:\/\//, "").replace(/\/\*$/, "");
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+// Also follow a choice made while this panel is already open.
+chrome.runtime.onMessage?.addListener((msg, sender) => {
+  if (sender.tab || (msg as { type?: string })?.type !== "stash-board-picked") return;
+  boardChoiceGen++;
+  void refresh();
+});
+
 async function refresh() {
   const choiceGen = boardChoiceGen;
   try {
@@ -120,11 +129,11 @@ async function refresh() {
     // No data calls while Chrome withholds the server's access: the access row asks for it again (fix 1 WARN 1).
     if (status.paired && !status.offline && !status.noAccess) {
       boards = await ask<BoardRef[]>({ type: "boards" });
-      const got = await ask<string | null>({ type: "defaultBoard" }).catch(() => null);
-      const workerDefault = typeof got === "string" ? got : status.defaultBoardId;
+      const got = await ask<string | null>({ type: "defaultBoard" }).catch(() => undefined);
+      const workerDefault = got === null || typeof got === "string" ? got : status.defaultBoardId;
       status.defaultBoardId = workerDefault;
       if (boardChoiceGen === choiceGen) {
-        boardId = workerDefault && boards.some((b) => b.id === workerDefault) ? workerDefault : (boards[0]?.id ?? null);
+        boardId = got === null ? null : workerDefault && boards.some((b) => b.id === workerDefault) ? workerDefault : (boards[0]?.id ?? null);
       }
       recent = await ask<SavedItem[]>({ type: "recent" });
       void loadRecentThumbs(recent);
@@ -227,7 +236,7 @@ function boardsView(): Node {
       ...boards
         .filter((b) => b.title.toLowerCase().includes(search.value.trim().toLowerCase()))
         .map((b) =>
-          el("button", { className: "board", ariaPressed: String(b.id === boardId), dataset: { boardId: b.id }, onclick: () => { boardChoiceGen++; boardId = b.id; if (status) status.defaultBoardId = b.id; void ask({ type: "setDefaultBoard", boardId: b.id }).catch((e) => { error = e instanceof Error ? e.message : String(e); render(); }); render(); } }, el("span", {}, b.title), el("span", { className: "muted" }, String(b.count))),
+          el("button", { className: "board", ariaPressed: String(b.id === boardId), dataset: { boardId: b.id }, onclick: () => { boardChoiceGen++; boardId = b.id; if (status) status.defaultBoardId = b.id; void ask({ type: "setDefaultBoard", boardId: b.id, boardTitle: b.title }).catch((e) => { error = e instanceof Error ? e.message : String(e); render(); }); render(); } }, el("span", {}, b.title), el("span", { className: "muted" }, String(b.count))),
         ),
     );
   };
@@ -252,14 +261,15 @@ type CaptureOut = { item: SavedItem; width: number; height: number; frames: numb
 function captureRow(): Node {
   const go = (kind: "visible" | "full" | "region") => () =>
     run(async () => {
-      const board = boards.find((b) => b.id === boardId);
+      const chosen = boardId;
+      const board = boards.find((b) => b.id === chosen);
       if (kind === "region") {
         pageNote = { text: "Drag on the page to pick a region. Esc cancels.", bad: false };
         render(); // run() rendered before the hint was set; show it while the person drags (real-Chrome D4)
       }
       let out: CaptureOut;
       try {
-        out = await ask<CaptureOut>({ type: "capture", tabId: await currentTabId(), kind, boardId: boardId ?? undefined });
+        out = await ask<CaptureOut>({ type: "capture", tabId: await currentTabId(), kind, boardId: chosen ?? undefined, boardTitle: board?.title });
       } catch (e) {
         if (kind === "region") pageNote = null; // the drag hint is over; the error shows on its own (real-Chrome D4)
         throw e;
@@ -345,6 +355,7 @@ function pageView(): Node {
       const key = rowKey(c);
       const cell = el("button", { className: "cell", ariaPressed: String(picked.has(key)), title: c.alt || c.url, dataset: { url: c.url, key }, onclick: () => {
         if (picked.has(key)) picked.delete(key);
+        else if (picked.size >= STASH_MAX) pageNote = { text: `One stash takes at most ${STASH_MAX} items. Stash these first, then pick more.`, bad: false };
         else picked.add(key);
         render();
       } }, ...cellView(c));
@@ -384,7 +395,7 @@ async function stashItems(items: Candidate[]) {
   if ((await life.verify(s.gen)) !== "ok" || scan !== s) return;
   let out: StashOut;
   try {
-    out = await ask<StashOut>({ type: "save", tabId: s.tabId, windowId: s.windowId, documentId: s.documentId, items, pageUrl: s.pageUrl, pageTitle: s.pageTitle, boardId: chosen ?? undefined });
+    out = await ask<StashOut>({ type: "save", tabId: s.tabId, windowId: s.windowId, documentId: s.documentId, items, pageUrl: s.pageUrl, pageTitle: s.pageTitle, boardId: chosen ?? undefined, boardTitle: board?.title });
   } catch (e) {
     // The worker refused: the scanned document is gone, not in front, or the Saver lost access to it.
     if (e instanceof Error && (e.message === SCAN_STALE || e.message === SCAN_NO_ACCESS)) return void (scan === s && dropScan(e.message));

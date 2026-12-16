@@ -97,6 +97,7 @@ describe("image form and cost confirm", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByTestId("estimate-credits").textContent).toBe("3 credits");
     expect(within(confirm).getByTestId("gen-level-value").textContent).toBe("4K");
+    expect(within(confirm).getByTestId("gen-level").getAttribute("aria-valuetext")).toBe("4K");
   });
 
   it("a level change in the form while the confirm is open re-prices the confirm; a prompt edit drops it", async () => {
@@ -265,6 +266,7 @@ describe("chat estimate card", () => {
     const card = screen.getByTestId("agent-estimate-card");
     await within(card).findByTestId("gen-level");
     level(card, 1);
+    expect(within(card).getByTestId("gen-level").getAttribute("aria-valuetext")).toBe("2K");
     expect((within(card).getByTestId("agent-estimate-run") as HTMLButtonElement).disabled).toBe(true);
     await waitFor(() => expect(within(card).getByTestId("agent-estimate-run").textContent).toBe("Run · 2 credits"));
     fireEvent.click(within(card).getByTestId("agent-estimate-run"));

@@ -38,11 +38,16 @@ export function runWithCanvasCap<T>(
 
   const beforeState = Y.encodeStateAsUpdate(doc);
   const beforeBytes = beforeState.byteLength;
-  const scratch = new Y.Doc();
+  const scratch = new Y.Doc({ gc: doc.gc });
   let result: T;
   let afterBytes: number;
   try {
     Y.applyUpdate(scratch, beforeState);
+    // Write as the real doc's client: a write's encoded size depends on the client ID (new items continue that
+    // client's runs and carry it in their origins), so a fresh ID could pass the probe and then grow the real doc past
+    // the cap. Set after applyUpdate, which gives a doc a new ID when an update carries its own. The scratch never
+    // syncs and is destroyed below, so sharing the ID cannot collide with another peer.
+    scratch.clientID = doc.clientID;
     result = run(scratch);
     afterBytes = Y.encodeStateAsUpdate(scratch).byteLength;
   } finally {

@@ -7,6 +7,7 @@ import { appPath } from "@stash/schema";
 import {
   ItemMutationResponseSchema,
   UploadResponseSchema,
+  mediaUrl,
   type CreatableKind,
   type MediaRef,
   type StashItem,
@@ -119,6 +120,38 @@ async function upload(file: File, scope?: RequestScope): Promise<MediaRef> {
 const uploaded = new WeakMap<File, MediaRef>();
 /** The same, for an explicit scope: an upload is reused only in the workspace it went to. */
 const uploadedIn = new WeakMap<File, Map<string, MediaRef>>();
+
+/** A file name for a fetched image: the address's last segment when it looks like a file, else the stored name. */
+function fetchedName(address: string, storedPath: string): string {
+  let last = "";
+  try {
+    last = decodeURIComponent(new URL(address).pathname.split("/").filter(Boolean).at(-1) ?? "");
+  } catch {
+    // A bad escape: use the stored name.
+  }
+  return /^[^/\\]{1,120}\.(?:png|jpe?g|webp|gif|avif)$/i.test(last) ? last : (storedPath.split("/").at(-1) ?? "image");
+}
+
+/**
+ * Save by web address (Spec 3E): the server fetches the image and stores it as an upload (POST /api/uploads/from-url),
+ * then the browser reads the stored copy like a picked file. The upload is recorded, so saving does not upload it again.
+ */
+export async function fetchImageFromUrl(address: string, signal?: AbortSignal): Promise<LocalMedia> {
+  const res = await fetch(appPath("/api/uploads/from-url"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url: address }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Could not fetch that image: ${await errorOf(res)}.`);
+  const stored = UploadResponseSchema.parse(await res.json());
+  if (stored.kind !== "image") throw new Error("That address is not an image.");
+  const copy = await fetch(mediaUrl(stored.media), { signal });
+  if (!copy.ok) throw new Error("Could not read the fetched image.");
+  const file = new File([await copy.blob()], fetchedName(address, stored.media.path), { type: stored.mime });
+  uploaded.set(file, stored.media);
+  return readLocalMedia(file);
+}
 
 /** Upload the files the item references (each once per page), then create the item (and its save) in one request. */
 export async function saveDraft(kind: CreatableKind, draft: Draft, boardId: string | null, scope?: RequestScope): Promise<StashItem> {

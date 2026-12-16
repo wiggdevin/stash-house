@@ -5,8 +5,10 @@
  * so a card's own height never drives layout. Keeps the first visible tile's offset across resizes.
  */
 import Link from "@/lib/auth/scoped-link";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import type { ItemSummary } from "@stash/schema";
+import { Check } from "lucide-react";
+import { BoardSelectionContext } from "./boards/board-saves";
 import { FavoriteButton } from "@/favorites/FavoriteButton";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { cn } from "@/lib/cn";
@@ -97,6 +99,10 @@ export function MasonryGrid({ items, onNearEnd, label = "Items", trackOrder = tr
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    // Content above can grow (a "More like this" grid answering after this one) and move the grid without
+    // resizing it: watch the page content too, so `top` follows (Spec 3B1 review).
+    const content = scrollerOf(el)?.firstElementChild ?? document.body;
+    if (content !== el) ro.observe(content);
     return () => ro.disconnect();
   }, []);
 
@@ -130,6 +136,12 @@ export function MasonryGrid({ items, onNearEnd, label = "Items", trackOrder = tr
       return;
     }
     const edge = vp.scrollY - top;
+    // The grid starts below the top edge: the reader is above it, so a resize has no place in it to keep. Restoring
+    // one would scroll them down to the grid when content above it grows (the modal's first width is scaled).
+    if (edge < 0) {
+      anchor.current = null;
+      return;
+    }
     let best: { id: string; y: number } | null = null;
     for (const col of layout.slots) {
       for (const id of col) {
@@ -194,13 +206,19 @@ function Tile({
   selected: boolean;
 }) {
   const { Card } = KIND_RENDERERS[summary.kind];
+  const board = useContext(BoardSelectionContext);
+  const entries = board?.byItem.get(summary.id);
+  const shared = entries && entries.length > 1;
+  const picked = shared ? entries.filter((entry) => board?.selectedIds.has(entry.id)).length : 0;
+  const mixed = shared && picked > 0 && picked < entries.length;
   const onClick = useCallback(
     (e: MouseEvent) => {
       if (!selecting) return;
       e.preventDefault();
-      toggleSelected(summary.id);
+      if (board) board.choose(summary);
+      else toggleSelected(summary.id);
     },
-    [selecting, summary.id],
+    [selecting, summary, board],
   );
   return (
     <div
@@ -215,8 +233,17 @@ function Tile({
         href={`/i/${encodeURIComponent(summary.id)}`}
         scroll={false}
         onClick={onClick}
-        aria-label={summary.title || summary.id}
-        aria-pressed={selecting ? selected : undefined}
+        role={board && selecting ? "button" : undefined}
+        onKeyDown={board && selecting ? (e) => {
+          if (e.key === " ") {
+            e.preventDefault();
+            if (!e.repeat) board.choose(summary);
+          }
+        } : undefined}
+        aria-label={board && selecting && entries?.length
+          ? `${summary.title || summary.id}, ${shared ? `${picked} of ${entries.length} saves selected` : entries[0]?.part || "whole item"}`
+          : summary.title || summary.id}
+        aria-pressed={selecting ? mixed ? "mixed" : selected : undefined}
         data-testid="grid-tile-link"
         className={cn(
           "block h-full w-full overflow-hidden rounded-grid bg-placeholder outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -227,6 +254,12 @@ function Tile({
           <Card summary={summary} size={size} inView={inView} />
         </div>
       </Link>
+      {board && selecting && (selected || shared) ? (
+        <span aria-hidden className={cn("pointer-events-none absolute top-1 left-1 flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-full px-1 text-xs font-medium text-white", selected ? "bg-brand" : "bg-gray-950")}>
+          {selected ? <Check className="size-3.5" strokeWidth={2.25} /> : null}
+          {shared ? `${picked}/${entries.length}` : null}
+        </span>
+      ) : null}
       {!selecting ? (
         <div
           className={cn(
@@ -235,9 +268,9 @@ function Tile({
           )}
         >
           {/* Hidden actions take no taps: they accept the pointer only while shown (hover on a hover device, or focus). */}
-          <FavoriteButton itemId={summary.id} compact className={HOVER_ACTION} />
-          <PlaceOnCanvasButton itemId={summary.id} compact className={cn(HOVER_ACTION, size === "small" && "size-8")} />
-          <SaveButton itemIds={[summary.id]} compact={size === "small"} className={HOVER_ACTION} />
+          <FavoriteButton itemId={summary.id} itemTitle={summary.title} compact className={HOVER_ACTION} />
+          <PlaceOnCanvasButton itemId={summary.id} itemTitle={summary.title} compact className={cn(HOVER_ACTION, size === "small" && "size-8")} />
+          <SaveButton removeFrom={board?.source} itemIds={[summary.id]} itemTitle={summary.title} compact={size === "small"} className={HOVER_ACTION} />
         </div>
       ) : null}
     </div>

@@ -132,9 +132,9 @@ describe("boards and saves", () => {
     expect(SavesResponseSchema.parse(await listed.json()).saves.map((s) => s.id)).toEqual([s2.id, s0.id]);
   });
 
-  it("404 when saving to a library board or an unknown item", async () => {
+  it("403 for library boards and 404 for unknown items", async () => {
     const id = (await listPage("?limit=1")).items[0]!.id;
-    expect((await saves.POST(send("/api/saves", "POST", { boardId: "motion", itemIds: [id] }))).status).toBe(404);
+    expect((await saves.POST(send("/api/saves", "POST", { boardId: "motion", itemIds: [id] }))).status).toBe(403);
     const b = await newBoard("Strict");
     expect((await saves.POST(send("/api/saves", "POST", { boardId: b.id, itemIds: ["no-such-item"] }))).status).toBe(404);
   });
@@ -167,8 +167,8 @@ describe("boards and saves", () => {
     const patched = await board.PATCH(send(`/api/boards/${parent.id}`, "PATCH", { title: "Typography" }), ctx(parent.id));
     expect(((await patched.json()) as { board: Board }).board.title).toBe("Typography");
 
-    expect((await board.PATCH(send("/api/boards/motion", "PATCH", { title: "Mine" }), ctx("motion"))).status).toBe(404);
-    expect((await board.DELETE(get("/api/boards/motion"), ctx("motion"))).status).toBe(404);
+    expect((await board.PATCH(send("/api/boards/motion", "PATCH", { title: "Mine" }), ctx("motion"))).status).toBe(403);
+    expect((await board.DELETE(get("/api/boards/motion"), ctx("motion"))).status).toBe(403);
 
     expect((await board.DELETE(get(`/api/boards/${parent.id}`), ctx(parent.id))).status).toBe(200);
     expect((await board.GET(get(`/api/boards/${child.id}`), ctx(child.id))).status).toBe(404);

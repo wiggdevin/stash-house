@@ -1,9 +1,9 @@
 /**
- * The canvas's left rail (2026-12-11): the bottom toolbar's tools moved into an always-shown rail on the left, with the
+ * The canvas's left rail (2026-12-11): the bottom toolbar's tools moved into a collapsible rail on the left, with the
  * sidebar's expand control and its Layers, Chats and Assets switches. The foot of the canvas holds only the chat box.
  * No API server: fetch is stubbed; the chat dock runs on a stubbed agent API (no real turn).
  */
-import { createCanvasDoc, createFrame, LOCAL, ops } from "@stash/doc";
+import { createCanvasDoc, createFrame, getFrame, LOCAL, ops } from "@stash/doc";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -24,7 +24,7 @@ vi.mock("@/agent-ui/store", async (orig) => {
 const { CanvasHost } = await import("@/canvas/CanvasHost");
 const { AgentCapabilityProvider } = await import("@/agent-ui/capabilities");
 const { RAIL_BUTTON } = await import("@/canvas/sidebar/CanvasRail");
-const { railContentHeight, railHeadHeight } = await import("@/canvas/layout");
+
 
 const KEY = "stash.canvas.sidebar";
 
@@ -70,10 +70,16 @@ function renderHost(width = 1440, chat = false, empty = false) {
   return { ...utils, doc };
 }
 
-/** The rail after round 2 (2026-12-11), wide screens; More ends it. */
-const RAIL_WIDE = OLD_TOOLBAR.filter((id) => !/-(tray|display|explode|detach|motion|lock)$|-arrange-/.test(id));
-/** The More menu, wide screens: the library switch, the selection transforms, lock and arrange. */
-const MORE_WIDE = OLD_TOOLBAR.filter((id) => !RAIL_WIDE.includes(id));
+const MORE_WIDE = OLD_TOOLBAR.filter((id) => /-(tray|display|explode|detach|motion|lock)$|-arrange-/.test(id));
+const ADD = OLD_TOOLBAR.filter((id) => id.includes("-add-"));
+const RAIL_WIDE = OLD_TOOLBAR.filter((id) => !MORE_WIDE.includes(id) && !ADD.includes(id));
+const openAdd = () => {
+  fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
+  const menu = screen.getByTestId("maker-new-frame-menu");
+  const actions = [...menu.querySelectorAll<HTMLButtonElement>('[data-testid^="canvas-tool-add-"]')];
+  expect(actions.map((b) => b.dataset.testid)).toEqual(ADD);
+  return actions;
+};
 /** Phones add the zoom buttons, Fit and Snap (the % button stays on the rail). */
 const MORE_NARROW = OLD_TOOLBAR.filter((id) => MORE_WIDE.includes(id) || /-(zoom-out|zoom-in|fit|snap)$/.test(id));
 
@@ -103,20 +109,26 @@ afterEach(() => {
 });
 
 describe("left rail", () => {
-  it("shows every tool the bottom toolbar had, on the rail or in its More menu, each part in the old order", () => {
+  it("shows every tool the bottom toolbar had, on the rail or in Add and More, each part in the old order", () => {
     renderHost();
     const bar = screen.getByTestId("canvas-toolbar");
     expect(rail().contains(bar)).toBe(true);
     expect(bar.getAttribute("role")).toBe("toolbar");
     expect(bar.getAttribute("aria-label")).toBe("Canvas tools");
     expect(bar.getAttribute("aria-orientation")).toBe("vertical");
-    // Round 2 (2026-12-11): view and make tools, Make from this and Delete stay; More ends the rail.
-    expect(toolIds()).toEqual([...RAIL_WIDE, "canvas-tool-more"]);
+    const actions = openAdd();
+    expect(actions.slice(2).every((b) => b.disabled)).toBe(true);
+    const rect = screen.getByTestId("canvas-tool-add-rect");
+    expect(rect.classList.contains("text-left")).toBe(true);
+    expect(rect.querySelector("svg")?.classList.contains("shrink-0")).toBe(true);
+    expect(rect.querySelector(".truncate")?.textContent).toBe("Add rectangle (select a frame first)");
+    fireEvent.keyDown(actions[0]!, { key: "Escape" });
+    expect(toolIds()).toEqual([...RAIL_WIDE, "canvas-tool-more", "canvas-tool-settings"]);
     for (const b of within(bar).getAllByRole("button")) expect(b.getAttribute("aria-label")).toBeTruthy();
     fireEvent.click(screen.getByTestId("canvas-tool-more"));
     expect(menuIds()).toEqual(MORE_WIDE);
     // Together they are the 25 tools; each part keeps the old order.
-    expect([...toolIds().filter((id) => id !== "canvas-tool-more"), ...menuIds()].sort()).toEqual([...OLD_TOOLBAR].sort());
+    expect([...toolIds().filter((id) => id !== "canvas-tool-more" && id !== "canvas-tool-settings"), ...actions.map((b) => b.dataset.testid), ...menuIds()].sort()).toEqual([...OLD_TOOLBAR].sort());
     expect(OLD_TOOLBAR.filter((id) => RAIL_WIDE.includes(id))).toEqual(RAIL_WIDE);
     expect(OLD_TOOLBAR.filter((id) => MORE_WIDE.includes(id))).toEqual(MORE_WIDE);
     for (const r of rows()) expect(r.getAttribute("aria-label")).toBeTruthy();
@@ -131,11 +143,13 @@ describe("left rail", () => {
     fireEvent.click(screen.getByTestId("canvas-tool-more"));
     expect(menuIds()).toEqual(MORE_NARROW);
     // A frame selected shows the inserts: everything the rail can show then, plus the menu, is the 25.
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(menu(), { key: "Escape" });
     fireEvent.pointerDown(await screen.findByTestId(`maker-frame-${f}`), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
-    await waitFor(() => expect(toolIds()).toContain("canvas-tool-add-text"));
-    const all = new Set([...toolIds(), ...MORE_NARROW, "canvas-tool-add-note", "canvas-tool-add-checklist", "canvas-tool-recipe"]);
+    const actions = openAdd();
+    expect(actions.every((b) => !b.disabled)).toBe(true);
+    const all = new Set([...toolIds(), ...MORE_NARROW, ...actions.map((b) => b.dataset.testid), "canvas-tool-recipe"]);
+    all.delete("canvas-tool-settings");
     all.delete("canvas-tool-more");
     expect([...all].sort()).toEqual([...OLD_TOOLBAR].sort());
   });
@@ -301,37 +315,44 @@ describe("left rail", () => {
     expect(document.activeElement).toBe(live[0]);
   });
 
-  it("fits a 900 px window without scrolling, and 390x844 with the most tools a phone shows (layout constants)", async () => {
-    // jsdom has no layout: count what the rail renders and size it with the numbers behind its classes.
+  it("fits 900px and the 390×844 Inspector clearance even with a recipe tool", async () => {
+    // jsdom has no layout. Count the rendered controls, their gaps, rule and padding.
     expect(RAIL_BUTTON).toMatch(/\bsize-11\b/);
     expect(RAIL_BUTTON).toMatch(/\bsm:size-9\b/);
-    const fits = (narrow: boolean, railH: number, extra = 0) => {
-      const scroll = screen.getByTestId("canvas-toolbar-scroll");
-      expect(scroll.className).toMatch(/\bgap-0\.5\b.*\bsm:gap-1\b|\bsm:gap-1\b.*\bgap-0\.5\b/);
-      expect(scroll.className).toMatch(/\bpb-2\b/);
-      const kids = [...scroll.children];
-      const seps = kids.filter((k) => k.tagName === "SPAN" && k.getAttribute("aria-hidden") === "true");
-      for (const s of seps) expect(s.className).toMatch(/\bh-5\b/);
-      const h = railContentHeight(narrow, kids.length - seps.length + extra, seps.length);
-      expect(h, `${kids.length - seps.length + extra} tools, ${seps.length} separators`).toBeLessThanOrEqual(railH);
-      return h;
-    };
-    // Wide: every rail tool always shows (off when it cannot act), so one count covers every selection.
     const wide = renderHost(1440);
-    expect(fits(false, 900)).toBe(873);
-    // Before round 2 the same rail held 25 tools and 3 separators: 1,076 px, so it scrolled.
-    expect(railContentHeight(false, 25, 3)).toBe(railHeadHeight(false) + 1076);
+    expect(within(rail()).getAllByRole("button").length * 40 + 16 + 17 + 13).toBeLessThanOrEqual(900);
     wide.unmount();
-    // Phone: the rail ends 76px above the foot (the chat box). A frame selected shows the most tools: the five
-    // inserts and Delete; an image in that frame would add Make from this, so count it too.
     const { doc } = renderHost(390);
     const f = createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0, name: "Board" }, LOCAL);
     fireEvent.pointerDown(await screen.findByTestId(`maker-frame-${f}`), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
-    await waitFor(() => expect(toolIds()).toContain("canvas-tool-add-text"));
-    expect(toolIds()).toEqual(["canvas-tool-zoom", "canvas-tool-new-frame", ...["text", "rect", "ellipse", "line", "swatch"].map((k) => `canvas-tool-add-${k}`), "canvas-tool-delete", "canvas-tool-more"]);
     expect(rail().style.bottom).toBe("76px");
-    fits(true, 844 - 76, 1);
+    expect(screen.getByTestId("canvas-tool-zoom").className).not.toContain("min-w-14");
+    fireEvent.click(screen.getByTestId("maker-inspector-open"));
+    expect(toolIds()).toEqual(["canvas-tool-new-frame", "canvas-tool-delete", "canvas-tool-more", "canvas-tool-settings"]);
+    const buttons = within(rail()).getAllByRole("button").length + 1;
+    expect(buttons * 44 + 16 + 4 + 4 + 9 + 8 + 1).toBeLessThanOrEqual(844 - Math.ceil(844 * 0.46) - 16);
+    expect(screen.getByTestId("canvas-toolbar-scroll").contains(screen.getByTestId("canvas-tool-settings"))).toBe(false);
+  });
+
+  it("fits between the sidebar and Inspector above a bottom rail on desktop, with the same shortcuts", async () => {
+    const { doc } = renderHost(1440, false, true);
+    fireEvent.click(screen.getByTestId("canvas-tool-settings"));
+    fireEvent.click(screen.getByTestId("canvas-tool-rail-bottom"));
+    fireEvent.keyDown(window, { key: "\\", code: "Backslash", ...(/Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }) });
+    const column = await screen.findByTestId("canvas-sidebar");
+    expect(column.style.left).toBe("0px");
+    const id = createFrame(doc, { makeType: "board", presetId: "board-free", x: 0, y: 0, name: "Study" }, LOCAL);
+    fireEvent.click(await screen.findByTestId(`canvas-layer-row-${id}`));
+    fireEvent.click(screen.getByTestId("canvas-tool-fit"));
+    expect(screen.getByTestId("maker-inspector").style.bottom).toBe("68px");
+    const { x, y, zoom } = window.stash!.canvas!.viewport();
+    const frame = getFrame(doc, id)!;
+    expect(x - frame.width * zoom / 2).toBeGreaterThan(parseFloat(column.style.width));
+    expect(x + frame.width * zoom / 2).toBeLessThan(1440 - 292);
+    expect(y + frame.height * zoom / 2).toBeLessThan(900 - 56 - 76);
+    fireEvent.keyDown(screen.getByTestId("canvas-host"), { key: "s" });
+    expect(screen.getByTestId("canvas-tool-snap").getAttribute("aria-pressed")).toBe("false");
   });
 
   it("expands and collapses from one control and Cmd/Ctrl+\\, and keeps the state over a reload", async () => {

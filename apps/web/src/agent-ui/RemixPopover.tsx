@@ -5,13 +5,15 @@
  * POST /api/generate without a canvas target. The result is a new user item; the status links to it and the grid
  * queries are refreshed. Used by ItemAgentActions (opens downward) and SelectionAgentActions (opens upward).
  */
-import type { GenSource } from "@stash/schema";
+import { GEN_PROMPT_MAX, type GenSource } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Shuffle } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
+import { promptLimitText } from "./dock/Composer";
 import { EstimateConfirm } from "./EstimateConfirm";
-import { choiceFields, choiceOf, resolveChoice, storeChoice, storedChoice, useGenOptions } from "./genOptions";
+import { choiceOf, findModel, resolveChoice, storeChoice, storedChoice, useGenOptions } from "./genOptions";
+import { remixRequest } from "./recipe";
 import { GenerationStatus } from "./GenerationStatus";
 import { useGeneration } from "./useGeneration";
 
@@ -74,6 +76,8 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
     };
   }, [shown]);
 
+  const promptMax = (genOptions ? findModel(genOptions, resolveChoice(genOptions, "remix", storedChoice()).model)?.limits?.promptMax : undefined) ?? GEN_PROMPT_MAX;
+  const limit = promptLimitText(prompt, promptMax);
   const pos = placement === "up" ? "bottom-full mb-2" : "top-full mt-2";
   return (
     <div ref={wrap} className={cn("relative", className)} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
@@ -105,9 +109,8 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
           onSubmit={(e) => {
             e.preventDefault();
             const text = prompt.trim();
-            if (!text) return;
-            const choice = genOptions ? choiceFields(resolveChoice(genOptions, "remix", storedChoice())) : {};
-            void gen.ask({ mode: "remix", prompt: text, sources, ...choice });
+            if (!text || limit.over) return;
+            void gen.ask(remixRequest(text, sources, genOptions, storedChoice()));
           }}
           className={cn(
             "absolute right-0 z-50 w-[min(360px,calc(100vw-1rem))] rounded-2xl border-[1.5px] border-white/10 bg-gray-950/90 p-3 text-sm text-white shadow-2xl backdrop-blur-[50px]",
@@ -120,9 +123,10 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
           <textarea
             id={`${ids}-p`}
             data-testid="remix-prompt-input"
+            aria-invalid={limit.over || undefined}
+            aria-describedby={limit.text ? `${ids}-limit` : undefined}
             autoFocus
             rows={3}
-            maxLength={4000}
             value={prompt}
             placeholder="Describe the remix…"
             onChange={(e) => setPrompt(e.target.value)}
@@ -134,6 +138,16 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
             }}
             className="w-full resize-none rounded-xl border-[1.5px] border-white/10 bg-gray-900 px-3 py-2 text-sm text-white outline-none placeholder:text-muted-foreground focus:border-white/25"
           />
+          {limit.text ? (
+            <p
+              id={`${ids}-limit`}
+              data-testid="remix-prompt-limit"
+              role={limit.over ? "alert" : "status"}
+              className={cn("mt-1.5 text-xs tabular-nums", limit.over ? "text-amber-200" : "text-muted-foreground")}
+            >
+              {limit.text}
+            </p>
+          ) : null}
           {gen.flow.phase === "error" ? (
             <p role="alert" data-testid="remix-error" className="mt-2 text-xs text-destructive">
               {gen.flow.message}
@@ -146,7 +160,7 @@ export function RemixPopover({ sources, placement, className }: { sources: GenSo
             <button
               type="submit"
               data-testid="remix-continue"
-              disabled={!prompt.trim() || estimating || recovering}
+              disabled={!prompt.trim() || limit.over || estimating || recovering}
               className="inline-flex h-9 items-center gap-2 rounded-full bg-white px-4 font-medium text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-muted-foreground"
             >
               {estimating ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}

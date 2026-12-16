@@ -1,6 +1,8 @@
 "use client";
 import { ScopedAnchor, ScopedImg } from "@/lib/auth/scoped-tags";
-import { appPath } from "@stash/schema";
+import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import { WorkspacePathContext } from "@/lib/auth/scoped-link";
+import { appPath, isLoopbackHost } from "@stash/schema";
 /**
  * The `tray` library v1: one `ArrivalTray` panel, the recent saves from the browser extension, newest first in day
  * groups. Each row shows the cover, the title, the site and how it was saved, an "Unreviewed" mark until someone
@@ -125,6 +127,8 @@ function TrayRow({ entry }: { entry: TrayEntry }) {
 export function ArrivalTrayPanel({ limit = TRAY_LIMIT }: { limit?: number }) {
   const [refresh, setRefresh] = useState(0);
   const state = useArrivals(limit, refresh);
+  const workspace = useContext(WorkspacePathContext);
+  const google = useAgentCapabilities().authorityKey !== null;
   const unreviewed = state.status === "ready" ? state.entries.filter((e) => e.unreviewed).length : 0;
   return (
     <section data-testid="arrival-tray" aria-busy={state.status === "loading"} className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-3 text-gray-200">
@@ -147,7 +151,10 @@ export function ArrivalTrayPanel({ limit = TRAY_LIMIT }: { limit?: number }) {
       ) : null}
       {state.status === "ready" && !state.entries.length ? (
         <p className="text-xs text-muted-foreground">
-          Nothing saved from the browser yet. Pair the Saver on <ScopedAnchor className="underline" href="/connect-extension">Connect extension</ScopedAnchor>.
+          Nothing saved from the browser yet. Pair the Saver on <ScopedAnchor className="underline" href="/connect-extension">Connect extension</ScopedAnchor>.{" "}
+          {!google && workspace === null && isLoopbackHost(window.location.hostname) && (
+            <ScopedAnchor className="connect-link inline-flex items-center underline" href="/connect-assistant">Connect an assistant</ScopedAnchor>
+          )}
         </p>
       ) : null}
       {state.status === "ready"

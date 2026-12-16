@@ -198,7 +198,15 @@ describe("make bar: catalog", () => {
     expect(screen.queryByTestId("gen-level")).toBeNull();
     fireEvent.change(screen.getByTestId("gen-quality"), { target: { value: "1" } });
     expect(chip().textContent).toBe("1K · High");
-    expect((screen.getByTestId("prompt-input") as HTMLTextAreaElement).maxLength).toBe(1000);
+    // Beta has a 1,000-char limit: the box never cuts text, warns over 1,000 and disables Generate.
+    const promptBox = screen.getByTestId("prompt-input") as HTMLTextAreaElement;
+    expect(promptBox.getAttribute("maxlength")).toBeNull();
+    type("b".repeat(1050));
+    expect(promptBox.value.length).toBe(1050);
+    expect(screen.getByTestId("prompt-limit").textContent).toContain("50");
+    expect(screen.getByTestId("prompt-limit").textContent).toContain("1,000");
+    expect((screen.getByTestId("prompt-generate") as HTMLButtonElement).disabled).toBe(true);
+    type("");
 
     // Back to alpha: beta's quality is not carried over, and the price asks for exactly what alpha offers.
     pickModel("alpha");

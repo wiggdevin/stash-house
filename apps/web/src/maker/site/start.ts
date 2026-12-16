@@ -12,10 +12,11 @@
  * CanvasAgentLayer registers its send-time context reader here (registerCanvasChat); with no canvas chat mounted the
  * start card says so instead of sending.
  */
-import type { AgentContext, AgentScope, SiteState } from "@stash/schema";
+import { AGENT_MESSAGE_MAX, type AgentContext, type AgentScope, type SiteState } from "@stash/schema";
+import { codePointLength } from "@/agent-ui/dock/Composer";
 import type { AssistantTurn } from "@/agent-ui/thread";
 import { useSyncExternalStore } from "react";
-import { getSession, sendBlocked, sendChat, useChatSession } from "@/agent-ui/store";
+import { getSession, sendBlocked, startChat, useChatSession } from "@/agent-ui/store";
 
 const readers = new Map<string, () => AgentContext>();
 
@@ -81,15 +82,22 @@ export function useFrameChatRunning(canvasId: string | null | undefined, frameId
   return session.turns.some((t) => t.id === start.turnId && t.role === "assistant" && t.status === "running");
 }
 
-export type StartResult = "sent" | "empty" | "busy" | "no-chat";
+export type StartResult = "sent" | "empty" | "busy" | "no-chat" | "too-long";
 
 /**
  * Send the start for one frame. Never queues: a busy chat answers "busy" and nothing is sent. `makeId` is the frame's
  * make at send (null, or a rev-0 draft): the server checks it and refuses when the frame changed.
  */
-export function startInFrame(input: { canvasId: string; frameId: string; makeId?: string | null; text: string }): StartResult {
+export function startInFrame(input: {
+  canvasId: string;
+  frameId: string;
+  makeId?: string | null;
+  text: string;
+  onSettled?: (outcome: { refused: boolean }) => void;
+}): StartResult {
   const text = input.text.trim();
   if (!text) return "empty";
+  if (codePointLength(text) > AGENT_MESSAGE_MAX) return "too-long";
   const read = readers.get(input.canvasId);
   if (!read) return "no-chat";
   const scope = canvasScope(input.canvasId);
@@ -97,14 +105,18 @@ export function startInFrame(input: { canvasId: string; frameId: string; makeId?
   if (getSession(scope).busy || sendBlocked(getSession(scope))) return "busy";
   const makeId = input.makeId ?? null;
   const context = startContext(read(), input.frameId, makeId);
-  void sendChat(scope, text, context);
-  // sendChat adds the person's turn and the reply turn before its first await.
+  const run = startChat(scope, text, context);
+  if (!run) return "busy";
+  // startChat adds the person's turn and the reply turn before its first await.
   const reply = getSession(scope).turns.at(-1);
   if (!reply || reply.role !== "assistant") return "busy";
   const next = new Map(starts);
   next.set(key(input.canvasId, input.frameId), { turnId: reply.id, text, makeId });
   starts = next;
   listeners.forEach((l) => l());
+  if (input.onSettled) {
+    void run.then((r) => input.onSettled?.({ refused: !!r.refused }));
+  }
   return "sent";
 }
 

@@ -7,7 +7,7 @@ export function connectGuard(req:Request): Response | null {
 export function connectError(e:unknown):Response {
   const status=e instanceof ConnectError ? e.status : 500;
   return Response.json({error:e instanceof ConnectError ? e.message : "Connection request failed"},{
-    status,headers:{"cache-control":"no-store",...(status===401?{"www-authenticate":"Bearer"}:{})},
+    status,headers:{"cache-control":"no-store",...(e instanceof ConnectError?e.headers:{}),...(status===401?{"www-authenticate":"Bearer"}:{})},
   });
 }
 export function reply(data:unknown,cookie?:string) {

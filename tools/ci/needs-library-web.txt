@@ -29,3 +29,10 @@ test/agent/server/generate-restart.test.ts
 test/agent/server/paid-run-safety.test.ts
 test/canvas/snapshot-library-c2.test.ts
 test/agent/server/view-motion.test.ts
+test/assistant/assistant-output.test.ts
+test/library/similar-api.test.ts
+test/assistant/assistant-similar.test.ts
+test/maker/brand/audit2-route.test.ts
+test/library/catalog-typefaces.test.ts
+test/agent/server/reference-digest.test.ts
+test/genui/canvas/view-on-canvas-3z.test.tsx

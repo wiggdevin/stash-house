@@ -11,6 +11,7 @@ import {
   FRAME_EDGE_MAX,
   VIEW_KEY_PATTERN,
   FRAME_CHILDREN_MAX,
+  GROUP_NAME_MAX,
   GenPanelStateSchema,
   CANVAS_CARD_NODE_TYPE,
   LIVE_PANEL_NODE_TYPE,
@@ -26,6 +27,7 @@ import {
 } from "@stash/schema";
 import { slotNodeId, uuidv7 } from "./ids.ts";
 import { BEHAVIOUR, type ItemNode, type Section } from "./schema.ts";
+import { containerLockProblem, groupAbove, parentIndex, refitAutoInPlace, refitGroupsOf } from "./group-bounds.ts";
 
 /** Loose origin type kept for the ported document/scene helpers. Canvas ops take OpOrigin. */
 export type Origin = string | object | null;
@@ -186,30 +188,34 @@ export const cleanParts = (parts: unknown): string[] =>
 
 /** Place a library item on the canvas as an `item` node. Returns the node id. */
 export function placeItem(doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin): string {
+  return placeItemAs(doc, uuidv7(), input, origin);
+}
+
+function placeItemAs(doc: Y.Doc, id: string, input: PlaceItemInput, origin: OpOrigin): string {
   if (!input.itemId) throw new Error("placeItem: itemId is required");
   const spec = CANVAS_SPEC[input.itemKind];
   if (!spec) throw new Error(`placeItem: unknown item kind ${JSON.stringify(input.itemKind)}`);
   if (input.part != null && !PART_RE.test(input.part)) throw new Error(`placeItem: bad part ${JSON.stringify(input.part)}`);
-  const media = { width: input.cache?.width ?? null, height: input.cache?.height ?? null };
-  const card = cardSize(media.width, media.height);
-  const width = finite(input.width ?? card.cardWidth, "width");
-  const height = finite(input.height ?? card.cardHeight, "height");
+  const { width, height } = placedSize(input);
   return tx(doc, origin, () => {
     if (input.parentId && !root(doc, "sections").has(input.parentId) && !root(doc, "artboards").has(input.parentId)) {
       throw new Error(`placeItem: parent ${input.parentId} not found`);
     }
     if (input.parentId && isMakerParent(doc, input.parentId)) throw new Error("placeItem: an item cannot go inside a frame; add a layer instead");
+    // The sync gate's rule: a card, a live panel or a frame layer is no item's parent (audit 2026-12-15).
+    const parentType = input.parentId ? (root(doc, "artboards").get(input.parentId) as Y.Map<unknown> | undefined)?.get("type") : undefined;
+    if (parentType !== undefined && parentType !== "item") throw new Error("placeItem: an item's parent must be a section or an item");
     const title = input.cache?.title ?? input.name ?? input.itemId;
     const node: ItemNode = {
-      id: uuidv7(),
+      id,
       type: "item",
       name: input.name ?? title,
       orderIndex: nextOrderIndex(doc),
       parentId: input.parentId ?? null,
       left: finite(input.x, "x"),
       top: finite(input.y, "y"),
-      width: Math.max(BEHAVIOUR.minNodeEdge, width),
-      height: Math.max(BEHAVIOUR.minNodeEdge, height),
+      width,
+      height,
       scaleX: 1,
       scaleY: 1,
       angle: 0,
@@ -277,11 +283,17 @@ export function frameChildIds(doc: Y.Doc, frameId: string): string[] {
     .map((n) => n.id);
 }
 
-/** Children that move and delete with a node: section members, or an item's attached parts. */
-function childrenOf(doc: Y.Doc, id: string): string[] {
-  return values<Entity>(doc, "artboards")
-    .filter((n) => n.parentId === id && !(n.type === "item" && n.detachedFrom))
-    .map((n) => n.id);
+/**
+ * Children that move with a node: every member of a section (a detached part in it too), an item's attached parts, a
+ * frame's layers. A detached copy is never a child of an item node. `index` is parentIndex(doc), built once per op.
+ */
+function childrenOf(doc: Y.Doc, id: string, index: Map<string, string[]>): string[] {
+  const kids = index.get(id) ?? [];
+  if (root(doc, "sections").has(id)) return kids;
+  return kids.filter((c) => {
+    const m = root(doc, "artboards").get(c) as Y.Map<unknown> | undefined;
+    return !(m?.get("type") === "item" && m.get("detachedFrom"));
+  });
 }
 
 /** Validate a flat view patch against CANVAS_SPEC[kind].viewKeys. Throws on any unknown key or non-JSON value. */
@@ -344,6 +356,7 @@ export function setDisplay(doc: Y.Doc, id: string, display: "card" | "sheet", or
       height = c.cardHeight;
     }
     patch(doc, "artboards", id, { display, width, height });
+    refitGroupsOf(doc, [id]);
     touch(doc);
   });
 }
@@ -455,6 +468,7 @@ export function explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: PartR
       put(doc, "artboards", child as unknown as Entity);
       out.push(child.id);
     });
+    refitGroupsOf(doc, [id]);
     touch(doc);
     return out;
   });
@@ -525,6 +539,14 @@ export function listItemNodes(doc: Y.Doc): CanvasItemNode[] {
 
 // ---------- create ----------
 
+/** A section (group) name: trimmed, 1..GROUP_NAME_MAX characters. Throws otherwise. */
+export function groupName(name: unknown): string {
+  const n = typeof name === "string" ? name.trim() : "";
+  if (!n) throw new Error("a group name cannot be empty");
+  if (n.length > GROUP_NAME_MAX) throw new Error(`a group name is at most ${GROUP_NAME_MAX} characters`);
+  return n;
+}
+
 export function createSection(
   doc: Y.Doc,
   o: { left: number; top: number; width?: number; height?: number; name?: string },
@@ -535,7 +557,7 @@ export function createSection(
       id: uuidv7(),
       type: "section",
       sectionType: "default",
-      name: o.name ?? "Section",
+      name: groupName(o.name ?? "Section"),
       orderIndex: nextOrderIndex(doc),
       parentId: null,
       left: o.left,
@@ -567,6 +589,7 @@ export function moveBy(doc: Y.Doc, ids: string[], dx: number, dy: number, origin
   finite(dy, "dy");
   tx(doc, origin, () => {
     const seen = new Set<string>();
+    const index = parentIndex(doc);
     const visit = (id: string, inFrame = false) => {
       if (seen.has(id)) return;
       const name = nodeMap(doc, id);
@@ -575,9 +598,10 @@ export function moveBy(doc: Y.Doc, ids: string[], dx: number, dy: number, origin
       // A locked native layer skipped as a selected node can still move with its frame.
       seen.add(id);
       patch(doc, name, id, { left: clampWorld((e.left as number) + dx), top: clampWorld((e.top as number) + dy) });
-      for (const c of childrenOf(doc, id)) visit(c, e.type === "frame");
+      for (const c of childrenOf(doc, id, index)) visit(c, e.type === "frame");
     };
     for (const id of ids) visit(id);
+    refitGroupsOf(doc, [...seen].filter((id) => !root(doc, "sections").has(id)));
     touch(doc);
   });
 }
@@ -605,6 +629,7 @@ export function setBounds(
       if ((fields.width !== undefined && fields.width !== e.width) || (fields.height !== undefined && fields.height !== e.height)) fields.presetId = "custom";
     }
     patch(doc, name, id, fields);
+    if (name === "artboards") refitGroupsOf(doc, [id]);
     touch(doc);
   });
 }
@@ -623,6 +648,8 @@ export function resizeNode(doc: Y.Doc, id: string, width: number, height: number
 }
 
 export function rename(doc: Y.Doc, id: string, name: string, origin: OpOrigin): void {
+  // Every node name is at most 200 characters (the sync gate refuses a longer section name; node schemas cap theirs).
+  if (typeof name !== "string" || name.length > GROUP_NAME_MAX) throw new Error(`rename: a name is at most ${GROUP_NAME_MAX} characters`);
   tx(doc, origin, () => {
     patch(doc, nodeMap(doc, id), id, { name });
     touch(doc);
@@ -653,11 +680,23 @@ export function lockedPartOf(doc: Y.Doc, id: string): ItemNode | null {
 }
 
 /**
+ * Set a node's parentId with its type and orderIndex (unchanged values written too), so a peer's concurrent membership
+ * change (applyMembership) and this one resolve to one peer's whole membership, never a mix (audit 2026-12-15).
+ */
+function writeParent(doc: Y.Doc, id: string, parentId: string | null): void {
+  const m = root(doc, "artboards").get(id) as Y.Map<unknown>;
+  m.set("type", m.get("type"));
+  m.set("parentId", parentId);
+  if (m.get("orderIndex") !== undefined) m.set("orderIndex", m.get("orderIndex"));
+}
+
+/**
  * Delete nodes. An item node takes its attached parts with it (detached parts stay). Deleting a section only clears
  * its members' parentId, as in Morphic.
  */
 export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
   tx(doc, origin, () => {
+    const left = new Set(ids.map((id) => groupAbove(doc, id)).filter((g): g is string => g !== null));
     for (const id of ids) {
       // A locked node stays (the inspector greys out Delete for it; the keyboard and the agent must agree).
       if (get<Json>(doc, "artboards", id)?.locked === true || get<Json>(doc, "sections", id)?.locked === true) continue;
@@ -665,7 +704,7 @@ export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
       if (lockedPartOf(doc, id)) continue;
       if (root(doc, "sections").has(id)) {
         root(doc, "sections").delete(id);
-        for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) patch(doc, "artboards", a.id, { parentId: null });
+        for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) writeParent(doc, a.id, null);
         continue;
       }
       if (!root(doc, "artboards").has(id)) continue;
@@ -675,6 +714,7 @@ export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
       // A detached part keeps its provenance id even when the source node is gone.
       root(doc, "artboards").delete(id);
     }
+    refitAutoInPlace(doc, [...left].filter((g) => root(doc, "sections").has(g)));
     touch(doc);
   });
 }
@@ -696,7 +736,7 @@ export function setParent(doc: Y.Doc, ids: string[], parentId: string | null, or
     for (const id of ids) {
       const a = get<Entity>(doc, "artboards", id)!;
       if ((a.parentId ?? null) === parentId) continue;
-      patch(doc, "artboards", id, { parentId });
+      writeParent(doc, id, parentId);
       changed.push(id);
     }
     if (changed.length) touch(doc);
@@ -731,24 +771,47 @@ function renewSubdocs(n: Json, copies: SubdocCopy[]): void {
   }
 }
 
-/** Duplicate: +50,+50, " (copy)", new ids. Copies of an item node stay references to the same itemId. */
+/**
+ * Duplicate: +50,+50, " (copy)", new ids. Copies of an item node stay references to the same itemId. A duplicated
+ * section (group) brings copies of its members, same offset, in the new group; a member duplicated alone stays in its
+ * group. Groups that fit their members are refitted.
+ */
 export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[] {
   const wanted = new Set(ids);
   return tx(doc, origin, () => {
+    const index = parentIndex(doc);
+    const groups = new Set([...wanted].filter((id) => root(doc, "sections").has(id)));
+    // What each duplicated group brings: its members, and a member frame's layers.
+    const brought = [...groups].flatMap((sid) => (index.get(sid) ?? []).flatMap((m) => [m, ...(isMakerParent(doc, m) ? frameChildIds(doc, m) : [])]));
     // A new body must be registered before the parent update. Duplicate cannot do that synchronously,
     // and Yjs will not roll back earlier writes if a later node fails.
-    for (const id of wanted) {
+    for (const id of [...wanted, ...brought]) {
       if (root(doc, nodeMap(doc, id)).get(id)?.get("subdocGuid") != null) {
         throw new Error("Cannot duplicate a selection containing a legacy body");
       }
     }
     const out: string[] = [];
+    const refit = new Set<string>();
+    const off = BEHAVIOUR.duplicateOffset;
+    // Copies that land beside their source (not inside a copied frame or group).
+    const parentOf = (pid: unknown) => (typeof pid === "string" ? root(doc, "artboards").get(pid)?.get("parentId") : undefined);
+    const comesAlong = (e: Json) =>
+      typeof e.parentId === "string" &&
+      ((isNative(e) && (wanted.has(e.parentId) || groups.has(parentOf(e.parentId) as string))) || groups.has(e.parentId));
+    // One container-lock rule (review W6): a copy never joins a locked group or a locked frame.
+    for (const id of ids) {
+      const e = get<Json>(doc, nodeMap(doc, id), id);
+      if (!e || comesAlong(e) || (e.type === "item" && e.part != null && !e.detachedFrom)) continue;
+      const lock = containerLockProblem(doc, e.parentId);
+      if (lock) throw new Error(`Cannot duplicate ${id}: ${lock}`);
+    }
     for (const id of ids) {
       const mapName = nodeMap(doc, id);
       const e = get<Json>(doc, mapName, id);
-      if (!e) continue;
-      // A layer whose frame is copied too comes along with the frame; copying it again would double it.
-      if (isNative(e) && typeof e.parentId === "string" && wanted.has(e.parentId)) continue;
+      if (!e || generating(e)) continue;
+      // A layer whose frame is copied too (alone or in a copied group) comes along with the frame, and so does a
+      // member of a copied group; copying it again would double it or add a layer to the source frame.
+      if (comesAlong(e)) continue;
       // A full frame takes no more layers (the sync server refuses a frame past FRAME_CHILDREN_MAX).
       if (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX) continue;
       const copy: Json = {
@@ -757,13 +820,13 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
         // Names stay inside the schema cap and positions inside the world, however many times a node is copied.
         name: `${String(e.name).slice(0, 200 - " (copy)".length)} (copy)`,
         orderIndex: nextOrderIndex(doc),
-        left: clampWorld(e.left + BEHAVIOUR.duplicateOffset),
-        top: clampWorld(e.top + BEHAVIOUR.duplicateOffset),
+        left: clampWorld(e.left + off),
+        top: clampWorld(e.top + off),
       };
       // A duplicated part is its own node; it is not a second attached part of the source.
       if (copy.type === "item" && copy.part != null && copy.parentId && !copy.detachedFrom) copy.parentId = null;
       // Maker layer: a frame copy is a new make (one make per frame) and goes beside its source, not on top of it.
-      const frameShift = copy.type === "frame" ? e.width + FRAME_DUPLICATE_GAP - BEHAVIOUR.duplicateOffset : 0;
+      const frameShift = copy.type === "frame" ? e.width + FRAME_DUPLICATE_GAP - off : 0;
       if (copy.type === "frame") {
         copy.makeId = null;
         // A copy of a page view is a plain frame (S3a-2a decision 3).
@@ -774,18 +837,64 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
       withoutAgentKeys(copy);
       put(doc, mapName, copy as Entity);
       out.push(copy.id as string);
+      if (typeof copy.parentId === "string" && root(doc, "sections").has(copy.parentId)) refit.add(copy.parentId);
       // A duplicated frame gets copies of its native nodes, same offset, in the same stacking order.
-      if (copy.type === "frame") {
-        for (const cid of frameChildIds(doc, id)) {
-          const c = get<Json>(doc, "artboards", cid)!;
-          const cc: Json = { ...c, id: uuidv7(), parentId: copy.id, orderIndex: nextOrderIndex(doc), left: clampWorld(c.left + BEHAVIOUR.duplicateOffset + frameShift), top: c.top };
-          put(doc, "artboards", withoutAgentKeys(cc) as Entity);
+      if (copy.type === "frame") copyLayers(doc, id, copy.id, off + frameShift, 0);
+      // A duplicated group gets copies of its members (frames with their layers), same offset, in the same order.
+      if (mapName === "sections") {
+        const members = (index.get(id) ?? [])
+          .map((m) => get<Json>(doc, "artboards", m)!)
+          .filter((m) => !generating(m))
+          .sort(byOrder as (a: Json, b: Json) => number);
+        const renamed = new Map<string, string>();
+        const copies: Json[] = [];
+        // Copies are put after the loop, so each takes the key after the last one: their stacking order is the members'.
+        let key: string | null = null;
+        const nextKey = () => (key = key === null ? nextOrderIndex(doc) : generateKeyBetween(key, null));
+        const shifted = (n: Json, parentId: string): Json => ({ ...n, id: uuidv7(), parentId, orderIndex: nextKey(), left: clampWorld(n.left + off), top: clampWorld(n.top + off) });
+        for (const m of members) {
+          const mc = shifted(m, copy.id as string);
+          renamed.set(m.id, mc.id);
+          if (mc.type === "frame") {
+            mc.makeId = null;
+            delete mc.sitePage;
+          }
+          copies.push(mc);
+          // An exploded kit keeps its attached parts (review W3).
+          if (mc.type === "item")
+            for (const pid of index.get(m.id) ?? []) {
+              const p = get<Json>(doc, "artboards", pid);
+              if (p?.type === "item" && p.part != null && !p.detachedFrom) copies.push(shifted(p, mc.id));
+            }
         }
+        // A copied panel follows the copied frame, not the source (review W2).
+        for (const mc of copies) {
+          if (Array.isArray(mc.targetIds)) mc.targetIds = mc.targetIds.map((t: string) => renamed.get(t) ?? t);
+          put(doc, "artboards", withoutAgentKeys(mc) as Entity);
+        }
+        for (const m of members) if (m.type === "frame") copyLayers(doc, m.id, renamed.get(m.id)!, off, off);
+        refit.add(copy.id as string);
       }
     }
+    if (refit.size) refitAutoInPlace(doc, refit);
     touch(doc);
     return out;
   });
+}
+
+/**
+ * A generation placeholder (pending or failed): its reserved item does not exist for anyone but the job, so the sync
+ * server refuses a copy. Duplicate and paste skip it (audit 2026-12-15), as membership and replace refuse it.
+ */
+const generating = (n: Json) => n.genJobId != null;
+
+/** Copies of frame `from`'s layers into frame `to`, shifted by (dx, dy), in the same stacking order. */
+function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number): void {
+  for (const cid of frameChildIds(doc, from)) {
+    const c = get<Json>(doc, "artboards", cid)!;
+    const cc: Json = { ...c, id: uuidv7(), parentId: to, orderIndex: nextOrderIndex(doc), left: clampWorld(c.left + dx), top: clampWorld(c.top + dy) };
+    put(doc, "artboards", withoutAgentKeys(cc) as Entity);
+  }
 }
 
 /**
@@ -943,12 +1052,13 @@ export function autoPlace(doc: Y.Doc, width: number, height: number, exclude: st
 }
 
 /** Node size placeItem would give this input (explicit width/height, else the card size of the cached media). */
-export function placedSize(input: Pick<PlaceItemInput, "width" | "height" | "cache">): { width: number; height: number } {
+export function placedSize(input: Pick<PlaceItemInput, "width" | "height" | "cache" | "display">): { width: number; height: number } {
   const card = cardSize(input.cache?.width ?? null, input.cache?.height ?? null);
-  return {
-    width: Math.max(BEHAVIOUR.minNodeEdge, input.width ?? card.cardWidth),
-    height: Math.max(BEHAVIOUR.minNodeEdge, input.height ?? card.cardHeight),
-  };
+  const width = Math.max(BEHAVIOUR.minNodeEdge, finite(input.width ?? card.cardWidth, "width"));
+  const height = Math.max(BEHAVIOUR.minNodeEdge, finite(input.height ?? card.cardHeight, "height"));
+  return input.display === "sheet" && width < SHEET_MIN_WIDTH
+    ? { width: SHEET_MIN_WIDTH, height: height * (SHEET_MIN_WIDTH / width) }
+    : { width, height };
 }
 
 /** Candidate lines per axis that findFreeCentre tries before it falls back to the right-most spot. */
@@ -993,6 +1103,27 @@ export function findFreeCentre(
 export function placeItemFree(doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): string {
   const at = findFreeCentre(doc, { near: { x: input.x, y: input.y }, ...placedSize(input), gap });
   return placeItem(doc, { ...input, x: at.x, y: at.y }, origin);
+}
+
+/**
+ * placeItemFree under a caller-chosen stable id (for example `slotNodeId(operationId, pick)`): when a node with that id
+ * already exists nothing is written and `written` is false. The check and the write are one transaction, and two peers
+ * that write the same id at once converge on one node (one key of the artboards map), so any number of retries or
+ * tabs leave one node per id.
+ */
+export function placeItemOnce(doc: Y.Doc, id: string, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): { id: string; written: boolean } {
+  if (!/^[A-Za-z0-9_:-]{1,100}$/.test(id)) throw new Error(`placeItemOnce: bad node id ${JSON.stringify(id)}`);
+  return tx(doc, origin, () => {
+    if (root(doc, "artboards").has(id) || root(doc, "sections").has(id)) return { id, written: false };
+    const at = findFreeCentre(doc, { near: { x: input.x, y: input.y }, ...placedSize(input), gap });
+    placeItemAs(doc, id, { ...input, x: at.x, y: at.y }, origin);
+    return { id, written: true };
+  });
+}
+
+/** True when a node or section with this id is on the canvas. */
+export function hasNode(doc: Y.Doc, id: string): boolean {
+  return root(doc, "artboards").has(id) || root(doc, "sections").has(id);
 }
 
 // ---------- undo ----------
@@ -1040,6 +1171,9 @@ export interface Clipboard {
 export function copyNodes(doc: Y.Doc, ids: string[]): Clipboard {
   const arts = values<Json>(doc, "artboards");
   const picked = new Set(ids);
+  // A copied group brings every member (frames, cards, panels, detached parts too), then the picked items bring their
+  // attached parts and the picked frames their layers.
+  for (const a of arts) if (a.parentId && picked.has(a.parentId) && root(doc, "sections").has(a.parentId)) picked.add(a.id);
   for (const a of arts) if (a.parentId && picked.has(a.parentId) && a.type === "item" && !a.detachedFrom) picked.add(a.id);
   for (const a of arts) if (a.parentId && picked.has(a.parentId) && isNative(a)) picked.add(a.id);
   return JSON.parse(
@@ -1066,6 +1200,17 @@ export function paste(doc: Y.Doc, clip: Clipboard, dx: number, dy: number, origi
     throw new Error("Cannot paste a selection containing a legacy body");
   }
   const c: Clipboard = structuredClone(clip);
+  // A generation placeholder is not pasted, and neither is anything under it (its parts would name a missing parent).
+  const skipped = new Set(c.artboards.filter(generating).map((a) => a.id as string));
+  for (let grew = skipped.size > 0; grew; ) {
+    grew = false;
+    for (const a of c.artboards) {
+      if (skipped.has(a.id) || typeof a.parentId !== "string" || !skipped.has(a.parentId)) continue;
+      skipped.add(a.id);
+      grew = true;
+    }
+  }
+  c.artboards = c.artboards.filter((a) => !skipped.has(a.id));
   const copies: SubdocCopy[] = [];
   const out = tx(doc, origin, () => {
     const ids = new Map<string, string>();
@@ -1079,6 +1224,9 @@ export function paste(doc: Y.Doc, clip: Clipboard, dx: number, dy: number, origi
     for (const [name, e] of top) {
       const n: Json = { ...e, id: fresh(e.id), left: clampWorld(e.left + dx), top: clampWorld(e.top + dy), orderIndex: nextOrderIndex(doc) };
       if (n.parentId) n.parentId = ref(n.parentId);
+      // A pasted panel follows a pasted frame (review W2); an old long group name is cut to the cap (W4).
+      if (Array.isArray(n.targetIds)) n.targetIds = n.targetIds.map((t: string) => ids.get(t) ?? t);
+      if (name === "sections" && typeof n.name === "string") n.name = n.name.slice(0, GROUP_NAME_MAX);
       // Maker layer: a pasted frame is a new make.
       if (n.type === "frame") {
         n.makeId = null;

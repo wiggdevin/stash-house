@@ -1,4 +1,4 @@
-import { unscopedPath } from "@stash/schema";
+import { TEXT_STROKE_PX, unscopedPath } from "@stash/schema";
 /**
  * One drawing of native nodes for both places that draw them: the canvas (CanvasNode, Maker-A) and the static
  * export page (`/export/frame/...`, Maker-B). Pure: node in, frame-local box + CSS declarations out, so the PNG
@@ -68,6 +68,27 @@ const base = (n: NativeNode): Css => ({
   visibility: n.visible === false ? "hidden" : "visible",
 });
 
+function textPaint(n: TextNode): Css {
+  if (!n.stroke || !n.strokeWidth) return { color: n.color };
+  if (!n.noFill) return { color: n.color, WebkitTextStroke: `${n.strokeWidth}px ${n.stroke}` };
+
+  // Paint the whole run black over a double-width white stroke. Only the outer half survives,
+  // including at overlapping contours. Turn that white rim into alpha and tint it over any backdrop.
+  // Two touching, antialiased fills can leave up to 1/4 white at the seam (a × (1 - a)).
+  const filter = `<svg xmlns="http://www.w3.org/2000/svg"><filter id="rim" color-interpolation-filters="sRGB" x="-100%" y="-100%" width="300%" height="300%">
+    <feColorMatrix type="luminanceToAlpha"/>
+    <feComponentTransfer><feFuncA type="linear" slope="2" intercept="-0.5"/></feComponentTransfer>
+    <feComposite in2="SourceAlpha" operator="in" result="outline"/>
+    <feFlood flood-color="${n.stroke}"/><feComposite in2="outline" operator="in"/>
+  </filter></svg>`;
+  return {
+    color: "black",
+    WebkitTextStroke: `${2 * Math.max(TEXT_STROKE_PX, n.strokeWidth)}px white`,
+    paintOrder: "stroke fill",
+    filter: `url("data:image/svg+xml,${encodeURIComponent(filter)}#rim")`,
+  };
+}
+
 function textCss(n: TextNode): Css {
   return {
     fontFamily: textFontStack(n),
@@ -76,7 +97,7 @@ function textCss(n: TextNode): Css {
     fontStyle: n.fontStyle,
     lineHeight: n.lineHeight,
     letterSpacing: `${n.letterSpacing}em`,
-    color: n.color,
+    ...textPaint(n),
     textAlign: n.align,
     textTransform: n.textTransform ?? "none",
     whiteSpace: "pre-wrap",

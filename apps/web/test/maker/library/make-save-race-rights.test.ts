@@ -231,7 +231,7 @@ describe("fallback ad export provenance and rights (A-05)", () => {
     expect(done.item.rights.commercialUse).toBe(false);
   });
 
-  it("known gap: makeRights treats resolved use='owned' as commercial even when commercialUse is false", async () => {
+  it("an owned source with commercialUse false keeps the saved make reference-only (was a known gap)", async () => {
     const { doc, frameId, make, read } = setup("ad");
     expect(FIXTURES.image.rights.use).toBe("owned");
     expect(FIXTURES.image.rights.commercialUse).toBe(false);
@@ -240,8 +240,9 @@ describe("fallback ad export provenance and rights (A-05)", () => {
     remove(doc, [child], LOCAL);
     const done = await saveMake(scope, exported.make, {}, base, { read, render: offlineRender, lookup: (id) => (id === FIXTURES.image.id ? FIXTURES.image : null) });
     expect(done.item.provenance.madeFrom).toEqual([{ itemId: FIXTURES.image.id, part: null, role: "media" }]);
-    // Known gap in packages/schema makeRights: use === "owned" grants commercialUse: true even when source commercialUse is false.
-    expect(done.item.rights.commercialUse).toBe(true);
+    // Saving never upgrades rights: an owned source counts as allowed only when its own commercialUse is true.
+    expect(done.item.rights.use).toBe("educational");
+    expect(done.item.rights.commercialUse).toBe(false);
   });
 });
 

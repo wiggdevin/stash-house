@@ -289,7 +289,7 @@ async function readTarget(
   canvasId: string,
   frameId: string,
   agent?: { origin: OpOrigin; selected: readonly string[] },
-): Promise<{ frame: { id: string; width: number; height: number; name: string }; state: string }> {
+): Promise<{ frame: { id: string; width: number; height: number; name: string; fit: "contain" | "cover" }; state: string }> {
   let t: ReturnType<typeof generationTarget>;
   let refusal: string | null = null;
   try {
@@ -306,7 +306,7 @@ async function readTarget(
   if (refusal) throw new AgentHttpError(403, `${refusal}; the agent may target only a frame it made or one Devin selected`);
   const f = t.frame;
   const name = f.name.trim() || (t.kind === "shot" ? `Shot ${f.page + 1}` : "the frame");
-  return { frame: { id: f.id, width: f.width, height: f.height, name }, state: t.state };
+  return { frame: { id: f.id, width: f.width, height: f.height, name, fit: t.fit }, state: t.state };
 }
 
 /** The job a key started, once a start in flight has settled; null when it started none. */
@@ -344,6 +344,39 @@ export async function approvalStatus(storeScope: StoreScope, key: string): Promi
 }
 
 /**
+ * Read-only, for conversation reference numbers (agent-refs.ts): the job a key led to, from the job store, following
+ * this actor's re-price chain the way approvalStatus does. No recovery, no wait for a start in flight (a start that has
+ * not stored its job reads as none), no write. The chain is process memory: after a restart a re-priced key finds no job.
+ */
+export function jobForApprovalKey(storeScope: StoreScope, key: string): GenJob | null {
+  const store = agentStore(storeScope);
+  const own = store.findJobByApprovalKey(key);
+  if (own) return own;
+  const b = book();
+  if (!sameActor(b.retired.get(key), storeScope)) return null;
+  const seen = new Set([key]);
+  for (let k = b.next.get(key); k && !seen.has(k); k = b.next.get(k)) {
+    seen.add(k);
+    const later = store.findJobByApprovalKey(k);
+    if (later) return later;
+  }
+  return null;
+}
+
+/**
+ * Read-only: the keys this actor's re-prices replaced on the way to `key` (oldest last), from process memory like
+ * jobForApprovalKey; after a restart there are none.
+ */
+export function approvalKeysBefore(storeScope: StoreScope, key: string): string[] {
+  const b = book();
+  const prev = new Map<string, string>();
+  for (const [old, later] of b.next) prev.set(later, old);
+  const out: string[] = [];
+  for (let k = prev.get(key); k && !out.includes(k) && k !== key; k = prev.get(k)) if (sameActor(b.retired.get(k), storeScope)) out.push(k);
+  return out;
+}
+
+/**
  * A re-price names the key it replaces (B-05). Refused when that key has a job, is starting one, was already
  * replaced, or is not known to this process; otherwise the old key is retired now, before any await, so a second tab re-pricing the same card is
  * refused. `release` puts it back when this estimate fails.
@@ -363,6 +396,8 @@ function retire(storeScope: StoreScope, key: string): { old: Approval | null; re
   return { old, release: () => b.retired.delete(key) };
 }
 
+const NOT_LIVE = "this agent run is not live: no estimate card was shown in the chat";
+
 export type EstimateRouteArgs = Parameters<typeof estimateWithSources>[1] & { canvas?: GenEstimateRequest["canvas"] };
 
 /**
@@ -373,11 +408,11 @@ export type EstimateRouteArgs = Parameters<typeof estimateWithSources>[1] & { ca
 export async function estimateForRequest(storeScope: StoreScope, input: EstimateRouteArgs, runId?: string, replaces?: string, preview = false): Promise<GenEstimate> {
   recoverOpenJobs(storeScope);
   const run = liveRun(runId);
+  // A run header must name a live run (B-02, M9): otherwise the agent would get a price with no card in the chat.
+  if (runId && !run) throw new AgentHttpError(403, NOT_LIVE);
   checkReferences(input);
   const canvasId = input.canvas?.canvasId ?? null;
   const frameId = input.canvas?.frameId ?? null;
-  // Frame authority at the boundary (B-02): a run header must name a live run, on this canvas.
-  if (frameId && runId && !run) throw new AgentHttpError(403, "this agent run is not live");
   if (frameId && run && runCanvas(run) !== canvasId) throw new AgentHttpError(403, "an agent may target a frame only on the canvas of its own conversation");
   if (canvasId && frameId) refuseBusySlot(canvasId, frameId);
   const replaced = replaces ? retire(storeScope, replaces) : null;
@@ -400,6 +435,8 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
     const version = sourceApproval(sources, await sourceDigests(sources).catch(() => {
       throw changed("a source image is no longer available");
     }));
+    // The run can end during the awaits above: mint no key for a card that would never show.
+    if (run?.closed) throw new AgentHttpError(409, NOT_LIVE);
     const key = `a_${hex32()}`;
     const { approvals } = book();
     approvals.set(key, {
@@ -433,7 +470,7 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
       book().next.set(replaces, key);
       trim(book().next);
     }
-    const estimate: GenEstimate = { ...priced, approvalKey: key };
+    const estimate: GenEstimate = { ...priced, approvalKey: key, issuedAt: Date.now() };
     run?.push({ type: "estimate", callId: "", estimate, ...cardRequest(run, args, choice, estimate, levelNamed) });
     return estimate;
   } catch (e) {
@@ -906,6 +943,7 @@ async function finish(
               prompt: job.prompt, sourceItemIds: job.sources.map(s => s.itemId), sources: job.sources,
               resolution: choice.resolution, quality: choice.quality, aspect: choice.aspect,
               canvasId: job.canvasId, frameId: job.frameId ?? null,
+              width: job.width, height: job.height, resultWidth: result.width, resultHeight: result.height,
               quotedCredits: job.credits, chargedCredits: current.chargedCredits ?? null,
             },
           },

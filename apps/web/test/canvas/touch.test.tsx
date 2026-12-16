@@ -69,14 +69,15 @@ describe("CanvasHost on a phone", () => {
     for (const b of buttons) expect(b.className + (b.parentElement === bar ? "" : b.parentElement!.className)).toMatch(/\bshrink-0\b/);
     const ids = buttons.map((b) => b.dataset.testid);
     // Round 2 (2026-12-11): on a phone the library, zoom buttons, Fit and Snap sit in More; the % button still fits.
-    expect(ids).toEqual(["canvas-tool-zoom", "canvas-tool-new-frame", "canvas-tool-add-note", "canvas-tool-add-checklist", "canvas-tool-more"]);
+    expect(ids).toEqual(["canvas-tool-zoom", "canvas-tool-new-frame", "canvas-tool-more", "canvas-tool-settings"]);
   });
 
   it("keeps the full toolbar on a wide screen", () => {
     renderAt(1440);
     const ids = [...screen.getByTestId("canvas-toolbar").querySelectorAll("button")].map((b) => b.dataset.testid);
     expect(ids).toContain("canvas-tool-zoom-in");
-    expect(ids).toContain("canvas-tool-add-text");
+    fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
+    expect(screen.getByTestId("canvas-tool-add-text")).toBeTruthy();
     expect(ids).toContain("canvas-tool-delete");
   });
 });

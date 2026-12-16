@@ -182,6 +182,29 @@ describe("frames on the canvas", () => {
     expect(screen.getByTestId("maker-inspector-title").textContent).toBe("Block");
   });
 
+  it.each(["motion", "ad"] as const)("moves the selected %s frame by its layer, but still picks the layer on click", (makeType) => {
+    const doc = createCanvasDoc();
+    const frame = createFrame(doc, { makeType, x: 0, y: 0, width: 300, height: 200 }, LOCAL);
+    const layer = addShape(doc, { frameId: frame, shape: "rect", width: 300, height: 200 }, LOCAL);
+    renderHost(doc);
+    const host = screen.getByTestId("canvas-host");
+    const press = (target: string, dx = 0) => {
+      fireEvent.pointerDown(screen.getByTestId(target), { button: 0, pointerId: 1, clientX: 600, clientY: 400 });
+      if (dx) fireEvent.pointerMove(host, { pointerId: 1, clientX: 600 + dx, clientY: 400 });
+      fireEvent.pointerUp(host, { pointerId: 1, clientX: 600 + dx, clientY: 400 });
+    };
+    press(`maker-frame-label-${frame}`);
+    press(`maker-node-${layer}`, 60);
+    expect(getFrame(doc, frame)?.left).toBe(60);
+    expect(frameChildren(doc, frame)[0]?.left).toBe(60);
+    expect(screen.getByTestId(`maker-frame-${frame}`).dataset.selected).toBe("true");
+    press(`maker-node-${layer}`);
+    expect(screen.getByTestId(`maker-resize-${layer}`)).toBeTruthy();
+    press(`maker-node-${layer}`, 30);
+    expect(getFrame(doc, frame)?.left).toBe(60);
+    expect(frameChildren(doc, frame)[0]?.left).toBe(90);
+  });
+
   it("dragging a locked layer selects it and moves neither the layer nor its frame (N4, UX baseline row 15)", () => {
     const { doc, frame, shape } = seeded();
     renderHost(doc);
@@ -207,7 +230,7 @@ describe("frames on the canvas", () => {
     expect(menu.style.left).toBe("72px");
     expect(menu.style.top).toBe("100px");
     expect(menu.style.bottom).toBe("auto");
-    expect(menu.style.maxHeight).toBe("min(70dvh, 100dvh - 112px, 560px)");
+    expect(menu.style.maxHeight).toBe("min(70dvh, 560px)");
     // Its place belongs to the window it opened in: a resize closes it, focus back on the tool (review rail WARN 7).
     act(() => void window.dispatchEvent(new Event("resize")));
     expect(screen.queryByTestId("maker-new-frame-menu")).toBeNull();
@@ -218,6 +241,23 @@ describe("frames on the canvas", () => {
     expect(screen.getByTestId("maker-new-frame-menu").style.left).toBe("");
   });
 
+  it("caps Add above overlapping chat only and lets Tab move past its trigger", () => {
+    render(<><NewFrameMenu onCreate={() => {}} side={64} choices={[]} />
+      <div data-agent-dock-root=""><aside><div data-testid="agent-pill" /></aside></div></>);
+    const button = screen.getByTestId("canvas-tool-new-frame");
+    const pill = screen.getByTestId("agent-pill");
+    pill.getBoundingClientRect = () => new DOMRect(500, 340, 440, 52);
+    fireEvent.click(button);
+    const menu = screen.getByTestId("maker-new-frame-menu");
+    expect(menu.style.maxHeight).toBe("min(70dvh, 560px)");
+    expect(fireEvent.keyDown(menu, { key: "Tab" })).toBe(true);
+    expect(screen.queryByTestId("maker-new-frame-menu")).toBeNull();
+    pill.getBoundingClientRect = () => new DOMRect(100, 340, 440, 52);
+    fireEvent.click(button);
+    const clipped = screen.getByTestId("maker-new-frame-menu");
+    expect(clipped.style.maxHeight).toBe(`min(70dvh, ${340 - parseFloat(clipped.style.top) - 8}px)`);
+  });
+
   it("creates a phone frame from the New frame menu, then adds text and edits it in place", () => {
     const { doc } = renderHost();
     fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
@@ -226,6 +266,7 @@ describe("frames on the canvas", () => {
     const frame = Object.values(frames).find((n) => n.type === "frame")!;
     expect([frame.width, frame.height]).toEqual([390, 844]);
     expect(screen.getByTestId("maker-inspector")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
     expect((screen.getByTestId("canvas-tool-add-text") as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(screen.getByTestId("canvas-tool-add-text"));
@@ -404,10 +445,22 @@ describe("moving layers in and out of frames (N4 fix 1)", () => {
     expect(nodeOf(doc, c)).toMatchObject({ left: 101, top: 0 });
   });
 
+  it("keeps the last in-host move on release outside and undoes it in one step", () => {
+    const doc = createCanvasDoc();
+    const id = ops.placeItem(doc, { itemId: "x", itemKind: "image", x: 0, y: 0, width: 100, height: 100, cache: { title: "A" } }, LOCAL);
+    renderHost(doc);
+    fireEvent.pointerDown(screen.getByTestId(`canvas-node-${id}`), { button: 0, clientX: 600, clientY: 400, pointerId: 1 });
+    fireEvent.pointerMove(host(), { clientX: 810, clientY: 500, pointerId: 1 });
+    fireEvent.pointerMove(host(), { clientX: 1250, clientY: 410, pointerId: 1 });
+    fireEvent.pointerUp(host(), { clientX: 1300, clientY: 400, pointerId: 1 });
+    expect(nodeOf(doc, id)).toMatchObject({ left: 210, top: 100 });
+    undoKey();
+    expect(nodeOf(doc, id)).toMatchObject({ left: 0, top: 0 });
+  });
+
   for (const [name, end] of [
     ["pointercancel", () => fireEvent.pointerCancel(host(), { pointerId: 1 })],
     ["lost capture", () => fireEvent.lostPointerCapture(host(), { pointerId: 1 })],
-    ["a release outside the host", () => fireEvent.pointerUp(host(), { clientX: 1300, clientY: 400, pointerId: 1 })],
   ] as const) {
     it(`${name} puts the move back whole and leaves no undo step (W2)`, () => {
       const doc = createCanvasDoc();
@@ -807,4 +860,14 @@ describe("moving layers in and out of frames (N4 fix 2)", () => {
     expect(own().querySelector("img")).toBeTruthy();
     fireEvent.pointerCancel(host(), { pointerId: 1 });
   });
+});
+
+it("includes frames and their layers only on request", () => {
+  const {doc,frame,layer} = seeded();
+  renderHost(doc);
+  const api = window.stash!.canvas!;
+  expect(api.nodes()).toEqual([]);
+  const rows = api.nodes({ frames: true });
+  expect(rows).toContainEqual(expect.objectContaining({kind:"frame",id:frame,parentId:null,width:expect.any(Number)}));
+  expect(rows).toContainEqual(expect.objectContaining({kind:"layer",id:layer,parentId:frame,itemId:"fx-image"}));
 });

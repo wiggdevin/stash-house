@@ -8,10 +8,10 @@
  * tile drags the selection (up to 24). Picks (Background / Component) feed the canvas agent through maker/picks.ts.
  * Look: docs/design/DESIGN.md, Maker-B tray panel and pick role chips.
  */
-import { MADE_BOARD_ID, TRAY_TABS, type ItemKind, type ItemSummary, type Pick as PickT, type TrayTab } from "@stash/schema";
+import { MADE_BOARD_ID, PICKS_MAX, TRAY_TABS, type ItemKind, type ItemSummary, type Pick as PickT, type TrayTab } from "@stash/schema";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ChevronLeft, Search, SquareCheck, SquareMousePointer, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { NO_FILTERS, type LibraryFilterValue } from "@/favorites/LibraryFilters";
 import { useFavorites } from "@/favorites/useFavorites";
 import { KIND_RENDERERS } from "@/kinds/registry";
@@ -23,7 +23,9 @@ import { useTrayCanvasId } from "@/tray/canvas-id";
 import { splitColumns } from "@/tray/columns";
 import { TRAY_START, fetchTrayPage, nearEnd, trayQuery, type TrayPlace } from "@/tray/query";
 import { ResizeHandle } from "@/tray/ResizeHandle";
-import { TRAY_SELECT_MAX, dragItems, rangeSelected, toggleSelected } from "@/tray/selection";
+import { TRAY_DRAG_MAX, dragItems } from "@/tray/selection";
+import { useTraySelection } from "@/tray/useTraySelection";
+import type { AddSelection } from "@/tray/placement";
 import { useKeyboardInset } from "@/lib/useKeyboardInset";
 import { PicksBar, SelectionBar } from "@/tray/TrayBars";
 import { BoardList, KindList } from "@/tray/TrayLists";
@@ -38,6 +40,7 @@ const TAB_LABEL: Record<TrayTab, string> = { all: "All", favourites: "Favorites"
 
 export interface CanvasTrayProps {
   onAdd: (summary: ItemSummary) => void;
+  onAddSelection?: AddSelection;
   /**
    * Pointer went down on a tile: the host follows the pointer and drops the item(s) where it is released. Tray v2
    * passes every selected tile (up to TRAY_DRAG_MAX, in order); a frame under the drop point is Maker-A's to handle.
@@ -59,7 +62,7 @@ export interface CanvasTrayProps {
 
 const otherRole = (p: PickT) => (p.role === "background" ? "component" : "background");
 
-export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: givenCanvasId, onWidthChange, embedded }: CanvasTrayProps) {
+export function CanvasTray({ onAdd, onAddSelection, onDragStart, onClose, onSeen, canvasId: givenCanvasId, onWidthChange, embedded }: CanvasTrayProps) {
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
   useEffect(() => {
@@ -83,7 +86,10 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
     queryKey: ["canvas-tray", query ?? { q: debounced, list: place.tab }],
     queryFn: ({ pageParam, signal }) => fetchTrayPage(query!, pageParam, signal),
     initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.pageInfo.nextCursor,
+    getNextPageParam: (last, pages, _cursor, cursors) => {
+      const next = last.pageInfo.nextCursor;
+      return next && !cursors.includes(next) && pages.length <= last.pageInfo.total ? next : null;
+    },
     enabled: query !== null,
   });
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = items;
@@ -118,11 +124,22 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
   const pickOf = (id: string) => picks.find((p) => p.itemId === id && !p.part) ?? null;
 
   const [selectMode, setSelectMode] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
   const order = useMemo(() => list.map((s) => s.id), [list]);
-  const select = useCallback((s: ItemSummary, e: MouseEvent) => setSelected((sel) => (e.shiftKey ? rangeSelected(sel, s.id, order) : toggleSelected(sel, s.id))), [order]);
-  const press = useCallback((s: ItemSummary, e: ReactPointerEvent) => onDragStart(selected.includes(s.id) ? dragItems(selected, s, known.current) : s, e), [onDragStart, selected]);
-  const selectedItems = () => selected.map((id) => known.current.get(id)).filter((s): s is ItemSummary => !!s);
+  const scope = JSON.stringify([canvasId, place, query, q.trim()]);
+  const selection = useTraySelection(scope, order, total, known.current, onAdd, onAddSelection);
+  const { selected, allSelected, busy } = selection;
+  const selectedIds = new Set(selected);
+  const pendingSearch = q.trim() !== debounced;
+  const press = (s: ItemSummary, e: ReactPointerEvent) => {
+    if (busy || pendingSearch) return;
+    if (!selectedIds.has(s.id)) return onDragStart(s, e);
+    const group = dragItems(selected, s, known.current);
+    if (group.length) onDragStart(group, e);
+    else selection.setMessage(`Drag up to ${TRAY_DRAG_MAX} items. Use Add all for this selection.`);
+  };
+  const room = PICKS_MAX - picks.length;
+  const canPick = selected.length <= PICKS_MAX && selected.filter((id) => !pickOf(id)).length <= room;
+  const selectLabel = allSelected ? "Deselect all" : total ? `Select all ${total}` : "Select all";
 
   const scroller = useRef<HTMLDivElement>(null);
   const more = useCallback(() => {
@@ -155,11 +172,6 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
   const kind = filters.kind && KIND_RENDERERS[filters.kind].label;
   const sub = place.tab === "boards" ? board : place.tab === "kinds" ? kind : null;
   const context = [filters.favorite && place.tab !== "favourites" && "Favorites", place.tab !== "boards" && board, place.tab !== "kinds" && kind].filter(Boolean).join(" · ");
-  const available = order.filter((id) => !selected.includes(id));
-  const batch = available.slice(0, TRAY_SELECT_MAX - selected.length);
-  const allSelected = !!order.length && !available.length;
-  const selectLabel = allSelected ? "Deselect all loaded items" : selected.length === TRAY_SELECT_MAX ? "Selection limit reached" :
-    batch.length < available.length ? `Select first ${batch.length} available items` : "Select all loaded items";
   const emptyText = () => {
     if (combined) return "No items match these filters";
     if (place.tab === "favourites") return "No favourites yet";
@@ -172,13 +184,16 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
     <Root
       data-testid="canvas-tray"
       data-hotkey-boundary
+      data-canvas-undo
       aria-label="Library"
       style={embedded ? { marginBottom: keyboard } : { width, bottom: keyboard }}
-      className={
+      className={cn(
+        "max-[641px]:[&_button]:min-h-11 max-[641px]:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11",
+        "[&_button:focus-visible]:outline-2 [&_button:focus-visible]:-outline-offset-3 [&_button:focus-visible]:outline-gray-300",
         embedded
           ? "flex min-h-0 flex-1 flex-col"
-          : "absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col rounded-r-[20px] border-r border-white/[.06] bg-gray-950 shadow-[8px_0_40px_rgba(0,0,0,.35)] max-[640px]:!w-full max-[640px]:rounded-none max-[640px]:z-[45]"
-      }
+          : "absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col rounded-r-[20px] border-r border-white/[.06] bg-gray-950 shadow-[8px_0_40px_rgba(0,0,0,.35)] max-[640px]:!w-full max-[640px]:rounded-none max-[640px]:z-[45]",
+      )}
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
@@ -200,7 +215,7 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
             const next = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : (at + step + tabs.length) % tabs.length;
             tabs[next]?.focus();
           }}
-          className="flex min-w-0 flex-1 justify-between gap-3 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          className="flex min-w-0 flex-1 justify-between gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {TRAY_TABS.map((t) => (
             <button
               key={t}
@@ -222,7 +237,7 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
         </div>
         {!embedded && (
           <button type="button" data-testid="canvas-tray-close" aria-label="Close library" onClick={onClose} className="ml-1 grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-white/[.06] hover:text-white">
-            <X className="size-4" aria-hidden />
+            <X className="size-4" strokeWidth={2.15} aria-hidden />
           </button>
         )}
       </div>
@@ -241,7 +256,7 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
             onClick={() => go({ ...place, board: null, kind: null })}
             className="grid size-8 place-items-center rounded-full text-[#a3a3a3] hover:bg-white/[.06] hover:text-white"
           >
-            <ChevronLeft className="size-4" aria-hidden />
+            <ChevronLeft className="size-4" strokeWidth={2.15} aria-hidden />
           </button>
           <h2 className="min-w-0 flex-1 truncate text-[15px] font-medium text-white">{sub}</h2>
         </div>
@@ -279,15 +294,19 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
                     <TrayTile
                       key={s.id}
                       s={s}
-                      selected={selected.includes(s.id)}
+                      selected={selectedIds.has(s.id)}
+                      disabled={busy || pendingSearch}
                       selectMode={selectMode}
                       favorite={favorites.isFavorite(s.id)}
                       pick={picksOn ? pickOf(s.id) : null}
                       picksOn={picksOn}
                       onPress={press}
-                      onSelect={select}
+                      onSelect={(item, e) => selection.select(item.id, e.shiftKey)}
                       onAdd={onAdd}
-                      onPick={(x) => canvasId && addPick(canvasId, { itemId: x.id, role: "component" })}
+                      onPick={(x) => {
+                        if (!room) return selection.setMessage(`All ${PICKS_MAX} picks are in use. Remove a pick first.`);
+                        if (canvasId) addPick(canvasId, { itemId: x.id, role: "component" });
+                      }}
                       onRole={(p) => canvasId && setPickRole(canvasId, p, otherRole(p))}
                     />
                   ))}
@@ -298,21 +317,30 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
           </>
         )}
       </div>
-      {(selected.length > 0 || (picksOn && picks.length > 0)) && (
-        <div className="mb-16 max-h-[30%] shrink-0 overflow-y-auto overscroll-contain">
-          {selected.length > 0 && (
+      {(selected.length > 0 || selection.message || (picksOn && picks.length > 0)) && (
+        <div className="mb-16 max-h-[35%] shrink-0 overflow-y-auto overscroll-contain">
+          {(busy || selection.message) && (
+            <div role="status" className="sticky top-0 z-10 flex items-center justify-between gap-2 border-t border-white/[.06] bg-gray-950 px-3 py-2 text-[13px] text-white tabular-nums">
+              {selection.message}
+              {busy && (
+                <button type="button" data-testid="canvas-tray-stop" autoFocus className="h-8 shrink-0 rounded-full bg-gray-800 px-4 font-medium hover:bg-gray-700" onClick={selection.stop}>
+                  Stop
+                </button>
+              )}
+            </div>
+          )}
+          {!busy && selected.length > 0 && (
             <SelectionBar
               count={selected.length}
               picksOn={picksOn}
-              onAddAll={() => {
-                for (const s of selectedItems()) onAdd(s);
-                setSelected([]);
-              }}
+              canPick={canPick}
+              onAddAll={selection.addAll}
               onPickAll={(role) => {
-                if (canvasId) for (const s of selectedItems()) addPick(canvasId, { itemId: s.id, role });
-                setSelected([]);
+                if (!canvasId || !canPick) return;
+                for (const itemId of selected) addPick(canvasId, { itemId, role });
+                selection.clear();
               }}
-              onClear={() => setSelected([])}
+              onClear={() => selection.clear()}
             />
           )}
           {picksOn && canvasId && (
@@ -327,15 +355,15 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
         </div>
       )}
       <div className="pointer-events-none relative z-10 -mt-16 flex h-16 shrink-0 items-center px-3" data-testid="canvas-tray-search-bar">
-        <div role="search" aria-label="Assets" className="pointer-events-auto flex h-11 w-full items-center rounded-full border border-gray-700 bg-gray-900 pl-3.5 text-muted-foreground shadow-xl focus-within:ring-2 focus-within:ring-gray-400">
-          <Search className="mr-2 size-4 shrink-0" aria-hidden />
+        <div role="search" aria-label="Assets" className="pointer-events-auto flex h-11 w-full max-[641px]:h-12 pointer-coarse:h-12 items-center rounded-full border border-gray-700 bg-gray-900 pl-3.5 text-muted-foreground shadow-xl focus-within:ring-2 focus-within:ring-gray-400">
+          <Search className="mr-2 size-[18px] shrink-0" strokeWidth={2.15} aria-hidden />
           <input
             data-testid="canvas-tray-search"
             aria-label="Search the library"
             placeholder="Search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            className="h-full min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-muted-foreground max-sm:text-base"
+            className="h-11 min-w-11 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-muted-foreground max-sm:text-base"
           />
           <button
             type="button"
@@ -346,7 +374,7 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
             onClick={() => setSelectMode((v) => !v)}
             className="grid size-10 shrink-0 place-items-center rounded-full hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 aria-pressed:bg-gray-700 aria-pressed:text-white max-sm:size-11"
           >
-            <SquareMousePointer className="size-4" aria-hidden />
+            <SquareMousePointer className="size-[18px]" strokeWidth={2.15} aria-hidden />
           </button>
           <button
             type="button"
@@ -354,11 +382,12 @@ export function CanvasTray({ onAdd, onDragStart, onClose, onSeen, canvasId: give
             title={selectLabel}
             aria-label={selectLabel}
             aria-pressed={allSelected}
-            disabled={!batch.length && !allSelected}
-            onClick={() => setSelected(allSelected ? selected.filter((id) => !order.includes(id)) : [...selected, ...batch])}
-            className="grid size-10 shrink-0 place-items-center rounded-full hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 aria-pressed:text-white disabled:opacity-40 max-sm:size-11"
+            disabled={busy || pendingSearch || !query || !total || !order.length}
+            onClick={() => query && selection.selectAll(query, onSeen, () => void items.refetch())}
+            className="mr-1 flex h-9 shrink-0 items-center justify-center gap-1 rounded-full bg-gray-800 px-2.5 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-40"
           >
-            <SquareCheck className="size-4" aria-hidden />
+            {width >= 320 && <SquareCheck className="size-4" strokeWidth={2.15} aria-hidden />}
+            {allSelected ? "Clear" : selectLabel}
           </button>
         </div>
       </div>

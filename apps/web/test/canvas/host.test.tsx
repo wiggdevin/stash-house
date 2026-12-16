@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { FIXTURES } from "@stash/schema/fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CanvasHost } from "@/canvas/CanvasHost";
+import { itemQueryKey } from "@/canvas/CanvasNode";
 import { cullNodes, lodFor, tileSizeFor } from "@/canvas/cull";
 import { summaryFromItem } from "@/canvas/summary";
 import { fitInsets, fitViewport, screenToWorld, worldToScreen, zoomAt } from "@/canvas/viewport";
@@ -18,7 +19,7 @@ function renderHost(doc = createCanvasDoc(), extra: Partial<Parameters<typeof Ca
       <CanvasHost canvasId="test" doc={doc} viewportSize={SIZE} initialViewport={{ x: 500, y: 400, zoom: 1 }} {...extra} />
     </QueryClientProvider>,
   );
-  // The host has its real size: a release outside it takes the move back (N4 fix 1).
+  // The host has its real size: moves use its bounds even with pointer capture.
   const host = screen.getByTestId("canvas-host");
   host.getBoundingClientRect = () => ({ left: 0, top: 0, right: SIZE.width, bottom: SIZE.height, width: SIZE.width, height: SIZE.height, x: 0, y: 0, toJSON: () => ({}) });
   return { ...utils, doc, client };
@@ -227,14 +228,14 @@ describe("CanvasHost", () => {
     expect([after.left, after.top]).toEqual([before.left, before.top]);
   });
 
-  it("installs window.stash.canvas with agent origin and removes it on unmount", () => {
+  it("installs window.stash.canvas with agent origin and removes it on unmount", async () => {
     const doc = createCanvasDoc();
     const origins: unknown[] = [];
     doc.on("afterTransaction", (t) => origins.push(t.origin));
     const { unmount } = renderHost(doc);
     const api = window.stash?.canvas;
     expect(api?.canvasId()).toBe("test");
-    expect(() => api!.place("unknown-item")).toThrow(/unknown/);
+    await expect(api!.place("unknown-item")).rejects.toThrow(/not in the library/);
     const id = place(doc, 0, 0);
     act(() => api!.move([id], 5, 5));
     expect(origins.at(-1)).toBe("agent:window");
@@ -368,4 +369,121 @@ describe("viewport and culling maths", () => {
     expect(a.x).toBeCloseTo(fitInsets(phone).left);
     expect(b.y).toBeLessThanOrEqual(phone.height - fitInsets(phone).bottom);
   });
+});
+
+it("awaits the item when a known summary outlives its full query", async () => {
+  const { client } = renderHost();
+  const kit = FIXTURES["design-kit"];
+  const read = vi.fn(async () => Response.json({ item: kit }));
+  vi.stubGlobal("fetch", read);
+  await act(async () => {
+    const c = window.stash!.canvas!;
+    const at = { x: 50_000, y: 0 };
+    const old = await c.place(kit.id, at);
+    c.remove([old]);
+    client.clear();
+    read.mockClear();
+    // place() always reads the item from the server, a known summary too (audit 2026-12-15).
+    const id = await c.place(kit.id, at);
+    expect(read).toHaveBeenCalledOnce();
+    client.clear();
+    read.mockClear();
+    const ids = await c.explode(id);
+    expect(read).toHaveBeenCalledOnce();
+    expect(ids.map(part => c.nodes().find(n => n.id === part)?.part)).toEqual(kit.canvas.parts);
+  });
+});
+
+it("distinguishes locked, missing and changed targets without duplicate ids", () => {
+  const doc = createCanvasDoc();
+  const a = place(doc, 0, 0), b = place(doc, 40, 10);
+  setLocked(doc, [b], true, LOCAL);
+  renderHost(doc);
+  const c = window.stash!.canvas!;
+  const ids = [a, b, "missing", a];
+  const expected = { changed: [a], unchanged: [b], missing: ["missing"] };
+  act(() => {
+    expect(c.move(ids, 2, 4)).toEqual(expected);
+    expect(c.setView(a, { viewCrop: "1:1" }).changed).toEqual([a]);
+    expect(c.setView(a, { viewCrop: "1:1" }).unchanged).toEqual([a]);
+    expect(() => c.setView(a, { viewCrop: "bogus" })).toThrow(/4:5/);
+    expect(c.remove(ids)).toEqual(expected);
+  });
+});
+
+it("places an unseen id without the tray", async () => {
+  renderHost();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ item: FIXTURES.image })));
+  await act(async () => {
+    const api = window.stash!.canvas!;
+    const id = await api.place(FIXTURES.image.id);
+    expect(api.nodes()[0]).toMatchObject({ id, itemId: FIXTURES.image.id });
+  });
+});
+
+it("audit2: place() reads the item from the server: a cached item deleted since is refused and nothing is written", async () => {
+  // The item is in the query cache (it was seen before), then deleted in another tab: the server says 404.
+  const { client, doc } = renderHost();
+  client.setQueryData(itemQueryKey(FIXTURES.image.id), FIXTURES.image);
+  const api = window.stash!.canvas!;
+  await act(async () => {
+    await expect(api.place(FIXTURES.image.id)).rejects.toThrow(/not in the library/);
+    await expect(api.place(FIXTURES.image.id, { x: 0, y: 0 })).rejects.toThrow(/not in the library/);
+  });
+  expect(ops.listItemNodes(doc)).toEqual([]);
+});
+
+it("audit2: place() refuses when the item read fails, never falling back to the cache", async () => {
+  const { client, doc } = renderHost();
+  client.setQueryData(itemQueryKey(FIXTURES.image.id), FIXTURES.image);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 503 })));
+  await act(async () => {
+    await expect(window.stash!.canvas!.place(FIXTURES.image.id)).rejects.toThrow(/503/);
+  });
+  expect(ops.listItemNodes(doc)).toEqual([]);
+});
+
+it("lists signatures and refuses malformed arguments before editing", () => {
+  renderHost();
+  const api = window.stash!.canvas!;
+  expect(() => Reflect.apply(api.move, api, ["x", { dx: 1 }])).toThrow("move(ids[], dx, dy)");
+  const help = window.stash!.help!();
+  for (const method of Object.keys(api)) {
+    expect(help["canvas." + method]!.signature).toContain(method + "(");
+    expect(help["canvas." + method]!.use).toBeTruthy();
+    expect(() => Reflect.apply(Reflect.get(api, method), api, [false, false, false, false])).toThrow(help["canvas." + method]!.signature);
+  }
+});
+
+it("validates reports and posts only the active canvas to telemetry", async () => {
+  renderHost();
+  const report = window.stash!.report!;
+  const send = vi.fn(async () => Response.json({ id: "r1" }, { status: 201 }));
+  vi.stubGlobal("fetch", send);
+  const body = { kind: "bug" as const, feature: "canvas", what: "missing", idea: "show" };
+  for (const patch of [{kind:"other"}, {feature:"a".repeat(81)}, {what:" "}, {idea:""}, {severity:"bad"}, {agent:"a".repeat(61)}, {model:"x".repeat(61)}, {canvasId:"other"}]) {
+    await expect(Promise.resolve().then(() => Reflect.apply(report, undefined, [{...body, ...patch}]))).rejects.toThrow("report(");
+  }
+  expect(send).not.toHaveBeenCalled();
+  expect(await report(body)).toBe("r1");
+  expect(send).toHaveBeenCalledWith("/api/agent/telemetry", expect.objectContaining({method:"POST", body: JSON.stringify({...body, canvasId:"test"})}));
+});
+
+it.each(["metaKey","ctrlKey"])("selects all from host and body with %s+A", (key) => {
+  const doc = createCanvasDoc();
+  const ids = [place(doc,-200,0),place(doc,200,0)];
+  renderHost(doc);
+  const host = screen.getByTestId("canvas-host");
+  for (const target of [host, document.body]) {
+    fireEvent.keyDown(target, {key:"a", [key]:true});
+    for (const id of ids) expect(screen.getByTestId("canvas-node-"+id).dataset.selected).toBe("true");
+    fireEvent.keyDown(host,{key:"Escape"});
+  }
+});
+
+it("keeps incidental frames out of a mixed marquee", async () => {
+  const {marqueeHits} = await import("@/canvas/gesture");
+  const box = {left:0,top:0,width:100,height:100};
+  const frame = {...box,id:"frame",type:"frame"};
+  expect(marqueeHits({left:-10,right:10,top:-10,bottom:10},[frame,{...box,id:"ref"}])).toEqual(["ref"]);
 });

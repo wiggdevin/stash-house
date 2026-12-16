@@ -5,27 +5,31 @@
  * panel (#151515, p6, r16, rows 34px p6x10 r10, 16/22px; 180ms out, rows 100ms). Arrow keys move, Escape closes.
  */
 import { FRAME_PRESETS, MAKE_TYPES, type MakeType } from "@stash/schema";
-import { Frame } from "lucide-react";
+import { Frame, Plus, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { railMenuPlace } from "@/canvas/layout";
+import { RAIL_BUTTON, railMenuPlace } from "@/canvas/sidebar/CanvasRail";
 import { bottomFadeMask, useMoreBelow } from "@/canvas/useEdgeFade";
 import { MAKE_LABEL } from "./insert";
 
-/**
- * `side`: the canvas rail's right edge (viewport px); the menu opens right of the rail, level with the tool and kept on
- * screen. Without it, centred 80px above the bottom.
- */
-export function NewFrameMenu({ onCreate, side }: { onCreate: (makeType: MakeType, presetId: string) => void; side?: number }) {
+type AddChoice = { name: string; label: string; Icon: LucideIcon; disabled: boolean; onClick: () => void };
+
+/** Add lists the available card and layer actions alongside the frame presets, one pick away. */
+export function NewFrameMenu({ onCreate, side, choices }: {
+  onCreate: (makeType: MakeType, presetId: string) => void;
+  side?: number;
+  choices?: AddChoice[];
+}) {
+  const label = choices ? "Add" : "New frame";
   const [open, setOpen] = useState(false);
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  const [place, setPlace] = useState<ReturnType<typeof railMenuPlace> | null>(null);
   const menuId = useId();
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const fade = useMoreBelow<HTMLDivElement>();
   useEffect(() => {
     if (!open) return;
-    menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    menu.current?.querySelector<HTMLElement>("[role=menuitem]:not(:disabled)")?.focus();
     const close = (e: PointerEvent) => {
       if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -41,25 +45,25 @@ export function NewFrameMenu({ onCreate, side }: { onCreate: (makeType: MakeType
       window.removeEventListener("resize", resize);
     };
   }, [open]);
-  const items = () => [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+  const items = () => [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]:not(:disabled)") ?? [])];
   return (
     <div className="relative shrink-0">
       <button
         ref={btn}
         type="button"
         data-testid="canvas-tool-new-frame"
-        aria-label="New frame"
-        title="New frame"
+        aria-label={label}
+        title={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => {
-          if (side !== undefined) setPlace(railMenuPlace(btn.current?.getBoundingClientRect(), side, window.innerHeight, Math.min(560, window.innerHeight * 0.7)));
+          if (side !== undefined) setPlace(railMenuPlace(btn.current, side, Math.min(560, window.innerHeight * 0.7)));
           setOpen((o) => !o);
         }}
-        className="grid size-11 place-items-center rounded-full text-foreground hover:bg-gray-800 aria-expanded:bg-gray-800 sm:size-9"
+        className={RAIL_BUTTON}
       >
-        <Frame className="size-4" aria-hidden />
+        {choices ? <Plus aria-hidden /> : <Frame aria-hidden />}
       </button>
       {open && typeof document !== "undefined"
         ? createPortal(
@@ -70,14 +74,15 @@ export function NewFrameMenu({ onCreate, side }: { onCreate: (makeType: MakeType
               }}
               id={menuId}
               role="menu"
-              aria-label="New frame"
+              aria-label={label}
               data-testid="maker-new-frame-menu"
               data-hotkey-boundary
               onKeyDown={(e) => {
                 const list = items();
                 const i = list.indexOf(document.activeElement as HTMLElement);
-                if (e.key === "Escape") {
-                  e.preventDefault();
+                if (e.key === "Escape" || e.key === "Tab") {
+                  // Let the browser advance Tab from the trigger after the portal closes.
+                  if (e.key === "Escape") e.preventDefault();
                   setOpen(false);
                   btn.current?.focus();
                 } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -90,12 +95,31 @@ export function NewFrameMenu({ onCreate, side }: { onCreate: (makeType: MakeType
               data-more={fade.more || undefined}
               style={{
                 ...(side !== undefined && place
-                  ? { left: place.left, top: place.top, bottom: "auto", translate: "none", width: `min(300px, calc(100vw - ${place.left + 12}px))`, maxHeight: `min(70dvh, 560px, calc(100dvh - ${place.top + 12}px))` }
+                  ? { left: place.left, top: place.top, bottom: "auto", translate: "none", width: `min(300px, calc(100vw - ${place.left + 12}px))`, maxHeight: `min(70dvh, 560px, ${place.maxHeight}px)` }
                   : {}),
                 ...bottomFadeMask(fade.more),
               }}
-              className="fixed bottom-20 left-1/2 z-50 max-h-[min(70dvh,560px)] w-[min(300px,calc(100vw-32px))] -translate-x-1/2 overflow-y-auto rounded-2xl bg-gray-950 p-1.5 shadow-2xl motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]"
+              className="fixed bottom-20 left-1/2 z-[65] ring-1 ring-white/[.06] max-h-[min(70dvh,560px)] w-[min(300px,calc(100vw-32px))] -translate-x-1/2 overflow-y-auto rounded-2xl bg-gray-950 p-1.5 shadow-2xl motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]"
             >
+              {choices?.map(({ name, label, Icon, disabled, onClick }) => (
+                <button
+                  key={name}
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  data-testid={`canvas-tool-add-${name}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    setOpen(false);
+                    btn.current?.focus();
+                    onClick();
+                  }}
+                  className="flex h-[34px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[15px] text-foreground outline-none hover:bg-gray-900 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-400 disabled:opacity-35 max-sm:h-11 pointer-coarse:h-11"
+                >
+                  <Icon className="size-4 shrink-0" strokeWidth={2.15} aria-hidden />
+                  <span className="truncate" title={label}>{label}</span>
+                </button>
+              ))}
               {MAKE_TYPES.map((t) => (
                 <div key={t} role="group" aria-label={MAKE_LABEL[t]} className="pb-1">
                   <p className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase" aria-hidden>
@@ -108,6 +132,7 @@ export function NewFrameMenu({ onCreate, side }: { onCreate: (makeType: MakeType
                       role="menuitem"
                       tabIndex={-1}
                       data-testid={`maker-new-frame-${x.id}`}
+                      aria-label={`${MAKE_LABEL[t]} · ${x.label.replace(/\s*\d+\s*×\s*\d+$/, "") || x.label} ${x.width} × ${x.height}`}
                       onClick={() => {
                         setOpen(false);
                         // The focused item unmounts with the menu: put focus back on the trigger (audit 2026-12-09 #112).
@@ -115,7 +140,7 @@ export function NewFrameMenu({ onCreate, side }: { onCreate: (makeType: MakeType
                         onCreate(t, x.id);
                       }}
                       // 44px rows on touch (3z WARN 11); 34px with a mouse.
-                      className="flex h-[34px] w-full items-center pointer-coarse:h-11 justify-between gap-3 rounded-[10px] px-2.5 text-left text-[15px] leading-[22px] text-foreground transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] outline-none hover:bg-gray-900 focus-visible:bg-gray-900"
+                      className="flex h-[34px] w-full items-center max-sm:h-11 pointer-coarse:h-11 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-400 justify-between gap-3 rounded-[10px] px-2.5 text-left text-[15px] leading-[22px] text-foreground transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] outline-none hover:bg-gray-900 focus-visible:bg-gray-900"
                     >
                       <span className="truncate">{x.label.replace(/\s*\d+\s*×\s*\d+$/, "") || x.label}</span>
                       <span className="shrink-0 text-[13px] text-muted-foreground tabular-nums">

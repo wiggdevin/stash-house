@@ -5,12 +5,12 @@ import { requestStoreScope } from "@/lib/auth/context";
 import { CreateBoardInputSchema } from "@stash/schema";
 import { getStore } from "@stash/data";
 import { allBoards } from "@/library/server/catalog";
-import { badInput, notFound, readJson, rejectForeignCaller, guarded } from "@/library/server/http";
+import { unavailableBoard, badInput, readJson, rejectForeignCaller, guarded } from "@/library/server/http";
 
 async function handleGET(req: Request) {
   const denied = rejectForeignCaller(req);
   if (denied) return denied;
-  return Response.json({ boards: allBoards(scopedStore(requestStoreScope(req))) });
+  return Response.json({ boards: allBoards(scopedStore(requestStoreScope(req))).map(board => ({ ...board, writable: board.origin === "user" })) });
 }
 
 async function handlePOST(req: Request) {
@@ -22,7 +22,7 @@ async function handlePOST(req: Request) {
   const parentId = parsed.data.parentId ?? null;
   if (parentId !== null) {
     const parent = store.getBoard(parentId);
-    if (!parent) return notFound("unknown user board");
+    if (!parent) return unavailableBoard(parentId);
     // Sub-boards nest one level, as on Savee (/boards/[boardSlug]/[subBoardSlug]).
     if (parent.parentId) return badInput("sub-boards nest one level only");
   }

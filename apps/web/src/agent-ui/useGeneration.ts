@@ -171,7 +171,10 @@ export function useGeneration(opts: { scope?: string; pollMs?: number; repriceMs
     const table = await refreshGenOptions();
     if (c?.signal.aborted) return;
     const { model: _m, resolution: _r, quality: _q, ...rest } = req;
-    const next = table ? { ...rest, ...choiceFields(resolveChoice(table, req.mode, choiceOf(req))) } : req;
+    // A level the request left out stays out: the server chose it and may raise it again (CONTRACT: a defaulted level is
+    // not pinned by a re-price).
+    const chosen = table ? resolveChoice(table, req.mode, choiceOf(req)) : null;
+    const next = chosen ? { ...rest, ...choiceFields({ model: chosen.model, resolution: req.resolution ? chosen.resolution : null, quality: req.quality ? chosen.quality : null }) } : req;
     return ask(next, "The estimate changed. Check it again.", key);
   }, [ask]);
 

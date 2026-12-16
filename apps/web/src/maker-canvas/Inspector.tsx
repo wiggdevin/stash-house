@@ -8,7 +8,7 @@
 import { useFocusTrap } from "@/library/focus-trap";
 import { layerLabel } from "./layer-label";
 import { duplicate, LOCAL, rename, reorderInFrame, resizeFrame, setBounds, setLocked, setStyle, setVisible, toWorld, remove } from "@stash/doc";
-import { FRAME_EDGE_MAX, FRAME_PRESETS, type FrameNode, type NativeNode, type StylePatch } from "@stash/schema";
+import { FRAME_EDGE_MAX, FRAME_PRESETS, TEXT_STROKE_PX, textStrokeAdjustment, type FrameNode, type NativeNode, type StylePatch } from "@stash/schema";
 import { frameLocalBox } from "@/maker/node-css";
 import { readShots } from "@/maker/storyboard/model";
 import { useBoardView } from "@/maker/storyboard/store";
@@ -59,6 +59,9 @@ export interface InspectorProps {
   narrow: boolean;
   /** Phones: the Inspect chip's left edge, right of the canvas's left rail (review rail WARN 3). Default 12. */
   phoneLeft?: number;
+  railHeight?: number;
+  insertions?: ReactNode;
+  review?: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Wide screens: where the host docks the inspector (it yields to the chat and the bottom chrome). Default: top-right, full height. */
@@ -120,7 +123,7 @@ export function Inspector(p: InspectorProps) {
           }}
           // Narrow: top left, right of the rail. Wide (yielded): top right, left of the pinned agent dock.
           style={p.narrow ? { left: p.phoneLeft ?? 12 } : { right: p.dock?.right ?? 12 }}
-          className="absolute top-3 z-30 flex h-9 items-center gap-1.5 rounded-full bg-gray-950 px-3 text-[13px] font-medium text-foreground shadow-xl max-sm:h-11"
+          className="absolute top-3 z-30 flex h-9 items-center gap-1.5 rounded-full bg-gray-950 px-3 text-[13px] font-medium text-foreground shadow-xl max-sm:h-11 pointer-coarse:h-11"
         >
           <SlidersHorizontal className="size-4" aria-hidden />
           Inspect
@@ -159,7 +162,7 @@ export function Inspector(p: InspectorProps) {
       initial={false}
       animate={p.narrow ? undefined : { right: dock.right, bottom: dock.bottom, width: dock.width }}
       transition={{ duration: reduce ? 0 : 0.35, ease: [0.16, 1, 0.3, 1] }}
-      style={p.narrow ? undefined : { right: dock.right, bottom: dock.bottom, width: dock.width }}
+      style={p.narrow ? { bottom: (p.railHeight ?? 0) + 8 } : { right: dock.right, bottom: dock.bottom, width: dock.width }}
     >
       <header className="flex shrink-0 items-center gap-1 border-b border-white/[.06] px-3 pt-3 pb-2">
         <InspectorTitle key={node?.id ?? frame.id} {...p} />
@@ -176,14 +179,16 @@ export function Inspector(p: InspectorProps) {
               p.onSelect([]);
             }
           }}
-          className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 max-sm:size-11"
+          className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 max-sm:size-11 pointer-coarse:size-11"
         >
           <X className="size-4" aria-hidden />
         </button>
       </header>
       {drops.error && <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">{drops.error}</p>}
       {/* A bottom fade while more sections sit below (review design/1d NIT 22). */}
-      <div ref={body.ref} data-testid="maker-inspector-body" data-more={body.more || undefined} style={bottomFadeMask(body.more)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div ref={body.ref} data-testid="maker-inspector-body" data-more={body.more || undefined} style={bottomFadeMask(body.more)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11 max-sm:[&_select]:min-h-11 pointer-coarse:[&_select]:min-h-11">
+        {p.review}
+        {p.insertions}
         {layerFirst ? <NodeSections {...p} node={node} /> : null}
         <div ref={slotRef} data-testid="maker-panel-slot" />
         {node && !layerFirst ? <NodeSections {...p} node={node} /> : null}
@@ -253,7 +258,7 @@ function InspectorTitle({ node, frame, selectedIds, act, doc }: InspectorProps) 
                 finish(e.key === "Escape" ? "" : e.currentTarget.value, true);
               }
             }}
-            className="block h-8 max-sm:h-11 w-full rounded-md bg-gray-900 px-2 outline-none ring-2 ring-gray-400 ring-inset"
+            className="block h-8 max-sm:h-11 pointer-coarse:h-11 w-full rounded-md bg-gray-900 px-2 outline-none ring-2 ring-gray-400 ring-inset"
           />
         ) : (
           <button
@@ -262,7 +267,7 @@ function InspectorTitle({ node, frame, selectedIds, act, doc }: InspectorProps) 
             aria-label={`Rename frame ${title}`}
             title={title}
             onClick={() => setEditing(true)}
-            className="flex h-8 max-w-full items-center gap-2 rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-inset max-sm:h-11"
+            className="flex h-8 min-w-11 max-w-full items-center gap-2 rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-gray-400 focus-visible:ring-inset max-sm:h-11 pointer-coarse:h-11"
           >
             <span className="truncate">{title}</span><PenLine className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           </button>
@@ -412,9 +417,30 @@ function FrameArrange({ frame, onArrange, onLock }: InspectorProps) {
 
 // ---------- the selected layer ----------
 
+function StrokeFields({ node, style }: { node: Extract<NativeNode, { type: "text" | "shape" }>; style: (s: StylePatch) => void }) {
+  const id = `maker-${node.type}-stroke`;
+  const [draftKey, resetDraft] = useState(0);
+  const commitWidth = (v: number) => {
+    // NumField keeps its draft if clamping leaves the stored width unchanged.
+    if (node.type === "text" && node.noFill && node.strokeWidth === TEXT_STROKE_PX && v > 0 && v < TEXT_STROKE_PX) {
+      return resetDraft((key) => key + 1);
+    }
+    style({ strokeWidth: v });
+  };
+  return (
+    <>
+      <ColorField id={id} label="Stroke" value={node.stroke ?? null} allowNone disabled={node.locked} onCommit={(v) => style({ stroke: v })} />
+      <NumField key={draftKey} id={`${id}-width`} label="Stroke px" value={node.strokeWidth ?? 0} min={0} max={200} disabled={node.locked} onCommit={commitWidth} />
+    </>
+  );
+}
+
 function NodeSections(p: InspectorProps & { node: NativeNode }) {
   const { doc, node: n, act } = p;
-  const style = (s: StylePatch) => act("Style", () => setStyle(doc, [n.id], s, LOCAL));
+  const style = (s: StylePatch) => act("Style", () => {
+    const patch = n.type === "text" ? { ...s, ...textStrokeAdjustment(n, s) } : s;
+    setStyle(doc, [n.id], patch, LOCAL);
+  });
   const dis = n.locked;
   return (
     <>
@@ -458,6 +484,18 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
             />
           </div>
           <ColorField id="maker-text-color" label="Colour" value={n.color} disabled={dis} onCommit={(v) => v && style({ color: v })} />
+          <StrokeFields node={n} style={style} />
+          <Segments
+            id="maker-text-fill"
+            label="Fill"
+            value={n.noFill ? "off" : "on"}
+            disabled={dis}
+            options={[
+              { value: "on", label: "On" },
+              { value: "off", label: "Off" },
+            ]}
+            onCommit={(v) => style({ noFill: v === "off" })}
+          />
           <Segments
             id="maker-text-align"
             label="Align"
@@ -515,16 +553,7 @@ function NodeSections(p: InspectorProps & { node: NativeNode }) {
       ) : null}
       {n.type === "shape" ? (
         <Section title="Shape" testid="maker-inspector-shape">
-          <ColorField id="maker-shape-stroke" label="Stroke" value={n.stroke} allowNone disabled={dis} onCommit={(v) => style({ stroke: v })} />
-          <NumField
-            id="maker-shape-stroke-width"
-            label="Stroke px"
-            value={n.strokeWidth}
-            min={0}
-            max={200}
-            disabled={dis}
-            onCommit={(v) => style({ strokeWidth: v })}
-          />
+          <StrokeFields node={n} style={style} />
           {n.shape === "rect" ? (
             <NumField id="maker-shape-radius" label="Radius" value={n.radius} min={0} max={4096} disabled={dis} onCommit={(v) => style({ radius: v })} />
           ) : null}
@@ -797,8 +826,7 @@ function LayerRow({ n, selected, onSelect, children }: { n: NativeNode; selected
       }}
       className={
         "flex h-8 max-sm:h-11 pointer-coarse:h-11 cursor-default items-center gap-2 rounded-[10px] pr-0.5 pl-2 text-[13px] transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] outline-none focus-visible:ring-2 focus-visible:ring-gray-400 " +
-        (selected ? "bg-gray-900 text-foreground" : "text-muted-foreground hover:bg-gray-900/60 hover:text-foreground") +
-        (n.visible === false ? " opacity-50" : "")
+        (selected ? "bg-gray-900 text-foreground" : "text-gray-400 hover:bg-gray-900/60 hover:text-foreground")
       }
     >
       {n.type === "swatch" ? <span className="size-3.5 shrink-0 rounded-full" style={{ background: n.hex }} aria-hidden /> : <NodeIcon type={n.type} />}

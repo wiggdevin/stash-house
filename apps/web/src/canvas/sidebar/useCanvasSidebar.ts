@@ -16,7 +16,7 @@ const OWN = `[data-testid="agent-dock"], ${SIDEBAR}`;
  * Presses here never count as outside: the sidebar and the left rail (its toggle, switches and tools sit beside it),
  * and the rail's More menu, whose rows are rail tools (round 2).
  */
-const INSIDE = `${SIDEBAR}, [data-testid="canvas-rail"], [data-testid="canvas-sidebar-toggle"], [data-testid="canvas-tool-tray"], [data-testid="canvas-more-menu"]`;
+const INSIDE = `${SIDEBAR}, [data-testid="canvas-rail"], [data-testid="canvas-sidebar-toggle"], [data-testid="canvas-tool-tray"], [data-testid="canvas-more-menu"], [data-testid="canvas-settings-menu"], [data-testid="maker-new-frame-menu"], [data-testid="recipe-menu"]`;
 
 export interface CanvasSidebar {
   open: boolean;

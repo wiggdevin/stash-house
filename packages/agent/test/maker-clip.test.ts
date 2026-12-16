@@ -1,6 +1,6 @@
 /** Clip maker handlers against a stubbed loopback API and a real Y doc. No ffmpeg here: renders are stubbed routes. */
 import { createCanvasDoc, frameChildren, getFrame, listFrames } from "@stash/doc";
-import { ApplyRecipeInputSchema, SaveClipInputSchema } from "@stash/schema";
+import { ApplyRecipeInputSchema, MAKER_RUN_CAPS, SaveClipInputSchema } from "@stash/schema";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Doc } from "yjs";
 import { readConfig } from "../src/config";
@@ -120,7 +120,7 @@ describe("make_clip", () => {
     expect(calls.some((c: { method: string; path: string }) => c.method === "DELETE" && c.path === `/makes/${MAKE}`)).toBe(true);
     expect(listFrames(ctx.canvas!)).toHaveLength(0);
     expect(ctx.budget.maker?.nodes).toBe(2);
-    ctx.budget.maker!.nodes = 199;
+    ctx.budget.maker!.nodes = MAKER_RUN_CAPS.nodes - 1;
     await expect(H.make_clip(ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)).rejects.toThrow(/nodes limit/);
   });
 
@@ -194,6 +194,40 @@ describe("render_clip and apply_recipe", () => {
     expect(out.job.status).toBe("done");
     expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/render"))).toBe(false);
     expect(ctx.budget.maker?.renders).toBe(0);
+  });
+
+  it("a follow-up call waits on the running render even when the run has used its renders cap (audit 2026-12-15)", async () => {
+    let running = false;
+    const { ctx, calls } = await withOwnClip({
+      [`POST /makes/${MAKE}/clip/render`]: () => [202, { job: job("running", 0.1), output: null }],
+      [`GET /makes/${MAKE}/clip/render`]: () => [200, { job: job(running ? "running" : "done", running ? 0.5 : 1), output: running ? null : { kind: "mp4", url: "/media/x.mp4", width: 1080, height: 1080, bytes: 9 } }],
+    });
+    // The second render of the run is still running when the tool stops waiting.
+    ctx.budget.maker = { ...ctx.budget.maker, renders: MAKER_RUN_CAPS.renders };
+    const api = ctx.api;
+    const mp4 = { kind: "mp4", url: "/media/x.mp4", width: 1080, height: 1080, bytes: 9 };
+    ctx.api = (path, init) =>
+      path === `/makes/${MAKE}/clip`
+        ? api(path, init).then(async (r) => new Response(JSON.stringify({ ...((await r.json()) as object), job: running ? job("running", 0.5) : job("done", 1), output: running ? null : mp4 }), { status: 200 }))
+        : api(path, init);
+    running = true;
+    const wait = renderWait.maxMs;
+    renderWait.maxMs = 0;
+    try {
+      const again = parse(await H.render_clip(ctx, { makeId: MAKE } as never));
+      expect(again.job.status).toBe("running");
+      // The render ends before the follow-up call: the follow-up gets its MP4 (review round 1, WARN 3).
+      running = false;
+      const done = parse(await H.render_clip(ctx, { makeId: MAKE } as never));
+      expect(done.job.status).toBe("done");
+      expect(done.output).toEqual({ url: "/media/x.mp4", width: 1080, height: 1080, bytes: 9 });
+      // That answer was the last one for that render: a new render is still refused at the cap.
+      await expect(H.render_clip(ctx, { makeId: MAKE } as never)).rejects.toThrow(/renders limit/);
+    } finally {
+      renderWait.maxMs = wait;
+    }
+    expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/render"))).toBe(false);
+    expect(ctx.budget.maker?.renders).toBe(MAKER_RUN_CAPS.renders);
   });
 
   it("refuses a clip whose frame the agent did not make and the user did not select", async () => {

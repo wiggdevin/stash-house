@@ -4,6 +4,10 @@ import { appPath } from "@stash/schema";
  * Every call takes an AbortSignal so React Query can cancel a superseded request (newest request wins).
  */
 import {
+  BatchSavesInputSchema,
+  BatchSavesResponseSchema,
+  DeletePreviewResponseSchema,
+  DeleteSavedItemsResponseSchema,
   BoardSchema,
   BoardsResponseSchema,
   ItemResponseSchema,
@@ -52,6 +56,8 @@ export interface ItemsQuery {
   sources?: string;
   colors?: string;
   favorite?: "1";
+  /** "More like this" for one item id; the server accepts it only with `limit`. */
+  similarTo?: string;
 }
 
 export function itemsUrl(query: ItemsQuery, cursor?: string | null): string {
@@ -60,6 +66,12 @@ export function itemsUrl(query: ItemsQuery, cursor?: string | null): string {
   if (cursor) p.set("cursor", cursor);
   const s = p.toString();
   return appPath(`/api/items${s ? `?${s}` : ""}`);
+}
+
+type SaveBatch = { boardId: string; saveIds: string[] };
+function batch<T>(input: SaveBatch & { action: string }, schema: z.ZodType<T>) {
+  const body = BatchSavesInputSchema.parse(input);
+  return call(appPath("/api/saves/batch"), schema, { method: "POST", body: JSON.stringify(body) });
 }
 
 export const api = {
@@ -82,6 +94,11 @@ export const api = {
     call(appPath(`/api/saves?${itemIds.map((id) => `itemIds=${encodeURIComponent(id)}`).join("&")}`), SavedItemsResponseSchema).then((r) => r.saved),
   save: (boardId: string, itemIds: string[], part: string | null = null): Promise<Save[]> =>
     call(appPath("/api/saves"), SavesResponseSchema, { method: "POST", body: JSON.stringify({ boardId, itemIds, part }) }).then((r) => r.saves),
+  changeSaves: (input: SaveBatch & ({ action: "move" | "copy"; destinationId: string } | { action: "remove" })) =>
+    batch(input, BatchSavesResponseSchema),
+  previewDelete: (input: SaveBatch) => batch({ ...input, action: "previewDelete" }, DeletePreviewResponseSchema),
+  deleteEverywhere: (input: SaveBatch & { confirmation: string }) =>
+    batch({ ...input, action: "delete" }, DeleteSavedItemsResponseSchema),
   removeSaves: (saveIds: string[]) => call(appPath("/api/saves"), z.object({ removed: z.number() }), { method: "DELETE", body: JSON.stringify({ saveIds }) }),
   moveSave: (saveId: string, before: string | null, after: string | null) =>
     call(appPath(`/api/saves/${encodeURIComponent(saveId)}`), z.object({ save: z.unknown() }), { method: "PATCH", body: JSON.stringify({ before, after }) }),

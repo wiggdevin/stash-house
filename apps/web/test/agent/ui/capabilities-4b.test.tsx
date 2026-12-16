@@ -45,6 +45,7 @@ it("member canvas has no dock while direction remains, operator canvas has chat 
   fireEvent.click(screen.getByTestId("agent-dock-toggle"));
   expect(screen.queryByTestId("agent-composer")).not.toBeNull();
   expect(screen.queryByTestId("agent-image-toggle")).toBeNull();
+  expect(screen.queryByTestId("agent-loop-toggle")).toBeNull();
   expect(f.calls.some(c=>c.url.includes("/api/generate"))).toBe(false);
   view.unmount();doc.destroy();
 });

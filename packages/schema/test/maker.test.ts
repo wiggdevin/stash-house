@@ -85,6 +85,14 @@ describe("presets and makes", () => {
     expect(makeRights([{ itemId: "c", rights: { ...open, commercialUse: false } }], "d").use).toBe("educational");
   });
 
+  it("rights: an owned source without commercial use (a remix of a reference-only image) keeps the make reference-only", () => {
+    const remix: Rights = { ...owned, commercialUse: false, basis: "user-generated" };
+    const r = makeRights([{ itemId: "u_remix", rights: remix }, { itemId: "a", rights: owned }], "d");
+    expect(r.use).toBe("educational");
+    expect(r.commercialUse).toBe(false);
+    expect(r.note).toContain("1 source item(s) do not allow commercial use (u_remix)");
+  });
+
   it("provenance takes an optional madeFrom", () => {
     const p = { origin: "user", source: "stash-studio", sourceUrl: null, packetPath: null, packetType: null, run: null, derivedFrom: null, sourceMeta: {} };
     expect(ProvenanceSchema.safeParse(p).success).toBe(true);

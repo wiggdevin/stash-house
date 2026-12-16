@@ -1,8 +1,8 @@
 /** Storyboard model (S1): shots of a make, the board layout, reorder, add, duplicate, one undo step each. */
-import { createCanvasDoc, createFrame, createUndoManager, joinMake, LOCAL, makeFrames, rename as setName, setFrameMake, setLocked, setShot, setStyle } from "@stash/doc";
+import { createCanvasDoc, createFrame, createUndoManager, groupNodes, joinMake, LOCAL, makeFrames, rename as setName, setFrameMake, setLocked, setShot, setStyle } from "@stash/doc";
 import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
-import { addShot, boardLayout, editShot, framesOverlap, readShots, reorderShots, rowSlots, shotAt } from "@/maker/storyboard/model";
+import { addShot, boardLayout, editShot, framesOverlap, readShots, reorderShots, rowSlots, shotAt, shotSeekS } from "@/maker/storyboard/model";
 
 const MAKE = "m_" + "e".repeat(32);
 const W = 1920,
@@ -54,6 +54,17 @@ describe("board layout", () => {
     expect(shotAt(l, 5.5).index).toBe(2);
     expect(shotAt(l, 99).index).toBe(2);
   });
+  it("seeking to a short crossfaded shot shows that shot, not the next one (audit 2026-12-15, storyboard.tsx:155)", () => {
+    const l = boardLayout([
+      { id: "a", durationS: 1, transition: "cut" },
+      { id: "b", durationS: 1, transition: "fade" },
+      { id: "c", durationS: 1, transition: "fade" },
+    ]);
+    for (const i of [0, 1, 2]) expect(shotAt(l, shotSeekS(l, i)!).index).toBe(i);
+    // A longer shot still lands past its fade-in.
+    const long = boardLayout([{ id: "a", durationS: 2, transition: "cut" }, { id: "b", durationS: 3, transition: "fade" }]);
+    expect(shotAt(long, shotSeekS(long, 1)!)).toEqual({ index: 1, fadeIn: 1 });
+  });
 });
 
 describe("reorderShots", () => {
@@ -75,6 +86,19 @@ describe("reorderShots", () => {
     const r = reorderShots(doc, MAKE, [ids[2]!, ids[0]!, ids[1]!]);
     expect(r).toEqual({ ok: false, reason: "A shot is locked. Unlock it first." });
     expect(order(doc)).toEqual(ids);
+  });
+});
+
+describe("a grouped board (audit 2026-12-15, model.ts:159)", () => {
+  it("reorders and adds shots in place: its own group is not work to move around", () => {
+    const { doc, ids } = board(3);
+    groupNodes(doc, ids, "Board", LOCAL);
+    const tops = () => makeFrames(doc, MAKE).map((f) => f.top);
+    const before = tops();
+    expect(reorderShots(doc, MAKE, [ids[2]!, ids[0]!, ids[1]!]).ok).toBe(true);
+    expect(tops()).toEqual(before);
+    expect(addShot(doc, MAKE, ids[1]!, "blank").ok).toBe(true);
+    expect(tops()).toEqual([...before, before[0]]);
   });
 });
 

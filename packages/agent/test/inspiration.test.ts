@@ -1,4 +1,9 @@
 /** view_items and get_board against a stubbed loopback API; view_items through the MCP server as real image blocks. */
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AGENT_TOOL_INPUTS } from "@stash/schema";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
@@ -56,6 +61,70 @@ describe("view_items", () => {
     expect(r.images).toEqual([{ data: JPEG, mimeType: "image/jpeg" }]);
     expect(r.meta).toMatchObject({ shown: [{ itemId: "a", width: 1024, height: 768 }], skipped: [{ itemId: "r", reason: expect.stringContaining("remote") }] });
     expect(calls[0]!.body).toEqual({ items: [{ itemId: "a", part: null }, { itemId: "r", part: "assets[1]" }] });
+  });
+
+  it("passes a bounded motion window and keeps timestamps beside the correct image", async () => {
+    const motion = { kind: "sampled", columns: 2, frameTimesMs: [50, 80] };
+    const { ctx, calls } = makeCtx({ "POST /agent/view": () => [200, {
+      images: [{ itemId: "a", part: null, title: "clip", width: 10, height: 10, mimeType: "image/jpeg", data: JPEG, motion }],
+    }] });
+    const range = { startMs: 50, endMs: 100 };
+    const out = await H.view_items(ctx, { items: [{ itemId: "a", motion: range }] }) as ImageResult;
+    expect(calls[0]!.body).toEqual({ items: [{ itemId: "a", part: null, motion: range }] });
+    expect(out.meta).toMatchObject({ shown: [{ itemId: "a", motion }] });
+    for (const startMs of [100, 120, -1, 0.5, Infinity]) {
+      expect(AGENT_TOOL_INPUTS.view_items.safeParse({ items: [{ itemId: "a", motion: { startMs, endMs: 100 } }] }).success).toBe(false);
+    }
+  });
+
+  it("records only current returned image digests in an existing private receipt file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "stash-receipts-"));
+    const conf = join(dir, ".gemini", "config");
+    mkdirSync(conf, { recursive: true });
+    const file = join(conf, `views-${randomUUID()}.sha256`);
+    writeFileSync(file, "", { mode: 0o600 });
+    const previous = process.env.STASH_AGY_VIEWS;
+    const { ctx } = makeCtx(VIEW);
+    const server = buildServer(ctx);
+    const client = new Client({ name: "test", version: "0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const call = () => client.callTool({ name: "view_items", arguments: { items: [{ itemId: "a" }] } });
+    try {
+      await Promise.all([server.connect(a), client.connect(b)]);
+      delete process.env.STASH_AGY_VIEWS;
+      expect((await call()).isError).toBeFalsy();
+      expect(readFileSync(file, "utf8")).toBe("");
+      process.env.STASH_AGY_VIEWS = join(conf, "config.json");
+      expect((await call()).isError).toBe(true);
+      process.env.STASH_AGY_VIEWS = file;
+      const hash = createHash("sha256").update(JPEG, "base64").digest("hex") + "\n";
+      expect((await call()).isError).toBeFalsy();
+      expect((await call()).isError).toBeFalsy();
+      expect(readFileSync(file, "utf8")).toBe(hash.repeat(2));
+      writeFileSync(file, hash.repeat(47));
+      expect((await call()).isError).toBeFalsy();
+      expect((await call()).isError).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe(hash.repeat(48));
+    } finally {
+      if (previous === undefined) delete process.env.STASH_AGY_VIEWS;
+      else process.env.STASH_AGY_VIEWS = previous;
+      await client.close();
+      await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("carries still, window and tail gaps into later selection reads", async () => {
+    const { ctx } = makeCtx({ "POST /agent/view": (body) => [200, {
+      images: body.items.map(({ itemId }: { itemId: string }) => ({
+        itemId, data: JPEG, mimeType: "image/jpeg",
+        motion: itemId === "poster" ? { kind: "still" } : { kind: "sampled", coverage: itemId === "tail" ? "partial" : "window", resumeAtMs: 12 },
+      })),
+    }] });
+    await H.view_items(ctx, { items: ["poster", "window", "tail"].map((itemId) => ({ itemId })) });
+    const read = JSON.parse(String(await H.get_selection(ctx, {})).slice(UNTRUSTED_PREFIX.length + 1));
+    expect(read.partialMotion).toMatchObject([{ coverage: "still" }, { coverage: "window" }, { itemId: "tail", coverage: "partial", resumeAtMs: 12 }]);
+    expect(read.note).toContain("incomplete motion");
   });
 
   it(`stops after ${MAX_VIEW_CALLS} calls in one run`, async () => {

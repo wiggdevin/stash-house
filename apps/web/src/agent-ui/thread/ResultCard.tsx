@@ -7,7 +7,7 @@ import { ScopedImg } from "@/lib/auth/scoped-tags";
  * under the thumb so they never cover it (review design/1d WARN 15, wave 2 BLOCK 2). Presentational only (props in, callbacks out: no store, no genui import), so genui's
  * ItemGrid can import it. Inside ResultCards it is one cell of a roving-tabindex grid.
  */
-import { forwardRef, type KeyboardEvent } from "react";
+import { forwardRef, type KeyboardEvent, type ReactNode } from "react";
 import { mediaUrl, type MediaRef } from "@stash/schema";
 import { cn } from "@/lib/cn";
 
@@ -22,6 +22,7 @@ export interface ResultCardItem {
 
 export interface ResultCardProps {
   item: ResultCardItem;
+  badge?: ReactNode;
   onPlace?: (item: ResultCardItem) => void;
   onOpen?: (item: ResultCardItem) => void;
   onSave?: (item: ResultCardItem) => void;
@@ -37,7 +38,7 @@ export interface ResultCardProps {
 }
 
 export const ResultCard = forwardRef<HTMLElement, ResultCardProps>(function ResultCard(
-  { item, onPlace, onOpen, onSave, saved = false, onHover, tabIndex = 0, onKeyDown, onFocus, className },
+  { item, badge, onPlace, onOpen, onSave, saved = false, onHover, tabIndex = 0, onKeyDown, onFocus, className },
   ref,
 ) {
   const src = coverSrc(item.cover);
@@ -66,6 +67,7 @@ export const ResultCard = forwardRef<HTMLElement, ResultCardProps>(function Resu
         className,
       )}
     >
+      {badge}
       <div data-testid="agent-result-thumb" className="size-full overflow-hidden rounded-md bg-gray-900 pointer-coarse:aspect-square pointer-coarse:h-auto">
         {src ? <ScopedImg src={src} alt="" draggable={false} className="size-full object-cover" /> : <span className="grid size-full place-items-center p-2 text-center text-[11px] text-gray-400">{item.title}</span>}
       </div>

@@ -51,6 +51,19 @@ describe("buildUserItem", () => {
     expect(saved.rights).toEqual(rights);
   });
 
+  it("stores an image's given sourceUrl; without it the source is null; a server origin still wins (Spec 3E)", () => {
+    const given = buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.image, sourceUrl: "https://example.com/a.png" }));
+    expect(given.provenance.sourceUrl).toBe("https://example.com/a.png");
+    expect(given.provenance.source).toBe("stash-studio");
+    expect(StashItemSchema.safeParse(given).success).toBe(true);
+    expect(buildUserItem(input("image")).provenance.sourceUrl).toBeNull();
+    const rights = given.rights;
+    const server = buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.image, sourceUrl: "https://example.com/a.png" }), {
+      origin: { source: "assistant", sourceUrl: "https://example.org/b.png", sourceMeta: {}, rights },
+    });
+    expect(server.provenance.sourceUrl).toBe("https://example.org/b.png");
+  });
+
   it("derives server fields per kind", () => {
     const link = buildUserItem(input("link"));
     expect(link.kind === "link" && link.payload.domain).toBe("example.com");

@@ -9,15 +9,16 @@ import { showToast } from "@/library/Toast";
 import { cn } from "@/lib/cn";
 import { useFavorites } from "./useFavorites";
 
-export function FavoriteButton({ itemId, compact = false, className }: { itemId: string; compact?: boolean; className?: string }) {
+export function FavoriteButton({ itemId, itemTitle, compact = false, className }: { itemId: string; itemTitle?: string; compact?: boolean; className?: string }) {
   const favorites = useFavorites();
   const on = favorites.isFavorite(itemId);
+  const target = itemTitle || (compact ? itemId : "");
   const label = on ? "Remove from favourites" : "Add to favourites";
   return (
     <button
       type="button"
       data-testid={`favorite-${itemId}`}
-      aria-label={label}
+      aria-label={target ? `${label} · ${target}` : label}
       title={label}
       aria-pressed={on}
       onPointerDown={(e) => e.stopPropagation()}

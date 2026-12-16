@@ -42,6 +42,7 @@ import {
   type TextNode,
 } from "@stash/schema";
 import { uuidv7 } from "./ids.ts";
+import { refitGroupsOf } from "./group-bounds.ts";
 import { FRAME_DUPLICATE_GAP, cleanParts, docInternals, frameChildIds, isSitePageView, nextOrderIndex, obstacles, root, type OpOrigin } from "./ops.ts";
 
 const { tx, patch, get, put, values, touch } = docInternals;
@@ -318,8 +319,8 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
     left += owner.width + FRAME_DUPLICATE_GAP;
     return spot;
   });
-  return tx(doc, origin, () =>
-    missing.map((p, i) =>
+  return tx(doc, origin, () => {
+    const ids = missing.map((p, i) =>
       createFrame(
         doc,
         {
@@ -337,8 +338,11 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
         },
         origin,
       ),
-    ),
-  );
+    );
+    // The views join the owner's group: an auto-fit group grows to hold them.
+    refitGroupsOf(doc, ids);
+    return ids;
+  });
 }
 
 /** Link a frame to its make record (set once on first export or save). A page view is never rebound (S3a-2a B1). */
@@ -389,6 +393,7 @@ export function resizeFrame(doc: Y.Doc, frameId: string, size: { presetId?: stri
   const device = preset ? preset.device : frame.device;
   tx(doc, origin, () => {
     patch(doc, "artboards", frameId, { width: next.width, height: next.height, left: next.left, top: next.top, presetId: next.presetId, device });
+    refitGroupsOf(doc, [frameId]);
     touch(doc);
   });
 }
@@ -410,17 +415,19 @@ export function setText(doc: Y.Doc, id: string, text: string, origin: OpOrigin):
 const STILL_SLOT_NAME = "sb.still";
 
 /**
- * Why node `id` may not have its words ("text") or its picture ("layer") changed in place, or null when it may
+ * Why node `id` may not have its words ("text"), picture ("layer") or stacking order ("order") changed in place, or null when it may
  * (W2-5a). Structural only: who may edit (own, selected, frame grant) is agentEditRefusal's job. Refused: a node that
  * is not that kind, a running generation, a locked node or a node of a locked frame, a layer of a site page view or a
  * built site (change_site edits those; a picture also refuses any site frame), a video layer, and a storyboard shot's
  * `sb.still` slot (setShotStill sets it).
  */
-export function layerEditProblem(doc: Y.Doc, id: string, want: "text" | "layer"): string | null {
+export function layerEditProblem(doc: Y.Doc, id: string, want: "text" | "layer" | "order"): string | null {
   const n = get<Json>(doc, "artboards", id);
   if (!n) return `node ${id} not found`;
   if (n.genJobId != null || n.genStatus === "initiated") return `node ${id} is still being generated; wait for it to finish`;
-  if (n.type !== want) {
+  if (want === "order") {
+    if (!isNativeNodeType(n.type)) return `node ${id} is not a frame layer`;
+  } else if (n.type !== want) {
     if (want === "text" && n.type === "frame" && n.makeType === "storyboard") return `node ${id} is a storyboard shot frame; its caption is a shot field, not a text layer`;
     return `node ${id} is a ${String(n.type)} node, not ${want === "text" ? "a text layer" : "an image layer"}`;
   }
@@ -480,14 +487,21 @@ export function replaceLayerItem(
 }
 
 /** Move a frame layer within its frame's stack. A locked layer stays. */
-export function reorderInFrame(doc: Y.Doc, id: string, where: "front" | "back" | "forward" | "backward", origin: OpOrigin): void {
+export function reorderInFrame(doc: Y.Doc, id: string, where: "front" | "back" | "forward" | "backward" | { side: "above" | "below"; siblingId: string }, origin: OpOrigin): void {
   const n = get<Json>(doc, "artboards", id);
   if (!n || typeof n.parentId !== "string" || !getFrame(doc, n.parentId)) throw new Error(`${id} is not a frame layer`);
   if (n.locked) throw new Error(`layer ${id} is locked`);
   const all = frameChildIds(doc, n.parentId).map((cid) => ({ id: cid, orderIndex: get<Json>(doc, "artboards", cid)!.orderIndex as string }));
   const i = all.findIndex((c) => c.id === id);
   const rest = all.filter((c) => c.id !== id);
-  const target = where === "front" ? rest.length : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, rest.length) : Math.max(i - 1, 0);
+  let target: number;
+  if (typeof where === "object") {
+    const sibling = rest.findIndex((c) => c.id === where.siblingId);
+    if (sibling < 0) throw new Error(`choose a different sibling layer in frame ${n.parentId}`);
+    target = sibling + (where.side === "above" ? 1 : 0);
+  } else {
+    target = where === "front" ? rest.length : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, rest.length) : Math.max(i - 1, 0);
+  }
   if (target === i) return;
   const before = rest[target - 1]?.orderIndex ?? null;
   const after = rest[target]?.orderIndex ?? null;

@@ -8,5 +8,7 @@ export default async function NewItemPage({ searchParams }: { searchParams: Prom
   if (readAuthConfig().mode === "google") await pageStoreScope("shared");
   const raw = (await searchParams).kind;
   const kind = CreatableKindSchema.safeParse(Array.isArray(raw) ? raw[0] : raw);
-  return <NewItemForm initialKind={kind.success ? kind.data : "recipe"} />;
+  // Save by web address (Spec 3E) uses the one server-fetch switch; off, the address field is not rendered.
+  const saveByAddress = process.env.STASH_ASSISTANT_SAVE_URL === "1";
+  return <NewItemForm initialKind={kind.success ? kind.data : "recipe"} saveByAddress={saveByAddress} />;
 }

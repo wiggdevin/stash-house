@@ -9,9 +9,11 @@ import {
   type Board,
   type ItemSummary,
   type ListItemsQuery,
+  type ReferenceType,
   type StashItem,
 } from "@stash/schema";
 import { buildItem, buildSummary } from "./build";
+import { deriveReferenceTypes } from "./reference-type-tags";
 import { dataHome } from "./config";
 import { RawLibrarySchema, RawPacketSchema, type RawLibrary, type RawLibraryItem, type RawPacket } from "./raw";
 
@@ -22,12 +24,15 @@ export class DataHomeMissingError extends Error {
 }
 
 const DOC_LIMIT = 200_000;
+const NO_TYPES: readonly ReferenceType[] = Object.freeze([]);
 
 export class Library {
   readonly home: string;
   private readonly raw: RawLibrary;
   private readonly rows = new Map<string, RawLibraryItem>();
   private readonly summariesById = new Map<string, ItemSummary>();
+  /** Reference types derived from each row's tags at load (owner decision 2026-12-14). In memory only, never stored. */
+  private readonly typesById = new Map<string, readonly ReferenceType[]>();
   private readonly ordered: ItemSummary[];
   private readonly items = new Map<string, StashItem>();
   private readonly boardList: Board[];
@@ -39,6 +44,7 @@ export class Library {
       if (this.rows.has(row.id)) throw new Error(`duplicate item id ${row.id} in library.json`);
       this.rows.set(row.id, row);
       this.summariesById.set(row.id, buildSummary(row));
+      this.typesById.set(row.id, Object.freeze(deriveReferenceTypes(row.tags)));
     }
     this.ordered = raw.items.map((r) => this.summariesById.get(r.id)!);
     const counts = new Map<string, number>();
@@ -85,6 +91,11 @@ export class Library {
 
   summary(id: string): ItemSummary | null {
     return this.summariesById.get(id) ?? null;
+  }
+
+  /** The type chips a library row files under, derived from its tags (zero, one or several). */
+  referenceTypes(id: string): readonly ReferenceType[] {
+    return this.typesById.get(id) ?? NO_TYPES;
   }
 
   row(id: string): RawLibraryItem | null {

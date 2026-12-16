@@ -37,11 +37,12 @@
  * was clicked.
  */
 import { frameChildIds, getFrame, isSitePageView, setFrameMake, showSitePages } from "@stash/doc";
-import { SITE_NEEDS_REBUILD, type FrameNode, type NativeNode, type SiteRead } from "@stash/schema";
+import { AGENT_MESSAGE_MAX, SITE_NEEDS_REBUILD, type FrameNode, type NativeNode, type SiteRead } from "@stash/schema";
 import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDown, ArrowUp, Blocks, ChevronDown, FolderDown, Layers, Loader2, Lock, LogOut, Maximize2, MessageSquare, MonitorSmartphone, MoreHorizontal, MousePointerClick, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import { promptLimitText } from "@/agent-ui/dock/Composer";
 import { beginGesture } from "@/canvas/gesture";
 import type * as Y from "yjs";
 import type { AssistantTurn } from "@/agent-ui/thread";
@@ -848,13 +849,25 @@ function StartCard({ canvasId, frame, zoom, px }: { canvasId: string; frame: Fra
       </div>
     );
   const compact = variant === "compact";
+  const limit = promptLimitText(text, AGENT_MESSAGE_MAX);
 
   const submit = () => {
+    if (limit.over) return;
     // The snapshot (B1): this frame and the make it holds now (none, or its rev-0 draft). The server refuses a build
     // when either has changed by the time the chat builds.
-    const result = startInFrame({ canvasId, frameId: frame.id, makeId: frame.makeId, text });
-    if (result === "sent") return setText(""), setNote(null);
+    const submitted = text;
+    const result = startInFrame({
+      canvasId,
+      frameId: frame.id,
+      makeId: frame.makeId,
+      text: submitted,
+      onSettled: ({ refused }) => {
+        if (!refused) setText((cur) => (cur === submitted ? "" : cur));
+      },
+    });
+    if (result === "sent") return setNote(null);
     if (result === "empty") return field.current?.focus();
+    if (result === "too-long") return;
     setNote(result === "busy" ? "The canvas chat is still answering. Wait for it, or stop it in the chat, then press Start again." : "The canvas chat is not available on this page.");
   };
 
@@ -890,6 +903,8 @@ function StartCard({ canvasId, frame, zoom, px }: { canvasId: string; frame: Fra
         <textarea
           ref={field}
           id={`site-start-field-${frame.id}`}
+          aria-invalid={limit.over || undefined}
+          aria-describedby={limit.text ? `site-start-limit-${frame.id}` : undefined}
           rows={compact ? 2 : 3}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -900,6 +915,16 @@ function StartCard({ canvasId, frame, zoom, px }: { canvasId: string; frame: Fra
           className="w-full resize-none rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-2.5 py-2 text-[16px] leading-[22px] text-[#fdfdfd] transition-colors duration-100 placeholder:text-[#737373] focus:border-[#737373] focus:outline-none"
           data-testid={`site-start-field-${frame.id}`}
         />
+        {limit.text ? (
+          <p
+            id={`site-start-limit-${frame.id}`}
+            data-testid={`site-start-limit-${frame.id}`}
+            role={limit.over ? "alert" : "status"}
+            className={cn("text-xs tabular-nums", limit.over ? "text-amber-200" : "text-[#a3a3a3]")}
+          >
+            {limit.text}
+          </p>
+        ) : null}
         {compact ? null : (
           <ul className="flex flex-col gap-1" aria-label="Starters">
             {STARTERS.map((s, i) => (
@@ -923,7 +948,7 @@ function StartCard({ canvasId, frame, zoom, px }: { canvasId: string; frame: Fra
         ) : null}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[12px] leading-4 text-[#737373]">{session.busy ? "The chat is answering…" : "Enter to start"}</span>
-          <button type="submit" className={btnPrimary} disabled={!text.trim()} data-testid={`site-start-send-${frame.id}`}>
+          <button type="submit" className={btnPrimary} disabled={!text.trim() || limit.over} data-testid={`site-start-send-${frame.id}`}>
             <Sparkles className="size-3.5" aria-hidden />
             Start
           </button>

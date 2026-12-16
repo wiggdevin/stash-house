@@ -94,6 +94,22 @@ describe("W2-5b duplicate_site", () => {
     expect(listFrames(doc)).toHaveLength(2);
   });
 
+  it("accepts a title for the copy and names its frame", async () => {
+    const { doc, frame, routes } = site();
+    const { ctx, calls } = makeCtx({ canvas: doc, selected: [frame], routes: {...routes, ["PATCH /makes/"+COPY]: () => [200,{make:{title:"Variant"}}]} });
+    const out = parse(await H.duplicate_site(ctx, { frameId: frame, title:"Variant" }));
+    expect(getFrame(doc,out.frameId)?.name).toBe("Variant");
+    expect(calls.find(c=>c.method==="PATCH")?.body).toEqual({title:"Variant"});
+  });
+
+  it("drops an unplaced copy if naming fails", async () => {
+    const { doc, frame, routes } = site();
+    const { ctx, calls } = makeCtx({ canvas: doc, selected: [frame], routes });
+    await expect(H.duplicate_site(ctx, { frameId: frame, title: "Variant" })).rejects.toThrow(/could not be named/);
+    expect(calls.at(-1)).toMatchObject({method:"DELETE", path:"/makes/"+COPY});
+    expect(listFrames(doc)).toHaveLength(1);
+  });
+
   it("lands on a free spot when the space to the right is taken", async () => {
     const { doc, frame, routes: r } = site();
     const src = getFrame(doc, frame)!;

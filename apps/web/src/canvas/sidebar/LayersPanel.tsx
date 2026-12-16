@@ -22,8 +22,8 @@ const KIND_LABEL: Record<LayerKind, string> = { frame: "Frame", text: "Text", la
 
 /** Inspector layer row look (DESIGN.md, Maker layer patterns): 32px, r10, 13px, gray-900 when selected; 44px in the sheet. */
 const ROW =
-  "flex w-full min-w-0 cursor-default items-center gap-2 rounded-[10px] pr-2 text-left text-[13px] outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:ring-1 focus-visible:ring-[rgb(var(--brand))]";
-const SIDE = "grid size-11 shrink-0 place-items-center rounded-[10px] text-muted-foreground outline-none hover:text-white focus-visible:ring-1 focus-visible:ring-[rgb(var(--brand))]";
+  "flex w-full min-w-0 cursor-default items-center gap-2 rounded-[10px] pr-2 text-left text-[13px] outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-300";
+const SIDE = "grid size-11 shrink-0 place-items-center rounded-[10px] text-muted-foreground outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-300";
 
 
 /** A press that moves less than this is a click, not a drag. */
@@ -115,7 +115,7 @@ function RenameField({ row, rows, actions }: { row: LayerRow; rows: readonly Lay
       }}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="h-6 min-w-0 flex-1 rounded-[6px] bg-gray-950 px-1.5 text-[13px] text-foreground outline-none ring-1 ring-[rgb(var(--brand))]"
+      className="h-6 max-sm:h-11 pointer-coarse:h-11 min-w-0 flex-1 rounded-[6px] bg-gray-950 px-1.5 text-[13px] text-foreground outline-none ring-2 ring-gray-400"
     />
   );
 }
@@ -139,7 +139,7 @@ interface RowProps {
 const Row = memo(
   function Row({ row, count, collapsed, selected, tabbable, editing, dragging, sheet, canEdit, rows, actions }: RowProps) {
     const Icon = ICON[row.kind];
-    const height = sheet ? "h-11" : "h-8";
+    const height = sheet ? "h-11" : "h-8 pointer-coarse:h-11";
     const group = row.kind === "frame" || row.kind === "section";
     const loose = row.id === LOOSE;
     const depth = Math.min(row.depth, 5);
@@ -149,7 +149,7 @@ const Row = memo(
         aria-label={`${collapsed ? "Expand" : "Collapse"} ${row.name}`}
         aria-expanded={!collapsed}
         onClick={() => actions.toggle(row.id)}
-        className={cn(SIDE, !sheet && "size-8", "hover:bg-white/[.06] focus-visible:ring-gray-400")}
+        className={cn(SIDE, !sheet && "size-8 pointer-coarse:size-11", "hover:bg-white/[.06]")}
       >
         <ChevronRight className={cn("size-4 transition-transform duration-150 motion-reduce:transition-none", !collapsed && "rotate-90")} aria-hidden />
       </button>
@@ -157,13 +157,13 @@ const Row = memo(
     const glyphs = (
       <>
         {group && <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{!loose && `${row.detail ?? "Section"} · `}{count}</span>}
-        {row.hidden ? <EyeOff className="size-3.5 shrink-0 text-muted-foreground" aria-label="Hidden" /> : null}
-        {row.locked ? <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Locked" /> : null}
+        {row.hidden ? <EyeOff className="size-4 shrink-0 text-gray-400" aria-label="Hidden" /> : null}
+        {row.locked ? <Lock className="size-4 shrink-0 text-gray-400" aria-label="Locked" /> : null}
       </>
     );
     const Mark = loose ? Layers : Icon;
     const icon = <Mark className={cn("size-4 shrink-0", group ? "text-foreground" : "text-muted-foreground")} aria-hidden />;
-    const rowClass = cn(ROW, height, group && "font-medium text-white", selected ? "bg-gray-800 text-white" : "hover:bg-white/[.06] hover:text-white", !group && !selected && "text-muted-foreground", row.hidden && "opacity-50");
+    const rowClass = cn(ROW, height, group && "font-medium text-white", selected ? "bg-gray-800 text-white" : "hover:bg-white/[.06] hover:text-white", (!group && !selected || row.hidden) && "text-gray-400");
     return (
       <li
         data-hover-id={row.id}

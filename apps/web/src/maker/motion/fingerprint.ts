@@ -31,8 +31,16 @@ function fnv(s: string): string {
 /** fnv(stable(v)): an order-independent short hash of plain data (3z B1 uses it for sheet provenance). */
 export const stableHash = (v: unknown): string => fnv(stable(v));
 
-export function motionFingerprint(frame: Pick<FrameNode, "left" | "top" | "width" | "height" | "background" | "durationS" | "fps">, kids: readonly NativeNode[]): string {
-  const local = kids.map((n) => ({ ...n, left: n.left - frame.left, top: n.top - frame.top }));
+/**
+ * A frame-local offset to 1e-6 px. A drag adds the same fractional delta to the frame and to each layer, and
+ * (a + dx) - (b + dx) can drift from a - b in the last bits (audit 2026-12-15).
+ */
+const offset = (v: number) => Math.round(v * 1e6) / 1e6;
+
+type FingerprintFrame = Pick<FrameNode, "left" | "top" | "width" | "height" | "background" | "durationS" | "fps">;
+
+function hashFrame(frame: FingerprintFrame, kids: readonly NativeNode[], round: (v: number) => number): string {
+  const local = kids.map((n) => ({ ...n, left: round(n.left - frame.left), top: round(n.top - frame.top) }));
   return fnv(
     stable({
       w: frame.width,
@@ -43,6 +51,19 @@ export function motionFingerprint(frame: Pick<FrameNode, "left" | "top" | "width
       kids: local,
     }),
   );
+}
+
+export function motionFingerprint(frame: FingerprintFrame, kids: readonly NativeNode[]): string {
+  return hashFrame(frame, kids, offset);
+}
+
+/**
+ * True when a stored fingerprint belongs to the frame as it is now. Exports stored before offsets were rounded hashed
+ * the raw offsets, so a drifted offset (0.30000000000000004) gave another hash for the same frame; that hash is
+ * accepted too, so those MP4s and posters stay current (review round 1, WARN 4).
+ */
+export function motionFingerprintMatches(stored: string, frame: FingerprintFrame, kids: readonly NativeNode[]): boolean {
+  return stored === motionFingerprint(frame, kids) || stored === hashFrame(frame, kids, (v) => v);
 }
 
 /** What the render route stores with an MP4 (make `spec.motion`): the frame fingerprint and the MP4 it belongs to. */

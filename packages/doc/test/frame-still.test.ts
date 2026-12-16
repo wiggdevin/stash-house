@@ -41,7 +41,19 @@ function board() {
 }
 
 describe("generationTarget", () => {
-  it("allows a storyboard shot and a frame with no make, and refuses everything else with a reason", () => {
+  it("allows a generated image to target a motion frame that already has a make", () => {
+    const doc = createCanvasDoc();
+    const frameId = createFrame(doc, { makeType: "motion", presetId: "motion-wide", x: 0, y: 0 }, LOCAL);
+    setFrameMake(doc, frameId, "m_0123456789abcdef0123456789abcdef", LOCAL);
+    const target = generationTarget(doc, frameId);
+    expect(target.ok).toBe(true);
+    if (!target.ok) return;
+    setFrameMake(doc, frameId, "m_" + "4".repeat(32), LOCAL);
+    expect(landGeneration(doc, { frameId, state: target.state, item: image("u_1"), name: "Gen" }, SERVER).ok).toBe(false);
+    expect(frameChildren(doc, frameId)).toEqual([]);
+  });
+
+  it("allows shots and unbound frames but refuses sites, bound kits, missing or locked frames", () => {
     const { doc, shots, plain, site, kit } = board();
     expect(generationTarget(doc, shots[0]!)).toMatchObject({ ok: true, kind: "shot" });
     expect(generationTarget(doc, plain)).toMatchObject({ ok: true, kind: "frame" });

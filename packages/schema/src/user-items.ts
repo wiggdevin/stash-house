@@ -180,7 +180,8 @@ export const CreateItemInputSchema = z.discriminatedUnion("kind", [
   createOf("recipe"),
   createOf("editing-tactic"),
   createOf("palette"),
-  createOf("image"),
+  /** An image may carry the web address the person gave for it (Spec 3E); it becomes `provenance.sourceUrl`. */
+  createOf("image").extend({ sourceUrl: HttpUrlSchema.optional() }),
   createOf("video"),
   createOf("site-template"),
 ]);

@@ -12,11 +12,11 @@
  * node this apply does not replace (moved to another frame, renamed out of the prefix, or locked), the id steps to a
  * deterministic alternative (`<slot>#1`, `<slot>#2`, ...) that every peer with the same doc picks alike.
  */
-import type { NativeNode, NodePlan } from "@stash/schema";
+import { FRAME_CHILDREN_MAX, type NativeNode, type NodePlan } from "@stash/schema";
 import type * as Y from "yjs";
 import { slotNodeId } from "./ids.ts";
-import { addLayer, addShape, addSwatch, addText, frameChildren, setStyle } from "./maker-ops.ts";
-import { get, remove, type OpOrigin } from "./ops.ts";
+import { addLayer, addShape, addSwatch, addText, frameChildren, getFrame, setStyle } from "./maker-ops.ts";
+import { frameChildIds, get, remove, type OpOrigin } from "./ops.ts";
 
 export type SlotPlanResult = { added: number; kept: number; removed: number; ids: string[] };
 
@@ -43,7 +43,18 @@ export function slotPlanIds(doc: Y.Doc, frameId: string, plan: readonly NodePlan
   });
 }
 
+/**
+ * Refused before anything is written (a Yjs transaction does not roll back): a gone or locked frame, or a plan that
+ * would leave the frame with more than FRAME_CHILDREN_MAX nodes (audit 2026-12-15).
+ */
 export function applySlotPlan(doc: Y.Doc, frameId: string, prefix: string, background: string, plan: readonly NodePlan[], origin: OpOrigin): SlotPlanResult {
+  const frame = getFrame(doc, frameId);
+  if (!frame) throw new Error("The frame is gone.");
+  if (frame.locked) throw new Error("The frame is locked. Unlock it first.");
+  const own = slotNodes(doc, frameId, prefix);
+  const keep = new Set(own.filter((n) => n.locked).map((n) => n.name));
+  const total = frameChildIds(doc, frameId).length - own.filter((n) => !n.locked).length + plan.filter((n) => !keep.has(n.slot)).length;
+  if (total > FRAME_CHILDREN_MAX) throw new Error(`The frame would hold ${total} layers; the most is ${FRAME_CHILDREN_MAX}.`);
   const result: SlotPlanResult = { added: 0, kept: 0, removed: 0, ids: [] };
   doc.transact(() => {
     const own = slotNodes(doc, frameId, prefix);

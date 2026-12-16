@@ -18,7 +18,7 @@ import { clipPoster, type ClipPoster } from "./clip-poster";
 import { FileJournal } from "./file-journal";
 import { exportMake, MakeExportError, readyForOutput, type ExportDeps } from "./make-export";
 import { framesFingerprint, readFrame, readMakeFrames, type FrameSnapshot } from "./frame-source";
-import { motionFingerprint, motionSpec, type MotionSpec } from "@/maker/motion/fingerprint";
+import { motionFingerprintMatches, motionSpec, type MotionSpec } from "@/maker/motion/fingerprint";
 import { SavePayloadError, brandKitSave, clipMadeFrom, siteSave } from "./make-save-payloads";
 import { MADE_FROM_MAX, madeFromNodes } from "./sheet-provenance";
 
@@ -134,7 +134,7 @@ function checkMotionFresh(make: Make, video: MakeOutput, snap: FrameSnapshot | n
   const spec = motionSpec(make);
   const path = video.media.root === "remote" ? null : video.media.path;
   if (!snap) throw new MakeSaveError("the motion frame is gone from the canvas; it cannot be checked against the video", 409);
-  if (!spec || spec.path !== path || spec.fingerprint !== motionFingerprint(snap.frame, snap.children)) {
+  if (!spec || spec.path !== path || !motionFingerprintMatches(spec.fingerprint, snap.frame, snap.children)) {
     throw new MakeSaveError("the frame changed since the motion graphic was rendered; render it again before saving", 409);
   }
   return spec;
@@ -156,7 +156,7 @@ function checkSheetFresh(make: Make, sheet: MakeOutput, snaps: readonly FrameSna
 function motionPosterFresh(make: Make, still: MakeOutput, snap: FrameSnapshot | null): boolean {
   const poster = (make.spec as { motion?: { poster?: { path?: unknown; fingerprint?: unknown } } } | null)?.motion?.poster;
   const path = still.media.root === "remote" ? null : still.media.path;
-  return !!snap && !!poster && poster.path === path && poster.fingerprint === motionFingerprint(snap.frame, snap.children);
+  return !!snap && !!poster && poster.path === path && typeof poster.fingerprint === "string" && motionFingerprintMatches(poster.fingerprint, snap.frame, snap.children);
 }
 
 /**

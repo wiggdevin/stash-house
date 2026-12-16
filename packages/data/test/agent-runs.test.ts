@@ -1,5 +1,5 @@
 import { expect,it } from "vitest";
-import { openIdentityStore,requireCanvasPhase,signInGoogle,readAuthSession,startAgentRun,verifyAgentRun,endAgentRun,takeAgentRunSearch,SESSION_IDLE_MS,randomAuthToken,Store } from "../src";
+import { openIdentityStore,requireCanvasPhase,signInGoogle,readAuthSession,startAgentRun,verifyAgentRun,endAgentRun,takeAgentRunSearch,liveAgentRun,SESSION_IDLE_MS,randomAuthToken,Store } from "../src";
 it("strict shape rejects an old marked authority layout before service use",()=>{
   const store=openIdentityStore(":memory:");
   try{
@@ -16,8 +16,8 @@ it("run token proof, three deadlines, read-only session clock, permanent end and
     new Store(scope,store.db).registerCanvas("one","One");
     const runId="r_"+"c".repeat(32);
     const actor={...scope,runId,sessionId:session.id,canvasId:"one",tools:["search_web_references"]};
-    const {token,deadlineAt}=startAgentRun(store,actor,999999,now);
-    expect(deadlineAt).toBe(now+300000);
+    const {token,deadlineAt}=startAgentRun(store,actor,9_999_999,now);
+    expect(deadlineAt).toBe(now+300_000);
     expect(!!verifyAgentRun(store,runId,token,now+1)).toBe(true);
     expect(verifyAgentRun(store,runId,randomAuthToken(),now+1)).toBeNull();
     expect(store.db.prepare("SELECT last_seen_at FROM sessions WHERE id=?").get(session.id)?.last_seen_at).toBe(now);
@@ -36,6 +36,20 @@ it("run token proof, three deadlines, read-only session clock, permanent end and
   }finally{store.db.close();}
 });
 
+it("a session run asked for the 30-minute ceiling is still capped at 300 000 ms (fixback D item 1)",()=>{
+  const store=openIdentityStore(":memory:"),now=Date.now();
+  try{
+    const cookie=signInGoogle(store,"fixture","fixture@example.test","fixture@example.test",null,now)!;
+    const session=readAuthSession(store,cookie,now)!;
+    const scope={workspaceId:"personal",userId:session.userId};
+    new Store(scope,store.db).registerCanvas("one","One");
+    const runId="r_"+"d".repeat(32);
+    const {token}=startAgentRun(store,{...scope,runId,sessionId:session.id,canvasId:"one",tools:["search_web_references"]},1_800_000,now);
+    expect(!!verifyAgentRun(store,runId,token,now+299_999)).toBe(true);
+    expect(liveAgentRun(store,runId,now+300_000)).toBeNull();
+    expect(verifyAgentRun(store,runId,token,now+300_000)).toBeNull();
+  }finally{store.db.close();}
+});
 
 it("a store-phase database reports the missing canvas phase, not a corrupt authority layout",async()=>{
   const {DatabaseSync}=await import("node:sqlite");

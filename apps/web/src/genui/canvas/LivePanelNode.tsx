@@ -36,6 +36,7 @@ const WHY: Partial<Record<CanvasActResult, string>> = {
   locked: "Locked",
   gone: "This panel was removed",
   invalid: "That action is not available here",
+  full: "Its frame is full: no room for the swatches",
 };
 
 /** The first target that is still a frame, from the host's maker nodes. */
@@ -95,6 +96,7 @@ function LivePanelNodeImpl({ doc, canvasId = null, focusNodes, panel, frames, zo
     canAnswer: !panel.locked,
     status: applied ? "Palette applied" : "",
     applyLabel: frame ? `Apply to ${frame.name}` : "Apply to frame",
+    brief: typeof panel.state.objective === "string" && typeof panel.state.audience === "string" ? { objective: panel.state.objective, audience: panel.state.audience } : undefined,
     act,
   };
   // While Apply is live its button already names the frame, so the line under it stays empty (review NIT 16).

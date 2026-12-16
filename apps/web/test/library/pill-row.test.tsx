@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FacetsResponse, Pill } from "@stash/schema";
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), forward: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));
+const search = vi.hoisted(() => ({ params: "" }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/", useSearchParams: () => new URLSearchParams(search.params) }));
 vi.mock("next/link", () => ({
   default: ({ href, children, scroll: _s, prefetch: _p, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; scroll?: boolean; prefetch?: boolean }) => (
     <a href={href} {...rest}>
@@ -93,6 +94,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   router.push.mockReset();
+  router.replace.mockReset();
+  search.params = "";
 });
 
 function wrap(node: ReactNode, client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
@@ -270,6 +273,16 @@ describe("PillRow", () => {
 
     fireEvent.click(within(menu).getByRole("button", { name: "Delete Moods" }));
     await waitFor(() => expect(screen.queryByTestId("pill-mood")).toBeNull());
+    expect(router.replace).not.toHaveBeenCalled(); // not the open tab: the page stays where it is
+  });
+
+  it("deleting the open saved filter goes back to All, so the grid never pages a deleted tab", async () => {
+    search.params = "tab=mood";
+    render(wrap(<PillRow active="mood" initial={pills} />));
+    fireEvent.contextMenu(screen.getByTestId("pill-mood"));
+    fireEvent.click(within(screen.getByTestId("pill-menu")).getByRole("button", { name: "Delete Mood" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.url === "/api/pills/pill_mood")).toBe(true));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/", { scroll: false }));
   });
 });
 

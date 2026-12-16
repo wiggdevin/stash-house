@@ -90,7 +90,9 @@ export function Inspector({
         </label>
       ) : null}
       {nothing ? (
-        <p className="text-[14px] leading-5 text-gray-400">This block holds other elements. Pick a line of text inside it to change it.</p>
+        <p className="text-[14px] leading-5 text-gray-400">
+          {(selection.text?.length ?? 0) >= 5000 ? "This text is longer than 5,000 characters, so it cannot be edited here." : "This block holds other elements. Pick a line of text inside it to change it."}
+        </p>
       ) : (
         <div className="flex items-center justify-between gap-3">
           <span className="text-[12px] text-muted-foreground">

@@ -49,6 +49,11 @@ afterEach(() => {
 });
 
 describe("FavoriteButton", () => {
+  it("names the item in a compact favourite action", () => {
+    stubFetch(() => Response.json({ itemIds: [] }));
+    render(wrap(<FavoriteButton itemId="u_1" itemTitle="Blue sky" compact />).ui);
+    expect(screen.getByTestId("favorite-u_1").getAttribute("aria-label")).toContain("Blue sky");
+  });
   it("toggles on at once, then rolls back when the PUT answers 500", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -169,7 +174,7 @@ describe("canvas tray filters", () => {
     render(ui);
     await screen.findByTestId(`canvas-tray-add-${image.id}`);
     const starBtn = screen.getByTestId(`favorite-${image.id}`);
-    expect(starBtn.getAttribute("aria-label")).toBe("Add to favourites");
+    expect(starBtn.getAttribute("aria-label")).toBe(`Add to favourites · ${image.id}`);
     fireEvent.pointerDown(starBtn, { button: 0 });
     expect(onDragStart).not.toHaveBeenCalled();
     expect(screen.queryByRole("combobox")).toBeNull();

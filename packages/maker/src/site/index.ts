@@ -13,6 +13,8 @@ export {
   type SiteBindings,
   type SiteBoundFonts,
   linkTargetWarnings,
+  popoverProblems,
+  POPOVER_OFF,
   maxStashCounter,
   mediaFileName,
   rebuildSiteSection,

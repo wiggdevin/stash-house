@@ -25,10 +25,10 @@ export function BoardList({ boards, loading, onOpen }: { boards: Board[]; loadin
           {list.map((b) => (
             <li key={b.id}>
               <button type="button" data-testid={`canvas-tray-board-${b.id}`} className={rowClass + " max-sm:h-11 pointer-coarse:h-11"} onClick={() => onOpen(b)}>
-                <LayoutGrid aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                <LayoutGrid strokeWidth={2.15} aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate">{b.title}</span>
                 <span className="text-[13px] text-muted-foreground tabular-nums">{fmt.format(b.itemCount)}</span>
-                <ChevronRight aria-hidden className="size-4 shrink-0 text-[#525252]" />
+                <ChevronRight strokeWidth={2.15} aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               </button>
             </li>
           ))}
@@ -55,7 +55,7 @@ export function KindList({ facets, loading, onOpen }: { facets: FacetsResponse |
           <button type="button" data-testid={`canvas-tray-kind-${kind}`} className={rowClass + " max-sm:h-11 pointer-coarse:h-11"} onClick={() => onOpen(kind)}>
             <span className="min-w-0 flex-1 truncate">{KIND_RENDERERS[kind].label}</span>
             <span className="text-[13px] text-muted-foreground tabular-nums">{facets ? fmt.format(count) : null}</span>
-            <ChevronRight aria-hidden className="size-4 shrink-0 text-[#525252]" />
+            <ChevronRight strokeWidth={2.15} aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           </button>
         </li>
       ))}

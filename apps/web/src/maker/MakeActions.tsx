@@ -132,9 +132,9 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
             <p id={`make-save-waits-${frame.id}`} data-testid="make-save-waits" className="text-[12px] leading-4 text-amber-200">
               {waits}
             </p>
-            {motionWait ? (
+            {fresh === "stale" ? (
               <button type="button" data-testid="make-render-first" onClick={renderAgain} className={`${BTN} border border-[#2f2f2f] text-[#fdfdfd] hover:bg-white/5`}>
-                {fresh === "none" ? "Render MP4" : "Render again"}
+                Render again
               </button>
             ) : null}
           </div>

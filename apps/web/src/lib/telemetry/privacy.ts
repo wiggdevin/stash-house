@@ -20,7 +20,7 @@ export const ALLOWED_ROUTES = [
   "/", "/b/[boardId]", "/boards", "/new", "/search", "/i/[itemId]", "/canvas", "/canvas/[canvasId]", "/makes/site/[makeId]",
 ] as const;
 /** Credential and pairing pages: no replay and no event while one is open. */
-export const BLOCKED_ROUTES = ["/connect-extension", "/connect-agents"] as const;
+export const BLOCKED_ROUTES = ["/connect-extension", "/connect-assistant", "/connect-agents", "/agent-log"] as const;
 const ROUTES: readonly string[] = [...ALLOWED_ROUTES, ...BLOCKED_ROUTES];
 const ALLOWED = new Set<string>(ALLOWED_ROUTES);
 const WORKSPACE = /^\/w\/[A-Za-z0-9_-]+(?=\/|$)/;

@@ -70,6 +70,15 @@ export type RenderRequest = {
   quality?: number;
   /** Frames render with scripts off. Site exports leave the preview selection script out, so they need none either. */
   javaScript?: boolean;
+  /** A review must never capture missing media or a fallback for a failed font. */
+  requireLoadedAssets?: boolean;
+  /**
+   * The page has a paused <video>. A loaded one can still be unpainted at the first capture, and a page with scripts off
+   * has no animation frame to wait for; a capture that is thrown away makes Chrome paint it.
+   */
+  settleVideo?: boolean;
+  /** Trusted site review hook, after navigation and before the screenshot. */
+  positionSite?: (page: PageLike) => Promise<void>;
 };
 export type RenderResult = {
   bytes: Buffer;
@@ -173,6 +182,23 @@ export async function renderPage(
     const status = typeof res?.status === "function" ? res.status() : 200;
     if (status >= 400)
       throw new ExportLimitError(`the export page answered HTTP ${status}`);
+    if (req.requireLoadedAssets) {
+      // Browser-side inspection through Playwright. Scripts in the page itself stay disabled.
+      const loaded = await page.evaluate?.(async () => {
+        const { document } = globalThis as unknown as { document: {
+          fonts: Iterable<{ status: string }> & { ready: Promise<unknown> };
+          images: Iterable<{ complete: boolean; naturalWidth: number }>;
+          querySelectorAll(tag: "video"): Iterable<{ error: unknown; readyState: number; videoWidth: number }>;
+        } };
+        await document.fonts.ready;
+        return Array.from(document.fonts).every(face => face.status !== "error")
+          && Array.from(document.images).every(image => image.complete && image.naturalWidth > 0)
+          && Array.from(document.querySelectorAll("video")).every(video => !video.error && video.readyState >= 2 && video.videoWidth > 0);
+      }, undefined);
+      if (loaded !== true) throw new ExportLimitError("A required frame asset could not be loaded.");
+    }
+    if (req.positionSite) await req.positionSite(page);
+    if (req.settleVideo) await page.screenshot({ type: "png", fullPage: false, timeout: limits.loadTimeoutMs });
     const bytes =
       req.format === "pdf"
         ? await page.pdf({

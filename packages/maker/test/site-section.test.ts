@@ -90,3 +90,17 @@ describe("keyed sections", () => {
     ).rejects.toThrow(/not on this version/);
   });
 });
+
+describe("W5-E5 panels in a section rebuild", () => {
+  it("refuses a rebuilt section whose button names a missing panel, and keeps a matched pair", async () => {
+    const root = tmp();
+    const { html } = await buildInto(root, spec());
+    const current = [{ path: "index", title: "Home", file: "index.html", html }];
+    const rebuild = (hero: string, dir: string) =>
+      rebuildSiteSection({ spec: spec(hero), key: "hero", current, outDir: join(root, dir), mediaDir: join(root, "media"), resolveMedia: () => null, fonts: [], defaultFont: null });
+    await expect(rebuild(`<button popovertarget="anchor-gone">Open</button>`, "r2")).rejects.toThrow(/anchor-gone.*missing/);
+    await rebuild(`<button popovertarget="anchor-p">Open</button><div popover="auto" id="anchor-p"><p>In</p></div>`, "r3");
+    expect(readFileSync(join(root, "r3", "index.html"), "utf8")).toMatch(/<button [^>]*popovertarget="anchor-p"/);
+    expect(readFileSync(join(root, "r3", "styles.css"), "utf8")).toContain("position-area");
+  });
+});

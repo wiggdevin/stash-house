@@ -1,5 +1,5 @@
 /** Site plan helpers (Maker-D): list edits, undo, references and roles, and the Build / Rebuild section messages. */
-import { AGENT_MESSAGE_MAX, SitePlanSchema, type SitePlan } from "@stash/schema";
+import { AGENT_MESSAGE_MAX, SITE_SECTIONS_MAX, SitePlanSchema, type SitePlan } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import {
   addRefs,
@@ -104,5 +104,68 @@ describe("site plan messages", () => {
     expect(planProblem(empty(), "x")).toBe("Add a section first.");
     expect(planProblem(plan(), "x".repeat(AGENT_MESSAGE_MAX + 1))).toMatch(/too long/);
     expect(planProblem(plan(), "ok")).toBeNull();
+  });
+
+  // User note M15: a plan with 22 references made a Build message of 4,012 characters, over the old 4,000 limit, so
+  // the planner refused it with "too long". The message limit is 100,000 now: the largest plan the planner allows fits.
+  it("sends the Build message of a plan with 24 sections, 24 distinct references in all eight slots of each, and full notes", () => {
+    const TYPES = ["hero", "features", "gallery", "text", "quote", "cta"] as const;
+    const full = SitePlanSchema.parse({
+      mode: "scroll",
+      sections: Array.from({ length: 24 }, (_, i) => ({
+        key: `section-${i + 1}`,
+        type: TYPES[i % TYPES.length],
+        name: "n".repeat(80),
+        brief: "b".repeat(280),
+        refs: Array.from({ length: 8 }, (_, j) => ({ itemId: `savee-${String((i + j) % 24).padStart(4, "0")}-reference-item`, part: "assets[0]", role: "component" })),
+        scrollRole: "pin",
+      })),
+      palette: { itemId: "palette-item-0001", title: "P", hexes: Array.from({ length: 12 }, () => "#101010") },
+      fontItemIds: ["font-item-1", "font-item-2", "font-item-3"],
+    });
+    const message = buildMessage(full, { frameId: "frame-1", title: "t".repeat(120) });
+    expect(new Set(full.sections.flatMap((s) => s.refs.map((r) => r.itemId))).size).toBe(24);
+    expect(message.length).toBeGreaterThan(4_000);
+    expect(message.length).toBeLessThan(AGENT_MESSAGE_MAX);
+    expect(planProblem(full, message)).toBeNull();
+    for (const s of full.sections) expect(message).toContain(s.refs[0]!.itemId);
+  });
+});
+
+describe("undo after a new section reuses the deleted key (audit 2026-12-15)", () => {
+  it("puts the deleted section back under a fresh key, with its brief and refs", () => {
+    let p = addSection(empty(), "hero");
+    p = updateSection(p, "hero", { name: "Opening", brief: "Big type over the shoe photo" });
+    p = addRefs(p, "hero", [{ itemId: "fx-photo", role: "background" }]);
+    const out = removeSection(p, "hero");
+    const added = addSection(out.plan, "hero");
+    expect(keys(added)).toEqual(["hero"]);
+    const back = restoreSection(added, out.removed!);
+    expect(back).not.toBe(added);
+    expect(keys(back)).toEqual(["hero-2", "hero"]);
+    expect(back.sections[0]).toMatchObject({ type: "hero", name: "Opening", brief: "Big type over the shoe photo" });
+    expect(back.sections[0]!.refs).toEqual(out.removed!.section.refs);
+    expect(SitePlanSchema.safeParse(back).success).toBe(true);
+  });
+
+  it("restores a section whose untouched sibling has the same content", () => {
+    const p = addSection(addSection(empty(), "text"), "text");
+    const out = removeSection(p, "text");
+    expect(keys(restoreSection(out.plan, out.removed!))).toEqual(["text", "text-2"]);
+  });
+
+  it("never restores past the section limit", () => {
+    let p = empty();
+    for (let i = 0; i < SITE_SECTIONS_MAX; i++) p = addSection(p, "text");
+    const out = removeSection(p, "text");
+    const full = addSection(out.plan, "text");
+    expect(full.sections).toHaveLength(SITE_SECTIONS_MAX);
+    expect(restoreSection(full, out.removed!)).toBe(full);
+    // The same with a key that is still free (audit plan.ts:56).
+    let q = addSection(empty(), "hero");
+    for (let i = 1; i < SITE_SECTIONS_MAX; i++) q = addSection(q, "text");
+    const gone = removeSection(q, "hero");
+    const refilled = addSection(gone.plan, "text");
+    expect(restoreSection(refilled, gone.removed!)).toBe(refilled);
   });
 });

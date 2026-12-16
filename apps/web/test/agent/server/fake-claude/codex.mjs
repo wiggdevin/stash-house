@@ -9,7 +9,7 @@ const args = process.argv.slice(2);
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 
 if (args[0] === "debug" && args[1] === "models") {
-  out({ models: [{ slug: "gpt-6.2-sol", shell_type: "local", apply_patch_tool_type: "freeform", supports_search_tool: true }] });
+  out({ models: [{ slug: "gpt-6.3-astra", shell_type: "local", apply_patch_tool_type: "freeform", supports_search_tool: true }] });
 } else if (args[0] === "debug" && args[1] === "prompt-input") {
   const tools = ["search_library", "get_item", "view_items"].map((name) => ({ name }));
   out([{ type: "additional_tools", tools: [{ type: "function", name: "list_mcp_resources" }, { type: "namespace", name: "mcp__stash", tools }] }]);

@@ -5,7 +5,8 @@
  * (220ms EO, 40ms stagger, max 6); under reduced motion opacity only. "Place all" and "Save to board" sit under it.
  */
 import { motion } from "motion/react";
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { Collection, NumberBadge } from "./collection";
+import { useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { cardMotion, motionProps } from "../dock/motion";
 import { ResultCard, type ResultCardItem } from "./ResultCard";
 
@@ -34,7 +35,8 @@ export function useResultColumns(ref: RefObject<HTMLElement | null>, dep: unknow
     const el = ref.current;
     if (!el) return;
     const coarse = !!window.matchMedia?.("(pointer: coarse)").matches;
-    const update = () => setCols(columnsFor(el.clientWidth, coarse));
+    // A narrow viewport also uses 44px actions with a mouse. Leave the top of the thumb clear for the badge.
+    const update = () => setCols(columnsFor(el.clientWidth, coarse || !!window.matchMedia?.("(max-width: 639px)").matches));
     update();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
     ro?.observe(el);
@@ -44,6 +46,7 @@ export function useResultColumns(ref: RefObject<HTMLElement | null>, dep: unknow
 }
 
 export function ResultCards({ items, reduced, onPlace, onOpen, onSave, onHover, onPlaceAll, onSaveAll, savedIds, label = "Results" }: ResultCardsProps) {
+  const collection = useContext(Collection);
   const [active, setActive] = useState(0);
   const cells = useRef<(HTMLElement | null)[]>([]);
   const grid = useRef<HTMLDivElement>(null);
@@ -85,6 +88,7 @@ export function ResultCards({ items, reduced, onPlace, onOpen, onSave, onHover, 
                       cells.current[i] = el;
                     }}
                     item={item}
+                    badge={<NumberBadge reference={collection?.references?.byItem.get(item.itemId)} />}
                     tabIndex={i === active ? 0 : -1}
                     onFocus={() => setActive(i)}
                     onKeyDown={onKey(i)}

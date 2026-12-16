@@ -14,6 +14,8 @@ import type { ChatEvent } from "@stash/schema";
 import { FAKE, ndjson, post, tempStore, withApproval } from "./helpers";
 
 const dir = tempStore("dock-intent");
+// 1E: a chat to a canvas is refused unless the canvas is registered (open mode too).
+(await import("../../fixture-store")).fixtureScope("intent-empty", "intent-rules", "longerr");
 const { placeItem } = await import("@stash/doc");
 const chat = await import("@/app/api/agent/chat/route");
 const generate = await import("@/app/api/generate/route");

@@ -15,7 +15,7 @@ const EXAMPLES: Partial<Record<ScrollAttrName, string>> = {
   "data-sc-count-at": "0.2 0.6",
   "data-sc-rise": "2",
   "data-sc-span": "2",
-  "data-sc-pan": "3",
+  "data-sc-pan": "0",
   "data-sc-parallax": "0.4",
   "data-sc-dwell": "0.5",
 };
@@ -73,5 +73,5 @@ export function scrollAttrRefusal(name: string, value: string): string {
   if (Object.hasOwn(SCROLL_ALLOWED_ATTRS, name)) return `${head}: ${name} takes ${scrollAttrRuleText(name as ScrollAttrName)}`;
   const known = UNSUPPORTED.find((u) => u.test.test(name));
   if (known) return `${head}: ${known.hint}`;
-  return `${head}: allowed: data-sc-{${Object.keys(SCROLL_ALLOWED_ATTRS).map((k) => k.slice(8)).join(",")}}`;
+  return `removed ${n} (not allowed): allowed: data-sc-{${Object.keys(SCROLL_ALLOWED_ATTRS).map((k) => k.slice(8)).join(",")}}`;
 }

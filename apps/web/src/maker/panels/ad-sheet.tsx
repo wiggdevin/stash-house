@@ -106,6 +106,7 @@ export function AdSheet({
   inputs,
   fonts,
   ad,
+  onApplied,
 }: {
   canvasId: string;
   doc: Y.Doc;
@@ -113,6 +114,8 @@ export function AdSheet({
   inputs: AdInputs;
   fonts: readonly FontOption[];
   ad: Pick<ReturnType<typeof useAd>, "compose" | "busy" | "error">;
+  /** Hears the layout a click applied, so the panel's next Update keeps it (audit 2026-12-15). */
+  onApplied?: (templateId: AdTemplateId) => void;
 }) {
   useDocTick(doc);
   const sheet = useSheet(canvasId);
@@ -158,10 +161,11 @@ export function AdSheet({
     if (ad.error) setStatus(ad.error);
     else {
       markApplied(canvasId, pending.seq, pending.templateId);
+      onApplied?.(pending.templateId);
       setStatus("");
     }
     setPending(null);
-  }, [pending, ad.busy, ad.error, canvasId]);
+  }, [pending, ad.busy, ad.error, canvasId, onApplied]);
 
   const compare = () => {
     if (!canCompare || hasKitEdits(doc, inputs.colors)) return;

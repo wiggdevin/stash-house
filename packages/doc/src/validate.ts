@@ -10,6 +10,7 @@ import { generateKeyBetween } from "fractional-indexing";
 import * as Y from "yjs";
 import { layerBindingProblem, type LayerSourceItem } from "./maker-ops.ts";
 import { isSitePageView } from "./ops.ts";
+import { deletedGroup } from "./group-bounds.ts";
 import {
   CANVAS_SPEC,
   CanvasItemNodeSchema,
@@ -140,7 +141,7 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
         for (const [k, v] of entry) if (isCardRowKey(k) && !(v instanceof Y.Map)) return `${key}: ${k} is not a shared map`;
       }
       const json = entry.toJSON();
-      const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json) ?? viewProblem(scratch, t.map, t.id, json) ?? snapshotProblem(doc, t.map, t.id, json);
+      const problem = entityProblem(t.map, t.id, json) ?? parentProblem(scratch, t.map, t.id, json) ?? bindingProblem(doc, opts, t.map, t.id, json) ?? viewProblem(scratch, t.map, t.id, json) ?? snapshotProblem(doc, t.map, t.id, json) ?? sectionProblem(doc, t.map, t.id, json) ?? partProblem(doc, scratch, t.map, t.id, json) ?? orderProblem(doc, t.map, t.id, json);
       if (problem) return problem;
       // A pinned panel's source, library, version and targets never change after the pin ("Settled design" 4).
       const prior = t.map === "artboards" ? doc.getMap("artboards").get(t.id) : undefined;
@@ -192,9 +193,31 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
 }
 
 /**
+ * An item node's or a section's order key, when the update sets or changes it: nextOrderIndex extends the last key with
+ * generateKeyBetween, which throws on a malformed one (audit 2026-12-15). A key saved before this check is not looked
+ * at, so a stored canvas still loads, moves and reorders (reorder rewrites a broken key).
+ */
+function orderProblem(before: Y.Doc, map: "artboards" | "sections", id: string, value: unknown): string | null {
+  const v = value as { type?: unknown; orderIndex?: unknown };
+  if (map === "artboards" && v.type !== "item") return null;
+  if (typeof v.orderIndex !== "string") return null;
+  const prior = before.getMap(map).get(id);
+  if (prior instanceof Y.Map && prior.get("orderIndex") === v.orderIndex) return null;
+  try {
+    generateKeyBetween(v.orderIndex, null);
+  } catch {
+    return `${map}/${id}: orderIndex is not a valid ordering key`;
+  }
+  return null;
+}
+
+/**
  * Maker layer structure: a native node (text, layer, shape, swatch) must sit in an existing frame, and a frame or a
  * live panel may sit only in a section or at the root. Checked against the doc after the update (`scratch`).
  */
+/** A live group, or one a peer deleted meanwhile: its members read as ungrouped (review BLOCK 2). */
+const groupRef = (doc: Y.Doc, pid: unknown): boolean => (typeof pid === "string" && doc.getMap("sections").has(pid)) || deletedGroup(doc, pid);
+
 function parentProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, value: unknown): string | null {
   if (map !== "artboards") return null;
   const v = value as { type?: unknown; parentId?: unknown };
@@ -207,18 +230,18 @@ function parentProblem(doc: Y.Doc, map: "artboards" | "sections", id: string, va
   if (isNativeNodeType(v.type) && isSitePageView((doc.getMap("artboards").get(v.parentId as string) as Y.Map<unknown>).toJSON())) {
     return `${map}/${id}: parent ${String(v.parentId)} is a page view; it takes no layers`;
   }
-  if (v.type === "frame" && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) return `${map}/${id}: a frame's parent must be a section`;
+  if (v.type === "frame" && v.parentId != null && !groupRef(doc, v.parentId)) return `${map}/${id}: a frame's parent must be a section`;
   // A pinned generated panel sits at the root or in a section, like a frame (roadmap 2026-12-08 wave 0).
-  if (v.type === LIVE_PANEL_NODE_TYPE && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) {
+  if (v.type === LIVE_PANEL_NODE_TYPE && v.parentId != null && !groupRef(doc, v.parentId)) {
     return `${map}/${id}: a live panel's parent must be a section`;
   }
   // A card (W3 cards slice 1) sits at the root or in a section, like a live panel.
-  if (v.type === CANVAS_CARD_NODE_TYPE && v.parentId != null && !doc.getMap("sections").has(v.parentId as string)) {
+  if (v.type === CANVAS_CARD_NODE_TYPE && v.parentId != null && !groupRef(doc, v.parentId)) {
     return `${map}/${id}: a card's parent must be a section`;
   }
   // An item node sits in a section or is an attached part of another item node; a frame is never its parent and
   // a parent that is gone is refused (audit 2026-12-09).
-  if (v.type === "item" && v.parentId != null && !doc.getMap("sections").has(v.parentId as string) && parentOf(v.parentId) !== "item") {
+  if (v.type === "item" && v.parentId != null && !groupRef(doc, v.parentId) && parentOf(v.parentId) !== "item") {
     return `${map}/${id}: an item's parent must be a section or an item`;
   }
   return null;
@@ -249,6 +272,54 @@ function snapshotProblem(before: Y.Doc, map: "artboards" | "sections", id: strin
   if (prior instanceof Y.Map && JSON.stringify(prior.get("embedded") ?? null) === JSON.stringify(v.embedded)) return null;
   const r = PartSnapshotSchema.safeParse(v.embedded);
   return r.success ? null : `${map}/${id}: embedded is not a valid part snapshot`;
+}
+
+/**
+ * A section (group) never gets a parent: groups do not nest. A section that had one before this check stays
+ * saveable; only an update that sets or changes it is refused. Name length is the ops' rule (GROUP_NAME_MAX on create,
+ * rename, duplicate and paste), not the gate's, so a longer name saved earlier still moves, pastes and undoes (review W4).
+ */
+function sectionProblem(before: Y.Doc, map: "artboards" | "sections", id: string, value: unknown): string | null {
+  if (map !== "sections") return null;
+  const v = value as { parentId?: unknown };
+  if (v.parentId == null) return null;
+  const prior = before.getMap("sections").get(id);
+  if (prior instanceof Y.Map && prior.get("parentId") === v.parentId) return null;
+  return `${map}/${id}: a group cannot have a parent`;
+}
+
+/**
+ * An attached part shows its parent's library item. A peer's Explode and another peer's Replace of the same node can
+ * each pass alone; merged, the node would hold another item's parts (review BLOCK 3). Refused when the update makes the
+ * pair: a new or re-bound attached part, or a parent whose item changes while it has attached parts. A pair saved
+ * before this check stays saveable.
+ */
+function partProblem(before: Y.Doc, after: Y.Doc, map: "artboards" | "sections", id: string, value: unknown): string | null {
+  if (map !== "artboards") return null;
+  const v = value as { type?: unknown; part?: unknown; parentId?: unknown; itemId?: unknown; detachedFrom?: unknown };
+  if (v.type !== "item") return null;
+  const prior = before.getMap("artboards").get(id);
+  const was = prior instanceof Y.Map ? { itemId: prior.get("itemId"), parentId: prior.get("parentId") } : null;
+  const parentItem = (d: Y.Doc, pid: unknown) => {
+    const m = typeof pid === "string" ? d.getMap("artboards").get(pid) : undefined;
+    return m instanceof Y.Map && m.get("type") === "item" ? m.get("itemId") : undefined;
+  };
+  if (v.part != null && !v.detachedFrom && typeof v.parentId === "string") {
+    const now = parentItem(after, v.parentId);
+    if (now !== undefined && now !== v.itemId) {
+      const legacy = was && was.itemId === v.itemId && was.parentId === v.parentId && parentItem(before, v.parentId) === now;
+      if (!legacy) return `${map}/${id}: an attached part must show its item's library item`;
+    }
+    return null;
+  }
+  if (v.part == null && was && was.itemId !== v.itemId) {
+    for (const [cid, c] of after.getMap("artboards")) {
+      if (c instanceof Y.Map && c.get("parentId") === id && c.get("type") === "item" && c.get("part") != null && !c.get("detachedFrom") && c.get("itemId") !== v.itemId) {
+        return `${map}/${id}: its attached part ${cid} shows another library item; collapse it first`;
+      }
+    }
+  }
+  return null;
 }
 
 /** A lookup miss can also mean out of scope. Only copy a reference already on the canvas before this update. */

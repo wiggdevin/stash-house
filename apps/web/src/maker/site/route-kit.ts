@@ -9,6 +9,7 @@ import { agentRunOf, AgentHttpError, errorResponse } from "@/agent-server/errors
 import { checkRunSources, refusePlaceholders } from "@/agent-server/jobs";
 import { liveRun } from "@/agent-server/state";
 import { guarded, notFound, rejectForeignCaller } from "@/library/server/http";
+import { siteReviews } from "./review";
 import { SiteHttpError } from "./service";
 
 export type SiteCtx = { params: Promise<{ makeId: string }> };
@@ -20,7 +21,16 @@ export function siteRoute(handler: (req: Request, makeId: string) => Promise<Res
     const { makeId } = await ctx.params;
     if (!MakeIdSchema.safeParse(makeId).success) return notFound("make not found");
     try {
-      return await handler(req, makeId);
+      const response = await handler(req, makeId);
+      if (response.ok && req.method === "POST" && /\/site\/(build|change|section)\/?$/.test(new URL(req.url).pathname)) {
+        const run = liveRun(agentRunOf(req));
+        if (run) {
+          const { state, unchanged } = await response.clone().json();
+          if (!unchanged && state.makeId === makeId && run.scope === "canvas:" + state.canvasId)
+            siteReviews(run).frames.set(state.frameId, { makeId, rev: state.rev });
+        }
+      }
+      return response;
     } catch (e) {
       if (e instanceof SiteHttpError) return Response.json({ error: e.message, ...e.extra }, { status: e.status });
       if (e instanceof AgentHttpError) return errorResponse(e);

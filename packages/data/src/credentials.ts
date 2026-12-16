@@ -6,14 +6,20 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Store } from "./store";
 
-export const CREDENTIAL_KINDS = ["extension"] as const;
+export const CREDENTIAL_KINDS = ["extension", "assistant"] as const;
 export type CredentialKind = (typeof CREDENTIAL_KINDS)[number];
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A token lives this long after its last use. */
 export const CREDENTIAL_TTL_MS = 30 * DAY_MS;
 /** No renewal reaches past this age. */
 export const CREDENTIAL_MAX_AGE_MS = 90 * DAY_MS;
-const TOKEN_PREFIX = "shx_";
+/**
+ * Token prefix per kind (Spec 3A D3): the Saver's `shx_`, an assistant library connection's `shm_`. A token whose prefix
+ * is not its row's kind never verifies, so each route family can refuse the other's token by shape and by row.
+ */
+export const CREDENTIAL_TOKEN_PREFIX: Readonly<Record<CredentialKind, string>> = { extension: "shx_", assistant: "shm_" };
+const kindOfToken = (token: string): CredentialKind | null =>
+  CREDENTIAL_KINDS.find((k) => token.startsWith(CREDENTIAL_TOKEN_PREFIX[k])) ?? null;
 
 export interface Credential {
   id: string;
@@ -75,7 +81,7 @@ const byId = (store: Store, id: string) => store.prepare("SELECT * FROM credenti
 export function createCredential(store: Store, input: CreateCredentialInput, now: Date = new Date()): { credential: Credential; token: string } {
   if (!(CREDENTIAL_KINDS as readonly string[]).includes(input.kind)) throw new Error(`unknown credential kind ${input.kind}`);
   if (!scopesOk([...input.scopes])) throw new Error("invalid credential scopes");
-  const token = TOKEN_PREFIX + randomBytes(32).toString("base64url");
+  const token = CREDENTIAL_TOKEN_PREFIX[input.kind] + randomBytes(32).toString("base64url");
   const id = `cr_${randomUUID().replaceAll("-", "")}`;
   store
     .prepare("INSERT INTO credentials (workspace_id, user_id, id, kind, name, browser, hash, scopes_json, created_at, expires_at) VALUES (:workspace, :actor, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -83,12 +89,16 @@ export function createCredential(store: Store, input: CreateCredentialInput, now
   return { credential: toCredential(byId(store, id)!)!, token };
 }
 
-/** The live credential behind `token`, or null when it is unknown, malformed, revoked or expired. Does not renew it. */
-export function verifyCredential(store: Store, token: string, now: Date = new Date()): Credential | null {
-  if (!token.startsWith(TOKEN_PREFIX)) return null;
+/**
+ * The live credential behind `token`, or null when it is unknown, malformed, revoked or expired, or not of the kind
+ * `expected` the caller serves (Spec 3A D3: each route family names its own kind). Does not renew it.
+ */
+export function verifyCredential(store: Store, token: string, expected: CredentialKind, now: Date = new Date()): Credential | null {
+  const kind = kindOfToken(token);
+  if (!kind || kind !== expected) return null;
   const r = store.prepare("SELECT * FROM credentials WHERE workspace_id = :workspace AND user_id = :actor AND hash = ?").get(hashCredentialToken(token)) as Row | undefined;
   const c = r ? toCredential(r) : null;
-  return live(c, now) ? c : null;
+  return live(c, now) && c.kind === kind ? c : null;
 }
 
 /** Record a use: last_used_at = now, expiry = min(now + 30 days, created + 90 days). Null when not live. */

@@ -4,6 +4,7 @@ import { MakeIdSchema } from "./makes";
 import { PickSchema } from "./picks";
 import { SitePagePathSchema } from "./nodes";
 import { itemId, nodeId } from "./shared";
+import { SiteRowsSchema } from "./site-rows";
 
 /**
  * Maker-D: website maker. A site is static HTML + Tailwind CSS compiled at build time. No client scripts in a static-mode
@@ -15,6 +16,8 @@ import { itemId, nodeId } from "./shared";
 export const SITE_SECTION_HTML_MAX = 40_000;
 export const SITE_SECTIONS_MAX = 24;
 export const SITE_PAGES_MAX = 6;
+/** One review and one verification after the ordinary image budget is spent. */
+export const SITE_REVIEW_VIEWS = 2;
 /** Largest built site folder (HTML, CSS, copied media). */
 export const SITE_BUILD_MAX_BYTES = 80 * 1024 * 1024;
 export const STASH_ID_PATTERN = /^s[0-9a-z]{1,15}$/;
@@ -25,7 +28,8 @@ export const SITE_ALLOWED_TAGS = [
   "h5", "h6", "ul", "ol", "li", "img", "video", "source", "figure", "figcaption", "blockquote", "strong", "em", "b",
   "i", "small", "br", "hr", "button", "picture",
 ] as const;
-export const SITE_ALLOWED_ATTRS = ["class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "poster", "aria-label", "role", "id"] as const;
+/** W5-E5: `popover` (div, value auto) and `popovertarget` (button, one anchor id on the page): open and close with no script. */
+export const SITE_ALLOWED_ATTRS = ["class", "href", "src", "alt", "title", "width", "height", "loop", "muted", "autoplay", "playsinline", "poster", "aria-label", "role", "id", "popover", "popovertarget"] as const;
 /**
  * An author `id` is kept only in this namespace (S3a-1 decision 5): in-page link targets. Builder ids (section
  * wrappers: a slug of the section name or `section-N`) never start with `anchor-`, so the two never meet.
@@ -73,6 +77,7 @@ export const SCROLL_ALLOWED_ATTRS = {
   // The runtime strips thousands separators and renders the target as written ("0 3,500").
   "data-sc-count": { kind: "numbers", minCount: 2, maxCount: 2, min: -1e12, max: 1e12, commas: true },
   "data-sc-count-at": { kind: "numbers", minCount: 2, maxCount: 2, min: 0, max: 1 },
+  "data-sc-count-linear": { kind: "flag" },
   "data-sc-count-ms": { kind: "number", min: 0, max: 10_000 },
   "data-sc-in": { kind: "flag" },
   "data-sc-stagger": { kind: "number", min: 0, max: 2000 },
@@ -188,9 +193,16 @@ export function siteBuildInputProblems(spec: Pick<SiteSpec, "pages" | "header" |
   return out;
 }
 
-/** One edit: element text, or a link/alt attribute. `stashId` names the element. */
+/** Optional raw scroll position for a single verified index-page render. */
+export const SiteFrameViewSchema = z.strictObject({
+  width: z.union([z.literal(1440), z.literal(390)]).optional(),
+  act: z.number().int().nonnegative().optional(),
+  progress: z.number().min(0).max(1).optional(),
+}).refine(v => (v.act === undefined) === (v.progress === undefined), "give act and progress together");
+export type SiteFrameView = z.infer<typeof SiteFrameViewSchema>;
+
 export const SiteEditSchema = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("text"), page: z.string().max(40), stashId: z.string().regex(STASH_ID_PATTERN), text: z.string().max(5000) }),
+  z.strictObject({ op: z.literal("text"), run: z.number().int().nonnegative().optional(), page: z.string().max(40), stashId: z.string().regex(STASH_ID_PATTERN), text: z.string().max(5000) }),
   z.strictObject({
     op: z.literal("attr"),
     page: z.string().max(40),
@@ -223,16 +235,37 @@ export const SiteMediaOpSchema = z.strictObject({
 export const SiteFontsOpSchema = z.strictObject({
   op: z.literal("fonts"), itemIds: z.array(itemId).min(1).max(3),
 });
+const SITE_OTHER_OPS = [
+  z.strictObject({
+    op: z.literal("scroll"), page: SitePagePathSchema, stashId: z.string().regex(STASH_ID_PATTERN),
+    name: z.enum(Object.keys(SCROLL_ALLOWED_ATTRS) as ScrollAttrName[]), value: z.string().max(256).nullable(),
+  }),
+  z.strictObject({ op: z.literal("remove_section"), key: SiteSectionKeySchema }),
+  z.strictObject({ op: z.literal("move"), key: SiteSectionKeySchema, position: SitePositionSchema }),
+  z.strictObject({ op: z.literal("remove_element"), page: z.string().max(40), stashId: z.string().regex(STASH_ID_PATTERN) }),
+] as const;
 export const SiteWriteOpSchema = z.discriminatedUnion("op", [
   ...SiteEditSchema.options,
   SiteClassOpSchema, SitePaletteOpSchema, SiteMediaOpSchema, SiteFontsOpSchema,
   z.strictObject({ op: z.literal("section"), key: SiteSectionKeySchema, html: z.string().min(1).max(SITE_SECTION_HTML_MAX), name: z.string().trim().min(1).max(80).optional() }),
   z.strictObject({ op: z.literal("insert"), page: SitePagePathSchema, html: z.string().min(1).max(SITE_SECTION_HTML_MAX), name: z.string().trim().min(1).max(80).optional(), label: SiteSectionKeySchema.optional(), position: SitePositionSchema }),
-  z.strictObject({ op: z.literal("remove_section"), key: SiteSectionKeySchema }),
-  z.strictObject({ op: z.literal("move"), key: SiteSectionKeySchema, position: SitePositionSchema }),
-  z.strictObject({ op: z.literal("remove_element"), page: z.string().max(40), stashId: z.string().regex(STASH_ID_PATTERN) }),
+  ...SITE_OTHER_OPS,
 ]);
 export type SiteWriteOp = z.infer<typeof SiteWriteOpSchema>;
+/**
+ * W5-E5: change_site's agent input. Section and insert ops take `html` or `rows` (the row form, expanded to html by the
+ * agent handler before any check or POST); every other op is SiteWriteOpSchema's. Never a route or stored shape.
+ */
+const htmlOrRows = (o: { html?: string; rows?: unknown }) => (o.html === undefined) !== (o.rows === undefined);
+const HTML_OR_ROWS = "send html or rows, exactly one";
+export const SiteAgentWriteOpSchema = z.discriminatedUnion("op", [
+  ...SiteEditSchema.options,
+  SiteClassOpSchema, SitePaletteOpSchema, SiteMediaOpSchema, SiteFontsOpSchema,
+  ...SITE_OTHER_OPS,
+  z.strictObject({ op: z.literal("section"), key: SiteSectionKeySchema, html: z.string().min(1).max(SITE_SECTION_HTML_MAX).optional(), rows: SiteRowsSchema.optional(), name: z.string().trim().min(1).max(80).optional() }).refine(htmlOrRows, HTML_OR_ROWS),
+  z.strictObject({ op: z.literal("insert"), page: SitePagePathSchema, html: z.string().min(1).max(SITE_SECTION_HTML_MAX).optional(), rows: SiteRowsSchema.optional(), name: z.string().trim().min(1).max(80).optional(), label: SiteSectionKeySchema.optional(), position: SitePositionSchema }).refine(htmlOrRows, HTML_OR_ROWS),
+]);
+export type SiteAgentWriteOp = z.infer<typeof SiteAgentWriteOpSchema>;
 export type SitePosition = z.infer<typeof SitePositionSchema>;
 export const SiteChangeRequestSchema = z.strictObject({ expectRev: z.number().int().min(1), ops: z.array(SiteWriteOpSchema).min(1).max(50) });
 export type SiteChangeRequest = z.infer<typeof SiteChangeRequestSchema>;
@@ -293,9 +326,11 @@ export const SiteReadSectionFilterSchema = z.union([SiteSectionKeySchema, z.enum
 export const SiteReadElementSchema = z.strictObject({
   stashId: z.string().regex(STASH_ID_PATTERN),
   tag: z.string().regex(/^[a-z][a-z0-9]{0,11}$/),
-  text: z.string().max(SITE_READ_TEXT_MAX).nullable(),
+  // A clipped mixed element can omit the two inapplicable nulls to pay for its clipped flag.
+  text: z.string().max(SITE_READ_TEXT_MAX).nullable().optional(),
+  textRuns: z.array(z.string().max(SITE_READ_TEXT_MAX)).optional(),
   href: z.string().max(2048).nullable(),
-  alt: z.string().max(2048).nullable(),
+  alt: z.string().max(2048).nullable().optional(),
   clipped: z.literal(true).optional(),
   removable: z.literal(false).optional(),
   /**
@@ -305,9 +340,14 @@ export const SiteReadElementSchema = z.strictObject({
   classes: z.string().max(SITE_READ_CLASSES_MAX).optional(),
   /** Set (with `clipped`) when `classes` was cut: it is not the complete class list. */
   classesClipped: z.literal(true).optional(),
-  /** Detail reads, img only: the image's canonical source ref (stash:<itemId> or stash:<itemId>#<part>), or null. */
+  scroll: z.record(z.string().regex(/^data-sc-/), z.string()).optional(),
+  resolved: z.strictObject({
+    kind: z.enum(["image", "video"]), src: z.string().regex(/^media\/m-[a-f0-9]+\.[a-z0-9]+$/),
+  }).nullable().optional(),
+  /** Detail reads of video, source and img: the image's canonical source ref (stash:<itemId> or stash:<itemId>#<part>), or null. */
   media: z.string().max(2048).regex(/^stash:/).nullable().optional(),
-});
+}).refine(e => (e.text !== undefined && e.alt !== undefined) ||
+  (e.clipped && e.text === undefined && e.alt === undefined && !e.textRuns && e.classes === undefined));
 export type SiteReadElement = z.infer<typeof SiteReadElementSchema>;
 /** One fragment of one page in document order: the page's header copy, a section, or its footer copy. */
 export const SiteReadFragmentSchema = z.strictObject({
@@ -396,32 +436,83 @@ export type SiteReadQuery = z.infer<typeof SiteReadQuerySchema>;
  * S4a decision 8: build_site's `direction`, not stored. When present every field is required. These are the rules the
  * input alone decides; build_site checks the rest against the selection and the pages (coverage, palette.from, sections).
  */
-export const SITE_DIRECTION_REFS_MAX = 20;
+export const SITE_DIRECTION_REFS_MAX = 500;
+export const SITE_DIRECTION_SKIP_MAX = 80;
+export const SITE_DIRECTION_TYPE_MAX = 60;
+export const SITE_DIRECTION_PATTERN_MAX = 120;
+export const SITE_DIRECTION_PATTERNS_MIN = 3;
+/**
+ * Outer transport caps on direction content fields so content-limit breaches (refs count, duplicate ids, skip length,
+ * type lengths, pattern length) reach build_site's checkDirection and are reported together in one combined error.
+ */
+const SITE_DIRECTION_REFS_INPUT_MAX = 2000;
+/** M15 ask 5: at most this many ids in one direction ref's sequence (fits inside SITE_DIRECTION_REFS_MAX). */
+export const SITE_DIRECTION_SEQUENCE_MAX = 200;
+const SITE_DIRECTION_SKIP_INPUT_MAX = 200;
+const SITE_DIRECTION_TYPE_INPUT_MAX = 1000;
+const SITE_DIRECTION_PATTERN_INPUT_MAX = 1000;
 export const SiteDirectionTakeSchema = z.enum(["palette", "type", "layout", "imagery", "mood"]);
 export const SiteDirectionRefSchema = z
   .strictObject({
     itemId,
-    takes: z.array(SiteDirectionTakeSchema).max(5).optional(),
-    // The model sees this in build_site's input schema; the 80 is the superRefine limit below (ENG-865).
-    skip: z.string().max(200).describe("a reason of at most 80 characters").optional(),
+    /**
+     * M15 ask 5: ordered frames from one video, selected stills (itemId first), that share this entry's takes or skip
+     * and count as one entry. Membership, order and kinds are checked by build_site's checkDirection. Not stored in
+     * the site spec; kept in chat history with the tool input.
+     */
+    sequence: z.array(itemId).min(2).max(SITE_DIRECTION_SEQUENCE_MAX).optional(),
+    takes: z.array(SiteDirectionTakeSchema).max(SiteDirectionTakeSchema.options.length).optional(),
+    // The model sees SITE_DIRECTION_SKIP_MAX in the description; checkDirection enforces it alongside all other rules.
+    skip: z
+      .string()
+      .max(SITE_DIRECTION_SKIP_INPUT_MAX, { error: (i) => `skip is ${String(i.input ?? "").trim().length} characters; at most ${SITE_DIRECTION_SKIP_MAX}` })
+      .describe(`a reason of at most ${SITE_DIRECTION_SKIP_MAX} characters`)
+      .optional(),
   })
   .superRefine((r, c) => {
     const takes = (r.takes?.length ?? 0) > 0;
     if (r.skip !== undefined) {
       const why = r.skip.trim();
-      if (why.length < 1 || why.length > 80) c.addIssue({ code: "custom", path: ["skip"], message: "skip needs a reason of 1 to 80 characters" });
+      if (why.length < 1)
+        c.addIssue({ code: "custom", path: ["skip"], message: `skip needs a reason of 1 to ${SITE_DIRECTION_SKIP_MAX} characters (got ${why.length})` });
       if (takes) c.addIssue({ code: "custom", path: ["skip"], message: "a ref has takes or skip, never both" });
     } else if (!takes) c.addIssue({ code: "custom", path: ["takes"], message: "a ref needs takes (at least one) or skip with a reason" });
   });
 export const SiteDirectionSchema = z.strictObject({
   refs: z
     .array(SiteDirectionRefSchema)
-    .max(SITE_DIRECTION_REFS_MAX)
-    .refine((refs) => new Set(refs.map((r) => r.itemId)).size === refs.length, "every refs[].itemId must be unique"),
+    .max(SITE_DIRECTION_REFS_INPUT_MAX, { error: (i) => `direction.refs has ${Array.isArray(i.input) ? i.input.length : 0} entries; at most ${SITE_DIRECTION_REFS_MAX}` })
+    .describe(`at most ${SITE_DIRECTION_REFS_MAX} unique selected references`),
   palette: z.strictObject({ source: z.enum(["derived", "exact", "given", "default"]), from: itemId.optional() }),
-  typePair: z.strictObject({ display: z.string().trim().min(1).max(60), body: z.string().trim().min(1).max(60) }),
+  typePair: z.strictObject({
+    display: z
+      .string()
+      .trim()
+      .min(1)
+      .max(SITE_DIRECTION_TYPE_INPUT_MAX, { error: (i) => `display is ${String(i.input ?? "").trim().length} characters; at most ${SITE_DIRECTION_TYPE_MAX}` })
+      .describe(`at most ${SITE_DIRECTION_TYPE_MAX} characters`),
+    body: z
+      .string()
+      .trim()
+      .min(1)
+      .max(SITE_DIRECTION_TYPE_INPUT_MAX, { error: (i) => `body is ${String(i.input ?? "").trim().length} characters; at most ${SITE_DIRECTION_TYPE_MAX}` })
+      .describe(`at most ${SITE_DIRECTION_TYPE_MAX} characters`),
+  }),
   spacing: z.enum(["tight", "regular", "airy"]),
-  sections: z.array(z.strictObject({ key: SiteSectionKeySchema, pattern: z.string().trim().min(1).max(40) })).min(1).max(SITE_PAGES_MAX * SITE_SECTIONS_MAX),
+  sections: z
+    .array(
+      z.strictObject({
+        key: SiteSectionKeySchema,
+        pattern: z
+          .string()
+          .trim()
+          .min(1)
+          .max(SITE_DIRECTION_PATTERN_INPUT_MAX, { error: (i) => `pattern is ${String(i.input ?? "").trim().length} characters; at most ${SITE_DIRECTION_PATTERN_MAX}` })
+          .describe(`layout pattern, at most ${SITE_DIRECTION_PATTERN_MAX} characters`),
+      }),
+    )
+    .min(1)
+    .max(SITE_PAGES_MAX * SITE_SECTIONS_MAX),
 });
 export type SiteDirection = z.infer<typeof SiteDirectionSchema>;
 
@@ -454,9 +545,9 @@ export const SITE_MAKER_TOOL_INPUTS = {
   /** S3b-2b decision 7: read the site of an owner frame: pages, sections and the elements operations can address. */
   read_site: z.strictObject({ frameId: nodeId, page: SitePagePathSchema.optional(), section: SiteReadSectionFilterSchema.optional(), stashId: z.string().regex(STASH_ID_PATTERN).optional() }),
   /** S3b-2b decision 6: one ordered batch of 1..50 operations on the site of an owner frame; one new version. */
-  change_site: z.strictObject({ frameId: nodeId, expectRev: z.number().int().min(1), ops: z.array(SiteWriteOpSchema).min(1).max(50) }),
+  change_site: z.strictObject({ frameId: nodeId, expectRev: z.number().int().min(1), ops: z.array(SiteAgentWriteOpSchema).min(1).max(50) }),
   /** W2-5b: copy the current version of an owner site frame into a new site frame beside it, with its own make. */
-  duplicate_site: z.strictObject({ frameId: nodeId }),
+  duplicate_site: z.strictObject({ frameId: nodeId, title: z.string().trim().min(1).max(200).optional() }),
 } as const;
 
 /** Site maker tools still pending: none (handlers in packages/agent/src/maker/site.ts). */
@@ -495,6 +586,7 @@ export const SiteVersionKindSchema = z.enum(["build", "edit", "restore", "sectio
 export const SiteVersionSchema = z.object({
   rev: z.number().int().min(1),
   kind: SiteVersionKindSchema,
+  copiedFrom: z.strictObject({ makeId: MakeIdSchema, rev: z.number().int().positive() }).optional(),
   createdAt: z.string(),
   /** Short human line: "Built 2 pages", "Edited 1 text", "Restored rev 3". */
   note: z.string().max(200),

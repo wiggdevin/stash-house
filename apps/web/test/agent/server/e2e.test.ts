@@ -14,6 +14,8 @@ import { GenJobSchema, type ChatEvent } from "@stash/schema";
 import { FAKE, ndjson, tempStore } from "./helpers";
 
 const dir = tempStore("e2e");
+// 1E: a chat to a canvas is refused unless the canvas is registered (open mode too).
+(await import("../../fixture-store")).fixtureScope("e2e", "e2e-choice");
 const { listItemNodes, root } = await import("@stash/doc");
 const { getStore } = await import("@stash/data");
 const { startSyncServer, withDoc } = await import("../../../../sync/src/server");

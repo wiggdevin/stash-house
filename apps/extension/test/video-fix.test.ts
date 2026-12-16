@@ -68,7 +68,7 @@ async function worker(answer: MediaAnswer, page: Page = {}) {
   const probes: unknown[] = [];
   const badges: string[] = [];
   const titles: string[] = [];
-  const store: Record<string, unknown> = { serverUrl: SERVER, token: "tok", defaultBoardId: "b1", hover: true };
+  const store: Record<string, unknown> = { serverUrl: SERVER, token: "tok", defaultBoardId: "b1", defaultBoardTitle: "Board", hover: true };
   (globalThis as any).chrome = {
     runtime: { id: "ext", getManifest: () => ({ version: "0.1.0", action: { default_title: "Stash House Saver" } }), onMessage: listen("message"), onInstalled: listen("installed"), onStartup: listen("startup") },
     action: { onClicked: listen("action"), setBadgeBackgroundColor: async () => {}, setBadgeText: async (o: { text: string }) => void badges.push(o.text), setTitle: async (o: { title: string }) => void titles.push(o.title) },
@@ -146,7 +146,7 @@ async function worker(answer: MediaAnswer, page: Page = {}) {
       reply({ type: "save", tabId: 7, windowId: 1, documentId, items: [c], pageUrl: PAGE, pageTitle: "P", boardId: "b1" }, { id: "ext", url: "chrome-extension://ext/panel.html" }),
     /** The hover button's Save, from the content script in frame 3 / document doc-h. */
     hover: (url: string) =>
-      reply({ type: "hover-save", url, kind: "video", w: 0, h: 0, alt: "" }, { id: "ext", tab: { id: 7, url: PAGE, title: "P" }, url: PAGE, frameId: 3, documentId: "doc-h" }),
+      reply({ type: "hover-save", destination: { id: "b1", title: "Board" }, url, kind: "video", w: 0, h: 0, alt: "" }, { id: "ext", tab: { id: 7, url: PAGE, title: "P" }, url: PAGE, frameId: 3, documentId: "doc-h" }),
   };
 }
 const file = (bytes: Uint8Array, headers: Record<string, string> = {}, status = 200) => new Response(bytes, { status, headers: { "content-type": "video/mp4", ...headers } });

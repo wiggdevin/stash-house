@@ -4,5 +4,6 @@ import { MotionPanel } from "../motion/MotionPanel";
 import type { MakerPanel } from "../types";
 
 export const Panel: MakerPanel | null = function MotionMakerPanel({ canvasId, doc, frame, selectedNodeIds }) {
-  return <MotionPanel canvasId={canvasId} doc={doc} frame={frame} selectedNodeIds={selectedNodeIds} />;
+  // Keyed by frame: another frame gets a fresh panel, not the last one's error, poster, preset and status (audit 2026-12-15).
+  return <MotionPanel key={frame.id} canvasId={canvasId} doc={doc} frame={frame} selectedNodeIds={selectedNodeIds} />;
 };

@@ -19,6 +19,7 @@ import type { SheetProps } from "@/contracts";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { LOD_PLAY_PX, lodFor, screenWidthOf, tileSizeFor } from "./cull";
 import { Handles } from "./Handles";
+import { ReferencePin } from "./ReferenceEditor";
 import { LockMark } from "./LockMark";
 import { PartBody, partCaption, partCaptionText } from "./part";
 import type { Handle } from "./resize";
@@ -47,12 +48,13 @@ export interface CanvasNodeProps {
   /** Summary known from the tray (draws the Card before the full item loads). */
   knownSummary?: ItemSummary;
   onPointerDown: (e: ReactPointerEvent, id: string) => void;
+  openReference?: (id: string) => void;
   onResizeDown: (e: ReactPointerEvent, id: string, handle?: Handle) => void;
   /** False when the host refused the write (a held gesture, an invalid value). */
   onViewChange: (id: string, view: Record<`view${string}`, unknown>) => boolean | void;
 }
 
-function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, onPointerDown, onResizeDown, onViewChange }: CanvasNodeProps) {
+function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, onPointerDown, openReference, onResizeDown, onViewChange }: CanvasNodeProps) {
   const screenWidth = screenWidthOf(node, zoom);
   const lod = lodFor(node.display, screenWidth);
   const { data: item, isError } = useQuery({
@@ -114,11 +116,11 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
       data-display={node.display}
       data-selected={selected || undefined}
       role="group"
-      aria-label={`${renderer.label}: ${title}`}
+      aria-label={`${renderer.label}: ${title}${node.referenceRole ? ", " + node.referenceRole : ""}`}
       aria-roledescription="canvas item"
       tabIndex={0}
       onPointerDown={(e) => onPointerDown(e, node.id)}
-      className={`${node.locked ? "group/lock " : ""}absolute select-none focus-visible:outline-none`}
+      className={`${node.locked ? "group/lock " : ""}absolute select-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-300`}
       style={{
         left: node.left - w / 2,
         top: node.top - h / 2,
@@ -165,6 +167,9 @@ function CanvasNodeImpl({ node, zoom, selected, handles = true, knownSummary, on
           placeholder
         </span>
       ) : null}
+      {(node.referenceNote || node.referenceRole) && (
+        <ReferencePin node={node} zoom={zoom} open={openReference} />
+      )}
       {node.locked && (lod !== "dot" || selected) ? <LockMark testId={`canvas-node-lock-${node.id}`} zoom={zoom} shown={selected} /> : null}
       {selected && handles && !node.locked ? (
         <Handles

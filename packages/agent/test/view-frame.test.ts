@@ -1,4 +1,5 @@
 /** view_frame (N6): the MCP handler picks frames, posts to /agent/view and returns image blocks; canvas scope only. */
+import { AGENT_TOOL_INPUTS } from "@stash/schema";
 import { createCanvasDoc, createFrame } from "@stash/doc";
 import { describe, expect, it } from "vitest";
 import type { Doc } from "yjs";
@@ -26,7 +27,7 @@ function makeCtx(doc: Doc | null, context: Record<string, unknown> = {}) {
       calls.push({ path, body });
       const frames: string[] = body?.frames ?? [];
       const out = {
-        images: frames.slice(0, 1).map((frameId) => ({ frameId, name: "Ad", width: 768, height: 1024, mimeType: "image/jpeg", data: JPEG })),
+        images: frames.slice(0, 1).map((frameId) => ({ frameId, name: "Ad", frameTimesMs: body.timesMs, width: 768, height: 1024, mimeType: "image/jpeg", data: JPEG })),
         skipped: frames.slice(1).map((frameId) => ({ frameId, reason: "a site frame; read it with read_site" })),
       };
       return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
@@ -64,6 +65,27 @@ describe("view_frame (MCP handler)", () => {
     expect(r.images).toEqual([{ data: JPEG, mimeType: "image/jpeg" }]);
     expect(r.meta).toMatchObject({ shown: [{ frameId: a, width: 768, height: 1024 }], skipped: [] });
     expect(calls).toEqual([{ path: "/agent/view", body: { frames: [a] } }]);
+  });
+
+  it("never presents an unpositioned image as a successful site check", async () => {
+    const { doc, a } = canvas();
+    const { ctx } = makeCtx(doc);
+    const result = await H.view_frame(ctx, { frameIds:[a], site:{act:0,progress:0.4} }) as ImageResult;
+    expect(result.images).toEqual([]);
+    expect(result.meta).toMatchObject({ viewsLeft: 7, skipped:[{frameId:a, reason:expect.stringContaining("position")}] });
+  });
+
+  it("sends one motion frame and the requested milliseconds, and describes the sheet", async () => {
+    const { doc, a, b } = canvas();
+    const { ctx, calls } = makeCtx(doc);
+    const timesMs = [0, 500, 1000];
+    const input = AGENT_TOOL_INPUTS.view_frame;
+    const out = await H.view_frame(ctx, input.parse({ frameIds: [a], timesMs })) as ImageResult;
+    expect(calls).toEqual([{ path: "/agent/view", body: { frames: [a], timesMs } }]);
+    expect(out.meta).toMatchObject({ shown: [{ frameId: a, frameTimesMs: timesMs }], note: expect.stringContaining("frameTimesMs") });
+    expect(input.safeParse({ frameIds: [a, b], timesMs }).success).toBe(false);
+    expect(input.safeParse({ frameIds: [a], timesMs: Array.from({ length: 9 }, (_, i) => i) }).success).toBe(true);
+    expect(input.safeParse({ frameIds: [a], timesMs: Array(10).fill(0) }).success).toBe(false);
   });
 
   it("takes named frames, reports skipped ones, and counts against the shared view cap", async () => {

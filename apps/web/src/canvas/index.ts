@@ -15,3 +15,15 @@ export interface CanvasHostProps {
 /** Library-side entry: place an item on the most recent (or given) canvas; resolves to its URL. See place-on-canvas.ts. */
 export { placeOnCanvas, type PlaceOnCanvasOptions } from "./place-on-canvas";
 export { canvasPath, recentCanvasId } from "./recent";
+/** Chat-side entry: one new canvas with a row-major grid of picks, or more picks on a canvas; receipts make retries safe. See start-canvas.ts. */
+export {
+  addPicksToCanvas,
+  START_CANVAS_PICKS_MAX,
+  StartCanvasError,
+  startCanvasWithPicks,
+  type CanvasPick,
+  type StartCanvasOptions,
+  type StartCanvasReceipt,
+  type StartCanvasReceiptPick,
+  type StartCanvasResult,
+} from "./start-canvas";

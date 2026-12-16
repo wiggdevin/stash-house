@@ -1,3 +1,5 @@
+import { createCanvasDoc } from "@stash/doc";
+import type { AgentContext } from "@stash/schema";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cardMotion, panelMotion, sheetMotion, shellLayout, stubMotion, swapMotion, growLayout, pinLayout } from "@/agent-ui/dock/motion";
@@ -5,6 +7,7 @@ import { dot } from "@/agent-ui/dock/MatrixMark";
 import { shouldDismiss } from "@/agent-ui/dock/Sheet";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { ResultCards } from "@/agent-ui/thread/index";
+import { addPick, clearPicks } from "@/maker/picks";
 import { node, renderLayer } from "./layer";
 import { controlledBody, json, mockFetch, ndjson } from "./helpers";
 
@@ -25,6 +28,7 @@ function running() {
 
 beforeEach(() => __resetAgentStores());
 afterEach(() => {
+  clearPicks("main");
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -165,6 +169,68 @@ describe("Dock v2: context stubs (§12 item 12)", () => {
     const ctx = (f.find("POST", "/api/agent/chat")[0]!.body as { context: { itemIds: string[]; selectedNodeIds: string[] } }).context;
     expect(ctx.itemIds).toEqual(["item-b"]);
     expect(ctx.selectedNodeIds).toEqual(["b"]);
+    body.close();
+  });
+
+  it("leaving out a selected image that is also a tray pick drops its pick and lets build_site build without it", async () => {
+    const { body, f } = running();
+    addPick("main", { itemId: "item-a", role: "component" });
+    renderLayer({ nodes: [node("a")], selectedNodeIds: ["a"] });
+    openDock();
+    await screen.findByTestId("agent-dock");
+    fireEvent.click(screen.getAllByTestId("agent-stub-remove")[0]!);
+    await waitFor(() => expect(screen.queryAllByTestId("agent-stub")).toHaveLength(0));
+    send("Build a site");
+    await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(1));
+    const ctx = (f.find("POST", "/api/agent/chat")[0]!.body as { context: AgentContext }).context;
+    expect(ctx.itemIds).toEqual([]);
+    expect(ctx.selectedNodeIds).toEqual([]);
+    expect(ctx.picks ?? []).toEqual([]);
+
+    const { TOOL_HANDLERS, UNTRUSTED_PREFIX } = await import("@stash/agent/tools");
+    const MAKE = "m_" + "a".repeat(32);
+    const NOW = "2026-12-14T00:00:00.000Z";
+    const page = { path: "index", title: "Home", file: "index.html" };
+    const version = { rev: 1, kind: "build", createdAt: NOW, note: "Built 1 page", pages: [page], bytes: 10, fromRev: null, warnings: [], source: "spec" };
+    const out = await TOOL_HANDLERS.build_site(
+      {
+        config: {
+          api: "http://127.0.0.1:1/api",
+          sync: "ws://127.0.0.1:1",
+          agentName: "chat.c_test",
+          scope: { type: "canvas", canvasId: "main" },
+          context: ctx,
+          runId: "r_0123456789abcdef0123456789abcdef",
+          allowGeneration: false,
+          maxGenerations: 0,
+          maxRemovals: 10,
+          mode: "open",
+        },
+        api: async (path: string, init?: RequestInit) => {
+          const method = init?.method ?? "GET";
+          if (path.startsWith("/items/")) {
+            const id = decodeURIComponent(path.slice(7));
+            return Response.json({ item: { id, kind: "image", title: id, tags: [], colors: [] } });
+          }
+          const reqBody = init?.body ? JSON.parse(String(init.body)) : null;
+          if (method === "POST" && path === "/makes") {
+            return Response.json({ make: { id: MAKE, canvasId: "main", frameId: reqBody.frameId, makeType: "site", title: "Sample", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: NOW, updatedAt: NOW } }, { status: 201 });
+          }
+          if (method === "POST" && path === `/makes/${MAKE}/site/build`) {
+            return Response.json({ state: { makeId: MAKE, title: "Sample", canvasId: "main", frameId: "f", rev: 1, pages: [page], versions: [version], spec: null, lastExport: null }, version });
+          }
+          return Response.json({ error: "unexpected" }, { status: 500 });
+        },
+        canvas: createCanvasDoc(),
+        budget: { generations: 0, removals: 0 },
+      },
+      {
+        title: "Sample",
+        pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<section><h1>Hi</h1></section>" }] }],
+      },
+    );
+    const parsed = JSON.parse(String(out).slice(UNTRUSTED_PREFIX.length + 1));
+    expect(parsed.rev).toBe(1);
     body.close();
   });
 });

@@ -111,6 +111,10 @@ describe("view_items media visibility [U5]", () => {
     const withPosterRes = await viewItems(scope, makeRun("r-u5-vid-poster"), [{ itemId: withPoster.id }], shrink);
     expect(withPosterRes.skipped).toEqual([]);
     expect(withPosterRes.images).toHaveLength(1);
+    expect(withPosterRes.images[0]?.motion).toMatchObject({ kind: "still", reason: expect.stringContaining("motion sampling failed") });
+    const missing = await viewItems(scope, makeRun("bad-window"), [{ itemId: withPoster.id, motion: { startMs: 0, endMs: 100 } }]);
+    expect(missing.images).toEqual([]);
+    expect(missing.skipped[0]?.reason).toMatch(/window/);
 
     // 2. Posterless video whose frame cannot be decoded -> skipped with a clear video/poster reason (not generic "has no image")
     const noFrame = store.putItem(
@@ -222,6 +226,55 @@ describe("view_items media visibility [U5]", () => {
     expect(result.images).toHaveLength(1);
     const img = inspectImage(Buffer.from(result.images[0]!.data, "base64"));
     expect(img?.mime).toBe("image/jpeg");
+  });
+
+  it.skipIf(!resolveFfmpeg())("scans every frame for a one-frame change, including when an item has a poster", async () => {
+    const scope = fixtureScope(), store = getStore(scope);
+    const file = join(dir, "flash.mp4");
+    execFileSync(resolveFfmpeg()!.ffmpeg, [
+      "-v", "error", "-f", "lavfi", "-i", "color=black:s=120x80:r=30:d=2",
+      "-vf", "drawbox=color=white:t=fill:enable='eq(n,37)'", "-c:v", "libx264", "-y", file,
+    ]);
+    const media = saveUpload(readFileSync(file), store), poster = saveUpload(PNG_1X1, store);
+    const item = store.putItem(buildUserItem({
+      kind: "video", title: "Short change",
+      payload: { media: { root: "store", path: media.path }, poster: { root: "store", path: poster.path }, width: 120, height: 80 },
+    }));
+    const run = makeRun("clip");
+    const all = await viewItems(scope, run, [{ itemId: item.id }]);
+    expect(all.images[0]).toMatchObject({ width: 1024, height: 1024, motion: {
+      kind: "sampled", columns: 4, coverage: "clip", analyzedFrames: 60,
+      frameTimesMs: expect.arrayContaining([0, 1233, 1267, 1967]), largestChangesMs: expect.arrayContaining([1233, 1267]),
+    } });
+    const focused = await viewItems(scope, run, [{ itemId: item.id, motion: { startMs: 1200, endMs: 1350 } }]);
+    expect(focused.images[0]?.motion).toMatchObject({ coverage: "window", analyzedFrames: 5, frameTimesMs: [1200, 1233, 1267, 1300, 1333] });
+    const pastEnd = await viewItems(scope, run, [{ itemId: item.id, motion: { startMs: 5000, endMs: 5500 } }]);
+    expect(pastEnd.images).toEqual([]);
+    expect(pastEnd.skipped[0]?.reason).toMatch(/window/);
+    const single = await viewItems(scope, run, [{ itemId: item.id, motion: { startMs: 0, endMs: 20 } }]);
+    expect(single.images[0]?.motion).toMatchObject({ coverage: "window", frameTimesMs: [0], analyzedFrames: 1, lastFrameMs: 0 });
+    expect(run.views).toBe(4);
+    const stop = new AbortController();
+    run.ended = stop;
+    const promise = viewItems(scope, run, [{ itemId: item.id }]);
+    stop.abort();
+    await expect(promise).rejects.toThrow(/ended/);
+  });
+
+  it.skipIf(!resolveFfmpeg())("covers GIF uploads and reports the continuation for a long video", async () => {
+    const scope = fixtureScope(), store = getStore(scope);
+    const gif = join(dir, "animated.gif");
+    const video = join(dir, "long.mp4");
+    const bin = resolveFfmpeg()!.ffmpeg;
+    execFileSync(bin, ["-v", "error", "-f", "lavfi", "-i", "testsrc=s=40x30:r=10:d=1", "-y", gif]);
+    const media = saveUpload(readFileSync(gif), store);
+    const item = store.putItem(buildUserItem({ kind: "image", title: "GIF", payload: { media: { root: "store", path: media.path }, width: 40, height: 30 } }));
+    const result = await viewItems(scope, makeRun("gif"), [{ itemId: item.id }]);
+    expect(result.images[0]?.motion).toMatchObject({ kind: "sampled", analyzedFrames: 10, coverage: "clip" });
+    execFileSync(bin, ["-v", "error", "-f", "lavfi", "-i", "color=blue:s=40x30:r=30:d=61", "-c:v", "libx264", "-y", video]);
+    const { sampleMotion } = await import("@/agent-server/motion-samples");
+    expect((await sampleMotion(video))?.motion).toMatchObject({ coverage: "partial", resumeAtMs: 60000, analyzedFrames: 1800 });
+    expect((await sampleMotion(video, { startMs: 60000, endMs: 61000 }))?.motion).toMatchObject({ coverage: "window", analyzedFrames: 30 });
   });
 
   it("[Fix 6] ffmpeg scales extracted video frames to VIEW_MAX_SIDE inside ffmpeg before shrink runs", async () => {

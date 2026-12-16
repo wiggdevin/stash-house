@@ -7,6 +7,7 @@ import {
   AgentModelsResponseSchema,
   ChatEventSchema,
   ChatRequestSchema,
+  readStoredEvents, ConversationResponseSchema,
   GenerateRequestSchema,
   agentModelFor,
 } from "../src/index";
@@ -14,18 +15,18 @@ import {
 const req = { scope: { type: "library" }, message: "hi", context: { surface: "library" } };
 
 describe("model registry", () => {
-  it("lists Claude Opus (default), Claude Sonnet, GPT-6.2 Sol and Gemini 4 Neon, and nothing else", () => {
+  it("lists Claude Opus (default), Claude Sonnet, GPT-6.3 Astra and Gemini 4 Neon, and nothing else", () => {
     expect(AGENT_MODEL_REGISTRY.map((m) => [m.id, m.provider, m.runner])).toEqual([
       ["claude-opus-5-5", "claude", "claude-cli"],
       ["claude-sonnet-5-5", "claude", "claude-cli"],
-      ["gpt-6.2-sol", "gpt", "codex-cli"],
+      ["gpt-6.3-astra", "gpt", "codex-cli"],
       ["gemini-4-neon-high", "gemini", "agy-cli"],
     ]);
     expect(AGENT_DEFAULT_MODEL).toBe("claude-opus-5-5");
   });
 
   it("accepts registry ids and the older default/light choices, and refuses anything else", () => {
-    expect(agentModelFor(ChatRequestSchema.parse({ ...req, model: "gpt-6.2-sol" }).model)).toBe("gpt-6.2-sol");
+    expect(agentModelFor(ChatRequestSchema.parse({ ...req, model: "gpt-6.3-astra" }).model)).toBe("gpt-6.3-astra");
     expect(agentModelFor(ChatRequestSchema.parse({ ...req, model: "light" }).model)).toBe("claude-sonnet-5-5");
     expect(agentModelFor(ChatRequestSchema.parse(req).model)).toBe("claude-opus-5-5");
     for (const model of ["grok-5", "deepseek-flash", "gpt-6-terra", ""]) expect(ChatRequestSchema.safeParse({ ...req, model }).success).toBe(false);
@@ -33,7 +34,7 @@ describe("model registry", () => {
 
   it("parses the models response with availability and a reason", () => {
     const r = AgentModelsResponseSchema.parse({
-      models: [{ id: "gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "gpt", runner: "codex-cli", vision: true, default: false, available: false, reason: "Codex is not signed in" }],
+      models: [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra", provider: "gpt", runner: "codex-cli", vision: true, default: false, available: false, reason: "Codex is not signed in" }],
     });
     expect(r.models[0]!.available).toBe(false);
   });
@@ -74,4 +75,15 @@ describe("inspiration and references", () => {
     expect(AGENT_TOOL_INPUTS.view_items.safeParse({ items: Array.from({ length: 7 }, () => ({ itemId: "a" })) }).success).toBe(false);
     expect(AGENT_TOOL_INPUTS.get_board.safeParse({ boardId: "b1", limit: 51 }).success).toBe(false);
   });
+});
+
+it("reads a stored Sol row as Astra but rejects Sol for new messages", () => {
+  const id = "c_" + "0".repeat(32);
+  const event = { type: "start", model: "gpt-6.2-sol", conversationId: id, runId: "r", provider: "gpt" };
+  const row = { id: "m", conversationId: id, role: "assistant", text: "Done", events: [event], context: null, createdAt: "now" };
+  const conversation = { id, scope: "library", title: "Test", createdAt: "now", updatedAt: "now" };
+  const restored = ConversationResponseSchema.parse({ conversation, messages: [row] });
+  expect(restored.messages[0]?.events).toEqual([{ ...event, model: "gpt-6.3-astra" }]);
+  expect(readStoredEvents(row.events)).toEqual(restored.messages[0]?.events);
+  expect(ChatRequestSchema.safeParse({ ...req, model: event.model }).success).toBe(false);
 });

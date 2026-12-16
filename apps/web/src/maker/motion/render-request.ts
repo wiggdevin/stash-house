@@ -49,3 +49,18 @@ export function onMotionFreshness(cb: () => void): () => void {
   subs.add(cb);
   return () => void subs.delete(cb);
 }
+
+// Only a live result invalidates the open panel. Replaying a conversation never starts a poll.
+const RESULT = "stash:motion-render-result";
+export function notifyMotionRender(canvasId: string, makeId: string) {
+  window.dispatchEvent(new CustomEvent(RESULT, { detail: { canvasId, makeId } }));
+}
+
+export function onMotionRenderResult(canvasId: string, makeId: string, refresh: () => void) {
+  const listener = (e: Event) => {
+    const result = (e as CustomEvent).detail;
+    if (result?.canvasId === canvasId && result.makeId === makeId) refresh();
+  };
+  window.addEventListener(RESULT, listener);
+  return () => window.removeEventListener(RESULT, listener);
+}

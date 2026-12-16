@@ -23,8 +23,9 @@ import {
   isFinalGenStatus,
   type AgentModelInfo,
   type ChatEvent,
-  type ChatMessage,
   type ChatRequest,
+  type LoopRequest,
+  AgentToolNameSchema,
   type Conversation,
   type GenEstimate,
   type GenEstimateRequest,
@@ -54,6 +55,8 @@ export class AgentHttpError extends Error {
 const JSON_HEADERS = { "content-type": "application/json" } as const;
 
 async function errorFrom(res: Response): Promise<AgentHttpError> {
+  const plain = res.status === 400 && res.headers.get("content-type")?.startsWith("text/plain");
+  if (plain) return new AgentHttpError(res.status, await res.text());
   const body: unknown = await res.json().catch(() => null);
   const o = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
   const code = typeof o.code === "string" ? o.code : null;
@@ -111,7 +114,53 @@ export async function* streamChat(req: ChatRequest, signal: AbortSignal, onAccep
   const id = res.headers.get("x-stash-conversation-id");
   if (id && /^c_[0-9a-f]{32}$/.test(id)) onAccepted?.(id);
 
-  const reader = res.body.getReader();
+  for await (const line of lines(res.body, signal)) {
+    const event = parseChatLine(line);
+    if (event) yield event;
+  }
+}
+
+// LoopEvent has no runtime schema. Parse just the events and fields used by the dock.
+const seatFields = { seat: z.number().int().positive(), round: z.number().int().positive() };
+const loopUpdates = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("loop_start"), loopId: z.string() }),
+  z.object({ type: z.literal("seat_start"), ...seatFields }),
+  z.object({ type: z.literal("tool_call"), ...seatFields, name: AgentToolNameSchema }),
+  z.object({ type: z.literal("tool_result"), ...seatFields, name: AgentToolNameSchema, summary: z.string() }),
+  z.object({ type: z.literal("done"), ...seatFields }),
+  z.object({ type: z.literal("round_done"), notesCardId: z.string().nullish() }),
+  z.object({ type: z.literal("seat_done"), ...seatFields, ok: z.boolean(), frameIds: z.array(z.string()) }),
+  z.object({ type: z.literal("error"), seat: seatFields.seat.optional(), round: seatFields.round.optional(), message: z.string() }),
+  z.object({ type: z.literal("loop_done"), status: z.enum(["complete", "partial", "stopped"]), notesCardId: z.string().nullable() }),
+]);
+export type LoopUpdate = z.infer<typeof loopUpdates>;
+
+export async function* streamLoop(req: LoopRequest, signal: AbortSignal, accepted: (id: string) => void): AsyncGenerator<LoopUpdate> {
+  const res = await fetch(appPath("/api/agent/loop"), { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(req), signal });
+  // Refusals also carry a single NDJSON event, including the server's busy message.
+  if (!res.body || !res.headers.get("content-type")?.includes("ndjson")) throw await errorFrom(res);
+  const id = res.headers.get("x-stash-loop-id");
+  if (res.ok && id) accepted(id);
+  for await (const line of lines(res.body, signal)) {
+    if (!line.trim()) continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const event = loopUpdates.safeParse(raw);
+    if (event.success) yield event.data;
+  }
+}
+
+export async function stopLoop(id: string) {
+  const res = await fetch(appPath(`/api/agent/loop/${encodeURIComponent(id)}/stop`), { method: "POST" });
+  if (!res.ok) throw await errorFrom(res);
+}
+
+async function* lines(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  const reader = body.getReader();
   const decoder = new TextDecoder();
   // A body that never closes would keep read() pending forever: cancel the reader on abort so read() resolves.
   const onAbort = () => void reader.cancel().catch(() => undefined);
@@ -128,14 +177,12 @@ export async function* streamChat(req: ChatRequest, signal: AbortSignal, onAccep
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
-        const e = parseChatLine(line);
-        if (e) yield e;
+        yield line;
         if (signal.aborted) return;
       }
     }
     buf += decoder.decode();
-    const last = parseChatLine(buf); // a final line without "\n"
-    if (last) yield last;
+    if (buf) yield buf;
   } finally {
     signal.removeEventListener("abort", onAbort);
     reader.releaseLock?.();
@@ -229,7 +276,7 @@ export async function listConversations(scope: string, signal?: AbortSignal): Pr
 /** Thread routes take the scope the dock shows (W1-C fix batch 1): the server answers 404 for a thread of another scope. */
 const threadUrl = (id: string, scope: string) => appPath(`/api/agent/conversations/${encodeURIComponent(id)}?scope=${encodeURIComponent(scope)}`);
 
-export async function getConversation(id: string, scope: string, signal?: AbortSignal): Promise<{ conversation: Conversation; messages: ChatMessage[] }> {
+export async function getConversation(id: string, scope: string, signal?: AbortSignal) {
   return request(threadUrl(id, scope), ConversationResponseSchema, { signal });
 }
 

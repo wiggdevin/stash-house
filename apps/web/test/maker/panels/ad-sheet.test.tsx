@@ -118,6 +118,23 @@ describe("ad contact sheet", () => {
     expect(snapshot(doc, b)).toBe(beforeB);
   });
 
+  it("ad-sheet.tsx:185 after a sheet layout is applied, Update ad keeps that layout (audit 2026-12-15)", async () => {
+    const { doc, a } = setup();
+    render(<AdPanel canvasId={CANVAS} doc={doc} frame={getFrame(doc, a)!} selectedNodeIds={[a]} />);
+    fireEvent.change(screen.getByTestId("ad-headline"), { target: { value: "Quiet light" } });
+    fireEvent.click(screen.getByTestId("ad-compose"));
+    await waitFor(() => expect(readAd(doc, a).templateId).toBe("overlay"));
+    fireEvent.click(screen.getByTestId("ad-sheet-compare"));
+    await waitFor(() => expect(screen.getAllByTestId("ad-sheet-thumb")).toHaveLength(3));
+    fireEvent.click(screen.getByTestId("ad-sheet-apply-split"));
+    await waitFor(() => expect(screen.getByTestId("ad-sheet-applied")).toBeTruthy());
+    expect(readAd(doc, a).templateId).toBe("split");
+    fireEvent.change(screen.getByTestId("ad-headline"), { target: { value: "Louder light" } });
+    fireEvent.click(screen.getByTestId("ad-compose"));
+    await waitFor(() => expect(readAd(doc, a).headline).toBe("Louder light"));
+    expect(readAd(doc, a).templateId).toBe("split");
+  });
+
   it("sheetBlock names the reason for another, a deleted or a locked frame", () => {
     const { doc, a, b } = setup();
     const sheet = { frameId: a, frameName: "Spring square" };

@@ -1,6 +1,6 @@
 import { openPlaceProblem } from "@stash/schema";
 export { isLoopbackHost } from "@stash/schema";
-import { isStoreAccessError, storeAccessMessage } from "@stash/data";
+import { getLibrary, isStoreAccessError, storeAccessMessage } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
 import { requestStoreScope } from "@/lib/auth/context";
 import { isRequestScopeError, requestScopeMessage } from "@/lib/auth/errors";
@@ -61,6 +61,12 @@ export async function refuseBody(req: Request): Promise<Response | null> {
 
 export function badInput(detail?: unknown): Response {
   return Response.json({ error: "bad input", detail }, { status: 400 });
+}
+
+export function unavailableBoard(id: string): Response {
+  return getLibrary().board(id)
+    ? Response.json({ error: `board ${id} is a read-only library board; save to a user board` }, { status: 403 })
+    : notFound("unknown user board");
 }
 
 export function notFound(error = "not found"): Response {

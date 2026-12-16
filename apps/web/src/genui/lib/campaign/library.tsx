@@ -42,13 +42,17 @@ export function statusMotion(reduced: boolean) {
 function BriefField({ name, text, max, required, multiline, disabled, onCommit }: { name: string; text: string; max: number; required?: boolean; multiline?: boolean; disabled: boolean; onCommit(v: string): void }) {
   const [draft, setDraft] = useState(text);
   const focused = useRef(false);
+  /** The text when the field took focus (or was last committed): only a change from it is written (audit 2026-12-15). */
+  const opened = useRef(text);
   useEffect(() => {
     if (!focused.current) setDraft(text);
   }, [text]);
   const empty = required && !draft.trim();
   const commit = () => {
-    if (empty || draft.trim() === text) return;
-    onCommit(draft.trim());
+    const v = draft.trim();
+    if (empty || v === opened.current || v === text) return;
+    opened.current = v;
+    onCommit(v);
   };
   const props = {
     "data-testid": `campaign-${name.toLowerCase()}`,
@@ -57,10 +61,15 @@ function BriefField({ name, text, max, required, multiline, disabled, onCommit }
     maxLength: max,
     disabled,
     "aria-invalid": empty || undefined,
-    onFocus: () => void (focused.current = true),
+    onFocus: () => {
+      focused.current = true;
+      opened.current = text;
+    },
     onBlur: () => {
       focused.current = false;
-      commit();
+      // Not typed in: show the current text (a peer may have changed it meanwhile) instead of writing the old one back.
+      if (draft.trim() === opened.current) setDraft(text);
+      else commit();
     },
     onChange: (e: { target: { value: string } }) => setDraft(e.target.value),
     onKeyDown: (e: React.KeyboardEvent) => {

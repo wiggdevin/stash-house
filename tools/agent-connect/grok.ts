@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { childEnv, guarded, type Driver, type DriverInput, type Sink } from "../../apps/web/src/agent-server/drivers/types";
-import type { AgentToolName } from "../../packages/schema/src/agent";
+import type { AgentToolName } from "../../packages/schema/src/telemetry";
 const q=JSON.stringify;
 const COMPAT_VENDORS=["claude","cursor","codex"];
 const COMPAT_CELLS=["skills","rules","agents","mcps","hooks","sessions"];

@@ -44,7 +44,8 @@ export function TileChip({ label, raised = false }: { label: string; raised?: bo
       aria-label={label}
       className={cn(
         "pointer-events-none absolute left-3 inline-flex h-5 items-center px-1.5 text-xs font-medium uppercase",
-        raised ? "bottom-5" : "bottom-3",
+        "max-sm:left-1.5 max-sm:h-4 max-sm:px-1 max-sm:text-[10px]",
+        raised ? "bottom-5 max-sm:bottom-3.5" : "bottom-3 max-sm:bottom-1.5",
       )}
     >
       <span aria-hidden className="invisible leading-none">{label}</span>
@@ -351,21 +352,25 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
   const cover = summary.cover;
   const ratio = ratioOf(cover?.width, cover?.height);
   const coverSrc = cover ? displayUrl(cover.media) : null;
+  const [failedCover, setFailedCover] = useState<string | null>(null);
   const play = inView && playable !== "none" && summary.playable ? displayUrl(summary.playable) : null;
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ aspectRatio: ratio }}>
-      {coverSrc ? (
+      {coverSrc && coverSrc !== failedCover ? (
         // eslint-disable-next-line @next/next/no-img-element
         <ScopedImg
           data-testid="card-poster"
           src={coverSrc}
+          // A server-rendered image can fail before React attaches onError.
+          ref={(img) => { if (img?.complete && !img.naturalWidth) setFailedCover(coverSrc); }}
+          onError={() => setFailedCover(coverSrc)}
           alt={summary.title}
           loading="lazy"
           decoding="async"
           className="absolute inset-0 block h-full w-full animate-image-entrance object-cover"
         />
       ) : (
-        <div className="absolute inset-0 grid place-items-center bg-gray-900 p-4 text-center text-sm text-muted-foreground">
+        <div className="absolute inset-0 grid place-items-center bg-gray-900 p-4 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]">
           {summary.title}
         </div>
       )}
@@ -373,7 +378,7 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
         <ScopedVideo
           data-testid="card-player"
           src={play}
-          poster={coverSrc ?? undefined}
+          poster={coverSrc === failedCover ? undefined : coverSrc ?? undefined}
           autoPlay
           muted
           loop
@@ -385,7 +390,7 @@ export function PosterTile({ summary, inView, chip, playable = "video", children
       ) : null}
       {play && playable === "image" ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <ScopedImg data-testid="card-player" src={play} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
+        <ScopedImg key={play} data-testid="card-player" src={play} onError={(e) => { e.currentTarget.hidden = true; }} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
       ) : null}
       {children}
       {chip ? <TileChip label={chip} raised={Boolean(children)} /> : null}

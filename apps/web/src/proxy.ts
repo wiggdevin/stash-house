@@ -24,7 +24,7 @@ const dataPath = (path: string) => /^\/(?:api|media|export|_next)(?:\/|$)/.test(
 const staticAsset = (path: string) => /^\/_next\/static\/(?:[\w.-]+\/)*[\w.-]+\.(?:js|css|woff2?|ttf|png|svg|ico)$/.test(path);
 
 function framePage(res: NextResponse, path: string): NextResponse {
-  if (path === "/connect-extension" || path.startsWith("/connect-extension/")) {
+  if (path === "/connect-extension" || path.startsWith("/connect-extension/") || path === "/connect-assistant" || path.startsWith("/connect-assistant/")) {
     res.headers.set("content-security-policy", "frame-ancestors 'none'");
     res.headers.set("x-frame-options", "DENY");
   } else if (matchingPage(path)) {

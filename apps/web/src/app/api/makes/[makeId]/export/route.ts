@@ -23,6 +23,7 @@ async function handlePOST(req: Request, ctx: Ctx) {
   if (!make) return notFound("unknown make");
   const parsed = ExportRequestSchema.safeParse(await readJson(req));
   if (!parsed.success) return badInput(parsed.error.issues);
+  if (make.makeType === "site" && make.rev > 0) return Response.json({ error: "For a built site use site/export. Frame export cannot draw the built page." }, { status: 422 });
   try {
     const done = await exportMake(requestStoreScope(req), make, parsed.data, ownOrigin(req));
     const url = mediaUrl(done.output.media);

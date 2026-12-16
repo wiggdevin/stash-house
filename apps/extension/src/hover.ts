@@ -20,8 +20,10 @@ import {
   exitAnimation,
   COMPACT_WORD_SCALE,
   compactWidth,
+  HOVER_BTN,
   HOVER_COMPACT,
   HOVER_INTENT_MS,
+  type HoverDestination,
   hoverFailure,
   isCompact,
   isShown,
@@ -33,6 +35,7 @@ import {
   videoSource,
   videoUnder,
 } from "./hover-logic.ts";
+import { openPicker, pickerStyle } from "./hover-picker.ts";
 import { WORD_HEIGHT, WORDS } from "./stash-word.ts";
 
 declare global {
@@ -63,7 +66,7 @@ function newSaveId(): string {
   const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>
     :host { all: initial; }
-    button { all: initial; box-sizing: border-box; position: fixed; top: 0; left: 0; display: none; align-items: center; justify-content: center; gap: 6px;
+    button { all: initial; box-sizing: border-box; position: fixed; top: 0; left: 0; width: max-content; direction: ltr; display: none; align-items: center; justify-content: center; gap: 6px;
       height: 32px; padding: 0 13px 0 11px; border-radius: 999px; background: #0a0a0a; color: #fafafa; font: 600 13px/1 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
       box-shadow: 0 1px 0 rgba(255,255,255,.12) inset, 0 6px 20px rgba(0,0,0,.28); cursor: pointer; pointer-events: auto; will-change: transform, opacity; transform-origin: 20% 50%; white-space: nowrap; }
     button:hover { background: #1c1c1c; }
@@ -72,31 +75,48 @@ function newSaveId(): string {
     button[data-state="error"] { background: #e5484d; width: auto; padding: 0 12px; white-space: nowrap; }
     .icon { width: 14px; height: 14px; flex: none; }
     .word { display: block; flex: none; height: ${WORD_HEIGHT}px; }
-    .err { display: none; }
+    .destination, .err { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .destination { margin-left: -2px; }
+    .err, button[data-word-only] .destination, button[data-state]:not([data-state=""]) .destination { display: none; }
     button[data-state="error"] .word { display: none; }
     button[data-state="error"] .err { display: inline; }
     button[data-compact] { height: ${HOVER_COMPACT}px; padding: 0 9px 0 8px; gap: 4px; }
     button[data-compact] .icon { width: 11px; height: 11px; }
     button[data-compact] .word { height: ${(WORD_HEIGHT * COMPACT_WORD_SCALE).toFixed(2)}px; }
+    button[data-compact] .destination { margin-left: -1px; font-size: 11px; }
     button[data-compact] .err { display: none; }
-  </style><button type="button" aria-label="Stash to Stash House"><svg class="icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 2.5h8v11l-4-2.6-4 2.6z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><svg class="word" aria-hidden="true"><path fill="currentColor"/></svg><span class="err">Failed</span></button>`;
+    ${pickerStyle}
+  </style><button type="button"><svg class="icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 2.5h8v11l-4-2.6-4 2.6z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><svg class="word" aria-hidden="true"><path fill="currentColor"/></svg><span class="destination"></span><span class="err">Failed</span></button>
+    <button type="button" class="caret" aria-label="Choose a board to stash to" title="Choose board" aria-haspopup="dialog" aria-expanded="false"></button>`;
+  const caret = root.querySelector<HTMLButtonElement>(".caret")!;
+  const picking = () => caret.getAttribute("aria-expanded") === "true";
+  let closePicker: ((restore?: boolean) => void) | undefined;
   const btn = root.querySelector("button")!;
   const word = root.querySelector<SVGSVGElement>("svg.word")!;
   const wordPath = word.querySelector("path")!;
+  const suffix = root.querySelector<HTMLSpanElement>(".destination")!;
   const label = root.querySelector<HTMLSpanElement>(".err")!;
   document.documentElement.append(host);
+  let destination: HoverDestination | undefined; // undefined: never assume a failed read means library
+  let reading = false;
+  let revision = 0;
 
   /** Show one of the three words ("Stash", "Stashing…", "Stashed") and name it for assistive tech. */
   function say(w: Word) {
+    if (w !== "stash") caret.style.display = "none";
     const g = WORDS[w];
     word.setAttribute("viewBox", `0 0 ${g.width} ${WORD_HEIGHT}`);
     const k = btn.hasAttribute("data-compact") ? COMPACT_WORD_SCALE : 1; // compact: the same paths, scaled
     word.setAttribute("width", (g.width * k).toFixed(2));
     word.setAttribute("height", (WORD_HEIGHT * k).toFixed(2));
     wordPath.setAttribute("d", g.d);
-    btn.setAttribute("aria-label", w === "stash" ? "Stash to Stash House" : g.text);
+    btn.removeAttribute("title");
+    if (w === "stash") {
+      suffix.textContent = destination === undefined ? (reading ? "…" : "· Check panel") : `to ${destination?.title ?? "library"}`;
+      btn.title = `Stash ${suffix.textContent}`;
+    }
+    btn.setAttribute("aria-label", w === "stash" ? btn.title : g.text);
   }
-  say("stash");
 
   type Media = HTMLImageElement | HTMLVideoElement | SVGSVGElement | HTMLElement;
   let target: Media | null = null;
@@ -150,45 +170,85 @@ function newSaveId(): string {
     requestAnimationFrame(tick);
   }
 
+  /** Measure the real font in the fixed shadow host. Reserve the wider of the label and all confirmation states. */
+  function place(r: DOMRect, nextWord: Word) {
+    const regular = Math.ceil(WORDS.stashing.width + PILL_EXTRA);
+    const compact = isCompact(r) || innerWidth < regular + 8 || innerHeight < HOVER_BTN.h + 8;
+    btn.toggleAttribute("data-compact", compact);
+    btn.removeAttribute("data-word-only");
+    btn.dataset.state = nextWord === "stash" ? "" : nextWord;
+    say(nextWord);
+    btn.style.display = "flex";
+    btn.style.minWidth = "";
+    const limit = Math.min(innerWidth - 8, compact ? Math.min(192, r.width - 12) : Math.min(264, r.width - 20 - HOVER_BTN.h - 4));
+    btn.style.maxWidth = `${limit}px`;
+    const minimum = compact ? compactWidth(WORDS.stashing.width) : regular;
+    let width = Math.max(minimum, Math.min(limit, btn.offsetWidth + 1));
+    let p = compact ? placeCompact(r, innerWidth, innerHeight, width) : null;
+    if (compact && (!p || p.outside || width === minimum ||
+        p.x < r.left || p.x + width > r.right || p.y < r.top || p.y + HOVER_COMPACT > r.bottom)) {
+      // Reserve the widest status for placement, but let the idle word size itself.
+      btn.setAttribute("data-word-only", "");
+      width = minimum;
+      p = placeCompact(r, innerWidth, innerHeight, width);
+      // Keep the same 6px vertical overlap, but anchor over this tile in a tight grid.
+      const x = Math.round(r.left + (r.width - width) / 2);
+      if (p?.outside && x >= 4 && x + width <= innerWidth - 4) p.x = x;
+    }
+    const position = compact ? p : placeButton(r, innerWidth, innerHeight, width);
+    if (!position) {
+      if (shown) hide(true);
+      else btn.style.display = "none";
+      return null;
+    }
+    btn.style.maxWidth = `${width}px`;
+    if (!btn.hasAttribute("data-word-only")) btn.style.minWidth = btn.style.maxWidth;
+    if (shown && anim?.playState === "running") anim.finish();
+    btn.style.transform = `translate(${position.x}px, ${position.y}px)`;
+    if (nextWord === "stash" && destination !== undefined) {
+      const size = compact ? HOVER_COMPACT : HOVER_BTN.h;
+      caret.toggleAttribute("data-compact", compact);
+      const right = position.x + btn.offsetWidth + 4;
+      const left = position.x - size - 4;
+      const x = right + size <= innerWidth - 4 ? right : left >= 4 ? left : position.x;
+      const y = x !== position.x ? position.y : position.y + size * 2 + 8 <= innerHeight ? position.y + size + 4 : position.y - size - 4;
+      caret.style.transform = `translate(${x}px, ${y}px)`;
+      caret.style.display = "flex";
+    } else caret.style.display = "none";
+    return position;
+  }
+
+  async function refreshDestination() {
+    closePicker?.(true);
+    const request = ++revision;
+    reading = true;
+    destination = undefined;
+    if (shown && !btn.dataset.state) say("stash");
+    const reply = await chrome.runtime.sendMessage<{ ok: boolean; data: HoverDestination }>({ type: "hover-destination" }).catch(() => undefined);
+    if (request !== revision) return;
+    reading = false;
+    destination = reply?.ok ? reply.data : undefined;
+    if (shown && target && !btn.dataset.state) place(target.getBoundingClientRect(), "stash");
+  }
+
   function show(m: Media) {
     const r = m.getBoundingClientRect();
     if (!eligible(r, innerWidth, innerHeight)) return;
     const url = addressOf(m);
     if (!url) return;
-    const compact = isCompact(r);
-    // Placed for the widest state, "Stashing…" (review W7); no place that fits, no button.
-    const p = compact ? placeCompact(r, innerWidth, innerHeight, compactWidth(WORDS.stashing.width)) : placeButton(r, innerWidth, innerHeight, Math.ceil(WORDS.stash.width + PILL_EXTRA));
-    if (!p) {
-      // No place for this media: the button shown for the previous one goes now, so its click cannot stash that one
-      // while the pointer is on this one (verify WARN 6).
-      hide(true);
-      return;
-    }
+    const key = saveKey(m, url);
+    const cur = saveStateOf(key);
+    const p = place(r, cur?.state ?? "stash");
+    if (!p) return;
     clearTimeout(exitTimer);
     clearTimeout(confirmTimer);
-    const key = saveKey(m, url);
     target = m;
     shownUrl = url;
     shownKey = key;
-    btn.removeAttribute("title");
-    btn.toggleAttribute("data-compact", compact);
-    btn.style.transform = `translate(${p.x}px, ${p.y}px)`;
-    const cur = saveStateOf(key);
-    const nextState = cur ? cur.state : "";
-    const nextWord: Word = cur ? cur.state : "stash";
     const left = cur?.state === "stashed" ? Math.max(1, cur.until - Date.now()) : 0;
-    if (shown) {
-      if (anim?.playState === "running") anim.finish(); // moved to another image mid-spring: land at the new place
-      btn.dataset.state = nextState;
-      say(nextWord);
-      if (left > 0) confirmTimer = setTimeout(() => hide(true), left);
-      return;
-    }
-    shown = true;
-    btn.dataset.state = nextState;
-    say(nextWord);
-    btn.style.display = "flex";
     if (left > 0) confirmTimer = setTimeout(() => hide(true), left);
+    if (shown) return;
+    shown = true;
     anim?.cancel();
     // The spring runs on an inner property set (scale and rise) composed after the placement transform.
     const e = enterAnimation(reduced.matches);
@@ -202,6 +262,8 @@ function newSaveId(): string {
     const go = () => {
       clearTimeout(exitTimer);
       clearTimeout(confirmTimer);
+      closePicker?.();
+      caret.style.display = "none";
       shown = false;
       target = null;
       shownUrl = null;
@@ -322,7 +384,7 @@ function newSaveId(): string {
   /** The message that stashes `m` at its current address `url`. */
   const messageFor = (m: Media, url: string, clientSaveId: string): object => {
     const link = linkOf(m);
-    const at = { ...(link ? { link } : {}), clientSaveId };
+    const at = { ...(link ? { link } : {}), clientSaveId, destination };
     if (m instanceof HTMLVideoElement) return { type: "hover-save", url, kind: "video", alt: "", w: m.videoWidth, h: m.videoHeight, ...at };
     if (isImg(m)) {
       const best = bestOf(m);
@@ -337,8 +399,10 @@ function newSaveId(): string {
   };
 
   const onOver = (e: PointerEvent) => {
-    if (!e.isTrusted) return; // a page cannot place the button with a synthetic event (review W2)
+    if (!e.isTrusted || picking()) return; // a page cannot place the button with a synthetic event (review W2)
     if (e.composedPath()[0] === btn || e.target === host) {
+      clearTimeout(intent);
+      resolved = target;
       clearTimeout(exitTimer);
       return;
     }
@@ -376,13 +440,24 @@ function newSaveId(): string {
     });
   };
   const onOut = (e: PointerEvent) => {
-    if (!e.relatedTarget) hide();
+    if (!e.relatedTarget && !picking()) hide();
   };
   const onScroll = () => hide(true);
-  const onClick = (e: MouseEvent) => {
+  // A board change between press and release must not move the click to a new destination.
+  let pressed: HoverDestination | undefined;
+  btn.addEventListener("pointerdown", () => { pressed = destination; });
+  const onClick = (e: MouseEvent | KeyboardEvent, pick?: HoverDestination) => {
     e.preventDefault();
     e.stopPropagation();
     if (!e.isTrusted || !target || btn.dataset.state === "stashing" || btn.dataset.state === "stashed") return;
+    closePicker?.();
+    if (reading || (pick === undefined && e.detail > 0 && pressed !== destination)) return;
+    if (destination === undefined || btn.dataset.state === "error") {
+      clearTimeout(confirmTimer);
+      btn.dataset.state = "";
+      void refreshDestination();
+      return;
+    }
     const m = target;
     // Stash only what the button was shown for: the same element, still on the page, still naming the same file
     // (review W2). A video that became streamed or protected says why (review W1).
@@ -407,11 +482,16 @@ function newSaveId(): string {
     say("stashing");
     const isStillShowing = () => shown && shownKey === key;
     chrome.runtime
-      .sendMessage(messageFor(m, now, clientSaveId))
+      .sendMessage({ ...messageFor(m, now, clientSaveId), ...(pick !== undefined ? { pick } : {}) })
       .then((r) => {
-        const res = r as { ok?: boolean } | undefined;
+        const res = r as { ok?: boolean; destinationChanged?: boolean } | undefined;
         if (res?.ok !== true) {
           if (saves.get(key)?.clientSaveId === clientSaveId) saves.delete(key);
+          if (res?.destinationChanged) {
+            if (isStillShowing()) btn.dataset.state = "";
+            void refreshDestination();
+            return;
+          }
           if (isStillShowing()) fail(r, false);
           return;
         }
@@ -426,7 +506,7 @@ function newSaveId(): string {
         if (isStillShowing()) fail({ error: e instanceof Error ? e.message : undefined }, false);
       })
       .finally(() => {
-        if (!isStillShowing()) return;
+        if (!isStillShowing() || !btn.dataset.state) return;
         // A failure stays up longer: it carries a next step to read.
         clearTimeout(confirmTimer);
         confirmTimer = setTimeout(() => hide(true), btn.dataset.state === "error" ? 3200 : STASHED_MS);
@@ -437,14 +517,16 @@ function newSaveId(): string {
    * its accessible name (review W1, 3z WARN 14). `r` is the worker's reply or `{ error }`.
    */
   function fail(r: unknown, hideSoon = true) {
+    caret.style.display = "none";
     const f = hoverFailure(r);
     btn.dataset.state = "error";
     label.textContent = f.label;
     btn.title = f.reason;
     btn.setAttribute("aria-label", f.aria);
-    // The failure pill is wider than the word: place it again by its own width so it stays on screen. Compact shows no
-    // text when it fails, so its place holds.
+    // Compact failures show only the icon. Regular failures need room for the message.
+    btn.style.minWidth = btn.style.maxWidth = "";
     if (target && !btn.hasAttribute("data-compact")) {
+      btn.style.maxWidth = `${innerWidth - 8}px`;
       const p = placeButton(target.getBoundingClientRect(), innerWidth, innerHeight, btn.offsetWidth);
       btn.style.transform = `translate(${p.x}px, ${p.y}px)`;
     }
@@ -460,8 +542,27 @@ function newSaveId(): string {
   addEventListener("scroll", onScroll, opts);
   addEventListener("resize", onScroll, opts);
   btn.addEventListener("click", onClick);
+  function togglePicker(e: MouseEvent | KeyboardEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.isTrusted || !target || reading || destination === undefined || btn.dataset.state) return;
+    if (picking()) return closePicker?.(true);
+    clearTimeout(intent);
+    clearTimeout(exitTimer);
+    anim?.finish();
+    closePicker = openPicker(caret, btn, target, destination, onClick, refreshDestination, () => hide(true));
+  }
+  caret.addEventListener("click", togglePicker);
+  caret.addEventListener("keydown", e => {
+    if (!e.isTrusted) return;
+    if (e.key === "Tab" && picking()) closePicker?.();
+    if (e.key === "ArrowDown" || e.key === "Enter") togglePicker(e);
+    if (e.key === "Escape") closePicker?.(true);
+  });
 
   function teardown() {
+    closePicker?.();
+    revision++;
     clearTimeout(intent);
     clearTimeout(exitTimer);
     clearTimeout(confirmTimer);
@@ -476,8 +577,11 @@ function newSaveId(): string {
     delete window.__stashHover;
   }
   const onMessage = (m: unknown) => {
-    if ((m as { type?: string } | null)?.type === "stash-hover-teardown") teardown();
+    const type = (m as { type?: string } | null)?.type;
+    if (type === "stash-hover-teardown") teardown();
+    if (type === "stash-hover-destination-changed") void refreshDestination();
   };
   chrome.runtime.onMessage.addListener(onMessage);
+  void refreshDestination();
   window.__stashHover = teardown;
 })();

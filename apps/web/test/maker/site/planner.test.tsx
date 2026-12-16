@@ -1,5 +1,6 @@
 /** Site plan panel (Maker-D): sections list (add, rename, keyboard move, delete with undo), references (tray drop, tray
  * picks with roles), palette and fonts, and Build through the canvas chat with plain-word outcomes. */
+import * as schema from "@stash/schema";
 import type { ItemSummary, SitePlan, SiteState, SiteVersion } from "@stash/schema";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -220,10 +221,22 @@ describe("SitePlanner", () => {
     expect(JSON.stringify(chat.sendChat.mock.calls[0])).toContain("This is a scroll site");
   });
 
-  it("warns when the chat model cannot see images", async () => {
+  it("offers Gemini its image tools without a text-only warning", async () => {
     chat.session.model = "gemini-4-neon-high";
     wrap(<SitePlanner makeId={MAKE} state={siteState(0)} busy={false} pendingEdits={0} />);
-    expect((await screen.findByTestId("site-plan-no-vision")).textContent).toContain("cannot see images");
+    await screen.findByTestId("site-plan-empty");
+    expect(screen.queryByTestId("site-plan-no-vision")).toBeNull();
+  });
+
+  it("warns when a text-only model is configured", async () => {
+    const entry = schema.agentModelEntry("claude-opus-5-5");
+    const spy = vi.spyOn(schema, "agentModelEntry").mockReturnValue({ ...entry, vision: false });
+    try {
+      wrap(<SitePlanner makeId={MAKE} state={siteState(0)} busy={false} pendingEdits={0} />);
+      expect((await screen.findByTestId("site-plan-no-vision")).textContent).toContain("cannot see images");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -234,5 +247,22 @@ describe("runOutcome", () => {
     expect(runOutcome(turn([], { status: "error", error: "busy" }), 0, 0, false).error).toBe("The agent could not finish: busy");
     expect(runOutcome(turn([]), 1, 2, true)).toEqual({ error: null, note: "The agent did not look at the references this time." });
     expect(runOutcome(turn([{ kind: "tool", callId: "1", name: "view_items", status: "ok", summary: "", error: null }]), 1, 2, true)).toEqual({ error: null, note: null });
+  });
+});
+
+describe("Undo when the list is full (audit 2026-12-15, review WARN 8)", () => {
+  it("keeps the notice and names the 24-section limit instead of vanishing", async () => {
+    const max = schema.SITE_SECTIONS_MAX;
+    plan = { sections: Array.from({ length: max }, (_, i) => ({ key: i ? `text-${i + 1}` : "text", type: "text" as const, name: `Text ${i + 1}`, brief: "", refs: [] })), palette: null, fontItemIds: [], mode: "static" };
+    wrap(<SitePlanner makeId={MAKE} state={siteState(0)} busy={false} pendingEdits={0} />);
+    fireEvent.click(await screen.findByTestId("site-plan-toggle-text-5"));
+    fireEvent.click(screen.getByTestId("site-plan-delete-text-5"));
+    await waitFor(() => expect(plan.sections).toHaveLength(max - 1));
+    fireEvent.click(screen.getByTestId("site-plan-add"));
+    fireEvent.click(screen.getByTestId("site-plan-add-hero"));
+    await waitFor(() => expect(plan.sections).toHaveLength(max));
+    fireEvent.click(screen.getByTestId("site-plan-undo"));
+    expect(screen.getByTestId("site-plan-removed").textContent).toContain(`at most ${max} sections`);
+    expect(plan.sections).toHaveLength(max);
   });
 });

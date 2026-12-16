@@ -30,8 +30,9 @@ Discovery answered with assumptions below. The data schema is defined in `packag
 1. **North Star:** a local web app where every library item (2,640 rows, 1,451 packets) opens, plays or
    previews as its true kind, saves to user boards, and can be placed, exploded and tuned on a canvas.
    An agent can drive it through `window.stash`.
-2. **Integrations:** none at runtime. stash-library-data is on disk. Savee is evidence only (read-only).
-   No API keys are needed. *Assumption:* MCP and `llms.txt` come later (TBD).
+2. **Integrations:** none at runtime, except that the assistant save fetches a public image URL. stash-library-data is on disk. Savee is evidence only (read-only).
+   No API keys are needed. Agents reach the app through MCP: the in-app chat and design-loop seats (`packages/agent`),
+   Agent Connect pairings and the assistant library connection (`docs/CONTRACT.md`). `llms.txt` is not built (TBD).
 3. **Source of truth:** library = `$STASH_DATA_HOME` (`library.json`, `packets/*/packet.json`, media), read-only.
    User data = `data/stash.db`. Canvas docs = `data/canvas.db` through the sync server.
 4. **Delivery payload:** this repo, run with `pnpm dev` (web :5340, sync :5341). Commits on feature branches. V2 uses only this checkout’s own data and must not deploy over the team service.
@@ -73,6 +74,31 @@ Invariants:
 `apps/web` (Next app), `apps/sync` (canvas sync), `apps/extension` (Chrome extension), `packages/*` (schema, data,
 doc, agent, maker), `tools/`. Owners per folder: `docs/CONTRACT.md`. Project profile (route, stage, traits, where
 live runs): `docs/agents/project.md`.
+
+## Model routing (project rule, owner 2026-12-11; Astra replaces Sol the same day)
+
+This project is exempt from the machine's standard subagent routing. The table below is the routing for all
+work here. It overrides "Model lanes" and "Subagent routing" in `~/AGENTS.md` for this repo.
+
+| Job | Model | How |
+|---|---|---|
+| Lead: plans, briefs, merges, live switches, handoffs | Fable 5.2 `claude-fable-5-2` | the session itself |
+| Planning help: a second plan or a critique of the lead's plan before a non-trivial build | GPT Astra 6.3, effort high | `codex` |
+| Design: look, layout, motion, UI rounds, and the UI code for them | GPT Astra 6.3 `gpt-6.3-astra`, effort high | `codex` |
+| Builders: features, fix batches, kits, previews | Opus 5.5 `claude-opus-5-5` | `claudeAgent` |
+| Review and verify of Claude-built work | GPT Astra 6.3, effort high | `codex` |
+| Review of Astra-built work (a model does not review its own work) | Opus 5.5 | `claudeAgent` |
+| Bug hunts and audits | GPT Astra 6.3 and Gemini 4 Neon `gemini-4-neon-high`, each alone, then compared | `codex`, `agy` |
+| Mechanical edits, glue, log reading | Sonnet 5.5 `claude-sonnet-5-5` | `claudeAgent` |
+
+Rules:
+- Every delegation names its model and carries `[pin]` in its title or description. The machine router
+  (`~/.claude/hooks/route-subagent-model.py`) holds a pinned model. Without `[pin]` it sends design work to Opus.
+- GPT Astra 6.3 replaces GPT-6.2 Sol and any GPT 6.2 model in this repo (owner, 2026-12-11). Do not start Sol here.
+- GPT models run on the priority tier. No `effort` value other than the ones in the table unless the owner names one.
+- A model that is not available: say so and stop. Never switch model unasked.
+- One builder per spec. Review findings go back to that builder. One review per diff (`~/AGENTS.md` "Review by risk").
+- The router is not switched off for this repo (that needs a settings edit the owner has not approved).
 
 ## Working rules
 

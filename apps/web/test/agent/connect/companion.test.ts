@@ -11,6 +11,7 @@ it("runs a restricted locally chosen driver and returns its answer without provi
  const driver:Driver={label:"Fake Claude",async prepare(i){
    expect(i.prompt).toBe("Find a reference");expect(i.allowed.has("search_library")).toBe(true);
    expect(i.allowed.has("remove_nodes")).toBe(false);
+   expect(i.allowed.has("build_site")).toBe(false);
    expect(JSON.stringify(i.mcp)).not.toContain("fixture-token");
    return {launch:{bin:process.execPath,args:["-e",`for(const e of ${JSON.stringify(events)})console.log(JSON.stringify(e))`],env:{NODE_ENV:"test"},cwd:i.workRoot,stdin:i.prompt},handle:handleClaude};
  }};
@@ -25,10 +26,12 @@ it("handles a locally authenticated Codex driver's event format",async()=>{
   {type:"turn.completed"},
  ];
  const driver:Driver={label:"Fake Codex",async prepare(i){
-  expect(i.model).toBe("gpt-6.2-sol");expect(i.allowed.has("create_frame")).toBe(true);
+  expect(i.model).toBe("gpt-6.3-astra");expect(i.allowed.has("create_frame")).toBe(true);
+  for (const name of ["build_site","read_site","change_site","rebuild_site_section"] as const) expect(i.allowed.has(name)).toBe(false);
+  expect(i.allowed.has("view_frame")).toBe(false);
   return {launch:{bin:process.execPath,args:["-e",`for(const e of ${JSON.stringify(events)})console.log(JSON.stringify(e))`],env:{NODE_ENV:"test"},cwd:i.workRoot,stdin:i.prompt},handle:handleCodex(["create_frame"])};
  }};
- expect(await runJob(driver,"gpt-6.2-sol","http://127.0.0.1:5340",{id:"job",message:"Arrange a frame",token:"fixture-token",scope:{type:"canvas"}})).toEqual({ok:true,text:"I arranged the frame."});
+ expect(await runJob(driver,"gpt-6.3-astra","http://127.0.0.1:5340",{id:"job",message:"Arrange a frame",token:"fixture-token",scope:{type:"canvas"}})).toEqual({ok:true,text:"I arranged the frame."});
 });
 it("accepts Antigravity's existing scoped driver event format in a local companion",async()=>{
  const {handleAgy}=await import("../../../src/agent-server/drivers/agy");

@@ -18,7 +18,7 @@ import { Group, Notes, PanelShell } from "../brand/ui";
 import { makeActionsApi } from "../make-actions-api";
 import { CAMERA_OPTIONS, SHOT_TYPE_OPTIONS } from "../storyboard/labels";
 import { storyboardIntents, type StoryboardIntentCtx } from "../storyboard/intents";
-import { boardLayout, formatS, readShots, shotAt, sumDurations, type Shot } from "../storyboard/model";
+import { boardLayout, formatS, readShots, shotAt, shotSeekS, sumDurations, type Shot } from "../storyboard/model";
 import { PlayerView, ScrubBar, usePlayhead } from "../storyboard/Player";
 import { setBoardView, useBoard, useBoardView } from "../storyboard/store";
 import { Strip } from "../storyboard/Strip";
@@ -125,8 +125,8 @@ function Board({ canvasId, doc, frame, makeId }: MakerPanelProps & { makeId: str
       return setBoardView(makeId, { playing: false, playingId: null, current: at });
     }
     setBoardView(makeId, { playing: false, playingId: null });
-    const seg = layout.segments[shots.findIndex((s) => s.id === currentId)];
-    if (seg && at !== currentId) seek(seg.startS + seg.fadeS + 1e-3);
+    const to = shotSeekS(layout, shots.findIndex((s) => s.id === currentId));
+    if (to !== null && at !== currentId) seek(to);
   }); // eslint-disable-line react-hooks/exhaustive-deps -- reads this render's shots, layout and time
 
   const ctx: StoryboardIntentCtx = {
@@ -150,11 +150,11 @@ function Board({ canvasId, doc, frame, makeId }: MakerPanelProps & { makeId: str
   const select = useCallback(
     (id: string) => {
       setBoardView(makeId, { current: id });
-      const seg = layout.segments[shots.findIndex((s) => s.id === id)];
       // Past the fade-in, so the player shows this shot, not the crossfade from the one before.
-      if (seg) seek(seg.startS + seg.fadeS + 1e-3);
+      const to = shotSeekS(layout, shots.findIndex((s) => s.id === id));
+      if (to !== null) seek(to);
     },
-    [makeId, layout.segments, shots, seek],
+    [makeId, layout, shots, seek],
   );
 
   const add = (mode: "blank" | "duplicate") => {
@@ -170,8 +170,7 @@ function Board({ canvasId, doc, frame, makeId }: MakerPanelProps & { makeId: str
       if (at < 0) return;
       setBoardView(makeId, { current: next[at]!.id });
       // The player moves to the new shot too (past its fade-in), so the clock and the panel name the same shot.
-      const seg = boardLayout(next).segments[at]!;
-      seek(seg.startS + seg.fadeS + 1e-3);
+      seek(shotSeekS(boardLayout(next), at)!);
     }
   };
 

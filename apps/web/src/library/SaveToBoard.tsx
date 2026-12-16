@@ -4,12 +4,13 @@
  * One request carries all item ids (PRIOR-SAVEE rule 3). The dialog owns a blocking hotkey scope, so Esc
  * closes only the dialog, never the item modal under it.
  */
-import { Check, Plus } from "lucide-react";
+import { Check, CircleMinus, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Board } from "@stash/schema";
 import { cn } from "@/lib/cn";
+import { useBoardSaves, type RemoveFrom } from "./boards/board-saves";
 import { api } from "./api-client";
 import { useFocusTrap } from "./focus-trap";
 import { useHotkey, useHotkeyScope } from "./hotkeys";
@@ -17,29 +18,37 @@ import { useInvalidateLibrary, useLatestMutation, useUserBoards } from "./querie
 
 export function SaveButton({
   itemIds,
+  itemTitle,
   part = null,
   compact = false,
   className,
   hotkey = false,
   onDone,
+  removeFrom,
+  wholeItems,
 }: {
   itemIds: string[];
+  /** Names the card in the accessible name when many Save buttons share a page. */
+  itemTitle?: string;
   part?: string | null;
   compact?: boolean;
   className?: string;
   /** Bind S in the current top scope (detail view). */
   hotkey?: boolean;
   onDone?: () => void;
+  removeFrom?: RemoveFrom;
+  wholeItems?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   useHotkey("s", () => setOpen(true), "detail", hotkey);
-  const label = itemIds.length > 1 ? `Save ${itemIds.length} items` : "Save";
+  const label = wholeItems ? `Save whole item${itemIds.length > 1 ? "s" : ""}` : itemIds.length > 1 ? `Save ${itemIds.length} items` : "Save";
+  const name = itemTitle ? `${label} · ${itemTitle}` : label;
   return (
     <>
       <button
         type="button"
         data-testid="save-button"
-        aria-label={hotkey ? `${label} (S)` : label}
+        aria-label={hotkey ? `${name} (S)` : name}
         aria-haspopup="dialog"
         onClick={(e) => {
           e.preventDefault();
@@ -58,6 +67,8 @@ export function SaveButton({
         <SaveDialog
           itemIds={itemIds}
           part={part}
+          removeFrom={removeFrom}
+          wholeItems={wholeItems}
           onClose={() => {
             setOpen(false);
             onDone?.();
@@ -68,7 +79,7 @@ export function SaveButton({
   );
 }
 
-function SaveDialog({ itemIds, part, onClose }: { itemIds: string[]; part: string | null; onClose: () => void }) {
+function SaveDialog({ itemIds, part, removeFrom, wholeItems, onClose }: { itemIds: string[]; removeFrom?: RemoveFrom; wholeItems?: boolean; part: string | null; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const boards = useUserBoards();
@@ -130,7 +141,10 @@ function SaveDialog({ itemIds, part, onClose }: { itemIds: string[]; part: strin
         tabIndex={-1}
         data-testid="save-dialog"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm animate-chip-in rounded-2xl border border-border bg-popover p-4 shadow-2xl outline-none"
+        className={cn(
+          "w-full max-w-sm animate-chip-in rounded-2xl border border-border bg-popover p-4 shadow-2xl outline-none",
+          (wholeItems || removeFrom) && "max-h-[90dvh] overflow-y-auto",
+        )}
       >
         <div className="mb-3 flex items-center justify-between">
           <h2 id="save-dialog-title" className="text-base font-medium text-white">
@@ -140,6 +154,10 @@ function SaveDialog({ itemIds, part, onClose }: { itemIds: string[]; part: strin
             Esc
           </button>
         </div>
+        {wholeItems ? <p className="mb-2 text-sm text-muted-foreground">Save adds whole items. Use Copy to keep the selected parts.</p> : null}
+        {removeFrom && itemIds.length === 1 ? (
+          <RemoveRows source={removeFrom} itemId={itemIds[0]!} disabled={busy} close={onClose} />
+        ) : null}
         <ul className="max-h-72 space-y-1 overflow-y-auto" aria-label="Your boards">
           {boards.isPending ? <li className="py-2 text-sm text-muted-foreground">Loading boards…</li> : null}
           {!boards.isPending && ordered.length === 0 ? (
@@ -195,5 +213,28 @@ function SaveDialog({ itemIds, part, onClose }: { itemIds: string[]; part: strin
       </div>
     </div>,
     document.body,
+  );
+}
+
+function RemoveRows({ source, itemId, disabled, close }: {
+  source: RemoveFrom; itemId: string; disabled: boolean; close: () => void;
+}) {
+  const query = useBoardSaves(source.id);
+  const entries = query.data?.filter((s) => s.itemId === itemId);
+  return (
+    <div className="mb-2 max-h-44 overflow-y-auto border-b border-white/[.06] pb-2 text-sm">
+      {query.isFetching ? <p role="status">Loading saves…</p> : query.isError || !entries?.length ? (
+        <p role="alert">Could not find this save. <button className="min-h-11 underline" onClick={() => void query.refetch()}>Refresh saves</button></p>
+      ) : entries.map((save) => (
+        <button
+          type="button" key={save.id} disabled={disabled}
+          className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-white hover:bg-gray-900 disabled:opacity-40"
+          onClick={() => { close(); source.remove(save); }}
+        >
+          <CircleMinus aria-hidden className="size-4 shrink-0" />
+          <span className="[overflow-wrap:anywhere]">Remove {save.part ? `${save.part} ` : entries.length > 1 ? "whole item " : ""}from {source.title}</span>
+        </button>
+      ))}
+    </div>
   );
 }

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { addText, agentCreateSection, agentOrigin, agentPlaceItem, LOCAL, createCanvasDoc, createFrame, createUndoManager, get, listFrames, loadSnapshot, ops, removeOwnNodes, reorder, setLocked, topLevel } from "../src/index.ts";
+import { addText, agentCreateSection, agentOrigin, agentPlaceItem, LOCAL, createCanvasDoc, createFrame, createUndoManager, get, listFrames, loadSnapshot, ops, removeOwnNodes, reorder, setLocked, setParent, topLevel } from "../src/index.ts";
 
 const U = "local-user" as const;
 const card = (doc: Y.Doc, x = 0) => ops.placeItem(doc, { itemId: `img-${x}`, itemKind: "image", x, y: 0 }, U);
@@ -230,7 +230,9 @@ describe("N2a fix batch 2: a section holding a locked part is not a kit (review 
     const origin = agentOrigin("chat");
     const kit = agentPlaceItem(d, { itemId: "kit", itemKind: "design-kit", parts: ["palette"] }, origin);
     const [part] = ops.explode(d, kit, origin);
-    const section = agentCreateSection(d, { name: "Keep", nodeIds: [part!] }, origin);
+    // Groups refuse an attached part since 2026-12-12; setParent (and canvases saved before) can still make this state.
+    const section = agentCreateSection(d, { name: "Keep" }, origin);
+    setParent(d, [part!], section, origin);
     setLocked(d, [part!], true, LOCAL);
     return { d, origin, kit, part: part!, section };
   };

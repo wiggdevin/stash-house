@@ -6,6 +6,7 @@ import { getStore as scopedStore } from "@stash/data";
  */
 import { CANVAS_ID_PATTERN, type FontFamilyItem, type FrameNode, type LayerNode, type MediaRef, type NativeNode } from "@stash/schema";
 import { frameChildren, getFrame, makeFrames, setFrameMake } from "@stash/doc";
+import type * as Y from "yjs";
 import { withCanvasPeer, openCanvasPeerGrant } from "@/agent-server/canvas-peer";
 import { findItem } from "../catalog";
 import { stableHash } from "@/maker/motion/fingerprint";
@@ -19,13 +20,16 @@ export function framesFingerprint(snaps: readonly FrameSnapshot[]): string {
 
 export const isCanvasId = (id: string) => CANVAS_ID_PATTERN.test(id);
 
+/** A detached copy of the frame and its children (back to front) from a canvas doc, or null when there is no such frame. */
+export function snapshotFromDoc(doc: Y.Doc, frameId: string): FrameSnapshot | null {
+  const frame = getFrame(doc, frameId);
+  return frame ? { frame: structuredClone(frame), children: structuredClone(frameChildren(doc, frameId)) } : null;
+}
+
 /** The frame and its children (back to front), or null when the canvas has no frame with that id. */
 export async function readFrame(canvasId: string, frameId: string): Promise<FrameSnapshot | null> {
   const grant=openCanvasPeerGrant(canvasId);
-  return withCanvasPeer(grant.documentName, (doc) => {
-    const frame = getFrame(doc, frameId);
-    return frame ? { frame: structuredClone(frame), children: structuredClone(frameChildren(doc, frameId)) } : null;
-  },{token:grant.token});
+  return withCanvasPeer(grant.documentName, (doc) => snapshotFromDoc(doc, frameId),{token:grant.token});
 }
 
 /**

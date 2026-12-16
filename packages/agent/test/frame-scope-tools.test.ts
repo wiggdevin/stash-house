@@ -307,6 +307,7 @@ describe("tools that act on a frame id: a frame reached only through a child sta
   const FRAME_TOOLS: [string, (ctx: ToolContext, frameId: string) => Promise<unknown>][] = [
     ["add_text", (ctx, frameId) => H.add_text(ctx, { frameId, text: "x" })],
     ["add_shape", (ctx, frameId) => H.add_shape(ctx, { frameId, shape: "rect", x: 0, y: 0, width: 10, height: 10 })],
+    ["add_elements", (ctx, frameId) => H.add_elements(ctx, { frameId, elements: [{ type: "shape", shape: "rect", x: 0, y: 0, width: 10, height: 10 }, { type: "text", text: "x" }] })],
     ["add_layer", (ctx, frameId) => H.add_layer(ctx, { frameId, itemId: "u_" + "b".repeat(32) })],
     ["apply_palette", (ctx, frameId) => H.apply_palette(ctx, { frameId, swatches: ["#112233"] })],
     ["layout_frame", (ctx, frameId) => H.layout_frame(ctx, { frameId, layout: "grid" })],

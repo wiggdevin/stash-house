@@ -37,7 +37,12 @@ export function findByStashId(source: string, stashId: string): Element | null {
   return null;
 }
 
-/** The plain text of an element that holds text only, or null when it has child elements. */
+/** Non-blank text nodes directly beside child elements, in document order. */
+export function ownRuns(el: Element) {
+  return el.childNodes.filter((c): c is DefaultTreeAdapterMap["textNode"] => c.nodeName === "#text" && "value" in c && !!c.value.trim());
+}
+
+/** Plain text of a leaf, or null when it has child elements. */
 export function elementText(el: Element): string | null {
   if (el.childNodes.some(isElement)) return null;
   return el.childNodes.map((c) => (c.nodeName === "#text" ? (c as DefaultTreeAdapterMap["textNode"]).value : "")).join("");
@@ -53,6 +58,12 @@ export function applySiteEdit(source: string, edit: SiteEdit, pages: ReadonlySet
   if (!el || !loc?.startTag) throw new SiteEditError(`no element ${edit.stashId} on page ${edit.page}`, "not_found");
   if (edit.op === "text") {
     if (NEVER_TEXT.has(el.tagName) || !loc.endTag) throw new SiteEditError(`<${el.tagName}> holds no text`, "not_text");
+    if (edit.run !== undefined) {
+      const pos = ownRuns(el)[edit.run]?.sourceCodeLocation;
+      if (!pos || elementText(el) !== null) throw new SiteEditError("choose a listed text run", "not_text");
+      if (/[\u0000\r]/.test(edit.text)) throw new SiteEditError("text has control characters", "bad_value");
+      return splice(source, pos.startOffset, pos.endOffset, escText(edit.text));
+    }
     if (elementText(el) === null) throw new SiteEditError(`${edit.stashId} has nested elements; select one of them to edit its text`, "not_text");
     if (/[\u0000\r]/.test(edit.text)) throw new SiteEditError("text has control characters", "bad_value");
     return splice(source, loc.startTag.endOffset, loc.endTag.startOffset, escText(edit.text));

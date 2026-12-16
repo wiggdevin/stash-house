@@ -53,8 +53,9 @@ const CampaignBriefForm = defineComponent({
   props: campaignProps,
   component: function BriefCard({ props }) {
     const controls = useContext(PanelControls);
-    const [objective, setObjective] = useState("");
-    const [audience, setAudience] = useState("");
+    // A pinned panel keeps the sent brief in its state: the inputs start from it after a remount.
+    const [objective, setObjective] = useState(controls.brief?.objective ?? "");
+    const [audience, setAudience] = useState(controls.brief?.audience ?? "");
     return <form onSubmit={(event) => {
       event.preventDefault();
       if (controls.canAnswer) controls.act({ kind: "answer", objective, audience });

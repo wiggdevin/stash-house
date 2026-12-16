@@ -3,6 +3,7 @@ import { ItemKindSchema } from "../kinds";
 import { HexSchema, MediaRefSchema, isSafeMediaPath } from "../primitives";
 import { WORLD_LIMIT } from "../canvas";
 import { PickRoleSchema } from "./picks";
+import { referenceKeys } from "../reference";
 import { GenPanelSourceFields, GenPanelStateSchema, GenPanelTargetIdsSchema } from "../genui";
 import { MotionDurationSchema, MotionFpsSchema, NodeAnimSchema } from "./motion";
 
@@ -112,6 +113,8 @@ export const PLACED_FIELDS = {
   createdBy: z.string().nullable().optional(),
 };
 const opacity = z.number().min(0).max(1);
+const strokeRange = "Stroke width must be between 0 and 200 px";
+const strokeWidth = z.number().min(0, strokeRange).max(200, strokeRange);
 
 export const FrameNodeSchema = z
   .object({
@@ -154,6 +157,9 @@ export const TextNodeSchema = z
     lineHeight: z.number().min(0.5).max(4),
     letterSpacing: z.number().min(-0.5).max(2),
     color: HexSchema,
+    stroke: HexSchema.nullable().optional(),
+    strokeWidth: strokeWidth.optional(),
+    noFill: z.boolean().optional(),
     align: z.enum(["left", "center", "right"]),
     textTransform: z.enum(["none", "uppercase", "lowercase"]).optional(),
   })
@@ -181,6 +187,8 @@ export const LayerNodeSchema = z
     /** Video layers in clip frames: trims in seconds. */
     trimIn: z.number().min(0).optional(),
     trimOut: z.number().min(0).optional(),
+    /** Reference note and role (2026-12-12): the same keys as a card's, kept on the node through a card <-> layer move. */
+    ...referenceKeys,
   })
   .catchall(z.unknown());
 export type LayerNode = z.infer<typeof LayerNodeSchema>;
@@ -192,7 +200,7 @@ export const ShapeNodeSchema = z
     shape: z.enum(["rect", "ellipse", "line"]),
     fill: HexSchema.nullable(),
     stroke: HexSchema.nullable(),
-    strokeWidth: z.number().min(0).max(200),
+    strokeWidth,
     radius: z.number().min(0).max(4096),
   })
   .catchall(z.unknown());
@@ -245,7 +253,7 @@ export type LivePanelNode = z.infer<typeof LivePanelNodeSchema>;
 /** Style keys set_style may change, per node type (flat). */
 export const STYLE_KEYS: Record<NativeNodeType | "frame", readonly string[]> = {
   frame: ["background"],
-  text: ["fontFamily", "fontItemId", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "color", "align", "textTransform", "opacity"],
+  text: ["fontFamily", "fontItemId", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "color", "stroke", "strokeWidth", "noFill", "align", "textTransform", "opacity"],
   layer: ["fit", "role", "radius", "opacity", "trimIn", "trimOut"],
   shape: ["fill", "stroke", "strokeWidth", "radius", "opacity"],
   swatch: ["hex", "label", "swatchRole"],
@@ -272,11 +280,24 @@ export const StylePatchSchema = z
     trimIn: z.number().min(0),
     trimOut: z.number().min(0),
     fill: HexSchema.nullable(),
+    noFill: z.boolean(),
     stroke: HexSchema.nullable(),
-    strokeWidth: z.number().min(0).max(200),
+    strokeWidth,
     hex: HexSchema,
     label: z.string().max(80).nullable(),
     swatchRole: z.string().max(40).nullable(),
   })
   .partial();
 export type StylePatch = z.infer<typeof StylePatchSchema>;
+
+export const TEXT_STROKE_PX = 1;
+
+/** Extra fields for a text edit. An explicit zero clears even when the patch also sets a colour. */
+export function textStrokeAdjustment(node: Pick<TextNode, "strokeWidth" | "noFill">, patch: StylePatch): StylePatch | undefined {
+  if (patch.stroke === undefined && patch.strokeWidth === undefined && patch.noFill === undefined) return;
+  const hollow = patch.noFill ?? node.noFill;
+  const width = patch.strokeWidth ?? node.strokeWidth ?? 0;
+  if (patch.stroke === null || patch.strokeWidth === 0) return hollow ? { noFill: false } : undefined;
+  if (patch.stroke && width === 0) return { strokeWidth: TEXT_STROKE_PX };
+  if (hollow && width > 0 && width < TEXT_STROKE_PX) return { strokeWidth: TEXT_STROKE_PX };
+}

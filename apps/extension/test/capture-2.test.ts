@@ -281,6 +281,13 @@ test("background: an http(s) url() on an element of eligible size is an image ca
   assert.deepEqual(r.items.map((c) => c.url), ["https://cdn.example.com/tile.jpg"]);
   assert.equal(r.items[0]!.kind, "image");
 });
+test("audit2: a CSS background candidate carries no size (0 × 0): the element box is not the file's size", () => {
+  const hero = sized(new El("div"), 1440, 600);
+  hero.style.backgroundImage = 'url("https://cdn.example.com/photo.jpg")';
+  const r = inPage(scan.scanPage, new El("body", {}, [hero]));
+  assert.equal(r.items[0]!.url, "https://cdn.example.com/photo.jpg");
+  assert.deepEqual([r.items[0]!.w, r.items[0]!.h], [0, 0]);
+});
 
 // ---------------------------------------------------------------------------------------------------------------------
 // 5. SVG: the server takes no SVG (sniffUpload), so the Saver sends a PNG; a scripted SVG is refused.
@@ -443,7 +450,7 @@ async function worker(answer: Answer, inject: Record<string, (args: unknown[]) =
   const badges: string[] = [];
   const titles: string[] = [];
   const session: Record<string, unknown> = opts.session ?? {};
-  const store: Record<string, unknown> = opts.store ?? { serverUrl: SERVER, token: "tok", defaultBoardId: "b1", hover: opts.hover ?? true };
+  const store: Record<string, unknown> = opts.store ?? { serverUrl: SERVER, token: "tok", defaultBoardId: "b1", defaultBoardTitle: "Board", hover: opts.hover ?? true };
   // Per-pattern host permissions, as Chrome holds them (fix B3): "granted" means the broad hover patterns are held.
   const perms = opts.perms ?? new Set<string>(opts.granted === false ? [] : ["http://*/*", "https://*/*"]);
   const removed: string[] = [];
@@ -550,8 +557,8 @@ async function worker(answer: Answer, inject: Record<string, (args: unknown[]) =
     menus,
     updates,
     titles,
-    hover: (msg: object) => reply({ type: "hover-save", kind: "image", alt: "", w: 0, h: 0, ...msg }, content),
-    content: (msg: object) => reply(msg, content),
+    hover: (msg: object) => reply({ type: "hover-save", destination: { id: "b1", title: "Board" }, kind: "image", alt: "", w: 0, h: 0, ...msg }, content),
+    content: (msg: object) => reply({ destination: { id: "b1", title: "Board" }, ...msg }, content),
     panelMsg: (msg: object) => reply(msg, { id: "ext", url: "chrome-extension://ext/panel.html" }),
     panel: (items: object[]) => reply({ type: "save", tabId: 7, windowId: 1, documentId: "doc-1", items, pageUrl: PAGE, pageTitle: "Gallery", boardId: "b1" }, { id: "ext", url: "chrome-extension://ext/panel.html" }),
     async menu(info: object) {
@@ -705,6 +712,54 @@ test("fix W8: the worker numbers each result with the index of its submitted ite
   const r = await w.panel([{ url, kind: "image", w: 0, h: 0, alt: "" }, { url, kind: "image", w: 0, h: 0, alt: "" }]);
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.data.map((o: any) => o.index), [0, 1]);
+});
+test("audit2: a panel stash of more than 20 picks saves the first 20 and returns an error for each pick past 20", async () => {
+  const w = await worker(png);
+  const items = Array.from({ length: 25 }, (_, i) => ({ url: `https://cdn.example.com/p${i}.png`, kind: "image", w: 0, h: 0, alt: "" }));
+  const r = await w.panel(items);
+  assert.equal(r.ok, true, r.error);
+  assert.equal(w.posts.length, 20);
+  assert.deepEqual(r.data.map((o: any) => o.index), Array.from({ length: 25 }, (_, i) => i));
+  assert.deepEqual(r.data.filter((o: any) => o.error).map((o: any) => [o.index, o.url]), items.slice(20).map((c, i) => [20 + i, c.url]));
+  assert.match(r.data[24].error, /20/);
+});
+test("audit2 WARN 7: a second capture on a tab is refused from the first one's start until its screenshot is taken", async () => {
+  const picks: ((r: unknown) => void)[] = [];
+  const w = await worker(png, { pickRegion: () => new Promise((r) => picks.push(r)) });
+  let shots = 0;
+  let shoot = () => undefined as void;
+  const quiet = { addListener() {}, removeListener() {} };
+  Object.assign((globalThis as any).chrome.tabs, {
+    query: async () => [{ id: 7, url: PAGE, windowId: 1 }],
+    onActivated: quiet,
+    onUpdated: quiet,
+    onRemoved: quiet,
+    captureVisibleTab: () => ((shots++, new Promise((r) => (shoot = () => r("data:image/png;base64,"))))),
+  });
+  const waitFor = async (ok: () => boolean) => {
+    for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 2));
+    assert.ok(ok());
+  };
+  const region = () => w.panelMsg({ type: "capture", tabId: 7, kind: "region", boardId: "b1" });
+  // A second capture that is not refused waits on its own pick: it is read as "still running" after 300 ms.
+  const soon = (r: Promise<{ ok: boolean; error?: string }>) => Promise.race([r, new Promise<{ ok: boolean; error?: string }>((done) => setTimeout(() => done({ ok: true, error: "still running" }), 300))]);
+  const a = region();
+  await waitFor(() => picks.length === 1);
+  const during = await soon(region());
+  assert.equal(during.ok, false, "refused while the first region is being dragged");
+  assert.match(during.error!, /already/);
+  assert.equal(picks.length, 1, "no second overlay is put on the page");
+  picks[0]!({ x: 0, y: 0, w: 10, h: 10, viewH: 100 });
+  await waitFor(() => shots === 1);
+  const beforeShot = await soon(region());
+  assert.equal(beforeShot.ok, false, "refused while the first region's screenshot is still to come");
+  assert.equal(picks.length, 1);
+  shoot();
+  await a;
+  const after = region();
+  await waitFor(() => picks.length === 2);
+  picks[1]!(null);
+  assert.equal((await after).ok, true, "a capture after the screenshot runs as usual");
 });
 
 // Fix batch W7: the compact button is placed for its widest state ("Stashing…"); no fit, no button.
@@ -1383,6 +1438,7 @@ async function hoverPage() {
     attrs: Record<string, string> = {};
     style: Record<string, string> = {};
     dataset: Record<string, string> = {};
+    offsetWidth = 90;
     cs: Record<string, string> = {};
     rect = { left: 0, top: 0, width: 0, height: 0 };
     isConnected = true;
@@ -1416,8 +1472,8 @@ async function hoverPage() {
       const word = new SVGSVGElement("svg");
       const path = new Element("path");
       word.shadow = { parts: { path } };
-      this.shadow = { parts: { button: btn, "svg.word": word } };
-      return { set innerHTML(_: string) {}, querySelector: (s: string) => (s === "button" ? btn : s === "svg.word" ? word : null) };
+      this.shadow = { parts: { button: btn, ".caret": new HTMLElement("button"), "svg.word": word, ".destination": new HTMLElement("span") } };
+      return { set innerHTML(_: string) {}, querySelector: (s: string) => this.shadow.parts[s] ?? null };
     }
   }
   class HTMLElement extends Element {}
@@ -1463,12 +1519,13 @@ async function hoverPage() {
       // Topmost first: the later-added element is on top.
       elementsFromPoint: (x: number, y: number) => [...all].reverse().filter((e) => { const r = e.rect; return x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height; }).concat([body, html]),
     },
-    chrome: { runtime: { sendMessage: async (m: any) => (sent.push(m), { ok: true }), onMessage: { addListener() {}, removeListener() {} } } },
+    chrome: { runtime: { sendMessage: async (m: any) => (sent.push(m), { ok: true, data: null }), onMessage: { addListener() {}, removeListener() {} } } },
   };
   ctx.window = ctx;
   ctx.top = ctx;
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
+  await new Promise<void>((resolve) => setImmediate(resolve)); // initial destination read
   const host = html.children.find((c: any) => c.tagName === "STASH-HOUSE-HOVER");
   const btn = host.shadow.parts.button;
   const ev = (target: any, x: number, y: number) => ({ isTrusted: true, target, clientX: x, clientY: y, relatedTarget: body, composedPath: () => [target] });

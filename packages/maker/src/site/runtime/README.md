@@ -13,7 +13,7 @@ Two pins (`hashes.ts`):
 
 | File | Source | sha256 |
 |---|---|---|
-| `scrollcraft.js` | nateherkai/scroll-craft v0.3.1, commit `75d81f74e83692add18cd7a8a8e078b8a887a579`, `plugins/nateherk-design/skills/scroll-craft/engine/scrollcraft.js`, plus Stash patch 1 (upstream bytes: `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39`) | `725c0ac97f00e2e34b1b6e53940c3c2e228baedc6062056548b329d267a3afd3` |
+| `scrollcraft.js` | nateherkai/scroll-craft v0.3.1, commit `75d81f74e83692add18cd7a8a8e078b8a887a579`, `plugins/nateherk-design/skills/scroll-craft/engine/scrollcraft.js`, plus Stash patches 1 through 4 (upstream bytes: `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39`) | `002fef7967b2d257221fd785ac4f37f52c6a7910116d7a280c31997e33a1427d` |
 | `scrollcraft-0.3.1.js` | same commit and path, upstream bytes (stored pin only; never served) | `4a419b3ede51f64790af7b56c0195ea01c98a84df8e0e768ebf343956b922f39` |
 | `scrollcraft.css` | same commit, `engine/scrollcraft.css` (byte-identical) | `e19eb3aa73b0944626ca56e6e427c76f44753481e04d60f4bac20e8cf1d7758a` |
 | `boot.js` | Stash House (scroll spike, 2026-12-07): mounts the runtime with no inline script | `59b9f65a26c77cb58afd45f9b397b2143c6437100992bc5e4c22060f0ffd8619` |
@@ -27,3 +27,10 @@ The builder copies these files only when `spec.mode === "scroll"` (wave 2); a st
    page, when that act starts in the top half of the first screen, a cue whose `from` is at most 0.1 has no ramp-in: it
    is at full strength from progress 0 until its own leave (one-value cues hold). Kinetic units follow. Every other cue,
    and every later act, keeps the upstream maths.
+
+2. **Cue timing and counts** (2026-12-15). Without an explicit reveal window a cued wipe completes
+   during ramp-in. Act counters accept data-sc-count-linear. Entry counters respect a duration of zero.
+
+3. **First drift** (2026-12-15). Mix from the original canvas over the first 35% of raw act travel. Restore it on rewind.
+
+4. **Unknown base** (2026-12-15). If the base cannot be parsed, cut to the first drift colour when it starts. Rewind still restores the base.

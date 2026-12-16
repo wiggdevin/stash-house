@@ -1,13 +1,28 @@
 "use client";
 /** One form section per creatable kind. Each edits its own slice of the draft. */
 import { ArrowDown, ArrowUp, Plus } from "lucide-react";
+import { useEffect, useRef } from "react";
 import type { CreatableKind } from "@stash/schema";
-import { emptyStep, key, promptVariables, type Draft } from "../_lib/draft";
+import { emptyStep, key, promptVariables, type Draft, type LocalMedia } from "../_lib/draft";
 import { Field, Group, MediaPicker, RemoveButton, TextArea, TextInput, fieldClass, pillClass } from "./fields";
+import { ImageAddressField, useImageAddress } from "./image-address";
 
 type Set = (fn: (d: Draft) => Draft) => void;
 
-export function KindForm({ kind, draft, set }: { kind: CreatableKind; draft: Draft; set: Set }) {
+export function KindForm({
+  kind,
+  draft,
+  set,
+  saveByAddress = false,
+  onFetching,
+}: {
+  kind: CreatableKind;
+  draft: Draft;
+  set: Set;
+  saveByAddress?: boolean;
+  /** Image only: true while a fetch by address runs. */
+  onFetching?: (busy: boolean) => void;
+}) {
   switch (kind) {
     case "link":
       return <LinkForm draft={draft} set={set} />;
@@ -22,20 +37,56 @@ export function KindForm({ kind, draft, set }: { kind: CreatableKind; draft: Dra
     case "site-template":
       return <SiteForm draft={draft} set={set} />;
     case "image":
+      return <ImageForm draft={draft} set={set} saveByAddress={saveByAddress} onFetching={onFetching} />;
     case "video":
       return (
-        <Group title={kind === "image" ? "Image" : "Video"}>
-          <MediaPicker
-            value={draft.media}
-            onChange={(media) => set((d) => ({ ...d, media }))}
-            accept={kind}
-            label={kind === "image" ? "Choose an image" : "Choose a video"}
-            testId="new-media-file"
-          />
-          {kind === "video" ? <p className="text-xs text-muted-foreground">The poster is a frame taken from the video in your browser.</p> : null}
+        <Group title="Video">
+          <MediaPicker value={draft.media} onChange={(media) => set((d) => ({ ...d, media }))} accept="video" label="Choose a video" testId="new-media-file" />
+          <p className="text-xs text-muted-foreground">The poster is a frame taken from the video in your browser.</p>
         </Group>
       );
   }
+}
+
+function ImageForm({ draft, set, saveByAddress, onFetching }: { draft: Draft; set: Set; saveByAddress: boolean; onFetching?: (busy: boolean) => void }) {
+  // The draft records the address a fetch filled in, so it survives a kind switch: a later pick or remove clears it,
+  // unless the person has edited it since.
+  const byAddress = useImageAddress((media, address) => set((d) => ({ ...d, media, sourceUrl: address, fetchedSourceUrl: address })));
+  const pick = (media: LocalMedia | null) => {
+    byAddress.cancel();
+    set((d) => ({
+      ...d,
+      media,
+      sourceUrl: d.fetchedSourceUrl !== null && d.sourceUrl === d.fetchedSourceUrl ? "" : d.sourceUrl,
+      fetchedSourceUrl: null,
+    }));
+  };
+  // Save waits while a fetch runs; leaving the form (a kind switch) cancels the fetch.
+  const report = useRef(onFetching);
+  report.current = onFetching;
+  useEffect(() => report.current?.(byAddress.busy), [byAddress.busy]);
+  useEffect(() => () => report.current?.(false), []);
+  return (
+    <Group title="Image">
+      <div onPaste={saveByAddress ? byAddress.onPaste : undefined}>
+        <MediaPicker value={draft.media} onChange={pick} accept="image" label="Choose an image" testId="new-media-file" />
+      </div>
+      {saveByAddress ? <ImageAddressField state={byAddress} /> : null}
+      <Field label="Source address" hint="optional">
+        {(id) => (
+          <TextInput
+            id={id}
+            data-testid="new-source-url"
+            type="url"
+            inputMode="url"
+            placeholder="https://"
+            value={draft.sourceUrl}
+            onChange={(e) => set((d) => ({ ...d, sourceUrl: e.target.value }))}
+          />
+        )}
+      </Field>
+    </Group>
+  );
 }
 
 function LinkForm({ draft, set }: { draft: Draft; set: Set }) {
@@ -116,13 +167,17 @@ function RecipeForm({ draft, set }: { draft: Draft; set: Set }) {
   const r = draft.recipe;
   const up = (patch: Partial<Draft["recipe"]>) => set((d) => ({ ...d, recipe: { ...d.recipe, ...patch } }));
   const steps = r.steps;
-  const putStep = (k: string, patch: Partial<(typeof steps)[number]>) => up({ steps: steps.map((s) => (s.key === k ? { ...s, ...patch } : s)) });
-  const move = (i: number, by: number) => {
-    const next = [...steps];
-    const [s] = next.splice(i, 1);
-    next.splice(i + by, 0, s!);
-    up({ steps: next });
-  };
+  type Step = (typeof steps)[number];
+  /** Change the steps from the current draft: a step media read can resolve after other steps were edited. */
+  const putSteps = (fn: (steps: Step[]) => Step[]) => set((d) => ({ ...d, recipe: { ...d.recipe, steps: fn(d.recipe.steps) } }));
+  const putStep = (k: string, patch: Partial<Step>) => putSteps((all) => all.map((s) => (s.key === k ? { ...s, ...patch } : s)));
+  const move = (i: number, by: number) =>
+    putSteps((all) => {
+      const next = [...all];
+      const [s] = next.splice(i, 1);
+      next.splice(i + by, 0, s!);
+      return next;
+    });
   return (
     <>
       <Group title="Recipe">
@@ -167,7 +222,7 @@ function RecipeForm({ draft, set }: { draft: Draft; set: Set }) {
       <Group
         title={`Steps (${steps.length})`}
         action={
-          <button type="button" data-testid="new-recipe-add-step" className={pillClass} onClick={() => up({ steps: [...steps, emptyStep()] })} disabled={steps.length >= 100}>
+          <button type="button" data-testid="new-recipe-add-step" className={pillClass} onClick={() => putSteps((all) => [...all, emptyStep()])} disabled={steps.length >= 100}>
             <Plus aria-hidden className="size-4" /> Step
           </button>
         }
@@ -185,7 +240,7 @@ function RecipeForm({ draft, set }: { draft: Draft; set: Set }) {
                   <button type="button" aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => move(i, 1)} className="grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-gray-800 hover:text-white disabled:opacity-30">
                     <ArrowDown aria-hidden className="size-4" />
                   </button>
-                  {steps.length > 1 ? <RemoveButton label={`Remove step ${i + 1}`} onClick={() => up({ steps: steps.filter((x) => x.key !== s.key) })} /> : null}
+                  {steps.length > 1 ? <RemoveButton label={`Remove step ${i + 1}`} onClick={() => putSteps((all) => all.filter((x) => x.key !== s.key))} /> : null}
                 </div>
               </div>
               <TextArea aria-label={`Step ${i + 1} body`} data-testid={`new-recipe-step-${i + 1}-body`} placeholder="How (markdown)" value={s.body} onChange={(e) => putStep(s.key, { body: e.target.value })} className="min-h-20" />

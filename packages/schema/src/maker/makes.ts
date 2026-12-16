@@ -190,10 +190,11 @@ export const EXPORT_LIMITS = {
 
 /**
  * Rights of a saved make (plan: "owned only when every source allows it"). A source allows it when it is the user's
- * own work, or an open licence with commercial use. Anything else makes the make reference-only, with the reasons.
+ * own work or an open licence, and its own `commercialUse` is true (a generated remix of a reference-only image is
+ * owned but not commercial). Anything else makes the make reference-only, with the reasons.
  */
 export function makeRights(sources: { itemId: string; rights: Rights }[], setAt: string): Rights {
-  const blocked = sources.filter((s) => !(s.rights.use === "owned" || (s.rights.use === "open-licence" && s.rights.commercialUse)));
+  const blocked = sources.filter((s) => !((s.rights.use === "owned" || s.rights.use === "open-licence") && s.rights.commercialUse));
   if (blocked.length === 0) {
     return {
       use: "owned",

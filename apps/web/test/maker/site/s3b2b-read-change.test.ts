@@ -271,8 +271,13 @@ describe("S3b-2b done check 7: read_site", () => {
     // Strict: nothing but the projection's fields; no raw spec, HTML, offsets, bindings, paths or anchors.
     SiteReadThemedSchema.parse({ makeId: after.makeId, rev: after.rev, title: after.title, pages: after.pages, fragments: after.fragments, theme: after.theme });
     expect(Object.keys(after).sort()).toEqual(["fragments", "makeId", "pages", "rev", "theme", "title", "truncated"]);
+    const privateFields = structuredClone(after);
+    for (const frag of privateFields.fragments) for (const el of frag.elements) {
+      if (el.resolved) el.resolved.src = "";
+    }
+    expect(JSON.stringify(privateFields)).not.toContain("media/");
     const text = JSON.stringify(after);
-    for (const bad of ["anchor", "bindings", "provenance", "canvasId", "frameId", "lastExport", "media/", "<", dir, "\"file\"", "start", "\"html\""]) expect(text).not.toContain(bad);
+    for (const bad of ["anchor", "bindings", "provenance", "canvasId", "frameId", "lastExport", "<", dir, "\"file\"", "start", "\"html\""]) expect(text).not.toContain(bad);
     expect(tally).toEqual({ accepted: 1, refused: 0 });
   });
 

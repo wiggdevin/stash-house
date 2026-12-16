@@ -47,7 +47,7 @@
                               (path template : frameCount : startIndex).
      data-sc-pan="0.6"        on a wide rail inside data-sc-act="pan". p drives
                               horizontal travel. Value = extra travel multiplier.
-     data-sc-parallax="-0.2"  translateY by rate * act-progress * viewport.
+     data-sc-parallax="-0.2"  translateY by rate * (progress - 0.5) * 100px.
                               Negative = moves up faster than scroll (recedes).
      data-sc-cue="0.1 0.5"    opacity/rise keyed to p. One value = enter+hold.
                               Two = enter..leave. Add a third for the hold point.
@@ -314,6 +314,9 @@
     var y = 0, needsLayout = true;
     var progressBar = root.querySelector('[data-sc-progress]');
     var docEl = document.documentElement;
+    // Stash patch 3: blend the first drift from the original canvas and restore it on rewind.
+    var originalCanvas = docEl.style.getPropertyValue('--sc-canvas');
+    var baseCanvas = { rgb: parseColor(getComputedStyle(docEl).getPropertyValue('--sc-canvas')) };
 
     // One rate for the page, overridable per clip. Read from the mount root, the
     // document element, or the option bag, in that order.
@@ -410,7 +413,9 @@
       // reveals
       Array.prototype.forEach.call(el.querySelectorAll('[data-sc-reveal]'), function (c) {
         var nums = (c.getAttribute('data-sc-reveal-at') || '0 0.5').trim().split(/\s+/).map(parseFloat);
-        act.reveals.push({ el: c, dir: c.getAttribute('data-sc-reveal') || 'up', from: nums[0] || 0, to: nums[1] || 0.5 });
+        // Stash patch 2: a cued wipe follows the same entrance as opacity, including the hero at load.
+        var cue = c.hasAttribute('data-sc-reveal-at') ? null : act.cues.find(function (q) { return q.el === c; });
+        act.reveals.push({ el: c, dir: c.getAttribute('data-sc-reveal') || 'up', from: nums[0], to: nums[1], cue: cue });
       });
 
       // counters
@@ -425,7 +430,7 @@
         // else on the page. The template still drives the formatting.
         var num = function (s) { return parseFloat(String(s).replace(/,/g, '')) || 0; };
         act.counts.push({
-          el: c, a: num(nums[0]), b: num(nums[1]),
+          el: c, a: num(nums[0]), b: num(nums[1]), linear: c.hasAttribute('data-sc-count-linear'),
           tpl: nums[1] || '0', from: at[0], to: at[1], last: null
         });
       });
@@ -551,7 +556,8 @@
       function run(c) {
         var nums = spec(c);
         var a = num(nums[0]), b = num(nums[1]), tpl = nums[1] || '0';
-        var ms = parseFloat(c.getAttribute('data-sc-count-ms')) || 1400;
+        var ms = parseFloat(c.getAttribute('data-sc-count-ms'));
+        if (isNaN(ms)) ms = 1400;
         if (reduce || ms <= 0) { c.textContent = formatNum(b, tpl); return; }
         var t0 = null, last = null;
         function frame(now) {
@@ -991,7 +997,14 @@
         // reveals
         for (var rv = 0; rv < a.reveals.length; rv++) {
           var R = a.reveals[rv];
-          var t = smooth((a.p - R.from) / Math.max(R.to - R.from, 0.001));
+          var t;
+          if (R.cue) {
+            var start = R.cue.from;
+            var duration = R.cue.to === null ? 0.18 : Math.max(R.cue.to - start, 0.001) * R.cue.rIn;
+            t = atLoad && start <= LOAD_CUE_MAX ? 1 : duration ? smooth((a.p - start) / duration) : Number(a.p >= start);
+          } else {
+            t = smooth((a.p - R.from) / Math.max(R.to - R.from, 0.001));
+          }
           var pct = ((1 - t) * 100).toFixed(2);
           R.el.style.clipPath =
             R.dir === 'down' ? 'inset(' + pct + '% 0 0 0)' :
@@ -1004,7 +1017,7 @@
         // counters
         for (var ct = 0; ct < a.counts.length; ct++) {
           var K = a.counts[ct];
-          var kt = smooth((a.p - K.from) / Math.max(K.to - K.from, 0.001));
+          var kt = (K.linear ? clamp01 : smooth)((a.p - K.from) / Math.max(K.to - K.from, 0.001));
           var val = lerp(K.a, K.b, kt);
           var out = formatNum(val, K.tpl);
           if (out !== K.last) { K.el.textContent = out; K.last = out; }
@@ -1018,13 +1031,15 @@
         var D = drifts[d];
         if (D.act.raw > 0 && D.act.raw < 1) {
           driftA = D; driftT = smooth(D.act.raw / 0.35);
-          driftB = drifts[d - 1] || D;
+          driftB = drifts[d - 1] || (baseCanvas.rgb ? baseCanvas : D); // Stash patch 4: never guess the base.
           break;
         }
         if (D.act.raw >= 1) { driftA = D; driftB = D; driftT = 1; }
       }
       if (driftA) {
         docEl.style.setProperty('--sc-canvas', mixColor(driftB.rgb, driftA.rgb, driftT));
+      } else if (drifts.length) {
+        docEl.style.setProperty('--sc-canvas', originalCanvas);
       }
 
       if (progressBar) {

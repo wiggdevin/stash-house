@@ -26,6 +26,8 @@ const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n
 const CLIP_MAX_EDGE = 3840;
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 const sumS = (segs: readonly ClipSegment[]) => segs.reduce((s, x) => s + x.durationS, 0);
+/** Room left under the limit, rounded down to 0.01 s: a length clamped to it never rounds past it (audit 2026-12-15). */
+const roomS = (usedS: number) => Math.floor((CLIP_LIMITS.maxDurationS - usedS) * 100 + 1e-6) / 100;
 
 /** Next free id with this prefix (s1, s2 ... / o1, o2 ...). */
 export function nextId(prefix: string, taken: readonly { id: string }[]): string {
@@ -51,8 +53,25 @@ function fitOverlays(overlays: readonly ClipOverlay[], totalS: number): ClipOver
     .map((o) => (o.endS > totalS ? { ...o, endS: round(totalS) } : o));
 }
 
-function finish(t: ClipTimeline): ClipTimeline {
-  const segments = fixFirst(t.segments);
+/**
+ * 0.01 s lengths can add up past the limit by float error (8.3 + 24.1 + 27.6 = 60.00000000000001), and the schema sums
+ * them with no tolerance. While the sum, added in the schema's order, is over the limit, take 0.01 s off the `prefer`
+ * segment, else off the last one that can lose it (audit 2026-12-15).
+ */
+function fitLimit(segs: ClipSegment[], prefer?: string): ClipSegment[] {
+  let out = segs;
+  const can = (s: ClipSegment) => s.durationS - 0.01 >= CLIP_MIN_SEGMENT_S;
+  for (let n = 0; n < 3 && sumS(out) > CLIP_LIMITS.maxDurationS; n++) {
+    let i = out.findIndex((s) => s.id === prefer && can(s));
+    if (i < 0) i = out.findLastIndex(can);
+    if (i < 0) break;
+    out = out.map((s, k) => (k === i ? { ...s, durationS: round(s.durationS - 0.01) } : s));
+  }
+  return out;
+}
+
+function finish(t: ClipTimeline, prefer?: string): ClipTimeline {
+  const segments = fitLimit(fixFirst(t.segments), prefer);
   return { ...t, segments, overlays: fitOverlays(t.overlays, clipLayout({ segments }).totalS) };
 }
 
@@ -83,17 +102,16 @@ export function appendSegments(t: ClipTimeline, add: readonly NewSegment[], opts
   if (!add.length) return { refused: "Nothing to add." };
   const room = CLIP_LIMITS.maxClips - t.segments.length;
   if (room <= 0) return { refused: `A clip holds at most ${CLIP_LIMITS.maxClips} segments.` };
-  let left = CLIP_LIMITS.maxDurationS - sumS(t.segments);
   const segs = [...t.segments];
   for (const a of add.slice(0, room)) {
+    const left = roomS(sumS(segs));
     if (left < CLIP_MIN_SEGMENT_S) break;
     const want = a.durationS ?? (a.kind === "video" ? DEFAULT_VIDEO_S : DEFAULT_IMAGE_S);
     const durationS = round(clamp(want, CLIP_MIN_SEGMENT_S, Math.min(left, CLIP_LIMITS.maxDurationS)));
-    left -= durationS;
     segs.push({ id: nextId("s", segs), itemId: a.itemId, part: a.part ?? null, inS: Math.max(0, a.inS ?? 0), durationS, fit: "cover", transition: segs.length ? "fade" : "cut", muted: true });
   }
   if (segs.length === t.segments.length && !(opts.allowEmptyBase && segs.length)) return { refused: `The clip is already ${CLIP_LIMITS.maxDurationS} s long.` };
-  return { timeline: finish({ ...t, segments: segs }) };
+  return { timeline: finish({ ...t, segments: segs }, segs.at(-1)?.id) };
 }
 
 export function updateSegment(t: ClipTimeline, id: string, patch: Partial<Pick<ClipSegment, "durationS" | "inS" | "fit" | "transition" | "muted">>): ClipTimeline {
@@ -101,11 +119,11 @@ export function updateSegment(t: ClipTimeline, id: string, patch: Partial<Pick<C
   const segments = t.segments.map((s) => {
     if (s.id !== id) return s;
     const next = { ...s, ...patch };
-    if (patch.durationS !== undefined) next.durationS = round(clamp(patch.durationS, CLIP_MIN_SEGMENT_S, CLIP_LIMITS.maxDurationS - others));
+    if (patch.durationS !== undefined) next.durationS = round(clamp(patch.durationS, CLIP_MIN_SEGMENT_S, roomS(others)));
     if (patch.inS !== undefined) next.inS = round(Math.max(0, patch.inS));
     return next;
   });
-  return finish({ ...t, segments });
+  return finish({ ...t, segments }, id);
 }
 
 export function removeSegment(t: ClipTimeline, id: string): Edit {
@@ -123,7 +141,7 @@ export function duplicateSegment(t: ClipTimeline, id: string): Edit {
   const copy = r.timeline.segments.at(-1)!;
   const rest = r.timeline.segments.slice(0, -1);
   rest.splice(i + 1, 0, { ...copy, fit: s.fit, transition: s.transition, muted: s.muted });
-  return { timeline: finish({ ...r.timeline, segments: rest }) };
+  return { timeline: finish({ ...r.timeline, segments: rest }, copy.id) };
 }
 
 /** Move a segment one place earlier (-1) or later (+1). */

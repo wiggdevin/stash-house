@@ -129,20 +129,37 @@ describe.skipIf(!chromium)("scroll runtime patch 1: the hero reads at load (head
     );
   });
 
-  it("the patched file is the upstream file plus the marked patch only (no other line added or removed)", () => {
-    const now = readFileSync(SERVED, "utf8").split("\n");
-    const before = readFileSync(UPSTREAM, "utf8").split("\n");
-    // The three hunks of Stash patch 1 (README.md beside the runtime), applied to the upstream lines by position.
-    const constBlock = now.slice(151, 157);
-    expect(constBlock[0]).toBe("  // Stash House patch 1 (hero at load): in the first act, when that act starts");
-    expect(constBlock[5]).toBe("  var LOAD_CUE_MAX = 0.1;");
-    const atLoad = "        var atLoad = i === 0 && a.top < vh * 0.5;";
-    const branch = now.slice(938, 947);
-    expect(branch[0]).toBe("          if (atLoad && q.from <= LOAD_CUE_MAX) {");
-    expect(branch[8]).toBe("          } else if (q.to === null) {");
-    expect(before[931]).toBe("          if (q.to === null) {");
-    const expected = [...before.slice(0, 151), ...constBlock, ...before.slice(151, 928), atLoad, ...before.slice(928, 931), ...branch, ...before.slice(932)];
-    expect(now).toEqual(expected);
+  it("applies only the documented Stash patches to upstream, by unique context", () => {
+    const patches = [
+    ["     data-sc-pan=\"0.6\"        on a wide rail inside data-sc-act=\"pan\". p drives\n                              horizontal travel. Value = extra travel multiplier.\n     data-sc-parallax=\"-0.2\"  translateY by rate * act-progress * viewport.\n                              Negative = moves up faster than scroll (recedes).\n     data-sc-cue=\"0.1 0.5\"    opacity/rise keyed to p. One value = enter+hold.\n",
+     "     data-sc-pan=\"0.6\"        on a wide rail inside data-sc-act=\"pan\". p drives\n                              horizontal travel. Value = extra travel multiplier.\n     data-sc-parallax=\"-0.2\"  translateY by rate * (progress - 0.5) * 100px.\n                              Negative = moves up faster than scroll (recedes).\n     data-sc-cue=\"0.1 0.5\"    opacity/rise keyed to p. One value = enter+hold.\n"],
+    ["  var smooth = function (x) { x = clamp01(x); return x * x * (3 - 2 * x); };\n  var lerp = function (a, b, t) { return a + (b - a) * t; };\n\n  // Monotone dwell remap. Settles the camera mid-act (where the copy peaks) and\n",
+     "  var smooth = function (x) { x = clamp01(x); return x * x * (3 - 2 * x); };\n  var lerp = function (a, b, t) { return a + (b - a) * t; };\n  // Stash House patch 1 (hero at load): in the first act, when that act starts\n  // in the top half of the first screen, a cue that enters at or before this\n  // progress has no ramp-in. It is at full strength from p = 0 until its own\n  // leave, so the hero reads before any scroll. 0.1 of a span-2 pin is under one\n  // wheel tick at 900 px. Every other cue keeps the upstream maths.\n  var LOAD_CUE_MAX = 0.1;\n\n  // Monotone dwell remap. Settles the camera mid-act (where the copy peaks) and\n"],
+    ["    var progressBar = root.querySelector('[data-sc-progress]');\n    var docEl = document.documentElement;\n\n    // One rate for the page, overridable per clip. Read from the mount root, the\n",
+     "    var progressBar = root.querySelector('[data-sc-progress]');\n    var docEl = document.documentElement;\n    // Stash patch 3: blend the first drift from the original canvas and restore it on rewind.\n    var originalCanvas = docEl.style.getPropertyValue('--sc-canvas');\n    var baseCanvas = { rgb: parseColor(getComputedStyle(docEl).getPropertyValue('--sc-canvas')) };\n\n    // One rate for the page, overridable per clip. Read from the mount root, the\n"],
+    ["      Array.prototype.forEach.call(el.querySelectorAll('[data-sc-reveal]'), function (c) {\n        var nums = (c.getAttribute('data-sc-reveal-at') || '0 0.5').trim().split(/\\s+/).map(parseFloat);\n        act.reveals.push({ el: c, dir: c.getAttribute('data-sc-reveal') || 'up', from: nums[0] || 0, to: nums[1] || 0.5 });\n      });\n\n",
+     "      Array.prototype.forEach.call(el.querySelectorAll('[data-sc-reveal]'), function (c) {\n        var nums = (c.getAttribute('data-sc-reveal-at') || '0 0.5').trim().split(/\\s+/).map(parseFloat);\n        // Stash patch 2: a cued wipe follows the same entrance as opacity, including the hero at load.\n        var cue = c.hasAttribute('data-sc-reveal-at') ? null : act.cues.find(function (q) { return q.el === c; });\n        act.reveals.push({ el: c, dir: c.getAttribute('data-sc-reveal') || 'up', from: nums[0], to: nums[1], cue: cue });\n      });\n\n"],
+    ["        var num = function (s) { return parseFloat(String(s).replace(/,/g, '')) || 0; };\n        act.counts.push({\n          el: c, a: num(nums[0]), b: num(nums[1]),\n          tpl: nums[1] || '0', from: at[0], to: at[1], last: null\n        });\n",
+     "        var num = function (s) { return parseFloat(String(s).replace(/,/g, '')) || 0; };\n        act.counts.push({\n          el: c, a: num(nums[0]), b: num(nums[1]), linear: c.hasAttribute('data-sc-count-linear'),\n          tpl: nums[1] || '0', from: at[0], to: at[1], last: null\n        });\n"],
+    ["        var nums = spec(c);\n        var a = num(nums[0]), b = num(nums[1]), tpl = nums[1] || '0';\n        var ms = parseFloat(c.getAttribute('data-sc-count-ms')) || 1400;\n        if (reduce || ms <= 0) { c.textContent = formatNum(b, tpl); return; }\n        var t0 = null, last = null;\n",
+     "        var nums = spec(c);\n        var a = num(nums[0]), b = num(nums[1]), tpl = nums[1] || '0';\n        var ms = parseFloat(c.getAttribute('data-sc-count-ms'));\n        if (isNaN(ms)) ms = 1400;\n        if (reduce || ms <= 0) { c.textContent = formatNum(b, tpl); return; }\n        var t0 = null, last = null;\n"],
+    ["\n        // cues\n        for (var c = 0; c < a.cues.length; c++) {\n          var q = a.cues[c];\n          var vis;\n          if (q.to === null) {\n            vis = smooth((a.p - q.from) / 0.18);\n          } else {\n",
+     "\n        // cues\n        var atLoad = i === 0 && a.top < vh * 0.5;\n        for (var c = 0; c < a.cues.length; c++) {\n          var q = a.cues[c];\n          var vis;\n          if (atLoad && q.from <= LOAD_CUE_MAX) {\n            // Stash patch 1: held from p = 0; the leave is the upstream one.\n            if (q.to === null) vis = 1;\n            else {\n              var lwin = Math.max(q.to - q.from, 0.001);\n              var lout = q.to - lwin * q.rOut;\n              vis = a.p <= lout ? 1 : smooth(1 - (a.p - lout) / Math.max(q.to - lout, 0.001));\n            }\n          } else if (q.to === null) {\n            vis = smooth((a.p - q.from) / 0.18);\n          } else {\n"],
+    ["        for (var rv = 0; rv < a.reveals.length; rv++) {\n          var R = a.reveals[rv];\n          var t = smooth((a.p - R.from) / Math.max(R.to - R.from, 0.001));\n          var pct = ((1 - t) * 100).toFixed(2);\n          R.el.style.clipPath =\n",
+     "        for (var rv = 0; rv < a.reveals.length; rv++) {\n          var R = a.reveals[rv];\n          var t;\n          if (R.cue) {\n            var start = R.cue.from;\n            var duration = R.cue.to === null ? 0.18 : Math.max(R.cue.to - start, 0.001) * R.cue.rIn;\n            t = atLoad && start <= LOAD_CUE_MAX ? 1 : duration ? smooth((a.p - start) / duration) : Number(a.p >= start);\n          } else {\n            t = smooth((a.p - R.from) / Math.max(R.to - R.from, 0.001));\n          }\n          var pct = ((1 - t) * 100).toFixed(2);\n          R.el.style.clipPath =\n"],
+    ["        for (var ct = 0; ct < a.counts.length; ct++) {\n          var K = a.counts[ct];\n          var kt = smooth((a.p - K.from) / Math.max(K.to - K.from, 0.001));\n          var val = lerp(K.a, K.b, kt);\n          var out = formatNum(val, K.tpl);\n",
+     "        for (var ct = 0; ct < a.counts.length; ct++) {\n          var K = a.counts[ct];\n          var kt = (K.linear ? clamp01 : smooth)((a.p - K.from) / Math.max(K.to - K.from, 0.001));\n          var val = lerp(K.a, K.b, kt);\n          var out = formatNum(val, K.tpl);\n"],
+    ["        if (D.act.raw > 0 && D.act.raw < 1) {\n          driftA = D; driftT = smooth(D.act.raw / 0.35);\n          driftB = drifts[d - 1] || D;\n          break;\n        }\n",
+     "        if (D.act.raw > 0 && D.act.raw < 1) {\n          driftA = D; driftT = smooth(D.act.raw / 0.35);\n          driftB = drifts[d - 1] || (baseCanvas.rgb ? baseCanvas : D); // Stash patch 4: never guess the base.\n          break;\n        }\n"],
+    ["      if (driftA) {\n        docEl.style.setProperty('--sc-canvas', mixColor(driftB.rgb, driftA.rgb, driftT));\n      }\n\n",
+     "      if (driftA) {\n        docEl.style.setProperty('--sc-canvas', mixColor(driftB.rgb, driftA.rgb, driftT));\n      } else if (drifts.length) {\n        docEl.style.setProperty('--sc-canvas', originalCanvas);\n      }\n\n"],
+    ] as const;
+    let expected = readFileSync(UPSTREAM, "utf8");
+    for (const [original, patched] of patches) {
+      expect(expected.split(original)).toHaveLength(2);
+      expected = expected.replace(original, () => patched);
+    }
+    expect(readFileSync(SERVED, "utf8")).toBe(expected);
   });
 
   for (const viewport of [

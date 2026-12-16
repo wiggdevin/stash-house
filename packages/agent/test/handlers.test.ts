@@ -8,6 +8,7 @@ import { readConfig } from "../src/config";
 import { buildServer } from "../src/mcp-main";
 import { mediaOut, TOOL_HANDLERS as H, UNTRUSTED_PREFIX, type ToolContext } from "../src/tools";
 import { ToolError } from "../src/errors";
+import { AGENT_TOOL_INPUTS } from "@stash/schema";
 
 const JOB = "g_" + "a".repeat(32);
 const ITEM = "u_" + "b".repeat(32);
@@ -87,9 +88,58 @@ describe("library tools", () => {
     expect(qs.get("kind")).toBe("image");
     expect(qs.get("board")).toBe("b1");
     expect(qs.get("limit")).toBe("20");
+    expect(qs.get("agent")).toBe("1");
     expect(out.items[0].cover).toBe("/media/library/media/a.jpg");
     await H.search_library(ctx, {});
     expect(new URLSearchParams(calls[1]!.path.split("?")[1]).has("favorite")).toBe(false);
+  });
+
+  it("search_library sends the cursor and passes match, word counts, typefaces, board titles and nextCursor through", async () => {
+    const page = { items: [{ ...libItem, typefaces: ["Geist Mono"], boardTitles: ["Cocktail Hour"] }], pageInfo: { total: 7, nextCursor: "40" },
+      match: "any", terms: [{ term: "bottle", count: 5 }, { term: "whisky", count: 0 }] };
+    const { ctx, calls } = makeCtx({ routes: { "GET /items": () => [200, page] } });
+    const out = parse(await H.search_library(ctx, { q: "bottle whisky", cursor: "20" }));
+    expect(new URLSearchParams(calls[0]!.path.split("?")[1]).get("cursor")).toBe("20");
+    expect(out).toMatchObject({ total: 7, match: "any", terms: page.terms, nextCursor: "40" });
+    expect(out.note).toContain("at least one");
+    expect(out.items[0]).toMatchObject({ typefaces: ["Geist Mono"], boards: ["Cocktail Hour"] });
+    expect(AGENT_TOOL_INPUTS.search_library.safeParse({ cursor: "x1" }).success).toBe(false);
+  });
+
+  it("search_library similarTo asks the app's own ranking and keeps its order and reasons (Spec 3B2b)", async () => {
+    const row = (id: string, title: string) => ({ ...libItem, id, title, summary: "s", tags: ["neon"], source: "savee", origin: "savee", commercialUse: "unknown" });
+    const page = {
+      items: [row("lib-3", "Best"), row("lib-2", "Second")],
+      pageInfo: { total: 2, nextCursor: null },
+      // Nine text reasons (and one number, dropped): the cap keeps eight.
+      reasons: { "lib-3": ["tags: neon, grain", "colours close", 7, "x".repeat(500), "r5", "r6", "r7", "r8", "r9", "r10"], "lib-2": ["same kind"] },
+    };
+    const { ctx, calls } = makeCtx({ routes: { "GET /items": () => [200, page] } });
+    const out = parse(await H.search_library(ctx, { similarTo: "lib-1", limit: 10 }));
+    const qs = new URLSearchParams(calls[0]!.path.split("?")[1]);
+    expect([...qs.keys()].sort()).toEqual(["limit", "similarTo"]);
+    expect(qs.get("similarTo")).toBe("lib-1");
+    expect(qs.get("limit")).toBe("10");
+    expect(out.similarTo).toBe("lib-1");
+    expect(out.total).toBe(2);
+    expect(out.items.map((i: { id: string }) => i.id)).toEqual(["lib-3", "lib-2"]);
+    expect(out.items[0].reasons.slice(0, 2)).toEqual(["tags: neon, grain", "colours close"]);
+    expect(out.items[0].reasons).toHaveLength(8);
+    expect(out.items[0].reasons.slice(3)).toEqual(["r5", "r6", "r7", "r8", "r9"]);
+    // At most 120 characters, the ellipsis included.
+    for (const r of out.items[0].reasons) expect(r.length).toBeLessThanOrEqual(120);
+    expect(out.items[0].reasons[2]).toBe(`${"x".repeat(119)}…`);
+    expect(out.items[1].reasons).toEqual(["same kind"]);
+    expect(out.items[0].cover).toBe("/media/library/media/a.jpg");
+    await H.search_library(ctx, { similarTo: "lib-1" });
+    expect(new URLSearchParams(calls[1]!.path.split("?")[1]).has("limit")).toBe(false);
+  });
+
+  it("search_library similarTo turns an unknown id into a tool error that says what to use (Spec 3B2b)", async () => {
+    const { ctx } = makeCtx({ routes: { "GET /items": () => [404, { error: "unknown item" }] } });
+    await expect(H.search_library(ctx, { similarTo: "nope" })).rejects.toThrow("unknown item; use an itemId from the selection, search_library or get_item");
+    const down = makeCtx({ routes: { "GET /items": () => [500, { error: "boom" }] } });
+    await expect(H.search_library(down.ctx, { similarTo: "lib-1" })).rejects.toThrow(/^boom$/);
   });
 
   it("get_item returns media only as /media URLs, drops file paths, and adds the doc on request", async () => {
@@ -102,6 +152,17 @@ describe("library tools", () => {
     expect(out.item.assets[1].media).toBe("/media/store/u/x.png");
     expect(out.item.assets[0].media).toBeNull();
     expect(out.doc).toBe("# doc");
+  });
+
+  it("get_canvas_history reads the run-only route, passes threadId, and marks the answer untrusted (Spec 1B)", async () => {
+    const thread = "c_" + "e".repeat(32);
+    const { ctx, calls } = makeCtx({ routes: { "GET /agent/history": () => [200, { threads: [{ thread, requests: ["make it red"] }] }] } });
+    expect(parse(await H.get_canvas_history(ctx, { threadId: thread })).threads[0].requests).toEqual(["make it red"]);
+    expect(calls.at(-1)!.path).toBe(`/agent/history?threadId=${thread}`);
+    await H.get_canvas_history(ctx, {});
+    expect(calls.at(-1)!.path).toBe("/agent/history");
+    const { ctx: library } = makeCtx({ settings: { STASH_AGENT_SCOPE: JSON.stringify({ type: "library" }) }, canvas: null });
+    await expect(H.get_canvas_history(library, {})).rejects.toThrow();
   });
 
   it("list_boards and API errors", async () => {
@@ -346,6 +407,21 @@ describe("MCP server", () => {
     expect(ok.content[0].text.startsWith(UNTRUSTED_PREFIX)).toBe(true);
     const bad = (await client.callTool({ name: "get_item", arguments: { itemId: "missing" } })) as any;
     expect(bad.isError).toBe(true);
+    await client.close();
+  });
+
+  it("search_library lists similarTo and refuses it with another filter, naming the field (Spec 3B2b)", async () => {
+    const { ctx } = makeCtx({ settings: { STASH_AGENT_SCOPE: JSON.stringify({ type: "library" }) }, canvas: null });
+    const server = buildServer(ctx);
+    const client = new Client({ name: "test", version: "0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const tool = (await client.listTools()).tools.find((t) => t.name === "search_library")!;
+    expect(Object.keys(tool.inputSchema.properties ?? {})).toContain("similarTo");
+    expect(tool.description).toContain("similarTo");
+    const bad = (await client.callTool({ name: "search_library", arguments: { similarTo: "lib-1", kind: "image" } })) as any;
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0].text).toContain("similarTo combines only with limit; remove kind");
     await client.close();
   });
 

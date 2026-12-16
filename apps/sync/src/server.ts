@@ -62,7 +62,12 @@ export function hostAllowed(host: string | null | undefined): boolean {
   return host === "" || loopbackHostHeader(host);
 }
 
-type Context = { grant: CheckedGrant; identity: DocumentIdentity };
+/** `observe` marks a read-only observer connection (Slice A, 2026-12-12): never appends, never sets presence. */
+type Context = { grant: CheckedGrant; identity: DocumentIdentity; observe?: true };
+
+/** The one request parameter that asks for an observer connection, and its one accepted value. */
+export const OBSERVE_PARAM = "stash_access";
+export const OBSERVE_VALUE = "observe";
 type Runtime = {
   identity: IdentityStore;
   mode: SyncMode;
@@ -93,7 +98,14 @@ function checked(runtime: Runtime, context: Context | undefined, name: string): 
   if (!context || !parsed || context.identity.name!==parsed.name ||
       context.grant.workspaceId!==parsed.workspaceId || context.grant.canvasId!==parsed.canvasId ||
       !recheckSyncGrant(runtime.identity,context.grant,runtime.mode) || !hasCanvasDocument(runtime.identity,parsed)) return denied();
-  return { grant:context.grant, identity:parsed };
+  return context.observe===true ? { grant:context.grant, identity:parsed, observe:true } : { grant:context.grant, identity:parsed };
+}
+/** No parameter: an ordinary connection. Exactly one `stash_access=observe`: an observer. Anything else is refused. */
+export function observeRequested(params: URLSearchParams): boolean {
+  const values=params.getAll(OBSERVE_PARAM);
+  if (values.length===0) return false;
+  if (values.length===1 && values[0]===OBSERVE_VALUE) return true;
+  return denied();
 }
 function registry(runtime: Runtime, identity: DocumentIdentity) {
   const canonical=parseDocumentName(identity.name);
@@ -108,6 +120,8 @@ function pendingJobItem(runtime:Runtime,context:Context,itemId:string):boolean{
     AND status IN ('initiated','in_progress')`).get(g.workspaceId,g.userId,g.canvasId,g.jobId,itemId);
 }
 function append(runtime: Runtime, context: Context, update: Uint8Array, reservedItem?:string) {
+  // An observer never writes, whichever path reaches here.
+  if (context.observe===true) return denied();
   // A membership/session revocation and this authorization/append serialize on the authority DB.
   // The short lock wait makes inability to establish authority a refusal.
   runInTransaction(runtime.identity.db,()=>{
@@ -140,6 +154,19 @@ function captureUpdates<T>(doc: Y.Doc, fn: () => T): { value: T; delta: Uint8Arr
   } finally {
     doc.off("update", collect);
   }
+}
+
+/** The server's own init delta for a stored state, or null when the doc is already initialized. */
+function initDelta(state: Uint8Array | null): Uint8Array | null {
+  const scratch=new Y.Doc();
+  try {
+    if (state) Y.applyUpdate(scratch,state);
+    return captureUpdates(scratch,()=>initDoc(scratch,"server")).delta;
+  } finally { scratch.destroy(); }
+}
+/** Closes an observer's document connection when it sends an update the doc does not already contain. */
+function observerWriteRefused(): never {
+  throw Object.assign(new Error("observer connection is read only"),{code:4403,reason:"Canvas observer is read only"});
 }
 
 function verifyUpdate(runtime: Runtime, context: Context, document: Y.Doc, update: Uint8Array, connection?: Connection) {
@@ -207,8 +234,19 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
   const server:Server<Context>=new Server<Context>({
     port:opts.port,address:"127.0.0.1",quiet:true,stopOnSignals:false,debounce:300,maxDebounce:2000,
     websocketOptions:{maxPayload:MAX_MESSAGE_BYTES+64*1024},
-    async onAuthenticate({documentName,token,requestHeaders}) {
-      return admitCanvas(identity,mode,origin,origins,server.address.port,documentName,token,requestHeaders,remote);
+    async onAuthenticate({documentName,token,requestHeaders,requestParameters,connectionConfig}) {
+      const observe=observeRequested(requestParameters);
+      const admitted=admitCanvas(identity,mode,origin,origins,server.address.port,documentName,token,requestHeaders,remote);
+      if (!observe) return admitted;
+      // Observers read the main canvas doc only, and only once it is initialized. Hocuspocus shares one load per
+      // doc name, so the refusal comes here, before any load, and a browser opening at the same moment is unaffected.
+      if (admitted.identity.subdocGuid!==null || initDelta(loadDocState(db,documentName))) return denied();
+      connectionConfig.readOnly=true;
+      return {...admitted,observe:true};
+    },
+    async beforeHandleAwareness({context,states,removedClients}) {
+      // An observer has no presence: its states and removals are dropped before they reach the document.
+      if (context?.observe===true) { states.clear(); removedClients.clear(); }
     },
     async beforeHandleMessage({update,documentName,connection,context}) {
       if (update.byteLength>MAX_MESSAGE_BYTES) throw Object.assign(new Error("sync message too large"),{code:1009,reason:"Message Too Big"});
@@ -228,6 +266,8 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       if (!document.hasConnection(connection)) return denied();
       if (type!==1 && type!==2) return;
       if (updateAlreadyApplied(document as unknown as Y.Doc,payload)) return;
+      // A new update from an observer closes its connection before validation or storage.
+      if (actor.observe===true) return observerWriteRefused();
       const reservedItem=verifyUpdate(runtime,actor,document as unknown as Y.Doc,payload,connection);
       // HP awaits beforeSync; the update is committed here, before the receiver applies/broadcasts/acks it.
       append(runtime,actor,payload,reservedItem);
@@ -239,15 +279,13 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       const state=loadDocState(db,documentName);
       if (state) Y.applyUpdate(document as unknown as Y.Doc,state);
       if (actor.identity.subdocGuid===null) {
-        const scratch=new Y.Doc();
-        try {
-          if (state) Y.applyUpdate(scratch,state);
-          const {delta}=captureUpdates(scratch,()=>initDoc(scratch,"server"));
-          if (delta && !updateAlreadyApplied(document as unknown as Y.Doc,delta)) {
-            append(runtime,actor,delta);
-            Y.applyUpdate(document as unknown as Y.Doc,delta);
-          }
-        } finally { scratch.destroy(); }
+        const delta=initDelta(state);
+        if (delta && !updateAlreadyApplied(document as unknown as Y.Doc,delta)) {
+          // Final guard: an observer's load never initializes (the load fails, nothing persists or stays loaded).
+          if (actor.observe===true) return denied();
+          append(runtime,actor,delta);
+          Y.applyUpdate(document as unknown as Y.Doc,delta);
+        }
       }
     },
     async onStoreDocument({document}) {

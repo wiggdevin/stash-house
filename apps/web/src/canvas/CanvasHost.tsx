@@ -30,13 +30,27 @@ import {
   membershipUndoProblem,
   undoStepItemIds,
   trackMembership,
+  setReference,
+  listGroups,
+  deletedGroup,
+  liveGroupOf,
+  referenceTargetProblem,
+  replaceItemProblem,
+  setGroupProblem,
+  type GroupInfo,
+  groupNodes,
+  renameGroup,
+  setGroup,
+  replaceItemNode,
+  ungroup,
   type ItemNode,
   type OpOrigin,
+  type ReferencePatch,
 } from "@stash/doc";
 import { appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, type CardKind, FRAME_EDGE_MAX, ItemSummarySchema, PartSnapshotSchema, TRAY_WIDTH, WORLD_LIMIT, type CanvasItemNode, type ItemSummary, type LayerNode, type StashItem } from "@stash/schema";
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, Pipette, Plus, Scissors, Slash, Square, StickyNote, ListChecks, Trash2, Type, Unlink } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, Lock, LockOpen, Magnet, Maximize2, Minus, PanelBottom, PanelLeft, Pipette, Plus, Scissors, Slash, Square, StickyNote, ListChecks, Trash2, Type, Unlink } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -48,14 +62,17 @@ import {
   type ReactNode,
 } from "react";
 import type * as Y from "yjs";
+import { FramePoint, useFramePoint } from "./FramePoint";
 import { CanvasAgentLayer } from "@/agent-ui/CanvasAgentLayer";
 import { RecipeMenu } from "@/agent-ui/RecipeMenu";
+import { useFrameReview } from "@/agent-ui/review/FrameReview";
 import { visibleBand } from "@/agent-ui/dock/visibleBand";
 import { PIN_WIDTH } from "@/agent-ui/dock/DockShell";
 import { ResultCardActionsContext, type ResultCardActions } from "@/agent-ui/thread/actions";
 import { EO, REDUCED } from "@/agent-ui/dock/motion";
 import { AGENT_DOCK_KEY, openAgentDock } from "@/library/hotkeys";
-import { installStashApi, type StashCanvasAgent } from "@/contracts";
+import { showToast } from "@/library/Toast";
+import { installStashApi } from "@/contracts";
 import { itemDragOver } from "@/maker-canvas/ItemDrop";
 import { MakerPanelHost } from "@/maker/MakerPanelHost";
 import { MAKER_OVERLAYS, MAKER_PANELS } from "@/maker/registry";
@@ -71,7 +88,9 @@ import { layerLabel } from "@/maker-canvas/layer-label";
 import { NewFrameMenu } from "@/maker-canvas/NewFrameMenu";
 import { nearTargets, sameGuides, snapActive, snapBox, snapMove, snapResize, snapThreshold, unionBox, worldBox, type Guide, type SnapBox } from "@/maker-canvas/snap";
 import { useLibraryFonts } from "@/maker-canvas/useLibraryFonts";
-import { useMakerNodes } from "@/maker-canvas/useMakerNodes";
+import { openCanvasChat } from "@/agent-ui/dock/canvas-draft";
+import { scriptApi } from "./script-api";
+import { readMakerNodes, useMakerNodes } from "@/maker-canvas/useMakerNodes";
 import { KIND_RENDERERS } from "@/kinds/registry";
 import { LivePanelNode } from "@/genui/canvas/LivePanelNode";
 import { useLivePanels } from "@/genui/canvas/useLivePanels";
@@ -82,9 +101,14 @@ import { installLivePanelQa } from "@/genui/canvas/qa";
 import { clearFileIn, fileIn, onScreen } from "@/agent-ui/dock/fileIn";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
+import { TRAY_DRAG_MAX } from "@/tray/selection";
+import { placeInGroups, resolveGroup, type AddSelection, type GroupResult } from "@/tray/placement";
+import { ReferenceEditor } from "./ReferenceEditor";
+import { GroupOutline, SelectionTools, dropOnGroup, groupAt, titleInView } from "./ReferenceGroups";
 import { CanvasDots } from "./CanvasDots";
 import { CanvasSidebar } from "./sidebar/CanvasSidebar";
-import { CanvasRail } from "./sidebar/CanvasRail";
+import { readRailPosition, writeRailPosition, type RailPosition } from "./sidebar/state";
+import { CanvasRail, RAIL_BUTTON } from "./sidebar/CanvasRail";
 import { RailMoreMenu } from "./sidebar/RailMoreMenu";
 import { useCanvasSidebar } from "./sidebar/useCanvasSidebar";
 import {
@@ -109,11 +133,12 @@ import { cacheFromSummary, summaryFromItem } from "./summary";
 import { beginItemDrop, dropOnTarget, ITEM_DROP_ATTR } from "@/maker/site/item-drop";
 import { frameDropTarget } from "@/maker/site/page-view";
 import { OFFLINE_SAVE_FAILED_MESSAGE, REFUSED_MESSAGE, REFUSED_PENDING_MESSAGE, REFUSED_STOPPED_MESSAGE, useCanvasDoc, useItemNodes } from "./useCanvasDoc";
-import { DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, railWidth, sidebarFit, toolbarCentre } from "./layout";
+import { BOTTOM_RAIL_HEIGHT, DOCK_GAP, dockInsets, INSPECT_CHIP_WIDTH, dockLayout, inspectorYields, railWidth, sidebarFit, toolbarCentre } from "./layout";
 import { useChrome } from "./useChrome";
 import { beginGesture, beginMoveGesture, marqueeHits, pinchViewport, rectFrom, unionIds } from "./gesture";
 import { Handles } from "./Handles";
 import { canvasEmpty, statusLabel } from "./status-label";
+import { useLiveCanvas } from "./useLiveCanvas";
 import { partCaption, partCaptionText, partRatios, partSnapshot } from "./part";
 import { boundsFromBox, boundsOf, boxOf, groupLocksRatio, isMediaNode, resizeBox, resizeGroup, type Box, type Handle } from "./resize";
 import { centredViewport, clampZoom, fitInsets, fitViewport, screenToWorld, visibleWorldRect, zoomAt, type Rect, type Size, type Viewport } from "./viewport";
@@ -126,7 +151,7 @@ function isLockedNode(doc: Y.Doc, id: string): boolean {
   return n?.get?.("locked") === true;
 }
 
-export const TRAY_DRAG_MAX = 24;
+export { TRAY_DRAG_MAX };
 /** Snapping on or off, per browser (N5): not in the shared doc. Alt held inverts it for one drag. */
 export const SNAP_STORAGE_KEY = "stash:canvas-snap";
 /** The snapping toggle key: free on the canvas (A opens the dock), never while typing in a field. */
@@ -137,10 +162,10 @@ type ArrangeWhere = "front" | "back" | "forward" | "backward";
 const TRAY_DROP_STEP = 440;
 /** A live panel's resize handles overhang its box by 9px. */
 const PIN_HANDLE = 9;
-/** Phones: the rail's end at rest (16px chat offset + 52px capsule + 8px), and the height it always keeps (toggle and
- *  switches, 4 x 44px + padding) when a chat panel stands tall. */
+/** Clear the resting chat (16px offset + 52px capsule + 8px). Keep room for the chevron,
+ * sidebar toggle and one scrolling tool when a draft grows. */
 const PHONE_RAIL_BOTTOM = 76;
-const PHONE_RAIL_MIN = 200;
+const PHONE_RAIL_MIN = 3 * 44 + 4;
 
 export interface CanvasHostTestProps {
   /** Use this doc and do not connect to the sync server (tests, storybook-style previews). */
@@ -153,8 +178,10 @@ export interface CanvasHostTestProps {
   trayOpen?: boolean;
 }
 
+const FALLBACK_SIZE = { width: 1280, height: 800 };
+
 function useHostSize(ref: React.RefObject<HTMLElement | null>, fixed?: Size): Size {
-  const [size, setSize] = useState<Size>(fixed ?? { width: 1280, height: 800 });
+  const [size, setSize] = useState<Size>(fixed ?? FALLBACK_SIZE);
   useLayoutEffect(() => {
     if (fixed) return setSize(fixed);
     const el = ref.current;
@@ -187,7 +214,7 @@ type Drag =
   // (review BLOCK 2). `applied`: the offset written so far, so each move writes only the difference to its snapped
   // place and a peer's move meanwhile still adds (N5). `alt`, `on`: the last Alt state and whether that move snapped.
   // `peer`: a peer edited the canvas during this gesture; it snaps no more (verify BLOCK 1; watchPeers).
-  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean; hold?: string[]; noDrop?: boolean }
+  | { kind: "move"; pointerId: number; x: number; y: number; ids: string[]; clicked: string | null; moved: boolean; end: () => void; takeBack: () => void; snap?: { id: string; start: SnapBox }; frames: boolean; groups?: GroupInfo[]; settling?: boolean; x0: number; y0: number; z0: number; raw0: Pt; alt: boolean; on: boolean; applied: Pt; peer?: boolean; hold?: string[]; noDrop?: boolean }
   // A press on a locked node: it selects, and the drag moves nothing; the first move says why (review B5). A plain
   // click on it inside a multi-selection still narrows the selection to it (`clicked`, as for a move; WARN 1).
   | { kind: "locked"; pointerId: number; x: number; y: number; name: string; told: boolean; clicked: string | null; moved: boolean }
@@ -209,7 +236,7 @@ const owns = (d: Drag, pointerId: number) => (d.kind === "pinch" ? d.a === point
 function saveCardField(host: HTMLElement | null): void {
   const el = document.activeElement;
   if (!(el instanceof HTMLElement) || !host?.contains(el)) return;
-  if ((el.matches("input, textarea") && el.closest("[data-card-id]")) || el.matches('[data-testid^="maker-text-editor-"]')) el.blur();
+  if ((el.matches("input, textarea") && el.closest("[data-card-id], [data-group-title]")) || el.matches('[data-testid^="maker-text-editor-"]')) el.blur();
 }
 
 /** The path prefix this page's media URLs carry (a Google-mode workspace), as the sync server checks card covers. */
@@ -230,6 +257,13 @@ export function panelCanScroll(el: HTMLElement | null, dy: number): boolean {
 export function CanvasHost({ canvasId, authority, doc: injected, initialViewport, viewportSize, trayOpen = false }: CanvasHostProps & CanvasHostTestProps) {
   const { doc, status, refusal, offlineSaveFailed } = useCanvasDoc(canvasId, injected, authority);
   const nodes = useItemNodes(doc);
+  // useItemNodes publishes a fresh snapshot on every doc update, including section-only renames.
+  const groups = useMemo(() => doc && doc.getMap("sections").size ? listGroups(doc) : [], [doc, nodes]);
+  const [selecting, setSelecting] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [editor, setEditor] = useState<{ id: string; replacing: boolean } | null>(null);
+  const [groupTarget, setGroupTarget] = useState<string | null>(null);
+  const pressedNode = useRef<string | null>(null);
   /** Frames and their layers (Maker-A). Kept apart from `nodes`: the agent layer and the items chip count items only. */
   const maker = useMakerNodes(doc);
   /** Generated panels pinned from the chat (slice 2A): they select, move and resize like nodes, and are not maker nodes. */
@@ -242,7 +276,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const floatById = useMemo(() => new Map<string, (typeof floats)[number]>(floats.map((p) => [p.id, p])), [floats]);
   const hostRef = useRef<HTMLDivElement>(null);
   const size = useHostSize(hostRef, viewportSize);
-  const [vp, setVp] = useState<Viewport>(() => initialViewport ?? centredViewport(viewportSize ?? { width: 1280, height: 800 }));
+  const [vp, setVp] = useState<Viewport>(() => initialViewport ?? centredViewport(viewportSize ?? FALLBACK_SIZE));
   const vpRef = useRef(vp);
   vpRef.current = vp;
   /** The doc this host shows now; async work checks it after an await (the canvas can change meanwhile). */
@@ -381,15 +415,24 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       };
       const ids = undoStepItemIds(doc, undo, dir);
       if (!ids.length) return take({});
+      // The step whose items are read. A write during the read pushes a newer step (and clears redo): the undo then
+      // takes nothing, rather than the newer step (audit 2026-12-15).
+      const stack = () => (dir === "undo" ? undo.undoStack : undo.redoStack);
+      const target = stack().at(-1);
       undoBusy.current = true;
       ownerGen.current++;
       fetchItems(ids)
         .then(
-          (items) =>
+          (items) => {
+            if (stack().at(-1) !== target) {
+              if (docRef.current === doc) setError(`${dir === "undo" ? "Undo" : "Redo"}: the canvas changed while the library was read; nothing was ${dir === "undo" ? "undone" : "redone"}`);
+              return;
+            }
             take({
               resolveItem: (id) => (items.has(id) ? items.get(id)! : (queryClient.getQueryData<StashItem | null>(itemQueryKey(id)) ?? null)),
               mediaPathPrefix: MEDIA_PREFIX(),
-            }),
+            });
+          },
           // After a doc swap the message line is the new doc's (a refusal notice): say nothing.
           (err: unknown) => {
             if (docRef.current === doc) setError(`${dir === "undo" ? "Undo" : "Redo"}: the library could not be read (${err instanceof Error ? err.message : String(err)})`);
@@ -428,6 +471,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       dropReads.current.clear();
       held.current = [];
       setUploading([]);
+      setSelecting(false);
+      setRenaming(null);
+      setEditor(null);
+      setGroupTarget(null);
       setDragOut([]);
       setPanning(false);
       setMarquee(null);
@@ -444,9 +491,19 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const visiblePanels = useMemo(() => cullNodes(panels, vp, size), [panels, vp, size]);
   const visibleCards = useMemo(() => cullNodes(cards, vp, size), [cards, vp, size]);
   const sel = useMemo(() => selected.filter((id) => byId.has(id) || maker.byId.has(id) || floatById.has(id)), [selected, byId, maker, floatById]);
+  // Read-only: the owner's enabled live canvas pairing sees this selection; it grants no edit right.
+  // The live read gets the visible world rectangle and zoom only; the hook rounds it and settles pans before sending.
+  const liveRect = visibleWorldRect(vp, size);
+  useLiveCanvas(canvasId, doc, status, sel,
+    { x: liveRect.left, y: liveRect.top, width: liveRect.right - liveRect.left, height: liveRect.bottom - liveRect.top, zoom: vp.zoom });
   const panelSel = useMemo(() => (hold ? hold.filter((id) => maker.byId.has(id)) : sel), [hold, sel, maker]);
   const selSet = useMemo(() => new Set(sel), [sel]);
   const one = sel.length === 1 ? byId.get(sel[0]!) : undefined;
+  const selectedMaker = sel.length === 1 ? maker.byId.get(sel[0]!) : undefined;
+  const point = useFramePoint(canvasId, doc, selectedMaker?.type === "frame" ? selectedMaker : undefined, liveRect);
+  const reference = one ?? (selectedMaker?.type === "layer" ? selectedMaker : undefined);
+  const groupedSelection = groups.some((g) => g.memberIds.some((id) => selSet.has(id)));
+  const attachedPart = groupedSelection && sel.some((id) => byId.has(byId.get(id)?.parentId ?? ""));
   /** Unlocked ids to move; a layer whose frame also moves is left out (the frame carries it). */
   const movableOf = useCallback(
     (ids: string[]) =>
@@ -471,6 +528,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   /** The frame the Inspector shows: the active one, or the held one during an N11 card drag. */
   const panelFrame = useMemo(() => (hold ? frameOf(panelSel) : activeFrame), [hold, frameOf, panelSel, activeFrame]);
   const panelKids = panelFrame ? (maker.children.get(panelFrame.id) ?? []) : [];
+  const review = useFrameReview(canvasId, maker, hold || authority?.mode === "google" ? [] : sel);
   const oneMaker = panelSel.length === 1 ? maker.byId.get(panelSel[0]!) : undefined;
   /** Two or more unlocked items and frames selected: one group box with its own handles (audit #4). */
   const resizeMembers = useMemo(
@@ -488,8 +546,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const narrow = size.width < NARROW_PX;
   /** W2-4a: the left sidebar (Layers, Chats, Assets) in the tray's slot; `leftW` (below) is what it takes from the canvas. */
   const sidebar = useCanvasSidebar({ initialAssets: trayOpen, narrow });
-  /** The always-shown left rail (the old bottom toolbar's tools and the sidebar switches) is never under the canvas. */
-  const railW = railWidth(narrow);
+  const [position, setPosition] = useState<RailPosition | null>(null);
+  useLayoutEffect(() => setPosition(readRailPosition()), []);
+  const horizontal = position === "bottom";
+  const collapsed = position === "collapsed";
+  const railW = horizontal || collapsed ? 0 : railWidth(narrow);
+  const phoneLeft = (collapsed ? 44 : railW) + 8;
+  const railH = horizontal ? BOTTOM_RAIL_HEIGHT : 0;
+  const moveRail = (next: RailPosition) => {
+    writeRailPosition(next);
+    setPosition(next);
+  };
   const fonts = useLibraryFonts(maker.frames.length > 0);
   /** One right-hand dock (audit #1): the inspector, holding the make panel, yields to the chat and the bottom chrome. */
   const chromeM = useChrome(hostRef);
@@ -506,6 +573,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       panel: !!makeType && makeType !== "board" && !!MAKER_PANELS[makeType as keyof typeof MAKER_PANELS],
       chatWidth,
       chrome: chromeM.chrome,
+      railHeight: railH,
       leftWidth,
     });
   /**
@@ -527,7 +595,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     (o: boolean) => {
       if (o) setInspectWins(false);
       // On a phone the sheets never stack (W2-4a fix 1, W2): the dock opened last shows.
-      if (o && narrowRef.current) hideSidebar(false);
+      if (o && narrowRef.current) {
+        hideSidebar(false);
+        setInspectorOpen(false);
+      }
     },
     [hideSidebar],
   );
@@ -556,6 +627,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const railBottom = sheetOpen
     ? "calc(46dvh + 16px)"
     : Math.min(Math.max(PHONE_RAIL_BOTTOM, chromeM.chrome ? Math.round(size.height - chromeM.chrome.top + 8) : 0), size.height - PHONE_RAIL_MIN);
+  const railRoom = size.height - (typeof railBottom === "number" ? railBottom : Math.ceil(size.height * 0.46) + 16);
   // On a phone the sidebar and Inspector sheets never stack (W2-4a fix 1, W2): the one opened last shows. A resize
   // to a phone with both open keeps the sidebar.
   useEffect(() => {
@@ -722,7 +794,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (docRef.current !== doc || doc.isDestroyed || undoBusy.current || ownsCapture(drag.current)) return;
       const cur = selRef.current;
       const now = doc.getMap<Y.Map<unknown>>("artboards").get(n.id)?.toJSON() as ItemNode | undefined;
-      const attached = now?.parentId != null && !doc.getMap("sections").has(now.parentId);
+      const attached = now?.parentId != null && !liveGroupOf(doc, now.parentId) && !deletedGroup(doc, now.parentId);
       if (cur.length !== 1 || cur[0] !== n.id || now?.type !== "item" || attached || motionBlock(now)) return;
       if (!item) return setError("Make motion: the item is no longer in the library");
       step("Make motion", () => {
@@ -777,63 +849,92 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     },
     [doc],
   );
-  const viewCentre = useCallback(() => screenToWorld(vpRef.current, { x: size.width / 2, y: size.height / 2 }), [size]);
+  const centreX = toolbarCentre(size.width, leftW, pinColumn);
+  const centreY = (size.height - railH - (narrow ? PHONE_RAIL_BOTTOM : 0)) / 2;
+  // Match empty Fit after the host and rail are measured. Subsequent layout changes keep the user's view.
+  const started = useRef(!!initialViewport);
+  useLayoutEffect(() => {
+    if (started.current || !position || size === FALLBACK_SIZE) return;
+    started.current = true;
+    setVp({ x: centreX, y: centreY, zoom: 1 });
+  }, [position, size, centreX, centreY]);
+  const viewCentre = useCallback(() => screenToWorld(vpRef.current, { x: centreX, y: centreY }), [centreX, centreY]);
   /** Tray "Add" and agent places without a point: the free spot nearest the view centre (full bounds, no overlap). */
   const placeFree = useCallback(
     (s: ItemSummary, origin: OpOrigin = LOCAL, opts?: { part?: string | null; display?: "card" | "sheet" }) => {
       if (!doc) throw new Error("the canvas is not loaded yet");
       if (doc.isDestroyed) throw new Error(STALE_CANVAS);
-      const at = findFreeCentre(doc, { near: viewCentre(), ...placedSize({ cache: cacheFromSummary(s) }) });
+      const at = findFreeCentre(doc, { near: viewCentre(), ...placedSize({ cache: cacheFromSummary(s), display: opts?.display }) });
       return place(s, at, origin, opts);
     },
     [doc, place, viewCentre],
   );
-  /**
-   * Tray and drop placements read each item from the server first (canvas audit B02): a tile shown before a delete in
-   * another tab names an item that is gone, and the sync server refuses that write and resets the canvas. Gone items
-   * are named and not placed; `write` places the rest from their current summaries and returns the new node ids, and
-   * `placed` runs once they are written. Offline nothing is placed: the read would wait and the writes would land on
-   * reconnect, unseen (B02 review).
-   */
+  /** Check each reference at the time of the gesture (B02). A missing or unreadable item
+   * must not take its neighbours with it. Record each successful write even if a later one fails. */
   const placeFresh = useCallback(
-    (list: readonly ItemSummary[], write: (fresh: ItemSummary[]) => string[], placed?: () => void) => {
-      const d = docRef.current;
-      if (!d || !list.length) return;
-      if (!onlineManager.isOnline()) return setError(`Place: ${OFFLINE_NOTICE}`);
-      fetchItems(list.map((s) => s.id)).then(
-        (items) => {
-          if (docRef.current !== d || d.isDestroyed) return;
-          // A drag held meanwhile owns the undo step; the cards would join it (canvas audit B01).
-          if (heldRef.current()) return setError(`Place ${HELD_NOTICE}`);
-          const gone = list.filter((s) => !items.get(s.id));
-          const fresh = list.flatMap((s) => {
-            const item = items.get(s.id);
-            return item ? [summaryFromItem(item)] : [];
-          });
-          if (fresh.length)
-            run("Place", () => {
-              setSelected(write(fresh));
-              placed?.();
-            });
-          if (gone.length) setError(`Place: ${gone.map((s) => s.title || "Untitled").join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the library.`);
-        },
-        (err: unknown) => {
-          if (docRef.current === d) setError(`Place: the library could not be read (${err instanceof Error ? err.message : String(err)})`);
-        },
-      );
+    async (list: readonly ItemSummary[], write: (s: ItemSummary, index: number) => string, signal?: AbortSignal): Promise<GroupResult> => {
+      const stopped = { added: [], stopped: true };
+      const scope = currentRequestScope();
+      const current = () => doc && docRef.current === doc && !doc.isDestroyed && mounted.current && !signal?.aborted &&
+        currentRequestScope().workspaceId === scope.workspaceId;
+      if (!current() || !list.length) return stopped;
+      const refuse = (message: string) => {
+        setError(message);
+        return stopped;
+      };
+      if (!onlineManager.isOnline()) return refuse(`Place: ${OFFLINE_NOTICE}`);
+      const reads = await Promise.allSettled(list.map((s) => fetchItem(s.id, signal, scope)));
+      if (!current()) return stopped;
+      if (!onlineManager.isOnline()) return refuse(`Place: ${OFFLINE_NOTICE}`);
+      if (heldRef.current()) return refuse(`Place ${HELD_NOTICE}`);
+      if (undoBusy.current) return refuse("Place: wait for undo or redo to finish.");
+      const { fresh, notice } = resolveGroup(list, reads, (id, item) => queryClient.setQueryData(itemQueryKey(id), item));
+      const added: string[] = [], nodes: string[] = [];
+      if (fresh.length) run("Place", () => {
+        try {
+          for (const s of fresh) {
+            nodes.push(write(s, nodes.length));
+            added.push(s.id);
+          }
+        } finally {
+          if (nodes.length) setSelected(nodes);
+        }
+      });
+      if (notice && added.length === fresh.length) setError(`Place: ${notice}`);
+      return { added, stopped: added.length < fresh.length };
     },
-    [fetchItems, run],
+    [doc, queryClient, run],
   );
-  /** Tray Adds in one tick (Add for a selection calls it per item) share one read and one notice. */
-  const trayAdds = useRef<{ list: ItemSummary[]; placed?: () => void }>({ list: [] });
-  const addTray = (s: ItemSummary, placed?: () => void) => {
-    const batch = trayAdds.current;
-    if (placed) batch.placed = placed;
-    if (batch.list.push(s) > 1) return;
-    queueMicrotask(() => {
-      trayAdds.current = { list: [] };
-      placeFresh(batch.list, (fresh) => fresh.map((f) => placeFree(f)), batch.placed);
-    });
+  const pendingAdds = useRef(new Set<string>());
+  const addTray = async (s: ItemSummary) => {
+    if (pendingAdds.current.has(s.id)) return;
+    pendingAdds.current.add(s.id);
+    try {
+      const { added } = await placeFresh([s], (item) => placeFree(item));
+      if (added.length && sheetNow.current) hideSidebar(false);
+    } finally {
+      pendingAdds.current.delete(s.id);
+    }
+  };
+  const addSelection: AddSelection = async (list, job, progress) => {
+    const workspace = currentRequestScope().workspaceId;
+    const stop = () => job.abort("undo");
+    undo?.on("stack-item-popped", stop);
+    try {
+      const remaining = await placeInGroups(list, job.signal, progress, (group) => {
+        if (currentRequestScope().workspaceId !== workspace) job.abort("workspace");
+        return placeFresh(group, (item) => placeFree(item), job.signal);
+      });
+      // Closing Assets removes the progress bar. Keep the result visible on the same canvas.
+      if (job.signal.reason === "tray-closed" && remaining.length && mounted.current && docRef.current === doc &&
+          currentRequestScope().workspaceId === workspace) {
+        showToast({ message: `Add stopped. ${list.length - remaining.length} added, ${remaining.length} left.` });
+      }
+      if (!remaining.length && !job.signal.aborted && sheetNow.current) hideSidebar(false);
+      return remaining;
+    } finally {
+      undo?.off("stack-item-popped", stop);
+    }
   };
 
   /** Place on a pinned panel's result cards (an ItemGrid): the free spot nearest the view centre, then select it. */
@@ -917,6 +1018,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     }
   };
 
+  // Free placement follows the latest layout without expiring the document handle.
+  const freeRef = useRef(placeFree);
+  useLayoutEffect(() => { freeRef.current = placeFree; }, [placeFree]);
+
   // ---------- agent API ----------
   useEffect(() => {
     if (!doc) return;
@@ -931,40 +1036,99 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (!n || n.get("type") !== "item") throw new Error(`node ${id} not found`);
       return n.toJSON() as ItemNode;
     };
-    const canvas: StashCanvasAgent = {
-      canvasId: () => canvasId,
-      place: fresh((itemId: string, at?: { x: number; y: number }, opts?: { part?: string | null; display?: "card" | "sheet" }) => {
-        const s = known.current.get(itemId) ?? cachedSummary(queryClient, itemId);
-        if (!s) throw new Error(`place: item ${itemId} is unknown here; add it from the library tray first (the canvas knows kinds only for items it has listed or loaded)`);
-        return at ? place(s, at, AGENT, opts) : placeFree(s, AGENT, opts);
+    // Compare requested targets around the synchronous op. Locks, clamping and unchanged
+    // values can all turn an existing target into a no-op.
+    const write = (ids: string[], apply: () => void, group = false) => {
+      const snapshot = (id: string) => {
+        const row = doc.getMap<Y.Map<unknown>>(group ? "sections" : "artboards").get(id)
+          ?? (group ? undefined : doc.getMap<Y.Map<unknown>>("sections").get(id));
+        return row && JSON.stringify(row.toJSON());
+      };
+      const before = new Map(ids.map(id => [id, snapshot(id)]));
+      const changed: string[] = [], missing: string[] = [], unchanged: string[] = [];
+      for (const [id, value] of before) if (value === undefined) missing.push(id);
+      if (missing.length < before.size) {
+        apply();
+        for (const [id, value] of before) {
+          if (value !== undefined) (value === snapshot(id) ? unchanged : changed).push(id);
+        }
+      }
+      return { changed, missing, unchanged };
+    };
+    const surface = scriptApi({
+      openChat: fresh((text: string) => openCanvasChat(canvasId, text)),
+      canvasId: fresh(() => canvasId),
+      // Always read from the server, as replaceMember does: a cached item deleted since would be refused at sync, and
+      // that refusal clears this tab's unacked edits (audit 2026-12-15).
+      place: fresh(async (itemId: string, at?: { x: number; y: number }, opts?: { part?: string | null; display?: "card" | "sheet" }) => {
+        const item = (await fetchItems([itemId])).get(itemId);
+        if (!live || doc.isDestroyed) throw new Error(STALE_CANVAS);
+        if (!item) throw new Error(`item ${itemId} is not in the library`);
+        const s = summaryFromItem(item);
+        return at ? place(s, at, AGENT, opts) : freeRef.current(s, AGENT, opts);
       }),
-      move: fresh((ids: string[], dx: number, dy: number) => ops.moveNodes(doc, ids, dx, dy, AGENT)),
-      setView: fresh((id: string, view: Parameters<typeof ops.setView>[2]) => ops.setView(doc, id, view, AGENT)),
-      explode: fresh((id: string) => {
+      move: fresh((ids: string[], dx: number, dy: number) => write(ids, () => ops.moveNodes(doc, ids, dx, dy, AGENT))),
+      setView: fresh((id: string, view: Parameters<typeof ops.setView>[2]) => write([id], () => ops.setView(doc, id, view, AGENT))),
+      explode: fresh(async (id: string) => {
+        const { itemId } = need(id);
+        const item = queryClient.getQueryData<StashItem | null>(itemQueryKey(itemId))
+          ?? await queryClient.fetchQuery({ queryKey: itemQueryKey(itemId), queryFn: () => fetchItem(itemId) });
+        if (!live || doc.isDestroyed) throw new Error(STALE_CANVAS);
         const n = need(id);
-        const item = queryClient.getQueryData<StashItem | null>(itemQueryKey(n.itemId));
+        if (n.itemId !== itemId) throw new Error("The item changed while loading. Try again.");
+        if (!item) throw new Error(`item ${itemId} is not in the library`);
         ensureParts(n, item, AGENT);
         return ops.explode(doc, id, AGENT, partRatios(item));
       }),
-      remove: fresh((ids: string[]) => ops.deleteNodes(doc, ids, AGENT)),
-      nodes: fresh(() =>
-        ops.listItemNodes(doc).map((n) => ({
+      remove: fresh((ids: string[]) => write(ids, () => ops.deleteNodes(doc, ids, AGENT))),
+      nodes: fresh((options?: { frames?: boolean }) => {
+        const items = ops.listItemNodes(doc).map((n) => ({
           id: n.id,
           itemId: n.itemId,
           itemKind: n.itemKind,
+          part: n.part ?? null,
+          view: structuredClone(Object.fromEntries(Object.entries(n).filter(([key]) => CANVAS_SPEC[n.itemKind].viewKeys.includes(key)))),
           x: n.left,
           y: n.top,
           width: n.width * (n.scaleX || 1),
           height: n.height * (n.scaleY || 1),
-        }))),
+          parentId: n.parentId ?? null,
+          ...(n.referenceNote !== undefined ? { referenceNote: n.referenceNote } : {}),
+          ...(n.referenceRole !== undefined ? { referenceRole: n.referenceRole } : {}),
+        }));
+        if (!options?.frames) return items;
+        const native = Array.from(readMakerNodes(doc).byId.values(), n => ({
+          kind: n.type, id: n.id, name: n.name, parentId: n.parentId ?? null,
+          x: n.left, y: n.top, width: n.width * (n.scaleX || 1), height: n.height * (n.scaleY || 1),
+          ...(n.type === "layer" ? { itemId: n.itemId, mediaKind: n.mediaKind, fit: n.fit } : {}),
+        }));
+        return [...items.map(n => ({ ...n, kind: "item" })), ...native];
+      }),
       viewport: fresh(() => ({ ...vpRef.current })),
-    };
-    installStashApi({ canvas });
+      // Reference notes and groups (2026-12-12): the @stash/doc ops, origin agent:window.
+      setReference: fresh((id: string, patch: ReferencePatch) => write([id], () => setReference(doc, id, patch, AGENT))),
+      groups: fresh(() => listGroups(doc)),
+      group: fresh((ids: string[], name?: string) => groupNodes(doc, ids, name, AGENT)),
+      renameGroup: fresh((id: string, name: string) => write([id], () => renameGroup(doc, id, name, AGENT), true)),
+      setGroup: fresh((ids: string[], groupId: string | null) => setGroup(doc, ids, groupId, AGENT)),
+      // The item is read from the server first, so a deleted item is refused here, not at sync (review W5).
+      replaceMember: fresh(async (id: string, itemId: string) => {
+        const item = (await fetchItems([itemId])).get(itemId) ?? null;
+        if (!live || doc.isDestroyed) throw new Error(STALE_CANVAS);
+        if (!item) throw new Error(`replaceMember: item ${itemId} is not in the library`);
+        const s = summaryFromItem(item);
+        return replaceItemNode(doc, id, { itemId: s.id, itemKind: s.kind, cache: cacheFromSummary(s) }, AGENT);
+      }),
+      ungroup: fresh((id: string) => ungroup(doc, id, AGENT)),
+    }, canvasId);
+    installStashApi(surface);
     return () => {
       live = false;
-      if (typeof window !== "undefined" && window.stash?.canvas === canvas) installStashApi({ canvas: undefined });
+      if (typeof window !== "undefined" && window.stash?.canvas === surface.canvas) {
+        installStashApi({ canvas: undefined, help: undefined, report: undefined });
+      }
     };
-  }, [canvasId, doc, ensureParts, place, placeFree, queryClient]);
+  }, [canvasId, doc, ensureParts, fetchItems, place, queryClient]);
 
   // ---------- pinned panels: "Pin to canvas" targets this canvas while it is open (slice 2A) ----------
   const activeFrameId = useRef<string | null>(null);
@@ -995,7 +1159,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   phonePinWidthRef.current = size.width - railW - 2 * (PIN_HANDLE + 4);
   const pinCentreRef = useRef(viewCentre);
   // Pins centre in the canvas right of the rail (and the open column on wide screens).
-  pinCentreRef.current = () => screenToWorld(vpRef.current, { x: toolbarCentre(size.width, narrow ? railW : leftW, pinColumn), y: size.height / 2 });
+  pinCentreRef.current = viewCentre;
   useEffect(() => {
     if (!doc) return;
     const host = hostRef.current;
@@ -1042,13 +1206,38 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
+    // Capture before panels stop propagation. The dock is portalled under body.
+    const sideways = (e: WheelEvent) => Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    const onSideways = (e: WheelEvent) => {
+      const t = e.target;
+      if (!sideways(e) || !(t instanceof Element) || (!el.contains(t) && !t.closest("[data-agent-dock-root]"))) return;
+      const panel = t.closest('[data-hotkey-boundary], [data-testid="canvas-rail"], [data-testid="canvas-tray"], [data-panel-scroll], [data-agent-dock-root]');
+      if (panel) {
+        // Let horizontal strips scroll natively until they reach the edge in this direction.
+        for (let n: Element | null = t; n && n !== panel.parentElement; n = n.parentElement) {
+          const max = n.scrollWidth - n.clientWidth;
+          if (max > 0 && (e.deltaX > 0 ? n.scrollLeft < max - 0.5 : n.scrollLeft > 0) &&
+            ["auto", "scroll"].includes(getComputedStyle(n).overflowX)) return;
+        }
+      }
+      e.preventDefault();
+      // Scrollable cards and pinned panels move with the world once their strip runs out.
+      if (!panel || (panel.hasAttribute("data-panel-scroll") && panel.closest(PANNABLE))) {
+        setVp((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
+      }
+    };
     const onWheel = (e: WheelEvent) => {
+      if (sideways(e)) return;
       // Let the tray, toolbar, open sheets and agent overlays (dock, cost confirm) scroll natively; ctrl/meta still zooms on the canvas.
       const t = e.target as Element | null;
       if (t?.closest?.("[data-hotkey-boundary]")) return;
       if (!e.ctrlKey && !e.metaKey && t?.closest?.('[data-testid="canvas-tray"], [data-testid="canvas-rail"], [data-lod="sheet"]')) return;
       // A pinned panel's body scrolls under the wheel while it can move that way (slice 2x request 10 d); at its end the canvas pans.
-      if (!e.ctrlKey && !e.metaKey && e.deltaY && panelCanScroll(t?.closest?.<HTMLElement>("[data-panel-scroll]") ?? null, e.deltaY)) return;
+      if (!e.ctrlKey && !e.metaKey && e.deltaY) {
+        const panel = t?.closest?.<HTMLElement>("[data-panel-scroll]") ?? null;
+        // A note's text scrolls inside its field, even when the surrounding body fits.
+        if (panelCanScroll(panel, e.deltaY) || (panel && t instanceof HTMLTextAreaElement && panelCanScroll(t, e.deltaY))) return;
+      }
       e.preventDefault();
       const r = el.getBoundingClientRect();
       const at = { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -1056,8 +1245,12 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         e.ctrlKey || e.metaKey ? zoomAt(v, v.zoom * Math.exp(-e.deltaY * 0.01), at) : { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY },
       );
     };
+    document.addEventListener("wheel", onSideways, { capture: true, passive: false });
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    return () => {
+      document.removeEventListener("wheel", onSideways, true);
+      el.removeEventListener("wheel", onWheel);
+    };
   }, []);
 
   // ---------- Space held: the hand tool (audit #2) ----------
@@ -1152,6 +1345,21 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     };
   }, [showGuides]);
 
+  // Select the same editable units as the marquee. A frame carries its layers.
+  useEffect(() => {
+    const selectAll = (e: KeyboardEvent) => {
+      if (!doc || sidebarSheet || e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey ||
+          !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "a" || isInteracting() || heldRef.current()) return;
+      const target = e.target;
+      if (!(target instanceof HTMLElement) || (target !== document.body && !hostRef.current?.contains(target)) ||
+          target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false]), [data-hotkey-boundary]")) return;
+      e.preventDefault();
+      setSelected([...nodes, ...maker.frames, ...floats].filter(n => n.visible !== false && !n.locked).map(n => n.id));
+    };
+    window.addEventListener("keydown", selectAll);
+    return () => window.removeEventListener("keydown", selectAll);
+  }, [doc, sidebarSheet, nodes, maker.frames, floats]);
+
   // ---------- Cmd+Z with nothing focused: undo the canvas ----------
   // A panel control that disables itself on click (an app state button) drops focus to <body>, where the host's
   // onKeyDown never fires (integrator 3x, request e).
@@ -1182,6 +1390,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     endCapture();
     if (highlighted.length) setHighlighted([]);
     const t = e.target as Element;
+    pressedNode.current = null;
     const onCanvas = t === e.currentTarget || !!t.closest?.(PANNABLE);
     // A press on the canvas starts something new: the last refusal's message goes (review WARN 6).
     if (onCanvas) setError(null);
@@ -1226,13 +1435,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // No native text selection while the marquee is drawn; the canvas still takes focus for its keys.
       e.preventDefault();
       hostRef.current?.focus({ preventScroll: true });
-      const base = e.shiftKey ? sel : [];
+      const base = e.shiftKey || selecting ? sel : [];
       setSelected(base);
       drag.current = { kind: "marquee", pointerId: e.pointerId, x: e.clientX, y: e.clientY, base };
       hostRef.current?.setPointerCapture?.(e.pointerId);
       return;
     }
-    setSelected([]);
+    if (!selecting) setSelected([]);
     startPan(e);
   };
   const onNodeDown = useCallback(
@@ -1243,12 +1452,22 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // Controls inside a sheet keep their own pointer handling (no select, no drag, no background pan).
       if (target.closest("button, input, textarea, select, a, [contenteditable=true]") && target !== e.currentTarget) return;
       saveCardField(hostRef.current);
-      const next = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]) : sel.includes(id) ? sel : [id];
+      if (selecting) {
+        setSelected(sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]);
+        return;
+      }
       // N11: a plain press on an unselected card while one frame shows its drop rows (the site plan) holds that frame
       // in the Inspector until the gesture ends, so a release can land on a section. The selection itself moves as ever.
       const source = byId.get(id) ?? maker.byId.get(id);
       const card = source?.type === "item" || source?.type === "layer" ? source : null;
+      pressedNode.current = source?.id ?? null;
       const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey;
+      // A full-bleed layer can cover the whole frame. Keep its selected frame for a drag,
+      // but let a click pick the pressed layer on release, as for members of a multi-selection.
+      const dragFrame = plain && selectedMaker?.type === "frame" && !selectedMaker.locked &&
+        (selectedMaker.makeType === "motion" || selectedMaker.makeType === "ad") &&
+        source?.parentId === selectedMaker.id && !source.locked;
+      const next = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]) : dragFrame || sel.includes(id) ? sel : [id];
       const keep = plain && !sel.includes(id) && !!card && !card.locked && sel.length === 1 && maker.byId.get(sel[0]!)?.type === "frame" && dropRowsShown() ? sel : undefined;
       setSelected(next);
       // A finger on a pinned panel body that scrolls scrolls it (touch-pan-y); it selects the panel but does not drag it.
@@ -1256,8 +1475,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (scroller && scroller.scrollHeight > scroller.clientHeight) return;
       // A press that starts on a locked node moves nothing, whatever else is selected (review B5).
       const pressed = byId.get(id) ?? maker.byId.get(id) ?? floatById.get(id);
-      // A plain click on a member of a multi-selection narrows to that node on release (unless it was dragged).
-      const clicked = !e.shiftKey && sel.includes(id) && sel.length > 1 ? id : null;
+      const clicked = dragFrame || (!e.shiftKey && sel.includes(id) && sel.length > 1) ? id : null;
       if (pressed?.locked) {
         const name = ("name" in pressed && pressed.name) || "This node";
         drag.current = { kind: "locked", pointerId: e.pointerId, x: e.clientX, y: e.clientY, name, told: false, clicked, moved: false };
@@ -1274,11 +1492,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const g = doc ? beginMoveGesture(doc, undo, LOCAL, [doc.getMap("artboards"), doc.getMap("sections")]) : { end: beginGesture(undo), takeBack: () => {} };
       ownerGen.current++;
       drag.current = { kind: "move", pointerId: e.pointerId, x: e.clientX, y: e.clientY, ids: movable, clicked, moved: false, snap, frames, end: g.end, takeBack: g.takeBack, x0: e.clientX, y0: e.clientY, z0: vpRef.current.zoom, raw0: { x: 0, y: 0 }, alt: e.altKey, on: false, applied: { x: 0, y: 0 }, hold: keep };
+      // Freeze the outlines before auto-fit follows the drag. Native children use frame membership.
+      if (groups.length && movable.some((id) => !maker.byId.has(id) || maker.byId.get(id)?.type === "frame")) drag.current.groups = groups;
       if (keep) setHold(keep);
       watchPeers(drag.current);
       hostRef.current?.setPointerCapture?.(e.pointerId);
     },
-    [byId, doc, dropRowsShown, editingId, maker, movableOf, floatById, sel, undo],
+    [byId, doc, dropRowsShown, editingId, maker, movableOf, floatById, sel, selectedMaker, undo, groups, selecting],
   );
   /**
    * A peer's edit to the canvas while a move or resize is held (verify BLOCK 1): the guides may no longer touch what
@@ -1464,6 +1684,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   /** Carry a move to the client point (pointermove, and pointerup with its own final delta; review W1). */
   function moveTo(d: Extract<Drag, { kind: "move" }>, clientX: number, clientY: number, altKey: boolean) {
     if (!doc || doc.isDestroyed) return;
+    // Capture keeps delivering points outside the window. Keep d.x/y at the last point on the canvas.
+    const bounds = hostBoundsAt(clientX, clientY);
+    if (!bounds) return;
     const on = !d.peer && snapping(altKey);
     d.alt = altKey;
     // No motion: nothing, unless snapping turned on or off during a drag (a click stays a click; review BLOCK 5).
@@ -1478,7 +1701,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       d.z0 = z;
     }
     const total = { x: d.raw0.x + (clientX - d.x0) / z, y: d.raw0.y + (clientY - d.y0) / z };
-    const t = d.frames ? releaseTarget(clientX, clientY) : null;
+    const t = d.frames || d.groups ? releaseTarget(clientX, clientY, bounds) : null;
+    if (d.groups) setGroupTarget(t && !t.frameId ? groupAt(d.groups, t.at) : null);
     // The frame this move would join on release (N4); planned from the pointer, not from where the nodes are.
     const next = d.frames && t ? moveTargetFor(doc, d.ids, t.at, t.frameId, (id) => queryClient.getQueryData<StashItem | null>(itemQueryKey(id))) : null;
     const lone = d.snap ? maker.byId.get(d.snap.id) : undefined;
@@ -1556,6 +1780,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     setDragOut((cur) => (cur.length ? [] : cur));
     setPanning(false);
     setMarquee(null);
+    setGroupTarget(null);
     showGuides([]);
     setMoveTarget(null);
   }
@@ -1615,7 +1840,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     if (d.kind === "move" && d.settling) return;
     if (e.type === "pointerup" && (d.kind === "move" || d.kind === "locked") && d.clicked && !d.moved) setSelected([d.clicked]);
     // A move that ends on release takes the release point's own delta, then settles frame membership at that point
-    // inside the same gesture, so it is one undo step (N4; review W1). Off the canvas, or refused, it goes back whole.
+    // inside the same gesture, so it is one undo step (N4; review W1). A refused drop still goes back whole.
     if (e.type === "pointerup" && d.kind === "move" && d.moved && doc) {
       moveTo(d, e.clientX, e.clientY, e.altKey);
       // The guides go at release, not when the frame membership settles (review BLOCK 5).
@@ -1630,6 +1855,42 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     endGesture(e.type === "pointerup");
   };
 
+  const editingLayer = editor && maker.byId.get(editor.id);
+  const editingNode = editor && (byId.get(editor.id) ?? (editingLayer?.type === "layer" ? editingLayer : undefined));
+  useEffect(() => {
+    if (editor && !editingNode) setEditor(null);
+    if (renaming && !groups.some((g) => g.id === renaming && !g.locked)) setRenaming(null);
+  }, [editor, editingNode, renaming, groups]);
+  const editFrameText = (id: string) => {
+    if (refuseHeld("Text")) return;
+    setSelected([id]);
+    setEditingId(id);
+  };
+  const openReference = (id: string, replacing = false) => {
+    if (refuseHeld("Reference")) return;
+    setSelecting(false);
+    setSelected([id]);
+    setEditor({ id, replacing });
+  };
+  const closeReference = () => {
+    setEditor(null);
+    hostRef.current?.focus({ preventScroll: true });
+  };
+  const startTitle = (g: GroupInfo) => {
+    setRenaming(g.id);
+    setVp((v) => titleInView(v, size, g, leftW));
+  };
+  const makeGroup = () => {
+    if (!doc || !sel.length || refuseHeld("Group")) return;
+    run("Group", () => {
+      // An exploded item takes its attached parts with it. They cannot become direct members.
+      const members = sel.filter((id) => !selSet.has(byId.get(id)?.parentId ?? ""));
+      const id = groupNodes(doc, members, undefined, LOCAL);
+      setSelecting(false);
+      setSelected([]);
+      startTitle(listGroups(doc).find((g) => g.id === id)!);
+    });
+  };
   // ---------- keys ----------
   const onKeyDown = (e: React.KeyboardEvent) => {
     // The sidebar sheet covers the canvas: host keys (Delete, arrows, Escape) do not reach what it hides (fix 2, R5).
@@ -1660,7 +1921,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (what === "Delete") noDropRef.current();
       return true;
     };
-    if (mod && e.key.toLowerCase() === "z") {
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "g" && sel.length) {
+      e.preventDefault();
+      if (!e.repeat) makeGroup();
+    } else if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
       // A site preview taking input (S2b Interact) owns undo; the canvas does not undo under it.
       if (isInteracting()) return;
@@ -1681,6 +1945,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (held("Duplicate")) return;
       run("Duplicate", () => setSelected(duplicate(doc, sel, LOCAL)));
     } else if (e.key === "Escape") {
+      setSelecting(false);
       setSelected([]);
     } else if (sel.length && e.key.startsWith("Arrow")) {
       e.preventDefault();
@@ -1706,13 +1971,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // Agent dock seam (wave 0): does nothing until the dock subscribes (library/hotkeys.ts onOpenAgentDock).
       if (openAgentDock()) e.preventDefault();
     } else if (e.key === "Enter" && t.dataset.testid?.startsWith("canvas-node-")) {
-      setSelected([t.dataset.testid.slice("canvas-node-".length)]);
+      const id = t.dataset.testid.slice("canvas-node-".length);
+      if (e.shiftKey || selecting) setSelected(selSet.has(id) ? sel.filter((s) => s !== id) : [...sel, id]);
+      else if (one?.id === id) openReference(id);
+      else setSelected([id]);
     } else if (e.key === "Enter" && /^maker-(node|frame)-[^-]/.test(t.dataset.testid ?? "") && t.getAttribute("role") === "group") {
       // Enter selects a focused frame or layer; on a selected text layer it starts editing.
       e.preventDefault();
       const id = t.dataset.testid!.replace(/^maker-(node|frame)-/, "");
       const m = maker.byId.get(id);
-      if (m?.type === "text" && sel.length === 1 && sel[0] === id && !m.locked) {
+      if (m?.type === "layer" && reference?.id === id) openReference(id);
+      else if (m?.type === "text" && sel.length === 1 && sel[0] === id && !m.locked) {
         // Not while a held gesture owns the undo step: its draft could not be saved (C2 review BLOCK 2).
         if (!refuseHeld("Text")) setEditingId(id);
       } else setSelected([id]);
@@ -1770,16 +2039,17 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     return frameDropTarget(d, at);
   }, []);
 
+  const hostBoundsAt = (x: number, y: number) => {
+    const r = hostRef.current?.getBoundingClientRect();
+    return r && x >= r.left && x < r.right && y >= r.top && y < r.bottom ? r : null;
+  };
   /**
    * Where a move released at a client point lands (N4): the world point, and the frame under it that takes layers
    * (the tray drop rule: frameAt, so locked and hidden frames and page views take nothing). Over the tray, toolbar or
    * a panel nothing is under it; null off the canvas.
    */
-  const releaseTarget = (clientX: number, clientY: number): { at: Pt; frameId: string | null } | null => {
-    const host = hostRef.current;
-    if (!host) return null;
-    const r = host.getBoundingClientRect();
-    if (clientX < r.left || clientX >= r.right || clientY < r.top || clientY >= r.bottom) return null;
+  const releaseTarget = (clientX: number, clientY: number, r = hostBoundsAt(clientX, clientY)) => {
+    if (!r) return null;
     const at = screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
     const under = typeof document.elementFromPoint === "function" ? document.elementFromPoint(clientX, clientY) : null;
     if (under?.closest('[data-testid="canvas-tray"], [data-testid="canvas-rail"], [data-hotkey-boundary]')) return { at, frameId: null };
@@ -1787,16 +2057,16 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     return { at, frameId: hit && "frame" in hit ? hit.frame.id : null };
   };
   /**
-   * End a released move at a client point. Off the canvas it goes back whole. A move that turns a card into a layer or a
+   * Settle at the last in-host point. Only the actual release can hand items to a maker control. A move that turns a card into a layer or a
    * layer into a card first reads its library items from the server (review BLOCK 3: a cached item may be gone, and a
    * layer whose item never loaded can still leave on the first try); the gesture stays open meanwhile, and a press
    * before they come takes the move back.
    */
   const releaseMove = (d: Extract<Drag, { kind: "move" }>, clientX: number, clientY: number) => {
-    const t = releaseTarget(clientX, clientY);
+    const t = releaseTarget(d.x, d.y);
     if (!doc || !t) return endGesture(false);
     if (handOver(d, clientX, clientY)) return;
-    if (!d.frames) return endGesture(true);
+    if (!d.frames) return endGesture(settleMove(d, t, () => undefined));
     const need = membershipItemIds(doc, d.ids, t.at, t.frameId);
     // Nothing to read: a move that keeps every node's kind, or one refused whatever its items say.
     if (!need.length) return endGesture(settleMove(d, t, (id) => queryClient.getQueryData<StashItem | null>(itemQueryKey(id))));
@@ -1863,10 +2133,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const settleMove = (d: Extract<Drag, { kind: "move" }>, t: { at: Pt; frameId: string | null }, itemOf: (itemId: string) => StashItem | null | undefined): boolean => {
     if (!doc) return false;
     try {
-      const r = settleFrameMove(doc, d.ids, t.at, t.frameId, itemOf, (item) => cacheFromSummary(summaryFromItem(item)));
-      setError(r.problem);
-      if (undo && r.steps.length) markMembershipStep(undo, r.steps);
-      return !r.refused;
+      if (d.frames) {
+        const r = settleFrameMove(doc, d.ids, t.at, t.frameId, itemOf, (item) => cacheFromSummary(summaryFromItem(item)));
+        setError(r.problem);
+        if (r.refused) return false;
+        if (undo && r.steps.length) markMembershipStep(undo, r.steps);
+      }
+      if (d.groups && (!d.frames || !t.frameId)) setError(dropOnGroup(doc, d.groups, d.ids, t.at));
+      return true;
     } catch (err) {
       setError(`Move: ${err instanceof Error ? err.message : String(err)}`);
       return false;
@@ -1891,14 +2165,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       // Multi-drag (tray v2): items land in a row from the drop point, TRAY_DROP_STEP world px apart. Over a page view
       // the row starts beside it (S3a-2a decision 8).
       const at = hit && "beside" in hit ? hit.beside : screenToWorld(vpRef.current, { x: clientX - r.left, y: clientY - r.top });
-      placeFresh(list, (fresh) => fresh.map((s, i) => place(s, { x: at.x + i * TRAY_DROP_STEP, y: at.y })));
+      void placeFresh(list, (s, i) => place(s, { x: at.x + i * TRAY_DROP_STEP, y: at.y }));
     },
     [dropInFrame, frameUnder, place, placeFresh],
   );
   const startTrayDrag = useCallback(
     (input: ItemSummary | readonly ItemSummary[], e: ReactPointerEvent) => {
       if (e.button !== 0) return;
-      const list = (Array.isArray(input) ? input : [input]).slice(0, TRAY_DRAG_MAX) as ItemSummary[];
+      const list = Array.isArray(input) ? input : [input];
+      if (list.length > TRAY_DRAG_MAX) return setError(`Drag up to ${TRAY_DRAG_MAX} items or use Add all in Assets.`);
       const s = list[0];
       if (!s) return;
       if (e.pointerType === "mouse") e.preventDefault(); // no text selection while dragging
@@ -2037,11 +2312,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       const hit = frameUnder(e.clientX, e.clientY);
       if (hit && "frame" in hit) return void dropInFrame([s], hit.frame.id, hit.at);
       const at = hit && "beside" in hit ? hit.beside : screenToWorld(vpRef.current, { x: e.clientX - r.left, y: e.clientY - r.top });
-      placeFresh([s], ([f]) => [place(f!, at)]);
+      void placeFresh([s], (f) => place(f, at));
     });
   };
 
-  const zoomBy = (f: number) => setVp((v) => zoomAt(v, clampZoom(v.zoom * f), { x: size.width / 2, y: size.height / 2 }));
+  const zoomBy = (f: number) => setVp((v) => zoomAt(v, clampZoom(v.zoom * f), { x: centreX, y: centreY }));
   /** The open floating thread in canvas-host coordinates. */
   const floatingThread = () => {
     if (narrow || dockPinned || sidebarSheet) return null;
@@ -2053,13 +2328,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   /** Fit and focus clear the floating thread as well as the docked chrome. Pins have their own reveal above chat. */
   const insets = (withInspector: boolean, makeType: string | null = activeFrame?.makeType ?? null, panel = floatingThread()) => {
-    // Frames also clear the chat box at the foot; everything clears the left rail (on phones too).
-    const base = { ...fitInsets(size), bottom: Math.max(fitInsets(size).bottom, 150), left: fitInsets(size).left + railW };
+    const margins = fitInsets(size);
+    const bottom = Math.max(150 + railH, narrow && chromeM.chrome && !sheetOpen ? size.height - chromeM.chrome.top + DOCK_GAP : 0);
+    const base = { ...margins, bottom, left: margins.left + railW };
     // Whether the target frame's Inspector docks, read for that frame now: the render's inspectorYielded still describes
     // the previous selection, and reserving a yielded Inspector beside a pinned dock and sidebar squeezed the fit (W2-4a).
     const docked = withInspector && !narrow && !inspectorYields(size, layoutFor(makeType, true, 0), { narrow, pinned: dockPinned, inspectWins });
     const right = layoutFor(makeType, docked, 0);
-    const padding = dockInsets(base, size, { ...right, fitLeft: fitSidebar(sidebarRight(makeType, withInspector)).reserve }, narrow, withInspector && (narrow || docked));
+    const padding = dockInsets(base, size, { ...right, fitLeft: fitSidebar(sidebarRight(makeType, withInspector)).reserve }, narrow, withInspector && (narrow || docked), railH);
     if (!panel) return padding;
     // Use the same unobscured rectangle as agent placement, in screen coordinates.
     const band = visibleBand({ x: 0, y: 0, zoom: 1 }, size.width - padding.right, size.height, panel, padding.bottom, padding.left);
@@ -2112,10 +2388,16 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const allRect = (): Rect | null => {
     // Items, frames and note/checklist cards (W3 cards slice 1: a canvas of only cards fits too).
     const rects = [contentRect(nodes), contentRect(maker.frames as unknown as CanvasItemNode[]), contentRect(cards as unknown as CanvasItemNode[])].filter((r): r is Rect => !!r);
+    for (const g of groups) rects.push(nodeRect(g.bounds));
     if (!rects.length) return null;
     return rects.reduce((a, b) => ({ left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) }));
   };
-  const fit = () => setVp(fitViewport(allRect(), size, insets(!!activeFrame && (!narrow || inspectorOpen))));
+  const fit = () => {
+    const rect = allRect();
+    const pad = insets(!!activeFrame && (!narrow || inspectorOpen));
+    if (groups.length) pad.top = Math.max(pad.top, 100);
+    setVp(rect ? fitViewport(rect, size, pad) : { x: centreX, y: centreY, zoom: 1 });
+  };
   // Agent seams (roadmap 2026-12-08 wave 0) for the dock and generated panels. focusNodes selects the live ids among
   // `ids` and fits the view to them; highlightNodeIds outlines items and frames until the next press anywhere in the host.
   const focusNodes = (ids: readonly string[]) => {
@@ -2163,7 +2445,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     run("New frame", () => {
       const id = newFrame(doc, makeType, presetId, viewCentre(), LOCAL);
       setSelected([id]);
-      fitFrame(id, !narrow);
+      fitFrame(id, !narrow || inspectorOpen);
     });
   };
   /** A note or checklist card at a free spot near the view centre (W3 cards slice 1); its title takes focus. */
@@ -2208,6 +2490,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   };
   /** In-frame layer guides span their frame (FrameLayer); every other guide is drawn over the canvas with its extent. */
   const frameGuides = guides.filter((g) => g.from === undefined);
+  const moving = drag.current;
+  const dragSources = moving?.kind === "move" ? moving.groups?.filter((g) => g.memberIds.some((id) => moving.ids.includes(id))) : null;
   const canExplode = !!one && one.part == null && CANVAS_SPEC[one.itemKind].explodable;
   const canDetach =
     !!one && one.part != null && !one.detachedFrom && CANVAS_SPEC[one.itemKind].detachable.includes(partBase(one.part));
@@ -2223,12 +2507,25 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       aria-roledescription="infinite canvas"
       tabIndex={-1}
       data-sheet-open={sheetOpen || sidebarSheet || undefined}
+      style={{ "--canvas-rail-height": `${railH}px` } as React.CSSProperties}
       data-hand={panning ? "grabbing" : spaceDown ? "grab" : undefined}
       className="relative h-dvh w-full touch-none overflow-clip bg-page outline-none data-sheet-open:[&_[data-testid=agent-layer]]:invisible data-[hand=grab]:cursor-grab data-[hand=grab]:[&_[data-testid=canvas-world]_*]:cursor-grab data-[hand=grabbing]:cursor-grabbing data-[hand=grabbing]:[&_*]:cursor-grabbing"
       onPointerDownCapture={onPointerDownCapture}
       onPointerUpCapture={onTouchEndCapture}
       onPointerCancelCapture={onTouchEndCapture}
       onPointerDown={onBackgroundDown}
+      onDoubleClick={(e) => {
+        // Pointer capture retargets a real card's click to the host. Sheet controls keep their own clicks.
+        const t = e.target as Element;
+        if (selecting || e.button !== 0 || t.closest("button, input, textarea, select, a, [contenteditable=true]")) return;
+        const id = t === e.currentTarget ? pressedNode.current
+          : t.closest<HTMLElement>("[data-lod]")?.dataset.testid?.slice("canvas-node-".length)
+            ?? t.closest<HTMLElement>('[data-node-type="layer"]:not([inert])')?.dataset.testid?.slice("maker-node-".length);
+        if (!id) return;
+        const node = byId.get(id) ?? maker.byId.get(id);
+        if (node?.type === "item" || node?.type === "layer") openReference(id);
+        else if (node?.type === "text" && !node.locked) editFrameText(id);
+      }}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerEnd}
       onPointerCancel={onPointerEnd}
@@ -2244,25 +2541,43 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       onDrop={onDrop}
     >
       <CanvasDots viewport={vp} />
-      {/* The left rail and its panel come first: focus runs rail, panel, canvas, then the chat box (2026-12-11). */}
-      <CanvasRail model={sidebar} narrow={narrow} bottom={railBottom}>
-        {/* Round 2 (2026-12-11): the rail fits 900px (and 390x844) without scrolling. View and make tools stay; the library
-            switch (the Assets switch already opens it), the selection transforms and the arrange tools sit in More, in
-            their old order. Phones also move the zoom buttons, Fit and Snap there (pinch zooms; the % button fits). */}
+      <CanvasRail
+        model={sidebar}
+        narrow={narrow}
+        bottom={railBottom}
+        horizontal={horizontal}
+        collapsed={collapsed}
+        columnWidth={sideFit.reserve}
+        onToggleRail={() => moveRail(collapsed ? "left" : "collapsed")}
+        room={narrow && !horizontal ? railRoom : Infinity}
+        settings={
+          <RailMoreMenu
+            settings
+            side={railW}
+            items={[
+              { name: "rail-left", label: "Left", icon: <PanelLeft />, radio: true, checked: !horizontal, onClick: () => moveRail("left") },
+              { name: "rail-bottom", label: "Bottom", icon: <PanelBottom />, radio: true, checked: horizontal, onClick: () => moveRail("bottom") },
+              { name: "settings-snap", label: snapLabel, keys: KEYS.snap, icon: snapIcon, checked: snapOn, onClick: toggleSnap },
+            ]}
+          />
+        }
+      >
         {narrow ? null : (
           <Tool name="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.25)}>
             <Minus className="size-4" aria-hidden />
           </Tool>
         )}
-        <button
-          type="button"
-          data-testid="canvas-tool-zoom"
-          aria-label={`Zoom ${Math.round(vp.zoom * 100)}%, fit to content`}
-          onClick={fit}
-          className="h-11 min-w-14 shrink-0 rounded-full px-2 text-xs text-foreground tabular-nums hover:bg-gray-800 sm:h-9"
-        >
-          {Math.round(vp.zoom * 100)}%
-        </button>
+        {!(narrow && (sheetOpen || horizontal)) && (
+          <button
+            type="button"
+            data-testid="canvas-tool-zoom"
+            aria-label={`Zoom ${Math.round(vp.zoom * 100)}%, fit to content`}
+            onClick={fit}
+            className={`${RAIL_BUTTON} text-xs tabular-nums sm:min-w-12`}
+          >
+            {Math.round(vp.zoom * 100)}%
+          </button>
+        )}
         {narrow ? null : (
           <>
             <Tool name="zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)}>
@@ -2276,27 +2591,20 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             </Tool>
           </>
         )}
-        <Sep />
-        <NewFrameMenu onCreate={createFrame} side={railW} />
-        <Tool name="add-note" label="Add note card" disabled={!doc} hidden={narrow && !!activeFrame && !activeFrame.locked} onClick={() => createCard("note")}>
-          <StickyNote className="size-4" aria-hidden />
-        </Tool>
-        <Tool name="add-checklist" label="Add checklist card" disabled={!doc} hidden={narrow && !!activeFrame && !activeFrame.locked} onClick={() => createCard("checklist")}>
-          <ListChecks className="size-4" aria-hidden />
-        </Tool>
-        {INSERTS.map(([kind, label, Icon]) => (
-          <Tool
-            key={kind}
-            name={`add-${kind}`}
-            label={activeFrame ? `Add ${label}` : `Add ${label} (select a frame first)`}
-            disabled={!activeFrame || activeFrame.locked}
-            hidden={narrow && (!activeFrame || activeFrame.locked)}
-            onClick={() => insert(kind)}
-          >
-            <Icon className="size-4" aria-hidden />
-          </Tool>
-        ))}
-        <Sep />
+        {!narrow && <span aria-hidden className={horizontal ? "mx-1 h-5 w-px shrink-0 bg-[#2f2f2f]" : "my-1 h-px w-5 shrink-0 bg-[#2f2f2f]"} />}
+        <NewFrameMenu
+          onCreate={createFrame}
+          side={railW}
+          choices={[
+            { name: "note", label: "Add note card", Icon: StickyNote, disabled: !doc, onClick: () => createCard("note") },
+            { name: "checklist", label: "Add checklist card", Icon: ListChecks, disabled: !doc, onClick: () => createCard("checklist") },
+            ...(narrow && !activeFrame ? [] : INSERTS).map(([name, label, Icon]) => ({
+              name, label: activeFrame ? `Add ${label}` : `Add ${label} (select a frame first)`, Icon,
+              disabled: !activeFrame || activeFrame.locked,
+              onClick: () => insert(name),
+            })),
+          ]}
+        />
         {/* W2-3 slot (Agent-B): recipe actions for one selected image open the make bar pre-filled. */}
         <RecipeMenu canvasId={canvasId} doc={doc} selectedIds={sel} nodes={byId} narrow={narrow} side={railW} />
         <Tool
@@ -2322,7 +2630,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
               ? [
                   { name: "zoom-out", label: "Zoom out", icon: <Minus className="size-4" />, onClick: () => zoomBy(1 / 1.25) },
                   { name: "zoom-in", label: "Zoom in", icon: <Plus className="size-4" />, onClick: () => zoomBy(1.25) },
-                  { name: "fit", label: "Fit to content", icon: <Maximize2 className="size-4" />, onClick: fit },
+                  { name: "fit", label: horizontal || sheetOpen ? `Fit to content · ${Math.round(vp.zoom * 100)}%` : "Fit to content", icon: <Maximize2 className="size-4" />, onClick: fit },
                   { name: "snap", label: snapLabel, keys: KEYS.snap, checked: snapOn, icon: snapIcon, onClick: toggleSnap },
                 ]
               : []),
@@ -2380,13 +2688,8 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           onHover={setHoveredLayers}
           edit={layerEdit}
           onOpenDock={() => narrow && setInspectorOpen(false)}
-          onAdd={(s) => {
-            // A sheet covers the canvas: it closes once the card is placed, and stays open with the notice when the
-            // placement is refused (fix 2, R2; B02 review).
-            addTray(s, () => {
-              if (sheetNow.current) hideSidebar(false);
-            });
-          }}
+          onAdd={addTray}
+          onAddSelection={addSelection}
           onDragStart={startTrayDrag}
           onSeen={onSeen}
         />
@@ -2394,9 +2697,34 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
       <div
         data-testid="canvas-world"
-        className="absolute top-0 left-0 origin-top-left"
-        style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})` }}
+        onFocusCapture={({ target }) => {
+          if (!target.matches('[data-make-type][aria-roledescription="frame"]:focus-visible')) return;
+          const frame = maker.byId.get(target.dataset.testid!.slice("maker-frame-".length));
+          if (frame?.type !== "frame") return;
+          const pad = insets(!!activeFrame && (!narrow || inspectorOpen));
+          const r = target.getBoundingClientRect();
+          if (r.left < pad.left || r.top < pad.top || r.right > size.width - pad.right || r.bottom > size.height - pad.bottom) {
+            setVp(fitViewport(nodeRect(frame), size, pad));
+          }
+        }}
+        // Native media drag cancels captured pointers. Keep the inspector's section drag outside this boundary.
+        onDragStartCapture={(e) => e.preventDefault()}
+        className="absolute top-0 left-0 origin-top-left [&_[data-make-type]:focus-visible]:outline-solid [&_[data-make-type]:focus-visible]:outline-ring [&_[data-make-type]:focus-visible]:outline-offset-[var(--frame-gap)] [&_[data-make-type]:focus-visible]:outline-[length:var(--frame-ring)]"
+        style={{
+          transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`,
+          "--frame-gap": `${6 / vp.zoom}px`,
+          "--frame-ring": `${2 / vp.zoom}px`,
+        } as React.CSSProperties}
       >
+        {groups.map((g) => {
+          return <GroupOutline key={g.id} group={dragSources?.find((source) => source.id === g.id) ?? g} zoom={vp.zoom} target={groupTarget === g.id}
+            editing={renaming === g.id && !g.locked} edit={(id) => id ? startTitle(g) : setRenaming(null)}
+            rename={(name) => doc && !refuseHeld("Rename") && run("Rename", () => renameGroup(doc, g.id, name, LOCAL))}
+            dissolve={() => doc && !refuseHeld("Ungroup") && run("Ungroup", () => {
+              ungroup(doc, g.id, LOCAL);
+              hostRef.current?.focus({ preventScroll: true });
+            })} />;
+        })}
         {maker.frames.length ? (
           <FrameLayer
             canvasId={canvasId}
@@ -2409,14 +2737,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             dropTargetId={ghost?.frameId ?? moveTarget}
             draggedOut={dragOutSet}
             guides={frameGuides}
-            handles={!group}
+            handles={!group && !selecting}
             onNodeDown={onNodeDown}
             onResizeDown={onResizeDown}
-            onEditText={(id) => {
-              if (refuseHeld("Text")) return;
-              setSelected([id]);
-              setEditingId(id);
-            }}
+            openReference={selecting ? undefined : openReference}
+            onEditText={editFrameText}
             onCommitText={commitText}
             onCancelEdit={() => {
               setEditingId(null);
@@ -2424,6 +2749,10 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             }}
           />
         ) : null}
+        {point.target && (
+          <FramePoint key={point.target.id} frame={point.target} mark={point.control?.mark} viewport={vp}
+            host={hostRef} generation={ownerGen} cancelDrag={point.cancelDrag} place={point.place} />
+        )}
         {dragOut.length ? <DragOutPreview ids={dragOut} byId={maker.byId} /> : null}
         {doc && maker.frames.length
           ? MAKER_OVERLAYS.map(({ id, Overlay }) =>
@@ -2436,8 +2765,9 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             node={n}
             zoom={vp.zoom}
             selected={sel.includes(n.id)}
-            handles={!group}
+            handles={!group && !selecting}
             knownSummary={known.current.get(n.itemId)}
+            openReference={selecting ? undefined : openReference}
             onPointerDown={onNodeDown}
             onResizeDown={onResizeDown}
             onViewChange={(id, view) => {
@@ -2464,7 +2794,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
                 card={c}
                 zoom={vp.zoom}
                 selected={selSet.has(c.id)}
-                handles={!group}
+                handles={!group && !selecting}
                 edit={cardEdit}
                 onPointerDown={onNodeDown}
                 onResizeDown={onResizeDown}
@@ -2483,7 +2813,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
                 frames={maker.byId}
                 zoom={vp.zoom}
                 selected={selSet.has(p.id)}
-                handles={!group}
+                handles={!group && !selecting}
                 onPointerDown={onNodeDown}
                 onResizeDown={onResizeDown}
               />
@@ -2507,7 +2837,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
             />
           ),
         )}
-        {group ? (
+        {group && !selecting ? (
           <div
             data-testid="canvas-group-bounds"
             className="pointer-events-none absolute"
@@ -2568,15 +2898,47 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
       {fonts.css ? <style data-testid="maker-font-faces">{fonts.css}</style> : null}
 
-      {doc && canvasEmpty(nodes.length, maker.frames.length, floats.length) ? (
+      {doc && !sidebarSheet && !sheetOpen && !renaming && !editor && !marquee && (selecting || reference || sel.length > 1) && (
+        <SelectionTools left={leftW} right={pinColumn} count={sel.length} selecting={selecting}
+          toggle={() => setSelecting(!selecting)} group={!selecting && selectedMaker?.type === "layer" ? undefined : makeGroup}
+          note={reference && !selecting ? () => openReference(reference.id) : undefined}
+          replace={one && !selecting && !replaceItemProblem(doc, one.id) ? () => openReference(one.id, true) : undefined}
+          attachedPart={attachedPart}
+          remove={groupedSelection && !setGroupProblem(doc, sel, null)
+            ? () => !refuseHeld("Remove") && run("Remove", () => setGroup(doc, sel, null, LOCAL)) : undefined} />
+      )}
+      {doc && editor && editingNode && (
+        <ReferenceEditor key={editingNode.id} node={editingNode} vp={vp} size={size}
+          readOnly={!!referenceTargetProblem(doc, editingNode.id)} replacing={editor.replacing} close={closeReference}
+          save={(patch) => !refuseHeld("Reference") && run("Reference", () => {
+            setReference(doc, editingNode.id, patch, LOCAL);
+            closeReference();
+          })}
+          replace={async (itemId, signal) => {
+            const item = await fetchItem(itemId, signal);
+            if (!live() || signal.aborted) return;
+            if (!item) throw new Error("This item is no longer in the library.");
+            const current = doc.getMap<Y.Map<unknown>>("artboards").get(editingNode.id);
+            if (current?.get("itemId") !== editingNode.itemId) throw new Error("This card changed. Reopen it to replace it.");
+            if (dropBlocked()) throw new Error("Finish the current action first.");
+            const summary = summaryFromItem(item);
+            const end = beginGesture(undo);
+            try {
+              replaceItemNode(doc, editingNode.id, { itemId, itemKind: item.kind, cache: cacheFromSummary(summary) }, LOCAL);
+              closeReference();
+            } finally { end(); }
+          }} />
+      )}
+      {doc && canvasEmpty(nodes.length, maker.frames.length, floats.length + groups.length) ? (
         // Centred in the free canvas between the rail with its open column and the pinned chat (review rail WARN 6).
-        <div data-testid="canvas-empty" className="pointer-events-none absolute inset-0 grid place-items-center px-4" style={{ left: sidebarSheet ? railW : leftW, right: narrow ? 0 : chatW }}>
+        <div data-testid="canvas-empty" className="pointer-events-none absolute inset-0 grid place-items-center px-4" style={{ left: sidebarSheet ? railW : leftW, right: narrow ? 0 : chatW, bottom: railH }}>
           <p className="text-center text-sm text-muted-foreground">Drag items from the library onto the canvas, or start a frame from the toolbar.</p>
         </div>
       ) : null}
 
 
       <CanvasAgentLayer
+        point={point.control}
         canvasId={canvasId}
         doc={doc}
         selectedNodeIds={sel}
@@ -2589,10 +2951,13 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         closeRequest={dockClose}
         trayWidth={sidebarSheet ? size.width : leftW}
         dockLeft={narrow || sidebarSheet ? 0 : leftW}
-        phoneLeft={railW + 8}
+        railHeight={railH}
+        phoneLeft={phoneLeft}
       />
+      {review.dialog}
       {doc && panelFrame ? (
         <Inspector
+          review={review.controls}
           doc={doc}
           frame={panelFrame}
           kids={panelKids}
@@ -2600,7 +2965,24 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           selectedIds={panelSel}
           fonts={fonts}
           narrow={narrow}
-          phoneLeft={railW + 8}
+          phoneLeft={phoneLeft}
+          railHeight={railH}
+          insertions={activeFrame && !activeFrame.locked && activeFrame.id === panelFrame.id ? (
+            <div role="group" aria-label="Add to frame" className="flex flex-wrap items-center justify-between border-b border-white/[.06] px-3 py-1">
+              {INSERTS.map(([kind, label, Icon]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  aria-label={`Add ${label}`}
+                  title={`Add ${label}`}
+                  onClick={() => insert(kind)}
+                  className="grid size-11 place-items-center rounded-full text-foreground outline-none hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-gray-400 sm:size-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                >
+                  <Icon className="size-4" strokeWidth={2.15} aria-hidden />
+                </button>
+              ))}
+            </div>
+          ) : null}
           open={inspectorOpen}
           yielded={inspectorYielded}
           dock={inspectorDock}
@@ -2745,7 +3127,7 @@ function Tool(props: { name: string; label: string; onClick: () => void; disable
       aria-pressed={props.pressed}
       disabled={props.disabled}
       onClick={props.onClick}
-      className="grid size-11 shrink-0 place-items-center rounded-full text-foreground hover:bg-gray-800 disabled:opacity-35 disabled:hover:bg-transparent aria-pressed:bg-gray-800 aria-pressed:text-white sm:size-9"
+      className={RAIL_BUTTON}
     >
       {props.children}
     </button>
@@ -2776,7 +3158,5 @@ const KEYS = {
   backward: { show: "[", aria: "BracketLeft" },
   back: { show: "⌘[", aria: "Meta+BracketLeft Control+BracketLeft" },
 } as const;
-
-const Sep = () => <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-gray-800" />;
 
 export type { CanvasItemNode };

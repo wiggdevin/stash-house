@@ -35,6 +35,8 @@ export function applyPose(el: HTMLElement, node: Pick<NativeNode, "anim">, t: nu
 }
 
 export class MotionPlayer {
+  /** The full-screen intro listens for natural completion, never a pause or scrub. */
+  onEnded?: () => void;
   private view: PlayerView | null = null;
   private t = 0;
   private controls: AnimationPlaybackControls | null = null;
@@ -93,9 +95,11 @@ export class MotionPlayer {
       repeat: loop ? Infinity : 0,
       onUpdate: (v: number) => this.draw(v),
       onComplete: () => {
-        if (this.view && !this.view.loop) {
+        if (this.view && !this.view.loop && this.controls === controls) {
+          const playing = this.view.playing;
           this.draw(this.view.durationS);
           this.set({ ...this.view, playing: false });
+          if (playing) this.onEnded?.();
         }
       },
     });

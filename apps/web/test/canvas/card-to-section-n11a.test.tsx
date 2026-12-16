@@ -18,7 +18,7 @@ import { ITEM_DROP_EVENT } from "@/maker/site/item-drop";
 import { SitePlanner } from "@/maker/site/SitePlanner";
 
 const chat = vi.hoisted(() => ({
-  session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-5" },
+  session: { key: "canvas:c1", scope: { type: "canvas", canvasId: "c1" }, turns: [] as unknown[], frames: [], busy: false, conversationId: null, allowGeneration: false, model: "claude-opus-5-5" },
 }));
 vi.mock("@/agent-ui/store", async (orig) => ({ ...(await orig<object>()), useChatSession: () => chat.session, getSession: () => chat.session, sendChat: vi.fn() }));
 

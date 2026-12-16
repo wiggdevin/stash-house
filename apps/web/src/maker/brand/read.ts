@@ -76,6 +76,25 @@ export function kitSpecFromFrame(doc: Y.Doc, frame: Pick<FrameNode, "id" | "widt
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * A kit read from a frame, completed from the make's stored spec: the frame draws at most six assets, no mono face
+ * and fixed weights, so those come from the stored kit (audit 2026-12-15). What the frame draws wins, so unsaved
+ * edits on the frame stay. Stored assets are used only when the frame draws exactly their first ones, in order.
+ */
+export function withStoredKit(fromFrame: BrandKitSpec, stored: BrandKitSpec): BrandKitSpec {
+  const drawn = fromFrame.assets.map((a) => a.itemId);
+  // The page draws the first six assets (`brandKitPlan`).
+  const same = drawn.length === Math.min(6, stored.assets.length) && drawn.every((id, i) => stored.assets[i]!.itemId === id);
+  const assets = same ? stored.assets : fromFrame.assets;
+  const typefaces = fromFrame.typefaces.map((t) => {
+    const s = stored.typefaces.find((x) => x.role === t.role && x.family === t.family);
+    return s ? { ...t, weights: s.weights } : t;
+  });
+  const mono = stored.typefaces.find((t) => t.role === "mono");
+  if (mono && !typefaces.some((t) => t.role === "mono")) typefaces.push(mono);
+  return { ...fromFrame, assets, typefaces };
+}
+
 export type AdOnFrame = {
   built: boolean;
   headline: string;

@@ -71,7 +71,8 @@ export const NodeAnimSchema = z.array(AnimStepSchema).max(MOTION_LIMITS.maxSteps
 export type NodeAnim = z.infer<typeof NodeAnimSchema>;
 
 export const MotionFpsSchema = z.union([z.literal(24), z.literal(30)]);
-export const MotionDurationSchema = z.number().min(MOTION_LIMITS.minDurationS).max(MOTION_LIMITS.maxDurationS);
+const durationRange = `durationS must be between ${MOTION_LIMITS.minDurationS} and ${MOTION_LIMITS.maxDurationS} seconds`;
+export const MotionDurationSchema = z.number().min(MOTION_LIMITS.minDurationS, durationRange).max(MOTION_LIMITS.maxDurationS, durationRange);
 
 // ---------- easing ----------
 
@@ -171,8 +172,8 @@ export const MOTION_PRESET_LABEL: Record<MotionPreset, string> = {
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /**
- * The steps a preset writes for the node at `index` of the chosen nodes (settled feel: easeOutExpo at 0.5–0.65 s,
- * scale-pop snappier with popOut at 0.35–0.45 s). `stagger` (s) delays each later node; stagger-fade defaults to 0.1.
+ * The steps a preset writes for the node at `index` of the chosen nodes.
+ * `stagger` (s) delays each later node; stagger-fade defaults to 0.1.
  */
 export function presetSteps(preset: MotionPreset, opts: { index?: number; stagger?: number } = {}): AnimStep[] {
   const delay = round3((opts.index ?? 0) * (opts.stagger ?? (preset === "stagger-fade" ? 0.1 : 0)));
@@ -181,7 +182,7 @@ export function presetSteps(preset: MotionPreset, opts: { index?: number; stagge
     case "fade-up":
       return [step("opacity", 0, 1, 0.6, "easeOutExpo"), step("y", 40, 0, 0.6, "easeOutExpo")];
     case "slide-in-left":
-      return [step("opacity", 0, 1, 0.5, "easeOutExpo"), step("x", -120, 0, 0.65, "easeOutExpo")];
+      return [step("opacity", 0, 1, 0.5, "easeOutExpo"), step("x", -120, 0, 0.65, "easeOut")];
     case "scale-pop":
       return [step("opacity", 0, 1, 0.35, "easeOutExpo"), step("scale", 0.6, 1, 0.45, "popOut")];
     case "stagger-fade":
@@ -212,11 +213,12 @@ export function planPreset(preset: MotionPreset, nodeIds: readonly string[], sta
 export const MOTION_MAKER_TOOL_INPUTS = {
   /**
    * Write animation steps on nodes of a motion frame: explicit steps per node (`set`), or a preset over `nodeIds`
-   * with an optional stagger. Own or selected nodes only.
+   * with an optional stagger. An own or selected frame can also change length independently.
    */
   animate_nodes: z
     .strictObject({
       frameId: nodeId,
+      durationS: MotionDurationSchema.optional(),
       set: z.array(z.strictObject({ nodeId, steps: NodeAnimSchema })).min(1).max(48).optional(),
       preset: MotionPresetSchema.optional(),
       nodeIds: z.array(nodeId).min(1).max(48).optional(),
@@ -225,7 +227,8 @@ export const MOTION_MAKER_TOOL_INPUTS = {
     .superRefine((v, ctx) => {
       const bySteps = v.set !== undefined;
       const byPreset = v.preset !== undefined || v.nodeIds !== undefined || v.stagger !== undefined;
-      if (bySteps === byPreset) ctx.addIssue({ code: "custom", message: "give either set, or preset with nodeIds" });
+      if (!bySteps && !byPreset && v.durationS !== undefined) return;
+      if (bySteps === byPreset) ctx.addIssue({ code: "custom", message: "give durationS, set, or preset with nodeIds (never both set and preset)" });
       else if (byPreset && (!v.preset || !v.nodeIds)) ctx.addIssue({ code: "custom", message: "a preset needs nodeIds" });
     }),
   /** Render a motion frame to MP4 (headless frames into ffmpeg). Uses the renders cap. */

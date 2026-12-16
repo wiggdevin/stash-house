@@ -64,3 +64,23 @@ export function isSidebarShortcut(e: ShortcutKey, mac: boolean): boolean {
   if (e.altKey || (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey)) return false;
   return !typingTarget(e.target);
 }
+
+export type RailPosition = "left" | "bottom" | "collapsed";
+const RAIL_KEY = "stash.canvas.rail";
+
+export function readRailPosition(): RailPosition {
+  try {
+    const position = localStorage.getItem(RAIL_KEY);
+    return position === "bottom" || position === "collapsed" ? position : "left";
+  } catch {
+    return "left";
+  }
+}
+
+export function writeRailPosition(position: RailPosition) {
+  try {
+    localStorage.setItem(RAIL_KEY, position);
+  } catch {
+    // Storage blocked: keep the preference for this page.
+  }
+}

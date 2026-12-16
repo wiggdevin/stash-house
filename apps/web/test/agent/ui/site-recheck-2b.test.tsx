@@ -46,7 +46,13 @@ async function sendText(text: string) {
 describe("site selection recheck at send", () => {
   it("sends with a selection whose rev still holds", async () => {
     const f = setup(2);
-    await sendText("make this heading shorter");
+    fireEvent.click(screen.getByTestId("agent-dock-toggle"));
+    const context = await screen.findByTestId("agent-context");
+    expect.soft(context.tabIndex).toBe(0);
+    expect(context.textContent).toContain("h1 · Hello");
+    const box = screen.getByTestId("agent-composer");
+    fireEvent.change(box, { target: { value: "make this heading shorter" } });
+    fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(1));
     expect(f.find("GET", `/api/makes/${MAKE}/site`).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByTestId("agent-send-notice")).toBeNull();

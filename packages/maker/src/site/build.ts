@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { parse, parseFragment, type DefaultTreeAdapterMap } from "parse5";
+import { parse, serializeOuter, parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import { SITE_BUILD_MAX_BYTES, SITE_FONT_FILES_MAX, SITE_MEDIA_MAX, SITE_SECTION_ATTR, type MadeFrom, type SitePageInfo, type SiteSpec } from "@stash/schema";
 import { pageDocument } from "./document";
 import { escAttr, pageFile, safeClassTokens } from "./html";
@@ -61,6 +61,14 @@ export interface SiteBuildInput {
   encodeScrub?: (file: string) => Promise<{ video: string; poster: string } | null>;
   /** "canvas": a build from canvas frames, whose wrapper ids keep the branch-point naming (decision 7). */
   source?: "spec" | "canvas";
+  /**
+   * W5-E5: the stored spec sent back unchanged (Build again). A page whose panels fail popoverProblems is then drawn
+   * as before W5-E5 (popover attributes dropped) with a warning, never refused: a spec stored by an older build may
+   * hold attributes that build dropped. New input is refused instead.
+   */
+  popoverFallback?: boolean;
+  /** Rebuilding the identical stored spec may retain pre-validation video slots. */
+  storedBuild?: boolean;
   /** The rev's bindings when the stored spec is built again unchanged (S3b-1 decision 5). */
   bindings?: SiteBindings;
   /**
@@ -343,6 +351,8 @@ export interface RenderEnv {
   media: (ref: MediaRef, slot: MediaSlot) => string | null;
   scroll: boolean;
   canvas: boolean;
+  /** W5-E5: false draws as before W5-E5 (no popover attributes kept); absent or true keeps them. */
+  popover?: boolean;
 }
 
 /** A page's fragments: `${si}` for body sections, "header", "footer". */
@@ -384,7 +394,12 @@ export interface RenderedSite {
   finals: Map<FragmentSlot, string>[];
   classes: Set<string>;
   warnings: string[];
+  /** W5-E5: popoverProblems of each assembled page, before the id dedupe (empty when env.popover is false). */
+  popover: string[];
 }
+
+/** W5-E5: the warning of a Build again whose panels do not check (they stay plain, always-open blocks). */
+export const POPOVER_OFF = "open and close buttons are off on this build (their panels show as plain blocks) until the panels are fixed";
 
 /** Every page of a spec: fragments, shell, id dedupe, then the site-wide link warnings. */
 export function renderSitePages(spec: SiteSpec, env: RenderEnv, idsFor: (pi: number, slot: FragmentSlot) => FragmentIds): RenderedSite {
@@ -393,6 +408,7 @@ export function renderSitePages(spec: SiteSpec, env: RenderEnv, idsFor: (pi: num
   const docs: RenderedSite["docs"] = [];
   const fragments: RenderedSite["fragments"] = [];
   const finals: RenderedSite["finals"] = [];
+  const popover: string[] = [];
   spec.pages.forEach((page, pi) => {
     const used = new Set<string>();
     const frags = new Map<FragmentSlot, RenderedFragment>();
@@ -405,6 +421,7 @@ export function renderSitePages(spec: SiteSpec, env: RenderEnv, idsFor: (pi: num
     const body = page.sections.map((_, si) => frags.get(si)!.html);
     const file = pageFile(page.path);
     const raw = pageDocument({ lang: spec.lang, siteTitle: spec.title, pageTitle: page.title, body: body.join("\n"), scroll: env.scroll, header: frags.get("header")?.html, footer: frags.get("footer")?.html });
+    if (env.popover !== false && raw.includes("popover")) popover.push(...popoverProblems(raw, page.path));
     const cuts = dedupeCuts(raw, page.path, warnings);
     docs.push({ path: page.path, title: page.title, file, html: applyCuts(raw, cuts, 0) });
     fragments.push(frags);
@@ -421,7 +438,56 @@ export function renderSitePages(spec: SiteSpec, env: RenderEnv, idsFor: (pi: num
     finals.push(out);
   });
   addWarnings(warnings, linkTargetWarnings(docs));
-  return { docs, fragments, finals, classes, warnings };
+  return { docs, fragments, finals, classes, warnings, popover };
+}
+
+/**
+ * W5-E5: the panels of one assembled page, read before the id dedupe (after it a duplicate is invisible). Each
+ * `<button popovertarget>` must name exactly one element on the page, and that element must be a popover panel; each
+ * panel needs an id used once and at least one button that opens it. Every problem is named; a caller refuses the write when there is one.
+ */
+export function popoverProblems(html: string, page: string): string[] {
+  const out: string[] = [];
+  const add = (w: string) => {
+    if (!out.includes(w)) out.push(w);
+  };
+  const ids = new Map<string, Located[]>();
+  const panels: Located[] = [];
+  const targets: string[] = [];
+  for (const el of elementsInOrder(parse(html) as unknown as ChildNode)) {
+    const id = el.attrs.find((a) => a.name === "id")?.value;
+    if (id !== undefined) ids.set(id, [...(ids.get(id) ?? []), el]);
+    if (el.attrs.some((a) => a.name === "popover")) panels.push(el);
+    const t = el.tagName === "button" ? el.attrs.find((a) => a.name === "popovertarget")?.value : undefined;
+    if (t !== undefined) targets.push(t);
+  }
+  for (const el of panels) {
+    const id = el.attrs.find((a) => a.name === "id")?.value;
+    if (id === undefined) add(`page "${page}": a popover panel has no id; give it its own id="anchor-…"`);
+    else if (ids.get(id)!.length > 1) add(`page "${page}": duplicate id "${id}": the panel shares it with ${ids.get(id)!.length - 1} other element(s); give each panel its own id`);
+  }
+  for (const el of panels) {
+    const id = el.attrs.find((a) => a.name === "id")?.value;
+    if (id !== undefined && !targets.includes(id)) add(`page "${page}": panel "${id}" has no button that opens it; keep a <button popovertarget="${id}">, or remove the panel too`);
+  }
+  for (const t of targets) {
+    const holders = ids.get(t) ?? [];
+    if (!holders.length) add(`page "${page}": a button opens panel "${t}", which is missing from this page; add <div popover="auto" id="${t}"> or fix the button`);
+    else if (holders.length > 1) add(`page "${page}": a button opens "${t}", which is ambiguous: ${holders.length} elements on this page have that id`);
+    else if (!holders[0]!.attrs.some((a) => a.name === "popover")) add(`page "${page}": a button opens "${t}", which is a <${holders[0]!.tagName}>, not a panel; use <div popover="auto" id="${t}">`);
+  }
+  return out;
+}
+
+/** W5-E5: any case (parse5 lower-cases attribute names, so `POPOVERTARGET` is kept too). */
+export const mentionsPopover = (html: string): boolean => /popover/i.test(html);
+
+/** W5-E5: the popover problems of a site's pages, or [] when no fragment mentions a popover (the common case). */
+export function popoverProbe(spec: SiteSpec, env: Omit<RenderEnv, "media">): string[] {
+  const all = [spec.header?.html, spec.footer?.html, ...spec.pages.flatMap((p) => p.sections.map((s) => s.html))];
+  if (!all.some((h) => h !== undefined && mentionsPopover(h))) return [];
+  const site = renderSitePages(spec, { ...env, media: () => "media/probe" }, (pi) => ({ next: idAllocator(pi) }));
+  return site.popover;
 }
 
 export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput> {
@@ -439,9 +505,16 @@ export async function buildSite(input: SiteBuildInput): Promise<SiteBuildOutput>
   mkdirSync(input.outDir, { recursive: true });
   mkdirSync(input.mediaDir, { recursive: true });
   const sink = siteMediaSink({ resolveMedia, mediaDir: input.mediaDir, maxBytes: max, bindings: input.bindings, newMediaDir: input.newMediaDir, rebind: input.rebind });
-  const env: RenderEnv = { pages: new Set(spec.pages.map((p) => p.path)), media: sink.media, scroll, canvas: input.source === "canvas" };
+  const envBase = { pages: new Set(spec.pages.map((p) => p.path)), scroll, canvas: input.source === "canvas" };
+  // W5-E5: panels are checked before any media is copied. Build again of a stored spec draws an unchecked one as before.
+  const popover = popoverProbe(spec, envBase);
+  if (popover.length && !input.popoverFallback) throw new SiteBuildError(popover.join("; "));
+  const env: RenderEnv = { ...envBase, media: sink.media, ...(popover.length ? { popover: false } : {}) };
   const counters = spec.pages.map((_, pi) => ({ next: idAllocator(pi) }));
   const site = renderSitePages(spec, env, (pi) => counters[pi]!);
+  // The rule holds on what is stored, whatever the probe saw.
+  if (site.popover.length) throw new SiteBuildError(site.popover.join("; "));
+  if (popover.length) site.warnings.push(`${POPOVER_OFF}: ${popover.join("; ")}`);
   const sources = sink.sources;
   const done = await finishSite({ ...input, spec }, site.classes, site.docs, sink.bytes(), site.warnings, sources);
   return {
@@ -634,6 +707,7 @@ function renderShared(kind: "header" | "footer", html: string, page: string, nex
     pages: env.pages,
     media: env.media,
     scroll: false,
+    popover: env.popover,
     noScrollReason: "the shared header and footer carry no scroll motion",
     currentPage: page,
     map,
@@ -650,7 +724,7 @@ function renderSection(section: SiteSpec["pages"][number]["sections"][number], s
   const anchor = allocateSectionWrapperAnchor(section, si, env.canvas, used);
   const wrapperId = anchor !== null ? nextId() : null;
   const map = new Map<string, ElementSource | null>();
-  const r = sanitizeFragment(section.html, { nextId, pages: env.pages, media: env.media, scroll: env.scroll, ids, map });
+  const r = sanitizeFragment(section.html, { nextId, pages: env.pages, media: env.media, scroll: env.scroll, popover: env.popover, ids, map });
   const warnings = r.warnings.map((w) => `${section.name}: ${w}`);
   const mark = section.key ? ` ${SITE_SECTION_ATTR}="${escAttr(section.key)}"` : "";
   const base = { classes: r.classes, warnings, map };
@@ -700,9 +774,28 @@ export function preparedFontBytes(plan: PreparedFonts, mediaDir: string): number
   },0);
 }
 
+/**
+ * W5-E5: where an open panel sits. The browser's default centres it in the viewport, where on a narrow screen it can
+ * cover the button that opens it, and a second press then lands on the panel. Anchored to its button (the implicit
+ * anchor of popovertarget), it opens below the button, flipped to the other side or above when it does not fit. In
+ * the base layer, so a panel's own utilities still win; a browser without anchor positioning keeps its default.
+ */
+export const POPOVER_PLACEMENT_CSS = `
+/* stash panels: open beside the button that opens them */
+@layer base {
+  @supports (position-area: block-end) {
+    [popover] { inset: auto; margin: 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline; }
+  }
+}
+`;
+
+/** W5-E5: what follows the compiled Tailwind CSS. A site with no kept panel gets exactly the stylesheet it had before. */
+export const siteCssTail = (scroll: boolean, docs: readonly { html: string }[]): string =>
+  (docs.some((d) => d.html.includes(' popover="auto"')) ? POPOVER_PLACEMENT_CSS : "") + (scroll ? SCROLL_FALLBACK_CSS : "");
+
 /** Fonts (copied into media, or the bound faces), the compiled CSS and every page file. Returns the new byte total. */
 export async function finishSite(
-  input: Pick<SiteBuildInput, "spec" | "outDir" | "mediaDir" | "fonts" | "defaultFont" | "tailwindDir" | "maxBytes" | "bindings" | "newMediaDir"> & {preparedFonts?: PreparedFonts},
+  input: Pick<SiteBuildInput, "spec" | "outDir" | "mediaDir" | "fonts" | "defaultFont" | "tailwindDir" | "maxBytes" | "bindings" | "newMediaDir"> & {preparedFonts?: PreparedFonts; previous?: readonly {html:string}[]; storedBuild?: boolean},
   classes: ReadonlySet<string>,
   docs: readonly { file: string; html: string }[],
   bytesSoFar: number,
@@ -710,6 +803,44 @@ export async function finishSite(
   sources: Map<string, MadeFrom>,
 ): Promise<{ bytes: number; fonts: SiteBoundFonts }> {
   const max = input.maxBytes ?? SITE_BUILD_MAX_BYTES;
+  for (const [i, doc] of docs.entries()) {
+    if (!doc.html.includes("<video") && !doc.html.includes("data-sc-")) continue;
+    let previousVideos: Set<string> | undefined;
+    const stack: ChildNode[] = [parse(doc.html)];
+    while (stack.length) {
+      const n = stack.pop()!;
+      if ("childNodes" in n) stack.push(...n.childNodes);
+      if (!("tagName" in n)) continue;
+      const get = (name: string) => n.attrs.find(a => a.name === name)?.value;
+      const act = get("data-sc-act");
+      if (act === undefined) {
+        for (const name of ["data-sc-dwell", "data-sc-drift"]) if (get(name) !== undefined)
+          addWarnings(warnings, [name + " only works on the act. Move it to data-sc-act."]);
+      } else if (act === "flow" && get("data-sc-span") !== undefined)
+        addWarnings(warnings, ["data-sc-span has no effect on a flow act. Use pin, pan or scrub for a fixed span."]);
+      else if (act !== "flow" && Number(get("data-sc-span") ?? 1.5) <= 1)
+        addWarnings(warnings, [`${act} act ${get("data-stash-id")} has a span of 1 or less, which gives no scroll travel. Progress will jump from 0 to 1 unless its own height is taller than the screen. Use data-sc-span="1.5" or more, or a flow act.`]);
+      const extra = Number(get("data-sc-pan"));
+      if (extra > 0) addWarnings(warnings, [`data-sc-pan="${extra}" ends at -${1 + extra} × horizontal overflow. The row can leave the stage. Use 0 to stop at the edge.`]);
+      if (n.tagName !== "video") continue;
+      const bad = [n, ...n.childNodes].some(el => "tagName" in el && (el === n || el.tagName === "source") &&
+        /\.(png|jpe?g|gif|webp|avif)$/i.test(el.attrs.find(a => a.name === "src")?.value ?? ""));
+      if (!bad) continue;
+      const message = "A video source resolved to an image. Use stash:<itemId> for the video file without #cover. Use the poster in an image slot.";
+      // Compare parsed videos including page-local stash ids, boolean attributes and nested sources.
+      if (!previousVideos && input.previous?.[i]) {
+        previousVideos = new Set();
+        const old: ChildNode[] = [parse(input.previous[i].html)];
+        while (old.length) {
+          const node = old.pop()!;
+          if ("childNodes" in node) old.push(...node.childNodes);
+          if ("tagName" in node && node.tagName === "video") previousVideos.add(serializeOuter(node));
+        }
+      }
+      if (!input.storedBuild && !previousVideos?.has(serializeOuter(n))) throw new SiteBuildError(message);
+      addWarnings(warnings, [message]);
+    }
+  }
   let bytes = bytesSoFar;
   const plan = input.preparedFonts ?? planSiteFonts(input);
   const fonts = plan.fonts;
@@ -723,7 +854,7 @@ export async function finishSite(
 
   const scroll = input.spec.mode === "scroll";
   const compiled = await compileSiteCss(classes, { palette: input.spec.palette, families: fonts.families, faces: fonts.faces, defaultFamily: fonts.defaultFamily }, input.tailwindDir);
-  const css = scroll ? compiled + SCROLL_FALLBACK_CSS : compiled;
+  const css = compiled + siteCssTail(scroll, docs);
   if (scroll) {
     try {
       bytes += copyScrollRuntime(input.outDir);
@@ -823,9 +954,14 @@ export async function rebuildSiteSection(input: SiteSectionRebuildInput): Promis
   addWarnings(warnings, rendered.warnings);
   const html = rendered.html;
   const docs = input.current.map((p, i) => ({ file: p.file, html: i === pi ? page.html.slice(0, range.start) + html + page.html.slice(range.end) : p.html }));
+  // W5-E5: the sanitizer keeps panels by default, so the rebuilt page is held to the panel rule like a full build.
+  if (mentionsPopover(html)) {
+    const problems = popoverProblems(docs[pi]!.html, page.path);
+    if (problems.length) throw new SiteBuildError(problems.join("; "));
+  }
   // Every class of the final pages (escaped attribute values, so a quote never appears inside one).
   for (const d of docs) for (const m of d.html.matchAll(/\sclass="([^"]*)"/g)) safeClassTokens(m[1]!, 400).kept.forEach((c) => classes.add(c));
   addWarnings(warnings, linkTargetWarnings(docs.map((d, i) => ({ path: input.current[i]!.path, html: d.html }))));
-  const total = (await finishSite(input, classes, docs, bytes, warnings, sources)).bytes;
+  const total = (await finishSite({ ...input, previous: input.current }, classes, docs, bytes, warnings, sources)).bytes;
   return { pages: input.current.map((p) => ({ path: p.path, title: p.title, file: p.file })), bytes: total, warnings, sources: [...sources.values()], bindings: { media: {} }, anchors: [] };
 }

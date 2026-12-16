@@ -63,7 +63,7 @@ export function authenticate(req: Request, scope: ExtScope | null): { credential
   const token = bearer(req);
   if (!token) return { response: unauthorized() };
   const store = getStore(requestStoreScope(req));
-  const found = verifyCredential(store, token);
+  const found = verifyCredential(store, token, "extension");
   if (!found || found.kind !== "extension") return { response: unauthorized() };
   if (scope !== null && !found.scopes.includes(scope)) return { response: forbid(`token lacks scope ${scope}`) };
   const live = touchCredential(store, found.id);

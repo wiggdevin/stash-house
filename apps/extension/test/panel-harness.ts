@@ -82,6 +82,7 @@ export async function panel(opts: { worker: Worker; request?: (origins: string[]
   bundle ??= (await build({ entryPoints: [join(here, "../src/panel/panel.ts")], bundle: true, format: "esm", write: false, target: "es2022", logLevel: "silent" })).outputFiles[0]!.text;
   const app = new El("div");
   const sent: { type: string; [k: string]: unknown }[] = [];
+  let onMessage: (msg: object, sender: object) => void;
   const timers: (() => unknown)[] = [];
   const listen = { addListener: () => {}, removeListener: () => {} };
   (globalThis as any).document = { getElementById: (id: string) => (id === "app" ? app : null), createElement: (tag: string) => new El(tag) };
@@ -89,7 +90,7 @@ export async function panel(opts: { worker: Worker; request?: (origins: string[]
   (globalThis as any).setInterval = (f: () => unknown) => (timers.push(f), timers.length);
   (globalThis as any).clearInterval = (id: number) => void (timers[id - 1] = () => undefined);
   (globalThis as any).chrome = {
-    runtime: { sendMessage: async (msg: { type: string }) => (sent.push(msg), await opts.worker(msg)) },
+    runtime: { onMessage: { addListener: (f: typeof onMessage) => { onMessage = f; } }, sendMessage: async (msg: { type: string }) => (sent.push(msg), await opts.worker(msg)) },
     permissions: { request: async ({ origins }: { origins: string[] }) => (opts.request ? opts.request(origins) : true) },
     tabs: { query: async () => [{ id: 7, windowId: 1 }], onActivated: listen, onUpdated: listen, onRemoved: listen },
   };
@@ -104,6 +105,7 @@ export async function panel(opts: { worker: Worker; request?: (origins: string[]
   return {
     app,
     sent,
+    notify: (msg: object) => onMessage(msg, {}),
     /** Runs every live poll timer once (the panel polls every 2 s), then lets the work settle. */
     tickPoll: async () => {
       for (const f of [...timers]) await f();

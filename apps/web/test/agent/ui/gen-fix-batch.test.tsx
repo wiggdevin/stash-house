@@ -282,6 +282,32 @@ describe("WARN 4: the options table is fetched again after a provider change", (
   });
 });
 
+describe("audit 2: a re-price after estimate_changed keeps a defaulted level unnamed", () => {
+  it("a frame request with no level is re-priced with no level, so the server can raise it again", async () => {
+    const f = mockFetch({
+      "GET /api/generate/options": () => json({ options: MOCK_OPTIONS }),
+      "POST /api/generate/estimate": (c) => json({ estimate: priced(c.body as Body, { resolution: "2k" }) }),
+    });
+    const { result } = renderHook(() => useGeneration());
+    // A frame quote whose level the server chose (the card's frameRequest carries no level).
+    const frameRequest = { mode: "generate" as const, prompt: "a poster", sources: [], model: "mock-image-1", canvas: { canvasId: "main", frameId: "f1" } };
+    await act(() => result.current.reprice(frameRequest, undefined));
+    const body = f.find("POST", "/api/generate/estimate")[0]!.body as Body;
+    expect(body.model).toBe("mock-image-1");
+    expect(body).not.toHaveProperty("resolution");
+    expect(body).not.toHaveProperty("quality");
+  });
+  it("a named level is still kept", async () => {
+    const f = mockFetch({
+      "GET /api/generate/options": () => json({ options: MOCK_OPTIONS }),
+      "POST /api/generate/estimate": (c) => json({ estimate: priced(c.body as Body) }),
+    });
+    const { result } = renderHook(() => useGeneration());
+    await act(() => result.current.reprice({ ...REQ, resolution: "2k" }, undefined));
+    expect(f.find("POST", "/api/generate/estimate")[0]!.body).toMatchObject({ model: "mock-image-1", resolution: "2k" });
+  });
+});
+
 describe("NIT 1: the model menu marks the default", () => {
   it("labels the mode's default model", async () => {
     mockFetch({});

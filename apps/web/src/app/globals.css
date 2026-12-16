@@ -187,6 +187,59 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Disable history swipes only while the canvas is mounted, including over its portalled dock. */
+html:has([data-testid="canvas-host"]), body:has([data-testid="canvas-host"]), [data-testid="canvas-host"] {
+  overscroll-behavior-x: none;
+}
+
+/* Defined (option B). Only Lucide controls, including the nested Snap and Send marks.
+   Keep the artwork, media players, loading motion and filled state marks independent. */
+:where(nav, [role="toolbar"], [role="search"], .rounded-full:is(.size-9, .size-10, .h-9, .h-10),
+       .agent-connections button[type="submit"]) {
+  --control-icon-size: 18px;
+}
+:where([role="menu"], [role="dialog"]) {
+  --control-icon-size: 16px;
+}
+
+:where(button, a, label, summary, [role="button"], [role="search"], button > span,
+       [data-hover-id] > span, [data-hover-id] > [data-editing])
+  > svg.lucide:not(.animate-spin, .fill-current, .fill-like, .size-3,
+                   [data-testid="canvas-world"] *, [data-playing] *, [data-shot] *,
+                   [data-testid*="preview"] *, [data-testid$="-player"] *,
+                   [data-testid="motion-play"] *, [data-testid="clip-play"] *) {
+  stroke-width: 2.15;
+
+  /* Standard control glyphs only. Larger navigation marks keep their own dimensions. */
+  &:is(.size-3\.5, .size-4) {
+    width: var(--control-icon-size, 16px);
+    height: var(--control-icon-size, 16px);
+  }
+  &:is(.lucide-images, .lucide-messages-square, .lucide-folder) {
+    translate: 0 -0.5px;
+  }
+}
+
+/* The dock entry shares the header's focus treatment. */
+.agent-connections :is(button, a, input, textarea):focus-visible,
+.connect-link:focus-visible {
+  outline: 2px solid rgb(var(--white));
+  outline-offset: 2px;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .agent-thread-header { min-height: 56px; }
+  .agent-thread-header :is(button, a),
+  .agent-connections :is(button, a, input:not([type="checkbox"]), textarea, label:has(input[type="checkbox"])),
+  .connect-link {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .agent-connections a {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   /* One near-instant iteration: an infinite spinner at 0.01ms would strobe instead of standing still. */
   *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }

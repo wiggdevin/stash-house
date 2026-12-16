@@ -2,8 +2,10 @@ export * from "./config";
 export * from "./raw";
 export * from "./build";
 export * from "./library";
+export * from "./reference-type-tags";
 export * from "./media";
 export * from "./store";
+export * from "./batch-saves";
 export * from "./user-items";
 export * from "./uploads";
 export * from "./favorites";
@@ -17,8 +19,11 @@ export * from "./doccleaner";
 export * from "./make-versions";
 export * from "./render-jobs";
 export * from "./credentials";
+export * from "./assistant";
 export * from "./auth";
 export * from "./job-maintenance";
 
 export * from "./sync-grants";
 export * from "./canvas-schema";
+
+export * from "./workspace-setup";

@@ -40,6 +40,41 @@ const ok = async () => ({ bytes: REAL_JPEG, contentType: "image/jpeg" as const, 
 const run = (scope = "canvas:c1", tools = ["view_items", "view_frame"]) => ({ runId: "r", scope, views: 0, tools: new Set(tools) }) as unknown as LiveRun;
 
 describe("viewFrames (server)", () => {
+  it("renders three distinct poses at the requested motion times", async () => {
+    const { createCanvasDoc, createFrame, addText, setAnim, LOCAL } = await import("@stash/doc");
+    const { snapshotFromDoc } = await import("@/library/server/export/frame-source");
+    const { GET } = await import("@/app/export/frame-motion/[canvasId]/[nodeId]/route");
+    const doc = createCanvasDoc();
+    const frameId = createFrame(doc, { makeType: "motion", presetId: "motion-wide", x: 0, y: 0 }, LOCAL);
+    const textId = addText(doc, { frameId, text: "Headline", width: 600, height: 80 }, LOCAL);
+    setAnim(doc, textId, [{ prop: "opacity", t: 0, dur: 1, from: 0, to: 1, ease: "linear" }], LOCAL);
+    let html = "";
+    const timesMs = [0, 500, 1000];
+    const out = await viewFrames(run(), [frameId], "http://127.0.0.1:6200", {
+      read: async () => snapshotFromDoc(doc, frameId),
+      mediaBytes: () => 0,
+      render: async ({ url, width, height }) => {
+        if (url.includes("/export/frame-motion/")) {
+          const page = await GET(new Request(url), { params: Promise.resolve({ canvasId: "c1", nodeId: frameId }) });
+          html = await page.text();
+        }
+        return { bytes: jpeg(width, height), contentType: "image/jpeg", blocked: [] };
+      },
+    }, undefined, timesMs);
+    expect([...html.matchAll(/data-pose="[^"]+" style="[^"]*opacity:([0-9.]+)/g)].map((m) => Number(m[1]))).toEqual([0, 0.5, 1]);
+    expect(out.images).toHaveLength(1);
+    expect(out.images[0]).toMatchObject({ frameId, frameTimesMs: timesMs });
+    expect(Math.max(out.images[0]!.width, out.images[0]!.height)).toBeLessThanOrEqual(VIEW_MAX_SIDE);
+  });
+
+  it("skips motion samples at the end and tiles too narrow to see", async () => {
+    const read = async (_c: string, id: string) => frame(id, { makeType: "motion", durationS: 2, width: id === "narrow" ? 2 : 500 });
+    for (const [id, time, reason] of [["end", 2000, /ends at 2/], ["narrow", 0, /too small/]] as const) {
+      const out = await viewFrames(run(), [id], ORIGIN, { read, render: ok }, undefined, [time]);
+      expect(out).toMatchObject({ images: [], skipped: [{ frameId: id, reason: expect.stringMatching(reason) }] });
+    }
+  });
+
   it("renders frames of the run's canvas at most VIEW_MAX_SIDE px and skips missing and site frames", async () => {
     const renders: { url: string; width: number; height: number; scale?: number; format: string; javaScript?: boolean }[] = [];
     const reads: string[] = [];
@@ -318,7 +353,7 @@ describe("agent sight rules", () => {
   it("the canvas chip counts frames, not only item nodes", () => {
     const text = JSON.stringify({ nodes: [], sections: [], frames: [{ id: "f1" }, { id: "f2" }] });
     expect(summarize("get_canvas", text)).toBe("2 frames, 0 items, 0 sections");
-    expect(summarize("view_frame", JSON.stringify({ shown: [{ frameId: "f1" }], skipped: [{ frameId: "s" }] }))).toBe("1 frame seen, 1 skipped");
+    expect(summarize("view_frame", JSON.stringify({ shown: [{ frameId: "f1" }], skipped: [{ frameId: "s" }] }))).toBe("1 frame rendered, 1 skipped");
   });
 });
 

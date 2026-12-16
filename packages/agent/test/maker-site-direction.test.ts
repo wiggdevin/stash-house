@@ -149,16 +149,17 @@ describe("S4a-2 check 16: coverage", () => {
     await refused(ctx, calls, doc, input(dir({ refs })), /direction\.refs names it_x, not in the selection/);
   });
 
-  it("22 context items: only the first 20 after dedupe count", async () => {
+  it("22 context items: all 22 after dedupe count (no 20-item cut)", async () => {
     const ids = ["it_0", "it_0", ...Array.from({ length: 22 }, (_, i) => `it_${i}`)];
-    const first20 = Array.from({ length: 20 }, (_, i) => `it_${i}`);
+    const all22 = Array.from({ length: 22 }, (_, i) => `it_${i}`);
     const doc = createCanvasDoc();
     const pass = makeCtx({ canvas: doc, itemIds: ids });
-    const refs = first20.map((itemId) => ({ itemId, takes: ["mood"] }));
+    const refs = all22.map((itemId) => ({ itemId, takes: ["mood"] }));
     parse(await H.build_site(pass.ctx, input(dir({ refs, palette: { source: "default" } }))));
-    expect(pass.calls.filter((c) => c.path.startsWith("/items/")).map((c) => c.path)).toEqual(first20.map((id) => `/items/${id}`));
-    const over = makeCtx({ canvas: doc, itemIds: ids });
-    await refused(over.ctx, over.calls, doc, input(dir({ refs: [...refs.slice(1), { itemId: "it_20", takes: ["mood"] }], palette: { source: "default" } })), /direction\.refs names it_20, not in the selection/);
+    expect(pass.calls.filter((c) => c.path.startsWith("/items/")).map((c) => c.path)).toEqual(all22.map((id) => `/items/${id}`));
+    // Passing only the first 20 leaves out it_20 and it_21; it_20 is selected, never reported as outside.
+    const partial = makeCtx({ canvas: doc, itemIds: ids });
+    await refused(partial.ctx, partial.calls, doc, input(dir({ refs: refs.slice(0, 20), palette: { source: "default" } })), /direction\.refs leaves out the selected references it_20, it_21/);
   });
 
   it("a refusal into a selected frame and from a start card spends nothing and makes no draft", async () => {

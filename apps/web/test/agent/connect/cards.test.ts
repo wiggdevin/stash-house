@@ -11,7 +11,7 @@ import { encodeStateAsUpdate } from "yjs";
 import { saveOfflineState } from "../../../src/canvas/useCanvasDoc";
 
 const CARD_TOOLS = ["add_card", "update_card", "add_card_row", "set_card_row"];
-const LIBRARY_TOOLS = ["get_board", "get_item", "get_selection", "list_boards", "search_library"];
+const LIBRARY_TOOLS = ["get_board", "get_item", "get_selection", "list_boards", "report_friction", "search_library"];
 const url = "http://127.0.0.1:5910/api/agent/connect";
 const CANVAS = "connect-cards";
 const OTHER = "connect-cards-other";
@@ -97,7 +97,7 @@ describe("Connect card tools", () => {
     for (const [name, args] of [["update_card", { nodeId, title: "Hijacked" }], ["set_card_row", { nodeId: list.nodeId, rowId, done: false }], ["add_card_row", { nodeId: list.nodeId, text: "Extra" }]] as const) {
       const refused = await call(b, name, args);
       expect(refused.result!.isError).toBe(true);
-      expect(refused.result!.content![0]!.text).toContain("was not made by this agent and is not selected");
+      expect(refused.result!.content![0]!.text).toContain("only objects this pairing made");
     }
     expect(await ok(b, "get_card", { nodeId })).toMatchObject({ title: "Plan v2", body: "Second draft" });
     const after = await ok(a, "get_card", { nodeId: list.nodeId });
@@ -150,7 +150,7 @@ describe("Connect card limits (fix round 1)", () => {
       setLocked(doc, [lockedOwn], true, LOCAL);
       return createSection(doc, { left: 9000, top: 5000, name: "Theirs" }, LOCAL);
     });
-    expect(await refusal(a, "add_card", { cardKind: "note", parentId: person })).toContain("was not made by this agent and is not selected");
+    expect(await refusal(a, "add_card", { cardKind: "note", parentId: person })).toContain("only objects this pairing made");
     expect(await refusal(a, "add_card", { cardKind: "note", parentId: lockedOwn })).toContain("is locked");
     const card = await ok(a, "add_card", { cardKind: "note", title: "In my section", parentId: own });
     expect(card.card.parentId).toBe(own);

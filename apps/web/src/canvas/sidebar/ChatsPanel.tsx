@@ -28,7 +28,7 @@ export function ChatsPanel({ canvasId, onOpenDock }: { canvasId: string; onOpenD
     );
   const busy = session.busy || !!pendingOp(session);
   return (
-    <div data-testid="canvas-chats" className="flex flex-col px-3 py-2">
+    <div data-testid="canvas-chats" className="flex flex-col px-3 py-2 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
       <button
         type="button"
         data-testid="canvas-sidebar-new-chat"

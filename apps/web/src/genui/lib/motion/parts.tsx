@@ -185,12 +185,15 @@ const valueText = (s: AnimStep) => {
   return `${f(s.from)} → ${f(s.to)}`;
 };
 
-/** The preset a node's steps came from, when they match one (start shifted). */
+/** Where a preset's own steps begin: 0, or 0.4 s for hold-then-cut, whose hold is part of the preset. */
+const presetStart = (p: MotionPreset) => Math.min(...presetSteps(p).map((s) => s.t));
+
+/** The preset a node's steps came from, when they match one (shifted by a start of 0 or more). */
 function presetOf(steps: readonly AnimStep[]): MotionPreset | null {
   const t0 = Math.min(...steps.map((s) => s.t));
-  const norm = (xs: readonly AnimStep[]) => JSON.stringify(xs.map((s) => ({ ...s, t: round3(s.t - t0) })).sort((a, b) => a.prop.localeCompare(b.prop)));
-  const mine = norm(steps);
-  return MOTION_PRESETS.find((p) => norm(presetSteps(p).map((s) => ({ ...s, t: s.t + t0 }))) === mine) ?? null;
+  const norm = (xs: readonly AnimStep[], from: number) => JSON.stringify(xs.map((s) => ({ ...s, t: round3(s.t - from) })).sort((a, b) => a.prop.localeCompare(b.prop)));
+  const mine = norm(steps, t0);
+  return MOTION_PRESETS.find((p) => round3(t0 - presetStart(p)) >= 0 && norm(presetSteps(p), presetStart(p)) === mine) ?? null;
 }
 
 /** One animated node: its name, a preset swap, Clear, and a timing row per step (start, length, ease, span). */
@@ -199,12 +202,12 @@ function NodeSteps({ node, durationS }: { node: NativeNode & { anim: AnimStep[] 
   const steps = node.anim;
   const write = (next: AnimStep[]) => host.act("motion.setSteps", { nodeId: node.id, steps: next });
   const patch = (i: number, p: Partial<AnimStep>) => write(steps.map((s, j) => (j === i ? { ...s, ...p } : s)));
+  const current = presetOf(steps);
   const swap = (preset: MotionPreset) => {
-    // Keep the node's start: a swapped preset begins where the old steps began.
-    const t0 = round3(Math.min(...steps.map((s) => s.t)));
+    // Keep the node's start: a swapped preset begins where the old steps began, less the old preset's own hold.
+    const t0 = round3(Math.max(0, Math.min(...steps.map((s) => s.t)) - (current ? presetStart(current) : 0)));
     write(presetSteps(preset).map((s) => ({ ...s, t: round3(s.t + t0) })));
   };
-  const current = presetOf(steps);
   return (
     <li className="flex flex-col gap-2 rounded-[12px] bg-white/[0.03] p-2.5" data-testid={`motion-steps-${node.id}`}>
       <div className="flex items-center gap-2">

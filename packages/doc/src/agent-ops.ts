@@ -19,13 +19,14 @@ import {
   remove,
   root,
   createSection,
-  setParent,
+  groupName,
   PLACEMENT_GAP,
   type OpOrigin,
   type PlaceItemInput,
 } from "./ops.ts";
 import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
+import { groupNodes, setGroup, setGroupProblem } from "./group-ops.ts";
 
 const { tx, patch, get } = docInternals;
 type Json = Record<string, any>;
@@ -59,11 +60,11 @@ export function agentPlaceItem(doc: Y.Doc, input: Omit<PlaceItemInput, "x" | "y"
   });
 }
 
-const SECTION_PAD = 80;
-
 /**
- * createSection plus `createdBy`, optionally moving `nodeIds` (item nodes) into it. With nodeIds and no position the
- * section wraps them; otherwise it goes at (x, y) or the nearest free spot. Returns the section id.
+ * A group (section) with `createdBy`, optionally holding `nodeIds` (items, detached parts, frames, cards, panels). With
+ * nodeIds and no position it is a group that fits them (groupNodes: autoFitEnabled true); otherwise it goes at (x, y)
+ * or the nearest free spot, at the default size, and takes the nodes in. Returns the section id. Every node is checked
+ * before the first write (setGroupProblem).
  */
 export function agentCreateSection(
   doc: Y.Doc,
@@ -71,29 +72,21 @@ export function agentCreateSection(
   origin: OpOrigin,
 ): string {
   const ids = [...new Set(input.nodeIds ?? [])];
-  for (const id of ids) {
-    if (!root(doc, "artboards").has(id)) throw new Error(`node ${id} not found (only item nodes can go into a section)`);
+  const name = groupName(input.name);
+  if (ids.length) {
+    const problem = setGroupProblem(doc, ids, null);
+    if (problem) throw new Error(problem);
+    if (input.x === undefined || input.y === undefined) return groupNodes(doc, ids, name, origin);
   }
   return tx(doc, origin, () => {
-    let box: { left: number; top: number; width: number; height: number };
-    const members = obstacles(doc).filter((b) => ids.includes(b.id));
-    if (members.length && (input.x === undefined || input.y === undefined)) {
-      const x0 = Math.min(...members.map((b) => b.left)) - SECTION_PAD,
-        x1 = Math.max(...members.map((b) => b.left + b.width)) + SECTION_PAD;
-      const y0 = Math.min(...members.map((b) => b.top)) - SECTION_PAD,
-        y1 = Math.max(...members.map((b) => b.top + b.height)) + SECTION_PAD;
-      box = { left: (x0 + x1) / 2, top: (y0 + y1) / 2, width: x1 - x0, height: y1 - y0 };
-    } else {
-      const { width, height } = BEHAVIOUR.sectionSize;
-      const at =
-        input.x !== undefined && input.y !== undefined
-          ? { x: input.x, y: input.y }
-          : findFreeCentre(doc, { near: anchor(doc), width, height, gap: PLACEMENT_GAP });
-      box = { left: at.x, top: at.y, width, height };
-    }
-    const id = createSection(doc, { ...box, name: input.name }, origin);
+    const { width, height } = BEHAVIOUR.sectionSize;
+    const at =
+      input.x !== undefined && input.y !== undefined
+        ? { x: input.x, y: input.y }
+        : findFreeCentre(doc, { near: anchor(doc), width, height, gap: PLACEMENT_GAP });
+    const id = createSection(doc, { left: at.x, top: at.y, width, height, name }, origin);
     patch(doc, "sections", id, { createdBy: origin });
-    if (ids.length) setParent(doc, ids, id, origin);
+    if (ids.length) setGroup(doc, ids, id, origin);
     return id;
   });
 }

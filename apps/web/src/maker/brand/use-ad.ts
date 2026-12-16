@@ -6,13 +6,13 @@ import { appPath } from "@stash/schema";
  * and madeFrom; in the browser otherwise) and lays it out on the frame in one undo step.
  */
 import { getFrame, LOCAL, listFrames, setFrameMake } from "@stash/doc";
-import { buildAdSpec, composeAd } from "@stash/maker/ad";
+import { AD_MAX_COMPONENTS, buildAdSpec, composeAd } from "@stash/maker/ad";
 import type { FontOption } from "@stash/maker/brand";
 import { MakeResponseSchema, NodePlanListSchema, type AdComposeInput, type AdSpec, type AdTemplateId, type BrandKitSpec, type FrameNode, type NodePlan } from "@stash/schema";
 import { useCallback, useState } from "react";
 import type * as Y from "yjs";
-import { applyPlan } from "./apply";
-import { RouteFailure, brandKitRoute, loadSources, type MakeState } from "./data";
+import { applyPlan, planProblem } from "./apply";
+import { RouteFailure, brandKitRoute, commitAdSpecs, loadSources, type MakeState } from "./data";
 import { kitSpecFromFrame } from "./read";
 
 export type AdInputs = {
@@ -156,6 +156,17 @@ export async function planAd(
   };
 }
 
+/** The most nodes these inputs can make (composeAd's slots), for the check before any request. */
+const adMost = (input: AdInputs): NodePlan[] =>
+  [
+    "ad.headline",
+    ...(input.subline.trim() ? ["ad.subline"] : []),
+    ...(input.cta.trim() ? ["ad.cta.pill", "ad.cta"] : []),
+    ...(input.backgroundItemId ? ["ad.background", "ad.scrim"] : []),
+    ...input.componentItemIds.slice(0, AD_MAX_COMPONENTS).map((_, i) => `ad.component.${i}`),
+  ].map((slot) => ({ slot }) as NodePlan);
+const sentence = (s: string) => (s === "the frame is locked" ? "The frame is locked. Unlock it first." : `${s[0]!.toUpperCase()}${s.slice(1)}.`);
+
 export function useAd({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: string; frame: FrameNode }) {
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
@@ -167,10 +178,20 @@ export function useAd({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: string; 
   const compose = useCallback(
     async (input: AdInputs, fonts: readonly FontOption[], comparedKit?: ComparedKit) => {
       if (!input.headline.trim()) return void setError("Write a headline first.");
+      // Before planAd: a locked frame, or one without room for the largest ad these inputs can make, gets no make, no stored spec and no
+      // layers (audit 2026-12-15). The spec is planned without storing it, and stored only once the plan fits.
+      const pre = planProblem(doc, frameId, "ad.", adMost(input));
+      if (pre) return void setError(sentence(pre));
       setBusy(true);
       setError(null);
       try {
-        const p = await planAd(doc, canvasId, { id: frameId }, input, fonts, { make, onMake: setMake, comparedKit });
+        const p = await planAd(doc, canvasId, { id: frameId }, input, fonts, { make, onMake: setMake, comparedKit, persist: false });
+        const problem = planProblem(doc, frameId, "ad.", p.plan);
+        if (problem) return void setError(sentence(problem));
+        if (p.commit) await commitAdSpecs([p.commit]);
+        // The frame may have changed while the spec was stored: check again right before the write.
+        const late = planProblem(doc, frameId, "ad.", p.plan);
+        if (late) return void setError(`${sentence(late)}${p.commit ? " The ad brief was saved; compose again to draw it." : ""}`);
         if (p.newMake && p.makeId) setFrameMake(doc, frameId, p.makeId, LOCAL);
         const { kept } = applyPlan(doc, frameId, "ad.", p.background, p.plan);
         setComposedTemplate(p.templateId);

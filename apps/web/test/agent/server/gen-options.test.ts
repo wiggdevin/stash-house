@@ -623,3 +623,39 @@ describe("narrow: paid Run gated (verify round 2026-12-08)", () => {
     expect(GenOptionsResponseSchema.parse({ options: old }).options.paidRun).toBe(false);
   });
 });
+
+it.each([3, Number.NaN])("records provider charge %s and both image sizes on job and item", async (credits) => {
+  // Earlier provider fixtures share today's ledger. Give this run exactly its quoted headroom.
+  process.env.STASH_GEN_DAILY_CAP = String(agentStore(fixtureScope()).spentOn(localDay(new Date())) + 2);
+  const { mockProvider } = await import("@/agent-server/providers/mock");
+  const stub = vi.spyOn(mockProvider,"follow").mockResolvedValueOnce({
+    bytes:solidPng(2752,1536,[1,2,3]), mime:"image/png", width:2752,height:1536,credits,model:"mock-image-1"
+  });
+  try {
+    const r = await start({width:2048,height:1152,resolution:"2k",maxCredits:2});
+    expect(r.status,JSON.stringify(r.body)).toBe(202);
+    await settleJobs();
+    const job = await getJob(r.body.job!.id);
+    const generation = getStore(fixtureScope()).getItem(job.itemId)?.provenance.generation;
+    expect(generation?.chargedCredits).toBe(Number.isNaN(credits) ? null : credits);
+    expect(generation?.quotedCredits).toBe(2);
+    expect(job.chargedCredits).toBe(generation?.chargedCredits);
+    const sizes = {width:2048,height:1152,resultWidth:2752,resultHeight:1536};
+    expect(job).toMatchObject(sizes);
+    expect(generation).toMatchObject(sizes);
+  } finally { stub.mockRestore(); }
+});
+
+it("creates a canvas with a server id from a name or title", async () => {
+  const {POST} = await import("@/app/api/canvases/route");
+  for(const field of ["title","name"]){
+    const response = await POST(post("/api/canvases",{[field]:"Test canvas"}));
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({id:expect.any(String)});
+  }
+});
+
+it("offers Astra through Codex as the only GPT model", async () => {
+  const {agentModels} = await import("@/agent-server/models");
+  expect(agentModels().filter(m=>m.provider==="gpt")).toEqual([expect.objectContaining({id:"gpt-6.3-astra",runner:"codex-cli"})]);
+});

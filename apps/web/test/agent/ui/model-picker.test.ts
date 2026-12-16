@@ -24,12 +24,12 @@ describe("inspiration chip and model label", () => {
       type: "start",
       conversationId: "c",
       runId: "r",
-      model: "gpt-6.2-sol",
+      model: "gpt-6.3-astra",
       provider: "gpt",
       inspiration: { source: "canvas", count: 3, total: 3 },
     });
-    expect([t.model, t.provider, t.inspiration?.source]).toEqual(["gpt-6.2-sol", "gpt", "canvas"]);
-    expect(modelLabel(t)).toBe("GPT-6.2 Sol");
+    expect([t.model, t.provider, t.inspiration?.source]).toEqual(["gpt-6.3-astra", "gpt", "canvas"]);
+    expect(modelLabel(t)).toBe("GPT-6.3 Astra");
   });
 
   it("shows no model on the arrival tray turn, which runs no model (slice 2F decision b)", () => {
@@ -53,4 +53,9 @@ describe("model choice per scope", () => {
     __resetAgentStores();
     expect(getSession(library).model).toBe("claude-opus-5-5");
   });
+});
+
+it("restores a retired Sol preference as Astra", () => {
+  localStorage.setItem("stash.agent.model.library", "gpt-6.2-sol");
+  expect(getSession({ type: "library" }).model).toBe("gpt-6.3-astra");
 });

@@ -28,8 +28,8 @@ test("a failed hover save names the next step and keeps the worker's reason (3z 
   assert.match(hover, /button\[data-state="error"\] \{[^}]*width: auto;/);
   assert.match(hover, /=== "error" \? 3200 : STASHED_MS/);
   // A new hover starts clean.
-  assert.match(hover, /btn\.removeAttribute\("title"\);[\s\S]*?nextWord[\s\S]*?"stash"[\s\S]*?say\(nextWord\);/);
-  assert.match(hover, /w === "stash" \? "Stash to Stash House"/);
+  assert.match(hover, /btn\.removeAttribute\("title"\);[\s\S]*?if \(w === "stash"\)/);
+  assert.match(hover, /w === "stash" \? btn\.title : g\.text/);
 });
 
 test("the hover setting says it works on secure (HTTPS) pages (3z WARN 14)", () => {

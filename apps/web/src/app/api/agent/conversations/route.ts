@@ -1,3 +1,4 @@
+import { record } from "@/agent-server/telemetry";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { requestStoreScope } from "@/lib/auth/context";
 /**
@@ -14,8 +15,11 @@ async function handleGET(req: Request) {
   const foreign = rejectForeignCaller(req);
   if (foreign) return foreign;
   const scope = parseScopeKey(new URL(req.url).searchParams.get("scope") ?? "");
-  if (!scope) return Response.json({ error: "scope must be library or canvas:<id>" }, { status: 400 });
-  return Response.json({ conversations: agentStore(requestStoreScope(req)).listConversations(scopeKey(scope), 200) });
+  if (!scope) return Response.json({ error: "scope is required. Use ?scope=library or ?scope=canvas:<id>" }, { status: 400 });
+  const owner = requestStoreScope(req);
+  const conversations = agentStore(owner).listConversations(scopeKey(scope), 200);
+  const runs = record(log=>log.latestByScope(scopeKey(scope)),owner.workspaceId);
+  return Response.json({ conversations: conversations.map(c=>({...c,run:runs?.get(c.id)??null})) });
 }
 
 const GET = guarded(handleGET);

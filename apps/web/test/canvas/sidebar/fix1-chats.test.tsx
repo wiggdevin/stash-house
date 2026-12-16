@@ -178,7 +178,8 @@ describe("W2: phone sheets do not stack", () => {
     fireEvent.pointerUp(host, { pointerId: 1 });
     fireEvent.click(screen.getByTestId("maker-inspector-open"));
     await waitFor(() => expect(host.hasAttribute("data-sheet-open")).toBe(true));
-    await openChatsTab();
+    fireEvent.click(screen.getByTestId("canvas-rail-chats"));
+    await waitFor(() => expect(sideRow(B)).toBeTruthy());
     fireEvent.click(within(sideRow(B)).getByTestId("agent-conversation"));
     expect(await within(dock()).findByText("Palette notes answer 1")).toBeTruthy();
     await waitFor(() => expect(host.hasAttribute("data-sheet-open")).toBe(false));
@@ -195,7 +196,7 @@ describe("W2: phone sheets do not stack", () => {
     fireEvent.pointerUp(screen.getByTestId("canvas-host"), { pointerId: 1 });
     fireEvent.click(screen.getByTestId("maker-inspector-open"));
     expect(screen.getByTestId("maker-inspector")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("canvas-sidebar-toggle"));
+    fireEvent.click(screen.getByTestId("canvas-rail-layers"));
     await screen.findByTestId("canvas-sidebar");
     await waitFor(() => expect(screen.queryByTestId("maker-inspector")).toBeNull());
     fireEvent.click(screen.getByTestId("maker-inspector-open"));

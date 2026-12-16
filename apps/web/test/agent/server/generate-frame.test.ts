@@ -17,7 +17,7 @@ import { BASE, post, tempStore } from "./helpers";
 
 const dir = tempStore("genframe");
 const { buildUserItem, getStore } = await import("@stash/data");
-const { createFrame, frameChildren, getFrame, joinMake, listItemNodes, LOCAL, remove, setFrameMake, setLocked, setShotStill, placeItem } = await import("@stash/doc");
+const { addText, setAnim, setTiming, createFrame, frameChildren, getFrame, joinMake, listItemNodes, LOCAL, remove, setFrameMake, setLocked, setShotStill, placeItem } = await import("@stash/doc");
 const { TOOL_HANDLERS } = await import("@stash/agent/tools");
 const { readConfig } = await import("@stash/agent/config");
 const generate = await import("@/app/api/generate/route");
@@ -150,6 +150,38 @@ const getJob = async (id: string) => GenJobResponseSchema.parse(await (await job
 const frameSnapshot = (canvasId: string, frameId: string) => onDoc(canvasId, (doc) => JSON.stringify([getFrame(doc, frameId), frameChildren(doc, frameId)]));
 
 describe("W1-B1 a generation that names a frame", () => {
+  it.each(["motion", "ad"] as const)("lands a mock image centred on top of a bound %s frame", async (makeType) => {
+    const canvasId = "gf-bound-" + makeType;
+    const { frameId, original } = await onDoc(canvasId, (doc) => {
+      const frameId = createFrame(doc, { makeType, x: 420, y: -90, width: 800, height: 520 }, LOCAL);
+      setFrameMake(doc, frameId, "m_" + "3".repeat(32), LOCAL);
+      const id = addText(doc, { frameId, text: "Headline", width: 300, height: 60 }, LOCAL);
+      if (makeType === "motion") {
+        setTiming(doc, frameId, { durationS: 10 }, LOCAL);
+        setAnim(doc, id, [{ prop: "opacity", t: 0, dur: 2, from: 0, to: 1, ease: "linear" }], LOCAL);
+      }
+      return { frameId, original: frameChildren(doc, frameId) };
+    });
+    const { request, estimate } = await cardEstimate(canvasId, { selectedNodeIds: [frameId] }, { frameId });
+    expect(estimate.model).toBe("mock-image-1");
+    // The picture is contained whole in a bound frame, so the card must not say "cropped" (800 x 520 is no offered aspect).
+    expect(estimate.frame).toMatchObject({ id: frameId, crop: false });
+    const started = await run(runBody(request, estimate));
+    expect(started.status).toBe(202);
+    await settleJobs();
+    const done = await getJob(started.body.job!.id);
+    expect(done).toMatchObject({ status: "success", frameId, landing: { placed: true } });
+    await onDoc(canvasId, (doc) => {
+      const layers = frameChildren(doc, frameId);
+      expect(layers.slice(0, -1)).toEqual(original);
+      expect(layers.at(-1)).toMatchObject({
+        type: "layer", mediaKind: "image", itemId: done.itemId, fit: "contain", left: 420, top: -90, width: 800, height: 520,
+      });
+      expect(layers.at(-1)?.anim).toBeUndefined();
+      if (makeType === "motion") expect(getFrame(doc, frameId)?.durationS).toBe(10);
+    });
+  });
+
   it("B1: one estimate with a frameId on a 1920 x 1080 shot and one approval land a 16:9 layer in the shot, at least its size, nothing at the root", async () => {
     const { shots } = await seed("gf-b1");
     const { out, request: posted } = await toolEstimate("gf-b1", { selectedNodeIds: [shots[0]] }, { frameId: shots[0] });

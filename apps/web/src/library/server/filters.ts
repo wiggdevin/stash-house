@@ -29,11 +29,12 @@ const splitList = (v: string | undefined) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
-const terms = (q: string | undefined) => (q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+export const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const terms = (q: string | undefined) => fold(q ?? "").split(/\s+/).filter(Boolean);
 
 /** True when the query uses a Maker-B key; without one the old listing path runs unchanged. */
 export function usesMakerFilters(query: ListItemsQuery, pill: SavedFilter | null): boolean {
-  return !!(query.type || query.kinds || query.sources || query.colors || (pill && Object.keys(pill).length > 0));
+  return !!(query.q || query.type || query.kinds || query.sources || query.colors || (pill && Object.keys(pill).length > 0));
 }
 
 /** Query keys plus an expanded pill filter, combined with AND (each list is OR inside itself). */
@@ -77,14 +78,16 @@ export interface FilterContext {
   favorites: ReadonlySet<string>;
   /** User boards an item is saved on. */
   userBoardsOf: (itemId: string) => readonly string[];
+  /** The type chips an item files under: a library row's types derived from its tags, a user item's own referenceType. */
+  typesOf: (s: ItemSummary) => readonly ReferenceType[];
 }
 
-const haystack = (s: ItemSummary) => [s.title, s.summary ?? "", s.source, s.kind, s.packetType ?? "", ...s.tags, ...s.typefaces].join(" ").toLowerCase();
+export const haystack = (s: ItemSummary) => fold([s.title, s.summary ?? "", s.source, s.kind, s.packetType ?? "", ...s.tags, ...s.typefaces].join(" "));
 
 /** Does the summary pass the filter? `skip` leaves one dimension out (facet counts for that dimension). */
 export function passes(s: ItemSummary, f: ItemFilter, ctx: FilterContext, skip?: FilterDimension): boolean {
   if (f.impossible && skip !== "kinds") return false;
-  if (skip !== "types" && f.referenceType && s.referenceType !== f.referenceType) return false;
+  if (skip !== "types" && f.referenceType && !ctx.typesOf(s).includes(f.referenceType)) return false;
   if (skip !== "kinds" && f.kinds.size > 0 && !f.kinds.has(s.kind)) return false;
   if (skip !== "sources" && f.sources.size > 0 && !f.sources.has(s.source.toLowerCase())) return false;
   if (skip !== "colors" && f.colors.size > 0 && !s.colors.some((hex) => f.colors.has(bucketOf(hex.slice(0, 7)) as ColorBucket))) return false;

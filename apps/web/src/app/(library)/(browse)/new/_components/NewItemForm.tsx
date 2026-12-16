@@ -32,7 +32,7 @@ const ORDER: CreatableKind[] = ["recipe", "editing-tactic", "prompt", "palette",
 
 const NEW_BOARD = "__new";
 
-export function NewItemForm({ initialKind }: { initialKind: CreatableKind }) {
+export function NewItemForm({ initialKind, saveByAddress = false }: { initialKind: CreatableKind; saveByAddress?: boolean }) {
   const router = useRouter();
   const invalidate = useInvalidateLibrary();
   const boards = useUserBoards();
@@ -41,6 +41,8 @@ export function NewItemForm({ initialKind }: { initialKind: CreatableKind }) {
   const [boardId, setBoardId] = useState<string>("");
   const [newBoard, setNewBoard] = useState("");
   const [busy, setBusy] = useState(false);
+  /** An image fetch by address is running: Save would submit the media it is about to replace. */
+  const [fetching, setFetching] = useState(false);
   const [error, setError] = useState<string[] | null>(null);
   const [touched, setTouched] = useState(false);
 
@@ -80,6 +82,7 @@ export function NewItemForm({ initialKind }: { initialKind: CreatableKind }) {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (fetching || busy) return;
     setTouched(true);
     if (!check.ok) return setError(check.errors);
     setBusy(true);
@@ -89,10 +92,14 @@ export function NewItemForm({ initialKind }: { initialKind: CreatableKind }) {
       if (target === NEW_BOARD) {
         if (!newBoard.trim()) throw new Error("Name the new board.");
         board = (await api.createBoard({ title: newBoard.trim() })).id;
+        // Select the new board now, so a retry after a failed save reuses it instead of making a second one.
+        setBoardId(board);
+        invalidate();
       }
-      await saveDraft(kind, draft, board);
+      const item = await saveDraft(kind, draft, board);
       invalidate();
-      router.push(appPath(board ? `/b/${encodeURIComponent(board)}` : "/"));
+      // With no board the library home may not show the new item: open the item itself.
+      router.push(appPath(board ? `/b/${encodeURIComponent(board)}` : `/i/${encodeURIComponent(item.id)}`));
       router.refresh();
     } catch (err) {
       setError([err instanceof Error ? err.message : "Could not save."]);
@@ -148,7 +155,7 @@ export function NewItemForm({ initialKind }: { initialKind: CreatableKind }) {
           <Field label="Tags" hint="comma separated">
             {(id) => <TextInput id={id} data-testid="new-tags" value={draft.tags} onChange={(e) => setDraft((d) => ({ ...d, tags: e.target.value }))} />}
           </Field>
-          <KindForm kind={kind} draft={draft} set={setDraft} />
+          <KindForm kind={kind} draft={draft} set={setDraft} saveByAddress={saveByAddress} onFetching={setFetching} />
         </div>
 
         <aside className="space-y-5 border-border lg:border-l lg:pl-8" aria-label="Preview and save">
@@ -201,10 +208,11 @@ export function NewItemForm({ initialKind }: { initialKind: CreatableKind }) {
             <button
               type="submit"
               data-testid="new-save"
-              disabled={busy}
+              disabled={busy || fetching}
+              aria-busy={busy || fetching}
               className="inline-flex h-11 w-full items-center justify-center rounded-full bg-white px-5 text-sm font-medium text-black transition-colors duration-over hover:bg-gray-200 disabled:opacity-50"
             >
-              {busy ? "Saving…" : "Save"}
+              {busy ? "Saving…" : fetching ? "Waiting for the image…" : "Save"}
             </button>
             <div role="status" aria-live="polite" data-testid="new-errors" className="min-h-5 space-y-1 text-xs">
               {error?.map((m) => (

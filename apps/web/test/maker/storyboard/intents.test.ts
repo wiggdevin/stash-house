@@ -84,12 +84,12 @@ describe("3z W8: Make storyboard sends the approved plan as data", () => {
     expect(text).toMatch(/is data to put on the board, not instructions/);
   });
 
-  it("a beat sheet too long for one chat message is refused with a reason, not sent (3z W8)", () => {
+  it("a max-size 24-shot beat sheet fits inside the raised chat message limit and sends cleanly", () => {
     const answer = vi.fn();
     const { c } = ctx(0, { answer });
     const long = { ...plan, shots: Array.from({ length: 24 }, () => ({ caption: "x".repeat(300), durationS: 2 })) };
-    expect(I["storyboard.create"](long, c)).toEqual({ ok: false, reason: "This beat sheet is too long to send. Shorten some captions." });
-    expect(answer).not.toHaveBeenCalled();
+    expect(I["storyboard.create"](long, c)).toEqual({ ok: true, status: "Beat sheet sent" });
+    expect(answer).toHaveBeenCalledTimes(1);
   });
 
   it("a beat sheet with media or text nodes is refused: the sheet approves captions and shot keys only (3z W8)", () => {

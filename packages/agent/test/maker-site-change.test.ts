@@ -128,6 +128,20 @@ describe("read_site and change_site", () => {
     }
   });
 
+  it("Spec 1C/1D: a site another chat of the same user built (recentBuilds, viewable) is still refused for edit unless selected", async () => {
+    const doc = createCanvasDoc();
+    const other = `agent:chat.c_${"1".repeat(32)}` as const;
+    const frame = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, other);
+    setFrameMake(doc, frame, MAKE, other);
+    const refused = makeCtx({ canvas: doc, routes: ok(frame) });
+    await expect(H.change_site(refused.ctx, { frameId: frame, expectRev: 3, ops: OPS })).rejects.toThrow(/not the unlocked own frame/);
+    await expect(H.read_site(refused.ctx, { frameId: frame })).rejects.toThrow(/not the unlocked own frame/);
+    expect(refused.calls).toEqual([]);
+    // The user selecting it is what makes it editable, as before.
+    const selected = makeCtx({ canvas: doc, selected: [frame], routes: ok(frame, 3) });
+    expect(parse(await H.change_site(selected.ctx, { frameId: frame, expectRev: 3, ops: OPS }))).toMatchObject({ makeId: MAKE });
+  });
+
   it("a state answer naming another frame or make refuses; a rebind during the lookup posts nothing", async () => {
     const { doc, frame } = site();
     const wrong = makeCtx({ canvas: doc, selected: [frame], routes: { ...ok(frame), [`GET /makes/${MAKE}/site`]: () => [200, state(3, "elsewhere")] } });

@@ -112,6 +112,7 @@ describe("W2-5b duplicateSiteRev", () => {
     const out = await duplicateSiteRev(sc, id);
     const copy = out.state.makeId;
     expect(copy).not.toBe(id);
+    expect(out.state.versions[0]).toMatchObject({ copiedFrom: { makeId:id, rev:1 } });
     expect(out.state.frameId).toMatch(UUID);
     expect(out).toMatchObject({ sourceRev: 1, state: { canvasId: CANVAS, rev: 1, title: "Studio copy" }, version: { rev: 1, kind: "build", fromRev: null } });
     const row = listMakeVersions(store(), copy, 200);

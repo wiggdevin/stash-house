@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import WebSocket from "ws";
-import { UPDATE_REFUSED_REASON, addLayer, addText, canvasDocName, createCanvasDoc, createFrame, createSection, frameChildren, listFrames, ops } from "@stash/doc";
+import { UPDATE_REFUSED_REASON, addLayer, addText, canvasDocName, createCanvasDoc, createFrame, createSection, frameChildren, groupNodes, listFrames, ops, setReference } from "@stash/doc";
 import { DEFAULT_ALLOWED_ORIGINS, MAX_MESSAGE_BYTES, allowedOrigins, hostAllowed, originAllowed, startSyncServer, type SyncServerHandle } from "../src/server";
 import { loadDocState, openCanvasDb, updateCount } from "../src/store";
 
@@ -190,6 +190,26 @@ describe("sync server", {timeout:70000}, () => {
     }, "local-user");
     await new Promise((r) => setTimeout(r, 500));
     expect(server.hocuspocus.documents.get(canvasDocName("personal","maker"))?.getMap("artboards").has("orphan")).toBe(false);
+  });
+
+  it("syncs reference notes and groups, and refuses an over-long note (2026-12-12)", async () => {
+    const server = await start(tempDb());
+    const a = connect(server.port, "notes");
+    const b = connect(server.port, "notes");
+    await until(() => settled(a.provider) && settled(b.provider), "initial sync");
+    const c = ops.placeItem(a.doc, { itemId: "syn-img", itemKind: "image", x: 0, y: 0, width: 200, height: 100, cache: { title: "Synthetic" } }, "local-user");
+    setReference(a.doc, c, { referenceNote: "use this layout", referenceRole: "layout" }, "local-user");
+    const g = groupNodes(a.doc, [c], "Heroes", "local-user");
+    await until(() => (b.doc.getMap("sections").get(g) as Y.Map<unknown> | undefined)?.get("name") === "Heroes", "group at B");
+    expect((b.doc.getMap("artboards").get(c) as Y.Map<unknown>).toJSON()).toMatchObject({ parentId: g, referenceNote: "use this layout", referenceRole: "layout" });
+    // A raw write around the ops layer: a note past the cap. The server refuses it and closes A's document.
+    const reasons: string[] = [];
+    a.provider.on("close", ({ event }: { event: { reason: string } }) => reasons.push(event.reason));
+    a.doc.transact(() => (a.doc.getMap("artboards").get(c) as Y.Map<unknown>).set("referenceNote", "x".repeat(2001)), "local-user");
+    await until(() => reasons.length > 0, "refusal at A");
+    expect(reasons[0]).toMatch(/refused/);
+    const stored = server.hocuspocus.documents.get(canvasDocName("personal", "notes"))!.getMap("artboards").get(c) as Y.Map<unknown>;
+    expect(stored.get("referenceNote")).toBe("use this layout");
   });
 
   it("refuses a layer whose media is not its item's, and keeps a bound one (audit 2026-12-09 #77)", async () => {

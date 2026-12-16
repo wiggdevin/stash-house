@@ -24,11 +24,11 @@ it("classifies every page route as allowed or blocked, so a new page sends nothi
     .filter(parts => !parts.some(s => s.startsWith("@"))) // parallel-route slots (the item modal) share their page's URL
     .map(parts => "/" + parts.filter(s => !/^\(.*\)$/.test(s)).join("/"));
   expect(new Set(routes)).toEqual(new Set([...ALLOWED_ROUTES, ...BLOCKED_ROUTES]));
-  expect(BLOCKED_ROUTES).toEqual(expect.arrayContaining(["/connect-extension", "/connect-agents"]));
+  expect(BLOCKED_ROUTES).toEqual(expect.arrayContaining(["/connect-extension", "/connect-agents", "/agent-log"]));
 });
 
 it("refuses credential pages and unknown routes, with or without a workspace prefix", () => {
-  for (const p of ["/connect-extension", "/connect-agents", "/w/personal/connect-extension", "/w/ws_1/connect-agents",
+  for (const p of ["/agent-log", "/w/personal/agent-log", "/connect-extension", "/connect-agents", "/w/personal/connect-extension", "/w/ws_1/connect-agents",
     "/auth/account", "/some/new/page", "/b", "/b/x/y", "", "b/x"]) expect(captureAllowed(p), p).toBe(false);
   for (const p of ["/", "/b/board-1", "/search", "/w/personal", "/w/personal/canvas/main", "/i/item_9"]) expect(captureAllowed(p), p).toBe(true);
 });

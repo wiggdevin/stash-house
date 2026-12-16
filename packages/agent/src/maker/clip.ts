@@ -18,7 +18,7 @@ import {
 } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
-import { takeMakerBudget, untrusted, type ToolContext, type ToolHandlers } from "../tools";
+import { refundMakerBudget, takeMakerBudget, untrusted, type ToolContext, type ToolHandlers } from "../tools";
 
 type Names = "make_clip" | "render_clip" | "apply_recipe";
 type Json = Record<string, any>;
@@ -81,6 +81,14 @@ const timelineOut = (s: ClipStateResponse) => ({
 
 /** How often render_clip polls and how long it waits before it answers with the running job (tests shorten it). */
 export const renderWait = { pollMs: 1_000, maxMs: 120_000 };
+
+/**
+ * Per run (keyed by its budget): the render job a call answered "Still rendering" for, per make. The next call for that
+ * make is the follow-up: it answers with that job's end even when the job ended between calls, and starts none
+ * (review 2026-12-15 WARN 3).
+ */
+const leftRunning = new WeakMap<object, Map<string, string>>();
+const runLeftRunning = (ctx: ToolContext) => leftRunning.get(ctx.budget) ?? leftRunning.set(ctx.budget, new Map()).get(ctx.budget)!;
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_clip(ctx, input) {
@@ -149,17 +157,29 @@ export const handlers: Pick<ToolHandlers, Names> = {
 
   async render_clip(ctx, input) {
     needCanvas(ctx);
-    // Count the render before the first await: two parallel calls must not both pass the cap.
-    takeMakerBudget(ctx, "renders");
-    const refund = () => (ctx.budget.maker!.renders = Math.max(0, (ctx.budget.maker!.renders ?? 1) - 1));
+    // Count the render before the first await: two parallel calls must not both pass the cap. At the cap, the call can
+    // still wait on a render that already runs ("Still rendering" follow-up, audit 2026-12-15); it starts none.
+    let capped: unknown = null;
+    try {
+      takeMakerBudget(ctx, "renders");
+    } catch (e) {
+      capped = e;
+    }
+    let taken = !capped;
+    const refund = () => {
+      if (taken) refundMakerBudget(ctx, "renders");
+      taken = false;
+    };
     let started: RenderStateResponse;
     try {
       const current = await editableClip(ctx, input.makeId);
-      if (isRenderActive(current.job)) {
-        // A render of this clip is already running (an earlier call that answered before it ended): wait on it, free.
+      if (isRenderActive(current.job) || (current.job && current.job.id === runLeftRunning(ctx).get(input.makeId))) {
+        // A render of this clip is already running, or it is the one an earlier call left running and it has ended
+        // since: answer with it, free.
         refund();
         started = { job: current.job, output: current.output };
       } else {
+        if (capped) throw capped;
         started = await call<RenderStateResponse>(ctx, `/makes/${encodeURIComponent(input.makeId)}/clip/render`, send("POST", {}));
       }
     } catch (e) {
@@ -176,6 +196,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (state.job?.id !== jobId) break;
     }
     const job = state.job && { id: state.job.id, status: state.job.status, progress: Math.round(state.job.progress * 100) / 100, error: state.job.error };
+    if (job && isRenderActive(job)) runLeftRunning(ctx).set(input.makeId, job.id);
+    else runLeftRunning(ctx).delete(input.makeId);
     if (job?.status === "failed") throw new ToolError(`the render failed: ${job.error ?? "unknown error"}`);
     const output = job?.status === "done" && state.output ? { url: state.output.url, width: state.output.width, height: state.output.height, bytes: state.output.bytes } : null;
     return untrusted({ job, output, ...(isRenderActive(job) ? { next: "Still rendering. Call render_clip again with this makeId to keep waiting; it does not start a second render." } : {}) });

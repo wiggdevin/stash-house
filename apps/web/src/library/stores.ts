@@ -3,6 +3,7 @@
  * CURRENT_PAGE_GRID_ITEMS), multi-select, grid settings and the info-panel toggle. Module level because the
  * @modal slot renders outside the (library) layout tree.
  */
+import type { Save } from "@stash/schema";
 import { useSyncExternalStore } from "react";
 import { DEFAULT_MASONRY, type MasonrySettings } from "./masonry";
 
@@ -42,6 +43,8 @@ export function neighbourIds(id: string): { prev: string | null; next: string | 
 export interface SelectionState {
   active: boolean;
   ids: readonly string[];
+  /** Exact board entries. The agent and existing item actions still get unique item ids. */
+  saves?: readonly Save[];
 }
 export const selection = createStore<SelectionState>({ active: false, ids: [] });
 export const useSelection = () => useStore(selection);

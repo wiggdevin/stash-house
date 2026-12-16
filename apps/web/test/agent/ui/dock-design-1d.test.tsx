@@ -43,6 +43,7 @@ describe("BLOCK 2: the panel grows and folds with the tray fixed at the bottom",
     fireEvent.click(screen.getByTestId("agent-expand"));
     const slot = await screen.findByTestId("agent-slot");
     const panel = screen.getByTestId("agent-panel");
+    expect(panel.classList.contains("bg-gray-950")).toBe(true);
     const tray = screen.getByTestId("agent-tray");
     expect(slot.querySelector("header")).toBeTruthy();
     expect(slot.contains(screen.getByTestId("agent-messages"))).toBe(true);

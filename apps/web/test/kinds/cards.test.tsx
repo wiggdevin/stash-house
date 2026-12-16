@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mediaUrl, type ItemSummary } from "@stash/schema";
 import type { TileSize } from "@/contracts";
@@ -78,9 +78,33 @@ describe("cards", () => {
       }
     });
 
-    it("video tiles carry the Savee VIDEO chip", () => {
+    it("shows the title when a poster failed before hydration", () => {
+      const complete = vi.spyOn(HTMLImageElement.prototype, "complete", "get").mockReturnValue(true);
+      try {
+        const summary = summaryOf(FIXTURES.image, { cover });
+        expect(renderCard(summary).getByText(summary.title)).toBeTruthy();
+      } finally {
+        complete.mockRestore();
+      }
+    });
+
+    it("replaces a failed poster with the title and retries a new cover", () => {
+      const summary = summaryOf(FIXTURES.image, { cover });
+      const tile = renderCard(summary);
+      fireEvent.error(tile.getByTestId("card-poster"));
+      expect(tile.queryByTestId("card-poster")).toBeNull();
+      expect(tile.getByText(summary.title)).toBeTruthy();
+      const next = { ...cover, media: { ...cover.media, path: "media/savee/new.jpg" } };
+      const { Card } = KIND_RENDERERS.image;
+      tile.rerender(<Card summary={{ ...summary, cover: next }} size="medium" inView />);
+      expect(tile.getByTestId("card-poster").getAttribute("src")).toBe(mediaUrl(next.media));
+    });
+
+    it("video tiles carry the Savee VIDEO chip at a smaller size on phones", () => {
       const { container } = renderCard(summaryOf(FIXTURES.video, { cover, playable }), "medium", false);
-      expect(container.querySelector("[data-testid='tile-chip']")?.textContent).toMatch(/video/i);
+      const chip = container.querySelector("[data-testid='tile-chip']");
+      expect(chip?.textContent).toMatch(/video/i);
+      expect(chip?.classList.contains("max-sm:h-4")).toBe(true);
     });
 
     it("never serves a raw svg cover", () => {

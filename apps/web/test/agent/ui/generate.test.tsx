@@ -22,6 +22,22 @@ const MEDIA = [
   { itemId: "u_mine", part: null, title: "My sketch", rightsUse: "owned" as const, commercialUse: true },
 ];
 
+it("shows the remote-media refusal and clears it on the next prompt edit", async () => {
+  const error = "source img is remote media; only library or store files can be sent";
+  mockFetch({
+    "GET /api/agent/conversations": () => json({ conversations: [] }),
+    "POST /api/generate/estimate": () => json({ error, code: "source_not_image" }, 422),
+  });
+  renderLayer({ nodes: [node("img")], selectedNodeIds: ["img"] });
+  openMake();
+  const prompt = screen.getByTestId("prompt-input");
+  fireEvent.change(prompt, { target: { value: "first" } });
+  fireEvent.click(screen.getByTestId("remix-button"));
+  expect.soft((await screen.findByTestId("generation-status")).textContent).toContain(error);
+  fireEvent.change(prompt, { target: { value: "next" } });
+  expect(screen.queryByTestId("generation-status")).toBeNull();
+});
+
 describe("estimate confirm", () => {
   it("lists every image that leaves the machine with its rights chip", () => {
     const onRun = vi.fn();
@@ -68,6 +84,21 @@ describe("estimate confirm", () => {
 });
 
 describe("canvas prompt bar", () => {
+  it.each(["prompt-generate", "remix-button"])("keeps the %s estimate target above the bottom rail", async (button) => {
+    const f = mockFetch({ "POST /api/generate/estimate": () => json({ estimate: estimateOf() }) });
+    renderLayer({
+      railHeight: 56, viewport: { x: 0, y: 0, zoom: 1 },
+      nodes: [node("img", { left: 100, top: 750 })], selectedNodeIds: ["img"],
+    });
+    openMake();
+    fireEvent.change(screen.getByTestId("prompt-input"), { target: { value: "at dusk" } });
+    fireEvent.click(screen.getByTestId(button));
+    await screen.findByTestId("estimate-confirm");
+    const y = button === "prompt-generate" ? (768 - 56) / 2 : 768 - 56 - 24;
+    expect(f.find("POST", "/api/generate/estimate")[0]!.body).toMatchObject({ canvas: { y } });
+    expect(f.find("POST", "/api/generate")).toHaveLength(0);
+  });
+
   it("estimates first, then POSTs /api/generate with maxCredits and the canvas target, and follows the job", async () => {
     let polls = 0;
     const f = mockFetch({

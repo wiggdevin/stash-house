@@ -83,8 +83,11 @@ describe("the composer chip", () => {
     const doc = createCanvasDoc();
     const F = createFrame(doc, { makeType: "ad", presetId: "ad-square", name: "Spring ad", x: 0, y: 0 }, LOCAL);
     addText(doc, { frameId: F, width: 300, height: 60, text: "Headline" }, LOCAL);
-    renderLayer({ doc, selectedNodeIds: [F], nodes: [] });
+    const focusNodes = vi.fn();
+    renderLayer({ doc, selectedNodeIds: [F], nodes: [], focusNodes });
     const chip = await open();
+    fireEvent.click(screen.getByRole("button", { name: /Show selection · Frame: Spring ad/ }));
+    expect(focusNodes).toHaveBeenCalledWith([F]);
     expect(chip.textContent).toBe("Frame: Spring ad · 1 layer");
     act(() => {
       addText(doc, { frameId: F, width: 300, height: 60, text: "Sub" }, LOCAL);

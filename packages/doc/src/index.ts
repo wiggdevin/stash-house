@@ -26,6 +26,7 @@ export * from "./maker-ops.ts";
 export * from "./card-ops.ts";
 export * from "./frame-still.ts";
 export * from "./membership.ts";
+export * from "./group-ops.ts";
 
 export * from "./names.ts";
 

@@ -50,20 +50,22 @@ describe("S4a-1 check 2: chat line, current templates", () => {
     expect(sitePlanLine(buildMessage(SitePlanSchema.parse({ sections: [normal.sections[0]] }), { frameId: "fr_3", title: "One" }))).toBe("Build site from plan: One, 1 section");
   });
 
-  it("the current closing lines say the site was not checked, and every shipped closing line stays known", () => {
+  it("the build closing asks for evidence, and every shipped closing line stays known", () => {
     const m = current();
-    expect(m.build.split("\n").at(-1)).toBe("Then say in one or two sentences what you built and which references you used, and that the site was not checked.");
+    expect(m.build.split("\n").at(-1)).toBe("Then say in one or two sentences what you built and which references you used. Claim only what tool results show. Say if the site was not checked.");
     expect(m.rebuild.split("\n").at(-1)).toBe("Then say in one sentence what changed, and that it was not checked.");
     for (const name of FROZEN) for (const text of Object.values(fixture(name))) expect(PLAN_CLOSING_LINES).toContain(text.split("\n").at(-1));
   });
 
-  it("the Q1 fixture is exactly what the current templates produce", () => {
-    expect(current()).toEqual(fixture("q1"));
+  it("only the build closing differs from Q1", () => {
+    const old = fixture("q1");
+    for (const key of ["build", "scrollBuild"] as const) old[key] = old[key].replace(", and that the site was not checked.", ". Claim only what tool results show. Say if the site was not checked.");
+    expect(current()).toEqual(old);
   });
 
   it("Q1 changed only the scroll rules: the S4a-2 texts are the same without them", () => {
     const old = fixture("s4a2");
-    const now = current();
+    const now = fixture("q1");
     expect(now.build).toBe(old.build);
     expect(now.rebuild).toBe(old.rebuild);
     const drop = (t: string) => t.split("\n").filter((l) => !l.startsWith("Text: data-sc-cue=") && !l.startsWith("The hero heading"));

@@ -121,19 +121,22 @@ describe("model availability", () => {
 
   it("GET /api/agent/models lists the registry with availability (the test env has no Codex or agy CLI)", async () => {
     const body = AgentModelsResponseSchema.parse(await (await modelsRoute.GET(new Request(`${BASE}/api/agent/models`))).json());
-    expect(body.models.map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.2-sol", "gemini-4-neon-high"]);
-    expect(body.models.find((m) => m.id === "gpt-6.2-sol")).toMatchObject({ available: false, reason: expect.any(String) });
+    expect(body.models.map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.3-astra", "gemini-4-neon-high"]);
+    expect(body.models.find((m) => m.id === "gpt-6.3-astra")).toMatchObject({ available: false, reason: expect.any(String) });
     expect(body.models.filter((m) => m.default).map((m) => m.id)).toEqual(["claude-opus-5-5"]);
     expect(agentModels()).toHaveLength(4);
   });
 });
 
-describe("a model that cannot see images (agy offloads MCP images to files)", () => {
-  it("gets no view_items and a rule to answer from the digest", async () => {
+describe("vision grants", () => {
+  it("grants canvas vision to each registered model and keeps the text-only fallback", async () => {
     const { allowedTools, systemRules } = await import("@/agent-server/runner");
-    const { agentModelEntry } = await import("@stash/schema");
+    const { AGENT_MODEL_REGISTRY } = await import("@stash/schema");
     const req: import("@stash/schema").ChatRequest = { scope: { type: "canvas", canvasId: "c1" }, message: "hi", context: { surface: "canvas", selectedNodeIds: [], itemIds: [] } };
-    expect(agentModelEntry("gemini-4-neon-high").vision).toBe(false);
+    for (const entry of AGENT_MODEL_REGISTRY) {
+      expect(allowedTools(req, entry.vision).has("view_items")).toBe(true);
+      expect(allowedTools(req, entry.vision).has("view_frame")).toBe(true);
+    }
     expect(allowedTools(req, true).has("view_items")).toBe(true);
     expect(allowedTools(req, false).has("view_items")).toBe(false);
     expect(allowedTools(req, false).has("get_item")).toBe(true);

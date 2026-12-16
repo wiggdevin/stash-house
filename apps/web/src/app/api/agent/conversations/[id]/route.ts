@@ -1,7 +1,8 @@
+import { record } from "@/agent-server/telemetry";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { requestStoreScope } from "@/lib/auth/context";
 /**
- * GET /api/agent/conversations/:id: ConversationResponse (messages oldest first).
+ * GET /api/agent/conversations/:id: ConversationResponse (messages oldest first, `refs` the conversation's numbers).
  * PATCH {title} renames it: { conversation } (W1-C; exactly the checks DELETE has, 409 busy included).
  * DELETE removes it and its messages: 204 with no body (the brief; schema comment says { deleted: true }). Owner: Agent-A.
  * Scope (W1-C fix batches 1 and 2): GET, PATCH and DELETE take `?scope=<scopeKey>` like the list route; a missing or
@@ -12,6 +13,7 @@ import { z } from "zod";
 import { parseScopeKey, scopeKey } from "@stash/schema";
 import { cleanTitle } from "@stash/data/title";
 import { agentGlobals, agentStore } from "@/agent-server/state";
+import { conversationRefMap } from "@/agent-server/refs";
 import { badInput, notFound, readJson, rejectForeignCaller, guarded } from "@/library/server/http";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +23,7 @@ const ID_RE = /^c_[0-9a-f]{32}$/;
 const RenameSchema = z.object({ title: z.string().max(500).refine((t) => cleanTitle(t) !== "", "title is blank") }).strict();
 type Ctx = { params: Promise<{ id: string }> };
 const missing = () => notFound("conversation not found");
-const badScope = () => Response.json({ error: "scope must be library or canvas:<id>" }, { status: 400 });
+const badScope = () => Response.json({ error: "scope is required. Use ?scope=library or ?scope=canvas:<id>" }, { status: 400 });
 /** PATCH and DELETE refuse a thread a run still works in. Asked only for a row the caller may see, right before the write. */
 const busy = (id: string) =>
   [...agentGlobals().runs.values()].some((r) => r.conversationId === id)
@@ -56,7 +58,9 @@ async function handleGET(req: Request, { params }: Ctx) {
       ? { ...m, events: m.events.map((e) => (e.type === "generation" ? { ...e, job: store.getJob(e.job.id) ?? e.job } : e)) }
       : m,
   );
-  return Response.json({ conversation, messages });
+  // The reference numbers the chat shows, from the same job snapshot the runner resolves them with (agent-refs.ts).
+  const run = record(log => log.latest(id),requestStoreScope(req).workspaceId);
+  return Response.json({ conversation, run, messages, refs: conversationRefMap(requestStoreScope(req), messages) });
 }
 
 async function handlePATCH(req: Request, { params }: Ctx) {

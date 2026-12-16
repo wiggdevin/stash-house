@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { existsSync,mkdirSync,readdirSync,rmdirSync,unlinkSync,writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CANVAS_UPDATE_SCHEMA, getIdentityStore, getStore, ensurePersonalOwner, mintSyncGrant, checkSyncGrant, repoRoot } from "@stash/data";
+import { CANVAS_UPDATE_SCHEMA, getIdentityStore, getStore, ensurePersonalOwner, mintSyncGrant, checkSyncGrant } from "@stash/data";
 import { canvasDocName } from "@stash/doc";
 import { startSyncServer,type SyncServerOptions,type SyncServerHandle } from "../src/server";
 
@@ -29,8 +29,16 @@ function reclaimDeadLock(lock:string):boolean{
   return true;
 }
 
+/**
+ * One lock folder for the machine: every checkout and worktree listens on the same six ports, so a lock inside one
+ * checkout cannot stop a second checkout from taking a port in use (EADDRINUSE in parallel worktree checks, 2026-12-14).
+ * A fixed path, not os.tmpdir(): the web tests give every test file its own TMPDIR (`apps/web/test/isolated-data.ts`),
+ * so a folder under it is one lock set per file and locks nothing (16 web files failed the same day).
+ */
+export function testPortRoot():string{return "/tmp/stash-house-test-ports";}
 /** All test listeners use one of the six isolated ports, never an ephemeral or live port (three starved 14 web suites: Gate 1 check, 2026-12-11). */
-export async function reserveTestPort(root=join(repoRoot(),".tmp")):Promise<{port:number;release:()=>void}>{
+export async function reserveTestPort(root=testPortRoot()):Promise<{port:number;release:()=>void}>{
+  mkdirSync(root,{recursive:true});
   const deadline=Date.now()+30_000;
   while(Date.now()<deadline){
     for(const port of [5540,5541,5542,5543,5544,5545]){

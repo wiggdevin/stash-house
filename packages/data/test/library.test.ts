@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, mkdirSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { ItemSummarySchema, PACKET_TYPES, StashItemSchema, kindForLibraryRow } from "@stash/schema";
+import { ItemSummarySchema, PACKET_TYPES, REFERENCE_TYPES, StashItemSchema, kindForLibraryRow } from "@stash/schema";
 import { DataHomeMissingError, Library, dataHome, resolveMediaPath, MediaPathError, parseRange, isPlaceholderPrompt } from "../src";
 
 let lib: Library;
@@ -46,6 +46,23 @@ describe("library.json", () => {
     const fonts = lib.list({ kind: "font-family", limit: 200 });
     expect(fonts.total).toBeGreaterThan(0);
     expect(fonts.items.every((s) => s.kind === "font-family")).toBe(true);
+  });
+});
+
+describe("derived reference types (real library)", () => {
+  it("files library rows under every one of the 12 type chips from their tags", () => {
+    const counts = new Map<string, number>(REFERENCE_TYPES.map((t) => [t, 0]));
+    let several = 0;
+    let none = 0;
+    for (const s of lib.summaries()) {
+      const types = lib.referenceTypes(s.id);
+      for (const t of types) counts.set(t, counts.get(t)! + 1);
+      if (types.length > 1) several++;
+      if (types.length === 0) none++;
+      expect(s).not.toHaveProperty("referenceType");
+    }
+    console.info("derived reference types", JSON.stringify({ counts: Object.fromEntries(counts), several, none, rows: lib.summaries().length }));
+    expect(REFERENCE_TYPES.filter((t) => counts.get(t)! < 1)).toEqual([]);
   });
 });
 

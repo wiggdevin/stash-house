@@ -176,8 +176,8 @@ describe("scoped repositories", () => {
     const y=data.createCredential(b,{kind:"extension",name:"B",scopes:["capture:write"]});
     expect(data.listCredentials(a,"extension").map(t=>t.name)).toEqual(["A"]);
     expect(data.listCredentials(c,"extension")).toEqual([]);
-    expect(data.verifyCredential(b,x.token)).toBeNull();
-    expect(data.verifyCredential(a,x.token)?.id).toBe(x.credential.id);
+    expect(data.verifyCredential(b,x.token,"extension")).toBeNull();
+    expect(data.verifyCredential(a,x.token,"extension")?.id).toBe(x.credential.id);
     expect(data.revokeCredential(c,x.credential.id)).toBe(false);
     data.reserveCredentialBytes(a,x.credential.id,5,100);
     data.reserveCredentialBytes(b,y.credential.id,9,100);

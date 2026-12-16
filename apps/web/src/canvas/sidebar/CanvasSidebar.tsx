@@ -15,7 +15,7 @@ import { cn } from "@/lib/cn";
 import type { MakerNodes } from "@/maker-canvas/useMakerNodes";
 import { ResizeHandle } from "@/tray/ResizeHandle";
 import { tabClass } from "@/tray/style";
-import { CanvasTray } from "../CanvasTray";
+import { CanvasTray, type CanvasTrayProps } from "../CanvasTray";
 import type { SidebarFit } from "../layout";
 import { ChatsPanel } from "./ChatsPanel";
 import { LayersPanel, type LayerEdit } from "./LayersPanel";
@@ -104,11 +104,12 @@ export interface CanvasSidebarProps {
   onOpenDock: () => void;
   /** The tray's own props (Assets). */
   onAdd: (summary: ItemSummary) => void;
+  onAddSelection?: CanvasTrayProps["onAddSelection"];
   onDragStart: (summaries: ItemSummary | readonly ItemSummary[], e: ReactPointerEvent) => void;
   onSeen: (items: ItemSummary[]) => void;
 }
 
-export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, maker, items, canvasCards, selected, onPick, onHover, edit = null, onOpenDock, onAdd, onDragStart, onSeen }: CanvasSidebarProps) {
+export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, maker, items, canvasCards, selected, onPick, onHover, edit = null, onOpenDock, onAdd, onAddSelection, onDragStart, onSeen }: CanvasSidebarProps) {
   const onLayers = model.tab === "layers";
   // The sections observer runs only while Layers shows (review W4).
   const sections = useSections(onLayers ? doc : null);
@@ -179,7 +180,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
       data-tab={model.tab}
       aria-label="Canvas sidebar"
       tabIndex={-1}
-      style={narrow ? undefined : { width, left }}
+      style={narrow ? undefined : { width, left, bottom: "var(--canvas-rail-height, 0px)" }}
       className={cn(
         "absolute top-0 bottom-0 left-0 z-20 flex max-w-full flex-col border-r border-white/[.06] bg-gray-950",
         narrow ? "!w-full rounded-none z-[45]" : floating ? "rounded-r-[20px] shadow-[8px_0_40px_rgba(0,0,0,.35)]" : "rounded-none",
@@ -221,7 +222,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
               aria-selected={model.tab === t}
               aria-controls="canvas-sidebar-panel"
               tabIndex={model.tab === t ? 0 : -1}
-              className={tabClass(model.tab === t)}
+              className={cn(tabClass(model.tab === t), "max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11", !narrow && width < 334 && "justify-center px-1")}
               onClick={() => model.setTab(t)}
             >
               {TAB_LABEL[t]}
@@ -236,7 +237,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
             aria-pressed={pinned}
             title={pinned ? "Unpin sidebar" : "Pin sidebar"}
             onClick={() => model.setPinned(!pinned)}
-            className="grid size-8 shrink-0 place-items-center rounded-full text-[#a3a3a3] outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400"
+            className="grid size-8 max-sm:size-11 pointer-coarse:size-11 shrink-0 place-items-center rounded-full text-[#a3a3a3] outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400"
           >
             {pinned ? <PinOff className="size-4" aria-hidden /> : <Pin className="size-4" aria-hidden />}
           </button>
@@ -247,7 +248,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
           aria-label="Hide sidebar"
           title="Hide sidebar"
           onClick={() => model.hide()}
-          className="grid size-8 shrink-0 place-items-center rounded-full text-[#a3a3a3] outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400"
+          className="grid size-8 max-sm:size-11 pointer-coarse:size-11 shrink-0 place-items-center rounded-full text-[#a3a3a3] outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400"
         >
           <X className="size-4" aria-hidden />
         </button>
@@ -262,7 +263,7 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
             <ChatsPanel canvasId={canvasId} onOpenDock={openDock} />
           </div>
         ) : (
-          <CanvasTray embedded={{ width }} canvasId={canvasId} onAdd={onAdd} onDragStart={onDragStart} onClose={() => model.hide()} onSeen={onSeen} />
+          <CanvasTray key={doc?.guid} embedded={{ width }} canvasId={canvasId} onAdd={onAdd} onAddSelection={onAddSelection} onDragStart={onDragStart} onClose={() => model.hide()} onSeen={onSeen} />
         )}
       </div>
     </aside>

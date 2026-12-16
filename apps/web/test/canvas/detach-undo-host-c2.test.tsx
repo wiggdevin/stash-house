@@ -40,7 +40,8 @@ it("refuses a concurrent detach undo and lets the next Undo reach the preceding 
   );
   const host = screen.getByTestId("canvas-host");
   await waitFor(() => expect(screen.getByTestId(`canvas-node-${part}`).textContent).toContain("#0A1224"));
-  fireEvent.click(screen.getByRole("button", { name: "Add note card" }));
+  fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Add note card" }));
   expect(screen.getByRole("group", { name: "Note" })).toBeTruthy();
   fireEvent.keyDown(screen.getByTestId(`canvas-node-${part}`), { key: "Enter" });
   fireEvent.click(moreTool("canvas-tool-detach"));

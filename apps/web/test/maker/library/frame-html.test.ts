@@ -1,5 +1,8 @@
 // @vitest-environment node
 /** The export page HTML: escaping, CSP, the shared node drawing, fonts and video stills. */
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { chromiumEnv, resolveChromium } from "@stash/maker/export";
 import { describe, expect, it } from "vitest";
 import type { FontFamilyItem, FrameNode, LayerNode, NativeNode, TextNode } from "@stash/schema";
 import { FRAME_PAGE_CSP, cssUrl, familyOf, fontFaceRules, frameHtml, styleAttr } from "@/library/server/export/frame-html";
@@ -74,6 +77,48 @@ const page = (children: NativeNode[], fonts = new Map<string, FontFamilyItem>(),
   frameHtml({ frame, children, fonts, posterOf });
 
 describe("frameHtml", () => {
+  it.skipIf(!resolveChromium())("knocks out the Inter ff crossings but retains the outer stroke", async () => {
+    const { chromium } = createRequire(new URL("../../../../../packages/maker/package.json", import.meta.url))("playwright-core");
+    const browser = await chromium.launch({ executablePath: resolveChromium(), env: chromiumEnv(), chromiumSandbox: true });
+    try {
+      const view = await browser.newPage({ viewport: { width: 576, height: 220 } });
+      const font = readFileSync(new URL("../../../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2", import.meta.url));
+      const html = frameHtml({
+        frame: { ...frame, width: 576, height: 220, background: "#202020" },
+        children: [text({ text: "off", fontFamily: "Inter Variable", fontSize: 132, fontWeight: 700, align: "center",
+          width: 256, height: 158, left: 628, top: 491, stroke: "#ff6600", strokeWidth: 1, noFill: true })],
+        fonts: new Map(),
+      });
+      await view.setContent(html.replaceAll(/\/export\/font\/inter-[^"]+/g, "data:font/woff2;base64," + font.toString("base64")));
+      await view.evaluate(() => document.fonts.ready);
+      const png = await view.screenshot();
+      const [stem, bar, edge] = await view.evaluate(async (src: string) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.canvas.width = image.width;
+        ctx.drawImage(image, 0, 0);
+        const red = (x: number, y: number, w: number, h: number) =>
+          Math.max(...ctx.getImageData(x, y, w, h).data.filter((_, i) => i % 4 === 0));
+        return [red(425, 72, 10, 24), red(413, 81, 82, 6), red(413, 75, 82, 4)];
+      }, "data:image/png;base64," + png.toString("base64"));
+      expect({ stem, bar }).toEqual({ stem: 32, bar: 32 });
+      expect(edge).toBeGreaterThan(120);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it("serializes the text stroke and hollow fill in frame HTML", () => {
+    const html = page([text({ stroke: "#ff6600", strokeWidth: 1, noFill: true })]);
+    expect(html).toContain("-webkit-text-stroke:2px white");
+    expect(html).toContain("paint-order:stroke fill");
+    expect(html).toContain("%23ff6600");
+    expect(page([text({ stroke: "#ff6600", strokeWidth: 1 })])).toContain("-webkit-text-stroke:1px #ff6600");
+    expect(page([text()])).not.toContain("-webkit-text-stroke");
+  });
+
   it("escapes text and the title, carries no script, and sizes the frame", () => {
     const html = page([text()]);
     expect(html).not.toContain("<script>");

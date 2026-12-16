@@ -164,7 +164,7 @@ describe("POST /api/items", () => {
     expect((await saves.GET(new Request(`${base}/api/saves?boardId=motion`))).status).toBe(404);
     expect((await saves.GET(new Request(`${base}/api/saves`))).status).toBe(400);
 
-    expect((await create({ ...validBody("recipe"), boardId: "motion" })).status).toBe(404);
+    expect((await create({ ...validBody("recipe"), boardId: "motion" })).status).toBe(403);
 
     // Delete cleans up its saves too.
     const del = await item.DELETE(send(`/api/items/${res.item!.id}`, "DELETE"), ctx(res.item!.id));

@@ -7,9 +7,9 @@ export const LIBRARY_TOOLS = ["search_library", "get_item", "list_boards", "get_
 export const CANVAS_TOOLS = [...LIBRARY_TOOLS, "get_canvas", "place_item", "move_nodes", "resize_node", "explode_node", "create_section", "remove_nodes"];
 
 export async function readStdin() {
-  let s = "";
-  for await (const c of process.stdin) s += c;
-  return s;
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(typeof c === "string" ? Buffer.from(c) : c);
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 export function mcpConfig() {

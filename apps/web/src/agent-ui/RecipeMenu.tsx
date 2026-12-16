@@ -13,7 +13,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type * as Y from "yjs";
 import { fetchItem, itemQueryKey } from "@/canvas/CanvasNode";
-import { railMenuPlace } from "@/canvas/layout";
+import { RAIL_BUTTON, railMenuPlace } from "@/canvas/sidebar/CanvasRail";
 import { useAgentCapabilities } from "./capabilities";
 import { ACTION_LABEL, actionsFor, type RecipeAction, type RecipeAnchor } from "./recipe";
 
@@ -57,7 +57,7 @@ export function recipeAnchor(doc: Y.Doc | null, selectedIds: readonly string[], 
 
 export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, side }: { canvasId: string; doc: Y.Doc | null; selectedIds: readonly string[]; nodes: ReadonlyMap<string, CanvasItemNode>; narrow: boolean; side?: number }) {
   // Beside the canvas rail (its right edge, `side`), level with the tool; without it, centred 80px above the bottom.
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  const [place, setPlace] = useState<ReturnType<typeof railMenuPlace> | null>(null);
   const capabilities = useAgentCapabilities();
   const anchor = recipeAnchor(doc, selectedIds, nodes);
   const ok = typeof anchor !== "string";
@@ -129,7 +129,7 @@ export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, side }: 
         aria-controls={open ? menuId : undefined}
         disabled={!ok}
         onClick={() => {
-          if (side !== undefined) setPlace(railMenuPlace(btn.current?.getBoundingClientRect(), side, window.innerHeight, 260));
+          if (side !== undefined) setPlace(railMenuPlace(btn.current, side, 260));
           setOpen((o) => !o);
         }}
         onKeyDown={(e) => {
@@ -139,7 +139,7 @@ export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, side }: 
           e.stopPropagation();
           setOpen(false);
         }}
-        className="grid size-11 place-items-center rounded-full text-foreground hover:bg-gray-800 disabled:opacity-35 disabled:hover:bg-transparent aria-expanded:bg-gray-800 sm:size-9"
+        className={RAIL_BUTTON}
       >
         <WandSparkles className="size-4" aria-hidden />
       </button>
@@ -174,8 +174,8 @@ export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, side }: 
                   list[(i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]?.focus();
                 }
               }}
-              style={side !== undefined && place ? { left: place.left, top: place.top, bottom: "auto", translate: "none", width: `min(300px, calc(100vw - ${place.left + 12}px))` } : undefined}
-              className="fixed bottom-20 left-1/2 z-50 w-[min(300px,calc(100vw-32px))] -translate-x-1/2 rounded-2xl bg-gray-950 p-1.5 shadow-2xl outline-none motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]"
+              style={side !== undefined && place ? { ...place, bottom: "auto", translate: "none", width: `min(300px, calc(100vw - ${place.left + 12}px))` } : undefined}
+              className="fixed bottom-20 left-1/2 z-[65] overflow-y-auto ring-1 ring-white/[.06] w-[min(300px,calc(100vw-32px))] -translate-x-1/2 rounded-2xl bg-gray-950 p-1.5 shadow-2xl outline-none motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]"
             >
               {!loaded ? (
                 <p className="px-2.5 py-2 text-[13px] text-muted-foreground" role="status">
@@ -211,7 +211,7 @@ export function RecipeMenu({ canvasId, doc, selectedIds, nodes, narrow, side }: 
                       aria-disabled={!a.enabled || undefined}
                       title={a.enabled ? undefined : `${ACTION_LABEL[a.action]}: ${a.hint}`}
                       onClick={() => (a.enabled ? pick(a.action) : undefined)}
-                      className="flex h-[34px] w-full items-center justify-between gap-3 rounded-[10px] px-2.5 text-left text-[15px] leading-[22px] text-foreground transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] outline-none hover:bg-gray-900 focus-visible:bg-gray-900 aria-disabled:cursor-not-allowed aria-disabled:text-gray-500 aria-disabled:hover:bg-transparent pointer-coarse:h-11"
+                      className="flex h-[34px] w-full items-center justify-between gap-3 rounded-[10px] px-2.5 text-left text-[15px] leading-[22px] text-foreground transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] outline-none hover:bg-gray-900 focus-visible:bg-gray-900 aria-disabled:cursor-not-allowed aria-disabled:text-gray-500 aria-disabled:hover:bg-transparent max-sm:h-11 pointer-coarse:h-11 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-400"
                     >
                       <span className="truncate">{ACTION_LABEL[a.action]}</span>
                       <span className="shrink-0 text-[13px] text-muted-foreground">{a.hint}</span>

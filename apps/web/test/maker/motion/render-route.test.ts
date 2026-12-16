@@ -151,3 +151,28 @@ describe.skipIf(!hasFfmpeg)("motion render route", () => {
     expect(mp4s().some((f) => f.startsWith(".frames-") || f.includes(".tmp."))).toBe(false);
   });
 });
+
+describe.skipIf(!hasFfmpeg)("motion playback from chat", () => {
+  it("resolves the exact finished job after another render and refuses a different canvas, make or unfinished job", async () => {
+    const scope = fixtureScope("c_motion");
+    const sibling = new MakeStore(getStore(scope)).ensure({ canvasId: "c_motion", frameId: "f_other", makeType: "motion", title: "Other" });
+    const read = (jobId: string, canvasId = "c_motion", id = makeId) =>
+      route.GET(req("GET", `/api/makes/${id}/motion/render?canvasId=${canvasId}&jobId=${jobId}`), ctx(id));
+    const snap = snapshot("Loop");
+    motionTestHooks().read = async () => snap;
+    const start = await json(await route.POST(req("POST", "/x"), ctx(makeId)));
+    const jobId = start.job.id;
+    expect.soft((await read(jobId)).status).toBe(404);
+    await settleRenders();
+    const first = await json(await route.GET(req("GET", "/x"), ctx(makeId)));
+    expect(first.job.status).toBe("done");
+    await route.POST(req("POST", "/x"), ctx(makeId));
+    await settleRenders();
+    const latest = await json(await route.GET(req("GET", "/x"), ctx(makeId)));
+    expect(latest.output.url).not.toBe(first.output.url);
+    expect.soft((await json(await read(jobId))).output).toEqual(first.output);
+    expect.soft((await read(jobId, "elsewhere")).status).toBe(404);
+    expect.soft((await read(jobId, "c_motion", sibling.id)).status).toBe(404);
+    expect.soft((await read("bad")).status).toBe(404);
+  });
+});

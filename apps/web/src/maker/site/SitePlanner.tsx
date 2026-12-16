@@ -549,10 +549,18 @@ export function SitePlanEditor({ makeId, state, busy, pendingEdits, canvasPick =
         )}
         {removed ? (
           <div role="status" className="mt-2 flex items-center justify-between gap-2 rounded-[10px] bg-white/5 px-3 py-1.5 text-[14px] leading-5 text-gray-200" data-testid="site-plan-removed">
-            <span className="min-w-0 truncate">Deleted {removed.section.name}.</span>
+            {plan.sections.length >= SITE_SECTIONS_MAX ? (
+              // Undo would make a 25th section, which the plan refuses: say so instead of clearing the notice.
+              <span className="min-w-0">
+                Deleted {removed.section.name}. The list is full (at most {SITE_SECTIONS_MAX} sections): delete one to undo.
+              </span>
+            ) : (
+              <span className="min-w-0 truncate">Deleted {removed.section.name}.</span>
+            )}
             <button
               type="button"
-              className="shrink-0 text-[13px] font-medium text-white underline-offset-2 hover:underline"
+              className="shrink-0 text-[13px] font-medium text-white underline-offset-2 hover:underline disabled:opacity-50 disabled:hover:no-underline"
+              disabled={plan.sections.length >= SITE_SECTIONS_MAX}
               onClick={() => (change((p) => restoreSection(p, removed)), setRemoved(null))}
               data-testid="site-plan-undo"
             >

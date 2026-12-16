@@ -45,7 +45,7 @@ describe("agent-layer routes", () => {
     expect(() => agentServerConfig({ STASH_GEN_PROVIDER: "mok" })).toThrow(/STASH_GEN_PROVIDER/);
     const c = agentServerConfig({ STASH_GEN_PROVIDER: "mock", STASH_GEN_DAILY_CAP: "", STASH_AGENT_TIMEOUT_MS: "0" });
     expect(c.dailyCap).toBe(20);
-    expect(c.runTimeoutMs).toBe(300_000);
+    expect(c.runTimeoutMs).toBe(1_800_000);
     expect(agentServerConfig({ STASH_GEN_PROVIDER: "mock", STASH_GEN_DAILY_CAP: "0" }).dailyCap).toBe(0);
   });
 });

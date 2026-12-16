@@ -15,6 +15,7 @@ import { ROLE_LABEL, iconButton, roleChip } from "./style";
 export interface TrayTileProps {
   s: ItemSummary;
   selected: boolean;
+  disabled: boolean;
   selectMode: boolean;
   favorite: boolean;
   pick: PickT | null;
@@ -26,47 +27,57 @@ export interface TrayTileProps {
   onRole: (p: PickT) => void;
 }
 
-export function TrayTile({ s, selected, selectMode, favorite, pick, picksOn, onPress, onSelect, onAdd, onPick, onRole }: TrayTileProps) {
+export function TrayTile({ s, selected, disabled, selectMode, favorite, pick, picksOn, onPress, onSelect, onAdd, onPick, onRole }: TrayTileProps) {
   const Card = KIND_RENDERERS[s.kind].Card;
-  const show = (on: boolean) => (on ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100");
+  // Palette names and link domains sit inside the artwork. Keep both rows
+  // of 44px controls above their caption even on a wide, short cover.
+  const caption = (s.kind === "palette" && s.colors.length > 0) || (s.kind === "link" && !!s.cover);
+  const lowerEdge = caption ? "bottom-9" : "bottom-0";
+  const show = (on: boolean) => (on ? "opacity-100" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 max-[641px]:pointer-events-auto max-[641px]:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100");
   return (
     <li
       data-testid={`canvas-tray-item-${s.id}`}
       aria-label={`${KIND_RENDERERS[s.kind].label}: ${s.title}`}
       data-selected={selected || undefined}
       onPointerDown={(e) => {
-        if ((e.target as HTMLElement).closest("button")) return;
+        if (disabled || (e.target as HTMLElement).closest("button")) return;
         onPress(s, e);
       }}
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest("button")) return;
+        if (disabled || (e.target as HTMLElement).closest("button")) return;
         if (selectMode || e.metaKey || e.ctrlKey || e.shiftKey) onSelect(s, e);
       }}
       className={cn(
-        "group relative mb-2 cursor-grab touch-pan-y overflow-hidden rounded-[12px] bg-[#1b1b1b] select-none",
+        "group relative mb-2 min-h-[88px] cursor-grab touch-pan-y overflow-hidden rounded-[12px] bg-gray-900 select-none",
         selected && "outline-2 -outline-offset-2 outline-[#fdfdfd]",
       )}
     >
-      <div className="pointer-events-none">
+      <div className={cn("pointer-events-none", caption && "[&_figure>div]:min-h-[124px]")}>
         <Card summary={s} size="small" inView={false} />
       </div>
       {selected ? <span aria-hidden className="pointer-events-none absolute inset-0 z-[1] rounded-[12px] ring-2 ring-[#fdfdfd] ring-inset" /> : null}
-      <FavoriteButton itemId={s.id} compact className={cn("absolute top-1.5 left-1.5 size-7 bg-black/70 focus-visible:opacity-100", show(favorite))} />
-      <div className="absolute top-1.5 right-1.5 flex gap-1">
-        <button
-          type="button"
-          data-testid={`canvas-tray-select-${s.id}`}
-          aria-label={selected ? `Deselect ${s.title}` : `Select ${s.title}`}
-          aria-pressed={selected}
-          onClick={(e) => onSelect(s, e)}
-          className={cn(iconButton, show(selected || selectMode), selected && "bg-[#fdfdfd] text-[#0e0e0e]")}
-        >
-          <Check className="size-3.5" aria-hidden strokeWidth={2.5} />
-        </button>
-        <button type="button" data-testid={`canvas-tray-add-${s.id}`} aria-label={`Add ${s.title} to the canvas`} onClick={() => onAdd(s)} className={cn(iconButton, show(false))}>
-          <Plus className="size-4" aria-hidden />
-        </button>
-      </div>
+      <FavoriteButton itemId={s.id} compact className={cn(iconButton, "top-0 left-0", show(favorite))} />
+      <button
+        type="button"
+        data-testid={`canvas-tray-add-${s.id}`}
+        aria-label={`Add ${s.title} to the canvas`}
+        disabled={disabled}
+        onClick={() => onAdd(s)}
+        className={cn(iconButton, "top-0 right-0 disabled:opacity-50")}
+      >
+        <Plus className="size-4" strokeWidth={2.15} aria-hidden />
+      </button>
+      <button
+        type="button"
+        data-testid={`canvas-tray-select-${s.id}`}
+        aria-label={selected ? `Deselect ${s.title}` : `Select ${s.title}`}
+        aria-pressed={selected}
+        disabled={disabled}
+        onClick={(e) => onSelect(s, e)}
+        className={cn(iconButton, "right-0", lowerEdge, show(selected || selectMode), selected && "text-black before:bg-white hover:before:bg-gray-200")}
+      >
+        <Check className="size-4" aria-hidden strokeWidth={2.15} />
+      </button>
       {picksOn &&
         (pick ? (
           <button
@@ -74,9 +85,9 @@ export function TrayTile({ s, selected, selectMode, favorite, pick, picksOn, onP
             data-testid={`canvas-tray-role-${s.id}`}
             aria-label={`${s.title} is picked as ${ROLE_LABEL[pick.role]}; switch role`}
             onClick={() => onRole(pick)}
-            className={cn(roleChip(pick.role, "tile"), "absolute bottom-1.5 left-1.5")}
+            className={cn(roleChip(pick.role, "tile"), "absolute left-0 max-w-[calc(100%-44px)] px-2 text-xs", lowerEdge)}
           >
-            {ROLE_LABEL[pick.role]}
+            <span className="truncate">{ROLE_LABEL[pick.role]}</span>
           </button>
         ) : (
           <button
@@ -84,9 +95,10 @@ export function TrayTile({ s, selected, selectMode, favorite, pick, picksOn, onP
             data-testid={`canvas-tray-pick-${s.id}`}
             aria-label={`Pick ${s.title} for the agent`}
             onClick={() => onPick(s)}
-            className={cn(iconButton, "absolute bottom-1.5 left-1.5", show(false))}
+            disabled={disabled}
+            className={cn(iconButton, "left-0", lowerEdge, show(false))}
           >
-            <Pin className="size-3.5" aria-hidden />
+            <Pin className="size-4" strokeWidth={2.15} aria-hidden />
           </button>
         ))}
     </li>

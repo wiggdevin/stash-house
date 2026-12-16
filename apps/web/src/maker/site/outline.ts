@@ -26,11 +26,12 @@ export function outlineOf(html: string): SiteSelection[] {
     const tag = el.tagName.toLowerCase();
     if (!STASH_ID_PATTERN.test(stashId) || !LISTED.test(tag)) continue;
     const leaf = el.children.length === 0;
-    const text = leaf ? (el.textContent ?? "").slice(0, 5000) : null;
+    const full = el.textContent ?? "";
+    const text = leaf ? full.slice(0, 5000) : null;
     if (tag !== "img" && (!leaf || !text?.trim())) continue;
     // A scroll stage's poster is the still under its video, not an element the person placed: no row for it.
     if (tag === "img" && el.classList.contains("sc-stage__poster")) continue;
-    out.push({ stashId, tag, text, editable: leaf && !NO_TEXT.test(tag), href: tag === "a" ? el.getAttribute("href") : null, alt: tag === "img" ? el.getAttribute("alt") : null });
+    out.push({ stashId, tag, text, editable: leaf && !NO_TEXT.test(tag) && full.length <= 5000, href: tag === "a" ? el.getAttribute("href") : null, alt: tag === "img" ? el.getAttribute("alt") : null });
   }
   return out.slice(0, 400);
 }

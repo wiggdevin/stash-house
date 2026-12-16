@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
-import { addLayer, addText, createCanvasDoc, createFrame, getFrame, remove, setAnim, setFrameMake } from "@stash/doc";
+import { addLayer, addText, createCanvasDoc, createFrame, getFrame, moveBy, remove, setAnim, setFrameMake } from "@stash/doc";
 import { MakeResponseSchema, type Make, type MediaRef } from "@stash/schema";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-make-types-"));
@@ -40,7 +40,7 @@ vi.mock("@stash/maker/export", async (orig) => {
 const { buildUserItem, getLibrary, getStore, MakeStore } = await import("@stash/data");
 const { readyForOutput } = await import("@/library/server/export/make-export");
 const { readFrame } = await import("@/library/server/export/frame-source");
-const { motionFingerprint } = await import("@/maker/motion/fingerprint");
+const { motionFingerprint, stableHash } = await import("@/maker/motion/fingerprint");
 const makesRoute = await import("@/app/api/makes/route");
 const exportRoute = await import("@/app/api/makes/[makeId]/export/route");
 const saveRoute = await import("@/app/api/makes/[makeId]/save/route");
@@ -232,6 +232,42 @@ describe("motion", () => {
     renders.length = 0;
     await exportRoute.POST(post(`/api/makes/${make.id}/export`, { format: "png", t: 1.25 }), mctx(make.id));
     expect(renders[0]!.url).toBe(`${base}/export/frame/cv/${frame}?t=1.25`);
+  });
+});
+
+describe("a motion MP4 rendered before offsets were rounded still saves (review round 1, WARN 4)", () => {
+  it("a stored hash over a float-drifted offset matches the unmoved frame: no 409", async () => {
+    const frame = createFrame(doc, { makeType: "motion", presetId: "motion-wide", x: 0, y: 14000 }, U);
+    const t = addText(doc, { frameId: frame, text: "Drift", width: 400, height: 80 }, U);
+    setAnim(doc, t, [{ prop: "opacity", t: 0, dur: 1, from: 0, to: 1, ease: "linear" }], U);
+    // Drags with fractional deltas, until a frame-local offset carries float drift (like 0.30000000000000004).
+    const drifted = (s: { frame: { left: number; top: number }; children: { left: number; top: number }[] }) =>
+      s.children.some((n) => { const x = n.left - s.frame.left, y = n.top - s.frame.top; return x !== Math.round(x * 1e6) / 1e6 || y !== Math.round(y * 1e6) / 1e6; });
+    let snap = (await readFrame("cv", frame))!;
+    for (let k = 1; k < 40 && !drifted(snap); k++) {
+      moveBy(doc, [frame], (((k * 37) % 11) + 1) / 0.75, -(((k * 13) % 7) + 1) / 0.75, U);
+      snap = (await readFrame("cv", frame))!;
+    }
+    expect(drifted(snap)).toBe(true);
+    // The fingerprint as the render route stored it before rounding (fingerprint.ts before a042b2c9).
+    const legacy = stableHash({
+      w: snap.frame.width,
+      h: snap.frame.height,
+      bg: snap.frame.background ?? null,
+      d: snap.frame.durationS ?? 5,
+      fps: snap.frame.fps ?? 30,
+      kids: snap.children.map((n) => ({ ...n, left: n.left - snap.frame.left, top: n.top - snap.frame.top })),
+    });
+    expect(legacy).not.toBe(motionFingerprint(snap.frame, snap.children));
+    const make = await makeFor(frame, "motion");
+    const ms = new MakeStore(getStore(fixtureScope()));
+    readyForOutput(ms, make);
+    const path = `makes/${make.id}/motion.mp4`;
+    ms.addOutput(make.id, { kind: "mp4", media: { root: "store", path }, width: 1920, height: 1080, bytes: 10 });
+    ms.update(make.id, { spec: { motion: { fingerprint: legacy, path } } });
+    const res = await save(make.id);
+    expect(res.status).toBe(201);
+    expect(res.item.kind).toBe("video");
   });
 });
 

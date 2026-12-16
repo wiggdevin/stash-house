@@ -99,11 +99,11 @@ describe("multi-filters and facets", () => {
     expect(page.pageInfo.total).toBe(c.count);
   });
 
-  it("expands built-in and saved pill tabs; an unknown tab falls back to All", async () => {
+  it("expands built-in and saved pill tabs; rejects unknown tabs", async () => {
     const all = await facets();
     const video = all.kinds.find((k) => k.kind === "video");
     if (video) expect((await list("?tab=video&limit=1")).pageInfo.total).toBe(video.count);
-    expect((await list("?tab=nope&limit=1")).pageInfo.total).toBe(all.total);
+    expect((await items.GET(get("/api/items?tab=nope&limit=1"))).status).toBe(400);
     expect((await list("?tab=all&limit=1")).pageInfo.total).toBe(all.total);
 
     const created = await pills.POST(send("/api/pills", "POST", { label: "Fonts and kits", filter: { kinds: ["font-family", "design-kit"] } }));

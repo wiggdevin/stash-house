@@ -19,8 +19,9 @@ import { MotionAudition, StepList, TimingControls } from "@/genui/lib/motion/par
 import { cn } from "@/lib/cn";
 import { IconButton, Section, focusRing } from "../clip/ui";
 import { motionApi, MotionHttpError, type MotionApi, type MotionRenderState } from "./api";
-import { motionFingerprint } from "./fingerprint";
-import { FRESHNESS_LABEL, onMotionRenderRequest, setMotionFreshness, type MotionFreshness } from "./render-request";
+import { MotionFullscreen } from "./Fullscreen";
+import { motionFingerprintMatches } from "./fingerprint";
+import { FRESHNESS_LABEL, onMotionRenderRequest, onMotionRenderResult, setMotionFreshness, type MotionFreshness } from "./render-request";
 import { motionIntents, presetTargets, type MotionIntentCtx } from "./intents";
 import { motionPlayer, usePlayerView, type MotionPlayer } from "./player";
 import { FootBar } from "@/maker-canvas/panel-slot";
@@ -51,9 +52,17 @@ function useMotionRender(api: MotionApi, canvasId: string, doc: Y.Doc, frame: Fr
   const state = status?.makeId === makeId ? status?.state ?? null : null;
   const active = isRenderActive(state?.job);
   const statusVersion = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    if (!makeId) return;
+    return onMotionRenderResult(canvasId, makeId, () => setRefresh(n => n + 1));
+  }, [canvasId, makeId]);
 
   useEffect(() => {
     setLoaded(!makeId);
+  }, [makeId]);
+
+  useEffect(() => {
     if (!makeId) return;
     let live = true;
     const version = statusVersion.current;
@@ -67,7 +76,7 @@ function useMotionRender(api: MotionApi, canvasId: string, doc: Y.Doc, frame: Fr
       () => live && statusVersion.current === version && setLoaded(true),
     );
     return () => void (live = false);
-  }, [api, makeId]);
+  }, [api, makeId, refresh]);
 
   useEffect(() => {
     if (!makeId || !active) return;
@@ -100,23 +109,32 @@ function useMotionRender(api: MotionApi, canvasId: string, doc: Y.Doc, frame: Fr
     return make.id;
   }, [api, canvasId, doc, frame]);
 
-  const render = useCallback(async () => {
-    setError(null);
-    const version = ++statusVersion.current;
-    try {
-      const id = await ensureMake();
-      const next = await api.startRender(id);
-      if (statusVersion.current === version && getFrame(doc, frame.id)?.makeId === id) {
-        statusVersion.current++;
-        setStatus({ makeId: id, state: next });
-        setLoaded(true);
+  // A click while a start is on its way joins it: a second POST would get 429 and drop the first one's 202 (audit 2026-12-15).
+  const starting = useRef<Promise<string> | null>(null);
+  const render = useCallback(() => {
+    if (starting.current) return starting.current;
+    const start = (async () => {
+      setError(null);
+      const version = ++statusVersion.current;
+      try {
+        const id = await ensureMake();
+        const next = await api.startRender(id);
+        if (statusVersion.current === version && getFrame(doc, frame.id)?.makeId === id) {
+          statusVersion.current++;
+          setStatus({ makeId: id, state: next });
+          setLoaded(true);
+        }
+        return "Rendering";
+      } catch (e) {
+        const text = e instanceof MotionHttpError ? e.message : "The render did not start.";
+        setError(text);
+        throw new Error(text);
+      } finally {
+        starting.current = null;
       }
-      return "Rendering";
-    } catch (e) {
-      const text = e instanceof MotionHttpError ? e.message : "The render did not start.";
-      setError(text);
-      throw new Error(text);
-    }
+    })();
+    starting.current = start;
+    return start;
   }, [api, doc, ensureMake, frame.id]);
 
   const cancel = useCallback(async () => {
@@ -154,7 +172,7 @@ function useMotionRender(api: MotionApi, canvasId: string, doc: Y.Doc, frame: Fr
 }
 
 /** Play, scrub, time, Loop and Stop. The scrub opens the player over the frame; Stop takes it away. */
-function Transport({ canvasId, frame, player }: { canvasId: string; frame: FrameNode; player: MotionPlayer }) {
+function Transport({ doc, canvasId, frame, kids, player }: { doc: Y.Doc; canvasId: string; frame: FrameNode; kids: NativeNode[]; player: MotionPlayer }) {
   const view = usePlayerView(player);
   const open = view?.canvasId === canvasId && view.frameId === frame.id;
   const durationS = frame.durationS ?? MOTION_DEFAULTS.durationS;
@@ -219,6 +237,7 @@ function Transport({ canvasId, frame, player }: { canvasId: string; frame: Frame
         <span className="shrink-0 text-right text-xs whitespace-nowrap text-gray-400 tabular-nums" data-testid="motion-time">
           <span ref={readout}>0.00</span> / {fmt(durationS)} s
         </span>
+        <MotionFullscreen source={{ doc, canvasId, frame, kids }} />
       </div>
       {reduced ? (
         // 3z WARN 13: said on screen, not only in a title (touch and keyboard users never see a title).
@@ -349,6 +368,7 @@ function Output({ r, stale }: { r: ReturnType<typeof useMotionRender>; stale: bo
                 </span>
               ) : null}
             </span>
+            <MotionFullscreen source={out} />
             <ScopedAnchor href={out.url} download className={cn("flex items-center gap-1 rounded-full px-2 py-1 text-gray-200 hover:bg-white/10 max-sm:min-h-11", focusRing)} data-testid="motion-output-download">
               <Download className="size-3.5" aria-hidden /> {stale ? "Download previous MP4" : "Download"}
             </ScopedAnchor>
@@ -377,9 +397,11 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
   const r = useMotionRender(api, canvasId, doc, frame);
   const durationS = frame.durationS ?? MOTION_DEFAULTS.durationS;
   const fps = frame.fps ?? MOTION_DEFAULTS.fps;
-  const fingerprint = useMemo(() => motionFingerprint(frame, kids), [frame, kids]);
+
   // 3z WARN 8: an MP4 with no fingerprint (rendered before fingerprints) is not shown as current: saving refuses it.
-  const freshness: MotionFreshness | null = !r.loaded ? null : !r.state?.output ? "none" : r.state.fingerprint === fingerprint ? "current" : "stale";
+  const stored = r.state?.fingerprint;
+  const matches = useMemo(() => !!stored && motionFingerprintMatches(stored, frame, kids), [stored, frame, kids]);
+  const freshness: MotionFreshness | null = !r.loaded ? null : !r.state?.output ? "none" : matches ? "current" : "stale";
   const stale = freshness === "stale";
   useEffect(() => {
     setMotionFreshness(frame.id, freshness);
@@ -445,7 +467,7 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
         <span className="text-muted-foreground tabular-nums">{fmt(durationS)} s · {fps} fps</span>
       </div>
       <MotionContext.Provider value={host}>
-        <Transport canvasId={canvasId} frame={frame} player={player} />
+        <Transport doc={doc} canvasId={canvasId} frame={frame} kids={kids} player={player} />
         {status ? <Status {...status} /> : null}
         <Section title="Presets">
           <MotionAudition />

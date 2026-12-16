@@ -4,7 +4,7 @@ import { ScopedImg } from "@/lib/auth/scoped-tags";
  * Canvas sheet for playable kinds (video, motion). View keys: viewTrimIn, viewTrimOut, viewLoop, viewMuted,
  * viewPosterTime. Tiny sheets show the poster only; nothing downloads until the sheet is at least compact.
  */
-import { useId, useRef } from "react";
+import { useId, useRef, useState } from "react";
 import type { CanvasItemNode, Chapter } from "@stash/schema";
 import type { SheetProps } from "@/contracts";
 import { formatTime } from "./media";
@@ -70,41 +70,32 @@ export function VideoLikeSheet({ kind, title, node, screenWidth, onViewChange, s
       />
       {detail === "full" ? (
         <div className="grid grid-cols-2 gap-2 text-xs">
-          <label htmlFor={`${id}-in`} className="space-y-1 text-muted-foreground">
-            <span>Trim in (s)</span>
-            <input
-              id={`${id}-in`}
-              data-testid={`${kind}-trim-in`}
-              type="number"
-              min={0}
-              max={max}
-              step={0.1}
-              value={trimIn}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isFinite(v) && v >= 0) set("viewTrimIn", v);
-              }}
-              className="block h-7 w-full rounded-md border border-input bg-gray-950 px-2 text-white"
-            />
-          </label>
-          <label htmlFor={`${id}-out`} className="space-y-1 text-muted-foreground">
-            <span>Trim out (s)</span>
-            <input
-              id={`${id}-out`}
-              data-testid={`${kind}-trim-out`}
-              type="number"
-              min={0}
-              max={max}
-              step={0.1}
-              value={trimOut ?? ""}
-              placeholder={durationS != null ? String(durationS) : "end"}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (e.target.value !== "" && Number.isFinite(v) && v > trimIn) set("viewTrimOut", v);
-              }}
-              className="block h-7 w-full rounded-md border border-input bg-gray-950 px-2 text-white"
-            />
-          </label>
+          <TrimField
+            id={`${id}-in`}
+            testId={`${kind}-trim-in`}
+            label="Trim in (s)"
+            max={max}
+            stored={trimIn}
+            // Empty means the start. Trim in must stay before trim out.
+            commit={(text) => {
+              const v = text === "" ? 0 : Number(text);
+              if (Number.isFinite(v) && v >= 0 && (trimOut == null || v < trimOut)) set("viewTrimIn", v);
+            }}
+          />
+          <TrimField
+            id={`${id}-out`}
+            testId={`${kind}-trim-out`}
+            label="Trim out (s)"
+            max={max}
+            stored={trimOut}
+            placeholder={durationS != null ? String(durationS) : "end"}
+            // Empty clears the trim (play to the end). Trim out must stay after trim in.
+            commit={(text) => {
+              const v = Number(text);
+              if (text === "") set("viewTrimOut", undefined);
+              else if (Number.isFinite(v) && v > trimIn) set("viewTrimOut", v);
+            }}
+          />
           <button
             type="button"
             data-testid={`${kind}-poster-time`}
@@ -117,5 +108,47 @@ export function VideoLikeSheet({ kind, title, node, screenWidth, onViewChange, s
         </div>
       ) : null}
     </SheetShell>
+  );
+}
+
+/**
+ * A trim field that keeps what the person types (a prefix such as "1" on the way to "12" may not be valid yet) and
+ * writes only valid values. An empty field is written on blur. On blur it shows the stored value again, so script and
+ * undo writes stay visible.
+ */
+function TrimField({ id, testId, label, max, stored, placeholder, commit }: {
+  id: string;
+  testId: string;
+  label: string;
+  max: number | undefined;
+  stored: number | null;
+  placeholder?: string;
+  commit: (text: string) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <label htmlFor={id} className="space-y-1 text-muted-foreground">
+      <span>{label}</span>
+      <input
+        id={id}
+        data-testid={testId}
+        type="number"
+        min={0}
+        max={max}
+        step={0.1}
+        value={text ?? (stored ?? "")}
+        placeholder={placeholder}
+        onChange={(e) => {
+          setText(e.target.value);
+          // An empty field mid-edit (backspace, or a half-typed "3." some browsers report as "") is not a clear yet.
+          if (e.target.value.trim() !== "") commit(e.target.value.trim());
+        }}
+        onBlur={() => {
+          if (text !== null && text.trim() === "") commit("");
+          setText(null);
+        }}
+        className="block h-7 w-full rounded-md border border-input bg-gray-950 px-2 text-white"
+      />
+    </label>
   );
 }

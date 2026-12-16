@@ -4,6 +4,7 @@
 # 2. The importer checks the export is complete (exit 2 and no writes when it is not).
 # 3. The user store is backed up, then the importer writes through the store's own functions.
 # Needs SAVEE_SYNC_BOARDS (comma-separated allowlisted Savee board ids) and the app's STASH_* variables.
+# SAVEE_SYNC_HOLD_PRIVATE=1 passes --hold-private-saves to the importer (no private save comes in).
 set -eu
 umask 077
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -49,8 +50,10 @@ MAX_MCP_OUTPUT_TOKENS=200000 claude -p "$(cat "$root/tools/savee-sync/export-pro
 
 tsx="$root/apps/sync/node_modules/.bin/tsx"
 cli="$root/packages/data/src/savee-sync-cli.ts"
+hold=""
+[ "${SAVEE_SYNC_HOLD_PRIVATE:-}" = 1 ] && hold=--hold-private-saves
 # The dry run is the completeness check: a bad export stops here, and the last good export stays in place.
-"$tsx" "$cli" --stream "$state/export.jsonl.tmp" --boards "$SAVEE_SYNC_BOARDS" --dry-run > "$state/plan.json.tmp"
+"$tsx" "$cli" --stream "$state/export.jsonl.tmp" --boards "$SAVEE_SYNC_BOARDS" $hold --dry-run > "$state/plan.json.tmp"
 mv "$state/export.jsonl.tmp" "$state/export.jsonl"
 mv "$state/plan.json.tmp" "$state/plan.json"
 
@@ -65,7 +68,7 @@ rm -f "$backup.tmp-shm" "$backup.tmp-wal"  # left from the WAL-mode copy; empty 
 ls -1 "$state"/stash.before-sync.*.db | sort -r | tail -n +9 | while read -r old; do rm -f "$old"; done
 
 status=0
-"$tsx" "$cli" --stream "$state/export.jsonl" --boards "$SAVEE_SYNC_BOARDS" "$@" > "$state/last-report.json.tmp" || status=$?
+"$tsx" "$cli" --stream "$state/export.jsonl" --boards "$SAVEE_SYNC_BOARDS" $hold "$@" > "$state/last-report.json.tmp" || status=$?
 mv "$state/last-report.json.tmp" "$state/last-report.json"
 cat "$state/last-report.json"
 echo "savee-sync: done $(date -u +%Y-%m-%dT%H:%M:%SZ), importer exit $status"

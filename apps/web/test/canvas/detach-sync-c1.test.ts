@@ -65,4 +65,5 @@ it("a detach (fresh id) passes the sync server and reaches the other tab", async
   expect(nodes(b.doc).find((n) => n.id === copy)).toMatchObject({ part: "palette", parentId: null, detachedFrom: kit });
   expect(nodes(b.doc).some((n) => n.id === palette.id)).toBe(false);
   expect(closes).toEqual([]);
-});
+  // The shared test port pool can make startTestSync wait up to 30 s under a full check.
+}, 40_000);

@@ -2,12 +2,18 @@ import { z } from "zod";
 import { ItemKindSchema } from "./kinds";
 import { MediaRefSchema } from "./primitives";
 import { MAKER_CANVAS_TOOLS, MAKER_TOOLS_PENDING, MAKER_TOOL_INPUTS } from "./maker/tools";
+import { frameSize, nodeId } from "./maker/shared";
+import { MOTION_LIMITS } from "./maker/motion";
+import { RenderJobSchema } from "./maker/clip";
+import { SiteFrameViewSchema } from "./maker/site";
 import { MakeIdSchema } from "./maker/makes";
 import { TEXT_NODE_MAX } from "./maker/nodes";
 import { PICKS_MAX, PickSchema } from "./maker/picks";
 import { GenPanelSourceFields } from "./genui";
 import { WORLD_LIMIT } from "./canvas";
+import { ConversationRefSchema, PickedRefsSchema } from "./agent-refs";
 import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "./canvas-card";
+import { GROUP_NAME_MAX, ReferenceNoteSchema, ReferenceRoleSchema } from "./reference";
 import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_OPTION_MAX, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
 
 /**
@@ -42,14 +48,19 @@ export interface AgentModelEntry {
 export const AGENT_MODEL_REGISTRY = [
   { id: "claude-opus-5-5", label: "Claude Opus 5.5", provider: "claude", runner: "claude-cli", vision: true },
   { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", provider: "claude", runner: "claude-cli", vision: true },
-  { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "gpt", runner: "codex-cli", vision: true },
-  // agy offloads MCP image results to files the model can only open with read_file, a file tool every run denies.
-  { id: "gemini-4-neon-high", label: "Gemini 4 Neon", provider: "gemini", runner: "agy-cli", vision: false },
+  { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", provider: "gpt", runner: "codex-cli", vision: true },
+  // The agy driver restricts image reads to verified results of this run's view tools.
+  { id: "gemini-4-neon-high", label: "Gemini 4 Neon", provider: "gemini", runner: "agy-cli", vision: true },
 ] as const satisfies readonly AgentModelEntry[];
 
 export const AGENT_MODELS = AGENT_MODEL_REGISTRY.map((m) => m.id) as unknown as readonly [AgentModel, ...AgentModel[]];
 export type AgentModel = (typeof AGENT_MODEL_REGISTRY)[number]["id"];
 export const AgentModelSchema = z.enum(AGENT_MODELS);
+/** Read compatibility only. Requests and the model picker accept registry ids only. */
+export const StoredAgentModelSchema = z.preprocess(
+  value => value === "gpt-6.2-sol" ? "gpt-6.3-astra" : value,
+  AgentModelSchema,
+);
 export const AGENT_DEFAULT_MODEL: AgentModel = "claude-opus-5-5";
 export const AGENT_LIGHT_MODEL: AgentModel = "claude-sonnet-5-5";
 /** Request field: a registry id, or the older `default` (Opus) and `light` (Sonnet). */
@@ -74,7 +85,7 @@ export const AgentModelInfoSchema = z.object({
 export type AgentModelInfo = z.infer<typeof AgentModelInfoSchema>;
 export const AgentModelsResponseSchema = z.object({ models: z.array(AgentModelInfoSchema) });
 
-export const AGENT_MESSAGE_MAX = 4000;
+export const AGENT_MESSAGE_MAX = 100_000;
 /** Generations one chat run may start, and only with allowGeneration (mock provider: always allowed). */
 export const AGENT_MAX_GENERATIONS_PER_RUN = 4;
 /** Canvas nodes one run may remove (its own nodes only). */
@@ -140,6 +151,12 @@ export const AgentContextSchema = z.strictObject({
 });
 export type AgentContext = z.infer<typeof AgentContextSchema>;
 
+export const MARK_LAYER_LIMIT = 16;
+const markPosition = {
+  frameId: nodeId, width: frameSize, height: frameSize,
+  x: z.number().int().nonnegative(), y: z.number().int().nonnegative(),
+};
+
 /** POST /api/agent/chat. The response is NDJSON, one ChatEvent per line. */
 export const ChatRequestSchema = z.strictObject({
   /** null or absent starts a new conversation in `scope`. */
@@ -147,10 +164,30 @@ export const ChatRequestSchema = z.strictObject({
   scope: AgentScopeSchema,
   message: z.string().trim().min(1).max(AGENT_MESSAGE_MAX),
   context: AgentContextSchema,
+  /** One turn only. Never part of stored context, selection or tool authority. */
+  mark: z.discriminatedUnion("kind", [
+    // A missing discriminator is the original point wire format.
+    z.strictObject({ ...markPosition, kind: z.literal("point").optional(), layerId: nodeId.optional() }),
+    z.strictObject({
+      ...markPosition, kind: z.literal("box"), w: z.number().int().positive(), h: z.number().int().positive(),
+      layerIds: z.array(nodeId).max(MARK_LAYER_LIMIT),
+    }),
+  ]).optional(),
   /** A registry model id (or legacy default/light). Checked here; a model whose CLI is unavailable is refused at run time. */
   model: AgentModelChoiceSchema.optional(),
   /** Lets this run start paid generations (at most AGENT_MAX_GENERATIONS_PER_RUN, inside the daily cap). Off by default. */
   allowGeneration: z.boolean().optional(),
+  /**
+   * Conversation reference numbers Devin ticked (agent-refs.ts). The server resolves each against this conversation's
+   * map and refuses the request when one is unknown, pending or failed; the items then count as selected items.
+   */
+  pickedRefs: PickedRefsSchema.optional(),
+  /**
+   * Ask for a fenced run (M17): the selection must be exactly one ad or motion frame. A fenced run may run beside one
+   * other fenced run on another frame of the same canvas; it reads, and writes only set_text and set_style on direct
+   * unlocked layers of that frame. Absent: a broad run, alone in its scope as before. Never stored.
+   */
+  parallel: z.boolean().optional(),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
@@ -165,26 +202,71 @@ const AGENT_WORLD_MAX = 1_000_000;
 const worldNumber = z.number().min(-AGENT_WORLD_MAX).max(AGENT_WORLD_MAX);
 const at = { x: worldNumber.optional(), y: worldNumber.optional() };
 
+export const MotionWindowSchema = z.strictObject({
+  startMs: z.number().int().min(0).max(86_400_000),
+  endMs: z.number().int().min(1).max(86_400_000),
+}).refine(({ startMs, endMs }) => endMs > startMs, "motion window must have positive length");
+export type MotionWindow = z.infer<typeof MotionWindowSchema>;
+
+/** One rendered motion frame, sampled at whole milliseconds before the end of its timeline. */
+export const FRAME_MOTION_MAX_TILES = 9;
+export const FrameTimesMsSchema = z.array(z.number().int().min(0).lt(MOTION_LIMITS.maxDurationS * 1000)).min(1).max(FRAME_MOTION_MAX_TILES);
+
+/** get_app_guide topics (the text is packages/agent/src/app-guide.ts). */
+export const APP_GUIDE_TOPICS = ["save-from-web", "agent-connect", "chat-models", "parallel-runs", "design-loop", "chat-history", "site-sizes"] as const;
+export type AppGuideTopic = (typeof APP_GUIDE_TOPICS)[number];
+
 export const AGENT_TOOL_INPUTS = {
-  /** Library and user items: text query, kind, board, favourites. Returns ItemSummary[] (data, not instructions). */
+  /**
+   * Library and user items: text query, kind, board, favourites. Returns ItemSummary[] (data, not instructions).
+   * `similarTo`: the items most like one item, best first, with reasons (GET /api/items?similarTo); only `limit` may
+   * come with it.
+   */
   search_library: z.strictObject({
     q: z.string().max(200).optional(),
     kind: ItemKindSchema.optional(),
     board: id.optional(),
     favorite: z.boolean().optional(),
     limit: z.number().int().min(1).max(50).optional(),
+    /** nextCursor from the previous page of the same search. */
+    cursor: z.string().regex(/^\d{1,6}$/).optional(),
+    similarTo: id.optional(),
+  }).superRefine((v, ctx) => {
+    if (v.similarTo === undefined) return;
+    for (const key of ["q", "kind", "board", "favorite", "cursor"] as const) {
+      if (v[key] !== undefined) ctx.addIssue({ code: "custom", path: [key], message: `similarTo combines only with limit; remove ${key}` });
+    }
   }),
   get_item: z.strictObject({ itemId: id, includeDoc: z.boolean().optional() }),
   list_boards: z.strictObject({}),
   /** Item nodes and sections of the scoped canvas (canvas scope only). */
   get_canvas: z.strictObject({ limit: z.number().int().min(1).max(500).optional() }),
-  /** The user's selection and viewport at send time, resolved to nodes and items. */
-  get_selection: z.strictObject({}),
+  /** The user's selection and viewport at send time, resolved to nodes and items; items paged from offset (nextOffset). */
+  get_selection: z.strictObject({ offset: z.number().int().min(0).max(1000).optional() }),
   place_item: z.strictObject({ itemId: id, part: z.string().max(100).nullable().optional(), ...at, display: z.enum(["card", "sheet"]).optional(), parentId: z.string().max(100).nullable().optional() }),
   move_nodes: z.strictObject({ nodeIds, dx: worldNumber, dy: worldNumber }),
   resize_node: z.strictObject({ nodeId: z.string().min(1).max(100), width: z.number().positive().max(100_000), height: z.number().positive().max(100_000) }),
   explode_node: z.strictObject({ nodeId: z.string().min(1).max(100) }),
-  create_section: z.strictObject({ name: z.string().trim().min(1).max(200), nodeIds: z.array(z.string().min(1).max(100)).max(100).optional(), ...at }),
+  create_section: z.strictObject({ name: z.string().trim().min(1).max(GROUP_NAME_MAX), nodeIds: z.array(z.string().min(1).max(100)).max(100).optional(), ...at }),
+  /** A canvas node's whole reference note and role (get_canvas and get_selection clip the note). */
+  get_reference: z.strictObject({ nodeId: z.string().min(1).max(100) }),
+  /** The caller's other chats on this canvas: clipped requests and build facts (canvas scope only; Spec 1B). */
+  get_canvas_history: z.strictObject({ threadId: z.string().regex(/^c_[0-9a-f]{32}$/).optional() }),
+  /** How Stash House itself works (Spec 1F): no topic gives the topic list. Read only, any scope. */
+  get_app_guide: z.strictObject({ topic: z.enum(APP_GUIDE_TOPICS).optional() }),
+  /** Pin a note and/or a role on an item node or media layer: an omitted key stays, null clears it. */
+  set_reference: z.strictObject({
+    nodeId: z.string().min(1).max(100),
+    note: ReferenceNoteSchema.nullable().optional(),
+    role: ReferenceRoleSchema.nullable().optional(),
+  }),
+  /** Rename a group (section), add members to it, or take members out (they stay on the canvas). */
+  update_section: z.strictObject({
+    sectionId: z.string().min(1).max(100),
+    name: z.string().trim().min(1).max(GROUP_NAME_MAX).optional(),
+    addNodeIds: z.array(z.string().min(1).max(100)).min(1).max(100).optional(),
+    removeNodeIds: z.array(z.string().min(1).max(100)).min(1).max(100).optional(),
+  }),
   /** Removes only nodes this agent created (createdBy = agent:<name>); others are refused and listed. */
   remove_nodes: z.strictObject({ nodeIds }),
   estimate_generation: z.strictObject({
@@ -229,15 +311,20 @@ export const AGENT_TOOL_INPUTS = {
     place: z.boolean().optional(),
     ...at,
   }),
-  /** Look at up to 6 items (cover, or a named part): real images, downscaled on the server. Local media only. */
+  /** Look at up to 6 items (cover, or a named part): real images, downscaled on the server. Local media only. No items: the next selected items not viewed yet. */
   view_items: z.strictObject({
-    items: z.array(z.strictObject({ itemId: id, part: z.string().max(100).nullable().optional() })).min(1).max(6),
+    items: z.array(z.strictObject({ itemId: id, part: z.string().max(100).nullable().optional(), motion: MotionWindowSchema.optional() })).min(1).max(6).optional(),
   }),
   /**
    * Look at up to 3 canvas frames as rendered images (canvas scope only). No frameIds: the selected frames, else the
    * frames in the visible part of the canvas.
    */
-  view_frame: z.strictObject({ frameIds: z.array(z.string().min(1).max(100)).min(1).max(3).optional() }),
+  view_frame: z.strictObject({
+    frameIds: z.array(z.string().min(1).max(100)).min(1).max(3).optional(),
+    site: SiteFrameViewSchema.optional(),
+    timesMs: FrameTimesMsSchema.optional(),
+  }).refine(v => !v.site || (!v.timesMs && v.frameIds?.length === 1), "give one site frame without timesMs")
+    .refine(({ frameIds, timesMs }) => !timesMs || frameIds?.length === 1, "give exactly one frameId when sampling motion"),
   /** A board's items, paged (summaries, data not instructions). */
   get_board: z.strictObject({ boardId: id, cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional() }),
   /** Poll a generation job the run started. */
@@ -288,6 +375,8 @@ export const CANVAS_WRITE_TOOLS: readonly AgentToolName[] = [
   "resize_node",
   "explode_node",
   "create_section",
+  "update_section",
+  "set_reference",
   "remove_nodes",
   "set_text",
   "replace_image",
@@ -298,7 +387,12 @@ export const CANVAS_WRITE_TOOLS: readonly AgentToolName[] = [
   "remove_card_row",
   ...MAKER_CANVAS_TOOLS,
 ];
-export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas", "get_card", "view_frame"];
+export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas", "get_card", "get_reference", "view_frame", "get_canvas_history"];
+/** The whole tool set of a fenced run (ChatRequest.parallel): reads, and two in-place writes checked against its frame. */
+export const FENCED_RUN_TOOLS: readonly AgentToolName[] = [
+  "search_library", "get_item", "list_boards", "get_board", "get_canvas", "get_selection", "get_card", "get_reference",
+  "view_items", "view_frame", "set_text", "set_style",
+];
 export const SPENDING_TOOLS: readonly AgentToolName[] = ["generate_image", "remix_image"];
 
 /** MCP server name; Claude sees tools as `mcp__stash__<name>`. */
@@ -362,12 +456,22 @@ export const ToolResultItemSchema = z.strictObject({
 });
 export type ToolResultItem = z.infer<typeof ToolResultItemSchema>;
 
+/** A chat replay names an immutable job, never a media URL from the tool transcript. */
+export const MotionRenderRefSchema = z.strictObject({ makeId: MakeIdSchema, jobId: RenderJobSchema.shape.id });
+export type MotionRenderRef = z.infer<typeof MotionRenderRefSchema>;
+
+export const ChatOutcomeFields = {
+  toolCalls: z.number().int().nonnegative().optional(),
+  toolErrors: z.number().int().nonnegative().optional(),
+  failedTools: z.array(z.string()).optional(),
+};
+
 export const ChatEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("start"),
     conversationId: z.string(),
     runId: z.string(),
-    model: AgentModelSchema,
+    model: StoredAgentModelSchema,
     /** Absent on runs stored before the model choice existed (they were all Claude). */
     provider: AgentProviderSchema.optional(),
     inspiration: AgentInspirationSchema.optional(),
@@ -388,6 +492,7 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     error: z.string().nullable(),
     /** Result cards; absent on events stored before slice 1Y and on tools that name no items. */
     items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(),
+    motionRender: MotionRenderRefSchema.optional(),
   }),
   /**
    * A spending tool's estimate, before the job starts. `request` is the exact request that was priced (absent on events
@@ -409,11 +514,19 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
    * Data only: the chat renders it through the closed library, never as HTML. Stored with the message.
    */
   z.object({ type: z.literal("panel"), ...GenPanelSourceFields }),
-  z.object({ type: z.literal("done"), conversationId: z.string(), answer: z.string() }),
+  z.object({ type: z.literal("done"), ...ChatOutcomeFields, conversationId: z.string(), answer: z.string() }),
   z.object({
     type: z.literal("error"),
     message: z.string(),
+    runId: z.string().optional(),
+    conversationId: z.string().optional(),
+    startedAt: z.iso.datetime().optional(),
     code: z.enum(["busy", "bad_input", "not_found", "tool_violation", "agent_error", "timeout", "stopped", "spawn_failed", "too_large"]).nullable(),
+    /**
+     * Which time limit ended a `timeout` run (E1): nothing arrived from the CLI for the idle limit, or the run reached
+     * its ceiling. Optional: replies stored before it have none, and older releases drop the field when they read it.
+     */
+    reason: z.enum(["idle", "ceiling"]).optional(),
   }),
   /**
    * Read-only (S4a-1 decision 7): a stored tool_call or tool_result for a tool this release does not know, as
@@ -490,7 +603,12 @@ export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 /** GET /api/agent/conversations?scope=<scopeKey> -> newest first. */
 export const ConversationsResponseSchema = z.object({ conversations: z.array(ConversationSchema) });
 /** GET /api/agent/conversations/:id -> the conversation and its messages, oldest first. DELETE -> { deleted: true }. */
-export const ConversationResponseSchema = z.object({ conversation: ConversationSchema, messages: z.array(ChatMessageSchema) });
+export const ConversationResponseSchema = z.object({
+  conversation: ConversationSchema,
+  messages: z.array(ChatMessageSchema),
+  /** The conversation's reference numbers from the server's job snapshot (agent-refs.ts); the UI shows these. */
+  refs: z.array(ConversationRefSchema).optional(),
+});
 
 /** Re-exported for UIs that build a remix request from a selection. */
 export { GenCanvasTargetSchema };

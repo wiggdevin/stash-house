@@ -180,7 +180,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         device,
         size: `${w}x${h}`,
         screens: out,
-        next: "Fill each screen with add_text, add_shape, add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens.",
+        next: "Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens.",
       });
     } catch (e) {
       removeOwnNodes(doc, [...cardIds, ...frameIds], o);

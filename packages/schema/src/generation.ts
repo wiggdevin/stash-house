@@ -174,6 +174,8 @@ export const GenEstimateSchema = z.object({
   frame: z.object({ id: z.string(), width: z.number(), height: z.number(), crop: z.boolean(), smaller: z.boolean(), name: z.string().optional() }).optional(),
   /** Sent back as `approved.key` on Run: the server holds this estimate's quote under it (one job per key). */
   approvalKey: z.string().optional(),
+  /** Quote creation time (Unix ms), used only to bound card refresh. */
+  issuedAt: z.number().optional(),
 });
 export type GenEstimate = z.infer<typeof GenEstimateSchema>;
 export const GenEstimateResponseSchema = z.object({ estimate: GenEstimateSchema });
@@ -259,6 +261,11 @@ export const GenerationProvenanceSchema = z.object({
   aspect: z.string().optional(),
   canvasId: z.string().nullable().optional(),
   frameId: z.string().nullable().optional(),
+  /** Requested pixels and actual provider output. Older records omitted both. */
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  resultWidth: z.number().int().positive().optional(),
+  resultHeight: z.number().int().positive().optional(),
   quotedCredits: z.number().nonnegative().optional(),
   chargedCredits: z.number().nonnegative().nullable().optional(),
 });

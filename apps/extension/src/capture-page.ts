@@ -73,6 +73,11 @@ export async function captureStep(action: "begin" | "scroll" | "hideFixed" | "en
  */
 export function pickRegion(): Promise<{ x: number; y: number; w: number; h: number; viewH: number } | null> {
   return new Promise((resolve) => {
+    // A pick already running on this page (a second Alt+Shift+R, or Region in the panel) ends as cancelled, so its
+    // dimmed layer is never in this pick's frame: the newest request wins.
+    const earlier = (globalThis as { __stashPickCancel?: () => void }).__stashPickCancel;
+    if (earlier) earlier();
+    else document.querySelector("stash-house-region")?.remove();
     const host = document.createElement("stash-house-region");
     host.style.cssText = "all: initial !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important; display: block !important;";
     const root = host.attachShadow({ mode: "closed" });

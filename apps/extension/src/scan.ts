@@ -167,7 +167,8 @@ export function scanPage(check?: string, cap = 60): ScanResult {
           }
         }
         const link = linkOf(el);
-        if (u) add(u, r.width, r.height, "", link ? { link } : {});
+        // The box is not the file: its size is unknown here (0), so the worker and the server take the file's own.
+        if (u) add(u, 0, 0, "", link ? { link } : {});
       }
     }
     // Inline <svg>, outermost only, keyed by its place and a hash of its markup (sw.ts reads and checks it again). The

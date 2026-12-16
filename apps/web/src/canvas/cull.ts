@@ -18,7 +18,7 @@ export const LOD_PLAY_PX = 140;
 
 export type Lod = "dot" | "card" | "sheet";
 
-export function nodeRect(n: Pick<CanvasItemNode, "left" | "top" | "width" | "height" | "scaleX" | "scaleY">): Rect {
+export function nodeRect(n: Pick<CanvasItemNode, "left" | "top" | "width" | "height"> & { scaleX?: number; scaleY?: number }): Rect {
   const w = n.width * (n.scaleX || 1);
   const h = n.height * (n.scaleY || 1);
   return { left: n.left - w / 2, top: n.top - h / 2, right: n.left + w / 2, bottom: n.top + h / 2 };

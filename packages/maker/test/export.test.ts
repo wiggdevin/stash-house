@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ExportBusyError,
   ExportLimitError,
@@ -16,7 +16,7 @@ import {
 } from "../src/export";
 
 function fakeLaunch(opts: { requests?: string[]; hangMs?: number; bytes?: number } = {}) {
-  const seen = { aborted: [] as string[], continued: [] as string[], closed: 0 };
+  const seen = { aborted: [] as string[], continued: [] as string[], closed: 0, shots: 0 };
   const launch: Launch = async () => {
     const browser: BrowserLike = {
       async newPage() {
@@ -35,8 +35,12 @@ function fakeLaunch(opts: { requests?: string[]; hangMs?: number; bytes?: number
             }
             if (opts.hangMs) await new Promise((r) => setTimeout(r, opts.hangMs));
           },
+          async evaluate<T>(fn: (arg: T) => void, arg: T) {
+            return fn(arg);
+          },
           async screenshot() {
-            return Buffer.alloc(opts.bytes ?? 8);
+            seen.shots++;
+            return Buffer.alloc(opts.bytes ?? 8, seen.shots);
           },
           async pdf() {
             return Buffer.from("%PDF");
@@ -76,6 +80,30 @@ describe("resolveChromium", () => {
 
 describe("renderPage", () => {
   const base = { url: "http://127.0.0.1:5330/export/frame/c/f", width: 100, height: 100, format: "png" as const };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["image", "font", "video", "ready"])("checks required frame assets before capture (%s)", async state => {
+    const { launch } = fakeLaunch();
+    const fonts = Object.assign([{ status: state === "font" ? "error" : "loaded" }], { ready: Promise.resolve() });
+    vi.stubGlobal("document", {
+      fonts,
+      images: [{ complete: true, naturalWidth: state === "image" ? 0 : 100 }],
+      querySelectorAll: () => [{ readyState: state === "video" ? 0 : 2, videoWidth: 100, error: null }],
+    });
+    const result = renderPage({ ...base, requireLoadedAssets: true }, { launch, executablePath: "/fake" });
+    if (state === "ready") await expect(result).resolves.toMatchObject({ contentType: "image/png" });
+    else await expect(result).rejects.toThrow(/asset/);
+  });
+
+  it("settleVideo takes one throwaway capture first, so a decoded video frame is on screen; without it there is one", async () => {
+    for (const [settleVideo, shots] of [[true, 2], [undefined, 1]] as const) {
+      const { launch, seen } = fakeLaunch();
+      const out = await renderPage({ ...base, settleVideo }, { launch, executablePath: "/fake" });
+      expect(seen.shots).toBe(shots);
+      expect(out.bytes[0]).toBe(shots); // the kept picture is the last capture, not the throwaway one
+    }
+  });
 
   it("renders, blocks remote requests and closes the browser", async () => {
     const { launch, seen } = fakeLaunch({ requests: ["https://fonts.example.com/a.woff2", "http://127.0.0.1:5330/media/a.png"] });

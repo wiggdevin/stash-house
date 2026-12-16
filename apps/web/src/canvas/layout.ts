@@ -41,16 +41,17 @@ export interface DockLayout {
  * @param docked true when the inspector is shown docked on the right
  * @param leftWidth screen width the open canvas sidebar takes from the left edge (0 when closed or a sheet)
  */
-export function dockLayout(size: Size, opts: { docked: boolean; panel: boolean; chatWidth: number; chrome: ChromeBand | null; leftWidth?: number }): DockLayout {
+export function dockLayout(size: Size, opts: { docked: boolean; panel: boolean; chatWidth: number; chrome: ChromeBand | null; leftWidth?: number; railHeight?: number }): DockLayout {
   const width = opts.panel ? DOCK_WIDTH_PANEL : DOCK_WIDTH;
   const right = DOCK_GAP + opts.chatWidth;
   const fitLeft = opts.leftWidth ?? 0;
-  if (!opts.docked) return { right, bottom: DOCK_GAP, width, statusRight: right, fitRight: opts.chatWidth, fitLeft };
+  const floor = DOCK_GAP + (opts.railHeight ?? 0);
+  if (!opts.docked) return { right, bottom: floor, width, statusRight: right, fitRight: opts.chatWidth, fitLeft };
   const dockLeft = size.width - right - width;
   const c = opts.chrome;
   // The dock clears the bottom chrome only when they would overlap sideways; otherwise it runs full height.
   const overlaps = !!c && c.right > dockLeft - DOCK_GAP && c.left < size.width - right;
-  const bottom = overlaps ? Math.max(DOCK_GAP, size.height - c.top + DOCK_GAP) : DOCK_GAP;
+  const bottom = overlaps ? Math.max(floor, size.height - c.top + DOCK_GAP) : floor;
   return { right, bottom, width, statusRight: right + width + DOCK_GAP, fitRight: opts.chatWidth + width + DOCK_GAP, fitLeft };
 }
 
@@ -75,8 +76,8 @@ export function inspectorYields(size: Size, docked: DockLayout, o: { narrow: boo
  * (`layout.fitRight` holds both); narrow keeps the sheet's half clear. With no inspector a pinned chat still counts
  * (review 1z W15). The open canvas sidebar adds its width on the left (W2-4a); under 640px it is a sheet and adds nothing.
  */
-export function dockInsets(base: Insets, size: Size, layout: DockLayout, narrow: boolean, withDock: boolean): Insets {
-  if (narrow) return withDock ? { ...base, bottom: Math.round(size.height * 0.48) } : base;
+export function dockInsets(base: Insets, size: Size, layout: DockLayout, narrow: boolean, withDock: boolean, railHeight = 0): Insets {
+  if (narrow) return withDock ? { ...base, bottom: Math.max(Math.round(size.height * 0.48), Math.ceil(size.height * 0.46) + 16) + railHeight } : base;
   const right = layout.fitRight ? { right: base.right + layout.fitRight } : null;
   const left = layout.fitLeft ? { left: base.left + layout.fitLeft } : null;
   return right || left ? { ...base, ...right, ...left } : base;
@@ -115,44 +116,14 @@ export function sidebarFit(o: { viewport: number; right: number; width: number; 
 }
 
 /**
- * The canvas's left rail (2026-12-11): the tools and the sidebar switches, always shown. 64px is the `w-rail` token;
+ * The expanded left rail holds the tools and the sidebar switches. 64px is the `w-rail` token;
  * under 640px it is 52px, one 44px target and 4px each side.
  */
 export const RAIL_WIDTH = 64;
 export const RAIL_WIDTH_NARROW = 52;
 export const railWidth = (narrow: boolean): number => (narrow ? RAIL_WIDTH_NARROW : RAIL_WIDTH);
 
-/**
- * The rail's heights (round 2, 2026-12-11), the numbers behind its Tailwind classes (`CanvasRail`): a button is 36px
- * from `sm` and 44px below it (`size-9`/`size-11`), tools sit 4px or 2px apart (`sm:gap-1`/`gap-0.5`), a separator is
- * 20px (`h-5`), and the tool list ends with 8px (`pb-2`). The head is `pt-2`, the expand control, `mt-1`, the three
- * panel switches and the `my-2` rule. jsdom has no layout: the no-scroll test checks the rendered tools against these.
- */
-export const RAIL_METRICS = {
-  wide: { button: 36, gap: 4 },
-  narrow: { button: 44, gap: 2 },
-  sep: 20,
-  pad: 8,
-} as const;
-export function railHeadHeight(narrow: boolean): number {
-  const { button, gap } = narrow ? RAIL_METRICS.narrow : RAIL_METRICS.wide;
-  return 8 + button + 4 + (3 * button + 2 * gap) + (8 + 1 + 8);
-}
-/** How tall the rail's content is with `buttons` tools and `seps` separators in its tool list. */
-export function railContentHeight(narrow: boolean, buttons: number, seps: number): number {
-  const { button, gap } = narrow ? RAIL_METRICS.narrow : RAIL_METRICS.wide;
-  const n = buttons + seps;
-  return railHeadHeight(narrow) + buttons * button + seps * RAIL_METRICS.sep + Math.max(0, n - 1) * gap + RAIL_METRICS.pad;
-}
-
-/**
- * Where a rail tool's menu opens (New frame, Make from this): right of the rail, its top level with the tool's and
- * kept on screen. `side` is the rail's right edge; `h` the menu's expected height.
- */
-export function railMenuPlace(tool: Pick<DOMRect, "top"> | null | undefined, side: number, viewportH: number, h: number): { left: number; top: number } {
-  const top = Math.round(Math.max(DOCK_GAP, Math.min(tool?.top ?? DOCK_GAP, viewportH - DOCK_GAP - h)));
-  return { left: side + 8, top };
-}
+export const BOTTOM_RAIL_HEIGHT = 56;
 
 /** The toolbar's centre x: the middle of the area the open sidebar (left) and the pinned chat (right) leave (W2-4a). */
 export const toolbarCentre = (width: number, left: number, right: number): number => left + (width - left - right) / 2;

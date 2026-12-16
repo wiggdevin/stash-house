@@ -1,5 +1,6 @@
 /** Brand-kit and ad panels: empty states, build and compose on the frame, edits, Escape, accessible names. */
-import { LOCAL, createCanvasDoc, createFrame, frameChildren, getFrame } from "@stash/doc";
+import { LOCAL, addText, createCanvasDoc, createFrame, frameChildren, getFrame, setLocked } from "@stash/doc";
+import { deriveBrandKit } from "@stash/maker/brand";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -8,8 +9,15 @@ import { Panel as AdPanel } from "@/maker/panels/ad";
 import { Panel as BrandPanel } from "@/maker/panels/brand-kit";
 import { addPick, clearPicks } from "@/maker/picks";
 import { mockFetch, type Call } from "./helpers";
+import { mockMakes } from "../campaign/helpers";
 
 const CANVAS = "c-brand";
+/** A make a build stored a kit on (a make that was never built, spec null, cannot be saved over). */
+const kitMake = (id: string, rev: number) => {
+  const now = new Date().toISOString();
+  const spec = deriveBrandKit({ name: "Kit", sources: [] }).spec;
+  return { id, canvasId: CANVAS, frameId: "f", makeType: "brand-kit", title: "Kit", status: "draft", itemId: null, rev, outputs: [], madeFrom: [], spec, createdAt: now, updatedAt: now };
+};
 
 afterEach(() => {
   cleanup();
@@ -98,6 +106,8 @@ describe("brand-kit panel", () => {
     const makeId = `m_${"a".repeat(32)}`;
     let writes = 0;
     calls = mockFetch((c) => {
+      // The panel reads the make it opens on: its rev guards the first save (audit 2026-12-15).
+      if (c.method === "GET" && c.url === `/api/makes/${makeId}`) return Response.json({ make: kitMake(makeId, 2) });
       if (c.url !== `/api/makes/${makeId}/brand-kit`) return null;
       writes += 1;
       return writes === 1
@@ -115,7 +125,7 @@ describe("brand-kit panel", () => {
     expect(screen.getByTestId("maker-panel-brand-kit").textContent).toContain("Saved kit");
     fireEvent.click(screen.getByTestId("brand-save"));
     await waitFor(() => expect(screen.getByTestId("brand-saved").textContent).toContain("DESIGN.md"));
-    expect(calls.find((c) => c.url.endsWith("/brand-kit"))!.body).toMatchObject({ action: "write", spec: { name: "Saved kit" } });
+    expect(calls.find((c) => c.url.endsWith("/brand-kit"))!.body).toMatchObject({ action: "write", spec: { name: "Saved kit" }, expectRev: 2 });
     fireEvent.click(screen.getByTestId("brand-save"));
     await waitFor(() => expect(screen.getByTestId("brand-error").textContent).toMatch(/changed somewhere else/));
   });
@@ -124,6 +134,7 @@ describe("brand-kit panel", () => {
     const makeId = `m_${"b".repeat(32)}`;
     let writes = 0;
     calls = mockFetch((c) => {
+      if (c.method === "GET" && c.url === `/api/makes/${makeId}`) return Response.json({ make: kitMake(makeId, 1) });
       if (c.url !== `/api/makes/${makeId}/brand-kit`) return null;
       writes += 1;
       return writes === 1
@@ -205,6 +216,69 @@ describe("ad panel", () => {
     expect(screen.getByTestId("ad-dirty")).toBeTruthy();
     expect(calls.filter((c) => c.url === "/api/makes")).toHaveLength(1);
     expectNamed(screen.getByTestId("maker-panel-ad"));
+  });
+
+  it("refuses to compose on a locked frame: no make, no request, no layers (audit 2026-12-15)", async () => {
+    addPick(CANVAS, { itemId: "fx-photo", part: null, role: "background" });
+    const { doc, frameId, frame } = setup("ad", "ad-square");
+    setLocked(doc, [frameId], true, LOCAL);
+    render(<AdPanel canvasId={CANVAS} doc={doc} frame={frame()} selectedNodeIds={[frameId]} />);
+    fireEvent.change(screen.getByTestId("ad-headline"), { target: { value: "Quiet light" } });
+    const before = calls.length;
+    await act(async () => fireEvent.click(screen.getByTestId("ad-compose")));
+    await waitFor(() => expect(screen.getByTestId("ad-error").textContent).toContain("The frame is locked"));
+    expect(calls.slice(before).filter((c) => c.method === "POST")).toHaveLength(0);
+    expect(frameChildren(doc, frameId)).toHaveLength(0);
+    expect(getFrame(doc, frameId)!.makeId).toBeNull();
+  });
+
+  it("refuses to compose on a full frame before any request: no make, no stored spec, no layers (review 2026-12-15)", async () => {
+    const calls = mockMakes();
+    const { doc, frameId, frame } = setup("ad", "ad-square");
+    for (let i = 0; i < 398; i++) addText(doc, { frameId, text: `t${i}`, x: 0, y: 0, width: 10, height: 10 }, LOCAL);
+    render(<AdPanel canvasId={CANVAS} doc={doc} frame={frame()} selectedNodeIds={[frameId]} />);
+    fireEvent.change(screen.getByTestId("ad-headline"), { target: { value: "Quiet light" } });
+    fireEvent.change(screen.getByTestId("ad-cta"), { target: { value: "Shop now" } });
+    await act(async () => fireEvent.click(screen.getByTestId("ad-compose")));
+    await waitFor(() => expect(screen.getByTestId("ad-error").textContent).toMatch(/the most is 400/));
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+    expect(getFrame(doc, frameId)!.makeId).toBeNull();
+    expect(frameChildren(doc, frameId)).toHaveLength(398);
+  });
+
+  it("a small ad still composes on a frame near the cap (review 2026-12-15)", async () => {
+    mockMakes();
+    const { doc, frameId, frame } = setup("ad", "ad-square");
+    for (let i = 0; i < 395; i++) addText(doc, { frameId, text: `t${i}`, x: 0, y: 0, width: 10, height: 10 }, LOCAL);
+    render(<AdPanel canvasId={CANVAS} doc={doc} frame={frame()} selectedNodeIds={[frameId]} />);
+    fireEvent.change(screen.getByTestId("ad-headline"), { target: { value: "Quiet light" } });
+    await act(async () => fireEvent.click(screen.getByTestId("ad-compose")));
+    await waitFor(() => expect(frameChildren(doc, frameId).some((n) => n.name === "ad.headline")).toBe(true));
+    expect(screen.queryByTestId("ad-error")).toBeNull();
+  });
+
+  it("with a make: plans without storing, stores the spec once it fits, then draws (review 2026-12-15)", async () => {
+    const calls = mockMakes();
+    const { doc, frameId, frame } = setup("ad", "ad-square");
+    render(<AdPanel canvasId={CANVAS} doc={doc} frame={frame()} selectedNodeIds={[frameId]} />);
+    fireEvent.change(screen.getByTestId("ad-headline"), { target: { value: "Quiet light" } });
+    await act(async () => fireEvent.click(screen.getByTestId("ad-compose")));
+    await waitFor(() => expect(frameChildren(doc, frameId).some((n) => n.name === "ad.headline")).toBe(true));
+    expect(calls.filter((c) => c.url === "/api/makes/ad-specs")).toHaveLength(1);
+    expect(getFrame(doc, frameId)!.makeId).toMatch(/^m_/);
+  });
+
+  it("a peer locks the frame during the compose request: no stored spec, no make link, no layers (review 2026-12-15)", async () => {
+    const { doc, frameId, frame } = setup("ad", "ad-square");
+    const calls = mockMakes({ failFor: () => (setLocked(doc, [frameId], true, LOCAL), null) });
+    render(<AdPanel canvasId={CANVAS} doc={doc} frame={frame()} selectedNodeIds={[frameId]} />);
+    fireEvent.change(screen.getByTestId("ad-headline"), { target: { value: "Quiet light" } });
+    await act(async () => fireEvent.click(screen.getByTestId("ad-compose")));
+    await waitFor(() => expect(screen.getByTestId("ad-error").textContent).toMatch(/locked/i));
+    expect(calls.find((c) => /\/brand-kit$/.test(c.url))?.body).toMatchObject({ action: "compose-ad", persist: false });
+    expect(calls.filter((c) => c.url === "/api/makes/ad-specs")).toHaveLength(0);
+    expect(getFrame(doc, frameId)!.makeId).toBeNull();
+    expect(frameChildren(doc, frameId)).toHaveLength(0);
   });
 
   it("takes colours from a brand-kit frame on the canvas", async () => {

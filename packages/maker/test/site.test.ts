@@ -148,13 +148,13 @@ describe("buildSite", () => {
     expect(readFileSync(join(root, "r2", "index.html"), "utf8")).toContain(`media/${second.find((f) => !first.includes(f))}`);
   });
 
-  it("asks for an image when a ref sits in <img> or a poster, and anything in <video>", async () => {
+  it("asks for an image when a ref sits in <img> or a poster, and refuses an image in <video>", async () => {
     const root = tmp();
     const img = join(root, "src.jpg");
     writeFileSync(img, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
     const slots: string[] = [];
     const s = spec({ pages: [{ path: "index", title: "Home", sections: [{ name: "A", html: `<img src="stash:img_1"><video src="stash:img_1" poster="stash:img_1"></video>` }] }] });
-    await buildSite({
+    await expect(buildSite({
       spec: s,
       outDir: join(root, "r1"),
       mediaDir: join(root, "media"),
@@ -164,7 +164,7 @@ describe("buildSite", () => {
       },
       fonts: [],
       defaultFont: null,
-    });
+    })).rejects.toThrow(/video source resolved to an image/);
     expect(slots.sort()).toEqual(["img_1@any", "img_1@image"]);
   });
 
@@ -189,6 +189,10 @@ describe("buildSite", () => {
 describe("applySiteEdit", () => {
   const page = `<!doctype html><html><body><main><h1 data-stash-id="s0001" class="x">Old  title</h1><p data-stash-id="s0002">a <b data-stash-id="s0003">b</b></p><a data-stash-id="s0004" href="index.html">Go</a><img data-stash-id="s0005" src="media/a.jpg"><p data-stash-id="s0006"></p></main></body></html>`;
   const edit = (e: Parameters<typeof applySiteEdit>[1]) => applySiteEdit(page, e, pages);
+
+  it("addresses a mixed text run without changing the nested tag", () => {
+    expect(edit({ op:"text", run:0, page:"index", stashId:"s0002", text:"c & " })).toBe(page.replace("a <b", "c &amp; <b"));
+  });
 
   it("replaces only the element's text range, escaped", () => {
     const next = edit({ op: "text", page: "index", stashId: "s0001", text: "New <title> & more" });

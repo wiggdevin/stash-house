@@ -44,9 +44,113 @@ function makeCtx(opts: { selected?: string[]; canvas?: Y.Doc | null } = {}) {
 const json = (out: unknown) => (typeof out === "string" ? JSON.parse(out.slice(out.indexOf("\n") + 1)) : (out as any));
 
 describe("maker canvas tools", () => {
+  it.each(["motion", "ad"] as const)("stores, reads and clears text strokes on %s frames", async (makeType) => {
+    const { ctx, doc } = makeCtx();
+    const { frameId } = await H.create_frame(ctx, { makeType }) as { frameId: string };
+    const outline = { stroke: "#ff6600", strokeWidth: 1 };
+    const color = "#dddddd";
+    const { nodeId: on } = await H.add_text(ctx, { frameId, text: "on", style: { color, ...outline, noFill: false } }) as { nodeId: string };
+    const { nodeId: off } = await H.add_text(ctx, { frameId, text: "off", style: { color } }) as { nodeId: string };
+    const read = async () => json(await H.get_canvas(ctx, {})).frames[0].children;
+    expect((await read())[1]).toMatchObject({ stroke: null, strokeWidth: 0, noFill: false });
+    await H.set_style(ctx, { nodeIds: [off], style: { ...outline, noFill: true } });
+    const expected = [
+      { id: on, text: "on", color, ...outline, noFill: false },
+      { id: off, text: "off", color, ...outline, noFill: true },
+    ];
+    expect(frameChildren(doc, frameId)).toMatchObject(expected);
+    expect(await read()).toMatchObject(expected);
+    await H.set_style(ctx, { nodeIds: [off], style: { noFill: false } });
+    expect((await read())[1]).toMatchObject({ ...outline, color, noFill: false });
+    await H.set_style(ctx, { nodeIds: [off], style: { stroke: null } });
+    expect((await read())[1]).toMatchObject({ color, stroke: null });
+    setLocked(doc, [on], true, "local-user");
+    await expect(H.set_style(ctx, { nodeIds: [on], style: { stroke: null } })).rejects.toThrow(/locked/);
+    expect((await read())[0]).toMatchObject(expected[0]!);
+  });
+
+  it.each([{ stroke: null }, { strokeWidth: 0 }])("restores fill on clear %j and a later stroke", async (clear) => {
+    const { ctx, doc } = makeCtx();
+    const { frameId } = await H.create_frame(ctx, { makeType: "ad" }) as { frameId: string };
+    const style = { stroke: "#ff6600", strokeWidth: 2, noFill: true };
+    const { nodeId } = await H.add_text(ctx, { frameId, text: "off", style }) as { nodeId: string };
+    await H.set_style(ctx, { nodeIds: [nodeId], style: clear });
+    expect(frameChildren(doc, frameId)[0]).toMatchObject({ ...clear, noFill: false });
+    await H.set_style(ctx, { nodeIds: [nodeId], style: { stroke: "#ff4400" } });
+    expect(frameChildren(doc, frameId)[0]).toMatchObject({ strokeWidth: clear.strokeWidth === 0 ? 1 : 2, noFill: false });
+  });
+
+  it("gives a colour-only text stroke a width without changing existing widths or shapes", async () => {
+    const { ctx, doc } = makeCtx();
+    const { frameId } = await H.create_frame(ctx, { makeType: "ad" }) as { frameId: string };
+    const stroke = "#ff6600";
+    await H.add_text(ctx, { frameId, text: "on", style: { stroke } });
+    await H.add_text(ctx, { frameId, text: "off", style: { strokeWidth: 0 } });
+    await H.add_text(ctx, { frameId, text: "on", style: { strokeWidth: 3 } });
+    await H.add_shape(ctx, { frameId, shape: "rect", x: 0, y: 0, width: 10, height: 10 });
+    const kids = () => frameChildren(doc, frameId);
+    expect(kids()[0]).toMatchObject({ stroke, strokeWidth: 1 });
+    await H.set_style(ctx, { nodeIds: kids().map((n) => n.id), style: { stroke } });
+    expect(kids()).toMatchObject([1, 1, 3, 0].map((strokeWidth) => ({ stroke, strokeWidth })));
+  });
+
+  it("keeps subpixel strokes for filled text and enforces one pixel for hollow text", async () => {
+    const { ctx, doc } = makeCtx();
+    const { frameId } = await H.create_frame(ctx, { makeType: "motion" }) as { frameId: string };
+    const style = { stroke: "#ff6600", strokeWidth: 0.01 };
+    await H.add_text(ctx, { frameId, text: "on", style });
+    await H.add_text(ctx, { frameId, text: "off", style: { ...style, noFill: true } });
+    const kids = () => frameChildren(doc, frameId);
+    expect(kids()).toMatchObject([style, { strokeWidth: 1, noFill: true }]);
+    await H.set_style(ctx, { nodeIds: [kids()[0]!.id], style: { noFill: true } });
+    await H.set_style(ctx, { nodeIds: [kids()[1]!.id], style: { strokeWidth: 0.05 } });
+    expect(kids()).toMatchObject(Array(2).fill({ strokeWidth: 1, noFill: true }));
+  });
+
+  it("refuses invalid text stroke widths with the range", async () => {
+    const { ctx } = makeCtx();
+    const { frameId } = await H.create_frame(ctx, { makeType: "ad" }) as { frameId: string };
+    const { nodeId } = await H.add_text(ctx, { frameId, text: "on" }) as { nodeId: string };
+    for (const strokeWidth of [-1, 201]) {
+      await expect(H.set_style(ctx, { nodeIds: [nodeId], style: { strokeWidth } })).rejects.toThrow(/strokeWidth.*0.*200/);
+    }
+  });
+
+  it.each(["motion", "ad"] as const)("reorders a %s layer at either end or beside a sibling", async (makeType) => {
+    const { ctx, doc } = makeCtx();
+    const frameId = docCreateFrame(doc, { makeType, x: 0, y: 0, width: 400, height: 400 }, "agent:chat");
+    const shape = () => docAddShape(doc, { frameId, shape: "rect", width: 30, height: 30 }, "agent:chat");
+    const a = shape(), b = shape(), c = shape();
+    const order = () => frameChildren(doc, frameId).map((n) => n.id);
+    await H.reorder_layers(ctx, { nodeId: c, where: "back" });
+    expect(order()).toEqual([c, a, b]);
+    await H.reorder_layers(ctx, { nodeId: c, where: "above", siblingId: a });
+    expect(order()).toEqual([a, c, b]);
+    await H.reorder_layers(ctx, { nodeId: c, where: "front" });
+    expect(order()).toEqual([a, b, c]);
+    await H.reorder_layers(ctx, { nodeId: c, where: "below", siblingId: b });
+    expect(order()).toEqual([a, c, b]);
+  });
+
+  it("limits reorder to editable layers and siblings in the same unlocked frame", async () => {
+    const { ctx, doc } = makeCtx();
+    const frame = () => docCreateFrame(doc, { makeType: "motion", x: 0, y: 0, width: 400, height: 400 }, "local-user");
+    const shape = (frameId: string) => docAddShape(doc, { frameId, shape: "rect", width: 30, height: 30 }, "local-user");
+    const frameId = frame(), a = shape(frameId), b = shape(frameId), other = shape(frame());
+    const move = { nodeId: a, where: "front" } as const;
+    await expect(H.reorder_layers(ctx, move)).rejects.toThrow(/not selected/);
+    const granted = { ...ctx, config: { ...ctx.config, grantFrameIds: [frameId] } };
+    await expect(H.reorder_layers(granted, { nodeId: a, where: "above", siblingId: other })).rejects.toThrow(/sibling/);
+    expect(frameChildren(doc, frameId).map((n) => n.id)).toEqual([a, b]);
+    await H.reorder_layers(granted, move);
+    expect(frameChildren(doc, frameId).map((n) => n.id)).toEqual([b, a]);
+    setLocked(doc, [frameId], true, "local-user");
+    await expect(H.reorder_layers(makeCtx({ canvas: doc, selected: [a] }).ctx, { nodeId: a, where: "back" })).rejects.toThrow(/locked/);
+  });
+
   it("are all active (none pending) and wired into TOOL_HANDLERS", () => {
     expect(CANVAS_MAKER_PENDING).toEqual([]);
-    for (const n of ["create_frame", "add_text", "add_layer", "add_shape", "set_style", "apply_palette", "layout_frame"] as const) {
+    for (const n of ["create_frame", "add_text", "add_layer", "add_shape", "add_elements", "reorder_layers", "set_style", "apply_palette", "layout_frame"] as const) {
       expect(AGENT_ACTIVE_TOOL_NAMES).toContain(n);
       expect(H[n].toString()).not.toMatch(/not built yet/);
     }

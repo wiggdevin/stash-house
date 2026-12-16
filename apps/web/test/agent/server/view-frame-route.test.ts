@@ -71,6 +71,13 @@ describe("POST /api/agent/view { frames }", () => {
     expect(body.skipped).toEqual([{ frameId: "other-canvas-frame", reason: "frame not found on this canvas" }]);
   });
 
+  it("does not substitute a resting image for a timed view of a non-motion frame", async () => {
+    addRun();
+    const res = await call({ frames: ["a"], timesMs: [0] });
+    expect(await res.json()).toMatchObject({ images: [], skipped: [{ frameId: "a", reason: expect.stringMatching(/motion frame/) }] });
+    expect(renders).toEqual([]);
+  });
+
   const denials: [string, () => unknown, Record<string, string>][] = [
     ["no run header", () => undefined, {}],
     ["an unknown run", () => undefined, headers],
@@ -106,7 +113,13 @@ describe("POST /api/agent/view { frames }", () => {
   });
 
   it.each([
+    ["an ungranted site", {frames:["a"], site:{act:0, progress:0.5}}],
+    ["an invalid width", {frames:["a"], site:{width:500}}],
+    ["a partial position", {frames:["a"], site:{act:0}}],
     ["an empty list", { frames: [] }],
+    ["two timed frames", { frames: ["a", "b"], timesMs: [0] }],
+    ["ten samples", { frames: ["a"], timesMs: Array(10).fill(0) }],
+    ["negative time", { frames: ["a"], timesMs: [-1] }],
     ["more than 3 frames", { frames: ["a", "b", "c", "d"] }],
     ["a canvas id in the body", { frames: ["f1"], canvasId: "c2" }],
     ["frames and items together", { frames: ["f1"], items: [{ itemId: "x" }] }],

@@ -18,7 +18,7 @@ import { AgentHttpError } from "./errors";
 const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
 /** view_items only: sips turns these (including GIF first frame) into a JPEG on the server, so nothing in another format leaves it. */
 export const VIEW_IMAGE_MIMES: ReadonlySet<string> = new Set([...IMAGE_MIMES, "image/avif", "image/gif"]);
-const VIDEO_MIMES: ReadonlySet<string> = new Set(["video/mp4", "video/webm", "video/quicktime"]);
+export const VIDEO_MIMES: ReadonlySet<string> = new Set(["image/gif", "video/mp4", "video/webm", "video/quicktime"]);
 const PART_RE = /^([A-Za-z]+)(?:\[(\d+)\])?$/;
 
 export interface ResolvedSource {
@@ -48,7 +48,7 @@ function refFor(item: StashItem, part: string | null): MediaRef | null {
   return item.cover?.media ?? null;
 }
 
-/** The video media behind a video/motion item (or video asset part), used by view_items when no poster exists. */
+/** The local video or GIF behind an item or asset. Only view_items samples motion. */
 export function resolveVideoMedia(
   item: StashItem,
   part: string | null,
@@ -59,14 +59,14 @@ export function resolveVideoMedia(
     const m = PART_RE.exec(part);
     if (m?.[1] === "assets" && m[2] !== undefined) {
       const a = item.assets[Number(m[2])];
-      if (a?.kind === "video") ref = a.media;
+      if (a && ["video", "gif", "image"].includes(a.kind)) ref = a.media;
     }
-  } else if (item.kind === "video" || item.kind === "motion") {
+  } else if (["video", "motion", "gif", "image"].includes(item.kind)) {
     const payload = item.payload as { media?: MediaRef | null };
     ref = payload.media ?? null;
   }
   if (!ref) return null;
-  if (ref.root === "remote") return { kind: "remote" };
+  if (ref.root === "remote") return (part ? item.assets[Number(PART_RE.exec(part)?.[2])]?.kind : item.kind) === "image" ? null : { kind: "remote" };
   try {
     const resolved = ref.root === "library" ? resolveMediaPath(dataHome(), ref.path) : resolveAuthorizedStoreMedia(store, ref.path);
     if (!VIDEO_MIMES.has(resolved.mime)) return null;

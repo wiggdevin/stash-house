@@ -12,6 +12,7 @@ const operations: {method:string; pattern:RegExp; route:string; tools?:string[]}
   {method:"GET",pattern:/^\/api\/boards$/,route:"/api/boards",tools:["list_boards"]},
   {method:"GET",pattern:new RegExp(`^/api/boards/${segment}$`),route:"/api/boards/[id]",tools:["get_board"]},
   {method:"POST",pattern:/^\/api\/agent\/view$/,route:"/api/agent/view",tools:["view_items"]},
+  {method:"GET",pattern:/^\/api\/agent\/history$/,route:"/api/agent/history",tools:["get_canvas_history"]},
   {method:"POST",pattern:/^\/api\/web-references\/search$/,route:"/api/web-references/search",tools:["search_web_references"]},
   {method:"POST",pattern:grantPath,route:"/api/canvases/[canvasId]/sync-grant"},
 ];
@@ -19,13 +20,15 @@ export function runMarked(req:Request):boolean {
   return req.headers.has("x-stash-agent-run") || req.headers.has("x-stash-agent-credential");
 }
 export function runOnlyPath(path:string):boolean {
-  return path==="/api/agent/view" || path==="/api/web-references/search";
+  return path==="/api/agent/view" || path==="/api/agent/history" || path==="/api/web-references/search";
 }
 export function runOperation(req:Request):typeof operations[number] | undefined {
   const url=new URL(req.url);
   const op=operations.find(o=>o.method===req.method && o.pattern.test(url.pathname));
   if (!op) return;
-  const allowed = op.route==="/api/items" ? new Set(["q","kind","board","favorite","limit","cursor","sort"]) : new Set<string>();
+  // "agent": search_library's ranked search (Spec 1A); it reads the same rows. "similarTo": search_library's "more like
+  // this" (Spec 3B2b), the same scoped rows; the route takes it with limit only. "threadId": get_canvas_history's filter.
+  const allowed = op.route==="/api/items" ? new Set(["q","kind","board","favorite","limit","cursor","sort","agent","similarTo"]) : op.route==="/api/agent/history" ? new Set(["threadId"]) : new Set<string>();
   const seen=new Set<string>();
   for(const key of url.searchParams.keys()){
     if(!allowed.has(key)||seen.has(key))return;
@@ -52,6 +55,8 @@ export function resolveRunContext(req:Request,cfg:GoogleAuthConfig):RunContext|n
     const actor=verifyAgentRun(getIdentityStore(),id,token);
     if(!actor||!actor.sessionId)return null;
     if(op.tools&&!op.tools.some(n=>actor.tools.includes(n)))return null;
+    // similarTo is search_library's "more like this" only: a run that holds get_board alone may not send it.
+    if(op.route==="/api/items"&&new URL(req.url).searchParams.has("similarTo")&&!actor.tools.includes("search_library"))return null;
     if(op.pattern===grantPath && grantPath.exec(new URL(req.url).pathname)?.[1]!==actor.canvasId)return null;
     return Object.freeze({...actor,tools:[...actor.tools],sessionId:actor.sessionId,credentialKind:"run",role:"owner"});
   } catch {return null;}

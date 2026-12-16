@@ -74,6 +74,7 @@ it("a New note right after a Delete is its own step", () => {
   const host = renderHost(doc);
   select(host, a, 500);
   fireEvent.keyDown(host, { key: "Delete" });
+  fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
   fireEvent.click(screen.getByTestId("canvas-tool-add-note"));
   fireEvent.keyDown(host, { key: "z", metaKey: true });
   // The note is gone; the deleted card is still deleted.

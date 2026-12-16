@@ -285,7 +285,7 @@ test("review BLOCK 2 / WARN 3 (panel): a stash is checked first, and the worker'
     await p.click("save");
     await p.reply("alive", "ok");
     const save = p.take("save");
-    assert.deepEqual({ ...save.msg, items: undefined }, { type: "save", tabId: 7, windowId: 1, documentId: "doc-1", items: undefined, pageUrl: PAGE, pageTitle: "Gallery", boardId: "b1" });
+    assert.deepEqual({ ...save.msg, items: undefined }, { type: "save", tabId: 7, windowId: 1, documentId: "doc-1", items: undefined, pageUrl: PAGE, pageTitle: "Gallery", boardId: "b1", boardTitle: "Board" });
     save.resolve({ ok: false, error: refusal, status: 0 });
     await p.settle();
     assert.equal(p.cells().length, 0);
@@ -406,4 +406,18 @@ test("verify V5: Scan more does not merge an answer without the scanned document
   await p.reply("scan", { pageUrl: PAGE, pageTitle: "Gallery", items: [IMG, { ...IMG, url: "https://cdn.example.com/b.png" }] });
   while (p.held.some((h) => h.msg.type === "scrollStep")) await p.reply("scrollStep", 0); // scroll back
   assert.equal(p.cells().length, 1, "nothing merged from an unnamed document");
+});
+
+test("audit2: the panel picks at most 20 items for one stash and says why; the stash sends those 20", async () => {
+  const p = await panel();
+  await p.scan(Array.from({ length: 25 }, (_, i) => ({ ...IMG, url: `https://cdn.example.com/p${i}.png` })));
+  for (let i = 0; i < 25; i++) {
+    p.cells()[i]!.onclick();
+    await p.settle();
+  }
+  assert.match(p.text(), /Stash 20 to/);
+  assert.match(p.note() ?? "", /at most 20/);
+  await p.click("save");
+  await p.reply("alive", "ok");
+  assert.equal((p.take("save").msg.items as unknown[]).length, 20);
 });

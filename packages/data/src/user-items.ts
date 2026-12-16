@@ -218,7 +218,9 @@ export function buildUserItem(input: CreateItemInput, opts: { id?: string; now?:
     provenance: {
       origin: "user",
       source: origin?.source ?? USER_SOURCE,
-      sourceUrl: origin?.sourceUrl ?? (input.kind === "link" ? input.payload.url : input.kind === "site-template" ? input.payload.demoUrl : null),
+      sourceUrl:
+        origin?.sourceUrl ??
+        (input.kind === "link" ? input.payload.url : input.kind === "site-template" ? input.payload.demoUrl : input.kind === "image" ? (input.sourceUrl ?? null) : null),
       packetPath: null,
       packetType: null,
       run: null,
@@ -255,6 +257,7 @@ export class PatchError extends Error {
  * patch is the whole create-payload for the item's kind; it is validated here and rebuilt like a create.
  */
 export function applyItemPatch(existing: StashItem, patch: UpdateItemInput, now: string = new Date().toISOString()): StashItem {
+  if (existing.provenance.origin === "derived") throw new PatchError("derived item: edit not allowed");
   if (existing.provenance.origin !== "user") throw new PatchError("only user items can be changed");
   if (!isCreatableKind(existing.kind)) throw new PatchError(`items of kind ${existing.kind} cannot be changed`);
   let payload = existing.payload;

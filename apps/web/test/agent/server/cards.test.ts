@@ -11,6 +11,8 @@ import { ChatEventSchema, ConversationResponseSchema, type ChatEvent } from "@st
 import { BASE, FAKE, ndjson, post, tempStore } from "./helpers";
 
 const dir = tempStore("cards");
+// 1E: a chat to a canvas is refused unless the canvas is registered (open mode too).
+(await import("../../fixture-store")).fixtureScope("cards");
 const chat = await import("@/app/api/agent/chat/route");
 const conv = await import("@/app/api/agent/conversations/[id]/route");
 const { settleJobs } = await import("@/agent-server/state");

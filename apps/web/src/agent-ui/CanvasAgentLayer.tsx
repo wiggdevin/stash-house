@@ -13,7 +13,7 @@ import { unscopedPath } from "@stash/schema";
  * tray's Add. Hovering a card outlines the canvas nodes that show its item. The `A` key opens the dock
  * (library/hotkeys onOpenAgentDock).
  */
-import { focusScope, getFrame, getLivePanel, LOCAL, placeItemFree } from "@stash/doc";
+import { focusScope, getCard, getFrame, getLivePanel, LOCAL, placeItemFree } from "@stash/doc";
 import { GEN_MAX_SOURCES, type AgentContext, type AgentFocusScope, type CanvasItemNode, type GenEstimateRequest, type GenSource } from "@stash/schema";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -22,7 +22,7 @@ import { fetchItem } from "@/canvas/CanvasNode";
 import { cacheFromSummary, summaryFromItem } from "@/canvas/summary";
 import { screenToWorld, type Viewport } from "@/canvas/viewport";
 import { getPicks } from "@/maker/picks";
-import { getSiteSelection, type SiteSelectionContext } from "@/maker/site/selection-store";
+import { getSiteSelection, useSiteSelectionEntry, type SiteSelectionContext } from "@/maker/site/selection-store";
 import { siteApi } from "@/maker/site/client";
 import { recheckSiteSelection } from "@/maker/site/recheck";
 import { siteKey } from "@/maker/site/useSite";
@@ -32,6 +32,7 @@ import { PanelCanvas } from "@/genui";
 import { selectedFrame } from "@/maker/MakerPanelHost";
 import {useAgentCapabilities} from "./capabilities";
 import { GetDirection, selectedItemIds } from "@/inspo/GetDirection";
+import type { PointControl } from "@/canvas/FramePoint";
 import { DockShell, PIN_WIDTH } from "./dock/DockShell";
 import { visibleBand } from "./dock/visibleBand";
 import type { Stub } from "./dock/Stubs";
@@ -130,6 +131,7 @@ interface RecipeInput {
 }
 
 export interface CanvasAgentLayerProps {
+  point?: PointControl;
   canvasId: string;
   doc: Y.Doc | null;
   /** Selected node ids, already filtered to live nodes. */
@@ -152,6 +154,7 @@ export interface CanvasAgentLayerProps {
   /** Space the canvas's left rail and an open column take, in px: the floating chat box centres right of it (0 on
    * phones, where the dock spans the screen). The dock still anchors on the whole layer. */
   dockLeft?: number;
+  railHeight?: number;
   /** Phones: the left edge of the canvas chips (Get direction), right of the left rail. */
   phoneLeft?: number;
 }
@@ -189,7 +192,7 @@ function dockPanelRect(): DOMRect | null {
   return document.querySelector<HTMLElement>('[data-testid="agent-dock"] [data-testid="agent-panel"]')?.getBoundingClientRect() ?? null;
 }
 
-export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0, dockLeft = 0, phoneLeft }: CanvasAgentLayerProps) {
+export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0, dockLeft = 0, railHeight = 0, phoneLeft }: CanvasAgentLayerProps) {
   const capabilities=useAgentCapabilities();
   const [pinned, setPinnedState] = useState(false);
   // getContext is memoised on canvasId only; it reads the pin state through this ref (slice 2G request b).
@@ -248,6 +251,19 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
     };
   }, [nodes, selectedNodes]);
   const focus = useFocusScope(doc, selectedNodeIds);
+  // A lock can change without a selection change or a new focus label.
+  const frameId = capabilities.authorityKey === null && selectedNodeIds.length === 1 ? selectedNodeIds[0] : undefined;
+  const frameName = useSyncExternalStore(
+    useCallback((notify) => {
+      doc?.on("update", notify);
+      return () => { doc?.off("update", notify); };
+    }, [doc]),
+    () => {
+      const f = doc && frameId ? getFrame(doc, frameId) : null;
+      return f && !f.locked && f.sitePage === undefined && (f.makeType === "ad" || f.makeType === "motion") ? f.name || "Untitled" : null;
+    },
+    () => null,
+  );
   const remixNodes = useMemo(() => selectedNodes.filter(isRemixable).slice(0, GEN_MAX_SOURCES), [selectedNodes]);
   const canRemix = remixNodes.length > 0;
   // One stub per selected item (frames and placeholders have no item to send).
@@ -263,23 +279,20 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   }, [selectedNodes]);
 
   // Latest values for the send-time context (the dock reads it when the user presses Enter).
-  const live = useRef({ selectedNodes, selectedNodeIds, viewport, nodes, doc });
-  live.current = { selectedNodes, selectedNodeIds, viewport, nodes, doc };
-  const trayRef = useRef(trayWidth);
-  trayRef.current = trayWidth;
+  const live = useRef({ selectedNodes, selectedNodeIds, viewport, nodes, doc, trayWidth, railHeight });
+  live.current = { selectedNodes, selectedNodeIds, viewport, nodes, doc, trayWidth, railHeight };
   const getContext = useCallback(
     (excluded: ReadonlySet<string>, checked?: SiteSelectionContext | null): AgentContext => {
       const { selectedNodes: sel, selectedNodeIds: ids, viewport: vp } = live.current;
       const usable = sel.filter((n) => !n.genStatus && !excluded.has(n.itemId));
       const dropped = new Set(sel.filter((n) => excluded.has(n.itemId)).map((n) => n.id));
-      const picks = getPicks(canvasId);
+      const picks = getPicks(canvasId).filter((p) => !excluded.has(p.itemId));
       // After the send check, exactly the selection it validated (or none); otherwise the store's.
       const siteSelection = checked === undefined ? getSiteSelection() : checked;
       // The world band the person can see clear of the open dock and the pinned column: place_item lands in it.
       const w = window.innerWidth - (pinnedRef.current && window.innerWidth >= 640 ? PIN_WIDTH : 0);
       const panel = dockPanelRect();
-      // The canvas tools sit in the left rail (2026-12-11), inside trayWidth: nothing is reserved at the foot.
-      const visible = visibleBand(vp, w, window.innerHeight, panel, 0, trayRef.current);
+      const visible = visibleBand(vp, w, window.innerHeight, panel, live.current.railHeight, live.current.trayWidth);
       return {
         surface: "canvas",
         // Every selected id, frames and native layers included: the agent reads them with get_selection (audit 2026-12-09 #99).
@@ -377,13 +390,13 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
       const right = Math.max(...besides.map((n) => n.left + (n.width * (n.scaleX || 1)) / 2));
       const want = { x: right + 200, y: besides[0]!.top };
       // Right of the source while that is in the free band; else the nearest point in it (W2-4a fix 1, W6).
-      const band = visibleBand(viewport, w, h, panel, 0, trayWidth);
+      const band = visibleBand(viewport, w, h, panel, railHeight, trayWidth);
       const at = band
         ? { x: Math.min(Math.max(want.x, band.x), band.x + band.width), y: Math.min(Math.max(want.y, band.y), band.y + band.height) }
         : want;
       return { canvasId, x: Math.round(at.x), y: Math.round(at.y) };
     }
-    const c = screenToWorld(viewport, clearOfDock(w, h, panel, trayWidth));
+    const c = screenToWorld(viewport, clearOfDock(w, h - railHeight, panel, trayWidth));
     return { canvasId, x: Math.round(c.x), y: Math.round(c.y) };
   };
 
@@ -525,8 +538,8 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
         highlightNodeIds?.(card ? liveNodeIds(card) : []);
       },
     };
-    // target() reads the current viewport, pin state and sidebar width through its closure; the memo follows them.
-  }, [doc, highlightNodeIds, viewport, pinned, trayWidth]);
+    // target() reads the viewport, pin state and canvas insets through its closure.
+  }, [doc, highlightNodeIds, viewport, pinned, trayWidth, railHeight]);
 
   const busy = gen.flow.phase === "estimating" || gen.flow.phase === "starting";
   const batchBusy = b.phase === "estimating" || b.phase === "starting";
@@ -538,17 +551,25 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
   // The item view (/i/<id>) opens over the canvas: the dock steps out under it, not over it (review BLOCK 1).
   const itemOpen = unscopedPath(usePathname() ?? "/")?.startsWith("/i/") ?? false;
   return (
-    <div data-testid="agent-layer" ref={layerRef} className="pointer-events-none absolute inset-0 z-30">
+    <div data-testid="agent-layer" ref={layerRef} style={{ bottom: railHeight }} className="pointer-events-none absolute inset-0 z-30">
       <PanelCanvas.Provider value={{ doc, canvasId, frameId: doc ? chatFrameId(doc, selectedNodeIds) : null, focusNodes }}>
         <ResultCardActionsContext.Provider value={cardActions}>
         {capabilities.agent?<DockShell
+          key={canvasId}
+          loopTargetExists={capabilities.authorityKey === null ? id => !!doc && !!(getFrame(doc, id) || getCard(doc, id)) : undefined}
           scope={scope}
-          checkSend={checkSend}
+          frame={frameId && frameName ? { id: frameId, name: frameName } : undefined}
+          point={point}
+          checkSend={() => {
+            if (gen.flow.phase === "error") gen.reset();
+            return checkSend();
+          }}
           title={`Canvas ${canvasId}`}
           getContext={getContext}
           suggestions={SUGGESTIONS}
           stubs={stubs}
-          contextLine={<CanvasContextChip selected={inspiration.selected} onCanvas={inspiration.onCanvas} scope={focus} />}
+          contextLine={<CanvasContextChip selected={inspiration.selected} onCanvas={inspiration.onCanvas} scope={focus}
+            reveal={selectedNodeIds.length && focusNodes ? () => focusNodes(selectedNodeIds) : undefined} />}
           countLabel={count}
           placeholder="Ask, or describe what to make"
           anchorRef={layerRef}
@@ -569,7 +590,10 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
           makeRequest={makeRequest}
           make={capabilities.generation?{
             value: prompt,
-            setValue: setPrompt,
+            setValue: value => {
+              if (gen.flow.phase === "error") gen.reset();
+              setPrompt(value);
+            },
             canRemix,
             remixCount: remixNodes.length,
             busyMode,
@@ -605,6 +629,7 @@ export function CanvasAgentLayer({ canvasId, doc, selectedNodeIds, nodes, viewpo
             },
             // Any edit invalidates the shown estimate (G-A3): a new choice re-prices the open confirm.
             onChoice: (c) => {
+              if (gen.flow.phase === "error") gen.reset();
               if (recipe) setRecipePick({ key: recipe.key, choice: c });
               if (b.phase === "confirm" || b.phase === "estimating" || b.phase === "done") batch.reset();
               const f = gen.flow;
@@ -688,10 +713,21 @@ export function canvasContextText(selected: number, onCanvas: number, scope: Age
       : "Sees this canvas and your library";
 }
 
-function CanvasContextChip({ selected, onCanvas, scope }: { selected: number; onCanvas: number; scope: AgentFocusScope | null }) {
+function CanvasContextChip({ selected, onCanvas, scope, reveal }: { selected: number; onCanvas: number; scope: AgentFocusScope | null; reveal?: () => void }) {
+  const pick = useSiteSelectionEntry()?.selection;
+  const target = pick ? [pick.tag, pick.text.trim() || pick.stashId].join(" · ") : null;
+  const label = [target, canvasContextText(selected, onCanvas, scope)].filter(Boolean).join(" · ");
+  if (reveal) return (
+    <button type="button" data-testid="agent-context" onClick={reveal} aria-live="polite"
+      aria-label={`Show selection · ${label}`} title={label}
+      className="min-w-0 truncate text-left text-xs text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">
+      {label}
+    </button>
+  );
   return (
-    <p data-testid="agent-context" className="min-w-0 truncate text-xs text-muted-foreground">
-      {canvasContextText(selected, onCanvas, scope)}
+    <p data-testid="agent-context" role="status" tabIndex={0} aria-label={label} title={label} aria-live="polite"
+      className="min-w-0 truncate text-xs text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">
+      {label}
     </p>
   );
 }

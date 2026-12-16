@@ -112,11 +112,25 @@ export function Player({
     if (play) safePlay(el);
   };
 
+  const trimmed = !!trimIn || trimOut != null;
+
+  /** Back to the start of the trimmed range (0 with no trim-in). */
+  const rewind = (el: HTMLVideoElement) => {
+    try {
+      el.currentTime = trimIn ?? 0;
+    } catch {
+      // not seekable yet
+    }
+  };
+
   const toggle = () => {
     const el = ref.current;
     if (!el) return;
-    if (el.paused || el.ended) safePlay(el);
-    else safePause(el);
+    if (el.paused || el.ended) {
+      // Stopped at trim-out or at the end: play the trimmed range again, not the tail past trim-out.
+      if (el.ended || (trimOut != null && el.currentTime >= trimOut)) rewind(el);
+      safePlay(el);
+    } else safePause(el);
   };
 
   const fullscreen = () => {
@@ -147,7 +161,7 @@ export function Player({
           data-testid={`${testIdPrefix}-video`}
           src={src}
           poster={poster ?? undefined}
-          loop={loop && trimOut == null}
+          loop={loop && !trimmed}
           muted={muted}
           autoPlay={autoPlay && muted}
           playsInline
@@ -156,7 +170,14 @@ export function Player({
           onClick={toggle}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
-          onEnded={() => setPlaying(false)}
+          onEnded={() => {
+            const el = ref.current;
+            // The native loop is off for a trimmed clip (it would restart at 0), so loop it here.
+            if (loop && trimmed && el) {
+              rewind(el);
+              safePlay(el);
+            } else setPlaying(false);
+          }}
           onLoadedMetadata={() => {
             const el = ref.current;
             if (el && Number.isFinite(el.duration)) setDuration(el.duration);

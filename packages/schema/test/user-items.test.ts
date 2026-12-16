@@ -61,6 +61,25 @@ describe("CreateItemInputSchema", () => {
   });
 });
 
+describe("image sourceUrl (Spec 3E)", () => {
+  it("is accepted on an image only, http(s) only, and never on PATCH", () => {
+    const ok = CreateItemInputSchema.safeParse({ ...clone(CREATE_INPUTS.image), sourceUrl: "https://example.com/a.png" });
+    expect(ok.success).toBe(true);
+    expect(ok.success && ok.data.kind === "image" && ok.data.sourceUrl).toBe("https://example.com/a.png");
+    expect(CreateItemInputSchema.safeParse(clone(CREATE_INPUTS.image)).success).toBe(true);
+    for (const bad of ["javascript:alert(1)", "data:image/png;base64,AA", "ftp://example.com/a.png", "file:///etc/hosts", "not a url"]) {
+      expect(CreateItemInputSchema.safeParse({ ...clone(CREATE_INPUTS.image), sourceUrl: bad }).success, bad).toBe(false);
+    }
+    for (const kind of CREATABLE_KINDS.filter((k) => k !== "image")) {
+      expect(CreateItemInputSchema.safeParse({ ...clone(CREATE_INPUTS[kind]), sourceUrl: "https://example.com/" }).success, kind).toBe(false);
+    }
+    expect(UpdateItemInputSchema.safeParse({ sourceUrl: "https://example.com/a.png" }).success).toBe(false);
+    for (const field of ["id", "provenance", "rights", "canvas", "createdAt", "cover", "boards", "unknownKey"]) {
+      expect(CreateItemInputSchema.safeParse({ ...clone(CREATE_INPUTS.image), sourceUrl: "https://example.com/a.png", [field]: "x" }).success, field).toBe(false);
+    }
+  });
+});
+
 describe("UpdateItemInputSchema", () => {
   it("takes partial envelope changes and rejects empty or server-owned patches", () => {
     expect(UpdateItemInputSchema.safeParse({ title: "New" }).success).toBe(true);

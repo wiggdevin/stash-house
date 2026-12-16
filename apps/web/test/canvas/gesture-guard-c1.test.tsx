@@ -146,6 +146,7 @@ describe("B01 toolbar and menu actions during a held drag (review BLOCK)", () =>
     const host = renderHost(doc);
     const before = JSON.stringify(doc.getMap("artboards").toJSON());
     holdDrag(host, a);
+    if (tool.startsWith("add-")) fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
     fireEvent.click(moreTool(`canvas-tool-${tool}`));
     expect(screen.getByTestId("canvas-error").textContent).toBe(`${what} ${HELD}`);
     fireEvent.keyDown(window, { key: "Escape" });

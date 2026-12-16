@@ -19,11 +19,13 @@ const OUT = [0.23, 1, 0.32, 1] as const;
 
 export function SavePicker({
   itemIds,
+  newOnly = false,
   label,
   reduced,
   onClose,
 }: {
   itemIds: readonly string[];
+  newOnly?: boolean;
   /** What is being saved, for the dialog name: an item title or "3 items". */
   label: string;
   reduced: boolean;
@@ -33,6 +35,7 @@ export function SavePicker({
   const saved = useSaved();
   const invalidate = useInvalidateLibrary();
   const [query, setQuery] = useState("");
+  const [created, setCreated] = useState<Board | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -66,7 +69,7 @@ export function SavePicker({
   }, [status, error, rows, reduced]);
 
   const save = async (board: Board) => {
-    if (busy || savedTo(saved, board.id, itemIds)) return;
+    if (board.origin !== "user" || busy || savedTo(saved, board.id, itemIds)) return;
     setBusy(board.id);
     setError(null);
     try {
@@ -85,10 +88,17 @@ export function SavePicker({
     e.preventDefault();
     const title = query.trim();
     if (!title || busy) return;
+    if (exact) {
+      // Enter on an existing board's exact name saves there; it never makes a second board with that name.
+      const match = list.find((b) => b.title.toLowerCase() === title.toLowerCase());
+      if (!newOnly && match) void save(match);
+      return;
+    }
     setBusy("new");
     setError(null);
     try {
       const board = await api.createBoard({ title });
+      if (newOnly) setCreated(board);
       setQuery("");
       setBusy(null);
       await save(board);
@@ -119,17 +129,21 @@ export function SavePicker({
       transition={reduced ? { duration: 0.12, ease: "linear" } : { duration: 0.18, ease: OUT }}
       className="w-60 max-w-full scroll-mb-3 overflow-hidden rounded-2xl bg-[#151515] p-1.5 shadow-2xl ring-1 ring-white/5 max-sm:w-full"
     >
-      <form onSubmit={create}>
+      {created ? (
+        !status && <button type="button" disabled={!!busy} className="min-h-11 rounded-full px-3 text-sm text-white focus-visible:outline-2" onClick={() => void save(created)}>
+          {busy ? "Saving…" : "Retry saving"}
+        </button>
+      ) : <form onSubmit={create}>
         <input
           ref={searchRef}
           data-testid="agent-save-search"
-          aria-label="Find or name a board"
-          placeholder="Find or create a board"
+          aria-label={newOnly ? "New board name" : "Find or name a board"}
+          placeholder={newOnly ? "New board name" : "Find or create a board"}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           className="h-9 w-full rounded-[10px] bg-transparent px-2 text-sm text-[#e5e5e5] placeholder:text-gray-500 focus:outline-none focus-visible:bg-white/5 max-sm:h-11"
         />
-        <ul aria-label="Your boards" className="max-h-[288px] overflow-y-auto">
+        {!newOnly && <ul aria-label="Your boards" className="max-h-[288px] overflow-y-auto">
           {boards.isPending ? <li className="px-2.5 py-2 text-sm text-gray-400">Loading boards…</li> : null}
           {!boards.isPending && !list.length && !query.trim() ? <li className="px-2.5 py-2 text-sm text-gray-400">No boards yet. Type a name to make one.</li> : null}
           {list.map((b) => {
@@ -154,7 +168,8 @@ export function SavePicker({
               </li>
             );
           })}
-        </ul>
+        </ul>}
+        {newOnly && exact && <p className="px-2 text-xs text-gray-400">You already have a board with this name.</p>}
         {query.trim() && !exact ? (
           <button
             type="submit"
@@ -166,7 +181,7 @@ export function SavePicker({
             <span className="truncate">New board “{query.trim()}”</span>
           </button>
         ) : null}
-      </form>
+      </form>}
       <p role="status" aria-live="polite" className="min-h-0 px-2.5 text-xs text-gray-400 empty:hidden">
         {error ? <span className="text-destructive">{error}</span> : status}
       </p>

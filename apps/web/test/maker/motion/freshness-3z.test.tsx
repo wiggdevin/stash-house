@@ -42,13 +42,13 @@ function setup(state: (fp: string) => MotionRenderState) {
 const save = () => screen.getByTestId("make-save") as HTMLButtonElement;
 
 describe("3z WARN 8: motion render freshness before Save", () => {
-  it("no render yet: the badge says so; Save is disabled with the reason and a Render MP4 action", async () => {
+  it("no render yet: Save explains why it waits and only the sticky bar offers Render MP4", async () => {
     setup(() => ({ job: null, output: null, fingerprint: null }) as never);
     await waitFor(() => expect(screen.getByTestId("motion-render-freshness").textContent).toBe("No render yet"));
     await waitFor(() => expect(save().disabled).toBe(true)); // the panel publishes freshness in an effect; Save reads it one tick later
     expect(screen.getByTestId("make-save-waits").textContent).toBe("Render an MP4 before saving.");
     expect(save().getAttribute("aria-describedby")).toBe(screen.getByTestId("make-save-waits").id);
-    expect(screen.getByTestId("make-render-first").textContent).toBe("Render MP4");
+    expect(screen.getByRole("button", { name: /^Render MP4/ })).toBe(screen.getByTestId("motion-render-start"));
   });
 
   it("an out-of-date render: Previous render, Download previous MP4, Save waits with Render again", async () => {

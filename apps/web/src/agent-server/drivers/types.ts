@@ -17,7 +17,8 @@ export interface Sink {
   /** `raw`: the name as the CLI sent it, for the server log only (never events or storage). */
   toolCall(callId: string, name: AgentToolName | null, input: unknown, raw?: string): void;
   toolResult(callId: string, ok: boolean, text: string): void;
-  done(answer: string): void;
+  /** `onlyFiller`: the CLI's own filler was the only answer it gave, and was dropped (Claude, fixback D item 2). */
+  done(answer: string, onlyFiller?: boolean): void;
   error(logCode: string): void;
   /** `detail`: what was called (tool, block or item type, or server), for the server log only (never events or storage). */
   violation(message: string, detail?: string): void;
@@ -34,6 +35,7 @@ export interface Launch {
 export interface DriverRun {
   launch: Launch;
   handle(e: any, sink: Sink): void;
+  dispose?(): void;
 }
 
 export interface McpLaunch {
@@ -65,6 +67,11 @@ export interface DriverInput {
 export interface Driver {
   /** "Claude CLI", "Codex CLI", "Antigravity CLI": for messages only. */
   label: string;
+  /**
+   * The user turn of one corrective attempt on the same session, after a turn whose tool calls all used short names
+   * and none was accepted (fix batch 2). A driver without one gets no second attempt.
+   */
+  corrective?: string;
   prepare(input: DriverInput): Promise<DriverRun>;
 }
 
@@ -85,10 +92,13 @@ export function childEnv(source: NodeJS.ProcessEnv = process.env, extra: Record<
 /**
  * Codex and agy start MCP servers in a process group of their own, so killing the agent's group would leave the
  * stash server running. This guard (morphic-studio-clone copilot.ts) runs it in its own group and ends that group
- * when the agent closes the pipe, the guard is signalled, or the server exits.
+ * when the agent closes the pipe, the guard is signalled, or the server exits. With STASH_AGENT_PIDFILE set (a design
+ * loop seat, Spec 2B) it appends the server's process group id there, so the loop can wait for that group even when the
+ * guard itself was killed with the agent's group.
  */
 const GUARD =
   `const c=require("child_process").spawn(process.execPath,process.argv.slice(1),{stdio:["pipe","inherit","inherit"],detached:true});` +
+  `const pf=process.env.STASH_AGENT_PIDFILE;if(pf&&c.pid)try{require("fs").appendFileSync(pf,c.pid+"\\n")}catch{}` +
   `const k=(s)=>{try{process.kill(-c.pid,s)}catch{}};` +
   `const end=()=>{k("SIGTERM");setTimeout(()=>k("SIGKILL"),2000).unref()};process.stdin.pipe(c.stdin);` +
   `process.stdin.on("end",end);process.stdin.on("error",end);for(const s of["SIGTERM","SIGINT","SIGHUP"])process.on(s,end);` +

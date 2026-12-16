@@ -11,13 +11,17 @@
 import { parse, parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { allocateSiteKey, SITE_BUILD_MAX_BYTES, SITE_MEDIA_MAX, SITE_SECTIONS_MAX, SITE_NEEDS_REBUILD, SiteStoredSpecSchema, SiteWriteOpSchema, type MadeFrom, type SiteEdit, type SiteSpec, type SitePosition, type SiteWriteOp } from "@stash/schema";
+import { scrollAttrOk, allocateSiteKey, SITE_BUILD_MAX_BYTES, SITE_MEDIA_MAX, SITE_SECTIONS_MAX, SITE_NEEDS_REBUILD, SiteStoredSpecSchema, SiteWriteOpSchema, type MadeFrom, type SiteEdit, type SiteSpec, type SitePosition, type SiteWriteOp } from "@stash/schema";
 import {
   FragmentIdsMismatch,
   allocateSectionWrapperAnchor,
   BoundMediaMissing,
   SiteBuildError,
   linkTargetWarnings,
+  mentionsPopover,
+  POPOVER_OFF,
+  popoverProbe,
+  siteCssTail,
   specMediaUses,
   type SiteMediaUse,
   type ResolvedMedia,
@@ -39,11 +43,10 @@ import {
   type SiteBindings,
   type SiteBuildInput,
 } from "./build";
-import { elementText, findByStashId } from "./edit";
+import { ownRuns, elementText, findByStashId } from "./edit";
 import { escAttr, escText, safeHref, safeClassToken, safeClassTokens } from "./html";
 import { idAllocator } from "./ids";
 import { utilityProbes, competing, ruleIdentity, isClassMarker, TooManyProbes } from "./style-effects";
-import { SCROLL_FALLBACK_CSS } from "./scroll";
 import { compileSiteCss, type SiteTheme } from "./tailwind";
 import { targetFontPlan, prepareTargetFonts, FontBundleError } from "./target-fonts";
 import { normalizedRgb, rewriteColourToken, colourBearingRules, colourToken, hexLiterals } from "./colors";
@@ -206,6 +209,8 @@ interface SourceEdit {
   start: number;
   end: number;
   text: string;
+  runEdit?: { index: number; value: string };
+  scrollEdit?: { name: string; value: string | null; index: number };
   classEdit?: { value: string; before: string[]; add: string[]; remove: string[]; index: number; start: number };
   mediaEdit?: {ref: MediaRef; index: number};
 
@@ -308,8 +313,19 @@ function editToSource(at: Located, current: readonly SiteRevPage[], spec: SiteSp
   if (!el) throw new SiteWriteError(`no element ${edit.stashId} on page ${edit.page}`, "not_found");
   if (edit.op === "text") {
     if (NEVER_TEXT.has(el.tagName)) throw new SiteWriteError(`<${el.tagName}> holds no text`, "not_text");
-    if (elementText(el) === null) throw new SiteWriteError(`${edit.stashId} has nested elements; select one of them to edit its text`, "not_text");
     if (/[\u0000\r]/.test(edit.text)) throw new SiteWriteError("text has control characters", "bad_value");
+    if (edit.run !== undefined) {
+      const change = textEdit(at, edit.text);
+      const source = fragSource(spec, change.frag);
+      const raw = parseFragment(source.slice(at.src.start, at.src.end), { sourceCodeLocationInfo: true }).childNodes.find(isEl);
+      const node = raw && ownRuns(raw)[edit.run];
+      const loc = node?.sourceCodeLocation;
+      if (!loc || raw?.tagName !== el.tagName || elementText(el) !== null || node.value !== ownRuns(el)[edit.run]?.value)
+        throw new SiteWriteError("read textRuns again and choose a listed run", "not_text");
+      return { ...change, key: change.key + ":" + edit.run, start: at.src.start + loc.startOffset,
+        end: at.src.start + loc.endOffset, runEdit: { index: edit.run, value: edit.text } };
+    }
+    if (elementText(el) === null) throw new SiteWriteError(`${edit.stashId} has nested elements; choose a textRuns index or select a child`, "not_text");
     return textEdit(at, edit.text);
   }
   if (edit.name === "href") {
@@ -330,7 +346,7 @@ const PLACEHOLDER = /^media\/ref-(\d+)$/;
  * ids, then walk both trees: a media placeholder gives a binding, a differing text, href or alt gives a lift, anything
  * else refuses. The lifted spec must then draw every page byte for byte.
  */
-function liftLegacy(spec: SiteSpec, current: readonly SiteRevPage[], base: Pick<RenderEnv, "pages" | "scroll" | "canvas">, stored: SiteBindings | null): { spec: SiteSpec; bindings: SiteBindings; lifted: number } {
+function liftLegacy(spec: SiteSpec, current: readonly SiteRevPage[], base: Pick<RenderEnv, "pages" | "scroll" | "canvas" | "popover">, stored: SiteBindings | null): { spec: SiteSpec; bindings: SiteBindings; lifted: number } {
   const keys: string[] = [];
   const placeholder: RenderEnv["media"] = (ref, slot) => {
     const k = mediaBindingKey(ref, slot);
@@ -428,7 +444,25 @@ function liftLegacy(spec: SiteSpec, current: readonly SiteRevPage[], base: Pick<
  * wrappers the canvas way and stored no anchors, so when the plain naming does not draw its pages, the canvas naming
  * is tried; the write then stores every anchor, so later writes need neither.
  */
-function prepareBase(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll">) {
+function prepareBase(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll">): ReturnType<typeof prepareBaseNamed> & { popover?: false } {
+  try {
+    return prepareBaseNamed(input, envBase);
+  } catch (e) {
+    // W5-E5: a spec stored before panels may hold popover attributes its pages were drawn without. Such a base is
+    // verified, and changed, the way it was drawn: popovers off (until a Build again turns them on).
+    if (!(e instanceof SiteWriteError && e.code === "needs_rebuild") || !specMentionsPopover(input.spec)) throw e;
+    try {
+      return { ...prepareBaseNamed(input, { ...envBase, popover: false }), popover: false };
+    } catch {
+      throw e;
+    }
+  }
+}
+
+const specMentionsPopover = (spec: SiteSpec | null) =>
+  !!spec && [spec.header?.html, spec.footer?.html, ...spec.pages.flatMap((p) => p.sections.map((s) => s.html))].some((h) => h !== undefined && mentionsPopover(h));
+
+function prepareBaseNamed(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll" | "popover">) {
   try {
     return { ...prepareBaseAs(input, { ...envBase, canvas: false }), canvas: false };
   } catch (e) {
@@ -441,7 +475,7 @@ function prepareBase(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "s
   }
 }
 
-function prepareBaseAs(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll" | "canvas">) {
+function prepareBaseAs(input: SiteBaseInput, envBase: Pick<RenderEnv, "pages" | "scroll" | "canvas" | "popover">) {
   if (!input.spec) throw needsRebuild("it has no stored description of its pages");
   let spec = input.spec;
   let bindings: SiteBindings = input.bindings ?? { media: {} };
@@ -683,6 +717,19 @@ function prepareCandidate(base: ReturnType<typeof prepareBase>, input: SiteWrite
       // Prove this source range describes the selected subtree, including each shared alias, at resolution time.
       const deletion = { ...f, edits: new Map([[edit.key, edit]]) };
       for (const page of typeof at.frag === "number" ? [b] : base.site.fragments) keptIds(deletion, page.get(at.frag)!);
+    } else if (op.op === "scroll") {
+      assertEditableTag(at, original);
+      const value = op.value === null ? null : op.value.trim();
+      if (base.spec.mode !== "scroll" || (value !== null && !scrollAttrOk(op.name, value)))
+        throw new SiteWriteError("use an allowed scroll attribute and value on a scroll site", "bad_value");
+      const el = findByStashId(input.current[pi]!.html, op.stashId)!;
+      if ((attrValue(el, op.name) ?? null) === value) throw new SiteWriteError("scroll attribute unchanged", "no_effect");
+      edit = attrEdit(at, op.name, value ?? "", original);
+      if (value === null) {
+        edit.text = "";
+        if (original[edit.start - 1] === " ") edit.start--;
+      }
+      edit.scrollEdit = { name: op.name, value, index: i };
     } else if (op.op === "text" || op.op === "attr") edit = editToSource(at, input.current, base.spec, op, pages);
     return () => {
       if (f.removed || f.replaced || deletions(f).some(e => within(at.src, e))) throw invalidated();
@@ -788,7 +835,7 @@ async function applyRecolor(spec: SiteSpec, site: RenderedSite, correspondence: 
       else spec[slot]!.html = html;
     }
   }
-  for (const from of palette.mapping.keys()) if (!used.has(from)) throw new SiteWriteError(`recolor "${from}" is not used by any colour class`, "no_effect");
+  for (const from of palette.mapping.keys()) if (!used.has(from)) throw new SiteWriteError(`recolor "${from}" is not used by any literal hex colour class. Named utilities such as bg-white need a class op. The revision did not move.`, "no_effect");
 }
 
 function verifyRecolor(f: FragmentChange, a: RenderedFragment) {
@@ -851,9 +898,20 @@ function verifyKept(f: FragmentChange, b: RenderedFragment, a: RenderedFragment,
     const swap = src ? f.edits.get(`${f.id}@${src.start}#src`)?.mediaEdit : undefined;
     if (swap && (attrValue(y.el,"src") !== media(swap.ref,"image") || classList(y.el).includes("sc-stage__poster")))
       throw new SiteWriteError("the image swap does not emit the expected source or targets a scroll stage","bad_value",swap.index);
-    const attrs = (el: Element) => el.attrs.filter(attr => !(swap && attr.name === "src") && !(classValue !== undefined && attr.name === "class") && !(edited("href") && ["href", "rel", "aria-current"].includes(attr.name)) && !(edited("alt") && attr.name === "alt"));
+    for (const edit of f.edits.values()) {
+      const change = edit.scrollEdit;
+      if (change && src && edit.key === `${f.id}@${src.start}#${change.name}` && (attrValue(y.el, change.name) ?? null) !== change.value)
+        throw new SiteWriteError("the scroll setting was removed by the sanitizer; check the element and companion attributes", "bad_value", change.index);
+    }
+    const attrs = (el: Element) => el.attrs.filter(attr => !(attr.name.startsWith("data-sc-") && edited(attr.name)) && !(swap && attr.name === "src") && !(classValue !== undefined && attr.name === "class") && !(edited("href") && ["href", "rel", "aria-current"].includes(attr.name)) && !(edited("alt") && attr.name === "alt"));
     const directText = (el: Element) => kids(el).map(c => c.nodeName === "#text" && "value" in c ? c.value : "").join("");
-    if (stableJson(attrs(x.el)) !== stableJson(attrs(y.el)) || (!edited("text") && directText(x.el) !== directText(y.el))) throw structural();
+    if (stableJson(attrs(x.el)) !== stableJson(attrs(y.el))) throw structural();
+    const runs = edits.filter(e => e.runEdit && src && e.key.startsWith(`${f.id}@${src.start}#text:`));
+    if (runs.length) {
+      const expected = ownRuns(x.el).map(r => r.value);
+      for (const { runEdit } of runs) expected[runEdit!.index] = runEdit!.value;
+      if (stableJson(expected.filter(v => v.trim())) !== stableJson(ownRuns(y.el).map(r => r.value))) throw structural();
+    } else if (!edited("text") && directText(x.el) !== directText(y.el)) throw structural();
     if (!src || !now) {
       if (Boolean(src) !== Boolean(now) || (id !== b.wrapper && deletions(f).length)) throw structural();
       continue;
@@ -970,7 +1028,7 @@ async function verifyStyleEffects(
 /** The rev's stylesheet is exactly what the verified base compiles to (the writer's drift check, shared with the read). */
 export async function cssMatchesBase(base: ReturnType<typeof verifySiteBase>, css: string | null, scroll: boolean, tailwindDir?: string): Promise<boolean> {
   const expected = await compileSiteCss(base.site.classes, themeOf(base.spec, base.bindings), tailwindDir);
-  return css === expected + (scroll ? SCROLL_FALLBACK_CSS : "");
+  return css === expected + siteCssTail(scroll, base.site.docs);
 }
 
 /** Resolve, apply, redraw, check, write; one engine for old edits and structural batches. */
@@ -984,7 +1042,7 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
     base.spec.pages.some(page => page.sections.some(section => !section.key))) {
     throw needsRebuild("its stored description has unkeyed sections");
   }
-  const envBase = { pages, scroll, canvas: base.canvas };
+  const envBase = { pages, scroll, canvas: base.canvas, ...(base.popover === false ? { popover: false } : {}) };
   if (input.currentCss !== undefined && base.bindings.fonts && input.ops.some(op=>["class","palette","fonts","media"].includes(op.op))) {
     if (!(await cssMatchesBase(base, input.currentCss, scroll, input.tailwindDir))) throw needsRebuild("its stylesheet differs from the verified bound theme");
   }
@@ -1082,6 +1140,16 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
 
   const preflight = draw(placeholderMedia);
   verify(preflight, placeholderMedia);
+  // W5-E5: every panel and its button on the assembled candidate pages (a refusal names each problem).
+  if (preflight.popover.length) throw new SiteWriteError(preflight.popover.join("; "), "bad_value");
+  // A base drawn before panels is changed with panels off, so the check above sees none. The candidate is checked with
+  // panels on; only problems the base did not already have refuse (untouched old content keeps its compatibility path).
+  if (base.popover === false && specMentionsPopover(spec)) {
+    const on = { pages, scroll, canvas: base.canvas };
+    const had = new Set(popoverProbe(base.spec, on));
+    const added = popoverProbe(spec, on).filter(w => !had.has(w));
+    if (added.length) throw new SiteWriteError(added.join("; "), "bad_value");
+  }
   const htmlBytes = preflight.docs.reduce((n, d) => n + Buffer.byteLength(d.html), 0);
   if (htmlBytes > max) throw new SiteBuildError("the site is larger than its byte limit");
   const uses = specMediaUses(spec);
@@ -1215,9 +1283,9 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   mkdirSync(input.outDir, { recursive: true });
   const sources = sink.sources;
   const linkWarnings = linkTargetWarnings(next.docs);
-  const warnings = [...new Set([...linkWarnings, ...next.warnings])];
+  const warnings = [...new Set([...linkWarnings, ...next.warnings, ...(base.popover === false && specMentionsPopover(spec) ? [POPOVER_OFF] : [])])];
   const oldLinks = new Set(linkTargetWarnings(base.site.docs));
   const newLinkWarnings = linkWarnings.filter(w => !oldLinks.has(w));
-  const done = await finishSite({ ...input, spec, fonts: resources.fonts, bindings: resources.bindings, preparedFonts }, next.classes, next.docs, sink.bytes(), warnings, sources);
+  const done = await finishSite({ ...input, spec, fonts: resources.fonts, bindings: resources.bindings, preparedFonts, previous: input.current }, next.classes, next.docs, sink.bytes(), warnings, sources);
   return { unchanged: false, spec, bindings: { media: sink.bound, fonts: done.fonts }, pages: next.docs.map(({ path, title, file }) => ({ path, title, file })), bytes: done.bytes, warnings, newLinkWarnings, sources: [...sources.values()], lifted: base.lifted };
 }

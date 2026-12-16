@@ -11,7 +11,7 @@ import { cn } from "@/lib/cn";
 import type { Activity } from "../ChatPanel";
 import { Verb } from "../ChatPanel";
 
-export function WorkingPill({ activity, reduced, onOpen, onStop, narrow }: { activity: Activity; reduced: boolean; onOpen: () => void; onStop: () => void; narrow: boolean }) {
+export function WorkingPill({ stopping, activity, reduced, onOpen, onStop, narrow }: { stopping?: boolean; activity: Activity; reduced: boolean; onOpen: () => void; onStop?: () => void; narrow: boolean }) {
   return (
     <div role="status" aria-label={`Agent working: ${activity.verb}`} data-testid="agent-working" className="flex min-w-0 flex-1 items-center gap-1 pr-2">
       <button
@@ -36,25 +36,26 @@ export function WorkingPill({ activity, reduced, onOpen, onStop, narrow }: { act
         ) : null}
         <span className="shrink-0 px-1 text-xs text-gray-300">Open</span>
       </button>
-      <button
+      {onStop && <button
         type="button"
         data-testid="agent-stop"
         aria-label="Stop"
         title="Stop (⌘.)"
+        disabled={stopping}
         onClick={onStop}
         className={cn(
-          "grid shrink-0 place-items-center rounded-full bg-white text-black hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(255_255_255/.32)]",
+          "grid shrink-0 place-items-center rounded-full bg-white text-black hover:bg-gray-200 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(255_255_255/.32)]",
           narrow ? "size-11" : "size-8",
         )}
       >
         <Square className="size-3 fill-current" aria-hidden />
-      </button>
+      </button>}
     </div>
   );
 }
 
-export function DonePill({ outcome = "done", placed, onView, narrow, showsPlaced = false }: { outcome?: "done" | "stopped" | "error"; placed: number; onView: () => void; narrow: boolean; showsPlaced?: boolean }) {
-  const label = outcome === "stopped" ? "Stopped" : outcome === "error" ? "Reply failed" : placed ? `${placed} placed` : "Answer ready";
+export function DonePill({ caption, outcome = "done", placed, onView, narrow, showsPlaced = false }: { caption?: string; outcome?: "done" | "stopped" | "error"; placed: number; onView: () => void; narrow: boolean; showsPlaced?: boolean }) {
+  const label = caption ?? (outcome === "stopped" ? "Stopped" : outcome === "error" ? "Reply failed" : placed ? `${placed} placed` : "Answer ready");
   return (
     <div role="status" data-testid="agent-done" className="flex min-w-0 items-center pr-1.5">
       <button

@@ -68,7 +68,7 @@ test("content script: closed shadow root, fixed 0 × 0 host moved by transform, 
 });
 test("worker: content messages get only the narrow list; page address and title come from the sender tab", () => {
   assert.match(sw, /sender\.tab && !sender\.url\?\.startsWith\(`chrome-extension:/);
-  assert.match(sw, /pageUrl: tab\.url, pageTitle: tab\.title \?\? "", boardId: s\.defaultBoardId, method: "hover"/);
+  assert.match(sw, /pageUrl: tab\.url, pageTitle: tab\.title \?\? "", boardId: s\.defaultBoardId \?\? undefined, method: "hover"/);
   assert.match(sw, /if \(!\(await hoverWanted\(\)\)\) throw new Error\("Hover stashing is off"\)/);
   // Fix 2 item 4: Unpair and a 401 on status share forgetPairing, which reconciles the registration.
   assert.match(sw, /case "unpair":[\s\S]*?forgetPairing\(s\)/, "unpair forgets through forgetPairing");

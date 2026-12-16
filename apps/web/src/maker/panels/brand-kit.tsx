@@ -10,7 +10,7 @@ import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 import { designMd, isLocalImage, tokensCss, typefaceFor, type FontOption } from "@stash/maker/brand";
 import type { BrandKitSpec, BrandTypeface, ItemSummary, PickRole } from "@stash/schema";
 import { Download, FileCheck2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useItemTitles } from "../brand/data";
 import { downloadText } from "../brand/download";
 import { PaletteEditor } from "../brand/palette-editor";
@@ -50,7 +50,10 @@ function BrandKitPanel({ canvasId, doc, frame }: MakerPanelProps) {
   const { spec } = kit;
   const [collapsed, setCollapsed] = useState(false);
   const [name, setName] = useState(spec?.name ?? (frame.name.trim() || "Brand kit"));
-  const [voice, setVoice] = useState((spec?.voice ?? []).join(", "));
+  const specVoice = (spec?.voice ?? []).join(", ");
+  const [voice, setVoice] = useState(specVoice);
+  // A build or rebuild replaces the kit's voice: show it, unless the field already says the same words (audit 2026-12-15).
+  useEffect(() => setVoice((v) => (cleanVoice(v).join(", ") === specVoice ? v : specVoice)), [specVoice]);
   const [off, setOff] = useState<ReadonlySet<string>>(new Set());
   const active = useMemo(() => picks.filter((p) => !off.has(p.itemId)), [picks, off]);
   const display = spec ? typefaceFor(spec.typefaces, "display") : null;
@@ -155,6 +158,7 @@ function BrandKitPanel({ canvasId, doc, frame }: MakerPanelProps) {
               </Button>
             </div>
             {kit.make && kit.make.makeId === null ? <Notes testId="brand-make-note" notes={[`${kit.make.reason} The kit lives on this canvas; the downloads still work.`]} /> : null}
+            {kit.make === null ? <Notes testId="brand-make-note" notes={["This copy does not record which items it came from. Rebuild from picks to save it; the downloads still work."]} /> : null}
             {kit.saved ? (
               <ul data-testid="brand-saved" className="mt-2 space-y-1 text-[13px] text-[#d4d4d4]">
                 {kit.saved.map((o) => (

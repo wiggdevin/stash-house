@@ -16,5 +16,7 @@ export const PanelControls = createContext<{
   status: string;
   /** The Apply button's words. A pinned panel names its bound frame ("Apply to Spring ad"); unset = the library's own. */
   applyLabel?: string;
+  /** The brief a pinned CampaignBriefForm kept in its panel state: its inputs start from it (audit 2026-12-15). */
+  brief?: { objective: string; audience: string };
   act(intent: PanelIntent): void;
 }>({ canApply: false, canAnswer: false, status: "", act() {} });

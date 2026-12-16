@@ -5,12 +5,12 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-/** What is served (preview) and exported: upstream 0.3.1 plus Stash patch 1 in scrollcraft.js (README.md beside this file). */
-export const SCROLL_RUNTIME_VERSION = "0.3.1+stash.1";
+/** What is served (preview) and exported: upstream 0.3.1 plus Stash patches 1 through 4 in scrollcraft.js (README.md beside this file). */
+export const SCROLL_RUNTIME_VERSION = "0.3.1+stash.4";
 export const SCROLL_RUNTIME_COMMIT = "75d81f74e83692add18cd7a8a8e078b8a887a579";
 /** Served pin: the runtime files preview serves (with `integrity`) and export writes. */
 export const SCROLL_RUNTIME_SERVED_HASHES = {
-  "scrollcraft.js": "725c0ac97f00e2e34b1b6e53940c3c2e228baedc6062056548b329d267a3afd3",
+  "scrollcraft.js": "002fef7967b2d257221fd785ac4f37f52c6a7910116d7a280c31997e33a1427d",
   "scrollcraft.css": "e19eb3aa73b0944626ca56e6e427c76f44753481e04d60f4bac20e8cf1d7758a",
   "boot.js": "59b9f65a26c77cb58afd45f9b397b2143c6437100992bc5e4c22060f0ffd8619",
 } as const;

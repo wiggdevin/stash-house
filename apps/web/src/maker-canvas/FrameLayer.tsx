@@ -10,10 +10,12 @@ import { layerMediaCss, layerSrc, nodeCss, frameLocalBox, NO_FILL_CANVAS } from 
 import { TEXT_NODE_MAX, type FrameNode, type NativeNode, type TextNode } from "@stash/schema";
 import { memo, useCallback, useEffect, useMemo, useLayoutEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { coarseHit, Handles } from "@/canvas/Handles";
+import { ReferencePin } from "@/canvas/ReferenceEditor";
 import { LockMark } from "@/canvas/LockMark";
 import type { Handle as ResizeHandle } from "@/canvas/resize";
 import { frameDecor } from "./frame-decor";
 import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import { useFrameWorking } from "@/agent-ui/store";
 import { useCanvasJobs, useFrameBusy } from "@/agent-ui/key-state";
 import { Loader2 } from "lucide-react";
 import { isSitePageView } from "@stash/doc";
@@ -49,6 +51,7 @@ export interface FrameLayerProps {
   handles?: boolean;
   onNodeDown: (e: ReactPointerEvent, id: string) => void;
   onResizeDown: (e: ReactPointerEvent, id: string, handle?: ResizeHandle) => void;
+  openReference?: (id: string) => void;
   onEditText: (id: string) => void;
   /** Returns false when the host refused the write: the editor then stays open and keeps the draft. */
   onCommitText: (id: string, text: string, measuredHeight: number) => boolean | void;
@@ -86,6 +89,7 @@ export function FrameLayer(p: FrameLayerProps) {
           handles={p.handles ?? true}
           onNodeDown={p.onNodeDown}
           onResizeDown={p.onResizeDown}
+          openReference={p.openReference}
           onEditText={p.onEditText}
           onCommitText={p.onCommitText}
           onCancelEdit={p.onCancelEdit}
@@ -119,6 +123,7 @@ const FrameView = memo(function FrameView({
   handles,
   onNodeDown,
   onResizeDown,
+  openReference,
   onEditText,
   onCommitText,
   onCancelEdit,
@@ -137,13 +142,14 @@ const FrameView = memo(function FrameView({
   const ownChat = useAgentCapabilities().authorityKey === null;
   // W1-B2: a generation for this frame is open (page state from the job, not a node: nothing is written to the doc).
   const busy = useFrameBusy(f.id);
+  const working = useFrameWorking(canvasId, f.id);
   const siteCard = f.makeType === "site" && !f.locked && ownChat;
   const layers = (covered: boolean) =>
     kids.map((n) =>
       editingId === n.id && n.type === "text" ? (
         <TextEditor key={n.id} frame={f} node={n} onCommit={onCommitText} onCancel={onCancelEdit} />
       ) : (
-        <NativeView key={n.id} frame={f} node={n} covered={covered} out={draggedOut?.has(n.id)} onNodeDown={onNodeDown} onEditText={onEditText} />
+        <NativeView key={n.id} frame={f} node={n} zoom={zoom} openReference={openReference} covered={covered} out={draggedOut?.has(n.id)} onNodeDown={onNodeDown} onEditText={onEditText} />
       ),
     );
   // An empty storyboard shot shows its caption, type, camera and length on its face instead (W1-A), selected or not.
@@ -183,7 +189,10 @@ const FrameView = memo(function FrameView({
         data-testid={`maker-frame-label-${f.id}`}
         aria-hidden
         className={
-          "absolute bottom-full left-0 truncate pb-1.5 text-[11px] leading-none whitespace-nowrap " + (frameSelected ? "text-white" : "text-muted-foreground")
+          "absolute bottom-full left-0 truncate pb-1.5 text-[11px] leading-none whitespace-nowrap " +
+          // At low zoom the extra grab area would cover the bottom edge of the frame above.
+          (zoom >= 0.5 && (f.makeType === "motion" || f.makeType === "ad") ? "pt-[15px] pointer-coarse:pt-[27px] " : "") +
+          (frameSelected ? "text-white" : "text-muted-foreground")
         }
         style={{
           // The box itself ends before the bar: overflow clips at the padding edge, so a right padding let the
@@ -228,7 +237,7 @@ const FrameView = memo(function FrameView({
         ) : (
           hint
         )}
-        {busy ? (
+        {busy || working ? (
           <span
             data-testid={`maker-frame-busy-${f.id}`}
             role="status"
@@ -236,7 +245,7 @@ const FrameView = memo(function FrameView({
             style={{ transform: `scale(${px})`, transformOrigin: "top right" }}
           >
             <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
-            Generating
+            {working ? "Working" : "Generating"}
           </span>
         ) : null}
       </div>
@@ -367,18 +376,22 @@ function Handle({ id, label, px, onResizeDown }: { id: string; label: string; px
 const NativeView = memo(function NativeView({
   frame,
   node: n,
+  zoom,
   covered = false,
   out = false,
   onNodeDown,
+  openReference,
   onEditText,
 }: {
   frame: FrameNode;
   node: NativeNode;
+  zoom: number;
   /** Under a drawn site build (W5): out of the tab order and the accessibility tree. */
   covered?: boolean;
   /** Drawn by the drag preview instead (review NIT): hidden, and its media unmounted, so nothing draws or plays twice. */
   out?: boolean;
   onNodeDown: FrameLayerProps["onNodeDown"];
+  openReference?: (id: string) => void;
   onEditText: (id: string) => void;
 }) {
   const { css } = nodeCss(frame, n);
@@ -389,7 +402,7 @@ const NativeView = memo(function NativeView({
       data-node-type={n.type}
       role="group"
       aria-roledescription={`${NODE_LABEL[n.type].toLowerCase()} layer`}
-      aria-label={`${NODE_LABEL[n.type]}: ${name}`}
+      aria-label={`${NODE_LABEL[n.type]}: ${name}${n.type === "layer" && n.referenceRole ? ", " + n.referenceRole : ""}`}
       tabIndex={0}
       inert={covered || undefined}
       // A locked layer takes the press too: it selects (so the inspector can unlock it) and the host moves nothing,
@@ -404,6 +417,9 @@ const NativeView = memo(function NativeView({
       }}
     >
       {out ? null : <NodeBody node={n} />}
+      {!out && !covered && n.visible !== false && n.type === "layer" && (n.referenceNote || n.referenceRole) && (
+        <ReferencePin node={n} zoom={zoom} open={openReference} />
+      )}
     </div>
   );
 });

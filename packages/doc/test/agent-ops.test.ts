@@ -242,11 +242,16 @@ describe("audit 2026-12-08 fixes", () => {
     expect(listItemNodes(doc).find((n) => n.id === part)!.createdBy).toBe(A);
   });
 
-  it("duplicate and paste drop createdBy and generation keys", () => {
+  it("duplicate and paste drop createdBy and generation keys, and skip a generation placeholder (audit 2026-12-15)", () => {
     const doc = createCanvasDoc();
     const ph = placeGenerationPlaceholder(doc, { itemId: item("b"), jobId: job("1"), name: "gen", width: 100, height: 100 }, A);
-    const [dup] = core.duplicate(doc, [ph], "local-user");
-    const [pasted] = core.paste(doc, core.copyNodes(doc, [ph]), 50, 50, "local-user");
+    expect(core.duplicate(doc, [ph], "local-user")).toEqual([]);
+    expect(core.paste(doc, core.copyNodes(doc, [ph]), 50, 50, "local-user")).toEqual([]);
+    const own = place(doc, A, 900);
+    // A finished generation's keys, left over on an agent's node: a copy drops them.
+    core.docInternals.patch(doc, "artboards", own, { genStatus: "success", genError: "x" });
+    const [dup] = core.duplicate(doc, [own], "local-user");
+    const [pasted] = core.paste(doc, core.copyNodes(doc, [own]), 50, 50, "local-user");
     for (const id of [dup, pasted]) {
       const n = listItemNodes(doc).find((x) => x.id === id)!;
       expect(n.createdBy).toBeUndefined();

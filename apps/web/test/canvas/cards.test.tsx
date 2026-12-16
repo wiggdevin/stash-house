@@ -2,7 +2,7 @@
  * Note and checklist cards in the canvas host (W3 cards slice 1): add from the toolbar, edit in place, tick, add and
  * delete rows, undo, see an agent's write at once, and a Layers row that says what the card is.
  */
-import { addCard, addCardRow, agentOrigin, cardView, createCanvasDoc, createFrame, entityProblem, getCard, listCards, LOCAL, setCardRow } from "@stash/doc";
+import { addCard, addCardRow, agentOrigin, cardView, createCanvasDoc, createFrame, entityProblem, getCard, listCards, LOCAL, removeCardRow, setCardRow } from "@stash/doc";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +42,7 @@ describe("note and checklist cards on the canvas", () => {
   it("adds a note from the toolbar, edits title and body in place, and undoes the edit", () => {
     const doc = createCanvasDoc();
     renderHost(doc);
+    fireEvent.click(screen.getByTestId("canvas-tool-new-frame"));
     fireEvent.click(screen.getByTestId("canvas-tool-add-note"));
     const [card] = listCards(doc);
     expect(card).toMatchObject({ cardKind: "note", title: "" });
@@ -241,6 +242,23 @@ describe("card fields keep or drop a draft as the person meant (review WARN 3)",
     expect(input.value).toBe("Saved");
   });
 
+  it("audit2: Escape and Enter during IME composition belong to the IME: the draft stays and the field keeps focus", () => {
+    const doc = createCanvasDoc();
+    const id = addCard(doc, { cardKind: "note", title: "Saved", x: 0, y: 0 }, LOCAL);
+    const { input } = focusTitle(doc, id);
+    // Escape closes the open candidate (isComposing), then Enter confirms one (the keyCode 229 form some browsers send).
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("Draft");
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(document.activeElement).toBe(input);
+    expect(getCard(doc, id)?.title).toBe("Saved");
+    // Enter after composition ends commits as before.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(getCard(doc, id)?.title).toBe("Draft");
+    expect(document.activeElement).not.toBe(input);
+  });
+
   it("a press on the card chrome saves the draft before the move starts, and the move still runs", () => {
     const doc = createCanvasDoc();
     const id = addCard(doc, { cardKind: "note", title: "Saved", x: 0, y: 0 }, LOCAL);
@@ -271,6 +289,71 @@ describe("card fields keep or drop a draft as the person meant (review WARN 3)",
     fireEvent.pointerDown(screen.getByTestId(`canvas-card-resize-${id}-e`), { button: 0, clientX: 860, clientY: 400, pointerId: 2 });
     expect(getCard(doc, id)?.title).toBe("Second draft");
     fireEvent.pointerUp(host, { clientX: 860, clientY: 400, pointerId: 2 });
+  });
+});
+
+describe("audit2: a focused field's draft survives its field unmounting", () => {
+  function typeBody(doc: Y.Doc, id: string) {
+    renderHost(doc);
+    const host = screen.getByTestId("canvas-host");
+    host.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900, x: 0, y: 0, toJSON: () => ({}) });
+    const field = within(screen.getByTestId(`canvas-card-${id}`)).getByTestId<HTMLTextAreaElement>("canvas-card-body-text");
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: "Typed, not blurred" } });
+    return host;
+  }
+
+  it("zooming out until the note is a chip commits the draft", () => {
+    const doc = createCanvasDoc();
+    const id = addCard(doc, { cardKind: "note", body: "Stored", x: 0, y: 0 }, LOCAL);
+    const host = typeBody(doc, id);
+    // Zoom 1 to 0.25: the 280-wide note is 70px on screen, a chip.
+    fireEvent.wheel(host, { clientX: 720, clientY: 450, deltaY: 100 * Math.log(4), ctrlKey: true });
+    expect(screen.getByTestId(`canvas-card-${id}`).getAttribute("data-lod")).toBe("chip");
+    expect(getCard(doc, id)?.body).toBe("Typed, not blurred");
+    expect(screen.queryByTestId("canvas-error")).toBeNull();
+  });
+
+  it("panning the note out of view commits the draft", () => {
+    const doc = createCanvasDoc();
+    const id = addCard(doc, { cardKind: "note", body: "Stored", x: 0, y: 0 }, LOCAL);
+    const host = typeBody(doc, id);
+    fireEvent.wheel(host, { clientX: 720, clientY: 450, deltaX: 5000, deltaY: 0 });
+    expect(screen.queryByTestId(`canvas-card-${id}`)).toBeNull();
+    expect(getCard(doc, id)?.body).toBe("Typed, not blurred");
+  });
+
+  it("an agent deleting the card, or a peer removing the row, under a draft writes nothing and shows no error", () => {
+    const doc = createCanvasDoc();
+    const note = addCard(doc, { cardKind: "note", body: "Stored", x: -200, y: 0 }, LOCAL);
+    const list = addCard(doc, { cardKind: "checklist", rows: [{ text: "One" }, { text: "Two" }], x: 200, y: 0 }, LOCAL);
+    renderHost(doc);
+    const body = within(screen.getByTestId(`canvas-card-${note}`)).getByTestId<HTMLTextAreaElement>("canvas-card-body-text");
+    act(() => body.focus());
+    fireEvent.change(body, { target: { value: "Draft" } });
+    act(() => void window.stash!.canvas!.remove([note]));
+    expect(getCard(doc, note)).toBeFalsy();
+    expect(screen.queryByTestId("canvas-error")).toBeNull();
+    const [one, two] = view(doc, list).rows!;
+    const row = within(screen.getByTestId(`canvas-card-${list}`)).getByTestId<HTMLInputElement>(`canvas-card-row-text-${one!.id}`);
+    act(() => row.focus());
+    fireEvent.change(row, { target: { value: "Draft row" } });
+    act(() => void removeCardRow(doc, list, one!.id, agentOrigin("peer")));
+    expect(view(doc, list).rows!.map((r) => r.id)).toEqual([two!.id]);
+    expect(screen.queryByTestId("canvas-error")).toBeNull();
+  });
+
+  it("Backspace on a row cleared in the draft deletes the row and writes nothing else", () => {
+    const doc = createCanvasDoc();
+    const id = addCard(doc, { cardKind: "checklist", rows: [{ text: "One" }, { text: "Two" }], x: 0, y: 0 }, LOCAL);
+    renderHost(doc);
+    const [one, two] = view(doc, id).rows!;
+    const field = within(screen.getByTestId(`canvas-card-${id}`)).getByTestId<HTMLInputElement>(`canvas-card-row-text-${one!.id}`);
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.keyDown(field, { key: "Backspace" });
+    expect(view(doc, id).rows!.map((r) => r.id)).toEqual([two!.id]);
+    expect(screen.queryByTestId("canvas-error")).toBeNull();
   });
 });
 

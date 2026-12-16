@@ -117,18 +117,23 @@ describe("S3b-3b detail read (engine)", () => {
     expect(long).toMatchObject({ clipped: true, classesClipped: true, text: "Long" });
     // The same 1,024-character cut in an exact read: re-reading by stashId shows no more (review N1).
     expect(readSiteBase(base, current, { page: "index", stashId: long.stashId }).fragments[0]!.elements[0]).toEqual(long);
-    // Page and whole-site reads stay as they were: no classes, no media, textless roots skipped.
+    // Page and whole-site reads omit classes and img stash refs. Plain textless roots are skipped.
     const page = readSiteBase(base, current, { page: "index" });
     const flat = page.fragments.flatMap((f) => f.elements);
     expect(flat.some((e) => "classes" in e || "media" in e || "classesClipped" in e)).toBe(false);
     expect(flat.some((e) => e.stashId === byClass("grid")[0])).toBe(false);
   });
 
-  it("an img shows its canonical stash ref (with part) confirmed by the binding, never a file name; an unbound one shows null", () => {
+  it("an img shows its canonical stash ref (with part) confirmed by the binding, with its public address; an unbound one shows null", () => {
     const hero = readSiteBase(base, current, { page: "index", section: "hero" });
     const imgs = hero.fragments[0]!.elements.filter((e) => e.tag === "img");
     expect(imgs.map((e) => e.media)).toEqual(["stash:img_a#assets[0]", ...(imgs.length > 1 ? [null] : [])]);
-    expect(JSON.stringify(hero)).not.toMatch(/media\/|\.png/);
+    expect(imgs[0]!.resolved).toMatchObject({kind:"image", src:expect.stringMatching(/^media\/m-.*\.png$/)});
+    const privateFields = structuredClone(hero);
+    for (const frag of privateFields.fragments) for (const el of frag.elements) {
+      if (el.resolved) el.resolved.src = "";
+    }
+    expect(JSON.stringify(privateFields)).not.toContain("media/");
     // Non-images carry no media field.
     expect(hero.fragments[0]!.elements.filter((e) => e.tag !== "img").some((e) => "media" in e)).toBe(false);
     expect(resolverCalls).toBe(0);

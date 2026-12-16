@@ -262,6 +262,7 @@ describe("estimate card from history", () => {
     history();
     const el = screen.getByTestId("agent-estimate-card");
     await waitFor(() => expect(status(el)).toBe("Placed in the frame (asked 2048 × 1152 px, received 2000 × 1000 px)"));
+    expect(el.textContent).toContain("Frame kept at 1920 × 1080");
   });
 
   it("a live card is not read again as history when its turn ends", async () => {
@@ -295,4 +296,63 @@ it("audit 15: the full four-job refusal can wrap in the 390 px estimate card and
     expect(text.classList.contains("truncate")).toBe(false);
     expect(text.classList.contains("whitespace-normal")).toBe(true);
   }
+});
+
+it("never starts background checks on a quote already 16 minutes old", () => {
+  const key = "a_" + "7".repeat(32);
+  const get = vi.fn(() => json({ key: { status: "unused" } }));
+  mockFetch({ [`GET /api/generate/${key}`]: get });
+  const estimate = estimateOf({ approvalKey: key, issuedAt: Date.now() - 16 * 60_000 });
+  render(<Part part={{ kind: "estimate", callId: "c", estimate, frameRequest: REQ }} live />);
+  fireEvent.focus(window);
+  expect(get).not.toHaveBeenCalled();
+});
+
+it("skips refresh for offscreen and old unused estimates", async () => {
+  const key = "a_" + "6".repeat(32);
+  const get = vi.fn(() => json({key:{status:"unused"}}));
+  mockFetch({[`GET /api/generate/${key}`]: get});
+  let intersect!: (visible: boolean) => void;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: (entries: {isIntersecting: boolean}[]) => void) {
+      intersect = visible => callback([{isIntersecting: visible}]);
+    }
+    observe() {}
+    disconnect() {}
+  });
+  const estimate = estimateOf({approvalKey:key,issuedAt:Date.now()});
+  render(<Part part={{kind:"estimate",callId:"c",estimate,frameRequest:REQ}} live />);
+  fireEvent.focus(window);
+  expect.soft(get).not.toHaveBeenCalled();
+  intersect(true);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+  intersect(false);
+  fireEvent.focus(window);
+  expect(get).toHaveBeenCalledTimes(1);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3600_000);
+  try {
+    intersect(true);
+    fireEvent.focus(window);
+    expect(get).toHaveBeenCalledTimes(1);
+  } finally { clock.mockRestore(); }
+});
+
+it("names an unused target and retires Run when another client used its key", async () => {
+  const key = "a_"+"4".repeat(32);
+  const estimate = estimateOf({approvalKey:key,aspect:"16:9",width:2048,height:1152,frame:{id:FRAME,name:"Shot",width:1920,height:1080,crop:false,smaller:false}});
+  mockFetch({[`GET /api/generate/${key}`]:()=>json({key:{status:"job",job:jobOf({approvalKey:key,status:"success"})}})});
+  render(<Part part={{kind:"estimate",callId:"c",estimate,frameRequest:REQ}} live />);
+  const run = screen.getByTestId("agent-estimate-run");
+  fireEvent.focus(window);
+  await waitFor(()=>expect(screen.queryByTestId("agent-estimate-run")).toBeNull());
+  expect(run.getAttribute("aria-label")).toMatch(/16:9.*Shot/);
+});
+
+it("distinguishes canvas placement from a frame when sizes differ", async () => {
+  const key = "a_" + "5".repeat(32);
+  const job = jobOf({ approvalKey: key, status: "success", canvasId: "main", frameId: null,
+    landing: { placed: true, reason: null }, sizeNote: "asked 2048 × 1152 px, received 2752 × 1536 px" });
+  mockFetch({[`GET /api/generate/${key}`]: () => json({key:{status:"job",job}})});
+  render(<Part part={{kind:"estimate", callId:"c", estimate:estimateOf({approvalKey:key}), request:{...REQ,canvas:{canvasId:"main"}}}} live={false} />);
+  expect((await screen.findByText(/received 2752/)).textContent).toMatch(/^Placed on the canvas/);
 });

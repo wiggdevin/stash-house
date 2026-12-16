@@ -15,6 +15,7 @@ import { CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, FRAME_CHILDREN_MAX, isCardRowKey, i
 import { getFrame, layerBindingProblem, layerSourceFor, type LayerSourceItem } from "./maker-ops.ts";
 import { createUndoManager, DETACH_META, docInternals, frameChildIds, isSitePageView, LOCAL, nextOrderIndex, partsOf, root, type DetachRecord, type OpOrigin } from "./ops.ts";
 import { entityProblem, updateProblem, type UpdateCheckOptions } from "./validate.ts";
+import { deletedGroup, groupAbove, refitGroupsOf } from "./group-bounds.ts";
 
 const { tx, patch, get, touch } = docInternals;
 type Json = Record<string, any>;
@@ -76,7 +77,7 @@ export function planCardToLayer(doc: Y.Doc, id: string, frameId: string, item: L
   if (cur.subdocGuid != null || cur.embedded != null) return "it holds detached text, which a frame layer cannot keep";
   if (cur.detachedFrom) return "it is a detached part; a frame layer cannot keep that link";
   if (partsOf(doc, id).length) return "it is exploded; move its parts one by one";
-  if (cur.parentId != null && !root(doc, "sections").has(cur.parentId)) return "it is attached to another card";
+  if (cur.parentId != null && !root(doc, "sections").has(cur.parentId) && !deletedGroup(doc, cur.parentId)) return "it is attached to another card";
   if (!(MEDIA_LAYER_KINDS as readonly string[]).includes(cur.itemKind)) return `a ${cur.itemKind} card stays a card; only images, videos, GIFs and motion join a frame`;
   const part = (cur.part ?? null) as string | null;
   if (part !== null && !ASSET_PART_RE.test(part)) return `its part ${part} has no image to draw in a frame`;
@@ -177,15 +178,20 @@ export function orderMembership(doc: Y.Doc, steps: readonly MembershipStep[]): M
 export function applyMembership(doc: Y.Doc, plan: MembershipPlan, origin: OpOrigin): void {
   if (!plan.steps.length) return;
   tx(doc, origin, () => {
+    const left = new Set<string>();
     for (const s of plan.steps) {
       const m = root(doc, "artboards").get(s.id) as Y.Map<unknown> | undefined;
       if (!m) continue;
+      const g = groupAbove(doc, s.id);
+      if (g) left.add(g);
       const { type, parentId, ...rest } = s.set;
       m.set("type", type ?? s.after.type);
       m.set("parentId", parentId === undefined ? s.after.parentId : parentId);
       m.set("orderIndex", s.orderIndex);
       patch(doc, "artboards", s.id, rest);
     }
+    // The group a card left or a layer joined through its frame fits its members again (review W1).
+    refitGroupsOf(doc, plan.steps.map((s) => s.id), [...left].filter((g) => root(doc, "sections").has(g)));
     touch(doc);
   });
 }
@@ -193,7 +199,7 @@ export function applyMembership(doc: Y.Doc, plan: MembershipPlan, origin: OpOrig
 // ---------- undo and redo of a membership change ----------
 
 const META = "membership";
-type UndoStackItem = { meta: Map<unknown, unknown> };
+type UndoStackItem = { meta: Map<unknown, unknown>; deletions: Parameters<typeof Y.isDeleted>[0] };
 
 /** Record the membership changes of the newest undo step (the gesture that just applied them). */
 export function markMembershipStep(um: Y.UndoManager, steps: readonly MembershipStep[]): void {
@@ -218,8 +224,10 @@ export function trackMembership(um: Y.UndoManager): () => void {
 interface DryStep {
   item: UndoStackItem;
   update: Uint8Array;
-  /** A card or checklist row the step removes although another client wrote content into it since. */
-  loss: "card" | "row" | null;
+  /** Library items the step binds again on a node that binds another item now (a replace undone or redone). */
+  bound: string[];
+  /** A card, checklist row or reference note the step removes although another client wrote content into it since. */
+  loss: "card" | "row" | "note" | null;
   /** Why the step, an undo or redo of a detach, would lose the part or take back a peer's copy; null when it would not. */
   detach: string | null;
 }
@@ -254,6 +262,8 @@ function detachProblem(doc: Y.Doc, after: Y.Doc, item: UndoStackItem, dir: "undo
 
 /** A card's content: title, body and rows. A peer's move, resize or lock does not count, as with frames. */
 const cardContent = (k: string) => k === "title" || k === "body" || isCardRowKey(k);
+/** A placement's reference note and role (review BLOCK 4). */
+const noteContent = (k: string) => k === "referenceNote" || k === "referenceRole";
 /** A row's content: text and tick (a rebalanced order key does not count). */
 const rowContent = (k: string) => k === "text" || k === "done";
 
@@ -272,16 +282,31 @@ function holdsForeign(m: Y.Map<unknown>, me: number, content: (k: string) => boo
  * their title, body, rows, ticks and text (review WARN 4). Frames get the same refusal through the parent check on
  * their layers; a peer's move alone blocks neither.
  */
-function cardLoss(doc: Y.Doc, after: Y.Doc): DryStep["loss"] {
+function cardLoss(doc: Y.Doc, after: Y.Doc, item: UndoStackItem): DryStep["loss"] {
   const then = after.getMap("artboards");
   for (const [id, m] of doc.getMap("artboards")) {
-    if (!(m instanceof Y.Map) || m.get("type") !== CANVAS_CARD_NODE_TYPE) continue;
+    if (!(m instanceof Y.Map)) continue;
+    const type = m.get("type");
+    // Undoing a placement deletes the node and a peer's note and role with it (review BLOCK 4).
+    if ((type === "item" || type === "layer") && !(then.get(id) instanceof Y.Map) && holdsForeign(m, doc.clientID, noteContent)) return "note";
+    if (type !== CANVAS_CARD_NODE_TYPE) continue;
     const next = then.get(id);
     if (!(next instanceof Y.Map)) {
       if (holdsForeign(m, doc.clientID, cardContent)) return "card";
       continue;
     }
     for (const [k, v] of m) if (isCardRowKey(k) && v instanceof Y.Map && !(next.get(k) instanceof Y.Map) && holdsForeign(v, doc.clientID, rowContent)) return "row";
+  }
+  // Undoing a delete brings the node back as it was when this client deleted it: a note or role a peer wrote into it at
+  // the same time is not in this step's deletions, so it would not come back.
+  const gone = (doc.getMap("artboards") as unknown as { _map: Map<string, Y.Item> })._map;
+  for (const [id, next] of then) {
+    if (!(next instanceof Y.Map) || doc.getMap("artboards").has(id)) continue;
+    const old = gone.get(id)?.content;
+    const was = old instanceof Y.ContentType ? (old.type as unknown as { _map: Map<string, Y.Item> })._map : null;
+    for (const [k, it] of was ?? []) {
+      if (noteContent(k) && it.id.client !== doc.clientID && !Y.isDeleted(item.deletions, it.id)) return "note";
+    }
   }
   return null;
 }
@@ -305,21 +330,36 @@ function dryStep(doc: Y.Doc, um: Y.UndoManager, dir: "undo" | "redo"): DryStep |
     const stack = dir === "undo" ? um.undoStack : um.redoStack;
     const left = dir === "undo" ? dry.undoStack.length : dry.redoStack.length;
     const item = stack[left] as unknown as UndoStackItem;
-    return { item, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(doc)), loss: cardLoss(doc, copy), detach: detachProblem(doc, copy, item, dir) };
+    return { item, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(doc)), bound: boundItems(doc, copy), loss: cardLoss(doc, copy, item), detach: detachProblem(doc, copy, item, dir) };
   } finally {
     dry.destroy();
     copy.destroy();
   }
 }
 
+function boundItems(doc: Y.Doc, after: Y.Doc): string[] {
+  const out: string[] = [];
+  const live = root(doc, "artboards");
+  for (const [id, m] of root(after, "artboards")) {
+    const itemId = m instanceof Y.Map ? m.get("itemId") : undefined;
+    const now = live.get(id)?.get("itemId");
+    // Only a node that exists now and gets another item back (a replace undone). A restored node keeps the synchronous
+    // undo it had: its item was on this canvas when it was deleted.
+    if (typeof itemId === "string" && typeof now === "string" && now !== itemId) out.push(itemId);
+  }
+  return out;
+}
+
 /**
- * The library items the next undo (or redo) would bind or unbind when it is a frame membership change: the host reads
- * them from the server and passes them to `membershipUndoProblem` (review BLOCK 3). Empty for any other step.
+ * The library items the next undo (or redo) would bind or unbind when it is a frame membership change, and any item the step
+ * binds again on a live node (a replace undone or redone): the host reads them from the server and passes them to
+ * `membershipUndoProblem` (review BLOCK 3, W5).
  */
 export function undoStepItemIds(doc: Y.Doc, um: Y.UndoManager, dir: "undo" | "redo"): string[] {
   const step = dryStep(doc, um, dir);
   const rec = step?.item.meta.get(META) as MembershipStep[] | undefined;
-  const out = new Set<string>();
+  // A step that binds an item again on a live node (a replace undone or redone) names it too (review W5).
+  const out = new Set<string>(step?.bound ?? []);
   for (const r of rec ?? []) {
     const itemId = get<Json>(doc, "artboards", r.id)?.itemId;
     if (typeof itemId === "string") out.add(itemId);

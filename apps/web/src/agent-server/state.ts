@@ -25,6 +25,13 @@ export interface LiveRun {
    * (inspiration.ts), plus results this run generated.
    */
   sourceItemIds: Set<string>;
+  /**
+   * A fenced run's reserved frame (fence.ts): held while the run is in `runs`; cleanup hands it to `settling` until
+   * the run's process group is gone.
+   */
+  fenceFrameId?: string;
+  /** The CLI session this run resumes, as `<provider>|<session id>` (fence.ts resumeRefusal); absent on a fresh one. */
+  resumeSession?: string;
   /** Nodes Devin selected for this turn: with the agent's own nodes, the only frames its estimates may target (B-02). */
   selectedNodeIds?: readonly string[];
   /**
@@ -34,6 +41,20 @@ export interface LiveRun {
   siteSourceItemIds?: Set<string>;
   /** Re-read the canvas once when a source is outside sourceItemIds (canvas scope only). */
   refreshSources?: () => Promise<void>;
+  /**
+   * Built sites view_frame may render (awareness.ts siteReadGrants): selected, or built by this chat in an earlier
+   * turn, bound to the make and rev at run start. Read only.
+   */
+  siteReads?: Map<string, { makeId: string; rev: number }>;
+  /**
+   * Spec 2A/2B: view_frame may also render any built site of this canvas at its current rev (view.ts canvasSiteRead):
+   * a design loop seat, or a Connect pairing with Images on. Read only.
+   */
+  canvasSiteReads?: boolean;
+  /** A design loop seat run (loop.ts): its loop, seat and round. */
+  seat?: { loopId: string; seat: number; round: number };
+  /** The canvas facts read at run start (awareness.ts), for get_canvas_history. */
+  canvasSnap?: import("./awareness").CanvasSnap | null;
   /** view_items calls so far (view.ts caps them). */
   views?: number;
   /** The stash tools of this run (view_items is absent for a model without vision). */
@@ -46,10 +67,38 @@ export interface LiveRun {
   shutdown?: () => void;
   /** Push an event into the run's stream (estimate / generation from the generate routes). */
   push(event: ChatEvent): void;
+  /**
+   * A web request of this run arrived (scopedRoute): counts as activity and holds the idle limit until the returned
+   * release is called, when its handler returns (fixback D item 8). The ceiling still applies.
+   */
+  request?(): () => void;
+}
+
+/** Mark a request carrying this run id as in flight for a live run; a request of a run that is not live changes nothing. */
+export function holdRunActivity(runId: string | null): () => void {
+  const run = runId ? liveRun(runId) : undefined;
+  return run?.request?.() ?? (() => undefined);
+}
+
+/**
+ * A design loop's reservation of its canvas scope (loop.ts, Spec 2B). Held from admission until every seat child has
+ * exited, then deleted in one place. While it is held no broad or fenced run starts on the scope.
+ */
+export interface LoopReservation {
+  loopId: string;
+  storeScope: StoreScope;
+  /** Stop the loop: every seat run is stopped, the reservation still waits for their processes. */
+  stop(): void;
+  /** The per-canvas document write turn of the seats (loop/lock route). */
+  lock: { acquire(holder: string): Promise<string | null>; release(holder: string, lease: string): boolean };
 }
 
 interface AgentGlobals {
   runs: Map<string, LiveRun>;
+  /** Scope key -> the design loop holding it (Spec 2B). */
+  loops: Map<string, LoopReservation>;
+  /** Run id -> the frame a fenced run reserved, from its cleanup until its process group is gone (fence.ts). */
+  settling: Map<string, { scope: string; frameId: string }>;
   busy: Set<string>;
   jobs: Map<string, Promise<void>>;
   /** Generations past the cap check but not yet in `jobs` (they await the estimate first). */
@@ -63,7 +112,11 @@ type G = typeof globalThis & { [KEY]?: AgentGlobals };
 
 export function agentGlobals(): AgentGlobals {
   const g = globalThis as G;
-  return (g[KEY] ??= { runs: new Map(), busy: new Set(), jobs: new Map(), starting: 0, recovered: false });
+  const globals = (g[KEY] ??= { runs: new Map(), settling: new Map(), loops: new Map(), busy: new Set(), jobs: new Map(), starting: 0, recovered: false });
+  // A process that loaded an older copy of this module made the globals without `settling`.
+  globals.settling ??= new Map();
+  globals.loops ??= new Map();
+  return globals;
 }
 
 /** Close a run: its bearer stops working and work it started (a frame render) is aborted. */

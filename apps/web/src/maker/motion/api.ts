@@ -3,7 +3,7 @@ import { appPath } from "@stash/schema";
  * The motion routes' response shape and the browser client (M1 panel → M2 routes). Every response is parsed; every error
  * is a MotionHttpError with the server's text (never a stack) and its status. 501 means the route is not built.
  */
-import { MakeResponseSchema, RenderStateResponseSchema, type FrameNode, type Make } from "@stash/schema";
+import { type MotionRenderRef, RenderStateResponseSchema, type FrameNode, type Make } from "@stash/schema";
 import { z } from "zod";
 import { makeActionsApi } from "../make-actions-api";
 
@@ -66,3 +66,11 @@ export const motionApi: MotionApi = {
   poster: (makeId, frameId, t) =>
     request(`${base(makeId)}/export`, PosterResponseSchema, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ format: "png", scale: 1, frameId, t: Math.round(t * 1000) / 1000 }) }),
 };
+
+/** The authenticated render route supplies the URL only after checking the job against this canvas. */
+export async function readMotionRender(canvasId: string, { makeId, jobId }: MotionRenderRef) {
+  const query = new URLSearchParams({ canvasId, jobId });
+  const { output } = await request(`${base(makeId)}/motion/render?${query}`, MotionRenderStateSchema.pick({ output: true }));
+  if (!output?.width || !output.height) throw new MotionHttpError(404, "MP4 unavailable");
+  return output;
+}

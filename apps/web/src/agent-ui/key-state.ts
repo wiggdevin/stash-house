@@ -19,7 +19,7 @@
  * Module level, not React state: the thread unmounts when the dock folds, the record and the marks stay.
  */
 import { isFinalGenStatus, type GenEstimate, type GenEstimateRequest, type GenJob, type GenKeyStatus } from "@stash/schema";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore, type RefObject } from "react";
 import { AgentHttpError, generate, getJob, keyStatus, openFrameJobs } from "./client";
 import { runBody } from "./run-body";
 import { GEN_ERROR_WORDS } from "./thread";
@@ -347,6 +347,7 @@ export function releaseKey(key: string): void {
 
 export function errorWords(err: unknown): string {
   if (err instanceof AgentHttpError) {
+    if (err.code === "source_not_image" && err.message) return err.message;
     if (err.code && err.code in GEN_ERROR_WORDS) return GEN_ERROR_WORDS[err.code as keyof typeof GEN_ERROR_WORDS] + ".";
     if (err.status === 501) return "Generation is not available yet.";
     return err.message;
@@ -462,14 +463,53 @@ export function hydrateCanvas(canvasId: string): void {
 }
 
 /** A card's view of its key. `initial`: what an unread key means ("read": ask the server once; "unused": this session's). */
-export function useKeyState(key: string | undefined, initial: "read" | "unused"): KeyState | null {
+export function useKeyState(key: string | undefined, initial: "read" | "unused", card?: RefObject<HTMLElement | null>, issuedAt?: number): KeyState | null {
   const s = useSyncExternalStore(subscribe, () => (key ? keys.get(key) : undefined), () => undefined);
   useEffect(() => {
     if (!key) return;
     const off = watchKey(key);
     if (initial === "read") readKey(key);
-    return off;
-  }, [key, initial]);
+    // Server approval is capacity-bound, not timed. Bound automatic refresh to the
+    // first 15 minutes of a visible quote. History still gets its authoritative read.
+    const el = card?.current;
+    if (!el || (!issuedAt && initial === "read")) return off;
+    const until = (issuedAt ?? Date.now()) + 15 * 60_000;
+    if (until <= Date.now()) return off;
+    let visible = typeof IntersectionObserver === "undefined";
+    const refresh = () => {
+      if (!visible || Date.now() >= until || document.hidden || (keys.has(key) && keys.get(key)?.state !== "unused")) return;
+      const at = epoch;
+      void timed(signal => keyStatus(key, signal)).then(status => {
+        if (at !== epoch || !watchers.has(key) || status.status === "unused") return;
+        if (status.status === "job" || !keys.has(key) || keys.get(key)?.state === "unused") learn(key, status);
+      }).catch(() => { /* A background refresh never replaces a confirmed state. */ });
+    };
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const observe = (shown: boolean) => {
+      visible = shown;
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      if (!shown || Date.now() >= until) return;
+      window.addEventListener("focus", refresh);
+      timer = setInterval(refresh, 30_000);
+    };
+    const observer = visible ? null : new IntersectionObserver(([entry]) => {
+      observe(!!entry?.isIntersecting);
+      if (visible) refresh();
+    });
+    if (observer) observer.observe(el);
+    else observe(true);
+    const stop = () => {
+      observer?.disconnect();
+      observe(false);
+    };
+    const expiry = setTimeout(stop, until - Date.now());
+    return () => {
+      clearTimeout(expiry);
+      stop();
+      off();
+    };
+  }, [key, initial, card, issuedAt]);
   if (!key) return null;
   return s ?? (initial === "read" ? CHECKING : UNUSED);
 }

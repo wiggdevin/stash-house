@@ -63,6 +63,8 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   const host = useRef<HTMLDivElement>(null);
   /** The rev the selection was picked on (or last edited to): an element id is only good for that rev (audit #90). */
   const selectedRev = useRef(0);
+  /** Counts picks: an edit that returns after a newer pick leaves that pick alone (audit 2026-12-15). */
+  const picks = useRef(0);
 
   const page = state?.pages.find((p) => p.path === pagePath) ?? state?.pages[0] ?? null;
   const src = state && state.rev > 0 && page ? previewUrl(makeId, state.rev, page.file) : null;
@@ -76,7 +78,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
     setSelection(null);
     host.current?.focus();
   }, []);
-  const onPick = useCallback((m: SitePreviewMessage) => (selectedRev.current = latestRev.current, setSelection({ stashId: m.stashId, tag: m.tag, text: m.text, editable: m.editable, href: m.href, alt: m.alt })), []);
+  const onPick = useCallback((m: SitePreviewMessage) => (picks.current++, selectedRev.current = latestRev.current, setSelection({ stashId: m.stashId, tag: m.tag, text: m.text, editable: m.editable, href: m.href, alt: m.alt })), []);
   const { run, busy } = site;
   const stepBack = useCallback(() => {
     if (backTo === null || busy) return;
@@ -140,8 +142,10 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
   };
 
   const apply = async (edits: SiteEdit[]) => {
+    const pick = picks.current;
     const res = await run({ kind: "edit", edits });
-    if (!res) return;
+    // A newer pick was made on the old rev: keep selectedRev old, so the rev effect drops that pick.
+    if (!res || picks.current !== pick) return;
     selectedRev.current = res.version.rev; // this edit's own rev keeps the selection
     setSelection((s) => {
       if (!s) return s;
@@ -298,7 +302,7 @@ export function SiteEditor({ makeId, variant, onClose, title }: { makeId: string
             <p className="text-[13px] leading-4 text-muted-foreground">Click text, a link or an image in the preview to edit it. Links do not navigate here.</p>
           </div>
           <aside className={cn("flex shrink-0 flex-col gap-5", variant === "page" && "xl:w-[340px]")} aria-label="Site editing">
-            {selection ? <Inspector key={selection.stashId} selection={selection} page={page?.path ?? "index"} busy={site.busy} onApply={(edits) => void apply(edits)} onClear={clear} /> : <OutlineList src={src} onSelect={(sel) => (selectedRev.current = latestRev.current, setSelection(sel))} />}
+            {selection ? <Inspector key={selection.stashId} selection={selection} page={page?.path ?? "index"} busy={site.busy} onApply={(edits) => void apply(edits)} onClear={clear} /> : <OutlineList src={src} onSelect={(sel) => (picks.current++, selectedRev.current = latestRev.current, setSelection(sel))} />}
             <SitePlanEditor makeId={makeId} state={state} busy={site.busy} pendingEdits={pendingEdits} canvasPick={variant === "panel"} edits={planEdits} />
             <BuildNotes version={current} />
             <ExportCard result={site.lastExport} scroll={state.spec?.mode === "scroll"} />

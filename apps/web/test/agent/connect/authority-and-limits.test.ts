@@ -29,6 +29,7 @@ const CAP_CANVAS = "connect-cap-canvas";
 const BOUNDARY_CANVAS = "connect-boundary-canvas";
 const CONCURRENT_CANVAS = "connect-concurrent-canvas";
 const NOGROW_CANVAS = "connect-nogrow-canvas";
+const BODY_CANVAS = "connect-body-canvas";
 
 type Rpc = { result?: { isError?: boolean; content?: { text: string }[] }; error?: { code: number; message: string } };
 
@@ -108,7 +109,7 @@ beforeAll(async () => {
     resolveItem: (id) => (ITEMS.get(id) ?? null) as never,
   });
   const grants = new Map(
-    [CANVAS, AUTH_CANVAS, CAP_CANVAS, BOUNDARY_CANVAS, CONCURRENT_CANVAS, NOGROW_CANVAS].map((id) => [id, fixtureGrant(id)]),
+    [CANVAS, AUTH_CANVAS, CAP_CANVAS, BOUNDARY_CANVAS, CONCURRENT_CANVAS, NOGROW_CANVAS, BODY_CANVAS].map((id) => [id, fixtureGrant(id)]),
   );
   vi.stubGlobal(
     "fetch",
@@ -276,11 +277,48 @@ describe("Connect authority (N-01)", () => {
   }, 30000);
 });
 
+describe("Connect MCP body cap (audit 2026-12-15)", () => {
+  // A client may escape every non-ASCII character as \uXXXX: 6 bytes per UTF-16 unit of text.
+  const escapedCall = (token: string, name: string, args: unknown) =>
+    mcp(new Request(mcpUrl, {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
+        .replace(/[\u0080-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")),
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer " + token },
+    }));
+  const texts = (...lengths: number[]) => lengths.map((n) => ({ type: "text", text: "\u6f22".repeat(n) }));
+
+  it("takes an add_elements batch at the 20,000-character text limit in escaped CJK, and answers one over it with the split-the-batch tool error", async () => {
+    const token = await pair({ type: "canvas", canvasId: BODY_CANVAS });
+    const frameId = JSON.parse((await call(token, "create_frame", { makeType: "board", presetId: "board-free", name: "Body frame" })).result!.content![0]!.text).frameId as string;
+
+    const atLimit = await escapedCall(token, "add_elements", { frameId, elements: texts(10_000, 10_000) });
+    expect(atLimit.status).toBe(200);
+    const atLimitRpc = (await atLimit.json()) as Rpc;
+    expect(atLimitRpc.result?.isError).toBeFalsy();
+    expect(JSON.parse(atLimitRpc.result!.content![0]!.text).added).toBe(2);
+
+    const over = await escapedCall(token, "add_elements", { frameId, elements: texts(10_000, 10_000, 1) });
+    expect(over.status).toBe(200);
+    const overRpc = (await over.json()) as Rpc;
+    expect(overRpc.result?.isError).toBe(true);
+    expect(overRpc.result!.content![0]!.text).toMatch(/split the batch/);
+
+    // A body past the cap is still refused before any tool runs.
+    const huge = await escapedCall(token, "add_elements", { frameId, elements: texts(1), pad: "x".repeat(256 * 1024) });
+    expect(huge.status).toBe(400);
+  }, 30000);
+});
+
 describe("Connect canvas size cap (A-23 / N-03, review items 2 & 4)", () => {
   it("outside-agent growing writes respect the cap while ticking and shrinking succeed over the cap (A-23 / N-03)", async () => {
     const token = await pair({ type: "canvas", canvasId: CAP_CANVAS });
     const frameId = JSON.parse((await call(token, "create_frame", { makeType: "board", presetId: "board-free", name: "Agent frame" })).result!.content![0]!.text).frameId as string;
     const textNodeId = JSON.parse((await call(token, "add_text", { frameId, text: "Hello world!" })).result!.content![0]!.text).nodeId as string;
+    const batch = { frameId, elements: [{ type: "shape", shape: "rect", x: 0, y: 0, width: 50, height: 50, style: { fill: "#112233" } }, { type: "text", text: "Batch" }] };
+    const batchRes = await call(token, "add_elements", batch);
+    expect(batchRes.result?.isError).toBeFalsy();
+    expect(JSON.parse(batchRes.result!.content![0]!.text).added).toBe(2);
     const listData = JSON.parse((await call(token, "add_card", { cardKind: "checklist", title: "Tasks", rows: [{ text: "Check me", done: false }] })).result!.content![0]!.text);
     const cardId = listData.nodeId as string;
     const rowId = listData.card.rows[0].rowId as string;
@@ -300,6 +338,7 @@ describe("Connect canvas size cap (A-23 / N-03, review items 2 & 4)", () => {
     const addTextRes = await call(token, "add_text", { frameId, text: "y".repeat(4_000) });
     const addLayerRes = await call(token, "add_layer", { frameId, itemId: ITEM.id });
     const addShapeRes = await call(token, "add_shape", { frameId, shape: "rect", x: 10, y: 10, width: 100, height: 100 });
+    const addElementsRes = await call(token, "add_elements", batch);
     const growTextRes = await call(token, "set_text", { nodeId: textNodeId, text: "z".repeat(4_000) });
     const growRowRes = await call(token, "set_card_row", { nodeId: cardId, rowId, text: "w".repeat(400) });
     const createFrameRes = await call(token, "create_frame", { makeType: "board", presetId: "board-free", name: "Over cap" });
@@ -311,6 +350,7 @@ describe("Connect canvas size cap (A-23 / N-03, review items 2 & 4)", () => {
       addTextRefused: !!addTextRes.result?.isError,
       addLayerRefused: !!addLayerRes.result?.isError,
       addShapeRefused: !!addShapeRes.result?.isError,
+      addElementsRefused: !!addElementsRes.result?.isError,
       growTextRefused: !!growTextRes.result?.isError,
       growRowRefused: !!growRowRes.result?.isError,
       createFrameRefused: !!createFrameRes.result?.isError,
@@ -321,6 +361,7 @@ describe("Connect canvas size cap (A-23 / N-03, review items 2 & 4)", () => {
       addTextRefused: true,
       addLayerRefused: true,
       addShapeRefused: true,
+      addElementsRefused: true,
       growTextRefused: true,
       growRowRefused: true,
       createFrameRefused: true,

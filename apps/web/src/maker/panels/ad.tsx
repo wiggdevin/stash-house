@@ -172,7 +172,7 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
 
         <ItemDrop label="Contact sheet background" destination="Background" onItems={background}>
           <Group label="Contact sheet">
-            <AdSheet canvasId={canvasId} doc={doc} frame={frame} inputs={inputs} fonts={fonts} ad={ad} />
+            <AdSheet canvasId={canvasId} doc={doc} frame={frame} inputs={inputs} fonts={fonts} ad={ad} onApplied={(templateId) => setInputs((s) => ({ ...s, templateId }))} />
           </Group>
         </ItemDrop>
       </AdvancedFields>

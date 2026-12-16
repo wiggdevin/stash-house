@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AGENT_MESSAGE_MAX,
   AGENT_TOOL_INPUTS,
   AGENT_TOOL_NAMES,
   AgentContextSchema,
@@ -32,11 +33,19 @@ describe("chat request", () => {
     expect(r.context.itemIds).toEqual([]);
   });
 
+  it.each([{ x: 1.5 }, { y: 1.5 }, { x: -1 }, { y: -1 }])("rejects invalid point pixels %o", patch => {
+    const mark = { frameId: "n1", width: 1080, height: 1080, x: 0, y: 0 };
+    const request = { scope: { type: "canvas", canvasId: "main" }, message: "Here", context: ctx, mark };
+    expect(ChatRequestSchema.safeParse(request).success).toBe(true);
+    expect(ChatRequestSchema.safeParse({ ...request, mark: { ...mark, ...patch } }).success).toBe(false);
+  });
+
   it("rejects empty or long messages, bad scopes, unknown keys", () => {
     const ok = { scope: { type: "library" }, message: "hi", context: ctx };
     expect(ChatRequestSchema.safeParse(ok).success).toBe(true);
     expect(ChatRequestSchema.safeParse({ ...ok, message: "  " }).success).toBe(false);
-    expect(ChatRequestSchema.safeParse({ ...ok, message: "x".repeat(4001) }).success).toBe(false);
+    expect(ChatRequestSchema.safeParse({ ...ok, message: "x".repeat(5000) }).success).toBe(true);
+    expect(ChatRequestSchema.safeParse({ ...ok, message: "x".repeat(AGENT_MESSAGE_MAX + 1) }).success).toBe(false);
     expect(ChatRequestSchema.safeParse({ ...ok, scope: { type: "canvas", canvasId: "../x" } }).success).toBe(false);
     expect(ChatRequestSchema.safeParse({ ...ok, apiKey: "x" }).success).toBe(false);
     expect(ChatRequestSchema.safeParse({ ...ok, conversationId: "c_nothex" }).success).toBe(false);
@@ -67,6 +76,25 @@ describe("tools", () => {
     expect(AGENT_TOOL_INPUTS.remix_image.safeParse({ prompt: "warmer", sources: [{ itemId: "a" }] }).success).toBe(true);
     expect(AGENT_TOOL_INPUTS.remove_nodes.safeParse({ nodeIds: [] }).success).toBe(false);
     expect(AGENT_TOOL_INPUTS.get_item.safeParse({ itemId: "a", path: "/etc/passwd" }).success).toBe(false);
+  });
+
+  it("search_library similarTo takes only limit with it, and names the field it refuses (Spec 3B2b)", () => {
+    const s = AGENT_TOOL_INPUTS.search_library;
+    expect(s.safeParse({ similarTo: "lib-1" }).success).toBe(true);
+    expect(s.safeParse({ similarTo: "lib-1", limit: 10 }).success).toBe(true);
+    expect(s.safeParse({ similarTo: "lib-1", limit: 51 }).success).toBe(false);
+    expect(s.safeParse({ similarTo: "" }).success).toBe(false);
+    const extra = { q: "red", kind: "image", board: "b1", favorite: true, cursor: "20" } as const;
+    for (const [key, value] of Object.entries(extra)) {
+      const r = s.safeParse({ similarTo: "lib-1", [key]: value });
+      expect(r.success).toBe(false);
+      expect(r.error?.issues.map((i) => i.message)).toEqual([`similarTo combines only with limit; remove ${key}`]);
+    }
+    // Presence counts, not truthiness: an empty query or favorite: false is still a second filter.
+    expect(s.safeParse({ similarTo: "lib-1", q: "" }).success).toBe(false);
+    expect(s.safeParse({ similarTo: "lib-1", favorite: false }).success).toBe(false);
+    // The keys stay listable for the connect guide's "Accepted keys" line.
+    expect(Object.keys(s.shape)).toContain("similarTo");
   });
 });
 

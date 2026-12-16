@@ -39,10 +39,11 @@ it("preserves a wheel pan after an uncovered thread settles and grows", async ()
   fireEvent.transitionEnd(dock);
   await nextFrame();
   const canvas = window.stash!.canvas!;
-  expect(canvas.viewport()).toEqual({ x: 720, y: 450, zoom: 1 });
+  // The usable width starts after the 64px left rail. The wheel still moves exactly 480 by 200.
+  expect(canvas.viewport()).toEqual({ x: 752, y: 450, zoom: 1 });
   fireEvent.wheel(host, { deltaX: -480, deltaY: -200 });
   const panned = canvas.viewport();
-  expect(panned).toEqual({ x: 1200, y: 650, zoom: 1 });
+  expect(panned).toEqual({ x: 1232, y: 650, zoom: 1 });
   panelEl.getBoundingClientRect = () => new DOMRect(1000, 300, 400, 508);
   fireEvent.transitionEnd(dock);
   await nextFrame();

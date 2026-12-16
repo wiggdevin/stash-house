@@ -1,5 +1,6 @@
 /** make_brand_kit and compose_ad against a stubbed loopback API and a real Y doc. Spends nothing. */
 import { createCanvasDoc, createFrame, frameChildren, listFrames } from "@stash/doc";
+import { MAKER_RUN_CAPS } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import type { Doc } from "yjs";
 import { readConfig } from "../src/config";
@@ -111,7 +112,7 @@ describe("compose_ad", () => {
   });
   it("stops at the run's node cap", async () => {
     const { ctx } = makeCtx({ "POST /makes": make, [`POST /makes/${MAKE}/brand-kit`]: () => [200, { makeId: MAKE, spec: { templateId: "poster", headline: "Hi", colors: { background: "#000000", text: "#ffffff", accent: "#ffffff", onAccent: "#000000" }, font: { family: "Inter", fontItemId: null } }, madeFrom: [], plan: [text("ad.headline")], notes: [] }] });
-    ctx.budget.maker = { nodes: 199 };
+    ctx.budget.maker = { nodes: MAKER_RUN_CAPS.nodes - 1 };
     await expect(H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" })).rejects.toThrow();
     expect(listFrames(ctx.canvas!)).toEqual([]);
   });

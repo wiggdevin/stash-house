@@ -2,11 +2,12 @@
 /**
  * An ad contact sheet outside the ad maker panel (slice 2x): in a chat turn (the agent's `AdContactSheet`) it acts on
  * the selected ad frame; pinned on the canvas it acts on the frame it is bound to. Previews come from the frame's
- * current ad (`readAd`) with the sheet's headline, and never write. A tile click goes through the closed
+ * current ad (`readAd`, and its make's colours and font: `sheetStyle`) with the sheet's headline, and never write. A tile click goes through the closed
  * `apply_ad_layout` intent, then the ad panel's own plan and apply steps (origin local-user, locked nodes kept).
  */
 import { getFrame, getLivePanel, LOCAL, setFrameMake, setLivePanelState } from "@stash/doc";
-import { AdTemplateIdSchema, type AdTemplateId } from "@stash/schema";
+import type { FontOption } from "@stash/maker/brand";
+import { AdSpecSchema, AdTemplateIdSchema, type AdTemplateId } from "@stash/schema";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { dispatchIntent } from "@/genui/intents";
@@ -14,7 +15,8 @@ import { AdSheetContext, type AdSheetHost, type AdSheetTile } from "@/genui/lib/
 import { readAdSheet } from "@/genui/lib/ad/source";
 import { applyPlan } from "../brand/apply";
 import { readAd } from "../brand/read";
-import { planAd, type AdInputs } from "../brand/use-ad";
+import { kitsOnCanvas, planAd, type AdInputs } from "../brand/use-ad";
+import { makeActionsApi } from "../make-actions-api";
 import { previewTiles, useDocTick } from "./ad-sheet";
 
 const AdRenderer = lazy(() => import("@/genui/lib/ad/library"));
@@ -45,10 +47,35 @@ export function sharedApplied(doc: Y.Doc, panelId: string | null | undefined): {
   return t.success && typeof state?.appliedFrameId === "string" ? { frameId: state.appliedFrameId, templateId: t.data } : null;
 }
 
-/** The ad panel inputs for one frame: what is on it now, with the sheet's headline. */
-export function sheetInputs(doc: Y.Doc, frameId: string, headline: string): AdInputs {
+export type SheetStyle = { colors: string; fontItemId: string; fonts: FontOption[] };
+const AUTO_STYLE: SheetStyle = { colors: "auto", fontItemId: "auto", fonts: [] };
+
+/**
+ * The colours and font the frame's ad was made with, read from its make's spec (the nodes do not say which kit they
+ * came from), so a layout change keeps them (audit 2026-12-15). "auto" for an ad with no make or no spec. Throws when
+ * the make cannot be read, or when the ad's brand kit frame is no longer on this canvas: a layout without the kit would
+ * drop it from the stored ad (review round 1, WARN 6).
+ */
+export async function sheetStyle(doc: Y.Doc, frameId: string): Promise<SheetStyle> {
+  const makeId = getFrame(doc, frameId)?.makeId;
+  const make = makeId ? await makeActionsApi.get(makeId) : null;
+  const spec = make?.makeType === "ad" ? AdSpecSchema.safeParse(make.spec) : null;
+  if (!make || !spec?.success) return AUTO_STYLE;
+  const kit = spec.data.brandMakeId ? kitsOnCanvas(doc).find((k) => k.makeId === spec.data.brandMakeId) : undefined;
+  if (spec.data.brandMakeId && !kit) throw new Error("This ad's brand kit is no longer on this canvas. Restore the kit frame, or pick other colours in the ad panel and update the ad.");
+  const palette = kit ? undefined : make.madeFrom.find((m) => m.role === "palette")?.itemId;
+  const { family, fontItemId } = spec.data.font;
+  return {
+    colors: kit ? `kit:${kit.frameId}` : palette ? `item:${palette}` : "auto",
+    fontItemId: fontItemId ?? "auto",
+    fonts: fontItemId ? [{ itemId: fontItemId, family }] : [],
+  };
+}
+
+/** The ad panel inputs for one frame: what is on it now, with the sheet's headline and the ad's style. */
+export function sheetInputs(doc: Y.Doc, frameId: string, headline: string, style: Pick<SheetStyle, "colors" | "fontItemId"> = AUTO_STYLE): AdInputs {
   const on = readAd(doc, frameId);
-  return { headline, subline: on.subline, cta: on.cta, templateId: on.templateId, backgroundItemId: on.backgroundItemId, componentItemIds: on.componentItemIds, colors: "auto", fontItemId: "auto" };
+  return { headline, subline: on.subline, cta: on.cta, templateId: on.templateId, backgroundItemId: on.backgroundItemId, componentItemIds: on.componentItemIds, colors: style.colors, fontItemId: style.fontItemId };
 }
 
 export function AdSheetPanel({
@@ -88,9 +115,9 @@ export function AdSheetPanel({
     // No frame to draw for: say so on each tile instead of a preview that never arrives.
     if (!fid || !tw || !th) return void setTiles(new Map(props.templates.map((t) => [t, { status: "error", message: "No frame" }] as const)));
     let live = true;
-    const inputs = sheetInputs(doc, fid, props.headline);
     setTiles(new Map(props.templates.map((t) => [t, { status: "loading" }] as const)));
-    previewTiles(doc, { source, inputs }, props.templates, { width: tw, height: th }, [])
+    sheetStyle(doc, fid)
+      .then((style) => previewTiles(doc, { source, inputs: sheetInputs(doc, fid, props.headline, style) }, props.templates, { width: tw, height: th }, style.fonts))
       .then(({ tiles }) => live && setTiles(tiles))
       .catch(() => live && setTiles(new Map(props.templates.map((t) => [t, { status: "error", message: "No preview" }] as const))));
     return () => {
@@ -107,7 +134,8 @@ export function AdSheetPanel({
       try {
         const f = getFrame(doc, target);
         if (!f?.makeId && !canvasId) throw new Error("Open the canvas this frame is on to apply a layout.");
-        const p = await planAd(doc, canvasId ?? "", { id: target }, { ...sheetInputs(doc, target, props.headline), templateId }, []);
+        const style = await sheetStyle(doc, target);
+        const p = await planAd(doc, canvasId ?? "", { id: target }, { ...sheetInputs(doc, target, props.headline, style), templateId }, style.fonts);
         // The panel or the frame may have been locked while the plan was on its way (review 2z W5).
         const stop = panelBlock(doc, panelId) ?? adSheetBlock(doc, target, pinned);
         if (stop) throw new Error(stop);

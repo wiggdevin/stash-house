@@ -25,6 +25,8 @@ export const HOVER_INTENT_MS = 120;
  */
 export const HOVER_ORIGINS = ["https://*/*"];
 export const HOVER_SCRIPT_ID = "stash-hover";
+/** The button reads one destination. A trusted caret action also reads every board ID and title. Null means library. */
+export type HoverDestination = { id: string; title: string } | null;
 /** Inset of the button from the media's top-left corner, and its size. */
 export const HOVER_INSET = 10;
 export const HOVER_BTN = { w: 72, h: 32 };
@@ -196,6 +198,21 @@ export function asHoverSvg(m: unknown): HoverSvg | null {
     ...(uuid(o.clientSaveId) ? { clientSaveId: o.clientSaveId } : {}),
   };
 }
+/** Legacy saves tolerate dropped optional fields. A pick also changes storage, so reject malformed fields first. */
+export function validPickMessage(msg: unknown, save: HoverSave | HoverSvg | null): boolean {
+  if (!save) return false;
+  const raw = msg as Record<string, unknown>;
+  const pick = raw.pick as HoverDestination;
+  if (pick !== null && (typeof pick?.id !== "string" || !pick.id || typeof pick.title !== "string" || !pick.title)) return false;
+  if (raw.clientSaveId !== save.clientSaveId || raw.link !== save.link) return false;
+  if (raw.w !== undefined && raw.w !== save.w || raw.h !== undefined && raw.h !== save.h) return false;
+  if (save.type === "hover-save") {
+    if (!URL.canParse(save.url) || raw.best !== save.best || (raw.alt !== undefined && typeof raw.alt !== "string")) return false;
+    if (save.best && !URL.canParse(save.best)) return false;
+  }
+  return !save.link || URL.canParse(save.link);
+}
+
 /**
  * The page a stash came from (capture 2, review W2): the nearest enclosing link when it is http(s) with the same scheme
  * and port as `docUrl` (the address of the document the media came from), no userinfo on either, and the same host

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openCanvasChat } from "@/agent-ui/dock/canvas-draft";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { node, renderLayer } from "./layer";
 import { CONV, controlledBody, fixture, json, mockFetch, ndjson } from "./helpers";
@@ -39,11 +40,11 @@ describe("canvas chat dock", () => {
     }
   });
 
-  it("streams deltas, shows one muted line per tool call (never raw input), cards, and the final answer", async () => {
+  it.each([0, 56])("streams deltas, tool summaries, cards and the answer with a %ipx bottom inset", async (railHeight) => {
     const body = controlledBody();
     const f = mockFetch({ "GET /api/agent/conversations": () => json({ conversations: [] }), "POST /api/agent/chat": () => ndjson(body.body) });
     const nodes = [node("n1"), node("n2", { itemKind: "font-family" }), node("ph", { genStatus: "in_progress", itemId: "u_x" })];
-    renderLayer({ nodes, selectedNodeIds: ["n1", "n2", "ph"], viewport: { x: 10, y: 20, zoom: 0.5 } });
+    renderLayer({ nodes, selectedNodeIds: ["n1", "n2", "ph"], viewport: { x: 10, y: 20, zoom: 0.5 }, railHeight });
     openDock();
     await screen.findByTestId("agent-dock");
     send("What is selected?");
@@ -93,7 +94,7 @@ describe("canvas chat dock", () => {
         viewport: { x: 10, y: 20, zoom: 0.5 },
         // The visible band (slice 2G request b): jsdom's 1024×768 window less the 24px margin, in world units at zoom 0.5.
         // jsdom lays nothing out, so the dock panel rect is empty and takes no room.
-        visible: { x: 28, y: 8, width: 1952, height: 1440 },
+        visible: { x: 28, y: 8, width: 1952, height: 1440 - railHeight / 0.5 },
       },
     });
   });
@@ -183,4 +184,13 @@ describe("canvas chat dock", () => {
     await waitFor(() => expect(screen.queryByTestId("agent-dock")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("agent-dock-toggle")));
   });
+});
+
+it("accepts an unsent script draft from rest without replacing an existing draft", async () => {
+  mockFetch({"GET /api/agent/conversations":()=>json({conversations:[]})});
+  renderLayer();
+  expect(screen.getByTestId("agent-dock-toggle")).toBeTruthy();
+  act(() => openCanvasChat("main", "draft"));
+  expect(() => openCanvasChat("main", "other")).toThrow(/unsent/);
+  expect((await screen.findByTestId("agent-composer") as HTMLTextAreaElement).value).toBe("draft");
 });

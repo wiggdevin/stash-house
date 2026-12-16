@@ -83,7 +83,8 @@ beforeAll(() => {
   // Route the client's fetches to the real handlers.
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://stash.test");
-    const req = new Request(url, init);
+    // jsdom's AbortSignal is not the one undici's Request accepts: drop it, or every routed call throws.
+    const req = new Request(url, { ...init, signal: undefined });
     if (url.pathname === "/api/items") return itemsRoute.GET(req);
     if (url.pathname === "/api/boards") return boardsRoute.GET(req);
     return new Response(JSON.stringify({ error: "not mocked" }), { status: 404 });
@@ -147,7 +148,12 @@ describe("item modal", () => {
     expect(within(page).getByTestId("info-panel")).toBeTruthy();
     expect(within(page).getByRole("heading", { level: 1, name: findItem(id, sharedFixtureStore())!.title })).toBeTruthy();
     // related items load through the real /api/items handler
-    expect(await screen.findByTestId("related-grid")).toBeTruthy();
+    expect((await screen.findAllByTestId("related-grid")).length).toBeGreaterThan(0);
+    // "More like this" (similarTo) sits above "More from this board"
+    const more = await screen.findByTestId("more-like-this");
+    const boardHeading = within(page).getByRole("heading", { name: "More from this board" });
+    expect(more.compareDocumentPosition(boardHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(more).getByRole("heading", { name: "More like this" })).toBeTruthy();
   });
 
   it("an unknown id is a 404", async () => {

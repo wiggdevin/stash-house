@@ -1,17 +1,10 @@
 "use client";
-/**
- * The canvas's left rail (2026-12-11): always shown, it holds the expand control, the sidebar switches (Layers, Chats,
- * Assets) and the canvas tools that sat in the bottom toolbar. Round 2: the less-used and arrange tools sit in one
- * More menu at its end (`RailMoreMenu`), so the rail fits a 900px window and 390x844 unscrolled. Expanded, the panel
- * opens right of it. Skin: the sidebar's own (`#151515`, 1px `white/.06` rule), so rail and panel read as one surface.
- * Under 640px it is 52px wide (44px targets) and stops 8px above the chat box as it grows, or above the open Inspector
- * sheet; the expanded panel is the full-width sheet.
- */
-import { Images, ListTree, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import type { ReactNode } from "react";
+/** The viewer's rail. Only the tool strip scrolls. */
+import { ChevronLeft, ChevronRight, Images, ListTree, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { useCallback, useId, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
-import { railWidth } from "../layout";
-import { fadeMaskY, useEdgeFadeY } from "../useEdgeFade";
+import { BOTTOM_RAIL_HEIGHT, DOCK_GAP, railWidth } from "../layout";
+import { fadeMask, fadeMaskY, useEdgeFade, useEdgeFadeY } from "../useEdgeFade";
 import { SIDEBAR_TABS, type SidebarTab } from "./state";
 import type { CanvasSidebar } from "./useCanvasSidebar";
 
@@ -21,87 +14,168 @@ const TAB: Record<SidebarTab, { label: string; Icon: typeof ListTree }> = {
   assets: { label: "assets", Icon: Images },
 };
 
-/** A rail button: the toolbar's tool look, 44px on phones, 36px from `sm`. */
 export const RAIL_BUTTON =
-  "grid size-11 shrink-0 place-items-center rounded-full text-foreground outline-none transition-colors duration-150 hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-gray-400 aria-pressed:bg-gray-800 aria-pressed:text-white sm:size-9";
+  "grid size-11 shrink-0 place-items-center rounded-full text-[#d4d4d4] outline-none transition-colors duration-150 hover:bg-[#2f2f2f] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#ccc] aria-pressed:bg-[#303030] aria-pressed:text-[#fdfdfd] aria-expanded:bg-[#303030] disabled:opacity-35 disabled:hover:bg-transparent sm:size-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&_svg]:size-[18px] [&_svg]:stroke-[2.15]";
 
-export function CanvasRail({ model, narrow, bottom, children }: {
+/** Actual button anchor and available space above the dock. A bottom tool opens upwards, a left tool to its right. */
+export function railMenuPlace(button: HTMLElement | null, side: number, height: number, width = 300) {
+  const tool = button?.getBoundingClientRect();
+  const rail = button?.closest<HTMLElement>("[data-testid=canvas-rail]");
+  const horizontal = rail?.dataset.position === "bottom";
+  const bounds = rail?.getBoundingClientRect();
+  const pill = document.querySelector<HTMLElement>("[data-agent-dock-root] aside:not([data-pinned]) [data-testid=agent-pill]");
+  const left = horizontal
+    ? Math.max(DOCK_GAP, Math.min(Math.round((tool?.left ?? 0) + (tool?.width ?? 0) / 2 - width / 2), window.innerWidth - width - DOCK_GAP))
+    : side + 8;
+  const chat = pill && pill.closest("aside")?.style.visibility !== "hidden" ? pill.getBoundingClientRect() : null;
+  const chatTop = chat && chat.left < left + width && chat.right > left ? chat.top : Infinity;
+  const sheet = rail?.parentElement?.querySelector<HTMLElement>('[data-testid=maker-inspector][role=dialog]');
+  const floor = Math.min(window.innerHeight, (horizontal ? bounds?.top : bounds?.bottom) || Infinity,
+    chatTop, sheet?.getBoundingClientRect().top || Infinity);
+  const top = Math.round(Math.max(DOCK_GAP, Math.min(tool?.top ?? DOCK_GAP, floor - DOCK_GAP - height)));
+  return { left, top, maxHeight: Math.max(44, floor - top - 8) };
+}
+
+interface RailProps {
+  collapsed: boolean;
+  columnWidth: number;
+  onToggleRail: () => void;
   model: CanvasSidebar;
   narrow: boolean;
-  /** Phones: where the rail ends, 8px above the chat box or the Inspector sheet, whichever shows (review rail WARN 3, 4). */
+  /** On phones the left rail stops above the growing chat box or open Inspector. */
   bottom: number | string;
+  horizontal: boolean;
+  /** Space above chat or the Inspector on the phone's left edge. */
+  room: number;
+  settings: ReactNode;
   children: ReactNode;
-}) {
-  const scroll = useEdgeFadeY<HTMLDivElement>();
-  const expanded = model.open;
+}
+
+export function CanvasRail({ model, narrow, bottom, horizontal, collapsed, columnWidth, onToggleRail, room, settings, children }: RailProps) {
+  const label = collapsed ? "Expand toolbar" : "Collapse toolbar";
+  const toolbarId = useId();
+  const expandedStyle = horizontal ? { height: BOTTOM_RAIL_HEIGHT } : { width: railWidth(narrow), bottom: narrow ? bottom : 0 };
   return (
     <nav
       data-testid="canvas-rail"
-      data-expanded={expanded || undefined}
+      data-position={collapsed ? "collapsed" : horizontal ? "bottom" : "left"}
+      data-expanded={model.open || undefined}
       aria-label="Canvas rail"
       onPointerDown={(e) => e.stopPropagation()}
-      style={{ width: railWidth(narrow), bottom: narrow ? bottom : 0 }}
-      className={cn(
-        "absolute top-0 left-0 z-[29] flex flex-col items-center border-r border-white/[.06] bg-[#151515] pt-2",
-        // Phones: the rail ends above the chat box with the panel's right radius.
-        narrow && "rounded-br-[20px] border-b",
+      style={collapsed ? { left: columnWidth, top: columnWidth ? 20 : 8 } : expandedStyle}
+      className={collapsed ? "absolute z-[29] rounded-r-2xl border border-l-0 border-white/[.08] bg-[#151515] shadow-md" : cn(
+        "absolute left-0 z-[29] flex items-center border-white/[.06] bg-[#151515]",
+        horizontal ? "inset-x-0 bottom-0 justify-center border-t px-2 max-[388px]:px-1" : "top-0 flex-col border-r py-2",
+        room < 438 && "py-px",
+        !horizontal && narrow && "rounded-br-[20px] border-b",
       )}
     >
-      <button
-        ref={model.toggleRef}
-        type="button"
-        data-testid="canvas-sidebar-toggle"
-        aria-label={expanded ? "Hide sidebar" : "Show sidebar"}
-        aria-expanded={expanded}
-        aria-keyshortcuts="Meta+Backslash Control+Backslash"
-        title={expanded ? "Hide sidebar (⌘\\)" : "Show sidebar (⌘\\)"}
-        // A pressed rail button keeps focus: it stays on screen (review rail WARN 8). Cmd+\ still returns focus.
-        onClick={() => (expanded ? model.hide(false) : model.show())}
-        className={RAIL_BUTTON}
-      >
-        {expanded ? <PanelLeftClose className="size-4" aria-hidden /> : <PanelLeftOpen className="size-4" aria-hidden />}
-      </button>
-      <div role="group" aria-label="Sidebar panels" className="mt-1 flex flex-col items-center gap-0.5 sm:gap-1">
+      {!horizontal && (
+        <button
+          ref={collapsed ? model.toggleRef : undefined}
+          type="button"
+          data-testid="canvas-rail-toggle"
+          aria-label={label}
+          title={label}
+          aria-expanded={!collapsed}
+          aria-controls={collapsed ? undefined : toolbarId}
+          onClick={onToggleRail}
+          className={cn(RAIL_BUTTON, "aria-expanded:bg-transparent aria-expanded:hover:bg-[#2f2f2f]", collapsed && "sm:size-11")}
+        >
+          {collapsed ? <ChevronRight aria-hidden /> : <ChevronLeft aria-hidden />}
+        </button>
+      )}
+      {!collapsed && (
+        <RailContents toolbarId={toolbarId} model={model} horizontal={horizontal} narrow={narrow} room={room} settings={settings}>
+          {children}
+        </RailContents>
+      )}
+    </nav>
+  );
+}
+
+function RailContents({ toolbarId, model, horizontal, narrow, room, settings, children }: Pick<RailProps, "model" | "horizontal" | "narrow" | "room" | "settings" | "children"> & { toolbarId: string }) {
+  // As space shrinks, use the three direct switches, then one sidebar button.
+  // Below four 44px targets plus spacing, let Settings scroll with the tools.
+  const singleToggle = room < 416;
+  const compact = narrow && (horizontal || (!singleToggle && room < 484));
+  const scrollSettings = room < 184;
+  const vertical = useEdgeFadeY<HTMLDivElement>();
+  const sideways = useEdgeFade<HTMLDivElement>();
+  // The same strip changes axis without remounting (preserve keyboard focus and menu state).
+  const attach = useCallback((el: HTMLDivElement | null) => {
+    sideways.ref.current = el;
+    if (!scrollSettings) vertical.ref(el);
+  }, [sideways.ref, vertical.ref, scrollSettings]);
+  const expanded = model.open;
+  const scroll = horizontal ? sideways : vertical;
+  return (
+    <>
+      {!compact && (
+        <button
+          ref={model.toggleRef}
+          type="button"
+          data-testid="canvas-sidebar-toggle"
+          aria-label={expanded ? "Hide sidebar" : "Show sidebar"}
+          aria-expanded={expanded}
+          aria-keyshortcuts="Meta+Backslash Control+Backslash"
+          title={expanded ? "Hide sidebar (⌘\\)" : "Show sidebar (⌘\\)"}
+          onClick={() => (expanded ? model.hide(false) : model.show())}
+          className={RAIL_BUTTON}
+        >
+          {expanded ? <PanelLeftClose aria-hidden /> : <PanelLeftOpen aria-hidden />}
+        </button>
+      )}
+      {!singleToggle && <div role="group" aria-label="Sidebar panels" className={cn("flex shrink-0 items-center gap-0.5 sm:gap-1", !horizontal ? "flex-col" : "max-[388px]:gap-0", !compact && (horizontal ? "ml-1" : "mt-1"))}>
         {SIDEBAR_TABS.map((t) => {
           const on = expanded && model.tab === t;
           const { label, Icon } = TAB[t];
           return (
             <button
               key={t}
+              ref={compact && t === model.tab ? model.toggleRef : undefined}
               type="button"
               data-testid={`canvas-rail-${t}`}
               aria-label={on ? `Hide ${label}` : `Show ${label}`}
               title={on ? `Hide ${label}` : `Show ${label}`}
               aria-pressed={on}
-              // The same switch as the panel's tab: open on it, or collapse when it already shows.
               onClick={() => (on ? model.hide(false) : model.show(t))}
               className={RAIL_BUTTON}
             >
-              <Icon className="size-4" aria-hidden />
+              <Icon aria-hidden />
             </button>
           );
         })}
-      </div>
-      <span aria-hidden className="my-2 h-px w-6 shrink-0 bg-gray-800" />
-      {/* The tools scroll inside the rail; a fade marks the end with more (review design/1d WARN 13, now vertical). */}
+      </div>}
+      {room >= 438 && <span aria-hidden className={cn("shrink-0 bg-[#2f2f2f]", horizontal ? "mx-1 h-6 w-px max-[388px]:hidden sm:mx-2" : "my-1 h-px w-6 sm:my-2")} />}
       <div
         data-testid="canvas-toolbar"
+        id={toolbarId}
+        ref={scrollSettings ? vertical.ref : undefined}
         role="toolbar"
         aria-label="Canvas tools"
-        aria-orientation="vertical"
-        className="flex min-h-0 w-full flex-1 flex-col"
+        aria-orientation={horizontal ? "horizontal" : "vertical"}
+        style={scrollSettings ? fadeMaskY(vertical.fade) : undefined}
+        className={cn(
+          horizontal ? "flex min-w-0 items-center gap-0.5 max-[388px]:gap-0 max-sm:flex-1 max-sm:justify-between sm:gap-1" : "flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 sm:gap-1",
+          scrollSettings && "overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        )}
       >
         <div
-          ref={scroll.ref}
+          ref={attach}
           data-testid="canvas-toolbar-scroll"
           data-fade-start={scroll.fade.start || undefined}
           data-fade-end={scroll.fade.end || undefined}
-          style={fadeMaskY(scroll.fade)}
-          className="flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto pb-2 [scrollbar-width:none] sm:gap-1 [&::-webkit-scrollbar]:hidden"
+          style={scrollSettings ? undefined : horizontal ? fadeMask(scroll.fade) : fadeMaskY(scroll.fade)}
+          className={scrollSettings ? "contents" : cn(
+            "flex items-center gap-0.5 [scrollbar-width:none] sm:gap-1 [&::-webkit-scrollbar]:hidden",
+            horizontal ? "min-w-0 overflow-x-auto max-[388px]:gap-0" : "min-h-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto",
+          )}
         >
           {children}
         </div>
+        {settings}
       </div>
-    </nav>
+    </>
   );
 }

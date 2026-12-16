@@ -23,7 +23,7 @@ import {
 } from "@stash/schema";
 import { mediaBindingKey, type FragmentSlot, type RenderedSite, type SiteBindings } from "./build";
 import { colourToken, paletteToken, translucentUse } from "./colors";
-import { elementText } from "./edit";
+import { elementText, ownRuns } from "./edit";
 import { safeClassTokens } from "./html";
 import { utilityHeads } from "./tailwind";
 import { parseStashRef } from "./sanitize";
@@ -108,15 +108,15 @@ const fragSource = (spec: SiteSpec, pi: number, slot: FragmentSlot): string =>
   slot === "header" || slot === "footer" ? spec[slot]!.html : spec.pages[pi]!.sections[slot]!.html;
 
 /**
- * An img's canonical stash ref: the mapped source's own src, kept only when the rev's image-slot binding names a file
- * and the emitted img shows exactly that file. Otherwise null. Never a file name.
+ * A media element's canonical stash ref: the mapped source's own src, kept only when the rev's slot binding names a file
+ * and the emitted element shows exactly that file. Otherwise null. Never a file name.
  */
 function mediaOf(spec: SiteSpec, bindings: SiteBindings | null, at: Located, el: Element): string | null {
   const source = fragSource(spec, at.pi, at.frag);
   const tag = parseFragment(source.slice(at.src.start, at.src.startTagEnd)).childNodes.find(isEl);
   const ref = tag ? parseStashRef(attr(tag, "src") ?? "") : null;
   if (!ref) return null;
-  const name = bindings?.media[mediaBindingKey(ref, "image")];
+  const name = bindings?.media[mediaBindingKey(ref, el.tagName === "img" ? "image" : "any")];
   if (typeof name !== "string" || attr(el, "src") !== `media/${name}`) return null;
   return `stash:${ref.itemId}${ref.part ? `#${ref.part}` : ""}`;
 }
@@ -216,6 +216,16 @@ function fitExact(pages: SiteReadBody["pages"], frag: SiteReadFragment, theme: S
     page.sectionsOmitted = (page.sectionsOmitted ?? 0) + 1;
   }
   const rec = frag.elements[0];
+  while (rec?.textRuns?.length && over() > 0) {
+    rec.clipped = true;
+    const last = rec.textRuns.pop()!;
+    const space = -over() - 4;
+    if (space > 0) {
+      const part = clipBytes(last, space);
+      if (jsonBytes(part) <= space + 2) rec.textRuns.push(part);
+      break;
+    }
+  }
   for (const k of ["text", "href", "alt"] as const) {
     const v = rec?.[k];
     if (!rec || over() <= 0) return;
@@ -243,6 +253,7 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite; binding
   const theme = siteTheme(spec, site, base.css);
   const pages = pis.map((pi) => ({ path: spec.pages[pi]!.path, title: spec.pages[pi]!.title, sections: spec.pages[pi]!.sections.map((s) => ({ key: s.key ?? null, name: s.name })) }));
   const fragments: SiteReadFragment[] = [];
+  const pending: { elements: SiteReadElement[]; index: number; complete: SiteReadElement }[] = [];
   let used = jsonBytes(pages) + jsonBytes(theme);
   let full = false;
   let totalFragments = 0;
@@ -288,6 +299,9 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite; binding
         const tag = el.tagName;
         const leaf = !NEVER_TEXT.has(tag) && at.src.endTagStart !== null ? elementText(el) : null;
         const [text, t] = clip(leaf, SITE_READ_TEXT_MAX);
+        const runs = leaf === null && !NEVER_TEXT.has(tag) && at.src.endTagStart !== null ? ownRuns(el) : [];
+        const textRuns = runs.slice(0, 64).map(r => r.value.slice(0, SITE_READ_TEXT_MAX));
+        const runsClipped = runs.length > textRuns.length || runs.some(r => r.value.length > SITE_READ_TEXT_MAX);
         const [href, h] = clip(tag === "a" ? attr(el, "href") : null, ATTR_MAX);
         const [alt, a] = clip(tag === "img" ? attr(el, "alt") : null, ATTR_MAX);
         let removable = true;
@@ -299,7 +313,11 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite; binding
         }
         // Nothing an operation can do to it: no text or attribute to change, and remove_element refuses it. A detail
         // read lists it anyway: a class op can still address it.
-        if (!detail && !removable && text === null && href === null && alt === null) continue;
+        const scroll = detail ? el.attrs.filter(a => a.name.startsWith("data-sc-")) : [];
+        const isMedia = detail && (tag === "video" || tag === "source" || tag === "img");
+        const src = isMedia ? attr(el, "src") : null;
+        const resolved: SiteReadElement["resolved"] = src ? { src, kind: /\.(mp4|webm|mov|m4v)$/i.test(src) ? "video" : "image" } : null;
+        if (!detail && !runs.length && !removable && text === null && href === null && alt === null) continue;
         totalElements++;
         if (!kept || full) continue;
         const c = detail ? classesOf(el) : null;
@@ -309,23 +327,42 @@ export function readSiteBase(base: { spec: SiteSpec; site: RenderedSite; binding
           text,
           href,
           alt,
-          ...(t || h || a || c?.clipped ? { clipped: true as const } : {}),
+          ...(textRuns.length ? { textRuns } : {}),
+          ...(runsClipped || t || h || a || c?.clipped ? { clipped: true as const } : {}),
           ...(removable ? {} : { removable: false as const }),
           ...(c ? { classes: c.classes } : {}),
           ...(c?.clipped ? { classesClipped: true as const } : {}),
-          ...(detail && tag === "img" ? { media: mediaOf(spec, base.bindings ?? null, at, el) } : {}),
+          ...(scroll.length ? { scroll: Object.fromEntries(scroll.map(a => [a.name, a.value])) } : {}),
+          ...(isMedia ? { resolved, media: mediaOf(spec, base.bindings ?? null, at, el) } : {}),
         };
-        const cost = jsonBytes(rec) + 1;
+        // Pay for the omission marker with two null fields that never apply to mixed text.
+        // Even a completely full read can then keep every address from the run-free projection.
+        const compact: SiteReadElement = !detail && textRuns.length
+          ? { stashId, tag, href, clipped: true, ...(rec.removable === false ? { removable: false } : {}) }
+          : rec;
+        const cost = jsonBytes(compact) + 1;
         if (!exact && used + cost > maxBytes) {
           full = true;
           kept.incomplete = true;
           continue;
         }
         used += cost;
-        kept.elements.push(rec);
+        if (compact !== rec) pending.push({ elements: kept.elements, index: kept.elements.length, complete: rec });
+        kept.elements.push(compact);
       }
     }
   }
   if (exact) fitExact(pages, fragments[0]!, theme, maxBytes - EXACT_ENVELOPE_BYTES);
-  return { title: spec.title, pages, fragments, ...(full ? { truncated: true as const, total: { fragments: totalFragments, elements: totalElements } } : {}), theme };
+  const body = { title: spec.title, pages, fragments, ...(full ? { truncated: true as const, total: { fragments: totalFragments, elements: totalElements } } : {}), theme };
+  // Leave room for cappedRead's untrusted prefix, make id, revision and truncated flag.
+  if (pending.length && !full) {
+    let remaining = maxBytes - jsonBytes(body) - 256;
+    for (const { elements, index, complete } of pending) {
+      const extra = jsonBytes(complete) - jsonBytes(elements[index]);
+      if (extra > remaining) continue;
+      remaining -= extra;
+      elements[index] = complete;
+    }
+  }
+  return body;
 }

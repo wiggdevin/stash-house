@@ -36,23 +36,14 @@ function useOptionalRouter(): ReturnType<typeof useRouter> | null {
   }
 }
 
-/** The cards under one tool line. */
-export function ToolResultCards({ items, label }: { items: readonly ToolResultItem[]; label: string }) {
+/** Shared by tool cards and finished images, including their batch actions. */
+export function useThreadActions() {
   const { place, hover } = useContext(ResultCardActionsContext);
-  const router = useOptionalRouter();
-  const open = (item: ResultCardItem) => {
-    const href = `/i/${encodeURIComponent(item.itemId)}`;
-    if (router) router.push(appPath(href), { scroll: false });
-    else window.location.assign(appPath(href));
-  };
   const reduced = !!useReducedMotion();
   const [error, setError] = useState<string | null>(null);
   // Save (slice 2G): one card or all of them, through the board picker under the cards.
   const [picking, setPicking] = useState<{ ids: string[]; label: string } | null>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const saved = useSaved();
-  useHydrateSaved(items.map((it) => it.itemId));
-  const savedIds = useMemo(() => new Set(items.filter((it) => saved.has(it.itemId)).map((it) => it.itemId)), [items, saved]);
   const pick = (ids: string[], label: string) => {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPicking((p) => (p && p.ids.join() === ids.join() ? null : { ids, label }));
@@ -63,51 +54,60 @@ export function ToolResultCards({ items, label }: { items: readonly ToolResultIt
     const back = opener.current?.closest<HTMLElement>('[role="gridcell"]') ?? opener.current;
     back?.focus();
   };
-  const onPlace = place
-    ? async (item: ResultCardItem) => {
-        try {
-          setError(null);
-          await place(item);
-        } catch (e) {
-          setError(`Could not place ${item.title || "the item"}: ${e instanceof Error ? e.message : String(e)}`);
+  const placeItems = place
+    ? async (items: readonly ResultCardItem[]) => {
+        setError(null);
+        // Place in order and stop at the first failure.
+        for (const item of items) {
+          try {
+            await place(item);
+          } catch (e) {
+            setError(`Could not place ${item.title || "the item"}: ${e instanceof Error ? e.message : String(e)}`);
+            return;
+          }
         }
       }
     : undefined;
-  // Place all: one after another, stopping at the first failure (its message shows under the cards).
-  const onPlaceAll =
-    place && items.length > 1
-      ? async (all: readonly ResultCardItem[]) => {
-          setError(null);
-          for (const item of all) {
-            try {
-              await place(item);
-            } catch (e) {
-              setError(`Could not place ${item.title || "the item"}: ${e instanceof Error ? e.message : String(e)}`);
-              return;
-            }
-          }
-        }
-      : undefined;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <ResultCards
-        items={items}
-        reduced={reduced}
-        label={label}
-        onPlace={onPlace}
-        onOpen={open}
-        onHover={hover}
-        onPlaceAll={onPlaceAll ? (all) => void onPlaceAll(all) : undefined}
-        onSave={(item) => pick([item.itemId], item.title || "the item")}
-        onSaveAll={items.length > 1 ? (all) => pick(all.map((it) => it.itemId), `${all.length} items`) : undefined}
-        savedIds={savedIds}
-      />
+  const feedback = (
+    <>
       <AnimatePresence initial={false}>{picking ? <SavePicker key={picking.ids.join()} itemIds={picking.ids} label={picking.label} reduced={reduced} onClose={closePicker} /> : null}</AnimatePresence>
       {error ? (
         <p role="status" data-testid="agent-result-error" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}
+    </>
+  );
+  return { placeItems, pick, hover, reduced, feedback };
+}
+
+/** The cards under one tool line. */
+export function ToolResultCards({ items, label }: { items: readonly ToolResultItem[]; label: string }) {
+  const { placeItems, pick, hover, reduced, feedback } = useThreadActions();
+  const router = useOptionalRouter();
+  const open = (item: ResultCardItem) => {
+    const href = `/i/${encodeURIComponent(item.itemId)}`;
+    if (router) router.push(appPath(href), { scroll: false });
+    else window.location.assign(appPath(href));
+  };
+  const saved = useSaved();
+  useHydrateSaved(items.map((it) => it.itemId));
+  const savedIds = useMemo(() => new Set(items.filter((it) => saved.has(it.itemId)).map((it) => it.itemId)), [items, saved]);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <ResultCards
+        items={items}
+        reduced={reduced}
+        label={label}
+        onPlace={placeItems ? (item) => void placeItems([item]) : undefined}
+        onOpen={open}
+        onHover={hover}
+        onPlaceAll={placeItems && items.length > 1 ? placeItems : undefined}
+        onSave={(item) => pick([item.itemId], item.title || "the item")}
+        onSaveAll={items.length > 1 ? (all) => pick(all.map((it) => it.itemId), `${all.length} items`) : undefined}
+        savedIds={savedIds}
+      />
+      {feedback}
     </div>
   );
 }

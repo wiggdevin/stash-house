@@ -65,13 +65,17 @@ function fontsById(storeScope: StoreScope, ids: readonly string[]): FontOption[]
   });
 }
 
-/** Agent calls carry their run id; the run may use only its allowed items. A finished or unknown run is refused. */
-async function checkAgent(req: Request, itemIds: readonly string[]): Promise<void> {
+/**
+ * Agent calls carry their run id; the run may use only its allowed items. A finished or unknown run is refused.
+ * Answers the run (null for a person's call), so a caller can keep its own choices inside the allowed set.
+ */
+async function checkAgent(req: Request, itemIds: readonly string[]): Promise<{ sourceItemIds: ReadonlySet<string> } | null> {
   const runId = agentRunOf(req);
-  if (!runId) return;
+  if (!runId) return null;
   const run = liveRun(runId);
   if (!run) throw new AgentHttpError(403, "this agent run is not live");
   await checkRunSources(run, itemIds.map((itemId) => ({ itemId })));
+  return run;
 }
 
 function needType(make: Make, type: Make["makeType"]): void {
@@ -170,12 +174,14 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
       const named = summaries(requestStoreScope(req), [...input.sourceItemIds, ...(input.componentItemIds ?? [])]);
       const all = [...named, ...board.filter((b) => !named.some((n) => n.id === b.id))].slice(0, BOARD_ITEMS_MAX);
       const explicitFonts = fontsById(requestStoreScope(req), input.fontItemIds ?? []);
-      await checkAgent(req, [...all.map((s) => s.id), ...explicitFonts.map((f) => f.itemId)]);
+      const run = await checkAgent(req, [...all.map((s) => s.id), ...explicitFonts.map((f) => f.itemId)]);
+      // An agent run may not use a library font outside its set, so derive does not match names to one (audit 2026-12-15).
+      const fonts = fontOptions(requestStoreScope(req)).filter((f) => !run || run.sourceItemIds.has(f.itemId));
       const { spec, madeFrom, notes } = deriveBrandKit({
         name: input.name,
         sources: all.map((s) => toSource(s, findItem(s.id, scopedStore(requestStoreScope(req))))),
         palette: input.palette,
-        fonts: fontOptions(requestStoreScope(req)),
+        fonts,
         explicitFonts,
         componentIds: input.componentItemIds,
       });

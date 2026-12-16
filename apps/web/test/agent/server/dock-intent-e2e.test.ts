@@ -156,7 +156,7 @@ describe("follow-ups revise the make this conversation built (decision 4, audit 
     const [built] = await siteFrames(CANVAS);
     const made = makeOf(built!.makeId!);
     // The last turn ran on another provider: its session cannot be resumed by the Claude CLI.
-    agentStore(fixtureScope()).setAgentSession(conversationId, "gpt-6.2-sol", "0a1b2c3d-0000-4000-8000-000000000001");
+    agentStore(fixtureScope()).setAgentSession(conversationId, "gpt-6.3-astra", "0a1b2c3d-0000-4000-8000-000000000001");
 
     const second = await ndjson(await turn("site", CANVAS, { conversationId })).rest();
     buildOf(second);

@@ -18,11 +18,12 @@ export const roleChip = (role: "background" | "component", size: "tile" | "panel
   cn(
     "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[14px] leading-5 font-medium whitespace-nowrap outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-gray-400",
     EASE,
-    size === "tile" ? "h-9" : "h-8",
+    size === "tile" ? "h-9" : "h-8 max-[641px]:h-12 pointer-coarse:h-12",
     role === "background" ? "bg-[#fdfdfd] text-[#0e0e0e]" : "border border-[#2f2f2f] bg-[#0e0e0e]/70 text-[#fdfdfd] backdrop-blur",
   );
 
+/** Keep the disk compact inside a separate 44px target, even on a narrow three-column grid. */
 export const iconButton =
-  "grid size-7 place-items-center rounded-full bg-black/70 text-white outline-none transition-opacity duration-150 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-gray-400";
+  "absolute grid size-11 place-items-center rounded-full bg-transparent text-white backdrop-blur-none transition-opacity duration-150 before:absolute before:top-1/2 before:left-1/2 before:size-[26px] before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-full before:bg-black/85 hover:bg-transparent hover:before:bg-black focus-visible:opacity-100 [&_svg]:relative [&_svg]:size-4 [&_svg]:stroke-[2.15]";
 
 export const ROLE_LABEL = { background: "Background", component: "Component" } as const;

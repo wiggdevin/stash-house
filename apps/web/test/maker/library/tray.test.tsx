@@ -16,7 +16,7 @@ const { CanvasTray } = await import("@/canvas/CanvasTray");
 const { TRAY_DRAG_MAX } = await import("@/canvas/CanvasHost");
 const { summaryFromItem } = await import("@/canvas/summary");
 const { clearPicks, getPicks } = await import("@/maker/picks");
-const { TRAY_SELECT_MAX, dragItems, rangeSelected, toggleSelected } = await import("@/tray/selection");
+const { dragItems, rangeSelected, toggleSelected } = await import("@/tray/selection");
 const { TRAY_WIDTH_KEY, clampTrayWidth, keyWidth, readTrayWidth, trayColumns, writeTrayWidth } = await import("@/tray/width");
 const { splitColumns } = await import("@/tray/columns");
 const { canvasIdFromPath } = await import("@/tray/canvas-id");
@@ -51,11 +51,13 @@ describe("tray helpers", () => {
     expect([trayColumns(280), trayColumns(400), trayColumns(640)]).toEqual([2, 3, 4]);
   });
 
-  it("selects with a cap, selects ranges and drags the selection with the pressed tile first", () => {
-    expect(TRAY_SELECT_MAX).toBe(TRAY_DRAG_MAX);
+  it("selects beyond the drag cap and drags only complete groups with the pressed tile first", () => {
+    expect(TRAY_DRAG_MAX).toBe(24);
     let sel: string[] = [];
     for (let i = 0; i < 30; i++) sel = toggleSelected(sel, `it_${i}`);
-    expect(sel).toHaveLength(TRAY_SELECT_MAX);
+    expect(sel).toHaveLength(30);
+    expect(rangeSelected([sel[0]!], sel.at(-1)!, sel)).toEqual(sel);
+    expect(dragItems(sel, item(1), new Map(sel.map((id, i) => [id, item(i)])))).toEqual([]);
     expect(toggleSelected(["a", "b"], "a")).toEqual(["b"]);
     const order = ["a", "b", "c", "d", "e"];
     expect(rangeSelected(["b"], "d", order)).toEqual(["b", "c", "d"]);
@@ -64,7 +66,7 @@ describe("tray helpers", () => {
     const loaded = new Map([1, 2, 3].map((n) => [`it_${n}`, item(n)] as const));
     expect(dragItems(["it_1", "it_2", "it_3"], item(2), loaded).map((s) => s.id)).toEqual(["it_2", "it_1", "it_3"]);
     expect(dragItems(["it_1"], item(5), loaded).map((s) => s.id)).toEqual(["it_5"]);
-    expect(dragItems(["it_1", "gone", "it_2"], item(1), loaded).map((s) => s.id)).toEqual(["it_1", "it_2"]);
+    expect(dragItems(["it_1", "gone", "it_2"], item(1), loaded)).toEqual([]);
   });
 
   it("places tiles in the shortest column and never moves placed tiles on append", () => {
@@ -143,6 +145,19 @@ afterEach(() => {
 });
 
 describe("CanvasTray v2", () => {
+  it("leaves space below the pick and selection controls for a palette caption", async () => {
+    const palette = item(6, { kind: "palette", colors: ["#e32c41", "#141414"] });
+    vi.stubGlobal("fetch", async () => Response.json({ items: [palette], itemIds: [], pageInfo: { total: 1, nextCursor: null } }));
+    renderTray({ canvasId: "cv1" });
+    const tile = await screen.findByTestId("canvas-tray-item-it_6");
+    expect(tile.querySelector("figcaption")?.textContent).toBe("Item 6");
+    const pick = screen.getByTestId("canvas-tray-pick-it_6");
+    expect(pick.classList.contains("bottom-9")).toBe(true);
+    expect(screen.getByTestId("canvas-tray-select-it_6").classList.contains("bottom-9")).toBe(true);
+    fireEvent.click(pick);
+    expect(screen.getByTestId("canvas-tray-role-it_6").classList.contains("bottom-9")).toBe(true);
+  });
+
   it("docks at the stored width and resizes from the keyboard", async () => {
     localStorage.setItem(TRAY_WIDTH_KEY, "420");
     renderTray();
@@ -252,9 +267,9 @@ describe("CanvasTray v2", () => {
     expect(list.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(list.classList.contains("pb-20")).toBe(true);
     expect(within(search).getByLabelText("Search the library")).toBeTruthy();
-    fireEvent.click(within(search).getByRole("button", { name: "Select all loaded items" }));
-    expect(screen.getByTestId("canvas-tray-selection").textContent).toContain(`${PAGE1.length} selected`);
-    fireEvent.click(within(search).getByRole("button", { name: "Deselect all loaded items" }));
+    fireEvent.click(within(search).getByRole("button", { name: "Select all 5" }));
+    expect((await screen.findByTestId("canvas-tray-selection")).textContent).toContain("5 selected");
+    fireEvent.click(within(search).getByRole("button", { name: "Deselect all" }));
     expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
     viewport.height = 530;
     act(() => { viewport.dispatchEvent(new Event("resize")); });
@@ -294,6 +309,7 @@ describe("CanvasTray v2", () => {
     expect(onDragStart.mock.calls[1]![0]).toEqual(expect.objectContaining({ id: "it_2" }));
 
     fireEvent.click(screen.getByTestId("canvas-tray-selection-add"));
+    await screen.findByText("2 added");
     expect(onAdd.mock.calls.map((c) => c[0].id)).toEqual(["it_1", "it_3"]);
     expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
 
@@ -331,5 +347,64 @@ describe("CanvasTray v2", () => {
     act(() => fireEvent.click(screen.getByTestId("canvas-tray-picks-clear")));
     expect(getPicks("cv1")).toHaveLength(0);
     expect(screen.queryByTestId("canvas-tray-picks")).toBeNull();
+  });
+});
+
+describe("Select all across pages", () => {
+  function pages(next: (params: URLSearchParams) => Response | Promise<Response>) {
+    const other = fetch;
+    vi.stubGlobal("fetch", async (input: string) => {
+      const url = new URL(input, "http://localhost");
+      if (url.pathname !== "/api/items") return other(input);
+      urls.push(url);
+      if (url.searchParams.has("cursor")) return next(url.searchParams);
+      return Response.json({ items: PAGE1, pageInfo: { nextCursor: "tail", total: 5 } });
+    });
+  }
+
+  it("keeps query, board, kind, favorites and server order, skipping repeated ids", async () => {
+    pages(() => Response.json({ items: [item(3), item(5), item(4)], pageInfo: { nextCursor: null, total: 5 } }));
+    const { onAdd } = renderTray();
+    const click = async (id: string) => fireEvent.click(await screen.findByTestId("canvas-tray-" + id));
+    await click("tab-favourites");
+    await click("tab-boards");
+    await click("board-b_mine");
+    await click("tab-kinds");
+    await click("kind-image");
+    fireEvent.change(screen.getByTestId("canvas-tray-search"), { target: { value: "sky" } });
+    await waitFor(() => expect(itemCalls().at(-1)?.get("q")).toBe("sky"));
+    await screen.findByTestId("canvas-tray-item-it_1");
+    await click("select-all");
+    await screen.findByText("5 selected");
+    expect(screen.getByRole("status").textContent).toMatch(/1 repeated ID/);
+    expect(Object.fromEntries(itemCalls().at(-1)!)).toMatchObject({ q: "sky", board: "b_mine", kind: "image", favorite: "1", cursor: "tail" });
+    await click("selection-add");
+    await screen.findByText("5 added");
+    expect(onAdd.mock.calls.map(([s]) => s.id)).toEqual(["it_1", "it_2", "it_3", "it_5", "it_4"]);
+  });
+
+  it("ignores a late selection page immediately on typing, even before debounce", async () => {
+    let release!: (r: Response) => void;
+    pages(() => new Promise<Response>((done) => { release = done; }));
+    const { onSeen } = renderTray();
+    fireEvent.click(await screen.findByRole("button", { name: "Select all 5" }));
+    await screen.findByText("Selecting 3 of 5");
+    fireEvent.change(screen.getByTestId("canvas-tray-search"), { target: { value: "new" } });
+    await act(async () => release(Response.json({ items: PAGE2, pageInfo: { nextCursor: null, total: 5 } })));
+    expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
+    expect(onSeen.mock.calls.every(([items]) => items.length === 3)).toBe(true);
+    expect((screen.getByTestId("canvas-tray-select-all") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each([
+    ["repeated cursor", "tail", 5],
+    ["changed total", null, 6],
+    ["short page", null, 5],
+  ] as const)("refuses a %s instead of selecting a partial list", async (_, nextCursor, total) => {
+    pages(() => Response.json({ items: [item(4)], pageInfo: { nextCursor, total } }));
+    renderTray();
+    fireEvent.click(await screen.findByRole("button", { name: "Select all 5" }));
+    await screen.findByText("Results changed. Select again.");
+    expect(screen.queryByTestId("canvas-tray-selection")).toBeNull();
   });
 });

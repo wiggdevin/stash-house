@@ -10,6 +10,8 @@ import { ConversationResponseSchema } from "@stash/schema";
 import { BASE, FAKE, ndjson, post, tempStore } from "./helpers";
 
 const dir = tempStore("panel-kinds-2x");
+// 1E: a chat to a canvas is refused unless the canvas is registered (open mode too).
+(await import("../../fixture-store")).fixtureScope("c2x");
 const chat = await import("@/app/api/agent/chat/route");
 const conv = await import("@/app/api/agent/conversations/[id]/route");
 const { panelKind, panelRules, panelSummary, PanelStream, panelTools } = await import("@/agent-server/genui");
@@ -53,11 +55,28 @@ describe("campaign (slice 2x request 10)", () => {
     expect(panelKind(canvasReq("Campaign brief:\nObjective: x\nAudience: y"))).toBeNull();
   });
 
-  it("the campaign turn may compose ads; every other panel turn reads only", () => {
-    expect([...allowedTools(canvasReq("make a campaign"))].sort()).toEqual(["compose_ad", "get_canvas", "get_item", "search_library"]);
-    expect([...allowedTools(req("make a campaign"))].sort()).toEqual(["get_item", "search_library"]);
+  it("the campaign turn may compose ads; other panels read only except report_friction in the local log", () => {
+    expect([...allowedTools(canvasReq("make a campaign"))].sort()).toEqual(["compose_ad", "get_canvas", "get_item", "report_friction", "search_library"]);
+    expect([...allowedTools(req("make a campaign"))].sort()).toEqual(["get_item", "report_friction", "search_library"]);
     expect(panelTools("Palette")).not.toContain("compose_ad");
   });
+
+  it("report_friction in a read-only panel accepts only a local report and keeps it out of replay", async () => {
+    const events = await ndjson(await send("telemetry", "show my chairs as a grid")).rest();
+    const start = events[0];
+    if (start?.type !== "start") throw Error("missing start");
+    expect(events.at(-1)).toMatchObject({type:"done",toolCalls:0,toolErrors:0});
+    expect(events.some(e => e.type === "panel")).toBe(true);
+    const {telemetry} = await import("@/agent-server/telemetry");
+    const {PERSONAL_WORKSPACE_ID} = await import("@stash/data");
+    const records = telemetry(PERSONAL_WORKSPACE_ID).list({limit:10}).filter(r => r.runId === start.runId);
+    expect(records.map(r => r.kind)).toEqual(["blocked","tool","run"]);
+    expect(records[1]?.tool).toBe("report_friction");
+    const res = await conv.GET(new Request(BASE+"/api/agent/conversations/"+start.conversationId+"?scope=library"),
+      {params:Promise.resolve({id:start.conversationId})});
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toMatch(/Show the approval step|report_friction|compose_ad/);
+  }, 15000);
 
   it("tells the model to compose once per format, then name those frames", () => {
     const rules = panelRules(canvasReq("make a campaign")).join("\n");

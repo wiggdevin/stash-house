@@ -164,6 +164,21 @@ describe("Save on result cards (slice 2G)", () => {
     for (const c of screen.getAllByTestId("agent-result-card")) expect(within(c).getByTestId("agent-result-save").textContent).toBe("Saved");
   });
 
+  it("Enter on the exact name of a board saves to that board and makes no new one (audit 2)", async () => {
+    const { saves, f } = setup();
+    const card = screen.getAllByTestId("agent-result-card")[0]!;
+    fireEvent.click(within(card).getByTestId("agent-result-save"));
+    const picker = await screen.findByTestId("agent-save-picker");
+    await within(picker).findAllByTestId("agent-save-board");
+    const search = within(picker).getByTestId("agent-save-search");
+    fireEvent.change(search, { target: { value: "moods " } });
+    expect(within(picker).queryByTestId("agent-save-new")).toBeNull();
+    // One text input and no submit button: Enter submits the form.
+    await act(async () => fireEvent.submit(search.closest("form")!));
+    await waitFor(() => expect(saves).toEqual([{ boardId: "b_moods", itemIds: ["item-a"], part: null }]));
+    expect(f.find("POST", "/api/boards")).toHaveLength(0);
+  });
+
   it("a failed save says so and leaves the card unsaved", async () => {
     mockFetch({ "GET /api/boards": () => json({ boards: [board("b_moods", "Moods")] }), "POST /api/saves": () => json({ error: "db locked" }, 500) });
     render(

@@ -1,12 +1,11 @@
 import { readAuthConfig } from "@/lib/auth/config";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
-import { getStore as scopedStore } from "@stash/data";
 import { requestStoreScope } from "@/lib/auth/context";
 /** GET|POST|DELETE /api/saves (owner: A). Saves target user boards only; library boards are read-only. */
 import { CreateSaveInputSchema, MADE_BOARD_ID, RemoveSavesInputSchema, SavedItemsQuerySchema } from "@stash/schema";
 import { getStore } from "@stash/data";
 import { itemExists } from "@/library/server/catalog";
-import { badInput, notFound, readJson, rejectForeignCaller, guarded } from "@/library/server/http";
+import { unavailableBoard, badInput, notFound, readJson, rejectForeignCaller, guarded } from "@/library/server/http";
 
 /**
  * GET /api/saves?boardId= -> { saves } in board order (the client needs save ids to move and remove).
@@ -41,10 +40,16 @@ async function handlePOST(req: Request) {
     return Response.json({ error: "the Made board fills itself: save a make from the canvas instead" }, { status: 409 });
   }
   const store = getStore(requestStoreScope(req));
-  if (!store.getBoard(parsed.data.boardId)) return notFound("unknown user board");
-  const missing = parsed.data.itemIds.filter((id) => !itemExists(id, scopedStore(requestStoreScope(req))));
-  if (missing.length) return readAuthConfig().mode === "google" ? notFound() : notFound(`unknown item: ${missing.slice(0, 5).join(", ")}`);
-  return Response.json({ saves: store.addSaves(parsed.data.boardId, parsed.data.itemIds, parsed.data.part ?? null) }, { status: 201 });
+  const { boardId, itemIds, part } = parsed.data;
+  return store.transaction(() => {
+    const board = store.getBoard(boardId);
+    if (!board) return unavailableBoard(boardId);
+    const missing = itemIds.filter((id) => !itemExists(id, store));
+    if (missing.length) return readAuthConfig().mode === "google" ? notFound() : notFound(`unknown item: ${missing.slice(0, 5).join(", ")}`);
+    const saves = store.addSaves(boardId, itemIds, part ?? null);
+    const created = store.getBoard(boardId)!.itemCount > board.itemCount;
+    return Response.json({ saves, created }, { status: created ? 201 : 200 });
+  });
 }
 
 async function handleDELETE(req: Request) {

@@ -745,7 +745,7 @@ describe("S3b-2a done checks", () => {
   it("2a-5/6: ordered mixed operations, invalidation, shared last-wins and net no-op", async () => {
     const id = await built(two); const base = page(id, 1); const h = idOf(base, "h1", "Hello there");
     const good = await change(id, [text(h, "Edited"), insert("<p>Price</p>", { before: "quote" }), remove("quote")]);
-    expect(good.version).toMatchObject({ rev: 2, kind: "edit", note: "Changed 3 operations" });
+    expect(good.version).toMatchObject({ rev: 2, kind: "edit", note: "Changed text, insert, remove_section" });
     expect(page(id, 2)).toContain(">Edited<");
     await clean(id);
     await refuse(id, [move("hero", { at: "end" }), text(h, "Moved"), remove("missing")], { status: 404, extra: { opIndex: 2 } });

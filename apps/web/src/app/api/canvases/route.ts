@@ -5,13 +5,16 @@ import { requestStoreScope } from "@/lib/auth/context";
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { badInput, guarded, readJson } from "@/library/server/http";
 
-const input = z.strictObject({id: z.string().regex(CANVAS_ID_PATTERN), title: z.string().trim().min(1).max(200)});
+const id = z.string().regex(CANVAS_ID_PATTERN).optional();
+const title = z.string().trim().min(1).max(200);
+const input = z.union([z.strictObject({ id, title }), z.strictObject({ id, name: title })]);
 export const GET = scopedRoute("/api/canvases","GET",guarded((req: Request) =>
   Response.json({canvases:getStore(requestStoreScope(req)).listCanvases()})));
 export const POST = scopedRoute("/api/canvases","POST",guarded(async (req: Request) => {
   const parsed = input.safeParse(await readJson(req));
   if (!parsed.success) return badInput(parsed.error.issues);
-  getStore(requestStoreScope(req)).registerCanvas(parsed.data.id,parsed.data.title);
-  return Response.json({id:parsed.data.id},{status:201});
+  const canvasId = parsed.data.id ?? crypto.randomUUID();
+  getStore(requestStoreScope(req)).registerCanvas(canvasId, "title" in parsed.data ? parsed.data.title : parsed.data.name);
+  return Response.json({id:canvasId},{status:201});
 }));
 export const OPTIONS = scopedOptions("/api/canvases");

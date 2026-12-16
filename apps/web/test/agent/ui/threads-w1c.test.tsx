@@ -301,11 +301,11 @@ describe("restore (W1-C C1)", () => {
     renderLayer();
     openDock();
     await screen.findByText("Hero pass answer 1");
-    fireEvent.change(screen.getByTestId("agent-model"), { target: { value: "gpt-6.2-sol" } });
+    fireEvent.change(screen.getByTestId("agent-model"), { target: { value: "gpt-6.3-astra" } });
     fireEvent.change(composer(), { target: { value: "continue with GPT" } });
     fireEvent.keyDown(composer(), { key: "Enter" });
     await waitFor(() => expect(f.find("POST", "/api/agent/chat")).toHaveLength(1));
-    expect(f.find("POST", "/api/agent/chat")[0]!.body).toMatchObject({ conversationId: A, model: "gpt-6.2-sol" });
+    expect(f.find("POST", "/api/agent/chat")[0]!.body).toMatchObject({ conversationId: A, model: "gpt-6.3-astra" });
   });
 });
 

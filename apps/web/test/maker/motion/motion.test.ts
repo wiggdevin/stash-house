@@ -1,12 +1,14 @@
 /** Motion preview (M1): intents against a real Y doc, preset targets, the render fingerprint and the player clock. */
-import { addText, createCanvasDoc, createFrame, frameChildren, getFrame, LOCAL, setLocked } from "@stash/doc";
+import { addText, createCanvasDoc, createFrame, frameChildren, getFrame, LOCAL, moveBy, setLocked } from "@stash/doc";
 import type { NativeNode } from "@stash/schema";
 import { poseAt } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import { encodeStateAsUpdate } from "yjs";
-import { motionFingerprint } from "@/maker/motion/fingerprint";
+import { motionFingerprint, motionFingerprintMatches, stableHash } from "@/maker/motion/fingerprint";
 import { motionIntents, presetTargets } from "@/maker/motion/intents";
 import { MotionPlayer } from "@/maker/motion/player";
+
+const PINNED_FP = "264f3760";
 
 function seed() {
   const doc = createCanvasDoc();
@@ -97,6 +99,39 @@ describe("motionFingerprint", () => {
     expect(motionFingerprint({ ...frame, durationS: 3 }, s.kids())).not.toBe(fp);
     motionIntents["motion.applyPreset"]({ preset: "fade-up", nodeIds: [s.a] }, { doc: s.doc, frameId: s.frameId });
     expect(motionFingerprint(frame, s.kids())).not.toBe(fp);
+  });
+});
+
+describe("motionFingerprint after a drag (audit 2026-12-15)", () => {
+  it("does not change when the frame is dragged by fractional steps (zoom 0.75)", () => {
+    const s = seed();
+    const fp = motionFingerprint(getFrame(s.doc, s.frameId)!, s.kids());
+    // Pointer moves of 1..11 screen px at zoom 0.75: (a + dx) - (b + dx) drifts from a - b in the last bits.
+    for (let k = 1; k <= 30; k++) moveBy(s.doc, [s.frameId], (((k * 37) % 11) + 1) / 0.75, -(((k * 13) % 7) + 1) / 0.75, LOCAL);
+    expect(motionFingerprint(getFrame(s.doc, s.frameId)!, s.kids())).toBe(fp);
+  });
+
+  it("keeps the fingerprint stored for a frame that did not move", () => {
+    // PINNED_FP was computed by the fingerprint before this fix: an MP4 rendered then must still read as current.
+    const frame = { left: 100, top: 50, width: 640, height: 360, background: "#101010", durationS: 4, fps: 30 } as Parameters<typeof motionFingerprint>[0];
+    const kids = [
+      { id: "n1", type: "text", text: "Headline", left: 120.5, top: 80.25, width: 400, height: 60, anim: [{ prop: "y", t: 0, dur: 0.6, from: 24, to: 0, ease: "out" }] },
+      { id: "n2", type: "text", text: "Subline", left: 130, top: 150, width: 400, height: 40 },
+    ] as unknown as NativeNode[];
+    expect(motionFingerprint(frame, kids)).toBe(PINNED_FP);
+  });
+
+  it("accepts a hash stored over a float-drifted offset before rounding, and still refuses a moved layer (review round 1, WARN 4)", () => {
+    const frame = { left: 0, top: 0, width: 640, height: 360, background: "#101010", durationS: 4, fps: 30 } as Parameters<typeof motionFingerprint>[0];
+    const kids = [{ id: "n1", type: "text", text: "Headline", left: 0.1 + 0.2, top: 10, width: 400, height: 60 }] as unknown as NativeNode[];
+    expect(kids[0]!.left).toBe(0.30000000000000004);
+    // What the render route stored before rounding: raw frame-local offsets.
+    const legacy = stableHash({ w: 640, h: 360, bg: "#101010", d: 4, fps: 30, kids: kids.map((n) => ({ ...n, left: n.left - 0, top: n.top - 0 })) });
+    expect(legacy).not.toBe(motionFingerprint(frame, kids));
+    expect(motionFingerprintMatches(legacy, frame, kids)).toBe(true);
+    expect(motionFingerprintMatches(motionFingerprint(frame, kids), frame, kids)).toBe(true);
+    const moved = [{ ...kids[0]!, left: 1.3 }] as NativeNode[];
+    expect(motionFingerprintMatches(legacy, frame, moved)).toBe(false);
   });
 });
 

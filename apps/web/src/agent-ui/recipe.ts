@@ -4,7 +4,7 @@
  * state for one action: prompt, mode, sources, model and settings, count, and one line for anything the record asks
  * that the catalog can no longer give. The record's prompt is data: it is only ever put in the prompt field.
  */
-import { GEN_MAX_SOURCES, GEN_SIDE_MAX, GEN_SIDE_MIN, type GenerationProvenance, type GenMode, type GenOptions, type GenSource } from "@stash/schema";
+import { GEN_MAX_SOURCES, GEN_SIDE_MAX, GEN_SIDE_MIN, type GenerationProvenance, type GenEstimateRequest, type GenMode, type GenOptions, type GenSource } from "@stash/schema";
 import { choiceFields, findModel, resolveChoice, type GenChoice } from "./genOptions";
 import { stopName } from "./makeBar";
 
@@ -73,6 +73,11 @@ export function actionsFor(record: GenerationProvenance | null | undefined, inFr
     reference,
   ];
   return refusal ? list.map((a) => ({ ...a, enabled: false, hint: "frame cannot take it" })) : list;
+}
+
+/** Library remix starts a new item, with just the chosen pictures as sources. */
+export function remixRequest(prompt: string, sources: GenSource[], options: GenOptions | null, choice: Partial<GenChoice> | null): GenEstimateRequest {
+  return { mode: "remix", prompt, sources, ...(options ? choiceFields(resolveChoice(options, "remix", choice)) : {}) };
 }
 
 /** The record's sources with their parts (older items keep only the ids). */

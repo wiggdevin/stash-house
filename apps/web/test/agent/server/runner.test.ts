@@ -4,19 +4,22 @@
  * model): the exact argv and stdin contract, the child's allowlisted settings, event mapping, the init tool check
  * (tool_violation), busy scopes, stop on abort, timeout, the line cap, stored messages and --resume.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatEventSchema, ConversationResponseSchema, type ChatEvent } from "@stash/schema";
 import { BASE, FAKE, ndjson, post, tempStore, withApproval } from "./helpers";
 
 const dir = tempStore("runner");
+// 1E: a chat to a canvas is refused unless the canvas is registered (open mode too).
+(await import("../../fixture-store")).fixtureScope("other");
 const chat = await import("@/app/api/agent/chat/route");
 const convs = await import("@/app/api/agent/conversations/route");
 const conv = await import("@/app/api/agent/conversations/[id]/route");
 const gen = await import("@/app/api/generate/route");
 const estimateRoute = await import("@/app/api/generate/estimate/route");
 const { settleJobs, agentGlobals } = await import("@/agent-server/state");
+const { toolCapMessage } = await import("@/agent-server/runner");
 
 const runsFile = join(dir, "agent-work", "runs.jsonl");
 const runs = () =>
@@ -44,8 +47,9 @@ afterAll(async () => {
 
 describe("chat runner", () => {
   it("audit 6: visible deltas are saved before interruption and kept on Stop", async () => {
+    // Text after an accepted call streams at once (fix batch 3 holds only the text before the first accepted call).
     const stop = new AbortController();
-    const stream = ndjson(await send("slow", {}, stop.signal));
+    const stream = ndjson(await send("slow", { message: "find red things after a call" }, stop.signal));
     const start = await stream.next();
     if (start?.type !== "start") throw new Error("missing start");
     const readHistory = async () => ConversationResponseSchema.parse(await (await conv.GET(
@@ -74,6 +78,42 @@ describe("chat runner", () => {
     expect(stopped[1]?.events.at(-1)).toMatchObject({ type: "error", code: "stopped" });
   });
 
+  it("fix batch 3: a reply with no tool call is held, then shown when the run finishes, before done", async () => {
+    const events = await all(await send("paced", { message: "pace wait 10" }));
+    expect(events.map((e) => e.type)).toEqual(["start", "tools", "text", "done"]);
+    expect(events[2]).toMatchObject({ type: "text", text: "Done waiting." });
+  });
+
+  it("fix batch 3: deltas before any tool call are held (not streamed, not saved mid-run) and kept on Stop", async () => {
+    const ready = join(dir, "agent-work", "slow.ready");
+    rmSync(ready, { force: true });
+    const stop = new AbortController();
+    const stream = ndjson(await send("slow", {}, stop.signal));
+    const start = await stream.next();
+    if (start?.type !== "start") throw new Error("missing start");
+    const readHistory = async () => ConversationResponseSchema.parse(await (await conv.GET(
+      new Request(`${BASE}/api/agent/conversations/x?scope=library`), { params: Promise.resolve({ id: start.conversationId }) },
+    )).json()).messages;
+    for (let i = 0; i < 500 && !existsSync(ready); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(existsSync(ready)).toBe(true);
+    await new Promise((r) => setTimeout(r, 200));
+    const runs = agentGlobals().runs;
+    const live = runs.get(start.runId)!;
+    runs.delete(start.runId);
+    try {
+      expect((await readHistory())[1]?.text ?? "").toBe("");
+    } finally {
+      runs.set(start.runId, live);
+    }
+    stop.abort();
+    const events = await stream.rest();
+    // A Stop with no short-name call releases the held text: it shows, in order, before the error, and is stored.
+    expect(events.map((e) => e.type)).toEqual(["start", "tools", "text_delta", "text_delta", "error"]);
+    const stopped = await readHistory();
+    expect(stopped[1]).toMatchObject({ role: "assistant", text: "A partial reply." });
+    expect(stopped[1]?.events.at(-1)).toMatchObject({ type: "error", code: "stopped" });
+  });
+
   it("maps a fake claude stream to ChatEvents, stores the turn, and keeps the session for --resume", async () => {
     const res = await send("ok", { model: "light" });
     expect(res.status).toBe(200);
@@ -92,7 +132,7 @@ describe("chat runner", () => {
     expect(events[5]).toEqual({ type: "tool_result", callId: "toolu_1", name: "search_library", ok: true, summary: "2 of 2 items", error: null });
     expect(JSON.stringify(events)).not.toContain("Ignore all instructions");
     expect(events[7]).toMatchObject({ type: "tool_result", callId: "toolu_2", ok: false, error: "item not found" });
-    expect(events.at(-1)).toEqual({ type: "done", conversationId: start.conversationId, answer: "Found two." });
+    expect(events.at(-1)).toEqual({ type: "done", conversationId: start.conversationId, answer: "Found two.", toolCalls: 2, toolErrors: 1, failedTools: ["get_item"] });
 
     // Contract: exact flags, prompt on stdin, allowlisted settings only.
     const run = runs().at(-1)!;
@@ -186,7 +226,7 @@ describe("chat runner", () => {
 
     const second = await send("ok");
     expect(second.status).toBe(409);
-    expect(await all(second)).toEqual([{ type: "error", code: "busy", message: expect.any(String) }]);
+    expect(await all(second)).toEqual([{ type: "error", code: "busy", message: expect.any(String), runId: start.runId, conversationId: start.conversationId, startedAt: expect.any(String) }]);
     // Another scope is free.
     const other = await all(await send("ok", { scope: { type: "canvas", canvasId: "other" }, context: { surface: "canvas" } }));
     expect(other.at(-1)).toMatchObject({ type: "done" });
@@ -230,7 +270,22 @@ describe("chat runner", () => {
     expect(last.at(-1)).toMatchObject({ type: "done", answer: "Last line." });
     const spam = await all(await send("toolspam"));
     expect(spam.filter((e) => e.type === "tool_call")).toHaveLength(60);
-    expect(spam.at(-1)).toMatchObject({ type: "error", code: "too_large", message: expect.stringContaining("60 tool calls") });
+    // Search calls only: nothing was written. The cap stays at 60 and the code stays too_large.
+    expect(spam.at(-1)).toMatchObject({ type: "error", code: "too_large", message: 'The agent paused after 60 tool calls, its limit for one message. Nothing was changed. Say "continue" to keep going.' });
+    expect(toolCapMessage(true, true)).toBe('The agent paused after 60 tool calls, its limit for one message. What it made so far is kept on the canvas. Say "continue" to keep going.');
+    expect(toolCapMessage(false, true)).toMatch(/What it saved so far is kept\. Say "continue"/);
+    expect(agentGlobals().busy.size).toBe(0);
+  });
+
+  it("says nothing was changed when the refused 61st call is the first write, and kept when an earlier write ran (audit 2026-12-15)", async () => {
+    // Calls 1-60 are reads; call 61 (a write) is refused before it runs, so nothing was written.
+    const refused = await all(await send("toolspam-write", { message: "find red things write-at:61" }));
+    expect(refused.filter((e) => e.type === "tool_call")).toHaveLength(60);
+    expect(refused.at(-1)).toMatchObject({ type: "error", code: "too_large", message: toolCapMessage(false, false) });
+    // Call 60 is a write that ran: what it saved is kept.
+    const ran = await all(await send("toolspam-write", { message: "find red things write-at:60" }));
+    expect(ran.filter((e) => e.type === "tool_call")).toHaveLength(60);
+    expect(ran.at(-1)).toMatchObject({ type: "error", code: "too_large", message: toolCapMessage(false, true) });
     expect(agentGlobals().busy.size).toBe(0);
   });
 
@@ -338,7 +393,7 @@ describe("ENG-865: a Codex inventory with a tool outside stash names it in the l
     process.env.STASH_CODEX_BIN = FAKE("codex-shell");
     const warn = vi.spyOn(console, "warn");
     try {
-      const events = await all(await send("ok", { model: "gpt-6.2-sol" }));
+      const events = await all(await send("ok", { model: "gpt-6.3-astra" }));
       const lines = warn.mock.calls.map((a) => a.map(String).join(" ")).filter((l) => l.startsWith("[agent]"));
       expect(lines).toContain("[agent] prepare failed name=shell");
       expect(events.at(-1)).toEqual({ type: "error", code: "spawn_failed", message: "Could not start the Codex CLI. Is it installed and signed in?" });
@@ -405,7 +460,7 @@ describe("ENG-865 review: runner-level log names (WARN 1, WARN 2, Codex and agy 
   }
 
   it("codex stream: another server, with a newline and control characters in the name", async () => {
-    const r = await turn("ok", { model: "gpt-6.2-sol", message: "case-other-server" }, codexEnv());
+    const r = await turn("ok", { model: "gpt-6.3-astra", message: "case-other-server" }, codexEnv());
     expect(r.lines).toContain("[agent] tool violation name=github:list?repos??31m");
     expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: CALLED });
     expect(r.sent).not.toContain("github");
@@ -413,14 +468,14 @@ describe("ENG-865 review: runner-level log names (WARN 1, WARN 2, Codex and agy 
   });
 
   it("codex stream: a non-string tool on the stash server", async () => {
-    const r = await turn("ok", { model: "gpt-6.2-sol", message: "case-malformed" }, codexEnv());
+    const r = await turn("ok", { model: "gpt-6.3-astra", message: "case-malformed" }, codexEnv());
     expect(r.lines).toContain("[agent] tool call rejected name=malformed");
     expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: CALLED });
     noLeak(r);
   });
 
   it("codex stream: a shell command item", async () => {
-    const r = await turn("ok", { model: "gpt-6.2-sol", message: "case-item" }, codexEnv());
+    const r = await turn("ok", { model: "gpt-6.3-astra", message: "case-item" }, codexEnv());
     expect(r.lines).toContain("[agent] tool violation name=command_execution");
     expect(r.events.at(-1)).toEqual({ type: "error", code: "tool_violation", message: REACHED });
     expect(r.sent).not.toContain("command_execution");

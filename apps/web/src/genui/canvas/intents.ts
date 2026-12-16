@@ -4,8 +4,8 @@
  * selection, and the outcome is written to the panel's shared `state` in the same transaction, so every peer sees it
  * and one undo takes back both. A deleted or locked target makes a click do nothing: no doc change, no throw.
  */
-import { applyPalette, getFrame, getLivePanel, LOCAL, setLivePanelState, type OpOrigin } from "@stash/doc";
-import { AGENT_TOOL_INPUTS, HexSchema } from "@stash/schema";
+import { applyPalette, frameChildren, getFrame, getLivePanel, isSitePageView, LOCAL, setLivePanelState, type OpOrigin } from "@stash/doc";
+import { AGENT_TOOL_INPUTS, FRAME_CHILDREN_MAX, HexSchema } from "@stash/schema";
 import type { Doc } from "yjs";
 import { z } from "zod";
 
@@ -17,7 +17,7 @@ const canvasIntentSchema = z.discriminatedUnion("kind", [
 export type CanvasPanelIntent = z.infer<typeof canvasIntentSchema>;
 
 /** `applied`: done now or already done (no second write). The rest leave the doc as it was. */
-export type CanvasActResult = "applied" | "already" | "no-target" | "locked" | "gone" | "invalid";
+export type CanvasActResult = "applied" | "already" | "no-target" | "locked" | "gone" | "invalid" | "full";
 
 /** The frame a palette goes to: the first target still on the canvas. */
 export function liveTargetFrame(doc: Doc, panelId: string) {
@@ -45,8 +45,15 @@ export function actOnLivePanel(doc: Doc, panelId: string, raw: unknown, origin: 
   const frame = liveTargetFrame(doc, panelId);
   if (!frame) return "no-target";
   if (frame.locked) return "locked";
+  // A page view takes no layers (no swatches): refuse before the background write, since a yjs tx does not roll back.
+  if (isSitePageView(frame)) return "invalid";
   const swatches = intent.swatches.map((h) => h.toLowerCase());
   if (panel.state.appliedTo === frame.id && sameList(panel.state.applied, swatches)) return "already";
+  // applyPalette's own room check throws; refuse first with a result the panel can show (same count: new swatch colours).
+  const kids = frameChildren(doc, frame.id);
+  const have = new Set(kids.flatMap((n) => (n.type === "swatch" ? [n.hex.toLowerCase()] : [])));
+  const added = [...new Set(swatches)].slice(0, 12).filter((h) => !have.has(h)).length;
+  if (kids.length + added > FRAME_CHILDREN_MAX) return "full";
   const input = AGENT_TOOL_INPUTS.apply_palette.parse({ frameId: frame.id, swatches, addSwatches: true });
   doc.transact(() => {
     applyPalette(doc, input.frameId, input.swatches ?? swatches, { addSwatches: input.addSwatches }, origin);

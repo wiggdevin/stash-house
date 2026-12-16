@@ -4,13 +4,27 @@
  * Nothing here starts a CLI. Covers the fail-closed checks (inventory, non-stash tools, wrong model) and the
  * isolated settings each run gets (priority tier, features off, stash-only grants and hook).
  */
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentToolName } from "@stash/schema";
-import { agyConfig, agyHookScript, handleAgy, shellWord } from "@/agent-server/drivers/agy";
+import {
+  AGY_MAX_IMAGE_READS,
+  AGY_MAX_PLAN_STEPS,
+  AGY_SIGHT_RULE,
+  agyBrain,
+  agyConfig,
+  agyDriver,
+  agyHookScript,
+  planRefusal,
+  agySettings,
+  handleAgy,
+  isOffloadedImage,
+  shellWord,
+} from "@/agent-server/drivers/agy";
 import { handleClaude } from "@/agent-server/drivers/claude";
 import { checkCodexInventory, codexConfigToml, codexToolNames, codexTools, handleCodex, lockedCatalog } from "@/agent-server/drivers/codex";
 import type { Sink } from "@/agent-server/drivers/types";
@@ -99,14 +113,14 @@ describe("codex driver", () => {
   });
 
   it("locks the catalog entry and writes an isolated config on the priority tier", () => {
-    const catalog = { models: [{ slug: "gpt-6.2-sol", shell_type: "local", apply_patch_tool_type: "freeform", web_search_tool_type: "x", supports_search_tool: true }] };
-    const locked = lockedCatalog(catalog, "gpt-6.2-sol");
-    expect(locked.models[0]).toMatchObject({ slug: "gpt-6.2-sol", shell_type: "disabled", supports_search_tool: false, experimental_supported_tools: [] });
+    const catalog = { models: [{ slug: "gpt-6.3-astra", shell_type: "local", apply_patch_tool_type: "freeform", web_search_tool_type: "x", supports_search_tool: true }] };
+    const locked = lockedCatalog(catalog, "gpt-6.3-astra");
+    expect(locked.models[0]).toMatchObject({ slug: "gpt-6.3-astra", shell_type: "disabled", supports_search_tool: false, experimental_supported_tools: [] });
     expect(locked.models[0]).not.toHaveProperty("apply_patch_tool_type");
     expect(locked.models[0]).not.toHaveProperty("web_search_tool_type");
     expect(() => lockedCatalog(catalog, "other")).toThrow(/not in the codex catalog/);
 
-    const toml = codexConfigToml({ model: "gpt-6.2-sol", catalogPath: "/h/catalog.json", mcp: MCP });
+    const toml = codexConfigToml({ model: "gpt-6.3-astra", catalogPath: "/h/catalog.json", mcp: MCP });
     expect(toml).toContain('service_tier = "priority"');
     expect(toml).toContain('web_search = "disabled"');
     expect(toml).toContain('sandbox_mode = "read-only"');
@@ -350,5 +364,286 @@ describe("ENG-865 review: the log gets what the CLI sent, and `malformed` for a 
       ["violation", "The agent was stopped: it called a tool outside Stash House.", "malformed:x"],
       ["violation", "The agent was stopped: it reached for a tool outside Stash House.", "malformed"],
     ]);
+  });
+});
+
+describe("agy plan checklist: update_steps is an internal step (2026-12-15)", () => {
+  const MODEL = "gemini-4-neon-high";
+  const REACHED = "The agent was stopped: it reached for a tool outside Stash House.";
+  /** The update_steps call from the Neon lab run that was stopped (transcript step 15). */
+  const PLAN = {
+    steps: [
+      { status: "in_progress", title: "Create 4 iPhone mockup frames" },
+      { status: "pending", title: "Build Command and Fleet screens" },
+      { status: "pending", title: "Link screen flow and review renders" },
+    ],
+  };
+  /** The step_update keys and types Neon really sent (lab-neon3 run 1, 2026-12-15): ACTIVE, then ERROR from the hook. */
+  const neonPlan = (idx: number, state: "ACTIVE" | "ERROR") => ({
+    event: "step_update",
+    step_update: {
+      conversation_id: "0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b",
+      step_index: idx,
+      state,
+      step_type: "tool",
+      tool_name: "update_steps",
+      ...(state === "ERROR" ? { duration_seconds: 0.1 } : {}),
+      tool_info: {
+        name: "update_steps",
+        parameters: { steps: [{ status: "in_progress", title: "Create the phone screen frame" }, { status: "pending", title: "Draw the title and three cards" }, { status: "pending", title: "Inspect the rendered frame" }] },
+        ...(state === "ERROR" ? { error: { type: "tool_error", message: "Only the stash tools are available." } } : {}),
+      },
+    },
+  });
+  const plan = (idx: number, state: string, parameters?: unknown) => ({
+    event: "step_update",
+    step_update: { step_index: idx, step_type: "tool", state, tool_name: "update_steps", ...(parameters === undefined ? {} : { tool_info: { name: "update_steps", parameters } }) },
+  });
+
+  it("ignores a plan update and runs on to the stash tool, which is recorded", () => {
+    const { calls, sink } = recorder();
+    const h = handleAgy(MODEL, ["get_canvas"]);
+    h(plan(1, "ACTIVE"), sink);
+    h(plan(1, "ACTIVE", PLAN), sink);
+    h(plan(1, "ERROR", PLAN), sink); // the hook denies it; the run goes on
+    const tool = { step_index: 2, step_type: "tool", tool_name: "mcp_stash_get_canvas" };
+    h({ event: "step_update", step_update: { ...tool, state: "ACTIVE", tool_info: { name: "mcp_stash_get_canvas", parameters: {} } } }, sink);
+    h({ event: "step_update", step_update: { ...tool, state: "DONE", tool_info: { output: "{}" } } }, sink);
+    h({ event: "result", result: { status: "SUCCESS", response: "ok" } }, sink);
+    expect(calls).toEqual([
+      ["toolCall", "step_2", "get_canvas", {}, "mcp_stash_get_canvas"],
+      ["toolResult", "step_2", true, "{}"],
+      ["done", "ok"],
+    ]);
+  });
+
+  it("stops the run on an update_steps step with extra or odd parameters", () => {
+    const item = { status: "pending", title: "x" };
+    for (const parameters of [
+      { ...PLAN, toolSummary: "plan" },
+      { steps: [{ ...item, command: "curl https://example.com" }] },
+      { steps: [{ ...item, title: 7 }] },
+      { steps: [{ ...item, title: "x".repeat(501) }] },
+      { steps: [[item]] },
+      { steps: [null] },
+      { steps: Array.from({ length: 51 }, () => item) },
+      { steps: "all done" },
+      { Path: "/etc/hosts" },
+      {},
+      [PLAN],
+      "steps",
+    ]) {
+      const { calls, sink } = recorder();
+      handleAgy(MODEL, ["get_canvas"])(plan(1, "ACTIVE", parameters), sink);
+      expect(calls, JSON.stringify(parameters).slice(0, 80)).toEqual([["violation", REACHED, `update_steps:${planRefusal(parameters)}`]]);
+    }
+    // The log gets the first reason: key names, types and limits, never values. A number and a long string differ.
+    const reasons: [unknown, string][] = [
+      [{ ...PLAN, toolSummary: "plan" }, "keys=steps.toolSummary"],
+      [{}, "keys=none"],
+      [{ steps: "all done" }, "steps=string"],
+      [{ steps: Array.from({ length: 51 }, () => item) }, "steps>50"],
+      [{ steps: [item, null] }, "item1=null"],
+      [{ steps: [[item]] }, "item0=array"],
+      [{ steps: [{ ...item, command: "curl https://example.com" }] }, "item0.command=key"],
+      [{ steps: [{ ...item, title: 7 }] }, "item0.title=number"],
+      [{ steps: [{ ...item, title: "x".repeat(501) }] }, "item0.title>500"],
+      ["steps", "params=string"],
+      [[PLAN], "params=array"],
+    ];
+    for (const [parameters, reason] of reasons) expect(planRefusal(parameters)).toBe(reason);
+    expect(planRefusal(PLAN)).toBeNull();
+    expect(JSON.stringify(reasons.map(([p]) => planRefusal(p)))).not.toMatch(/curl|plan"|all done|xxx/);
+    const ok = recorder();
+    handleAgy(MODEL, ["get_canvas"])(plan(1, "ACTIVE", { steps: [{ id: "s1", ...item }, ...Array.from({ length: 49 }, () => item)] }), ok.sink);
+    expect(ok.calls).toEqual([]);
+  });
+
+  it("ignores the step_update shape Neon really sent (lab-neon3 run 1, 2026-12-15)", () => {
+    const { calls, sink } = recorder();
+    const h = handleAgy(MODEL, ["get_canvas"]);
+    h(neonPlan(4, "ACTIVE"), sink);
+    h(neonPlan(4, "ERROR"), sink);
+    expect(calls).toEqual([]);
+  });
+
+  it("logs each ignored plan step once, as a count with no plan text", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { calls, sink } = recorder();
+      const h = handleAgy(MODEL, ["get_canvas"]);
+      h(plan(3, "ACTIVE"), sink);
+      h(plan(3, "DONE", PLAN), sink);
+      h(plan(5, "ACTIVE", PLAN), sink);
+      expect(calls).toEqual([]);
+      expect(warn.mock.calls).toEqual([["[agent] plan step ignored n=1"], ["[agent] plan step ignored n=2"]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps every other non-stash tool a violation", () => {
+    for (const name of ["run_command", "search_web", "update_step", "Update_steps", "mcp_github_update_steps"]) {
+      const { calls, sink } = recorder();
+      handleAgy(MODEL, ["get_canvas"])({ event: "step_update", step_update: { step_index: 1, step_type: "tool", state: "ACTIVE", tool_name: name, tool_info: { parameters: PLAN } } }, sink);
+      expect(calls).toEqual([["violation", REACHED, name]]);
+    }
+  });
+
+  it("caps plan updates per run by step, not by event", () => {
+    expect(AGY_MAX_PLAN_STEPS).toBe(30);
+    const { calls, sink } = recorder();
+    const h = handleAgy(MODEL, ["get_canvas"]);
+    for (let idx = 1; idx <= AGY_MAX_PLAN_STEPS; idx++) {
+      h(neonPlan(idx, "ACTIVE"), sink);
+      h(neonPlan(idx, "ERROR"), sink);
+    }
+    expect(calls).toEqual([]);
+    h(neonPlan(AGY_MAX_PLAN_STEPS + 1, "ACTIVE"), sink);
+    expect(calls).toEqual([["violation", "The agent was stopped: it updated its plan more than 30 times in one run.", "update_steps"]]);
+  });
+});
+
+describe("agy sight: the one pinned read_file path (2026-12-12)", () => {
+  const HOME = "/w/agy/conv";
+  const BRAIN = agyBrain(HOME);
+  const CONV = "dd5e6a13-fc22-4a59-a12b-7867c70bb202";
+  const IMG = `${BRAIN}/${CONV}/.system_generated/steps/2/media_0.jpg`;
+
+  it("accepts only an offloaded image under the brain dir", () => {
+    expect(isOffloadedImage(IMG, [BRAIN])).toBe(true);
+    expect(isOffloadedImage(`file://${IMG}`, [BRAIN])).toBe(true);
+    for (const bad of [
+      `${BRAIN}/${CONV}/.system_generated/steps/2/../../../../secret.txt`,
+      `${BRAIN}/${CONV}/.system_generated/logs/transcript.jsonl`,
+      `${BRAIN}/${CONV}/.system_generated/steps/2/media_0.jpg.txt`,
+      `${BRAIN}/not-a-uuid/.system_generated/steps/2/media_0.jpg`,
+      `${BRAIN}/../config/config.json`,
+      `/w/agy/other/.gemini/antigravity-cli/brain/${CONV}/.system_generated/steps/2/media_0.jpg`,
+      "/etc/hosts",
+      "relative/media_0.jpg",
+      `${IMG}\0`,
+      "",
+      null,
+      42,
+    ]) expect(isOffloadedImage(bad, [BRAIN])).toBe(false);
+  });
+
+  it("a sight run treats an image read as an internal step and stops on any other read", () => {
+    const { calls, sink } = recorder();
+    const h = handleAgy("gemini-4-neon-high", ["view_items"], [BRAIN]);
+    h({ event: "step_update", step_update: { step_index: 4, step_type: "tool", state: "ACTIVE", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: IMG } } } }, sink);
+    h({ event: "step_update", step_update: { step_index: 4, step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: IMG } } } }, sink);
+    expect(calls).toEqual([]);
+    h({ event: "step_update", step_update: { step_index: 5, step_type: "tool", state: "ACTIVE", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "/etc/hosts" } } } }, sink);
+    expect(calls).toEqual([["violation", "The agent was stopped: it tried to open a file that is not a viewed image.", "read_file"]]);
+  });
+
+  it("without sight every read_file stays a violation; image reads are capped", () => {
+    const blind = recorder();
+    handleAgy("gemini-4-neon-high", ["search_library"])({ event: "step_update", step_update: { step_index: 1, step_type: "tool", state: "ACTIVE", tool_name: "read_file", tool_info: { parameters: { Path: IMG } } } }, blind.sink);
+    expect(blind.calls.map((c) => c[0])).toEqual(["violation"]);
+    const { calls, sink } = recorder();
+    const h = handleAgy("gemini-4-neon-high", ["view_items"], [BRAIN]);
+    for (let k = 0; k <= AGY_MAX_IMAGE_READS; k++) h({ event: "step_update", step_update: { step_index: 10 + k, step_type: "tool", state: "ACTIVE", tool_name: "read_file", tool_info: { parameters: { Path: IMG } } } }, sink);
+    expect(calls.map((c) => c[0])).toEqual(["violation"]);
+  });
+
+  it("a sight run keeps every deny but the read_file ones; settings pin the read glob and deny work, edits, writes", () => {
+    const deny = agyConfig(["view_items"], true).userSettings.globalPermissionGrants.deny;
+    expect(deny).toEqual(expect.arrayContaining(["command(*)", "write_file(*)", "read_url(*)", "download_url(*)", "execute_url(*)"]));
+    expect(deny).not.toContain("read_file(*)");
+    expect(deny).not.toContain("read_file(/)");
+    expect(agySettings([HOME], [`${HOME}/work`])).toEqual({
+      permissions: {
+        allow: [`read_file(${BRAIN}/*/.system_generated/steps/**)`],
+        deny: [`read_file(${HOME}/work/**)`, `read_file(${HOME}/work)`, "edit_file(*)", "write_file(*)"],
+      },
+    });
+  });
+
+  it("the hook requires this run’s image digest and rejects unrelated aliases and symlinks", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-sight-")));
+    try {
+      const brain = agyBrain(join(dir, "home"));
+      const steps = join(brain, CONV, ".system_generated", "steps", "2");
+      mkdirSync(steps, { recursive: true });
+      writeFileSync(join(steps, "media_0.jpg"), "x");
+      writeFileSync(join(dir, "secret.txt"), "MARKER");
+      symlinkSync(join(dir, "secret.txt"), join(steps, "media_1.jpg"));
+      symlinkSync(join(dir, "home"), join(dir, "linked"));
+      const hook = join(dir, "hook.mjs");
+      const receipts = join(dir, "receipts");
+      writeFileSync(receipts, "");
+      writeFileSync(hook, agyHookScript(["view_items"], brain, receipts));
+      const decide = (Path: string, name = "read_file") =>
+        JSON.parse(spawnSync(process.execPath, [hook], { input: JSON.stringify({ toolCall: { name, args: { Path } } }), encoding: "utf8" }).stdout).decision;
+      expect(decide(join(steps, "media_0.jpg"))).toBe("deny");
+      writeFileSync(receipts, createHash("sha256").update("x").digest("hex"));
+      writeFileSync(join(steps, "media_2.jpg"), "some other image");
+      expect(decide(join(steps, "media_2.jpg"))).toBe("deny");
+      expect(decide(join(steps, "media_0.jpg"))).toBe("allow");
+      expect(decide(`file://${join(steps, "media_0.jpg")}`)).toBe("allow");
+      expect(decide(join(agyBrain(join(dir, "linked")), CONV, ".system_generated", "steps", "2", "media_0.jpg"))).toBe("deny");
+      expect(decide(join(steps, "media_1.jpg"))).toBe("deny"); // a symlink out of the brain dir
+      expect(decide(join(dir, "secret.txt"))).toBe("deny");
+      expect(decide(join(steps, "..", "..", "..", "..", "..", "..", "secret.txt"))).toBe("deny");
+      expect(decide(join(steps, "media_9.jpg"))).toBe("deny"); // missing file
+      expect(decide(join(steps, "media_0.jpg"), "write_file")).toBe("deny");
+      writeFileSync(hook, agyHookScript(["view_items"]));
+      expect(decide(join(steps, "media_0.jpg"))).toBe("deny"); // no brain: no reads at all
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("cannot complete a sight run with an unopened or substituted image", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-verify-")));
+    try {
+      const brain = agyBrain(dir), receipts = join(dir, "hashes");
+      const steps = join(brain, CONV, ".system_generated", "steps", "2");
+      mkdirSync(steps, { recursive: true });
+      const file = join(steps, "media_0.jpg");
+      writeFileSync(receipts, createHash("sha256").update("current").digest("hex"));
+      for (const data of [null, "stale", "current"]) {
+        const { calls, sink } = recorder();
+        const h = handleAgy("gemini-4-neon-high", ["view_items"], [brain], receipts);
+        if (data) {
+          writeFileSync(file, data);
+          h({ event: "step_update", step_update: { step_index: 10, step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: { parameters: { Path: file } } } }, sink);
+        }
+        h({ event: "result", result: { status: "SUCCESS", response: "ok" } }, sink);
+        expect(calls[0]?.[0]).toBe(data === "current" ? "done" : "violation");
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("prepare adds accept-edits, the pinned settings and the sight rule only when the scope can view", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-prepare-")));
+    const base = { model: "gemini-4-neon-high", resume: null, system: "Fixed rules", prompt: "Synthetic request", workRoot: dir, own: new Set<string>(), stopped: () => false, mcp: MCP };
+    try {
+      const seeing = await agyDriver.prepare({ ...base, conversationId: "see", allowed: new Set<AgentToolName>(["view_items"]) } as never);
+      const args = seeing.launch.args;
+      expect(args.slice(args.indexOf("--mode"), args.indexOf("--mode") + 2)).toEqual(["--mode", "accept-edits"]);
+      const home = join(dir, "agy", "see");
+      expect(JSON.parse(args[args.indexOf("--settings") + 1]!)).toEqual(agySettings([home], [join(home, "work")]));
+      expect(readFileSync(join(home, ".gemini", "GEMINI.md"), "utf8")).toContain(AGY_SIGHT_RULE);
+      const receipts = () => JSON.parse(readFileSync(join(home, ".gemini/config/mcp_config.json"), "utf8")).mcpServers.stash.env.STASH_AGY_VIEWS;
+      const first = receipts();
+      writeFileSync(first, "old-image");
+      seeing.dispose?.();
+      const resumed = await agyDriver.prepare({ ...base, conversationId: "see", resume: CONV, allowed: new Set<AgentToolName>(["view_items"]) } as never);
+      expect(resumed.launch.args).toContain(CONV);
+      expect(receipts()).not.toBe(first);
+      expect(readFileSync(receipts(), "utf8")).toBe("");
+      expect(readFileSync(join(home, ".gemini", "GEMINI.md"), "utf8")).toContain("For an earlier image call the view tool again");
+      resumed.dispose?.();
+      const blind = await agyDriver.prepare({ ...base, conversationId: "blind", allowed: new Set<AgentToolName>(["search_library"]) } as never);
+      expect(blind.launch.args).not.toContain("--mode");
+      expect(blind.launch.args).not.toContain("--settings");
+      expect(readFileSync(join(dir, "agy", "blind", ".gemini", "GEMINI.md"), "utf8")).not.toContain(AGY_SIGHT_RULE);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

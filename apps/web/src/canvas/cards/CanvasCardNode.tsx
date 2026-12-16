@@ -7,8 +7,8 @@
  * edits every row; Add row is off until rows are removed. Every write is one host step (one undo step)
  * with the person's origin, so the agent and other tabs see it at once. A locked card shows its text read-only.
  */
-import { addCardRow, LOCAL, removeCardRow, setCardFields, setCardRow } from "@stash/doc";
-import { CARD_LIMITS, cardLabel, cardRows, type CanvasCardNode as Card } from "@stash/schema";
+import { addCardRow, getCard, LOCAL, removeCardRow, setCardFields, setCardRow } from "@stash/doc";
+import { CARD_LIMITS, cardLabel, cardRowKey, cardRows, type CanvasCardNode as Card } from "@stash/schema";
 import { Check, Plus, X } from "lucide-react";
 import { memo, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
@@ -72,12 +72,26 @@ function Field({
     setDraft(null);
     if (d !== null && d !== value) commit(d);
   };
+  // A field removed while it has focus (zoom turns the card into a chip, a pan culls it) gets no blur from React, so
+  // its draft commits here (audit 2026-12-15). It compares with the latest stored value and uses the latest commit,
+  // so a draft that equals the stored text writes nothing.
+  const latest = useRef({ value, commit });
+  latest.current = { value, commit };
+  useEffect(
+    () => () => {
+      const d = draftRef.current;
+      if (d !== null && d !== latest.current.value) latest.current.commit(d);
+    },
+    [],
+  );
   const shown = draft ?? value;
   const done = (el: HTMLInputElement | HTMLTextAreaElement) => {
     save();
     el.blur();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    // During IME composition Enter and Escape belong to the IME (confirm or close a candidate), not to the field.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       setDraft(null);
@@ -126,6 +140,14 @@ function CanvasCardNodeImpl({ doc, card, zoom, selected, handles, edit, onPointe
       el.focus();
     }
   });
+  // A field's unmount commit can come after its card or row is gone (deleted by a peer or an agent, or the doc
+  // destroyed by a refusal reload): write nothing then. `rowId` names the row a row edit needs.
+  const write = (what: string, fn: () => void, rowId?: string) => {
+    if (doc.isDestroyed) return;
+    const now = getCard(doc, card.id);
+    if (!now || (rowId && !(cardRowKey(rowId) in now))) return;
+    edit(what, fn);
+  };
   const addRow = () =>
     edit("Add row", () => {
       focusRow.current = addCardRow(doc, card.id, { text: "" }, LOCAL);
@@ -180,7 +202,7 @@ function CanvasCardNodeImpl({ doc, card, zoom, selected, handles, edit, onPointe
               maxLength={CARD_LIMITS.title}
               readOnly={locked}
               className="mx-3 shrink-0 py-1 text-sm font-medium text-white"
-              commit={(title) => edit("Edit card", () => setCardFields(doc, card.id, { title }, LOCAL))}
+              commit={(title) => write("Edit card", () => setCardFields(doc, card.id, { title }, LOCAL))}
             />
             {card.cardKind === "note" ? (
               <div ref={scroll.ref} data-panel-scroll style={fadeMaskY(scroll.fade)} className="flex min-h-0 flex-1 touch-pan-y flex-col overflow-auto overscroll-contain px-3 pb-3">
@@ -193,7 +215,7 @@ function CanvasCardNodeImpl({ doc, card, zoom, selected, handles, edit, onPointe
                   maxLength={CARD_LIMITS.body}
                   readOnly={locked}
                   className="min-h-16 flex-1 resize-none py-1 text-xs text-gray-300"
-                  commit={(body) => edit("Edit card", () => setCardFields(doc, card.id, { body }, LOCAL))}
+                  commit={(body) => write("Edit card", () => setCardFields(doc, card.id, { body }, LOCAL))}
                 />
               </div>
             ) : (
@@ -227,7 +249,7 @@ function CanvasCardNodeImpl({ doc, card, zoom, selected, handles, edit, onPointe
                           if (el) rowInputs.current.set(r.id, el);
                           else rowInputs.current.delete(r.id);
                         }}
-                        commit={(text) => edit("Edit row", () => setCardRow(doc, card.id, r.id, { text }, LOCAL))}
+                        commit={(text) => write("Edit row", () => setCardRow(doc, card.id, r.id, { text }, LOCAL), r.id)}
                         onEmptyBackspace={locked ? undefined : () => edit("Delete row", () => removeCardRow(doc, card.id, r.id, LOCAL))}
                       />
                       {locked ? null : (

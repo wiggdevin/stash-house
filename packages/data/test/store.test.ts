@@ -134,3 +134,28 @@ describe("getStore (audit #10)", () => {
     }
   });
 });
+
+describe("Store.putItem refs to a deleted user item (audit astra-pkg-data-r1-0)", () => {
+  const mode = process.env.STASH_AUTH_MODE;
+  afterEach(() => {
+    if (mode === undefined) delete process.env.STASH_AUTH_MODE;
+    else process.env.STASH_AUTH_MODE = mode;
+  });
+
+  // The refusal of a missing id looks the id up in stash-library-data, which CI does not have.
+  it.skipIf(process.env.STASH_CI_NO_LIBRARY === "1")("in Google mode an item that points at a deleted user item stays editable; a new ref to a missing id is still refused", () => {
+    const s = tempStore();
+    const image = { ...FIXTURES.image, id: "u_" + "c".repeat(32) };
+    s.putItem(image);
+    const step = { ...FIXTURES.recipe.payload.steps[0]!, refs: [{ itemId: image.id, part: null }] };
+    const recipe = { ...FIXTURES.recipe, id: "u_" + "d".repeat(32), payload: { ...FIXTURES.recipe.payload, steps: [step] } };
+    s.putItem(recipe);
+    process.env.STASH_AUTH_MODE = "google";
+    expect(s.deleteItem(image.id)).toEqual({ removedSaves: 0 });
+    expect(s.putItem({ ...recipe, title: "Renamed recipe" }).title).toBe("Renamed recipe");
+    expect(s.getItem(recipe.id)!.title).toBe("Renamed recipe");
+    const added = { ...step, n: 2, refs: [{ itemId: "u_" + "e".repeat(32), part: null }] };
+    expect(() => s.putItem({ ...recipe, payload: { ...recipe.payload, steps: [step, added] } })).toThrow(expect.objectContaining({ status: 404 }));
+    expect(s.getItem(recipe.id)!.payload).toEqual(recipe.payload);
+  });
+});

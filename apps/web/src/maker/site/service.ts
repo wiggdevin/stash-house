@@ -349,6 +349,7 @@ interface Produced {
   bytes: number;
   warnings: string[];
   note: string;
+  copiedFrom?: SiteVersion["copiedFrom"];
   fromRev: number | null;
   source?: "spec" | "canvas";
   patch?: { spec?: SiteSpec; madeFrom?: MadeFrom[] };
@@ -453,6 +454,7 @@ async function writeRev(
               rev,
               kind,
               createdAt: new Date().toISOString(),
+              ...(out.copiedFrom ? { copiedFrom: out.copiedFrom } : {}),
               note: out.note.slice(0, 200),
               pages: out.pages,
               bytes: out.bytes,
@@ -539,6 +541,9 @@ export async function buildSiteRev(storeScope: StoreScope,
         tailwindDir: d.tailwindDir ?? siteTailwindDir(),
         encodeScrub: scrubEncoder(makeId, d, failed),
         source: opts.source ?? "spec",
+        // W5-E5: Build again of the stored spec is never refused for its panels (drawn as before, with a warning).
+        popoverFallback: stored,
+        storedBuild: stored,
         ...(bindings ? { bindings } : {}),
         newMediaDir: newMedia,
         rebind: new Set(d.authorized ?? []),
@@ -799,7 +804,7 @@ export function parseSiteChangeRequest(input: unknown): SiteChangeRequest {
 export async function changeSiteRev(storeScope: StoreScope, makeId: string, raw: SiteChangeRequest, deps: SiteDeps = {}): Promise<SiteWriteResponse> {
   const input = parseSiteChangeRequest(raw);
   try {
-    return await targetedWriteRev(storeScope, makeId, input.expectRev, "edit", input.ops, `Changed ${plural(input.ops.length, "operation")}`, deps, true);
+    return await targetedWriteRev(storeScope, makeId, input.expectRev, "edit", input.ops, `Changed ${[...new Set(input.ops.map(op => op.op))].join(", ")}`, deps, true);
   } catch (e) {
     if (e instanceof SiteHttpError) throw new SiteHttpError(e.status, e.message, { opIndex: null, ...e.extra });
     throw e;
@@ -1003,6 +1008,7 @@ export async function duplicateSiteRev(storeScope: StoreScope, makeId: string, d
           pages: current.pages,
           bytes: plan.bytes,
           warnings: current.warnings,
+          copiedFrom: { makeId, rev: src.rev },
           note: `Copied from ${src.title} version ${src.rev}`,
           fromRev: null,
           source: current.source ?? undefined,

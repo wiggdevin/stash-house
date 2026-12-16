@@ -1,7 +1,7 @@
 /** Shared node drawing (canvas and export page use the same function). */
 import { LOCAL, addLayer, addShape, addText, createCanvasDoc, createFrame, frameChildren, getFrame } from "@stash/doc";
 import { describe, expect, it } from "vitest";
-import { cssFamily, fontFaceRules, frameLocalBox, layerMediaCss, nodeCss, textFontStack } from "@/maker/node-css";
+import { cssFamily, fontFaceRules, frameLocalBox, layerMediaCss, nodeCss, posedNodeCss, textFontStack } from "@/maker/node-css";
 
 describe("nodeCss", () => {
   const doc = createCanvasDoc();
@@ -11,6 +11,22 @@ describe("nodeCss", () => {
   addLayer(doc, { frameId: f, x: 10, y: 20, width: 300, height: 200, itemId: "i1", itemKind: "image", media: { root: "library", path: "p/a.png" }, mediaKind: "image" }, LOCAL);
   const frame = getFrame(doc, f)!;
   const kids = frameChildren(doc, f);
+
+  it("draws a text stroke with optional fill only for a colour and positive width", () => {
+    const text = kids.find((k) => k.type === "text")!;
+    const outlined = { ...text, stroke: "#ff6600", strokeWidth: 1 };
+    expect(nodeCss(frame, outlined).css).toMatchObject({ WebkitTextStroke: "1px #ff6600", color: text.color });
+    const hollow = { ...outlined, noFill: true };
+    const expected = { WebkitTextStroke: "2px white", paintOrder: "stroke fill", filter: expect.stringContaining("%23ff6600") };
+    expect(nodeCss(frame, { ...hollow, strokeWidth: 0.01 }).css).toMatchObject(expected);
+    expect(nodeCss(frame, hollow).css).toMatchObject(expected);
+    expect(posedNodeCss(frame, hollow, 1).inner).toMatchObject(expected);
+    for (const n of [text, { ...hollow, stroke: null }, { ...hollow, strokeWidth: 0 }, { ...text, stroke: "#ff6600" }]) {
+      const { css } = nodeCss(frame, n);
+      expect(css).not.toHaveProperty("WebkitTextStroke");
+      expect(css.color).toBe(text.color);
+    }
+  });
 
   it("maps world-centre children back to frame-local top-left px", () => {
     const text = kids.find((k) => k.type === "text")!;

@@ -25,6 +25,10 @@ import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSI
 
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
+import { ASSISTANT_SCHEMA } from "./assistant";
+
+/** Databases whose additive assistant tables (Spec 3A) exist; checked once per connection. */
+const ASSISTANT_READY = new WeakSet<DatabaseSync>();
 
 const TX_DEPTH = new WeakMap<DatabaseSync, number>();
 
@@ -74,6 +78,17 @@ export function isStoreAccessError(e: unknown): e is StoreAccessError {
   return candidate[STORE_ACCESS_ERROR_BRAND] === true && (candidate.status === 403 || candidate.status === 404);
 }
 const strictWorkspace = () => process.env.STASH_AUTH_MODE === "google";
+
+/** Item ids an item points at (provenance, kit members, recipe and tactic refs); may hold undefined and repeats. */
+function itemRefs(item: StashItem): (string | undefined)[] {
+  const refs = [item.provenance.derivedFrom?.itemId,
+    ...item.provenance.madeFrom?.map(ref => ref.itemId) ?? [],
+    ...item.provenance.generation?.sourceItemIds ?? []];
+  if (item.kind === "design-kit") refs.push(...item.payload.members.map(m=>m.ref.itemId));
+  if (item.kind === "recipe") refs.push(...item.payload.steps.flatMap(step=>step.refs.map(ref=>ref.itemId)), ...item.payload.ingredients?.map(i=>i.ref?.itemId) ?? []);
+  if (item.kind === "editing-tactic") refs.push(...item.payload.related.map(ref=>ref.itemId));
+  return refs;
+}
 
 
 // The old layer names remain idempotent schema aliases for callers that explicitly initialize schema.
@@ -159,6 +174,12 @@ const slugify = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0
 
 type Row = Record<string, unknown>;
 
+const SETUP_RECEIPT_SCHEMA = `CREATE TEMP TABLE IF NOT EXISTS workspace_setup_receipts (
+  workspace_id TEXT NOT NULL, user_id TEXT NOT NULL, request_id TEXT NOT NULL, input_digest TEXT NOT NULL,
+  expires INTEGER NOT NULL, board_id TEXT NOT NULL, canvas_id TEXT NOT NULL, added INTEGER NOT NULL, existing INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id,request_id)
+)`;
+
 export class Store {
   readonly #db: DatabaseSync;
 
@@ -177,6 +198,14 @@ export class Store {
       if (typeof pathOrDb === "string") this.#db.close();
       throw error;
     }
+  }
+
+  /** Create the additive assistant tables (assistant.ts) when missing. Idempotent; safe on fresh and older databases. */
+  ensureAssistantTables(): void {
+    if (ASSISTANT_READY.has(this.#db)) return;
+    this.assertActive();
+    this.#db.exec(ASSISTANT_SCHEMA);
+    ASSISTANT_READY.add(this.#db);
   }
 
   hasGenerationApproval(): boolean {
@@ -290,6 +319,17 @@ export class Store {
     });
   }
 
+  /**
+   * Workspace setup receipts live in a TEMP table on this connection only: never in the database file, gone when the
+   * connection closes. Each call creates the table if missing (DDL inside a rolled-back transaction rolls back too)
+   * and drops every receipt past its expiry.
+   */
+  prepareSetupReceipts(now: number): void {
+    this.assertActive();
+    this.#db.exec(SETUP_RECEIPT_SCHEMA);
+    this.#db.prepare("DELETE FROM temp.workspace_setup_receipts WHERE expires <= ?").run(now);
+  }
+
   listCanvases() {
     this.requireCanvasPhase();
     return this.prepare("SELECT id,title FROM canvases WHERE workspace_id=:workspace AND deleted_at IS NULL ORDER BY id").all();
@@ -346,8 +386,11 @@ export class Store {
     return runInTransaction(this.#db, () => { this.assertActive(); return fn(); });
   }
 
-  /** Append items to a user board (idempotent per board+item+part). One call per request. */
-  addSaves(boardId: string, itemIds: string[], part: string | null = null): Save[] {
+  /**
+   * Append items to a user board (idempotent per board+item+part). One call per request. `idOf` gives a save its id
+   * (default: a random `s_<32 hex>`); the Savee sync uses it for placement ids it can recognise later.
+   */
+  addSaves(boardId: string, itemIds: string[], part: string | null = null, idOf: (itemId: string) => string = () => uid("s")): Save[] {
     this.transaction(() => {
       for (const id of itemIds) this.assertItemReference(id);
       if (!this.getBoard(boardId)) throw new Error(`unknown user board ${boardId}`);
@@ -359,7 +402,7 @@ export class Store {
       );
       for (const itemId of itemIds) {
         const ord = generateKeyBetween(prev, null);
-        const res = insert.run(uid("s"), boardId, itemId, part, ord, now);
+        const res = insert.run(idOf(itemId), boardId, itemId, part, ord, now);
         if (Number(res.changes) > 0) prev = ord;
       }
       this.prepare("UPDATE boards SET updated_at = ? WHERE workspace_id = :workspace AND id = ?").run(now, boardId);
@@ -485,17 +528,16 @@ export class Store {
     return r ? this.toSave(r) : null;
   }
 
-  /** Store a user item (validated). Overwrites by id. */
+  /**
+   * Store a user item (validated). Overwrites by id. Only refs the stored row does not already hold are checked, so
+   * an item that points at a since-deleted user item stays editable (deleteItem leaves such refs in place).
+   */
   putItem(item: StashItem): StashItem {
     const parsed = StashItemSchema.parse(item);
     this.transaction(() => {
-      const refs = [parsed.provenance.derivedFrom?.itemId,
-        ...parsed.provenance.madeFrom?.map(ref => ref.itemId) ?? [],
-        ...parsed.provenance.generation?.sourceItemIds ?? []];
-      if (parsed.kind === "design-kit") refs.push(...parsed.payload.members.map(m=>m.ref.itemId));
-      if (parsed.kind === "recipe") refs.push(...parsed.payload.steps.flatMap(step=>step.refs.map(ref=>ref.itemId)), ...parsed.payload.ingredients?.map(i=>i.ref?.itemId) ?? []);
-      if (parsed.kind === "editing-tactic") refs.push(...parsed.payload.related.map(ref=>ref.itemId));
-      for (const ref of new Set(refs)) if (ref) this.assertItemReference(ref);
+      const prev = this.getItem(parsed.id);
+      const held = new Set(prev ? itemRefs(prev) : []);
+      for (const ref of new Set(itemRefs(parsed))) if (ref && !held.has(ref)) this.assertItemReference(ref);
       for (const boardId of parsed.boards) this.assertBoardReference(boardId);
       const now = new Date().toISOString();
       this

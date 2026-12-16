@@ -5,6 +5,7 @@
 import { FIXTURES } from "@stash/schema/fixtures";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentCapabilityProvider } from "@/agent-ui/capabilities";
 import { ResultCardActionsContext } from "@/agent-ui/thread/actions";
 import { TrayBlock } from "@/genui/lib/tray/TrayBlock";
 import { groupByDay, trayEntry } from "@/genui/lib/tray/model";
@@ -120,10 +121,28 @@ describe("arrival tray panel", () => {
     fireEvent.click(within(again[0]!).getByTestId("tray-place"));
     expect((await screen.findByRole("alert")).textContent).toBe("Could not place: no canvas");
   });
+  it.each(["remote", "google"])("hides assistant setup for %s access", async (mode) => {
+    stub({ items: [], pageInfo: { nextCursor: null, total: 0 } });
+    const dom = (globalThis as unknown as { jsdom: { reconfigure(options: { url: string }): void } }).jsdom;
+    const url = window.location.href;
+    try {
+      if (mode === "remote") dom.reconfigure({ url: "https://stash.example.org/" });
+      render(
+        <AgentCapabilityProvider capabilities={{ agent: true, generation: false, authorityKey: mode === "google" ? "workspace" : null }}>
+          <TrayBlock source={TRAY_SOURCE} />
+        </AgentCapabilityProvider>,
+      );
+      await screen.findByText(/Nothing saved from the browser yet/);
+      expect(screen.queryByRole("link", { name: "Connect an assistant" })).toBeNull();
+    } finally {
+      if (mode === "remote") dom.reconfigure({ url });
+    }
+  });
   it("empty: points to Connect extension; error: Try again reloads", async () => {
     stub({ items: [], pageInfo: { nextCursor: null, total: 0 } });
     render(<TrayBlock source={TRAY_SOURCE} />);
     expect((await screen.findByText(/Nothing saved from the browser yet/)).querySelector("a")!.getAttribute("href")).toBe("/connect-extension");
+    expect(screen.getByRole("link", { name: "Connect an assistant" }).getAttribute("href")).toBe("/connect-assistant");
     cleanup();
     stub(undefined, false);
     render(<TrayBlock source={TRAY_SOURCE} />);

@@ -121,7 +121,7 @@ const rules = (v: PlanVersion, scroll: boolean) => [...v.rules, ...(scroll ? v.s
 function direction(v: PlanVersion, sections: readonly Section[], st: Style): string {
   if (!v.directionWords) return "";
   const refs = [...new Set(sections.flatMap((s) => s.refs.map((r) => r.id)))];
-  return directionStep(directionIds(refs, st.palette?.itemId ?? null, st.fonts), st.palette !== null);
+  return directionStep(directionIds(refs, st.palette?.itemId ?? null, st.fonts, v.directionCap), st.palette !== null);
 }
 
 function buildLine(message: string, lines: readonly string[], v: PlanVersion): string | null {

@@ -14,7 +14,7 @@ function renderHost(doc = createCanvasDoc()) {
       <CanvasHost canvasId="test" doc={doc} viewportSize={SIZE} initialViewport={{ x: 500, y: 400, zoom: 1 }} />
     </QueryClientProvider>,
   );
-  // The host has its real size: a release outside it takes the move back (N4 fix 1).
+  // The host has its real size: moves use its bounds even with pointer capture.
   const host = screen.getByTestId("canvas-host");
   host.getBoundingClientRect = () => ({ left: 0, top: 0, right: SIZE.width, bottom: SIZE.height, width: SIZE.width, height: SIZE.height, x: 0, y: 0, toJSON: () => ({}) });
   return doc;
@@ -36,6 +36,23 @@ afterEach(() => {
 });
 
 describe("CanvasHost gestures", () => {
+  it("allows a panel to scroll sideways only while it has room in that direction", () => {
+    renderHost();
+    const panel = document.createElement("div");
+    panel.dataset.panelScroll = "";
+    panel.style.overflowX = "auto";
+    Object.defineProperties(panel, { clientWidth: { value: 100 }, scrollWidth: { value: 300 } });
+    screen.getByTestId("canvas-host").appendChild(panel);
+    const wheel = (deltaX: number) => fireEvent.wheel(panel, { deltaX, deltaY: 2, cancelable: true });
+    const before = world();
+    expect(wheel(-91)).toBe(false);
+    expect(wheel(91)).toBe(true);
+    panel.scrollLeft = 200;
+    expect(wheel(91)).toBe(false);
+    expect(wheel(-91)).toBe(true);
+    expect(world()).toBe(before);
+  });
+
   it("selects what a marquee drawn on the empty canvas touches, and Shift adds to it", () => {
     const doc = createCanvasDoc();
     const a = place(doc, 0, 0);

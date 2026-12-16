@@ -125,6 +125,32 @@ describe("jobs", () => {
   });
 });
 
+describe("reads for chat reference numbers", () => {
+  it("lists generated items since a time row by row, skipping rows without a valid provenance", () => {
+    const put = (id: string, json: string, at: string) =>
+      store.prepare("INSERT INTO items (workspace_id, created_by, id, kind, json, created_at, updated_at) VALUES (:workspace, :actor, ?, 'image', ?, ?, ?)").run(id, json, at, at);
+    const generation = { jobId: `g_${hex("a")}`, mode: "remix", provider: "mock", model: "mock-image-1", prompt: "p", sourceItemIds: [`u_${hex("c")}`] };
+    put(`u_${hex("1")}`, JSON.stringify({ provenance: { generation } }), "2026-12-07T10:00:00.000Z"); // before `since`
+    put(`u_${hex("2")}`, JSON.stringify({ provenance: { generation } }), "2026-12-07T11:00:00.000Z");
+    put(`u_${hex("3")}`, "{not json", "2026-12-07T11:01:00.000Z");
+    put(`u_${hex("4")}`, JSON.stringify({ provenance: { generation: { mode: "remix" } } }), "2026-12-07T11:02:00.000Z");
+    put(`u_${hex("5")}`, JSON.stringify({ provenance: {} }), "2026-12-07T11:03:00.000Z");
+    const rows = agent.listGeneratedItemsSince("2026-12-07T10:30:00.000Z");
+    expect(rows.map((r) => [r.itemId, r.createdAt, r.generation.mode])).toEqual([[`u_${hex("2")}`, "2026-12-07T11:00:00.000Z", "remix"]]);
+  });
+
+  it("finds an approval key in another of this actor's conversations, not in this one", () => {
+    const a = agent.createConversation("library", "a");
+    const b = agent.createConversation("library", "b");
+    const key = `a_${hex("e")}`;
+    const estimate = { provider: "mock", model: "mock-image-1", credits: 1, spentToday: 0, dailyCap: 10, allowed: true, reason: null, sendsMedia: [], approvalKey: key };
+    agent.appendMessage({ conversationId: b.id, role: "assistant", text: "", events: [{ type: "estimate", callId: "e1", estimate } as never] });
+    expect(agent.approvalKeyInOtherConversation(a.id, [key])).toBe(true);
+    expect(agent.approvalKeyInOtherConversation(b.id, [key])).toBe(false);
+    expect(agent.approvalKeyInOtherConversation(a.id, [`a_${hex("f")}`])).toBe(false);
+  });
+});
+
 describe("spend ledger", () => {
   it("records, sums per day and provider, and refunds", () => {
     agent.recordSpend(`g_${hex("1")}`, "mock", 1, "2026-12-07");

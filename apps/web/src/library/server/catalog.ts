@@ -2,7 +2,7 @@
  * Server-only view over library + user store (owner: A). Merges read-only library items with user-store
  * items and resolves user-board saves into summaries. Never writes to the data home.
  */
-import { MakeStore, getBoardPrefs, getLibrary, listFavoriteIds, pillBySlug, seededShuffle, type Store } from "@stash/data";
+import { MakeStore, getBoardPrefs, getLibrary, type Library, listFavoriteIds, pillBySlug, seededShuffle, type Store } from "@stash/data";
 import {
   ITEM_KINDS,
   REFERENCE_TYPES,
@@ -20,8 +20,9 @@ import {
   mediaUrl,
 } from "@stash/schema";
 import type { BoardCard } from "../types";
-import { BUCKET_SWATCH, passes, resolveFilter, usesMakerFilters, type FilterContext, type ItemFilter } from "./filters";
+import { fold, haystack, BUCKET_SWATCH, passes, resolveFilter, usesMakerFilters, type FilterContext, type ItemFilter } from "./filters";
 import { bucketOf, type ColorBucket } from "../color-filter";
+import { countTags, features, rankSimilar, type Features } from "./similar";
 
 const PLAYABLE_KINDS = new Set(["video", "gif", "motion"]);
 
@@ -30,7 +31,7 @@ export function summaryFromItem(item: StashItem): ItemSummary {
   const payload = item.payload as Record<string, unknown>;
   const media = payload.media as MediaRef | undefined;
   const typefaces = Array.isArray(payload.typefaces)
-    ? (payload.typefaces as { family?: unknown }[]).map((t) => (typeof t?.family === "string" ? t.family : null)).filter((f): f is string => !!f)
+    ? (payload.typefaces as { name?: unknown }[]).map((t) => (typeof t?.name === "string" ? t.name : null)).filter((f): f is string => !!f)
     : [];
   return {
     id: item.id,
@@ -137,7 +138,10 @@ export function pillFilter(tab: string | undefined, store: Store): SavedFilter |
 
 function filterContext(store: Store): FilterContext {
   let byItem: Map<string, string[]> | null = null;
+  const lib = getLibrary();
   return {
+    // Library rows: types derived from their tags at load. User items: only their own referenceType, never inferred.
+    typesOf: (s) => (lib.summary(s.id) ? lib.referenceTypes(s.id) : s.referenceType ? [s.referenceType] : []),
     favorites: new Set(listFavoriteIds(store)),
     userBoardsOf: (itemId) => {
       if (!byItem) {
@@ -184,6 +188,37 @@ function baseRows(query: ListItemsQuery, store: Store): ItemSummary[] {
   return listAll({ board: query.board, sort: query.sort, limit: Number.MAX_SAFE_INTEGER }, store).items;
 }
 
+// Reject distant lengths before allocating a row. Stop once no prefix can still match.
+function distance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = row[0]!;
+    let best = row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j]!;
+      row[j] = Math.min(above + 1, row[j - 1]! + 1, diagonal + Number(a[i - 1] !== b[j - 1]));
+      diagonal = above;
+      best = Math.min(best, row[j]!);
+    }
+    if (best > max) return max + 1;
+  }
+  return row[b.length]!;
+}
+
+export function suggestions(query: ListItemsQuery, store: Store): string[] {
+  const term = fold(query.q?.trim() ?? "");
+  if (!term || term.length > 80) return [];
+  const max = term.length < 6 ? 1 : 2;
+  const candidates = new Map<string, string>();
+  for (const item of baseRows(query, store)) {
+    for (const value of [item.title, ...item.tags]) candidates.set(fold(value), value);
+  }
+  return [...candidates].map(([key, value]) => ({ value, score: distance(term, key, max) }))
+    .filter(({ score }) => score > 0 && score <= max)
+    .sort((a, b) => a.score - b.score).slice(0, 3).map(entry => entry.value);
+}
+
 const byCount = <T extends { count: number }>(a: T, b: T) => b.count - a.count;
 
 /**
@@ -204,7 +239,8 @@ export function facets(query: ListItemsQuery, store: Store): FacetsResponse {
   let favorites = 0;
   const noFavorite = { ...f, favorite: false };
   for (const s of rows) {
-    if (s.referenceType && passes(s, f, ctx, "types")) types.set(s.referenceType, (types.get(s.referenceType) ?? 0) + 1);
+    const own = ctx.typesOf(s);
+    if (own.length > 0 && passes(s, f, ctx, "types")) for (const t of own) types.set(t, (types.get(t) ?? 0) + 1);
     if (passes(s, f, ctx, "kinds")) kinds.set(s.kind, (kinds.get(s.kind) ?? 0) + 1);
     if (passes(s, f, ctx, "sources")) sources.set(s.source, (sources.get(s.source) ?? 0) + 1);
     if (passes(s, f, ctx, "colors")) {
@@ -290,6 +326,66 @@ function listAll(query: ListItemsQuery, store: Store): Page {
   return { items, nextCursor: offset + limit < total ? String(offset + limit) : null, total };
 }
 
+// ---------- Agent search (GET /api/items?agent=1, Spec 1A). The UI listing above is not touched. ----------
+
+export type SearchMatch = "all" | "any";
+
+export interface AgentPage extends Page {
+  /** "all": every word matched. "any": ranked rows that match at least one word. */
+  match: SearchMatch;
+  /** Rows (with every non-text filter applied) that contain each word. */
+  terms: { term: string; count: number }[];
+  /** Board titles (library and the caller's own boards) per returned item id. */
+  boardTitles: Record<string, string[]>;
+}
+
+/**
+ * The agent's search. Every filter except the text applies first (board, kind, favourites, pills, colours), over the
+ * same rows and order as the UI listing. The searched text is wider than the UI's: it adds board titles and colour
+ * names. Without `match`, every word must match; when that finds nothing and there are two or more words, the rows
+ * that match any word come back ranked: more matched words, then more words in the title, then listing order.
+ * Ranking and word counts cover the whole filtered set before the page is cut.
+ */
+export function agentSearch(query: ListItemsQuery, store: Store, match?: SearchMatch): AgentPage {
+  const pill = pillFilter(query.tab, store);
+  const ctx = filterContext(store);
+  const f = resolveFilter({ ...query, q: undefined }, pill);
+  const rows = baseRows(query, store).filter((s) => passes(s, f, ctx));
+  const words = [...new Set(fold(query.q ?? "").split(/\s+/).filter(Boolean))];
+  const lib = getLibrary();
+  const titlesOf = (s: ItemSummary) => {
+    const ids = [...new Set([...s.boards, ...ctx.userBoardsOf(s.id)])];
+    return ids.map((id) => lib.board(id)?.title ?? store.getBoard(id)?.title).filter((t): t is string => !!t);
+  };
+  const colourNames = (s: ItemSummary) => {
+    const names = new Set<string>();
+    for (const hex of s.colors) {
+      const b = bucketOf(hex.slice(0, 7));
+      if (b) names.add(b === "gray" ? "gray grey" : b);
+    }
+    return [...names];
+  };
+  const scored = rows.map((s, index) => {
+    const hay = `${haystack(s)} ${fold([...titlesOf(s), ...colourNames(s)].join(" "))}`;
+    const title = fold(s.title);
+    const hits = words.map((w) => hay.includes(w));
+    return { s, index, hits, matched: hits.filter(Boolean).length, inTitle: words.filter((w) => title.includes(w)).length };
+  });
+  const terms = words.map((term, i) => ({ term, count: scored.filter((r) => r.hits[i]).length }));
+  const all = scored.filter((r) => r.matched === words.length);
+  let used: SearchMatch = match ?? "all";
+  let picked = used === "all" ? all : scored.filter((r) => r.matched > 0);
+  if (match === undefined && all.length === 0 && words.length >= 2) {
+    used = "any";
+    picked = scored.filter((r) => r.matched > 0);
+  }
+  if (used === "any") picked = [...picked].sort((a, b) => b.matched - a.matched || b.inTitle - a.inTitle || a.index - b.index);
+  const page = slicePage(picked.map((r) => r.s), query);
+  const boardTitles: Record<string, string[]> = {};
+  for (const s of page.items) boardTitles[s.id] = titlesOf(s);
+  return { ...page, match: used, terms, boardTitles };
+}
+
 /** All boards: the virtual Made board, library (read-only), then user boards (audit 2026-12-09 #101: docs/CONTRACT.md lists Made here). */
 export function allBoards(store: Store): Board[] {
   return [madeBoard(store), ...getLibrary().boards(), ...store.listBoards()];
@@ -349,4 +445,60 @@ export function boardsForItem(item: StashItem, store: Store): BoardCard[] {
   const libBoards = item.boards.map((id) => lib.board(id)).filter((b): b is Board => b !== null);
   const userBoards = store.boardsOfItem(item.id).map(id => store.getBoard(id)).filter((b): b is Board => b !== null);
   return [...userBoards, ...libBoards].map(b=>boardCard(b,store));
+}
+
+// ---------- Spec 3B1: "more like this" (GET /api/items?similarTo=) ----------
+
+/** Default result count for similarTo when the request sends no limit. */
+export const SIMILAR_LIMIT_DEFAULT = 30;
+
+export interface SimilarPage extends Page {
+  /** Short plain reasons per returned id. */
+  reasons: Record<string, string[]>;
+}
+
+/**
+ * The library part of the candidate set, prepared once per loaded library: rows (in list order), and the tag
+ * rarity table over them. The library is read-only and a reload makes a new Library object, so the WeakMap entry
+ * goes with the old one. User items are counted on every request instead (see similarItems).
+ */
+const libraryPool = new WeakMap<Library, { rows: Features[]; df: Map<string, number> }>();
+
+function libraryPart(lib: Library) {
+  let part = libraryPool.get(lib);
+  if (!part) {
+    const rows = lib.list({ cursor: "0", limit: Number.MAX_SAFE_INTEGER }).items.map((summary) => features({ summary, types: lib.referenceTypes(summary.id) }));
+    part = { rows, df: countTags(rows) };
+    libraryPool.set(lib, part);
+  }
+  return part;
+}
+
+/**
+ * Items related to one item, best first: the same candidates as the unfiltered list (library rows plus this store's
+ * user items), scored by similar.ts. Null when the seed id is not an item of this scope.
+ */
+export function similarItems(seedId: string, limit: number, store: Store): SimilarPage | null {
+  const seed = findSummary(seedId, store);
+  if (!seed) return null;
+  const lib = getLibrary();
+  const part = libraryPart(lib);
+  // User items change under the cache, so their tags are counted here: a new, changed or removed item counts at once.
+  // Measured 2026-12-15, 2,000 user items, next dev: 14-40 ms app code (50 requests); one earlier run of 10 took 29-279 ms, cause not found.
+  const own = store.listItems().map(summaryFromItem).map((summary) => features({ summary, types: summary.referenceType ? [summary.referenceType] : [] }));
+  const ownDf = countTags(own);
+  const rows = [...own, ...part.rows];
+  const seedTypes = lib.summary(seed.id) ? lib.referenceTypes(seed.id) : seed.referenceType ? [seed.referenceType] : [];
+  const boardMates = new Set(store.boardsOfItem(seed.id).flatMap((b) => store.listSaves(b).map((s) => s.itemId)));
+  const ranked = rankSimilar(
+    features({ summary: seed, types: seedTypes }),
+    { rows, n: rows.length, df: (t) => (part.df.get(t) ?? 0) + (ownDf.get(t) ?? 0) },
+    { limit, boardMates },
+  );
+  return {
+    items: ranked.map((r) => r.summary),
+    nextCursor: null,
+    total: ranked.length,
+    reasons: Object.fromEntries(ranked.map((r) => [r.summary.id, r.reasons])),
+  };
 }

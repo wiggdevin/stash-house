@@ -1,17 +1,11 @@
 "use client";
-/**
- * "More" at the end of the canvas rail (2026-12-11, round 2): the less-used tools and the arrange tools in one menu, so
- * the rail fits a 900px window (and 390x844) without scrolling. Each row keeps its tool's test id, accessible name,
- * disabled state and on/off state, and shows its keyboard shortcut; the shortcuts work with the menu closed. It opens
- * right of the rail like New frame and Make from this, and closes on Escape, an outside click, a resize or a pick,
- * with focus back on the More button. Menu look: the New frame menu's.
- */
-import { Ellipsis } from "lucide-react";
+/** More and Settings share the same keyboard, focus, dismissal and placement rules. */
+import { Ellipsis, Settings } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { cn } from "@/lib/cn";
 import { createPortal } from "react-dom";
-import { railMenuPlace } from "../layout";
 import { bottomFadeMask, useMoreBelow } from "../useEdgeFade";
-import { RAIL_BUTTON } from "./CanvasRail";
+import { RAIL_BUTTON, railMenuPlace } from "./CanvasRail";
 
 export type MoreItem = {
   /** The tool's name: the row's test id is `canvas-tool-<name>`, as on the rail. */
@@ -25,15 +19,19 @@ export type MoreItem = {
   disabled?: boolean;
   /** On/off tools (library, snap, lock, sheet): a checkbox row. */
   checked?: boolean;
+  radio?: boolean;
 };
 
-const ROW = "[role=menuitem],[role=menuitemcheckbox]";
+const ROW = "[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio]";
 /** The menu's expected height for placement: 34px rows (44px on touch, `pointer-coarse:h-11`) and 6px padding. */
-const menuHeight = (n: number) => n * (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches ? 44 : 34) + 12;
+const menuHeight = (n: number) => n * (window.innerWidth < 640 || typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches ? 44 : 34) + 12;
 
-export function RailMoreMenu({ items, side }: { items: MoreItem[]; side: number }) {
+export function RailMoreMenu({ items, side, settings = false }: { items: MoreItem[]; side: number; settings?: boolean }) {
+  const name = settings ? "settings" : "more";
+  const label = settings ? "Canvas settings" : "More tools";
+  const Icon = settings ? Settings : Ellipsis;
   const [open, setOpen] = useState(false);
-  const [place, setPlace] = useState<{ left: number; top: number; maxH: number } | null>(null);
+  const [place, setPlace] = useState<ReturnType<typeof railMenuPlace> | null>(null);
   const menuId = useId();
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -70,22 +68,19 @@ export function RailMoreMenu({ items, side }: { items: MoreItem[]; side: number 
       <button
         ref={btn}
         type="button"
-        data-testid="canvas-tool-more"
-        aria-label="More tools"
-        title="More tools"
+        data-testid={`canvas-tool-${name}`}
+        aria-label={label}
+        title={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => {
-          // It ends where the rail ends: the window's foot on wide screens, 8px above the chat box on phones.
-          const floor = btn.current?.closest("[data-testid=canvas-rail]")?.getBoundingClientRect().bottom || window.innerHeight;
-          const at = railMenuPlace(btn.current?.getBoundingClientRect(), side, floor, menuHeight(items.length));
-          setPlace({ ...at, maxH: Math.max(120, floor - at.top - 8) });
+          setPlace(railMenuPlace(btn.current, side, settings ? 156 : menuHeight(items.length), 280));
           setOpen((o) => !o);
         }}
-        className={`${RAIL_BUTTON} aria-expanded:bg-gray-800`}
+        className={RAIL_BUTTON}
       >
-        <Ellipsis className="size-4" aria-hidden />
+        <Icon aria-hidden />
       </button>
       {open && typeof document !== "undefined"
         ? createPortal(
@@ -96,9 +91,9 @@ export function RailMoreMenu({ items, side }: { items: MoreItem[]; side: number 
               }}
               id={menuId}
               role="menu"
-              aria-label="More tools"
+              aria-label={label}
               tabIndex={-1}
-              data-testid="canvas-more-menu"
+              data-testid={`canvas-${name}-menu`}
               data-hotkey-boundary
               onKeyDown={(e) => {
                 const list = rows();
@@ -114,20 +109,23 @@ export function RailMoreMenu({ items, side }: { items: MoreItem[]; side: number 
                   list[e.key === "Home" ? 0 : list.length - 1]?.focus();
                 } else if (e.key === "Tab") {
                   // A menu is one stop: Tab leaves it, from the More button.
-                  e.preventDefault();
                   close();
                 }
               }}
               // A bottom fade while rows sit below its edge (a short window).
               data-more={fade.more || undefined}
-              style={{ ...(place ? { left: place.left, top: place.top, maxHeight: place.maxH } : {}), ...bottomFadeMask(fade.more) }}
-              className="fixed z-50 w-[min(280px,calc(100vw-72px))] overflow-y-auto rounded-2xl bg-gray-950 p-1.5 shadow-2xl outline-none motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]"
+              style={{ ...place, ...bottomFadeMask(fade.more) }}
+              className={cn(
+                "fixed z-[65] w-[min(280px,calc(100vw-72px))] overflow-y-auto rounded-2xl bg-gray-950 p-1.5 shadow-2xl ring-1 ring-white/[.06] outline-none motion-safe:animate-[chip-in_180ms_cubic-bezier(.25,.25,0,1)]",
+                settings && "grid grid-cols-2 gap-x-1 gap-y-2 rounded-[20px] p-3",
+              )}
             >
+              {settings && <p className="col-span-2 px-1 text-sm font-medium text-foreground">Rail position</p>}
               {items.map((it) => (
                 <button
                   key={it.name}
                   type="button"
-                  role={it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+                  role={it.radio ? "menuitemradio" : it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
                   aria-checked={it.checked}
                   tabIndex={-1}
                   data-testid={`canvas-tool-${it.name}`}
@@ -140,19 +138,27 @@ export function RailMoreMenu({ items, side }: { items: MoreItem[]; side: number 
                     close();
                     it.onClick();
                   }}
-                  // 44px rows on touch; 34px with a mouse (the New frame menu's rows).
-                  className="flex h-[34px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[15px] leading-[22px] text-foreground outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] hover:bg-gray-900 focus-visible:bg-gray-900 disabled:opacity-35 disabled:hover:bg-transparent aria-checked:text-white pointer-coarse:h-11"
+                  className={cn(
+                    "flex h-[34px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[15px] leading-[22px] text-foreground outline-none transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] hover:bg-gray-900 focus-visible:bg-gray-900 disabled:opacity-35 disabled:hover:bg-transparent aria-checked:text-white max-sm:h-11 pointer-coarse:h-11 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-400",
+                    it.radio && "h-11 justify-center rounded-full bg-gray-900 text-center text-sm aria-checked:bg-white aria-checked:text-black",
+                    settings && !it.radio && "col-span-2 h-11",
+                  )}
                 >
-                  <span className="grid size-4 shrink-0 place-items-center text-muted-foreground" aria-hidden>
+                  <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-4 [&_svg]:stroke-[2.15]" aria-hidden>
                     {it.icon}
                   </span>
-                  <span className="min-w-0 flex-1 truncate">{it.keys ? it.label.replace(/\s*\([^)]*\)$/, "") : it.label}</span>
-                  {it.checked ? <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-foreground" /> : null}
+                  <span className={cn("min-w-0 truncate", !it.radio && "flex-1")}>{it.keys ? it.label.replace(/\s*\([^)]*\)$/, "") : it.label}</span>
+                  {it.checked && !settings ? <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-foreground" /> : null}
                   {it.keys ? (
                     <kbd aria-hidden className="shrink-0 font-sans text-[13px] text-muted-foreground tabular-nums">
                       {it.keys.show}
                     </kbd>
                   ) : null}
+                  {settings && !it.radio && (
+                    <span aria-hidden className={cn("flex h-5 w-8 items-center rounded-full p-0.5", it.checked ? "justify-end bg-white" : "bg-gray-400")}>
+                      <span className="size-4 rounded-full bg-black" />
+                    </span>
+                  )}
                 </button>
               ))}
             </div>,

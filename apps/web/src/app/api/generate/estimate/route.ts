@@ -4,7 +4,7 @@ import { requestStoreScope } from "@/lib/auth/context";
  * POST /api/generate/estimate: GenEstimateRequest (plus an optional `replaces` approval key) in, GenEstimateResponse
  * out. Spends nothing and sends nothing. Owner: Agent-A.
  */
-import { CANVAS_ID_PATTERN, GenEstimateRequestSchema } from "@stash/schema";
+import { CANVAS_ID_PATTERN, GEN_PROMPT_MAX, GenEstimateRequestSchema } from "@stash/schema";
 import { agentRunOf, errorResponse } from "@/agent-server/errors";
 import { estimateForRequest } from "@/agent-server/jobs";
 
@@ -24,7 +24,15 @@ async function handlePOST(req: Request) {
     if (preview !== undefined && preview !== true) return badInput("bad preview flag");
     if (preview && replaces !== undefined) return badInput("a preview replaces no key");
     const parsed = GenEstimateRequestSchema.safeParse(body && typeof body === "object" && !Array.isArray(body) ? fields : body);
-    if (!parsed.success) return badInput(parsed.error.issues);
+    if (!parsed.success) {
+      if (parsed.error.issues.some((i) => i.path[0] === "prompt" && i.code === "too_big")) {
+        return Response.json(
+          { error: `Prompt must be at most ${GEN_PROMPT_MAX.toLocaleString("en-US")} characters.`, detail: parsed.error.issues },
+          { status: 400 },
+        );
+      }
+      return badInput(parsed.error.issues);
+    }
     if (parsed.data.canvas && !CANVAS_ID_PATTERN.test(parsed.data.canvas.canvasId)) return badInput("bad canvas id");
     return Response.json({ estimate: await estimateForRequest(requestStoreScope(req), parsed.data, runId, replaces as string | undefined, preview === true) });
   } catch (e) {

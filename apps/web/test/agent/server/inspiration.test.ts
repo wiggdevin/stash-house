@@ -231,8 +231,8 @@ describe("model switch", () => {
     const first = await ndjson(await send("ok", { ...lib, message: "find red things" })).rest();
     const conversationId = (first[0] as Extract<ChatEvent, { type: "start" }>).conversationId;
 
-    const gpt = await ndjson(await send("ok", { ...lib, conversationId, model: "gpt-6.2-sol", message: "and blue?" })).rest();
-    expect(gpt[0]).toMatchObject({ type: "start", model: "gpt-6.2-sol", provider: "gpt" });
+    const gpt = await ndjson(await send("ok", { ...lib, conversationId, model: "gpt-6.3-astra", message: "and blue?" })).rest();
+    expect(gpt[0]).toMatchObject({ type: "start", model: "gpt-6.3-astra", provider: "gpt" });
     expect(gpt.find((e) => e.type === "tool_call")).toMatchObject({ name: "search_library" });
     expect(gpt.at(-1)).toMatchObject({ type: "done", answer: "Codex answer." });
     const codexRuns = () =>
@@ -250,7 +250,7 @@ describe("model switch", () => {
     // The config the run used: priority tier, stash server only.
     expect(readFileSync(join(dir, "agent-work", "codex-home", "config.toml"), "utf8")).toContain('service_tier = "priority"');
 
-    await ndjson(await send("ok", { ...lib, conversationId, model: "gpt-6.2-sol", message: "and green?" })).rest();
+    await ndjson(await send("ok", { ...lib, conversationId, model: "gpt-6.3-astra", message: "and green?" })).rest();
     const again = codexRuns().at(-1)!;
     expect(again.argv.slice(0, 2)).toEqual(["exec", "resume"]);
     expect(again.argv.at(-2)).toBe("0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b");

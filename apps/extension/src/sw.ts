@@ -13,8 +13,10 @@ import { cancelPick, captureStep, pickRegion, type PageMetrics } from "./capture
 import {
   asHoverSave,
   asHoverSvg,
+  validPickMessage,
   HOVER_ORIGINS,
   HOVER_SCRIPT_ID,
+  type HoverDestination,
   PROTECTED_VIDEO,
   rasterSize,
   reconcile,
@@ -25,6 +27,7 @@ import {
   SVG_REFUSED,
   unwrapNext,
 } from "./hover-logic.ts";
+import { orderBoards } from "./board-menu.ts";
 import { PanelScanJobs } from "./jobs";
 import { Pairing } from "./pairing.ts";
 import {
@@ -66,7 +69,9 @@ interface Stored {
   expiresAt?: string;
   /** The checked origin that issued the token: every call with the token goes there (fix 1 BLOCK 1). */
   tokenOrigin?: string;
-  defaultBoardId?: string;
+  recentBoardIds?: string[];
+  defaultBoardId?: string | null; // null: explicit Library pick. Absent: panel can auto-select.
+  defaultBoardTitle?: string | null;
   /** A pending attempt, bound to the checked origin it was started on. */
   pair?: { pairId: string; verifier: string; userCode: string; expiresAt: string; origin?: string };
   /** The hover Save button is on (it also needs the optional host permission and a pairing). */
@@ -113,18 +118,36 @@ type Bound = Awaited<ReturnType<typeof bound>>;
 /** True while the stored credential is still `at`: same token, token id and bound origin. */
 const samePairing = (s: Stored, at: Bound) => s.token === at.token && s.tokenId === at.tokenId && s.tokenOrigin === at.origin;
 class PairingChanged extends Error {}
+class DestinationChanged extends Error {
+  constructor() {
+    super("The destination changed. Check the new label and click again.");
+  }
+}
+/** Never take the write target from the content script. Its snapshot is only a precondition. */
+function checkDestination(s: Stored, shown: unknown): HoverDestination {
+  if (!s.defaultBoardId && shown === null) return null;
+  const board = shown as Partial<NonNullable<HoverDestination>> | null;
+  if (!s.defaultBoardId || !s.defaultBoardTitle || board?.id !== s.defaultBoardId || board.title !== s.defaultBoardTitle) {
+    throw new DestinationChanged();
+  }
+  return { id: s.defaultBoardId, title: s.defaultBoardTitle };
+}
 /**
  * A batch's client (fix 2 item 1): each save checks, right before it is sent and after its file was prepared, that the
  * pairing the batch started with is still the stored one. Else nothing is sent.
  */
 class BatchClient extends Client {
   private readonly at: Bound;
-  constructor(at: Bound) {
+  private readonly hover?: HoverDestination;
+  constructor(at: Bound, hover?: HoverDestination) {
     super(at.origin, at.token);
     this.at = at;
+    this.hover = hover;
   }
   override async save(meta: SaveMeta, file: Blob | null): Promise<SavedItem> {
-    if (!samePairing(await load(), this.at)) throw new PairingChanged(PAIRING_CHANGED);
+    const s = await load();
+    if (!samePairing(s, this.at)) throw new PairingChanged(PAIRING_CHANGED);
+    if (this.hover !== undefined) checkDestination(s, this.hover);
     return super.save(meta, file);
   }
 }
@@ -182,7 +205,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   void (async () => {
     const s = await load();
     const pageUrl = info.pageUrl ?? tab?.url ?? "";
-    const base = { pageUrl, pageTitle: tab?.title ?? "", boardId: s.defaultBoardId, method: "menu" as const, docUrl: info.frameUrl ?? info.pageUrl };
+    const base = { pageUrl, pageTitle: tab?.title ?? "", boardId: s.defaultBoardId ?? undefined, method: "menu" as const, docUrl: info.frameUrl ?? info.pageUrl };
     // The clicked frame: a video is checked and read there (review B1).
     const where = (tabId: number): Target => ({ tabId, frameId: info.frameId ?? 0 });
     try {
@@ -539,6 +562,20 @@ async function saveOne(t: Target, c: Candidate, base: Base, cl?: Client): Promis
 // (or the keyboard command) on that tab, like a scan. Frames come from captureVisibleTab, at most two a second.
 export type CaptureKind = "visible" | "full" | "region";
 let lastCaptureAt = 0;
+/**
+ * Tabs with a capture between its start and its screenshot (audit 2 WARN 7): a second one there is refused, so a new
+ * region overlay never dims the first one's frame. `claimCapture` returns the release, which only ever frees its own.
+ */
+const capturing = new Set<number>();
+function claimCapture(tabId: number): () => void {
+  if (capturing.has(tabId)) throw new Error("A capture is already running on this tab. Finish or cancel it first.");
+  capturing.add(tabId);
+  let held = true;
+  return () => {
+    if (held) capturing.delete(tabId);
+    held = false;
+  };
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function inPage<A extends unknown[], T>(tabId: number, func: (...args: A) => T | Promise<T>, args: A): Promise<Awaited<T>> {
   const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
@@ -642,8 +679,18 @@ async function captureRegion(tabId: number, windowId: number, guard: TabGuard): 
   }
 }
 /** Capture and save. Null when the person cancelled a region. */
-async function captureAndSave(tabId: number, kind: CaptureKind, boardId?: string): Promise<({ item: SavedItem } & Omit<Captured, "blob">) | null> {
-  const b = await bound(await refuseOwnPage(tabId));
+async function captureAndSave(tabId: number, kind: CaptureKind, panel?: Extract<Msg, { type: "capture" }>): Promise<({ item: SavedItem } & Omit<Captured, "blob">) | null> {
+  const release = claimCapture(tabId);
+  try {
+    return await captureAndSaveHeld(tabId, kind, release, panel);
+  } finally {
+    release();
+  }
+}
+async function captureAndSaveHeld(tabId: number, kind: CaptureKind, release: () => void, panel?: Extract<Msg, { type: "capture" }>): Promise<({ item: SavedItem } & Omit<Captured, "blob">) | null> {
+  const before = await refuseOwnPage(tabId);
+  const boardId = panel ? panel.boardId : before.defaultBoardId ?? undefined;
+  const b = await bound(before);
   const c0 = new Client(b.origin, b.token);
   const tab = await chrome.tabs.get(tabId);
   let shot: Captured | null;
@@ -658,10 +705,14 @@ async function captureAndSave(tabId: number, kind: CaptureKind, boardId?: string
     if (e instanceof Error && /activeTab|permission|Cannot access/i.test(e.message)) throw new Error(TAB_UNSEEN);
     throw e;
   }
+  // The screenshot is taken: another capture on this tab may start while this one uploads.
+  release();
   if (!shot) return null;
   const { blob, ...facts } = shot;
   const meta: SaveMeta = { kind: "image", pageUrl: tab.url ?? "", pageTitle: tab.title ?? "", boardId, method: `capture-${kind}`, width: facts.width, height: facts.height, clientSaveId: crypto.randomUUID(), extVersion: VERSION };
-  return { item: await c0.save(meta, blob), ...facts };
+  const item = await c0.save(meta, blob);
+  if (panel) await rememberAfterSave(before, b, boardId, panel.boardTitle);
+  return { item, ...facts };
 }
 // The keyboard command (manifest "capture-region", Alt+Shift+R) grants activeTab like an icon click.
 chrome.commands.onCommand.addListener((command, tab) => {
@@ -669,7 +720,7 @@ chrome.commands.onCommand.addListener((command, tab) => {
   const tabId = tab.id;
   void (async () => {
     try {
-      const out = await captureAndSave(tabId, "region", (await load()).defaultBoardId);
+      const out = await captureAndSave(tabId, "region");
       if (out) await badge(tabId, "✓", "#1d9e55");
     } catch (e) {
       await badge(tabId, "!", "#e5484d", e instanceof Error && e.message === OWN_PAGE ? OWN_PAGE : undefined);
@@ -688,9 +739,9 @@ async function hoverWanted(): Promise<boolean> {
   const s = await load();
   return s.hover === true && !!s.token && (await chrome.permissions.contains({ origins: HOVER_ORIGINS }));
 }
-async function tearDownOpenTabs() {
+async function notifyHover(type: "stash-hover-teardown" | "stash-hover-destination-changed") {
   for (const t of await chrome.tabs.query({ url: HOVER_ORIGINS })) {
-    if (t.id !== undefined) await chrome.tabs.sendMessage(t.id, { type: "stash-hover-teardown" }).catch(() => undefined);
+    if (t.id !== undefined) await chrome.tabs.sendMessage(t.id, { type }).catch(() => undefined);
   }
 }
 let hoverTail: Promise<unknown> = Promise.resolve();
@@ -719,7 +770,7 @@ async function reconcileHoverNow(): Promise<{ on: boolean }> {
     }
   } else if (step === "unregister") {
     await chrome.scripting.unregisterContentScripts({ ids: [HOVER_SCRIPT_ID] });
-    await tearDownOpenTabs();
+    await notifyHover("stash-hover-teardown");
   }
   return { on: want };
 }
@@ -727,10 +778,59 @@ chrome.runtime.onStartup.addListener(() => void reconcileHover().catch(() => und
 chrome.runtime.onInstalled.addListener(() => void reconcileHover().catch(() => undefined));
 chrome.permissions.onRemoved.addListener(() => void reconcileHover().catch(() => undefined));
 
+/** Inside the pairing queue. Publish only an invalidation, never a board list or storage changes. */
+async function rememberBoard(s: Stored, id?: string | null, title?: string) {
+  const name = title ?? (id === s.defaultBoardId ? s.defaultBoardTitle : null);
+  if (id === s.defaultBoardId && name === s.defaultBoardTitle) return;
+  if (id) {
+    const recentBoardIds = [...new Set([id, ...(s.defaultBoardId ? [s.defaultBoardId] : []), ...(s.recentBoardIds ?? [])])].slice(0, 100);
+    await chrome.storage.local.set({ defaultBoardId: id, defaultBoardTitle: name ?? null, recentBoardIds });
+  } else if (id === null) {
+    await chrome.storage.local.set({ defaultBoardId: null, defaultBoardTitle: null });
+  } else await chrome.storage.local.remove(["defaultBoardId", "defaultBoardTitle", "recentBoardIds"]);
+  if (s.hover) void notifyHover("stash-hover-destination-changed").catch(() => undefined);
+}
+
+/** A panel save or capture may finish after a newer pick or an Unpair. Neither should be undone. */
+async function rememberAfterSave(before: Stored, at: Bound, id?: string, title?: string) {
+  if (!id || (id === before.defaultBoardId && before.defaultBoardTitle)) return;
+  await pairing.run(async () => {
+    const cur = await load();
+    if (samePairing(cur, at) && cur.defaultBoardId === before.defaultBoardId && cur.defaultBoardTitle === before.defaultBoardTitle) {
+      await rememberBoard(cur, id, title);
+    }
+  });
+}
+
+// Earlier installs kept only an ID. Share the first lookup across tabs, then use the persisted choice.
+let lookup: { at: Bound; id: string; pending: Promise<void> } | undefined;
+async function hoverDestination(s: Stored, at: Bound): Promise<HoverDestination> {
+  const id = s.defaultBoardId;
+  if (id && !s.defaultBoardTitle) {
+    if (!lookup || lookup.id !== id || !samePairing(s, lookup.at)) {
+      const pending = new Client(at.origin, at.token).boards().then((list) => pairing.run(async () => {
+        const cur = await load();
+        if (!samePairing(cur, at) || cur.defaultBoardId !== id || cur.defaultBoardTitle) return;
+        const board = list.find((b) => b.id === id);
+        if (board) await rememberBoard(cur, id, board.title);
+      })).finally(() => {
+        if (lookup?.pending === pending) lookup = undefined;
+      });
+      lookup = { at, id, pending };
+    }
+    await lookup.pending;
+    s = await load();
+    if (!samePairing(s, at)) throw new PairingChanged(PAIRING_CHANGED);
+  }
+  if (!s.defaultBoardId) return null;
+  if (!s.defaultBoardTitle) throw new Error("Check the board in the side panel.");
+  return { id: s.defaultBoardId, title: s.defaultBoardTitle };
+}
+
 /** Messages from the hover content script: one narrow allow-list, the page facts taken from the sender tab. */
 async function handleContent(msg: unknown, tab: chrome.tabs.Tab, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const type = (msg as { type?: unknown } | null)?.type;
-  const s = await load();
+  let s = await load();
   if (type === "hover-probe-on") return s.hoverProbe === true;
   if (type === "hover-probe") {
     if (s.hoverProbe !== true) throw new Error("Probe off");
@@ -739,7 +839,7 @@ async function handleContent(msg: unknown, tab: chrome.tabs.Tab, sender: chrome.
   }
   const save = asHoverSave(msg);
   const svg = save ? null : asHoverSvg(msg);
-  if (!save && !svg) throw new Error("Unknown message");
+  if (!save && !svg && type !== "hover-destination" && type !== "hover-boards") throw new Error("Unknown message");
   if (!(await hoverWanted())) throw new Error("Hover stashing is off");
   if (tab.id === undefined || !tab.url || !/^https?:/.test(tab.url)) throw new Error("No page");
   const own = boundHttps(s);
@@ -747,23 +847,51 @@ async function handleContent(msg: unknown, tab: chrome.tabs.Tab, sender: chrome.
   if (own && !sender.url) throw new Error(TAB_UNSEEN);
   if (onPairedServer(tab.url, own) || onPairedServer(sender.url, own)) throw new Error(OWN_PAGE);
   const b = await bound(s);
-  const cl = new Client(b.origin, b.token);
+  if (type === "hover-destination") return hoverDestination(s, b);
+  const pick = (msg as { pick?: HoverDestination }).pick;
+  if (pick !== undefined && !validPickMessage(msg, save ?? svg)) throw new Error("Unknown message");
+  if (type === "hover-boards" || pick !== undefined) {
+    if (!tab.url.startsWith("https:") || !sender.url?.startsWith("https:")) throw new Error("No page");
+    const boards = await new Client(b.origin, b.token).boards();
+    s = await pairing.run(async () => {
+      const cur = await load();
+      if (!samePairing(cur, b) || !(await hoverWanted())) throw new PairingChanged(PAIRING_CHANGED);
+      checkDestination(cur, (msg as { destination?: unknown }).destination);
+      if (type === "hover-boards") return cur;
+      // Resolve the choice against the paired server, never use a page-supplied write target.
+      if (pick === null) {
+        await rememberBoard(cur, null);
+      } else {
+        const board = boards.find(row => row.id === pick?.id && row.title === pick.title);
+        if (!board) throw new DestinationChanged();
+        await rememberBoard(cur, board.id, board.title);
+      }
+      void chrome.runtime.sendMessage?.({ type: "stash-board-picked" }).catch(() => undefined);
+      return load();
+    });
+    if (type === "hover-boards") {
+      return orderBoards(boards, [s.defaultBoardId ?? "", ...(s.recentBoardIds ?? [])]);
+    }
+  }
+  const cl = new BatchClient(b, checkDestination(s, pick === undefined ? (msg as { destination?: unknown }).destination : pick));
   const at: Target = { tabId: tab.id, frameId: sender.frameId ?? 0, documentId: sender.documentId };
   const clientSaveId = save?.clientSaveId ?? svg?.clientSaveId;
-  const base: Base = { pageUrl: tab.url, pageTitle: tab.title ?? "", boardId: s.defaultBoardId, method: "hover", docUrl: sender.url, ...(clientSaveId ? { clientSaveId } : {}) };
+  const base: Base = { pageUrl: tab.url, pageTitle: tab.title ?? "", boardId: s.defaultBoardId ?? undefined, method: "hover", docUrl: sender.url, ...(clientSaveId ? { clientSaveId } : {}) };
   if (svg) return saveSvg(at, svg, base, cl);
   if (!save) throw new Error("Unknown message");
   return saveOne(at, { url: save.url, kind: save.kind, w: save.w, h: save.h, alt: save.alt, ...(save.best ? { best: save.best } : {}), ...(save.link ? { link: save.link } : {}) }, base, cl);
 }
 
+const STASH_MAX = 20;
 /** The panel's stash of picked items (at most 20); each result carries its item's index (review W8). */
-async function stashItems(msg: { tabId: number; windowId?: number; documentId?: string; items: Candidate[]; pageUrl: string; pageTitle: string; boardId?: string }) {
+async function stashItems(msg: Extract<Msg, { type: "save" }>) {
   const out: { index: number; url: string; item?: SavedItem; error?: string; needsAccess?: string }[] = [];
   // Only a row with a link needs its document's address; no in-page read otherwise (the video slice's rule).
-  const items = msg.items.slice(0, 20);
+  const items = msg.items.slice(0, STASH_MAX);
   // The batch is bound to the pairing it started with (fix 1 BLOCK 1), the one the own-page check used: each row is
   // checked again right before it is sent (fix 2 item 1), and the batch stops at the first row that finds it changed.
-  const at = await bound(await refuseOwnPage(msg.tabId));
+  const before = await refuseOwnPage(msg.tabId);
+  const at = await bound(before);
   const cl = new BatchClient(at);
   // A stash from a scan whose page was reloaded, replaced or left, or is no longer in front: refused whole, before
   // anything is read or sent. A panel save without a document id or window is refused too (review NIT 1).
@@ -786,8 +914,9 @@ async function stashItems(msg: { tabId: number; windowId?: number; documentId?: 
       out.push({ index, url: c.url, error: e instanceof Error ? e.message : "Stash failed", ...(e instanceof AccessError ? { needsAccess: e.origin } : {}) });
     }
   }
-  // The board choice is stored for the pairing the batch ran with, in the pairing queue so Unpair cannot interleave.
-  if (msg.boardId) await pairing.run(async () => void (samePairing(await load(), at) && (await chrome.storage.local.set({ defaultBoardId: msg.boardId }))));
+  // A pick past the cap is not sent: each one is reported, never dropped without a word (audit 2).
+  for (const [i, c] of msg.items.entries()) if (i >= STASH_MAX) out.push({ index: i, url: c.url, error: `Not stashed: one stash takes at most ${STASH_MAX} items` });
+  await rememberAfterSave(before, at, msg.boardId, msg.boardTitle);
   return out;
 }
 
@@ -928,7 +1057,7 @@ async function status(ask = true): Promise<object> {
  * and gives back the servers' host access (Unpair, and a 401 on status). Runs inside the pairing queue.
  */
 async function forgetPairing(s: Stored): Promise<Release> {
-  await chrome.storage.local.remove(["token", "tokenId", "expiresAt", "tokenOrigin", "pair", "defaultBoardId"]);
+  await chrome.storage.local.remove(["token", "tokenId", "expiresAt", "tokenOrigin", "pair", "defaultBoardId", "defaultBoardTitle", "recentBoardIds"]);
   await reconcileHover().catch(() => undefined);
   const released = [await releaseServer(s.tokenOrigin, [], access), await releaseServer(s.pair?.origin, [], access)];
   return released.includes("failed") ? "failed" : released[0]!;
@@ -943,14 +1072,14 @@ type Msg =
   | { type: "boards"; q?: string }
   | { type: "defaultBoard" }
   | { type: "createBoard"; title: string }
-  | { type: "setDefaultBoard"; boardId: string }
+  | { type: "setDefaultBoard"; boardId: string; boardTitle?: string }
   | { type: "scan"; tabId: number; cap?: number }
   | { type: "scrollStep"; tabId: number; documentId?: string; step: "begin" | "step" | "restore"; y: number }
   | { type: "thumb"; tabId: number; url: string; panel: string; scanId: number; documentId?: string; svg?: { index: number; hash: number } }
   | { type: "cancelThumbs"; panel: string; scanId: number }
-  | { type: "save"; tabId: number; windowId?: number; documentId?: string; items: Candidate[]; pageUrl: string; pageTitle: string; boardId?: string }
+  | { type: "save"; tabId: number; windowId?: number; documentId?: string; items: Candidate[]; pageUrl: string; pageTitle: string; boardId?: string; boardTitle?: string }
   | { type: "alive"; tabId: number; windowId?: number; documentId?: string }
-  | { type: "capture"; tabId: number; kind: CaptureKind; boardId?: string }
+  | { type: "capture"; tabId: number; kind: CaptureKind; boardId?: string; boardTitle?: string }
   | { type: "setHover"; on: boolean }
   | { type: "recent" }
   | { type: "recentThumb"; itemId: string }
@@ -984,15 +1113,19 @@ async function handle(msg: Msg): Promise<unknown> {
         return { ok: true, revoked, released: await forgetPairing(s) };
       });
     case "boards": {
-      const at = await bound();
+      const before = await load();
+      const at = await bound(before);
       const list = await new Client(at.origin, at.token).boards(msg.q ?? "");
-      if (!msg.q && list.length) {
+      if (!msg.q) {
         await pairing.run(async () => {
           const cur = await load();
           if (!samePairing(cur, at)) return;
-          if (!cur.defaultBoardId || !list.some((b) => b.id === cur.defaultBoardId)) {
-            await chrome.storage.local.set({ defaultBoardId: list[0]!.id });
-          }
+          if (cur.defaultBoardId === null) return;
+          const selected = list.find((b) => b.id === cur.defaultBoardId);
+          // A slow list can predate a board just created in another panel.
+          if (cur.defaultBoardId !== before.defaultBoardId && (!selected || cur.defaultBoardTitle)) return;
+          const board = selected ?? list[0];
+          await rememberBoard(cur, board?.id, board?.title);
         });
       }
       return list;
@@ -1004,8 +1137,9 @@ async function handle(msg: Msg): Promise<unknown> {
       const board = await new Client(at.origin, at.token).createBoard(msg.title);
       let kept = false;
       await pairing.run(async () => {
-        if (!samePairing(await load(), at)) return;
-        await chrome.storage.local.set({ defaultBoardId: board.id });
+        const cur = await load();
+        if (!samePairing(cur, at)) return;
+        await rememberBoard(cur, board.id, board.title);
         kept = true;
       });
       if (!kept) throw new PairingChanged(PAIRING_CHANGED);
@@ -1013,7 +1147,8 @@ async function handle(msg: Msg): Promise<unknown> {
     }
     case "setDefaultBoard":
       await pairing.run(async () => {
-        if ((await load()).token) await chrome.storage.local.set({ defaultBoardId: msg.boardId });
+        const cur = await load();
+        if (cur.token) await rememberBoard(cur, msg.boardId, msg.boardTitle);
       });
       return { ok: true };
     case "scan": {
@@ -1069,9 +1204,7 @@ async function handle(msg: Msg): Promise<unknown> {
       return scanVerdict(msg.tabId, msg.windowId, msg.documentId);
     case "capture": {
       if (!["visible", "full", "region"].includes(msg.kind)) throw new Error("Unknown capture");
-      const out = await captureAndSave(msg.tabId, msg.kind, msg.boardId);
-      if (out && msg.boardId) await chrome.storage.local.set({ defaultBoardId: msg.boardId });
-      return out;
+      return captureAndSave(msg.tabId, msg.kind, msg);
     }
     case "setHover": {
       // Turning it on: the panel asked for the host permission in its click handler (a user gesture) first.
@@ -1099,7 +1232,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tab = sender.tab;
     handleContent(msg, tab, sender).then(
       (data) => sendResponse({ ok: true, data }),
-      (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }),
+      (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e), ...(e instanceof DestinationChanged ? { destinationChanged: true } : {}) }),
     );
     return true;
   }

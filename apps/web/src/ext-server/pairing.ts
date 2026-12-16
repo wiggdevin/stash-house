@@ -8,9 +8,15 @@ import type { StoreScope } from "@stash/schema";
  * returned once; no raw token is ever held here.
  *
  * Next may load route handlers and pages as separate module instances, so the map lives on globalThis.
+ *
+ * Spec 3A (2026-12-15): the same store also holds assistant library pairings. Each record carries its `kind`, the
+ * `storeScope` it was started in and the `grants` the credential will get; all three are bound for the request's life.
+ * Every read and decision names the kind it expects, and a record of the other kind is "unknown" (404), so a Saver pair
+ * can never be decided, polled or cancelled as an assistant pair, nor the reverse. Poll input never adds a scope: the
+ * credential is made from the record only.
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { createCredential, getStore } from "@stash/data";
+import { createCredential, getStore, type CredentialKind } from "@stash/data";
 import { EXT_SCOPES } from "./guard";
 
 export const PAIR_TTL_MS = 5 * 60_000;
@@ -21,6 +27,11 @@ const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 export type PairStatus = "pending" | "approved" | "denied" | "collected";
 export interface PairRequest {
   id: string;
+  kind: CredentialKind;
+  /** The scope the pair was started in, or null for a caller that did not bind one (the credential then goes to the poller's). */
+  storeScope: StoreScope | null;
+  /** Scopes the credential will carry. The Saver's are fixed at start; an assistant's are set by the owner at decide. */
+  grants: readonly string[];
   userCode: string;
   clientName: string;
   browser: string;
@@ -51,7 +62,16 @@ function userCode(): string {
 
 export type StartResult = { ok: true; pair: PairRequest } | { ok: false; status: 429 };
 
-export function startPair(input: { clientName: string; browser: string; challenge: string }, now = Date.now()): StartResult {
+export interface StartInput {
+  clientName: string;
+  browser: string;
+  challenge: string;
+  /** Default "extension" (the Saver). */
+  kind?: CredentialKind;
+  storeScope?: StoreScope;
+}
+
+export function startPair(input: StartInput, now = Date.now()): StartResult {
   const s = state();
   sweep(now);
   s.starts = s.starts.filter((t) => t > now - 60_000);
@@ -59,6 +79,9 @@ export function startPair(input: { clientName: string; browser: string; challeng
   s.starts.push(now);
   const pair: PairRequest = {
     id: `pr_${randomUUID().replaceAll("-", "")}`,
+    kind: input.kind ?? "extension",
+    storeScope: input.storeScope ?? null,
+    grants: (input.kind ?? "extension") === "extension" ? [...EXT_SCOPES] : [],
     userCode: userCode(),
     clientName: input.clientName,
     browser: input.browser,
@@ -71,17 +94,28 @@ export function startPair(input: { clientName: string; browser: string; challeng
   return { ok: true, pair };
 }
 
-/** Pending, unexpired requests, newest first (the /connect-extension page). */
-export function pendingPairs(now = Date.now()): PairRequest[] {
+/** The record of `id` only when it is of `kind`: the other kind's pair does not exist for this caller. */
+function pairOf(id: string, kind: CredentialKind): PairRequest | undefined {
+  const p = state().pairs.get(id);
+  return p && p.kind === kind ? p : undefined;
+}
+
+/** Pending, unexpired requests of one kind, newest first (the /connect-extension and /connect-assistant pages). */
+export function pendingPairs(now = Date.now(), kind: CredentialKind = "extension"): PairRequest[] {
   sweep(now);
-  return [...state().pairs.values()].filter((p) => p.status === "pending" && p.expiresAt > now).sort((a, b) => b.createdAt - a.createdAt);
+  return [...state().pairs.values()].filter((p) => p.kind === kind && p.status === "pending" && p.expiresAt > now).sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export type DecideResult = 200 | 404 | 410;
-export function decidePair(id: string, approve: boolean, now = Date.now()): DecideResult {
-  const p = state().pairs.get(id);
+/**
+ * Approve or deny a pending pair of `kind`. `grants` (assistant only) are the scopes the owner chose on the page; they
+ * replace the record's grants at approval. A Saver pair keeps its fixed grants.
+ */
+export function decidePair(id: string, approve: boolean, now = Date.now(), kind: CredentialKind = "extension", grants?: readonly string[]): DecideResult {
+  const p = pairOf(id, kind);
   if (!p) return 404;
   if (p.status !== "pending" || p.expiresAt <= now) return 410;
+  if (approve && kind !== "extension" && grants) p.grants = [...grants];
   p.status = approve ? "approved" : "denied";
   return 200;
 }
@@ -98,8 +132,8 @@ export type CancelResult = 200 | 403 | 404 | 410;
  * The extension gave up on this pairing (Cancel in the panel). Only the holder of the verifier may cancel; a pending or
  * approved-but-not-collected request is closed as denied, so no token is ever issued for it. Already closed: 410.
  */
-export function cancelPair(id: string, verifier: string, now = Date.now()): CancelResult {
-  const p = state().pairs.get(id);
+export function cancelPair(id: string, verifier: string, now = Date.now(), kind: CredentialKind = "extension"): CancelResult {
+  const p = pairOf(id, kind);
   if (!p) return 404;
   if (!sameString(challengeOf(verifier), p.challenge)) return 403;
   if (p.status === "denied" || p.status === "collected" || p.expiresAt <= now) return 410;
@@ -112,13 +146,15 @@ export type PollResult =
   | { status: 403 | 404 | 410 }
   | { status: 200; token: string; tokenId: string; scopes: string[]; expiresAt: string };
 
-export function pollPair(storeScope: StoreScope, id: string, verifier: string, now = Date.now()): PollResult {
-  const p = state().pairs.get(id);
+export function pollPair(storeScope: StoreScope, id: string, verifier: string, now = Date.now(), kind: CredentialKind = "extension"): PollResult {
+  const p = pairOf(id, kind);
   if (!p) return { status: 404 };
   if (!sameString(challengeOf(verifier), p.challenge)) return { status: 403 };
   if (p.status === "denied" || p.status === "collected" || p.expiresAt <= now) return { status: 410 };
   if (p.status === "pending") return { status: 202 };
   p.status = "collected";
-  const { credential, token } = createCredential(getStore(storeScope), { kind: "extension", name: p.clientName, browser: p.browser, scopes: EXT_SCOPES }, new Date(now));
+  // Everything comes from the record: its kind, its bound scope and the grants fixed at start or decide.
+  const browser = p.kind === "extension" ? p.browser : null;
+  const { credential, token } = createCredential(getStore(p.storeScope ?? storeScope), { kind: p.kind, name: p.clientName, browser, scopes: p.grants }, new Date(now));
   return { status: 200, token, tokenId: credential.id, scopes: credential.scopes, expiresAt: credential.expiresAt };
 }

@@ -8,6 +8,7 @@ import {
   AgentContextSchema,
   ChatEventSchema,
   GenJobSchema,
+  GenerationProvenanceSchema,
   RightsSchema,
   isFinalGenStatus,
   readStoredEvents,
@@ -16,6 +17,7 @@ import {
   type ChatMessage,
   type Conversation,
   type GenJob,
+  type GenerationProvenance,
   type GenProvider,
 } from "@stash/schema";
 import { z } from "zod";
@@ -226,6 +228,33 @@ export class AgentStore {
         ORDER BY created_at ASC LIMIT 1`)
       .get(key) as Row | undefined;
     return r ? GenJobSchema.parse(JSON.parse(r.json as string)) : null;
+  }
+
+  /**
+   * Read-only, for chat reference numbers: workspace items made at or after `since`, oldest first, with their
+   * generation provenance. Only the provenance is checked, row by row: an item without one, or a row that does not
+   * parse, is skipped, never fatal.
+   */
+  listGeneratedItemsSince(since: string): { itemId: string; createdAt: string; generation: GenerationProvenance }[] {
+    const rows = this.store
+      .prepare("SELECT id, json, created_at FROM items WHERE workspace_id = :workspace AND created_at >= ? ORDER BY created_at ASC, id ASC")
+      .all(since) as Row[];
+    return rows.flatMap((r) => {
+      try {
+        const g = GenerationProvenanceSchema.safeParse((JSON.parse(r.json as string) as { provenance?: { generation?: unknown } } | null)?.provenance?.generation);
+        return g.success ? [{ itemId: r.id as string, createdAt: r.created_at as string, generation: g.data }] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /** Read-only: whether a stored message of another of this actor's conversations names one of these approval keys. */
+  approvalKeyInOtherConversation(conversationId: string, keys: readonly string[]): boolean {
+    const q = this.store.prepare(
+      "SELECT 1 FROM agent_messages WHERE workspace_id = :workspace AND user_id = :actor AND conversation_id <> ? AND instr(events, ?) > 0 LIMIT 1",
+    );
+    return keys.some((k) => !!q.get(conversationId, JSON.stringify(k)));
   }
 
   /** Jobs still initiated or in_progress (status index). A row that no longer parses is skipped, not fatal. */

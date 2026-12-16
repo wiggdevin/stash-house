@@ -91,6 +91,18 @@ export function shotAt(layout: { segments: ShotTime[]; totalS: number }, t: numb
   return { index, fadeIn };
 }
 
+/**
+ * Where the player goes to show shot `index`: just past its fade-in, so it is not the crossfade from the shot before.
+ * A short shot can fade in and out with no time between (the next shot starts where its fade-in ends): then just
+ * before the next shot starts, so shotAt still names this shot (audit 2026-12-15).
+ */
+export function shotSeekS(layout: { segments: ShotTime[]; totalS: number }, index: number): number | null {
+  const seg = layout.segments[index];
+  if (!seg) return null;
+  const end = layout.segments[index + 1]?.startS ?? layout.totalS;
+  return Math.max(seg.startS, Math.min(seg.startS + seg.fadeS + 1e-3, end - 1e-3));
+}
+
 export const sumDurations = (shots: readonly Pick<Shot, "durationS">[]) => shots.reduce((s, x) => s + x.durationS, 0);
 
 /** Seconds as the panel shows them: "2 s", "1.5 s". */
@@ -155,6 +167,8 @@ function workAround(doc: Y.Doc, frames: readonly FrameNode[]): { others: Box[]; 
   const own = new Set(frames.map((f) => f.id));
   const mine = new Set(own);
   for (const f of frames) for (const n of frameChildren(doc, f.id)) mine.add(n.id);
+  // A group that holds a shot moves and refits with the row: it is not work to keep clear of (audit 2026-12-15).
+  for (const f of frames) if (f.parentId) mine.add(f.parentId);
   const out = { others: [] as Box[], pins: [] as Pin[], fixed: [] as Box[] };
   for (const b of obstacles(doc)) {
     if (mine.has(b.id)) continue;

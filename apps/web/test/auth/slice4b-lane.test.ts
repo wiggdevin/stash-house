@@ -183,3 +183,25 @@ it("grant handler refuses an unsupported context independently of the policy",as
     expect(getIdentityStore().db.prepare("SELECT count(*) n FROM sync_grants").get()?.n).toBe(0);
   }finally{spy.mockRestore();}
 });
+it("search_library similarTo reads the own store's neighbours; a repeated key or a run without search_library is refused",async()=>{
+  const items=await import("@/app/api/items/route");
+  const {FIXTURES}=await import("@stash/schema/fixtures");
+  const store=getStore({workspaceId:"personal",userId});
+  const ids=["u_"+"c".repeat(32),"u_"+"d".repeat(32)];
+  for(const id of ids)store.putItem({...FIXTURES.image,id});
+  const path="/api/items?similarTo="+ids[0]+"&limit=5";
+  expect(proxy(req(path)).headers.get("x-middleware-next")).toBe("1");
+  const ok=await items.GET(req(path));
+  expect(ok.status).toBe(200);
+  expect((await ok.json()).items.map((i:{id:string})=>i.id)).toEqual([ids[1]]);
+  denied(req(path+"&similarTo="+ids[1]));
+  const other="r_"+"e".repeat(32);
+  const otherToken=startAgentRun(getIdentityStore(),{runId:other,workspaceId:"personal",userId,sessionId,canvasId:"one",tools:["list_boards"]},300000).token;
+  denied(req(path,"GET",h=>{h.set("x-stash-agent-run",other);h.set("x-stash-agent-credential",otherToken);}));
+  // get_board also reads GET /api/items, but similarTo is search_library's only (Astra review WARN 1).
+  const boardRun="r_"+"f".repeat(32);
+  const boardToken=startAgentRun(getIdentityStore(),{runId:boardRun,workspaceId:"personal",userId,sessionId,canvasId:"one",tools:["get_board"]},300000).token;
+  const asBoardRun=(h:Headers)=>{h.set("x-stash-agent-run",boardRun);h.set("x-stash-agent-credential",boardToken);};
+  expect(proxy(req("/api/items?board="+foreignBoard,"GET",asBoardRun)).headers.get("x-middleware-next")).toBe("1");
+  denied(req(path,"GET",asBoardRun));
+});

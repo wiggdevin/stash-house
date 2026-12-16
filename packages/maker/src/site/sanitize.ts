@@ -5,7 +5,7 @@
  * turned into a local `media/...` file by the caller's resolver. Every element gets a stable `data-stash-id`.
  */
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
-import { scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, SITE_ANCHOR_ID, STASH_MEDIA_REF } from "@stash/schema";
+import { scrollAttrOk, SITE_ALLOWED_ATTRS, SITE_ALLOWED_TAGS, SITE_ANCHOR_ID, SITE_SECTION_DEPTH_MAX, SITE_SECTION_NODES_MAX, STASH_MEDIA_REF } from "@stash/schema";
 import { escAttr, escText, safeClassTokens, safeHref } from "./html";
 import { scrollAttrRefusal, scrollAttrStatic, STAGGER_NEEDS_IN } from "./scroll-hints";
 
@@ -20,8 +20,8 @@ const DROP = new Set(["script", "style", "iframe", "object", "embed", "template"
 const BOOLEAN = new Set(["loop", "muted", "autoplay", "playsinline"]);
 const MEDIA_ATTR = new Set(["src", "poster"]);
 const ROLES = /^(presentation|none|img|list|listitem|navigation|banner|contentinfo|region|button|link|group|separator|heading|note|figure|article|complementary)$/;
-const MAX_NODES = 6000;
-const MAX_DEPTH = 48;
+const MAX_NODES = SITE_SECTION_NODES_MAX;
+const MAX_DEPTH = SITE_SECTION_DEPTH_MAX;
 
 export interface MediaRef {
   itemId: string;
@@ -47,6 +47,11 @@ export interface SanitizeOptions {
    * page's file gets `aria-current="page"` (never taken from input).
    */
   currentPage?: string;
+  /**
+   * W5-E5: keep `popover="auto"` on a div and `popovertarget` on a button (default on). Off draws a page as a build
+   * before W5-E5 drew it: both dropped without a word (a base drawn that way still verifies; see write.ts).
+   */
+  popover?: boolean;
   /** Section rebuild: author ids already used on the page (outside the section). A second use is dropped and named. */
   ids?: { taken: Set<string>; page: string };
   /**
@@ -253,6 +258,13 @@ function element(n: Element, tag: string, opts: SanitizeOptions, out: SanitizeRe
       if (name === "autoplay") autoplay = true;
       if (name === "muted") muted = true;
       parts.push(` ${name}`);
+    } else if (name === "popover" || name === "popovertarget") {
+      if (opts.popover === false) continue;
+      // A panel is a div; only the light-dismiss kind (Esc and a click outside close it). The target is checked on the
+      // assembled page (popoverProblems in build.ts).
+      if (name === "popover" && tag === "div" && (a.value.trim() === "" || a.value.trim().toLowerCase() === "auto")) parts.push(` popover="auto"`);
+      else if (name === "popovertarget" && tag === "button" && SITE_ANCHOR_ID.test(a.value.trim())) parts.push(` popovertarget="${a.value.trim()}"`);
+      else warn(name === "popover" ? `removed popover: only <div popover="auto"> is kept` : `removed popovertarget: only a <button> naming one anchor-… panel id is kept`);
     } else if (name === "role") {
       if (ROLES.test(a.value.trim())) parts.push(` role="${a.value.trim()}"`);
     } else {

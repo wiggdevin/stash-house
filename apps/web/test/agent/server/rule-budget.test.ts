@@ -91,7 +91,7 @@ describe("S4a-1 check 12: rule texts", () => {
     expect(all()).not.toMatch(/a build result lists warnings/);
     const merged = rules().find((l) => l.startsWith("When a tool refuses an input"));
     expect(merged).toBe(
-      "When a tool refuses an input or build_site warns of a removed attribute, read the field and allowed values it names, fix it and retry once. Report other warnings without a second write, except placeholder_text in your own text: one targeted change_site. Claim only what tool results show; the site was not checked.",
+      "When a tool refuses an input or build_site warns of a removed attribute, read the field and allowed values it names, fix it and retry once. Report other warnings without a second write, except placeholder_text in your own text: one targeted change_site. Claim only what tool results show; say if site not checked.",
     );
     expect(merged).toMatch(/retry once/);
     expect(merged).toMatch(/placeholder_text/);
@@ -123,6 +123,6 @@ describe("S4a-1 check 12: rule texts", () => {
     expect(d).toContain("flex flex-wrap gap-x-4 gap-y-1");
     expect(d).toContain("overflow-x-auto whitespace-nowrap");
     expect(d).toMatch(/never hidden at base width/);
-    expect(TOOL_DESCRIPTIONS.change_site.length).toBe(3_889);
+    expect(TOOL_DESCRIPTIONS.change_site.length).toBe(3_969);
   });
 });

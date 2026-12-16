@@ -127,36 +127,48 @@ describe("S4a-2 check 21: planner", () => {
   });
 });
 
-describe("S4a-2 fix B1 and NIT 1: the planner names the handler's clipped visual selection", () => {
+describe("S4a-2 fix B1 and NIT 1: the planner names every visual reference in the handler's order", () => {
   const many = (n: number, palette: boolean, fonts: string[] = []) =>
     SitePlanSchema.parse({
       sections: ["hero", "work", "contact"].map((key, s) => ({ key, type: "hero", name: key, refs: Array.from({ length: n }, (_, i) => `r_${i}`).filter((_, i) => i % 3 === s).map((itemId) => ({ itemId, role: "component" })) })),
       fontItemIds: fonts,
       ...(palette ? { palette: { itemId: "it_p", title: "P", hexes: ["#FF6F59", "#254441"] } } : {}),
     });
-  /** What the handler requires: the first 20 selected ids, minus the font items (their kind is font-family). */
-  const required = (p: ReturnType<typeof many>) => planContext(p, "fr_1").itemIds.slice(0, 20).filter((id) => id !== "it_f");
+  /** What the handler requires: every selected visual id, minus the font items (their kind is font-family). */
+  const required = (p: ReturnType<typeof many>) => planContext(p, "fr_1").itemIds.filter((id) => id !== "it_f");
 
-  it.each([21, 22, 23, 24])("%i section references: the message names the first 20 in the handler's order, parses back, and its direction passes", async (n) => {
+  it.each([21, 22, 23, 24])("%i section references: the message names all %i in the handler's order, parses back, and its direction passes", async (n) => {
     const p = many(n, false);
     const msg = buildMessage(p, { frameId: "fr_1", title: "S" });
     expect(named(msg)).toEqual(required(p));
-    expect(named(msg)).toHaveLength(20);
+    expect(named(msg)).toHaveLength(n);
     expect(msg).toContain("(takes, or skip with a reason; no other item needs one)");
     expect(sitePlanLine(msg)).toBe("Build site from plan: S, 3 sections");
     const { ctx, frameId } = run(p);
     expect(JSON.parse(String(await T.build_site(ctx as never, input(frameId, named(msg), false))).slice(UNTRUSTED_PREFIX.length + 1)).rev).toBe(1);
   });
 
-  it("20 section references and a palette item: the palette item is the 21st and is not named; the build passes", async () => {
+  it("20 section references and a palette item: all 21 (including the palette item) are named and the build passes", async () => {
     const p = many(20, true);
     const msg = buildMessage(p, { frameId: "fr_1", title: "S" });
     expect(named(msg)).toEqual(required(p));
-    expect(named(msg)).not.toContain("it_p");
+    expect(named(msg)).toContain("it_p");
     expect(msg).toContain('palette.source "given"');
     expect(sitePlanLine(msg)).toBe("Build site from plan: S, 3 sections");
     const { ctx, frameId } = run(p);
     expect(JSON.parse(String(await T.build_site(ctx as never, input(frameId, named(msg), true))).slice(UNTRUSTED_PREFIX.length + 1)).rev).toBe(1);
+  });
+
+  it("an older stored planner message that sliced direction refs at 20 still collapses via sitePlanLine", () => {
+    const p = many(22, false);
+    const current = buildMessage(p, { frameId: "fr_1", title: "S" });
+    const allIds = required(p);
+    const old20 = current.replace(". Claim only what tool results show. Say if the site was not checked.", ", and that the site was not checked.").replace(
+      `Pass direction with refs naming each of ${allIds.join(", ")}`,
+      `Pass direction with refs naming each of ${allIds.slice(0, 20).join(", ")}`,
+    );
+    expect(old20).not.toBe(current);
+    expect(sitePlanLine(old20)).toBe("Build site from plan: S, 3 sections");
   });
 
   it("19 section references, a palette item and a font: the palette item is named 20th, the font never", async () => {

@@ -1,5 +1,5 @@
 "use client";
-import { unscopedPath } from "@stash/schema";
+import { AGENT_MESSAGE_MAX, unscopedPath } from "@stash/schema";
 /**
  * Dock v2 shell (owner: Agent-B; docs/research/design-companion/dock.md §3, §5, §7, §12). One persistent `aside`,
  * portalled to its own node under <body> (the canvas host's native wheel listener would otherwise pan the canvas
@@ -15,29 +15,36 @@ import { unscopedPath } from "@stash/schema";
  */
 import { VIEW_ON_CANVAS_EVENT } from "@/genui/canvas/view-event";
 import { Scrim } from "./Scrim";
-import type { AgentContext, AgentScope } from "@stash/schema";
-import { ImagePlus, Maximize2 } from "lucide-react";
+import type { AgentContext, AgentScope, Conversation } from "@stash/schema";
+import { markLabel } from "@/canvas/point-mark";
+import type { PointControl } from "@/canvas/FramePoint";
+import { Crosshair, Repeat2, ImagePlus, Maximize2, X } from "lucide-react";
 import { AnimatePresence, motion, MotionConfig, useIsPresent, useMotionValue, useReducedMotion } from "motion/react";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useKeyboardInset } from "@/lib/useKeyboardInset";
 import { useFocusTrap } from "@/library/focus-trap";
+import { registerDraft } from "./canvas-draft";
 import { onOpenAgentDock } from "@/library/hotkeys";
 import { cn } from "@/lib/cn";
-import { activityOf, announcement, ModelPicker, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
+import { activityOf, announcement, continueOffered, ModelPicker, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
+import { Collection, useCollection } from "../thread/collection";
+import { CollectionBar } from "../thread/CollectionBar";
 import { useDockTrap } from "../Dock";
-import { getSession, resetSession, sendBlocked, sendTarget, startChat, stopChat, type SendTarget, type ThreadOpKind } from "../store";
+import { FrameRequests, useFrameChoice, type FrameChoice } from "./FrameRequests";
+import { interruptedFrame, openFrameRun, getSession, resetSession, sendBlocked, sendTarget, startChat, stopChat, type SendTarget, type ThreadOpKind } from "../store";
 import { registerDockThreadActions, type DockThreadActions } from "../thread-actions";
 import { turnText } from "../thread";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
-import { Composer, rowsOf } from "./Composer";
+import { codePointLength, Composer, rowsOf } from "./Composer";
 import { ImageForm, type MakeConfig } from "./ImageForm";
 import { MatrixMark, type MarkPattern } from "./MatrixMark";
 import { growLayout, panelMotion, pinLayout, REDUCED, scrimTransition, sheetMotion, shellLayout, slotMotion, swapMotion } from "./motion";
 import { useSheetDrag } from "./Sheet";
 import { Stubs, type Stub } from "./Stubs";
 import { isOpen, useDockState, type DockView, type FocusTarget } from "./useDockState";
+import { DesignLoop, useDesignLoop } from "./DesignLoop";
 import { DonePill, WorkingPill } from "./WorkingPill";
 
 export const PIN_WIDTH = 400;
@@ -52,6 +59,8 @@ type SiteSelectionContext = NonNullable<AgentContext["siteSelection"]>;
 export type SendCheck = { ok: false; line: string } | { ok: true; selection: SiteSelectionContext; confirm: () => string | null };
 
 export interface DockShellProps {
+  frame?: FrameChoice;
+  point?: PointControl;
   scope: AgentScope;
   /** Header scope stub: "Canvas main", "Library". */
   title: string;
@@ -102,7 +111,8 @@ export interface DockShellProps {
   makeRequest?: number;
   /** Listen for the canvas `A` key seam (library/hotkeys onOpenAgentDock). */
   hotkey?: boolean;
-  /** The done capsule's View with placed node ids (canvas): focus and highlight them on the canvas. */
+  loopTargetExists?: (id: string) => boolean;
+  /** Focus and highlight a loop result or a done capsule's placements on the canvas. */
   onViewPlaced?: (nodeIds: readonly string[]) => void;
 }
 
@@ -122,7 +132,9 @@ const FLOAT_MIN = 536;
 /** The anchor's viewport box, kept live (resize of the anchor or the window). */
 function useAnchorBox(anchorRef?: RefObject<HTMLElement | null>): Box | null {
   const [box, setBox] = useState<Box | null>(null);
-  useLayoutEffect(() => {
+  // The parent layer's ref attaches after child layout effects. Read it when
+  // the portal mounts so resizing that layer also moves the floating chat.
+  useEffect(() => {
     const el = anchorRef?.current ?? null;
     const read = () => {
       const r = el?.getBoundingClientRect();
@@ -167,6 +179,7 @@ export function DockShell(props: DockShellProps) {
     title,
     getContext,
     checkSend,
+    point,
     suggestions = [],
     stubs = [],
     contextLine,
@@ -199,6 +212,16 @@ export function DockShell(props: DockShellProps) {
   }, [open]);
   const ctl = useChatController(scope, everOpened || open);
   const { session } = ctl;
+  const loopCanvas = props.loopTargetExists && scope.type === "canvas" ? scope.canvasId : undefined;
+  const loop = useDesignLoop(loopCanvas, ctl.models);
+  const busy = session.busy || loop.busy;
+  // Once results arrive the composer returns to chat. Keep the jumps visible until the next send.
+  const composingLoop = loop.open && (loop.busy || !loop.progress.seats.length);
+  const collection = useCollection(session);
+  const currentCollection = useRef(collection);
+  currentCollection.current = collection;
+  const request = session.turns.find(t => t.role === "user");
+  const canvasTitle = request ? userMessageLine(request.text).trim().split(/\s+/).slice(0, 10).join(" ").slice(0, 200) : "";
   // W1-C: a dock opened on a session with turns lands on its thread (read at the moment of the open).
   const hasThread = useCallback(() => getSession(scope).turns.length > 0, [scope]);
   const [imageOpen, setImageOpen] = useState(false);
@@ -212,7 +235,7 @@ export function DockShell(props: DockShellProps) {
   const box = useAnchorBox(anchorRef);
   const narrow = (box?.width ?? 1024) < NARROW;
   const pinned = state.pinned && !narrow;
-  const sheet = narrow && state.view === "thread" && !pinned;
+  const sheet = !loop.open && narrow && state.view === "thread" && !pinned;
   const kb = useKeyboardInset(narrow && open);
   const hostSheetOpen = useHostSheetOpen(anchorRef);
 
@@ -258,6 +281,28 @@ export function DockShell(props: DockShellProps) {
   useEffect(() => setExcluded(new Set()), [stubSig]);
 
   const { notice, setNotice } = ctl;
+  const frame = scope.type === "canvas" ? props.frame : undefined;
+  const drafts = useRef(new Map<string, string>());
+  // A New chat draft is kept under "" (no conversation id is empty) and comes back on New chat.
+  const NEW_CHAT = "";
+  const switchDraft = (from: string | null, to: string) => {
+    if (ctl.draft) drafts.current.set(from ?? NEW_CHAT, ctl.draft);
+    ctl.setDraft(drafts.current.get(to) ?? "");
+    drafts.current.delete(to);
+  };
+  const choice = useFrameChoice(session, frame, !!ctl.draft.trim(), setNotice);
+  const showStop = session.busy && !choice.second && !choice.full;
+  const sendDisabled = choice.full || (choice.second && !choice.on);
+  const last = session.turns.at(-1);
+  const continueHere = !!frame && interruptedFrame(last) === frame.id && !collection.picked.length;
+  const wasArmed = useRef(false);
+  useEffect(() => {
+    if (wasArmed.current && !point?.armed) {
+      setNotice(null);
+      if (point?.mark && !narrow) inputRef.current?.focus({ preventScroll: true });
+    }
+    wasArmed.current = !!point?.armed;
+  }, [point?.armed, point?.mark, narrow, inputRef, setNotice]);
   const blocked = sendBlocked(session);
   const checking = useRef(false);
   // A send waiting for its selection check is aimed at the thread shown when Send was pressed (fix batch 1, BLOCK 1).
@@ -269,9 +314,21 @@ export function DockShell(props: DockShellProps) {
     checking.current = false;
     setWaiting(false);
   }, []);
-  const send = (text = ctl.draft) => {
-    if (!text.trim() || session.busy || checking.current || sendBlocked(getSession(scope))) return;
+  const send = (text = ctl.draft, continuing = false) => {
+    if (!text.trim() || codePointLength(text) > AGENT_MESSAGE_MAX || showStop || sendDisabled || checking.current || sendBlocked(getSession(scope))) return;
     const target = sendTarget(scope);
+    const parallel = continuing ? continueHere : choice.on;
+    if (parallel && frame) {
+      target.frame = frame;
+      target.newFrameThread = !continuing && choice.newThread;
+      target.checkFrame = choice.check;
+      target.accepted = () => {
+        choice.clear();
+        ctl.setDraft(d => d === text ? "" : d);
+        setNotice(null);
+        setExcluded(new Set());
+      };
+    }
     if (!checkSend) return sendNow(text, undefined, target);
     const check = checkSend();
     if (!check) return sendNow(text, null, target);
@@ -299,40 +356,78 @@ export function DockShell(props: DockShellProps) {
    * thread (fix batch 2, B5).
    */
   const sendNow = (text: string, checked: SiteSelectionContext | null | undefined, target: SendTarget) => {
-    const run = startChat(scope, text, getContext(excluded, checked), target);
+    const problem = point?.check();
+    if (problem) return setNotice(problem);
+    if (point?.mark) target.point = { mark: point.mark, check: point.check, accepted: point.clear };
+    const run = startChat(scope, text, getContext(excluded, checked), target, collection.picked);
     if (!run) {
       setNotice("Not sent: the chat changed. Your message is still here.");
       return;
     }
     setNotice(null);
-    ctl.setDraft((d) => (d === text ? "" : d));
+    if (!target.frame) ctl.setDraft((d) => (d === text ? "" : d));
     ctl.setView("thread");
     apply(dispatch({ type: "send" }));
-    setExcluded(new Set());
-    void run.then(({ end, withdraw }) => {
-      if (end === "ended") return;
+    if (!target.frame) setExcluded(new Set());
+    void run.then(({ end, withdraw, notice, completed }) => {
+      // The person can pick more while the answer streams. Consume only the picks sent with this turn.
+      const current = currentCollection.current;
+      if (completed && collection.picked.length && current.key === collection.key) {
+        current.select(current.picked.filter(n => !collection.picked.includes(n)));
+      }
+      if (target.frame) {
+        if (notice) setNotice(notice);
+        return;
+      }
+      if (end === "ended") {
+        // Stop can beat acceptance. Clear only this draft's point, never a replacement.
+        if (point?.mark) point.clear();
+        return;
+      }
       const back = !live.current.text.trim();
       if (back) {
         withdraw();
         ctl.setDraft(text);
       }
+      if (end === "invalid") return setNotice(notice ?? "Check your picks.");
       setNotice(end === "busy" ? "This canvas is answering in another tab." : back ? "That chat was deleted in another tab. This is a new chat; your message is back." : "That chat was deleted in another tab. This is a new chat.");
     });
   };
   // Deleting the open thread puts focus in the composer (fix batch 2, W4); the list places it for the other cases.
   const threadCtl = {
     ...ctl,
+    openConversation: async (c: Conversation) => {
+      const previous = getSession(scope).conversationId;
+      const result = await ctl.openConversation(c);
+      if (result === "opened" && c.id !== previous) {
+        live.current.point?.clear();
+        choice.clear();
+        if (drafts.current.has(c.id) || session.frames.some(r => r.conversationId === c.id)) switchDraft(previous, c.id);
+      }
+      return result;
+    },
     deleteConversation: async (id: string) => {
       const open = getSession(scope).conversationId === id;
       const ok = await ctl.deleteConversation(id);
-      if (ok && open) apply("composer");
+      if (ok) drafts.current.delete(id);
+      if (ok && open) {
+        live.current.point?.clear();
+        apply("composer");
+      }
       return ok;
     },
   };
   const newChat = () => {
     cancelWaiting();
     setNotice(null);
+    point?.clear();
+    choice.clear();
     resetSession(scope);
+    const kept = drafts.current.get(NEW_CHAT);
+    if (kept !== undefined && !ctl.draft) {
+      ctl.setDraft(kept);
+      drafts.current.delete(NEW_CHAT);
+    }
     ctl.setView("thread");
     inputRef.current?.focus();
   };
@@ -340,11 +435,13 @@ export function DockShell(props: DockShellProps) {
   const hostActions = useRef<DockThreadActions | null>(null);
   hostActions.current = {
     open: async (c) => {
-      const r = await ctl.openConversation(c);
+      if (!loop.busy) loop.setOpen(false);
+      const r = await threadCtl.openConversation(c);
       if (r !== "stale") apply(dispatch({ type: "open", thread: hasThread() }));
       return r;
     },
     newChat: () => {
+      if (!loop.busy) loop.setOpen(false);
       newChat();
       apply(dispatch({ type: "open", thread: false }));
       apply("composer");
@@ -353,15 +450,17 @@ export function DockShell(props: DockShellProps) {
   };
   useEffect(() => registerDockThreadActions(scope, { open: (c) => hostActions.current!.open(c), newChat: () => hostActions.current!.newChat(), remove: (id) => hostActions.current!.remove(id) }), [scope]);
   const stop = useCallback(() => {
+    if (loop.busy) return loop.stop();
+    if (choice.full) return;
     cancelWaiting();
-    stopChat(scope);
+    stopChat(scope, choice.stop);
     dispatch({ type: "stop" });
-  }, [scope, dispatch, cancelWaiting]);
+  }, [scope, dispatch, cancelWaiting, choice.stop, choice.full, loop.busy, loop.stop]);
 
   // The session drives busy: S3 stays, S0 shows the working capsule, S6 turns into the done capsule.
   useEffect(() => {
-    apply(dispatch({ type: "busy", busy: session.busy }), false);
-  }, [session.busy, dispatch, apply]);
+    apply(dispatch({ type: "busy", busy }), false);
+  }, [busy, dispatch, apply]);
 
   // W1-C: the first open shows the composer while the thread restores; when it lands, the dock opens on it unless the
   // person already typed or moved on.
@@ -384,6 +483,16 @@ export function DockShell(props: DockShellProps) {
   useEffect(() => {
     if (state.view !== "done") setHold(false);
   }, [state.view]);
+
+  useEffect(() => {
+    if (scope.type !== "canvas" || hidden) return;
+    return registerDraft(scope.canvasId, draft => {
+      if (ctl.draft && ctl.draft !== draft) throw new Error("The composer already has an unsent draft.");
+      ctl.setDraft(draft);
+      setInstantExit(false);
+      apply(dispatch({ type: "open", via: "key", thread: hasThread() }));
+    });
+  }, [scope, hidden, ctl.draft, ctl.setDraft, dispatch, apply]);
 
   // Ask buttons elsewhere (library store) and the canvas `A` key.
   const lastRequest = useRef(openRequest);
@@ -412,7 +521,8 @@ export function DockShell(props: DockShellProps) {
   useEffect(() => {
     if (makeRequest === lastMake.current) return;
     lastMake.current = makeRequest;
-    if (!makeRequest || !make) return;
+    if (!makeRequest || !make || loop.busy) return;
+    loop.setOpen(false);
     setImageOpen(true);
     if (!isOpen(stateRef.current)) dispatch({ type: "open" });
     // Focus after the form mounts; Remix selects the pre-filled text for editing.
@@ -425,7 +535,7 @@ export function DockShell(props: DockShellProps) {
       if (make.selectPrompt) f.select();
     };
     requestAnimationFrame(step);
-  }, [makeRequest, make, dispatch, stateRef]);
+  }, [makeRequest, make, dispatch, stateRef, loop.busy, loop.setOpen]);
   const lastClose = useRef(closeRequest);
   useEffect(() => {
     if (closeRequest === lastClose.current) return;
@@ -501,8 +611,8 @@ export function DockShell(props: DockShellProps) {
 
   // Esc ladder and Mod+. (capture: they run before the aside stops propagation).
   const text = ctl.draft;
-  const live = useRef({ text, busy: session.busy || waiting, imageOpen, make });
-  live.current = { text, busy: session.busy || waiting, imageOpen, make };
+  const live = useRef({ text, busy: busy || waiting, imageOpen, make, point });
+  live.current = { text, busy: busy || waiting, imageOpen, make, point };
   /** A deliberate close of the image form also drops its unapproved estimate (no stale Run after reopening). */
   const closeImage = useCallback(() => {
     setImageOpen(false);
@@ -525,7 +635,7 @@ export function DockShell(props: DockShellProps) {
       const aside = asideRef.current;
       if (!aside || !at || !aside.contains(at)) return;
       // A popover in the dock (the cost confirm, the board picker) takes Esc first.
-      if (at.closest('[data-testid="estimate-confirm"], [data-testid="make-settings"], [data-testid="make-settings-chip"][aria-expanded="true"], [data-testid="agent-save-picker"], [data-testid="agent-thread-rename"], [data-testid="agent-delete-confirm"]')) return;
+      if (at.closest('[data-testid="estimate-confirm"], [data-testid="make-settings"], [data-testid="make-settings-chip"][aria-expanded="true"], [data-testid="agent-save-picker"], [data-testid="canvas-confirm"], [data-testid="agent-fix-form"], [data-testid="agent-thread-rename"], [data-testid="agent-delete-confirm"]')) return;
       e.stopPropagation();
       e.preventDefault();
       // The image form closes before the dock wherever focus is in it (dock intent decision 1, Neon WARN 7); focus goes
@@ -547,7 +657,7 @@ export function DockShell(props: DockShellProps) {
       const s = stateRef.current;
       if (s.pinned || (s.view !== "focus" && s.view !== "thread")) return;
       const t = e.target;
-      if (!(t instanceof Element) || asideRef.current?.contains(t) || t.closest("[data-hotkey-boundary]")) return;
+      if (!(t instanceof Element) || asideRef.current?.contains(t) || t.closest('[data-hotkey-boundary], [data-testid="canvas-point-surface"]')) return;
       // An open image form with text counts as a draft too: an outside press never hides a prompt.
       const imageDraft = live.current.imageOpen && !!live.current.make?.value.trim();
       apply(dispatch({ type: "outside", draftEmpty: !live.current.text.trim() && !imageDraft }), false);
@@ -585,22 +695,25 @@ export function DockShell(props: DockShellProps) {
     if (!sheet) drag.y.set(0);
   }, [sheet, drag.y]);
 
-  const activity = activityOf(session.turns);
+  const activity = loop.open ? { ...activityOf([]), verb: loop.stopping ? "Stopping…" : "Design loop", toolLine: loop.counter } : choice.stop
+    ? { ...activityOf(choice.stop.turns), toolLine: choice.stop.frame.name }
+    : activityOf(session.turns);
   const rows = rowsOf(text);
   const view = state.view;
   const pillKind = pinned || view === "focus" || view === "thread" ? "composer" : view === "working" ? "working" : view === "done" ? "done" : "capsule";
   const panelShown = pinned || view === "focus" || view === "thread";
-  const panelTall = pinned || view === "thread";
+  const panelTall = !loop.open && (pinned || view === "thread");
   // W1-C: the folded dock names its thread: title, last line, Show thread.
   const lastTurn = session.turns.at(-1);
-  const outcome = lastTurn?.role === "assistant" && lastTurn.status === "done" ? "done" : lastTurn?.role === "assistant" && lastTurn.status === "stopped" ? "stopped" : "error";
+  const pendingTurn = choice.stop?.turns.at(-1) ?? lastTurn;
+  const outcome = loop.open ? loop.outcome : lastTurn?.role === "assistant" && lastTurn.status === "done" ? "done" : lastTurn?.role === "assistant" && lastTurn.status === "stopped" ? "stopped" : "error";
   if (session.busy) liveTurn.current = lastTurn?.id ?? null;
   const threadLine =
     view === "focus" && !panelTall && lastTurn
       ? { last: (lastTurn.role === "user" ? userMessageLine(lastTurn.text) : turnText(lastTurn)).replace(/\s+/g, " ").trim().slice(0, 140) }
       : null;
   // One animated mark at a time: while the thread shows its activity row, the pill's mark rests (review design/1d NIT 19).
-  const pattern: MarkPattern = state.view === "done" && outcome === "done" ? "done" : session.busy && !panelTall ? activity.pattern : "idle";
+  const pattern: MarkPattern = state.view === "done" && outcome === "done" ? "done" : busy && !panelTall ? activity.pattern : "idle";
 
   // Pin and unpin use the SIZE spring on one clock; panel growth uses the .35s ease-out.
   const lastPinned = useRef(pinned);
@@ -668,7 +781,16 @@ export function DockShell(props: DockShellProps) {
     </motion.div>
   ) : null;
   const tray = (
-    <motion.div ref={trayRef} layout={!reduced} layoutDependency={layoutKey} transition={panelLayout} data-testid="agent-tray" className={cn("flex shrink-0 flex-col gap-1.5 px-2.5 py-2", panelTall && "border-t border-gray-800")}>
+    <motion.div ref={trayRef} layout={!reduced} layoutDependency={layoutKey} transition={panelLayout} data-testid="agent-tray" style={loop.open ? { maxHeight: Math.max(120, box.height - kb - 240) } : undefined} className={cn("flex shrink-0 flex-col gap-1.5 px-2.5 py-2", loop.open && "overflow-y-auto", panelTall && "border-t border-gray-800")}>
+      {loop.open && (
+        <DesignLoop loop={loop} focusComposer={() => apply("composer")} jump={id => {
+          if (!props.loopTargetExists?.(id)) return false;
+          onViewPlaced?.([id]);
+          apply(dispatch({ type: "close" }));
+          return true;
+        }} />
+      )}
+      {!composingLoop && <>
       {visible.length || contextLine ? (
         <div className="flex min-w-0 items-center gap-2">
           <Stubs stubs={visible} onExclude={exclude} reduced={reduced} />
@@ -696,11 +818,28 @@ export function DockShell(props: DockShellProps) {
             <span className="text-gray-200">{ctl.threadTitle}</span>
             {threadLine.last ? <span> · {threadLine.last}</span> : null}
           </p>
-          <button type="button" data-testid="agent-show-thread" onClick={() => apply(dispatch({ type: "expand" }))} className="h-8 shrink-0 rounded-full px-2.5 text-xs text-gray-300 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11">
+          <button type="button" data-testid="agent-show-thread" onClick={() => { loop.setOpen(false); apply(dispatch({ type: "expand" })); }} className="h-8 shrink-0 rounded-full px-2.5 text-xs text-gray-300 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:h-11">
             Show thread
           </button>
         </div>
       ) : null}
+      {scope.type === "canvas" && last && continueOffered(session, last) && (
+        <p className="px-1 text-xs text-gray-300">
+          {continueHere ? "Continue keeps the same text and style limits on this frame." : "Continue will use all tools."}
+        </p>
+      )}
+      <FrameRequests session={session} choice={choice} open={row => {
+        loop.setOpen(false);
+        if (row.conversationId !== session.conversationId) {
+          point?.clear();
+          choice.clear();
+          setNotice(null);
+          if (row.conversationId) switchDraft(session.conversationId, row.conversationId);
+          openFrameRun(scope, row);
+        }
+        ctl.setView("thread");
+        apply(dispatch({ type: "openThread" }));
+      }} />
       {notice ? (
         <p role="status" className="px-1 text-[13px] leading-[18px] text-amber-200" data-testid="agent-send-notice">
           {notice}
@@ -715,14 +854,48 @@ export function DockShell(props: DockShellProps) {
             aria-label="Make an image"
             aria-expanded={imageOpen}
             title="Make an image (its own prompt and Generate)"
-            onClick={() => (imageOpen ? closeImage() : setImageOpen(true))}
+            onClick={() => { loop.setOpen(false); imageOpen ? closeImage() : setImageOpen(true); }}
             className="mr-1 grid size-8 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-white aria-expanded:bg-gray-700 aria-expanded:text-white focus-visible:outline-2 focus-visible:outline-[rgb(255_255_255/.32)] max-sm:size-11"
           >
             <ImagePlus className="size-3.5" aria-hidden />
           </button>
         ) : null}
         <ModelPicker scope={scope} ctl={ctl} />
+        {loopCanvas && !loop.open && (
+          <button type="button" data-testid="agent-loop-toggle" aria-label="Design loop" title="Design loop" disabled={busy || waiting}
+            className="flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-gray-300 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-white/30 disabled:opacity-50 max-sm:size-11 max-sm:justify-center"
+            onClick={() => {
+              if (imageOpen) closeImage();
+              if (point?.armed) point.clear();
+              loop.setOpen(true);
+              apply("composer");
+            }}>
+            <Repeat2 className="size-4" aria-hidden />
+            {!narrow && !pinned && !point?.mark && "Design loop"}
+          </button>
+        )}
         <span className="flex-1" />
+        {point && (
+          <button type="button" data-testid={point.mark ? "agent-point-chip" : "agent-point"}
+            aria-pressed={point.mark ? undefined : point.armed}
+            aria-label={point.mark ? `Remove ${point.mark.kind === "box" ? "box" : "point"} at ${markLabel(point.mark)}` : point.armed ? "Cancel Point" : "Point"}
+            title={point.mark ? (point.mark.kind === "box" ? "Remove box" : "Remove point") : "Click for a point or drag for a box. Escape cancels."}
+            onClick={() => {
+              setNotice(null);
+              if (point.armed || point.mark) return point.clear();
+              if (!pinned && state.view === "thread") dispatch({ type: "collapse" });
+              point.arm();
+              anchorRef?.current?.closest<HTMLElement>('[data-testid="canvas-host"]')?.focus({ preventScroll: true });
+            }}
+            className={cn("flex h-8 min-w-0 items-center gap-1.5 rounded-full px-2.5 text-xs tabular-nums hover:bg-gray-700 hover:text-white focus-visible:outline-2 focus-visible:outline-white/30 max-sm:h-11",
+              point.armed || point.mark ? "bg-gray-800 text-white" : "text-gray-300")}>
+            <Crosshair aria-hidden className="size-4" />
+            {point.mark?.kind === "box" && narrow ? (
+              <span className="leading-4">{point.mark.x}, {point.mark.y}<br />{point.mark.w} × {point.mark.h}</span>
+            ) : point.mark ? markLabel(point.mark) : point.armed ? "Tap or drag" : "Point"}
+            {point.armed || point.mark ? <X aria-hidden className="size-3.5" /> : null}
+          </button>
+        )}
         {!panelTall ? (
           <button
             type="button"
@@ -730,6 +903,7 @@ export function DockShell(props: DockShellProps) {
             aria-label="Show the thread"
             title="Show the thread"
             onClick={(e) => {
+              loop.setOpen(false);
               expandedFromButton.current = document.activeElement === e.currentTarget;
               apply(dispatch({ type: "expand" }));
             }}
@@ -739,6 +913,7 @@ export function DockShell(props: DockShellProps) {
           </button>
         ) : null}
       </div>
+      </>}
     </motion.div>
   );
 
@@ -770,7 +945,8 @@ export function DockShell(props: DockShellProps) {
           pointerEvents: pinned ? "auto" : "none",
           visibility: hostSheetOpen ? "hidden" : undefined,
         }}
-        className={cn("outline-none", pinned && "border-l border-gray-800 bg-gray-950")}
+        // Clip the sheet's solid overscroll fill to its anchor so it cannot cover the bottom canvas rail.
+        className={cn("outline-none", sheet && anchorRef && "overflow-clip", pinned && "border-l border-gray-800 bg-gray-950")}
       >
         <AnimatePresence>
           {scrimOn ? <Scrim key="scrim" origin={box} transition={scrimTransition(reduced)} /> : null}
@@ -856,7 +1032,7 @@ export function DockShell(props: DockShellProps) {
                         className="absolute inset-0 rounded-full outline-none"
                       />
                       <span className="pointer-events-none min-w-0 flex-1 truncate pl-1 text-sm text-gray-400">{text.trim() ? text : placeholder}</span>
-                      {countLabel ? <span className="pointer-events-none mr-1.5 shrink-0 rounded-full bg-gray-800 px-2 py-1 text-xs tabular-nums text-gray-300">{countLabel}</span> : null}
+                      {countLabel ? <span aria-live="polite" className="pointer-events-none mr-1.5 max-w-[55%] shrink-0 truncate rounded-full bg-gray-800 px-2 py-1 text-xs tabular-nums text-gray-300">{countLabel}</span> : null}
                       {kbd && !narrow ? (
                         <kbd className="pointer-events-none mr-3 grid h-7 min-w-7 shrink-0 place-items-center rounded-md border border-gray-700 bg-gray-800 px-1.5 font-sans text-xs font-medium text-gray-300">{kbd}</kbd>
                       ) : (
@@ -864,9 +1040,10 @@ export function DockShell(props: DockShellProps) {
                       )}
                     </>
                   ) : pillKind === "working" ? (
-                    <WorkingPill activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={stop} />
+                    <WorkingPill stopping={loop.stopping} activity={activity} reduced={reduced} narrow={narrow} onOpen={() => apply(dispatch({ type: "openThread" }))} onStop={choice.full ? undefined : stop} />
                   ) : pillKind === "done" ? (
                     <DonePill
+                      caption={loop.open ? loop.label : undefined}
                       outcome={outcome}
                       placed={activity.placed}
                       narrow={narrow}
@@ -885,17 +1062,24 @@ export function DockShell(props: DockShellProps) {
                     <Composer
                       value={ctl.draft}
                       setValue={ctl.setDraft}
-                      busy={session.busy || waiting}
-                      blocked={!!blocked}
-                      placeholder={placeholder}
+                      loop={composingLoop}
+                      stopping={loop.stopping}
+                      busy={composingLoop ? loop.busy : showStop || waiting}
+                      sending={waiting || (showStop && pendingTurn?.role === "assistant" && !pendingTurn.model)}
+                      blocked={composingLoop ? busy || !loop.valid : !!blocked || sendDisabled}
+                      placeholder={loop.busy ? "Design loop in progress…" : composingLoop ? "Describe the site to build…" : placeholder}
                       inputRef={inputRef}
-                      onSend={() => send()}
+                      onSend={() => {
+                        if (composingLoop) return void loop.start(text, () => ctl.setDraft(d => d === text ? "" : d));
+                        loop.setOpen(false);
+                        send();
+                      }}
                       onStop={stop}
                       onEmptyBackspace={() => {
                         const lastStub = visible.at(-1);
-                        if (lastStub) exclude(lastStub.id);
+                        if (!composingLoop && lastStub) exclude(lastStub.id);
                       }}
-                      onRecall={() => ctl.lastSent && ctl.setDraft(ctl.lastSent)}
+                      onRecall={() => !composingLoop && ctl.lastSent && ctl.setDraft(ctl.lastSent)}
                       reduced={reduced}
                     />
                   )}
@@ -938,7 +1122,7 @@ export function DockShell(props: DockShellProps) {
                     onLayoutAnimationComplete={ping}
                     data-testid="agent-panel"
                     style={{ borderRadius: pinned ? 0 : sheet ? "20px 20px 0 0" : 20, height: pinned ? "100%" : sheet ? `min(max(52dvh, min(calc(88dvh - 56px), ${viewportH - kb - 56}px)), ${viewportH - kb - 56}px)` : undefined }}
-                    className={cn("flex min-h-0 flex-col overflow-hidden", pinned ? "" : MATERIAL, sheet && "shadow-none")}
+                    className={cn("flex min-h-0 flex-col overflow-hidden", !pinned && MATERIAL, !pinned && panelTall && "bg-gray-950 backdrop-blur-none", sheet && "shadow-none")}
                   >
                     <InertWhileLeaving>
                       <AnimatePresence initial={false}>
@@ -959,7 +1143,10 @@ export function DockShell(props: DockShellProps) {
                           >
                             <SlotHeightNow height={unpinHeight} />
                             {header}
-                            <ThreadBody scope={scope} ctl={threadCtl} suggestions={suggestions} onSend={send} reduced={reduced} />
+                            <Collection.Provider value={collection}>
+                              <ThreadBody scope={scope} ctl={threadCtl} suggestions={suggestions} onSend={send} reduced={reduced} />
+                              {ctl.view === "thread" && <CollectionBar key={collection.key} title={canvasTitle || "New canvas"} />}
+                            </Collection.Provider>
                           </motion.div>
                         ) : null}
                       </AnimatePresence>

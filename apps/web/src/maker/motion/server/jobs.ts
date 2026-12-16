@@ -25,6 +25,7 @@ import { makeStore, newestMp4 } from "@/maker/clip/server/state";
 import { poseCss } from "@/maker/node-css";
 import type { MotionRenderState } from "../api";
 import { motionFingerprint, motionSpec, type MotionSpec } from "../fingerprint";
+import { motionFile } from "./output";
 import { dropSnapshot, holdSnapshot, SnapshotLimitError } from "./snapshots";
 
 
@@ -43,11 +44,14 @@ export function loadMotionMake(storeScope: StoreScope, makeId: string): Make {
 
 
 /** The latest job, the newest MP4 and the fingerprint stored for exactly that MP4 (else null). */
-export function motionState(storeScope: StoreScope, make: Make): MotionRenderState {
+export function motionState(storeScope: StoreScope, make: Make): MotionRenderState & { outputJobId: string | null } {
   const output = newestMp4(make);
   const spec = motionSpec(make);
   const path = output && "path" in output.media ? output.media.path : null;
-  return { job: latestRenderJob(getStore(storeScope), make.id), output, fingerprint: spec && path === spec.path ? spec.fingerprint : null };
+  const job = latestRenderJob(getStore(storeScope), make.id);
+  // The panel may keep showing an earlier MP4 while a job runs. The tool must never claim it.
+  const outputJobId = job?.status === "done" && path === makePath(make.id, motionFile(job.id), storeScope).mediaPath ? job.id : null;
+  return { job, outputJobId, output, fingerprint: spec && path === spec.path ? spec.fingerprint : null };
 }
 
 const fingerprintOf = (s: FrameSnapshot) => motionFingerprint(s.frame, s.children);
@@ -94,10 +98,10 @@ export async function startMotionRender(storeScope: StoreScope, make: Make, orig
   const dir = makePath(make.id, "motion",storeScope);
   const framesDir = makePath(make.id, `motion/.frames-${tag}`,storeScope);
   const tmp = makePath(make.id, `motion/.render-${tag}.tmp.mp4`,storeScope);
-  const final = makePath(make.id, `motion/motion-${fingerprint}-${tag}.mp4`,storeScope);
   // The make can be deleted while the frame read awaits; its job row would then fail on the foreign key (verify R7).
   if (!makeStore(storeScope).get(make.id)) throw new AgentHttpError(404, "make not found");
   const job = createRenderJob(store, make.id);
+  const final = makePath(make.id, motionFile(job.id), storeScope);
   // Every frame page of this render draws from this one copy (3z B2), not from the live canvas. Held only once the job
   // row exists, so the finally below always drops it; a hold past the cap fails the job it just queued (verify R7).
   let snapshot: string;

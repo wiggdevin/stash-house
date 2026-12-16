@@ -33,7 +33,7 @@ export default async function BoardPage({ params }: Props) {
   const children = board.origin === "user" ? childBoards(board.id, scopedStore(storeScope)).map(b=>boardCard(b,scopedStore(storeScope))) : [];
   const query = { board: board.id, limit: 60 };
   const initial = listItems(query, scopedStore(storeScope));
-  const noun = "saves";
+  const saveeUrl = board.description?.match(/^Synced from Savee, one way: (https:\/\/savee\.com\/\S+) \(savee board [0-9a-f]{24}\)$/)?.[1];
   // Savee meta: "5,080 saves · 6h". User boards use their own time; library boards have none of their own,
   // so they show when library.json was generated (the same age on every library board).
   const made = board.id === MADE_BOARD_ID;
@@ -54,7 +54,7 @@ export default async function BoardPage({ params }: Props) {
           {parent ? <p className="text-xs text-muted-foreground">{parent.title}</p> : null}
           <h1 className="text-4xl2 text-white">{board.title}</h1>
           <p className="mt-1 text-sm2 text-gray-500" data-testid="board-meta">
-            {board.itemCount.toLocaleString("en-US")} {noun}
+            {board.itemCount.toLocaleString("en-US")} {board.itemCount === 1 ? "save" : "saves"}
             {age ? (
               <>
                 <span aria-hidden className="mx-2">·</span>
@@ -62,7 +62,15 @@ export default async function BoardPage({ params }: Props) {
               </>
             ) : null}
           </p>
-          {board.description ? <p className="mx-auto mt-3 max-w-xl text-sm text-muted-foreground">{board.description}</p> : null}
+          {board.description ? (
+            <p className="mx-auto mt-3 max-w-xl text-sm text-muted-foreground">
+              {saveeUrl ? (
+                <a href={saveeUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-white">
+                  Synced from Savee
+                </a>
+              ) : board.description}
+            </p>
+          ) : null}
         </div>
         <div className="col-span-2 row-start-3 flex min-w-0 flex-wrap items-center justify-center gap-1.5 sm:gap-2 xl:col-span-1 xl:col-start-3 xl:row-start-1 xl:justify-end">
           <BoardTools board={{ id: board.id, title: board.title, origin: board.origin, itemCount: board.itemCount }} />
@@ -78,8 +86,8 @@ export default async function BoardPage({ params }: Props) {
       ) : null}
       <LibraryGrid
         query={query}
+        writableBoard={board.origin === "user" && !made ? { id: board.id, title: board.title } : undefined}
         initial={{ items: initial.items, pageInfo: { nextCursor: initial.nextCursor, total: initial.total } }}
-        noun={noun}
         label={board.title}
         empty={
           made

@@ -32,14 +32,14 @@ export async function placeItemOrThrow(itemId: string): Promise<void> {
   if (!(await placeItemWithToast(itemId))) throw new Error("it was not placed. Try again.");
 }
 
-export function PlaceOnCanvasButton({ itemId, compact = false, className }: { itemId: string; compact?: boolean; className?: string }) {
+export function PlaceOnCanvasButton({ itemId, itemTitle, compact = false, className }: { itemId: string; itemTitle?: string; compact?: boolean; className?: string }) {
   const [busy, setBusy] = useState(false);
   const label = busy ? "Placing on canvas…" : "Place on canvas";
   return (
     <button
       type="button"
       data-testid="place-on-canvas"
-      aria-label={label}
+      aria-label={itemTitle ? `${label} · ${itemTitle}` : label}
       title={label}
       aria-busy={busy || undefined}
       disabled={busy}

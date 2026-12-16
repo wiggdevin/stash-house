@@ -5,6 +5,8 @@ import { operatorAllowed, requestContext } from "./context";
 import { runOnlyPath, runOperation } from "./run-context";
 import { isRequestScopeError, requestScopeMessage, RequestScopeError } from "./errors";
 import { policyForMethod, routePolicies, type RoutePolicy } from "./route-policy";
+import { AGENT_RUN_HEADER } from "@/agent-server/errors";
+import { holdRunActivity } from "@/agent-server/state";
 
 export function enforcePolicy(req: Request, policy: RoutePolicy | undefined, path?:string, method?:string) {
   const cfg = readAuthConfig();
@@ -35,10 +37,14 @@ function finish(response: Response): Response {
 }
 export function scopedRoute<A extends unknown[]>(path: string, method: string, handler: (req: Request, ...args: A) => Response | Promise<Response>) {
   return async (req: Request, ...args: A): Promise<Response> => {
+    let release: (() => void) | undefined;
     try {
       enforcePolicy(req, policyForMethod(path, method),path,method);
+      // A request of a live chat run is activity: the run is not cut as idle while its handler works (fixback D item 8).
+      release = holdRunActivity(req.headers.get(AGENT_RUN_HEADER));
       return finish(await handler(req, ...args));
     } catch (e) { return finish(responseForError(e)); }
+    finally { release?.(); }
   };
 }
 export function scopedSyncRoute<A extends unknown[]>(path: string, method: string, handler: (req: Request, ...args: A) => Response) {

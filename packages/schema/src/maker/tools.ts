@@ -79,7 +79,7 @@ export const MAKER_RUN_CAPS = {
   siteEdits: 20,
   renders: 2,
   /** Native nodes one run may add (text, layer, shape, swatch, frames). */
-  nodes: 200,
+  nodes: 400,
   /** search_web_references calls (each reads one Awwwards listing page). */
   webSearches: 3,
 } as const;

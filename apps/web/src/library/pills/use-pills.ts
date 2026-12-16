@@ -1,8 +1,9 @@
 "use client";
 /** Pill row data: the pills (seeded server-side), unfiltered facet counts, and the pill mutations. Owner: Maker-B. */
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CreatePillInput, Pill, UpdatePillInput } from "@stash/schema";
+import { appPath, type CreatePillInput, type Pill, type UpdatePillInput } from "@stash/schema";
 import type { ItemsQuery } from "../api-client";
 import { makerApi, makerKeys } from "../maker-api";
 
@@ -16,11 +17,21 @@ export function useFacets({ limit: _limit, ...query }: ItemsQuery = {}) {
 
 export function usePillMutations() {
   const qc = useQueryClient();
+  const router = useRouter();
+  const params = useSearchParams();
   const done = () => void qc.invalidateQueries({ queryKey: makerKeys.pills() });
   return {
     create: useMutation({ mutationFn: (input: CreatePillInput) => makerApi.createPill(input), onSuccess: done }),
     update: useMutation({ mutationFn: ({ id, patch }: { id: string; patch: UpdatePillInput }) => makerApi.updatePill(id, patch), onSuccess: done }),
-    remove: useMutation({ mutationFn: (id: string) => makerApi.deletePill(id), onSuccess: done }),
+    remove: useMutation({
+      mutationFn: (id: string) => makerApi.deletePill(id),
+      onSuccess: (_, id) => {
+        // The open tab was deleted: go to All, or the grid keeps paging a tab the server no longer knows.
+        const gone = qc.getQueryData<Pill[]>(makerKeys.pills())?.find((p) => p.id === id);
+        if (gone && gone.slug === params.get("tab")) router.replace(appPath("/"), { scroll: false });
+        done();
+      },
+    }),
   };
 }
 

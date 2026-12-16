@@ -2,6 +2,7 @@ import { z } from "zod";
 import { GenErrorCodeSchema, GenJobStatusSchema } from "./generation";
 import { CanvasDisplaySchema, ItemKindSchema, type CanvasRepresentation, type ItemKind } from "./kinds";
 import { SwatchSchema } from "./primitives";
+import { referenceKeys } from "./reference";
 
 /**
  * Bounds of a detached part's canvas-owned copy (`embedded`). Above the library's largest (2026-12-11: 106 swatches,
@@ -90,6 +91,11 @@ export const CanvasItemNodeSchema = z
     genJobId: z.string().nullable().optional(),
     genStatus: GenJobStatusSchema.nullable().optional(),
     genError: GenErrorCodeSchema.nullable().optional(),
+    /**
+     * Reference note and role (2026-12-12): what this placement is for, pinned to it. Flat optional keys; a cleared key
+     * is deleted. Written only by `setReference` (@stash/doc). A frame layer carries the same keys (LayerNodeSchema).
+     */
+    ...referenceKeys,
   })
   .catchall(z.unknown());
 export type CanvasItemNode = z.infer<typeof CanvasItemNodeSchema>;
@@ -191,7 +197,11 @@ export const PlacedBoundsSchema = z
   })
   .catchall(z.unknown());
 
-/** A section (frame) entry in the `sections` map. */
+/**
+ * A section (a group) entry in the `sections` map. Sections do not nest: `parentId` is always null (the sync gate refuses
+ * another value). The name cap (GROUP_NAME_MAX) is checked by the ops and by the sync gate when a name changes, so a
+ * legacy section with a longer name still loads and moves.
+ */
 export const CanvasSectionSchema = z
   .object({
     id: z.string().min(1),

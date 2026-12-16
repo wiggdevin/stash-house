@@ -25,16 +25,16 @@ describe("credentials repository", () => {
     expect(row.hash).toBe(hashCredentialToken(token));
     expect(row.hash).not.toContain(token);
 
-    expect(verifyCredential(store, token, at(1))?.id).toBe(credential.id);
-    expect(verifyCredential(store, token + "x", at(1))).toBeNull();
-    expect(verifyCredential(store, "", at(1))).toBeNull();
+    expect(verifyCredential(store, token, "extension", at(1))?.id).toBe(credential.id);
+    expect(verifyCredential(store, token + "x", "extension", at(1))).toBeNull();
+    expect(verifyCredential(store, "", "extension", at(1))).toBeNull();
 
     // No file of the database (main, -wal, -shm) holds the raw token.
     for (const f of readdirSync(dir).filter(f=>f.startsWith("store.sqlite"))) expect(readFileSync(join(dir, f)).includes(Buffer.from(token))).toBe(false);
 
     expect(revokeCredential(store, credential.id, at(2))).toBe(true);
     expect(revokeCredential(store, credential.id, at(3))).toBe(true);
-    expect(verifyCredential(store, token, at(2))).toBeNull();
+    expect(verifyCredential(store, token, "extension", at(2))).toBeNull();
     expect(touchCredential(store, credential.id, at(2))).toBeNull();
     expect((store.db.prepare("SELECT revoked_at FROM credentials WHERE id = ?").get(credential.id) as { revoked_at: string }).revoked_at).toBe(at(2).toISOString());
     expect(revokeCredential(store, "cr_missing", at(2))).toBe(false);
@@ -44,15 +44,15 @@ describe("credentials repository", () => {
   it("expires after 30 idle days, renews on use and never lives past 90 days", () => {
     const store = fixtureStore(":memory:");
     const { credential, token } = createCredential(store, { kind: "extension", name: "c", scopes: [] }, t0);
-    expect(verifyCredential(store, token, at(30))).toBeNull();
+    expect(verifyCredential(store, token, "extension", at(30))).toBeNull();
     expect(touchCredential(store, credential.id, at(29))?.expiresAt).toBe(at(59).toISOString());
-    expect(verifyCredential(store, token, at(58))).not.toBeNull();
+    expect(verifyCredential(store, token, "extension", at(58))).not.toBeNull();
     touchCredential(store, credential.id, at(58));
     const capped = touchCredential(store, credential.id, at(80));
     expect(capped?.expiresAt).toBe(new Date(t0.getTime() + CREDENTIAL_MAX_AGE_MS).toISOString());
     expect(capped?.lastUsedAt).toBe(at(80).toISOString());
-    expect(verifyCredential(store, token, at(89))).not.toBeNull();
-    expect(verifyCredential(store, token, at(90))).toBeNull();
+    expect(verifyCredential(store, token, "extension", at(89))).not.toBeNull();
+    expect(verifyCredential(store, token, "extension", at(90))).toBeNull();
     store.close();
   });
   it("refuses a malformed row and bad scopes (review 2026-12-08)", () => {
@@ -63,12 +63,12 @@ describe("credentials repository", () => {
     expect(() => createCredential(store, { kind: "extension", name: "c", scopes: ["Not A Scope"] }, t0)).toThrow(/scopes/);
     const set = (col: string, v: string) => store.db.prepare(`UPDATE credentials SET ${col} = ? WHERE id = ?`).run(v, credential.id);
     set("scopes_json", '{"admin":true}');
-    expect(verifyCredential(store, token, t0)).toBeNull();
+    expect(verifyCredential(store, token, "extension", t0)).toBeNull();
     expect(touchCredential(store, credential.id, t0)).toBeNull();
     set("scopes_json", '["save"]');
-    expect(verifyCredential(store, token, t0)).not.toBeNull();
+    expect(verifyCredential(store, token, "extension", t0)).not.toBeNull();
     set("expires_at", "never");
-    expect(verifyCredential(store, token, t0)).toBeNull();
+    expect(verifyCredential(store, token, "extension", t0)).toBeNull();
     expect(touchCredential(store, credential.id, t0)).toBeNull();
   });
   it("lists credentials newest first, with no hash and no malformed rows", () => {

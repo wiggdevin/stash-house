@@ -21,6 +21,7 @@ import {
   type GenErrorCode,
   type GenJob,
   type ToolResultItem,
+  type MotionRenderRef,
 } from "@stash/schema";
 import { trayLibraryId } from "@/genui/lib/tray/source";
 
@@ -35,6 +36,7 @@ export type TurnPart =
       error: string | null;
       /** Result cards from the server (store-resolved items); rendered under the tool line. */
       items?: readonly ToolResultItem[];
+      motionRender?: MotionRenderRef;
     }
   /** `request` is what was priced; the card's Run posts it (absent on events stored before the dock intent fix batch). */
   | { kind: "estimate"; callId: string; estimate: GenEstimate; request?: GenEstimateRequest; frameRequest?: GenEstimateRequest }
@@ -50,6 +52,8 @@ export interface UserTurn {
 }
 export interface AssistantTurn {
   id: string;
+  conversationId?: string;
+  runId?: string;
   role: "assistant";
   status: "running" | "done" | "error" | "stopped";
   parts: TurnPart[];
@@ -59,6 +63,10 @@ export interface AssistantTurn {
   /** What the run took as inspiration (the server's chip); null when not reported. */
   inspiration: AgentInspiration | null;
   error: string | null;
+  /** The run was cut off by a time limit (error code timeout): the chat offers Continue (E2). */
+  cutOff?: boolean;
+  /** Client only. Continue can repeat the original frame restriction even with storage blocked. */
+  interruptedFrameId?: string;
 }
 export type Turn = UserTurn | AssistantTurn;
 
@@ -72,6 +80,7 @@ export type UiToolName = AgentToolName | typeof OTHER_TOOL;
 const LABELS: Record<UiToolName, string> = {
   [OTHER_TOOL]: "Other tool",
   search_library: "Search library",
+  report_friction: "Report friction",
   get_item: "Read item",
   list_boards: "List boards",
   get_canvas: "Read canvas",
@@ -82,6 +91,11 @@ const LABELS: Record<UiToolName, string> = {
   resize_node: "Resize node",
   explode_node: "Explode node",
   create_section: "Create section",
+  update_section: "Update group",
+  get_reference: "Read note",
+  get_canvas_history: "Read chat history",
+  get_app_guide: "Read app guide",
+  set_reference: "Pin note",
   remove_nodes: "Remove layers",
   estimate_generation: "Estimate generation",
   generate_image: "Generate image",
@@ -95,6 +109,8 @@ const LABELS: Record<UiToolName, string> = {
   add_text: "Add text",
   add_layer: "Add layer",
   add_shape: "Add shape",
+  add_elements: "Draw elements",
+  reorder_layers: "Reorder layers",
   set_style: "Set style",
   set_text: "Set text",
   replace_image: "Replace image",
@@ -293,7 +309,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
   const last = parts[parts.length - 1];
   switch (e.type) {
     case "start":
-      return { ...turn, model: e.model, provider: e.provider ?? null, inspiration: e.inspiration ?? null };
+      return { ...turn, runId: e.runId, conversationId: replay ? turn.conversationId : e.conversationId, model: e.model, provider: e.provider ?? null, inspiration: e.inspiration ?? null };
     case "tools":
       return turn;
     case "text_delta":
@@ -317,6 +333,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
         summary: e.summary,
         error: e.error,
         ...(e.items?.length ? { items: e.items } : {}),
+        ...(e.ok && e.name === "render_motion" && e.motionRender ? { motionRender: e.motionRender } : {}),
       };
       if (i < 0) return { ...turn, parts: [...closeText(parts), line] };
       return { ...turn, parts: parts.map((p, j) => (j === i ? line : p)) };
@@ -362,9 +379,36 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
         parts: closeText(parts),
         status: e.code === "stopped" ? "stopped" : "error",
         error: e.code === "stopped" ? "Stopped." : e.message || (e.code ? ERROR_WORDS[e.code] : null) || "The agent failed.",
+        ...(e.code === "timeout" ? { cutOff: true } : {}),
       };
   }
 }
+
+/** Tools that only read: they save nothing, so a cut-off turn does not list them as saved work (E2). */
+const READ_ONLY_TOOLS: ReadonlySet<UiToolName> = new Set<UiToolName>([
+  "search_library", "get_item", "list_boards", "get_canvas", "get_selection", "get_card", "get_reference",
+  "estimate_generation", "get_generation", "view_items", "view_frame", "get_board", "get_facets", "read_site",
+  "search_web_references",
+]);
+
+/** Finished calls whose own summary says nothing changed (runner `summarize`). */
+const NO_CHANGE = /^(?:removed 0,|card unchanged$|row already gone$)/;
+
+/**
+ * What a cut-off turn saved (E2): one line per finished tool call that changes something, in the tool line's words
+ * ("Generate image: job succeeded"). Reads, calls that changed nothing, a tool this release does not know, and failed
+ * or unfinished calls are left out.
+ */
+export function savedSteps(turn: Pick<AssistantTurn, "parts">): string[] {
+  return turn.parts.flatMap((p) =>
+    p.kind === "tool" && p.status === "ok" && p.name !== OTHER_TOOL && !READ_ONLY_TOOLS.has(p.name) && !NO_CHANGE.test(p.summary)
+      ? [`${TOOL_LABELS[p.name]}: ${toolSummaryText(p)}`]
+      : [],
+  );
+}
+
+/** The message the Continue button sends after a cut-off turn; the server tells the model to check the state first. */
+export const CONTINUE_MESSAGE = "Continue where you stopped.";
 
 /** Close a turn whose stream ended: no `done` means the agent stopped without an answer (Morphic's rule). */
 export function finishTurn(turn: AssistantTurn, how: "ended" | "stopped" | { error: string }): AssistantTurn {
@@ -379,7 +423,7 @@ export function finishTurn(turn: AssistantTurn, how: "ended" | "stopped" | { err
 export function turnsFromMessages(messages: ChatMessage[]): Turn[] {
   return messages.map((m): Turn => {
     if (m.role === "user") return { id: m.id, role: "user", text: m.text, context: m.context };
-    let t = newAssistantTurn(m.id);
+    let t: AssistantTurn = { ...newAssistantTurn(m.id), conversationId: m.conversationId };
     for (const e of m.events) if (e.type !== "text_delta" && e.type !== "text" && e.type !== "done") t = reduceEvent(t, e, true);
     if (m.text.trim()) t = { ...t, parts: [...closeText(t.parts), { kind: "text", text: m.text, open: false }] };
     return t.status === "running" ? { ...t, status: "done", parts: t.parts.map((p) => (p.kind === "tool" && p.status === "running" ? { ...p, status: "ok" as const } : p)) } : t;

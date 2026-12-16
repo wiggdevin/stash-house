@@ -2,8 +2,8 @@
  * A picture in a frame (W1-B1). Shared by the storyboard panel (ShotStillPicker) and the generation job on the server,
  * so a shot's still is written one way.
  *
- * Generation targets: a storyboard shot (its `sb.still` slot is replaced) or an ordinary frame with no make (one layer
- * is added, covering the frame, at the back). A site frame or page view, a frame of any other make, a locked frame and
+ * Generation targets: a storyboard shot (replace `sb.still`), a bound ad or motion frame (contain on top) or an
+ * ordinary frame with no make (cover at the back). A site frame or page view, a frame of any other make, a locked frame and
  * a shot whose still is locked are refused with a plain reason. `generationTarget` also returns the target's state, a
  * canonical snapshot of the frame and its whole still slot (`targetState`). A job compares that state at landing with
  * the state it was approved on, in the same synchronous call as the write, and lands nothing when they differ. Both are
@@ -53,12 +53,13 @@ export function setShotStill(doc: Y.Doc, makeId: string, frameId: string, item: 
 }
 
 export type GenerationTarget =
-  | { ok: true; kind: "shot" | "frame"; frame: FrameNode; state: string }
+  | { ok: true; kind: "shot" | "frame"; frame: FrameNode; state: string; fit: "contain" | "cover" }
   | { ok: false; reason: string };
 
 /**
  * Whether a generation may land in `frameId`, and the state it would land on. The one allow list of targets: a
- * storyboard shot, or a frame with no make. Everything else is refused here and nowhere else.
+ * storyboard shot, an ad or motion frame, or a frame with no make. Everything else is refused here and nowhere else.
+ * `fit` is how the picture will sit: "contain" (whole, on top) in a bound ad or motion frame, else "cover".
  */
 export function generationTarget(doc: Y.Doc, frameId: string): GenerationTarget {
   const f = getFrame(doc, frameId);
@@ -72,11 +73,13 @@ export function generationTarget(doc: Y.Doc, frameId: string): GenerationTarget 
     };
   }
   const shot = f.makeType === "storyboard" && f.makeId !== null;
-  if (!shot && f.makeId !== null) return { ok: false, reason: `frame ${frameId} belongs to a ${f.makeType} make; a picture can land only in a storyboard shot or a frame with no make` };
+  if (!shot && f.makeId !== null && f.makeType !== "motion" && f.makeType !== "ad") {
+    return { ok: false, reason: `frame ${frameId} belongs to a ${f.makeType} make; use a storyboard shot, an ad or motion frame, or a frame with no make` };
+  }
   if (f.locked) return { ok: false, reason: `frame ${frameId} is locked` };
   const slot = shot ? slotNodes(doc, frameId, STILL_SLOT) : [];
   if (slot.some((n) => n.locked)) return { ok: false, reason: `the still of shot ${frameId} is locked` };
-  return { ok: true, kind: shot ? "shot" : "frame", frame: f, state: targetState(f, slot) };
+  return { ok: true, kind: shot ? "shot" : "frame", frame: f, state: targetState(f, slot), fit: !shot && f.makeId !== null ? "contain" : "cover" };
 }
 
 /** JSON with object keys sorted at every level: the same content always gives the same string. */
@@ -116,14 +119,16 @@ export function landGeneration(doc: Y.Doc, input: { frameId: string; state: stri
   if (t.kind === "shot") return setShotStill(doc, t.frame.makeId!, t.frame.id, input.item, null, origin);
   const src = layerSourceFor(input.item, null);
   if (typeof src === "string") return no(`the result cannot be a layer: ${src}`);
+  // Bound ad and motion frames keep every layer. A static, frame-sized contain box centres the whole image for the full timeline.
+  const onTop = t.fit === "contain";
   let id = "";
   doc.transact(() => {
     id = addLayer(
       doc,
-      { frameId: t.frame.id, itemId: input.item.id, itemKind: input.item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, fit: "cover", role: "background", x: 0, y: 0, width: t.frame.width, height: t.frame.height, name: input.name, item: input.item },
+      { frameId: t.frame.id, itemId: input.item.id, itemKind: input.item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, fit: onTop ? "contain" : "cover", role: onTop ? null : "background", x: 0, y: 0, width: t.frame.width, height: t.frame.height, name: input.name, item: input.item },
       origin,
     );
-    reorderInFrame(doc, id, "back", origin);
+    if (!onTop) reorderInFrame(doc, id, "back", origin);
   }, origin);
   return frameChildren(doc, t.frame.id).some((n) => n.id === id) ? { ok: true, ids: [id] } : no("the layer could not be added");
 }

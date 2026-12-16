@@ -27,6 +27,8 @@ export const ListItemsQuerySchema = z.object({
   kinds: z.string().regex(/^[a-z-]+(,[a-z-]+){0,12}$/).optional(),
   sources: z.string().max(400).optional(),
   colors: z.string().regex(/^[0-9a-f]{6}(,[0-9a-f]{6}){0,4}$/i).optional(),
+  /** "More like this": items related to this one, scored by the server. Combines only with `limit`. */
+  similarTo: z.string().min(1).max(200).optional(),
   cursor: z.string().max(64).optional(),
   limit: z.coerce.number().int().positive().max(PAGE_SIZE_MAX).optional(),
 });
@@ -82,6 +84,41 @@ export const UpdateBoardInputSchema = z
 
 /** DELETE /api/saves  { saveIds } */
 export const RemoveSavesInputSchema = z.object({ saveIds: z.array(z.string().min(1).max(200)).min(1).max(500) });
+
+/**
+ * POST /api/saves/batch: one board action per request on up to BATCH_SAVES_MAX unique save ids of one user board.
+ * Nothing changes unless every check passes (one transaction). Errors use the app shape `{error}`.
+ * - move | copy -> BatchSavesResponseSchema. `changed`: source saves removed (move) or destination saves added (copy).
+ *   `existing`: selected saves whose item+part the destination already holds (its row, note and order are kept).
+ * - remove -> BatchSavesResponseSchema with `existing: 0`.
+ * - previewDelete -> DeletePreviewResponseSchema, no writes. Only user items selected by a whole-item save (part null)
+ *   are eligible; library items and part-only selections are skipped. `boards` lists every board that loses saves
+ *   (parts included). `confirmation` is a digest of that impact.
+ * - delete -> DeleteSavedItemsResponseSchema. The impact is recomputed in the transaction; 409 when it no longer
+ *   matches `confirmation`.
+ */
+export const BATCH_SAVES_MAX = 500;
+const BatchSaveIdsSchema = z.array(z.string().min(1).max(200)).min(1).max(BATCH_SAVES_MAX)
+  .refine((ids) => new Set(ids).size === ids.length, { message: "save ids must be unique" });
+const BatchBoardIdSchema = z.string().min(1).max(200);
+export const BatchSavesInputSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.enum(["move", "copy"]), boardId: BatchBoardIdSchema, saveIds: BatchSaveIdsSchema, destinationId: BatchBoardIdSchema }).strict(),
+  z.object({ action: z.literal("remove"), boardId: BatchBoardIdSchema, saveIds: BatchSaveIdsSchema }).strict(),
+  z.object({ action: z.literal("previewDelete"), boardId: BatchBoardIdSchema, saveIds: BatchSaveIdsSchema }).strict(),
+  z.object({ action: z.literal("delete"), boardId: BatchBoardIdSchema, saveIds: BatchSaveIdsSchema, confirmation: z.string().min(1).max(200) }).strict(),
+]);
+export type BatchSavesInput = z.infer<typeof BatchSavesInputSchema>;
+export const BatchSavesResponseSchema = z.object({ changed: z.number().int().nonnegative(), existing: z.number().int().nonnegative() });
+export type BatchSavesResponse = z.infer<typeof BatchSavesResponseSchema>;
+export const DeletePreviewResponseSchema = z.object({
+  eligible: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+  boards: z.array(z.object({ id: z.string().min(1), title: z.string(), count: z.number().int().positive() })),
+  confirmation: z.string().min(1),
+});
+export type DeletePreviewResponse = z.infer<typeof DeletePreviewResponseSchema>;
+export const DeleteSavedItemsResponseSchema = z.object({ deleted: z.number().int().nonnegative(), removedSaves: z.number().int().nonnegative() });
+export type DeleteSavedItemsResponse = z.infer<typeof DeleteSavedItemsResponseSchema>;
 
 /** PATCH /api/saves/:id  custom sort: neighbours by save id (null = board edge). */
 export const MoveSaveInputSchema = z.object({ before: z.string().max(200).nullable(), after: z.string().max(200).nullable() });

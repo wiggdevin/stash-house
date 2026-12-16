@@ -64,6 +64,10 @@ export interface Draft {
   /** site-template: the address is `link.url` and the screenshot is `media`; these are the extra fields. */
   site: { tech: string };
   media: LocalMedia | null;
+  /** image: the web address the picture came from (filled by "or paste an image address"; editable, optional). */
+  sourceUrl: string;
+  /** The address a fetch put in `sourceUrl` with `media`; replacing or removing that media clears it (unless edited). */
+  fetchedSourceUrl: string | null;
 }
 
 let seq = 0;
@@ -86,6 +90,8 @@ export function emptyDraft(): Draft {
     tactic: { domain: "video-edit", when: "", how: "", pitfalls: "", params: [], timestamps: [], before: null, after: null },
     site: { tech: "" },
     media: null,
+    sourceUrl: "",
+    fetchedSourceUrl: null,
   };
 }
 
@@ -207,7 +213,8 @@ export function toCreateInput(kind: CreatableKind, d: Draft, resolve: Resolve, b
     }
     case "image": {
       const m = d.media;
-      return { ...common, payload: m ? { media: resolve(m, "file"), width: m.width, height: m.height } : {} };
+      const sourceUrl = d.sourceUrl.trim();
+      return { ...common, ...(sourceUrl && { sourceUrl }), payload: m ? { media: resolve(m, "file"), width: m.width, height: m.height } : {} };
     }
     case "video": {
       const m = d.media;
@@ -232,6 +239,16 @@ export function validate(kind: CreatableKind, d: Draft): { ok: true; input: Crea
   if ((kind === "image" || kind === "video") && !d.media) return { ok: false, errors: [`Pick a ${kind} file.`] };
   if (d.media && (kind === "image" || kind === "video") && d.media.kind !== kind) return { ok: false, errors: [`That file is not a ${kind}.`] };
   if (kind === "site-template" && d.media?.kind !== "image") return { ok: false, errors: ["Pick a screenshot of the site."] };
+  // A step, result, before or after video is stored as its poster only (sizedOf): with no frame it would save as no media.
+  const frameless = (m: LocalMedia | null) => m?.kind === "video" && !m.poster;
+  const noFrame =
+    kind === "recipe"
+      ? [...d.recipe.steps.map((s, i) => (frameless(s.media) ? `Step ${i + 1} media` : null)), frameless(d.recipe.result) ? "Result" : null]
+      : kind === "editing-tactic"
+        ? [frameless(d.tactic.before) ? "Before" : null, frameless(d.tactic.after) ? "After" : null]
+        : [];
+  const frameErrors = noFrame.filter((x): x is string => x !== null).map((w) => `${w}: Could not read a frame from that video. Pick another file.`);
+  if (frameErrors.length) return { ok: false, errors: frameErrors.slice(0, 6) };
   const r = CreateItemInputSchema.safeParse(toCreateInput(kind, d, placeholderResolve, null));
   if (r.success) return { ok: true, input: r.data };
   return { ok: false, errors: [...new Set(r.error.issues.map((i) => `${label(i.path)}: ${i.message}`))].slice(0, 6) };
@@ -241,6 +258,7 @@ function label(path: PropertyKey[]): string {
   const p = path.filter((x) => x !== "payload").map(String);
   if (p[0] === "steps" && p[1] !== undefined) return `Step ${Number(p[1]) + 1} ${p.slice(2).join(" ")}`.trim();
   if (p[0] === "swatches" && p[1] !== undefined) return `Swatch ${Number(p[1]) + 1}`;
+  if (p[0] === "sourceUrl") return "Source address";
   return p.join(" ") || "Item";
 }
 
@@ -270,7 +288,7 @@ export function previewSummary(kind: CreatableKind, d: Draft): ItemSummary {
     cover,
     playable,
     source: "stash-studio",
-    sourceUrl: kind === "link" || kind === "site-template" ? orNull(d.link.url) : null,
+    sourceUrl: kind === "link" || kind === "site-template" ? orNull(d.link.url) : kind === "image" ? orNull(d.sourceUrl) : null,
     packetType: null,
     assetCount: 0,
     typefaces: [],

@@ -1,6 +1,6 @@
 /** S4a-2 check 15: build_site's `direction` input (decision 8). SiteSpecSchema does not change. */
 import { describe, expect, it } from "vitest";
-import { SITE_MAKER_TOOL_INPUTS, SiteSpecSchema, SiteStoredSpecSchema } from "../src";
+import { SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_MAKER_TOOL_INPUTS, SiteSpecSchema, SiteStoredSpecSchema } from "../src";
 
 const build = SITE_MAKER_TOOL_INPUTS.build_site;
 const pages = [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<p>x</p>" }] }];
@@ -34,31 +34,54 @@ describe("S4a-2 check 15: direction schema", () => {
     expect(issues(rest).join("\n")).toContain(`direction.${field}`);
   });
 
-  it("refuses duplicate ids and more than 20 refs", () => {
-    expect(issues({ ...direction, refs: [direction.refs[0], { itemId: "it_a", takes: ["type"] }] }).join("\n")).toMatch(/direction\.refs: every refs\[\]\.itemId must be unique/);
-    const many = Array.from({ length: 21 }, (_, i) => ({ itemId: `it_${i}`, takes: ["mood"] }));
-    expect(ok({ ...direction, refs: many })).toBe(false);
-    expect(ok({ ...direction, refs: many.slice(0, 20), palette: { source: "default" } })).toBe(true);
+  it(`accepts refs up to the transport cap so checkDirection can combine errors, and refuses extreme transport payloads`, () => {
+    // Duplicate ids and 501 refs pass transport parsing so build_site's checkDirection reports them alongside other problems.
+    expect(ok({ ...direction, refs: [direction.refs[0], { itemId: "it_a", takes: ["type"] }] })).toBe(true);
+    const many = Array.from({ length: SITE_DIRECTION_REFS_MAX + 1 }, (_, i) => ({ itemId: `it_${i}`, takes: ["mood"] }));
+    expect(ok({ ...direction, refs: many.slice(0, 38), palette: { source: "default" } })).toBe(true);
+    expect(ok({ ...direction, refs: many, palette: { source: "default" } })).toBe(true);
+    const flood = Array.from({ length: 2001 }, (_, i) => ({ itemId: `it_${i}`, takes: ["mood"] }));
+    const over = issues({ ...direction, refs: flood, palette: { source: "default" } }).join("\n");
+    expect(over).toContain("2001");
+    expect(over).toContain(String(SITE_DIRECTION_REFS_MAX));
   });
 
-  it("refuses a ref with neither takes nor skip, with both, or with an empty or blank skip", () => {
+  it("refuses a ref with neither takes nor skip, with both, or with an empty or blank skip; transport-caps huge skips", () => {
     const ref = (r: object) => issues({ ...direction, refs: [r], palette: { source: "default" } }).join("\n");
     expect(ref({ itemId: "it_a" })).toMatch(/direction\.refs\.0\.takes: a ref needs takes/);
     expect(ref({ itemId: "it_a", takes: [] })).toMatch(/direction\.refs\.0\.takes: a ref needs takes/);
     expect(ref({ itemId: "it_a", takes: ["mood"], skip: "not needed" })).toMatch(/direction\.refs\.0\.skip: a ref has takes or skip, never both/);
     expect(ref({ itemId: "it_a", skip: "" })).toMatch(/direction\.refs\.0\.skip: skip needs a reason/);
     expect(ref({ itemId: "it_a", skip: "   " })).toMatch(/direction\.refs\.0\.skip: skip needs a reason/);
-    expect(ref({ itemId: "it_a", skip: "x".repeat(81) })).toMatch(/direction\.refs\.0\.skip: skip needs a reason/);
-    expect(ref({ itemId: "it_a", skip: "x".repeat(80) })).toBe("");
+    // 81-char skip passes transport parsing so checkDirection reports it together with other errors; >200 hits transport cap.
+    expect(ref({ itemId: "it_a", skip: "x".repeat(SITE_DIRECTION_SKIP_MAX + 1) })).toBe("");
+    const hugeSkip = ref({ itemId: "it_a", skip: "x".repeat(205) });
+    expect(hugeSkip).toContain("205");
+    expect(hugeSkip).toContain(String(SITE_DIRECTION_SKIP_MAX));
+    expect(ref({ itemId: "it_a", skip: "x".repeat(SITE_DIRECTION_SKIP_MAX) })).toBe("");
   });
 
-  it("refuses an unknown takes value, a typePair part over 60 characters and an unknown spacing", () => {
+  it("refuses an unknown takes value and unknown spacing; transport-caps huge typePair and pattern values", () => {
     expect(issues({ ...direction, refs: [{ itemId: "it_a", takes: ["colour"] }] }).join("\n")).toMatch(/direction\.refs\.0\.takes\.0/);
-    expect(issues({ ...direction, typePair: { display: "D".repeat(61), body: "Inter" } }).join("\n")).toMatch(/direction\.typePair\.display/);
-    expect(issues({ ...direction, typePair: { display: "Fraunces", body: "B".repeat(61) } }).join("\n")).toMatch(/direction\.typePair\.body/);
-    expect(ok({ ...direction, typePair: { display: "D".repeat(60), body: "Inter" } })).toBe(true);
+    // 61-char display/body pass transport parsing so checkDirection combines them with other errors; >1000 hits transport cap.
+    expect(ok({ ...direction, typePair: { display: "D".repeat(SITE_DIRECTION_TYPE_MAX + 1), body: "Inter" } })).toBe(true);
+    expect(ok({ ...direction, typePair: { display: "Fraunces", body: "B".repeat(SITE_DIRECTION_TYPE_MAX + 1) } })).toBe(true);
+    const disp = issues({ ...direction, typePair: { display: "D".repeat(1005), body: "Inter" } }).join("\n");
+    expect(disp).toMatch(/direction\.typePair\.display/);
+    expect(disp).toContain(String(SITE_DIRECTION_TYPE_MAX));
+    expect(disp).toContain("1005");
+    const body = issues({ ...direction, typePair: { display: "Fraunces", body: "B".repeat(1005) } }).join("\n");
+    expect(body).toMatch(/direction\.typePair\.body/);
+    expect(body).toContain(String(SITE_DIRECTION_TYPE_MAX));
+    expect(body).toContain("1005");
+    expect(ok({ ...direction, typePair: { display: "D".repeat(SITE_DIRECTION_TYPE_MAX), body: "Inter" } })).toBe(true);
     expect(issues({ ...direction, spacing: "huge" }).join("\n")).toMatch(/direction\.spacing/);
     expect(ok({ ...direction, palette: { source: "copied" } })).toBe(false);
+    // Patterns up to SITE_DIRECTION_PATTERN_MAX pass; extreme transport payloads fail naming the limit and length.
+    expect(ok({ ...direction, sections: [{ key: "hero", pattern: "p".repeat(SITE_DIRECTION_PATTERN_MAX) }] })).toBe(true);
+    const hugePattern = issues({ ...direction, sections: [{ key: "hero", pattern: "p".repeat(1005) }] }).join("\n");
+    expect(hugePattern).toContain("1005");
+    expect(hugePattern).toContain(String(SITE_DIRECTION_PATTERN_MAX));
   });
 
   it("SiteSpecSchema is unchanged: same keys, no direction, and an old stored rev parses", () => {

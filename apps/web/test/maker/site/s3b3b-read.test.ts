@@ -191,9 +191,15 @@ describe("S3b-3b done check 17: the detail read through the tool and the GET rou
       expect(Object.keys(prov.bindings.media)).toContain("img_1#assets[0]@image");
       // The root section is listed with its classes and removable:false.
       expect(hero.fragments[0]!.elements[0]).toMatchObject({ tag: "section", text: null, classes: "p-8 bg-[#1C1410]", removable: false });
-      // No file names, bindings, provenance, offsets or paths.
+      expect(img.resolved).toEqual({kind:"image",src:"media/"+prov.bindings.media["img_1#assets[0]@image"]});
+      // Only public media addresses, no bindings, provenance, offsets or paths.
+      const privateFields = structuredClone(hero);
+      for (const frag of privateFields.fragments) for (const el of frag.elements) {
+        if (el.resolved) el.resolved.src = "";
+      }
+      expect(JSON.stringify(privateFields)).not.toContain("media/");
       const text = JSON.stringify(hero);
-      for (const bad of ["media/", ".jpg", "bindings", "provenance", dir, "\"file\"", "\"start\"", "\"end\"", "@image"]) expect(text).not.toContain(bad);
+      for (const bad of ["bindings", "provenance", dir, "\"file\"", "\"start\"", "\"end\"", "@image"]) expect(text).not.toContain(bad);
       expect(lib.reads).toBe(0);
     } finally {
       lib.throwing = false;

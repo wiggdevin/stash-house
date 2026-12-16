@@ -53,10 +53,16 @@ export function removeSection(plan: SitePlan, key: string): { plan: SitePlan; re
   return { plan: { ...plan, sections: plan.sections.filter((s) => s.key !== key) }, removed: { section: plan.sections[index]!, index } };
 }
 
+/**
+ * Put a removed section back. Already back (same key, same content) or a full list: the plan unchanged. A new section
+ * that took its key meanwhile keeps it, and the restored one gets a fresh key (audit 2026-12-15).
+ */
 export function restoreSection(plan: SitePlan, removed: { section: SitePlanSection; index: number }): SitePlan {
-  if (plan.sections.some((s) => s.key === removed.section.key)) return plan;
+  const holder = plan.sections.find((s) => s.key === removed.section.key);
+  if (plan.sections.length >= SITE_SECTIONS_MAX || (holder && JSON.stringify(holder) === JSON.stringify(removed.section))) return plan;
+  const section = holder ? { ...removed.section, key: newKey(plan, removed.section.type) } : removed.section;
   const at = Math.min(removed.index, plan.sections.length);
-  return { ...plan, sections: [...plan.sections.slice(0, at), removed.section, ...plan.sections.slice(at)] };
+  return { ...plan, sections: [...plan.sections.slice(0, at), section, ...plan.sections.slice(at)] };
 }
 
 /** N11c: the palette title of colours carried over from the built site. */
@@ -238,13 +244,14 @@ export const SCROLL_RULES = [
 export const PLAN_BUILD_HEAD = ["Build my website in site frame ", " from my site plan."] as const;
 export const PLAN_SECTIONS_HEAD = "Sections, top to bottom:";
 export const PLAN_REBUILD_TAIL = ". Leave every other section exactly as it is.";
-const BUILD_CLOSING = "Then say in one or two sentences what you built and which references you used, and that the site was not checked.";
+const BUILD_CLOSING = "Then say in one or two sentences what you built and which references you used. Claim only what tool results show. Say if the site was not checked.";
+const UNCHECKED_BUILD_CLOSING = "Then say in one or two sentences what you built and which references you used, and that the site was not checked.";
 const REBUILD_CLOSING = "Then say in one sentence what changed, and that it was not checked.";
 /**
  * `scrollWords`: a scroll plan's section lines name their scroll act and the build call says mode "scroll".
  * `directionWords` (S4a-2): the build call line asks for a direction naming every referenced item (directionStep).
  */
-export type PlanVersion = { readonly rules: readonly string[]; readonly scrollRules: readonly string[]; readonly scrollWords: boolean; readonly directionWords: boolean; readonly buildClosing: string; readonly rebuildClosing: string };
+export type PlanVersion = { readonly rules: readonly string[]; readonly scrollRules: readonly string[]; readonly scrollWords: boolean; readonly directionWords: boolean; readonly directionCap?: number; readonly buildClosing: string; readonly rebuildClosing: string };
 const OLD_BUILD_CLOSING = "Then say in one or two sentences what you built and which references you used.";
 const OLD_REBUILD_CLOSING = "Then say in one sentence what changed.";
 export const PLAN_VERSIONS: readonly PlanVersion[] = [
@@ -253,22 +260,25 @@ export const PLAN_VERSIONS: readonly PlanVersion[] = [
   // 45ec485 to 88420e0 (before S4a-1)
   { rules: RULES.slice(0, 2), scrollRules: OLD_SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: OLD_BUILD_CLOSING, rebuildClosing: OLD_REBUILD_CLOSING },
   // S4a-1 (decisions 2 and 10)
-  { rules: RULES, scrollRules: OLD_SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  { rules: RULES, scrollRules: OLD_SCROLL_RULES, scrollWords: true, directionWords: false, buildClosing: UNCHECKED_BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
   // S4a-2 (decision 8): the build call asks for a direction; the closing lines stay those of S4a-1 (decision 10).
-  { rules: RULES, scrollRules: OLD_SCROLL_RULES, scrollWords: true, directionWords: true, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  { rules: RULES, scrollRules: OLD_SCROLL_RULES, scrollWords: true, directionWords: true, directionCap: 20, buildClosing: UNCHECKED_BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
   // Q1 (2026-12-10): the cue line says what the runtime reads (from, to, rampIn, rampOut) and the hero reads at load.
-  { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, directionWords: true, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, directionWords: true, directionCap: 20, buildClosing: UNCHECKED_BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  // M15 (2026-12-13): direction names every referenced visual item up to SITE_DIRECTION_REFS_MAX (no 20-item cut).
+  { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, directionWords: true, directionCap: SITE_DIRECTION_REFS_MAX, buildClosing: UNCHECKED_BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
+  { rules: RULES, scrollRules: SCROLL_RULES, scrollWords: true, directionWords: true, directionCap: SITE_DIRECTION_REFS_MAX, buildClosing: BUILD_CLOSING, rebuildClosing: REBUILD_CLOSING },
 ];
 export const PLAN_CLOSING_LINES: readonly string[] = [...new Set(PLAN_VERSIONS.flatMap((v) => [v.buildClosing, v.rebuildClosing]))];
 
 /**
  * S4a-2 decision 8 (fix B1): the ids build_site's coverage requires, in its order. planContext selects the section
- * references, then the palette item, then the font items; build_site keeps the first 20 after dedupe and needs no
- * entry for a font item. Shared by buildMessage and the message rebuilder (plan-message.ts).
+ * references, then the palette item, then the font items; build_site needs no entry for a font item. Shared by
+ * buildMessage and the message rebuilder (plan-message.ts).
  */
-export function directionIds(refIds: readonly string[], paletteItemId: string | null, fontIds: readonly string[]): string[] {
+export function directionIds(refIds: readonly string[], paletteItemId: string | null, fontIds: readonly string[], cap = SITE_DIRECTION_REFS_MAX): string[] {
   const visual = new Set([...refIds, ...(paletteItemId ? [paletteItemId] : [])]);
-  return [...new Set([...visual, ...fontIds])].slice(0, SITE_DIRECTION_REFS_MAX).filter((id) => visual.has(id));
+  return [...new Set([...visual, ...fontIds])].slice(0, cap).filter((id) => visual.has(id));
 }
 
 /**

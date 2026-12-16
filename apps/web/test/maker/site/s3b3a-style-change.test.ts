@@ -119,7 +119,7 @@ describe("S3b-3a service and route",()=>{
       const before=prov(id,2);
       const r=await post(id,{expectRev:2,ops},run);
       expect(r.status).toBe(200);
-      expect(r.body.version).toMatchObject({rev:3,kind:"edit",note:"Changed 4 operations"});
+      expect(r.body.version).toMatchObject({rev:3,kind:"edit",note:"Changed text, class, palette, media"});
       expect(targetedChangesSinceBuild(siteState(id,store).versions,3)).toBe(2);
       await fullRender(id,3);
       expect(file(id,3,"index.html")).toContain(">Earlier edit<");

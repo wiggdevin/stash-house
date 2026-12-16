@@ -1,4 +1,5 @@
 "use client";
+import { MotionFullscreen } from "@/maker/motion/Fullscreen";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 /**
  * Chat pieces of the agent dock, shared by the canvas and library (owner: Agent-B). Port of the behaviour of
@@ -19,6 +20,7 @@ import {
   type AgentModelInfo,
   type AgentScope,
   type Conversation,
+  type ConversationRef,
   type GenEstimate,
   type GenEstimateRequest,
   type GenJob,
@@ -26,7 +28,7 @@ import {
 import { Cable, Check, ChevronDown, History, Loader2, MessageSquarePlus, Pin, PinOff, TriangleAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "@/lib/auth/scoped-link";
-import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { useMoreBelow } from "@/canvas/useEdgeFade";
 import { Markdown } from "@/kinds/shared/ui";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
@@ -36,10 +38,12 @@ import { setIdOfSummary } from "@/maker/web-refs/client";
 import { WebRefGrid } from "@/maker/web-refs/WebRefGrid";
 import { listModels } from "./client";
 import { choiceLine, RightsChip } from "./EstimateConfirm";
+import { GenerationResultActions, GenerationSummary, type GenerationResults } from "./GenerationResultActions";
+import { historyKey, readHistory, writeHistory, type FollowUp } from "./generation-history";
 import { GenOptionsControls } from "./GenOptionsControls";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { MatrixMark } from "./dock/MatrixMark";
-import { clearUnsent, deleteThread, ensureThreads, getSession, openThread, pendingOp, refreshThreads, renameThread, restoreThread, setModel, useChatSession } from "./store";
+import { clearUnsent, deleteThread, ensureThreads, getSession, openThread, pendingOp, refreshThreads, renameThread, restoreThread, sendBlocked, setModel, useChatSession, type ChatSession } from "./store";
 import { ChargeNotice } from "./ChargeNotice";
 import { ConversationList } from "./ConversationList";
 import {useAgentCapabilities} from "./capabilities";
@@ -47,8 +51,10 @@ import { useGeneration } from "./useGeneration";
 import { startKey, useKeyState } from "./key-state";
 import { publishCard, runAll, stopRunAll, useRunAll } from "./run-all";
 import { runBody } from "./run-body";
+import { Collection, NumberBadge } from "./thread/collection";
+import { StartWithReply } from "./thread/CollectionBar";
 import { ToolResultCards } from "./thread/actions";
-import { GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, TOOL_LABELS, toolSummaryText, type AssistantTurn, type Turn, type TurnPart } from "./thread";
+import { CONTINUE_MESSAGE, GEN_ERROR_WORDS, inspirationText, isMockJob, modelLabel, savedSteps, TOOL_LABELS, toolSummaryText, type AssistantTurn, type Turn, type TurnPart } from "./thread";
 
 /** Until GET /api/agent/models answers (or when it cannot), the registry is shown with every model enabled. */
 const REGISTRY_FALLBACK: AgentModelInfo[] = AGENT_MODEL_REGISTRY.map((m) => ({
@@ -159,7 +165,7 @@ export function useChatController(scope: AgentScope, active: boolean): ChatContr
     session.thread === "failed"
       ? "Chat not loaded"
       : session.conversationId
-        ? session.threads?.find((c) => c.id === session.conversationId)?.title || "This chat"
+        ? session.frames.find(r => r.conversationId === session.conversationId)?.frame.name || session.threads?.find((c) => c.id === session.conversationId)?.title || "This chat"
         : session.thread === "loading"
           ? "Loading chat…"
           : "New chat";
@@ -209,7 +215,7 @@ export function ThreadHeader({
 }) {
   const ids = useId();
   return (
-    <header className="flex h-11 shrink-0 items-center gap-1 border-b border-gray-800 pr-1.5 pl-3 max-sm:h-14">
+    <header className="agent-thread-header flex h-11 shrink-0 items-center gap-1 border-b border-gray-800 pr-1.5 pl-3 max-sm:h-14">
       <h2 className="min-w-0 flex-1 text-xs font-medium text-gray-300" id={`${ids}-title`} data-testid="agent-scope">
         {/* The thread switcher (W1-C): the open thread's title; it opens the list of this scope's threads. */}
         <button
@@ -269,9 +275,10 @@ export function ThreadHeader({
 }
 
 /** The thread (or the history list) with the activity row last, following the stream with scrollTop (no smooth). */
-export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope: AgentScope; ctl: ChatController; suggestions: readonly string[]; onSend: (text: string) => void; reduced: boolean }) {
+export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope: AgentScope; ctl: ChatController; suggestions: readonly string[]; onSend: (text: string, continuing?: boolean) => void; reduced: boolean }) {
   const { session, view } = ctl;
   const send = onSend;
+  const working = session.busy && (!session.frames.some(r => r.live) || session.frames.some(r => r.live && r.conversationId && r.conversationId === session.conversationId));
   // The bottom fade follows scroll, resize and new content (review design/1d NIT 22), not only scroll.
   const { ref: scroller, el: scrollEl, more } = useMoreBelow<HTMLDivElement>();
   // And a top fade once the thread is scrolled, so old turns do not hard-cut under the header (review NIT 22).
@@ -285,9 +292,10 @@ export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope
   }, [scrollEl]);
   const last = session.turns[session.turns.length - 1];
   const lastSig = last ? `${last.id}:${last.role === "assistant" ? `${last.status}:${last.parts.length}:${last.parts.at(-1)?.kind === "text" ? (last.parts.at(-1) as { text: string }).text.length : 0}` : ""}` : "";
+  // `busy` too: Continue mounts under a cut-off turn only once the run has let go of the scope (review WARN 4).
   useEffect(() => {
     if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
-  }, [lastSig, view, scrollEl]);
+  }, [lastSig, view, scrollEl, session.busy]);
   const activity = activityOf(session.turns);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -309,15 +317,20 @@ export function ThreadBody({ scope, ctl, suggestions, onSend, reduced }: { scope
           />
         ) : session.turns.length ? (
           <PanelAnswer.Provider value={session.busy ? null : send}>
-            <ol className="flex flex-col gap-5 py-4" aria-busy={session.busy || undefined} data-testid="agent-thread" role="log">
+            <ol className="flex flex-col gap-5 py-4" aria-busy={working || undefined} data-testid="agent-thread" role="log">
               {session.turns.map((t) => (
                 <li key={t.id}>
-                  <TurnView turn={t} onClearUnsent={session.unsent.some((draft) => draft.user.id === t.id) ? () => clearUnsent(scope, t.id) : undefined} />
+                  <TurnView
+                    turn={t}
+                    canvasId={scope.type === "canvas" ? scope.canvasId : undefined}
+                    onClearUnsent={session.unsent.some((draft) => draft.user.id === t.id) ? () => clearUnsent(scope, t.id) : undefined}
+                    onContinue={continueOffered(session, t) ? () => send(CONTINUE_MESSAGE, true) : undefined}
+                  />
                 </li>
               ))}
               {/* The one busy indicator, always the last row; it keeps the meta row's height so finishing does not nudge the scroll. */}
-              <li aria-hidden={!session.busy || undefined} className="h-5">
-                {session.busy ? <ActivityRow activity={activity} reduced={reduced} /> : null}
+              <li aria-hidden={!working || undefined} className="h-5">
+                {working ? <ActivityRow activity={activity} reduced={reduced} /> : null}
               </li>
             </ol>
           </PanelAnswer.Provider>
@@ -502,7 +515,16 @@ function Empty({
   );
 }
 
-export function TurnView({ turn, onClearUnsent }: { turn: Turn; onClearUnsent?: () => void }) {
+/**
+ * Whether Continue shows under `turn` (E2): the last turn, cut off by a time limit, while nothing runs, no thread
+ * operation waits and the thread is not stale (a refused send: another tab may have answered since).
+ */
+export function continueOffered(s: Pick<ChatSession, "turns" | "busy" | "stale" | "op" | "thread">, turn: Turn): boolean {
+  return turn === s.turns.at(-1) && turn.role === "assistant" && !!turn.cutOff && turn.status === "error" && !s.busy && !s.stale && !sendBlocked(s as ChatSession);
+}
+
+/** `onContinue`: given when continueOffered; a cut-off turn always says what it saved, and then also offers Continue. */
+export function TurnView({ turn, canvasId, onClearUnsent, onContinue }: { turn: Turn; canvasId?: string; onClearUnsent?: () => void; onContinue?: () => void }) {
   if (turn.role === "user")
     return (
       <div className="flex flex-col items-end pl-12" data-testid="agent-turn-user">
@@ -514,7 +536,7 @@ export function TurnView({ turn, onClearUnsent }: { turn: Turn; onClearUnsent?: 
         ) : null}
       </div>
     );
-  return <AssistantView turn={turn} />;
+  return <AssistantView canvasId={canvasId} key={turn.conversationId} turn={turn} onContinue={onContinue} />;
 }
 
 /**
@@ -532,16 +554,27 @@ export function repeatedPlacements(parts: readonly TurnPart[]): Set<number> {
   return out;
 }
 
-function AssistantView({ turn }: { turn: AssistantTurn }) {
+function AssistantView({ turn, canvasId, onContinue }: { turn: AssistantTurn; canvasId?: string; onContinue?: () => void }) {
+  const collection = useContext(Collection);
   const empty = !turn.parts.some((p) => (p.kind === "text" && p.text) || p.kind === "panel");
   const repeats = repeatedPlacements(turn.parts);
+  // Count the original estimates in message order, even if a card ran with a re-priced key.
+  const [results, setResults] = useState(() => new Map<GenEstimate, GenerationResults>());
+  const settled = useCallback((estimate: GenEstimate, result: GenerationResults) => {
+    setResults((prev) => new Map(prev).set(estimate, result));
+  }, []);
+  const cards = turn.parts.flatMap((p) => p.kind === "estimate" && (p.request || p.frameRequest) ? [p.estimate] : []);
+  const jobs = cards.flatMap((estimate) => results.get(estimate) ?? []);
+  const completed = turn.status !== "running" && cards.length > 1 && jobs.length === cards.length ? jobs : null;
   return (
     <div className="flex flex-col gap-2" data-testid="agent-turn-assistant" data-status={turn.status} data-provider={turn.provider ?? undefined}>
       <TurnMeta turn={turn} />
       {turn.parts.map((p, i) => p.kind === "panel" && (turn.status === "error" || turn.status === "stopped") ? null : (
-        <Part key={partKey(p, i)} part={p} live={turn.status === "running" && (p.kind === "panel" || i === turn.parts.length - 1)} hideCards={repeats.has(i)} />
+        <Part canvasId={canvasId} key={partKey(p, i)} part={p} reference={collection?.references?.card(turn, p)} live={turn.status === "running" && (p.kind === "panel" || i === turn.parts.length - 1)} hideCards={repeats.has(i)} conversationId={turn.conversationId} onSettled={settled} />
       ))}
-      <RunAllControl parts={turn.parts} />
+      <RunAllControl parts={turn.parts} completed={completed}>
+        {turn.status === "done" && <StartWithReply items={collection?.references?.readyIn(turn) ?? []} />}
+      </RunAllControl>
       {turn.status === "running" && empty && turn.parts.at(-1)?.kind !== "tool" ? <span className="sr-only">Thinking…</span> : null}
       {turn.error ? (
         <p
@@ -551,6 +584,42 @@ function AssistantView({ turn }: { turn: AssistantTurn }) {
         >
           {turn.error}
         </p>
+      ) : null}
+      {turn.cutOff && turn.status === "error" ? <CutOffNote turn={turn} onContinue={onContinue} /> : null}
+    </div>
+  );
+}
+
+/** After a run cut off by a time limit: what it saved, in the tool lines' words, and Continue in this chat (E2). */
+function CutOffNote({ turn, onContinue }: { turn: AssistantTurn; onContinue?: () => void }) {
+  const steps = savedSteps(turn);
+  return (
+    <div data-testid="agent-cut-off" className="flex flex-col gap-1.5 rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
+      {steps.length ? (
+        <>
+          <p className="text-muted-foreground">Saved before it stopped</p>
+          <ul className="flex flex-col gap-0.5 text-gray-200">
+            {steps.map((s, i) => (
+              <li key={i} className="break-words">
+                {s}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="text-muted-foreground">Nothing was saved before it stopped.</p>
+      )}
+      {onContinue ? (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            data-testid="agent-continue"
+            onClick={onContinue}
+            className="inline-flex h-8 shrink-0 items-center rounded-full bg-white px-3 font-medium text-black transition-colors duration-over hover:bg-gray-200 max-sm:h-11"
+          >
+            Continue
+          </button>
+        </div>
       ) : null}
     </div>
   );
@@ -562,18 +631,21 @@ function AssistantView({ turn }: { turn: AssistantTurn }) {
  * Over what is left of today's cap it starts none and says why; Stop starts no more; once the set settles it says the
  * result in one line. A run is named by the turn's first card key, the same live and from history.
  */
-function RunAllControl({ parts }: { parts: readonly TurnPart[] }) {
+function RunAllControl({ parts, completed, children }: { parts: readonly TurnPart[]; completed: GenerationResults[] | null; children: ReactNode }) {
   const keys = parts.flatMap((p) => (p.kind === "estimate" && p.frameRequest?.canvas?.frameId && p.estimate.approvalKey ? [p.estimate.approvalKey] : []));
-  if (keys.length < 2) return null;
-  return <RunAllRow keys={keys} />;
+  const summary = completed ? <GenerationSummary results={completed}>{children}</GenerationSummary> : children;
+  if (keys.length < 2) return summary;
+  return <RunAllRow keys={keys} completed={completed} summary={summary}>{children}</RunAllRow>;
 }
 
-function RunAllRow({ keys }: { keys: string[] }) {
+function RunAllRow({ keys, completed, summary, children }: { keys: string[]; completed: GenerationResults[] | null; summary: ReactNode; children: ReactNode }) {
   const id = `run:${keys[0]}`;
   const { cards, state } = useRunAll(id, keys);
   const running = state.phase === "running";
   const offer = !running && cards.length >= 2;
-  if (!offer && state.phase === "idle") return null;
+  // A frame batch has its own placement summary. Individual Run clicks use the same results row as Library.
+  if (!offer && state.phase === "idle") return summary;
+  if (!offer && !running && completed?.some((r) => r.fixes.length || r.retries.length)) return summary;
   const credits = cards.reduce((n, c) => n + c.estimate.credits, 0);
   const pictures = `${cards.length} ${cards.length === 1 ? "picture" : "pictures"}`;
   return (
@@ -617,6 +689,7 @@ function RunAllRow({ keys }: { keys: string[] }) {
           </button>
         </div>
       ) : null}
+      {children}
     </div>
   );
 }
@@ -651,7 +724,7 @@ const partKey = (p: TurnPart, i: number) =>
   p.kind === "tool" ? `tool:${p.callId}` : p.kind === "estimate" ? `est:${p.callId}:${i}` : p.kind === "generation" ? `gen:${p.job.id}` : p.kind === "panel" ? `panel:${i}` : `text:${i}`;
 
 /** One part of an assistant turn (exported for tests). */
-export function Part({ part, live, hideCards = false }: { part: TurnPart; live: boolean; hideCards?: boolean }) {
+export function Part({ part, canvasId, reference, live, hideCards = false, conversationId, onSettled }: { part: TurnPart; canvasId?: string; reference?: ConversationRef; live: boolean; hideCards?: boolean; conversationId?: string; onSettled?: EstimateProps["onSettled"] }) {
   switch (part.kind) {
     case "text":
       return (
@@ -680,6 +753,7 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
               {words}
             </span>
           ) : null}
+          {canvasId && part.motionRender && <MotionFullscreen source={{ canvasId, render: part.motionRender }} />}
         </p>
       );
       const cards = !hideCards && part.status === "ok" && part.items?.length ? <ToolResultCards items={part.items} label={`${TOOL_LABELS[part.name]} results`} /> : null;
@@ -694,9 +768,9 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
       );
     }
     case "estimate":
-      return <EstimateCard estimate={part.estimate} request={part.frameRequest ?? part.request} live={live} />;
+      return <EstimateCard reference={reference} key={part.estimate.approvalKey} conversationId={conversationId} estimate={part.estimate} request={part.frameRequest ?? part.request} live={live} onSettled={onSettled} />;
     case "generation":
-      return <GenerationCard job={part.job} />;
+      return <GenerationCard job={part.job} reference={reference} />;
     case "panel":
       return <GeneratedBlock libraryId={part.libraryId} version={part.version} source={part.source} live={live} />;
   }
@@ -711,7 +785,7 @@ export function Part({ part, live, hideCards = false }: { part: TurnPart; live: 
  * click and runs on the second.
  * W1-B1 (B-05, narrowed): one card has at most one runnable key in its life, or none. A card from history (or another
  * tab) asks the server what its key did and shows one of: the job it started (no Run), Run for an unused key, or
- * expired (nothing to press) for any other key or a card with no key. A new picture is a new ask in the chat. A re-price
+ * expired (nothing to press) for any other key or a card with no key. A fix or retry gets a separate estimate. A re-price
  * in this tab names the key it replaces. A frame card's request is `frameRequest` (B-06).
  * W1-B2 fix batch 1: what a key did lives in the page's one key record (key-state.ts), shared with Run all: the card
  * reads it and starts through the same `startKey`. A start whose answer was lost and whose key could not be read says
@@ -721,14 +795,77 @@ const EXPIRED_MESSAGE = "This estimate expired. Ask for a new one in the chat.";
 // Fix batch 1 (BLOCK 1): a start or a poll that lost its answer is not a failure; the page keeps asking by key.
 const NOT_CONFIRMED_MESSAGE = "Not confirmed. It may have started. Checking…";
 const LOST_POLL_MESSAGE = "Not confirmed. It may still be generating. Checking…";
-function EstimateCard(props:{estimate:GenEstimate;request?:GenEstimateRequest;live?:boolean}){
-  const {generation}=useAgentCapabilities();
-  if(!generation)return <div data-testid="agent-estimate-card" className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
-    Estimate · {props.estimate.credits} credits · Image generation is unavailable in this mode.
-  </div>;
-  return <ActiveEstimateCard {...props}/>;
+interface EstimateProps {
+  reference?: ConversationRef;
+  estimate: GenEstimate;
+  request?: GenEstimateRequest;
+  live?: boolean;
+  conversationId?: string;
+  onSettled?: (estimate: GenEstimate, result: GenerationResults) => void;
 }
-function ActiveEstimateCard({ estimate, request, live = false }: { estimate: GenEstimate; request?: GenEstimateRequest; live?: boolean }) {
+
+function EstimateCard({ estimate, request, reference, live, conversationId, onSettled }: EstimateProps) {
+  const { generation, openActorKey, authorityKey } = useAgentCapabilities();
+  const storage = historyKey(openActorKey ?? authorityKey, conversationId, estimate.approvalKey);
+  const [restored] = useState(() => readHistory(storage));
+  const [history, setHistory] = useState(restored);
+  useLayoutEffect(() => {
+    if (history !== restored) writeHistory(storage, history);
+  }, [storage, history, restored]);
+  const [jobs, setJobs] = useState(() => new Map<GenEstimate, GenJob>());
+  const settle = useCallback((card: GenEstimate, job: GenJob) => {
+    setJobs((prev) => prev.get(card) === job ? prev : new Map(prev).set(card, job));
+  }, []);
+  useEffect(() => {
+    const original = jobs.get(estimate);
+    if (!original || !onSettled) return;
+    const result: GenerationResults = { original, fixes: [], retries: [] };
+    for (const card of history.cards) {
+      const job = jobs.get(card.estimate);
+      if (job?.status === "success") (card.action === "fix" ? result.fixes : result.retries).push(job);
+    }
+    onSettled(estimate, result);
+  }, [estimate, jobs, history.cards, onSettled]);
+
+  if (!generation) return (
+    <div data-testid="agent-estimate-card" className="relative rounded-xl border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs">
+      <NumberBadge reference={reference} />
+      Estimate · {estimate.credits} credits · Image generation is unavailable in this mode.
+    </div>
+  );
+  const controls = {
+    settle,
+    // A price can arrive after another card was marked or dismissed. Keep those changes.
+    append: (card: FollowUp) => setHistory((prev) => ({ ...prev, cards: [...prev.cards, card] })),
+    pending: (jobId: string) => history.cards.some((c) => c.parentJobId === jobId && !jobs.has(c.estimate)),
+    marked: (jobId: string) => history.good.includes(jobId),
+    mark: (jobId: string) => setHistory((prev) => ({
+      ...prev, good: prev.good.includes(jobId) ? prev.good.filter((id) => id !== jobId) : [...prev.good, jobId],
+    })),
+  };
+  return (
+    <>
+      <ActiveEstimateCard reference={reference} estimate={estimate} request={request} live={live} {...controls} />
+      {history.cards.map((card) => (
+        <ActiveEstimateCard key={card.estimate.approvalKey} {...card} {...controls}
+          live={!restored.cards.some((c) => c.estimate.approvalKey === card.estimate.approvalKey)}
+          dismiss={() => setHistory((prev) => ({ ...prev, cards: prev.cards.filter((c) => c !== card) }))} />
+      ))}
+    </>
+  );
+}
+
+function ActiveEstimateCard({ estimate, request, reference, live = false, settle, append, pending, marked, mark, previousResult, dismiss }: Pick<EstimateProps, "reference" | "estimate" | "request" | "live"> & {
+  settle: (estimate: GenEstimate, job: GenJob) => void;
+  append: (card: FollowUp) => void;
+  pending: (jobId: string) => boolean;
+  marked: (jobId: string) => boolean;
+  mark: (jobId: string) => void;
+  previousResult?: string;
+  dismiss?: () => void;
+}) {
+  const collection = useContext(Collection);
+  const followUp = !!dismiss;
   const gen = useGeneration();
   const options = useGenOptions();
   const { flow } = gen;
@@ -742,7 +879,8 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
   // The key on screen (a re-price's new key, else the card's own) and its state in the page's one record (key-state.ts),
   // shared with Run all and every other card: this card keeps no copy of it.
   const key = shown.approvalKey ?? undefined;
-  const rec = useKeyState(request ? key : undefined, fromHistory && key === cardKey ? "read" : "unused");
+  const card = useRef<HTMLDivElement>(null);
+  const rec = useKeyState(request ? key : undefined, fromHistory && key === cardKey ? "read" : "unused", card, shown.issuedAt);
   const stale = flow.phase === "stale";
   const idle = flow.phase === "idle" || flow.phase === "confirm" || flow.phase === "error" || stale;
   const flowJob = flow.phase === "running" || flow.phase === "done" ? flow.job : null;
@@ -816,10 +954,47 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
     if (cardKey) publishCard(cardKey, canRun && runReq && key ? { key, req: runReq, estimate: shown } : null);
   }, [cardKey, canRun, runReq, shown, key]);
   useEffect(() => () => void (cardKey && publishCard(cardKey, null)), [cardKey]);
+  const finished = job && (job.status === "success" || job.status === "failure") && job.outcome !== "unknown" && rec?.state !== "unconfirmed" ? job : null;
+  useEffect(() => {
+    if (finished) settle(estimate, finished);
+  }, [finished, estimate, settle]);
+
+  const reported = useRef<string | null>(null);
+  useEffect(() => {
+    if (!collection?.key || !job || (job.status !== "success" && job.status !== "failure") || reported.current === job.id) return;
+    reported.current = job.id;
+    const known = reference ?? collection.references?.job(job);
+    if (!known || known.status === "pending") collection.refresh();
+  }, [collection, job, reference]);
+
+  // Save the actual height including any model sliders before they give way to progress and the result.
+  const running = rec?.state === "starting" || flow.phase === "starting" || job?.status === "initiated" || job?.status === "in_progress";
+  const preserveHeight = !!request && !expired && (!fromHistory || running);
+  const height = useRef(0);
+  useLayoutEffect(() => {
+    const el = card.current;
+    if (!el) return;
+    if (offers) {
+      el.style.minHeight = "";
+      height.current = el.offsetHeight;
+    } else el.style.minHeight = (preserveHeight || finished) && height.current ? `${height.current}px` : "";
+  }, [offers, options, shown, req, preserveHeight, finished]);
+  useEffect(() => {
+    if (followUp && !fromHistory) {
+      card.current?.focus({ preventScroll: true });
+      card.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [followUp, fromHistory]);
+  const target = [e.aspect || (e.width && e.height ? `${e.width} × ${e.height}` : null),
+    e.frame?.name || e.frame?.id || req?.canvas?.frameId || (req?.canvas ? "Canvas" : "Library")].filter(Boolean).join(" · ");
   const runLabel = runs ? `Run · ${e.credits} ${e.credits === 1 ? "credit" : "credits"}` : "Check price";
   return (
-    <div data-testid="agent-estimate-card" className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
-      <p data-stale={stale || undefined} className={cn("text-gray-200", stale && "opacity-50")}>
+    <div ref={card} data-testid="agent-estimate-card" tabIndex={followUp ? -1 : undefined}
+      className={cn("relative flex min-w-0 flex-col rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs focus-visible:outline-2 focus-visible:outline-white/60",
+        preserveHeight && "min-h-[222px] max-sm:min-h-[256px]")}>
+      <NumberBadge reference={reference ?? (job ? collection?.references?.job(job) : undefined)} />
+      {followUp && <p className="mb-1 pl-14 line-clamp-2 break-words text-white" title={request?.prompt}>{request?.prompt}</p>}
+      <p data-stale={stale || undefined} className={cn("text-gray-200", !followUp && "min-h-6 pl-14 max-sm:min-h-8", stale && "opacity-50")}>
         Estimate · {e.credits} {e.credits === 1 ? "credit" : "credits"} · {e.spentToday} of {e.dailyCap} spent today, {Math.max(0, e.dailyCap - e.spentToday)} left
       </p>
       <p data-testid="agent-estimate-choice" className="mt-0.5 text-muted-foreground">
@@ -834,6 +1009,9 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
           {e.frame.smaller ? ", smaller than the frame" : ""}.
         </p>
       ) : null}
+      {job?.sizeNote && job.landing?.placed && e.frame && (
+        <p className="mt-1 text-gray-300">Frame kept at {e.frame.width} × {e.frame.height}. The original is in the library.</p>
+      )}
       {request && options && req && offers ? (
         <GenOptionsControls
           options={options}
@@ -847,21 +1025,41 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
         <ul className="mt-2 flex flex-col gap-1">
           {e.sendsMedia.map((m) => (
             <li key={`${m.itemId}:${m.part ?? ""}`} className="flex items-center justify-between gap-2">
-              <span className="min-w-0 truncate text-gray-300">Sends {m.title.trim() || "an untitled item"}</span>
+              <span className={cn("min-w-0 text-gray-300", m.itemId === previousResult ? "break-words" : "truncate")} title={m.title}>
+                {m.itemId === previousResult ? "Sends: the previous result" : `Sends ${m.title.trim() || "an untitled item"}`}
+              </span>
               <RightsChip use={m.rightsUse} commercialUse={m.commercialUse} />
             </li>
           ))}
         </ul>
-      ) : null}
-      {request && paidOff && idle ? (
+      ) : (
+        <p className="mt-2 text-gray-300">Prompt only: no reference image is sent</p>
+      )}
+      {request && paidOff && offers ? (
         <p data-testid="paid-run-off" role="status" className="mt-2 text-muted-foreground">
           {PAID_RUN_OFF_MESSAGE}
         </p>
       ) : null}
-      {request ? (
-        <div className="mt-2 flex items-center justify-end gap-2">
+      {finished && runReq ? (
+        <GenerationResultActions
+          key={finished.id}
+          job={finished}
+          request={runReq}
+          approvalKey={key}
+          status={jobStatus(finished)}
+          marked={marked(finished.id)}
+          onMark={() => mark(finished.id)}
+          pendingQuote={pending(finished.id)}
+          onEstimate={(next, req) => append({
+            estimate: next, request: req, parentJobId: finished.id,
+            action: finished.status === "success" ? "fix" : "retry",
+            previousResult: finished.status === "success" ? finished.itemId : previousResult,
+          })}
+        />
+      ) : request ? (
+        <div className="flex flex-1 items-end justify-end gap-2 pt-2">
           {status ? (
-            <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" || rec?.state === "unconfirmed" ? "text-amber-200" : note || flow.phase === "error" ? "whitespace-normal break-words" : job?.landing?.placed === false ? "" : "truncate")}>
+            <p data-testid="agent-estimate-status" role="status" className={cn("min-w-0 flex-1 text-muted-foreground", flow.phase === "held" || rec?.state === "unconfirmed" || job?.outcome === "unknown" ? "text-amber-200" : note || flow.phase === "error" ? "whitespace-normal break-words" : job?.landing?.placed === false ? "" : "truncate")}>
               {status}
             </p>
           ) : null}
@@ -875,18 +1073,21 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
             >
               I checked
             </button>
-          ) : job?.status === "success" ? (
-            <Link href={`/i/${encodeURIComponent(job.itemId)}`} data-testid="agent-generation-open" className="shrink-0 rounded-full bg-gray-800 px-3 py-1.5 text-white hover:bg-gray-700">
-              Open
-            </Link>
           ) : null}
-          {flow.phase !== "held" && job?.status !== "success" && offers ? (
+          {dismiss && (expired || offers) && (
+            <button type="button" onClick={dismiss} className="h-8 rounded-full px-3 text-gray-300 hover:text-white focus-visible:outline-2 focus-visible:outline-white/60 max-sm:h-11">
+              Dismiss
+            </button>
+          )}
+          {offers && runs && !status && <span className="min-w-0 flex-1 break-words text-gray-300">Unused · {target}</span>}
+          {offers ? (
             <button
               type="button"
               data-testid="agent-estimate-run"
+              aria-label={runLabel + " · " + target}
               disabled={stale || (runs && (!e.allowed || paidOff))}
               onClick={onRun}
-              className="inline-flex h-8 shrink-0 items-center rounded-full bg-white px-3 font-medium text-black transition-colors duration-over hover:bg-gray-200 disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-muted-foreground max-sm:h-11"
+              className="inline-flex h-8 shrink-0 items-center rounded-full bg-white px-3 font-medium text-black transition-colors duration-over hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-muted-foreground max-sm:h-11"
             >
               {runLabel}
             </button>
@@ -899,14 +1100,16 @@ function ActiveEstimateCard({ estimate, request, live = false }: { estimate: Gen
 
 /** The card's line for a job it shows. */
 function jobStatus(job: GenJob): string {
+  if (job.outcome === "unknown") return "Generation outcome unknown. It may have started.";
   if (job.status === "success") {
+    const placement = job.frameId ? "Placed in the frame" : "Placed on the canvas";
     if (job.landing)
       return job.landing.placed
         ? isMockJob(job)
-          ? "Placed in the frame (mock provider: a placeholder, not a real image)"
-          : `Placed in the frame${sizeWords(job)}`
+          ? `${placement} (mock provider: a placeholder, not a real image)${sizeWords(job)}`
+          : `${placement}${sizeWords(job)}`
         : `${notPlaced(job.landing.reason)}. It is in the library.`;
-    return isMockJob(job) ? "Placeholder made (mock provider, not a real image)" : `Image ready${sizeWords(job)}`;
+    return isMockJob(job) ? `Placeholder made (mock provider, not a real image)${sizeWords(job)}` : `Saved to the library${sizeWords(job)}`;
   }
   if (job.status === "failure") return job.errorCode ? GEN_ERROR_WORDS[job.errorCode] : "Failed";
   return "Generating";
@@ -939,12 +1142,13 @@ function notPlaced(reason: string | null): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export function GenerationCard({ job }: { job: GenJob }) {
+export function GenerationCard({ job, reference }: { job: GenJob; reference?: ConversationRef }) {
   const running = job.status === "initiated" || job.status === "in_progress";
   // The mock provider draws a flat colour, not an image (dock intent decision 2): say so.
   const mock = isMockJob(job);
   return (
-    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="flex items-center gap-2.5 rounded-xl border border-gray-800 bg-gray-900 px-3 py-2.5 text-xs">
+    <div data-testid="agent-generation-card" data-status={job.status} data-placeholder={mock} className="relative flex items-center gap-2.5 rounded-xl border border-gray-800 bg-gray-900 py-2.5 pr-3 pl-16 text-xs">
+      <NumberBadge reference={reference} />
       {running ? <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden /> : null}
       <div className="min-w-0 flex-1">
         <p className="text-gray-200">

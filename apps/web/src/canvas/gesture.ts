@@ -158,6 +158,7 @@ export function beginMoveGesture(doc: Y.Doc, um: Y.UndoManager | null | undefine
 
 /** A node's box for hit testing: centre (left, top) and size, as on canvas nodes and frames. */
 export interface HitBox {
+  type?: string;
   id: string;
   left: number;
   top: number;
@@ -177,15 +178,17 @@ export function rectFrom(a: { x: number; y: number }, b: { x: number; y: number 
 /** Ids of the boxes a marquee (world rect) touches, in input order. Hidden and locked boxes are never picked. */
 export function marqueeHits(r: Rect, boxes: readonly HitBox[]): string[] {
   const out: string[] = [];
+  const frames: string[] = [];
   for (const b of boxes) {
     if (b.visible === false || b.locked) continue;
     const w = b.width * (b.scaleX || 1);
     const h = b.height * (b.scaleY || 1);
     const l = b.left - w / 2;
     const t = b.top - h / 2;
-    if (l < r.right && l + w > r.left && t < r.bottom && t + h > r.top) out.push(b.id);
+    if (l < r.right && l + w > r.left && t < r.bottom && t + h > r.top) (b.type === "frame" ? frames : out).push(b.id);
   }
-  return out;
+  // A mixed drag targets references. Shift preserves explicitly selected frames.
+  return out.length ? out : frames;
 }
 
 /** Union of two id lists, first list first, no repeats. */
