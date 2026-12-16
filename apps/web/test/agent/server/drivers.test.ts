@@ -618,7 +618,8 @@ describe("agy sight: the one pinned read_file path (2026-12-12)", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it("prepare adds accept-edits, the pinned settings and the sight rule only when the scope can view", async () => {
+  // agy signs in through ~/Library/Keychains, which only macOS has.
+  it.skipIf(process.platform !== "darwin")("prepare adds accept-edits, the pinned settings and the sight rule only when the scope can view", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-prepare-")));
     const base = { model: "gemini-4-neon-high", resume: null, system: "Fixed rules", prompt: "Synthetic request", workRoot: dir, own: new Set<string>(), stopped: () => false, mcp: MCP };
     try {

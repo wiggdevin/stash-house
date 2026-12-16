@@ -15,6 +15,11 @@ mkdirSync(join(testData, "store"), { recursive: true });
 const needsLibrary = process.env.STASH_CI_NO_LIBRARY === "1"
   ? readFileSync(fileURLToPath(new URL("../../tools/ci/needs-library-web.txt", import.meta.url)), "utf8").split("\n").filter(Boolean)
   : [];
+// Tests that need the Mac (Homebrew ffmpeg, the login Keychain, the local browser render) run on macOS only. The list
+// is tools/ci/mac-only-web.txt.
+const macOnly = process.platform === "darwin"
+  ? []
+  : readFileSync(fileURLToPath(new URL("../../tools/ci/mac-only-web.txt", import.meta.url)), "utf8").split("\n").filter(Boolean);
 
 export default defineConfig({
   plugins: [react()],
@@ -24,7 +29,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./test/isolated-data.ts"],
     include: ["test/**/*.test.{ts,tsx}"],
-    exclude: [...configDefaults.exclude, ...needsLibrary],
+    exclude: [...configDefaults.exclude, ...needsLibrary, ...macOnly],
     // Agent layer: tests never spend. Mock image provider, no daily headroom surprises, and no real `claude` binary
     // (agent tests point STASH_CLAUDE_BIN at a fake script of their own).
     env: {

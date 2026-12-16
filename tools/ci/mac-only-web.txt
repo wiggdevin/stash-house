@@ -1,0 +1,3 @@
+test/agent/connect/observer-motion.test.ts
+test/agent/server/motion-sampler.test.ts
+test/maker/site/scroll-proof.test.ts
