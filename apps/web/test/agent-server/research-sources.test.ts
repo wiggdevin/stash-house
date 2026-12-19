@@ -104,7 +104,7 @@ describe("explicit source choice", () => {
     const out = await researchWeb(scope, { query: "minimal portfolio", sources: ["catalog"], limit: 20 });
 
     expect(out.sources).toEqual({ requested: ["inspo"], searched: ["inspo"], skipped: [], failed: [] });
-    expect(mocks.searchInspo).toHaveBeenCalledWith(expect.anything(), 20);
+    expect(mocks.searchInspo).toHaveBeenCalledWith(expect.objectContaining({ kind: "site" }), 20);
     expect(mocks.searchWebReferences).not.toHaveBeenCalled();
     expect(mocks.searchComponents).not.toHaveBeenCalled();
     expect(fetchFn).not.toHaveBeenCalled(); // no general web search
@@ -125,7 +125,7 @@ describe("explicit source choice", () => {
     mocks.searchComponents.mockResolvedValue({ mode: "links", query: "button", reason: "no_key", home: "https://21st.dev/" });
     const out = await researchWeb(scope, { query: "button", sources: ["21st"] });
     expect(mocks.searchComponents).toHaveBeenCalledWith("button");
-    expect(out.sources?.failed).toEqual([{ source: "21st", reason: "no_key" }]);
+    expect(out.sources?.failed).toEqual([{ source: "21st", reason: "no_key", retryable: false }]);
     expect(out.warnings.some((w) => /links only \(no_key\)/.test(w))).toBe(true);
   });
 
@@ -175,7 +175,7 @@ describe("explicit source choice", () => {
     mocks.searchWebReferences.mockRejectedValue(new Error("Awwwards could not be read"));
     const out = await researchWeb(scope, { query: "grid", sources: ["awwwards", "inspo"] });
     expect(out.results.map((r) => r.url)).toEqual(["https://iso.example/3"]);
-    expect(out.sources?.failed).toEqual([{ source: "awwwards", reason: "Awwwards could not be read" }]);
+    expect(out.sources?.failed).toEqual([{ source: "awwwards", reason: "Awwwards could not be read", retryable: false }]);
     expect(out.warnings).toContain("Awwwards unavailable: Awwwards could not be read");
   });
 });
@@ -231,17 +231,29 @@ describe("result provenance", () => {
 
 describe("save with provenance", () => {
   it("records verified provenance and credits the page an extracted image was found on", async () => {
-    const page = "https://verified.example/work", image = "https://verified.example/shot.png";
-    routeFetch({ [page]: () => html('<img src="/shot.png" alt="Shot">', "<title>Verified Studio</title>"), [image]: () => png(11) });
+    const page = "https://verified.example/work", image = "https://verified.example/shot.png", other = "https://verified.example/other.png";
+    routeFetch({
+      [page]: () => html('<img src="/shot.png" alt="Shot"><img src="/other.png" alt="Other">', "<title>Verified Studio</title>"),
+      [image]: () => png(11),
+      [other]: () => png(14),
+    });
     const found = await researchWeb(scope, { url: page, mode: "images" });
     const shot = found.results.find((r) => r.url === image)!;
+    const second = found.results.find((r) => r.url === other)!;
 
-    const out = await saveWebAsset(scope, { url: image, resultId: shot.id, provenance: { source: "web", query: "forged" } });
+    const out = await saveWebAsset(scope, { url: image, resultId: shot.id });
     const item = out.item as StashItem;
-    expect(out.provenance).toEqual({ source: "url", query: null, pageUrl: page, retrievedAt: found.retrievedAt, resultId: shot.id, alsoFoundIn: [], verified: true });
+    expect(out.provenance).toEqual({ source: "url", query: null, pageUrl: page, retrievedAt: found.retrievedAt, resultId: shot.id, alsoFoundIn: [], verified: true, evidence: "matched" });
     expect(item.provenance.sourceMeta.research).toEqual(out.provenance);
     expect(item.rights.attribution).toContain(`found on ${page}`);
     expect(item.rights.basis).toContain("research source: url");
+
+    // A claim that contradicts the server's sighting is kept as the client's word, never as verified fact.
+    const forged = await saveWebAsset(scope, { url: other, resultId: second.id, provenance: { source: "web", query: "forged", pageUrl: "https://elsewhere.example/" } });
+    const forgedItem = forged.item as StashItem;
+    expect(forged.provenance).toEqual({ source: "web", query: "forged", pageUrl: "https://elsewhere.example/", retrievedAt: null, resultId: second.id, alsoFoundIn: [], verified: false, evidence: "unmatched" });
+    expect(forgedItem.rights.attribution).not.toContain("found on");
+    expect(forgedItem.rights.basis).toContain("unverified research source: web");
   });
 
   it("keeps an unmatched claim as unverified, cleaned provenance", async () => {
@@ -252,7 +264,7 @@ describe("save with provenance", () => {
       resultId: researchResultId("https://claimed.example/other.png"),
       provenance: { source: "awwwards", query: "dark\u0000 grid", pageUrl: "https://www.awwwards.com/sites/x", alsoFoundIn: ["awwwards", "inspo"] },
     });
-    expect(out.provenance).toMatchObject({ source: "awwwards", query: "dark grid", pageUrl: "https://www.awwwards.com/sites/x", alsoFoundIn: ["inspo"], verified: false });
+    expect(out.provenance).toMatchObject({ source: "awwwards", query: "dark grid", pageUrl: "https://www.awwwards.com/sites/x", alsoFoundIn: ["inspo"], verified: false, evidence: "missing" });
   });
 
   it("never verifies against another user's research", async () => {
@@ -263,7 +275,7 @@ describe("save with provenance", () => {
     const found = await researchWeb(other, { query: "private", sources: ["inspo"] });
 
     const out = await saveWebAsset(scope, { url, resultId: found.results[0]!.id });
-    expect(out.provenance).toMatchObject({ resultId: found.results[0]!.id, source: null, verified: false });
+    expect(out.provenance).toMatchObject({ resultId: found.results[0]!.id, source: null, verified: false, evidence: "missing" });
   });
 
   it("refuses a malformed resultId or an unknown provenance source", async () => {
@@ -350,6 +362,175 @@ describe("save with provenance", () => {
   });
 });
 
+describe("review regressions (Studio review of 53a22ba)", () => {
+  it("keeps each sighting of one URL and verifies the one a save refers to", async () => {
+    const url = "https://seen-twice.example/site";
+    routeFetch({ [url]: () => png(31) });
+    mocks.searchWebReferences.mockResolvedValue({ results: [{ ...awwwardsHit(9), liveUrl: url }] });
+    const viaAwwwards = await researchWeb(scope, { query: "first query", sources: ["awwwards"] });
+    mocks.searchInspo.mockReturnValue({ hits: [{ ...inspoHit(9), pageUrl: url, liveUrl: url }] });
+    const viaInspo = await researchWeb(scope, { query: "second query", sources: ["inspo"] });
+    const first = viaAwwwards.results[0]!, second = viaInspo.results[0]!;
+    expect(first.id).toBe(second.id);
+
+    // Saving the first result keeps the first sighting: Awwwards, its page and its query.
+    const saved = await saveWebAsset(scope, { url, resultId: first.id, provenance: first.provenance });
+    expect(saved.provenance).toMatchObject({
+      source: "awwwards", query: "first query", pageUrl: "https://www.awwwards.com/sites/site-9", retrievedAt: first.provenance.retrievedAt, verified: true, evidence: "matched",
+    });
+  });
+
+  it("matches by id alone only when every sighting agrees, and stays unverified otherwise", async () => {
+    const agreeing = "https://agree.example/a.png", split = "https://split.example/a.png";
+    routeFetch({ [agreeing]: () => png(32), [split]: () => png(33) });
+    mocks.searchInspo.mockReturnValue({ hits: [{ ...inspoHit(10), pageUrl: agreeing, liveUrl: agreeing }] });
+    await researchWeb(scope, { query: "same", sources: ["inspo"] });
+    const again = await researchWeb(scope, { query: "same", sources: ["inspo"] });
+    expect((await saveWebAsset(scope, { url: agreeing, resultId: again.results[0]!.id })).provenance)
+      .toMatchObject({ source: "inspo", query: "same", verified: true, evidence: "matched" });
+
+    mocks.searchInspo.mockReturnValue({ hits: [{ ...inspoHit(11), pageUrl: split, liveUrl: split }] });
+    const one = await researchWeb(scope, { query: "one", sources: ["inspo"] });
+    await researchWeb(scope, { query: "two", sources: ["inspo"] });
+    const idOnly = await saveWebAsset(scope, { url: split, resultId: one.results[0]!.id });
+    expect(idOnly.provenance).toMatchObject({ source: null, query: null, verified: false, evidence: "ambiguous" });
+  });
+
+  it("refuses a claim the server never saw, and forgets sightings past the age and count bounds", async () => {
+    const url = "https://bounded.example/a.png", sibling = "https://bounded.example/c.png";
+    routeFetch({ [url]: () => png(34), [`${url}?v=1`]: () => png(36), [sibling]: () => png(37), "https://bounded.example/b.png": () => png(35) });
+    mocks.searchInspo.mockReturnValue({ hits: [{ ...inspoHit(12), pageUrl: url, liveUrl: url }, { ...inspoHit(14), pageUrl: sibling, liveUrl: sibling }] });
+    const seen = await researchWeb(scope, { query: "q0", sources: ["inspo"] });
+    const seenA = seen.results.find((r) => r.url === url)!;
+    const claimOf = (query: string) => ({ ...seenA.provenance, query });
+
+    // Every save below is a new item, so each provenance is this call's verdict and not a stored duplicate's.
+    const unseen = await saveWebAsset(scope, { url: `${url}?v=1`, resultId: researchResultId(`${url}?v=1`), provenance: claimOf("never searched") });
+    expect(unseen).toMatchObject({ provenance: { verified: false, evidence: "missing" } });
+    expect(unseen.deduplicated).toBeFalsy();
+    const wrongSource = await saveWebAsset(scope, { url: sibling, provenance: { source: "awwwards" } });
+    expect(wrongSource).toMatchObject({ provenance: { source: "awwwards", verified: false, evidence: "unmatched" } });
+    expect(wrongSource.deduplicated).toBeFalsy();
+
+    for (let i = 1; i <= 8; i++) await researchWeb(scope, { query: `q${i}`, sources: ["inspo"] });
+    const evicted = await saveWebAsset(scope, { url, resultId: seenA.id, provenance: seenA.provenance });
+    expect(evicted.deduplicated).toBeFalsy();
+    expect(evicted.provenance).toMatchObject({ query: "q0", verified: false, evidence: "unmatched" });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      mocks.searchInspo.mockReturnValue({ hits: [{ ...inspoHit(13), pageUrl: "https://bounded.example/b.png", liveUrl: "https://bounded.example/b.png" }] });
+      const fresh = await researchWeb(scope, { query: "late", sources: ["inspo"] });
+      vi.setSystemTime(Date.now() + 6 * 60 * 60 * 1000 + 1);
+      const stale = await saveWebAsset(scope, { url: "https://bounded.example/b.png", resultId: fresh.results[0]!.id });
+      expect(stale.provenance).toMatchObject({ verified: false, evidence: "missing" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("honors an explicit source with a text query and a url, and keeps URL-only legacy web inspection", async () => {
+    const ddg = (q: string) => `https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`;
+    const fetchFn = routeFetch({
+      [ddg("grids")]: () => Response.json({ Heading: "Grids", AbstractURL: "https://web.example/grids", AbstractText: "About grids" }),
+      "https://mixed.example/page": () => html("", "<title>Mixed page</title>"),
+    });
+    const pageCalls = () => fetchFn.mock.calls.filter(([u]) => String(u) === "https://mixed.example/page").length;
+
+    for (const alias of ["search", "images", "web"]) {
+      const out = await researchWeb(scope, { query: "grids", url: "https://mixed.example/page", sources: [alias], limit: 1 });
+      expect(out.results.map((r) => [r.source, r.url])).toEqual([["web", "https://web.example/grids"]]);
+      expect(out.sources?.searched).toEqual(["web"]);
+      expect(out.warnings).toContain('url not inspected: source "url" was not chosen');
+    }
+    expect(pageCalls()).toBe(0);
+
+    for (const alias of ["page", "fetch", "url"]) {
+      const out = await researchWeb(scope, { query: "grids", url: "https://mixed.example/page", sources: [alias], limit: 1 });
+      expect(out.results.map((r) => r.source)).toEqual(["url"]);
+      expect(out.sources).toMatchObject({ searched: ["url"], skipped: [] });
+    }
+    expect(mocks.searchInspo).not.toHaveBeenCalled();
+    expect(mocks.searchWebReferences).not.toHaveBeenCalled();
+    expect(fetchFn.mock.calls.filter(([u]) => String(u).startsWith("https://api.duckduckgo.com/")).length).toBe(3);
+
+    const before = pageCalls();
+    const legacy = await researchWeb(scope, { url: "https://mixed.example/page", sources: ["web"] });
+    expect(legacy.sources?.searched).toEqual(["url"]);
+    const fetchMode = await researchWeb(scope, { query: "grids", url: "https://mixed.example/page", mode: "fetch", sources: ["search"] });
+    expect(fetchMode.results[0]?.source).toBe("url");
+    expect(pageCalls()).toBe(before + 2);
+  });
+
+  it("uses one URL identity for ids, de-duplication, ranking and alsoFoundIn", async () => {
+    expect(researchResultId("https://BARE.example")).toBe(researchResultId("https://bare.example/"));
+    expect(researchResultId("https://bare.example/#top")).toBe(researchResultId("https://bare.example/"));
+    expect(researchResultId("https://case.example/Work")).not.toBe(researchResultId("https://case.example/work"));
+    routeFetch({});
+    mocks.searchWebReferences.mockResolvedValue({ results: [
+      { ...awwwardsHit(20), liveUrl: "https://BARE.example" },
+      { ...awwwardsHit(21), liveUrl: "https://case.example/Work" },
+    ] });
+    mocks.searchInspo.mockReturnValue({ hits: [
+      { ...inspoHit(20), pageUrl: "https://bare.example/", liveUrl: "https://bare.example/" },
+      { ...inspoHit(21), pageUrl: "https://case.example/work", liveUrl: "https://case.example/work" },
+    ] });
+    const out = await researchWeb(scope, { query: "identity", sources: ["awwwards", "inspo"], limit: 10 });
+    expect(out.results.map((r) => r.url).sort()).toEqual(["https://bare.example/", "https://case.example/Work", "https://case.example/work"]);
+    expect(new Set(out.results.map((r) => r.id)).size).toBe(3);
+    const bare = out.results.find((r) => r.url === "https://bare.example/")!;
+    expect(bare.id).toBe(researchResultId("https://bare.example"));
+    expect(bare.provenance.source).toBe("awwwards");
+    expect(bare.provenance.alsoFoundIn).toEqual(["inspo"]);
+    expect(out.results.find((r) => r.url === "https://case.example/Work")!.provenance.alsoFoundIn).toBeUndefined();
+  });
+
+  it("never hands one link's item or provenance to another URL with identical HTML or preview image", async () => {
+    const same = () => html("<p>Coming soon</p>", "<title>Coming soon</title>");
+    const ogShared = (title: string) => () => html("", `<title>${title}</title><meta property="og:image" content="https://cdn.parked.example/og.png">`);
+    routeFetch({
+      "https://parked-a.example/": same, "https://parked-b.example/": same,
+      "https://studio-a.example/": ogShared("Studio A"), "https://studio-b.example/": ogShared("Studio B"),
+      "https://cdn.parked.example/og.png": () => png(40),
+      "https://img-a.example/x.png": () => png(41), "https://img-b.example/x.png": () => png(41),
+    });
+
+    const a = await saveWebAsset(scope, { url: "https://parked-a.example/", provenance: { source: "web", query: "a" } });
+    const b = await saveWebAsset(scope, { url: "https://parked-b.example/", provenance: { source: "web", query: "b" } });
+    expect(b.deduplicated).toBe(false);
+    expect((b.item as StashItem).id).not.toBe((a.item as StashItem).id);
+    expect(b.provenance).toMatchObject({ query: "b" });
+
+    // The shared preview image saved on its own first: a page that uses it is still its own item.
+    const og = await saveWebAsset(scope, { url: "https://cdn.parked.example/og.png" });
+    expect((og.item as StashItem).kind).toBe("image");
+    const sa = await saveWebAsset(scope, { url: "https://studio-a.example/" });
+    const sb = await saveWebAsset(scope, { url: "https://studio-b.example/" });
+    expect(sa.deduplicated).toBe(false);
+    expect((sa.item as StashItem).kind).toBe("site-template");
+    expect(sb.deduplicated).toBe(false);
+    expect((sb.item as StashItem).title).toBe("Studio B");
+
+    // Identical image bytes at another URL are a real duplicate, and the response says how it matched.
+    const ia = await saveWebAsset(scope, { url: "https://img-a.example/x.png" });
+    const ib = await saveWebAsset(scope, { url: "https://img-b.example/x.png", provenance: { source: "web", query: "other" } });
+    expect(ib).toMatchObject({ deduplicated: true, matchedBy: "content" });
+    expect((ib.item as StashItem).id).toBe((ia.item as StashItem).id);
+    expect(ib.provenance).toBeNull(); // the existing item's own provenance, not this request's claim
+    expect(await saveWebAsset(scope, { url: "https://parked-a.example" })).toMatchObject({ deduplicated: true, matchedBy: "url" });
+  });
+
+  it("reports which failed sources may be retried", async () => {
+    const ddg = `https://api.duckduckgo.com/?q=retry&format=json&no_html=1&skip_disambig=1`;
+    routeFetch({ [ddg]: () => new Response("busy", { status: 503 }), "https://gone.example/page": () => new Response("gone", { status: 404 }) });
+    mocks.searchWebReferences.mockRejectedValue(Object.assign(new Error("Awwwards refused the search (HTTP 429); try again later"), { status: 503 }));
+    mocks.searchComponents.mockResolvedValue({ mode: "links", query: "retry", reason: "unavailable", home: "https://21st.dev/" });
+    const out = await researchWeb(scope, { query: "retry", url: "https://gone.example/page", sources: ["url", "web", "awwwards", "21st"] });
+    const failed = Object.fromEntries((out.sources?.failed ?? []).map((f) => [f.source, f.retryable]));
+    expect(failed).toEqual({ url: false, web: true, awwwards: true, "21st": true });
+  });
+});
+
 describe("/api/agent/research route", () => {
   it("validates sources, folds aliases and treats an empty list as every source", async () => {
     const spy = vi.spyOn(research, "researchWeb").mockResolvedValue({ results: [], warnings: [] });
@@ -367,6 +548,13 @@ describe("/api/agent/research route", () => {
     const res = await route.POST(jsonReq({ query: "grid", sources: ["pinterest"] }));
     expect(JSON.stringify(await res.json())).toMatch(/unknown research source/);
     expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks internal failures as not retryable", async () => {
+    vi.spyOn(research, "saveWebAsset").mockRejectedValue(new Error("disk I/O error"));
+    const res = await route.POST(jsonReq({ action: "save", url: "https://internal.example/a.png" }));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "internal error", code: "internal", retryable: false });
   });
 
   it("answers an unusable choice with 400 and its reason", async () => {

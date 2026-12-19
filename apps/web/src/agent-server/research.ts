@@ -49,8 +49,10 @@ export interface SavedResearchProvenance {
   retrievedAt: string | null;
   resultId: string | null;
   alsoFoundIn: ResearchSourceId[];
-  /** true when the server matched resultId and url to a result it returned to this user. */
+  /** true only when evidence is "matched": the server returned this URL with this provenance to this user. */
   verified: boolean;
+  /** How the provenance was established; see matchSighting. */
+  evidence: ResearchEvidence;
 }
 
 export interface ResearchWebInput {
@@ -69,7 +71,8 @@ export interface ResearchSourceReport {
   requested: ResearchSourceId[] | null;
   searched: ResearchSourceId[];
   skipped: Array<{ source: ResearchSourceId; reason: string }>;
-  failed: Array<{ source: ResearchSourceId; reason: string }>;
+  /** retryable: the same request may work later (the source was busy, slow or unreachable). */
+  failed: Array<{ source: ResearchSourceId; reason: string; retryable: boolean }>;
 }
 
 export interface ResearchWebOutput {
@@ -96,37 +99,65 @@ export interface SaveWebAssetOutput {
   boardId?: string;
   deduplicated?: boolean;
   boardWarning?: string;
+  /** On a duplicate: whether it matched an existing item by URL or (image and video bytes only) by content. */
+  matchedBy?: "url" | "content";
   /** Board saves this call added; empty or absent when the item was already on the board. */
   saveIds?: string[];
   /** The research provenance stored on the returned item, or null when it has none. */
   provenance: SavedResearchProvenance | null;
 }
 
+/**
+ * The one URL identity behind result ids, de-duplication, ranking, alsoFoundIn, save matching and the save lock:
+ * the WHATWG href (scheme and host lower-cased, default port dropped, a bare host given its "/") without the
+ * fragment. Path and query keep their case, so /Work and /work stay two results.
+ */
+export function researchUrlIdentity(url: string): string {
+  const trimmed = url.trim();
+  try {
+    const parsed = new URL(trimmed);
+    parsed.hash = "";
+    return parsed.href;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** The normalised form a result's url is sent in (same as its identity, fragment kept). */
+const normalisedHref = (url: string) => { try { return new URL(url.trim()).href; } catch { return url.trim(); } };
+
 export function researchResultId(url: string): string {
-  let normalised = url.trim();
-  try { normalised = new URL(normalised).href; } catch { /* keep the trimmed text */ }
-  return `rr_${createHash("sha256").update(normalised).digest("hex").slice(0, 16)}`;
+  return `rr_${createHash("sha256").update(researchUrlIdentity(url)).digest("hex").slice(0, 16)}`;
 }
 
 const isSavableUrl = (url: string) => /^https:\/\//i.test(url) && HttpUrlSchema.safeParse(url).success;
 
-// Provenance the server handed out, per workspace and user, so a later save can be matched to it.
-// In memory only: after a restart a save falls back to the caller's claim and records verified: false.
+// Every provenance the server handed out, per workspace, user and result id, so a later save can be matched to the
+// sighting it came from. The same URL can be found by several searches (other sources, queries or pages); each
+// distinct sighting is kept. In memory only, bounded by age and count: after a restart a save has no evidence and
+// records the caller's claim as unverified.
 const PROVENANCE_TTL_MS = 6 * 60 * 60 * 1000;
 const PROVENANCE_MAX = 5000;
-const PROVENANCE_MEMORY = Symbol.for("stash.research.provenance");
-type RememberedProvenance = { provenance: ResearchProvenance; at: number };
-const provenanceMemory = (): Map<string, RememberedProvenance> =>
-  ((globalThis as { [PROVENANCE_MEMORY]?: Map<string, RememberedProvenance> })[PROVENANCE_MEMORY] ??= new Map());
+const SIGHTINGS_PER_RESULT = 8;
+const PROVENANCE_MEMORY = Symbol.for("stash.research.provenance.v2");
+type Sighting = { provenance: ResearchProvenance; at: number };
+type Remembered = { sightings: Sighting[]; at: number };
+const provenanceMemory = (): Map<string, Remembered> =>
+  ((globalThis as { [PROVENANCE_MEMORY]?: Map<string, Remembered> })[PROVENANCE_MEMORY] ??= new Map());
 const memoryKey = (scope: StoreScope, resultId: string) => `${scope.workspaceId}\n${scope.userId}\n${resultId}`;
+const sightingKey = (p: ResearchProvenance) => JSON.stringify([p.source, p.query, p.pageUrl, p.retrievedAt, [...(p.alsoFoundIn ?? [])].sort()]);
+/** What a sighting says about where the URL came from; two sightings that agree on it are not ambiguous. */
+const originKey = (p: ResearchProvenance) => JSON.stringify([p.source, p.query, p.pageUrl]);
 
 function rememberProvenance(scope: StoreScope, results: readonly ResearchWebResultItem[], now: number): void {
   const memory = provenanceMemory();
   for (const r of results) {
     if (!r.savable) continue;
-    const key = memoryKey(scope, r.id);
+    const key = memoryKey(scope, r.id), fresh = { ...r.provenance, ...(r.provenance.alsoFoundIn ? { alsoFoundIn: [...r.provenance.alsoFoundIn] } : {}) };
+    const kept = (memory.get(key)?.sightings ?? []).filter((s) => now - s.at < PROVENANCE_TTL_MS && sightingKey(s.provenance) !== sightingKey(fresh));
+    kept.push({ provenance: fresh, at: now });
     memory.delete(key);
-    memory.set(key, { provenance: { ...r.provenance, ...(r.provenance.alsoFoundIn ? { alsoFoundIn: [...r.provenance.alsoFoundIn] } : {}) }, at: now });
+    memory.set(key, { sightings: kept.slice(-SIGHTINGS_PER_RESULT), at: now });
   }
   for (const [key, entry] of memory) {
     if (memory.size <= PROVENANCE_MAX && now - entry.at < PROVENANCE_TTL_MS) break;
@@ -134,11 +165,36 @@ function rememberProvenance(scope: StoreScope, results: readonly ResearchWebResu
   }
 }
 
-function recallProvenance(scope: StoreScope, resultId: string, now: number): ResearchProvenance | null {
+function sightingsOf(scope: StoreScope, resultId: string, now: number): Sighting[] {
   const memory = provenanceMemory(), key = memoryKey(scope, resultId), entry = memory.get(key);
-  if (!entry) return null;
-  if (now - entry.at >= PROVENANCE_TTL_MS) { memory.delete(key); return null; }
-  return entry.provenance;
+  const fresh = entry ? entry.sightings.filter((s) => now - s.at < PROVENANCE_TTL_MS) : [];
+  if (entry && !fresh.length) memory.delete(key);
+  return fresh;
+}
+
+/** How a save's provenance was established. Only "matched" is verified. */
+export type ResearchEvidence = "matched" | "unmatched" | "ambiguous" | "missing";
+
+const sameText = (a: string | null | undefined, b: string | null) => (a ? cleanText(a, 500) || null : null) === (b ? cleanText(b, 500) || null : null);
+const samePage = (a: string | null, b: string | null) => (a === null || b === null ? a === b : researchUrlIdentity(a) === researchUrlIdentity(b));
+
+/**
+ * Picks the sighting a save refers to. A claim narrows the sightings by each field it gives; without a claim every
+ * sighting counts. It matches only when the remaining sightings all agree on source, query and page.
+ */
+function matchSighting(sightings: readonly Sighting[], claim: ResearchSaveProvenance | undefined): { evidence: ResearchEvidence; provenance?: ResearchProvenance } {
+  if (!sightings.length) return { evidence: "missing" };
+  const claimed = claim ? researchSourceOf(claim.source) : null;
+  const fits = claim
+    ? sightings.filter(({ provenance: p }) =>
+      p.source === claimed
+      && (claim.query === undefined || sameText(claim.query, p.query))
+      && (claim.pageUrl === undefined || samePage(claim.pageUrl, p.pageUrl))
+      && (claim.retrievedAt === undefined || Date.parse(claim.retrievedAt) === Date.parse(p.retrievedAt)))
+    : [...sightings];
+  if (!fits.length) return { evidence: "unmatched" };
+  if (new Set(fits.map((s) => originKey(s.provenance))).size > 1) return { evidence: "ambiguous" };
+  return { evidence: "matched", provenance: fits.reduce((a, b) => (b.at >= a.at ? b : a)).provenance };
 }
 
 // One save per workspace and URL at a time, so a retry racing the first attempt finds its item instead of copying it.
@@ -383,6 +439,12 @@ const remoteStatusError = (status: number) =>
   new AgentHttpError(502, `remote host returned HTTP ${status}`, null, { retryable: TRANSIENT_HTTP.has(status), remoteStatus: status });
 const unreachableError = (e: unknown) =>
   new AgentHttpError(502, `could not fetch remote URL (${e instanceof Error ? e.name : "error"})`, null, { retryable: true });
+/** Whether a failure from a fetch or a search adapter (including the Awwwards adapter's WebRefError) may pass on retry. */
+function retryableOf(e: unknown): boolean {
+  if (e instanceof AgentHttpError) return e.extra.retryable === true;
+  const status = e && typeof e === "object" ? (e as { status?: unknown }).status : undefined;
+  return typeof status === "number" && TRANSIENT_HTTP.has(status);
+}
 
 function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
   return (_hostname, options, cb) => {
@@ -773,7 +835,7 @@ async function searchDuckDuckGoInstant(query: string, limit: number): Promise<Re
   return out;
 }
 
-const urlKey = (url: string) => url.trim().toLowerCase();
+const urlKey = researchUrlIdentity;
 
 function rankAndMergeResults<T extends { url: string; imageUrl?: string }>(
   buckets: {
@@ -911,8 +973,10 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
 
   // Plan every source before any network call: a choice that cannot run fails fast, and nothing unchosen runs.
   const chosen = (id: ResearchSourceId) => !requested || requested.includes(id);
-  // Before canonical ids existed, "web" also inspected a given url. It still does.
-  const urlChosen = !requested || requested.includes("url") || requested.includes("web");
+  // Before canonical ids existed, "web" also inspected a url given on its own. It still does for a URL-only request;
+  // with a text query too, "web" means web search only and the url runs only when "url" is chosen.
+  const urlOnly = mode === "fetch" || !textQuery;
+  const urlChosen = !requested || requested.includes("url") || (requested.includes("web") && urlOnly);
   if (mode === "fetch" && !urlChosen) {
     throw new AgentHttpError(
       400,
@@ -952,9 +1016,9 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
     inspo: [] as Candidate[],
   };
   const candidate = (source: ResearchSourceId, draft: ResultDraft, pageUrl: string | null = null): Candidate => ({ ...draft, source, pageUrl });
-  const fail = (source: ResearchSourceId, warning: string, reason: string) => {
+  const fail = (source: ResearchSourceId, warning: string, reason: string, retryable: boolean) => {
     warnings.push(warning);
-    report.failed.push({ source, reason });
+    report.failed.push({ source, reason, retryable });
   };
   const cap = (id: keyof typeof SHARED_CAP) => Math.min(limit, requested ? CHOSEN_CAP[id] : SHARED_CAP[id]);
 
@@ -1006,7 +1070,7 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : "unknown error";
-      fail("url", `URL inspection failed: ${message}`, message);
+      fail("url", `URL inspection failed: ${message}`, message, retryableOf(e));
     }
   }
 
@@ -1014,7 +1078,8 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
   if (plan.inspo) {
     // 2a. Local inspo catalog (offline, fast, deterministic)
     try {
-      const inspo = searchInspo({ words: inspoWords(textQuery), tags: [] }, cap("inspo"));
+      // Sites only: catalogue component notes have no web page, and asking for sites keeps them from taking slots.
+      const inspo = searchInspo({ words: inspoWords(textQuery), kind: "site", tags: [] }, cap("inspo"));
       for (const hit of inspo.hits) {
         // Catalogue component notes have no web page (their pageUrl is an inspo: id); they cannot be opened or saved.
         if (!hit.liveUrl && !/^https?:\/\//i.test(hit.pageUrl)) continue;
@@ -1027,7 +1092,7 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : "unknown error";
-      fail("inspo", `inspo catalog search failed: ${message}`, message);
+      fail("inspo", `inspo catalog search failed: ${message}`, message, false);
     }
   }
 
@@ -1053,7 +1118,7 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
           }
         } catch (e) {
           const message = e instanceof Error ? e.message : "network error";
-          fail("awwwards", `Awwwards unavailable: ${message}`, message);
+          fail("awwwards", `Awwwards unavailable: ${message}`, message, retryableOf(e));
         }
       })(),
     );
@@ -1075,11 +1140,11 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
               }));
             }
           } else if (requested) {
-            fail("21st", `21st.dev search returned links only (${found.reason})`, found.reason);
+            fail("21st", `21st.dev search returned links only (${found.reason})`, found.reason, found.reason === "unavailable");
           }
         } catch (e) {
           const message = e instanceof Error ? e.message : "unknown error";
-          fail("21st", `21st.dev search failed: ${message}`, message);
+          fail("21st", `21st.dev search failed: ${message}`, message, retryableOf(e));
         }
       })(),
     );
@@ -1094,7 +1159,7 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
           buckets.web.push(...webHits.map((hit) => candidate("web", hit)));
         } catch (e) {
           const message = e instanceof Error ? e.message : "network error";
-          fail("web", `web search unavailable: ${message}`, message);
+          fail("web", `web search unavailable: ${message}`, message, retryableOf(e));
         }
       })(),
     );
@@ -1109,11 +1174,13 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
   // Every result must meet the shared contract before ranking, so an entry that cannot (no http(s) link) never takes a slot.
   let leftOut = 0;
   const toResult = ({ source, pageUrl, ...draft }: Candidate): ResearchWebResultItem[] => {
+    const url = normalisedHref(draft.url);
     const parsed = ResearchResultItemSchema.safeParse({
-      id: researchResultId(draft.url),
+      id: researchResultId(url),
       ...draft,
+      url,
       source,
-      savable: isSavableUrl(draft.url),
+      savable: isSavableUrl(url),
       provenance: { source, query: source === "url" ? null : textQuery.slice(0, 500) || null, pageUrl, retrievedAt },
     });
     if (parsed.success) return [parsed.data];
@@ -1147,8 +1214,11 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
 }
 
 function defaultRights(sourceUrl: string, title: string, nowIso: string, research: SavedResearchProvenance | null = null): Rights {
-  // Credit the page an extracted image or video was found on, not only the file's own address.
-  const foundOn = research?.pageUrl && research.pageUrl !== sourceUrl ? `, found on ${research.pageUrl}` : "";
+  // Credit the page an extracted image or video was found on, not only the file's own address. Only a sighting
+  // the server recorded is credited as fact; an unverified claim stays in sourceMeta.research, marked as such.
+  const verified = research?.verified === true;
+  const foundOn = verified && research.pageUrl && research.pageUrl !== sourceUrl ? `, found on ${research.pageUrl}` : "";
+  const sourceNote = research?.source ? ` (${verified ? "research source" : "unverified research source"}: ${research.source})` : "";
   return {
     use: "educational",
     educationalUse: true,
@@ -1156,16 +1226,27 @@ function defaultRights(sourceUrl: string, title: string, nowIso: string, researc
     redistribution: false,
     attribution: `${title} (${sourceUrl})${foundOn}`,
     note: "Saved from the web as a design reference; verify ownership before commercial use.",
-    basis: `web research asset saved to workspace library${research?.source ? ` (research source: ${research.source})` : ""}`,
+    basis: `web research asset saved to workspace library${sourceNote}`,
     setAt: nowIso.slice(0, 10),
   };
 }
 
-function findExistingByHashOrUrl(items: StashItem[], sha256: string, url: string): StashItem | null {
+type Duplicate = { item: StashItem; matchedBy: "url" | "content" };
+
+/**
+ * The item a save would duplicate. Any item matches by URL identity. Only image and video bytes match by content:
+ * a link or a page preview never does, because unrelated pages can share identical HTML or a site-wide preview
+ * image, and matching them would hand back another link's item and provenance.
+ */
+function findDuplicate(items: readonly StashItem[], urls: readonly string[], mediaSha256: string | null): Duplicate | null {
+  const wanted = new Set(urls.map(researchUrlIdentity));
+  for (const item of items) {
+    if (item.provenance.sourceUrl && wanted.has(researchUrlIdentity(item.provenance.sourceUrl))) return { item, matchedBy: "url" };
+  }
+  if (!mediaSha256) return null;
   for (const item of items) {
     const meta = item.provenance.sourceMeta as Record<string, unknown> | undefined;
-    if (meta && typeof meta.sha256 === "string" && meta.sha256 === sha256) return item;
-    if (item.provenance.sourceUrl === url) return item;
+    if ((item.kind === "image" || item.kind === "video") && meta?.sha256 === mediaSha256) return { item, matchedBy: "content" };
   }
   return null;
 }
@@ -1176,34 +1257,30 @@ function researchMetaOf(item: StashItem): SavedResearchProvenance | null {
 }
 
 /**
- * The research provenance a save records. A resultId the server handed this user for this URL wins and is
- * verified; otherwise the caller's claim is kept, cleaned, as unverified. Neither given: none.
+ * The research provenance a save records. With a resultId for this URL (or a claim, which implies the URL's own id),
+ * the server's sightings are consulted: one sighting the request singles out wins and is verified. Otherwise the
+ * caller's claim is kept, cleaned, as unverified, with the evidence that was missing. Neither given: none.
  */
 function savedProvenance(scope: StoreScope, input: SaveWebAssetInput, now: number): SavedResearchProvenance | null {
-  const resultId = input.resultId ?? null;
-  const recalled = resultId && researchResultId(input.url) === resultId ? recallProvenance(scope, resultId, now) : null;
-  if (recalled) {
-    return {
-      source: recalled.source,
-      query: recalled.query,
-      pageUrl: recalled.pageUrl,
-      retrievedAt: recalled.retrievedAt,
-      resultId,
-      alsoFoundIn: [...(recalled.alsoFoundIn ?? [])],
-      verified: true,
-    };
-  }
   const claim = input.provenance;
-  if (!claim && !resultId) return null;
+  if (!claim && input.resultId === undefined) return null;
+  const urlId = researchResultId(input.url), resultId = input.resultId ?? urlId;
+  // A resultId that belongs to another URL is no evidence for this one.
+  const found = resultId === urlId ? matchSighting(sightingsOf(scope, resultId, now), claim) : { evidence: "missing" as const };
+  if (found.provenance) {
+    const p = found.provenance;
+    return { source: p.source, query: p.query, pageUrl: p.pageUrl, retrievedAt: p.retrievedAt, resultId, alsoFoundIn: [...(p.alsoFoundIn ?? [])], verified: true, evidence: "matched" };
+  }
   const source = claim ? researchSourceOf(claim.source) : null;
   return {
     source,
     query: claim?.query ? cleanText(claim.query, 500) || null : null,
     pageUrl: claim?.pageUrl && HttpUrlSchema.safeParse(claim.pageUrl).success ? claim.pageUrl : null,
     retrievedAt: claim?.retrievedAt && !Number.isNaN(Date.parse(claim.retrievedAt)) ? claim.retrievedAt : null,
-    resultId,
+    resultId: input.resultId ?? null,
     alsoFoundIn: [...new Set((claim?.alsoFoundIn ?? []).map((id) => researchSourceOf(id)).filter((id): id is ResearchSourceId => id !== null && id !== source))],
     verified: false,
+    evidence: found.evidence,
   };
 }
 
@@ -1222,7 +1299,7 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
     if (!researchSourceOf(name)) throw new AgentHttpError(400, unknownSourceMessage(name), null, { reason: "unknown_source" });
   }
   const research = savedProvenance(scope, input, Date.now());
-  return withSaveLock(`${scope.workspaceId}\n${new URL(input.url).href}`, () => saveFetchedAsset(store, input, research));
+  return withSaveLock(`${scope.workspaceId}\n${researchUrlIdentity(input.url)}`, () => saveFetchedAsset(store, input, research));
 }
 
 async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research: SavedResearchProvenance | null): Promise<SaveWebAssetOutput> {
@@ -1236,22 +1313,26 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
   const notes = input.notes ? cleanText(input.notes, 2000) : null;
   const now = new Date().toISOString();
   // Read the library at each duplicate check, after every await, so a save that finished meanwhile is seen.
-  const duplicateOf = (sha256: string, url: string) => findExistingByHashOrUrl(store.listItems(), sha256, url);
+  const duplicateOf = (mediaSha256: string | null) => findDuplicate(store.listItems(), [fetched.finalUrl, input.url], mediaSha256);
   const researchMeta = research ? { research } : {};
 
-  const saveToBoardIfRequested = (item: StashItem, deduplicated: boolean): SaveWebAssetOutput => {
+  const saveToBoardIfRequested = (item: StashItem, duplicate: Duplicate["matchedBy"] | null): SaveWebAssetOutput => {
+    const deduplicated = duplicate !== null;
+    // A duplicate keeps its own provenance; the response says so and how it matched, never passing it off as this save's.
     const provenance = deduplicated ? researchMetaOf(item) : research;
+    const matched = duplicate ? { matchedBy: duplicate } : {};
     if (!input.boardId) {
-      return { item, deduplicated, provenance };
+      return { item, deduplicated, ...matched, provenance };
     }
     try {
       const onBoard = new Set(store.listSaves(input.boardId).filter((s) => s.itemId === item.id && s.part === null).map((s) => s.id));
       const saveIds = store.addSaves(input.boardId, [item.id]).filter((s) => !onBoard.has(s.id)).map((s) => s.id);
-      return { item, boardId: input.boardId, deduplicated, saveIds, provenance };
+      return { item, boardId: input.boardId, deduplicated, ...matched, saveIds, provenance };
     } catch (e) {
       return {
         item,
         deduplicated,
+        ...matched,
         boardWarning: `item saved to library, but adding to board ${input.boardId} failed: ${e instanceof Error ? e.message : "unknown error"}`,
         provenance,
       };
@@ -1262,8 +1343,8 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
   const directSniff = sniffUpload(fetched.bytes);
   if (directSniff && input.kind !== "link") {
     const sha256 = createHash("sha256").update(fetched.bytes).digest("hex");
-    const duplicate = duplicateOf(sha256, fetched.finalUrl);
-    if (duplicate) return saveToBoardIfRequested(duplicate, true);
+    const duplicate = duplicateOf(sha256);
+    if (duplicate) return saveToBoardIfRequested(duplicate.item, duplicate.matchedBy);
 
     const saved = saveUpload(fetched.bytes, store);
     let item: StashItem;
@@ -1325,7 +1406,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
       deleteUploads([saved.path], store);
       throw e;
     }
-    return saveToBoardIfRequested(item, false);
+    return saveToBoardIfRequested(item, null);
   }
 
   // Case 2: HTML page (optionally ingesting its og:image cover) or SVG / generic link
@@ -1339,7 +1420,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
 
   // If the page exposes an og:image and caller wants an image or site-template, try downloading the preview image safely
   if (meta?.ogImage && input.kind !== "link") {
-    let createdFromOg: { item: StashItem; deduplicated: boolean } | null = null;
+    let createdFromOg: { item: StashItem; duplicate: Duplicate["matchedBy"] | null } | null = null;
     try {
       const imgRes = await safeFetch(meta.ogImage, {
         accept: "image/*",
@@ -1349,9 +1430,9 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
       const imgSniff = sniffUpload(imgRes.bytes);
       if (imgSniff && imgSniff.kind === "image") {
         const sha256 = createHash("sha256").update(imgRes.bytes).digest("hex");
-        const duplicate = duplicateOf(sha256, fetched.finalUrl);
+        const duplicate = duplicateOf(null);
         if (duplicate) {
-          createdFromOg = { item: duplicate, deduplicated: true };
+          createdFromOg = { item: duplicate.item, duplicate: duplicate.matchedBy };
         } else {
           const saved = saveUpload(imgRes.bytes, store);
           try {
@@ -1397,7 +1478,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
               },
             );
             store.putItem(item);
-            createdFromOg = { item, deduplicated: false };
+            createdFromOg = { item, duplicate: null };
           } catch (e) {
             deleteUploads([saved.path], store);
             throw e;
@@ -1408,16 +1489,16 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
       // Fall through cleanly to saving as a link reference
     }
     if (createdFromOg) {
-      return saveToBoardIfRequested(createdFromOg.item, createdFromOg.deduplicated);
+      return saveToBoardIfRequested(createdFromOg.item, createdFromOg.duplicate);
     }
   }
 
-  // Fallback: save as a link item with SHA-256 deduplication on body/URL
+  // Fallback: save as a link item, de-duplicated by URL only (the body hash is kept as a record, never matched)
   const sha256 = createHash("sha256")
     .update(fetched.bytes.byteLength > 0 ? fetched.bytes : Buffer.from(fetched.finalUrl, "utf8"))
     .digest("hex");
-  const duplicate = duplicateOf(sha256, fetched.finalUrl);
-  if (duplicate) return saveToBoardIfRequested(duplicate, true);
+  const duplicate = duplicateOf(null);
+  if (duplicate) return saveToBoardIfRequested(duplicate.item, duplicate.matchedBy);
 
   const description = notes ?? meta?.description ?? null;
   const item = buildUserItem(
@@ -1448,5 +1529,5 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
     },
   );
   store.putItem(item);
-  return saveToBoardIfRequested(item, false);
+  return saveToBoardIfRequested(item, null);
 }

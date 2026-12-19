@@ -80,9 +80,11 @@ export const POST = apiRoute(path, "POST", async (req) => {
     });
     return Response.json(out, { headers: { "cache-control": "no-store" } });
   } catch (e) {
-    // Every research failure says whether the same request may work later (a busy or unreachable remote host).
+    // Every research failure says whether the same request may work later: true only for a busy, slow or unreachable
+    // remote host; refusals, bad input and internal errors are permanent for that request.
     if (e instanceof AgentHttpError) return Response.json({ error: e.message, code: e.code, retryable: false, ...e.extra }, { status: e.status });
-    return errorResponse(e);
+    const res = errorResponse(e), body = (await res.json()) as Record<string, unknown>;
+    return Response.json({ ...body, retryable: false }, { status: res.status });
   }
 });
 
