@@ -367,6 +367,8 @@ interface InFlightNavigation {
    * address was committed. It stays set, so a page that comes back to `from` afterwards does not make it pending again.
    */
   gone?: boolean;
+  /** Set once the page has shown the push's exact address, query included. */
+  reached?: boolean;
 }
 let inFlight: InFlightNavigation | null = null;
 
@@ -604,6 +606,7 @@ function pendingNavigation(here: URL | null): InFlightNavigation | null {
  * marks the push gone for good, so the person going elsewhere and coming back to `from` does not make it pending again.
  */
 function stillPending(nav: InFlightNavigation, here: URL): boolean {
+  if (samePath(here, nav.target) && sameQuery(here, nav.target)) nav.reached = true;
   if (nav.gone) return false;
   if (!pendingAt(nav, here)) {
     nav.gone = true;
@@ -613,16 +616,18 @@ function stillPending(nav: InFlightNavigation, here: URL): boolean {
 }
 
 /**
- * The address check behind stillPending. An item open has landed once its item shows in the modal; until then the
- * address may already be its own (it is, on that item's full page). Any other push has landed only once its whole
- * address shows, query included: from /search?q=cold, a push to /search?q=warm is on the same route but has not landed.
+ * The address check behind stillPending. A push has landed only once its whole address shows, query included: from
+ * /search?q=cold, a push to /search?q=warm is on the same route but has not landed, nor has one from /i/it_1?q=cold to
+ * /i/it_1?q=warm while the modal already shows it_1. An item route has landed once its item also shows in the modal;
+ * until then its address alone (on that item's full page, or while the modal mounts) keeps it pending.
  */
 function pendingAt(nav: InFlightNavigation, here: URL): boolean {
+  const atTarget = samePath(here, nav.target) && sameQuery(here, nav.target);
   if (nav.itemId !== null) {
-    if (samePath(here, nav.target) && mountedItemView(nav.itemId) === "modal") return false;
-    return nav.from === null || sameAddress(here, nav.from) || samePath(here, nav.target);
+    if (atTarget && mountedItemView(nav.itemId) === "modal") return false;
+    return nav.from === null || sameAddress(here, nav.from) || atTarget;
   }
-  if (samePath(here, nav.target) && sameQuery(here, nav.target)) return false;
+  if (atTarget) return false;
   return nav.from === null || sameAddress(here, nav.from);
 }
 
@@ -1046,12 +1051,18 @@ export async function executeClientCommand(
         const from = currentUrl();
         const needsModal = itemId !== null && from !== null && samePath(from, expected) && mountedItemView(itemId) === "page";
         const epoch = startNavigation(env.router, target, expected);
+        const pushed = inFlight;
+        // The page may add parameters once it has landed, but the unchanged starting address is not arrival unless it
+        // is exactly the requested one: from /search?q=cold&kind=image, a push to /search?q=cold has not landed yet.
+        const fromIsTarget = from !== null && samePath(from, expected) && sameQuery(from, expected);
+        const unmoved = (now: URL) => from !== null && !fromIsTarget && sameAddress(now, from) && !pushed?.reached;
         const atTarget = () => {
           const now = currentUrl();
           return (
             now !== null &&
             samePath(now, expected) &&
             paramsInclude(now.searchParams, expected.searchParams) &&
+            !unmoved(now) &&
             (!needsModal || (itemId !== null && mountedItemView(itemId) === "modal"))
           );
         };

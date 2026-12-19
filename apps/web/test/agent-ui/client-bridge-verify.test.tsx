@@ -1086,7 +1086,7 @@ describe("open_item and close_modal are verified", () => {
     ["navigate", "/search?q=cold", { type: "navigate", href: "/search?q=warm" }],
     ["apply_filters", "/search?q=cold", { type: "apply_filters", query: { q: "warm" } }],
     ["navigate", "/b/board-1", { type: "navigate", href: "/search?q=warm" }],
-  ] as const)("a failed %s from %s is discarded even when only its query differs, so it cannot land after the negative ack", async (_, start, command) => {
+  ] as const)("a failed %s from %s to /search?q=warm is discarded, so it cannot land after the negative ack", async (_, start, command) => {
     ackOk();
     window.history.replaceState({}, "", start);
     mountSearchPage();
@@ -1115,6 +1115,62 @@ describe("open_item and close_modal are verified", () => {
     expect(router.restores).not.toHaveBeenCalled();
     await sleep(400);
     expect(here()).toBe("/search?q=warm");
+  });
+
+  it.each(["modal", "page"] as const)(
+    "a failed navigate that only changes an item route's query is discarded with the item's %s already shown",
+    async (shownAs) => {
+      ackOk();
+      window.history.replaceState({}, "", "/i/it_1?q=cold");
+      mountItem("it_1", shownAs);
+      const router = nextLikeRouter({ delayMs: 350, onLand: () => mountItem("it_1") });
+      const ack = await run({ type: "navigate", href: "/i/it_1?q=warm" }, { router, navigationWaitMs: 100 });
+      expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+      expect(ack.result).not.toHaveProperty("mayStillLand");
+      expect(router.restores).toHaveBeenCalledTimes(1);
+      await sleep(400);
+      expect(here()).toBe("/i/it_1?q=cold");
+    },
+  );
+
+  it("a failed navigate that only changes the shown item modal's query is left alone after the person's input", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/i/it_1?q=cold");
+    mountItem("it_1");
+    const router = nextLikeRouter({ delayMs: 350, onLand: () => mountItem("it_1") });
+    const pending = run({ type: "navigate", href: "/i/it_1?q=warm" }, { router, navigationWaitMs: 100 });
+    await sleep(30);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(await pending).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
+    expect(router.restores).not.toHaveBeenCalled();
+    await sleep(400);
+    expect(here()).toBe("/i/it_1?q=warm");
+  });
+
+  it.each([
+    ["/search?q=cold&kind=image", "/search?q=cold"],
+    ["/b/board-1?colors=ff0000", "/b/board-1"],
+    ["/i/it_1?q=cold", "/i/it_1"],
+  ] as const)("navigate from %s to %s does not take the unchanged page, which only includes the query, as arrival", async (start, href) => {
+    ackOk();
+    window.history.replaceState({}, "", start);
+    if (start.startsWith("/i/")) mountItem("it_1");
+    const router = nextLikeRouter({ delayMs: 350, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_1") });
+    const ack = await run({ type: "navigate", href }, { router, navigationWaitMs: 100 });
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", actual: start } });
+    expect(ack.result).not.toHaveProperty("mayStillLand");
+    expect(router.restores).toHaveBeenCalledTimes(1);
+    await sleep(400);
+    expect(here()).toBe(start);
+  });
+
+  it("navigate that drops a query parameter is acknowledged once the requested address lands", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/search?q=cold&kind=image");
+    const router = nextLikeRouter({ delayMs: 150 });
+    const ack = await run({ type: "navigate", href: "/search?q=cold" }, { router, navigationWaitMs: 400 });
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/search?q=cold", location: "/search?q=cold" } });
+    expect(router.restores).not.toHaveBeenCalled();
   });
 
   it("a query-only push the person's own search replaced stays gone when they search the first query again", async () => {
