@@ -560,10 +560,10 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       const refusal = await recordRemoval(ctx, out.inverse);
       if (refusal) {
         const back = restoreRemovedNodes(doc, out.inverse, me);
-        await ctx.flush?.();
-        throw new ToolError(back.status === "refused"
-          ? `the nodes were removed but could not be recorded for undo (${refusal}), and putting them back was refused: ${back.conflicts.slice(0, 3).map((c) => c.detail).join("; ")}`
-          : `nothing was removed: the removal could not be recorded for undo (${refusal})`);
+        await Promise.resolve(ctx.flush?.()).catch(() => {}); // keep the refusal as the error the agent sees
+        if (back.status !== "refused") throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${refusal})`);
+        ctx.budget.removals += out.removed.length + out.cascaded.length; // the removal stands, so it counts
+        throw new ToolError(`the nodes were removed but could not be recorded for undo (${refusal}), and putting them back was refused: ${back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}`.slice(0, 160)).join("; ")}`);
       }
     }
     ctx.budget.removals += out.removed.length + out.cascaded.length;

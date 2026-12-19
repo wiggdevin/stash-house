@@ -1,4 +1,4 @@
-import { agentCreateSection, agentPlaceItem, createCanvasDoc, groupMemberIds, listGroups, listItemNodes, LOCAL, placeItem } from "@stash/doc";
+import { agentCreateSection, agentPlaceItem, createCanvasDoc, groupMemberIds, listGroups, listItemNodes, LOCAL, placeItem, remove } from "@stash/doc";
 import { describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import type { ToolContext } from "../src/tools";
@@ -67,6 +67,20 @@ describe("remove_nodes records its undo", () => {
       expect(groupMemberIds(doc, sid).sort()).toEqual([a, b].sort());
       expect(ctx.budget.removals).toBe(0);
     }
+  });
+
+  it("keeps the removal, counts it and says so when a peer edit makes putting it back impossible", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a"), b = mine(doc, "b", 400);
+    const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
+    // While the record is in flight a person deletes b, which the group removal had left loose.
+    const { ctx } = recordingCtx(doc, () => { remove(doc, [b], LOCAL); return jsonRes(404, { ok: false, recorded: false, error: "Agent run is not live" }); });
+    const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [sid, a] });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/^the nodes were removed but could not be recorded for undo \(Agent run is not live; HTTP 404\), and putting them back was refused: member-missing /);
+    expect(listItemNodes(doc)).toEqual([]);
+    expect(listGroups(doc)).toEqual([]);
+    expect(ctx.budget.removals).toBe(2);
   });
 
   it("records nothing when nothing was removed, and a paired outside agent keeps its inverse in the result only", async () => {
