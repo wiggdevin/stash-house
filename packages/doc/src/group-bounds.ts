@@ -45,6 +45,15 @@ export function groupExtent(doc: Y.Doc, sectionId: string, index: Map<string, st
   }
   return e;
 }
+const EDGE = 1e-6;
+/** Whether a group's box already holds the box a refit would give it (true when it has no members to fit). */
+export function groupHoldsMembers(doc: Y.Doc, sectionId: string, index = parentIndex(doc)): boolean {
+  const s = secs(doc).get(sectionId), e = groupExtent(doc, sectionId, index);
+  if (!(s instanceof Y.Map) || !e) return true;
+  const f = fitBox(e), w = num(s.get("width")) * num(s.get("scaleX"), 1), h = num(s.get("height")) * num(s.get("scaleY"), 1), x = num(s.get("left")), y = num(s.get("top"));
+  return x - w / 2 <= f.left - f.width / 2 + EDGE && x + w / 2 >= f.left + f.width / 2 - EDGE
+    && y - h / 2 <= f.top - f.height / 2 + EDGE && y + h / 2 >= f.top + f.height / 2 - EDGE;
+}
 export function fitBox(e: Extent): { left: number; top: number; width: number; height: number } {
   const x0 = e.x0 - GROUP_PAD, x1 = e.x1 + GROUP_PAD, y0 = e.y0 - GROUP_PAD, y1 = e.y1 + GROUP_PAD;
   return { left: clampWorld((x0 + x1) / 2), top: clampWorld((y0 + y1) / 2), width: Math.min(WORLD_LIMIT, Math.max(1, x1 - x0)), height: Math.min(WORLD_LIMIT, Math.max(1, y1 - y0)) };

@@ -6,7 +6,7 @@ import {
 } from "@stash/schema";
 import { assertOrigin, cleanParts, createSection, docInternals, groupName, type OpOrigin } from "./ops.ts";
 import { BEHAVIOUR } from "./schema.ts";
-import { arts, containerLockProblem, deletedGroup, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
+import { arts, containerLockProblem, deletedGroup, groupHoldsMembers, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
 
 export { GROUP_PAD, containerLockProblem, deletedGroup, groupAbove, groupMemberIds, liveGroupOf } from "./group-bounds.ts";
 
@@ -102,6 +102,24 @@ export function groupNodes(doc: Y.Doc, ids: readonly string[], name: string | un
     regroup(doc, unique, sid); touch(doc);
     return sid;
   });
+}
+/**
+ * Refits every auto-fit, unlocked group (or only `sectionIds`) whose box no longer holds its members, and returns
+ * the groups it refit. Two peers that change a group's members at once (an undo putting a member back while
+ * another peer moves or adds one) each fit the group to the members they saw, and Yjs keeps each box key from
+ * one of them, so the merged box can miss members. Run on the merged document, this keeps every member where
+ * the peers left it and fits the box to all of them. A box that already holds its members, one the person made
+ * larger included, is left alone, so a repeat writes nothing, and peers that run it at once write the same box.
+ */
+export function refitStaleGroups(doc: Y.Doc, origin: OpOrigin, sectionIds?: readonly string[]): string[] {
+  assertOrigin(origin);
+  const index = parentIndex(doc);
+  const stale = [...new Set(sectionIds ?? [...secs(doc).keys()])].filter((sid) => {
+    const s = secs(doc).get(sid);
+    return s instanceof Y.Map && s.get("autoFitEnabled") === true && s.get("locked") !== true && !groupHoldsMembers(doc, sid, index);
+  });
+  if (!stale.length) return [];
+  return tx(doc, origin, () => { const out = refitAutoInPlace(doc, stale, index); if (out.length) touch(doc); return out; });
 }
 export function renameGroup(doc: Y.Doc, sectionId: string, name: string, origin: OpOrigin): void {
   assertOrigin(origin);
