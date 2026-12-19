@@ -468,7 +468,7 @@ describe("4. client-bridge-ui post-navigation revision & non-canvas fallback", (
 
   it("rejects open redirects via navigate on both raw input and final resolved target", async () => {
     mockFetch({ "POST /api/agent/client-ack": () => json({ ok: true }) });
-    const router = { push: vi.fn(), back: vi.fn() };
+    const router = { push: vi.fn((href: string) => window.history.pushState({}, "", href)), back: vi.fn() };
 
     const badHrefs = [
       "/w/x//evil.com",

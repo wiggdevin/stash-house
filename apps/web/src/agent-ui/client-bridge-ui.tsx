@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import { selection } from "@/library/stores";
 import { createStore, lsGet, lsSet, useStore } from "./shared";
 import { openItem, registerClientCommandExecutor } from "./store";
-import { getWorkspaceRevision } from "./workspace-context";
+import { getWorkspaceRevision, parseSearchQuery } from "./workspace-context";
 
 const FOLLOW_KEY = "stash:agent:follow";
 const readInitialFollow = () => {
@@ -40,8 +40,11 @@ export function toggleFollowAgent(): void {
 export function __resetClientBridge(): void {
   followHydrated = false;
   followAgent.set(true);
+  navigationEpoch = 0;
+  executedCommandIds.clear();
 }
 
+/** The acknowledgement sent to /api/agent/client-ack. The route body is strict, so nothing else goes on the wire. */
 export interface ClientCommandAckPayload {
   ok: boolean;
   result?: unknown;
@@ -49,30 +52,115 @@ export interface ClientCommandAckPayload {
   revision?: number;
 }
 
+/**
+ * Reasons for a negative acknowledgement, sent as `result.reason` beside `ok: false`. Keep in step with
+ * CLIENT_FAILURE_REASONS in apps/web/src/agent-server/client-bridge.ts, which maps them to a status.
+ */
+export const CLIENT_ACK_REASONS = [
+  "invalid_href",
+  "navigation_mismatch",
+  "filters_mismatch",
+  "item_not_open",
+  "modal_still_open",
+  "superseded",
+  "no_handler",
+  "handler_timeout",
+  "preview_not_found",
+  "preview_timeout",
+  "preview_failed",
+  "unavailable",
+  "client_error",
+] as const;
+export type ClientAckReason = (typeof CLIENT_ACK_REASONS)[number];
+const ACK_REASONS: ReadonlySet<string> = new Set(CLIENT_ACK_REASONS);
+
+/**
+ * What became of the acknowledgement POST. `stale`: the server no longer waits for this command (it timed out, the
+ * run ended, or it was already acknowledged). `rejected`: the server refused the body. `failed`: network or server error.
+ */
+export type AckDelivery = "delivered" | "stale" | "rejected" | "failed";
+
+/** What executeClientCommand reports: the acknowledgement that was sent, and what became of it. */
+export interface ClientCommandOutcome extends ClientCommandAckPayload {
+  delivery: AckDelivery;
+}
+
 export interface ClientCommandEventDetail {
   commandId: string;
   command: ClientCommand;
-  respond: (res: { ok: boolean; result?: unknown; error?: string }) => void;
+  respond: (res: { ok: boolean; result?: unknown; error?: string; revision?: number }) => void;
 }
 
-export async function postClientAck(commandId: string, payload: ClientCommandAckPayload): Promise<boolean> {
-  if (typeof fetch !== "function") return false;
+const MAX_ACK_ERROR_CHARS = 4000;
+const MAX_ACK_BODY_BYTES = 120 * 1024;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function ackReasonOf(result: unknown): ClientAckReason | null {
+  const reason = isRecord(result) ? result.reason : undefined;
+  return typeof reason === "string" && ACK_REASONS.has(reason) ? (reason as ClientAckReason) : null;
+}
+
+function serializeAck(commandId: string, payload: ClientCommandAckPayload): string {
+  const ok = payload.ok === true;
+  const base: Record<string, unknown> = { commandId, ok };
+  if (typeof payload.error === "string") base.error = payload.error.slice(0, MAX_ACK_ERROR_CHARS);
+  if (typeof payload.revision === "number" && Number.isSafeInteger(payload.revision) && payload.revision >= 0) {
+    base.revision = payload.revision;
+  }
+  const reason = ok ? null : ackReasonOf(payload.result);
+  const shrunk = (why: "truncated" | "unserializable") => ({ ...(reason ? { reason } : {}), [why]: true });
+  if (payload.result === undefined) return JSON.stringify(base);
+  let body: string;
+  try {
+    body = JSON.stringify({ ...base, result: payload.result });
+  } catch {
+    return JSON.stringify({ ...base, result: shrunk("unserializable") });
+  }
+  // The route caps the body at 128 KiB. An oversized result would be refused and the server would only see a timeout.
+  return new TextEncoder().encode(body).length > MAX_ACK_BODY_BYTES
+    ? JSON.stringify({ ...base, result: shrunk("truncated") })
+    : body;
+}
+
+export async function deliverClientAck(commandId: string, payload: ClientCommandAckPayload): Promise<AckDelivery> {
+  if (typeof fetch !== "function") return "failed";
   try {
     const res = await fetch(appPath("/api/agent/client-ack"), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        commandId,
-        ok: payload.ok,
-        ...(payload.result !== undefined ? { result: payload.result } : {}),
-        ...(payload.error !== undefined ? { error: payload.error } : {}),
-        ...(payload.revision !== undefined ? { revision: payload.revision } : {}),
-      }),
+      body: serializeAck(commandId, payload),
     });
-    return res.ok;
+    if (res.ok) return "delivered";
+    if (res.status === 404) return "stale";
+    if (res.status >= 400 && res.status < 500) return "rejected";
+    return "failed";
   } catch {
-    return false;
+    return "failed";
   }
+}
+
+export async function postClientAck(commandId: string, payload: ClientCommandAckPayload): Promise<boolean> {
+  return (await deliverClientAck(commandId, payload)) === "delivered";
+}
+
+function failure(reason: ClientAckReason, error: string, details?: Record<string, unknown>): ClientCommandAckPayload {
+  return { ok: false, error, result: { reason, ...details } };
+}
+
+/** Only an explicit `ok: true` is a success; anything else becomes a negative ack with a known reason. */
+function normalizeResponse(res: unknown, fallbackReason: ClientAckReason = "client_error"): ClientCommandAckPayload {
+  if (!isRecord(res)) return failure("client_error", "The workspace view returned no usable response.");
+  const revision = typeof res.revision === "number" ? { revision: res.revision } : {};
+  if (res.ok === true) {
+    return { ok: true, ...(res.result !== undefined ? { result: res.result } : {}), ...revision };
+  }
+  const reason = ackReasonOf(res.result) ?? fallbackReason;
+  const error = typeof res.error === "string" && res.error.trim() ? res.error : "Client command failed.";
+  const details = isRecord(res.result) ? res.result : res.result !== undefined ? { detail: res.result } : {};
+  return { ...failure(reason, error, details), ...revision };
 }
 
 export function buildFilterHref(query: Record<string, unknown>, currentPath = "/"): string {
@@ -128,30 +216,127 @@ const nextFrame = () =>
     }
   });
 
-async function waitForNavigationSettle(
-  beforeLoc: string,
-  target: string,
-  beforeRev: number,
-  readRevision: () => number,
-  maxMs = 500,
-): Promise<void> {
-  if (typeof window === "undefined") return;
-  const readLoc = () => `${window.location.pathname}${window.location.search}`;
-  await nextFrame();
-  if (beforeLoc === target) return;
-  const deadline = Date.now() + Math.max(0, maxMs);
-  while (Date.now() < deadline) {
-    const locChanged = readLoc() !== beforeLoc;
-    const revChanged = readRevision() !== beforeRev;
-    if (locChanged && revChanged) return;
-    if (locChanged) {
-      await nextFrame();
-      if (readRevision() === beforeRev) await nextFrame();
-      return;
-    }
-    if (revChanged) return;
-    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+// ---------- verified navigation ----------
+// A navigation command is acknowledged as done only once the browser is really there. The wait stays under the
+// server's default 15 s timeout so the browser's own verdict, success or failure, reaches the agent first.
+const DEFAULT_NAVIGATION_VERIFY_MS = 8000;
+const MAX_NAVIGATION_VERIFY_MS = 60_000;
+const VERIFY_POLL_MS = 25;
+
+/** Bumped by every navigation-type command. A command that sees a newer epoch has been superseded. */
+let navigationEpoch = 0;
+
+type VerifyOutcome = "matched" | "superseded" | "timeout";
+
+const FALLBACK_ORIGIN = "http://stash.local";
+
+function locationOrigin(): string {
+  return typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null"
+    ? window.location.origin
+    : FALLBACK_ORIGIN;
+}
+
+function parseHref(href: string): URL | null {
+  try {
+    return new URL(href, locationOrigin());
+  } catch {
+    return null;
   }
+}
+
+function currentUrl(): URL | null {
+  if (typeof window === "undefined") return null;
+  return parseHref(`${window.location.pathname}${window.location.search}`);
+}
+
+function displayLocation(url: URL | null): string | null {
+  return url ? `${url.pathname}${url.search}` : null;
+}
+
+function normalizePathname(pathname: string): string {
+  let out = pathname;
+  try {
+    out = decodeURIComponent(pathname);
+  } catch {
+    // Keep the raw path when it is not valid percent-encoding.
+  }
+  return out.length > 1 ? out.replace(/\/+$/, "") || "/" : out;
+}
+
+const workspaceOf = (pathname: string) => /^\/w\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(pathname)?.[1] ?? null;
+
+/** Same route, also when the app adds the workspace prefix the request left out. */
+function samePath(actual: URL, expected: URL): boolean {
+  const a = normalizePathname(actual.pathname);
+  const e = normalizePathname(expected.pathname);
+  if (a === e) return true;
+  const expectedWorkspace = workspaceOf(e);
+  if (expectedWorkspace !== null && workspaceOf(a) !== expectedWorkspace) return false;
+  return unscopedPath(a) === unscopedPath(e);
+}
+
+/** Every requested query parameter is present with the same values. The page may add others. */
+function paramsInclude(actual: URLSearchParams, expected: URLSearchParams): boolean {
+  for (const key of new Set(expected.keys())) {
+    const a = actual.getAll(key).sort();
+    const e = expected.getAll(key).sort();
+    if (a.length !== e.length || a.some((v, i) => v !== e[i])) return false;
+  }
+  return true;
+}
+
+function filterState(url: URL): Record<string, unknown> {
+  const parsed = parseSearchQuery(url.search) ?? {};
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(parsed).sort()) {
+    const value = (parsed as Record<string, unknown>)[key];
+    out[key] = Array.isArray(value) ? [...value].sort() : value;
+  }
+  return out;
+}
+
+/** The filter state the agent reads back as context (parseSearchQuery) is the one that was requested. */
+function sameFilters(actual: URL, expected: URL): boolean {
+  return JSON.stringify(filterState(actual)) === JSON.stringify(filterState(expected));
+}
+
+function clampVerifyMs(ms: number | undefined): number {
+  if (ms === undefined || !Number.isFinite(ms)) return DEFAULT_NAVIGATION_VERIFY_MS;
+  return Math.max(0, Math.min(MAX_NAVIGATION_VERIFY_MS, Math.floor(ms)));
+}
+
+/**
+ * Polls until `matches` holds, a newer navigation command starts, or `waitMs` runs out. The check runs at least
+ * once after a frame, so an instant or already-true state succeeds even with a zero wait.
+ */
+async function awaitState(matches: () => boolean, epoch: number, waitMs: number): Promise<VerifyOutcome> {
+  const deadline = Date.now() + waitMs;
+  await nextFrame();
+  for (;;) {
+    if (matches()) return "matched";
+    if (epoch !== navigationEpoch) return "superseded";
+    if (Date.now() >= deadline) return "timeout";
+    await new Promise<void>((resolve) => setTimeout(resolve, VERIFY_POLL_MS));
+  }
+}
+
+/** Gives the workspace context a moment to publish the post-navigation revision for the ack. */
+async function settleRevision(beforeRev: number, readRevision: () => number): Promise<void> {
+  for (let i = 0; i < 3 && readRevision() === beforeRev; i++) await nextFrame();
+}
+
+function isItemModalOpen(): boolean {
+  const url = currentUrl();
+  const onItemRoute = url !== null && unscopedPath(url.pathname).startsWith("/i/");
+  const modalInDom = typeof document !== "undefined" && !!document.querySelector('[data-testid="item-modal"]');
+  return openItem.get() !== null || modalInDom || onItemRoute;
+}
+
+function supersededFailure(what: string, expected: string | null): ClientCommandAckPayload {
+  return failure("superseded", `A newer UI command replaced this one before ${what} was confirmed.`, {
+    ...(expected !== null ? { expected } : {}),
+    actual: displayLocation(currentUrl()),
+  });
 }
 
 function escapeAttr(value: string): string {
@@ -260,10 +445,10 @@ async function interactWithNonCanvasPreview(
 ): Promise<CommandResponse> {
   const found = findNonCanvasPreview(command.targetId);
   if (!found) {
-    return {
-      ok: false,
-      error: command.targetId ? `Preview not found for ${command.targetId}.` : "No active preview is mounted on this page.",
-    };
+    return failure(
+      "preview_not_found",
+      command.targetId ? `Preview not found for ${command.targetId}.` : "No active preview is mounted on this page.",
+    );
   }
 
   const { container, iframe } = found;
@@ -274,7 +459,7 @@ async function interactWithNonCanvasPreview(
     }
     const targetWindow = iframe.contentWindow;
     if (!targetWindow || typeof targetWindow.postMessage !== "function") {
-      return { ok: false, error: "Preview iframe is not ready for interaction." };
+      return failure("preview_failed", "Preview iframe is not ready for interaction.");
     }
     return new Promise<CommandResponse>((resolve) => {
       let done = false;
@@ -293,11 +478,13 @@ async function interactWithNonCanvasPreview(
         if (!data || typeof data !== "object") return;
         if (data.type !== "preview-interact-ack" && data.type !== "stash:preview-interact-ack") return;
         if (!ev.source || ev.source !== targetWindow || data.commandId !== commandId) return;
-        if (data.ok === false) {
-          finishAck({
-            ok: false,
-            error: typeof data.error === "string" && data.error ? data.error : "Preview interaction failed.",
-          });
+        if (data.ok !== true) {
+          finishAck(
+            failure(
+              "preview_failed",
+              typeof data.error === "string" && data.error ? data.error : "Preview interaction failed.",
+            ),
+          );
           return;
         }
         finishAck({
@@ -314,7 +501,7 @@ async function interactWithNonCanvasPreview(
         });
       };
       const timer = setTimeout(() => {
-        finishAck({ ok: false, error: "Preview did not acknowledge interaction." });
+        finishAck(failure("preview_timeout", "Preview did not acknowledge interaction."));
       }, ackTimeoutMs);
       window.addEventListener("message", onMessage);
       const channelId = iframe.dataset.stashChannel;
@@ -336,7 +523,7 @@ async function interactWithNonCanvasPreview(
           "*",
         );
       } catch (err) {
-        finishAck({ ok: false, error: err instanceof Error ? err.message : "Unable to message preview iframe." });
+        finishAck(failure("preview_failed", err instanceof Error ? err.message : "Unable to message preview iframe."));
       }
     });
   }
@@ -346,9 +533,9 @@ async function interactWithNonCanvasPreview(
     try {
       target = container.querySelector(command.selector);
     } catch (err) {
-      return { ok: false, error: `Invalid selector: ${err instanceof Error ? err.message : String(err)}` };
+      return failure("preview_failed", `Invalid selector: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (!target) return { ok: false, error: `Selector "${command.selector}" not found in preview.` };
+    if (!target) return failure("preview_not_found", `Selector "${command.selector}" not found in preview.`);
   }
   performNonCanvasDomAction(target, command);
   return {
@@ -378,50 +565,115 @@ export function handleNonCanvasClientCommand(
   return null;
 }
 
+export interface ExecuteClientCommandEnv {
+  router: CommandRouterLike;
+  pathname: string;
+  getRevision?: () => number;
+  /** How long a canvas or preview handler may take to answer (default 4 s). */
+  delegatedTimeoutMs?: number;
+  /** How long to wait for the browser to reach the requested address or state before a negative ack (default 8 s). */
+  navigationWaitMs?: number;
+  previewAckTimeoutMs?: number;
+}
+
+const DEFAULT_DELEGATED_TIMEOUT_MS = 4000;
+
+/**
+ * Runs one agent UI command in this tab and acknowledges it. A success is sent only after the resulting state has
+ * been checked: the address and query for navigation, the agent-visible filter state for filters, the item route
+ * for open_item and the closed modal for close_modal. Failures, timeouts and superseded commands send `ok: false`
+ * with a `result.reason` from CLIENT_ACK_REASONS.
+ */
 export async function executeClientCommand(
   commandId: string,
   command: ClientCommand,
-  env: {
-    router: CommandRouterLike;
-    pathname: string;
-    getRevision?: () => number;
-    delegatedTimeoutMs?: number;
-    navigationWaitMs?: number;
-    previewAckTimeoutMs?: number;
-  },
-): Promise<ClientCommandAckPayload> {
+  env: ExecuteClientCommandEnv,
+): Promise<ClientCommandOutcome> {
   const readRevision = () => env.getRevision?.() ?? getWorkspaceRevision();
-  const finish = async (payload: ClientCommandAckPayload) => {
+  const finish = async (payload: ClientCommandAckPayload): Promise<ClientCommandOutcome> => {
     const full: ClientCommandAckPayload = { ...payload, revision: payload.revision ?? readRevision() };
-    await postClientAck(commandId, full);
-    return full;
+    const delivery = await deliverClientAck(commandId, full);
+    return { ...full, delivery };
   };
+  const waitMs = clampVerifyMs(env.navigationWaitMs);
 
   try {
     switch (command.type) {
       case "navigate": {
         if (!isSafeInternalHref(command.href)) {
-          return finish({ ok: false, error: "Only in-app paths are allowed" });
+          return finish(failure("invalid_href", "Only in-app paths are allowed"));
         }
         const target = appPath(unscopedPath(command.href) ?? command.href);
-        if (!isSafeInternalHref(target)) {
-          return finish({ ok: false, error: "Only in-app paths are allowed" });
+        const expected = isSafeInternalHref(target) ? parseHref(target) : null;
+        if (!expected) {
+          return finish(failure("invalid_href", "Only in-app paths are allowed"));
         }
         if (!getFollowAgent()) {
           return finish({ ok: true, result: { skipped: true, reason: "follow_off", href: command.href } });
         }
-        const beforeLoc = typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "";
+        if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
+        const epoch = ++navigationEpoch;
         const beforeRev = readRevision();
         env.router.push(target);
-        await waitForNavigationSettle(beforeLoc, target, beforeRev, readRevision, env.navigationWaitMs);
-        return finish({ ok: true, result: { navigated: target } });
+        const outcome = await awaitState(
+          () => {
+            const now = currentUrl();
+            return now !== null && samePath(now, expected) && paramsInclude(now.searchParams, expected.searchParams);
+          },
+          epoch,
+          waitMs,
+        );
+        if (outcome === "superseded") return finish(supersededFailure(`navigation to ${target}`, target));
+        if (outcome === "timeout") {
+          const actual = displayLocation(currentUrl());
+          return finish(
+            failure("navigation_mismatch", `Navigation to ${target} was not confirmed; the page is at ${actual ?? "an unknown address"}.`, {
+              expected: target,
+              actual,
+            }),
+          );
+        }
+        await settleRevision(beforeRev, readRevision);
+        return finish({ ok: true, result: { navigated: target, location: displayLocation(currentUrl()) } });
       }
       case "apply_filters": {
-        const current = unscopedPath(env.pathname) ?? "/";
+        if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
+        const current = unscopedPath(currentUrl()?.pathname ?? env.pathname) ?? "/";
         const href = buildFilterHref(command.query, current);
         const target = appPath(href);
+        const expected = isSafeInternalHref(target) ? parseHref(target) : null;
+        if (!expected) return finish(failure("invalid_href", "Filters did not produce an in-app address"));
+        const epoch = ++navigationEpoch;
+        const beforeRev = readRevision();
         env.router.push(target);
-        return finish({ ok: true, result: { href: target } });
+        const outcome = await awaitState(
+          () => {
+            const now = currentUrl();
+            return (
+              now !== null &&
+              samePath(now, expected) &&
+              paramsInclude(now.searchParams, expected.searchParams) &&
+              sameFilters(now, expected)
+            );
+          },
+          epoch,
+          waitMs,
+        );
+        if (outcome === "superseded") return finish(supersededFailure("the filters", target));
+        if (outcome === "timeout") {
+          const now = currentUrl();
+          return finish(
+            failure("filters_mismatch", `Filters were not applied; the page is at ${displayLocation(now) ?? "an unknown address"}.`, {
+              expected: target,
+              actual: displayLocation(now),
+              expectedFilters: filterState(expected),
+              actualFilters: now ? filterState(now) : null,
+            }),
+          );
+        }
+        await settleRevision(beforeRev, readRevision);
+        const now = currentUrl();
+        return finish({ ok: true, result: { href: target, filters: now ? filterState(now) : filterState(expected) } });
       }
       case "select_items": {
         const mode = command.mode ?? "replace";
@@ -439,18 +691,49 @@ export async function executeClientCommand(
         return finish({ ok: true, result: { ids: [...selection.get().ids] } });
       }
       case "open_item": {
+        if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
         const target = appPath(`/i/${encodeURIComponent(command.id)}`);
+        const expected = parseHref(target);
+        if (!expected) return finish(failure("invalid_href", "Item address is not valid"));
+        const epoch = ++navigationEpoch;
+        const beforeRev = readRevision();
         env.router.push(target, { scroll: false });
+        const outcome = await awaitState(
+          () => {
+            const now = currentUrl();
+            return now !== null && samePath(now, expected);
+          },
+          epoch,
+          waitMs,
+        );
+        if (outcome === "superseded") return finish(supersededFailure(`opening item ${command.id}`, target));
+        if (outcome === "timeout") {
+          const actual = displayLocation(currentUrl());
+          return finish(
+            failure("item_not_open", `Item ${command.id} did not open; the page is at ${actual ?? "an unknown address"}.`, {
+              id: command.id,
+              expected: target,
+              actual,
+            }),
+          );
+        }
+        await settleRevision(beforeRev, readRevision);
         return finish({ ok: true, result: { id: command.id, href: target } });
       }
       case "close_modal": {
-        const current = unscopedPath(env.pathname) ?? "/";
-        const modalOpen =
-          openItem.get() !== null ||
-          (typeof document !== "undefined" && !!document.querySelector('[data-testid="item-modal"]')) ||
-          current.startsWith("/i/");
-        if (modalOpen) env.router.back();
-        return finish({ ok: true, result: { closed: modalOpen } });
+        if (!isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
+        const epoch = ++navigationEpoch;
+        const beforeRev = readRevision();
+        env.router.back();
+        const outcome = await awaitState(() => !isItemModalOpen(), epoch, waitMs);
+        if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
+        if (outcome === "timeout") {
+          return finish(
+            failure("modal_still_open", "The item view is still open.", { actual: displayLocation(currentUrl()) }),
+          );
+        }
+        await settleRevision(beforeRev, readRevision);
+        return finish({ ok: true, result: { closed: true } });
       }
       case "focus_nodes":
       case "set_viewport":
@@ -458,30 +741,38 @@ export async function executeClientCommand(
       case "activate_action":
       case "interact_preview": {
         if (typeof window === "undefined") {
-          return finish({ ok: false, error: "Window is not available." });
+          return finish(failure("unavailable", "Window is not available."));
         }
-        const timeoutMs = env.delegatedTimeoutMs ?? 4000;
-        const response = await new Promise<CommandResponse>((resolve) => {
+        const timeoutMs = env.delegatedTimeoutMs ?? DEFAULT_DELEGATED_TIMEOUT_MS;
+        const response = await new Promise<ClientCommandAckPayload>((resolve) => {
           let settled = false;
+          let claimed = false;
           const timer = setTimeout(() => {
             if (settled) return;
             settled = true;
-            resolve({ ok: false, error: `No active workspace view handled ${command.type}.` });
+            resolve(
+              claimed || isCanvasHostMounted()
+                ? failure("handler_timeout", `The workspace view did not finish ${command.type} in time.`)
+                : failure("no_handler", `No active workspace view handled ${command.type}.`),
+            );
           }, timeoutMs);
+          // A late or repeated reply after the first one, or after the timeout, is ignored.
           const respond = (res: CommandResponse) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            resolve(res);
+            resolve(normalizeResponse(res));
           };
           const detail: ClientCommandEventDetail = { commandId, command, respond };
           const event = new CustomEvent<ClientCommandEventDetail>("stash:client-command", { detail, cancelable: true });
           window.dispatchEvent(event);
+          claimed = event.defaultPrevented;
           if (!settled && !event.defaultPrevented && !isCanvasHostMounted()) {
             const fallback = handleNonCanvasClientCommand(commandId, command, {
               previewAckTimeoutMs: env.previewAckTimeoutMs,
             });
             if (fallback) {
+              claimed = true;
               void Promise.resolve(fallback).then(respond, (err) =>
                 respond({ ok: false, error: err instanceof Error ? err.message : "Client command failed." }),
               );
@@ -493,8 +784,23 @@ export async function executeClientCommand(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Client command failed.";
-    return finish({ ok: false, error: message });
+    return finish(failure("client_error", message));
   }
+  return finish(failure("client_error", "Unknown client command."));
+}
+
+/** Command ids already run in this tab: a replayed stream event must not navigate twice or acknowledge twice. */
+const MAX_REMEMBERED_COMMANDS = 256;
+const executedCommandIds = new Set<string>();
+
+function claimCommandId(commandId: string): boolean {
+  if (executedCommandIds.has(commandId)) return false;
+  executedCommandIds.add(commandId);
+  if (executedCommandIds.size > MAX_REMEMBERED_COMMANDS) {
+    const oldest = executedCommandIds.values().next().value;
+    if (oldest !== undefined) executedCommandIds.delete(oldest);
+  }
+  return true;
 }
 
 export function ClientCommandBridge() {
@@ -505,6 +811,7 @@ export function ClientCommandBridge() {
 
   useEffect(() => {
     const offExecutor = registerClientCommandExecutor((commandId, command) => {
+      if (!claimCommandId(commandId)) return;
       void executeClientCommand(commandId, command, {
         router: live.current.router,
         pathname: live.current.pathname,
