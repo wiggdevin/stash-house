@@ -44,11 +44,24 @@ export function statFields(stat) {
   return close < 0 ? null : stat.slice(close + 2).split(" ");
 }
 
-/** Where a recorded start time came from ("linux" or "ps"), or null when it is not one this module writes. */
+/**
+ * The exact forms a start time takes, as this module writes them and in no other spelling, so that two different
+ * strings of one source always name two different times:
+ * - linux: the clock ticks of /proc/<pid>/stat field 22 as the kernel writes them: decimal, no sign, no leading zero;
+ * - ps: `ps -o lstart=` in the C locale, which is strftime "%a %b %e %H:%M:%S %Y" (the day of the month padded with a
+ *   space, never a zero), as macOS ps and Linux procps both print it.
+ */
+const LINUX_START = /^linux:(?:0|[1-9]\d{0,19})$/;
+const PS_START = /^ps:(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: [1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d \d{4}$/;
+/**
+ * Where a start time came from ("linux" or "ps"), or null when it is not in the exact form that source gives: a
+ * corrupt or ambiguous start (malformed ps text, ticks with a leading zero or sign) is no start at all, so it can never
+ * be read as a different time from the same source, which would make a live process look gone.
+ */
 export function startSource(start) {
   if (typeof start !== "string") return null;
-  if (/^linux:\d+$/.test(start)) return "linux";
-  if (/^ps:\S(?:.*\S)?$/.test(start)) return "ps";
+  if (LINUX_START.test(start)) return "linux";
+  if (PS_START.test(start)) return "ps";
   return null;
 }
 
@@ -65,19 +78,17 @@ export const SYSTEM = Object.freeze({
 
 /**
  * The OS start time of `pid` as an opaque string, or null when it cannot be read (the process is gone, or neither
- * source is available). Linux: field 22 of /proc/<pid>/stat, in clock ticks since boot. macOS: `ps -o lstart=`, read
- * in UTC with the C locale so every process that reads it gets the same text (its resolution there is one second).
+ * source is available) or does not come in its source's exact form (see startSource). Linux: field 22 of
+ * /proc/<pid>/stat, in clock ticks since boot. macOS: `ps -o lstart=`, read in UTC with the C locale so every process
+ * that reads it gets the same text (its resolution there is one second).
  */
 export function startOf(pid, sys = SYSTEM) {
   if (!isPid(pid)) return null;
   const stat = sys.readProc(pid, "stat");
-  if (stat !== null) {
-    const ticks = statFields(stat)?.[19];
-    return ticks && /^\d+$/.test(ticks) ? `linux:${ticks}` : null;
-  }
-  if (sys.platform === "linux") return null;
-  const out = sys.ps(["-o", "lstart=", "-p", String(pid)]);
-  return out ? `ps:${out}` : null;
+  let start = null;
+  if (stat !== null) start = `linux:${statFields(stat)?.[19] ?? ""}`;
+  else if (sys.platform !== "linux") start = `ps:${sys.ps(["-o", "lstart=", "-p", String(pid)]) ?? ""}`;
+  return startSource(start) ? start : null;
 }
 
 /** A record of `pid` as it is now: what a later check compares against. */

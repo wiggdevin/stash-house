@@ -29,7 +29,7 @@ export function psWith(exec: (file: string, args: string[], options: PsOptions) 
 export function isPid(pid: unknown): pid is number;
 /** The fields of a /proc/<pid>/stat line after the command name (state first, then ppid, ...), or null. */
 export function statFields(stat: string): string[] | null;
-/** Where a recorded start time came from, or null when it is not one this module writes. */
+/** Where a start time came from, or null when it is not in that source's exact form (linux ticks, or C-locale lstart). */
 export function startSource(start: unknown): "linux" | "ps" | null;
 /** This machine. */
 export const SYSTEM: IdentitySystem;

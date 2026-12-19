@@ -113,6 +113,13 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
     ["omitted", {}], ["null", { start: null }], ["empty", { start: "" }], ["a number", { start: 5000 }], ["an object", { start: { ticks: 5000 } }],
     ["without its source", { start: "5000" }], ["a bare prefix", { start: "linux:" }], ["a bare ps prefix", { start: "ps:" }],
     ["malformed ticks", { start: "linux:50x0" }], ["padded", { start: "ps: Sat Dec 19 23:01:23 2026" }],
+    // Corrupt or ambiguous spellings of each source: never a different time from that source, so never "gone".
+    ["ticks with leading zeros", { start: "linux:0005000" }], ["ticks with one leading zero", { start: "linux:05000" }],
+    ["signed ticks", { start: "linux:+5000" }], ["ticks in exponent form", { start: "linux:5e3" }], ["ticks with a trailing space", { start: "linux:5000 " }],
+    ["broken ps text", { start: "ps:broken" }], ["ps text without its year", { start: "ps:Sat Dec 19 23:23:20" }],
+    ["ps text with a word after it", { start: "ps:Sat Dec 19 23:23:20 2026 x" }], ["ps text with a zero-padded day", { start: "ps:Sat Dec 05 23:23:20 2026" }],
+    ["ps text with an unpadded day", { start: "ps:Sat Dec 5 23:23:20 2026" }], ["ps text with hour 24", { start: "ps:Sat Dec 19 24:23:20 2026" }],
+    ["ps text in lower case", { start: "ps:sat dec 19 23:23:20 2026" }], ["ps text with a doubled space", { start: "ps:Sat  Dec 19 23:23:20 2026" }],
   ];
   it.each(badStarts)("a live pid whose record's start is %s is unknown: never signalled, never counted as gone", (_, start) => {
     const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
@@ -133,6 +140,20 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
     expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [] });
     expect(kills).toEqual([]);
   });
+
+  // The live CLI keeps its real start (5000 ticks); only the record is corrupt, in the source this system reads.
+  it.each(platform === "darwin" ? ["ps:broken", "ps:Sat Dec 019 23:23:20 2026"] : ["linux:0005000", "linux:05000"])(
+    "a record whose start is %s, in this system's own source, stops teardown closed: never gone, never signalled",
+    async (start) => {
+      const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
+      const files = recordsFile({ cli: { ...valid(procs).cli, start } });
+      expect(states(files, sys)).toEqual([["cli", "unknown"]]);
+      const guard = runGuard(() => [], () => ID, sys);
+      guard.track(files);
+      await expect(guard.stop(0, 0)).rejects.toThrow(`did not signal ${CLI}: identity not proven`);
+      expect([guard.leftovers(), kills, procs.has(CLI)]).toEqual([[CLI], [], true]);
+    },
+  );
 
   it("a start time from the other platform's source is unknown, not gone", () => {
     const procs = machine(), { sys } = fakeSystem(platform, procs);
@@ -180,6 +201,8 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
   it("a reused pid (same pid, another start time from the same source) is gone, whatever it runs", () => {
     const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
     const files = recordsFile(valid(procs));
+    // Both start times are in the source's exact form: only then do two different strings mean two different starts.
+    expect(startSource(valid(procs).cli.start)).toBe(platform === "linux" ? "linux" : "ps");
     procs.set(CLI, { ...procs.get(CLI)!, ticks: 9000 });
     procs.set(MCP, { ...procs.get(MCP)!, ticks: 9001 });
     expect(states(files, sys)).toEqual([["cli", "gone"], ["mcp", "gone"]]);
@@ -284,6 +307,22 @@ describe("ps is bounded", () => {
     expect(recordOf(CLI, sys)).toEqual({ pid: CLI, start: null });
     expect(startOf(CLI, fakeSystem("linux", new Map()).sys)).toBeNull();
     expect([startSource(`ps:${LSTART(1)}`), startSource("linux:12"), startSource(null), startSource(undefined)]).toEqual(["ps", "linux", null, null]);
+    // The exact forms: ticks as the kernel writes them, and lstart's C-locale text with a space-padded day.
+    expect(["linux:0", "linux:5000", "ps:Fri Dec  5 09:01:02 2026", "ps:Wed Dec 31 23:59:59 2026"].map(startSource)).toEqual(["linux", "linux", "ps", "ps"]);
+  });
+
+  it("a start the system itself reads in no exact form is null, so a valid record of it proves nothing", () => {
+    const procs = machine(), files = recordsFile({ cli: recordOf(CLI, fakeSystem("darwin", procs).sys) });
+    for (const text of ["broken", "Fri Dec 05 09:01:02 2026", "Fri Dec 5 09:01:02 2026"]) {
+      const { sys, kills } = fakeSystem("darwin", procs, { psFail: { lstart: () => `${text}\n` } });
+      expect(startOf(CLI, sys)).toBeNull();
+      expect(states(files, sys)).toEqual([["cli", "unknown"]]);
+      expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [CLI] });
+      expect(kills).toEqual([]);
+    }
+    const { sys } = fakeSystem("linux", procs);
+    const zeros = { ...sys, readProc: (pid: number, file: "stat" | "cmdline") => (file === "stat" ? `${pid} (x) S ${TEST} ${Array(17).fill("0").join(" ")} 0005000 0\n` : sys.readProc(pid, file)) };
+    expect(startOf(CLI, zeros)).toBeNull();
     expect([isPid(1), isPid(0), isPid(-3), isPid("1"), isPid(1.5)]).toEqual([true, false, false, false, false]);
   });
 
