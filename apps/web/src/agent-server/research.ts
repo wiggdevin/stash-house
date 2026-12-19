@@ -260,22 +260,27 @@ function sightingsOf(scope: StoreScope, resultId: string, now: number): { sighti
 }
 
 /**
- * How a save's provenance was established. Only "matched" is verified.
- * - matched: the claim names exactly one search the server still holds for this URL.
+ * How a save's provenance was established. Only "matched" is verified, and only a full echo can match: the claim
+ * carries forward every field of the result's provenance (source, query, pageUrl, retrievedAt and alsoFoundIn; a
+ * null query or page counts as given). The verified record then holds exactly what the client claimed, normalised;
+ * the server never fills in a field the client left out.
+ * - matched: a full echo that equals exactly one search the server still holds for this URL.
  * - unmatched: the claim contradicts every search held for the URL, or its resultId belongs to another URL.
- * - ambiguous: the claim fits more than one held search, or one held search and possibly one the memory dropped.
+ * - ambiguous: the claim fits more than one held search, or it leaves a field out and a search the memory dropped
+ *   could be the one it means.
  * - expired: the claim names a search older than what the memory still holds (age, count or restart).
  * - missing: the claim names a search time, and the server holds nothing for this URL and has dropped nothing then.
- * - insufficient: no claim, or a claim without retrievedAt. A result id names a URL, not a search, so it cannot
- *   tell which search the client saw.
+ * - insufficient: no claim, a claim without retrievedAt, or a partial claim (query, pageUrl or alsoFoundIn left
+ *   out) that fits one held search. A result id names a URL and a partial claim names only part of a search, so
+ *   neither can stand for the whole record. Such saves keep the client's cleaned claim, unverified.
  */
 export type ResearchEvidence = "matched" | "unmatched" | "ambiguous" | "expired" | "missing" | "insufficient";
 
 /**
  * Picks the search a save refers to. A held search fits when it agrees with every field the claim gives (query and
- * pageUrl normalised, retrievedAt as an instant, alsoFoundIn as a set). The save is verified only when the claim
- * gives retrievedAt and exactly one held search fits, and no dropped search of that instant could differ in a field
- * the claim left out.
+ * pageUrl normalised, retrievedAt as an instant, alsoFoundIn as a set). The save is verified only when the claim is
+ * a full echo and exactly one held search fits; a partial claim is labelled (unmatched, expired, ambiguous or
+ * insufficient) but never verified.
  */
 function matchSighting(held: { sightings: readonly Sighting[]; horizon: number }, claim: ResearchSaveProvenance | undefined): { evidence: ResearchEvidence; provenance?: ResearchProvenance } {
   if (!claim || claim.retrievedAt === undefined) return { evidence: "insufficient" };
@@ -294,7 +299,7 @@ function matchSighting(held: { sightings: readonly Sighting[]; horizon: number }
   if (!fits.length) return { evidence: lost ? "expired" : "unmatched" };
   if (fits.length > 1) return { evidence: "ambiguous" };
   const complete = query !== undefined && pageUrl !== undefined && others !== undefined;
-  if (!complete && lost) return { evidence: "ambiguous" };
+  if (!complete) return { evidence: lost ? "ambiguous" : "insufficient" };
   const { origin, time } = fits[0]!;
   return { evidence: "matched", provenance: { ...origin, alsoFoundIn: [...origin.alsoFoundIn], retrievedAt: new Date(time).toISOString() } };
 }
@@ -1098,9 +1103,10 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
 
   // Plan every source before any network call: a choice that cannot run fails fast, and nothing unchosen runs.
   const chosen = (id: ResearchSourceId) => !requested || requested.includes(id);
-  // Before canonical ids existed, "web" also inspected a url given on its own. It still does for a URL-only request;
-  // with a text query too, "web" means web search only and the url runs only when "url" is chosen.
-  const urlOnly = mode === "fetch" || !textQuery;
+  // Before canonical ids existed, "web" also inspected a url given on its own. It still does for a URL-only request
+  // (no text query, in any mode); with a text query too, "web" means web search only and the url runs only when
+  // "url" is chosen, so mode "fetch" with a text query and without "url" is refused below, before any fetch.
+  const urlOnly = !textQuery;
   const urlChosen = !requested || requested.includes("url") || (requested.includes("web") && urlOnly);
   if (mode === "fetch" && !urlChosen) {
     throw new AgentHttpError(
