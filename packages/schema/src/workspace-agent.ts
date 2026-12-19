@@ -10,6 +10,8 @@ import { PICKS_MAX } from "./maker/picks";
 import { frameSize, itemId, nnInt, nodeId, part, posInt, str, trimStr } from "./maker/shared";
 import { HexSchema } from "./primitives";
 import { CreatableKindSchema, HttpUrlSchema } from "./user-items";
+import { PlaceAssetsInputSchema } from "./agent-placement";
+import { ResearchResultIdSchema, ResearchSaveProvenanceSchema, ResearchSourceIdsInputSchema } from "./agent-research";
 
 const canvasId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const worldNumber = z.number().min(-1_000_000).max(1_000_000);
@@ -370,20 +372,7 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
   create_canvas: z.strictObject({ id: canvasId.optional(), title: trimStr(200) }),
   rename_canvas: z.strictObject({ canvasId, title: trimStr(200) }),
   delete_canvas: z.strictObject({ canvasId }),
-  place_assets: z.strictObject({
-    canvasId: canvasId.optional(),
-    items: z.array(z.strictObject({
-      itemId,
-      part,
-      x: worldNumber.optional(),
-      y: worldNumber.optional(),
-      display: CanvasDisplaySchema.optional(),
-      parentId: str(100).nullable().optional(),
-    })).min(1).max(100),
-    layout: z.enum(["grid", "row", "column", "free"]).optional(),
-    gap: z.number().min(0).max(1000).optional(),
-    sectionName: trimStr(200).optional(),
-  }),
+  place_assets: PlaceAssetsInputSchema,
 
   // Complete Canvas Doc Ops (canvas-only)
   rename_node: z.strictObject({ nodeId, name: trimStr(200) }),
@@ -467,6 +456,8 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
     query: trimStr(500).optional(),
     url: HttpUrlSchema.optional(),
     mode: z.enum(["search", "fetch", "images"]).optional(),
+    /** search only these sources (omit for all) */
+    sources: ResearchSourceIdsInputSchema.optional(),
     limit: z.number().int().min(1).max(20).optional(),
   }).refine((v) => Boolean(v.query || v.url), { message: "give query or url" }),
   save_web_asset: z.strictObject({
@@ -478,6 +469,10 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
     boardId: itemId.nullable().optional(),
     placeOnCanvas: z.boolean().optional(),
     canvasId: canvasId.optional(),
+    /** id of the research_web result being saved */
+    resultId: ResearchResultIdSchema.optional(),
+    /** provenance copied from that result, kept on the saved item */
+    provenance: ResearchSaveProvenanceSchema.optional(),
   }),
 
   // Declarative Chrome

@@ -19,3 +19,7 @@ export * from "./auth";
 export * from "./app-path";
 export * from "./remote-open";
 export * from "./workspace-agent";
+export * from "./agent-change";
+export * from "./agent-placement";
+export * from "./agent-research";
+export * from "./agent-bridge";

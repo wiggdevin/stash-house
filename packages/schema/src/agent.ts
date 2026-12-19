@@ -16,6 +16,7 @@ import { WORLD_LIMIT } from "./canvas";
 import { ConversationRefSchema, PickedRefsSchema } from "./agent-refs";
 import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "./canvas-card";
 import { GROUP_NAME_MAX, ReferenceNoteSchema, ReferenceRoleSchema } from "./reference";
+import { ResearchEventPayloadSchema, sanitizeResearchPayload } from "./agent-research";
 import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_OPTION_MAX, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
 
 const AgentProviderSchema = z.enum(["claude", "gpt", "gemini"]);
@@ -275,6 +276,11 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("tool_result"), callId: z.string(), name: AgentToolNameSchema, ok: z.boolean(),
     summary: z.string(), error: z.string().nullable(),
     items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(), motionRender: MotionRenderRefSchema.optional(),
+    /**
+     * Structured results of a successful research_web call (writers: ResearchToolPayloadSchema). Tolerant on read: a
+     * malformed payload parses as absent; readers use it only on an ok research_web result and check each row.
+     */
+    research: ResearchEventPayloadSchema,
   }),
   z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional(), frameRequest: GenEstimateRequestSchema.optional() }),
   z.object({ type: z.literal("generation"), job: GenJobSchema }),
@@ -306,6 +312,13 @@ export function readStoredEvents(raw: unknown): ChatEvent[] {
         type: "tool_other", callId: e.callId, name: e.name.slice(0, 64),
         ...(e.type === "tool_call" ? { phase: "call" } : { phase: "result", ok: e.ok, summary: e.summary.slice(0, 200) }),
       });
+    }
+    if (o && o.type === "tool_result" && "research" in o) {
+      // Stored research is replayed best effort: invalid rows are dropped, and a payload that cannot ride is removed,
+      // so one bad row never makes a whole conversation unreadable.
+      const { research, ...rest } = o;
+      const payload = o.name === "research_web" && o.ok === true ? sanitizeResearchPayload(research) : null;
+      return ChatEventSchema.parse(payload ? { ...rest, research: payload } : rest);
     }
     return ChatEventSchema.parse(item);
   });
