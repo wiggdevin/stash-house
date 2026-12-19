@@ -284,10 +284,13 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
 
     const hA = barrier(), pA = pidFile(), gone = new AbortController();
     try {
-      stream(await postLoop(loopBody({ s1r1: { hold: hA.path, pids: pA } }), gone.signal));
+      // Keep the response reader alive through abort. Otherwise GC can collect
+      // the Request and its dependent signal before the disconnect is delivered.
+      const client = stream(await postLoop(loopBody({ s1r1: { hold: hA.path, pids: pA } }), gone.signal));
       await waitAt([hA.path]); gone.abort();
       for (let i = 0; i < 800 && agentGlobals().loops.size; i++) await sleep(25);
       expect([agentGlobals().loops.size, pidsOf(pA).filter(alive)]).toEqual([0, []]);
+      expect(loopDone(await client.rest()).map((e) => e.status)).toEqual(["stopped"]);
     } finally { gone.abort(); hA.release(); }
   });
 
