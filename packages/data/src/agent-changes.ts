@@ -112,6 +112,8 @@ function diffs<T>(before: readonly T[], after: readonly T[], key: (r: T) => stri
   return out;
 }
 const dedupe = <T>(rows: readonly T[], key: (r: T) => string): T[] => [...new Map(rows.map((r) => [key(r), r])).values()];
+/** The user items (u_<hex>) an item names: what undo has to find again when it puts the item back. */
+const userRefsOf = (item: StashItem): string[] => [...new Set(itemRefs(item).filter((r): r is string => !!r && USER_ITEM_ID.test(r)))];
 /** Stored item text as a valid StashItem, or null when it is not one. */
 function readItem(json: string): StashItem | null {
   try { const parsed = StashItemSchema.safeParse(JSON.parse(json)); return parsed.success ? parsed.data : null; } catch { return null; }
@@ -156,6 +158,7 @@ function missingItemsOf(store: Store, rows: RowDiffSet): string[] {
   for (const d of rows.memberships) if (d.before) { refs.add(d.before.kitId); refs.add(d.before.itemId); }
   for (const d of rows.picks) if (d.before) refs.add(d.before.itemId);
   for (const d of rows.boards) if (d.before?.cover) refs.add(d.before.cover);
+  for (const d of rows.items) if (d.before) { const item = readItem(d.before.json); if (item) for (const ref of userRefsOf(item)) refs.add(ref); }
   return [...refs].filter((id) => USER_ITEM_ID.test(id) && !back.has(id) && !readItemRow(store, id)).sort();
 }
 /** The workspace's next change number (agent_change_seq), taken in the caller's transaction. */
@@ -578,10 +581,13 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     if (store.prepare("SELECT 1 FROM favorites WHERE workspace_id=:workspace AND item_id=? LIMIT 1").get(id)) add({ entity: "item", id, code: "dependents_added", message: `item ${id} was made a favorite since this change` });
   }
   for (const d of items) if (d.before && d.after === null) author("item", d.before.id, d.before.createdBy);
-  // An item row the undo writes is put back as its stored text, so that text must be a valid item: this one.
+  // An item row the undo writes is put back as its stored text, so that text must be a valid item: this one. The user
+  // items it names must still be there (or have been gone already when the change committed, as missingItems says).
   for (const d of items) if (d.before && writesAny(writes(d), "json", "kind")) {
     const b = d.before, item = readItem(b.json);
-    if (!item || item.id !== b.id || item.kind !== b.kind) add({ entity: "item", id: b.id, code: "unsupported", message: `the saved copy of item ${b.id} is not a valid item, so it cannot be put back` });
+    if (!item || item.id !== b.id || item.kind !== b.kind) { add({ entity: "item", id: b.id, code: "unsupported", message: `the saved copy of item ${b.id} is not a valid item, so it cannot be put back` }); continue; }
+    const gone = userRefsOf(item).filter((ref) => ref !== b.id && !itemExistsAfter(ref));
+    if (gone.length) add({ entity: "item", id: b.id, code: "dependency_missing", message: `item${gone.length === 1 ? "" : "s"} ${gone.slice(0, 3).join(", ")} that item ${b.id} uses ${gone.length === 1 ? "is" : "are"} gone` });
   }
 
   const restoredSlots = new Map<string, string>();
@@ -603,11 +609,13 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     if (!itemExistsAfter(b.kitId) || !itemExistsAfter(b.itemId)) add({ entity: "membership", id, code: "dependency_missing", message: `kit ${b.kitId} or member ${b.itemId} is gone` });
   }
   const pickCanvases = new Map<string, number>();
-  const canvasDeleted = store.prepare("SELECT 1 FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
+  // A canvas deleted after this change would get back a pick it never had while it was in use. One deleted before it
+  // (or a change with no time) already held the pick when the change removed it, so undo puts it back as it stood.
+  const canvasDeletedSince = store.prepare("SELECT 1 FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL AND deleted_at > ?");
   for (const p of picks) if (p.before && p.after === null) {
     const id = pickRowKey(p.before).replaceAll("\u0000", "/");
     if (!itemExistsAfter(p.before.itemId)) add({ entity: "pick", id, code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick is gone` });
-    if (canvasDeleted.get(p.before.canvasId)) add({ entity: "pick", id, code: "dependency_missing", message: `canvas ${p.before.canvasId} of a canvas pick was deleted` });
+    if (change.at && canvasDeletedSince.get(p.before.canvasId, change.at)) add({ entity: "pick", id, code: "dependency_missing", message: `canvas ${p.before.canvasId} of a canvas pick was deleted after this change` });
     pickCanvases.set(p.before.canvasId, 0);
   }
   // A canvas holds at most PICKS_MAX picks: count what stays untouched plus every pick the undo leaves in place.
