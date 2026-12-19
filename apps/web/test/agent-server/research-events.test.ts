@@ -11,7 +11,7 @@ const conv = await import("@/app/api/agent/conversations/[id]/route");
 const { settleJobs } = await import("@/agent-server/state");
 const { researchPayloadOf } = await import("@/agent-server/runner");
 
-const LIB = { type: "library" } as const, CTX = { surface: "library", selectedNodeIds: [], itemIds: [] } as const;
+const LIB = { type: "library" } as const, CTX = { surface: "library" as const, selectedNodeIds: [] as string[], itemIds: [] as string[] };
 const cli = writeScriptedCli(dir);
 afterAll(async () => { await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
 

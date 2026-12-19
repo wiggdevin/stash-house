@@ -20,7 +20,7 @@ const recovery = await import("@/agent-server/recovery");
 const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
 const { getStore, ReceiptStore } = await import("@stash/data");
 
-const LIB = { type: "library" } as const, CTX = { surface: "library", selectedNodeIds: [], itemIds: [] } as const;
+const LIB = { type: "library" } as const, CTX = { surface: "library" as const, selectedNodeIds: [] as string[], itemIds: [] as string[] };
 const RUN_HEADER = "x-stash-agent-run";
 const cli = writeScriptedCli(dir);
 let restarted: Restarted | null = null;
