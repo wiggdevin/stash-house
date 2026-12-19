@@ -358,4 +358,3 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
   }
   return null;
 }
-
