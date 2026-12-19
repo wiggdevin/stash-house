@@ -169,7 +169,13 @@ function deletedCanvasesOf(store: Store, rows: RowDiffSet): DeletedCanvas[] | un
   const canvasIds = [...new Set(rows.picks.filter((d) => d.before !== null).map((d) => d.before!.canvasId))].sort();
   if (!canvasIds.length) return undefined;
   const read = store.prepare("SELECT deleted_at FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
-  return canvasIds.flatMap((canvasId) => { const r = read.get(canvasId) as Row | undefined; return r ? [{ canvasId, deletedAt: str(r.deleted_at) }] : []; });
+  return canvasIds.flatMap((canvasId) => { const r = read.get(canvasId) as Row | undefined; return r ? [{ canvasId, deletedAt: str(r.deleted_at), restores: canvasRestores(store, canvasId) }] : []; });
+}
+/** How many times a canvas was put back after a soft delete (Store.restoreCanvas counts each one). */
+function canvasRestores(store: Store, canvasId: string): number {
+  store.ensureAgentFirstTables();
+  const r = store.prepare("SELECT n FROM canvas_restores WHERE workspace_id=:workspace AND canvas_id=?").get(canvasId) as Row | undefined;
+  return r ? Number(r.n) : 0;
 }
 /** The workspace's next change number (agent_change_seq), taken in the caller's transaction. */
 function nextChangeSeq(store: Store): number {
@@ -620,16 +626,19 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   }
   const pickCanvases = new Map<string, number>();
   // A canvas deleted after this change would get back a pick it never had while it was in use. One that is still under
-  // the deletion it had when the change committed (`deletedCanvases`) already held the pick, so undo puts it back as
-  // it stood. A change recorded without that list counts only a deletion strictly before its `at` as earlier: at the
-  // same millisecond the order is unknown, so it refuses.
+  // the deletion it had when the change committed (`deletedCanvases`: the same stamp, and no restore since, so a
+  // deletion after a restore never passes for it even with the same stamp) already held the pick, so undo puts it
+  // back as it stood. A change recorded without that list counts only a deletion strictly before its `at` as earlier:
+  // at the same millisecond the order is unknown, so it refuses.
   const canvasDeletedAt = store.prepare("SELECT deleted_at FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
-  const deletedThen = change.deletedCanvases ? new Map(change.deletedCanvases.map((c) => [c.canvasId, c.deletedAt])) : null;
+  const deletedThen = change.deletedCanvases ? new Map(change.deletedCanvases.map((c) => [c.canvasId, c])) : null;
   const canvasDeletedSince = (canvasId: string): boolean => {
     const r = canvasDeletedAt.get(canvasId) as Row | undefined;
     if (!r) return false;
     const deletedAt = str(r.deleted_at);
-    return deletedThen ? deletedThen.get(canvasId) !== deletedAt : !(change.at !== undefined && deletedAt < change.at);
+    if (!deletedThen) return !(change.at !== undefined && deletedAt < change.at);
+    const then = deletedThen.get(canvasId);
+    return !then || then.deletedAt !== deletedAt || (then.restores ?? 0) !== canvasRestores(store, canvasId);
   };
   for (const p of picks) if (p.before && p.after === null) {
     const id = pickRowKey(p.before).replaceAll("\u0000", "/");

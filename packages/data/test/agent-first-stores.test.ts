@@ -107,6 +107,8 @@ describe("Agent-First Stash House stores", () => {
     expect(() => s.assertCanvasReference("main")).not.toThrow();
     expect(s.restoreCanvas("main")).toBe(false); // once
     expect([s.deleteCanvas("main"), s.restoreCanvas("main")]).toEqual([true, true]);
+    // Each restore is counted (two here; the refused member and the no-op calls count nothing), in this workspace only.
+    expect(s.db.prepare("SELECT workspace_id, canvas_id, n FROM canvas_restores").all().map((r) => ({ ...r }))).toEqual([{ workspace_id: s.scope.workspaceId, canvas_id: "main", n: 2 }]);
     s.close();
   });
 

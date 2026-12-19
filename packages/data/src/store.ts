@@ -229,12 +229,18 @@ export class Store {
   /**
    * Puts a soft-deleted canvas back under its own id, owner only like deleteCanvas. Its document and makes never left
    * disk, so its content comes back exactly. Sync grants and agent runs the delete ended stay ended. False (nothing
-   * written) unless the canvas is soft-deleted in this workspace.
+   * written) unless the canvas is soft-deleted in this workspace. Each restore is counted (canvas_restores), so a later
+   * deletion is never taken for the one before it, even with the same deleted_at stamp.
    */
   restoreCanvas(id: string): boolean {
     this.requireCanvasPhase();
     if (strictWorkspace()) this.assertOwner();
-    return Number(this.prepare("UPDATE canvases SET deleted_at=NULL WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL").run(id).changes) > 0;
+    this.ensureAgentFirstTables();
+    return this.transaction(() => {
+      if (!(Number(this.prepare("UPDATE canvases SET deleted_at=NULL WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL").run(id).changes) > 0)) return false;
+      this.prepare("INSERT INTO canvas_restores (workspace_id, canvas_id, n) VALUES (:workspace, ?, 1) ON CONFLICT(workspace_id, canvas_id) DO UPDATE SET n = n + 1").run(id);
+      return true;
+    });
   }
   renameCanvas(canvasId: string, title: string): boolean {
     this.requireCanvasPhase();
