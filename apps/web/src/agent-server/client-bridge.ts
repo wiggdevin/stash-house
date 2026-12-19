@@ -3,12 +3,14 @@ import {
   CLIENT_ACK_SERVER_REASONS,
   ClientAckReasonSchema,
   clientAckStatusFor,
+  ClientCommandOriginSchema,
   ClientCommandSchema,
   type ClientAckFailureStatus,
   type ClientCommand,
+  type ClientCommandOrigin,
   type StoreScope,
 } from "@stash/schema";
-import { liveRun } from "./state";
+import { liveRun, type LiveRun } from "./state";
 
 type ServerReason = (typeof CLIENT_ACK_SERVER_REASONS)[number];
 
@@ -57,6 +59,20 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const MIN_TIMEOUT_MS = 100;
 const MAX_TIMEOUT_MS = 120_000;
 const SERVER_REASONS: ReadonlySet<string> = new Set(CLIENT_ACK_SERVER_REASONS);
+/** Most of the timeout the browser may spend before it must have answered; the rest covers delivery both ways. */
+const MAX_DELIVERY_GRACE_MS = 2000;
+
+/** The browser's budget for a command: a little under the server's own timeout, so its answer arrives first. */
+export function browserBudgetMs(timeoutMs: number): number {
+  return Math.max(1, timeoutMs - Math.min(MAX_DELIVERY_GRACE_MS, Math.floor(timeoutMs / 4)));
+}
+
+/** The run's workspace and canvas, or undefined when they cannot be sent as a valid origin. */
+function originOf(run: LiveRun): ClientCommandOrigin | undefined {
+  const canvasId = run.scope.startsWith("canvas:") ? run.scope.slice("canvas:".length) : null;
+  const parsed = ClientCommandOriginSchema.safeParse({ workspaceId: run.storeScope.workspaceId, canvasId });
+  return parsed.success ? parsed.data : undefined;
+}
 const MAX_ERROR_CHARS = 4000;
 
 function pendingMap(): Map<string, PendingCommand> {
@@ -160,7 +176,15 @@ export function dispatchClientCommand(
     map.set(commandId, { runId, storeScope: run.storeScope, timer, detachAbort, resolve });
 
     try {
-      run.push({ type: "client_command", commandId, command: parsed.data });
+      const origin = originOf(run);
+      run.push({
+        type: "client_command",
+        commandId,
+        command: parsed.data,
+        ...(origin ? { origin } : {}),
+        expiresInMs: browserBudgetMs(clampedTimeout),
+        issuedAt: new Date().toISOString(),
+      });
     } catch (e) {
       settlePending(
         commandId,

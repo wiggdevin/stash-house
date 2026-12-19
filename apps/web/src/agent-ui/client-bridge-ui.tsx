@@ -1,10 +1,16 @@
 "use client";
-import { appPath, CLIENT_ACK_BROWSER_REASONS, unscopedPath, type ClientCommand } from "@stash/schema";
+import { appPath, CLIENT_ACK_BROWSER_REASONS, ListItemsQuerySchema, unscopedPath, type ClientCommand } from "@stash/schema";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
+import { itemsQueryFor, parseSearchParams, searchHref, type SearchParamsInput } from "@/app/(library)/(browse)/search/search-query";
 import { selection } from "@/library/stores";
 import { createStore, lsGet, lsSet, useStore } from "./shared";
-import { openItem, registerClientCommandExecutor } from "./store";
+import {
+  clientCommandRefusal,
+  registerClientCommandExecutor,
+  type ClientCommandMeta,
+  type ClientCommandRefusal,
+} from "./store";
 import { getWorkspaceRevision, parseSearchQuery } from "./workspace-context";
 
 const FOLLOW_KEY = "stash:agent:follow";
@@ -41,7 +47,7 @@ export function __resetClientBridge(): void {
   followHydrated = false;
   followAgent.set(true);
   navigationEpoch = 0;
-  executedCommandIds.clear();
+  inFlight = null;
 }
 
 /**
@@ -111,10 +117,22 @@ function serializeAck(commandId: string, payload: ClientCommandAckPayload): stri
     : body;
 }
 
-export async function deliverClientAck(commandId: string, payload: ClientCommandAckPayload): Promise<AckDelivery> {
+const ACK_PATH = "/api/agent/client-ack";
+
+/** An in-app path under `base` ("/" or "/w/<id>"), whatever workspace the tab shows now. */
+function underBase(base: string, path: string): string {
+  const workspace = workspaceOf(base);
+  return workspace ? appPath(path, { workspaceId: workspace }) : path;
+}
+
+/**
+ * Posts the acknowledgement. With `base`, it goes to that workspace's API (the workspace the run was started from),
+ * never to the one the tab has moved to since.
+ */
+export async function deliverClientAck(commandId: string, payload: ClientCommandAckPayload, base?: string): Promise<AckDelivery> {
   if (typeof fetch !== "function") return "failed";
   try {
-    const res = await fetch(appPath("/api/agent/client-ack"), {
+    const res = await fetch(base === undefined ? appPath(ACK_PATH) : underBase(base, ACK_PATH), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: serializeAck(commandId, payload),
@@ -128,8 +146,8 @@ export async function deliverClientAck(commandId: string, payload: ClientCommand
   }
 }
 
-export async function postClientAck(commandId: string, payload: ClientCommandAckPayload): Promise<boolean> {
-  return (await deliverClientAck(commandId, payload)) === "delivered";
+export async function postClientAck(commandId: string, payload: ClientCommandAckPayload, base?: string): Promise<boolean> {
+  return (await deliverClientAck(commandId, payload, base)) === "delivered";
 }
 
 function failure(reason: ClientAckReason, error: string, details?: Record<string, unknown>): ClientCommandAckPayload {
@@ -149,24 +167,92 @@ function normalizeResponse(res: unknown): ClientCommandAckPayload {
   return { ...failure(reason, error, details), ...revision };
 }
 
-export function buildFilterHref(query: Record<string, unknown>, currentPath = "/"): string {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (value === undefined || value === null || value === "") continue;
-    if (typeof value === "boolean") {
-      if (value) params.set(key, "1");
-    } else if (Array.isArray(value)) {
-      const joined = value.map((v) => String(v).trim()).filter(Boolean).join(",");
-      if (joined) params.set(key, joined);
-    } else {
-      const text = String(value).trim();
-      if (text) params.set(key, text);
-    }
+// ---------- filters ----------
+// Filters are applied through the search route, the page that consumes them (parseSearchParams / itemsQueryFor). A
+// board page ignores its query string, so a board's scope is carried over as `board` instead of left in place.
+const SEARCH_FILTER_KEYS: ReadonlySet<string> = new Set(
+  Object.keys(ListItemsQuerySchema.shape).filter((k) => k !== "limit" && k !== "cursor" && k !== "similarTo"),
+);
+
+/** A requested filter value as its query parameter: undefined clears it, null cannot be expressed. */
+function filterParam(key: string, value: unknown): string | undefined | null {
+  if (value === undefined || value === null || value === false) return undefined;
+  if (value === true) return "1";
+  if (Array.isArray(value)) {
+    if (!value.every((v) => typeof v === "string" || typeof v === "number")) return null;
+    const joined = value.map((v) => String(v).trim()).filter(Boolean).join(",");
+    return joined || undefined;
   }
-  const qs = params.toString();
-  const base = /^\/b\/[^/]+$/.test(currentPath) && !params.has("q") && !params.has("board") ? currentPath : "/search";
-  return qs ? `${base}?${qs}` : base;
+  if (typeof value === "string" || typeof value === "number") {
+    const text = String(value).trim();
+    if (!text) return undefined;
+    return key === "favorite" && (text === "true" || text === "1") ? "1" : text;
+  }
+  return null;
 }
+
+function searchParamsInput(sp: URLSearchParams): SearchParamsInput {
+  const out: SearchParamsInput = {};
+  for (const key of new Set(sp.keys())) {
+    const all = sp.getAll(key);
+    out[key] = all.length > 1 ? all : all[0];
+  }
+  return out;
+}
+
+/** The item query the search route runs for these parameters, without paging. */
+function effectiveQuery(input: SearchParamsInput): Record<string, string> {
+  const { limit: _limit, ...query } = itemsQueryFor(parseSearchParams(input));
+  const out: Record<string, string> = {};
+  for (const key of Object.keys(query).sort()) {
+    const value = (query as Record<string, unknown>)[key];
+    if (value !== undefined) out[key] = String(value);
+  }
+  return out;
+}
+
+/** The board a page is scoped to: a board page, or the search page's own `board`. */
+function boardScopeOf(url: URL | null): string | null {
+  if (!url) return null;
+  const path = normalizePathname(unscopedPath(url.pathname));
+  const board = /^\/b\/([^/]+)$/.exec(path)?.[1];
+  if (board) return board;
+  return path === "/search" ? url.searchParams.get("board")?.trim() || null : null;
+}
+
+export type FilterPlan =
+  | { ok: true; href: string; query: Record<string, string> }
+  | { ok: false; unsupported: string[]; invalid: string[] };
+
+/**
+ * Where apply_filters goes: the search address for `query`, scoped to the current board unless `query` names a board
+ * (an empty board clears the scope). The requested filters replace the page's other ones. A key the search route does
+ * not read, or a value it would drop, makes the plan fail, so nothing is navigated for a request it cannot honour.
+ */
+export function planFilters(query: Record<string, unknown>, current: URL | null): FilterPlan {
+  const params: Record<string, string> = {};
+  const unsupported: string[] = [];
+  const invalid: string[] = [];
+  for (const [key, value] of Object.entries(query)) {
+    const text = filterParam(key, value);
+    if (!SEARCH_FILTER_KEYS.has(key)) {
+      if (text !== undefined) unsupported.push(key);
+      continue;
+    }
+    if (text === null) invalid.push(key);
+    else if (text !== undefined) params[key] = text;
+  }
+  if (!Object.hasOwn(query, "board")) {
+    const board = boardScopeOf(current);
+    if (board) params.board = board;
+  }
+  const expected = effectiveQuery(params);
+  for (const [key, text] of Object.entries(params)) if (expected[key] !== text && !invalid.includes(key)) invalid.push(key);
+  if (unsupported.length || invalid.length) return { ok: false, unsupported: unsupported.sort(), invalid: invalid.sort() };
+  return { ok: true, href: searchHref(parseSearchParams(params)), query: expected };
+}
+
+const searchPageMounted = () => typeof document !== "undefined" && document.querySelector('[data-testid="search-heading"]') !== null;
 
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 
@@ -188,6 +274,8 @@ function isSafeInternalHref(href: string): boolean {
 export interface CommandRouterLike {
   push: (href: string, options?: { scroll?: boolean }) => void;
   back: () => void;
+  /** Used to discard an older navigation that has not landed; push is used when it is missing. */
+  replace?: (href: string, options?: { scroll?: boolean }) => void;
 }
 
 type InteractPreviewCommand = Extract<ClientCommand, { type: "interact_preview" }>;
@@ -204,7 +292,8 @@ const nextFrame = () =>
 
 // ---------- verified navigation ----------
 // A navigation command is acknowledged as done only once the browser is really there. The wait stays under the
-// server's default 15 s timeout so the browser's own verdict, success or failure, reaches the agent first.
+// server's default 15 s timeout so the browser's own verdict, success or failure, reaches the agent first. A command
+// with a deadline (expiresInMs) never waits past it.
 const DEFAULT_NAVIGATION_VERIFY_MS = 8000;
 const MAX_NAVIGATION_VERIFY_MS = 60_000;
 const VERIFY_POLL_MS = 25;
@@ -212,7 +301,12 @@ const VERIFY_POLL_MS = 25;
 /** Bumped by every navigation-type command. A command that sees a newer epoch has been superseded. */
 let navigationEpoch = 0;
 
-type VerifyOutcome = "matched" | "superseded" | "timeout";
+/** The newest navigation pushed by a command, until it lands. Next keeps only the newest pending navigation. */
+interface InFlightNavigation { readonly epoch: number; readonly target: URL }
+let inFlight: InFlightNavigation | null = null;
+
+type VerifyOutcome = "matched" | "superseded" | "expired" | "timeout" | "drifted";
+interface VerifyLimits { readonly waitUntil: number; readonly expiresAt: number | null }
 
 const FALLBACK_ORIGIN = "http://stash.local";
 
@@ -251,14 +345,11 @@ function normalizePathname(pathname: string): string {
 
 const workspaceOf = (pathname: string) => /^\/w\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(pathname)?.[1] ?? null;
 
-/** Same route, also when the app adds the workspace prefix the request left out. */
+/** Same route in the same workspace: an address in another workspace, or none where one was expected, never matches. */
 function samePath(actual: URL, expected: URL): boolean {
   const a = normalizePathname(actual.pathname);
   const e = normalizePathname(expected.pathname);
-  if (a === e) return true;
-  const expectedWorkspace = workspaceOf(e);
-  if (expectedWorkspace !== null && workspaceOf(a) !== expectedWorkspace) return false;
-  return unscopedPath(a) === unscopedPath(e);
+  return workspaceOf(a) === workspaceOf(e) && a === e;
 }
 
 /** Every requested query parameter is present with the same values. The page may add others. */
@@ -271,6 +362,7 @@ function paramsInclude(actual: URLSearchParams, expected: URLSearchParams): bool
   return true;
 }
 
+/** The filter state the agent reads back as context (parseSearchQuery). */
 function filterState(url: URL): Record<string, unknown> {
   const parsed = parseSearchQuery(url.search) ?? {};
   const out: Record<string, unknown> = {};
@@ -281,27 +373,26 @@ function filterState(url: URL): Record<string, unknown> {
   return out;
 }
 
-/** The filter state the agent reads back as context (parseSearchQuery) is the one that was requested. */
-function sameFilters(actual: URL, expected: URL): boolean {
-  return JSON.stringify(filterState(actual)) === JSON.stringify(filterState(expected));
-}
-
 function clampVerifyMs(ms: number | undefined): number {
   if (ms === undefined || !Number.isFinite(ms)) return DEFAULT_NAVIGATION_VERIFY_MS;
   return Math.max(0, Math.min(MAX_NAVIGATION_VERIFY_MS, Math.floor(ms)));
 }
 
+const pastDeadline = (expiresAt: number | null) => expiresAt !== null && Date.now() >= expiresAt;
+
 /**
- * Polls until `matches` holds, a newer navigation command starts, or `waitMs` runs out. The check runs at least
- * once after a frame, so an instant or already-true state succeeds even with a zero wait.
+ * Polls until `matches` holds, a newer navigation command starts, the command's deadline passes or the wait runs out.
+ * Supersession and the deadline are checked before the state, so a state that a newer command (or a late frame)
+ * produced is never reported as this command's success. The first check runs after a frame, so an instant or
+ * already-true state succeeds even with a zero wait.
  */
-async function awaitState(matches: () => boolean, epoch: number, waitMs: number): Promise<VerifyOutcome> {
-  const deadline = Date.now() + waitMs;
+async function awaitState(matches: () => boolean, epoch: number, limits: VerifyLimits): Promise<VerifyOutcome> {
   await nextFrame();
   for (;;) {
-    if (matches()) return "matched";
     if (epoch !== navigationEpoch) return "superseded";
-    if (Date.now() >= deadline) return "timeout";
+    if (pastDeadline(limits.expiresAt)) return "expired";
+    if (matches()) return "matched";
+    if (Date.now() >= limits.waitUntil) return "timeout";
     await new Promise<void>((resolve) => setTimeout(resolve, VERIFY_POLL_MS));
   }
 }
@@ -311,11 +402,49 @@ async function settleRevision(beforeRev: number, readRevision: () => number): Pr
   for (let i = 0; i < 3 && readRevision() === beforeRev; i++) await nextFrame();
 }
 
+/**
+ * awaitState, then the revision wait, then every check again: the frames the revision takes are enough for a newer
+ * command to start, for the deadline to pass or for the page to move on, and any of those turns success into failure.
+ */
+async function confirmState(
+  matches: () => boolean,
+  epoch: number,
+  limits: VerifyLimits,
+  beforeRev: number,
+  readRevision: () => number,
+): Promise<VerifyOutcome> {
+  const outcome = await awaitState(matches, epoch, limits);
+  if (outcome !== "matched") return outcome;
+  await settleRevision(beforeRev, readRevision);
+  if (epoch !== navigationEpoch) return "superseded";
+  if (pastDeadline(limits.expiresAt)) return "expired";
+  return matches() ? "matched" : "drifted";
+}
+
+/** Pushes a command's navigation and makes it the newest one: older commands still waiting are superseded. */
+function startNavigation(router: CommandRouterLike, target: string, expected: URL, options?: { scroll?: boolean }): number {
+  const epoch = ++navigationEpoch;
+  inFlight = { epoch, target: expected };
+  if (options) router.push(target, options);
+  else router.push(target);
+  return epoch;
+}
+
+function landed(epoch: number): void {
+  if (inFlight?.epoch === epoch) inFlight = null;
+}
+
 function isItemModalOpen(): boolean {
-  const url = currentUrl();
-  const onItemRoute = url !== null && unscopedPath(url.pathname).startsWith("/i/");
-  const modalInDom = typeof document !== "undefined" && !!document.querySelector('[data-testid="item-modal"]');
-  return openItem.get() !== null || modalInDom || onItemRoute;
+  return typeof document !== "undefined" && document.querySelector('[data-testid="item-modal"]') !== null;
+}
+
+/** How item `id` is shown now: inside the item modal, as the item page, or not at all. */
+function mountedItemView(id: string): "modal" | "page" | null {
+  if (typeof document === "undefined") return null;
+  const esc = escapeAttr(id);
+  if (document.querySelector(`[data-testid="item-modal"] [data-testid="item-modal-body"][data-item-id="${esc}"]`)) return "modal";
+  if (!isItemModalOpen() && document.querySelector(`[data-testid="item-page"][data-item-id="${esc}"]`)) return "page";
+  return null;
 }
 
 function supersededFailure(what: string, expected: string | null): ClientCommandAckPayload {
@@ -323,6 +452,45 @@ function supersededFailure(what: string, expected: string | null): ClientCommand
     ...(expected !== null ? { expected } : {}),
     actual: displayLocation(currentUrl()),
   });
+}
+
+function expiredFailure(what: string, expected: string | null): ClientCommandAckPayload {
+  return failure("expired", `The command's deadline passed before ${what} was confirmed.`, {
+    ...(expected !== null ? { expected } : {}),
+    actual: displayLocation(currentUrl()),
+  });
+}
+
+function refusalFailure(refusal: ClientCommandRefusal, meta: ClientCommandMeta): ClientCommandAckPayload {
+  return failure(refusal.reason, refusal.error, {
+    base: meta.base,
+    ...(meta.workspaceId !== null ? { workspaceId: meta.workspaceId } : {}),
+    ...(meta.canvasId !== null ? { canvasId: meta.canvasId } : {}),
+    actual: displayLocation(currentUrl()),
+  });
+}
+
+/**
+ * The address a navigate command goes to, in the run's own workspace. An explicit /w/<id> prefix is kept as it is and
+ * must be the run's workspace; another workspace is refused, never rewritten to this one. A tab without workspace
+ * prefixes (one local workspace) drops a prefix that names the run's workspace.
+ */
+function navigationTarget(href: string, meta: ClientCommandMeta): { target: string } | { refused: ClientCommandAckPayload } {
+  const url = isSafeInternalHref(href) ? parseHref(href) : null;
+  if (!url) return { refused: failure("invalid_href", "Only in-app paths are allowed") };
+  const requested = workspaceOf(url.pathname);
+  const baseWorkspace = workspaceOf(meta.base);
+  if (requested === null) return { target: underBase(meta.base, `${url.pathname}${url.search}${url.hash}`) };
+  const own = baseWorkspace ?? meta.workspaceId;
+  if (own !== null && requested !== own) {
+    return {
+      refused: failure("workspace_mismatch", `${href} is in another workspace than the one this run belongs to.`, {
+        requested: href,
+        workspaceId: own,
+      }),
+    };
+  }
+  return { target: baseWorkspace ? href : `${unscopedPath(url.pathname)}${url.search}${url.hash}` };
 }
 
 function escapeAttr(value: string): string {
@@ -560,36 +728,49 @@ export interface ExecuteClientCommandEnv {
   /** How long to wait for the browser to reach the requested address or state before a negative ack (default 8 s). */
   navigationWaitMs?: number;
   previewAckTimeoutMs?: number;
+  /** Where the command came from and its deadline (from the chat store). Without it: this page's workspace, no deadline. */
+  origin?: ClientCommandMeta;
 }
 
 const DEFAULT_DELEGATED_TIMEOUT_MS = 4000;
 
+function pageMeta(): ClientCommandMeta {
+  const base = appPath("/");
+  return { base, expiresAt: null, workspaceId: workspaceOf(base), canvasId: null };
+}
+
 /**
- * Runs one agent UI command in this tab and acknowledges it. A success is sent only after the resulting state has
- * been checked: the address and query for navigation, the agent-visible filter state for filters, the item route
- * for open_item and the closed modal for close_modal. Failures, timeouts and superseded commands send `ok: false`
- * with a reason from CLIENT_ACK_BROWSER_REASONS, sent at the top level and in `result`.
+ * Runs one agent UI command in this tab and acknowledges it to the workspace the command came from. Before anything
+ * runs, a command past its deadline or for another workspace or canvas than the tab shows is refused. A success is
+ * sent only after the resulting state has been checked, and checked again after the revision settles: the address for
+ * navigation, the search route's effective query for filters, the mounted item in the requested presentation for
+ * open_item and the closed modal for close_modal. Failures, timeouts and superseded or expired commands send
+ * `ok: false` with a reason from CLIENT_ACK_BROWSER_REASONS, at the top level and in `result`.
  */
 export async function executeClientCommand(
   commandId: string,
   command: ClientCommand,
   env: ExecuteClientCommandEnv,
 ): Promise<ClientCommandOutcome> {
+  const meta = env.origin ?? pageMeta();
   const readRevision = () => env.getRevision?.() ?? getWorkspaceRevision();
   const finish = async (payload: ClientCommandAckPayload): Promise<ClientCommandOutcome> => {
     const full: ClientCommandAckPayload = { ...payload, revision: payload.revision ?? readRevision() };
-    const delivery = await deliverClientAck(commandId, full);
+    const delivery = await deliverClientAck(commandId, full, meta.base);
     return { ...full, delivery };
   };
   const waitMs = clampVerifyMs(env.navigationWaitMs);
+  const limits = (): VerifyLimits => ({ waitUntil: Date.now() + waitMs, expiresAt: meta.expiresAt });
+
+  const refusal = clientCommandRefusal(command, meta);
+  if (refusal) return finish(refusalFailure(refusal, meta));
 
   try {
     switch (command.type) {
       case "navigate": {
-        if (!isSafeInternalHref(command.href)) {
-          return finish(failure("invalid_href", "Only in-app paths are allowed"));
-        }
-        const target = appPath(unscopedPath(command.href) ?? command.href);
+        const resolved = navigationTarget(command.href, meta);
+        if ("refused" in resolved) return finish(resolved.refused);
+        const { target } = resolved;
         const expected = isSafeInternalHref(target) ? parseHref(target) : null;
         if (!expected) {
           return finish(failure("invalid_href", "Only in-app paths are allowed"));
@@ -598,68 +779,76 @@ export async function executeClientCommand(
           return finish({ ok: true, result: { skipped: true, reason: "follow_off", href: command.href } });
         }
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
-        const epoch = ++navigationEpoch;
         const beforeRev = readRevision();
-        env.router.push(target);
-        const outcome = await awaitState(
-          () => {
-            const now = currentUrl();
-            return now !== null && samePath(now, expected) && paramsInclude(now.searchParams, expected.searchParams);
-          },
-          epoch,
-          waitMs,
-        );
+        const epoch = startNavigation(env.router, target, expected);
+        const atTarget = () => {
+          const now = currentUrl();
+          return now !== null && samePath(now, expected) && paramsInclude(now.searchParams, expected.searchParams);
+        };
+        const outcome = await confirmState(atTarget, epoch, limits(), beforeRev, readRevision);
         if (outcome === "superseded") return finish(supersededFailure(`navigation to ${target}`, target));
-        if (outcome === "timeout") {
+        if (outcome === "expired") return finish(expiredFailure(`navigation to ${target}`, target));
+        if (outcome === "timeout" || outcome === "drifted") {
           const actual = displayLocation(currentUrl());
           return finish(
             failure("navigation_mismatch", `Navigation to ${target} was not confirmed; the page is at ${actual ?? "an unknown address"}.`, {
               expected: target,
               actual,
+              ...(outcome === "drifted" ? { drifted: true } : {}),
             }),
           );
         }
-        await settleRevision(beforeRev, readRevision);
+        landed(epoch);
         return finish({ ok: true, result: { navigated: target, location: displayLocation(currentUrl()) } });
       }
       case "apply_filters": {
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
-        const current = unscopedPath(currentUrl()?.pathname ?? env.pathname) ?? "/";
-        const href = buildFilterHref(command.query, current);
-        const target = appPath(href);
+        const plan = planFilters(command.query, currentUrl());
+        if (!plan.ok) {
+          const keys = [...plan.unsupported, ...plan.invalid];
+          return finish(
+            failure("filters_mismatch", `The search page cannot apply ${keys.join(", ")} as requested; nothing was changed.`, {
+              unsupported: plan.unsupported,
+              invalid: plan.invalid,
+            }),
+          );
+        }
+        const target = underBase(meta.base, plan.href);
         const expected = isSafeInternalHref(target) ? parseHref(target) : null;
         if (!expected) return finish(failure("invalid_href", "Filters did not produce an in-app address"));
-        const epoch = ++navigationEpoch;
+        const applied = () => {
+          const now = currentUrl();
+          return (
+            now !== null &&
+            samePath(now, expected) &&
+            JSON.stringify(effectiveQuery(searchParamsInput(now.searchParams))) === JSON.stringify(plan.query) &&
+            searchPageMounted()
+          );
+        };
         const beforeRev = readRevision();
-        env.router.push(target);
-        const outcome = await awaitState(
-          () => {
-            const now = currentUrl();
-            return (
-              now !== null &&
-              samePath(now, expected) &&
-              paramsInclude(now.searchParams, expected.searchParams) &&
-              sameFilters(now, expected)
-            );
-          },
-          epoch,
-          waitMs,
-        );
+        const epoch = startNavigation(env.router, target, expected);
+        const outcome = await confirmState(applied, epoch, limits(), beforeRev, readRevision);
         if (outcome === "superseded") return finish(supersededFailure("the filters", target));
-        if (outcome === "timeout") {
+        if (outcome === "expired") return finish(expiredFailure("the filters", target));
+        if (outcome === "timeout" || outcome === "drifted") {
           const now = currentUrl();
           return finish(
             failure("filters_mismatch", `Filters were not applied; the page is at ${displayLocation(now) ?? "an unknown address"}.`, {
               expected: target,
               actual: displayLocation(now),
-              expectedFilters: filterState(expected),
-              actualFilters: now ? filterState(now) : null,
+              expectedQuery: plan.query,
+              actualQuery: now ? effectiveQuery(searchParamsInput(now.searchParams)) : null,
+              searchPage: searchPageMounted(),
+              ...(outcome === "drifted" ? { drifted: true } : {}),
             }),
           );
         }
-        await settleRevision(beforeRev, readRevision);
+        landed(epoch);
         const now = currentUrl();
-        return finish({ ok: true, result: { href: target, filters: now ? filterState(now) : filterState(expected) } });
+        return finish({
+          ok: true,
+          result: { href: target, query: plan.query, filters: now ? filterState(now) : filterState(expected) },
+        });
       }
       case "select_items": {
         const mode = command.mode ?? "replace";
@@ -678,47 +867,93 @@ export async function executeClientCommand(
       }
       case "open_item": {
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
-        const target = appPath(`/i/${encodeURIComponent(command.id)}`);
+        const presentation = command.modal === false ? "page" : "modal";
+        const target = underBase(meta.base, `/i/${encodeURIComponent(command.id)}`);
         const expected = parseHref(target);
         if (!expected) return finish(failure("invalid_href", "Item address is not valid"));
-        const epoch = ++navigationEpoch;
-        const beforeRev = readRevision();
-        env.router.push(target, { scroll: false });
-        const outcome = await awaitState(
-          () => {
-            const now = currentUrl();
-            return now !== null && samePath(now, expected);
-          },
-          epoch,
-          waitMs,
-        );
-        if (outcome === "superseded") return finish(supersededFailure(`opening item ${command.id}`, target));
-        if (outcome === "timeout") {
-          const actual = displayLocation(currentUrl());
+        if (presentation === "page") {
+          // In-app navigation to /i/<id> always opens the modal; the full page needs a page load, which would end this
+          // tab's part in the command before it could confirm anything. Only an item page already shown counts.
+          if (mountedItemView(command.id) === "page") {
+            return finish({ ok: true, result: { id: command.id, presentation, href: displayLocation(currentUrl()) } });
+          }
           return finish(
-            failure("item_not_open", `Item ${command.id} did not open; the page is at ${actual ?? "an unknown address"}.`, {
+            failure("item_not_open", `Item ${command.id} can only be opened as a modal from here; nothing was changed.`, {
               id: command.id,
-              expected: target,
-              actual,
+              presentation,
+              shown: mountedItemView(command.id),
+              actual: displayLocation(currentUrl()),
             }),
           );
         }
-        await settleRevision(beforeRev, readRevision);
-        return finish({ ok: true, result: { id: command.id, href: target } });
-      }
-      case "close_modal": {
-        if (!isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
-        const epoch = ++navigationEpoch;
+        const shown = () => {
+          const now = currentUrl();
+          return now !== null && samePath(now, expected) && mountedItemView(command.id) === "modal";
+        };
         const beforeRev = readRevision();
-        env.router.back();
-        const outcome = await awaitState(() => !isItemModalOpen(), epoch, waitMs);
-        if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
-        if (outcome === "timeout") {
+        const epoch = startNavigation(env.router, target, expected, { scroll: false });
+        const outcome = await confirmState(shown, epoch, limits(), beforeRev, readRevision);
+        if (outcome === "superseded") return finish(supersededFailure(`opening item ${command.id}`, target));
+        if (outcome === "expired") return finish(expiredFailure(`opening item ${command.id}`, target));
+        if (outcome === "timeout" || outcome === "drifted") {
+          const now = currentUrl();
+          const atAddress = now !== null && samePath(now, expected);
           return finish(
-            failure("modal_still_open", "The item view is still open.", { actual: displayLocation(currentUrl()) }),
+            failure(
+              "item_not_open",
+              atAddress
+                ? `Item ${command.id} is not shown at ${target}; it may not exist.`
+                : `Item ${command.id} did not open; the page is at ${displayLocation(now) ?? "an unknown address"}.`,
+              {
+                id: command.id,
+                presentation,
+                expected: target,
+                actual: displayLocation(now),
+                shown: mountedItemView(command.id),
+                ...(outcome === "drifted" ? { drifted: true } : {}),
+              },
+            ),
           );
         }
-        await settleRevision(beforeRev, readRevision);
+        landed(epoch);
+        return finish({ ok: true, result: { id: command.id, presentation, href: target } });
+      }
+      case "close_modal": {
+        // The close is the newest command: an older one still waiting (an open, say) is superseded.
+        const epoch = ++navigationEpoch;
+        const pending = inFlight;
+        inFlight = null;
+        const beforeRev = readRevision();
+        const here = currentUrl();
+        const pendingLanded = pending !== null && here !== null && samePath(here, pending.target);
+        if (pending && !pendingLanded && here) {
+          // That navigation has not landed. Navigating to where the page is now discards it (Next keeps only the
+          // newest navigation), so a late open cannot land after this close and leave the item open.
+          (env.router.replace ?? env.router.push)(displayLocation(here)!, { scroll: false });
+        }
+        if (!isItemModalOpen()) {
+          if (!pending || pendingLanded) return finish({ ok: true, result: { closed: false } });
+          const stays = () => !isItemModalOpen() && !samePath(currentUrl() ?? here!, pending.target);
+          const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
+          if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
+          if (outcome === "expired") return finish(expiredFailure("closing the item", null));
+          if (outcome !== "matched") {
+            return finish(failure("modal_still_open", "An earlier navigation opened the item view after all.", { actual: displayLocation(currentUrl()) }));
+          }
+          return finish({ ok: true, result: { closed: false, discarded: displayLocation(pending.target) } });
+        }
+        env.router.back();
+        const outcome = await confirmState(() => !isItemModalOpen(), epoch, limits(), beforeRev, readRevision);
+        if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
+        if (outcome === "expired") return finish(expiredFailure("closing the item", null));
+        if (outcome === "timeout" || outcome === "drifted") {
+          return finish(
+            failure("modal_still_open", "The item view is still open.", {
+              actual: displayLocation(currentUrl()),
+              ...(outcome === "drifted" ? { drifted: true } : {}),
+            }),
+          );
+        }
         return finish({ ok: true, result: { closed: true } });
       }
       case "focus_nodes":
@@ -729,7 +964,11 @@ export async function executeClientCommand(
         if (typeof window === "undefined") {
           return finish(failure("unavailable", "Window is not available."));
         }
-        const timeoutMs = env.delegatedTimeoutMs ?? DEFAULT_DELEGATED_TIMEOUT_MS;
+        // A handler never gets longer than the command's deadline leaves.
+        const timeoutMs = Math.max(
+          0,
+          Math.min(env.delegatedTimeoutMs ?? DEFAULT_DELEGATED_TIMEOUT_MS, meta.expiresAt === null ? Infinity : meta.expiresAt - Date.now()),
+        );
         const response = await new Promise<ClientCommandAckPayload>((resolve) => {
           let settled = false;
           let claimed = false;
@@ -775,18 +1014,9 @@ export async function executeClientCommand(
   return finish(failure("client_error", "Unknown client command."));
 }
 
-/** Command ids already run in this tab: a replayed stream event must not navigate twice or acknowledge twice. */
-const MAX_REMEMBERED_COMMANDS = 256;
-const executedCommandIds = new Set<string>();
-
-function claimCommandId(commandId: string): boolean {
-  if (executedCommandIds.has(commandId)) return false;
-  executedCommandIds.add(commandId);
-  if (executedCommandIds.size > MAX_REMEMBERED_COMMANDS) {
-    const oldest = executedCommandIds.values().next().value;
-    if (oldest !== undefined) executedCommandIds.delete(oldest);
-  }
-  return true;
+/** Acknowledges a command refused before it ran (expired, displaced, or for another workspace or canvas). */
+export function refuseClientCommand(commandId: string, refusal: ClientCommandRefusal, meta: ClientCommandMeta): Promise<AckDelivery> {
+  return deliverClientAck(commandId, { ...refusalFailure(refusal, meta), revision: getWorkspaceRevision() }, meta.base);
 }
 
 export function ClientCommandBridge() {
@@ -796,13 +1026,19 @@ export function ClientCommandBridge() {
   live.current = { router, pathname };
 
   useEffect(() => {
-    const offExecutor = registerClientCommandExecutor((commandId, command) => {
-      if (!claimCommandId(commandId)) return;
-      void executeClientCommand(commandId, command, {
-        router: live.current.router,
-        pathname: live.current.pathname,
-      });
-    });
+    // The store checks each command (replay, stopped run, deadline, workspace and canvas) before calling either one.
+    const offExecutor = registerClientCommandExecutor(
+      (commandId, command, meta) => {
+        void executeClientCommand(commandId, command, {
+          router: live.current.router,
+          pathname: live.current.pathname,
+          origin: meta,
+        });
+      },
+      (commandId, _command, refusal, meta) => {
+        void refuseClientCommand(commandId, refusal, meta);
+      },
+    );
     const onFallbackCommand = (ev: Event) => {
       if (ev.defaultPrevented || isCanvasHostMounted()) return;
       const detail = (ev as CustomEvent<ClientCommandEventDetail | undefined>).detail;

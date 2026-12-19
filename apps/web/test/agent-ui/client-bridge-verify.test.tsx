@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { CLIENT_ACK_BROWSER_REASONS, ClientCommandAckBodySchema, type ChatEvent, type ClientCommand, type StoreScope } from "@stash/schema";
+import { CLIENT_ACK_BROWSER_REASONS, ClientCommandAckBodySchema, type AgentScope, type ChatEvent, type ClientCommand, type StoreScope } from "@stash/schema";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,9 +23,15 @@ import {
   type ClientCommandOutcome,
   type CommandRouterLike,
 } from "@/agent-ui/client-bridge-ui";
-import { __resetAgentStores, openItem, registerClientCommandExecutor, sendChat } from "@/agent-ui/store";
+import {
+  __resetAgentStores,
+  registerClientCommandExecutor,
+  sendChat,
+  stopChat,
+  type ClientCommandMeta,
+} from "@/agent-ui/store";
 import { clearSelection } from "@/library/stores";
-import { json, mockFetch, ndjson } from "../agent/ui/helpers";
+import { controlledBody, json, mockFetch, ndjson } from "../agent/ui/helpers";
 
 type AckBody = { commandId: string; ok: boolean; reason?: string; result?: unknown; error?: string; revision?: number };
 const WIRE_KEYS = ["commandId", "ok", "reason", "result", "error", "revision"];
@@ -34,14 +40,20 @@ const ackOk = () => mockFetch({ "POST /api/agent/client-ack": () => json({ acked
 const postedAcks = (f: ReturnType<typeof mockFetch>) => f.find("POST", "/api/agent/client-ack").map((c) => c.body as AckBody);
 const here = () => `${window.location.pathname}${window.location.search}`;
 
-/** A router that lands on `land(href)` (default: the requested href) after `delayMs`. */
-function routerTo(opts: { delayMs?: number; land?: (href: string) => string | null } = {}): CommandRouterLike & {
+/**
+ * A router that lands on `land(href)` (default: the requested href) after `delayMs`; `onLand` then renders what the
+ * page would show there.
+ */
+function routerTo(opts: { delayMs?: number; land?: (href: string) => string | null; onLand?: (dest: string) => void } = {}): CommandRouterLike & {
   push: ReturnType<typeof vi.fn>;
   back: ReturnType<typeof vi.fn>;
 } {
   const go = (href: string) => {
     const dest = opts.land ? opts.land(href) : href;
-    if (dest !== null) window.history.pushState({}, "", dest);
+    if (dest !== null) {
+      window.history.pushState({}, "", dest);
+      opts.onLand?.(dest);
+    }
   };
   return {
     push: vi.fn((href: string) => {
@@ -50,6 +62,61 @@ function routerTo(opts: { delayMs?: number; land?: (href: string) => string | nu
     }),
     back: vi.fn(),
   };
+}
+
+/**
+ * A router with Next's ordering: navigations land after `delayMs`, and a newer push or replace discards one that has
+ * not landed yet.
+ */
+function nextLikeRouter(opts: { delayMs: number; onLand?: (dest: string) => void }) {
+  let pending: ReturnType<typeof setTimeout> | null = null;
+  const go = (href: string, replace: boolean) => {
+    if (pending) clearTimeout(pending);
+    pending = setTimeout(() => {
+      pending = null;
+      if (replace) window.history.replaceState({}, "", href);
+      else window.history.pushState({}, "", href);
+      opts.onLand?.(href);
+    }, opts.delayMs);
+  };
+  return {
+    push: vi.fn((href: string) => go(href, false)),
+    replace: vi.fn((href: string) => go(href, true)),
+    back: vi.fn(),
+  };
+}
+
+/** What the search route renders once it is mounted. */
+function mountSearchPage() {
+  if (!document.querySelector('[data-testid="search-heading"]')) {
+    const h = document.createElement("h1");
+    h.setAttribute("data-testid", "search-heading");
+    document.body.appendChild(h);
+  }
+}
+
+/** The item modal (or the item page) for `id`, as ItemModal and ItemDetail render them. */
+function mountItem(id: string, as: "modal" | "page" = "modal") {
+  document.querySelectorAll('[data-testid="item-modal"], [data-testid="item-page"]').forEach((el) => el.remove());
+  const body = document.createElement("div");
+  body.setAttribute("data-testid", as === "modal" ? "item-modal-body" : "item-page");
+  body.setAttribute("data-item-id", id);
+  if (as === "page") {
+    document.body.appendChild(body);
+    return body;
+  }
+  const modal = document.createElement("div");
+  modal.setAttribute("data-testid", "item-modal");
+  modal.appendChild(body);
+  document.body.appendChild(modal);
+  return modal;
+}
+
+const meta = (over: Partial<ClientCommandMeta> = {}): ClientCommandMeta => ({ base: "/", expiresAt: null, workspaceId: null, canvasId: null, ...over });
+
+/** Animation frames that take `ms`, as in a busy or background tab. */
+function slowFrames(ms: number) {
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), ms) as unknown as number);
 }
 
 function run(command: ClientCommand, env: Partial<Parameters<typeof executeClientCommand>[2]> & { router: CommandRouterLike }, id = "cmd_verify") {
@@ -154,35 +221,219 @@ describe("navigate is acknowledged only once the browser is there", () => {
     expect(router.push).not.toHaveBeenCalled();
     expect(ack).toMatchObject({ ok: true, result: { skipped: true, reason: "follow_off" } });
   });
+
+  it("refuses an explicit address in another workspace instead of rewriting it to this one", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/w/ws1/b/board-1");
+    const router = routerTo();
+    const ack = await run({ type: "navigate", href: "/w/ws2/search?q=warm" }, { router, origin: meta({ base: "/w/ws1", workspaceId: "ws1" }) });
+    expect(router.push).not.toHaveBeenCalled();
+    expect(ack).toMatchObject({ ok: false, result: { reason: "workspace_mismatch", requested: "/w/ws2/search?q=warm", workspaceId: "ws1" } });
+    expect(f.find("POST", "/api/w/ws1/agent/client-ack")).toHaveLength(1);
+    expect(here()).toBe("/w/ws1/b/board-1");
+  });
+
+  it("puts an unprefixed address in the run's workspace", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/w/ws1/b/board-1");
+    const router = routerTo();
+    const ack = await run({ type: "navigate", href: "/search?q=warm" }, { router, origin: meta({ base: "/w/ws1", workspaceId: "ws1" }) });
+    expect(router.push).toHaveBeenCalledWith("/w/ws1/search?q=warm");
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/w/ws1/search?q=warm" } });
+    expect(f.find("POST", "/api/w/ws1/agent/client-ack")).toHaveLength(1);
+  });
+
+  it("in a tab without workspace prefixes, refuses another workspace's address and drops the run's own prefix", async () => {
+    ackOk();
+    const router = routerTo();
+    const other = await run({ type: "navigate", href: "/w/elsewhere/b/x" }, { router, origin: meta({ workspaceId: "local" }) });
+    expect(other).toMatchObject({ ok: false, result: { reason: "workspace_mismatch" } });
+    expect(router.push).not.toHaveBeenCalled();
+    const own = await run({ type: "navigate", href: "/w/local/b/x?q=1" }, { router, origin: meta({ workspaceId: "local" }) });
+    expect(router.push).toHaveBeenCalledWith("/b/x?q=1");
+    expect(own.ok).toBe(true);
+  });
+
+  it("does not accept the same route in another workspace as arrival", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/w/ws1/");
+    const ack = await run(
+      { type: "navigate", href: "/b/board-1" },
+      { router: routerTo({ land: () => "/w/ws2/b/board-1" }), navigationWaitMs: 120, origin: meta({ base: "/w/ws1", workspaceId: "ws1" }) },
+    );
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", expected: "/w/ws1/b/board-1", actual: "/w/ws2/b/board-1" } });
+  });
+
+  it("refuses a command whose tab has moved to another workspace, and acks it to the workspace it came from", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/w/wsB/b/x");
+    const router = routerTo();
+    const ack = await run({ type: "navigate", href: "/b/board-1" }, { router, origin: meta({ base: "/w/wsA", workspaceId: "wsA" }) });
+    expect(router.push).not.toHaveBeenCalled();
+    expect(ack).toMatchObject({ ok: false, result: { reason: "workspace_mismatch", base: "/w/wsA", actual: "/w/wsB/b/x" } });
+    expect(f.find("POST", "/api/w/wsA/agent/client-ack")).toHaveLength(1);
+    expect(f.find("POST", "/api/w/wsB/agent/client-ack")).toHaveLength(0);
+  });
+
+  it("refuses a command past its deadline before navigating", async () => {
+    const f = ackOk();
+    const router = routerTo();
+    const ack = await run({ type: "navigate", href: "/b/board-1" }, { router, origin: meta({ expiresAt: Date.now() - 1 }) });
+    expect(router.push).not.toHaveBeenCalled();
+    expect(ack).toMatchObject({ ok: false, result: { reason: "expired" } });
+    expect(postedAcks(f)[0]).toMatchObject({ ok: false, reason: "expired" });
+  });
 });
 
-describe("apply_filters is acknowledged only when the filter state matches", () => {
-  it("acks the verified filter state", async () => {
+describe("success is revalidated after the revision settles", () => {
+  it("reports an older navigation superseded during the revision wait as superseded, not success", async () => {
     const f = ackOk();
+    slowFrames(30);
+    const router = routerTo();
+    const older = run({ type: "navigate", href: "/b/older" }, { router, getRevision: () => 1 }, "cmd_older");
+    // The older one lands at once and then waits up to three slow frames for a revision that never changes.
+    await vi.waitFor(() => expect(here()).toBe("/b/older"));
+    await new Promise((r) => setTimeout(r, 40));
+    const newer = run({ type: "navigate", href: "/b/newer" }, { router, getRevision: () => 1 }, "cmd_newer");
+    const [a, b] = await Promise.all([older, newer]);
+    expect(a).toMatchObject({ ok: false, result: { reason: "superseded", expected: "/b/older" } });
+    expect(b).toMatchObject({ ok: true, result: { navigated: "/b/newer" } });
+    expect(postedAcks(f).map((x) => [x.commandId, x.ok])).toEqual([
+      ["cmd_older", false],
+      ["cmd_newer", true],
+    ]);
+  });
+
+  it("reports expired when delayed frames carry a matched navigation past its deadline", async () => {
+    ackOk();
+    slowFrames(40);
     const ack = await run(
-      { type: "apply_filters", query: { q: "warm", kinds: ["video", "image"], favorite: true } },
-      { router: routerTo({ delayMs: 30 }) },
+      { type: "navigate", href: "/b/board-1" },
+      { router: routerTo(), getRevision: () => 1, origin: meta({ expiresAt: Date.now() + 70 }) },
     );
+    expect(here()).toBe("/b/board-1");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "expired", expected: "/b/board-1" } });
+  });
+
+  it("checks the deadline before the state, so a delayed first frame cannot report success", async () => {
+    ackOk();
+    slowFrames(80);
+    const ack = await run(
+      { type: "apply_filters", query: { q: "warm" } },
+      { router: routerTo({ onLand: mountSearchPage }), origin: meta({ expiresAt: Date.now() + 40 }) },
+    );
+    expect(ack).toMatchObject({ ok: false, result: { reason: "expired" } });
+  });
+
+  it("fails when the page moves on while the revision settles", async () => {
+    ackOk();
+    slowFrames(30);
+    const router = routerTo();
+    const pending = run({ type: "navigate", href: "/b/board-1" }, { router, getRevision: () => 1 });
+    await vi.waitFor(() => expect(here()).toBe("/b/board-1"));
+    await new Promise((r) => setTimeout(r, 40));
+    window.history.pushState({}, "", "/b/elsewhere");
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", drifted: true, actual: "/b/elsewhere" } });
+  });
+
+  it("revalidates open_item and close_modal the same way", async () => {
+    ackOk();
+    slowFrames(30);
+    const open = run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_1") }), getRevision: () => 1 });
+    await vi.waitFor(() => expect(document.querySelector('[data-item-id="it_1"]')).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 40));
+    document.querySelector('[data-testid="item-modal"]')!.remove();
+    expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", drifted: true } });
+
+    const modal = mountItem("it_2");
+    const router = routerTo();
+    router.back.mockImplementation(() => setTimeout(() => modal.remove(), 5));
+    const close = run({ type: "close_modal" }, { router, getRevision: () => 1 });
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="item-modal"]')).toBeNull());
+    await new Promise((r) => setTimeout(r, 40));
+    mountItem("it_2");
+    expect(await close).toMatchObject({ ok: false, result: { reason: "modal_still_open", drifted: true } });
+  });
+});
+
+describe("apply_filters goes through the search route and is acknowledged only when it shows the requested query", () => {
+  it("acks the verified search query", async () => {
+    const f = ackOk();
+    const router = routerTo({ delayMs: 30, onLand: mountSearchPage });
+    const ack = await run({ type: "apply_filters", query: { q: "warm", kinds: ["video", "image"], favorite: true } }, { router });
+    expect(router.push).toHaveBeenCalledWith("/search?q=warm&favorite=1&kinds=video%2Cimage");
     expect(ack).toMatchObject({
       ok: true,
-      result: { href: "/search?q=warm&kinds=video%2Cimage&favorite=1", filters: { favorite: true, kinds: ["image", "video"], q: "warm" } },
+      result: {
+        href: "/search?q=warm&favorite=1&kinds=video%2Cimage",
+        query: { favorite: "1", kinds: "video,image", q: "warm" },
+        filters: { favorite: true, kinds: ["image", "video"], q: "warm" },
+      },
     });
     expect(postedAcks(f)[0]).toMatchObject({ ok: true });
+  });
+
+  it("applies filters on a board page through search with the board kept, never on the board page that ignores them", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/test");
+    const router = routerTo({ onLand: mountSearchPage });
+    const ack = await run({ type: "apply_filters", query: { favorite: true } }, { router });
+    expect(router.push).toHaveBeenCalledWith("/search?favorite=1&board=test");
+    expect(ack).toMatchObject({ ok: true, result: { query: { board: "test", favorite: "1" } } });
+
+    // The old behaviour: the board page at /b/test?favorite=1 still lists the whole board.
+    window.history.replaceState({}, "", "/b/test");
+    const boardPage = await run(
+      { type: "apply_filters", query: { favorite: true } },
+      { router: routerTo({ land: () => "/b/test?favorite=1" }), navigationWaitMs: 120 },
+    );
+    expect(boardPage).toMatchObject({
+      ok: false,
+      result: { reason: "filters_mismatch", expected: "/search?favorite=1&board=test", actual: "/b/test?favorite=1" },
+    });
+  });
+
+  it("keeps the search page's board, and lets an explicit empty board clear it", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/search?board=b1&q=old");
+    const router = routerTo({ onLand: mountSearchPage });
+    await run({ type: "apply_filters", query: { kind: "image" } }, { router });
+    expect(router.push).toHaveBeenLastCalledWith("/search?board=b1&kind=image");
+    window.history.replaceState({}, "", "/b/test");
+    await run({ type: "apply_filters", query: { board: "", q: "x" } }, { router });
+    expect(router.push).toHaveBeenLastCalledWith("/search?q=x");
+  });
+
+  it("keeps the run's workspace prefix", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/w/ws1/b/test");
+    const router = routerTo({ onLand: mountSearchPage });
+    const ack = await run({ type: "apply_filters", query: { sort: "newest" } }, { router, origin: meta({ base: "/w/ws1", workspaceId: "ws1" }) });
+    expect(router.push).toHaveBeenCalledWith("/w/ws1/search?board=test&sort=newest");
+    expect(ack.ok).toBe(true);
+    expect(f.find("POST", "/api/w/ws1/agent/client-ack")).toHaveLength(1);
+  });
+
+  it("refuses filters the search route does not read, or values it would drop, without navigating", async () => {
+    ackOk();
+    const router = routerTo({ onLand: mountSearchPage });
+    const unsupported = await run({ type: "apply_filters", query: { match: "all", q: "warm" } }, { router });
+    expect(unsupported).toMatchObject({ ok: false, result: { reason: "filters_mismatch", unsupported: ["match"], invalid: [] } });
+    const invalid = await run({ type: "apply_filters", query: { kind: "nope", colors: "red", sort: { by: "x" } } }, { router });
+    expect(invalid).toMatchObject({ ok: false, result: { reason: "filters_mismatch", unsupported: [], invalid: ["colors", "kind", "sort"] } });
+    expect(router.push).not.toHaveBeenCalled();
   });
 
   it("fails when the page drops a requested filter", async () => {
     ackOk();
     const ack = await run(
       { type: "apply_filters", query: { q: "warm", kinds: ["image"] } },
-      { router: routerTo({ land: () => "/search?q=warm" }), navigationWaitMs: 120 },
+      { router: routerTo({ land: () => "/search?q=warm", onLand: mountSearchPage }), navigationWaitMs: 120 },
     );
     expect(ack).toMatchObject({
       ok: false,
-      result: {
-        reason: "filters_mismatch",
-        expectedFilters: { kinds: ["image"], q: "warm" },
-        actualFilters: { q: "warm" },
-      },
+      result: { reason: "filters_mismatch", expectedQuery: { kinds: "image", q: "warm" }, actualQuery: { q: "warm" }, searchPage: true },
     });
   });
 
@@ -190,26 +441,27 @@ describe("apply_filters is acknowledged only when the filter state matches", () 
     ackOk();
     const ack = await run(
       { type: "apply_filters", query: { q: "warm" } },
-      { router: routerTo({ land: (h) => `${h}&sort=oldest` }), navigationWaitMs: 120 },
+      { router: routerTo({ land: (h) => `${h}&sort=oldest`, onLand: mountSearchPage }), navigationWaitMs: 120 },
     );
-    expect(ack).toMatchObject({ ok: false, result: { reason: "filters_mismatch", actualFilters: { q: "warm", sort: "oldest" } } });
+    expect(ack).toMatchObject({ ok: false, result: { reason: "filters_mismatch", actualQuery: { q: "warm", sort: "oldest" } } });
   });
 
-  it("filters a board in place and verifies it there", async () => {
+  it("waits for the search page to be mounted, and fails if it never is", async () => {
     ackOk();
-    window.history.replaceState({}, "", "/b/board-1");
-    const router = routerTo();
-    const ack = await run({ type: "apply_filters", query: { sort: "new" } }, { router, pathname: "/b/board-1" });
-    expect(router.push).toHaveBeenCalledWith("/b/board-1?sort=new");
-    expect(ack).toMatchObject({ ok: true, result: { filters: { sort: "new" } } });
+    const later = routerTo({ onLand: () => setTimeout(mountSearchPage, 60) });
+    expect(await run({ type: "apply_filters", query: { q: "warm" } }, { router: later })).toMatchObject({ ok: true });
+    document.body.innerHTML = "";
+    window.history.replaceState({}, "", "/");
+    const never = await run({ type: "apply_filters", query: { q: "warm" } }, { router: routerTo(), navigationWaitMs: 120 });
+    expect(never).toMatchObject({ ok: false, result: { reason: "filters_mismatch", searchPage: false, actualQuery: { q: "warm" } } });
   });
 });
 
 describe("open_item and close_modal are verified", () => {
-  it("acks open_item once the item route is showing, including encoded ids", async () => {
+  it("acks open_item once the item modal shows that item, including encoded ids", async () => {
     ackOk();
-    const ack = await run({ type: "open_item", id: "item 1" }, { router: routerTo({ delayMs: 20 }) });
-    expect(ack).toMatchObject({ ok: true, result: { id: "item 1", href: "/i/item%201" } });
+    const ack = await run({ type: "open_item", id: "item 1" }, { router: routerTo({ delayMs: 20, onLand: () => mountItem("item 1") }) });
+    expect(ack).toMatchObject({ ok: true, result: { id: "item 1", presentation: "modal", href: "/i/item%201" } });
   });
 
   it("fails open_item when the item never opens", async () => {
@@ -218,12 +470,39 @@ describe("open_item and close_modal are verified", () => {
     expect(ack).toMatchObject({ ok: false, result: { reason: "item_not_open", id: "it_1", expected: "/i/it_1", actual: "/" } });
   });
 
+  it("fails open_item when the address changes but the item is not found", async () => {
+    ackOk();
+    const ack = await run({ type: "open_item", id: "missing" }, { router: routerTo(), navigationWaitMs: 100 });
+    expect(here()).toBe("/i/missing");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "item_not_open", id: "missing", actual: "/i/missing", shown: null } });
+    expect(ack.error).toMatch(/may not exist/);
+  });
+
+  it("fails open_item when another item, or the wrong presentation, is shown", async () => {
+    ackOk();
+    const other = await run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_9") }), navigationWaitMs: 100 });
+    expect(other).toMatchObject({ ok: false, result: { reason: "item_not_open", shown: null } });
+    window.history.replaceState({}, "", "/");
+    const page = await run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_1", "page") }), navigationWaitMs: 100 });
+    expect(page).toMatchObject({ ok: false, result: { reason: "item_not_open", presentation: "modal", shown: "page" } });
+  });
+
+  it("does not report a full page it cannot open, and confirms one already shown", async () => {
+    ackOk();
+    const router = routerTo();
+    const refused = await run({ type: "open_item", id: "it_1", modal: false }, { router });
+    expect(router.push).not.toHaveBeenCalled();
+    expect(refused).toMatchObject({ ok: false, result: { reason: "item_not_open", presentation: "page", shown: null } });
+    window.history.replaceState({}, "", "/i/it_1");
+    mountItem("it_1", "page");
+    const shown = await run({ type: "open_item", id: "it_1", modal: false }, { router });
+    expect(shown).toMatchObject({ ok: true, result: { id: "it_1", presentation: "page", href: "/i/it_1" } });
+  });
+
   it("acks close_modal only after the item view has closed", async () => {
     ackOk();
     window.history.pushState({}, "", "/i/it_1");
-    const modal = document.createElement("div");
-    modal.setAttribute("data-testid", "item-modal");
-    document.body.appendChild(modal);
+    const modal = mountItem("it_1");
     const router = routerTo();
     router.back.mockImplementation(() => {
       setTimeout(() => {
@@ -238,19 +517,54 @@ describe("open_item and close_modal are verified", () => {
 
   it("fails close_modal when the item view stays open", async () => {
     ackOk();
-    openItem.set("it_1");
+    mountItem("it_1");
     const router = routerTo();
     const ack = await run({ type: "close_modal" }, { router, navigationWaitMs: 100 });
     expect(router.back).toHaveBeenCalledTimes(1);
     expect(ack).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
   });
 
-  it("does not go back when no item view is open", async () => {
+  it("does not go back when no item view is open, nor from a full item page", async () => {
     ackOk();
     const router = routerTo();
     const ack = await run({ type: "close_modal" }, { router });
     expect(router.back).not.toHaveBeenCalled();
     expect(ack).toMatchObject({ ok: true, result: { closed: false } });
+    window.history.replaceState({}, "", "/i/it_1");
+    mountItem("it_1", "page");
+    expect(await run({ type: "close_modal" }, { router })).toMatchObject({ ok: true, result: { closed: false } });
+    expect(router.back).not.toHaveBeenCalled();
+  });
+
+  it("a close after a pending open discards the open, so the late open cannot win and only the close succeeds", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 80, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_1") });
+    const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 1000 }, "cmd_open");
+    const close = run({ type: "close_modal" }, { router, navigationWaitMs: 1000 }, "cmd_close");
+    const [opened, closed] = await Promise.all([open, close]);
+    expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+    expect(router.back).not.toHaveBeenCalled();
+    expect(opened).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(closed).toMatchObject({ ok: true, result: { closed: false, discarded: "/i/it_1" } });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(here()).toBe("/b/board-1");
+    expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+    expect(postedAcks(f).map((x) => [x.commandId, x.ok])).toEqual(
+      expect.arrayContaining([
+        ["cmd_open", false],
+        ["cmd_close", true],
+      ]),
+    );
+  });
+
+  it("a close after an open that has landed closes it with back()", async () => {
+    ackOk();
+    const router = routerTo({ onLand: () => mountItem("it_1") });
+    router.back.mockImplementation(() => setTimeout(() => document.querySelector('[data-testid="item-modal"]')?.remove(), 10));
+    expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
+    expect(router.back).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -449,6 +763,206 @@ describe("ack delivery and wire safety", () => {
   });
 });
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const LIBRARY: AgentScope = { type: "library" };
+const LIVE_CONV = "c_" + "7".repeat(32);
+type CommandEvent = Extract<ChatEvent, { type: "client_command" }>;
+
+/**
+ * A chat whose stream stays open until end(). `flush` resolves once every event pushed so far has been received: it
+ * pushes an event with a visible side effect and waits for it. Acks go to `ack` (default: accepted).
+ */
+function liveChat(opts: { scope?: AgentScope; chatPath?: string; ack?: (body: AckBody) => Response } = {}) {
+  const scope = opts.scope ?? LIBRARY;
+  const stream = controlledBody();
+  const ack = (call: { body: unknown }) => (opts.ack ? opts.ack(call.body as AckBody) : json({ acked: true }));
+  const f = mockFetch({
+    [`POST ${opts.chatPath ?? "/api/agent/chat"}`]: () => ndjson(stream.body),
+    "POST /api/agent/client-ack": ack,
+    "POST /api/w/*": ack,
+    "GET /api/*": () => json({ conversations: [] }),
+  });
+  const sent = sendChat(scope, "go", { surface: scope.type === "canvas" ? "canvas" : "library", selectedNodeIds: [], itemIds: [] });
+  stream.push(JSON.stringify({ type: "start", conversationId: LIVE_CONV, runId: "r_live", model: "claude-opus-5-5" }));
+  let marks = 0;
+  const flush = async () => {
+    let seen = false;
+    const on = () => {
+      seen = true;
+    };
+    window.addEventListener("stash:workspace-mutated", on);
+    stream.push(JSON.stringify({ type: "tool_result", callId: `call_mark_${++marks}`, name: "create_board", ok: true, summary: "Created", error: null }));
+    await vi.waitFor(() => expect(seen).toBe(true));
+    window.removeEventListener("stash:workspace-mutated", on);
+  };
+  const command = (commandId: string, cmd: ClientCommand, extra: Partial<CommandEvent> = {}) =>
+    stream.push(JSON.stringify({ type: "client_command", commandId, command: cmd, ...extra }));
+  let ended = false;
+  const end = async () => {
+    if (!ended) {
+      ended = true;
+      try {
+        stream.push(JSON.stringify({ type: "done", conversationId: LIVE_CONV, answer: "done" }));
+        stream.close();
+      } catch {
+        // Already cancelled by a stop.
+      }
+    }
+    await sent;
+  };
+  return { f, stream, flush, command, end };
+}
+
+const fresh = (expiresInMs: number, origin: CommandEvent["origin"] = { workspaceId: "local", canvasId: null }): Partial<CommandEvent> => ({
+  expiresInMs,
+  issuedAt: new Date().toISOString(),
+  origin,
+});
+
+describe("the chat store refuses expired, displaced, cancelled and replayed commands before anything runs", () => {
+  it("refuses a queued command whose deadline passed before the bridge mounted (server 100 ms, bridge at 160 ms)", async () => {
+    const chat = liveChat();
+    chat.command("cmd_late", { type: "navigate", href: "/b/late" }, fresh(75));
+    await chat.flush();
+    await sleep(160);
+    render(<ClientCommandBridge />);
+    await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(1));
+    expect(navState.push).not.toHaveBeenCalled();
+    expect(here()).toBe("/");
+    expect(postedAcks(chat.f)[0]).toMatchObject({ commandId: "cmd_late", ok: false, reason: "expired" });
+    await chat.end();
+  });
+
+  it("runs a queued command that is still within its deadline", async () => {
+    navState.push.mockImplementation((href: string) => window.history.pushState({}, "", href));
+    const chat = liveChat();
+    chat.command("cmd_in_time", { type: "navigate", href: "/b/on-time" }, fresh(5000));
+    await chat.flush();
+    render(<ClientCommandBridge />);
+    await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(1));
+    expect(postedAcks(chat.f)[0]).toMatchObject({ commandId: "cmd_in_time", ok: true });
+    expect(here()).toBe("/b/on-time");
+    await chat.end();
+  });
+
+  it("drops the queued commands of a stopped run, and of a finished one, without running or acking them", async () => {
+    const stopped = liveChat();
+    stopped.command("cmd_stopped", { type: "navigate", href: "/b/stopped" }, fresh(5000));
+    await stopped.flush();
+    stopChat(LIBRARY);
+    await stopped.end();
+    const finished = liveChat();
+    finished.command("cmd_finished", { type: "navigate", href: "/b/finished" });
+    await finished.flush();
+    await finished.end();
+    const ran = vi.fn();
+    const refused = vi.fn();
+    const off = registerClientCommandExecutor(ran, refused);
+    off();
+    render(<ClientCommandBridge />);
+    await sleep(50);
+    expect([ran.mock.calls.length, refused.mock.calls.length, navState.push.mock.calls.length]).toEqual([0, 0, 0]);
+    expect(postedAcks(finished.f)).toHaveLength(0);
+  });
+
+  it("drains a live run's queue in order and refuses the commands pushed out of it as displaced", async () => {
+    const chat = liveChat();
+    for (let i = 0; i < 18; i++) chat.command(`cmd_${i}`, { type: "select_items", ids: [`it_${i}`] }, fresh(5000));
+    await chat.flush();
+    render(<ClientCommandBridge />);
+    await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(18));
+    const acks = postedAcks(chat.f).map((a) => [a.commandId, a.ok, a.reason ?? null]);
+    expect(acks.slice(0, 2)).toEqual([
+      ["cmd_0", false, "displaced"],
+      ["cmd_1", false, "displaced"],
+    ]);
+    expect(acks.slice(2)).toEqual(Array.from({ length: 16 }, (_, i) => [`cmd_${i + 2}`, true, null]));
+    await chat.end();
+  });
+
+  it("runs a replayed event once, and refuses one issued long before its budget as expired", async () => {
+    navState.push.mockImplementation((href: string) => window.history.pushState({}, "", href));
+    const ran = vi.fn();
+    const refused = vi.fn();
+    const off = registerClientCommandExecutor(ran, refused);
+    const chat = liveChat();
+    chat.command("cmd_dup", { type: "close_modal" }, fresh(5000));
+    chat.command("cmd_dup", { type: "close_modal" }, fresh(5000));
+    chat.command("cmd_old", { type: "close_modal" }, { ...fresh(15_000), issuedAt: new Date(Date.now() - 3_600_000).toISOString() });
+    await chat.flush();
+    expect(ran.mock.calls.map((c) => c[0])).toEqual(["cmd_dup"]);
+    expect(refused.mock.calls.map((c) => [c[0], c[2].reason])).toEqual([["cmd_old", "expired"]]);
+    off();
+    await chat.end();
+  });
+
+  it("after a switch to workspace B, refuses a workspace A command and acks it to A, never to B", async () => {
+    window.history.replaceState({}, "", "/w/wsA/b/board-1");
+    const chat = liveChat({ chatPath: "/api/w/wsA/agent/chat" });
+    chat.command("cmd_queued", { type: "navigate", href: "/b/board-2" }, fresh(5000, { workspaceId: "wsA", canvasId: null }));
+    await chat.flush();
+    window.history.pushState({}, "", "/w/wsB/b/other");
+    render(<ClientCommandBridge />);
+    chat.command("cmd_direct", { type: "apply_filters", query: { q: "x" } }, fresh(5000, { workspaceId: "wsA", canvasId: null }));
+    await chat.flush();
+    await vi.waitFor(() => expect(chat.f.find("POST", "/api/w/wsA/agent/client-ack")).toHaveLength(2));
+    expect(chat.f.find("POST", "/api/w/wsB/agent/client-ack")).toHaveLength(0);
+    expect(chat.f.find("POST", "/api/w/wsA/agent/client-ack").map((c) => [(c.body as AckBody).commandId, (c.body as AckBody).reason])).toEqual([
+      ["cmd_queued", "workspace_mismatch"],
+      ["cmd_direct", "workspace_mismatch"],
+    ]);
+    expect(navState.push).not.toHaveBeenCalled();
+    expect(here()).toBe("/w/wsB/b/other");
+    await chat.end();
+  });
+
+  it("refuses a command whose origin names another workspace than the page that started the run", async () => {
+    window.history.replaceState({}, "", "/w/wsA/");
+    const chat = liveChat({ chatPath: "/api/w/wsA/agent/chat" });
+    render(<ClientCommandBridge />);
+    chat.command("cmd_foreign", { type: "navigate", href: "/b/x" }, fresh(5000, { workspaceId: "wsB", canvasId: null }));
+    await chat.flush();
+    await vi.waitFor(() => expect(chat.f.find("POST", "/api/w/wsA/agent/client-ack")).toHaveLength(1));
+    expect(chat.f.find("POST", "/api/w/wsA/agent/client-ack")[0]!.body).toMatchObject({ ok: false, reason: "workspace_mismatch" });
+    expect(navState.push).not.toHaveBeenCalled();
+    await chat.end();
+  });
+
+  it("never hands a canvas command to another canvas", async () => {
+    const handled: string[] = [];
+    const onCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ commandId: string; respond: (res: unknown) => void }>).detail;
+      ev.preventDefault();
+      handled.push(detail.commandId);
+      detail.respond({ ok: true, result: { focused: 0 } });
+    };
+    window.addEventListener("stash:client-command", onCommand);
+    try {
+      window.history.replaceState({}, "", "/canvas/c1");
+      const chat = liveChat({ scope: { type: "canvas", canvasId: "c1" } });
+      chat.command("cmd_queued", { type: "focus_nodes", ids: [] }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
+      await chat.flush();
+      window.history.pushState({}, "", "/canvas/c2");
+      render(<ClientCommandBridge />);
+      chat.command("cmd_direct", { type: "set_viewport", x: 0, y: 0 }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
+      await chat.flush();
+      window.history.pushState({}, "", "/canvas/c1");
+      chat.command("cmd_home", { type: "focus_nodes", ids: [] }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
+      await chat.flush();
+      await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(3));
+      expect(handled).toEqual(["cmd_home"]);
+      expect(postedAcks(chat.f).map((a) => [a.commandId, a.ok, a.reason ?? null])).toEqual([
+        ["cmd_queued", false, "workspace_mismatch"],
+        ["cmd_direct", false, "workspace_mismatch"],
+        ["cmd_home", true, null],
+      ]);
+      await chat.end();
+    } finally {
+      window.removeEventListener("stash:client-command", onCommand);
+    }
+  });
+});
+
 describe("end to end through the server bridge", () => {
   const OWNER: StoreScope = { workspaceId: "ws-e2e", userId: "user-e2e" };
   const runs: LiveRun[] = [];
@@ -517,6 +1031,82 @@ describe("end to end through the server bridge", () => {
     ]);
     expect(older).toMatchObject({ ok: false, status: "stale", reason: "superseded" });
     expect(newer).toMatchObject({ ok: true });
+  });
+
+  /** A live run whose commands reach this tab through a real chat stream and the store's queue, as in the app. */
+  function wireStream(scope: AgentScope = LIBRARY) {
+    const chat = liveChat({
+      scope,
+      ack: (body) => (ackClientCommand(body.commandId, body, OWNER) ? json({ acked: true }) : json({ acked: false }, 404)),
+    });
+    const runId = "r_" + (++n).toString(16).padStart(32, "b");
+    const live: LiveRun = {
+      runId,
+      scope: scope.type === "canvas" ? `canvas:${scope.canvasId}` : "library",
+      agentName: "chat.e2e",
+      conversationId: LIVE_CONV,
+      storeScope: OWNER,
+      allowGeneration: false,
+      maxGenerations: 0,
+      generations: 0,
+      sourceItemIds: new Set(),
+      ended: new AbortController(),
+      push: (e: ChatEvent) => chat.stream.push(JSON.stringify(e)),
+    };
+    agentGlobals().runs.set(runId, live);
+    runs.push(live);
+    return { runId, chat };
+  }
+
+  it("sends the run's origin and a deadline under the server's timeout with each command", async () => {
+    const pushed: ChatEvent[] = [];
+    const live = wireStream({ type: "canvas", canvasId: "c1" });
+    agentGlobals().runs.get(live.runId)!.push = (e) => pushed.push(e);
+    const pending = dispatchClientCommand(live.runId, { type: "close_modal" }, 15_000, OWNER);
+    const sent = pushed[0] as CommandEvent;
+    expect(sent).toMatchObject({ origin: { workspaceId: "ws-e2e", canvasId: "c1" }, expiresInMs: 13_000 });
+    expect(Math.abs(Date.parse(sent.issuedAt!) - Date.now())).toBeLessThan(1000);
+    ackClientCommand(sent.commandId, { ok: true }, OWNER);
+    await pending;
+    await live.chat.end();
+  });
+
+  it("server times out at 100 ms and the bridge mounts at 160 ms: the command never runs, on any canvas", async () => {
+    window.history.replaceState({}, "", "/canvas/c1");
+    const handled = vi.fn();
+    window.addEventListener("stash:client-command", handled);
+    try {
+      const { runId, chat } = wireStream({ type: "canvas", canvasId: "c1" });
+      const res = dispatchClientCommand(runId, { type: "focus_nodes", ids: [] }, 100, OWNER);
+      await chat.flush();
+      window.history.pushState({}, "", "/canvas/c2");
+      await sleep(160);
+      render(<ClientCommandBridge />);
+      await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(1));
+      expect(await res).toMatchObject({ ok: false, status: "timeout", reason: "timeout" });
+      expect(handled).not.toHaveBeenCalled();
+      expect(postedAcks(chat.f)[0]).toMatchObject({ ok: false, reason: "expired" });
+      await chat.end();
+    } finally {
+      window.removeEventListener("stash:client-command", handled);
+    }
+  });
+
+  it("the tab's refusal reaches the server before its own timeout, with the tab's reason", async () => {
+    const { runId, chat } = wireStream();
+    const expired = dispatchClientCommand(runId, { type: "navigate", href: "/b/x" }, 400, OWNER);
+    await chat.flush();
+    await sleep(320);
+    render(<ClientCommandBridge />);
+    expect(await expired).toMatchObject({ ok: false, status: "timeout", reason: "expired" });
+    expect(navState.push).not.toHaveBeenCalled();
+
+    window.history.replaceState({}, "", "/canvas/c2");
+    const canvas = wireStream({ type: "canvas", canvasId: "c1" });
+    const elsewhere = await dispatchClientCommand(canvas.runId, { type: "set_viewport", x: 1, y: 1 }, 2000, OWNER);
+    expect(elsewhere).toMatchObject({ ok: false, status: "failed", reason: "workspace_mismatch" });
+    await chat.end();
+    await canvas.chat.end();
   });
 
   it("times out on the server and the browser's late ack comes back stale", async () => {
