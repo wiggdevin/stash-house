@@ -213,7 +213,7 @@ describe("review: incomplete records are refused without writes", () => {
       [{ ...inv, containers: [{ ...c0, before: null }, cf] }, /before is not a box/],
       [{ ...inv, containers: [c0, { ...cf, box: null }] }, /box is not a box/],
       [{ ...inv, containers: [{ ...c0, locked: true }, cf] }, /a locked group is never refit/],
-      [{ ...inv, containers: [...inv.containers, { id: "loose", map: "sections", parentId: null, locked: false, ref: "1:1", sum: z, key: z, box: c0.box, before: c0.before }] }, /not a parent or an ancestor/],
+      [{ ...inv, containers: [...inv.containers, { id: "loose", map: "sections", parentId: null, locked: false, ref: "1:1", sum: z, key: z, box: c0.box, before: c0.before, reach: c0.reach }] }, /not a parent or an ancestor/],
       [{ ...inv, nodes: inv.nodes.map((s) => (s.id === m2 ? { ...s, data: { ...s.data, parentId: 7 } } : s)) }, /parentId is not a node id/],
     ];
     const n = updates(doc);
@@ -239,7 +239,7 @@ describe("review: incomplete records are refused without writes", () => {
     expect(art(doc, x)?.parentId).toBe(sec);
     expect(secs(doc).has(sec)).toBe(false);
     const out = removeNodesAutonomously(doc, [x], A, own);
-    expect(out.inverse.containers).toEqual([{ id: sec, map: null, parentId: null, locked: false, ref: null, sum: null, key: null, box: null, before: null }]);
+    expect(out.inverse.containers).toEqual([{ id: sec, map: null, parentId: null, locked: false, ref: null, sum: null, key: null, box: null, before: null, reach: null }]);
     const clean = reload(doc);
     expect(restoreRemovedNodes(clean, stored(out.inverse), S).status).toBe("restored");
     expect(art(clean, x)?.parentId).toBe(sec);
