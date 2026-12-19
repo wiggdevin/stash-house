@@ -2,7 +2,7 @@
 
 A small tsnet node that puts one Stash House tier on the tailnet over HTTPS (TCP 443) and nothing else.
 `/sync` goes to the sync server, every other path to the web server, both on loopback.
-Design and audit: `docs/plans/2026-12-08-wave4-reach-audit.md`, `docs/plans/2026-12-08-wave4-gateway-audit.md`.
+See [What it checks](#what-it-checks) for the gateway’s operating limits.
 
 ## Build
 

@@ -26,3 +26,7 @@ docs/qa/**/site-export/
 
 # Generated standalone companion distribution
 tools/agent-connect/dist/
+
+# Keep local databases, uploads and retained snapshots private.
+/data/
+/data-wave2-retained-*/

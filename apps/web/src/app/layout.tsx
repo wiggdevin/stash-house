@@ -14,7 +14,7 @@ import { StashAgent } from "@/library/StashAgent";
 export const metadata: Metadata = {
   title: { default: "Stash House", template: "%s · Stash House" },
   description: "A local inspiration library for design kits, fonts, motion, recipes, prompts and more.",
-  other: { "design-source": "Stash House (docs/design/DESIGN.md)" },
+  other: { "design-source": "Stash House (architecture/design-tokens.md)" },
 };
 
 export const viewport: Viewport = { themeColor: "#0e0e0e", colorScheme: "dark" };

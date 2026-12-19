@@ -4,23 +4,20 @@ A library and canvas for visual references, holding far more than images: fonts,
 editing tactics, prompts, palettes, brand guidelines and site templates. Items live in a library and on boards,
 and can be placed and worked with on an infinite canvas.
 
-## V2 development checkout
+## Development
 
-This is the independent development line, based on the tested team release. The team service runs on ports
-5330/5331. Use the root `pnpm dev` command below: it isolates this
-checkout's SQLite databases, uploads, and canvas sync on ports 5340/5341. The reference library is read-only
-and shared. Generation defaults to mock mode to avoid accidental charges while developing.
-
-The development preview explicitly uses `STASH_AUTH_MODE=open` and is loopback-only; use an SSH tunnel to access it from another machine.
-
-## Run
+Use [wiggdevin/stash-house](https://github.com/wiggdevin/stash-house) and branch from `main`.
+See [verification](architecture/verification.md) for testing with and without the private reference library.
 
 ```sh
-pnpm install
-STASH_AUTH_MODE=open pnpm dev  # web http://127.0.0.1:5340 + sync ws://127.0.0.1:5341
-pnpm -r typecheck
-pnpm -r test        # needs stash-library-data (STASH_DATA_HOME)
+# Node 24 and pnpm 12.21.0
+pnpm install --frozen-lockfile
+bash tools/check-public.sh
 ```
+
+On an isolated development machine with the reference library installed, use
+`STASH_AUTH_MODE=open pnpm dev` for a loopback preview. This writes to the local
+`data/` directory and needs ports 5340 and 5341. Never use it on the live host.
 
 | Variable | Default |
 |---|---|
@@ -72,9 +69,9 @@ the Made board (`/b/made`), and each item page lists what it was made from.
 | `packages/doc` | Canvas Y.Doc schema and ops |
 | `apps/sync` | Hocuspocus sync server |
 | `apps/web` | Next 16 app |
-| `docs/CONTRACT.md` | Build contract and ownership |
-| `docs/design/DESIGN.md` | Design source and tokens |
-| `memory/`, `architecture/` | Working state and SOPs |
+| `CLAUDE.md` | Development workflow and ownership |
+| `architecture/design-tokens.md` | Design guidance |
+| `architecture/` | Engineering notes and verification |
 
 ## Bring your own agent (V2)
 

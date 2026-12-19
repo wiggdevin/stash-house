@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `pnpm check`: every check this repo has (types, tests, secret scan). Done means it exits 0.
 #
-# The checkout's data/ is the LIVE V2 database. Only apps/web/vitest.config.ts forces temp paths; the other
+# Protect this checkout, its main worktree and the separate live service. Outside the web tests,
 # packages fall back to <repo>/data/ when STASH_DB, STASH_CANVAS_DB or STASH_STORE_MEDIA are unset
 # (packages/data/src/config.ts, apps/sync/src/config.ts). So this script refuses to run until all three point
 # outside data/. Example:
@@ -61,8 +61,8 @@ common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/de
 if [ -n "$common" ]; then live_roots+=("$(dirname "$common")/data"); fi
 live_db="$(node --input-type=module -e '
   const { pathToFileURL } = await import("node:url");
-  const { liveValues } = await import(pathToFileURL(process.argv[1]).href);
-  const { db } = liveValues(pathToFileURL(process.argv[2]));
+  const { livePaths } = await import(pathToFileURL(process.argv[1]).href);
+  const { db } = livePaths(pathToFileURL(process.argv[2]));
   if (typeof db !== "string" || !db) throw new Error("no db value");
   process.stdout.write(db);
 ' "$root/tools/switch/live-values.mjs" "$root/tools/switch/live.mjs" 2>/dev/null)" ||
