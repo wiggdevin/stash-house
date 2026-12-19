@@ -1,32 +1,67 @@
-// Canvas node removals in agent receipts: record them on the live run that removed the nodes, and restore them on
-// undo through @stash/doc's guarded restore. The canvas half of an undo is planned on a scratch copy first, so a
-// refusal never writes to the document, and the real document receives one update.
+// Canvas node removals in agent receipts: the live run that removes the nodes prepares the removal before the canvas
+// changes and confirms it once its own removal took exactly those nodes out, so only confirmed removals reach a
+// receipt; undo restores them through @stash/doc's guarded restore. The canvas half of an undo is planned on a
+// scratch copy first, so a refusal never writes to the document, and the real document receives one update.
 import { getStore, type Store } from "@stash/data";
 import { createCanvasDoc, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, SERVER, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
-import { CanvasAgentChangeSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
+import { CanvasAgentChangeSchema, isAgentChangeV2, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
 import { CanvasPeerError, openCanvasPeerGrant, sessionCanvasPeerGrant, withCanvasPeer } from "@/agent-server/canvas-peer";
 import { AgentHttpError, agentRunOf } from "@/agent-server/errors";
-import { liveRun, liveRunForContext, recordRunChange, runChangeRefusal } from "@/agent-server/state";
+import { cancelRunChange, confirmRunChange, liveRun, liveRunForContext, preparedRunChange, prepareRunChange, runChangeRefusal, type LiveRun } from "@/agent-server/state";
 import { requestStoreScope } from "@/lib/api-kit";
 import { readAuthConfig } from "@/lib/auth/config";
 import { requestContext } from "@/lib/auth/context";
 import { findItem } from "@/library/server/catalog";
+import { holdsUpdate } from "./pending";
 
 export const CANVAS_REMOVAL_ACTION = "remove_nodes";
 /** Large enough for a run's worth of node snapshots; the route reads at most this many bytes. */
 export const RECORD_BODY_MAX = 1024 * 1024;
+
+/**
+ * Where a removal's own canvas update ends: {"<Yjs client id>": clock}, for a client id the run used for this removal
+ * only. The canvas holds the removal exactly when its state vector reaches every clock (holdsUpdate). A clock of 0
+ * would always look held, so each is at least 1.
+ */
+export const RemovalClocksSchema = z.record(z.string().regex(/^(0|[1-9]\d{0,9})$/), z.number().int().min(1).max(Number.MAX_SAFE_INTEGER))
+  .refine((c) => Object.keys(c).length >= 1 && Object.keys(c).length <= 16, "clocks names 1 to 16 client ids");
+export type RemovalClocks = z.infer<typeof RemovalClocksSchema>;
+
+/**
+ * LOCAL SHIM until CanvasAgentChangeSchema (packages/schema, integrator) gains the optional `clocks` field: a typed
+ * canvas change as this route records and reads it. Without clocks it is exactly CanvasAgentChangeSchema.
+ */
+export const CanvasRemovalChangeSchema = CanvasAgentChangeSchema.extend({ clocks: RemovalClocksSchema.optional() });
+export type CanvasRemovalChange = z.infer<typeof CanvasRemovalChangeSchema>;
 
 export const RecordBodySchema = z.strictObject({
   record: z.strictObject({
     action: z.literal(CANVAS_REMOVAL_ACTION),
     canvasId: z.string().trim().min(1).max(128),
     inverse: z.unknown(),
+    clocks: RemovalClocksSchema.optional(),
     label: z.string().trim().min(1).max(200).optional(),
   }),
 });
 export type RecordBody = z.infer<typeof RecordBodySchema>;
+
+const changeId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+/** The run's own removal took out exactly these nodes: the prepared change goes on the run's receipt. */
+export const ConfirmBodySchema = z.strictObject({
+  confirm: z.strictObject({
+    canvasId: z.string().trim().min(1).max(128),
+    changeId,
+    removed: z.array(z.string().min(1).max(100)).min(1).max(500),
+  }),
+});
+export type ConfirmBody = z.infer<typeof ConfirmBodySchema>;
+/** The run removed nothing after all: the prepared change is taken back (it would never reach a receipt anyway). */
+export const CancelBodySchema = z.strictObject({
+  cancel: z.strictObject({ canvasId: z.string().trim().min(1).max(128), changeId }),
+});
+export type CancelBody = z.infer<typeof CancelBodySchema>;
 
 /**
  * Whether a stored change belongs to the canvas half of an undo. Anything that says it is a canvas change goes there,
@@ -34,7 +69,7 @@ export type RecordBody = z.infer<typeof RecordBodySchema>;
  */
 export const isCanvasChange = (change: Record<string, unknown>): boolean => change.kind === "canvas";
 
-export interface ParsedCanvasChange { change: CanvasAgentChange; inverse: NodeRemovalInverse }
+export interface ParsedCanvasChange { change: CanvasRemovalChange; inverse: NodeRemovalInverse }
 const unsupported = (id: string, message: string): UndoConflict => ({ entity: "change", id: id.slice(0, 400), code: "unsupported", message: message.slice(0, 500) });
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
 
@@ -47,12 +82,8 @@ export function parseCanvasChanges(raw: readonly Record<string, unknown>[]): { o
   const conflicts: UndoConflict[] = [], changes: ParsedCanvasChange[] = [];
   raw.forEach((c, i) => {
     const id = typeof c.canvasId === "string" ? `${c.canvasId}#${i}` : `canvas-change#${i}`;
-    const parsed = parseAgentChange(c);
-    if (parsed.version !== 2 || parsed.change.kind !== "canvas") {
-      conflicts.push(unsupported(id, `corrupt canvas change: ${parsed.version === "invalid" ? parsed.error : "not a typed canvas change"}`));
-      return;
-    }
-    const strict = CanvasAgentChangeSchema.safeParse(c);
+    if (!isAgentChangeV2(c)) { conflicts.push(unsupported(id, "corrupt canvas change: not a typed canvas change")); return; }
+    const strict = CanvasRemovalChangeSchema.safeParse(c);
     if (!strict.success) { conflicts.push(unsupported(id, `corrupt canvas change: ${strict.error.issues[0]?.message ?? "rejected"}`)); return; }
     if (strict.data.action !== CANVAS_REMOVAL_ACTION) { conflicts.push(unsupported(id, `canvas change ${strict.data.action} cannot be undone here`)); return; }
     const problem = nodeRemovalInverseProblem(strict.data.inverse);
@@ -79,21 +110,23 @@ export const canvasConflict = (code: string, id: string, detail: string): UndoCo
   entity: "canvas_node", id: id.slice(0, 400), code: DOC_CONFLICT_CODES[code as NodeRestoreConflictCode] ?? "unsupported", message: `${code}: ${detail}`.slice(0, 500),
 });
 const noStore = { "cache-control": "no-store" };
-const refuse = (status: number, error: string) => Response.json({ ok: false, recorded: false, error }, { status, headers: noStore });
+const refusal = (key: "recorded" | "confirmed" | "cancelled") => (status: number, error: string) =>
+  Response.json({ ok: false, [key]: false, error }, { status, headers: noStore });
+type Refuse = ReturnType<typeof refusal>;
 
 /**
- * POST /api/agent/undo {record}: adds one canvas removal to the caller's live run, so it lands in that run's receipt.
- * Only the run itself may record, for its own workspace, user and canvas. In Google mode the request must carry that
- * run's own credential (the route admits it for this body only), and the run must be live on this canvas.
+ * The live run that may write this canvas's removals: the request's own run, for its own workspace, user and canvas.
+ * In Google mode the request must carry that run's own credential (the route admits it for these bodies only), and
+ * the run must be live on this canvas.
  */
-export function recordCanvasRemoval(req: Request, body: RecordBody["record"]): Response {
+function canvasRun(req: Request, canvasId: string, refuse: Refuse): { runId: string; run: LiveRun } | Response {
   let runId: string | undefined;
   try { runId = agentRunOf(req); } catch (e) { if (e instanceof AgentHttpError) return refuse(e.status, e.message); throw e; }
   if (!runId) return refuse(403, "only an agent run can record a canvas change");
   const run = liveRun(runId);
   if (readAuthConfig().mode === "google") {
     const actor = requestContext(req);
-    if (actor.credentialKind !== "run" || actor.runId !== runId || actor.canvasId !== body.canvasId) return refuse(403, "only this canvas's own agent run can record its removal");
+    if (actor.credentialKind !== "run" || actor.runId !== runId || actor.canvasId !== canvasId) return refuse(403, "only this canvas's own agent run can record its removal");
     if (!run || liveRunForContext(actor) !== run) return refuse(403, "Agent run is not live");
   }
   if (!run) return refuse(404, "Agent run is not live");
@@ -101,47 +134,139 @@ export function recordCanvasRemoval(req: Request, body: RecordBody["record"]): R
   if (run.storeScope.workspaceId !== scope.workspaceId || run.storeScope.userId !== scope.userId) {
     return refuse(403, "Agent run does not belong to this workspace or actor");
   }
-  if (run.scope !== `canvas:${body.canvasId}`) return refuse(403, "Agent run is not on this canvas");
+  if (run.scope !== `canvas:${canvasId}`) return refuse(403, "Agent run is not on this canvas");
+  return { runId, run };
+}
+
+/** Why the run took no change: the same answers recordRunChange's refusals always had. */
+function runRefusal(runId: string, refuse: Refuse, what: string): Response {
+  const why = runChangeRefusal(runId);
+  return why === "journal-unavailable" || why === null
+    ? refuse(503, `the run cannot ${what} for undo right now`)
+    : why === "full" ? refuse(409, "the run holds too many changes to record another") : refuse(404, "Agent run is not live");
+}
+
+/** The run's prepared change n, when it is a removal on this canvas; null when the run holds no such prepared change. */
+function preparedRemoval(runId: string, n: number, canvasId: string): CanvasRemovalChange | null | "other" {
+  const change = preparedRunChange(runId, n);
+  if (!change) return null;
+  const parsed = CanvasRemovalChangeSchema.safeParse(change);
+  return parsed.success && parsed.data.action === CANVAS_REMOVAL_ACTION && parsed.data.canvasId === canvasId ? parsed.data : "other";
+}
+
+/**
+ * POST /api/agent/undo {record}: prepares one canvas removal on the caller's live run, before the canvas changes. The
+ * prepared change is journaled but on no receipt, live or recovered, until {confirm} says the run's own removal took
+ * out exactly those nodes. Answers its changeId. Refused: nothing was kept, and the caller removes nothing.
+ */
+export function recordCanvasRemoval(req: Request, body: RecordBody["record"]): Response {
+  const refuse = refusal("recorded");
+  const live = canvasRun(req, body.canvasId, refuse);
+  if (live instanceof Response) return live;
+  const { runId, run } = live;
   const problem = nodeRemovalInverseProblem(body.inverse);
   if (problem) return refuse(400, `invalid canvas removal: ${problem}`.slice(0, 500));
   const inverse = parseNodeRemovalInverse(body.inverse);
   if (inverse.removed.length === 0) return refuse(400, "the removal removed no nodes");
-  const change = CanvasAgentChangeSchema.safeParse({ v: 2, kind: "canvas", action: CANVAS_REMOVAL_ACTION, canvasId: body.canvasId, nodeIds: inverse.removed, inverse });
+  const change = CanvasRemovalChangeSchema.safeParse({
+    v: 2, kind: "canvas", action: CANVAS_REMOVAL_ACTION, canvasId: body.canvasId, nodeIds: inverse.removed, inverse, ...(body.clocks ? { clocks: body.clocks } : {}),
+  });
   if (!change.success) return refuse(400, `invalid canvas change: ${change.error.issues[0]?.message ?? "rejected"}`.slice(0, 500));
   const n = inverse.removed.length + inverse.cascaded.length;
-  if (!recordRunChange(runId, change.data satisfies CanvasAgentChange, body.label ?? `Removed ${n} canvas node${n === 1 ? "" : "s"}`)) {
-    // Nothing was kept: the caller puts the nodes back, so the canvas never holds a removal its receipt cannot undo.
-    const why = runChangeRefusal(runId);
-    return why === "journal-unavailable" || why === null
-      ? refuse(503, "the run cannot record changes for undo right now")
-      : why === "full" ? refuse(409, "the run holds too many changes to record another") : refuse(404, "Agent run is not live");
+  // With clocks the canvas itself says whether the removal happened, so the change goes on the receipt confirmed or
+  // not and undo settles it there (planCanvasRestore). Without them only {confirm} puts it on the receipt.
+  const prepared = prepareRunChange(runId, change.data satisfies CanvasRemovalChange, body.label ?? `Removed ${n} canvas node${n === 1 ? "" : "s"}`, body.clocks ? { keepUnconfirmed: true } : undefined);
+  if (prepared === null) return runRefusal(runId, refuse, "record changes");
+  return Response.json({ ok: true, recorded: true, runId, canvasId: body.canvasId, changeId: prepared, pending: run.changes?.length ?? 0 }, { headers: noStore });
+}
+
+/** The run's change n once it is confirmed (held for its receipt), when it is a removal on this canvas. */
+function confirmedRemoval(run: LiveRun, n: number, canvasId: string): CanvasRemovalChange | null {
+  const entry = run.changeMeta?.find((m) => m.n === n);
+  if (!entry || !run.changes?.includes(entry.change)) return null;
+  const parsed = CanvasRemovalChangeSchema.safeParse(entry.change);
+  return parsed.success && parsed.data.action === CANVAS_REMOVAL_ACTION && parsed.data.canvasId === canvasId ? parsed.data : null;
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]) => {
+  const want = new Set(a);
+  return want.size === a.length && new Set(b).size === b.length && a.length === b.length && b.every((id) => want.has(id));
+};
+
+/**
+ * POST /api/agent/undo {confirm}: the run's live removal took out exactly the prepared change's nodes (any order), so
+ * the change goes on the run's receipt. Same run checks as {record}. A repeat (the answer was lost) answers 200 again.
+ * 404: the run holds no such prepared change (unknown, cancelled, or the run ended). 409 mismatch: `removed` is not
+ * exactly the change's nodeIds, or the change is not a removal on this canvas. 503: the commit mark could not be
+ * written. On any refusal the change stays off the receipt, and the caller puts its removed nodes back.
+ */
+export function confirmCanvasRemoval(req: Request, body: ConfirmBody["confirm"]): Response {
+  const refuse = refusal("confirmed");
+  const live = canvasRun(req, body.canvasId, refuse);
+  if (live instanceof Response) return live;
+  const { runId } = live, ok = () => Response.json({ ok: true, confirmed: true, runId, canvasId: body.canvasId, changeId: body.changeId }, { headers: noStore });
+  const prepared = preparedRemoval(runId, body.changeId, body.canvasId);
+  if (prepared === null) {
+    const confirmed = confirmedRemoval(live.run, body.changeId, body.canvasId);
+    if (!confirmed) return refuse(404, "the run holds no such prepared change");
+    return sameSet(confirmed.nodeIds, body.removed) ? ok() : refuse(409, "mismatch: removed is not exactly the nodes this change records");
   }
-  return Response.json({ ok: true, recorded: true, runId, canvasId: body.canvasId, pending: run.changes?.length ?? 0 }, { headers: noStore });
+  if (prepared === "other") return refuse(409, "mismatch: the change is not a node removal on this canvas");
+  if (!sameSet(prepared.nodeIds, body.removed)) return refuse(409, "mismatch: removed is not exactly the nodes this change records");
+  if (!confirmRunChange(runId, body.changeId)) return runRefusal(runId, refuse, "confirm changes");
+  return ok();
+}
+
+/**
+ * POST /api/agent/undo {cancel}: takes back a prepared change the run did not carry out. 404 when the run holds no
+ * such prepared change; 409 when it is confirmed already (it stays on the receipt) or is not a removal on this canvas.
+ */
+export function cancelCanvasRemoval(req: Request, body: CancelBody["cancel"]): Response {
+  const refuse = refusal("cancelled");
+  const live = canvasRun(req, body.canvasId, refuse);
+  if (live instanceof Response) return live;
+  const { runId } = live;
+  const prepared = preparedRemoval(runId, body.changeId, body.canvasId);
+  if (prepared === null) {
+    return confirmedRemoval(live.run, body.changeId, body.canvasId)
+      ? refuse(409, "the change is confirmed and stays on the run's receipt")
+      : refuse(404, "the run holds no such prepared change");
+  }
+  if (prepared === "other") return refuse(409, "mismatch: the change is not a node removal on this canvas");
+  if (!cancelRunChange(runId, body.changeId)) return refuse(404, "the run holds no such prepared change");
+  return Response.json({ ok: true, cancelled: true, runId, canvasId: body.canvasId, changeId: body.changeId }, { headers: noStore });
 }
 
 export type CanvasPlan =
-  | { ok: true; update: Uint8Array | null; restored: string[]; reparented: string[]; alreadyRestored: number }
+  | { ok: true; update: Uint8Array | null; restored: string[]; reparented: string[]; alreadyRestored: number; notApplied: string[] }
   | { ok: false; conflicts: UndoConflict[] };
+
+/** Whether the canvas received the run's own removal: always for a change without clocks (confirmed when recorded). */
+export const removalApplied = (doc: Y.Doc, change: CanvasRemovalChange): boolean => !change.clocks || holdsUpdate(doc, change.clocks);
 
 /**
  * Replays each removal's inverse, newest first, on a scratch copy of `doc`. Later removals can depend on earlier
  * ones (a member removed before its section), so they are replayed in order rather than checked one by one against
  * the live document. Returns the single update that takes `doc` to the restored state, or every conflict.
+ * A removal that carries clocks the canvas does not hold never happened (the run stopped before its write, or found
+ * the nodes changed and wrote nothing): it is left out, its nodes are listed in notApplied, and whatever people did to
+ * them stays as it is.
  */
 export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChange[], resolveItem: (id: string) => LayerSourceItem | null): CanvasPlan {
   const scratch = createCanvasDoc();
   try {
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
-    const conflicts: UndoConflict[] = [], restored: string[] = [], reparented: string[] = [];
+    const conflicts: UndoConflict[] = [], restored: string[] = [], reparented: string[] = [], notApplied: string[] = [];
     let alreadyRestored = 0;
-    for (const { inverse } of [...changes].reverse()) {
+    const applied = changes.filter((c) => removalApplied(doc, c.change) || (notApplied.push(...c.change.nodeIds), false));
+    for (const { inverse } of [...applied].reverse()) {
       const out = restoreRemovedNodes(scratch, inverse, SERVER, { gate: { resolveItem } });
       if (out.status === "refused") { conflicts.push(...out.conflicts.map((c) => canvasConflict(c.code, c.id, c.detail))); break; }
       if (out.status === "already-restored") alreadyRestored++;
       else { restored.push(...out.restored); reparented.push(...out.reparented); }
     }
     if (conflicts.length) return { ok: false, conflicts: conflicts.slice(0, 200) };
-    return { ok: true, update: restored.length || reparented.length ? Y.encodeStateAsUpdate(scratch, Y.encodeStateVector(doc)) : null, restored, reparented, alreadyRestored };
+    return { ok: true, update: restored.length || reparented.length ? Y.encodeStateAsUpdate(scratch, Y.encodeStateVector(doc)) : null, restored, reparented, alreadyRestored, notApplied };
   } finally { scratch.destroy(); }
 }
 
