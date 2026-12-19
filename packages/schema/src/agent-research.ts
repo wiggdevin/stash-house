@@ -5,20 +5,20 @@ import { HttpUrlSchema } from "./user-items";
  * Web research source selection and provenance.
  *
  * The canonical sources match what the research server searches today. Aliases that the server already accepted
- * stay accepted and normalize to their canonical id. An explicit selection is honored exactly: an empty or omitted
- * selection means "all sources".
+ * stay accepted and normalize to their canonical id. An explicit selection is honored exactly; an omitted selection
+ * (or an empty list at the route) means "all sources".
  */
 
 export const RESEARCH_SOURCES = ["url", "web", "inspo", "awwwards", "21st"] as const;
 export const ResearchSourceIdSchema = z.enum(RESEARCH_SOURCES);
 export type ResearchSourceId = z.infer<typeof ResearchSourceIdSchema>;
 
-export const RESEARCH_SOURCE_ALIASES: Readonly<Record<string, ResearchSourceId>> = {
+export const RESEARCH_SOURCE_ALIASES: Readonly<Record<string, ResearchSourceId>> = Object.freeze(Object.assign(Object.create(null) as Record<string, ResearchSourceId>, {
   page: "url", fetch: "url",
   search: "web", images: "web",
   catalog: "inspo", local: "inspo",
   "21st.dev": "21st", twentyfirst: "21st",
-};
+}));
 
 export const RESEARCH_SOURCE_LABELS: Readonly<Record<ResearchSourceId, string>> = {
   url: "Page", web: "Web", inspo: "Inspo catalog", awwwards: "Awwwards", "21st": "21st.dev",
@@ -28,7 +28,7 @@ export const RESEARCH_SOURCE_LABELS: Readonly<Record<ResearchSourceId, string>> 
 export function normalizeResearchSource(raw: string): ResearchSourceId | null {
   const key = raw.trim().toLowerCase();
   if ((RESEARCH_SOURCES as readonly string[]).includes(key)) return key as ResearchSourceId;
-  return RESEARCH_SOURCE_ALIASES[key] ?? null;
+  return Object.hasOwn(RESEARCH_SOURCE_ALIASES, key) ? RESEARCH_SOURCE_ALIASES[key]! : null;
 }
 
 /** One source name: canonical ids and known aliases are accepted and normalized; anything else is refused. */
@@ -41,8 +41,8 @@ export const ResearchSourceSchema = z.string().trim().min(1).max(60).transform((
   return id;
 });
 
-/** An explicit source choice: normalized, de-duplicated, in first-seen order. */
-export const ResearchSourceSelectionSchema = z.array(ResearchSourceSchema).min(1).max(20)
+/** Route form of a source choice: normalized, de-duplicated, in first-seen order. An empty list means all sources. */
+export const ResearchSourceSelectionSchema = z.array(ResearchSourceSchema).max(20)
   .transform((ids) => [...new Set(ids)] as ResearchSourceId[]);
 export type ResearchSourceSelection = ResearchSourceId[];
 
@@ -75,6 +75,7 @@ export const ResearchSaveProvenanceSchema = z.strictObject({
   query: z.string().trim().max(500).nullable().optional(),
   pageUrl: HttpUrlSchema.nullable().optional(),
   retrievedAt: z.iso.datetime().optional(),
+  alsoFoundIn: z.array(ResearchSourceIdSchema).max(RESEARCH_SOURCES.length).optional(),
 });
 export type ResearchSaveProvenance = z.infer<typeof ResearchSaveProvenanceSchema>;
 

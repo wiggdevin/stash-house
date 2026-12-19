@@ -1,0 +1,430 @@
+import {
+  STORE_CHANGE_ACTIONS, StoreAgentChangeSchema, boardRowKey, emptyRowDiffSet, itemRowKey, membershipRowKey, pickRowKey, saveRowKey,
+  type BoardRowSnapshot, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
+  type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot,
+  type StoreAgentChange, type StoreChangeAction, type UndoConflict, type UndoCounts,
+} from "@stash/schema";
+import { MergeBoardsInputSchema } from "@stash/schema";
+import { copyOrMoveSaves, deleteSavedItems, removeBoardSaves } from "./batch-saves";
+import { mergeBoards } from "./board-tools";
+import { StoreAccessError, type Store } from "./store";
+import { nowIso, strictWorkspace } from "./util";
+
+/**
+ * Exact snapshots, change capture and conflict-checked undo for user-store rows.
+ *
+ * Each `*WithChange` function runs its existing forward operation inside one transaction and returns, from inside
+ * that transaction, a v2 `StoreAgentChange`: the exact before/after rows it touched. `revertAgentChange` restores
+ * `before` in one transaction when every touched row still equals `after`, and otherwise throws `UndoConflictError`
+ * without writing anything.
+ */
+
+type Row = Record<string, unknown>;
+const str = (v: unknown): string => String(v);
+const optStr = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+
+// ---------------------------------------------------------------------------------------------------------------
+// Row readers (exact, as stored)
+// ---------------------------------------------------------------------------------------------------------------
+
+const toBoardRow = (r: Row): BoardRowSnapshot => ({
+  id: str(r.id), slug: str(r.slug), title: str(r.title), description: optStr(r.description), cover: optStr(r.cover),
+  parentId: optStr(r.parent_id), isPrivate: Number(r.is_private) === 1, ord: Number(r.ord ?? 0),
+  createdBy: str(r.created_by), createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+});
+const toSaveRow = (r: Row): SaveRowSnapshot => ({
+  id: str(r.id), boardId: str(r.board_id), itemId: str(r.item_id), part: optStr(r.part), order: str(r.ord), note: optStr(r.note),
+  savedAt: str(r.saved_at), createdBy: str(r.created_by),
+});
+const toItemRow = (r: Row): ItemRowSnapshot => ({
+  id: str(r.id), kind: str(r.kind), json: str(r.json), createdBy: str(r.created_by), createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+});
+const toMembershipRow = (r: Row): MembershipRowSnapshot => ({
+  kitId: str(r.kit_id), itemId: str(r.item_id), part: optStr(r.part), role: str(r.role), order: str(r.ord), createdBy: str(r.created_by),
+});
+/** canvas_picks stores "no part" as ''; snapshots use null like every other row. */
+const toPickRow = (r: Row): PickRowSnapshot => ({
+  canvasId: str(r.canvas_id), itemId: str(r.item_id), part: r.part === "" || r.part == null ? null : str(r.part),
+  role: optStr(r.role), ord: Number(r.ord), createdAt: str(r.created_at),
+});
+
+export function readBoardRow(store: Store, id: string): BoardRowSnapshot | null {
+  store.ensureAgentFirstTables();
+  const r = store.prepare("SELECT * FROM boards WHERE workspace_id=:workspace AND id=?").get(id) as Row | undefined;
+  return r ? toBoardRow(r) : null;
+}
+export function readSaveRow(store: Store, id: string): SaveRowSnapshot | null {
+  const r = store.prepare("SELECT * FROM saves WHERE workspace_id=:workspace AND id=?").get(id) as Row | undefined;
+  return r ? toSaveRow(r) : null;
+}
+/** A board's saves in board order. */
+export const readBoardSaveRows = (store: Store, boardId: string): SaveRowSnapshot[] =>
+  (store.prepare("SELECT * FROM saves WHERE workspace_id=:workspace AND board_id=? ORDER BY ord, id").all(boardId) as Row[]).map(toSaveRow);
+export const readItemSaveRows = (store: Store, itemId: string): SaveRowSnapshot[] =>
+  (store.prepare("SELECT * FROM saves WHERE workspace_id=:workspace AND item_id=? ORDER BY board_id, ord, id").all(itemId) as Row[]).map(toSaveRow);
+export function readItemRow(store: Store, id: string): ItemRowSnapshot | null {
+  const r = store.prepare("SELECT * FROM items WHERE workspace_id=:workspace AND id=?").get(id) as Row | undefined;
+  return r ? toItemRow(r) : null;
+}
+/** Memberships where the item is the kit or a member. */
+export const readItemMembershipRows = (store: Store, itemId: string): MembershipRowSnapshot[] =>
+  (store.prepare("SELECT * FROM memberships WHERE workspace_id=:workspace AND (item_id=? OR kit_id=?) ORDER BY kit_id, ord").all(itemId, itemId) as Row[]).map(toMembershipRow);
+function readMembershipRow(store: Store, key: Pick<MembershipRowSnapshot, "kitId" | "itemId" | "part">): MembershipRowSnapshot | null {
+  const r = store.prepare("SELECT * FROM memberships WHERE workspace_id=:workspace AND kit_id=? AND item_id=? AND ifnull(part,'')=?").get(key.kitId, key.itemId, key.part ?? "") as Row | undefined;
+  return r ? toMembershipRow(r) : null;
+}
+export function readItemPickRows(store: Store, itemId: string): PickRowSnapshot[] {
+  store.ensureAgentFirstTables();
+  return (store.prepare("SELECT * FROM canvas_picks WHERE workspace_id=:workspace AND item_id=? ORDER BY canvas_id, ord").all(itemId) as Row[]).map(toPickRow);
+}
+function readPickRow(store: Store, key: Pick<PickRowSnapshot, "canvasId" | "itemId" | "part">): PickRowSnapshot | null {
+  store.ensureAgentFirstTables();
+  const r = store.prepare("SELECT * FROM canvas_picks WHERE workspace_id=:workspace AND canvas_id=? AND item_id=? AND part=?").get(key.canvasId, key.itemId, key.part ?? "") as Row | undefined;
+  return r ? toPickRow(r) : null;
+}
+const readCoverBoardRows = (store: Store, itemId: string): BoardRowSnapshot[] => {
+  store.ensureAgentFirstTables();
+  return (store.prepare("SELECT * FROM boards WHERE workspace_id=:workspace AND cover=? ORDER BY id").all(itemId) as Row[]).map(toBoardRow);
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Diff building
+// ---------------------------------------------------------------------------------------------------------------
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+/** Fields compared when checking that a row is still what the change left. `updatedAt` is bookkeeping, not content. */
+const boardContent = (b: BoardRowSnapshot) => ({ ...b, updatedAt: undefined });
+const itemContent = (i: ItemRowSnapshot) => ({ ...i, updatedAt: undefined });
+
+function diffs<T>(before: readonly T[], after: readonly T[], key: (r: T) => string): RowDiff<T>[] {
+  const b = new Map(before.map((r) => [key(r), r])), a = new Map(after.map((r) => [key(r), r])), out: RowDiff<T>[] = [];
+  for (const k of new Set([...b.keys(), ...a.keys()])) {
+    const x = b.get(k) ?? null, y = a.get(k) ?? null;
+    if (!same(x, y)) out.push({ before: x, after: y });
+  }
+  return out;
+}
+const dedupe = <T>(rows: readonly T[], key: (r: T) => string): T[] => [...new Map(rows.map((r) => [key(r), r])).values()];
+
+function storeChange(action: StoreChangeAction, rows: Partial<RowDiffSet>, merge?: StoreAgentChange["merge"]): StoreAgentChange {
+  return StoreAgentChangeSchema.parse({ v: 2, kind: "store", action, rows: { ...emptyRowDiffSet(), ...rows }, ...(merge ? { merge } : {}) });
+}
+export const isStoreChangeEmpty = (c: StoreAgentChange): boolean => Object.values(c.rows).every((d) => d.length === 0);
+const slot = (s: Pick<Save, "itemId" | "part">) => `${s.itemId}\u0000${s.part ?? ""}`;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Forward operations that return their change
+// ---------------------------------------------------------------------------------------------------------------
+
+/** mergeBoards (non-preview) plus the exact change: new target saves, and the deleted sources with all their saves. */
+export function mergeBoardsWithChange(store: Store, targetId: string, rawInput: MergeBoardsInput): { impact: MergeImpact; change: StoreAgentChange } {
+  const input = MergeBoardsInputSchema.parse(rawInput), sourceIds = [...new Set(input.sourceIds)];
+  return store.transaction(() => {
+    const targetBefore = readBoardSaveRows(store, targetId);
+    const sources = sourceIds.map((id) => ({ board: readBoardRow(store, id), saves: readBoardSaveRows(store, id) }));
+    const impact = mergeBoards(store, targetId, input, { preview: false });
+    const targetAfter = readBoardSaveRows(store, targetId), held = new Set(targetBefore.map((s) => s.id));
+    const added = targetAfter.filter((s) => !held.has(s.id)), bySlot = new Map(targetAfter.map((s) => [slot(s), s]));
+    const heldSlots = new Set(targetBefore.map(slot)), addedIds = new Set(added.map((s) => s.id)), claimed = new Set<string>();
+    const copies: MergeCopy[] = [], duplicates: MergeDuplicate[] = [];
+    for (const { board, saves } of sources) for (const s of saves) {
+      const t = bySlot.get(slot(s));
+      if (!board || !t) continue;
+      if (!heldSlots.has(slot(s)) && addedIds.has(t.id) && !claimed.has(t.id)) { claimed.add(t.id); copies.push({ sourceBoardId: board.id, sourceSaveId: s.id, targetSaveId: t.id }); }
+      else duplicates.push({ sourceBoardId: board.id, sourceSaveId: s.id, targetSaveId: t.id, itemId: s.itemId, part: s.part });
+    }
+    const gone = input.deleteSources ? sources.filter((s) => s.board && !readBoardRow(store, s.board.id)) : [];
+    const change = storeChange("merge_boards", {
+      boards: gone.map((s) => ({ before: s.board!, after: null })),
+      saves: [...added.map((s) => ({ before: null, after: s })), ...gone.flatMap((s) => s.saves.map((x) => ({ before: x, after: null })))],
+    }, { targetId, sourceIds, deleteSources: input.deleteSources, copies, duplicates });
+    return { impact, change };
+  });
+}
+
+/** store.addSaves plus the change: the saves it created (existing slots are left as they were and not recorded). */
+export function addSavesWithChange(store: Store, boardId: string, itemIds: string[], part: string | null = null): { saves: Save[]; created: boolean; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const before = readBoardSaveRows(store, boardId);
+    const saves = store.addSaves(boardId, itemIds, part);
+    const held = new Set(before.map((s) => s.id)), added = readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
+    return { saves, created: added.length > 0, change: storeChange("add_saves", { saves: added.map((s) => ({ before: null, after: s })) }) };
+  });
+}
+
+/** store.removeSaves plus the exact removed rows. */
+export function removeSavesWithChange(store: Store, saveIds: string[]): { removed: number; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const rows = dedupe(saveIds.map((id) => readSaveRow(store, id)).filter((r): r is SaveRowSnapshot => r !== null), saveRowKey);
+    const removed = store.removeSaves(saveIds);
+    const gone = rows.filter((r) => readSaveRow(store, r.id) === null);
+    return { removed, change: storeChange("remove_saves", { saves: gone.map((s) => ({ before: s, after: null })) }) };
+  });
+}
+
+/** removeBoardSaves (batch remove from one board) plus the exact removed rows. */
+export function removeBoardSavesWithChange(store: Store, input: { boardId: string; saveIds: readonly string[] }): { changed: number; existing: number; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const rows = dedupe(input.saveIds.map((id) => readSaveRow(store, id)).filter((r): r is SaveRowSnapshot => r !== null), saveRowKey);
+    const res = removeBoardSaves(store, input);
+    const gone = rows.filter((r) => readSaveRow(store, r.id) === null);
+    return { ...res, change: storeChange("remove_saves", { saves: gone.map((s) => ({ before: s, after: null })) }) };
+  });
+}
+
+/** copyOrMoveSaves plus the change: new destination saves and, for a move, the removed source rows. */
+export function copyOrMoveSavesWithChange(
+  store: Store, input: { boardId: string; saveIds: readonly string[]; destinationId: string; move: boolean },
+): { changed: number; existing: number; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const destBefore = new Set(readBoardSaveRows(store, input.destinationId).map((s) => s.id));
+    const sources = dedupe(input.saveIds.map((id) => readSaveRow(store, id)).filter((r): r is SaveRowSnapshot => r !== null), saveRowKey);
+    const res = copyOrMoveSaves(store, input);
+    const added = readBoardSaveRows(store, input.destinationId).filter((s) => !destBefore.has(s.id));
+    const gone = input.move ? sources.filter((r) => readSaveRow(store, r.id) === null) : [];
+    return {
+      ...res,
+      change: storeChange(input.move ? "move_saves" : "copy_saves", {
+        saves: [...added.map((s) => ({ before: null, after: s })), ...gone.map((s) => ({ before: s, after: null }))],
+      }),
+    };
+  });
+}
+
+/** store.moveSave plus the order keys it changed (a rebalance can rewrite every key on the board). */
+export function moveSaveWithChange(store: Store, saveId: string, before: string | null, after: string | null): { order: string; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const boardId = readSaveRow(store, saveId)?.boardId;
+    const rowsBefore = boardId ? readBoardSaveRows(store, boardId) : [];
+    const order = store.moveSave(saveId, before, after);
+    const rowsAfter = boardId ? readBoardSaveRows(store, boardId) : [];
+    return { order, change: storeChange("reorder_save", { saves: diffs(rowsBefore, rowsAfter, saveRowKey) }) };
+  });
+}
+
+/**
+ * deleteSavedItems plus the change for every item it deleted: the item row, every save of it on any board, its
+ * memberships (as kit or member), its canvas picks, and the boards whose cover it was.
+ */
+export function deleteSavedItemsWithChange(
+  store: Store, input: { boardId: string; saveIds: readonly string[]; confirmation: string },
+): ReturnType<typeof deleteSavedItems> & { change: StoreAgentChange } {
+  return store.transaction(() => {
+    const candidates = [...new Set(input.saveIds.map((id) => readSaveRow(store, id)).filter((s): s is SaveRowSnapshot => s !== null && s.part === null).map((s) => s.itemId))];
+    const snaps = candidates.map((id) => ({
+      item: readItemRow(store, id), saves: readItemSaveRows(store, id), memberships: readItemMembershipRows(store, id),
+      picks: readItemPickRows(store, id), covers: readCoverBoardRows(store, id),
+    }));
+    const res = deleteSavedItems(store, input), deleted = new Set(res.items.map((i) => i.id));
+    const hit = snaps.filter((s) => s.item && deleted.has(s.item.id));
+    const covers = dedupe(hit.flatMap((s) => s.covers), boardRowKey);
+    const change = storeChange("delete_items", {
+      items: hit.map((s) => ({ before: s.item!, after: null })),
+      saves: dedupe(hit.flatMap((s) => s.saves), saveRowKey).map((s) => ({ before: s, after: null })),
+      memberships: dedupe(hit.flatMap((s) => s.memberships), membershipRowKey).map((m) => ({ before: m, after: null })),
+      picks: dedupe(hit.flatMap((s) => s.picks), pickRowKey).map((p) => ({ before: p, after: null })),
+      boards: covers.map((b) => ({ before: b, after: readBoardRow(store, b.id) })).filter((d) => !same(d.before, d.after)),
+    });
+    return { ...res, change };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Undo
+// ---------------------------------------------------------------------------------------------------------------
+
+export class UndoConflictError extends Error {
+  override readonly name = "UndoConflictError";
+  constructor(readonly conflicts: UndoConflict[]) {
+    super(conflicts[0]?.message ?? "the change cannot be undone");
+  }
+}
+export const isUndoConflictError = (e: unknown): e is UndoConflictError => e instanceof UndoConflictError;
+
+interface Plan {
+  conflicts: UndoConflict[];
+  apply: () => UndoCounts;
+}
+
+const CONFLICT_MAX = 200;
+const USER_ITEM_ID = /^u_[0-9a-f]{32}$/;
+const label: Record<RowEntity, string> = { board: "board", item: "item", save: "save", membership: "kit membership", pick: "canvas pick" };
+
+function stateConflict<T>(entity: RowEntity, id: string, current: T | null, after: T | null): UndoConflict {
+  if (after === null) return { entity, id, code: "occupied", message: `${label[entity]} ${id} exists again; undo would overwrite it` };
+  if (current === null) return { entity, id, code: "missing", message: `${label[entity]} ${id} was removed after this change` };
+  return { entity, id, code: "changed", message: `${label[entity]} ${id} was changed after this change` };
+}
+
+function planRevert(store: Store, change: StoreAgentChange): Plan {
+  store.ensureAgentFirstTables();
+  const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push(c); };
+  const { boards, items, saves, memberships, picks } = change.rows;
+  let allBefore = true;
+  const check = <T>(entity: RowEntity, ds: readonly RowDiff<T>[], key: (r: T) => string, read: (r: T) => T | null, content: (r: T) => unknown = (r) => r) => {
+    for (const d of ds) {
+      const ref = (d.after ?? d.before)!, current = read(ref);
+      const norm = (r: T | null) => (r === null ? null : content(r));
+      if (!same(norm(current), norm(d.before))) allBefore = false;
+      if (!same(norm(current), norm(d.after))) add(stateConflict(entity, key(ref), current, d.after));
+    }
+  };
+  check("board", boards, boardRowKey, (r) => readBoardRow(store, r.id), boardContent);
+  check("item", items, itemRowKey, (r) => readItemRow(store, r.id), itemContent);
+  check("save", saves, saveRowKey, (r) => readSaveRow(store, r.id));
+  check("membership", memberships, membershipRowKey, (r) => readMembershipRow(store, r));
+  check("pick", picks, pickRowKey, (r) => readPickRow(store, r));
+  if (allBefore && conflicts.length > 0) return { conflicts: [{ entity: "change", id: change.action, code: "already_undone", message: "this change was undone already" }], apply: () => { throw new Error("nothing to apply"); } };
+
+  // What exists once the revert is done (for dependency and slot checks).
+  const boardsGone = new Set(boards.filter((d) => d.before === null).map((d) => d.after!.id));
+  const boardsBack = new Map(boards.filter((d) => d.before !== null).map((d) => [d.before!.id, d.before!]));
+  const itemsGone = new Set(items.filter((d) => d.before === null).map((d) => d.after!.id));
+  const itemsBack = new Set(items.filter((d) => d.before !== null).map((d) => d.before!.id));
+  const savesTouched = new Set(saves.map((d) => saveRowKey((d.after ?? d.before)!)));
+  const membershipsTouched = new Set(memberships.map((d) => membershipRowKey((d.after ?? d.before)!)));
+  const picksTouched = new Set(picks.map((d) => pickRowKey((d.after ?? d.before)!)));
+  const boardExistsAfter = (id: string) => boardsBack.has(id) || (!boardsGone.has(id) && readBoardRow(store, id) !== null);
+  const itemExistsAfter = (id: string) => {
+    if (itemsBack.has(id)) return true;
+    if (itemsGone.has(id)) return false;
+    if (readItemRow(store, id)) return true;
+    // A user item (u_<hex>) that is no longer in the store was deleted; library items are checked by the store's rule.
+    if (USER_ITEM_ID.test(id)) return false;
+    try { store.assertItemReference(id); return true; } catch (e) { if (e instanceof StoreAccessError && e.status === 403) throw e; return false; }
+  };
+  const members = new Set((store.prepare("SELECT user_id FROM workspace_members WHERE workspace_id=:workspace").all() as Row[]).map((r) => str(r.user_id)));
+  const author = (entity: RowEntity, id: string, createdBy: string) => {
+    if (!members.has(createdBy)) add({ entity, id, code: "dependency_missing", message: `${label[entity]} ${id} was made by someone no longer in this workspace` });
+  };
+
+  for (const b of boardsBack.values()) {
+    author("board", b.id, b.createdBy);
+    if (b.parentId && !boardExistsAfter(b.parentId)) add({ entity: "board", id: b.id, code: "dependency_missing", message: `parent board ${b.parentId} of board ${b.id} is gone` });
+    const slugTaken = store.prepare("SELECT id FROM boards WHERE workspace_id=:workspace AND slug=? AND id<>?").get(b.slug, b.id) as Row | undefined;
+    if (slugTaken && !boardsGone.has(str(slugTaken.id))) add({ entity: "board", id: b.id, code: "occupied", message: `board link ${b.slug} is now used by board ${str(slugTaken.id)}` });
+  }
+  for (const id of boardsGone) {
+    const kids = (store.prepare("SELECT id FROM boards WHERE workspace_id=:workspace AND parent_id=?").all(id) as Row[]).map((r) => str(r.id)).filter((k) => !boardsGone.has(k));
+    if (kids.length) add({ entity: "board", id, code: "dependents_added", message: `board ${id} now has sub-board${kids.length === 1 ? "" : "s"} ${kids.slice(0, 3).join(", ")}` });
+    const extra = readBoardSaveRows(store, id).filter((s) => !savesTouched.has(s.id));
+    if (extra.length) add({ entity: "board", id, code: "dependents_added", message: `board ${id} has ${extra.length} save${extra.length === 1 ? "" : "s"} added after this change` });
+  }
+  for (const id of itemsGone) {
+    const extraSaves = readItemSaveRows(store, id).filter((s) => !savesTouched.has(s.id));
+    const extraMembers = readItemMembershipRows(store, id).filter((m) => !membershipsTouched.has(membershipRowKey(m)));
+    const extraPicks = readItemPickRows(store, id).filter((p) => !picksTouched.has(pickRowKey(p)));
+    if (extraSaves.length || extraMembers.length || extraPicks.length) add({ entity: "item", id, code: "dependents_added", message: `item ${id} was saved, picked or added to a kit after this change` });
+  }
+  for (const it of items) if (it.before) author("item", it.before.id, it.before.createdBy);
+
+  const restoredSaves = saves.filter((d) => d.before !== null).map((d) => d.before!);
+  const restoredSlots = new Map<string, string>();
+  for (const s of restoredSaves) {
+    author("save", s.id, s.createdBy);
+    if (!boardExistsAfter(s.boardId)) add({ entity: "save", id: s.id, code: "dependency_missing", message: `board ${s.boardId} of save ${s.id} is gone` });
+    if (!itemExistsAfter(s.itemId)) add({ entity: "save", id: s.id, code: "dependency_missing", message: `item ${s.itemId} of save ${s.id} is gone` });
+    const slotKey = `${s.boardId}\u0000${slot(s)}`;
+    if (restoredSlots.has(slotKey)) add({ entity: "save", id: s.id, code: "occupied", message: `save ${s.id} and ${restoredSlots.get(slotKey)} restore the same board slot` });
+    restoredSlots.set(slotKey, s.id);
+    const holder = store.prepare("SELECT id FROM saves WHERE workspace_id=:workspace AND board_id=? AND item_id=? AND ifnull(part,'')=? AND id<>?").get(s.boardId, s.itemId, s.part ?? "", s.id) as Row | undefined;
+    if (holder && !savesTouched.has(str(holder.id))) add({ entity: "save", id: s.id, code: "occupied", message: `board ${s.boardId} already holds item ${s.itemId}${s.part ? ` part ${s.part}` : ""} as save ${str(holder.id)}` });
+  }
+  for (const m of memberships) if (m.before) {
+    const b = m.before, id = membershipRowKey(b).replaceAll("\u0000", "/");
+    author("membership", id, b.createdBy);
+    if (!itemExistsAfter(b.kitId) || !itemExistsAfter(b.itemId)) add({ entity: "membership", id, code: "dependency_missing", message: `kit ${b.kitId} or member ${b.itemId} is gone` });
+  }
+  for (const p of picks) if (p.before && !itemExistsAfter(p.before.itemId)) add({ entity: "pick", id: pickRowKey(p.before).replaceAll("\u0000", "/"), code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick is gone` });
+  for (const b of boards) if (b.before?.cover && !itemExistsAfter(b.before.cover)) add({ entity: "board", id: b.before.id, code: "dependency_missing", message: `cover item ${b.before.cover} of board ${b.before.id} is gone` });
+
+  return { conflicts, apply: () => applyRevert(store, change) };
+}
+
+/** Authorization mirrors the forward operations: removing or recreating boards and items, or rows another member made, is owner work in a shared workspace. */
+function authorizeRevert(store: Store, change: StoreAgentChange): void {
+  if (!strictWorkspace()) return;
+  const { boards, items, saves, memberships } = change.rows, actor = store.scope.userId;
+  const structural = boards.some((d) => d.before === null || d.after === null) || items.length > 0;
+  const others = [...saves.flatMap((d) => [d.before, d.after]), ...memberships.flatMap((d) => [d.before, d.after])]
+    .some((r) => r !== null && r.createdBy !== actor);
+  if (structural || others || change.action === "merge_boards") store.assertOwner();
+}
+
+function depth(store: Store, id: string): number {
+  let n = 0, cursor: string | null = id;
+  const seen = new Set<string>();
+  while (cursor && !seen.has(cursor) && n < 1000) { seen.add(cursor); cursor = readBoardRow(store, cursor)?.parentId ?? null; n++; }
+  return n;
+}
+
+function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
+  const { boards, items, saves, memberships, picks } = change.rows;
+  // 1. Rows with no dependents first: saves, memberships, picks the change made or changed.
+  const delSave = store.prepare("DELETE FROM saves WHERE workspace_id=:workspace AND id=?");
+  for (const d of saves) if (d.after) delSave.run(d.after.id);
+  const delMember = store.prepare("DELETE FROM memberships WHERE workspace_id=:workspace AND kit_id=? AND item_id=? AND ifnull(part,'')=?");
+  for (const d of memberships) if (d.after) delMember.run(d.after.kitId, d.after.itemId, d.after.part ?? "");
+  const delPick = store.prepare("DELETE FROM canvas_picks WHERE workspace_id=:workspace AND canvas_id=? AND item_id=? AND part=?");
+  for (const d of picks) if (d.after) delPick.run(d.after.canvasId, d.after.itemId, d.after.part ?? "");
+  // 2. Items and boards the change made.
+  const delItem = store.prepare("DELETE FROM items WHERE workspace_id=:workspace AND id=?");
+  for (const d of items) if (d.before === null) delItem.run(d.after!.id);
+  const goneBoards = boards.filter((d) => d.before === null).map((d) => d.after!.id).sort((a, b) => depth(store, b) - depth(store, a));
+  const delBoard = store.prepare("DELETE FROM boards WHERE workspace_id=:workspace AND id=?");
+  for (const id of goneBoards) delBoard.run(id);
+  // 3. Boards back to their exact rows, parents before children.
+  const back = boards.filter((d) => d.before !== null).map((d) => d.before!), backIds = new Set(back.map((b) => b.id)), placed = new Set<string>();
+  const ordered: BoardRowSnapshot[] = [];
+  const visit = (b: BoardRowSnapshot, trail: Set<string>) => {
+    if (placed.has(b.id) || trail.has(b.id)) return;
+    trail.add(b.id);
+    const parent = b.parentId && backIds.has(b.parentId) ? back.find((x) => x.id === b.parentId) : undefined;
+    if (parent) visit(parent, trail);
+    placed.add(b.id); ordered.push(b);
+  };
+  for (const b of back) visit(b, new Set());
+  const updBoard = store.prepare("UPDATE boards SET slug=?, title=?, description=?, cover=?, parent_id=?, is_private=?, ord=?, created_by=?, created_at=?, updated_at=? WHERE workspace_id=:workspace AND id=?");
+  const insBoard = store.prepare("INSERT INTO boards (workspace_id, created_by, id, slug, title, description, cover, parent_id, is_private, created_at, updated_at, ord) VALUES (:workspace, ?,?,?,?,?,?,?,?,?,?,?)");
+  for (const b of ordered) {
+    if (Number(updBoard.run(b.slug, b.title, b.description, b.cover, b.parentId, b.isPrivate ? 1 : 0, b.ord, b.createdBy, b.createdAt, b.updatedAt, b.id).changes) === 0)
+      insBoard.run(b.createdBy, b.id, b.slug, b.title, b.description, b.cover, b.parentId, b.isPrivate ? 1 : 0, b.createdAt, b.updatedAt, b.ord);
+  }
+  // 4. Items back, then the rows that point at them.
+  const updItem = store.prepare("UPDATE items SET kind=?, json=?, created_by=?, created_at=?, updated_at=? WHERE workspace_id=:workspace AND id=?");
+  const insItem = store.prepare("INSERT INTO items (workspace_id, created_by, id, kind, json, created_at, updated_at) VALUES (:workspace, ?,?,?,?,?,?)");
+  for (const d of items) if (d.before) {
+    const i = d.before;
+    if (Number(updItem.run(i.kind, i.json, i.createdBy, i.createdAt, i.updatedAt, i.id).changes) === 0) insItem.run(i.createdBy, i.id, i.kind, i.json, i.createdAt, i.updatedAt);
+  }
+  const insSave = store.prepare("INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, ?,?,?,?,?,?,?,?)");
+  for (const d of saves) if (d.before) { const s = d.before; insSave.run(s.createdBy, s.id, s.boardId, s.itemId, s.part, s.order, s.note, s.savedAt); }
+  const insMember = store.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, ?,?,?,?,?,?)");
+  for (const d of memberships) if (d.before) { const m = d.before; insMember.run(m.createdBy, m.kitId, m.itemId, m.part, m.role, m.order); }
+  const insPick = store.prepare("INSERT INTO canvas_picks (workspace_id, canvas_id, item_id, part, role, ord, created_at) VALUES (:workspace, ?,?,?,?,?,?)");
+  for (const d of picks) if (d.before) { const p = d.before; insPick.run(p.canvasId, p.itemId, p.part ?? "", p.role, p.ord, p.createdAt); }
+  // A merge undo leaves the target board touched now, like any other save change.
+  if (change.merge && readBoardRow(store, change.merge.targetId)) store.prepare("UPDATE boards SET updated_at=? WHERE workspace_id=:workspace AND id=?").run(nowIso(), change.merge.targetId);
+  return { boards: boards.length, items: items.length, saves: saves.length, memberships: memberships.length, picks: picks.length, nodes: 0 };
+}
+
+/** Conflicts that would stop `revertAgentChange` right now (empty when it would succeed). Writes nothing. */
+export function checkAgentChangeRevert(store: Store, change: StoreAgentChange): UndoConflict[] {
+  return planRevert(store, StoreAgentChangeSchema.parse(change)).conflicts;
+}
+
+/**
+ * Restores the exact `before` rows of a store change in one transaction (nested inside the caller's, if any).
+ * Throws UndoConflictError, writing nothing, when any touched row differs from `after` or a restore would collide;
+ * throws StoreAccessError when the actor may not make the inverse writes.
+ */
+export function revertAgentChange(store: Store, rawChange: StoreAgentChange): UndoCounts {
+  const change = StoreAgentChangeSchema.parse(rawChange);
+  if (!(STORE_CHANGE_ACTIONS as readonly string[]).includes(change.action)) throw new UndoConflictError([{ entity: "change", id: change.action, code: "unsupported", message: `cannot undo ${change.action}` }]);
+  return store.transaction(() => {
+    authorizeRevert(store, change);
+    const plan = planRevert(store, change);
+    if (plan.conflicts.length) throw new UndoConflictError(plan.conflicts);
+    return plan.apply();
+  });
+}

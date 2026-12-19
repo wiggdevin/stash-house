@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
-  AGENT_TOOL_INPUTS, AgentChangeV2Schema, AgentReceiptSchema, ClientCommandAckBodySchema, ClientCommandOutcomeSchema,
+  AGENT_TOOL_INPUTS, AgentChangeV2Schema, CLIENT_ACK_REASONS, ClientAckReasonSchema, clientAckStatusFor, AgentReceiptSchema, ClientCommandAckBodySchema, ClientCommandOutcomeSchema,
   PlaceAssetsInputSchema, PlaceAssetsResultSchema, ResearchProvenanceSchema, ResearchResultItemSchema, ResearchSaveProvenanceSchema,
   ResearchSourceIdsInputSchema, ResearchSourceSelectionSchema, RowDiffSetSchema, UndoOutcomeSchema, countPlacements,
   emptyRowDiffSet, isKnownClientAckReason, membershipRowKey, normalizeResearchSource, parseAgentChange, pickRowKey,
@@ -91,9 +91,13 @@ describe("research source contract", () => {
     expect(normalizeResearchSource(" Twentyfirst ")).toBe("21st");
     expect(normalizeResearchSource("catalog")).toBe("inspo");
     expect(normalizeResearchSource("bing")).toBeNull();
+    for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      expect(normalizeResearchSource(name)).toBeNull();
+      expect(ResearchSourceSelectionSchema.safeParse([name]).success).toBe(false);
+    }
     expect(ResearchSourceSelectionSchema.parse(["web", "search", "awwwards", "21st.dev"])).toEqual(["web", "awwwards", "21st"]);
     expect(ResearchSourceSelectionSchema.safeParse(["web", "bing"]).success).toBe(false);
-    expect(ResearchSourceSelectionSchema.safeParse([]).success).toBe(false);
+    expect(ResearchSourceSelectionSchema.parse([])).toEqual([]);
   });
 
   it("keeps tool inputs plain: canonical ids, 1 to 5, unique", () => {
@@ -114,6 +118,8 @@ describe("research source contract", () => {
     expect(ResearchProvenanceSchema.parse(provenance)).toEqual(provenance);
     expect(ResearchResultItemSchema.safeParse({ id: "rr_0123456789abcdef", title: "t", url: "https://example.com/", source: "awwwards", savable: true, provenance }).success).toBe(true);
     expect(ResearchSaveProvenanceSchema.safeParse({ source: "web" }).success).toBe(true);
+    // A result's provenance passes back unchanged into a save.
+    expect(ResearchSaveProvenanceSchema.parse(provenance)).toEqual(provenance);
     expect(ResearchSaveProvenanceSchema.safeParse({ source: "nope" }).success).toBe(false);
   });
 });
@@ -124,7 +130,18 @@ describe("client ack contract", () => {
     expect(ClientCommandAckBodySchema.safeParse({ commandId: "cmd_1", ok: false, status: "stale", reason: "revision_mismatch" }).success).toBe(true);
     expect(ClientCommandAckBodySchema.safeParse({ commandId: "cmd_1", ok: true, status: "timeout" }).success).toBe(false);
     expect(ClientCommandAckBodySchema.safeParse({ commandId: "cmd_1", ok: false, reason: "Not Snake" }).success).toBe(false);
-    expect(isKnownClientAckReason("filter_mismatch")).toBe(true);
-    expect(ClientCommandOutcomeSchema.parse({ ok: false, commandId: "c", status: "timeout", reason: "timed_out", error: "no ack" }).ok).toBe(false);
+    expect(isKnownClientAckReason("filters_mismatch")).toBe(true);
+    expect(isKnownClientAckReason("filter_mismatch")).toBe(false);
+    expect(ClientCommandOutcomeSchema.parse({ ok: false, commandId: "c", status: "timeout", reason: "timeout", error: "no ack", result: { expected: 1, actual: 2 } }).ok).toBe(false);
+    // The success shape the bridge returns today stays valid.
+    expect(ClientCommandOutcomeSchema.safeParse({ ok: true, commandId: "c", result: { href: "/" }, revision: 3 }).success).toBe(true);
+    expect(ClientCommandOutcomeSchema.safeParse({ ok: true, commandId: "c", error: "browser note" }).success).toBe(true);
+  });
+
+  it("derives the failure status from the reason", () => {
+    expect(["invalid_command", "run_not_live", "forbidden", "push_failed"].map(clientAckStatusFor)).toEqual(["rejected", "rejected", "rejected", "rejected"]);
+    expect([clientAckStatusFor("run_ended"), clientAckStatusFor("timeout"), clientAckStatusFor("superseded"), clientAckStatusFor("filters_mismatch"), clientAckStatusFor("new_reason")])
+      .toEqual(["cancelled", "timeout", "stale", "failed", "failed"]);
+    for (const r of CLIENT_ACK_REASONS) expect(ClientAckReasonSchema.safeParse(r).success).toBe(true);
   });
 });
