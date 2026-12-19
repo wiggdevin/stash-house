@@ -5,7 +5,8 @@
 // fetch with a vi.fn (safeFetch uses a mocked global fetch instead of its pinned https client), then mock the
 // search adapters `@/maker/web-refs/inspo` (searchInspo), `@/maker/web-refs/service` (searchWebReferences) and
 // `@/inspo/twentyfirst` (searchComponents). General web search goes through that fetch stub at
-// https://api.duckduckgo.com/?q=<query>&format=json&no_html=1&skip_disambig=1.
+// https://api.duckduckgo.com/?q=<query>&format=json&no_html=1&skip_disambig=1. Agent-run saves and their undo
+// records are covered with real live runs in research-journal.test.ts.
 import { rmSync } from "node:fs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getStore } from "@stash/data";
@@ -22,7 +23,6 @@ const mocks = vi.hoisted(() => ({
   searchInspo: vi.fn(),
   searchWebReferences: vi.fn(),
   searchComponents: vi.fn(),
-  recordAgentChange: vi.fn(),
 }));
 
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
@@ -32,7 +32,6 @@ vi.mock("@/maker/web-refs/inspo", async (orig) => ({
 }));
 vi.mock("@/maker/web-refs/service", () => ({ searchWebReferences: mocks.searchWebReferences }));
 vi.mock("@/inspo/twentyfirst", () => ({ searchComponents: mocks.searchComponents }));
-vi.mock("@/app/api/_agent-receipt", () => ({ recordAgentChange: mocks.recordAgentChange }));
 
 const research = await import("@/agent-server/research");
 const { researchResultId, researchSourceOf, researchWeb, saveWebAsset } = research;
@@ -249,9 +248,9 @@ describe("save with provenance", () => {
     expect(item.rights.basis).toContain("research source: url");
 
     // A claim that contradicts the server's sighting is kept as the client's word, never as verified fact.
-    const forged = await saveWebAsset(scope, { url: other, resultId: second.id, provenance: { source: "web", query: "forged", pageUrl: "https://elsewhere.example/" } });
+    const forged = await saveWebAsset(scope, { url: other, resultId: second.id, provenance: { source: "web", query: "forged", pageUrl: "https://elsewhere.example/", retrievedAt: found.retrievedAt! } });
     const forgedItem = forged.item as StashItem;
-    expect(forged.provenance).toEqual({ source: "web", query: "forged", pageUrl: "https://elsewhere.example/", retrievedAt: null, resultId: second.id, alsoFoundIn: [], verified: false, evidence: "unmatched" });
+    expect(forged.provenance).toEqual({ source: "web", query: "forged", pageUrl: "https://elsewhere.example/", retrievedAt: found.retrievedAt, resultId: second.id, alsoFoundIn: [], verified: false, evidence: "unmatched" });
     expect(forgedItem.rights.attribution).not.toContain("found on");
     expect(forgedItem.rights.basis).toContain("unverified research source: web");
   });
@@ -264,18 +263,22 @@ describe("save with provenance", () => {
       resultId: researchResultId("https://claimed.example/other.png"),
       provenance: { source: "awwwards", query: "dark\u0000 grid", pageUrl: "https://www.awwwards.com/sites/x", alsoFoundIn: ["awwwards", "inspo"] },
     });
-    expect(out.provenance).toMatchObject({ source: "awwwards", query: "dark grid", pageUrl: "https://www.awwwards.com/sites/x", alsoFoundIn: ["inspo"], verified: false, evidence: "missing" });
+    expect(out.provenance).toMatchObject({ source: "awwwards", query: "dark grid", pageUrl: "https://www.awwwards.com/sites/x", alsoFoundIn: ["inspo"], verified: false, evidence: "unmatched" });
   });
 
   it("never verifies against another user's research", async () => {
-    const url = "https://private.example/site";
-    mocks.searchInspo.mockReturnValue({ hits: [{ ...inspoHit(6), pageUrl: url, liveUrl: url }] });
-    routeFetch({ [url]: () => png(13) });
+    const url = "https://private.example/site", echoed = "https://private.example/echoed";
+    mocks.searchInspo.mockReturnValue({ hits: [url, echoed].map((u, n) => ({ ...inspoHit(6 + n), pageUrl: u, liveUrl: u })) });
+    routeFetch({ [url]: () => png(13), [echoed]: () => png(15) });
     const other: StoreScope = { workspaceId: scope.workspaceId, userId: `${scope.userId}-other` };
     const found = await researchWeb(other, { query: "private", sources: ["inspo"] });
+    const of = (u: string) => found.results.find((r) => r.url === u)!;
 
-    const out = await saveWebAsset(scope, { url, resultId: found.results[0]!.id });
-    expect(out.provenance).toMatchObject({ resultId: found.results[0]!.id, source: null, verified: false, evidence: "missing" });
+    const out = await saveWebAsset(scope, { url, resultId: of(url).id });
+    expect(out.provenance).toMatchObject({ resultId: of(url).id, source: null, verified: false, evidence: "insufficient" });
+    // Their search echoed in full: this person holds no sighting of it and has dropped none.
+    const copied = await saveWebAsset(scope, { url: echoed, resultId: of(echoed).id, provenance: JSON.parse(JSON.stringify(of(echoed).provenance)) });
+    expect(copied.provenance).toMatchObject({ source: "inspo", query: "private", verified: false, evidence: "missing" });
   });
 
   it("refuses a malformed resultId or an unknown provenance source", async () => {
@@ -490,6 +493,40 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
     vi.setSystemTime(start);
   };
 
+  it("keeps a shown Awwwards result through repeated Inspo searches, and never verifies by id alone", async () => {
+    // The re-review's case: a URL seen on Awwwards, then many times on Inspo for another query.
+    const urls = ["a", "b", "c", "d"].map((k) => `https://repeated.example/${k}`);
+    const [a, b, c, d] = urls as [string, string, string, string];
+    routeFetch(Object.fromEntries(urls.map((u, i) => [u, () => png(150 + i)])));
+    const t0 = Date.now() + 30_000;
+    fakeClock(t0);
+    try {
+      mocks.searchWebReferences.mockResolvedValue({ results: urls.map((u, i) => ({ ...awwwardsHit(160 + i), liveUrl: u })) });
+      const first = await researchWeb(scope, { query: "first query", sources: ["awwwards"] });
+      mocks.searchInspo.mockReturnValue({ hits: urls.map((u, i) => ({ ...inspoHit(160 + i), pageUrl: u, liveUrl: u })) });
+      const inspo: Awaited<ReturnType<typeof researchWeb>>[] = [];
+      for (let i = 1; i <= 20; i++) {
+        vi.setSystemTime(t0 + i * 1000);
+        inspo.push(await researchWeb(scope, { query: "other query", sources: ["inspo"] }));
+      }
+      const of = (out: typeof first, url: string) => out.results.find((r) => r.url === url)!;
+
+      // By id alone the save names a URL, not a search: never verified, whatever is held.
+      const idOnly = await saveWebAsset(scope, { url: a, resultId: of(first, a).id });
+      expect(idOnly.provenance).toMatchObject({ source: null, query: null, resultId: of(first, a).id, verified: false, evidence: "insufficient" });
+      // Repeating a search costs a time, not the earlier result's place: the Awwwards result still verifies as itself.
+      expect((await saveWebAsset(scope, { url: b, resultId: of(first, b).id, provenance: echo(of(first, b)) })).provenance)
+        .toMatchObject({ source: "awwwards", query: "first query", retrievedAt: first.retrievedAt, verified: true, evidence: "matched" });
+      // Only the last 16 times of one search are kept: the first Inspo time is gone, the latest is held.
+      expect((await saveWebAsset(scope, { url: c, resultId: of(inspo[0]!, c).id, provenance: echo(of(inspo[0]!, c)) })).provenance)
+        .toMatchObject({ source: "inspo", retrievedAt: inspo[0]!.retrievedAt, verified: false, evidence: "expired" });
+      expect((await saveWebAsset(scope, { url: d, resultId: of(inspo[19]!, d).id, provenance: echo(of(inspo[19]!, d)) })).provenance)
+        .toMatchObject({ source: "inspo", query: "other query", retrievedAt: inspo[19]!.retrievedAt, verified: true, evidence: "matched" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never verifies an evicted Awwwards sighting as the later Inspo ones, by id or by claim", async () => {
     const urls = ["a", "b", "c", "d", "e"].map((k) => `https://evicted.example/${k}`);
     const [a, b, c, d, e] = urls as [string, string, string, string, string];
@@ -501,9 +538,10 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
       const first = await researchWeb(scope, { query: "first query", sources: ["awwwards"] });
       mocks.searchInspo.mockReturnValue({ hits: urls.map((u, i) => ({ ...inspoHit(60 + i), pageUrl: u, liveUrl: u })) });
       let latest = first;
+      // Eight other Inspo searches: with the Awwwards one that is nine kinds of sighting, one past the 8 kept.
       for (let i = 1; i <= 8; i++) {
         vi.setSystemTime(t0 + i * 1000);
-        latest = await researchWeb(scope, { query: "other query", sources: ["inspo"] });
+        latest = await researchWeb(scope, { query: `other query ${i}`, sources: ["inspo"] });
       }
       const of = (out: typeof first, url: string) => out.results.find((r) => r.url === url)!;
 
@@ -520,9 +558,9 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
 
       // What is still held verifies: in full, or in part when nothing of that instant was dropped.
       expect((await saveWebAsset(scope, { url: d, resultId: of(latest, d).id, provenance: echo(of(latest, d)) })).provenance)
-        .toMatchObject({ source: "inspo", query: "other query", retrievedAt: latest.retrievedAt, verified: true, evidence: "matched" });
+        .toMatchObject({ source: "inspo", query: "other query 8", retrievedAt: latest.retrievedAt, verified: true, evidence: "matched" });
       expect((await saveWebAsset(scope, { url: e, provenance: { source: "inspo", retrievedAt: latest.retrievedAt! } })).provenance)
-        .toMatchObject({ source: "inspo", query: "other query", retrievedAt: latest.retrievedAt, verified: true, evidence: "matched" });
+        .toMatchObject({ source: "inspo", query: "other query 8", retrievedAt: latest.retrievedAt, verified: true, evidence: "matched" });
     } finally {
       vi.useRealTimers();
     }
@@ -552,7 +590,7 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
       expect((await saveWebAsset(scope, { url: j, provenance: { source: "inspo", query: "later query", pageUrl: null, alsoFoundIn: [] } })).provenance)
         .toMatchObject({ source: "inspo", query: "later query", retrievedAt: null, verified: false, evidence: "insufficient" });
       expect((await saveWebAsset(scope, { url: k, provenance: { source: "awwwards", query: "first query" } })).provenance)
-        .toMatchObject({ source: "awwwards", verified: false, evidence: "unmatched" });
+        .toMatchObject({ source: "awwwards", verified: false, evidence: "insufficient" });
     } finally {
       vi.useRealTimers();
     }
@@ -595,6 +633,13 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
       expect(await save(u(7), reversed.both)).toMatchObject({ alsoFoundIn: ["inspo"], verified: true, evidence: "matched" });
       const { alsoFoundIn: _gone, ...reversedWithout } = (await pair(u(8), true)).alone;
       expect(await save(u(8), reversedWithout)).toMatchObject({ verified: false, evidence: "ambiguous" });
+
+      // The same search twice in one millisecond is one sighting, not two.
+      const twice = u(10);
+      mocks.searchInspo.mockReturnValue({ hits: [{ ...inspoHit(92), pageUrl: twice, liveUrl: twice }] });
+      const once = (await researchWeb(scope, { query: "twice query", sources: ["inspo"] })).results[0]!;
+      await researchWeb(scope, { query: "twice query", sources: ["inspo"] });
+      expect(await save(twice, echo(once))).toMatchObject({ verified: true, evidence: "matched" });
 
       // Two other sources, claimed in the other order.
       const three = u(9), ddg = `https://api.duckduckgo.com/?q=${encodeURIComponent("three query")}&format=json&no_html=1&skip_disambig=1`;
@@ -642,11 +687,12 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
         const alone = (await researchWeb(scope, { query: "twin query", sources: ["awwwards"] })).results[0]!;
         twins.set(url, { both: echo(both), alone: echo(alone) });
       }
-      // Seven later sightings each push the first of the twins (Awwwards+Inspo) out of the 8 kept per result.
+      // Seven later searches, each its own kind of sighting, push the first of the twins (Awwwards+Inspo) out of the 8
+      // kept per result.
       mocks.searchInspo.mockReturnValue({ hits: urls.map((url, n) => ({ ...inspoHit(96 + n), pageUrl: url, liveUrl: url })) });
       for (let n = 1; n <= 7; n++) {
         vi.setSystemTime(t0 + n * 1000);
-        await researchWeb(scope, { query: "filler", sources: ["inspo"] });
+        await researchWeb(scope, { query: `filler ${n}`, sources: ["inspo"] });
       }
       routeFetch(Object.fromEntries(urls.map((url, n) => [url, () => png(300 + n)])));
       const [x1, x2, x3] = urls as [string, string, string];
@@ -659,13 +705,103 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
     }
   });
 
+  it("counts sightings that differ only in form as one, so they never push out another", async () => {
+    const url = "https://same-form.example/a";
+    routeFetch({ [url]: () => png(610) });
+    const t0 = Date.now() + 210_000;
+    fakeClock(t0);
+    try {
+      mocks.searchInspo.mockReturnValue({ hits: [{ ...inspoHit(140), pageUrl: url, liveUrl: url }] });
+      const shown = (await researchWeb(scope, { query: "shown query", sources: ["inspo"] })).results[0]!;
+      // Eight Awwwards searches whose query and page differ only in form (control characters, host case, fragment):
+      // one kind of sighting, not eight, so the Inspo one is still held.
+      for (let i = 1; i <= 8; i++) {
+        vi.setSystemTime(t0 + i * 1000);
+        const host = i % 2 ? "WWW.AWWWARDS.COM" : "www.awwwards.com";
+        mocks.searchWebReferences.mockResolvedValue({ results: [{ ...awwwardsHit(140), liveUrl: url, pageUrl: `https://${host}/sites/same-form#v${i}` }] });
+        await researchWeb(scope, { query: i % 2 ? "form query" : "form\u0000 query", sources: ["awwwards"] });
+      }
+      expect((await saveWebAsset(scope, { url, resultId: shown.id, provenance: echo(shown) })).provenance)
+        .toMatchObject({ source: "inspo", query: "shown query", verified: true, evidence: "matched" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps each person's research to their share, so one person's searching never drops or relabels another's", async () => {
+    const memoryKey = Symbol.for("stash.research.provenance.v4");
+    type Held = { people: Map<string, { results: Map<string, unknown>; lostUpTo: number }>; size: number };
+    type Result = Awaited<ReturnType<typeof researchWeb>>["results"][number];
+    const held = () => (globalThis as unknown as Record<symbol, Held>)[memoryKey]!;
+    const t0 = Date.now() + 270_000;
+    fakeClock(t0);
+    // A fresh memory, so the counts below are this test's alone.
+    delete (globalThis as Record<symbol, unknown>)[memoryKey];
+    try {
+      const [m1, m2] = ["m1", "m2"].map((k) => `https://share-mine.example/${k}`) as [string, string];
+      mocks.searchWebReferences.mockResolvedValue({ results: [m1, m2].map((u, n) => ({ ...awwwardsHit(130 + n), liveUrl: u })) });
+      const mine = await researchWeb(scope, { query: "my query", sources: ["awwwards"] });
+
+      // Three others each look at 2025 pages, 25 a search: past the 2000 kept per person, and together past the 5000.
+      let tick = 0;
+      const heavy = async (who: string) => {
+        const them: StoreScope = { workspaceId: scope.workspaceId, userId: `${scope.userId}-share-${who}` };
+        let first: Result | undefined;
+        for (let n = 0; n < 81; n++) {
+          vi.setSystemTime(t0 + ++tick);
+          mocks.searchInspo.mockReturnValue({ hits: Array.from({ length: 25 }, (_, i) => inspoHit(n * 25 + i, `${who}.share.example`)) });
+          const out = await researchWeb(them, { query: `${who} query`, sources: ["inspo"], limit: 25 });
+          expect(out.results).toHaveLength(25);
+          first ??= out.results[0];
+        }
+        return held().people.get(`${them.workspaceId}\n${them.userId}`)!;
+      };
+      // Alone, one person past their share gives up their oldest results, and remembers when.
+      const one = await heavy("one");
+      expect(one.results.size).toBe(2000);
+      expect(one.lostUpTo).toBe(t0 + 1);
+      expect(held().size).toBe(2002);
+      await heavy("two");
+      await heavy("three");
+      expect(held().size).toBe(5000);
+      expect(held().size).toBe([...held().people.values()].reduce((n, person) => n + person.results.size, 0));
+      for (const person of held().people.values()) expect(person.results.size).toBeLessThanOrEqual(2000);
+
+      // Mine are the oldest of all, yet still held and read as before, in full and in part.
+      routeFetch({ [m1]: () => png(180), [m2]: () => png(181) });
+      const of = (u: string) => mine.results.find((r) => r.url === u)!;
+      expect((await saveWebAsset(scope, { url: m1, resultId: of(m1).id, provenance: echo(of(m1)) })).provenance)
+        .toMatchObject({ source: "awwwards", query: "my query", verified: true, evidence: "matched" });
+      expect((await saveWebAsset(scope, { url: m2, provenance: { source: "awwwards", retrievedAt: mine.retrievedAt! } })).provenance)
+        .toMatchObject({ source: "awwwards", query: "my query", verified: true, evidence: "matched" });
+
+      // Past my own share, my oldest go, and a claim for one of them reads as expired, not as never seen.
+      const before = held().size;
+      let myFirst: Result | undefined;
+      for (let n = 0; n < 81; n++) {
+        vi.setSystemTime(t0 + ++tick);
+        mocks.searchInspo.mockReturnValue({ hits: Array.from({ length: 25 }, (_, i) => inspoHit(n * 25 + i, "me.share.example")) });
+        const out = await researchWeb(scope, { query: "my heavy query", sources: ["inspo"], limit: 25 });
+        myFirst ??= out.results[0];
+      }
+      expect(held().size).toBe(before);
+      routeFetch({ [myFirst!.url]: () => png(182) });
+      expect((await saveWebAsset(scope, { url: myFirst!.url, resultId: myFirst!.id, provenance: echo(myFirst!) })).provenance)
+        .toMatchObject({ source: "inspo", query: "my heavy query", verified: false, evidence: "expired" });
+    } finally {
+      vi.useRealTimers();
+      // The tests after this one start from an empty memory rather than one filled in the fake future.
+      delete (globalThis as Record<symbol, unknown>)[memoryKey];
+    }
+  });
+
   it("remembers that a whole result was forgotten, so an old claim for it is expired rather than unmatched", async () => {
     const url = "https://forgotten.example/a", other = "https://forgotten.example/other";
     routeFetch({ [url]: () => png(400) });
     const t0 = Date.now() + 300_000;
     fakeClock(t0);
     // A fresh memory, so the age sweep reaches this result's entry (the sweep stops at the first entry still in date).
-    delete (globalThis as Record<symbol, unknown>)[Symbol.for("stash.research.provenance.v3")];
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for("stash.research.provenance.v4")];
     try {
       mocks.searchWebReferences.mockResolvedValue({ results: [{ ...awwwardsHit(97), liveUrl: url }] });
       const first = (await researchWeb(scope, { query: "old query", sources: ["awwwards"] })).results[0]!;
@@ -679,7 +815,7 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
     } finally {
       vi.useRealTimers();
       // This test moved the memory's horizon into the fake future; start the tests after it from a fresh memory.
-      delete (globalThis as Record<symbol, unknown>)[Symbol.for("stash.research.provenance.v3")];
+      delete (globalThis as Record<symbol, unknown>)[Symbol.for("stash.research.provenance.v4")];
     }
   });
 
@@ -731,21 +867,33 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
     }
   });
 
-  // Last in this block: it replaces the in-memory sightings, as a process restart does.
+  // Last in this block: it replaces the in-memory sightings and loads the module again, as a process restart does.
   it("treats a restart as lost evidence, so a later sighting never verifies an earlier result", async () => {
-    const url = "https://restart.example/a", other = "https://restart.example/b";
-    routeFetch({ [url]: () => png(91), [other]: () => png(92) });
+    const url = "https://restart.example/a", other = "https://restart.example/b", fresh = "https://restart.example/c";
+    routeFetch({ [url]: () => png(91), [other]: () => png(92), [fresh]: () => png(93) });
     mocks.searchWebReferences.mockResolvedValue({ results: [{ ...awwwardsHit(80), liveUrl: url }, { ...awwwardsHit(81), liveUrl: other }] });
     const before = await researchWeb(scope, { query: "before restart", sources: ["awwwards"] });
     await new Promise((r) => setTimeout(r, 5));
-    delete (globalThis as Record<symbol, unknown>)[Symbol.for("stash.research.provenance.v3")];
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for("stash.research.provenance.v4")];
+    vi.resetModules();
+    const restarted = await import("@/agent-server/research");
+
+    // The first search after the restart takes a while. The memory started with the module, not with that search's
+    // answer, so what the search hands out verifies, in part too.
+    mocks.searchWebReferences.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      return { results: [{ ...awwwardsHit(82), liveUrl: fresh }] };
+    });
+    const slow = await restarted.researchWeb(scope, { query: "slow search", sources: ["awwwards"] });
     mocks.searchInspo.mockReturnValue({ hits: [url, other].map((u, n) => ({ ...inspoHit(80 + n), pageUrl: u, liveUrl: u })) });
-    await researchWeb(scope, { query: "after restart", sources: ["inspo"] });
+    await restarted.researchWeb(scope, { query: "after restart", sources: ["inspo"] });
     const of = (u: string) => before.results.find((r) => r.url === u)!;
 
-    expect((await saveWebAsset(scope, { url, resultId: of(url).id })).provenance).toMatchObject({ source: null, verified: false, evidence: "insufficient" });
-    expect((await saveWebAsset(scope, { url: other, resultId: of(other).id, provenance: echo(of(other)) })).provenance)
+    expect((await restarted.saveWebAsset(scope, { url, resultId: of(url).id })).provenance).toMatchObject({ source: null, verified: false, evidence: "insufficient" });
+    expect((await restarted.saveWebAsset(scope, { url: other, resultId: of(other).id, provenance: echo(of(other)) })).provenance)
       .toMatchObject({ source: "awwwards", query: "before restart", verified: false, evidence: "expired" });
+    expect((await restarted.saveWebAsset(scope, { url: fresh, provenance: { source: "awwwards", retrievedAt: slow.retrievedAt! } })).provenance)
+      .toMatchObject({ source: "awwwards", query: "slow search", verified: true, evidence: "matched" });
   });
 });
 
@@ -812,7 +960,8 @@ describe("/api/agent/research route", () => {
     const resultId = researchResultId("https://route.example/a");
 
     expect((await route.POST(jsonReq({ action: "save", url: "https://route.example/a", resultId, provenance }))).status).toBe(200);
-    expect(spy).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ resultId, provenance }));
+    // Without a run header the save commits without recording a change for undo.
+    expect(spy).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ resultId, provenance }), {});
 
     for (const bad of [
       { kind: "site-template" },
@@ -824,31 +973,5 @@ describe("/api/agent/research route", () => {
       expect((await route.POST(jsonReq({ action: "save", url: "https://route.example/a", ...bad }))).status).toBe(400);
     }
     expect(spy).toHaveBeenCalledTimes(1);
-  });
-
-  it("records the item and the board save as separate undoable changes, and nothing on a repeat", async () => {
-    const store = getStore(scope);
-    const boardA = store.createBoard({ title: "Receipts A" }), boardB = store.createBoard({ title: "Receipts B" });
-    const url = "https://receipt.example/a.png";
-    routeFetch({ [url]: () => png(77) });
-    const run = { "x-stash-agent-run": `r_${"a".repeat(32)}` };
-
-    const created = await route.POST(jsonReq({ action: "save", url, boardId: boardA.id }, run));
-    expect(created.status).toBe(201);
-    const body = await created.json() as { item: { id: string }; saveIds: string[] };
-    expect(mocks.recordAgentChange.mock.calls.map((c) => c[1])).toEqual([
-      { action: "create_item", itemId: body.item.id },
-      { action: "add_saves", boardId: boardA.id, saveIds: body.saveIds },
-    ]);
-
-    mocks.recordAgentChange.mockClear();
-    const onSecondBoard = await route.POST(jsonReq({ action: "save", url, boardId: boardB.id }, run));
-    expect(onSecondBoard.status).toBe(200);
-    const second = await onSecondBoard.json() as { saveIds: string[] };
-    expect(mocks.recordAgentChange.mock.calls.map((c) => c[1])).toEqual([{ action: "add_saves", boardId: boardB.id, saveIds: second.saveIds }]);
-
-    mocks.recordAgentChange.mockClear();
-    expect((await route.POST(jsonReq({ action: "save", url, boardId: boardB.id }, run))).status).toBe(200);
-    expect(mocks.recordAgentChange).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,7 @@ import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import { buildUserItem, deleteUploads, getStore, saveUpload, sniffUpload, type Store } from "@stash/data";
+import { addSavesWithChange, buildUserItem, deleteUploads, getStore, isStoreChangeEmpty, saveUpload, sniffUpload, type Store } from "@stash/data";
 import {
   CreateItemInputSchema,
   HttpUrlSchema,
@@ -130,85 +130,38 @@ export function researchResultId(url: string): string {
   return `rr_${createHash("sha256").update(researchUrlIdentity(url)).digest("hex").slice(0, 16)}`;
 }
 
-// Every provenance the server handed out, per workspace, user and result id, so a later save can be matched to the
-// sighting it came from. The same URL can be found by several searches (other sources, queries, pages or times);
-// each distinct sighting is kept. In memory only, bounded by age (6 hours), count (8 per result) and size (5000
-// results). A result id names a URL, not a search, so a save is verified only when its claim names one sighting the
-// memory still holds; see matchSighting.
+// Every provenance the server handed out, per person (workspace and user) and result id, so a later save can be
+// matched to the search it came from. A result id names a URL, not a search, so a save is verified only when its
+// claim names one search the memory still holds (see matchSighting). In memory only, and bounded:
+// - per result: up to 8 origins (source, query, page and alsoFoundIn), each with the times of its last 16 searches,
+//   so repeating a search costs a time, not a slot that an earlier result on screen needs;
+// - every search time is kept 6 hours;
+// - up to 2000 results per person and 5000 in all; past the total, the person holding the most results gives one up,
+//   so one person's research never pushes out another's.
+// Whatever is dropped is remembered only as a time (lostUpTo), per result and per person, never across people.
 const PROVENANCE_TTL_MS = 6 * 60 * 60 * 1000;
-const PROVENANCE_MAX = 5000;
-const SIGHTINGS_PER_RESULT = 8;
-const PROVENANCE_MEMORY = Symbol.for("stash.research.provenance.v3");
-type Sighting = { provenance: ResearchProvenance & { alsoFoundIn: ResearchSourceId[] }; at: number };
-/** lostUpTo: the latest retrievedAt (ms) among this result's sightings the memory has dropped. */
-type Remembered = { sightings: Sighting[]; at: number; lostUpTo: number };
-/** lostUpTo: the memory knows nothing at or before it: its creation, and the latest sighting of any entry dropped whole. */
-type ProvenanceMemory = { entries: Map<string, Remembered>; lostUpTo: number };
+const PROVENANCE_ORIGINS_PER_RESULT = 8;
+const PROVENANCE_TIMES_PER_ORIGIN = 16;
+const PROVENANCE_RESULTS_PER_PERSON = 2000;
+const PROVENANCE_RESULTS_MAX = 5000;
+const PROVENANCE_MEMORY = Symbol.for("stash.research.provenance.v4");
+/** A provenance without its time, normalised the way a claim is compared: cleaned query, page URL identity, sorted alsoFoundIn. */
+type Origin = { source: ResearchSourceId; query: string | null; pageUrl: string | null; alsoFoundIn: ResearchSourceId[] };
+type Seen = { origin: Origin; key: string; times: number[]; last: number };
+/** lostUpTo: the latest search time among this result's sightings the memory has dropped. */
+type Remembered = { origins: Seen[]; at: number; lostUpTo: number };
+/** lostUpTo: the latest search time among results of this person the memory dropped whole. */
+type PersonMemory = { results: Map<string, Remembered>; lostUpTo: number };
+/** createdAt: the memory knows nothing from before it existed (a restart). */
+type ProvenanceMemory = { people: Map<string, PersonMemory>; size: number; createdAt: number };
 const provenanceMemory = (): ProvenanceMemory =>
-  ((globalThis as { [PROVENANCE_MEMORY]?: ProvenanceMemory })[PROVENANCE_MEMORY] ??= { entries: new Map(), lostUpTo: Date.now() - 1 });
-const memoryKey = (scope: StoreScope, resultId: string) => `${scope.workspaceId}\n${scope.userId}\n${resultId}`;
-const timeOf = (p: { retrievedAt: string }) => Date.parse(p.retrievedAt);
-const sightingKey = (p: Sighting["provenance"]) => JSON.stringify([p.source, p.query, p.pageUrl, timeOf(p), [...p.alsoFoundIn].sort()]);
-const latestTime = (sightings: readonly Sighting[]) => sightings.reduce((max, s) => Math.max(max, timeOf(s.provenance)), -Infinity);
+  ((globalThis as { [PROVENANCE_MEMORY]?: ProvenanceMemory })[PROVENANCE_MEMORY] ??= { people: new Map(), size: 0, createdAt: Date.now() });
+// Created with the module, so the first search of a process is already after the memory's start.
+provenanceMemory();
+const personKey = (scope: StoreScope) => `${scope.workspaceId}\n${scope.userId}`;
 
-/** Drops one result's sightings older than the age bound and records how recent the dropped ones were. */
-function dropExpired(entry: Remembered, now: number): void {
-  const expired = entry.sightings.filter((s) => now - s.at >= PROVENANCE_TTL_MS);
-  if (!expired.length) return;
-  entry.lostUpTo = Math.max(entry.lostUpTo, latestTime(expired));
-  entry.sightings = entry.sightings.filter((s) => now - s.at < PROVENANCE_TTL_MS);
-}
-function dropEntry(memory: ProvenanceMemory, key: string, entry: Remembered): void {
-  memory.lostUpTo = Math.max(memory.lostUpTo, entry.lostUpTo, latestTime(entry.sightings));
-  memory.entries.delete(key);
-}
-
-function rememberProvenance(scope: StoreScope, results: readonly ResearchWebResultItem[], now: number): void {
-  const memory = provenanceMemory();
-  for (const r of results) {
-    if (!r.savable) continue;
-    const key = memoryKey(scope, r.id);
-    const fresh: Sighting["provenance"] = { ...r.provenance, alsoFoundIn: [...(r.provenance.alsoFoundIn ?? [])] };
-    const entry = memory.entries.get(key) ?? { sightings: [], at: now, lostUpTo: -Infinity };
-    dropExpired(entry, now);
-    entry.sightings = entry.sightings.filter((s) => sightingKey(s.provenance) !== sightingKey(fresh));
-    entry.sightings.push({ provenance: fresh, at: now });
-    const evicted = entry.sightings.splice(0, Math.max(0, entry.sightings.length - SIGHTINGS_PER_RESULT));
-    if (evicted.length) entry.lostUpTo = Math.max(entry.lostUpTo, latestTime(evicted));
-    entry.at = now;
-    memory.entries.delete(key);
-    memory.entries.set(key, entry);
-  }
-  for (const [key, entry] of memory.entries) {
-    if (memory.entries.size <= PROVENANCE_MAX && now - entry.at < PROVENANCE_TTL_MS) break;
-    dropEntry(memory, key, entry);
-  }
-}
-
-/** The sightings still held for a result, and the time at or before which some of its sightings may have been lost. */
-function sightingsOf(scope: StoreScope, resultId: string, now: number): { sightings: Sighting[]; horizon: number } {
-  const memory = provenanceMemory(), key = memoryKey(scope, resultId), entry = memory.entries.get(key);
-  if (!entry) return { sightings: [], horizon: memory.lostUpTo };
-  dropExpired(entry, now);
-  const horizon = Math.max(memory.lostUpTo, entry.lostUpTo);
-  if (!entry.sightings.length) dropEntry(memory, key, entry);
-  return { sightings: [...entry.sightings], horizon };
-}
-
-/**
- * How a save's provenance was established. Only "matched" is verified.
- * - matched: the claim names exactly one sighting the server still holds.
- * - unmatched: the claim contradicts every sighting held for the URL.
- * - ambiguous: the claim fits more than one sighting, or one held sighting and possibly one the memory dropped.
- * - expired: the claim names a search older than what the memory still holds (age, count or restart).
- * - missing: nothing is held for this URL (or the resultId belongs to another URL).
- * - insufficient: no claim, or a claim without retrievedAt: a result id names a URL, not a search, so it cannot
- *   tell which sighting the client saw.
- */
-export type ResearchEvidence = "matched" | "unmatched" | "ambiguous" | "expired" | "missing" | "insufficient";
-
-const sameText = (a: string | null, b: string | null) => (a ? cleanText(a, 500) || null : null) === (b ? cleanText(b, 500) || null : null);
-const samePage = (a: string | null, b: string | null) => (a === null || b === null ? a === b : researchUrlIdentity(a) === researchUrlIdentity(b));
+const normText = (text: string | null) => (text ? cleanText(text, 500) || null : null);
+const normPage = (url: string | null) => (url ? researchUrlIdentity(url) : null);
 /** Other sources as a set of canonical ids, without the primary source, sorted. */
 function otherSources(ids: readonly string[], primary: ResearchSourceId | null): ResearchSourceId[] {
   const set = new Set<ResearchSourceId>();
@@ -218,34 +171,129 @@ function otherSources(ids: readonly string[], primary: ResearchSourceId | null):
   }
   return [...set].sort();
 }
-const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+const originOf = (p: ResearchProvenance): Origin => ({
+  source: p.source, query: normText(p.query), pageUrl: normPage(p.pageUrl), alsoFoundIn: otherSources(p.alsoFoundIn ?? [], p.source),
+});
+const originKey = (o: Origin) => JSON.stringify([o.source, o.query, o.pageUrl, o.alsoFoundIn]);
+
+/** Drops one result's search times past the age bound, and its origins left without any, recording how recent they were. */
+function dropExpired(entry: Remembered, now: number): void {
+  for (const seen of entry.origins) {
+    const expired = seen.times.filter((t) => now - t >= PROVENANCE_TTL_MS);
+    if (!expired.length) continue;
+    entry.lostUpTo = Math.max(entry.lostUpTo, ...expired);
+    seen.times = seen.times.filter((t) => now - t < PROVENANCE_TTL_MS);
+  }
+  entry.origins = entry.origins.filter((seen) => seen.times.length > 0);
+}
+function dropResult(memory: ProvenanceMemory, person: PersonMemory, id: string, entry: Remembered): void {
+  person.lostUpTo = Math.max(person.lostUpTo, entry.lostUpTo, ...entry.origins.flatMap((seen) => seen.times));
+  person.results.delete(id);
+  memory.size -= 1;
+}
+
+function rememberProvenance(scope: StoreScope, results: readonly ResearchWebResultItem[], now: number): void {
+  const memory = provenanceMemory(), key = personKey(scope);
+  const person = memory.people.get(key) ?? { results: new Map<string, Remembered>(), lostUpTo: -Infinity };
+  memory.people.set(key, person);
+  for (const r of results) {
+    if (!r.savable) continue;
+    const time = Date.parse(r.provenance.retrievedAt);
+    let entry = person.results.get(r.id);
+    if (entry) person.results.delete(r.id);
+    else memory.size += 1;
+    entry ??= { origins: [], at: now, lostUpTo: -Infinity };
+    dropExpired(entry, now);
+    const origin = originOf(r.provenance), okey = originKey(origin);
+    let seen = entry.origins.find((o) => o.key === okey);
+    if (!seen) entry.origins.push((seen = { origin, key: okey, times: [], last: now }));
+    if (!seen.times.includes(time)) seen.times.push(time);
+    seen.last = now;
+    for (const dropped of seen.times.splice(0, Math.max(0, seen.times.length - PROVENANCE_TIMES_PER_ORIGIN))) {
+      entry.lostUpTo = Math.max(entry.lostUpTo, dropped);
+    }
+    while (entry.origins.length > PROVENANCE_ORIGINS_PER_RESULT) {
+      const oldest = entry.origins.reduce((a, b) => (b.last < a.last ? b : a));
+      entry.lostUpTo = Math.max(entry.lostUpTo, ...oldest.times);
+      entry.origins = entry.origins.filter((o) => o !== oldest);
+    }
+    entry.at = now;
+    person.results.set(r.id, entry);
+  }
+  // Results past the age bound go first, then this person's oldest past their share, then, past the total, the
+  // oldest of whoever holds the most. Maps keep insertion order and a result moves to the end when seen again.
+  for (const [who, held] of memory.people) {
+    for (const [id, entry] of held.results) {
+      if (now - entry.at < PROVENANCE_TTL_MS) break;
+      dropResult(memory, held, id, entry);
+    }
+    if (!held.results.size && now - held.lostUpTo >= PROVENANCE_TTL_MS) memory.people.delete(who);
+  }
+  for (const [id, entry] of person.results) {
+    if (person.results.size <= PROVENANCE_RESULTS_PER_PERSON) break;
+    dropResult(memory, person, id, entry);
+  }
+  while (memory.size > PROVENANCE_RESULTS_MAX) {
+    const largest = [...memory.people.values()].reduce((a, b) => (b.results.size > a.results.size ? b : a));
+    const [id, entry] = largest.results.entries().next().value!;
+    dropResult(memory, largest, id, entry);
+  }
+}
+
+type Sighting = { origin: Origin; time: number };
+/**
+ * The search sightings still held for a person's result, and the time at or before which some may have been lost:
+ * dropped from this result, from this person's results, before the memory existed, or past the age bound.
+ */
+function sightingsOf(scope: StoreScope, resultId: string, now: number): { sightings: Sighting[]; horizon: number } {
+  const memory = provenanceMemory(), person = memory.people.get(personKey(scope)), entry = person?.results.get(resultId);
+  if (person && entry) {
+    dropExpired(entry, now);
+    if (!entry.origins.length) dropResult(memory, person, resultId, entry);
+  }
+  const horizon = Math.max(memory.createdAt - 1, now - PROVENANCE_TTL_MS, person?.lostUpTo ?? -Infinity, entry?.lostUpTo ?? -Infinity);
+  const sightings = (entry?.origins ?? []).flatMap((seen) => seen.times.map((time) => ({ origin: seen.origin, time })));
+  return { sightings, horizon };
+}
 
 /**
- * Picks the sighting a save refers to. A sighting fits when it agrees with every field the claim gives (query and
+ * How a save's provenance was established. Only "matched" is verified.
+ * - matched: the claim names exactly one search the server still holds for this URL.
+ * - unmatched: the claim contradicts every search held for the URL, or its resultId belongs to another URL.
+ * - ambiguous: the claim fits more than one held search, or one held search and possibly one the memory dropped.
+ * - expired: the claim names a search older than what the memory still holds (age, count or restart).
+ * - missing: the claim names a search time, and the server holds nothing for this URL and has dropped nothing then.
+ * - insufficient: no claim, or a claim without retrievedAt. A result id names a URL, not a search, so it cannot
+ *   tell which search the client saw.
+ */
+export type ResearchEvidence = "matched" | "unmatched" | "ambiguous" | "expired" | "missing" | "insufficient";
+
+/**
+ * Picks the search a save refers to. A held search fits when it agrees with every field the claim gives (query and
  * pageUrl normalised, retrievedAt as an instant, alsoFoundIn as a set). The save is verified only when the claim
- * gives retrievedAt and exactly one held sighting fits, and no dropped sighting of that instant could differ in a
- * field the claim left out.
+ * gives retrievedAt and exactly one held search fits, and no dropped search of that instant could differ in a field
+ * the claim left out.
  */
 function matchSighting(held: { sightings: readonly Sighting[]; horizon: number }, claim: ResearchSaveProvenance | undefined): { evidence: ResearchEvidence; provenance?: ResearchProvenance } {
+  if (!claim || claim.retrievedAt === undefined) return { evidence: "insufficient" };
   const { sightings, horizon } = held;
-  const at = claim?.retrievedAt === undefined ? null : Date.parse(claim.retrievedAt);
-  const lost = at !== null && at <= horizon;
+  const at = Date.parse(claim.retrievedAt), lost = at <= horizon;
   if (!sightings.length) return { evidence: lost ? "expired" : "missing" };
-  if (!claim) return { evidence: "insufficient" };
   const source = researchSourceOf(claim.source);
-  const others = claim.alsoFoundIn === undefined ? null : otherSources(claim.alsoFoundIn, source);
-  const fits = sightings.filter(({ provenance: p }) =>
-    p.source === source
-    && (claim.query === undefined || sameText(claim.query, p.query))
-    && (claim.pageUrl === undefined || samePage(claim.pageUrl, p.pageUrl))
-    && (at === null || at === timeOf(p))
-    && (others === null || sameSet(others, otherSources(p.alsoFoundIn, p.source))));
-  if (at === null) return { evidence: fits.length ? "insufficient" : "unmatched" };
+  const query = claim.query === undefined ? undefined : normText(claim.query);
+  const pageUrl = claim.pageUrl === undefined ? undefined : normPage(claim.pageUrl);
+  const others = claim.alsoFoundIn === undefined ? undefined : JSON.stringify(otherSources(claim.alsoFoundIn, source));
+  const fits = sightings.filter(({ origin: o, time }) =>
+    o.source === source && time === at
+    && (query === undefined || o.query === query)
+    && (pageUrl === undefined || o.pageUrl === pageUrl)
+    && (others === undefined || JSON.stringify(o.alsoFoundIn) === others));
   if (!fits.length) return { evidence: lost ? "expired" : "unmatched" };
-  if (new Set(fits.map((s) => sightingKey(s.provenance))).size > 1) return { evidence: "ambiguous" };
-  const complete = claim.query !== undefined && claim.pageUrl !== undefined && claim.alsoFoundIn !== undefined;
+  if (fits.length > 1) return { evidence: "ambiguous" };
+  const complete = query !== undefined && pageUrl !== undefined && others !== undefined;
   if (!complete && lost) return { evidence: "ambiguous" };
-  return { evidence: "matched", provenance: fits[0]!.provenance };
+  const { origin, time } = fits[0]!;
+  return { evidence: "matched", provenance: { ...origin, alsoFoundIn: [...origin.alsoFoundIn], retrievedAt: new Date(time).toISOString() } };
 }
 
 // One save per workspace and URL at a time, so a retry racing the first attempt finds its item instead of copying it.
@@ -1342,7 +1390,7 @@ function savedProvenance(scope: StoreScope, input: SaveWebAssetInput, now: numbe
   if (!claim && input.resultId === undefined) return null;
   const urlId = researchResultId(input.url), resultId = input.resultId ?? urlId;
   // A resultId that belongs to another URL is no evidence for this one.
-  const found: ReturnType<typeof matchSighting> = resultId === urlId ? matchSighting(sightingsOf(scope, resultId, now), claim) : { evidence: "missing" };
+  const found: ReturnType<typeof matchSighting> = resultId === urlId ? matchSighting(sightingsOf(scope, resultId, now), claim) : { evidence: "unmatched" };
   if (found.provenance) {
     const p = found.provenance;
     return { source: p.source, query: p.query, pageUrl: p.pageUrl, retrievedAt: p.retrievedAt, resultId, alsoFoundIn: [...(p.alsoFoundIn ?? [])], verified: true, evidence: "matched" };
@@ -1360,7 +1408,19 @@ function savedProvenance(scope: StoreScope, input: SaveWebAssetInput, now: numbe
   };
 }
 
-export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput): Promise<SaveWebAssetOutput> {
+/** The change a save records for undo, and its receipt label; null when the save changed nothing. */
+export type SaveChange = { change: Record<string, unknown>; label: string } | null;
+/**
+ * How a save commits its writes: `write` runs the store writes in one transaction, and an agent run records
+ * `describe(result)` inside that transaction (or throws, so nothing commits). The default commits without recording.
+ */
+export type SaveCommit = <T>(store: Store, write: () => T, describe: (result: T) => SaveChange) => T;
+export interface SaveWebAssetOptions {
+  commit?: SaveCommit;
+}
+const commitWithoutRecord: SaveCommit = (store, write) => store.transaction(write);
+
+export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput, options: SaveWebAssetOptions = {}): Promise<SaveWebAssetOutput> {
   const store = getStore(scope);
   if (input.boardId && !store.getBoard(input.boardId)) {
     throw new AgentHttpError(404, "board not found");
@@ -1375,10 +1435,11 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
     if (!researchSourceOf(name)) throw new AgentHttpError(400, unknownSourceMessage(name), null, { reason: "unknown_source" });
   }
   const research = savedProvenance(scope, input, Date.now());
-  return withSaveLock(`${scope.workspaceId}\n${researchUrlIdentity(input.url)}`, () => saveFetchedAsset(store, input, research));
+  const commit = options.commit ?? commitWithoutRecord;
+  return withSaveLock(`${scope.workspaceId}\n${researchUrlIdentity(input.url)}`, () => saveFetchedAsset(store, input, research, commit));
 }
 
-async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research: SavedResearchProvenance | null): Promise<SaveWebAssetOutput> {
+async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research: SavedResearchProvenance | null, commit: SaveCommit): Promise<SaveWebAssetOutput> {
   const fetched = await safeFetch(input.url, {
     accept: "image/*,video/*,text/html;q=0.8,*/*;q=0.5",
     timeoutMs: ASSET_TIMEOUT_MS,
@@ -1392,35 +1453,60 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
   const duplicateOf = (mediaSha256: string | null) => findDuplicate(store.listItems(), [fetched.finalUrl, input.url], mediaSha256);
   const researchMeta = research ? { research } : {};
 
-  const saveToBoardIfRequested = (item: StashItem, duplicate: Duplicate["matchedBy"] | null): SaveWebAssetOutput => {
-    const deduplicated = duplicate !== null;
-    // A duplicate keeps its own provenance; the response says so and how it matched, never passing it off as this save's.
-    const provenance = deduplicated ? researchMetaOf(item) : research;
-    const matched = duplicate ? { matchedBy: duplicate } : {};
-    if (!input.boardId) {
-      return { item, deduplicated, ...matched, provenance };
-    }
+  /** Adds the item to the requested board inside the save's commit; a board that refuses it leaves a warning, not a failure. */
+  const addToBoard = (item: StashItem): { fields: Pick<SaveWebAssetOutput, "boardId" | "saveIds" | "boardWarning">; change: Record<string, unknown> | null } => {
+    if (!input.boardId) return { fields: {}, change: null };
     try {
-      const onBoard = new Set(store.listSaves(input.boardId).filter((s) => s.itemId === item.id && s.part === null).map((s) => s.id));
-      const saveIds = store.addSaves(input.boardId, [item.id]).filter((s) => !onBoard.has(s.id)).map((s) => s.id);
-      return { item, boardId: input.boardId, deduplicated, ...matched, saveIds, provenance };
+      const { change } = addSavesWithChange(store, input.boardId, [item.id]);
+      const saveIds = change.rows.saves.flatMap((d) => (d.after ? [d.after.id] : []));
+      return { fields: { boardId: input.boardId, saveIds }, change: isStoreChangeEmpty(change) ? null : change };
     } catch (e) {
-      return {
-        item,
-        deduplicated,
-        ...matched,
-        boardWarning: `item saved to library, but adding to board ${input.boardId} failed: ${e instanceof Error ? e.message : "unknown error"}`,
-        provenance,
-      };
+      return { fields: { boardWarning: `item saved to library, but adding to board ${input.boardId} failed: ${e instanceof Error ? e.message : "unknown error"}` }, change: null };
     }
+  };
+
+  /**
+   * Writes the save in one commit: the new item, unless an equal one is in the library by then (it is reused), and
+   * the board save. An agent run records the change in that commit: create_item for a new item (its undo deletes
+   * the item with its saves), else the board saves it added. Uploaded bytes are removed when the save does not
+   * commit or reuses an existing item.
+   */
+  const persist = (fresh: StashItem | null, mediaSha256: string | null, uploads: readonly string[]): SaveWebAssetOutput => {
+    let written: { out: SaveWebAssetOutput; created: StashItem | null; boardChange: Record<string, unknown> | null };
+    try {
+      written = commit(store, () => {
+        const duplicate = duplicateOf(mediaSha256);
+        const item = duplicate?.item ?? fresh;
+        if (!item) {
+          throw new AgentHttpError(409, "the matching library item changed while saving; try again", null, { retryable: true });
+        }
+        if (!duplicate) store.putItem(item);
+        const board = addToBoard(item);
+        // A duplicate keeps its own provenance; the response says so and how it matched, never passing it off as this save's.
+        const out: SaveWebAssetOutput = duplicate
+          ? { item, deduplicated: true, matchedBy: duplicate.matchedBy, ...board.fields, provenance: researchMetaOf(item) }
+          : { item, deduplicated: false, ...board.fields, provenance: research };
+        return { out, created: duplicate ? null : item, boardChange: board.change };
+      }, ({ out, created, boardChange }) => {
+        if (created) {
+          return { change: { action: "create_item", itemId: created.id }, label: `Saved web asset "${created.title}"${out.saveIds?.length ? " to a board" : ""}` };
+        }
+        const title = (out.item as StashItem).title;
+        return boardChange ? { change: boardChange, label: `Saved "${title}" to a board` } : null;
+      });
+    } catch (e) {
+      if (uploads.length) deleteUploads([...uploads], store);
+      throw e;
+    }
+    if (!written.created && uploads.length) deleteUploads([...uploads], store);
+    return written.out;
   };
 
   // Case 1: Direct binary image or video supported by saveUpload
   const directSniff = sniffUpload(fetched.bytes);
   if (directSniff && input.kind !== "link") {
     const sha256 = createHash("sha256").update(fetched.bytes).digest("hex");
-    const duplicate = duplicateOf(sha256);
-    if (duplicate) return saveToBoardIfRequested(duplicate.item, duplicate.matchedBy);
+    if (duplicateOf(sha256)) return persist(null, sha256, []);
 
     const saved = saveUpload(fetched.bytes, store);
     let item: StashItem;
@@ -1477,12 +1563,11 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
           { now, origin },
         );
       }
-      store.putItem(item);
     } catch (e) {
       deleteUploads([saved.path], store);
       throw e;
     }
-    return saveToBoardIfRequested(item, null);
+    return persist(item, sha256, [saved.path]);
   }
 
   // Case 2: HTML page (optionally ingesting its og:image cover) or SVG / generic link
@@ -1496,7 +1581,9 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
 
   // If the page exposes an og:image and caller wants an image or site-template, try downloading the preview image safely
   if (meta?.ogImage && input.kind !== "link") {
-    let createdFromOg: { item: StashItem; duplicate: Duplicate["matchedBy"] | null } | null = null;
+    // The preview is fetched and prepared here; it is written by persist, outside this catch, so a refused commit
+    // is never mistaken for a failed preview and saved as a link instead.
+    let preview: { item: StashItem | null; uploads: string[] } | null = null;
     try {
       const imgRes = await safeFetch(meta.ogImage, {
         accept: "image/*",
@@ -1506,9 +1593,8 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
       const imgSniff = sniffUpload(imgRes.bytes);
       if (imgSniff && imgSniff.kind === "image") {
         const sha256 = createHash("sha256").update(imgRes.bytes).digest("hex");
-        const duplicate = duplicateOf(null);
-        if (duplicate) {
-          createdFromOg = { item: duplicate.item, duplicate: duplicate.matchedBy };
+        if (duplicateOf(null)) {
+          preview = { item: null, uploads: [] };
         } else {
           const saved = saveUpload(imgRes.bytes, store);
           try {
@@ -1553,8 +1639,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
                 },
               },
             );
-            store.putItem(item);
-            createdFromOg = { item, duplicate: null };
+            preview = { item, uploads: [saved.path] };
           } catch (e) {
             deleteUploads([saved.path], store);
             throw e;
@@ -1564,17 +1649,14 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
     } catch {
       // Fall through cleanly to saving as a link reference
     }
-    if (createdFromOg) {
-      return saveToBoardIfRequested(createdFromOg.item, createdFromOg.duplicate);
-    }
+    if (preview) return persist(preview.item, null, preview.uploads);
   }
 
   // Fallback: save as a link item, de-duplicated by URL only (the body hash is kept as a record, never matched)
   const sha256 = createHash("sha256")
     .update(fetched.bytes.byteLength > 0 ? fetched.bytes : Buffer.from(fetched.finalUrl, "utf8"))
     .digest("hex");
-  const duplicate = duplicateOf(null);
-  if (duplicate) return saveToBoardIfRequested(duplicate.item, duplicate.matchedBy);
+  if (duplicateOf(null)) return persist(null, null, []);
 
   const description = notes ?? meta?.description ?? null;
   const item = buildUserItem(
@@ -1604,6 +1686,5 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
       },
     },
   );
-  store.putItem(item);
-  return saveToBoardIfRequested(item, null);
+  return persist(item, null, []);
 }

@@ -4,7 +4,7 @@ import { AgentHttpError, errorResponse } from "@/agent-server/errors";
 import { researchWeb, saveWebAsset } from "@/agent-server/research";
 import { apiRoute, requestStoreScope, scopedOptions } from "@/lib/api-kit";
 import { readJson } from "@/library/server/http";
-import { recordAgentChange } from "../../_agent-receipt";
+import { agentChangeRefusal, agentRunIdOf, commitAgentChange, isAgentChangeRefused, type AgentChangeRefusedError } from "../../_agent-receipt";
 
 export const dynamic = "force-dynamic";
 const path = "/api/agent/research";
@@ -38,6 +38,9 @@ const SaveBodySchema = z.object({
 
 /** The shared bad-input body, marked permanent like every other research failure: the same request fails again. */
 const badInput = (detail: unknown) => Response.json({ error: "bad input", detail, retryable: false }, { status: 400 });
+/** An agent run that cannot record the save for undo (full 409, journal unavailable 503, another actor's run 403): nothing was saved. */
+const refusedRun = (e: AgentChangeRefusedError) =>
+  Response.json({ error: e.message, code: null, reason: e.reason, changed: false, retryable: false }, { status: e.status, headers: { "cache-control": "no-store" } });
 
 export const POST = apiRoute(path, "POST", async (req) => {
   try {
@@ -49,6 +52,13 @@ export const POST = apiRoute(path, "POST", async (req) => {
       const parsed = SaveBodySchema.safeParse(raw);
       if (!parsed.success) return badInput(parsed.error.issues);
       const { url, title, boardId, kind, tags, notes, summary, resultId, provenance } = parsed.data;
+      // An agent run's save commits only together with its change on the run's receipt and journal: refused here,
+      // before anything is fetched, when the run cannot take a change, and again inside the commit.
+      const agentRun = agentRunIdOf(req) !== null;
+      if (agentRun) {
+        const refused = agentChangeRefusal(req);
+        if (refused) return refusedRun(refused);
+      }
       const out = await saveWebAsset(scope, {
         url,
         ...(title !== undefined ? { title } : {}),
@@ -58,16 +68,7 @@ export const POST = apiRoute(path, "POST", async (req) => {
         ...(notes !== undefined ? { notes } : summary ? { notes: summary } : {}),
         ...(resultId !== undefined ? { resultId } : {}),
         ...(provenance !== undefined ? { provenance } : {}),
-      });
-      const savedItem = out.item && typeof out.item === "object" ? (out.item as { id?: unknown; title?: unknown }) : null;
-      const savedTitle = typeof savedItem?.title === "string" ? savedItem.title : url;
-      if (!out.deduplicated && typeof savedItem?.id === "string") {
-        recordAgentChange(req, { action: "create_item", itemId: savedItem.id }, `Saved web asset "${savedTitle}"`);
-      }
-      // A board save is its own change: undo must remove it even when the item already existed.
-      if (out.boardId && out.saveIds?.length) {
-        recordAgentChange(req, { action: "add_saves", boardId: out.boardId, saveIds: out.saveIds }, `Saved "${savedTitle}" to a board`);
-      }
+      }, agentRun ? { commit: (store, write, describe) => commitAgentChange(req, store, write, describe) } : {});
       return Response.json(out, { status: out.deduplicated ? 200 : 201, headers: { "cache-control": "no-store" } });
     }
     const parsed = SearchBodySchema.safeParse(raw);
@@ -83,6 +84,7 @@ export const POST = apiRoute(path, "POST", async (req) => {
     });
     return Response.json(out, { headers: { "cache-control": "no-store" } });
   } catch (e) {
+    if (isAgentChangeRefused(e)) return refusedRun(e);
     // Every research failure says whether the same request may work later: true only for a busy, slow or unreachable
     // remote host; refusals, bad input and internal errors are permanent for that request.
     if (e instanceof AgentHttpError) return Response.json({ error: e.message, code: e.code, retryable: false, ...e.extra }, { status: e.status });
