@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { CreateItemInputSchema, parseAgentChange, type StoreAgentChange } from "@stash/schema";
+import { CreateItemInputSchema, DEFAULT_CHROME_CONFIG, parseAgentChange, type CanvasChromeConfig, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
-  PickStore, ReceiptStore, StoreAccessError, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert,
+  ChromeStore, PickStore, ReceiptStore, StoreAccessError, UndoConflictError, addSavesWithChange, resetChromeWithChange, setChromeWithChange, buildUserItem, checkAgentChangeRevert,
   copyOrMoveSavesWithChange, deleteSavedItemsWithChange, mergeBoardsWithChange, moveSaveWithChange, previewDeleteSaves,
   removeBoardSavesWithChange, removeSavesWithChange, revertAgentChange,
 } from "../src/index";
@@ -22,6 +22,7 @@ function tables(s: FixtureStore, opts: { ignoreBoardUpdatedAt?: string[] } = {})
     items: all("SELECT * FROM items ORDER BY id"),
     memberships: all("SELECT * FROM memberships ORDER BY kit_id, item_id"),
     picks: all("SELECT * FROM canvas_picks ORDER BY canvas_id, item_id"),
+    chromes: all("SELECT * FROM chrome_configs ORDER BY scope_key"),
   };
 }
 const note = (s: FixtureStore, id: string, text: string) => s.db.prepare("UPDATE saves SET note=? WHERE id=?").run(text, id);
@@ -222,12 +223,23 @@ describe("delete_items snapshots", () => {
   it("refuses when a board the saves lived on is gone, and when a cover was changed", () => {
     const k = withKit();
     const { change } = deleteSavedItemsWithChange(k.s, { boardId: k.board.id, saveIds: k.saveIds, confirmation: k.confirmation });
-    k.s.updateBoard(k.other.id, { title: "Renamed" });
+    k.s.updateBoard(k.other.id, { cover: k.keep });
     k.s.deleteBoard(k.board.id);
     const frozen = tables(k.s);
     const codes = conflictsOf(() => revertAgentChange(k.s, change)).map((c) => [c.entity, c.code]);
     expect(codes).toEqual(expect.arrayContaining([["board", "changed"], ["save", "dependency_missing"]]));
     expect(tables(k.s)).toEqual(frozen);
+  });
+
+  it("puts a cover back without blocking on, or undoing, a later rename of that board", () => {
+    const k = withKit();
+    k.s.db.prepare("UPDATE boards SET updated_at=? WHERE id=?").run("2001-01-01T00:00:00.000Z", k.other.id);
+    const { change } = deleteSavedItemsWithChange(k.s, { boardId: k.board.id, saveIds: k.saveIds, confirmation: k.confirmation });
+    k.s.updateBoard(k.other.id, { title: "Renamed", isPrivate: true });
+    expect(checkAgentChangeRevert(k.s, change)).toEqual([]);
+    revertAgentChange(k.s, change);
+    expect(k.s.getBoard(k.other.id)).toMatchObject({ title: "Renamed", isPrivate: true, cover: k.member });
+    expect(k.s.getBoard(k.other.id)!.updatedAt! > "2001-01-01T00:00:00.000Z").toBe(true);
   });
 });
 
@@ -269,5 +281,58 @@ describe("transactions and authorization", () => {
   it("refuses a corrupt or unknown change", () => {
     const s = fixtureStore();
     expect(() => revertAgentChange(s, { v: 2, kind: "store", action: "nope" } as unknown as StoreAgentChange)).toThrow();
+  });
+});
+
+describe("toolbar chrome snapshots", () => {
+  const hidden = (id: string): CanvasChromeConfig => ({ ...DEFAULT_CHROME_CONFIG, tools: DEFAULT_CHROME_CONFIG.tools.map((t) => (t.id === id ? { ...t, hidden: true } : t)) });
+
+  it("restores the exact earlier config row, or removes one the change created", () => {
+    const s = fixtureStore();
+    const created = setChromeWithChange(s, hidden("snap"), "canvas:c1");
+    expect(created.change.rows.chromes.map((d) => [d.before, d.after?.scopeKey])).toEqual([[null, "canvas:c1"]]);
+    revertAgentChange(s, roundTrip(s, created.change));
+    expect(new ChromeStore(s).get("canvas:c1")).toBeNull();
+
+    const earlier = new ChromeStore(s).set(hidden("zoom"), "default");
+    s.db.prepare("UPDATE chrome_configs SET updated_at=?, config_json=? WHERE scope_key='default'")
+      .run("2001-01-01T00:00:00.000Z", JSON.stringify({ ...earlier, updatedAt: "2001-01-01T00:00:00.000Z" }));
+    const edit = setChromeWithChange(s, hidden("fit"), "default");
+    expect(revertAgentChange(s, edit.change)).toMatchObject({ chromes: 1 });
+    // An edit undone puts the earlier config back and stamps it now, like any edit.
+    const restored = new ChromeStore(s).get("default")!;
+    expect({ ...restored, updatedAt: "*" }).toEqual({ ...earlier, updatedAt: "*" });
+    expect(restored.updatedAt! > "2001-01-01T00:00:00.000Z").toBe(true);
+    expect(tables(s).chromes[0]!.updated_at).toBe(restored.updatedAt);
+
+    const before = tables(s);
+    const reset = resetChromeWithChange(s, "default");
+    expect([reset.reset, new ChromeStore(s).get("default")]).toEqual([true, null]);
+    revertAgentChange(s, reset.change);
+    expect(tables(s)).toEqual(before);
+    expect(resetChromeWithChange(s, "nothing-here").change.rows.chromes).toEqual([]);
+  });
+
+  it("refuses when the toolbar changed after the run, and writes nothing", () => {
+    const s = fixtureStore();
+    const { change } = setChromeWithChange(s, hidden("snap"), "default");
+    new ChromeStore(s).set(hidden("lock"), "default");
+    const frozen = tables(s);
+    expect(conflictsOf(() => revertAgentChange(s, change)).map((c) => [c.entity, c.id, c.code])).toEqual([["chrome", "default", "changed"]]);
+    expect(tables(s)).toEqual(frozen);
+
+    const gone = setChromeWithChange(s, hidden("fit"), "canvas:c2");
+    new ChromeStore(s).reset("canvas:c2");
+    expect(conflictsOf(() => revertAgentChange(s, gone.change)).map((c) => c.code)).toEqual(["missing"]);
+  });
+
+  it("ignores a later save of the same config, which only moves its stamp", () => {
+    const s = fixtureStore();
+    new ChromeStore(s).set(hidden("zoom"), "default");
+    const { change } = setChromeWithChange(s, hidden("snap"), "default");
+    s.db.prepare("UPDATE chrome_configs SET updated_at=?, config_json=json_set(config_json, '$.updatedAt', ?) WHERE scope_key='default'").run("2099-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z");
+    expect(checkAgentChangeRevert(s, change)).toEqual([]);
+    revertAgentChange(s, change);
+    expect(new ChromeStore(s).get("default")!.tools.find((t) => t.id === "zoom")!.hidden).toBe(true);
   });
 });

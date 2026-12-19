@@ -55,6 +55,16 @@ CREATE TABLE IF NOT EXISTS chrome_configs (
   PRIMARY KEY (workspace_id, scope_key)
 );
 
+-- Uploads an agent change still needs while it is not yet on a receipt (see uploads.ts, MEDIA_HOLD_TTL_MS).
+CREATE TABLE IF NOT EXISTS media_holds (
+  workspace_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, id, path)
+);
+CREATE INDEX IF NOT EXISTS media_holds_path ON media_holds(workspace_id, path);
+
 CREATE TABLE IF NOT EXISTS component_artifacts (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,

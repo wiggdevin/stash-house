@@ -160,10 +160,16 @@ describe("research payload on tool_result events", () => {
     expect(ResearchToolPayloadSchema.parse(research)).toEqual(research);
     // A malformed payload is "no research", never an invalid event: live runs and reloads keep working.
     const tooMany = { results: Array.from({ length: RESEARCH_TOOL_RESULTS_MAX + 1 }, (_, i) => row(i)), warnings: [] };
-    for (const bad of [tooMany, "nope", { results: "x" }, { results: [], warnings: [7] }]) {
+    for (const bad of ["nope", { results: "x" }, { results: [], warnings: [7] }, { results: [{ bad: true }] }]) {
       const parsed = ChatEventSchema.parse(result({ research: bad }));
       expect(parsed.type === "tool_result" && parsed.research).toBeUndefined();
     }
+    // Live parsing salvages exactly what replay salvages: first 50 valid rows, string warnings only.
+    const salvage = { ...tooMany, warnings: [7, " slow source "] };
+    const live = ChatEventSchema.parse(result({ research: salvage }));
+    const replayed = readStoredEvents([result({ research: salvage })])[0]!;
+    expect(live).toEqual(replayed);
+    expect(live.type === "tool_result" && [live.research?.results.length, live.research?.warnings]).toEqual([RESEARCH_TOOL_RESULTS_MAX, ["slow source"]]);
     expect(ResearchToolPayloadSchema.safeParse(tooMany).success).toBe(false);
     expect(ResearchToolPayloadSchema.safeParse({ results: [{ ...row(1), url: "local://x" }], warnings: [] }).success).toBe(false);
     // Older summary-only events, live or in a stored message, still parse.

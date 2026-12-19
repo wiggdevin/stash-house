@@ -1,5 +1,6 @@
 import { AgentReceiptSchema, type AgentReceipt } from "@stash/schema";
 import type { Store } from "./store";
+import { mediaHoldIdsOf, releaseMediaHolds } from "./uploads";
 import { nowIso, uid } from "./util";
 
 type Row = Record<string, unknown>;
@@ -47,8 +48,20 @@ function toTrash<T = unknown>(r: Row): TrashEntry<T> {
 export class ReceiptStore {
   constructor(readonly store: Store) {}
 
+  /**
+   * Stores a receipt. In the same transaction it releases the media holds its changes carry (`mediaHoldId`): from
+   * here on the receipt itself keeps that media until it is undone.
+   */
   record(input: RecordReceiptInput): AgentReceipt {
     this.store.ensureAgentFirstTables();
+    return this.store.transaction(() => {
+      const receipt = this.insert(input);
+      releaseMediaHolds(this.store, mediaHoldIdsOf(receipt.changes));
+      return receipt;
+    });
+  }
+
+  private insert(input: RecordReceiptInput): AgentReceipt {
     const receipt = AgentReceiptSchema.parse({
       id: input.id ?? uid("rc"),
       runId: input.runId,

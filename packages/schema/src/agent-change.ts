@@ -18,7 +18,11 @@ const nullableText = z.string().nullable();
 const orderKey = z.string().min(1).max(200);
 const stamp = z.string().max(64);
 const canvasIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-/** Upper bound on rows in one change; a merge of 20 boards of 500 saves stays well inside it. */
+/**
+ * Upper bound on rows of one kind in one change (a merge that deletes its sources records each source save twice
+ * over: once added to the target, once removed with its board). @stash/data refuses a bigger change with
+ * `AgentChangeTooLargeError` before anything is written.
+ */
 export const AGENT_CHANGE_ROWS_MAX = 20_000;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -26,8 +30,9 @@ export const AGENT_CHANGE_ROWS_MAX = 20_000;
 // ---------------------------------------------------------------------------------------------------------------
 
 export const BoardRowSnapshotSchema = z.strictObject({
-  id: rowId, slug: z.string().min(1).max(300), title: z.string().max(200), description: nullableText, cover: nullableText,
-  parentId: nullableText, isPrivate: z.boolean(), ord: z.number().int().nonnegative(),
+  // The store sets no length limit on titles or links, so snapshots take any stored value.
+  id: rowId, slug: z.string().min(1), title: z.string(), description: nullableText, cover: nullableText,
+  parentId: nullableText, isPrivate: z.boolean(), ord: z.number().int(),
   createdBy: rowId, createdAt: stamp, updatedAt: stamp,
 });
 export type BoardRowSnapshot = z.infer<typeof BoardRowSnapshotSchema>;
@@ -54,11 +59,17 @@ export const ItemRowSnapshotSchema = z.strictObject({
 });
 export type ItemRowSnapshot = z.infer<typeof ItemRowSnapshotSchema>;
 
+/** A toolbar chrome config row; `configJson` is the stored text, kept verbatim. */
+export const ChromeRowSnapshotSchema = z.strictObject({
+  scopeKey: z.string().min(1).max(120), configJson: z.string().min(2), updatedAt: stamp,
+});
+export type ChromeRowSnapshot = z.infer<typeof ChromeRowSnapshotSchema>;
+
 // ---------------------------------------------------------------------------------------------------------------
 // Row diffs: exact before/after per row; undo restores `before` when the row still equals `after`
 // ---------------------------------------------------------------------------------------------------------------
 
-export const ROW_ENTITIES = ["board", "item", "save", "membership", "pick"] as const;
+export const ROW_ENTITIES = ["board", "item", "save", "membership", "pick", "chrome"] as const;
 export type RowEntity = (typeof ROW_ENTITIES)[number];
 
 export const boardRowKey = (r: Pick<BoardRowSnapshot, "id">): string => r.id;
@@ -66,6 +77,7 @@ export const saveRowKey = (r: Pick<SaveRowSnapshot, "id">): string => r.id;
 export const itemRowKey = (r: Pick<ItemRowSnapshot, "id">): string => r.id;
 export const membershipRowKey = (r: Pick<MembershipRowSnapshot, "kitId" | "itemId" | "part">): string => `${r.kitId}\u0000${r.itemId}\u0000${r.part ?? ""}`;
 export const pickRowKey = (r: Pick<PickRowSnapshot, "canvasId" | "itemId" | "part">): string => `${r.canvasId}\u0000${r.itemId}\u0000${r.part ?? ""}`;
+export const chromeRowKey = (r: Pick<ChromeRowSnapshot, "scopeKey">): string => r.scopeKey;
 
 function rowDiff<T extends z.ZodType>(row: T, key: (r: z.infer<T>) => string) {
   return z.strictObject({ before: row.nullable(), after: row.nullable() }).superRefine((d, ctx) => {
@@ -79,6 +91,7 @@ export const SaveRowDiffSchema = rowDiff(SaveRowSnapshotSchema, saveRowKey);
 export const ItemRowDiffSchema = rowDiff(ItemRowSnapshotSchema, itemRowKey);
 export const MembershipRowDiffSchema = rowDiff(MembershipRowSnapshotSchema, membershipRowKey);
 export const PickRowDiffSchema = rowDiff(PickRowSnapshotSchema, pickRowKey);
+export const ChromeRowDiffSchema = rowDiff(ChromeRowSnapshotSchema, chromeRowKey);
 export type RowDiff<T> = { before: T | null; after: T | null };
 
 export const RowDiffSetSchema = z.strictObject({
@@ -87,6 +100,7 @@ export const RowDiffSetSchema = z.strictObject({
   saves: z.array(SaveRowDiffSchema).max(AGENT_CHANGE_ROWS_MAX).default([]),
   memberships: z.array(MembershipRowDiffSchema).max(AGENT_CHANGE_ROWS_MAX).default([]),
   picks: z.array(PickRowDiffSchema).max(AGENT_CHANGE_ROWS_MAX).default([]),
+  chromes: z.array(ChromeRowDiffSchema).max(64).default([]),
 });
 export type RowDiffSet = z.infer<typeof RowDiffSetSchema>;
 
@@ -121,17 +135,28 @@ export const STORE_CHANGE_ACTIONS = [
   "create_board", "update_board", "delete_board", "reorder_boards", "merge_boards", "duplicate_board",
   "add_saves", "remove_saves", "move_saves", "copy_saves", "reorder_save",
   "create_item", "update_item", "delete_item", "delete_items", "update_picks",
+  "update_chrome", "reset_chrome",
 ] as const;
 export const StoreChangeActionSchema = z.enum(STORE_CHANGE_ACTIONS);
 export type StoreChangeAction = z.infer<typeof StoreChangeActionSchema>;
 
-/** A change to user-store rows (boards, items, saves, memberships, picks). */
+/** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
+export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
+
+/**
+ * A change to user-store rows (boards, items, saves, memberships, picks, toolbar chrome).
+ *
+ * `mediaHoldId` names the media hold written in the same transaction as the change, when its rows reference
+ * uploads. The hold keeps those bytes until the change is recorded on a receipt (which releases it), so media an
+ * undo needs is never swept while the change is only in a run's memory or journal.
+ */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
   kind: z.literal("store"),
   action: StoreChangeActionSchema,
   rows: RowDiffSetSchema,
   merge: MergeDetailsSchema.optional(),
+  mediaHoldId: MediaHoldIdSchema.optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
@@ -187,7 +212,7 @@ export function parseAgentChange(raw: Record<string, unknown>): ParsedAgentChang
     : { version: "invalid", change: raw, error: parsed.error.issues[0]?.message ?? "invalid change" };
 }
 
-export const emptyRowDiffSet = (): RowDiffSet => ({ boards: [], items: [], saves: [], memberships: [], picks: [] });
+export const emptyRowDiffSet = (): RowDiffSet => ({ boards: [], items: [], saves: [], memberships: [], picks: [], chromes: [] });
 
 // ---------------------------------------------------------------------------------------------------------------
 // Undo outcome
@@ -223,6 +248,7 @@ export type UndoConflict = z.infer<typeof UndoConflictSchema>;
 export const UndoCountsSchema = z.strictObject({
   boards: z.number().int().nonnegative(), items: z.number().int().nonnegative(), saves: z.number().int().nonnegative(),
   memberships: z.number().int().nonnegative(), picks: z.number().int().nonnegative(), nodes: z.number().int().nonnegative(),
+  chromes: z.number().int().nonnegative().optional(),
 });
 export type UndoCounts = z.infer<typeof UndoCountsSchema>;
 
