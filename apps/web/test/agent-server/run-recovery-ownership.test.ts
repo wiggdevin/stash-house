@@ -90,6 +90,9 @@ describe("recovery finishes only what is certainly the run's own", () => {
     recovery.recoverInterruptedRuns(); recovery.recoverInterruptedRuns();
     expect([existsSync(`${journal.path}.failed`), [...agentChangeMarks(store, runId)], receiptOf(c, runId)]).toEqual([true, [1, 2], null]);
     expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; journal set aside"]);
+    // Its damaged line may name media, so until a person deals with the file the sweep keeps this workspace's uploads.
+    expect(() => recovery.pendingRunChanges(c.scope.workspaceId)).toThrow(/cannot be read/);
+    rmSync(`${journal.path}.failed`);
   });
 
   it("keeps a damaged journal even when every committed change was read: lines after the damage may take one back", () => {
@@ -104,7 +107,7 @@ describe("recovery finishes only what is certainly the run's own", () => {
     rmSync(journal.path);
   });
 
-  it("a committed last change cut off before its newline is set aside byte for byte, its mark and media hold kept, never replayed", () => {
+  it("a committed last change cut off before its newline is never replayed: retried with its bytes untouched, then set aside byte for byte", () => {
     const c = conversation("Cut off"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const change = { action: "create_board", boardId: "b_committed_last" };
@@ -114,15 +117,22 @@ describe("recovery finishes only what is certainly the run's own", () => {
     // The file as an interrupted write leaves it: the change line whole but without its newline, nothing after it.
     const full = readFileSync(journal.path, "utf8"), cut = full.slice(0, full.lastIndexOf('\n{"t":"end"}'));
     writeFileSync(journal.path, cut);
-    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, changes: [], attempts: 0 });
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, uncertain: true, changes: [], attempts: 0 });
     expect([...agentChangeMarks(store, runId)]).toEqual([1]);
 
+    // Each attempt fails, is counted beside the file and changes not one byte of it; nothing is replayed or cleared.
+    for (const attempt of [1, 2]) {
+      expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+      expect([readFileSync(journal.path, "utf8"), readRunJournal(journal.path)!.attempts]).toEqual([cut, attempt]);
+      expect([receiptOf(c, runId), [...agentChangeMarks(store, runId)]]).toEqual([null, [1]]);
+      expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; retried on the next start"]);
+    }
+    // After the last attempt it is set aside exactly as it was, its mark kept.
     expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
-    // Nothing replayed or cleared, and not one byte lost: the file is set aside exactly as it was.
-    expect([existsSync(journal.path), receiptOf(c, runId), [...agentChangeMarks(store, runId)]]).toEqual([false, null, [1]]);
-    expect(readFileSync(`${journal.path}.failed`, "utf8")).toBe(cut);
+    expect([existsSync(journal.path), existsSync(`${journal.path}.attempts`), readFileSync(`${journal.path}.failed`, "utf8")]).toEqual([false, false, cut]);
+    expect([receiptOf(c, runId), [...agentChangeMarks(store, runId)]]).toEqual([null, [1]]);
     expect(cut).toContain("b_committed_last");
-    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; journal with a cut-off last line set aside as it is"]);
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; journal set aside"]);
     // What the cut-off line names stays held for the upload sweep, and a later pass leaves the file alone.
     expect(recovery.pendingRunChanges(c.scope.workspaceId)).toContainEqual(change);
     const again = recovery.recoverInterruptedRuns();
