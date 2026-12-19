@@ -13,6 +13,8 @@ const operations: { method: string; pattern: RegExp; route: string; tools?: stri
   { method: "GET", pattern: /^\/api\/agent\/history$/, route: "/api/agent/history", tools: ["get_canvas_history"] },
   { method: "POST", pattern: /^\/api\/web-references\/search$/, route: "/api/web-references/search", tools: ["search_web_references"] },
   { method: "POST", pattern: grantPath, route: "/api/canvases/[canvasId]/sync-grant" },
+  // Records the run's own canvas removal for its receipt; the route refuses every other body from a run.
+  { method: "POST", pattern: /^\/api\/agent\/undo$/, route: "/api/agent/undo", tools: ["remove_nodes"] },
 ];
 const ITEM_QUERY = new Set(["q", "kind", "board", "favorite", "limit", "cursor", "sort", "agent", "similarTo"]), HIST_QUERY = new Set(["threadId"]);
 
