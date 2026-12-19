@@ -31,6 +31,7 @@ import { runnerAvailability } from "./models";
 import { realSourceSet, recentSourceSet } from "./placeholders";
 import { getProvider } from "./providers";
 import { conversationRefMap, refsPrompt, type RefsPrompt } from "./refs";
+import { ensureRunsRecovered, INTERRUPTED_MESSAGE, openJournalFor, receiptIdFor, receiptSummary, wasCutOff } from "./recovery";
 import { createRunCredential, removeRunCredential } from "./run-credential";
 import { agentGlobals, agentStore, AsyncQueue, closeRun, takeRunChanges, type LiveRun } from "./state";
 import { record } from "./telemetry";
@@ -40,7 +41,7 @@ export interface RunOptions { apiBase: string; signal: AbortSignal; sessionId?: 
 interface SeatRun extends LoopSeatSetting { rounds: number; ownFrames: string[]; peers: LoopPeer[]; onChild?(pid: number): void; pidFile?: string; }
 interface PromptData {
   inspiration?: Inspiration["digest"]; lastBuilt?: LastBuilt | null; recap?: { role: "user" | "assistant"; text: string }[];
-  refs?: RefsPrompt | null; cutOff?: boolean; awareness?: Awareness;
+  refs?: RefsPrompt | null; cutOff?: boolean; interrupted?: boolean; awareness?: Awareness;
   loop?: { seat: number; round: number; rounds: number; yourFrames: string[]; peers: LoopPeer[] };
 }
 type ItemResolver = (itemId: string) => { title: string; cover: MediaRef | null } | null;
@@ -54,12 +55,15 @@ export class ChatRefused extends Error {
 
 const AGENT_MAX_TOOL_CALLS = 60, MAX_LINE = 256 * 1024, MAX_IMAGE_LINE = 4 * 1024 * 1024, MAX_STREAM = 5 * 1024 * 1024;
 const SAVE_GRACE_MS = 5000, EXIT_DRAIN_MS = 200, RECAP_TURNS = 10, RECAP_CHARS = 900, BARE_CALLS_MAX = 8;
+/** After a run's own ceiling, this long covers its exit grace; past it, a journal is abandoned whoever wrote it. */
+const JOURNAL_DEADLINE_SLACK_MS = 60_000;
 const TOOL_ERROR_MAX = 300, SITE_TOOL_ERROR_MAX = 2000;
 const LOOPBACK_ORIGIN = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/, UNTRUSTED_LINE = /^\[untrusted[^\n]*\]\n/;
 const ITEM_ID = /^[A-Za-z0-9_:.-]{1,200}$/, NODE_ID = /^[A-Za-z0-9_:-]{1,200}$/;
 export const NAMES_FAILED = "The agent could not call its tools this time. Nothing was changed. Send the message again.";
 export const REFS_RULE = "`refs` in the <untrusted_context> block numbers the references and results of this conversation as the chat shows them. When the user names a number (\"use 3\"), resolve it with `refs`; never guess. If the number is missing, pending or failed, say so.";
 const CUT_OFF_NOTICE = "Note from Stash House: your previous turn in this conversation was cut off by the time limit and may be half done. Check the current state (the canvas, the library, what you made) before you go on.";
+const INTERRUPTED_NOTICE = "Note from Stash House: your previous turn in this conversation was interrupted before it finished (the server stopped) and may be half done. What it saved is kept. Check the current state (the canvas, the library, what you made) before you go on, and do not repeat a change that is already there.";
 const CANVAS_SIGHT_RULE = "view_frame shows you frames as still renders (no frameIds: the frames the user selected, else the frames most in his view). When the user asks what is on the canvas, about a frame, or for an opinion or change to one, call view_frame first and answer from the images, naming real things in them; get_canvas gives the names, ids and sizes. Do not say you cannot see a frame before you have tried view_frame. When it returns no image for a frame (listed in `skipped` with a reason), say plainly that you could not see that frame and why, then answer from the layout and say so.";
 const CANVAS_BLIND_RULE = "This model cannot see the canvas: it has no view_frame tool and reads only the layout (names, text, colours, positions) from get_canvas and get_selection. When the user asks what something looks like, say in one line that you are reading the layout and cannot see the rendered frame, then answer from the layout. Never describe how a frame looks as if you had seen it.";
 const OPINION_RULE = "When the user asks for your opinion (\"is this good?\"), give one: what works and what does not, from what you saw.";
@@ -69,6 +73,8 @@ const DRIVERS: Record<AgentModelEntry["runner"], Driver> = { "claude-cli": claud
 const ESTIMATE_TOOLS = new Set<AgentToolName>(["estimate_generation", ...SPENDING_TOOLS]);
 const IMAGE_TOOLS: ReadonlySet<string> = new Set<AgentToolName>(["view_items", "view_frame"]);
 const STORED_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call", "tool_result", "estimate", "generation", "panel", "receipt", "error"]);
+/** Stored events that also save the reply while the run is live, so a crash keeps what the agent did, not only its text. */
+const PROGRESS_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call", "tool_result", "estimate", "generation"]);
 const WORKSPACE_TOOL_SET = new Set<string>(WORKSPACE_AGENT_TOOLS);
 const GOOGLE_DENIED = new Set<string>(["estimate_generation", "generate_image", "remix_image", "get_generation", "view_frame", "set_text", "replace_image", ...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references")]);
 const READ_ONLY_TOOLS = new Set<AgentToolName>(["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation", "list_canvases", "research_web", "list_components", "get_component"]);
@@ -239,7 +245,8 @@ export function buildPrompt(req: ChatRequest, data: PromptData = {}): string {
   const esc = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
   const aware = data.awareness ? Object.fromEntries(Object.entries(data.awareness).filter(([, v]) => v !== undefined)) : {};
   const awareBlock = Object.keys(aware).length ? ["", "<untrusted_context>", esc(aware), "</untrusted_context>"] : [];
-  return ["<untrusted_context>", esc(block), "</untrusted_context>", "", ...(data.cutOff ? [CUT_OFF_NOTICE, ""] : []), `the user's message: ${req.message}`, ...awareBlock].join("\n");
+  const notice = data.cutOff ? CUT_OFF_NOTICE : data.interrupted ? INTERRUPTED_NOTICE : null;
+  return ["<untrusted_context>", esc(block), "</untrusted_context>", "", ...(notice ? [notice, ""] : []), `the user's message: ${req.message}`, ...awareBlock].join("\n");
 }
 
 function mcpSettings(
@@ -447,6 +454,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   else assertOpenCanvas(storeScope, req);
   const g = agentGlobals(), scope = scopeKey(req.scope), fence = req.parallel ? opts.fenceFrameId : undefined, seat = opts.seat;
   if (g.shuttingDown) throw refuse(503, "stopped", "The web server is shutting down.");
+  ensureRunsRecovered();
   if (req.parallel && (!opts.fenceFrameId || opts.fenceFrameId !== req.context.selectedNodeIds[0])) throw refuse(400, "bad_input", "a parallel run needs its frame checked first");
   if (seat && (google || fence || req.scope.type !== "canvas")) throw refuse(400, "bad_input", "a design loop seat runs only on a canvas in open mode and never fenced");
   const busy = (message: string, session?: string) => {
@@ -489,7 +497,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   const autonomous = !google && !seat && !fence && (req.autonomous === true || process.env.STASH_AGENT_AUTONOMOUS === "1");
   const allowGeneration = false, earlier = resume ? [] : history;
   record((l) => l.start({ id: runId, scope, model, driver: entry.runner, door: "chat", conversationId, startedAt: startedIso, ...(seat ? { loop: { loopId: seat.loopId, seat: seat.seat, round: seat.round } } : {}) }), storeScope.workspaceId);
-  try { store.appendMessage({ conversationId, role: "user", text: req.message, context: req.context }); } catch (e) { abortSetup(); throw e; }
+  let userMessageId: string;
+  try { userMessageId = store.appendMessage({ conversationId, role: "user", text: req.message, context: req.context }).id; } catch (e) { abortSetup(); throw e; }
   if (!fence && !seat) g.busy.add(scope);
 
   const stored: ChatEvent[] = [], openEstimates: string[] = [], cardKeys = new Set<string>(), own = new Set<ChildProcess>(), reportsWritten = new Set<string>();
@@ -501,7 +510,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   let timer: NodeJS.Timeout | undefined, idleTimer: NodeJS.Timeout | undefined, authorityTimer: NodeJS.Timeout | undefined;
   let graceTimer: NodeJS.Timeout | undefined, watchdogTimer: NodeJS.Timeout | undefined, drainTimer: NodeJS.Timeout | undefined;
 
-  const interrupted: ChatEvent = { type: "error", code: "agent_error", message: "The reply was interrupted." };
+  const interrupted: ChatEvent = { type: "error", code: "agent_error", message: INTERRUPTED_MESSAGE };
   const visibleText = () => [...closedText, openText].filter(Boolean).join("\n\n");
   const touch = () => { lastActiveAt = Date.now(); };
   const running = () => !!child && child.exitCode === null && child.signalCode === null;
@@ -513,7 +522,10 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     if (isStoredEvent(e)) stored.push(e);
     if (e.type === "text_delta") { openText += e.text; saveReply(visibleText(), [...stored, interrupted]); }
     else if (e.type === "text") { closedText.push(e.text); openText = ""; saveReply(visibleText(), [...stored, interrupted]); }
-    else if (openText && (e.type === "tool_call" || e.type === "estimate" || e.type === "generation" || e.type === "receipt")) { closedText.push(openText); openText = ""; }
+    else {
+      if (openText && (e.type === "tool_call" || e.type === "estimate" || e.type === "generation" || e.type === "receipt")) { closedText.push(openText); openText = ""; }
+      if (!finished && PROGRESS_EVENT_TYPES.has(e.type)) saveReply(visibleText(), [...stored, interrupted]);
+    }
     queue.push(e);
   };
 
@@ -548,11 +560,15 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     throw e;
   }
   g.runs.set(runId, live);
+  live.journal = openJournalFor({
+    runId, startedAt: startedIso, deadlineAt: (google ? authority.deadlineAt : startedAt + cfg.runTimeoutMs) + JOURNAL_DEADLINE_SLACK_MS,
+    workspaceId: storeScope.workspaceId, userId: storeScope.userId, scope, conversationId, userMessageId,
+  });
 
-  const safe = (fn: () => void, msg: string) => { try { fn(); } catch { log(msg); } };
+  const safe = (fn: () => void, msg: string): boolean => { try { fn(); return true; } catch { log(msg); return false; } };
   const saveReply = (text: string, events = stored) => safe(() => {
     if (replyId) store.updateReply(conversationId, replyId, text, events);
-    else replyId = store.appendMessage({ conversationId, role: "assistant", text, events, context: null }).id;
+    else { replyId = store.appendMessage({ conversationId, role: "assistant", text, events, context: null }).id; live.journal?.reply(replyId); }
   }, "could not store the reply");
   const saveSession = (id: string | null) => safe(() => store.setAgentSession(conversationId, model, id), "could not store the session");
   const logRunEnd = (e: ChatEvent) => {
@@ -565,20 +581,20 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   const dropAttemptText = () => { held.length = 0; lastText = ""; closedText.length = 0; openText = ""; };
   const drainAfterExit = () => { if (finished && !cleaned && !drainTimer) drainTimer = setTimeout(() => { if (!cleaned) { if (child) killGroup(child); cleanup(); } }, EXIT_DRAIN_MS).unref(); };
 
-  function flushReceipt() {
+  /** Stores the run's receipt. False when recorded changes could not be stored; the journal then keeps them. */
+  function flushReceipt(): boolean {
     try {
       const { changes, labels } = takeRunChanges(live);
-      if (!changes.length) return;
-      const uniqueLabels = [...new Set(labels)];
-      const summary = (
-        uniqueLabels.length
-          ? uniqueLabels.slice(0, 4).join(", ") + (uniqueLabels.length > 4 ? ` (+${uniqueLabels.length - 4} more)` : "")
-          : `${changes.length} workspace ${changes.length === 1 ? "change" : "changes"}`
-      ).slice(0, 1000);
-      const receipt = new ReceiptStore(getStore(storeScope)).record({ runId, scope, summary, changes });
-      emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: true, changeCount: changes.length });
+      if (!changes.length) return true;
+      // One id per run: if recovery in a later process already stored this receipt, it is used, not stored again.
+      const receipts = new ReceiptStore(getStore(storeScope)), receiptId = receiptIdFor(runId);
+      const receipt = receipts.get(receiptId) ?? receipts.record({ id: receiptId, runId, scope, summary: receiptSummary(labels, changes.length), changes });
+      live.journal?.receipt(receipt.id, receipt.changes.length);
+      emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length });
+      return true;
     } catch {
       log("receipt recording failed");
+      return false;
     }
   }
 
@@ -589,17 +605,20 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     clearInterval(authorityTimer); clearTimeout(timer); clearTimeout(idleTimer);
     safe(() => endAgentRun(identity, runId), "run authority cleanup failed");
     if (credentialPath) safe(() => removeRunCredential(credentialPath!), "credential cleanup failed");
+    let settled: boolean;
     if (e.type === "done") {
       if (panel) { panel.finish(e.answer); if (finished) return; logRunEnd(e); }
-      flushReceipt();
+      const flushed = flushReceipt();
       e = { ...e, toolCalls, toolErrors: failedTools.length, failedTools, answer: panel ? "" : e.answer || lastText || visibleText() };
-      saveReply(e.answer);
+      settled = saveReply(e.answer) && flushed;
     } else {
       if (!bareCalls) releaseHeld(); else held.length = 0;
-      flushReceipt();
-      saveReply(visibleText(), [...stored, e]);
+      const flushed = flushReceipt();
+      settled = saveReply(visibleText(), [...stored, e]) && flushed;
     }
     emit(e); finished = true;
+    // Everything is stored: the journal goes. Otherwise it stays, so the next start stores what this run could not.
+    if (settled) live.journal?.discard(); else { live.journal?.keep(); if (live.journal) log("run journal kept for recovery"); }
     if (e.type !== "done" && resume && !initDone) { if (launched && !(e.type === "error" && e.code === "stopped")) saveSession(null); }
     else if (panel || sessionId) saveSession(panel ? null : sessionId);
     for (const p of own) killGroup(p, "SIGKILL");
@@ -773,6 +792,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
 
     const recap = recapOf(earlier), refs = refsPrompt(refSnapshot, (id) => storeResolver(id, store.store), { picked: req.pickedRefs, message: req.message });
     const last = history.at(-1), cutOffBefore = !!last && last.role === "assistant" && last.events.some((e) => e.type === "error" && e.code === "timeout");
+    // A reply that a stop or restart cut off; not one still being written by another live run of this conversation.
+    const interruptedBefore = !cutOffBefore && !!last && wasCutOff(last) && ![...g.runs.values()].some((r) => r.replyId === last.id);
     let prepared: DriverRun;
     try {
       const workRoot = assertOutsideDataHome(join(/*turbopackIgnore: true*/ dirname(defaultStorePath()), "agent-work"), "agent work folder");
@@ -781,7 +802,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         model, resume,
         system: seat ? `${systemRules(req, allowGeneration, entry.vision, !!refs, false, false, allowed)}\n${seatRules(seat, allowed)}`
           : `${fence ? fencedRules(req, fence, allowed, !!refs) : systemRules(req, allowGeneration, entry.vision, !!refs, true, autonomous, allowed)}\n${frictionInstructions}`,
-        prompt: buildPrompt(req, { awareness, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
+        prompt: buildPrompt(req, { awareness, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, interrupted: interruptedBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
         mcp: {
           command: process.execPath, args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", "stash-mcp.mjs")],
           env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, autonomous, agentName, tools: allowed, credentialPath, grantFrameIds: seat ? [] : inspiration.grantFrameIds, fenceFrameId: fence, ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round, lane: seat.lane }, pidFile: seat.pidFile } : {}) }),
@@ -805,6 +826,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     try { child = spawn(l.bin, l.args, { cwd: l.cwd, env: l.env, stdio: ["pipe", "pipe", "pipe"], detached: true }); }
     catch (err) { log("spawn failed", (err as NodeJS.ErrnoException)?.code); return stop("spawn_failed", `Could not start the ${driver.label}.`); }
     const proc = child;
+    if (proc.pid) live.journal?.child(proc.pid);
     proc.once("spawn", () => (launched = true));
     if (proc.pid) opts.seat?.onChild?.(proc.pid);
     armIdle(Date.now());

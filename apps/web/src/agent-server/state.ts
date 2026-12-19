@@ -1,5 +1,6 @@
 import { AgentStore, getStore } from "@stash/data";
 import type { ChatEvent, RunContext, StoreScope } from "@stash/schema";
+import type { RunJournal } from "./recovery/journal";
 
 export interface LiveRun {
   runId: string; scope: string; agentName: string; conversationId: string; readonly replyId?: string; storeScope: StoreScope;
@@ -9,6 +10,8 @@ export interface LiveRun {
   seat?: { loopId: string; seat: number; round: number }; canvasSnap?: import("./awareness").CanvasSnap | null;
   views?: number; tools?: ReadonlySet<string>; closed?: boolean; ended?: AbortController; shutdown?: () => void;
   changes?: Array<Record<string, unknown>>; changeLabels?: string[];
+  /** On-disk progress of this run (./recovery), so its receipt and reply survive a server crash. */
+  journal?: RunJournal;
   push(event: ChatEvent): void; request?(): () => void;
 }
 export interface LoopReservation {
@@ -18,6 +21,8 @@ export interface LoopReservation {
 interface AgentGlobals {
   runs: Map<string, LiveRun>; loops: Map<string, LoopReservation>; settling: Map<string, { scope: string; frameId: string }>;
   busy: Set<string>; jobs: Map<string, Promise<void>>; starting: number; recovered: boolean; shuttingDown?: boolean;
+  /** Interrupted runs of earlier server processes were recovered (./recovery). */
+  runsRecovered?: boolean;
 }
 
 const KEY = Symbol.for("stash.agent-layer");
@@ -50,15 +55,22 @@ export class AsyncQueue<T> implements AsyncIterableIterator<T> {
   [Symbol.asyncIterator]() { return this; }
 }
 
-const MAX_RUN_CHANGES = 500;
-export function recordRunChange(runId: string | null | undefined, change: Record<string, unknown>, label?: string): void {
+export const MAX_RUN_CHANGES = 500;
+/**
+ * Adds a change to the live run's receipt. False when it was not added: no such live run, the run is closed, or it
+ * already holds MAX_RUN_CHANGES. An added change is also written to the run's journal at once, so a server crash
+ * before the run ends cannot lose it.
+ */
+export function recordRunChange(runId: string | null | undefined, change: Record<string, unknown>, label?: string): boolean {
   const run = liveRun(runId ?? undefined);
-  if (!run) return;
+  if (!run) return false;
   const changes = (run.changes ??= []);
-  if (changes.length >= MAX_RUN_CHANGES) return;
+  if (changes.length >= MAX_RUN_CHANGES) return false;
   changes.push(change);
   const trimmed = label?.trim();
   if (trimmed) (run.changeLabels ??= []).push(trimmed);
+  run.journal?.change(change, trimmed || undefined);
+  return true;
 }
 export function takeRunChanges(run: LiveRun): { changes: Array<Record<string, unknown>>; labels: string[] } {
   const changes = run.changes ? run.changes.splice(0) : [];
