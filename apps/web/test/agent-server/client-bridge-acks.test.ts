@@ -181,11 +181,19 @@ describe("client bridge acknowledgement shape", () => {
       push_failed: "rejected",
       run_ended: "cancelled",
       timeout: "timeout",
+      expired: "timeout",
       superseded: "stale",
+      displaced: "stale",
+      workspace_mismatch: "failed",
     };
     for (const reason of [...CLIENT_ACK_SERVER_REASONS, ...CLIENT_ACK_BROWSER_REASONS]) {
       expect(clientAckStatusFor(reason), reason).toBe(expected[reason] ?? "failed");
     }
+    expect([clientAckStatusFor("expired"), clientAckStatusFor("displaced"), clientAckStatusFor("workspace_mismatch")]).toEqual([
+      "timeout",
+      "stale",
+      "failed",
+    ]);
   });
 
   it("produces results that match the shared ClientCommandOutcome contract", async () => {
