@@ -1,23 +1,38 @@
 import * as Y from "yjs";
 import { FRAME_CHILDREN_MAX, isNativeNodeType } from "@stash/schema";
 import { assertOrigin, docInternals, getNodeSnapshots, type NodeSnapshot, type OpOrigin } from "./ops.ts";
-import { arts, refitGroupsOf, secs } from "./group-bounds.ts";
+import { arts, groupAbove, secs } from "./group-bounds.ts";
 import { entityProblem, updateProblem, type UpdateCheckOptions } from "./validate.ts";
 
-const { tx, put, touch, writeParent } = docInternals;
+const { tx, put, touch } = docInternals;
 type Json = Record<string, any>;
 type MapName = "artboards" | "sections";
 
 export const NODE_REMOVAL_INVERSE_KIND = "canvas-node-removal" as const;
 export const NODE_REMOVAL_INVERSE_VERSION = 1 as const;
-/** A group member that the removal of its group left at the top level. */
-export interface RemovalUnparented { id: string; sectionId: string; locked: boolean }
-/** A parent that outlived the removal, with its lock state at the time. */
-export interface RemovalContainer { id: string; map: MapName; locked: boolean }
+/** The box an auto-fit refit writes on a group. */
+export interface RemovalBox { left: number; top: number; width: number; height: number; scaleX: number; scaleY: number }
+/** A member's own placement, which an exact restore of its group depends on. */
+export interface RemovalMemberBox extends RemovalBox { angle: number }
+/**
+ * A group member that the removal of its group left at the top level. `ref` is the Yjs id of the
+ * member's map and `sum` a digest of its data right after the removal: together they tell the same
+ * member (or an identical copy put back by another undo) from a different node at the same id.
+ */
+export interface RemovalUnparented { id: string; sectionId: string; locked: boolean; ref: string; sum: string; box: RemovalMemberBox }
+/**
+ * A node that outlived the removal and that the restore relies on: the parent of a removed node, or
+ * a group whose box the removal refit (`fit`). `map: null` records a parent that was already gone
+ * when the removal ran; the restore keeps that dangling reference only while nothing lives there.
+ */
+export interface RemovalContainer {
+  id: string; map: MapName | null; locked: boolean; ref: string | null; sum: string | null;
+  fit: { before: RemovalBox; after: RemovalBox } | null;
+}
 /**
  * Plain JSON that undoes one removal, also on a reloaded document: the exact pre-removal
  * data of every removed node (ids, order keys, parents, locks, parts, layers, card rows),
- * the group members the removal let go of and the parents that stayed.
+ * the group members the removal let go of and every surviving node the restore relies on.
  */
 export interface NodeRemovalInverse {
   kind: typeof NODE_REMOVAL_INVERSE_KIND;
@@ -29,8 +44,8 @@ export interface NodeRemovalInverse {
   containers: RemovalContainer[];
 }
 export type NodeRestoreConflictCode =
-  | "invalid" | "node-exists" | "parent-missing" | "parent-locked" | "frame-full"
-  | "member-missing" | "member-moved" | "member-locked" | "rejected";
+  | "invalid" | "node-exists" | "parent-missing" | "parent-replaced" | "parent-locked" | "group-changed" | "frame-full"
+  | "member-missing" | "member-replaced" | "member-moved" | "member-changed" | "member-locked" | "rejected";
 export interface NodeRestoreConflict { code: NodeRestoreConflictCode; id: string; detail: string }
 export interface RestoreRemovedNodesOptions { gate?: UpdateCheckOptions }
 export type RestoreRemovedNodesPreview =
@@ -41,38 +56,90 @@ export type RestoreRemovedNodesResult =
   | { status: "restored" | "already-restored"; restored: string[]; reparented: string[] }
   | { status: "refused"; conflicts: NodeRestoreConflict[] };
 
+const BOX_KEYS = ["left", "top", "width", "height", "scaleX", "scaleY"] as const;
+const MEMBER_BOX_KEYS = [...BOX_KEYS, "angle"] as const;
+const isObj = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
 const live = (doc: Y.Doc, map: MapName, id: string): Y.Map<unknown> | undefined => {
   const m = doc.getMap(map).get(id);
   return m instanceof Y.Map ? m : undefined;
 };
 const liveAny = (doc: Y.Doc, id: string) => live(doc, "artboards", id) ?? live(doc, "sections", id);
+const mapOf = (doc: Y.Doc, id: string): MapName | null => (live(doc, "sections", id) ? "sections" : live(doc, "artboards", id) ? "artboards" : null);
+const refOf = (m: Y.Map<unknown>): string => {
+  const id = (m as unknown as { _item?: { id: { client: number; clock: number } } | null })._item?.id;
+  return id ? `${id.client}:${id.clock}` : "";
+};
+const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (isObj(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+/** A 53-bit digest of canonical JSON: a change detector, not a secret. */
+function digest(v: unknown): string {
+  const s = canon(v);
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
+}
+const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+const boxOf = (m: Y.Map<unknown>): RemovalBox => ({
+  left: num(m.get("left"), 0), top: num(m.get("top"), 0), width: num(m.get("width"), 0), height: num(m.get("height"), 0),
+  scaleX: num(m.get("scaleX"), 1), scaleY: num(m.get("scaleY"), 1),
+});
+const memberBoxOf = (m: Y.Map<unknown>): RemovalMemberBox => ({ ...boxOf(m), angle: num(m.get("angle"), 0) });
+const sameBox = (a: Record<string, number>, b: Record<string, number>, keys: readonly string[]) => keys.every((k) => a[k] === b[k]);
+/** The same node as recorded: the same Yjs map, or one whose data is identical (put back by another undo). */
+const sameNode = (m: Y.Map<unknown>, ref: string | null, sum: string | null) => (ref !== null && refOf(m) === ref) || (sum !== null && digest(m.toJSON()) === sum);
 
-/** Reads what removing these nodes takes away. Call it inside the removal's transaction, before anything is deleted. */
-export function captureNodeRemoval(doc: Y.Doc, removed: readonly string[], cascaded: readonly string[]): NodeRemovalInverse {
-  const nodes = getNodeSnapshots(doc, [...removed, ...cascaded]), gone = new Set(nodes.map((s) => s.id));
-  const took = [...new Set(removed)].filter((id) => gone.has(id)), alsoTook = [...new Set(cascaded)].filter((id) => gone.has(id) && !took.includes(id));
-  const unparented: RemovalUnparented[] = [];
-  for (const s of nodes) {
-    if (s.map !== "sections") continue;
-    for (const [id, m] of arts(doc)) {
-      if (m instanceof Y.Map && m.get("parentId") === s.id && !gone.has(id)) unparented.push({ id, sectionId: s.id, locked: m.get("locked") === true });
-    }
-  }
-  const containers = new Map<string, RemovalContainer>();
-  for (const s of nodes) {
-    const pid = s.data.parentId;
-    if (typeof pid !== "string" || gone.has(pid) || containers.has(pid)) continue;
-    const sec = live(doc, "sections", pid), art = sec ? undefined : live(doc, "artboards", pid);
-    if (sec || art) containers.set(pid, { id: pid, map: sec ? "sections" : "artboards", locked: (sec ?? art)!.get("locked") === true });
+/**
+ * Starts recording a removal. Call it inside the removal's transaction before anything is deleted,
+ * then call `finish` in the same transaction after the removal: the inverse holds only what was
+ * actually deleted, the members that were actually let go and the boxes the removal actually changed.
+ */
+export function beginNodeRemoval(doc: Y.Doc, removed: readonly string[], cascaded: readonly string[]): { finish(): NodeRemovalInverse } {
+  const before = getNodeSnapshots(doc, [...removed, ...cascaded]), taken = new Set(before.map((s) => s.id));
+  const members = new Map<string, string>();
+  for (const s of before) if (s.map === "sections") for (const [id, m] of arts(doc)) if (m instanceof Y.Map && m.get("parentId") === s.id) members.set(id, s.id);
+  const groupsBefore = new Map<string, RemovalBox>();
+  for (const s of before) {
+    const g = s.map === "artboards" ? groupAbove(doc, s.id) : null;
+    const m = g && !taken.has(g) ? live(doc, "sections", g) : undefined;
+    if (g && m && !groupsBefore.has(g)) groupsBefore.set(g, boxOf(m));
   }
   return {
-    kind: NODE_REMOVAL_INVERSE_KIND, version: NODE_REMOVAL_INVERSE_VERSION,
-    removed: took, cascaded: alsoTook, nodes, unparented, containers: [...containers.values()],
+    finish(): NodeRemovalInverse {
+      const nodes = before.filter((s) => !liveAny(doc, s.id)), gone = new Set(nodes.map((s) => s.id));
+      const sections = new Set(nodes.filter((s) => s.map === "sections").map((s) => s.id));
+      const unparented: RemovalUnparented[] = [];
+      for (const [id, sectionId] of members) {
+        const m = live(doc, "artboards", id);
+        if (!m || !sections.has(sectionId) || (m.get("parentId") ?? null) !== null) continue;
+        unparented.push({ id, sectionId, locked: m.get("locked") === true, ref: refOf(m), sum: digest(m.toJSON()), box: memberBoxOf(m) });
+      }
+      const containers = new Map<string, RemovalContainer>();
+      const record = (id: string, fit: RemovalContainer["fit"]) => {
+        const map = mapOf(doc, id), m = map ? live(doc, map, id)! : undefined;
+        containers.set(id, m && map
+          ? { id, map, locked: m.get("locked") === true, ref: refOf(m), sum: digest(m.toJSON()), fit }
+          : { id, map: null, locked: false, ref: null, sum: null, fit: null });
+      };
+      for (const s of nodes) { const pid = s.data.parentId; if (typeof pid === "string" && !gone.has(pid) && !containers.has(pid)) record(pid, null); }
+      for (const [g, was] of groupsBefore) {
+        const m = live(doc, "sections", g);
+        if (!m || gone.has(g)) continue;
+        const now = boxOf(m), fit = sameBox(was as never, now as never, BOX_KEYS) ? null : { before: was, after: now };
+        if (fit) record(g, fit);
+      }
+      return {
+        kind: NODE_REMOVAL_INVERSE_KIND, version: NODE_REMOVAL_INVERSE_VERSION,
+        removed: [...new Set(removed)].filter((id) => gone.has(id)),
+        cascaded: [...new Set(cascaded)].filter((id) => gone.has(id) && !removed.includes(id)),
+        nodes, unparented, containers: [...containers.values()],
+      };
+    },
   };
 }
 
-const isObj = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
 const goodId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 200;
+const REF = /^\d{1,16}:\d{1,16}$/, SUM = /^[0-9a-f]{14}$/;
 function jsonProblem(v: unknown, path: string): string | null {
   if (v === null || typeof v === "string" || typeof v === "boolean") return null;
   if (typeof v === "number") return Number.isFinite(v) ? null : `${path} is not a finite number`;
@@ -84,7 +151,9 @@ function jsonProblem(v: unknown, path: string): string | null {
   }
   return `${path} is not JSON`;
 }
-/** Why a stored value is not a usable removal inverse, or null when it is. */
+const boxProblem = (v: unknown, keys: readonly string[], what: string): string | null =>
+  isObj(v) && keys.every((k) => typeof v[k] === "number" && Number.isFinite(v[k])) ? null : `${what} is not a box of finite numbers`;
+/** Why a stored value is not a complete, usable removal inverse, or null when it is. */
 export function nodeRemovalInverseProblem(value: unknown): string | null {
   if (!isObj(value)) return "the inverse is not an object";
   if (value.kind !== NODE_REMOVAL_INVERSE_KIND) return `the inverse kind is not ${NODE_REMOVAL_INVERSE_KIND}`;
@@ -94,7 +163,7 @@ export function nodeRemovalInverseProblem(value: unknown): string | null {
   if (!removed.every(goodId) || !cascaded.every(goodId)) return "removed and cascaded must hold node ids";
   const listed = new Set<string>([...removed, ...cascaded] as string[]);
   if (listed.size !== removed.length + cascaded.length) return "removed and cascaded repeat an id";
-  const nodes = new Map<string, MapName>();
+  const nodes = new Map<string, MapName>(), parents = new Set<string>();
   for (const s of value.nodes as unknown[]) {
     if (!isObj(s) || !goodId(s.id) || (s.map !== "artboards" && s.map !== "sections") || !isObj(s.data)) return "a node entry is not {id, map, data}";
     if (s.data.id !== s.id) return `node ${s.id}: data.id does not match`;
@@ -102,21 +171,40 @@ export function nodeRemovalInverseProblem(value: unknown): string | null {
     const p = jsonProblem(s.data, `node ${s.id}`);
     if (p) return p;
     nodes.set(s.id, s.map);
+    const pid = s.data.parentId;
+    if (pid !== undefined && pid !== null && !goodId(pid)) return `node ${s.id}: parentId is not a node id`;
+    if (typeof pid === "string") parents.add(pid);
   }
   if (nodes.size !== listed.size || [...listed].some((id) => !nodes.has(id))) return "nodes must hold exactly the removed and cascaded ids";
   const members = new Set<string>();
   for (const u of value.unparented as unknown[]) {
-    if (!isObj(u) || !goodId(u.id) || !goodId(u.sectionId) || typeof u.locked !== "boolean") return "an unparented entry is not {id, sectionId, locked}";
+    if (!isObj(u) || !goodId(u.id) || !goodId(u.sectionId) || typeof u.locked !== "boolean") return "an unparented entry is not {id, sectionId, locked, ref, sum, box}";
+    if (typeof u.ref !== "string" || !REF.test(u.ref) || typeof u.sum !== "string" || !SUM.test(u.sum)) return `member ${u.id}: ref or sum is missing`;
+    const b = boxProblem(u.box, MEMBER_BOX_KEYS, `member ${u.id}: box`);
+    if (b) return b;
     if (nodes.get(u.sectionId) !== "sections") return `member ${u.id}: its group ${u.sectionId} is not a removed group`;
     if (nodes.has(u.id) || members.has(u.id)) return `member ${u.id} is listed twice`;
     members.add(u.id);
   }
-  const parents = new Set<string>();
+  const containers = new Set<string>();
   for (const c of value.containers as unknown[]) {
-    if (!isObj(c) || !goodId(c.id) || (c.map !== "artboards" && c.map !== "sections") || typeof c.locked !== "boolean") return "a container entry is not {id, map, locked}";
-    if (nodes.has(c.id) || parents.has(c.id)) return `container ${c.id} is listed twice`;
-    parents.add(c.id);
+    if (!isObj(c) || !goodId(c.id) || (c.map !== "artboards" && c.map !== "sections" && c.map !== null) || typeof c.locked !== "boolean" || !("fit" in c))
+      return "a container entry is not {id, map, locked, ref, sum, fit}";
+    if (nodes.has(c.id) || containers.has(c.id)) return `container ${c.id} is listed twice`;
+    if (c.map === null) {
+      if (c.ref !== null || c.sum !== null || c.fit !== null || c.locked !== false) return `container ${c.id}: a parent that was gone has no ref, sum, lock or fit`;
+    } else {
+      if (typeof c.ref !== "string" || !REF.test(c.ref) || typeof c.sum !== "string" || !SUM.test(c.sum)) return `container ${c.id}: ref or sum is missing`;
+      if (c.fit !== null) {
+        if (c.map !== "sections" || !isObj(c.fit)) return `container ${c.id}: only a group has a fit`;
+        const b = boxProblem(c.fit.before, BOX_KEYS, `container ${c.id}: fit.before`) ?? boxProblem(c.fit.after, BOX_KEYS, `container ${c.id}: fit.after`);
+        if (b) return b;
+      }
+    }
+    if (!parents.has(c.id) && c.fit === null) return `container ${c.id} is not a parent of a removed node`;
+    containers.add(c.id);
   }
+  for (const pid of parents) if (!nodes.has(pid) && !containers.has(pid)) return `parent ${pid} of a removed node has no container record`;
   return null;
 }
 export function parseNodeRemovalInverse(value: unknown): NodeRemovalInverse {
@@ -125,19 +213,32 @@ export function parseNodeRemovalInverse(value: unknown): NodeRemovalInverse {
   return JSON.parse(JSON.stringify(value)) as NodeRemovalInverse;
 }
 
-const AUTOFIT_KEYS = new Set(["left", "top", "width", "height", "scaleX", "scaleY"]);
-const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (isObj(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
-/** Restored data equals the snapshot; an auto-fit group's box follows its members, so it is left out. */
-function sameAsSnapshot(m: Y.Map<unknown>, s: NodeSnapshot): boolean {
-  const now = m.toJSON() as Json, was = s.data as Json;
-  const fit = s.map === "sections" && was.autoFitEnabled === true;
-  const strip = (o: Json) => (fit ? Object.fromEntries(Object.entries(o).filter(([k]) => !AUTOFIT_KEYS.has(k))) : o);
-  return canon(strip(now)) === canon(strip(was));
-}
+const sameAsSnapshot = (m: Y.Map<unknown>, s: NodeSnapshot): boolean => canon(m.toJSON()) === canon(s.data);
 const sectionsFirst = (s: NodeSnapshot): number => (s.map === "sections" ? 0 : !isNativeNodeType(s.data.type) && s.data.part == null ? 1 : 2);
-type Plan = { conflicts: NodeRestoreConflict[]; already: boolean; nodes: NodeSnapshot[]; reparent: RemovalUnparented[] };
+type Plan = { conflicts: NodeRestoreConflict[]; already: boolean; nodes: NodeSnapshot[]; reparent: RemovalUnparented[]; refit: RemovalContainer[] };
+const refuse = (conflicts: NodeRestoreConflict[]): Plan => ({ conflicts, already: false, nodes: [], reparent: [], refit: [] });
+const ALREADY: Plan = { conflicts: [], already: true, nodes: [], reparent: [], refit: [] };
+function containerConflicts(doc: Y.Doc, inv: NodeRemovalInverse, users: Map<string, string[]>): { conflicts: NodeRestoreConflict[]; refit: RemovalContainer[] } {
+  const conflicts: NodeRestoreConflict[] = [], refit: RemovalContainer[] = [];
+  for (const c of inv.containers) {
+    const who = users.get(c.id) ?? [c.id], say = (code: NodeRestoreConflictCode, detail: string) => { for (const id of who) conflicts.push({ code, id, detail }); };
+    if (c.map === null) {
+      if (liveAny(doc, c.id)) say("parent-replaced", `${c.id} was gone when ${who.join(", ")} was removed, and something lives at that id now`);
+      continue;
+    }
+    const m = live(doc, c.map, c.id);
+    if (!m) { say("parent-missing", `${who.join(", ")} sat in ${c.id}, which is gone`); continue; }
+    if (!sameNode(m, c.ref, c.sum)) { say("parent-replaced", `${c.id} is a different node from the one ${who.join(", ")} sat in`); continue; }
+    if (m.get("locked") === true && !c.locked) { say("parent-locked", `${c.id} was locked after the removal`); continue; }
+    if (c.fit) {
+      const now = boxOf(m);
+      if (!sameBox(now as never, c.fit.after as never, BOX_KEYS)) conflicts.push({ code: "group-changed", id: c.id, detail: `group ${c.id} was resized or moved after the removal` });
+      else refit.push(c);
+    }
+  }
+  return { conflicts, refit };
+}
 function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
-  const refuse = (conflicts: NodeRestoreConflict[]): Plan => ({ conflicts, already: false, nodes: [], reparent: [] });
   const bad = nodeRemovalInverseProblem(inv);
   if (bad) return refuse([{ code: "invalid", id: "", detail: bad }]);
   const conflicts: NodeRestoreConflict[] = [];
@@ -146,9 +247,9 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
     if (p) conflicts.push({ code: "invalid", id: s.id, detail: p });
   }
   if (conflicts.length) return refuse(conflicts);
-  if (!inv.nodes.length) return { conflicts: [], already: true, nodes: [], reparent: [] };
+  if (!inv.nodes.length) return ALREADY;
   const present = inv.nodes.filter((s) => liveAny(doc, s.id));
-  if (present.length && present.length === inv.nodes.length) {
+  if (present.length === inv.nodes.length) {
     for (const s of present) {
       const m = live(doc, s.map, s.id);
       if (!m || !sameAsSnapshot(m, s)) conflicts.push({ code: "node-exists", id: s.id, detail: `node ${s.id} is on the canvas and was changed after it came back` });
@@ -158,42 +259,46 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
       if (!m) conflicts.push({ code: "member-missing", id: u.id, detail: `member ${u.id} of group ${u.sectionId} was deleted` });
       else if (m.get("parentId") !== u.sectionId) conflicts.push({ code: "member-moved", id: u.id, detail: `member ${u.id} is no longer in group ${u.sectionId}` });
     }
-    return conflicts.length ? refuse(conflicts) : { conflicts: [], already: true, nodes: [], reparent: [] };
+    for (const c of inv.containers) {
+      const m = c.fit ? live(doc, "sections", c.id) : undefined;
+      if (c.fit && (!m || !sameBox(boxOf(m) as never, c.fit.before as never, BOX_KEYS))) conflicts.push({ code: "group-changed", id: c.id, detail: `group ${c.id} changed after it was restored` });
+    }
+    return conflicts.length ? refuse(conflicts) : ALREADY;
   }
   for (const s of present) conflicts.push({ code: "node-exists", id: s.id, detail: `node ${s.id} is on the canvas again` });
-  const restoring = new Set(inv.nodes.map((s) => s.id)), containers = new Map(inv.containers.map((c) => [c.id, c]));
+  const restoring = new Set(inv.nodes.map((s) => s.id)), users = new Map<string, string[]>();
+  for (const s of inv.nodes) { const pid = s.data.parentId; if (typeof pid === "string" && !restoring.has(pid)) users.set(pid, [...(users.get(pid) ?? []), s.id]); }
+  const held = containerConflicts(doc, inv, users);
+  conflicts.push(...held.conflicts);
   const layersFor = new Map<string, number>();
-  for (const s of inv.nodes) {
-    const pid = s.data.parentId;
-    if (typeof pid !== "string" || restoring.has(pid)) continue;
-    const c = containers.get(pid);
-    if (!c) continue;
-    const m = live(doc, c.map, pid);
-    if (!m) { conflicts.push({ code: "parent-missing", id: s.id, detail: `${s.id} sat in ${pid}, which is gone` }); continue; }
-    if (m.get("locked") === true && !c.locked) conflicts.push({ code: "parent-locked", id: s.id, detail: `${s.id} sat in ${pid}, which was locked after the removal` });
-    if (isNativeNodeType(s.data.type)) layersFor.set(pid, (layersFor.get(pid) ?? 0) + 1);
-  }
+  for (const s of inv.nodes) if (isNativeNodeType(s.data.type) && typeof s.data.parentId === "string" && !restoring.has(s.data.parentId)) layersFor.set(s.data.parentId, (layersFor.get(s.data.parentId) ?? 0) + 1);
   if (layersFor.size) {
-    const held = new Map<string, number>();
-    for (const [, m] of arts(doc)) if (m instanceof Y.Map && isNativeNodeType(m.get("type"))) { const p = m.get("parentId") as string; held.set(p, (held.get(p) ?? 0) + 1); }
-    for (const [fid, n] of layersFor) if ((held.get(fid) ?? 0) + n > FRAME_CHILDREN_MAX) conflicts.push({ code: "frame-full", id: fid, detail: `frame ${fid} would hold more than ${FRAME_CHILDREN_MAX} layers` });
+    const count = new Map<string, number>();
+    for (const [, m] of arts(doc)) if (m instanceof Y.Map && isNativeNodeType(m.get("type"))) { const p = m.get("parentId") as string; count.set(p, (count.get(p) ?? 0) + 1); }
+    for (const [fid, n] of layersFor) if ((count.get(fid) ?? 0) + n > FRAME_CHILDREN_MAX) conflicts.push({ code: "frame-full", id: fid, detail: `frame ${fid} would hold more than ${FRAME_CHILDREN_MAX} layers` });
   }
   const reparent: RemovalUnparented[] = [];
   for (const u of inv.unparented) {
     const m = live(doc, "artboards", u.id);
     if (!m) { conflicts.push({ code: "member-missing", id: u.id, detail: `member ${u.id} of group ${u.sectionId} was deleted` }); continue; }
+    if (!sameNode(m, u.ref, u.sum)) { conflicts.push({ code: "member-replaced", id: u.id, detail: `${u.id} is a different node from the member group ${u.sectionId} let go of` }); continue; }
     const pid = m.get("parentId") ?? null;
-    if (pid !== null && pid !== u.sectionId) { conflicts.push({ code: "member-moved", id: u.id, detail: `member ${u.id} moved to ${String(pid)} after the removal` }); continue; }
+    if (pid !== null) { conflicts.push({ code: "member-moved", id: u.id, detail: `member ${u.id} moved to ${String(pid)} after the removal` }); continue; }
     if (m.get("locked") === true && !u.locked) { conflicts.push({ code: "member-locked", id: u.id, detail: `member ${u.id} was locked after the removal` }); continue; }
-    if (pid === null) reparent.push(u);
+    if (!sameBox(memberBoxOf(m) as never, u.box as never, MEMBER_BOX_KEYS)) { conflicts.push({ code: "member-changed", id: u.id, detail: `member ${u.id} was moved or resized after the removal` }); continue; }
+    reparent.push(u);
   }
   if (conflicts.length) return refuse(conflicts);
-  return { conflicts: [], already: false, nodes: [...inv.nodes].sort((a, b) => sectionsFirst(a) - sectionsFirst(b)), reparent };
+  return { conflicts: [], already: false, nodes: [...inv.nodes].sort((a, b) => sectionsFirst(a) - sectionsFirst(b)), reparent, refit: held.refit };
 }
+/** Writes only what the removal changed: the removed nodes, each member's parentId and the refit groups' boxes. */
 function write(doc: Y.Doc, plan: Plan): void {
   for (const s of plan.nodes) put(doc, s.map, JSON.parse(JSON.stringify(s.data)) as Json & { id: string });
-  for (const u of plan.reparent) writeParent(doc, u.id, u.sectionId);
-  refitGroupsOf(doc, [...plan.nodes.filter((s) => s.map === "artboards").map((s) => s.id), ...plan.reparent.map((u) => u.id)]);
+  for (const u of plan.reparent) arts(doc).get(u.id)!.set("parentId", u.sectionId);
+  for (const c of plan.refit) {
+    const m = secs(doc).get(c.id)!;
+    for (const k of BOX_KEYS) if (m.get(k) !== c.fit!.before[k]) m.set(k, c.fit!.before[k]);
+  }
   touch(doc);
 }
 function gated(doc: Y.Doc, inv: NodeRemovalInverse, opts: RestoreRemovedNodesOptions): Plan {
@@ -204,7 +309,7 @@ function gated(doc: Y.Doc, inv: NodeRemovalInverse, opts: RestoreRemovedNodesOpt
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
     scratch.transact(() => write(scratch, plan));
     const problem = updateProblem(doc, Y.encodeStateAsUpdate(scratch, Y.encodeStateVector(doc)), opts.gate ?? {});
-    if (problem) return { ...plan, conflicts: [{ code: "rejected", id: /^(?:artboards|sections)\/([^:]+):/.exec(problem)?.[1] ?? "", detail: problem }] };
+    if (problem) return refuse([{ code: "rejected", id: /^(?:artboards|sections)\/([^:]+):/.exec(problem)?.[1] ?? "", detail: problem }]);
     return plan;
   } finally { scratch.destroy(); }
 }
@@ -215,7 +320,7 @@ export function previewRestoreRemovedNodes(doc: Y.Doc, inverse: NodeRemovalInver
   if (plan.already) return { status: "already-restored" };
   return { status: "ready", restore: plan.nodes.map((s) => s.id), reparent: plan.reparent.map((u) => u.id) };
 }
-/** Puts back what one removal took, in one transaction. A refusal writes nothing; a repeat writes nothing. */
+/** Puts back exactly what one removal took, in one transaction. A refusal writes nothing; a repeat writes nothing. */
 export function restoreRemovedNodes(doc: Y.Doc, inverse: NodeRemovalInverse, origin: OpOrigin, opts: RestoreRemovedNodesOptions = {}): RestoreRemovedNodesResult {
   assertOrigin(origin);
   const plan = gated(doc, inverse, opts);

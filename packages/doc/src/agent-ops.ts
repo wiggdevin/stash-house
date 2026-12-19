@@ -5,8 +5,8 @@ import {
   lockedPartOf, obstacles, partsOf, PLACE_ONCE_ID, placeItem, placedSize, PLACEMENT_GAP, remove, setLocked,
   type NodeSnapshot, type OpOrigin, type PlaceItemInput,
 } from "./ops.ts";
-import { captureNodeRemoval, type NodeRemovalInverse } from "./removal-inverse.ts";
-import { secs } from "./group-bounds.ts";
+import { beginNodeRemoval, type NodeRemovalInverse } from "./removal-inverse.ts";
+import { deletedGroup, secs } from "./group-bounds.ts";
 import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
 import { groupNodes, setGroup, setGroupProblem } from "./group-ops.ts";
@@ -55,8 +55,45 @@ export function agentCreateSection(doc: Y.Doc, input: { name: string; nodeIds?: 
     return id;
   });
 }
+/** Why agentEnsureSectionOnce would refuse this id for this origin before looking at members, or null. */
+export function sectionOnceProblem(doc: Y.Doc, id: string, origin: OpOrigin): string | null {
+  if (typeof id !== "string" || !PLACE_ONCE_ID.test(id)) return `bad group id ${JSON.stringify(id)}`;
+  if (docInternals.get<Json>(doc, "artboards", id)) return `${id} is taken by a node that is not a group`;
+  const s = get<Json>(doc, "sections", id);
+  if (!s) return deletedGroup(doc, id) ? `group ${id} was deleted` : null;
+  if (s.createdBy !== origin) return `group ${id} was made by someone else`;
+  return s.locked === true ? `group ${id} is locked` : null;
+}
+export interface EnsureSectionOnceInput { name: string; nodeIds: readonly string[] }
+export interface EnsureSectionOnceResult { id: string; status: "created" | "joined"; added: string[] }
+/**
+ * A group under a caller-chosen id, for retries and peers that must agree on one group. With nothing at
+ * the id it makes an auto-fit group of nodeIds stamped createdBy = origin; with this origin's unlocked group
+ * there it moves nodeIds in (a rename by the person does not matter). Anything else at the id, a deleted
+ * group included, is refused before any write. One transaction; safe inside a caller's transaction.
+ */
+export function agentEnsureSectionOnce(doc: Y.Doc, id: string, input: EnsureSectionOnceInput, origin: OpOrigin): EnsureSectionOnceResult {
+  return tx(doc, origin, () => {
+    const conflict = sectionOnceProblem(doc, id, origin);
+    if (conflict) throw new Error(`agentEnsureSectionOnce: ${conflict}`);
+    const ids = [...new Set(input.nodeIds)];
+    if (secs(doc).has(id)) {
+      if (!ids.length) return { id, status: "joined" as const, added: [] };
+      const problem = setGroupProblem(doc, ids, id);
+      if (problem) throw new Error(`agentEnsureSectionOnce: ${problem}`);
+      return { id, status: "joined" as const, added: setGroup(doc, ids, id, origin) };
+    }
+    const name = groupName(input.name), problem = setGroupProblem(doc, ids, null);
+    if (problem) throw new Error(`agentEnsureSectionOnce: ${problem}`);
+    docInternals.put(doc, "sections", { ...docInternals.basePlaced(doc, { id, name, left: 0, top: 0, width: 1, height: 1 }), type: "section", sectionType: "default", autoFitEnabled: true, createdBy: origin });
+    return { id, status: "created" as const, added: setGroup(doc, ids, id, origin) };
+  });
+}
 export const createdByOrigin = (node: Pick<CanvasItemNode, "createdBy"> | { createdBy?: unknown }, origin: OpOrigin): boolean =>
   typeof node?.createdBy === "string" && node.createdBy === origin;
+/** What remove() deletes along with a node: an item's attached parts and a frame's layers. A group only lets its members go. */
+const removalCascade = (doc: Y.Doc, id: string): string[] =>
+  secs(doc).has(id) ? [] : [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])];
 export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { removed: string[]; refused: string[]; cascaded: string[] } {
   return tx(doc, origin, () => {
     const removed: string[] = [], refused: string[] = [];
@@ -67,7 +104,7 @@ export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { r
       else refused.push(id);
     }
     const gone = new Set(removed);
-    const cascaded = removed.flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])]).filter((id) => !gone.has(id));
+    const cascaded = removed.flatMap((id) => removalCascade(doc, id)).filter((id) => !gone.has(id));
     if (removed.length) remove(doc, removed, origin);
     return { removed, refused, cascaded: [...new Set(cascaded)] };
   });
@@ -95,10 +132,10 @@ export function removeNodesAutonomously(
       else refused.push(id);
     }
     const gone = new Set(removed);
-    const cascaded = [...new Set(removed.flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])]).filter((id) => !gone.has(id)))];
+    const cascaded = [...new Set(removed.flatMap((id) => removalCascade(doc, id)).filter((id) => !gone.has(id)))];
     const sectionMembers = [...new Set(removed.filter((id) => get<Json>(doc, "sections", id)).flatMap((sid) => values<Json>(doc, "artboards").filter((a) => a.parentId === sid && !gone.has(String(a.id))).map((a) => String(a.id))))];
     const snapshots = getNodeSnapshots(doc, [...removed, ...cascaded, ...sectionMembers]);
-    const inverse = captureNodeRemoval(doc, removed, cascaded);
+    const record = beginNodeRemoval(doc, removed, cascaded);
     if (removed.length) {
       if (forceUnlocked) {
         const lockedIds = [...removed, ...cascaded].filter((id) => (get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id))?.locked === true);
@@ -106,7 +143,7 @@ export function removeNodesAutonomously(
       }
       remove(doc, removed, origin);
     }
-    return { removed, refused, cascaded, snapshots, inverse };
+    return { removed, refused, cascaded, snapshots, inverse: record.finish() };
   });
 }
 export interface AgentEditRefusalOptions { grantFrameIds?: readonly string[]; ownerAutonomy?: boolean }
