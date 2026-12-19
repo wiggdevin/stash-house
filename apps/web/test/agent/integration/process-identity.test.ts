@@ -1,0 +1,327 @@
+// @vitest-environment node
+// Lane 8: the process identity rules that guard every teardown signal, proven on a synthetic system. No real process is
+// started, probed or signalled here: every OS read (/proc, signal 0, each ps call) goes to a stand-in that answers from
+// a table, and process.kill itself throws if anything reaches it. Linux and macOS read the OS differently (/proc
+// against ps), so every record rule runs on both.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  isPid, PS_MAX_BUFFER, PS_TIMEOUT_MS, psOptions, psWith, recordOf, startOf, startSource, type IdentitySystem, type PsOptions,
+} from "./fake-cli/lane8-identity.mjs";
+import {
+  agentIdentity, argvOf, killRecorded, notGone, parentOf, recordedProcesses, runGuard, runMarker, running, scriptedCli, writeScript,
+  type ProcessIdentity, type ScriptFiles,
+} from "./harness";
+
+const dir = mkdtempSync(join(tmpdir(), "stash-lane8-identity-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+let kill: MockInstance<typeof process.kill>;
+beforeEach(() => {
+  kill = vi.spyOn(process, "kill").mockImplementation(() => { throw new Error("a synthetic identity test reached process.kill"); });
+});
+afterEach(() => {
+  expect(kill).not.toHaveBeenCalled();
+  kill.mockRestore();
+});
+
+// The synthetic machine: this test process is TEST, the CLI it started is CLI, and the CLI's MCP server is MCP.
+const TEST = 4242, CLI = 42, MCP = 43, BYSTANDER = 44;
+const CLI_FILE = "/synthetic/lane8-claude.mjs", MCP_FILE = "/synthetic/packages/agent/bin/stash-mcp.mjs", RUN = "run-synthetic-1";
+const ID: ProcessIdentity = { cli: { file: CLI_FILE, marker: runMarker(RUN), parent: TEST }, mcp: { file: MCP_FILE, parent: "cli" } };
+
+type Platform = "linux" | "darwin";
+type PsKind = "stat" | "lstart" | "command" | "ppid";
+interface FakeProc { ppid: number; ticks: number; argv: string[]; state?: string }
+const LSTART = (ticks: number) => `Sat Dec 19 23:${String(Math.floor(ticks / 60) % 60).padStart(2, "0")}:${String(ticks % 60).padStart(2, "0")} 2026`;
+/** The start text this machine reads for `p`, as a record holds it. */
+const startText = (platform: Platform, p: FakeProc) => (platform === "linux" ? `linux:${p.ticks}` : `ps:${LSTART(p.ticks)}`);
+const kindOf = (args: string[]): PsKind =>
+  args.includes("stat=") ? "stat" : args.includes("lstart=") ? "lstart" : args.includes("command=") ? "command" : "ppid";
+
+/**
+ * A synthetic OS with these processes. Linux answers from a /proc table (the command name holds a space and a ")" so
+ * the stat parser has to find the last one); macOS answers every read from ps, run through the real bounded runner
+ * (psWith) over a stand-in for execFileSync that records each call with its options. `psFail` makes one kind of ps
+ * call throw, or answer, as given. `probeError` makes signal 0 throw that code for a pid.
+ */
+function fakeSystem(platform: Platform, procs: Map<number, FakeProc>, opts: { psFail?: Partial<Record<PsKind, () => unknown>>; probeError?: Map<number, string> } = {}) {
+  const probes: number[] = [], kills: [number, string][] = [], execs: { file: string; args: string[]; options: PsOptions }[] = [];
+  const exec = (file: string, args: string[], options: PsOptions): unknown => {
+    execs.push({ file, args, options });
+    const kind = kindOf(args), fail = opts.psFail?.[kind];
+    if (fail) return fail();
+    const p = procs.get(Number(args[args.indexOf("-p") + 1]));
+    if (!p) throw Object.assign(new Error("Command failed: ps"), { status: 1 });
+    return { stat: `${p.state ?? "S"}s\n`, lstart: ` ${LSTART(p.ticks)}\n`, command: `${p.argv.join(" ")}\n`, ppid: `  ${p.ppid}\n` }[kind];
+  };
+  const sys: IdentitySystem = {
+    platform,
+    readProc(pid, file) {
+      const p = platform === "linux" ? procs.get(pid) : undefined;
+      if (!p) return null;
+      return file === "cmdline" ? `${p.argv.join("\0")}\0` : `${pid} (lane8 (fake)) ${p.state ?? "S"} ${p.ppid} ${Array(17).fill("0").join(" ")} ${p.ticks} 0 0 0\n`;
+    },
+    ps: psWith(exec),
+    probe(pid) {
+      probes.push(pid);
+      const code = opts.probeError?.get(pid);
+      if (code) throw Object.assign(new Error(code), { code });
+      if (!procs.has(pid)) throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    },
+    kill(pid, signal) { kills.push([pid, signal]); procs.delete(pid); },
+  };
+  return { sys, probes, kills, execs };
+}
+/** CLI and MCP exactly as an agent run starts them, plus one bystander running the very same files under another run. */
+const machine = () => new Map<number, FakeProc>([
+  [CLI, { ppid: TEST, ticks: 5000, argv: ["node", CLI_FILE, "--mcp-config", `{"mcpServers":{"stash":{"env":{"STASH_AGENT_RUN":"${RUN}"}}}}`] }],
+  [MCP, { ppid: CLI, ticks: 5007, argv: ["node", MCP_FILE] }],
+  [BYSTANDER, { ppid: TEST, ticks: 5010, argv: ["node", CLI_FILE, "--mcp-config", `{"mcpServers":{"stash":{"env":{"STASH_AGENT_RUN":"run-other"}}}}`] }],
+]);
+
+let n = 0;
+/** A records file holding exactly `records` (an object, or raw text when a string is given). */
+function recordsFile(records: unknown): ScriptFiles {
+  const { files } = writeScript(dir, `identity-${++n}`, { calls: [] });
+  writeFileSync(files.pids, typeof records === "string" ? records : JSON.stringify(records));
+  return files;
+}
+const states = (files: ScriptFiles, sys: IdentitySystem) => recordedProcesses(files, ID, sys).map((p) => [p.role, p.state]);
+
+describe.each(["linux", "darwin"] as const)("records are checked before anything is compared (%s)", (platform) => {
+  const valid = (procs: Map<number, FakeProc>) => ({
+    cli: { pid: CLI, start: startText(platform, procs.get(CLI)!), run: RUN },
+    mcp: { pid: MCP, start: startText(platform, procs.get(MCP)!) },
+  });
+
+  it("proves a run's own CLI and MCP server and signals them, the MCP server first", () => {
+    const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
+    const files = recordsFile(valid(procs));
+    expect(states(files, sys)).toEqual([["cli", "ours"], ["mcp", "ours"]]);
+    expect(notGone(files, ID, sys)).toEqual([CLI, MCP]);
+    expect(killRecorded(files, ID, sys)).toEqual({ killed: [MCP, CLI], unproven: [] });
+    expect(kills).toEqual([[MCP, "SIGKILL"], [CLI, "SIGKILL"]]);
+    expect(states(files, sys)).toEqual([["cli", "gone"], ["mcp", "gone"]]);
+  });
+
+  // The rest of each of these records is exactly the valid one: the start time alone makes it unprovable.
+  const badStarts: [string, Record<string, unknown>][] = [
+    ["omitted", {}], ["null", { start: null }], ["empty", { start: "" }], ["a number", { start: 5000 }], ["an object", { start: { ticks: 5000 } }],
+    ["without its source", { start: "5000" }], ["a bare prefix", { start: "linux:" }], ["a bare ps prefix", { start: "ps:" }],
+    ["malformed ticks", { start: "linux:50x0" }], ["padded", { start: "ps: Sat Dec 19 23:01:23 2026" }],
+  ];
+  it.each(badStarts)("a live pid whose record's start is %s is unknown: never signalled, never counted as gone", (_, start) => {
+    const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
+    const { cli } = valid(procs), rec = { pid: cli.pid, run: cli.run, ...start };
+    const files = recordsFile({ cli: rec, mcp: { ...valid(procs).mcp } });
+    expect(states(files, sys)).toEqual([["cli", "unknown"], ["mcp", "unknown"]]);
+    expect(notGone(files, ID, sys)).toEqual([CLI, MCP]);
+    expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [MCP, CLI] });
+    expect(kills).toEqual([]);
+  });
+
+  it.each(badStarts)("the same record whose pid no process holds is gone (%s)", (_, start) => {
+    const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
+    const files = recordsFile({ cli: { pid: CLI, ...start } });
+    procs.delete(CLI);
+    expect(states(files, sys)).toEqual([["cli", "gone"]]);
+    expect(notGone(files, ID, sys)).toEqual([]);
+    expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [] });
+    expect(kills).toEqual([]);
+  });
+
+  it("a start time from the other platform's source is unknown, not gone", () => {
+    const procs = machine(), { sys } = fakeSystem(platform, procs);
+    const other = platform === "linux" ? `ps:${LSTART(5000)}` : "linux:5000";
+    expect(states(recordsFile({ cli: { pid: CLI, start: other } }), sys)).toEqual([["cli", "unknown"]]);
+  });
+
+  it.each([
+    ["0 (this process group)", 0], ["-1 (every process)", -1], ["a negative group", -CLI], ["a string", String(CLI)], ["a fraction", CLI + 0.5],
+    ["null", null], ["past the safe integers", 2 ** 53], ["missing", undefined],
+  ])("a record whose pid is %s is unknown and nothing is probed or signalled for it", (_, pid) => {
+    const procs = machine(), { sys, probes, kills } = fakeSystem(platform, procs);
+    const rec = { pid, start: startText(platform, procs.get(CLI)!) };
+    const files = recordsFile({ cli: rec });
+    expect(states(files, sys)).toEqual([["cli", "unknown"]]);
+    expect(notGone(files, ID, sys)).toEqual([`cli record ${JSON.stringify(rec)}`]);
+    expect(killRecorded(files, ID, sys).killed).toEqual([]);
+    expect([probes, kills]).toEqual([[], []]);
+  });
+
+  it.each([["a number", 42], ["a string", "42"], ["null", null], ["an array", [CLI, 5000]]])("a record that is %s is unknown", (_, rec) => {
+    const { sys, probes } = fakeSystem(platform, machine());
+    expect(states(recordsFile({ cli: rec }), sys)).toEqual([["cli", "unknown"]]);
+    expect(probes).toEqual([]);
+  });
+
+  it.each([["not JSON", "{\"cli\":"], ["empty", ""], ["an array", "[42]"], ["null", "null"], ["a number", "42"]])(
+    "a records file that is %s is one unprovable entry, never nothing recorded",
+    (_, text) => {
+      const { sys, probes, kills } = fakeSystem(platform, machine());
+      const files = recordsFile(text);
+      expect(states(files, sys)).toEqual([["file", "unknown"]]);
+      expect(notGone(files, ID, sys)).toEqual([`unreadable records ${files.pids}`]);
+      expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [`unreadable records ${files.pids}`] });
+      expect([probes, kills]).toEqual([[], []]);
+    },
+  );
+
+  it("no records file yet is nothing recorded", () => {
+    const { sys } = fakeSystem(platform, machine());
+    const { files } = writeScript(dir, `identity-${++n}`, { calls: [] });
+    expect([recordedProcesses(files, ID, sys), notGone(files, ID, sys)]).toEqual([[], []]);
+  });
+
+  it("a reused pid (same pid, another start time from the same source) is gone, whatever it runs", () => {
+    const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
+    const files = recordsFile(valid(procs));
+    procs.set(CLI, { ...procs.get(CLI)!, ticks: 9000 });
+    procs.set(MCP, { ...procs.get(MCP)!, ticks: 9001 });
+    expect(states(files, sys)).toEqual([["cli", "gone"], ["mcp", "gone"]]);
+    expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [] });
+    expect(kills).toEqual([]);
+  });
+
+  it("a matching start time is not enough: file, run marker and parent must match too", () => {
+    const procs = machine(), { sys } = fakeSystem(platform, procs), rec = valid(procs);
+    const at = (pid: number) => ({ pid, start: startText(platform, procs.get(pid)!) });
+    // Another run's CLI running the same file: its run marker differs.
+    expect(states(recordsFile({ cli: at(BYSTANDER) }), sys)).toEqual([["cli", "unknown"]]);
+    // The run's id is not known yet: the CLI cannot be proven.
+    const noRun = { ...ID, cli: { ...ID.cli, marker: null } };
+    expect(recordedProcesses(recordsFile(rec), noRun, sys).map((p) => p.state)).toEqual(["unknown", "unknown"]);
+    // Another file.
+    const otherFile = { ...ID, cli: { ...ID.cli, file: "/synthetic/other-cli.mjs" } };
+    expect(recordedProcesses(recordsFile(rec), otherFile, sys).map((p) => p.state)).toEqual(["unknown", "unknown"]);
+    // Another parent for the CLI.
+    const otherParent = { ...ID, cli: { ...ID.cli, parent: TEST + 1 } };
+    expect(recordedProcesses(recordsFile(rec), otherParent, sys).map((p) => p.state)).toEqual(["unknown", "unknown"]);
+    // An MCP server whose parent is not the proven CLI.
+    procs.set(MCP, { ...procs.get(MCP)!, ppid: BYSTANDER });
+    expect(states(recordsFile(rec), sys)).toEqual([["cli", "ours"], ["mcp", "unknown"]]);
+    // An MCP record without a CLI record.
+    procs.set(MCP, { ...procs.get(MCP)!, ppid: CLI });
+    expect(states(recordsFile({ mcp: rec.mcp }), sys)).toEqual([["mcp", "unknown"]]);
+  });
+
+  it("an exited, unreaped process (a zombie) is gone and is not signalled", () => {
+    const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
+    const files = recordsFile(valid(procs));
+    procs.set(MCP, { ...procs.get(MCP)!, state: "Z" });
+    expect(states(files, sys)).toEqual([["cli", "ours"], ["mcp", "gone"]]);
+    expect(killRecorded(files, ID, sys)).toEqual({ killed: [CLI], unproven: [] });
+    expect(kills).toEqual([[CLI, "SIGKILL"]]);
+  });
+
+  it("only ESRCH reads as not running: any other answer to signal 0 is a running process", () => {
+    const procs = machine();
+    const { sys } = fakeSystem(platform, procs, { probeError: new Map([[CLI, "EPERM"], [MCP, "EINVAL"]]) });
+    expect([running(CLI, sys), running(MCP, sys), running(BYSTANDER + 100, sys)]).toEqual([true, true, false]);
+    // Not even a probe for a pid that is not one process.
+    for (const pid of [0, -1, 1.5, Number.NaN]) expect(running(pid, sys)).toBe(true);
+  });
+});
+
+describe("ps is bounded", () => {
+  it("runs every ps call with a timeout, an output limit and SIGKILL, in the C locale and UTC", () => {
+    const options = psOptions();
+    expect(options).toMatchObject({
+      encoding: "utf8", timeout: PS_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: PS_MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"],
+      env: expect.objectContaining({ LC_ALL: "C", TZ: "UTC" }),
+    });
+    expect(PS_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(PS_TIMEOUT_MS).toBeLessThanOrEqual(5_000);
+    expect(PS_MAX_BUFFER).toBeGreaterThan(0);
+    const calls: unknown[][] = [];
+    expect(psWith((...a) => { calls.push(a); return "  Sat Dec 19 23:01:23 2026\n"; })(["-o", "lstart=", "-p", "42"])).toBe("Sat Dec 19 23:01:23 2026");
+    expect(calls).toEqual([["ps", ["-o", "lstart=", "-p", "42"], psOptions()]]);
+  });
+
+  it.each([
+    ["a timeout", () => { throw Object.assign(new Error("spawnSync ps ETIMEDOUT"), { code: "ETIMEDOUT", signal: "SIGKILL" }); }],
+    ["too much output", () => { throw Object.assign(new Error("spawnSync ps ENOBUFS"), { code: "ENOBUFS" }); }],
+    ["a failed ps", () => { throw Object.assign(new Error("Command failed: ps"), { status: 1 }); }],
+    ["no output", () => " \n"],
+  ])("reads %s as null", (_, exec) => {
+    expect(psWith(exec)(["-o", "ppid=", "-p", "42"])).toBeNull();
+  });
+
+  it("sends all four macOS reads (stat, lstart, command, ppid) through the bounded runner", () => {
+    const procs = machine(), { sys, execs } = fakeSystem("darwin", procs);
+    expect(states(recordsFile({ cli: recordOf(CLI, sys), mcp: recordOf(MCP, sys) }), sys)).toEqual([["cli", "ours"], ["mcp", "ours"]]);
+    expect(new Set(execs.map((e) => kindOf(e.args)))).toEqual(new Set(["stat", "lstart", "command", "ppid"]));
+    for (const e of execs) expect([e.file, e.options]).toEqual(["ps", psOptions()]);
+    expect([argvOf(CLI, sys)?.[1], parentOf(MCP, sys), startOf(MCP, sys)]).toEqual([CLI_FILE, CLI, `ps:${LSTART(5007)}`]);
+  });
+
+  it.each(["lstart", "command", "ppid"] as const)("a %s read that times out on macOS leaves the process unknown and unsignalled", (kind) => {
+    const procs = machine(), files = recordsFile({ cli: recordOf(CLI, fakeSystem("darwin", procs).sys) });
+    const timeout = () => { throw Object.assign(new Error("spawnSync ps ETIMEDOUT"), { code: "ETIMEDOUT" }); };
+    const { sys, kills, execs } = fakeSystem("darwin", procs, { psFail: { [kind]: timeout } });
+    expect(states(files, sys)).toEqual([["cli", "unknown"]]);
+    expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [CLI] });
+    expect(kills).toEqual([]);
+    expect(execs.some((e) => kindOf(e.args) === kind)).toBe(true);
+  });
+
+  it("a state read that times out on macOS never makes a process gone (it is read as running)", () => {
+    const procs = machine(), files = recordsFile({ cli: recordOf(CLI, fakeSystem("darwin", procs).sys) });
+    const timeout = () => { throw Object.assign(new Error("spawnSync ps ETIMEDOUT"), { code: "ETIMEDOUT" }); };
+    procs.set(CLI, { ...procs.get(CLI)!, state: "Z" });
+    const { sys } = fakeSystem("darwin", procs, { psFail: { stat: timeout } });
+    expect(running(CLI, sys)).toBe(true);
+    expect(notGone(files, ID, sys)).toEqual([CLI]);
+  });
+
+  it("a start time that cannot be read is null, so the record proves nothing later", () => {
+    const procs = machine();
+    const { sys } = fakeSystem("darwin", procs, { psFail: { lstart: () => { throw Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }); } } });
+    expect(recordOf(CLI, sys)).toEqual({ pid: CLI, start: null });
+    expect(startOf(CLI, fakeSystem("linux", new Map()).sys)).toBeNull();
+    expect([startSource(`ps:${LSTART(1)}`), startSource("linux:12"), startSource(null), startSource(undefined)]).toEqual(["ps", "linux", null, null]);
+    expect([isPid(1), isPid(0), isPid(-3), isPid("1"), isPid(1.5)]).toEqual([true, false, false, false, false]);
+  });
+
+  it("no lane 8 helper calls a child process except through the bounded ps runner", () => {
+    const here = (f: string) => readFileSync(fileURLToPath(new URL(f, import.meta.url)), "utf8");
+    const identity = here("./fake-cli/lane8-identity.mjs"), harness = here("./harness.ts");
+    expect(identity.match(/\b(?:execFileSync|execSync|spawnSync|spawn|exec|execFile)\s*\(/g)).toEqual(["exec("]);
+    expect(identity).toContain("ps: psWith(execFileSync)");
+    expect(harness).not.toMatch(/node:child_process|\bexecFileSync\b|\bspawnSync\b/);
+  });
+});
+
+describe("teardown fails closed", () => {
+  it("never signals a live pid whose record has no start time, and says so", async () => {
+    const procs = machine(), { sys, kills } = fakeSystem("linux", procs);
+    const files = recordsFile({ cli: { pid: CLI, run: RUN }, mcp: { pid: MCP, start: null } });
+    const guard = runGuard(() => [], () => ID, sys);
+    guard.track(files);
+    await expect(guard.stop(50, 50)).rejects.toThrow(`did not signal ${MCP}, ${CLI}: identity not proven`);
+    expect(guard.leftovers()).toEqual([CLI, MCP]);
+    expect(kills).toEqual([]);
+  });
+
+  it("signals only processes proven ours, then reports the forced stop", async () => {
+    const procs = machine(), { sys, kills } = fakeSystem("linux", procs);
+    const files = recordsFile({ cli: recordOf(CLI, sys), mcp: recordOf(MCP, sys) });
+    const guard = runGuard(() => [], () => ID, sys);
+    guard.track(files);
+    await expect(guard.stop(50, 1_000)).rejects.toThrow(`sent SIGKILL to its own ${MCP}, ${CLI}`);
+    expect(kills).toEqual([[MCP, "SIGKILL"], [CLI, "SIGKILL"]]);
+    expect([guard.leftovers(), procs.has(BYSTANDER)]).toEqual([[], true]);
+  });
+
+  it("takes a recorded run id only when it is a non-empty string", () => {
+    const marker = (cli: unknown) => agentIdentity(dir)({ files: recordsFile({ cli }) }).cli;
+    expect(marker({ pid: CLI, start: "linux:1", run: RUN })).toEqual({ file: scriptedCli(dir), marker: runMarker(RUN), parent: process.pid });
+    for (const run of ["", 5, null, undefined, { id: RUN }]) expect(marker({ pid: CLI, start: "linux:1", run }).marker).toBeNull();
+    expect(marker("not a record").marker).toBeNull();
+    expect(agentIdentity(dir)({ runId: "run-tracked", files: recordsFile({ cli: { run: RUN } }) }).cli.marker).toBe(runMarker("run-tracked"));
+  });
+});

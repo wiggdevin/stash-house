@@ -2,16 +2,15 @@
 // the real route handlers, the real agent runner, the real Stash MCP server (spawned by a scripted fake CLI) and a
 // real sync server from the apps/sync test fixture. Nothing here touches the network, a model, the reference library
 // or a live service: the library is an empty synthetic library.json in a temp dir and generation stays mock.
-import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { repoRoot } from "@stash/data/config";
 import type { ChatEvent } from "@stash/schema";
-import { recordOf, startOf } from "./fake-cli/lane8-identity.mjs";
+import { isPid, recordOf, startOf, startSource, statFields, SYSTEM, type IdentitySystem } from "./fake-cli/lane8-identity.mjs";
 
-export { recordOf, startOf };
+export { recordOf, startOf, SYSTEM, type IdentitySystem };
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -73,39 +72,64 @@ export const atHold = (files: ScriptFiles) => existsSync(`${files.hold}.at`);
 
 /**
  * A process a lane 8 CLI recorded the moment it existed: its pid and the OS start time it had then, and for the CLI
- * itself the id of the run it serves (taken from its own --mcp-config, null when that holds none).
+ * itself the id of the run it serves (taken from its own --mcp-config, null when that holds none). This is the shape the
+ * CLIs write; what a records file actually holds is checked before any of it is trusted (see ownershipOf).
  */
 export interface ProcessRecord { pid: number; start: string | null; run?: string | null }
 export interface ScriptProcesses { cli?: ProcessRecord; mcp?: ProcessRecord }
-/** What a script's CLI has recorded so far: nothing, its own process, or its own and its MCP server's. */
+/**
+ * The records file as written: {} when there is none yet, null when it exists but is not a JSON object (it is then
+ * read as one record that cannot be proven, never as "nothing recorded").
+ */
+function readRecords(files: ScriptFiles): Record<string, unknown> | null {
+  let text: string;
+  try { text = readFileSync(files.pids, "utf8"); } catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? {} : null; }
+  try {
+    const v: unknown = JSON.parse(text);
+    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch { return null; }
+}
+/** What a script's CLI has recorded so far: nothing, its own process, or its own and its MCP server's (as written). */
 export function scriptProcesses(files: ScriptFiles): ScriptProcesses {
-  try { return JSON.parse(readFileSync(files.pids, "utf8")) as ScriptProcesses; } catch { return {}; }
+  return (readRecords(files) ?? {}) as ScriptProcesses;
+}
+/** The run id the CLI recorded for itself, when it is a non-empty string. */
+function recordedRun(files: ScriptFiles): string | null {
+  const cli = readRecords(files)?.cli as { run?: unknown } | null | undefined;
+  return cli !== null && typeof cli === "object" && typeof cli.run === "string" && cli.run.length > 0 ? cli.run : null;
 }
 
 /**
- * True while `pid` runs. A process that exited is not running, even before its parent reaps it (a zombie: Linux reads
- * its state in /proc, macOS asks ps). When the state cannot be read, a pid that answers signal 0 counts as running.
+ * True while `pid` runs. Fails closed: only ESRCH (no process holds the pid) reads as not running, and so does a
+ * process that already exited but is not yet reaped (a zombie: Linux reads its state in /proc, macOS asks ps). When
+ * that state cannot be read, a pid that answers signal 0 counts as running.
  */
-export function running(pid: number): boolean {
-  try { process.kill(pid, 0); } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
-  try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { /* not Linux, or gone */ }
-  if (process.platform === "linux") return true;
-  try { return !execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim().startsWith("Z"); } catch { return true; }
+export function running(pid: number, sys: IdentitySystem = SYSTEM): boolean {
+  if (!isPid(pid)) return true;
+  try { sys.probe(pid); } catch (e) { return (e as NodeJS.ErrnoException)?.code !== "ESRCH"; }
+  const stat = sys.readProc(pid, "stat");
+  if (stat !== null) return statFields(stat)?.[0] !== "Z";
+  if (sys.platform === "linux") return true;
+  const state = sys.ps(["-o", "stat=", "-p", String(pid)]);
+  return state === null || !state.startsWith("Z");
 }
 /** The arguments of `pid`, or null when they cannot be read (Linux reads /proc exactly; macOS asks ps, split on spaces). */
-export function argvOf(pid: number): string[] | null {
-  try { const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean); return argv.length ? argv : null; } catch { /* not Linux, or gone */ }
-  if (process.platform === "linux") return null;
-  try { const out = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).trim(); return out ? out.split(/\s+/) : null; } catch { return null; }
+export function argvOf(pid: number, sys: IdentitySystem = SYSTEM): string[] | null {
+  if (!isPid(pid)) return null;
+  const cmdline = sys.readProc(pid, "cmdline");
+  if (cmdline !== null) { const argv = cmdline.split("\0").filter(Boolean); return argv.length ? argv : null; }
+  if (sys.platform === "linux") return null;
+  const out = sys.ps(["-ww", "-o", "command=", "-p", String(pid)]);
+  return out ? out.split(/\s+/) : null;
 }
 /** The parent pid of `pid`, or null when it cannot be read. */
-export function parentOf(pid: number): number | null {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
-    return Number.isInteger(ppid) && ppid > 0 ? ppid : null;
-  } catch { /* not Linux, or gone */ }
-  if (process.platform === "linux") return null;
-  try { const out = execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim(); return /^\d+$/.test(out) ? Number(out) : null; } catch { return null; }
+export function parentOf(pid: number, sys: IdentitySystem = SYSTEM): number | null {
+  if (!isPid(pid)) return null;
+  const stat = sys.readProc(pid, "stat");
+  if (stat !== null) { const ppid = Number(statFields(stat)?.[1]); return isPid(ppid) ? ppid : null; }
+  if (sys.platform === "linux") return null;
+  const out = sys.ps(["-o", "ppid=", "-p", String(pid)]);
+  return out !== null && /^\d+$/.test(out) && isPid(Number(out)) ? Number(out) : null;
 }
 
 /**
@@ -124,56 +148,82 @@ export const stashMcpBin = (): string => join(repoRoot(), "packages", "agent", "
 /**
  * Who an agent run of a test file owning `dir` is. Its CLI runs that file's own copy of the fake CLI, was started by
  * this process (the runner runs in it) and carries the run's id: the tracked one, or, before the run's start event
- * arrived, the one the CLI recorded. Its MCP server runs this checkout's server file and is that proven CLI's child.
+ * arrived, the one the CLI recorded (only a non-empty string counts). Its MCP server runs this checkout's server file
+ * and is that proven CLI's child.
  */
 export const agentIdentity = (dir: string) => (run: { runId?: string; files?: ScriptFiles }): ProcessIdentity => {
-  const runId = run.runId ?? (run.files && scriptProcesses(run.files).cli?.run) ?? null;
+  const runId = run.runId || (run.files && recordedRun(run.files)) || null;
   return { cli: { file: scriptedCli(dir), marker: runId ? runMarker(runId) : null, parent: process.pid }, mcp: { file: stashMcpBin(), parent: "cli" } };
 };
 
 /**
- * What a recorded process is now. Only "ours" may ever be signalled.
- * - gone: the pid does not run, or runs with another start time: the recorded process ended and the OS gave its pid to
- *   a new one, whatever that one runs and whatever its arguments say.
+ * What a recorded process is now. Only "ours" may ever be signalled. The record is checked first, before anything
+ * about the process is compared with it:
+ * - unknown: the record is not an object or its pid is not a positive safe integer (0 and negatives name process
+ *   groups): nothing is probed or signalled for it.
+ * - gone: no process holds the pid (signal 0 answers ESRCH) or the one holding it has exited (a zombie). Nothing runs
+ *   there to signal, whatever else the record says.
+ * - unknown: the pid runs but the record holds no start time this module wrote (omitted, null, empty, not a string,
+ *   or in no known format), or the start time, arguments or parent cannot be read now, or the start time now comes
+ *   from another source than the recorded one, or the start time matches while a check of the identity does not.
+ * - gone: the pid runs with another start time from the same source: the recorded process ended and the OS gave its
+ *   pid to a new one, whatever that one runs and whatever its arguments say.
  * - ours: the pid runs with the recorded start time and matches every check of its role's identity.
- * - unknown: anything else: the start time, arguments or parent cannot be read, the record holds no start time, or the
- *   start time matches while a check of the identity does not. Never signalled, and never counted as gone, so
- *   teardown fails closed.
+ * Unknown is never signalled and never counted as gone, so teardown fails closed.
  */
 export type Ownership = "ours" | "gone" | "unknown";
-function ownershipOf(rec: ProcessRecord, id: RoleIdentity, cli?: RecordedProcess): Ownership {
-  if (!running(rec.pid)) return "gone";
-  const start = startOf(rec.pid), argv = argvOf(rec.pid), parent = parentOf(rec.pid);
-  if (start === null || argv === null || parent === null) return running(rec.pid) ? "unknown" : "gone";
-  if (rec.start !== null && start !== rec.start) return "gone";
-  if (rec.start === null || !argv.includes(id.file)) return "unknown";
+function ownershipOf(rec: unknown, id: RoleIdentity, cli: RecordedProcess | undefined, sys: IdentitySystem): Ownership {
+  if (rec === null || typeof rec !== "object") return "unknown";
+  const { pid, start: recorded } = rec as { pid?: unknown; start?: unknown };
+  if (!isPid(pid)) return "unknown";
+  const source = startSource(recorded);
+  if (!running(pid, sys)) return "gone";
+  if (source === null) return "unknown";
+  const start = startOf(pid, sys), argv = argvOf(pid, sys), parent = parentOf(pid, sys);
+  if (start === null || argv === null || parent === null) return running(pid, sys) ? "unknown" : "gone";
+  if (startSource(start) !== source) return "unknown";
+  if (start !== recorded) return "gone";
+  if (!argv.includes(id.file)) return "unknown";
   if (id.marker !== undefined && (id.marker === null || !argv.some((a) => a.includes(id.marker!)))) return "unknown";
-  if (id.parent === "cli" ? !(cli?.state === "ours" && parent === cli.rec.pid) : id.parent !== undefined && parent !== id.parent) return "unknown";
+  if (id.parent === "cli" ? !(cli?.state === "ours" && parent === cli.pid) : id.parent !== undefined && parent !== id.parent) return "unknown";
   return "ours";
 }
-export interface RecordedProcess { role: keyof ProcessIdentity; rec: ProcessRecord; state: Ownership }
+/**
+ * One entry of a records file and what it is now. `pid` is the recorded pid when it is a valid one, else null; `role`
+ * "file" stands for a records file that exists but cannot be read as records at all.
+ */
+export interface RecordedProcess { role: keyof ProcessIdentity | "file"; rec: unknown; pid: number | null; state: Ownership }
+/** How a leftover is named: its pid, or, for a record without a valid pid, what the record holds. */
+export type Leftover = number | string;
+const leftover = (p: RecordedProcess, files: ScriptFiles): Leftover =>
+  p.pid ?? (p.role === "file" ? `unreadable records ${files.pids}` : `${p.role} record ${JSON.stringify(p.rec) ?? String(p.rec)}`);
 /** Each process a script's CLI recorded, CLI first, with what it is now. */
-export function recordedProcesses(files: ScriptFiles, id: ProcessIdentity): RecordedProcess[] {
-  const { cli, mcp } = scriptProcesses(files);
-  const c: RecordedProcess | undefined = cli && { role: "cli", rec: cli, state: ownershipOf(cli, id.cli) };
-  return [...(c ? [c] : []), ...(mcp ? [{ role: "mcp" as const, rec: mcp, state: ownershipOf(mcp, id.mcp, c) }] : [])];
+export function recordedProcesses(files: ScriptFiles, id: ProcessIdentity, sys: IdentitySystem = SYSTEM): RecordedProcess[] {
+  const records = readRecords(files);
+  if (records === null) return [{ role: "file", rec: null, pid: null, state: "unknown" }];
+  const entry = (role: keyof ProcessIdentity, rec: unknown, cli?: RecordedProcess): RecordedProcess => {
+    const pid = rec !== null && typeof rec === "object" && isPid((rec as { pid?: unknown }).pid) ? (rec as { pid: number }).pid : null;
+    return { role, rec, pid, state: ownershipOf(rec, id[role], cli, sys) };
+  };
+  const c = "cli" in records ? entry("cli", records.cli) : undefined;
+  return [...(c ? [c] : []), ...("mcp" in records ? [entry("mcp", records.mcp, c)] : [])];
 }
-/** Recorded pids not proven gone: ours, or running with an identity that cannot be proven either way. */
-export const notGone = (files: ScriptFiles, id: ProcessIdentity): number[] =>
-  recordedProcesses(files, id).filter((p) => p.state !== "gone").map((p) => p.rec.pid);
+/** Recorded processes not proven gone: ours, or not provable either way (named by pid, or by record when it has none). */
+export const notGone = (files: ScriptFiles, id: ProcessIdentity, sys: IdentitySystem = SYSTEM): Leftover[] =>
+  recordedProcesses(files, id, sys).filter((p) => p.state !== "gone").map((p) => leftover(p, files));
 /**
  * Sends SIGKILL to each recorded process that is "ours", the MCP server first (while its parent is still the proven
  * CLI), reading every identity again immediately before each signal. A process whose identity cannot be proven is left
  * alone and returned as unproven. Between that last read and the signal nothing awaits: for a CLI this process started,
  * the pid cannot even be reaped and reused in between.
  */
-export function killRecorded(files: ScriptFiles, id: ProcessIdentity): { killed: number[]; unproven: number[] } {
-  const killed: number[] = [], unproven: number[] = [];
-  for (const role of ["mcp", "cli"] as const) {
-    const p = recordedProcesses(files, id).find((x) => x.role === role);
+export function killRecorded(files: ScriptFiles, id: ProcessIdentity, sys: IdentitySystem = SYSTEM): { killed: number[]; unproven: Leftover[] } {
+  const killed: number[] = [], unproven: Leftover[] = [];
+  for (const role of ["mcp", "cli", "file"] as const) {
+    const p = recordedProcesses(files, id, sys).find((x) => x.role === role);
     if (!p || p.state === "gone") continue;
-    if (p.state === "unknown") { unproven.push(p.rec.pid); continue; }
-    try { process.kill(p.rec.pid, "SIGKILL"); killed.push(p.rec.pid); } catch { /* it exited in between */ }
+    if (p.state !== "ours" || p.pid === null) { unproven.push(leftover(p, files)); continue; }
+    try { sys.kill(p.pid, "SIGKILL"); killed.push(p.pid); } catch { /* it exited in between */ }
   }
   return { killed, unproven };
 }
@@ -192,10 +242,10 @@ export interface TrackedRun {
  * `stop` then throws, so a hang fails the file instead of being swallowed. A recorded process whose identity cannot be
  * proven is never signalled and also fails `stop`. Nothing else is ever signalled.
  */
-export function runGuard(liveRunIds: () => Iterable<string>, identity: (run: TrackedRun) => ProcessIdentity) {
+export function runGuard(liveRunIds: () => Iterable<string>, identity: (run: TrackedRun) => ProcessIdentity, sys: IdentitySystem = SYSTEM) {
   const live = new Set<TrackedRun>(), all = new Set<TrackedRun>();
   const over = (r: TrackedRun) =>
-    notGone(r.files, identity(r)).length === 0 && (!r.stream || r.stream.ended) && (!r.runId || ![...liveRunIds()].includes(r.runId));
+    notGone(r.files, identity(r), sys).length === 0 && (!r.stream || r.stream.ended) && (!r.runId || ![...liveRunIds()].includes(r.runId));
   const settle = async (r: TrackedRun, ms: number) => {
     const end = Date.now() + ms;
     while (!over(r) && Date.now() < end) await sleep(25);
@@ -206,20 +256,20 @@ export function runGuard(liveRunIds: () => Iterable<string>, identity: (run: Tra
     /** The runs not yet stopped, in the order they were tracked. */
     get live(): TrackedRun[] { return [...live]; },
     /** Recorded processes of any run this guard ever tracked not proven gone: fixtures stay while this is not empty. */
-    leftovers: (): number[] => [...all].flatMap((r) => notGone(r.files, identity(r))),
-    async stop(graceMs = 10_000): Promise<void> {
+    leftovers: (): Leftover[] => [...all].flatMap((r) => notGone(r.files, identity(r), sys)),
+    async stop(graceMs = 10_000, afterKillMs = 5_000): Promise<void> {
       const problems: string[] = [];
       for (const r of [...live]) {
         live.delete(r);
         if (existsSync(dirname(r.files.hold))) writeFileSync(r.files.hold, "teardown");
         await r.stream?.cancel();
         if (await settle(r, graceMs)) continue;
-        const { killed, unproven } = killRecorded(r.files, identity(r));
-        const ended = await settle(r, 5_000);
+        const { killed, unproven } = killRecorded(r.files, identity(r), sys);
+        const ended = await settle(r, afterKillMs);
         problems.push(`run ${r.runId ?? "(not started)"} of ${r.files.script} was still going after ${graceMs} ms` +
           (killed.length ? `; sent SIGKILL to its own ${killed.join(", ")}` : "") +
           (unproven.length ? `; did not signal ${unproven.join(", ")}: identity not proven` : "") +
-          (ended ? "" : `; still not over: ${notGone(r.files, identity(r)).join(", ") || "its run or stream"}`));
+          (ended ? "" : `; still not over: ${notGone(r.files, identity(r), sys).join(", ") || "its run or stream"}`));
       }
       if (problems.length) throw new Error(`agent teardown: ${problems.join(" | ")}`);
     },
