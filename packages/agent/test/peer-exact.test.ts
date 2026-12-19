@@ -1,0 +1,146 @@
+import { MessageType } from "@hocuspocus/provider";
+import { canvasDocName, LOCAL, ops, remove } from "@stash/doc";
+import { afterEach, expect, it, vi } from "vitest";
+import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
+import * as Y from "yjs";
+import { CanvasWriteRefused } from "../src/errors";
+import { CanvasPeer, STALE_REMOVAL_REASON } from "../src/peer";
+
+// The agent's canvas peer asks for exact removals, sends one only as its own update message on a live connection, and
+// when the server refuses a write, or the connection drops before an exact removal is confirmed, it stops: it never
+// resends that removal in a later sync step 2 (which the server does not check), and reloads a fresh copy on ready().
+
+const documentName = canvasDocName("personal", "exact");
+const header = [documentName.length, ...new TextEncoder().encode(documentName)];
+const urls: string[] = [];
+
+class MockSocket extends EventTarget {
+  static readonly OPEN = 1;
+  static readonly sockets: MockSocket[] = [];
+  readyState = 0;
+  readonly updates: { type: number; update: Uint8Array }[] = [];
+  syncRequested = false;
+  constructor(url: string) {
+    super();
+    urls.push(url);
+    MockSocket.sockets.push(this);
+    queueMicrotask(() => { this.readyState = MockSocket.OPEN; this.dispatchEvent(new Event("open")); });
+  }
+  send(frame: Uint8Array) {
+    if (frame[header.length] !== MessageType.Sync) return;
+    const type = frame[header.length + 1]!;
+    if (type === messageYjsSyncStep1) this.syncRequested = true;
+    if (type === messageYjsSyncStep2 || type === messageYjsUpdate) {
+      let offset = header.length + 2;
+      while (frame[offset++]! & 0x80) {}
+      this.updates.push({ type, update: frame.subarray(offset) });
+    }
+  }
+  close() { this.readyState = 3; queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1006 }))); }
+  receive(...message: number[]) { this.dispatchEvent(new MessageEvent("message", { data: Uint8Array.from([...header, ...message]).buffer })); }
+  handshake(server: Y.Doc) {
+    const scope = new TextEncoder().encode("read-write");
+    this.receive(MessageType.Auth, 2, scope.length, ...scope);
+    const update = Y.encodeStateAsUpdate(server), vector = Y.encodeStateVector(server);
+    this.receive(MessageType.Sync, messageYjsSyncStep2, ...varUint(update.length), ...update);
+    this.receive(MessageType.Sync, messageYjsSyncStep1, ...varUint(vector.length), ...vector);
+  }
+  /** The server closes this document's connection with `reason`, as Hocuspocus does when a hook refuses a message. */
+  refuse(reason: string) { const r = new TextEncoder().encode(reason); this.receive(MessageType.CLOSE, r.length, ...r); }
+}
+const varUint = (n: number) => { const out: number[] = []; while (n > 0x7f) { out.push((n & 0x7f) | 0x80); n >>>= 7; } out.push(n); return out; };
+
+async function openPeer(server: Y.Doc, index: number): Promise<CanvasPeer> {
+  const opening = CanvasPeer.open({ url: "ws://127.0.0.1:5831", canvasId: "exact", documentName, token: "fixture", agentName: "test", timeoutMs: 4000 });
+  const socket = await vi.waitFor(() => { expect(MockSocket.sockets[index]?.syncRequested).toBe(true); return MockSocket.sockets[index]!; });
+  socket.handshake(server);
+  return opening;
+}
+/** The update that removes `id`, made on a copy of the peer's canvas. */
+function removalOf(doc: Y.Doc, id: string): Uint8Array {
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+  const out: Uint8Array[] = [];
+  copy.on("update", (u: Uint8Array) => out.push(u));
+  remove(copy, [id], "agent:test");
+  copy.destroy();
+  return Y.mergeUpdates(out);
+}
+
+afterEach(() => { vi.unstubAllGlobals(); MockSocket.sockets.length = 0; urls.length = 0; });
+
+it("asks for exact removals and, refused, rejects its flush at once, stops, and reloads a fresh copy on ready()", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    expect(urls[0]).toBe("ws://127.0.0.1:5831?stash_exact=removals");
+    const first = MockSocket.sockets[0]!, stale = peer.doc;
+    peer.applyExact(stale, removalOf(stale, a), "agent:test");
+    expect(first.updates.map((u) => u.type)).toContain(messageYjsUpdate); // sent at once, as its own update message
+    const flushing = peer.flush();
+    first.refuse(STALE_REMOVAL_REASON);
+    const refused = await flushing.then(() => null, (e: unknown) => e);
+    expect(refused).toBeInstanceOf(CanvasWriteRefused);
+    expect((refused as CanvasWriteRefused).reason).toBe(STALE_REMOVAL_REASON);
+    expect(peer.live()).toBe(false);
+    await expect(peer.flush()).rejects.toBeInstanceOf(CanvasWriteRefused);
+    expect(() => peer.applyExact(stale, removalOf(stale, a), "agent:test")).toThrow("the connection to the canvas is not live");
+
+    const ready = peer.ready();
+    await openPeerSocket(1, server);
+    await ready;
+    expect(peer.doc).not.toBe(stale);
+    expect(ops.listItemNodes(peer.doc).map((n) => n.id)).toEqual([a]); // the server's copy: the removal never stored
+    expect(MockSocket.sockets).toHaveLength(2);
+  } finally { peer.close(); server.destroy(); }
+});
+
+it("never resends an unconfirmed exact removal after the connection drops, and reads the outcome from a fresh copy", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const b = ops.placeItem(server, { itemId: "b", itemKind: "image", x: 600, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    const first = MockSocket.sockets[0]!, stale = peer.doc;
+    peer.applyExact(stale, removalOf(stale, a), "agent:test");
+    const flushing = peer.flush();
+    first.close(); // dropped before the server confirmed it
+    const lost = await flushing.then(() => null, (e: unknown) => e);
+    expect(lost).toBeInstanceOf(CanvasWriteRefused);
+    expect((lost as Error).message).toMatch(/^the connection to the canvas dropped before the sync server confirmed a removal; /);
+    await new Promise((r) => setTimeout(r, 1500)); // longer than the provider's reconnect delay
+    expect(MockSocket.sockets).toHaveLength(1); // no reconnect, so no sync step 2 carrying the removal
+
+    // the removal never reached the server: a fresh copy still holds a, and the peer works again
+    const ready = peer.ready();
+    const second = await openPeerSocket(1, server);
+    await ready;
+    expect(ops.listItemNodes(peer.doc).map((n) => n.id).sort()).toEqual([a, b].sort());
+    for (const u of second.updates) Y.applyUpdate(server, u.update); // whatever the fresh copy sends leaves a in place
+    expect(ops.listItemNodes(server).map((n) => n.id).sort()).toEqual([a, b].sort());
+  } finally { peer.close(); server.destroy(); }
+});
+
+it("still resends an ordinary write after a dropped connection, as before", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc();
+  const peer = await openPeer(server, 0);
+  try {
+    MockSocket.sockets[0]!.close();
+    await vi.waitFor(() => expect(peer.provider.synced).toBe(false));
+    const id = ops.placeItem(peer.doc, { itemId: "c", itemKind: "image", x: 0, y: 0 }, "agent:test");
+    const second = await vi.waitFor(() => { expect(MockSocket.sockets[1]?.syncRequested).toBe(true); return MockSocket.sockets[1]!; }, { timeout: 2500 });
+    second.handshake(server);
+    await vi.waitFor(() => expect(second.updates.some((u) => u.type === messageYjsSyncStep2)).toBe(true));
+    for (const u of second.updates) Y.applyUpdate(server, u.update);
+    expect(ops.listItemNodes(server).map((n) => n.id)).toEqual([id]);
+    expect(peer.live()).toBe(true);
+  } finally { peer.close(); server.destroy(); }
+});
+
+async function openPeerSocket(index: number, server: Y.Doc): Promise<MockSocket> {
+  const socket = await vi.waitFor(() => { expect(MockSocket.sockets[index]?.syncRequested).toBe(true); return MockSocket.sockets[index]!; }, { timeout: 2500 });
+  socket.handshake(server);
+  return socket;
+}

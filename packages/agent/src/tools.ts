@@ -6,7 +6,7 @@ import { appGuide } from "./app-guide";
 import { inCanvasOrder } from "./canvas-order";
 import type { ResearchMemory } from "./research-provenance";
 import type { AgentMcpConfig } from "./config";
-import { ToolError } from "./errors";
+import { CanvasWriteRefused, ToolError } from "./errors";
 import * as makerApp from "./maker/app";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
@@ -35,6 +35,12 @@ export interface ToolContext {
   workspaceId?: string;
   flush?: () => Promise<void>;
   ready?: () => Promise<void>;
+  /**
+   * The canvas peer's exact write (peer.ts applyExact): applies `update` to `doc`, the current canvas copy, as one update
+   * message the sync server refuses whole when the nodes it removes changed there first. Without it the update is
+   * applied as is.
+   */
+  applyExact?: (doc: Doc, update: Uint8Array, origin: unknown) => void;
   viewSignal?: AbortSignal;
   budget: { telemetry?: ToolLog; generations: number; removals: number; views?: number; siteViews?: number; reviewSites?: Map<string, string>; seen?: Set<string>; partialMotion?: Map<string, { itemId: string; part: string | null; coverage: string; resumeAtMs?: number; lastFrameMs?: number }>; viewing?: Set<string>; tried?: Set<string>; selection?: { ids: string[]; unreadable: number }; maker?: Partial<Record<keyof typeof MAKER_RUN_CAPS, number>>; research?: ResearchMemory };
   jobs?: Set<string>;
@@ -539,11 +545,35 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
     await cancelRemoval(ctx, answer.changeId);
     throw new ToolError("nothing was removed: these nodes changed on the canvas while the removal was being recorded, so they were left as they are; look at them again before you remove them");
   }
-  Y.applyUpdate(doc, now.update, me);
+  const notRemoved = async (why: string) => {
+    refund();
+    await cancelRemoval(ctx, answer.changeId);
+    return new ToolError(`nothing was removed: ${why}`);
+  };
+  try {
+    if (ctx.applyExact) ctx.applyExact(doc, now.update, me);
+    else Y.applyUpdate(doc, now.update, me);
+  } catch (e) { throw await notRemoved(`${unsyncedError(e)}; try again`); }
   try { await ctx.flush?.(); } catch (e) {
+    if (e instanceof CanvasWriteRefused) {
+      // The sync server refused a write of this run, or the connection dropped first. Whether this removal reached the
+      // canvas is read from the server's own copy, reloaded: only there does the writer's clock show it applied.
+      const reached = await serverHolds(ctx, writer, clock);
+      if (reached === false) throw await notRemoved(e.message);
+      if (reached === true) return result(now.dry, true);
+    }
     throw new ToolError(`the nodes were removed and recorded for undo, but the sync server has not confirmed the canvas (${unsyncedError(e)}); check the canvas before you remove anything else`);
   }
   return result(now.dry, true);
+}
+/**
+ * Whether the sync server's copy of the canvas holds `writer` at `clock`, read through a reloaded peer (ready() reloads a
+ * peer whose write was refused); null when that copy cannot be read.
+ */
+async function serverHolds(ctx: ToolContext, writer: number, clock: number): Promise<boolean | null> {
+  if (!ctx.ready) return null;
+  try { await ctx.ready(); } catch { return null; }
+  return ctx.canvas ? (clientsOf(ctx.canvas).get(writer) ?? 0) >= clock : null;
 }
 
 export const TOOL_HANDLERS: ToolHandlers = withTelemetry({

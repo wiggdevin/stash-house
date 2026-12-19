@@ -1,5 +1,5 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { agentPlaceItem, createCanvasDoc, listItemNodes, LOCAL, remove, restoreRemovedNodes } from "@stash/doc";
+import { agentPlaceItem, createCanvasDoc, get, listItemNodes, LOCAL, moveBy, remove, restoreRemovedNodes } from "@stash/doc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,7 +58,11 @@ async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
         return peer;
       },
       // the library the undo checks a removal against: every item the server resolves (resolveItem above) is there
-      ctxFor: (peer, api) => ({ config, api: libraryThen(api), canvas: peer.doc, flush: () => peer.flush(), budget: { generations: 0, removals: 0 } }),
+      // as mcp-main.ts wires a run: the canvas is read through the peer, which reloads it after a refused write
+      ctxFor: (peer, api) => ({
+        config, api: libraryThen(api), get canvas() { return peer.doc; }, flush: () => peer.flush(), ready: () => peer.ready(),
+        applyExact: (doc, update, origin) => peer.applyExact(doc, update, origin), budget: { generations: 0, removals: 0 },
+      }),
     });
   } finally {
     for (const p of peers) p.close();
@@ -209,13 +213,16 @@ it("a lost answer or a run that dies before its write reaches the server leaves 
     await until(() => !env.stored().includes(b), "b's removal on the server");
     peer.close();
 
-    // c: a new run's peer; it dies after the record is answered but before its write leaves the process
+    // c: a new run's peer; its connection dies after the record is answered, before its write leaves the process: the
+    // write is never made, since an exact removal goes out only on a live connection, and its record is cancelled
     const peer2 = await env.agent();
     const c = await placed(env, peer2, "syn-c");
     const route2 = undoRoute("remove-crash", () => { peer2.provider.destroy(); });
     const lost = { ...env.ctxFor(peer2, route2.api), flush: async () => { throw new Error("the run stopped"); } };
-    await expect(H.remove_nodes(lost, { nodeIds: [c] })).rejects.toThrow(/^the nodes were removed and recorded for undo, but the sync server has not confirmed/);
-    expect(ids(peer2.doc)).not.toContain(c); // removed in the dying process only
+    await expect(H.remove_nodes(lost, { nodeIds: [c] })).rejects.toThrow("nothing was removed: the connection to the canvas is not live; try again");
+    expect(ids(peer2.doc)).toContain(c);
+    expect(lost.budget.removals).toBe(0);
+    expect(route2.cancels).toEqual([1]); // sent, and lost: the record stays on the receipt
     await pause(300);
     expect(env.stored().sort()).toEqual([a, c].sort());
 
@@ -229,3 +236,61 @@ it("a lost answer or a run that dies before its write reaches the server leaves 
     expect(ids(env.browser).sort()).toEqual([a, b, c].sort());
   });
 }, 30_000);
+
+/** The agent's incoming messages wait until the returned release is called, as if the network held them. */
+function holdIncoming(peer: CanvasPeer): () => void {
+  const provider = peer.provider, held: MessageEvent[] = [], deliver = provider.onMessage.bind(provider);
+  let holding = true;
+  Object.assign(provider, { onMessage: (event: MessageEvent) => { if (holding) held.push(event); else deliver(event); } });
+  return () => { holding = false; for (const e of held.splice(0)) deliver(e); };
+}
+const leftOf = (doc: Y.Doc, id: string) => get<{ left: number }>(doc, "artboards", id)?.left;
+
+it.each(["deletes it", "moves it from 0 to 100"] as const)(
+  "a person who %s first, seen by the server before the agent's removal but by the agent only after it, keeps their change: the removal is refused and its undo restores nothing",
+  async (race) => {
+    const canvasId = `remove-late-${race.split(" ")[0]}`;
+    await withSync(canvasId, async (env) => {
+      const peer = await env.agent();
+      const a = await placed(env, peer, "syn-a");
+      await until(() => leftOf(env.browser, a) === 0, "the card in the browser");
+      const person = (d: Y.Doc) => (race === "deletes it" ? remove(d, [a], LOCAL) : moveBy(d, [a], 100, 0, LOCAL));
+      const personKept = (d: Y.Doc) => (race === "deletes it" ? !ids(d).includes(a) : leftOf(d, a) === 100);
+
+      // the person's change reaches the server, and reaches the agent only once its own removal has gone out
+      let release = () => {};
+      const route = undoRoute(canvasId, () => { setTimeout(release, 200); });
+      release = holdIncoming(peer);
+      person(env.browser);
+      await until(() => personKept(env.browser) && env.stored().length === (race === "deletes it" ? 0 : 1), "the person's change on the server");
+      expect(leftOf(peer.doc, a)).toBe(0); // the agent still sees the card as it was
+
+      const ctx = env.ctxFor(peer, route.api), stale = peer.doc;
+      await expect(H.remove_nodes(ctx, { nodeIds: [a] })).rejects.toThrow(
+        "nothing was removed: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
+      );
+      expect(ctx.budget.removals).toBe(0);
+      expect(route.kept).toHaveLength(1);
+      expect(route.cancels).toEqual([1]); // sent, and lost: the record stays on the receipt
+      // the server never stored the removal's writer, so the receipt restores nothing over the person's change
+      expect(holds(env.storedClocks(), route.kept[0]!.clocks)).toBe(false);
+      expect(undoReceipt(env, route.kept)).toEqual({ restored: [], notApplied: [a] });
+      await pause(300);
+      for (const d of [env.browser, ctx.canvas!]) expect(personKept(d)).toBe(true);
+      expect(env.stored().length).toBe(race === "deletes it" ? 0 : 1);
+      expect(ctx.canvas).not.toBe(stale); // the run reads the copy reloaded from the server, not the one it removed from
+
+      if (race === "moves it from 0 to 100") {
+        // the reloaded agent sees the move, and a removal now is applied and undone at the person's position
+        expect(leftOf(ctx.canvas!, a)).toBe(100);
+        const again = undoRoute(canvasId);
+        const next = env.ctxFor(peer, again.api);
+        expect(await H.remove_nodes(next, { nodeIds: [a] })).toMatchObject({ removed: [a], undoRecorded: true });
+        await until(() => env.stored().length === 0 && !ids(env.browser).includes(a), "the removal on the server");
+        expect(undoReceipt(env, again.kept)).toEqual({ restored: [a], notApplied: [] });
+        await until(() => leftOf(env.browser, a) === 100 && env.stored().includes(a), "the restore at 100");
+      }
+    });
+  },
+  30_000,
+);
