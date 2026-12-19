@@ -1,6 +1,6 @@
-import { isStoreAccessError, ReceiptStore, type Store } from "@stash/data";
+import { isStoreAccessError, isUndoConflictError, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
 import { SERVER } from "@stash/doc";
-import type { AgentReceipt, UndoConflict } from "@stash/schema";
+import { parseAgentChange, type AgentReceipt, type UndoConflict } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
 import { apiRoute, badInput, notFound, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -45,9 +45,13 @@ class DryRun extends Error {
 const labelOf = (change: Record<string, unknown>) =>
   typeof change.action === "string" ? change.action : typeof change.trashId === "string" ? `trash:${change.trashId}` : "unknown";
 
-/** Applies the data (non-canvas) inverses of a receipt, newest first. Call inside a store transaction. */
+/**
+ * Applies the store (non-canvas) inverses of a receipt, newest first. Call inside a store transaction: typed (v2)
+ * changes revert exactly through @stash/data and refuse with typed conflicts, legacy (v1) changes keep their old
+ * path, and any refusal or failure throws so the caller's transaction rolls the whole receipt back.
+ */
 function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly Record<string, unknown>[], trashId?: string): unknown[] {
-  const out: unknown[] = [], errors: string[] = [];
+  const out: unknown[] = [], errors: string[] = [], conflicts: UndoConflict[] = [];
   if (trashId) {
     try {
       const r = restoreTrashEntry(store, receipts, trashId);
@@ -59,6 +63,22 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
     }
   }
   for (const change of [...changes].reverse()) {
+    const parsed = parseAgentChange(change);
+    if (parsed.version === "invalid") {
+      conflicts.push({ entity: "change", id: labelOf(change).slice(0, 400), code: "unsupported", message: `corrupt change: ${parsed.error}`.slice(0, 500) });
+      continue;
+    }
+    if (parsed.version === 2) {
+      if (parsed.change.kind !== "store") continue;
+      try {
+        out.push({ action: parsed.change.action, restored: revertAgentChange(store, parsed.change) });
+      } catch (e) {
+        if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
+        else if (isStoreAccessError(e)) throw e;
+        else errors.push(e instanceof Error ? e.message : `failed to undo ${parsed.change.action}`);
+      }
+      continue;
+    }
     try {
       const r = undoLegacyChange(store, receipts, change);
       if (r !== null && r !== undefined) out.push(r);
@@ -68,7 +88,7 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
       errors.push(e instanceof Error ? e.message : `failed to undo ${labelOf(change)}`);
     }
   }
-  if (errors.length > 0) throw new UndoAbortedError(errors);
+  if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));
   return out;
 }
 

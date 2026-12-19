@@ -1,103 +1,45 @@
-import { BatchSavesInputSchema, type Save } from "@stash/schema";
-import { BatchSavesError, ReceiptStore, copyOrMoveSaves, deleteSavedItems, deleteUploads, previewDeleteSaves, removeBoardSaves, uploadPathsOf } from "@stash/data";
+import { BatchSavesInputSchema } from "@stash/schema";
+import {
+  BatchSavesError, copyOrMoveSaves, copyOrMoveSavesWithChange, deleteSavedItems, deleteSavedItemsWithChange, deleteUploads,
+  isStoreChangeEmpty, previewDeleteSaves, removeBoardSaves, removeBoardSavesWithChange, uploadPathsOf,
+} from "@stash/data";
 import { jsonRoute, scopedOptions, storeOf } from "@/lib/api-kit";
 import { agentRunIdOf, recordAgentChange } from "../../_agent-receipt";
 
 const path = "/api/saves/batch";
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+// An agent run gets the same results plus one exact typed change per call, recorded on its receipt. Agent deletes
+// keep their uploads, so an undo can restore the items with their media.
 export const POST = jsonRoute(path, "POST", BatchSavesInputSchema, (input, req) => {
   const store = storeOf(req);
-  const runId = agentRunIdOf(req);
+  const agent = agentRunIdOf(req) !== null;
   try {
     if (input.action === "remove") {
-      const beforeSaves = runId
-        ? input.saveIds.map((id) => store.getSave(id)).filter((s): s is Save => s !== null && s.boardId === input.boardId)
-        : [];
-      const res = removeBoardSaves(store, input);
-      if (runId && res.changed > 0 && beforeSaves.length > 0) {
-        recordAgentChange(
-          req,
-          {
-            action: "remove_saves",
-            saves: beforeSaves.map((s) => ({ id: s.id, boardId: s.boardId, itemId: s.itemId, part: s.part })),
-          },
-          `Removed ${res.changed} save${res.changed === 1 ? "" : "s"}`,
-        );
-      }
+      if (!agent) return Response.json(removeBoardSaves(store, input));
+      const { change, ...res } = removeBoardSavesWithChange(store, input);
+      if (!isStoreChangeEmpty(change)) recordAgentChange(req, change, `Removed ${plural(change.rows.saves.length, "save")}`);
       return Response.json(res);
     }
     if (input.action === "previewDelete") return Response.json(previewDeleteSaves(store, input));
     if (input.action !== "delete") {
-      const destExisting = runId && store.getBoard(input.destinationId)
-        ? new Set(store.listSaves(input.destinationId).map((s) => s.id))
-        : null;
-      const beforeMoved = runId && input.action === "move"
-        ? input.saveIds.map((id) => store.getSave(id)).filter((s): s is Save => s !== null && s.boardId === input.boardId)
-        : [];
-      const res = copyOrMoveSaves(store, { ...input, move: input.action === "move" });
-      if (runId && destExisting) {
-        const addedIds = store.listSaves(input.destinationId).filter((s) => !destExisting.has(s.id)).map((s) => s.id);
-        if (addedIds.length > 0) {
-          recordAgentChange(
-            req,
-            { action: "add_saves", boardId: input.destinationId, saveIds: addedIds },
-            `${input.action === "move" ? "Moved" : "Copied"} ${addedIds.length} save${addedIds.length === 1 ? "" : "s"}`,
-          );
-        }
-        if (input.action === "move" && beforeMoved.length > 0) {
-          recordAgentChange(
-            req,
-            {
-              action: "remove_saves",
-              saves: beforeMoved.map((s) => ({ id: s.id, boardId: s.boardId, itemId: s.itemId, part: s.part })),
-            },
-          );
-        }
-      }
+      const move = input.action === "move";
+      if (!agent) return Response.json(copyOrMoveSaves(store, { ...input, move }));
+      const { change, ...res } = copyOrMoveSavesWithChange(store, { ...input, move });
+      const added = change.rows.saves.filter((d) => d.before === null).length;
+      if (!isStoreChangeEmpty(change)) recordAgentChange(req, change, `${move ? "Moved" : "Copied"} ${plural(added, "save")}`);
       return Response.json(res);
     }
-    const { deleted, removedSaves, items, trashed } = store.transaction(() => {
-      const snapshots = new Map<
-        string,
-        { saves: { boardId: string; part: string | null }[]; memberships: ReturnType<typeof store.listMembershipsOfItem> }
-      >();
-      if (runId) {
-        const candidateIds = new Set(
-          input.saveIds
-            .map((sid) => store.getSave(sid))
-            .filter((s): s is Save => s !== null && s.boardId === input.boardId && s.part === null)
-            .map((s) => s.itemId),
-        );
-        for (const iid of candidateIds) {
-          const saves = store.boardsOfItem(iid).flatMap((boardId) =>
-            store.listSaves(boardId).filter((s) => s.itemId === iid).map((s) => ({ boardId: s.boardId, part: s.part })),
-          );
-          snapshots.set(iid, { saves, memberships: store.listMembershipsOfItem(iid) });
-        }
+    if (agent) {
+      const { change, deleted, removedSaves, items } = deleteSavedItemsWithChange(store, input);
+      if (!isStoreChangeEmpty(change)) {
+        recordAgentChange(req, change, items.length === 1 ? `Deleted item "${items[0]!.title}"` : `Deleted ${plural(items.length, "item")}`);
       }
-      const res = deleteSavedItems(store, input);
-      const trashedEntries: { trashId: string; itemId: string; title: string }[] = [];
-      if (runId && res.items.length > 0) {
-        const receipts = new ReceiptStore(store);
-        for (const item of res.items) {
-          const snap = snapshots.get(item.id);
-          const trash = receipts.trashEntity("item", item.id, {
-            item,
-            saves: snap?.saves ?? [],
-            memberships: snap?.memberships ?? [],
-          });
-          trashedEntries.push({ trashId: trash.id, itemId: item.id, title: item.title });
-        }
-      }
-      return { ...res, trashed: trashedEntries };
-    });
-    if (runId && trashed.length > 0) {
-      for (const t of trashed) {
-        recordAgentChange(req, { action: "delete_item", trashId: t.trashId, itemId: t.itemId }, `Deleted item "${t.title}"`);
-      }
-    } else if (!runId) {
-      const paths = [...new Set(items.flatMap(uploadPathsOf))];
-      try { if (paths.length) deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); }
+      return Response.json({ deleted, removedSaves });
     }
+    const { deleted, removedSaves, items } = deleteSavedItems(store, input);
+    const paths = [...new Set(items.flatMap(uploadPathsOf))];
+    try { if (paths.length) deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); }
     return Response.json({ deleted, removedSaves });
   } catch (e) { if (e instanceof BatchSavesError) return Response.json({ error: e.message }, { status: e.status }); throw e; }
 });

@@ -1,4 +1,5 @@
-import { CreateSaveInputSchema, MADE_BOARD_ID, RemoveSavesInputSchema, SavedItemsQuerySchema, type Save } from "@stash/schema";
+import { addSavesWithChange, isStoreChangeEmpty, removeSavesWithChange } from "@stash/data";
+import { CreateSaveInputSchema, MADE_BOARD_ID, RemoveSavesInputSchema, SavedItemsQuerySchema, type StoreAgentChange } from "@stash/schema";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, scopedOptions, storeOf } from "@/lib/api-kit";
 import { itemExists } from "@/library/server/catalog";
@@ -22,44 +23,36 @@ export const POST = jsonRoute(path, "POST", CreateSaveInputSchema, ({ boardId, i
   if (boardId === MADE_BOARD_ID) return Response.json({ error: "the Made board fills itself: save a make from the canvas instead" }, { status: 409 });
   const store = storeOf(req);
   const runId = agentRunIdOf(req);
-  return store.transaction(() => {
+  let recorded: { change: StoreAgentChange; label: string } | null = null;
+  const res = store.transaction(() => {
     const board = store.getBoard(boardId);
     if (!board) return unavailableBoard(boardId);
     const missing = itemIds.filter((id) => !itemExists(id, store));
     if (missing.length) return readAuthConfig().mode === "google" ? notFound() : notFound(`unknown item: ${missing.slice(0, 5).join(", ")}`);
-    const existingIds = runId ? new Set(store.listSaves(boardId).map((s) => s.id)) : null;
+    if (runId) {
+      // An agent run records the exact rows it created, so undo removes those saves and nothing else.
+      const { saves, created, change } = addSavesWithChange(store, boardId, itemIds, part ?? null);
+      const n = change.rows.saves.length;
+      if (!isStoreChangeEmpty(change)) recorded = { change, label: `Saved ${n} item${n === 1 ? "" : "s"} to "${board.title}"` };
+      return Response.json({ saves, created }, { status: created ? 201 : 200 });
+    }
     const saves = store.addSaves(boardId, itemIds, part ?? null);
     const created = store.getBoard(boardId)!.itemCount > board.itemCount;
-    if (runId && existingIds) {
-      const addedIds = saves.filter((s) => !existingIds.has(s.id)).map((s) => s.id);
-      if (addedIds.length > 0) {
-        recordAgentChange(
-          req,
-          { action: "add_saves", boardId, saveIds: addedIds },
-          `Saved ${addedIds.length} item${addedIds.length === 1 ? "" : "s"} to "${board.title}"`,
-        );
-      }
-    }
     return Response.json({ saves, created }, { status: created ? 201 : 200 });
   });
+  const kept = recorded as { change: StoreAgentChange; label: string } | null;
+  if (kept) recordAgentChange(req, kept.change, kept.label);
+  return res;
 });
 export const DELETE = jsonRoute(path, "DELETE", RemoveSavesInputSchema, ({ saveIds }, req) => {
   const store = storeOf(req);
-  const runId = agentRunIdOf(req);
-  const beforeSaves = runId
-    ? saveIds.map((id) => store.getSave(id)).filter((s): s is Save => s !== null)
-    : [];
-  const removed = store.removeSaves(saveIds);
-  if (runId && removed > 0 && beforeSaves.length > 0) {
-    recordAgentChange(
-      req,
-      {
-        action: "remove_saves",
-        saves: beforeSaves.map((s) => ({ id: s.id, boardId: s.boardId, itemId: s.itemId, part: s.part })),
-      },
-      `Removed ${removed} save${removed === 1 ? "" : "s"}`,
-    );
+  if (agentRunIdOf(req)) {
+    const { removed, change } = removeSavesWithChange(store, saveIds);
+    const n = change.rows.saves.length;
+    if (!isStoreChangeEmpty(change)) recordAgentChange(req, change, `Removed ${n} save${n === 1 ? "" : "s"}`);
+    return Response.json({ removed });
   }
+  const removed = store.removeSaves(saveIds);
   return Response.json({ removed });
 });
 export const OPTIONS = scopedOptions(path);
