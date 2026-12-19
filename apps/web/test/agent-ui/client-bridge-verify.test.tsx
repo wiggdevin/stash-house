@@ -1008,6 +1008,80 @@ describe("open_item and close_modal are verified", () => {
     expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", actual: "/b/person" } });
   });
 
+  it("a push the person's navigation replaced stays gone when the page comes back to its address", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/i/it_1");
+    mountItem("it_1");
+    const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
+    router.back.mockImplementation(() => setTimeout(() => document.querySelector('[data-testid="item-modal"]')?.remove(), 10));
+    const nav = run({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 300 }, "cmd_nav");
+    await sleep(20);
+    // In the modal the person presses ArrowRight: the next item replaces the agent's push. Then ArrowLeft.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    router.push("/i/it_2");
+    await vi.waitFor(() => expect(here()).toBe("/i/it_2"));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    router.push("/i/it_1");
+    await vi.waitFor(() => expect(here()).toBe("/i/it_1"));
+    const ack = await nav;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+    expect(ack.result).not.toHaveProperty("mayStillLand");
+    expect(router.restores).not.toHaveBeenCalled();
+    // Nothing is pending, so a close goes back and closes the modal.
+    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
+    expect(router.back).toHaveBeenCalledTimes(1);
+  });
+
+  it("an open the person replaced stays gone after they go back to where it was pushed", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
+    const open = run({ type: "open_item", id: "it_2" }, { router, navigationWaitMs: 300 }, "cmd_open");
+    await sleep(20);
+    // The person opens another item, then presses Escape, which goes back.
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    router.push("/i/it_5");
+    await vi.waitFor(() => expect(document.querySelector('[data-item-id="it_5"]')).not.toBeNull());
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    window.history.back();
+    await vi.waitFor(() => expect(here()).toBe("/b/board-1"));
+    document.querySelector('[data-testid="item-modal"]')?.remove();
+    const ack = await open;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "item_not_open" } });
+    expect(ack.result).not.toHaveProperty("mayStillLand");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false } });
+    expect(close.result).not.toHaveProperty("pending");
+    expect(router.restores).not.toHaveBeenCalled();
+  });
+
+  it("a kept push stays gone when another address was shown only between two checks", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({
+      delayMs: 300,
+      onLand: (dest) => {
+        // workspace-context reports every history change with this event.
+        window.dispatchEvent(new Event("stash:location-change"));
+        // The person's next navigation, back to the board, commits straight after.
+        if (dest === "/b/person") window.history.pushState({}, "", "/b/board-1");
+      },
+    });
+    const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
+    await sleep(30);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", mayStillLand: true } });
+    // The person's link replaces the kept open.
+    router.push("/b/person");
+    await vi.waitFor(() => expect(router.push).toHaveBeenCalledTimes(2));
+    await sleep(350);
+    expect(here()).toBe("/b/board-1");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false } });
+    expect(close.result).not.toHaveProperty("pending");
+    expect(router.restores).not.toHaveBeenCalled();
+  });
+
   it("navigating to a missing item's address from its not-found page is confirmed by the address", async () => {
     ackOk();
     window.history.replaceState({}, "", "/i/gone");

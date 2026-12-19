@@ -362,6 +362,11 @@ interface InFlightNavigation {
   readonly pushedAt: number;
   /** Its command has already failed, but the push was kept because it may be the person's turn (see settle). */
   readonly lingering?: boolean;
+  /**
+   * Set once the page has shown something Next cannot show with this push still pending: the push landed, or another
+   * address was committed. It stays set, so a page that comes back to `from` afterwards does not make it pending again.
+   */
+  gone?: boolean;
 }
 let inFlight: InFlightNavigation | null = null;
 
@@ -382,7 +387,11 @@ function isTextField(target: EventTarget | null): boolean {
   );
 }
 
-function watchUserInput(): void {
+/** The event workspace-context.ts dispatches after every history pushState and replaceState. */
+const LOCATION_CHANGE_EVENT = "stash:location-change";
+
+/** Watches, once per tab, for the person's input and for every address the page commits (see observeAddress). */
+function watchPage(): void {
   if (watchingUserInput || typeof window === "undefined") return;
   watchingUserInput = true;
   const note = (ev: Event) => {
@@ -391,6 +400,8 @@ function watchUserInput(): void {
     lastUserInputAt = Date.now();
   };
   for (const type of ["pointerdown", "keydown", "submit", "popstate"]) window.addEventListener(type, note, { capture: true, passive: true });
+  window.addEventListener("popstate", observeAddress, { capture: true, passive: true });
+  window.addEventListener(LOCATION_CHANGE_EVENT, observeAddress);
 }
 
 /** The person has acted since `nav` was pushed, so what Next has pending may be their own navigation. */
@@ -480,6 +491,7 @@ const pastDeadline = (expiresAt: number | null) => expiresAt !== null && Date.no
 async function awaitState(matches: () => boolean, epoch: number, limits: VerifyLimits): Promise<VerifyOutcome> {
   await nextFrame();
   for (;;) {
+    observeAddress();
     if (epoch !== navigationEpoch) return "superseded";
     if (pastDeadline(limits.expiresAt)) return "expired";
     if (matches()) return "matched";
@@ -522,7 +534,7 @@ interface NavigationStart {
 
 /** Pushes a command's navigation and makes it the newest one: older commands still waiting are superseded. */
 function startNavigation(router: CommandRouterLike, target: string, expected: URL, start: NavigationStart = {}): number {
-  watchUserInput();
+  watchPage();
   const epoch = act(start.turn ?? claimTurn());
   inFlight = {
     epoch,
@@ -542,7 +554,8 @@ const sameAddress = (a: URL, b: URL) => samePath(a, b) && a.search === b.search;
  * The command that pushed `epoch` has its answer: its navigation no longer counts as pending. After a wait that failed
  * (timeout, expired) with the page still where it was when the push was made, Next may still be loading it (it has no
  * navigation timeout), so the push is discarded: a command acknowledged as failed cannot land afterwards. A page that
- * moved anywhere, to the target or elsewhere, has nothing of this command left pending. A superseded command's entry is
+ * moved anywhere since the push, to the target or elsewhere, has nothing of this command left pending, even if it has
+ * come back since. A superseded command's entry is
  * already gone (a newer command replaced or cleared it), so this never touches a newer one.
  *
  * If the person has pressed, typed or gone back since the push, what Next has pending may be their own navigation, so
@@ -554,7 +567,7 @@ function settle(epoch: number, outcome: VerifyOutcome): boolean {
   inFlight = null;
   if (outcome !== "timeout" && outcome !== "expired") return false;
   const now = currentUrl();
-  if (!nav.from || !now || !sameAddress(now, nav.from)) return false;
+  if (!nav.from || !now || !stillPending(nav, now) || !sameAddress(now, nav.from)) return false;
   if (personActedSince(nav)) {
     // Still tracked, so a later close or page open does not report a state this push may yet undo.
     const kept: InFlightNavigation = { ...nav, lingering: true };
@@ -588,11 +601,28 @@ function pendingNavigation(here: URL | null): InFlightNavigation | null {
 /**
  * Whether Next may still have `nav` pending. It has landed once its address (and for an item open, its modal) shows.
  * Once the page has committed any other address after the push, Next has dropped it: Next keeps only the newest
- * navigation and commits nothing older.
+ * navigation and commits nothing older. Either one marks the push gone for good, so the person going elsewhere and
+ * coming back to `from` does not make it pending again.
  */
 function stillPending(nav: InFlightNavigation, here: URL): boolean {
-  if (samePath(here, nav.target) && (nav.itemId === null || mountedItemView(nav.itemId) === "modal")) return false;
-  return nav.from === null || sameAddress(here, nav.from) || samePath(here, nav.target);
+  if (nav.gone) return false;
+  const landed = samePath(here, nav.target) && (nav.itemId === null || mountedItemView(nav.itemId) === "modal");
+  if (landed || !(nav.from === null || sameAddress(here, nav.from) || samePath(here, nav.target))) {
+    nav.gone = true;
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Checks the tracked push against the address the page shows now, so that an address shown only for a moment still
+ * marks it gone. Runs on every poll of a command's wait, on each tick that tracks a kept push, and on every history
+ * change (popstate, and workspace-context's event for pushState and replaceState).
+ */
+function observeAddress(): void {
+  const nav = inFlight;
+  const here = nav === null ? null : currentUrl();
+  if (nav !== null && here !== null) stillPending(nav, here);
 }
 
 /** How long a push kept after its command failed is still tracked: past this, it is taken as gone. */
