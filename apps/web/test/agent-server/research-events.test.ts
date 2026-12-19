@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { rmSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
-import type { ChatEvent, ChatMessage } from "@stash/schema";
+import type { AgentContext, ChatEvent, ChatMessage } from "@stash/schema";
 import { BASE, ndjson, post, tempStore } from "../agent/server/helpers";
 import { scripted, writeScriptedCli } from "./run-restart-helpers";
 
@@ -11,7 +11,8 @@ const conv = await import("@/app/api/agent/conversations/[id]/route");
 const { settleJobs } = await import("@/agent-server/state");
 const { researchPayloadOf } = await import("@/agent-server/runner");
 
-const LIB = { type: "library" } as const, CTX = { surface: "library" as const, selectedNodeIds: [] as string[], itemIds: [] as string[] };
+const LIB = { type: "library" } as const;
+const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const cli = writeScriptedCli(dir);
 afterAll(async () => { await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
 

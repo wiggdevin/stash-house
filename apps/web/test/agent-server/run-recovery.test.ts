@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import type { ChatEvent, ChatMessage } from "@stash/schema";
+import type { AgentContext, ChatEvent, ChatMessage } from "@stash/schema";
 import { fixtureScope } from "../fixture-store";
 import { alive, BASE, ndjson, post, tempStore } from "../agent/server/helpers";
 import { crashAndRestart, scripted, writeScriptedCli, type Restarted } from "./run-restart-helpers";
@@ -20,7 +20,8 @@ const recovery = await import("@/agent-server/recovery");
 const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
 const { getStore, ReceiptStore } = await import("@stash/data");
 
-const LIB = { type: "library" } as const, CTX = { surface: "library" as const, selectedNodeIds: [] as string[], itemIds: [] as string[] };
+const LIB = { type: "library" } as const;
+const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const RUN_HEADER = "x-stash-agent-run";
 const cli = writeScriptedCli(dir);
 let restarted: Restarted | null = null;
