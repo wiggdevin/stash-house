@@ -5,12 +5,12 @@ import { dirname, join } from "node:path";
 import { assertOutsideDataHome, defaultStorePath, endAgentRun, getIdentityStore, getStore, isStoreAccessError, liveAgentRun, ReceiptStore, repoRoot, startAgentRun, type AgentStore, type Store } from "@stash/data";
 import {
   AGENT_ACTIVE_TOOL_NAMES, AGENT_MAX_GENERATIONS_PER_RUN, AGENT_MAX_REMOVALS_PER_RUN, AGENT_MODEL_REGISTRY,
-  agentModelEntry, agentModelFor, agentToolFullName, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, frictionInstructions,
+  agentModelEntry, agentModelFor, agentToolFullName, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, frictionInstructions, sanitizeResearchPayload,
   LOOP_BUSY_MESSAGE, MAKER_TOOL_INPUTS, MotionRenderRefSchema, ReportSchema, scopeKey, SEAT_RUN_TOOLS, SITE_REVIEW_VIEWS,
   SPENDING_TOOLS, StoredAgentModelSchema, TOOL_RESULT_ITEMS_MAX, TOOL_RESULT_TITLE_MAX, WORKSPACE_AGENT_TOOLS,
   type AgentInspiration, type AgentModel, type AgentModelEntry, type AgentProvider, type AgentToolName, type ChatEvent,
   type ChatMessage, type ChatRequest, type ConversationRef, type FrictionReport, type LoopPeer, type LoopSeatSetting,
-  type MediaRef, type StoreScope, type ToolResultItem,
+  type MediaRef, type ResearchResultItem, type ResearchToolPayload, type StoreScope, type ToolResultItem,
 } from "@stash/schema";
 import { asksForArrivalTray, TRAY_SOURCE, trayLibraryId, trayVersion } from "@/genui/lib/tray/source";
 import { findSummary } from "@/library/server/catalog";
@@ -356,6 +356,28 @@ export function summarize(name: AgentToolName, text: string): string {
   return !data || typeof data !== "object" || !fn ? "done" : typeof fn === "string" ? fn : fn(data);
 }
 
+const CREDENTIAL_PARAM = /^(?:access[_-]?token|id[_-]?token|refresh[_-]?token|token|api[_-]?key|apikey|key|secret|client[_-]?secret|password|passwd|pwd|auth|authorization|session|sessionid|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential)$/i;
+/** A URL that carries a user name, password or a credential-like query parameter. */
+function carriesCredential(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try { const u = new URL(raw); return !!(u.username || u.password) || [...u.searchParams.keys()].some((k) => CREDENTIAL_PARAM.test(k)); }
+  catch { return true; }
+}
+const URL_WITH_USERINFO = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]*@[^\s]*/gi;
+
+/**
+ * The typed results of a successful research_web call, for the chat's result grid, live and stored. Built from the
+ * parsed result with the shared schema (only its fields, bounded), never from the raw tool text. Rows with a URL that
+ * carries a credential are dropped and URLs with a user part are taken out of warnings. Null when nothing usable is left.
+ */
+export function researchPayloadOf(text: string): ResearchToolPayload | null {
+  const payload = sanitizeResearchPayload(parseResult(text));
+  if (!payload) return null;
+  const results = payload.results.filter((r: ResearchResultItem) => ![r.url, r.imageUrl, r.provenance.pageUrl].some(carriesCredential));
+  const warnings = payload.warnings.map((w) => w.replace(URL_WITH_USERINFO, "[link removed]"));
+  return results.length || warnings.length ? { results, warnings } : null;
+}
+
 const storeResolver = (itemId: string, store: Store): ReturnType<ItemResolver> => { const s = findSummary(itemId, store); return s ? { title: s.title, cover: s.cover?.media ?? null } : null; };
 
 export function resultItems(name: AgentToolName, text: string, resolve: ItemResolver): ToolResultItem[] | undefined {
@@ -587,7 +609,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       const { changes, labels } = takeRunChanges(live);
       if (!changes.length) return true;
       // One id per run: if recovery in a later process already stored this receipt, it is used, not stored again.
-      const receipts = new ReceiptStore(getStore(storeScope)), receiptId = receiptIdFor(runId);
+      // The receipt goes to the database that holds this run's conversation.
+      const receipts = new ReceiptStore(store.store), receiptId = receiptIdFor(runId);
       const receipt = receipts.get(receiptId) ?? receipts.record({ id: receiptId, runId, scope, summary: receiptSummary(labels, changes.length), changes });
       live.journal?.receipt(receipt.id, receipt.changes.length);
       emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length });
@@ -719,9 +742,10 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
       const ref = film?.job?.status === "done" && film.output ? MotionRenderRefSchema.safeParse({ makeId: film.makeId, jobId: film.job.id }) : null;
       const motionRender = ref?.success && req.scope.type === "canvas" && motionOutput(storeScope, req.scope.canvasId, ref.data) ? ref.data : undefined;
       const summary = film ? (motionRender ? "MP4 ready" : film.job?.status === "done" ? "MP4 unavailable" : "Still rendering") : null;
+      const research = ok && name === "research_web" ? researchPayloadOf(text) : null;
       emit({
         type: "tool_result", callId, name, ok, summary: ok ? summary ?? summarize(name, text) : "failed",
-        ...(motionRender ? { motionRender } : {}), ...(items ? { items } : {}),
+        ...(motionRender ? { motionRender } : {}), ...(items ? { items } : {}), ...(research ? { research } : {}),
         error: ok ? null : text.replace(UNTRUSTED_LINE, "").slice(0, SITE_MAKE_TOOLS.has(name) ? SITE_TOOL_ERROR_MAX : TOOL_ERROR_MAX) || "failed",
       });
       if (ok && (name === "create_component" || name === "video_to_component")) {

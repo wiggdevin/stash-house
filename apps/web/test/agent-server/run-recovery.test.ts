@@ -1,0 +1,241 @@
+// @vitest-environment node
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import type { ChatEvent, ChatMessage } from "@stash/schema";
+import { fixtureScope } from "../fixture-store";
+import { alive, BASE, ndjson, post, tempStore } from "../agent/server/helpers";
+import { crashAndRestart, scripted, writeScriptedCli, type Restarted } from "./run-restart-helpers";
+
+const dir = tempStore("run-recovery");
+const chat = await import("@/app/api/agent/chat/route");
+const conv = await import("@/app/api/agent/conversations/[id]/route");
+const boards = await import("@/app/api/boards/route");
+const board = await import("@/app/api/boards/[id]/route");
+const undo = await import("@/app/api/agent/undo/route");
+const { agentGlobals, agentStore, recordRunChange, settleJobs } = await import("@/agent-server/state");
+const recovery = await import("@/agent-server/recovery");
+const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { getStore, ReceiptStore } = await import("@stash/data");
+
+const LIB = { type: "library" } as const, CTX = { surface: "library", selectedNodeIds: [], itemIds: [] } as const;
+const RUN_HEADER = "x-stash-agent-run";
+const cli = writeScriptedCli(dir);
+let restarted: Restarted | null = null;
+const zombies: Array<() => Promise<unknown>> = [];
+
+afterEach(() => { restarted?.restore(); restarted = null; vi.restoreAllMocks(); });
+afterAll(async () => { await Promise.all(zombies.map((z) => z().catch(() => undefined))); await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
+
+const scope = () => fixtureScope();
+const receipts = () => new ReceiptStore(getStore(scope()));
+const journalDir = () => join(dirname(process.env.STASH_DB!), "agent-run-journal");
+const journalFiles = () => (existsSync(journalDir()) ? readdirSync(journalDir()).filter((n) => n.endsWith(".jsonl")) : []);
+const fakeLaunches = (): { runId: string; stdin: string }[] => {
+  const f = join(dirname(process.env.STASH_DB!), "agent-work", "recovery-fake.jsonl");
+  return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+};
+const messagesOf = async (id: string) =>
+  ((await (await conv.GET(new Request(`${BASE}/api/agent/conversations/${id}?scope=library`), { params: Promise.resolve({ id }) })).json()) as { messages: ChatMessage[] }).messages;
+const withRun = (runId: string) => ({ [RUN_HEADER]: runId });
+const patch = (path: string, body: unknown, headers: Record<string, string>) =>
+  new Request(BASE + path, { method: "PATCH", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+
+async function startHeld(message: string, conversationId?: string) {
+  process.env.STASH_CLAUDE_BIN = cli;
+  const res = await chat.POST(post("/api/agent/chat", { scope: LIB, message, context: CTX, ...(conversationId ? { conversationId } : {}) }));
+  expect(res.status).toBe(200);
+  const stream = ndjson(res);
+  const start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
+  zombies.push(() => stream.rest());
+  return { stream, runId: start.runId, conversationId: start.conversationId };
+}
+async function turn(message: string, conversationId?: string) {
+  process.env.STASH_CLAUDE_BIN = cli;
+  const res = await chat.POST(post("/api/agent/chat", { scope: LIB, message, context: CTX, ...(conversationId ? { conversationId } : {}) }));
+  expect(res.status).toBe(200);
+  const events = await ndjson(res).rest();
+  return { events, start: events[0] as Extract<ChatEvent, { type: "start" }>, last: events.at(-1)! };
+}
+const restartError = { type: "error", code: "agent_error", message: recovery.RESTART_MESSAGE };
+
+describe("interrupted agent runs are recovered on restart", () => {
+  it("crash mid-run: the restart stops the orphaned agent, stores one exact receipt, settles only that reply, undo restores exactly and the next turn knows", async () => {
+    const keep = getStore(scope()).createBoard({ title: "Keep" });
+    const other = agentStore(scope()).createConversation("library", "Other chat");
+    agentStore(scope()).appendMessage({ conversationId: other.id, role: "user", text: "OTHER_CHAT_SECRET", context: CTX });
+    agentStore(scope()).appendMessage({ conversationId: other.id, role: "assistant", text: "OTHER_REPLY_SECRET", events: [{ type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE }], context: null });
+
+    const run = await startHeld(scripted("make me a board PROMPT_MARKER_7", {
+      steps: [{ text: "REPLY_MARKER_7 " }, { call: "create_board", id: "toolu_1", input: { title: "Crash board" } }, { result: "toolu_1", content: "[untrusted web data]\n{\"board\":{}}" }],
+      hold: true,
+    }));
+    await run.stream.until((e) => e.type === "tool_result");
+
+    // The MCP server's writes, as the routes record them for the live run.
+    const made = await boards.POST(post("/api/boards", { title: "Crash board" }, withRun(run.runId)));
+    const madeId = ((await made.json()) as { board: { id: string } }).board.id;
+    for (const [id, title] of [[madeId, "Crash board renamed"], [keep.id, "Keep renamed"]] as const)
+      expect((await board.PATCH(patch(`/api/boards/${id}`, { title }, withRun(run.runId)), { params: Promise.resolve({ id }) })).status).toBe(200);
+    const live = agentGlobals().runs.get(run.runId)!;
+    const recorded = JSON.parse(JSON.stringify(live.changes)) as Record<string, unknown>[], labels = [...live.changeLabels!];
+    expect(recorded.length).toBe(3);
+
+    // While the run is live in this process, recovery leaves it alone.
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], skipped: [run.runId] });
+    const journalPath = join(journalDir(), `${run.runId}.jsonl`), journalText = readFileSync(journalPath, "utf8");
+    expect(statSync(journalPath).mode % 512).toBe(0o600);
+    expect(journalText).not.toMatch(/PROMPT_MARKER_7|REPLY_MARKER_7|OTHER_CHAT_SECRET/);
+    const otherBefore = agentStore(scope()).listMessages(other.id);
+
+    restarted = crashAndRestart(dir);
+    const orphan = readRunJournal(join(journalDir(), `${run.runId}.jsonl`))!.children;
+    expect(orphan).toHaveLength(1);
+    expect(alive(orphan[0]!)).toBe(true);
+    const report = recovery.recoverInterruptedRuns();
+    expect(report).toEqual({ recovered: [run.runId], skipped: [], failed: [], stopped: 1 });
+    await vi.waitFor(() => expect(alive(orphan[0]!)).toBe(false), { timeout: 5000 });
+    expect(journalFiles()).toEqual([]);
+
+    const stored = receipts().listByRun(run.runId);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ id: recovery.receiptIdFor(run.runId), scope: "library", undoneAt: null, summary: recovery.receiptSummary(labels, 3) });
+    expect(stored[0]!.changes).toEqual(recorded);
+
+    const msgs = await messagesOf(run.conversationId);
+    expect(msgs.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(msgs[1]!.text).toContain("REPLY_MARKER_7");
+    expect(msgs[1]!.events.map((e) => e.type)).toEqual(["start", "tool_call", "tool_result", "receipt", "error"]);
+    expect(msgs[1]!.events.slice(-2)).toEqual([
+      { type: "receipt", receiptId: stored[0]!.id, summary: stored[0]!.summary, undoable: true, changeCount: 3 },
+      restartError,
+    ]);
+    expect(agentStore(scope()).listMessages(other.id)).toEqual(otherBefore);
+
+    // A second recovery, or a late finish of the old run, changes nothing.
+    const settled = agentStore(scope()).listMessages(run.conversationId);
+    expect(recovery.recoverInterruptedRuns()).toEqual({ recovered: [], skipped: [], failed: [], stopped: 0 });
+    expect([receipts().listByRun(run.runId).length, agentStore(scope()).listMessages(run.conversationId)]).toEqual([1, settled]);
+
+    // Undo after the restart restores exactly what the run changed, once.
+    const boardTitles = () => Object.fromEntries(getStore(scope()).listBoards().map((b) => [b.id, b.title]));
+    expect([boardTitles()[madeId], boardTitles()[keep.id]]).toEqual(["Crash board renamed", "Keep renamed"]);
+    const first = await undo.POST(post("/api/agent/undo", { receiptId: stored[0]!.id }));
+    expect(first.status).toBe(200);
+    expect([boardTitles()[madeId], boardTitles()[keep.id]]).toEqual([undefined, "Keep"]);
+    expect(receipts().get(stored[0]!.id)?.undoneAt).not.toBeNull();
+    await undo.POST(post("/api/agent/undo", { receiptId: stored[0]!.id })); // a repeat undo changes nothing
+    expect([boardTitles()[madeId], boardTitles()[keep.id]]).toEqual([undefined, "Keep"]);
+
+    // The next turn in that conversation is told its previous turn was cut off, and no second receipt appears.
+    const next = await turn(scripted("continue", { answer: "Continued." }), run.conversationId);
+    expect(next.last).toMatchObject({ type: "done", answer: "Continued." });
+    const prompt = fakeLaunches().find((l) => l.runId === next.start.runId)!.stdin;
+    expect(prompt).toContain("your previous turn in this conversation was interrupted before it finished");
+    expect(prompt).not.toContain("cut off by the time limit");
+    expect([receipts().listByRun(run.runId).length, journalFiles()]).toEqual([1, []]);
+    expect((await messagesOf(run.conversationId)).map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    // The old process's run ended when its agent was stopped; it wrote only to the old database.
+    expect((await run.stream.rest()).at(-1)).toMatchObject({ type: "error" });
+  }, 60_000);
+
+  it("crash before any reply: the restart adds one reply that says so, once", async () => {
+    const run = await startHeld(scripted("just think", { hold: true }));
+    await run.stream.until((e) => e.type === "tools");
+    expect(agentStore(scope()).listMessages(run.conversationId).map((m) => m.role)).toEqual(["user"]);
+    restarted = crashAndRestart(dir);
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [run.runId], stopped: 1 });
+    recovery.recoverInterruptedRuns();
+    const msgs = agentStore(scope()).listMessages(run.conversationId);
+    expect(msgs.map((m) => [m.role, m.text, m.events])).toEqual([["user", expect.any(String), []], ["assistant", "", [restartError]]]);
+    expect(receipts().listByRun(run.runId)).toEqual([]);
+    await run.stream.rest();
+  }, 30_000);
+
+  it("a receipt that could not be stored at run end is stored on the next start, once, without a restart line", async () => {
+    const recordSpy = vi.spyOn(ReceiptStore.prototype, "record").mockImplementationOnce(() => { throw new Error("disk full"); });
+    process.env.STASH_CLAUDE_BIN = cli;
+    const res = await chat.POST(post("/api/agent/chat", { scope: LIB, message: scripted("save it", { answer: "Saved." }), context: CTX }));
+    const stream = ndjson(res), start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
+    expect(recordRunChange(start.runId, { action: "create_board", boardId: "b_late" }, "Created board \"Late\"")).toBe(true);
+    const events = await stream.rest();
+    expect([events.at(-1)?.type, events.some((e) => e.type === "receipt"), recordSpy.mock.calls.length]).toEqual(["done", false, 1]);
+    expect(recordRunChange(start.runId, { action: "too_late" })).toBe(false);
+    expect(readRunJournal(join(journalDir(), `${start.runId}.jsonl`))).toMatchObject({ ended: true, changes: [{ change: { action: "create_board", boardId: "b_late" } }] });
+    const before = agentStore(scope()).listMessages(start.conversationId)[1]!;
+
+    restarted = crashAndRestart(dir);
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [start.runId], stopped: 0 });
+    const [receipt] = receipts().listByRun(start.runId);
+    expect(receipt).toMatchObject({ id: recovery.receiptIdFor(start.runId), summary: "Created board \"Late\"", changes: [{ action: "create_board", boardId: "b_late" }] });
+    const after = agentStore(scope()).listMessages(start.conversationId)[1]!;
+    expect(after.text).toBe(before.text);
+    expect(after.events).toEqual([...before.events, { type: "receipt", receiptId: receipt!.id, summary: receipt!.summary, undoable: true, changeCount: 1 }]);
+  }, 30_000);
+
+  it("a normal run stores its receipt under the run's own id and leaves no journal", async () => {
+    process.env.STASH_CLAUDE_BIN = cli;
+    const res = await chat.POST(post("/api/agent/chat", { scope: LIB, message: scripted("do it", { answer: "Did it." }), context: CTX }));
+    const stream = ndjson(res), start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
+    recordRunChange(start.runId, { action: "create_board", boardId: "b_ok" }, "Created board \"Ok\"");
+    const events = await stream.rest();
+    expect(events.find((e) => e.type === "receipt")).toMatchObject({ receiptId: recovery.receiptIdFor(start.runId), changeCount: 1, undoable: true });
+    expect(journalFiles().filter((n) => n.startsWith(start.runId))).toEqual([]);
+  }, 30_000);
+
+  it("leaves a journal whose writer is alive until its deadline, then recovers it; never kills an unconfirmed process", async () => {
+    const owner = scope(), store = agentStore(owner), conversation = store.createConversation("library", "Elsewhere");
+    const userMessage = store.appendMessage({ conversationId: conversation.id, role: "user", text: "hello", context: CTX });
+    const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    try {
+      const runId = `r_${randomBytes(16).toString("hex")}`, deadlineAt = Date.now() + 60_000;
+      const journal = openRunJournal(journalDir(), {
+        runId, boot: randomBytes(16).toString("hex"), pid: process.ppid, startedAt: new Date().toISOString(), deadlineAt,
+        workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
+      });
+      journal.change({ action: "create_board", boardId: "b_elsewhere" }, "Created board \"Elsewhere\"");
+      journal.child(sleeper.pid!);
+      const early = recovery.recoverInterruptedRuns();
+      expect([early.recovered, early.skipped]).toEqual([[], expect.arrayContaining([runId])]);
+      expect(recovery.recoverInterruptedRuns(deadlineAt + 1)).toMatchObject({ recovered: [runId], failed: [], stopped: 0 });
+      expect(alive(sleeper.pid!)).toBe(true);
+      expect(store.listMessages(conversation.id).at(-1)?.events).toEqual([
+        { type: "receipt", receiptId: recovery.receiptIdFor(runId), summary: "Created board \"Elsewhere\"", undoable: true, changeCount: 1 },
+        restartError,
+      ]);
+    } finally { sleeper.kill("SIGKILL"); }
+  });
+
+  it("retries a journal that fails to recover, then sets it aside after three attempts", () => {
+    const owner = scope(), store = agentStore(owner), conversation = store.createConversation("library", "Broken");
+    const userMessage = store.appendMessage({ conversationId: conversation.id, role: "user", text: "hi", context: CTX });
+    const runId = `r_${randomBytes(16).toString("hex")}`;
+    // A scope longer than a receipt allows: the receipt can never be stored.
+    const journal = openRunJournal(journalDir(), {
+      runId, boot: randomBytes(16).toString("hex"), pid: process.pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+      workspaceId: owner.workspaceId, userId: owner.userId, scope: `canvas:${"x".repeat(150)}`, conversationId: conversation.id, userMessageId: userMessage.id,
+    });
+    journal.change({ action: "create_board", boardId: "b_never" });
+    journal.keep();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect([1, 2, 3].map(() => recovery.recoverInterruptedRuns().failed)).toEqual([[runId], [runId], [runId]]);
+    expect(recovery.recoverInterruptedRuns().failed).toEqual([]);
+    expect([existsSync(`${journal.path}.failed`), existsSync(journal.path), store.listMessages(conversation.id).length]).toEqual([true, false, 1]);
+    expect(warn.mock.calls.map((c) => c.join(" "))).toEqual([
+      "[agent] run recovery failed; retried on the next start", "[agent] run recovery failed; retried on the next start", "[agent] run recovery failed; journal set aside",
+    ]);
+  });
+
+  it("runs recovery once per process and never fails a chat over an unusable journal folder", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    chmodSync(journalDir(), 0o755);
+    try {
+      expect(() => recovery.recoverInterruptedRuns()).toThrow(/unsafe/);
+      agentGlobals().runsRecovered = false;
+      recovery.ensureRunsRecovered(); recovery.ensureRunsRecovered();
+      expect([agentGlobals().runsRecovered, warn.mock.calls.map((c) => c.join(" "))]).toEqual([true, ["[agent] run recovery deferred"]]);
+    } finally { chmodSync(journalDir(), 0o700); }
+  });
+});
