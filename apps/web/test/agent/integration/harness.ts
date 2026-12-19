@@ -71,16 +71,18 @@ type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Reply = Promise<Response> | Response;
 /** A route module without path parameters, such as app/api/saves/route.ts. */
 type PlainModule = Partial<Record<Method, (req: Request) => Reply>>;
-/** A route module under one [id] segment, such as app/api/saves/[id]/route.ts. */
-type IdModule = Partial<Record<Method, (req: Request, ctx: { params: Promise<{ id: string }> }) => Reply>>;
+/** A route module under one dynamic segment named K, such as app/api/saves/[id]/route.ts (K = "id"). */
+type ParamModule<K extends string> = Partial<Record<Method, (req: Request, ctx: { params: Promise<Record<K, string>> }) => Reply>>;
 export interface RouteEntry { pattern: RegExp; call(method: Method, req: Request, match: RegExpExecArray): Reply | null }
 
 /** A route without path parameters. */
 export const plainRoute = (pattern: RegExp, mod: PlainModule): RouteEntry =>
   ({ pattern, call: (method, req) => mod[method]?.(req) ?? null });
-/** A route whose pattern captures the [id] segment as its first group, called with { params: { id } } as Next does. */
-export const idRoute = (pattern: RegExp, mod: IdModule): RouteEntry =>
-  ({ pattern, call: (method, req, match) => mod[method]?.(req, { params: Promise.resolve({ id: decodeURIComponent(match[1]!) }) }) ?? null });
+/** A route whose pattern captures its one dynamic segment, `name`, as the first group; called with { params } as Next does. */
+export const paramRoute = <K extends string>(pattern: RegExp, name: K, mod: ParamModule<K>): RouteEntry =>
+  ({ pattern, call: (method, req, match) => mod[method]?.(req, { params: Promise.resolve({ [name]: decodeURIComponent(match[1]!) } as Record<K, string>) }) ?? null });
+/** A route under one [id] segment. */
+export const idRoute = (pattern: RegExp, mod: ParamModule<"id">): RouteEntry => paramRoute(pattern, "id", mod);
 
 /** Dispatches a Request to imported Next route modules by path, the way the app router would. Unknown paths: null. */
 export function apiRouter(entries: RouteEntry[], unknown: string[] = []) {
