@@ -674,30 +674,30 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
       } else {
         warnings.push("ffprobe could not read stream metadata; used item fallback dimensions");
       }
-
-      if (input.startMs !== undefined || input.endMs !== undefined) {
-        const winStart = input.startMs ?? 0;
-        const winEnd = input.endMs ?? Math.max(winStart + 1000, durationMs);
-        if (winEnd <= winStart) {
-          throw new AgentHttpError(400, "endMs must be greater than startMs");
-        }
-        motionWindow = { startMs: winStart, endMs: winEnd };
-      }
-
-      const sampled = await sampleMotionResult(video.file, motionWindow);
-      if (sampled.ok) {
-        observed = true;
-        coverage = sampled.motion.coverage;
-        frameTimesMs = desiredFrames !== undefined ? downsampleFrames(sampled.motion.frameTimesMs, desiredFrames) : sampled.motion.frameTimesMs;
-        largestChangesMs = sampled.motion.largestChangesMs;
-        analyzedFrames = sampled.motion.analyzedFrames;
-        if (sampled.motion.lastFrameMs > durationMs) durationMs = sampled.motion.lastFrameMs;
-        confidence = coverage === "partial" ? 0.78 : 0.88;
-      } else {
-        warnings.push(`motion keyframe extraction fell back (${sampled.reason}); synthesized evenly-spaced keyframes`);
-      }
     } else {
-      warnings.push("ffmpeg/ffprobe unavailable on this machine; synthesized keyframes from item metadata");
+      warnings.push("ffmpeg/ffprobe unavailable on this machine; used item fallback metadata");
+    }
+
+    if (input.startMs !== undefined || input.endMs !== undefined) {
+      const winStart = input.startMs ?? 0;
+      const winEnd = input.endMs ?? Math.max(winStart + 1000, durationMs);
+      if (winEnd <= winStart) {
+        throw new AgentHttpError(400, "endMs must be greater than startMs");
+      }
+      motionWindow = { startMs: winStart, endMs: winEnd };
+    }
+
+    const sampled = await sampleMotionResult(video.file, motionWindow);
+    if (sampled.ok) {
+      observed = true;
+      coverage = sampled.motion.coverage;
+      frameTimesMs = desiredFrames !== undefined ? downsampleFrames(sampled.motion.frameTimesMs, desiredFrames) : sampled.motion.frameTimesMs;
+      largestChangesMs = sampled.motion.largestChangesMs;
+      analyzedFrames = sampled.motion.analyzedFrames;
+      if (sampled.motion.lastFrameMs > durationMs) durationMs = sampled.motion.lastFrameMs;
+      confidence = coverage === "partial" ? 0.78 : 0.88;
+    } else {
+      warnings.push(`motion keyframe extraction fell back (${sampled.reason}); synthesized evenly-spaced keyframes`);
     }
   } else if (video?.kind === "remote") {
     warnings.push("video media is remote; synthesized component from item metadata without local frame decode");
