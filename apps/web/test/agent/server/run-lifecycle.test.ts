@@ -113,7 +113,7 @@ describe("run limits, activity & cut-off recovery", () => {
   it("cleans up detached/termwrite/orphan/slowsave children promptly", { timeout: 45_000 }, async () => {
     const LONG = { idle: 60_000, ceiling: 120_000 };
     for (const [msg, readyName, doneName] of [["pace detach", "detach.ready", null], ["pace termwrite", "termwrite.ready", "termwrite.done"]] as const) {
-      const ac = new AbortController(); await start(msg, LONG, ac.signal);
+      const ac = new AbortController(), client = await start(msg, LONG, ac.signal);
       const ready = join(dir, "agent-work", readyName);
       for (let i = 0; i < 250 && !existsSync(ready); i++) await sleep(20);
       expect(existsSync(ready)).toBe(true); ac.abort(); const stoppedAt = Date.now();
@@ -121,6 +121,7 @@ describe("run limits, activity & cut-off recovery", () => {
       await sleep(Math.max(0, 3200 - (Date.now() - stoppedAt)));
       const next = await chat.POST(post("/api/agent/chat", { scope: LIB, message: "pace steady 10 1", context: CTX }));
       expect([next.status, (await ndjson(next).rest()).at(-1)]).toEqual([200, expect.objectContaining({ type: "done" })]);
+      expect((await client.rest()).at(-1)).toMatchObject({ type: "error", code: "stopped" });
     }
     const orph = await start("pace orphan", LONG);
     expect(await orph.stream.until((e) => e.type === "done")).toMatchObject({ type: "done", answer: "Done." });
