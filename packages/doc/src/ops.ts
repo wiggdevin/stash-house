@@ -85,7 +85,7 @@ export function applyOrder(
     touch(doc);
   });
 }
-export const docInternals = { tx, patch, patchTouch, stamp, get, put, values, touch, byOrder, listByType, basePlaced, writeParent, orderTarget, applyOrder };
+export const docInternals = { tx, patch, patchTouch, stamp, get, put, values, touch, byOrder, listByType, basePlaced, writeParent, orderTarget, applyOrder, placeItemAs };
 export function nextOrderIndex(doc: Y.Doc): string {
   const keys = [...values<Entity>(doc, "artboards"), ...values<Entity>(doc, "sections")].map((e) => e.orderIndex as string).filter(Boolean).sort();
   return generateKeyBetween(keys.at(-1) ?? null, null);
@@ -605,8 +605,9 @@ export function findFreeCentre(doc: Y.Doc, o: { near: { x: number; y: number }; 
 }
 const freeInput = (doc: Y.Doc, input: PlaceItemInput, gap: number) => ({ ...input, ...findFreeCentre(doc, { near: { x: input.x, y: input.y }, ...placedSize(input), gap }) });
 export const placeItemFree = (doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): string => placeItem(doc, freeInput(doc, input, gap), origin);
+export const PLACE_ONCE_ID = /^[A-Za-z0-9_:-]{1,100}$/;
 export function placeItemOnce(doc: Y.Doc, id: string, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): { id: string; written: boolean } {
-  if (!/^[A-Za-z0-9_:-]{1,100}$/.test(id)) throw new Error(`placeItemOnce: bad node id ${JSON.stringify(id)}`);
+  if (!PLACE_ONCE_ID.test(id)) throw new Error(`placeItemOnce: bad node id ${JSON.stringify(id)}`);
   return tx(doc, origin, () => (hasNode(doc, id) ? { id, written: false } : (placeItemAs(doc, id, freeInput(doc, input, gap), origin), { id, written: true })));
 }
 export const hasNode = (doc: Y.Doc, id: string): boolean => arts(doc).has(id) || secs(doc).has(id);
