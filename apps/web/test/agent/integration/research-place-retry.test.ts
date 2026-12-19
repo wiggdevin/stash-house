@@ -11,7 +11,7 @@ import { ResearchResultItemSchema, type ChatEvent, type StashItem } from "@stash
 import { fixtureScope } from "../../fixture-store";
 import { post, startSyncHttp, tempStore } from "../server/helpers";
 import {
-  apiRouter, chatStream, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, syntheticLibrary, toolJson, writeScript, type RouteEntry,
+  agentIdentity, apiRouter, chatStream, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, syntheticLibrary, toolJson, writeScript, type RouteEntry,
 } from "./harness";
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn(), searchInspo: vi.fn(), searchWebReferences: vi.fn(), searchComponents: vi.fn() }));
@@ -87,7 +87,7 @@ beforeAll(async () => {
   srv = await startSyncHttp(dir, apiRouter(routes, unknownRoutes), { resolveItem: (id: string, s: never) => getStore(s).getItem(id) });
 }, 65_000);
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes.
-const guard = runGuard(() => agentGlobals().runs.keys());
+const guard = runGuard(() => agentGlobals().runs.keys(), agentIdentity(dir));
 afterEach(async () => {
   try { await guard.stop(); } finally { await settleJobs(); }
 });

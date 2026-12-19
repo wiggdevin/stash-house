@@ -7,7 +7,11 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { repoRoot } from "@stash/data/config";
 import type { ChatEvent } from "@stash/schema";
+import { recordOf, startOf } from "./fake-cli/lane8-identity.mjs";
+
+export { recordOf, startOf };
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -29,13 +33,18 @@ export function syntheticLibrary(prefix: string): string {
   return dir;
 }
 
-const SCRIPTED = fileURLToPath(new URL("./fake-cli/scripted.mjs", import.meta.url));
-/** Copies the scripted fake CLI into `dir` (executable there, the repo file keeps its mode) and returns its path. */
-export function scriptedCli(dir: string): string {
-  const target = join(dir, "lane8-claude.mjs");
-  if (!existsSync(target)) { copyFileSync(SCRIPTED, target); chmodSync(target, 0o755); }
+const FAKE_CLI = fileURLToPath(new URL("./fake-cli/", import.meta.url));
+/** Copies a lane 8 CLI and the identity module it imports into `dir` (executable there) and returns the CLI's path. */
+function installCli(dir: string, source: string, name: string): string {
+  const target = join(dir, name), identity = join(dir, "lane8-identity.mjs");
+  if (!existsSync(identity)) copyFileSync(join(FAKE_CLI, "lane8-identity.mjs"), identity);
+  if (!existsSync(target)) { copyFileSync(join(FAKE_CLI, source), target); chmodSync(target, 0o755); }
   return target;
 }
+/** The scripted fake CLI, copied into `dir`: the path is unique to the test file that owns `dir`. */
+export const scriptedCli = (dir: string): string => installCli(dir, "scripted.mjs", "lane8-claude.mjs");
+/** A stand-in CLI that records its own process and then hangs without starting an MCP server (orphan tests only). */
+export const hangingCli = (dir: string): string => installCli(dir, "hanging.mjs", "lane8-hanging-cli.mjs");
 
 export interface Script {
   calls: [string, Record<string, unknown>][];
@@ -61,25 +70,108 @@ export const scriptResults = (files: ScriptFiles): { name: string; input: Record
   existsSync(files.results) ? readFileSync(files.results, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 export const releaseHold = (files: ScriptFiles) => writeFileSync(files.hold, "go");
 export const atHold = (files: ScriptFiles) => existsSync(`${files.hold}.at`);
-export const scriptPids = (files: ScriptFiles): number[] =>
-  existsSync(files.pids) ? readFileSync(files.pids, "utf8").trim().split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+
+/**
+ * A process a lane 8 CLI recorded the moment it existed: its pid and the OS start time it had then, and for the CLI
+ * itself the id of the run it serves (taken from its own --mcp-config, null when that holds none).
+ */
+export interface ProcessRecord { pid: number; start: string | null; run?: string | null }
+export interface ScriptProcesses { cli?: ProcessRecord; mcp?: ProcessRecord }
+/** What a script's CLI has recorded so far: nothing, its own process, or its own and its MCP server's. */
+export function scriptProcesses(files: ScriptFiles): ScriptProcesses {
+  try { return JSON.parse(readFileSync(files.pids, "utf8")) as ScriptProcesses; } catch { return {}; }
+}
 
 /** True while `pid` runs (a process that exited is not running, even before its parent reaps it). */
 export function running(pid: number): boolean {
   try { process.kill(pid, 0); } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
   try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return true; }
 }
-/** The command line of `pid`, or null when it is gone (Linux reads /proc, macOS asks ps). */
-export function commandOf(pid: number): string | null {
-  try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim() || null; } catch { /* not Linux, or gone */ }
-  if (existsSync("/proc/self")) return null;
-  try { return execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).trim() || null; } catch { return null; }
+/** The arguments of `pid`, or null when they cannot be read (Linux reads /proc exactly; macOS asks ps, split on spaces). */
+export function argvOf(pid: number): string[] | null {
+  try { const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean); return argv.length ? argv : null; } catch { /* not Linux, or gone */ }
+  if (process.platform === "linux") return null;
+  try { const out = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).trim(); return out ? out.split(/\s+/) : null; } catch { return null; }
 }
-/** The fake CLI and the Stash MCP server it started: the only processes a lane 8 test may ever signal. */
-const OWN_CHILD = /lane8-claude\.mjs|packages[\\/]agent[\\/]bin[\\/]stash-mcp\.mjs/;
-/** Recorded pids of a script's CLI and MCP server that still run that code (a reused pid is never touched). */
-export const ownChildren = (files: ScriptFiles): number[] =>
-  scriptPids(files).filter((pid) => running(pid) && OWN_CHILD.test(commandOf(pid) ?? ""));
+/** The parent pid of `pid`, or null when it cannot be read. */
+export function parentOf(pid: number): number | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    return Number.isInteger(ppid) && ppid > 0 ? ppid : null;
+  } catch { /* not Linux, or gone */ }
+  if (process.platform === "linux") return null;
+  try { const out = execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim(); return /^\d+$/.test(out) ? Number(out) : null; } catch { return null; }
+}
+
+/**
+ * What a recorded process must still be, besides having its recorded start time, before a test may signal it:
+ * - file: one of its arguments is exactly this file;
+ * - marker: one of its arguments contains this text, which names its own run or start and no other (null: it needs
+ *   one, but none is known, so it cannot be proven);
+ * - parent: its parent is this pid (this test process, which started it), or "cli": the recorded CLI, itself proven.
+ */
+export interface RoleIdentity { file: string; marker?: string | null; parent?: number | "cli" }
+export interface ProcessIdentity { cli: RoleIdentity; mcp: RoleIdentity }
+/** The text an agent run's CLI carries in its --mcp-config argument: the run id the runner gave its MCP server. */
+export const runMarker = (runId: string): string => `"STASH_AGENT_RUN":${JSON.stringify(runId)}`;
+/** This checkout's Stash MCP server, found the way the runner finds it for every agent run. */
+export const stashMcpBin = (): string => join(repoRoot(), "packages", "agent", "bin", "stash-mcp.mjs");
+/**
+ * Who an agent run of a test file owning `dir` is. Its CLI runs that file's own copy of the fake CLI, was started by
+ * this process (the runner runs in it) and carries the run's id: the tracked one, or, before the run's start event
+ * arrived, the one the CLI recorded. Its MCP server runs this checkout's server file and is that proven CLI's child.
+ */
+export const agentIdentity = (dir: string) => (run: { runId?: string; files?: ScriptFiles }): ProcessIdentity => {
+  const runId = run.runId ?? (run.files && scriptProcesses(run.files).cli?.run) ?? null;
+  return { cli: { file: scriptedCli(dir), marker: runId ? runMarker(runId) : null, parent: process.pid }, mcp: { file: stashMcpBin(), parent: "cli" } };
+};
+
+/**
+ * What a recorded process is now. Only "ours" may ever be signalled.
+ * - gone: the pid does not run, or runs with another start time: the recorded process ended and the OS gave its pid to
+ *   a new one, whatever that one runs and whatever its arguments say.
+ * - ours: the pid runs with the recorded start time and matches every check of its role's identity.
+ * - unknown: anything else: the start time, arguments or parent cannot be read, the record holds no start time, or the
+ *   start time matches while a check of the identity does not. Never signalled, and never counted as gone, so
+ *   teardown fails closed.
+ */
+export type Ownership = "ours" | "gone" | "unknown";
+function ownershipOf(rec: ProcessRecord, id: RoleIdentity, cli?: RecordedProcess): Ownership {
+  if (!running(rec.pid)) return "gone";
+  const start = startOf(rec.pid), argv = argvOf(rec.pid), parent = parentOf(rec.pid);
+  if (start === null || argv === null || parent === null) return running(rec.pid) ? "unknown" : "gone";
+  if (rec.start !== null && start !== rec.start) return "gone";
+  if (rec.start === null || !argv.includes(id.file)) return "unknown";
+  if (id.marker !== undefined && (id.marker === null || !argv.some((a) => a.includes(id.marker!)))) return "unknown";
+  if (id.parent === "cli" ? !(cli?.state === "ours" && parent === cli.rec.pid) : id.parent !== undefined && parent !== id.parent) return "unknown";
+  return "ours";
+}
+export interface RecordedProcess { role: keyof ProcessIdentity; rec: ProcessRecord; state: Ownership }
+/** Each process a script's CLI recorded, CLI first, with what it is now. */
+export function recordedProcesses(files: ScriptFiles, id: ProcessIdentity): RecordedProcess[] {
+  const { cli, mcp } = scriptProcesses(files);
+  const c: RecordedProcess | undefined = cli && { role: "cli", rec: cli, state: ownershipOf(cli, id.cli) };
+  return [...(c ? [c] : []), ...(mcp ? [{ role: "mcp" as const, rec: mcp, state: ownershipOf(mcp, id.mcp, c) }] : [])];
+}
+/** Recorded pids not proven gone: ours, or running with an identity that cannot be proven either way. */
+export const notGone = (files: ScriptFiles, id: ProcessIdentity): number[] =>
+  recordedProcesses(files, id).filter((p) => p.state !== "gone").map((p) => p.rec.pid);
+/**
+ * Sends SIGKILL to each recorded process that is "ours", the MCP server first (while its parent is still the proven
+ * CLI), reading every identity again immediately before each signal. A process whose identity cannot be proven is left
+ * alone and returned as unproven. Between that last read and the signal nothing awaits: for a CLI this process started,
+ * the pid cannot even be reaped and reused in between.
+ */
+export function killRecorded(files: ScriptFiles, id: ProcessIdentity): { killed: number[]; unproven: number[] } {
+  const killed: number[] = [], unproven: number[] = [];
+  for (const role of ["mcp", "cli"] as const) {
+    const p = recordedProcesses(files, id).find((x) => x.role === role);
+    if (!p || p.state === "gone") continue;
+    if (p.state === "unknown") { unproven.push(p.rec.pid); continue; }
+    try { process.kill(p.rec.pid, "SIGKILL"); killed.push(p.rec.pid); } catch { /* it exited in between */ }
+  }
+  return { killed, unproven };
+}
 
 export interface TrackedRun {
   files: ScriptFiles;
@@ -90,14 +182,15 @@ export interface TrackedRun {
  * The agent runs one test file started, so teardown can end them whatever state a failure left them in: register a
  * run with `track` before starting it and fill in its id and stream as they arrive. `stop` releases each run's hold,
  * cancels its stream (the runner then stops its process group), and waits until the run has left `liveRunIds`, its
- * stream has ended and its recorded CLI and MCP server have exited. A run that is still not over after `graceMs` gets
- * SIGKILL sent to those two recorded pids only, and `stop` then throws, so a hang fails the file instead of being
- * swallowed. Nothing else is ever signalled.
+ * stream has ended and its recorded CLI and MCP server are gone (`identity` says who they must be). A run that is still
+ * not over after `graceMs` gets SIGKILL sent to those recorded processes proven "ours" just before the signal, and
+ * `stop` then throws, so a hang fails the file instead of being swallowed. A recorded process whose identity cannot be
+ * proven is never signalled and also fails `stop`. Nothing else is ever signalled.
  */
-export function runGuard(liveRunIds: () => Iterable<string>) {
+export function runGuard(liveRunIds: () => Iterable<string>, identity: (run: TrackedRun) => ProcessIdentity) {
   const live = new Set<TrackedRun>(), all = new Set<TrackedRun>();
   const over = (r: TrackedRun) =>
-    ownChildren(r.files).length === 0 && (!r.stream || r.stream.ended) && (!r.runId || ![...liveRunIds()].includes(r.runId));
+    notGone(r.files, identity(r)).length === 0 && (!r.stream || r.stream.ended) && (!r.runId || ![...liveRunIds()].includes(r.runId));
   const settle = async (r: TrackedRun, ms: number) => {
     const end = Date.now() + ms;
     while (!over(r) && Date.now() < end) await sleep(25);
@@ -107,8 +200,8 @@ export function runGuard(liveRunIds: () => Iterable<string>) {
     track(files: ScriptFiles): TrackedRun { const r: TrackedRun = { files }; live.add(r); all.add(r); return r; },
     /** The runs not yet stopped, in the order they were tracked. */
     get live(): TrackedRun[] { return [...live]; },
-    /** Own processes of any run this guard ever tracked that still run: fixtures must stay while this is not empty. */
-    leftovers: (): number[] => [...all].flatMap((r) => ownChildren(r.files)),
+    /** Recorded processes of any run this guard ever tracked not proven gone: fixtures stay while this is not empty. */
+    leftovers: (): number[] => [...all].flatMap((r) => notGone(r.files, identity(r))),
     async stop(graceMs = 10_000): Promise<void> {
       const problems: string[] = [];
       for (const r of [...live]) {
@@ -116,11 +209,12 @@ export function runGuard(liveRunIds: () => Iterable<string>) {
         if (existsSync(dirname(r.files.hold))) writeFileSync(r.files.hold, "teardown");
         await r.stream?.cancel();
         if (await settle(r, graceMs)) continue;
-        const forced = ownChildren(r.files);
-        for (const pid of forced) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+        const { killed, unproven } = killRecorded(r.files, identity(r));
         const ended = await settle(r, 5_000);
         problems.push(`run ${r.runId ?? "(not started)"} of ${r.files.script} was still going after ${graceMs} ms` +
-          (forced.length ? `; sent SIGKILL to its own ${forced.join(", ")}` : "") + (ended ? "" : `; still not over: ${ownChildren(r.files).join(", ") || "its run or stream"}`));
+          (killed.length ? `; sent SIGKILL to its own ${killed.join(", ")}` : "") +
+          (unproven.length ? `; did not signal ${unproven.join(", ")}: identity not proven` : "") +
+          (ended ? "" : `; still not over: ${notGone(r.files, identity(r)).join(", ") || "its run or stream"}`));
       }
       if (problems.length) throw new Error(`agent teardown: ${problems.join(" | ")}`);
     },

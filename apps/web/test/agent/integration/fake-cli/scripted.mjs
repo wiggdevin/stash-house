@@ -5,8 +5,10 @@
 //   calls:   [[toolName, input], ...] run in order through the real MCP server (tools/call); an input may refer to
 //            earlier results with {"$ref": "<call index>.<path>"} and {"$each": [...], "skipMissing": true}
 //   results: file that receives one JSON line per call: {name, input, isError, text}
-//   pids:    file that receives "<cli pid>" as soon as the script is read and "<cli pid> <mcp pid>" the moment the MCP
-//            server is spawned, so no child of the CLI ever runs unrecorded
+//   pids:    file that receives {"cli": {pid, start, run}} as soon as the script is read and {"cli", "mcp": {pid, start}}
+//            the moment the MCP server is spawned (start: the OS start time, ./lane8-identity.mjs; run: the run id in
+//            --mcp-config), so no child of the CLI ever runs unrecorded and a later check can tell each recorded
+//            process from another that reuses its pid
 //   hold:    path; after the calls the CLI writes `${hold}.at` and waits until `${hold}` exists, then finishes
 //   holdMs:  how long the hold may last (default 60 s); past it the CLI writes `${hold}.timeout`, reports an error
 //            result and exits, so a test that never releases it cannot leave the CLI behind
@@ -15,8 +17,9 @@
 // It never outlives its run: on SIGTERM, SIGINT or SIGHUP, when its parent (the runner's process) goes away, or on any
 // exit, it stops its MCP server first. The runner starts it as a process-group leader, so the server shares its group.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { recordOf } from "./lane8-identity.mjs";
 
 const SESSION = "0b6f6f4e-2c1d-4c1a-9a51-6f1e2d3c4b5a";
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
@@ -48,12 +51,15 @@ const match = /lane8-script:(\S+?\.json)/.exec(stdin);
 if (!match) { out({ type: "result", subtype: "error", is_error: true, session_id: SESSION }); process.exit(4); }
 const script = JSON.parse(readFileSync(match[1], "utf8"));
 
-const writePids = (...pids) => { if (script.pids) writeFileSync(script.pids, pids.join(" ")); };
-writePids(process.pid);
-
 const cfg = JSON.parse(process.argv[process.argv.indexOf("--mcp-config") + 1]).mcpServers.stash;
+// Written whole (a temp file, then rename), so a reader never sees half a record. The CLI's own record also names the
+// run it serves (the run id the runner gave its MCP server), which its --mcp-config argument carries for as long as it runs.
+const writeRecords = (records) => { if (script.pids) { writeFileSync(`${script.pids}.tmp`, JSON.stringify(records)); renameSync(`${script.pids}.tmp`, script.pids); } };
+const self = { ...recordOf(process.pid), run: typeof cfg.env?.STASH_AGENT_RUN === "string" ? cfg.env.STASH_AGENT_RUN : null };
+writeRecords({ cli: self });
+
 server = spawn(cfg.command, cfg.args, { env: cfg.env, stdio: ["pipe", "pipe", "inherit"] });
-writePids(process.pid, server.pid);
+writeRecords(server.pid ? { cli: self, mcp: recordOf(server.pid) } : { cli: self });
 serverGone = new Promise((r) => server.once("exit", r));
 const pending = new Map();
 let nextId = 1;

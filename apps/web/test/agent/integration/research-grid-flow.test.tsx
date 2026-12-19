@@ -29,7 +29,7 @@ vi.mock("@/inspo/twentyfirst", () => ({ searchComponents: mocks.searchComponents
 const { fixtureScope } = await import("../../fixture-store");
 const { startSyncHttp, tempStore } = await import("../server/helpers");
 const {
-  apiRouter, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, sleep, syntheticLibrary, toolJson, waitFor, writeScript,
+  agentIdentity, apiRouter, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, sleep, syntheticLibrary, toolJson, waitFor, writeScript,
 } = await import("./harness");
 const { withFixtureDoc } = await import("../../../../sync/test/fixture");
 
@@ -43,7 +43,7 @@ const { ResearchResultItemSchema } = await import("@stash/schema");
 const { listItemNodes } = await import("@stash/doc");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
 // The agent run this file starts (through the page), so teardown can end it and its two child processes.
-const guard = runGuard(() => agentGlobals().runs.keys());
+const guard = runGuard(() => agentGlobals().runs.keys(), agentIdentity(dir));
 const { solidPng } = await import("@/agent-server/providers/mock");
 
 // --- the server side: real sync server and real route handlers ----------------------------------------------------
