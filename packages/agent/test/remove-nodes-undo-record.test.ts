@@ -254,4 +254,62 @@ describe("undo_run refusals", () => {
     reply = [409, { ok: false, undone: false, error: "1 conflict", conflicts: [] }];
     expect((await callMcpTool(ctx, "undo_run", { runId: "r_target" })).text).toMatch(/did not undo receipt rec_1: 1 conflict/);
   });
+
+  it("keys on the route's outcome: partial undos name their unconfirmed nodes and say whether undoing again finishes them", async () => {
+    let reply: [number, unknown] = [200, {}];
+    const { ctx } = makeTestCtx({
+      routes: {
+        "POST /agent/undo": () => reply,
+        "GET /agent/undo": () => [200, { receipts: [{ id: "rec_2", runId: "r_target", scope: "canvas:main", summary: "x", createdAt: NOW, undoneAt: null, changes: [] }] }],
+      },
+    });
+    const conflict = { entity: "canvas_node", id: "n1", code: "node-exists", message: "node-exists: n1 \"Title\"" };
+    const detailOf = (text: string) => JSON.parse(text.slice(text.lastIndexOf(" {") + 1));
+    const cases: Array<[[number, unknown], RegExp, Record<string, unknown>]> = [
+      [[409, { ok: false, undone: false, outcome: "refused", error: "1 conflict", conflicts: [conflict] }],
+        /^undo_run did not undo receipt rec_2: 1 conflict; conflicts: node-exists canvas_node n1\. Nothing was changed: a later edit is in the way\. \{/,
+        { outcome: "refused", status: 409, retryable: false, pending: false, dataUndone: false }],
+      [[409, { ok: false, undone: false, outcome: "refused-pending", pending: true, error: "a later edit is in the way", conflicts: [conflict], unconfirmedNodeIds: ["n1", "n2"] }],
+        /^undo_run only partly undid receipt rec_2: a later edit is in the way; conflicts: node-exists canvas_node n1\. The data changes were undone, but a later edit blocks/,
+        { outcome: "refused-pending", status: 409, retryable: false, pending: true, dataUndone: true, unconfirmedNodeIds: ["n1", "n2"] }],
+      [[409, { ok: false, undone: false, outcome: "busy", retryable: true, error: "this receipt is being undone already" }],
+        /^undo_run did not undo receipt rec_2: this receipt is being undone already\. Nothing was changed: this receipt is being undone already\. Try again shortly\./,
+        { outcome: "busy", status: 409, retryable: true, pending: false, dataUndone: false }],
+      [[422, { ok: false, undone: false, outcome: "failed", errors: ["the board is gone"] }],
+        /^undo_run did not undo receipt rec_2: the board is gone\. Nothing was changed\. \{/,
+        { outcome: "failed", status: 422, retryable: false, pending: false, dataUndone: false }],
+      [[503, { ok: false, undone: false, outcome: "unavailable", retryable: true, pending: false, error: "the canvas is unreachable" }],
+        /: the canvas is unreachable\. Nothing was changed: the canvas could not be reached\. Try again later\./,
+        { outcome: "unavailable", status: 503, retryable: true, pending: false, dataUndone: false }],
+      [[503, { ok: false, undone: false, outcome: "pending", retryable: true, pending: true, error: "the canvas did not confirm the restore", unconfirmedNodeIds: ["n1", "bad id!", 7, "n3"] }],
+        /^undo_run only partly undid receipt rec_2: the canvas did not confirm the restore\. The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; undo the same receipt again to finish/,
+        { outcome: "pending", status: 503, retryable: true, pending: true, dataUndone: true, unconfirmedNodeIds: ["n1", "n3"] }],
+      // the route before outcome: a failure that says undone: true undid the data (PR 5's 503 partial), so it is named so
+      [[503, { ok: false, undone: true, partial: true, canvasConfirmed: false, error: "The data changes were undone, but the canvas did not confirm the restore of its nodes.", conflicts: [{ entity: "change", id: "main", code: "unsupported", message: "canvas-unconfirmed: gone" }], unconfirmedNodeIds: ["n1", "n2"] }],
+        /^undo_run only partly undid receipt rec_2: The data changes were undone, but the canvas did not confirm the restore of its nodes; conflicts: unsupported change main\. The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; check the canvas for them, since undoing this receipt again will not restore them\. \{/,
+        { outcome: null, status: 503, retryable: false, pending: false, dataUndone: true, unconfirmedNodeIds: ["n1", "n2"] }],
+      [[503, { ok: false, undone: false, retryable: true, error: "The canvas did not confirm the restore, so the data changes were put back." }],
+        /^undo_run did not undo receipt rec_2: The canvas did not confirm the restore, so the data changes were put back\. Undo the same receipt again later\. \{/,
+        { outcome: null, status: 503, retryable: true, pending: false, dataUndone: false }],
+    ];
+    for (const [r, text, detail] of cases) {
+      reply = r;
+      const res = await callMcpTool(ctx, "undo_run", { receiptId: "rec_2" });
+      expect(res.isError).toBe(true);
+      expect(res.text).toMatch(text);
+      expect(detailOf(res.text)).toEqual({ receiptId: "rec_2", ...detail });
+      expect(res.text).not.toContain("Title");
+    }
+
+    reply = [200, { ok: false, undone: false, outcome: "already-undone", alreadyUndone: true, summary: "Receipt rec_2 was already undone" }];
+    expect((await callMcpTool(ctx, "undo_run", { receiptId: "rec_2" })).text).toBe("undo_run did not undo receipt rec_2: Receipt rec_2 was already undone (already undone)");
+
+    // a pending receipt keeps undoneAt null, so undoing the run again finds it and finishes it
+    reply = [503, { ok: false, undone: false, outcome: "pending", retryable: true, pending: true, error: "not confirmed", unconfirmedNodeIds: ["n1"] }];
+    expect((await callMcpTool(ctx, "undo_run", { runId: "r_target" })).text).toMatch(/^undo_run only partly undid receipt rec_2: /);
+    reply = [200, { ok: true, undone: true, outcome: "undone", summary: "Undid: x", restored: [], canvas: { canvasId: "main", restored: ["n1"], reparented: [], alreadyRestored: false } }];
+    const finished = await callMcpTool(ctx, "undo_run", { runId: "r_target" });
+    expect(finished.isError).toBe(false);
+    expect(parseUntrusted(finished.text)).toMatchObject({ undone: true, outcome: "undone", receiptId: "rec_2", canvas: { restored: ["n1"] } });
+  });
 });

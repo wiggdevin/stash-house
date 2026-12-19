@@ -241,19 +241,58 @@ async function readEffectiveChrome(ctx: ToolContext, scope: string): Promise<{ c
 }
 
 /**
- * POST /agent/undo for one receipt. Any refusal is an error: a conflict (409), a failed check (422), an unreachable
- * canvas (503), or a 200 that undid nothing (already undone). Conflicts are named by code and id only.
+ * What each undo outcome means for the agent. Keyed on the route's `outcome`: only `undone` is a success. The others say
+ * whether anything changed, whether sending the same undo again can help, and which canvas nodes are not confirmed.
+ */
+const UNDO_OUTCOME_HINTS: Record<string, { lead: string; hint: string }> = {
+  refused: { lead: "did not undo", hint: "Nothing was changed: a later edit is in the way." },
+  "refused-pending": { lead: "only partly undid", hint: "The data changes were undone, but a later edit blocks restoring the canvas nodes listed; fix the canvas, then undo the same receipt again to finish." },
+  busy: { lead: "did not undo", hint: "Nothing was changed: this receipt is being undone already. Try again shortly." },
+  failed: { lead: "did not undo", hint: "Nothing was changed." },
+  unavailable: { lead: "did not undo", hint: "Nothing was changed: the canvas could not be reached. Try again later." },
+  pending: { lead: "only partly undid", hint: "The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; undo the same receipt again to finish (the data is not undone twice)." },
+};
+const UNDO_NODE_ID = /^[A-Za-z0-9_:-]{1,100}$/;
+
+/**
+ * POST /agent/undo for one receipt. Only a full undo is a success; every other answer is an error that says whether the
+ * data changes were undone, whether undoing the same receipt again can help, and which canvas nodes are not confirmed.
+ * A route without `outcome` is read by its older fields: `undone: true` on a failure is a partial undo. Conflicts are
+ * named by code, entity and id only.
  */
 async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
   const res = await apiFetch(ctx, "/agent/undo", post({ receiptId }));
   const body: any = await res.json().catch(() => null);
-  if (res.ok && body && body.ok !== false && body.undone !== false) return body as Json;
+  const outcome = typeof body?.outcome === "string" ? body.outcome : null;
+  if (outcome === "undone" || (outcome === null && res.ok && body && body.ok !== false && body.undone !== false)) return body as Json;
   const clean = (v: unknown, n: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, n) : "");
-  const why = clean(body?.error, 300) || clean(body?.summary, 300) || `HTTP ${res.status}`;
+  const why = clean(body?.error, 300) || clean(body?.summary, 300)
+    || (Array.isArray(body?.errors) ? body.errors.map((e: unknown) => clean(e, 200)).filter(Boolean).slice(0, 3).join("; ") : "") || `HTTP ${res.status}`;
   const conflicts = Array.isArray(body?.conflicts)
     ? body.conflicts.slice(0, 5).map((c: any) => [clean(c?.code, 40), clean(c?.entity ?? c?.entityType, 40), clean(c?.id, 120)].filter(Boolean).join(" ")).filter(Boolean)
     : [];
-  throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone ? " (already undone)" : ""}${conflicts.length ? `; conflicts: ${conflicts.join("; ")}` : ""}`);
+  const listed = conflicts.length ? `; conflicts: ${conflicts.join("; ")}` : "";
+  const known = outcome ? UNDO_OUTCOME_HINTS[outcome] : undefined;
+  const retryable = body?.retryable === true;
+  // without a known outcome, a failure that still says undone: true undid the data but not (confirmed) the canvas
+  const partly = known ? known.lead === "only partly undid" : outcome !== "already-undone" && body?.undone === true;
+  if (outcome === "already-undone" || (!known && !partly && !retryable)) {
+    throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone || outcome === "already-undone" ? " (already undone)" : ""}${listed}`);
+  }
+  const hint = known?.hint ?? (partly
+    ? `The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; ${retryable ? "undo the same receipt again to finish." : "check the canvas for them, since undoing this receipt again will not restore them."}`
+    : "Undo the same receipt again later.");
+  const ids: string[] = Array.isArray(body?.unconfirmedNodeIds) ? body.unconfirmedNodeIds.filter((id: unknown): id is string => typeof id === "string" && UNDO_NODE_ID.test(id)) : [];
+  const detail = {
+    receiptId,
+    outcome,
+    status: res.status,
+    retryable,
+    pending: body?.pending === true,
+    dataUndone: partly,
+    ...(ids.length ? { unconfirmedNodeIds: ids.slice(0, 50), ...(ids.length > 50 ? { moreUnconfirmed: ids.length - 50 } : {}) } : {}),
+  };
+  throw new ToolError(`undo_run ${partly ? "only partly undid" : "did not undo"} receipt ${receiptId}: ${why.replace(/[.\s]+$/, "")}${listed}. ${hint} ${JSON.stringify(detail)}`);
 }
 
 const CHROME_REFRESH_WAIT_MS = 1500;
