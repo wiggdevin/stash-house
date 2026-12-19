@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
-  AGENT_TOOL_INPUTS, AgentChangeV2Schema, CLIENT_ACK_REASONS, ClientAckReasonSchema, clientAckStatusFor, AgentReceiptSchema, ClientCommandAckBodySchema, ClientCommandOutcomeSchema,
+  AGENT_TOOL_INPUTS, AgentChangeV2Schema, CLIENT_ACK_REASONS, ChatEventSchema, RESEARCH_TOOL_RESULTS_MAX, RESEARCH_TOOL_WARNING_CHARS,
+  ChatMessageSchema, ResearchToolPayloadSchema, readStoredEvents, sanitizeResearchPayload, ClientAckReasonSchema, clientAckStatusFor, AgentReceiptSchema, ClientCommandAckBodySchema, ClientCommandOutcomeSchema,
   PlaceAssetsInputSchema, PlaceAssetsResultSchema, ResearchProvenanceSchema, ResearchResultItemSchema, ResearchSaveProvenanceSchema,
   ResearchSourceIdsInputSchema, ResearchSourceSelectionSchema, RowDiffSetSchema, UndoOutcomeSchema, countPlacements,
   emptyRowDiffSet, isKnownClientAckReason, membershipRowKey, normalizeResearchSource, parseAgentChange, pickRowKey,
@@ -143,5 +144,61 @@ describe("client ack contract", () => {
     expect([clientAckStatusFor("run_ended"), clientAckStatusFor("timeout"), clientAckStatusFor("superseded"), clientAckStatusFor("filters_mismatch"), clientAckStatusFor("new_reason")])
       .toEqual(["cancelled", "timeout", "stale", "failed", "failed"]);
     for (const r of CLIENT_ACK_REASONS) expect(ClientAckReasonSchema.safeParse(r).success).toBe(true);
+  });
+});
+
+describe("research payload on tool_result events", () => {
+  const row = (n: number, over: Record<string, unknown> = {}) => ({
+    id: `rr_${n.toString(16).padStart(16, "0")}`, title: `Result ${n}`, url: `https://example.com/${n}`, source: "web", savable: true,
+    provenance: { source: "web", query: "grids", pageUrl: null, retrievedAt: "2026-12-19T20:00:00.000Z" }, ...over,
+  });
+  const result = (over: Record<string, unknown> = {}) => ({ type: "tool_result", callId: "c1", name: "research_web", ok: true, summary: "20 results", error: null, ...over });
+
+  it("parses research on events tolerantly and keeps the writer form strict", () => {
+    const research = { results: Array.from({ length: 20 }, (_, i) => row(i)), warnings: ["21st.dev timed out"] };
+    expect(ChatEventSchema.parse(result({ research }))).toMatchObject({ research: { results: expect.any(Array) } });
+    expect(ResearchToolPayloadSchema.parse(research)).toEqual(research);
+    // A malformed payload is "no research", never an invalid event: live runs and reloads keep working.
+    const tooMany = { results: Array.from({ length: RESEARCH_TOOL_RESULTS_MAX + 1 }, (_, i) => row(i)), warnings: [] };
+    for (const bad of ["nope", { results: "x" }, { results: [], warnings: [7] }, { results: [{ bad: true }] }]) {
+      const parsed = ChatEventSchema.parse(result({ research: bad }));
+      expect(parsed.type === "tool_result" && parsed.research).toBeUndefined();
+    }
+    // Live parsing salvages exactly what replay salvages: first 50 valid rows, string warnings only.
+    const salvage = { ...tooMany, warnings: [7, " slow source "] };
+    const live = ChatEventSchema.parse(result({ research: salvage }));
+    const replayed = readStoredEvents([result({ research: salvage })])[0]!;
+    expect(live).toEqual(replayed);
+    expect(live.type === "tool_result" && [live.research?.results.length, live.research?.warnings]).toEqual([RESEARCH_TOOL_RESULTS_MAX, ["slow source"]]);
+    expect(ResearchToolPayloadSchema.safeParse(tooMany).success).toBe(false);
+    expect(ResearchToolPayloadSchema.safeParse({ results: [{ ...row(1), url: "local://x" }], warnings: [] }).success).toBe(false);
+    // Older summary-only events, live or in a stored message, still parse.
+    expect(ChatEventSchema.parse(result())).not.toHaveProperty("research");
+    expect(ChatMessageSchema.parse({ id: "m", conversationId: "c", role: "assistant", text: "", events: [result(), result({ research: tooMany })], context: null, createdAt: "t" }).events).toHaveLength(2);
+  });
+
+  it("replays older summary-only events and drops what cannot ride, without failing the conversation", () => {
+    const stored = [
+      result(),
+      result({ callId: "c2", research: { results: [row(1), { ...row(2), url: "local://component/9" }, row(1), row(3, { source: "21st.dev" })], warnings: ["x".repeat(400), 7] } }),
+      result({ callId: "c3", name: "search_library", research: { results: [row(4)], warnings: [] } }),
+      result({ callId: "c4", ok: false, research: { results: [row(5)], warnings: [] } }),
+      result({ callId: "c5", research: "not an object" }),
+      result({ callId: "c6", research: { results: Array.from({ length: 60 }, (_, i) => row(i)), warnings: [] } }),
+    ];
+    const events = readStoredEvents(stored) as Array<Record<string, any>>;
+    expect(events).toHaveLength(6);
+    expect(events[0]).not.toHaveProperty("research");
+    expect(events[1]!.research.results.map((r: { id: string }) => r.id)).toEqual([row(1).id]);
+    expect(events[1]!.research.warnings).toEqual(["x".repeat(RESEARCH_TOOL_WARNING_CHARS)]);
+    for (const i of [2, 3, 4]) expect(events[i]).not.toHaveProperty("research");
+    expect(events[5]!.research.results).toHaveLength(RESEARCH_TOOL_RESULTS_MAX);
+  });
+
+  it("sanitizes untrusted research output for live events", () => {
+    expect(sanitizeResearchPayload(null)).toBeNull();
+    expect(sanitizeResearchPayload({ results: [] })).toBeNull();
+    expect(sanitizeResearchPayload({ results: [], warnings: ["only a warning"] })).toEqual({ results: [], warnings: ["only a warning"] });
+    expect(ResearchToolPayloadSchema.parse(sanitizeResearchPayload({ results: [row(1), { bad: true }], warnings: [] }))).toEqual({ results: [row(1)], warnings: [] });
   });
 });

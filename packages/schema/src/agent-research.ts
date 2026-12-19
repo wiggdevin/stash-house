@@ -92,3 +92,55 @@ export const ResearchResultItemSchema = z.strictObject({
   provenance: ResearchProvenanceSchema,
 });
 export type ResearchResultItem = z.infer<typeof ResearchResultItemSchema>;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Structured research on chat events
+// ---------------------------------------------------------------------------------------------------------------
+
+/** At most this many results ride on one research_web tool_result event; the reducer and the runner share the cap. */
+export const RESEARCH_TOOL_RESULTS_MAX = 50;
+export const RESEARCH_TOOL_WARNINGS_MAX = 20;
+export const RESEARCH_TOOL_WARNING_CHARS = 300;
+
+/**
+ * Writer form of the typed payload on a successful research_web tool_result event: every row is a valid shared
+ * result. The runner validates against this (or builds it with sanitizeResearchPayload) before it emits or stores.
+ */
+export const ResearchToolPayloadSchema = z.strictObject({
+  results: z.array(ResearchResultItemSchema).max(RESEARCH_TOOL_RESULTS_MAX),
+  warnings: z.array(z.string().max(RESEARCH_TOOL_WARNING_CHARS)).max(RESEARCH_TOOL_WARNINGS_MAX),
+});
+export type ResearchToolPayload = z.infer<typeof ResearchToolPayloadSchema>;
+
+/**
+ * Builds a bounded payload from untrusted research output: keeps rows that match the shared result schema (dropping
+ * the rest and any duplicate ids), caps results and warnings, and trims warning text. Returns null when the input is
+ * not a `{ results, warnings? }` object or no row survives and there are no warnings.
+ */
+export function sanitizeResearchPayload(raw: unknown): ResearchToolPayload | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const { results, warnings } = raw as { results?: unknown; warnings?: unknown };
+  if (!Array.isArray(results)) return null;
+  const seen = new Set<string>(), rows: ResearchResultItem[] = [];
+  for (const r of results) {
+    if (rows.length >= RESEARCH_TOOL_RESULTS_MAX) break;
+    const parsed = ResearchResultItemSchema.safeParse(r);
+    if (parsed.success && !seen.has(parsed.data.id)) { seen.add(parsed.data.id); rows.push(parsed.data); }
+  }
+  const notes = (Array.isArray(warnings) ? warnings : [])
+    .filter((w): w is string => typeof w === "string" && w.trim().length > 0)
+    .slice(0, RESEARCH_TOOL_WARNINGS_MAX)
+    .map((w) => w.trim().slice(0, RESEARCH_TOOL_WARNING_CHARS));
+  return rows.length || notes.length ? { results: rows, warnings: notes } : null;
+}
+
+/**
+ * Reader form, used on ChatEventSchema: tolerant and identical live and on replay. Any input goes through
+ * sanitizeResearchPayload (invalid and duplicate rows dropped, caps applied, warnings trimmed); a payload with nothing
+ * usable left parses as absent instead of making the event invalid. Older summary-only events have no field.
+ */
+export const ResearchEventPayloadSchema = z.preprocess(
+  (v) => (v === undefined ? undefined : (sanitizeResearchPayload(v) ?? undefined)),
+  ResearchToolPayloadSchema.optional(),
+).catch(undefined);
+export type ResearchEventPayload = z.infer<typeof ResearchEventPayloadSchema>;
