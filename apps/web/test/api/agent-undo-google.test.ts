@@ -70,11 +70,15 @@ const laneReq = (runId: string, token: string, body: unknown, edit: (h: Headers)
   edit(headers);
   return new NextRequest("http://127.0.0.1:5540/api/agent/undo", { method: "POST", headers, body: JSON.stringify(body) });
 };
-const recordBody = (inverse: NodeRemovalInverse, canvasId = "one") => ({ record: { action: "remove_nodes", canvasId, inverse } });
+/** Where each removal's own canvas write ends, under the fresh client id editDoc gives every edit. */
+const clocksOf = new WeakMap<object, Record<string, number>>();
+/** The record body the agent's remove_nodes sends: the inverse and the clocks of its own write. */
+const recordBody = (inverse: NodeRemovalInverse, canvasId = "one") => ({ record: { action: "remove_nodes", canvasId, inverse, clocks: clocksOf.get(inverse) } });
 function removeAsAgent(ids: string[], name = docName()): NodeRemovalInverse {
   return editDoc((d) => {
     const out = removeNodesAutonomously(d, ids, AGENT, { ownerAutonomy: true });
     expect(out.refused).toEqual([]);
+    clocksOf.set(out.inverse, { [String(d.clientID)]: Y.decodeStateVector(Y.encodeStateVector(d)).get(d.clientID)! });
     return out.inverse;
   }, name);
 }
@@ -107,8 +111,35 @@ describe("recording a canvas removal in Google mode", () => {
     const r = laneReq(runId, token, recordBody(removeAsAgent([placed[1]!])));
     expect(proxy(r).headers.get("x-middleware-next")).toBe("1");
     const res = await json(await undoRoute.POST(r));
-    expect(res).toMatchObject({ status: 200, body: { ok: true, recorded: true, runId, canvasId: "one", pending: 1 } });
-    expect(run.changes).toHaveLength(1);
+    expect(res).toMatchObject({ status: 200, body: { ok: true, recorded: true, runId, canvasId: "one", changeId: 1, pending: 1 } });
+    expect(run.changes).toEqual([expect.objectContaining({ kind: "canvas", clocks: expect.any(Object) })]);
+  });
+
+  it("admits the run's own credential to confirm and cancel its prepared removals, and nobody else", async () => {
+    const { runId, token, run } = startRun();
+    const inverse = removeAsAgent([placed[1]!]);
+    const noClocks = { record: { action: "remove_nodes", canvasId: "one", inverse } };
+    const changeId = (await json(await undoRoute.POST(laneReq(runId, token, noClocks)))).body.changeId as number;
+    const confirm = { confirm: { canvasId: "one", changeId, removed: [placed[1]!] } };
+    const other = startRun();
+    // Another run's credential, the person's session and a run on another canvas are refused before anything counts.
+    expect((await undoRoute.POST(laneReq(runId, other.token, confirm))).status).toBe(403);
+    expect((await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", confirm))).status).toBe(403);
+    const elsewhere = startRun({ canvasId: "two" });
+    expect((await undoRoute.POST(laneReq(elsewhere.runId, elsewhere.token, confirm))).status).toBe(403);
+    expect(takeRunChanges({ ...run, changes: [...run.changes!], changeMeta: [...run.changeMeta!] }).changes).toEqual([]);
+    const ok = laneReq(runId, token, confirm);
+    expect(proxy(ok).headers.get("x-middleware-next")).toBe("1");
+    expect(await json(await undoRoute.POST(ok))).toMatchObject({ status: 200, body: { ok: true, confirmed: true, changeId } });
+
+    const second = removeAsAgent([placed[0]!]);
+    const id2 = (await json(await undoRoute.POST(laneReq(runId, token, recordBody(second))))).body.changeId as number;
+    const cancel = { cancel: { canvasId: "one", changeId: id2 } };
+    expect((await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", cancel))).status).toBe(403);
+    expect((await undoRoute.POST(laneReq(runId, other.token, cancel))).status).toBe(403);
+    expect(await json(await undoRoute.POST(laneReq(runId, token, cancel)))).toMatchObject({ status: 200, body: { ok: true, cancelled: true, changeId: id2 } });
+    endAgentRun(getIdentityStore(), runId);
+    expect(flush(run).changes).toEqual([expect.objectContaining({ kind: "canvas", nodeIds: [placed[1]] })]);
   });
 
   it("refuses a run without remove_nodes, another canvas, a run that is not live here, an ended run and a session", async () => {

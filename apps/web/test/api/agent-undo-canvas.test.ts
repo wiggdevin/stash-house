@@ -15,7 +15,7 @@ import * as Y from "yjs";
 import { ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
-import { parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
+import { type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
 import { crashAndRestart } from "../agent-server/run-restart-helpers";
@@ -79,6 +79,7 @@ afterAll(() => {
 });
 
 const undoRoute = await import("@/app/api/agent/undo/route");
+const { CanvasRemovalChangeSchema } = await import("@/app/api/agent/undo/canvas");
 const batchRoute = await import("@/app/api/saves/batch/route");
 const { canvasConflict } = await import("@/app/api/agent/undo/canvas");
 const store = () => getStore(fixtureScope());
@@ -233,9 +234,11 @@ describe("recording a canvas removal on the live run", () => {
     expect(run.changes ?? []).toEqual([]);
 
     const ok = await record(runId, inverse, { label: "Removed the third image" });
-    expect(ok).toEqual({ status: 200, body: { ok: true, recorded: true, runId, canvasId: CANVAS, pending: 1 } });
+    expect(ok).toEqual({ status: 200, body: { ok: true, recorded: true, runId, canvasId: CANVAS, changeId: 1, pending: 1 } });
     const stored = JSON.parse(JSON.stringify(run.changes![0]));
-    expect(parseAgentChange(stored)).toMatchObject({ version: 2, change: { v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [c], inverse } });
+    // The removal carries the clocks of the agent's own canvas write (CanvasAgentChangeSchema gains them through the
+    // integrator; until then the route's local schema reads them).
+    expect(CanvasRemovalChangeSchema.parse(stored)).toEqual({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [c], inverse, clocks: clocksOf.get(inverse) });
     expect(run.changeLabels).toEqual(["Removed the third image"]);
   });
 
@@ -357,7 +360,7 @@ describe("undoing a canvas removal", () => {
     const runId = nextRunId(), run = liveRunFor(runId);
     const { saveId } = runRemovesSave(runId);
     expect((await record(runId, removeAsAgent([ids.c]))).status).toBe(200);
-    run.changes!.push({ action: "create_board", boardId: "b_never_existed" });
+    expect(recordRunChange(runId, { action: "create_board", boardId: "b_never_existed" })).toBe(true);
     const receipt = flush(run);
     const state = stateOf();
     const res = await undo({ receiptId: receipt.id });
@@ -545,7 +548,7 @@ describe("undoing a canvas removal", () => {
     const { c } = seed();
     const board = store().createBoard({ title: uniq("Made by the run") });
     const runId = nextRunId(), run = liveRunFor(runId);
-    run.changes = [{ action: "create_board", boardId: board.id }];
+    expect(recordRunChange(runId, { action: "create_board", boardId: board.id })).toBe(true);
     expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
     const receipt = flush(run);
     peer.script = ["drop", "down"];
@@ -568,7 +571,7 @@ describe("undoing a canvas removal", () => {
     const { c } = seed();
     const board = store().createBoard({ title: uniq("Made by the run") });
     const runId = nextRunId(), run = liveRunFor(runId);
-    run.changes = [{ action: "create_board", boardId: board.id }];
+    expect(recordRunChange(runId, { action: "create_board", boardId: board.id })).toBe(true);
     expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
     const receipt = flush(run);
     peer.script = ["drop", "down"];
