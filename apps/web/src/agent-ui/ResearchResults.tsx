@@ -1,27 +1,21 @@
 "use client";
-import { MADE_BOARD_ID, mediaUrl, PICKED_REFS_MAX, type Board } from "@stash/schema";
+import { appPath, MADE_BOARD_ID, PICKED_REFS_MAX, type Board } from "@stash/schema";
+import { useQuery } from "@tanstack/react-query";
 import { Check, Loader2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { domainOf, ExternalLink } from "@/kinds/shared/ui";
 import Link from "@/lib/auth/scoped-link";
-import { ScopedImg } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
-import { useUserBoards } from "@/library/queries";
+import { api, keys } from "@/library/api-client";
 import { useResearchActions, type ResearchResult } from "./research-results";
 import { onEscape, PILL_BTN, PRIMARY_PILL, RING } from "./shared";
 
-function Preview({ result }: { result: ResearchResult }) {
-  const [broken, setBroken] = useState(false);
-  const src = result.imageUrl;
-  if (!broken && src) {
-    return <ScopedImg alt="" loading="lazy" referrerPolicy="no-referrer" src={mediaUrl({ root: "remote", url: src })}
-      className="size-full object-cover" onError={() => setBroken(true)} />;
-  }
-  return <span className="mt-6 line-clamp-2 px-2 text-left text-gray-400 [overflow-wrap:anywhere]">{result.snippet || result.source}</span>;
-}
-
-function BoardList({ choose, close }: { choose: (board: Board) => void; close: () => void }) {
-  const query = useUserBoards(), boards = query.data?.filter((b) => b.id !== MADE_BOARD_ID);
+function BoardList({ workspace, choose, close }: { workspace: string; choose: (board: Board) => void; close: () => void }) {
+  const query = useQuery({
+    queryKey: [...keys.boards(), workspace],
+    queryFn: ({ signal }) => workspace === appPath("/") ? api.boards(signal) : [],
+  });
+  const boards = query.data?.filter((b) => b.origin === "user" && b.id !== MADE_BOARD_ID);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => { root.current?.focus(); }, []);
   return (
@@ -36,10 +30,28 @@ function BoardList({ choose, close }: { choose: (board: Board) => void; close: (
   );
 }
 
-export function ResearchResults({ results, warnings, canvasId }: { results: ResearchResult[]; warnings: string[]; canvasId?: string }) {
+type ResultsProps = { results: ResearchResult[]; warnings: string[]; canvasId?: string };
+
+export function ResearchResults(props: ResultsProps) {
+  const workspace = appPath("/");
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    window.addEventListener("popstate", refresh);
+    return () => window.removeEventListener("popstate", refresh);
+  }, []);
+  // replaceState can change the address without a navigation event or parent render.
+  const inWorkspace = () => {
+    if (workspace === appPath("/")) return true;
+    refresh();
+    return false;
+  };
+  return <WorkspaceResults key={workspace} {...props} workspace={workspace} inWorkspace={inWorkspace} />;
+}
+
+function WorkspaceResults({ results, warnings, canvasId, workspace, inWorkspace }: ResultsProps & { workspace: string; inWorkspace: () => boolean }) {
   const [selected, setSelected] = useState(new Set<string>()), [picking, setPicking] = useState(false);
   const boardButton = useRef<HTMLButtonElement>(null);
-  const { run, busy, report, ids, placed, receipt, clearReport } = useResearchActions(canvasId);
+  const { run, busy, report, ids, placed, receipt, clearReport } = useResearchActions(inWorkspace, canvasId);
   const available = results.filter((r) => r.savable !== false);
   const picks = available.filter((r) => selected.has(r.url)), disabled = busy || !picks.length;
   const completed = report && report.total - report.failed.length;
@@ -51,7 +63,8 @@ export function ResearchResults({ results, warnings, canvasId }: { results: Rese
     clearReport();
   }
   return (
-    <section aria-label="Web research results" className="flex min-w-0 flex-col gap-2 rounded-xl border border-gray-800 bg-gray-900 p-2.5 text-xs">
+    <section aria-label="Web research results" onClickCapture={(e) => { if (!inWorkspace()) { e.stopPropagation(); e.preventDefault(); } }}
+      className="flex min-w-0 flex-col gap-2 rounded-xl border border-gray-800 bg-gray-900 p-2.5 text-xs">
       {warnings.map((warning, i) => <p className="text-amber-200 [overflow-wrap:anywhere]" key={i}>{warning}</p>)}
       {!results.length ? <p className="text-gray-400">No references available.</p> : <>
         <ul className="grid max-h-[45dvh] grid-cols-2 gap-2 overflow-y-auto overscroll-contain p-1">
@@ -64,7 +77,7 @@ export function ResearchResults({ results, warnings, canvasId }: { results: Rese
                   onClick={() => { const next = new Set(selected); if (checked) next.delete(r.url); else next.add(r.url); select(next); }}
                   className={cn("flex w-full flex-col gap-1 rounded-md text-left", RING)}>
                   <span className={cn("relative grid aspect-[4/3] w-full place-items-center overflow-hidden rounded-md bg-gray-950", checked && "ring-2 ring-white")}>
-                    <Preview result={r} />
+                    <span className="mt-6 line-clamp-2 px-2 text-left text-gray-400 [overflow-wrap:anywhere]">{r.snippet || r.source}</span>
                     <span aria-hidden className={cn("absolute top-1 left-1 flex h-6 min-w-6 items-center justify-center rounded-full px-1 tabular-nums", checked ? "bg-white text-black" : "bg-black/70 text-white")}>
                       {checked ? <Check className="size-3.5" /> : i + 1}
                     </span>
@@ -91,7 +104,7 @@ export function ResearchResults({ results, warnings, canvasId }: { results: Rese
           <button type="button" disabled={disabled || picks.length > PICKED_REFS_MAX || picks.every((r) => placed.has(ids.get(r.url) ?? ""))}
             className={PRIMARY_PILL} onClick={() => { setPicking(false); void run("place", picks); }}>Place selected</button>
         </div>
-        {picking && <BoardList choose={(b) => { close(); void run(b, picks); }} close={close} />}
+        {picking && <BoardList workspace={workspace} choose={(b) => { close(); void run(b, picks); }} close={close} />}
         <p className="text-gray-400">{picks.length > PICKED_REFS_MAX ? `Select up to ${PICKED_REFS_MAX} to place at once.`
           : `Save to your library and place on ${canvasId ? "this canvas" : receipt?.registered ? "Web references" : "a new canvas"}.`}</p>
         <div className="flex flex-wrap items-center gap-1 empty:hidden">

@@ -1,10 +1,10 @@
 import { appPath, HttpUrlSchema, MADE_BOARD_ID, type Board } from "@stash/schema";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type { StartCanvasReceipt } from "@/canvas";
 import { api } from "@/library/api-client";
 import { useInvalidateLibrary } from "@/library/queries";
-import { markSaved, useSaved } from "./thread/saved";
+import { markSaved } from "./thread/saved";
 import type { TurnPart } from "./thread";
 
 const webUrl = HttpUrlSchema.pipe(z.string().refine((raw) => {
@@ -22,10 +22,8 @@ const row = z.object({
   id: z.string().regex(/^rr_[0-9a-f]{16}$/).optional(),
   provenance: provenance.optional(), savable: z.boolean().optional(),
   url: webUrl, title: z.string(), source: z.string(), snippet: z.string().optional(),
-  imageUrl: webUrl.pipe(z.string().refine((raw) => {
-    const { hostname, pathname } = new URL(raw);
-    return hostname.includes(".") && !/(?:\.local|\.localhost|\.\d+)\.?$/i.test(hostname) && !/\.svgz?$/i.test(pathname);
-  })).optional().catch(undefined), tags: z.array(z.string()).optional(),
+  // Deliberately omit imageUrl. Research has no app-served thumbnail yet.
+  tags: z.array(z.string()).optional(),
 });
 export type ResearchResult = z.infer<typeof row>;
 
@@ -61,21 +59,25 @@ async function saveResult(result: ResearchResult, signal: AbortSignal) {
 export type ResearchAction = "save" | "place" | Board;
 type Report = { action: ResearchAction; failed: ResearchResult[]; total: number };
 
-export function useResearchActions(canvasId?: string) {
-  const invalidate = useInvalidateLibrary(), boards = useSaved();
+export function useResearchActions(inWorkspace: () => boolean, canvasId?: string) {
+  const invalidate = useInvalidateLibrary();
+  const memberships = useRef(new Map<string, Set<string>>());
   const [ids, setIds] = useState(new Map<string, string>());
   const [receipt, setReceipt] = useState<StartCanvasReceipt>();
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false), active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => () => {
+    active.current?.abort();
+    active.current = null;
+  }, []);
   const placed = new Set(receipt?.picks.filter((p) => p.state === "placed").map((p) => p.itemId));
 
   async function run(action: ResearchAction, results: ResearchResult[]) {
-    if (active.current || !results.length || results.some((r) => r.savable === false)) return;
+    if (active.current || !inWorkspace() || !results.length || results.some((r) => r.savable === false)) return;
     if (typeof action !== "string" && (action.origin !== "user" || action.id === MADE_BOARD_ID)) return;
-    const controller = new AbortController(), workspace = appPath("/");
+    const controller = new AbortController();
     active.current = controller;
-    const current = () => !controller.signal.aborted && workspace === appPath("/");
+    const current = () => active.current === controller && !controller.signal.aborted && inWorkspace();
     setBusy(true);
     setReport(undefined);
     const saved = new Map(ids);
@@ -112,14 +114,16 @@ export function useResearchActions(canvasId?: string) {
           for (const p of next.picks) if (p.state === "placed" && targets.has(p.itemId)) done.add(p.itemId);
         }
       } else if (action !== "save") {
-        for (const id of targets) if (boards.get(id)?.has(action.id)) done.add(id);
+        const members = memberships.current.get(action.id) ?? new Set<string>();
+        for (const id of targets) if (members.has(id)) done.add(id);
         const missing = [...targets].filter((id) => !done.has(id));
         if (missing.length) {
           const saves = await api.save(action.id, missing);
           if (!current()) return;
           const confirmed = saves.filter((s) => s.boardId === action.id && s.part === null && targets.has(s.itemId)).map((s) => s.itemId);
           markSaved(action.id, confirmed);
-          for (const id of confirmed) done.add(id);
+          for (const id of confirmed) { members.add(id); done.add(id); }
+          memberships.current.set(action.id, members);
         }
       } else {
         for (const id of targets) done.add(id);
@@ -127,12 +131,14 @@ export function useResearchActions(canvasId?: string) {
     } catch {
       // Failed requests leave only unconfirmed targets outstanding.
     } finally {
-      active.current = null;
-      if (current()) {
-        const failed = results.filter((r) => !done.has(saved.get(r.url) ?? ""));
-        setReport({ action, failed, total: done.size + failed.length });
+      if (active.current === controller) {
+        active.current = null;
         setBusy(false);
-        invalidate();
+        if (inWorkspace()) {
+          const failed = results.filter((r) => !done.has(saved.get(r.url) ?? ""));
+          setReport({ action, failed, total: done.size + failed.length });
+          invalidate();
+        }
       }
     }
   }

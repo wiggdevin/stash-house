@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ResearchWebOutput } from "@/agent-server/research";
 import { Part } from "@/agent-ui/ChatPanel";
@@ -142,16 +142,100 @@ it("offers only writable user boards and retries missing board memberships witho
   expect(requests.find("POST", "/api/saves").map((c) => c.body)).toEqual([["1", "2"], ["2"]].map((itemIds) => ({ boardId: "b", itemIds, part: null })));
 });
 
-it("filters unsafe, repeated and malformed results and falls back to text for unavailable previews", () => {
+it("filters unsafe, repeated and malformed results without loading remote previews", () => {
+  const requests = mockFetch({});
   const { container } = show({ results: [
-    result(1), result(1), { ...result(2), url: "javascript:void(0)" }, { ...result(3), imageUrl: "data:image/svg+xml,..." },
+    { ...result(1), imageUrl: "https://images.example.org/pixel.png" }, result(1), { ...result(2), url: "javascript:void(0)" }, { ...result(3), imageUrl: "data:image/svg+xml,..." },
     { ...result(4), imageUrl: "https://example.org/asset.svg" }, { ...result(5), url: "invalid" },
   ], warnings: ["One source unavailable"] });
   expect(screen.getByText("One source unavailable")).toBeTruthy();
   expect(screen.getAllByRole("link")).toHaveLength(3);
-  expect(container.querySelectorAll("img")).toHaveLength(1);
-  fireEvent.error(container.querySelector("img")!);
+  expect(container.querySelector("img, [src], [srcset]")).toBeNull();
+  expect(container.innerHTML).not.toContain("images.example.org");
+  const link = screen.getByRole("link", { name: "Open source for Poster 1" });
+  expect(link.getAttribute("href")).toBe(result(1).url);
+  expect(link.getAttribute("rel")).toContain("noreferrer");
   expect(screen.getByText("Study 1")).toBeTruthy();
+  pick(1);
+  expect(button("Select 1. Poster 1").getAttribute("aria-pressed")).toBe("true");
+  expect(requests.calls).toHaveLength(0);
+});
+
+it("releases a stale operation and discards its selection, imports and receipt on a workspace change", async () => {
+  const pending = deferred<Response>();
+  const requests = mockFetch({
+    "POST /api/agent/research": ({ body }) => (body as { url: string }).url === result(1).url ? saved("old") : pending.promise,
+    "POST /api/w/next/agent/research": () => saved("new"),
+  });
+  canvas.startCanvasWithPicks.mockResolvedValueOnce({ receipt: receipt(["old"]) })
+    .mockResolvedValueOnce({ receipt: { ...receipt(["new"]), canvasId: "new-canvas" } });
+  show(output(3));
+  pick(1); click("Place selected");
+  await screen.findByText("1 of 1 placed");
+  pick(2); pick(3); click("Place selected");
+  expect(screen.getByText("Working…")).toBeTruthy();
+  // No navigation event or parent render accompanies this URL change.
+  window.history.replaceState({}, "", "/w/next/");
+  await act(async () => pending.resolve(saved("late")));
+  expect(screen.queryByText("Working…")).toBeNull();
+  expect(screen.getByText("0 selected")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Open canvas" })).toBeNull();
+  expect(screen.queryByText("Placed")).toBeNull();
+  expect(requests.calls).toHaveLength(2);
+  pick(1); click("Place selected");
+  await screen.findByText("1 of 1 placed");
+  expect(requests.find("POST", "/api/w/next/agent/research")).toHaveLength(1);
+  expect(canvas.startCanvasWithPicks).toHaveBeenLastCalledWith({ title: "Web references", picks: [{ itemId: "new" }], receipt: undefined });
+  expect(canvas.addPicksToCanvas).not.toHaveBeenCalled();
+});
+
+it("aborts the previous workspace without letting a late completion unlock a newer save", async () => {
+  const first = deferred<Response>(), second = deferred<Response>();
+  const requests = mockFetch({
+    "POST /api/agent/research": () => first.promise,
+    "POST /api/w/next/agent/research": () => second.promise,
+  });
+  show(output(2));
+  pick(1); click("Place selected");
+  window.history.replaceState({}, "", "/w/next/");
+  fireEvent(window, new PopStateEvent("popstate"));
+  expect(requests.calls[0]!.signal?.aborted).toBe(true);
+  pick(2); click("Save");
+  await act(async () => first.resolve(saved("late")));
+  expect(screen.getByText("Working…")).toBeTruthy();
+  expect(button("Save").disabled).toBe(true);
+  expect(canvas.startCanvasWithPicks).not.toHaveBeenCalled();
+  await act(async () => second.resolve(saved("new")));
+  expect(screen.getByText("1 of 1 saved")).toBeTruthy();
+  expect(requests.calls).toHaveLength(2);
+});
+
+it("rejects a stale board click and rechecks membership even when workspace IDs overlap", async () => {
+  const board = { id: "b", slug: "posters", title: "Original", description: null, cover: null, origin: "user", parentId: null, isPrivate: false, itemCount: 0, createdAt: null, updatedAt: null };
+  const membership = { id: "s", itemId: "one", boardId: "b", order: "a", part: null, note: null, savedAt: "now" };
+  const requests = mockFetch({
+    "GET /api/boards": () => json({ boards: [board] }),
+    "GET /api/w/next/boards": () => json({ boards: [{ ...board, title: "Next" }] }),
+    "POST /api/agent/research": () => saved("one"),
+    "POST /api/w/next/agent/research": () => saved("one"),
+    "POST /api/saves": () => json({ saves: [membership] }),
+    "POST /api/w/next/saves": () => json({ saves: [membership] }),
+  });
+  show(output(1));
+  pick(1); click("Save to board");
+  fireEvent.click(await screen.findByRole("button", { name: "Original" }));
+  await screen.findByText("1 of 1 saved to Original");
+  click("Save to board");
+  window.history.replaceState({}, "", "/w/next/");
+  click("Original");
+  expect(screen.getByText("0 selected")).toBeTruthy();
+  expect(requests.find("POST", "/api/w/next/saves")).toHaveLength(0);
+  pick(1); click("Save to board");
+  expect(screen.queryByRole("button", { name: "Original" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+  await screen.findByText("1 of 1 saved to Next");
+  expect(requests.find("POST", "/api/w/next/agent/research")).toHaveLength(1);
+  expect(requests.find("POST", "/api/w/next/saves")).toHaveLength(1);
 });
 
 it("keeps view-only results out of Select all and saves the full provenance on replay", async () => {
