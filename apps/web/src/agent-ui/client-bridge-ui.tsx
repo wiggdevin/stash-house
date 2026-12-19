@@ -48,6 +48,8 @@ export function __resetClientBridge(): void {
   followHydrated = false;
   followAgent.set(true);
   navigationEpoch = 0;
+  commandsStarted = 0;
+  newestActed = 0;
   inFlight = null;
 }
 
@@ -330,14 +332,27 @@ const DEFAULT_NAVIGATION_VERIFY_MS = 8000;
 const MAX_NAVIGATION_VERIFY_MS = 60_000;
 const VERIFY_POLL_MS = 25;
 
-/** Bumped by every navigation-type command. A command that sees a newer epoch has been superseded. */
+/** Bumped by every navigation-type command when it acts. A command that sees a newer epoch has been superseded. */
 let navigationEpoch = 0;
 
 /**
- * The newest navigation pushed by a command, until its command settles. Next keeps only the newest pending navigation.
- * `opensItem`: its address is an item route, which in-app navigation shows as the item modal.
+ * The order in which navigation-type commands started, and the latest start among those that have acted. A command
+ * that looks something up before it acts is superseded only by one that started after it and has acted; an older one
+ * that acts meanwhile is superseded by this one in turn, so the newest request still wins.
  */
-interface InFlightNavigation { readonly epoch: number; readonly target: URL; readonly opensItem: boolean }
+let commandsStarted = 0;
+let newestActed = 0;
+const claimTurn = () => ++commandsStarted;
+function act(turn: number): number {
+  newestActed = Math.max(newestActed, turn);
+  return ++navigationEpoch;
+}
+
+/**
+ * The newest navigation pushed by a command, until its command settles. Next keeps only the newest pending navigation.
+ * `from`: the address when it was pushed. `itemId`: the item an item route shows in the modal, or null.
+ */
+interface InFlightNavigation { readonly epoch: number; readonly target: URL; readonly from: URL | null; readonly itemId: string | null }
 let inFlight: InFlightNavigation | null = null;
 
 type VerifyOutcome = "matched" | "superseded" | "expired" | "timeout" | "drifted";
@@ -456,28 +471,53 @@ async function confirmState(
   return matches() ? "matched" : "drifted";
 }
 
+interface NavigationStart {
+  readonly options?: { scroll?: boolean };
+  /** The item the address shows in the modal; by default read from an item route. */
+  readonly itemId?: string | null;
+  /** The command's turn, when it claimed one before an await. */
+  readonly turn?: number;
+}
+
 /** Pushes a command's navigation and makes it the newest one: older commands still waiting are superseded. */
-function startNavigation(router: CommandRouterLike, target: string, expected: URL, options?: { scroll?: boolean }): number {
-  const epoch = ++navigationEpoch;
-  inFlight = { epoch, target: expected, opensItem: isItemRoute(expected) };
-  if (options) router.push(target, options);
+function startNavigation(router: CommandRouterLike, target: string, expected: URL, start: NavigationStart = {}): number {
+  const epoch = act(start.turn ?? claimTurn());
+  inFlight = { epoch, target: expected, from: currentUrl(), itemId: start.itemId !== undefined ? start.itemId : itemRouteId(expected) };
+  if (start.options) router.push(target, start.options);
   else router.push(target);
   return epoch;
 }
 
+const sameAddress = (a: URL, b: URL) => samePath(a, b) && a.search === b.search;
+
 /**
- * The command that pushed `epoch` has its answer, whatever it is: its navigation no longer counts as pending. A
- * superseded command's entry is already gone (a newer command replaced or cleared it), so this never drops a newer one.
+ * The command that pushed `epoch` has its answer: its navigation no longer counts as pending. After a wait that failed
+ * (timeout, expired) with the page still where it was when the push was made, Next may still be loading it (it has no
+ * navigation timeout), so the push is discarded: a command acknowledged as failed cannot land afterwards. A page that
+ * moved anywhere, to the target or elsewhere, has nothing of this command left pending. A superseded command's entry is
+ * already gone (a newer command replaced or cleared it), so this never touches a newer one.
  */
-function settled(epoch: number): void {
-  if (inFlight?.epoch === epoch) inFlight = null;
+function settle(epoch: number, outcome: VerifyOutcome): void {
+  if (inFlight?.epoch !== epoch) return;
+  const { from } = inFlight;
+  inFlight = null;
+  if (outcome !== "timeout" && outcome !== "expired") return;
+  const now = currentUrl();
+  if (from && now && sameAddress(now, from)) discardPendingNavigation(now);
 }
 
-const isItemRoute = (url: URL) => /^\/i\/[^/]+$/.test(normalizePathname(unscopedPath(url.pathname)));
+function itemRouteId(url: URL): string | null {
+  return /^\/i\/([^/]+)$/.exec(normalizePathname(unscopedPath(url.pathname)))?.[1] ?? null;
+}
 
-/** A command's navigation that has not landed: Next has it pending, and the address is not there yet. */
+/**
+ * A command's navigation that has not landed: Next has it pending. An item open has landed once its item shows in the
+ * modal, not when the address matches: on a full item page the address is already the item's.
+ */
 function pendingNavigation(here: URL | null): InFlightNavigation | null {
-  return inFlight !== null && here !== null && !samePath(here, inFlight.target) ? inFlight : null;
+  if (inFlight === null || here === null) return null;
+  const arrived = samePath(here, inFlight.target) && (inFlight.itemId === null || mountedItemView(inFlight.itemId) === "modal");
+  return arrived ? null : inFlight;
 }
 
 /**
@@ -526,6 +566,14 @@ function refusalFailure(refusal: ClientCommandRefusal, meta: ClientCommandMeta):
 }
 
 /**
+ * Paths the app serves from route handlers or as files, not pages: the proxy's data paths (api, media, export, _next),
+ * the other handler folders (auth, ingest) and a published site's files under /makes/site/<id>/<rev>. The site's own
+ * page, /makes/site/<id>, is a page.
+ */
+const isRouteHandlerPath = (path: string) =>
+  /^\/(?:api|media|export|_next|auth|ingest)(?:\/|$)/.test(path) || /^\/makes\/site\/[^/]+\/[^/]+(?:\/|$)/.test(path);
+
+/**
  * The address a navigate command goes to, in the run's own workspace. An explicit /w/<id> prefix is kept as it is and
  * must be the run's workspace; another workspace is refused, never rewritten to this one. A tab without workspace
  * prefixes (one local workspace) drops a prefix that names the run's workspace.
@@ -533,9 +581,10 @@ function refusalFailure(refusal: ClientCommandRefusal, meta: ClientCommandMeta):
 function navigationTarget(href: string, meta: ClientCommandMeta): { target: string } | { refused: ClientCommandAckPayload } {
   const url = isSafeInternalHref(href) ? parseHref(href) : null;
   if (!url) return { refused: failure("invalid_href", "Only in-app paths are allowed") };
-  // An API address is not a page: the tab would only show its response, in this workspace or another one.
-  if (/^\/api(?:\/|$)/.test(normalizePathname(unscopedPath(url.pathname)))) {
-    return { refused: failure("invalid_href", "Only in-app pages are allowed, not API addresses.", { requested: href }) };
+  // A route handler is not a page: Next would leave the app to load it (a file, an export, a sign-in), and the tab
+  // would unload before it could acknowledge anything.
+  if (isRouteHandlerPath(normalizePathname(unscopedPath(url.pathname)))) {
+    return { refused: failure("invalid_href", "Only in-app pages are allowed, not API, media, export or other non-page addresses.", { requested: href }) };
   }
   const requested = workspaceOf(url.pathname);
   const baseWorkspace = workspaceOf(meta.base);
@@ -845,7 +894,7 @@ export async function executeClientCommand(
           return now !== null && samePath(now, expected) && paramsInclude(now.searchParams, expected.searchParams);
         };
         const outcome = await confirmState(atTarget, epoch, limits(), beforeRev, readRevision);
-        settled(epoch);
+        settle(epoch, outcome);
         if (outcome === "superseded") return finish(supersededFailure(`navigation to ${target}`, target));
         if (outcome === "expired") return finish(expiredFailure(`navigation to ${target}`, target));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -876,10 +925,11 @@ export async function executeClientCommand(
         const expected = isSafeInternalHref(target) ? parseHref(target) : null;
         if (!expected) return finish(failure("invalid_href", "Filters did not produce an in-app address"));
         const tab = plan.query.tab;
+        // A command that started after this one and has acted wins; an older one acting meanwhile does not count.
+        const turn = claimTurn();
         if (tab !== undefined && tab !== "all") {
-          const before = navigationEpoch;
           const known = await tabKnown(tab, meta.expiresAt === null ? waitMs : Math.min(waitMs, meta.expiresAt - Date.now()));
-          if (navigationEpoch !== before) return finish(supersededFailure("the filters", target));
+          if (newestActed > turn) return finish(supersededFailure("the filters", target));
           if (pastDeadline(meta.expiresAt)) return finish(expiredFailure("the filters", target));
           if (known === null) return finish(failure("unavailable", `The saved filter tabs could not be read to check ${tab}; nothing was changed.`, { tab }));
           if (!known) {
@@ -898,9 +948,9 @@ export async function executeClientCommand(
           );
         };
         const beforeRev = readRevision();
-        const epoch = startNavigation(env.router, target, expected);
+        const epoch = startNavigation(env.router, target, expected, { itemId: null, turn });
         const outcome = await confirmState(applied, epoch, limits(), beforeRev, readRevision);
-        settled(epoch);
+        settle(epoch, outcome);
         if (outcome === "superseded") return finish(supersededFailure("the filters", target));
         if (outcome === "expired") return finish(expiredFailure("the filters", target));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -959,7 +1009,7 @@ export async function executeClientCommand(
           }
           // The page is the newest request: an older command still waiting is superseded, and a navigation it left
           // pending is discarded, so it cannot land afterwards and take the page away.
-          const epoch = ++navigationEpoch;
+          const epoch = act(claimTurn());
           const pending = pendingNavigation(here);
           inFlight = null;
           if (pending) discardPendingNavigation(here);
@@ -989,9 +1039,9 @@ export async function executeClientCommand(
           return now !== null && samePath(now, expected) && mountedItemView(command.id) === "modal";
         };
         const beforeRev = readRevision();
-        const epoch = startNavigation(env.router, target, expected, { scroll: false });
+        const epoch = startNavigation(env.router, target, expected, { options: { scroll: false }, itemId: command.id });
         const outcome = await confirmState(shown, epoch, limits(), beforeRev, readRevision);
-        settled(epoch);
+        settle(epoch, outcome);
         if (outcome === "superseded") return finish(supersededFailure(`opening item ${command.id}`, target));
         if (outcome === "expired") return finish(expiredFailure(`opening item ${command.id}`, target));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -1021,17 +1071,22 @@ export async function executeClientCommand(
         // An earlier open that has not landed yet. Another kind of pending navigation (a page, filters) is not an item
         // view, so a close leaves it alone.
         const pending = pendingNavigation(here);
-        const unlanded = pending?.opensItem ? pending : null;
+        const unlanded = pending !== null && pending.itemId !== null ? pending : null;
         if (!unlanded && !isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
         // The close acts, so it is the newest command: an older one still waiting is superseded.
-        const epoch = ++navigationEpoch;
+        const epoch = act(claimTurn());
         inFlight = null;
         const beforeRev = readRevision();
         if (unlanded && here && !isItemModalOpen()) {
           // Nothing is open yet. Discarding the unlanded open means a late open cannot land after this close and
           // leave the item open.
           discardPendingNavigation(here);
-          const stays = () => !isItemModalOpen() && !samePath(currentUrl() ?? here, unlanded.target);
+          // No item view, and the page stays where it was (on a full item page that is the open's own address) or at
+          // least away from the open's address.
+          const stays = () => {
+            const now = currentUrl() ?? here;
+            return !isItemModalOpen() && (sameAddress(now, here) || !samePath(now, unlanded.target));
+          };
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
           if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
           if (outcome === "expired") return finish(expiredFailure("closing the item", null));

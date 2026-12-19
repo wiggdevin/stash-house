@@ -31,7 +31,7 @@ import {
   type ClientCommandMeta,
 } from "@/agent-ui/store";
 import { clearSelection } from "@/library/stores";
-import { controlledBody, json, mockFetch, ndjson } from "../agent/ui/helpers";
+import { controlledBody, deferred, json, mockFetch, ndjson } from "../agent/ui/helpers";
 
 type AckBody = { commandId: string; ok: boolean; reason?: string; result?: unknown; error?: string; revision?: number };
 const WIRE_KEYS = ["commandId", "ok", "reason", "result", "error", "revision"];
@@ -290,15 +290,31 @@ describe("navigate is acknowledged only once the browser is there", () => {
     expect(f.find("POST", "/api/w/wsB/agent/client-ack")).toHaveLength(0);
   });
 
-  it("refuses an API address, in this workspace or another, instead of showing its response", async () => {
+  it("refuses an API or other non-page address, in this workspace or another, instead of leaving the app", async () => {
     ackOk();
     const router = routerTo();
-    for (const href of ["/api/items", "/w/ws2/api/agent/client-ack", "/%61pi/pills", "/api"]) {
+    const handlers = [
+      "/api/items",
+      "/w/ws2/api/agent/client-ack",
+      "/%61pi/pills",
+      "/api",
+      "/media/library/x.jpg",
+      "/w/ws2/export/frame/c1/n1",
+      "/makes/site/m1/3/index.html",
+      "/makes/site/m1/3",
+      "/ingest/batch",
+      "/auth/sign-in",
+      "/_next/static/chunks/a.js",
+    ];
+    for (const href of handlers) {
       const ack = await run({ type: "navigate", href }, { router });
       expect(ack, href).toMatchObject({ ok: false, result: { reason: "invalid_href" } });
     }
     expect(router.push).not.toHaveBeenCalled();
     expect(here()).toBe("/");
+    // A published site's own page is a page.
+    expect(await run({ type: "navigate", href: "/makes/site/m1" }, { router })).toMatchObject({ ok: true });
+    expect(router.push).toHaveBeenCalledWith("/makes/site/m1");
   });
 
   it("refuses a command past its deadline before navigating", async () => {
@@ -522,6 +538,36 @@ describe("apply_filters goes through the search route and is acknowledged only w
     expect(router.push).toHaveBeenCalledTimes(2);
   });
 
+  it("lets the newer of two overlapping tab filters win, even when the older one's lookup returns first", async () => {
+    const pill = (slug: string) => ({ id: `p_${slug}`, slug, label: slug, source: "saved", filter: {}, hidden: false, position: "a0" });
+    const lookups: Array<ReturnType<typeof deferred<Response>>> = [];
+    const f = mockFetch({
+      "POST /api/agent/client-ack": () => json({ acked: true }),
+      "GET /api/pills": () => {
+        const d = deferred<Response>();
+        lookups.push(d);
+        return d.promise;
+      },
+    });
+    const pills = () => json({ pills: [pill("warm-tones"), pill("cold-tones")] });
+    const router = routerTo({ onLand: mountSearchPage });
+    const older = run({ type: "apply_filters", query: { tab: "warm-tones" } }, { router }, "cmd_older");
+    const newer = run({ type: "apply_filters", query: { tab: "cold-tones" } }, { router }, "cmd_newer");
+    await vi.waitFor(() => expect(lookups).toHaveLength(2));
+    lookups[0]!.resolve(pills());
+    await vi.waitFor(() => expect(router.push).toHaveBeenCalledTimes(1));
+    lookups[1]!.resolve(pills());
+    const [a, b] = await Promise.all([older, newer]);
+    expect(router.push.mock.calls.map((c) => c[0])).toEqual(["/search?tab=warm-tones", "/search?tab=cold-tones"]);
+    expect(a).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(b).toMatchObject({ ok: true, result: { query: { tab: "cold-tones" } } });
+    expect(here()).toBe("/search?tab=cold-tones");
+    expect(postedAcks(f).map((x) => [x.commandId, x.ok])).toEqual([
+      ["cmd_older", false],
+      ["cmd_newer", true],
+    ]);
+  });
+
   it("fails when the page drops a requested filter", async () => {
     ackOk();
     const ack = await run(
@@ -703,6 +749,39 @@ describe("open_item and close_modal are verified", () => {
     const [opened, closed] = await Promise.all([open, close]);
     expect(opened).toMatchObject({ ok: false, result: { reason: "superseded" } });
     expect(closed).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
+  });
+
+  it("a navigation acknowledged as failed cannot land afterwards: a timed-out open and an expired navigate are discarded", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    // Next has no navigation timeout: these would still land after the command's wait or deadline.
+    const router = nextLikeRouter({ delayMs: 300, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_1") });
+    const open = await run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
+    expect(open).toMatchObject({ ok: false, result: { reason: "item_not_open", actual: "/b/board-1" } });
+    expect(router.restores).toHaveBeenCalledWith(null, "", "/b/board-1");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false } });
+    const nav = await run({ type: "navigate", href: "/b/board-2" }, { router, origin: meta({ expiresAt: Date.now() + 80 }) }, "cmd_nav");
+    expect(nav).toMatchObject({ ok: false, result: { reason: "expired" } });
+    await sleep(400);
+    expect(here()).toBe("/b/board-1");
+    expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+  });
+
+  it("on a full item page, a close discards a pending open of that same item", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/i/it_9");
+    mountItem("it_9", "page");
+    const router = nextLikeRouter({ delayMs: 80, onLand: () => mountItem("it_9") });
+    const open = run({ type: "open_item", id: "it_9" }, { router, navigationWaitMs: 1000 }, "cmd_open");
+    const close = run({ type: "close_modal" }, { router, navigationWaitMs: 1000 }, "cmd_close");
+    const [opened, closed] = await Promise.all([open, close]);
+    expect(router.restores).toHaveBeenCalledWith(null, "", "/i/it_9");
+    expect(opened).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(closed).toMatchObject({ ok: true, result: { closed: false, discarded: "/i/it_9" } });
+    await sleep(150);
+    expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+    expect(document.querySelector('[data-testid="item-page"][data-item-id="it_9"]')).not.toBeNull();
   });
 
   it("a failed open leaves nothing pending, so a later close with nothing open does nothing", async () => {
