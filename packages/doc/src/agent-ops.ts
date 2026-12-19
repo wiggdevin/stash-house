@@ -11,7 +11,7 @@ import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
 import { groupNodes, setGroup, setGroupProblem } from "./group-ops.ts";
 
-const { tx, patch, get, values, touch } = docInternals;
+const { tx, patch, get, values, touch, writeMembership } = docInternals;
 type Json = Record<string, any>;
 export function anchor(doc: Y.Doc): { x: number; y: number } {
   const obs = obstacles(doc);
@@ -92,9 +92,9 @@ function holdsMembers(doc: Y.Doc, sectionId: string): boolean {
 function joinSection(doc: Y.Doc, ids: readonly string[], sectionId: string): { moved: string[]; left: string[] } {
   const moved: string[] = [], left = new Set<string>();
   for (const id of ids) {
-    const m = arts(doc).get(id)!, cur = m.get("parentId") ?? null;
+    const cur = arts(doc).get(id)!.get("parentId") ?? null;
     if (cur === sectionId) continue;
-    m.set("type", m.get("type")); m.set("parentId", sectionId);
+    writeMembership(doc, id, sectionId);
     moved.push(id);
     if (typeof cur === "string") left.add(cur);
   }

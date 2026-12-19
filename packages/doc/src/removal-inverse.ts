@@ -4,7 +4,7 @@ import { assertOrigin, docInternals, getNodeSnapshots, type NodeSnapshot, type O
 import { arts, groupAbove, groupExtent, parentIndex, secs } from "./group-bounds.ts";
 import { entityProblem, updateProblem, type UpdateCheckOptions } from "./validate.ts";
 
-const { tx, put, touch } = docInternals;
+const { tx, put, touch, writeMembership } = docInternals;
 type Json = Record<string, any>;
 type MapName = "artboards" | "sections";
 
@@ -339,7 +339,7 @@ function write(doc: Y.Doc, plan: Plan): void {
   for (const s of plan.nodes) put(doc, s.map, JSON.parse(JSON.stringify(s.data)) as Json & { id: string });
   // The membership pair, as applyMembership writes it, so a concurrent move into a frame resolves to one
   // peer's whole membership; orderIndex is left alone so a concurrent reorder survives.
-  for (const u of plan.reparent) { const m = arts(doc).get(u.id)!; m.set("type", m.get("type")); m.set("parentId", u.sectionId); }
+  for (const u of plan.reparent) writeMembership(doc, u.id, u.sectionId);
   for (const c of plan.refit) {
     const m = secs(doc).get(c.id)!;
     for (const k of BOX_KEYS) if (m.get(k) !== c.before![k]) m.set(k, c.before![k]);
