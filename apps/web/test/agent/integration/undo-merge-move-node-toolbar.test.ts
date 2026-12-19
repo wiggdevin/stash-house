@@ -339,8 +339,15 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(records).toEqual([{ run: run.runId, record: expect.objectContaining({
       action: "remove_nodes", canvasId: f.canvasId, inverse: expect.objectContaining({ removed: [f.nodes.n2], cascaded: [] }),
     }) }]);
+    // The record carries the clocks of the agent's own removal write (lane 6 writes it under a writer id used for
+    // nothing else), so undo can see the canvas holds it; and the section n2 sat in, with the space its members took
+    // before the removal (reachBefore), the space they take again once n2 is back.
+    const record = records[0]!.record as { clocks?: Record<string, number>; inverse: { containers: unknown[] } };
+    expect(Object.values(record.clocks ?? {})).toEqual([expect.any(Number)]);
+    expect(record.inverse.containers).toEqual([expect.objectContaining({ id: f.nodes.section, map: "sections", reachBefore: expect.anything() })]);
     expect(receipt.changes[2]).toMatchObject({ kind: "canvas", action: "remove_nodes", canvasId: f.canvasId, nodeIds: [f.nodes.n2] });
-    expect((receipt.changes[2] as unknown as { inverse: unknown }).inverse).toEqual(records[0]!.record.inverse);
+    expect((receipt.changes[2] as unknown as { inverse: unknown }).inverse).toEqual(record.inverse);
+    expect((receipt.changes[2] as unknown as { clocks: unknown }).clocks).toEqual(record.clocks);
 
     const preview = await undo({ runId: run.runId }, "?preview=1");
     expect(preview.body).toMatchObject({ preview: true, undoable: true, conflicts: [] });
@@ -348,7 +355,8 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
 
     const done = await undo({ runId: run.runId });
     expect(done.status).toBe(200);
-    expect(done.body).toMatchObject({ ok: true, undone: true, canvas: { canvasId: f.canvasId, restored: [f.nodes.n2] } });
+    // The canvas holds the removal's clocks, so n2 is restored and nothing is reported as never applied.
+    expect(done.body).toMatchObject({ ok: true, undone: true, canvas: { canvasId: f.canvasId, restored: [f.nodes.n2], notApplied: [] } });
     const restored = await state(f);
     expect({ ...restored, store: content(restored.store) }).toEqual({ ...before, store: content(before.store) });
     stampsForward(before.store.stamps, restored.store.stamps);
