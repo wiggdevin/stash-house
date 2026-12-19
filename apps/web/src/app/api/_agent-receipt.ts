@@ -1,5 +1,6 @@
+import { isAgentChangeTooLargeError, type Store } from "@stash/data";
 import { AGENT_RUN_HEADER } from "@/agent-server/errors";
-import { liveRun, recordRunChange } from "@/agent-server/state";
+import { liveRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal } from "@/agent-server/state";
 import { requestStoreScope } from "@/lib/api-kit";
 
 export function agentRunIdOf(req: Request): string | null {
@@ -7,19 +8,76 @@ export function agentRunIdOf(req: Request): string | null {
   return raw && raw.length <= 120 ? raw : null;
 }
 
+/** An agent run's write refused before anything committed, with the status and reason the caller answers. */
+export class AgentChangeRefusedError extends Error {
+  constructor(readonly status: number, message: string, readonly reason: string) { super(message); this.name = "AgentChangeRefusedError"; }
+  response(): Response {
+    return Response.json({ error: this.message, reason: this.reason, changed: false }, { status: this.status, headers: { "cache-control": "no-store" } });
+  }
+}
+export const isAgentChangeRefused = (e: unknown): e is AgentChangeRefusedError => e instanceof AgentChangeRefusedError;
+
 /**
- * Adds a change to the receipt of the live run named by the request's run header. A request can only add to a run of
- * its own workspace and user, so one actor's run header never puts changes into another actor's receipt. Returns
- * whether the change was kept (false: no live run, another actor's run, or the run's change limit).
+ * Why the run named by the request's run header cannot take a change now, or null when it can. A request can only
+ * add to a run of its own workspace and user, so one actor's run header never puts changes into another actor's
+ * receipt. Writes nothing.
+ */
+export function agentChangeRefusal(req: Request): AgentChangeRefusedError | null {
+  const runId = agentRunIdOf(req), run = runId ? liveRun(runId) : undefined;
+  if (run) {
+    let scope: { workspaceId: string; userId: string } | null = null;
+    try { scope = requestStoreScope(req); } catch { scope = null; }
+    if (!scope || run.storeScope.workspaceId !== scope.workspaceId || run.storeScope.userId !== scope.userId) {
+      return new AgentChangeRefusedError(403, "this agent run belongs to another workspace or person; nothing was changed", "foreign-run");
+    }
+  }
+  switch (runId ? runChangeRefusal(runId) : "no-run") {
+    case null: return null;
+    case "full": return new AgentChangeRefusedError(409, `the agent run already holds ${MAX_RUN_CHANGES} changes, so this one could not be recorded for undo; nothing was changed`, "full");
+    case "journal-unavailable": return new AgentChangeRefusedError(503, "the agent run cannot record changes for undo right now; nothing was changed", "journal-unavailable");
+    default: return new AgentChangeRefusedError(403, "the agent run is not live, so this change could not be recorded for undo; nothing was changed", "no-run");
+  }
+}
+
+/**
+ * Runs an agent run's write and records its change in one store transaction, so the write commits only once its
+ * change is on the run's receipt and journal. `describe` names the change of the write's result (null: the write
+ * changed nothing and records nothing). Throws AgentChangeRefusedError with nothing written when the run cannot take
+ * the change (checked before the write, and again by the record itself), or when the change is too large to record.
+ * A change recorded before a commit that then fails is taken back.
+ */
+export function commitAgentChange<T>(
+  req: Request, store: Store, write: () => T, describe: (result: T) => { change: Record<string, unknown>; label: string } | null,
+): T {
+  const refused = agentChangeRefusal(req);
+  if (refused) throw refused;
+  const runId = agentRunIdOf(req)!;
+  const held: { change: Record<string, unknown> | null } = { change: null };
+  try {
+    return store.transaction(() => {
+      const result = write(), d = describe(result);
+      if (d) {
+        if (!recordRunChange(runId, d.change, d.label)) {
+          throw agentChangeRefusal(req) ?? new AgentChangeRefusedError(503, "the change could not be recorded for undo; nothing was changed", "journal-unavailable");
+        }
+        held.change = d.change;
+      }
+      return result;
+    });
+  } catch (e) {
+    if (held.change) retractRunChange(runId, held.change);
+    if (isAgentChangeTooLargeError(e)) throw new AgentChangeRefusedError(413, `${e.message}; nothing was changed`, "too-large");
+    throw e;
+  }
+}
+
+/**
+ * Record-after-commit, for routes outside this lane that still record their legacy change after the write: adds
+ * the change to the request's live run of the same workspace and user. Returns whether it was kept. Prefer
+ * commitAgentChange, which refuses the write instead of committing it without its change.
  */
 export function recordAgentChange(req: Request, change: Record<string, unknown>, label?: string): boolean {
   const runId = agentRunIdOf(req);
-  const run = runId ? liveRun(runId) : undefined;
-  if (!runId || !run) return false;
-  let scope: { workspaceId: string; userId: string };
-  try { scope = requestStoreScope(req); } catch { return false; }
-  if (run.storeScope.workspaceId !== scope.workspaceId || run.storeScope.userId !== scope.userId) return false;
-  const before = run.changes?.length ?? 0;
-  recordRunChange(runId, change, label);
-  return (run.changes?.length ?? 0) > before;
+  if (!runId || agentChangeRefusal(req)) return false;
+  return recordRunChange(runId, change, label);
 }

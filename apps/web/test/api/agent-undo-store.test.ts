@@ -237,17 +237,20 @@ describe("save receipts", () => {
     expect(undoneAt(receipt.id)).toBeNull();
   });
 
-  it("records nothing for another actor's run header, and nothing without a run header", async () => {
+  it("refuses a write under another actor's run header or a run that is not live, and leaves plain requests alone", async () => {
     const [x, y] = items(2);
     const target = board("Plain");
     const runId = nextRunId(), foreign = liveRunFor(runId, { userId: "u_someone_else" });
     const res = await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: target, itemIds: [x!] }, { "x-stash-agent-run": runId })));
-    expect(res.status).toBe(201);
+    expect(res).toMatchObject({ status: 403, body: { reason: "foreign-run", changed: false } });
     expect(foreign.changes ?? []).toEqual([]);
+    const ended = await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: target, itemIds: [x!] }, { "x-stash-agent-run": nextRunId() })));
+    expect(ended).toMatchObject({ status: 403, body: { reason: "no-run", changed: false } });
+    expect(readBoardSaveRows(store(), target)).toHaveLength(0);
     const own = liveRunFor(nextRunId());
     expect((await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: target, itemIds: [y!] })))).status).toBe(201);
     expect(own.changes ?? []).toEqual([]);
-    expect(readBoardSaveRows(store(), target)).toHaveLength(2);
+    expect(readBoardSaveRows(store(), target).map((s) => s.itemId)).toEqual([y]);
   });
 
   it("refuses a corrupt typed store change as unsupported, without writing", async () => {

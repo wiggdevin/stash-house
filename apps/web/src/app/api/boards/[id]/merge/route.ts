@@ -2,7 +2,7 @@ import { MergeBoardsInputSchema, MergeImpactSchema } from "@stash/schema";
 import { BoardToolError, isStoreChangeEmpty, mergeBoards, mergeBoardsWithChange } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
 import { jsonRoute, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
-import { agentRunIdOf, recordAgentChange } from "../../../_agent-receipt";
+import { agentRunIdOf, commitAgentChange, isAgentChangeRefused } from "../../../_agent-receipt";
 
 const path = "/api/boards/[id]/merge";
 type Ctx = { params: Promise<{ id: string }> };
@@ -15,13 +15,13 @@ export const POST = jsonRoute(path, "POST", MergeBoardsInputSchema, async (data,
     const store = storeOf(req);
     if (readAuthConfig().mode === "google") store.assertOwner();
     if (preview || !agentRunIdOf(req)) return Response.json({ preview, impact: MergeImpactSchema.parse(mergeBoards(store, id, data, { preview })) });
-    const { impact, change } = mergeBoardsWithChange(store, id, data);
-    if (!isStoreChangeEmpty(change)) {
-      const n = new Set(data.sourceIds).size, title = store.getBoard(id)?.title ?? id;
-      recordAgentChange(req, change, `Merged ${n} board${n === 1 ? "" : "s"} into "${title}"`);
-    }
+    // The merge commits only with its exact change on the run's receipt.
+    const n = new Set(data.sourceIds).size;
+    const { impact } = commitAgentChange(req, store, () => mergeBoardsWithChange(store, id, data), ({ change }) =>
+      isStoreChangeEmpty(change) ? null : { change, label: `Merged ${n} board${n === 1 ? "" : "s"} into "${store.getBoard(id)?.title ?? id}"` });
     return Response.json({ preview, impact: MergeImpactSchema.parse(impact) });
   } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
     if (e instanceof BoardToolError) return Response.json({ error: readAuthConfig().mode === "google" && e.status === 404 ? "not found" : e.message }, { status: e.status });
     throw e;
   }
