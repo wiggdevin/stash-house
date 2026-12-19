@@ -10,7 +10,7 @@ import { ReceiptStore, endAgentRun, getIdentityStore, getStore, startAgentRun } 
 import { createCanvasDoc, placeItem, removeNodesAutonomously, type NodeRemovalInverse } from "@stash/doc";
 import { canvasDocName } from "@stash/doc/names";
 import { FIXTURES } from "@stash/schema/fixtures";
-import type { AgentReceipt, StashItem } from "@stash/schema";
+import { mediaUrl, type AgentReceipt, type StashItem } from "@stash/schema";
 import { proxy } from "@/proxy";
 import { agentGlobals, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { googleReq, setupGoogleWorkspace } from "../auth/harness";
@@ -226,5 +226,59 @@ describe("undoing a canvas receipt in Google mode", () => {
     expect(Buffer.from(docs.get(docName())!).toString("base64")).toBe(state);
     expect(grants().filter((g) => g.purpose === "browser")).toEqual([]);
     expect(new ReceiptStore(ownStore()).get(receipt.id)?.undoneAt).toBeNull();
+  });
+});
+
+describe("the operator's undo in Google mode passes the sync server's own gate", () => {
+  /** An image node whose cached cover is `cover` (as the person's tab in that workspace placed it), removed by a run. */
+  async function coverReceipt(cover: string): Promise<{ node: string; receipt: AgentReceipt }> {
+    ownStore().putItem({ ...FIXTURES.image, id: "fx-google-cover", title: "Google undo cover", cover: { media: coverMedia(), width: 4, height: 5 } } as StashItem);
+    const node = editDoc((d) => placeItem(d, { itemId: "fx-google-cover", itemKind: "image", x: 1200, y: 0, cache: { cover } }, "local-user"));
+    const { runId, token, run } = startRun();
+    expect((await undoRoute.POST(laneReq(runId, token, recordBody(removeAsAgent([node]))))).status).toBe(200);
+    endAgentRun(getIdentityStore(), runId);
+    return { node, receipt: flush(run) };
+  }
+  const coverMedia = () => ({ root: "store" as const, path: "u/card.png" });
+
+  it("restores an item node whose cover is this workspace's media path (/w/<workspace>/media/...)", async () => {
+    const cover = mediaUrl(coverMedia(), { workspaceId: "personal" }, "google");
+    expect(cover).toBe("/w/personal/media/store/u/card.png");
+    const { node, receipt } = await coverReceipt(cover);
+    expect(nodeIds()).not.toContain(node);
+    const res = await json(await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", { receiptId: receipt.id })));
+    expect(res).toMatchObject({ status: 200, body: { outcome: "undone", canvas: { restored: [node] } } });
+    expect(nodeIds()).toContain(node);
+  });
+
+  it("restores a legacy body only while its subdocument is registered for this canvas, as the sync server checks", async () => {
+    getIdentityStore().db.prepare("INSERT INTO canvas_subdocs (workspace_id, canvas_id, guid) VALUES (?,?,?)").run("personal", "one", "g-legacy-registered");
+    for (const [guid, ok] of [["g-legacy-registered", true], ["g-legacy-unknown", false]] as const) {
+      const node = editDoc((d) => {
+        const id = placeItem(d, { itemId: "fx-google-b", itemKind: "image", x: 1800, y: 0 }, "local-user");
+        (d.getMap("artboards").get(id) as Y.Map<unknown>).set("subdocGuid", guid);
+        return id;
+      });
+      const { runId, token, run } = startRun();
+      expect((await undoRoute.POST(laneReq(runId, token, recordBody(removeAsAgent([node]))))).status).toBe(200);
+      endAgentRun(getIdentityStore(), runId);
+      const receipt = flush(run);
+      const res = await json(await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", { receiptId: receipt.id })));
+      if (ok) expect(res, guid).toMatchObject({ status: 200, body: { outcome: "undone", canvas: { restored: [node] } } });
+      else expect(res.body.conflicts, guid).toEqual([expect.objectContaining({ id: node, code: "unsupported", message: expect.stringMatching(/subdocument not registered/) })]);
+      expect(nodeIds().includes(node), guid).toBe(ok);
+    }
+  });
+
+  it("keeps workspaces apart: a cover under the open path or another workspace's path is refused, writing nothing", async () => {
+    for (const cover of [mediaUrl(coverMedia(), { workspaceId: "personal" }, "open"), mediaUrl(coverMedia(), { workspaceId: "other" }, "google")]) {
+      const { node, receipt } = await coverReceipt(cover);
+      const state = Buffer.from(docs.get(docName())!).toString("base64");
+      const res = await json(await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", { receiptId: receipt.id })));
+      expect(res.status, cover).toBe(409);
+      expect(res.body.conflicts, cover).toEqual([expect.objectContaining({ id: node, code: "unsupported", message: expect.stringMatching(/cover does not belong to item/) })]);
+      expect(Buffer.from(docs.get(docName())!).toString("base64")).toBe(state);
+      expect(new ReceiptStore(ownStore()).get(receipt.id)?.undoneAt).toBeNull();
+    }
   });
 });

@@ -2,8 +2,8 @@
 // changes and confirms it once its own removal took exactly those nodes out, so only confirmed removals reach a
 // receipt; undo restores them through @stash/doc's guarded restore. The canvas half of an undo is planned on a
 // scratch copy first, so a refusal never writes to the document, and the real document receives one update.
-import { getStore, type Store } from "@stash/data";
-import { createCanvasDoc, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, SERVER, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
+import { getIdentityStore, getStore, hasCanvasDocument, type Store } from "@stash/data";
+import { createCanvasDoc, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, SERVER, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
 import { CanvasAgentChangeSchema, isAgentChangeV2, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
@@ -252,7 +252,7 @@ export const removalApplied = (doc: Y.Doc, change: CanvasRemovalChange): boolean
  * the nodes changed and wrote nothing): it is left out, its nodes are listed in notApplied, and whatever people did to
  * them stays as it is.
  */
-export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChange[], resolveItem: (id: string) => LayerSourceItem | null): CanvasPlan {
+export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChange[], gate: UpdateCheckOptions): CanvasPlan {
   const scratch = createCanvasDoc();
   try {
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
@@ -260,7 +260,7 @@ export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChan
     let alreadyRestored = 0;
     const applied = changes.filter((c) => removalApplied(doc, c.change) || (notApplied.push(...c.change.nodeIds), false));
     for (const { inverse } of [...applied].reverse()) {
-      const out = restoreRemovedNodes(scratch, inverse, SERVER, { gate: { resolveItem } });
+      const out = restoreRemovedNodes(scratch, inverse, SERVER, { gate });
       if (out.status === "refused") { conflicts.push(...out.conflicts.map((c) => canvasConflict(c.code, c.id, c.detail))); break; }
       if (out.status === "already-restored") alreadyRestored++;
       else { restored.push(...out.restored); reparented.push(...out.reparented); }
@@ -270,8 +270,22 @@ export function planCanvasRestore(doc: Y.Doc, changes: readonly ParsedCanvasChan
   } finally { scratch.destroy(); }
 }
 
-/** Resolves a node's item as the sync gate will, reading the store the caller passes (inside its transaction). */
-export const canvasItemResolver = (store: Store) => (id: string): LayerSourceItem | null => findItem(id, store) as LayerSourceItem | null;
+/**
+ * The sync server's update gate (apps/sync beforeSync) as the restore must pass it, so a restore planned here is one
+ * the server accepts: items resolved from the receipt's own store (inside the caller's transaction), an item node's
+ * cached cover named under the media path the server expects for this workspace (`/w/<workspaceId>/media/...` in
+ * Google mode, `/media/...` in open mode, so a cover of another workspace is refused in both), and subdocuments
+ * registered for this canvas. A generated placeholder whose item is not materialized is refused rather than allowed
+ * (the server admits one only for a live job of the connection that writes it).
+ */
+export function canvasRestoreGate(store: Store, canvasId: string): UpdateCheckOptions {
+  const workspaceId = store.scope.workspaceId;
+  return {
+    resolveItem: (id) => findItem(id, store) as LayerSourceItem | null,
+    mediaPathPrefix: readAuthConfig().mode === "google" ? `/w/${workspaceId}` : "",
+    subdocExists: (guid) => hasCanvasDocument(getIdentityStore(), { workspaceId, canvasId, subdocGuid: guid }),
+  };
+}
 
 export class CanvasUnavailableError extends Error {
   constructor(readonly code: "canvas-grant-unavailable" | "canvas-unreachable", message: string) { super(message); this.name = "CanvasUnavailableError"; }

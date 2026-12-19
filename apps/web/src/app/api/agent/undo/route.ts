@@ -8,7 +8,7 @@ import { readAuthConfig } from "@/lib/auth/config";
 import { requestContext, RequestScopeError } from "@/lib/auth/context";
 import { readJson } from "@/library/server/http";
 import {
-  cancelCanvasRemoval, CancelBodySchema, CanvasUnavailableError, canvasItemResolver, confirmCanvasRemoval, ConfirmBodySchema, isCanvasChange,
+  cancelCanvasRemoval, CancelBodySchema, CanvasUnavailableError, canvasRestoreGate, confirmCanvasRemoval, ConfirmBodySchema, isCanvasChange,
   parseCanvasChanges, planCanvasRestore, RECORD_BODY_MAX, RecordBodySchema, receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas,
   type CanvasGrant, type CanvasPlan, type ParsedCanvasChange,
 } from "./canvas";
@@ -296,7 +296,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
         if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
         if (readUndoPending(receipts, receipt.id)) throw new Busy();
         const data = undoDataChanges(store, receipts, u.dataChanges, u.trashId);
-        const plan = planCanvasRestore(doc, u.changes, canvasItemResolver(store));
+        const plan = planCanvasRestore(doc, u.changes, canvasRestoreGate(store, u.canvasId));
         if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
         if (u.preview) throw new DryRun(data.restored, planSummary(u.canvasId, plan));
         const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.exact) : null;
@@ -361,7 +361,7 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
           receipts.markUndone(receipt.id);
           return { kind: "delivered" };
         }
-        const plan = planCanvasRestore(doc, u.changes, canvasItemResolver(store));
+        const plan = planCanvasRestore(doc, u.changes, canvasRestoreGate(store, u.canvasId));
         if (u.preview) throw plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
         if (plan.ok) {
           if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }

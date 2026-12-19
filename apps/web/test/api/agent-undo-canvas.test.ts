@@ -15,7 +15,7 @@ import * as Y from "yjs";
 import { ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
-import { type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
+import { mediaUrl, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
 import { crashAndRestart } from "../agent-server/run-restart-helpers";
@@ -990,5 +990,35 @@ describe("confirming and cancelling a prepared removal", () => {
     expect((await cancel(runId, { canvasId: CANVAS, changeId })).status).toBe(404);
     expect((await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.c] })).status).toBe(404);
     expect(flushAsRunner(run)).toBeNull();
+  });
+});
+
+describe("the restore passes the sync server's own gate", () => {
+  /** An image node whose cached cover is `cover`, as a person's tab placed it, removed by the run and on its receipt. */
+  async function coverReceipt(cover: (media: { root: string; path: string }) => string) {
+    const media = { root: "store" as const, path: "u/card.png" };
+    store().putItem({ ...FIXTURES.image, id: "fx-undo-cover", title: "Undo canvas cover", cover: { media, width: 4, height: 5 } } as StashItem);
+    const node = editDoc((d) => placeItem(d, { itemId: "fx-undo-cover", itemKind: "image", x: 0, y: 0, cache: { cover: cover(media) } }, "local-user"));
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect((await record(runId, removeAsAgent([node]))).status).toBe(200);
+    return { node, receipt: flush(run) };
+  }
+
+  it("open mode: restores an item node whose cover is the open media path", async () => {
+    const { node, receipt } = await coverReceipt((m) => mediaUrl(m as never, { workspaceId: "personal" }, "open"));
+    expect(nodes().artboards[node]).toBeUndefined();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.body).toMatchObject({ outcome: "undone", canvas: { restored: [node] } });
+    expect((nodes().artboards[node] as { cache: { cover: string } }).cache.cover).toMatch(/^\/media\//);
+  });
+
+  it("open mode: refuses a cover under a workspace path, as the sync server does, writing nothing", async () => {
+    const { node, receipt } = await coverReceipt((m) => mediaUrl(m as never, { workspaceId: "personal" }, "google"));
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "canvas_node", id: node, code: "unsupported", message: expect.stringMatching(/cover does not belong to item/) })]);
+    expect(stateOf()).toBe(state);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
   });
 });
