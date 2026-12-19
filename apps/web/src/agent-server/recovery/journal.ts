@@ -68,11 +68,14 @@ export interface RunJournal {
    */
   change(change: Record<string, unknown>, label?: string): number | JournalRefusal;
   /**
-   * Takes back change `n`, whose write did not commit. When the retract line cannot be written (the journal failed),
-   * the change line is cut off the end of the file if it is the last line, and otherwise the file is set aside, so
-   * recovery never stores a change that did not happen.
+   * Takes back change `n`, whose write did not commit. When the retract line cannot be made durable (the journal
+   * fails), what follows depends on `marked`, whether change n may hold a commit mark (it was marked on its own, with
+   * no transaction to roll the mark back). Unmarked (false): recovery leaves the change out by its missing mark, so the
+   * file stays where recovery reads it, with the run's committed changes. Marked or unknown (the default): the change
+   * line is cut off the end of the file if it is the last line, and otherwise the file is set aside, so recovery never
+   * stores a change that did not happen.
    */
-  retract(n: number): void;
+  retract(n: number, marked?: boolean): void;
   child(pid: number, start?: string | null): void;
   receipt(receiptId: string, changes: number): void;
   /** The run ended and everything it recorded is stored: close and delete the journal. */
@@ -126,12 +129,13 @@ export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (wh
   // so a route that records many changes in one go pays for one flush.
   const flush = () => { pending = undefined; if (open && !failed) try { fdatasyncSync(fd); } catch { fail("run journal flush failed"); } };
   const sync = (now: boolean) => { if (now) { clearImmediate(pending); flush(); } else pending ??= setImmediate(flush); };
-  // A write that fails is cut back off, so a refused change never leaves a line that reads as complete.
+  // A write that fails is cut back off. If it cannot be, its bytes stay as the file's last, unterminated line (nothing
+  // is written after a failure), which readers drop as torn: a partial line never reads as complete.
   const put = (buf: Buffer): boolean => {
     try { writeAll(fd, buf); bytes += buf.length; return true; }
     catch {
       fail("run journal write failed");
-      try { ftruncateSync(fd, bytes); } catch { setAside("run journal set aside: a failed write could not be undone"); }
+      try { ftruncateSync(fd, bytes); } catch { /* left as a torn last line */ }
       return false;
     }
   };
@@ -151,12 +155,14 @@ export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (wh
     sync(false);
     return n;
   };
-  const retract = (k: number) => {
+  const retract = (k: number, marked = true) => {
     const at = starts.get(k);
     if (!open || at === undefined || retracted.has(k)) return;
     retracted.add(k);
     if (!failed && put(Buffer.from(`${JSON.stringify({ t: "retract", n: k })}\n`, "utf8"))) { sync(true); if (!failed) return; }
-    // The retract is not safely on disk. Cut the change off if it is the last line, else keep the file from recovery.
+    // The retract is not safely on disk. A change with no commit mark stays off any receipt anyway. One that may have
+    // a mark is cut off if it is the last line, else the file is kept from recovery.
+    if (!marked) return;
     if (!aside && k === n && lastChangeEnd === bytes) {
       try {
         ftruncateSync(fd, at); fdatasyncSync(fd);

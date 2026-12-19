@@ -6,9 +6,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemPickRows, readItemRow,
+  PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemPickRows, readItemRow, readItemSaveRows,
+  saveUpload, uploadExists,
 } from "@stash/data";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { parseAgentChange, type AgentReceipt, type BoardRowSnapshot, type StashItem } from "@stash/schema";
@@ -25,7 +26,7 @@ afterAll(() => {
   rmSync(libDir, { recursive: true, force: true });
 });
 
-const [undoRoute, mergeRoute, savesRoute, saveByIdRoute, batchRoute, itemByIdRoute, boardByIdRoute] = await Promise.all([
+const [undoRoute, mergeRoute, savesRoute, saveByIdRoute, batchRoute, itemByIdRoute, boardByIdRoute, itemsRoute] = await Promise.all([
   import("@/app/api/agent/undo/route"),
   import("@/app/api/boards/[id]/merge/route"),
   import("@/app/api/saves/route"),
@@ -33,6 +34,7 @@ const [undoRoute, mergeRoute, savesRoute, saveByIdRoute, batchRoute, itemByIdRou
   import("@/app/api/saves/batch/route"),
   import("@/app/api/items/[id]/route"),
   import("@/app/api/boards/[id]/route"),
+  import("@/app/api/items/route"),
 ]);
 
 const store = () => getStore(fixtureScope());
@@ -226,15 +228,16 @@ describe("save receipts", () => {
     const moving = readBoardSaveRows(store(), from).slice(1, 3).map((s) => s.id);
     expect((await batchRoute.POST(req("/api/saves/batch", "POST", { action: "move", boardId: from, saveIds: moving, destinationId: to }, hdr))).status).toBe(200);
     const receipt = flush(run);
-    // The person reorders the save the agent added, so the older add_saves no longer matches.
-    const own = readBoardSaveRows(store(), to);
+    // The person removes the save the agent added, so the older add_saves no longer matches. (A reorder no longer
+    // conflicts: lane 1's 2f28988 lets an add be undone after its save was moved.)
     const addedId = added.body.saves[0].id as string;
-    store().moveSave(addedId, own.at(-1)!.id, null);
+    expect(store().removeSaves([addedId])).toBe(1);
     const after = state([from, to]);
 
     const res = await undo({ receiptId: receipt.id });
     expect(res.status).toBe(409);
-    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "save", id: addedId, code: "changed" })]);
+    expect(res.body).toMatchObject({ outcome: "refused" });
+    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "save", id: addedId, code: "missing" })]);
     expect(state([from, to])).toEqual(after);
     expect(undoneAt(receipt.id)).toBeNull();
   });
@@ -316,5 +319,192 @@ describe("save receipts", () => {
     expect(res).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
     expect(readBoardSaveRows(store(), parent)).toEqual([]);
     expect(readBoardSaveRows(store(), child)).toEqual([]);
+  });
+
+  describe("an item create undo refuses whole when the item gained dependents", () => {
+    const counts = (itemId: string) => ({
+      item: store().getItem(itemId) !== null, saves: readItemSaveRows(store(), itemId).map((r) => r.boardId).sort(),
+      picks: readItemPickRows(store(), itemId).length,
+    });
+
+    it("refuses an agent-created item's undo while a person's save on another board exists, writes nothing, then deletes once it is gone (real routes)", async () => {
+      const a = board("Created on"), b = board("Saved later to");
+      const run = liveRunFor(nextRunId());
+      const made = await json(await itemsRoute.POST(req("/api/items", "POST", { kind: "prompt", title: uniq("Run prompt"), payload: { text: "p" }, boardId: a }, { "x-stash-agent-run": run.runId })));
+      expect(made.status).toBe(201);
+      const itemId = made.body.item.id as string;
+      const receipt = flush(run);
+      expect(receipt.changes).toHaveLength(1);
+      expect(parseAgentChange(receipt.changes[0]!)).toMatchObject({ version: 2, change: { kind: "store", action: "create_item" } });
+      // The person saves the same item to another board afterwards (no run header).
+      const later = await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: b, itemIds: [itemId] })));
+      expect(later.status).toBe(201);
+      const before = counts(itemId);
+      expect(before.saves).toEqual([a, b].sort());
+
+      const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+      expect(preview.body).toMatchObject({ preview: true, undoable: false });
+      const res = await undo({ receiptId: receipt.id });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused", ok: false, undone: false });
+      expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "item", id: itemId, code: "dependents_added" })]);
+      expect(counts(itemId)).toEqual(before);
+      expect(undoneAt(receipt.id)).toBeNull();
+
+      expect(store().removeSaves([later.body.saves[0].id])).toBe(1);
+      const retry = await undo({ receiptId: receipt.id });
+      expect(retry).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
+      expect(store().getItem(itemId)).toBeNull();
+      expect(readBoardSaveRows(store(), a)).toEqual([]);
+    });
+
+    it("refuses an older record that names no saves whenever the item has any save, a pick or a cover, writing nothing", async () => {
+      const a = board("Old created on"), b = board("Old saved later to");
+      const oldReceipt = (itemId: string) => new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "Saved web asset", changes: [{ action: "create_item", itemId }] });
+      const fresh = (title: string) => store().putItem({ ...FIXTURES.image, id: uniq(title), title, createdAt: new Date().toISOString() } as StashItem).id;
+      const refusedWhole = async (itemId: string) => {
+        const receipt = oldReceipt(itemId), before = counts(itemId), cover = store().listBoards().map((x) => [x.id, x.cover]);
+        const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+        expect(preview.body, itemId).toMatchObject({ preview: true, undoable: false });
+        const res = await undo({ receiptId: receipt.id });
+        expect(res.status, itemId).toBe(409);
+        expect(res.body, itemId).toMatchObject({ outcome: "refused", conflicts: [expect.objectContaining({ entity: "item", id: itemId, code: "dependents_added" })] });
+        expect(counts(itemId), itemId).toEqual(before);
+        expect(store().listBoards().map((x) => [x.id, x.cover]), itemId).toEqual(cover);
+        expect(undoneAt(receipt.id), itemId).toBeNull();
+      };
+
+      // Devin's repro: the run made the item with no board save; a person's sole save follows within the first
+      // seconds (Date controlled at +0, +2000, +4999 and +5001 ms). Time proves nothing, so every one refuses.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        for (const after of [0, 2000, 4999, 5001]) {
+          vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z"));
+          const id = fresh(`sole-${after}`);
+          vi.setSystemTime(new Date(Date.parse("2026-12-19T12:00:00.000Z") + after));
+          const saved = await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: b, itemIds: [id] })));
+          expect(saved.status).toBe(201);
+          await refusedWhole(id);
+        }
+      } finally { vi.useRealTimers(); }
+
+      // Even the save written in the same write as the item: the record does not name it.
+      const own = fresh("own");
+      store().addSaves(a, [own]);
+      await refusedWhole(own);
+
+      const picked = fresh("picked");
+      new PickStore(store()).add("cv_dependents", { itemId: picked, part: null, role: null });
+      await refusedWhole(picked);
+
+      const cover = fresh("cover");
+      store().updateBoard(b, { cover });
+      await refusedWhole(cover);
+
+      // A legacy record that names its save is checked exactly: its own save undoes, a person's other save refuses.
+      const named = fresh("named");
+      const [ownSave] = store().addSaves(a, [named]);
+      const namedRecord = () => new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "Created item", changes: [{ action: "create_item", itemId: named, saveIds: [ownSave!.id] }] });
+      const [theirs] = store().addSaves(b, [named]);
+      const namedRefused = await undo({ receiptId: namedRecord().id });
+      expect(namedRefused.body).toMatchObject({ outcome: "refused", conflicts: [expect.objectContaining({ code: "dependents_added" })] });
+      expect(counts(named).saves).toEqual([a, b].sort());
+      expect(store().removeSaves([theirs!.id])).toBe(1);
+      expect((await undo({ receiptId: namedRecord().id })).body).toMatchObject({ outcome: "undone" });
+      expect(store().getItem(named)).toBeNull();
+
+      // Nothing points at it: the undo deletes the item.
+      const bare = fresh("bare");
+      const res = await undo({ receiptId: oldReceipt(bare).id });
+      expect(res).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
+      expect(store().getItem(bare)).toBeNull();
+    });
+  });
+
+  describe("item create and edit undo keeps a person's later edits (typed create_item and update_item)", () => {
+    const patch = (id: string, body: unknown, headers: Record<string, string> = {}) => itemByIdRoute.PATCH(req(`/api/items/${id}`, "PATCH", body, headers), idCtx(id));
+    const refusedChanged = async (receiptId: string, itemId: string) => {
+      const preview = await undo({ receiptId }, "?preview=1");
+      expect(preview.body).toMatchObject({ preview: true, undoable: false });
+      expect(preview.body.conflicts).toEqual([expect.objectContaining({ entity: "item", id: itemId, code: "changed" })]);
+      const res = await undo({ receiptId });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused", ok: false, undone: false });
+      expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "item", id: itemId, code: "changed" })]);
+      expect(undoneAt(receiptId)).toBeNull();
+    };
+
+    it("refuses to delete an agent-created item a person renamed since, writing nothing (Devin's probe 1)", async () => {
+      const a = board("Probe create");
+      const run = liveRunFor(nextRunId());
+      const made = await json(await itemsRoute.POST(req("/api/items", "POST", { kind: "prompt", title: uniq("Agent prompt"), payload: { text: "p" }, boardId: a }, { "x-stash-agent-run": run.runId })));
+      expect(made.status).toBe(201);
+      const itemId = made.body.item.id as string, saveId = made.body.saves[0].id as string;
+      const receipt = flush(run);
+      expect(parseAgentChange(receipt.changes[0]!)).toMatchObject({ version: 2, change: { action: "create_item" } });
+
+      expect((await patch(itemId, { title: "Renamed by a person" })).status).toBe(200);
+      const before = state([a], [itemId]);
+      await refusedChanged(receipt.id, itemId);
+      expect(state([a], [itemId])).toEqual(before);
+      expect(store().getItem(itemId)?.title).toBe("Renamed by a person");
+      expect(store().getSave(saveId)).not.toBeNull();
+    });
+
+    it("undoes an unchanged agent-created item, and refuses one whose save a person moved to another board", async () => {
+      const a = board("Control A"), b = board("Control B");
+      const run = liveRunFor(nextRunId());
+      const made = await json(await itemsRoute.POST(req("/api/items", "POST", { kind: "prompt", title: uniq("Kept prompt"), payload: { text: "k" }, boardId: a }, { "x-stash-agent-run": run.runId })));
+      const receipt = flush(run);
+      const run2 = liveRunFor(nextRunId());
+      const moved = await json(await itemsRoute.POST(req("/api/items", "POST", { kind: "prompt", title: uniq("Moved prompt"), payload: { text: "m" }, boardId: a }, { "x-stash-agent-run": run2.runId })));
+      const receipt2 = flush(run2);
+      const movedSave = moved.body.saves[0].id as string;
+      expect((await json(await batchRoute.POST(req("/api/saves/batch", "POST", { action: "move", boardId: a, saveIds: [movedSave], destinationId: b })))).status).toBe(200);
+      const before = state([a, b], [moved.body.item.id]);
+      const res2 = await undo({ receiptId: receipt2.id });
+      expect(res2.status).toBe(409);
+      expect(res2.body.outcome).toBe("refused");
+      expect(state([a, b], [moved.body.item.id])).toEqual(before);
+
+      const res = await undo({ receiptId: receipt.id });
+      expect(res).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
+      expect(store().getItem(made.body.item.id)).toBeNull();
+      expect(store().getSave(made.body.saves[0].id)).toBeNull();
+    });
+
+    it("refuses to put back the pre-agent title over a person's later edit, writing nothing (Devin's probe 2), and restores it when untouched", async () => {
+      const own = await json(await itemsRoute.POST(req("/api/items", "POST", { kind: "prompt", title: "Person's original", payload: { text: "o" } })));
+      const itemId = own.body.item.id as string;
+      const run = liveRunFor(nextRunId());
+      expect((await patch(itemId, { title: "Agent's title" }, { "x-stash-agent-run": run.runId })).status).toBe(200);
+      const receipt = flush(run);
+      expect(parseAgentChange(receipt.changes[0]!)).toMatchObject({ version: 2, change: { action: "update_item" } });
+      expect((await patch(itemId, { title: "Person's later title" })).status).toBe(200);
+      const row = readItemRow(store(), itemId);
+      await refusedChanged(receipt.id, itemId);
+      expect(readItemRow(store(), itemId)).toEqual(row);
+      expect(store().getItem(itemId)?.title).toBe("Person's later title");
+
+      // Control: an agent edit nobody touched since is put back exactly.
+      const run2 = liveRunFor(nextRunId());
+      expect((await patch(itemId, { title: "Agent's second title" }, { "x-stash-agent-run": run2.runId })).status).toBe(200);
+      const receipt2 = flush(run2);
+      const res = await undo({ receiptId: receipt2.id });
+      expect(res).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
+      expect(store().getItem(itemId)?.title).toBe("Person's later title");
+    });
+
+    it("holds an agent-created item's uploads with its change", async () => {
+      const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+      const up = saveUpload(png, store());
+      const run = liveRunFor(nextRunId());
+      const made = await json(await itemsRoute.POST(req("/api/items", "POST", { kind: "image", title: uniq("Agent image"), payload: { media: { root: "store", path: up.path }, width: 10, height: 10 } }, { "x-stash-agent-run": run.runId })));
+      expect(made.status).toBe(201);
+      const change = (run.changes ?? [])[0] as { mediaHoldId?: string };
+      expect(change.mediaHoldId).toMatch(/^mh_[0-9a-f]{32}$/);
+      flush(run);
+      expect(uploadExists(up.path, store())).toBe(true);
+    });
   });
 });

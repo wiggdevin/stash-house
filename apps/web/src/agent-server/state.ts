@@ -1,4 +1,4 @@
-import { AgentStore, getStore, markAgentChange } from "@stash/data";
+import { agentChangeMarks, AgentStore, getStore, markAgentChange } from "@stash/data";
 import type { ChatEvent, RunContext, StoreScope } from "@stash/schema";
 import type { RunJournal } from "./recovery/journal";
 
@@ -10,6 +10,11 @@ export interface LiveRun {
   seat?: { loopId: string; seat: number; round: number }; canvasSnap?: import("./awareness").CanvasSnap | null;
   views?: number; tools?: ReadonlySet<string>; closed?: boolean; ended?: AbortController; shutdown?: () => void;
   changes?: Array<Record<string, unknown>>; changeLabels?: string[];
+  /**
+   * Each held change's journal line number and whether it added a label, in step with `changes`. Kept on the run (which
+   * lives on globalThis), not in module state, so a second copy of this module sees it too.
+   */
+  changeMeta?: Array<{ change: Record<string, unknown>; n: number; labelled: boolean }>;
   /**
    * On-disk progress of this run (./recovery), so its receipt and reply survive a server crash. The runner sets it on
    * every run it starts: null when the journal could not be opened. Runs made without it (tests) record in memory.
@@ -24,8 +29,11 @@ export interface LoopReservation {
 interface AgentGlobals {
   runs: Map<string, LiveRun>; loops: Map<string, LoopReservation>; settling: Map<string, { scope: string; frameId: string }>;
   busy: Set<string>; jobs: Map<string, Promise<void>>; starting: number; recovered: boolean; shuttingDown?: boolean;
-  /** Interrupted runs of earlier server processes were recovered (./recovery). */
-  runsRecovered?: boolean;
+  /**
+   * Interrupted runs of earlier server processes: true once a recovery pass finished (./recovery); a time when a pass
+   * could not finish and a later chat may run it again.
+   */
+  runsRecovered?: boolean | number;
 }
 
 const KEY = Symbol.for("stash.agent-layer");
@@ -62,8 +70,6 @@ export const MAX_RUN_CHANGES = 500;
 /** Why a run cannot take a change: no live run with that id, 500 changes held (or the journal full), no usable journal. */
 export type RunChangeRefusal = "no-run" | "full" | "journal-unavailable";
 
-/** The order each held change was recorded in, its journal line number and whether it added a label. */
-const changeMeta = new WeakMap<LiveRun, Array<{ change: Record<string, unknown>; n: number; labelled: boolean }>>();
 const journalUnusable = (run: LiveRun) => run.journal === null || run.journal?.failed === true;
 
 /**
@@ -92,14 +98,14 @@ export function recordRunChange(runId: string | null | undefined, change: Record
   if (runChangeRefusal(runId) !== null) return false;
   const run = liveRun(runId ?? undefined)!;
   const trimmed = label?.trim() || undefined;
-  const meta = changeMeta.get(run) ?? [];
+  const meta = run.changeMeta ?? [];
   let n: number;
   if (run.journal) {
     const wrote = run.journal.change(change, trimmed);
     if (typeof wrote !== "number") return false;
     n = wrote;
     try { markAgentChange(getStore(run.storeScope), run.runId, n); }
-    catch { run.journal.retract(n); return false; }
+    catch { run.journal.retract(n, markedNow(run, n)); return false; }
   } else {
     if (!isJson(change)) return false;
     n = (meta.at(-1)?.n ?? 0) + 1;
@@ -107,7 +113,7 @@ export function recordRunChange(runId: string | null | undefined, change: Record
   (run.changes ??= []).push(change);
   if (trimmed) (run.changeLabels ??= []).push(trimmed);
   meta.push({ change, n, labelled: !!trimmed });
-  changeMeta.set(run, meta);
+  run.changeMeta = meta;
   return true;
 }
 
@@ -118,15 +124,20 @@ export function recordRunChange(runId: string | null | undefined, change: Record
  * such change.
  */
 export function retractRunChange(runId: string | null | undefined, change: Record<string, unknown>): boolean {
-  const run = liveRun(runId ?? undefined), meta = run ? changeMeta.get(run) : undefined;
+  const run = liveRun(runId ?? undefined), meta = run?.changeMeta;
   if (!run || !meta || !run.changes) return false;
   const m = meta.findLastIndex((e) => e.change === change), i = run.changes.lastIndexOf(change);
   if (m < 0 || i < 0) return false;
   const [entry] = meta.splice(m, 1);
   run.changes.splice(i, 1);
   if (entry!.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
-  run.journal?.retract(entry!.n);
+  if (run.journal) run.journal.retract(entry!.n, markedNow(run, entry!.n));
   return true;
+}
+
+/** Whether change n of the run holds a commit mark now. Unknown (the store cannot say) counts as marked. */
+function markedNow(run: LiveRun, n: number): boolean {
+  try { return agentChangeMarks(getStore(run.storeScope), run.runId).has(n); } catch { return true; }
 }
 
 function isJson(v: unknown): boolean {
@@ -140,8 +151,8 @@ function isJson(v: unknown): boolean {
 export function takeRunChanges(run: LiveRun, committed?: (n: number) => boolean): { changes: Array<Record<string, unknown>>; labels: string[] } {
   const changes = run.changes ? run.changes.splice(0) : [];
   const labels = run.changeLabels ? run.changeLabels.splice(0) : [];
-  const meta = changeMeta.get(run) ?? [];
-  changeMeta.delete(run);
+  const meta = run.changeMeta ?? [];
+  delete run.changeMeta;
   if (!committed) return { changes, labels };
   // meta, changes and labels are kept in step by recordRunChange and retractRunChange.
   const out = { changes: [] as Array<Record<string, unknown>>, labels: [] as string[] };

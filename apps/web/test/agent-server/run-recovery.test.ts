@@ -106,7 +106,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     expect(orphan).toEqual([{ pid: expect.any(Number), start: recovery.processStartTime(orphan[0]!.pid) }]);
     expect([alive(orphan[0]!.pid), orphan[0]!.start]).toEqual([true, expect.stringMatching(/^(proc|ps):/)]);
     const report = recovery.recoverInterruptedRuns();
-    expect(report).toEqual({ recovered: [run.runId], skipped: [], failed: [], stopped: 1 });
+    expect(report).toEqual({ recovered: [run.runId], skipped: [], waiting: [], failed: [], stopped: 1 });
     await vi.waitFor(() => expect(alive(orphan[0]!.pid)).toBe(false), { timeout: 5000 });
     expect(journalFiles()).toEqual([]);
 
@@ -127,7 +127,7 @@ describe("interrupted agent runs are recovered on restart", () => {
 
     // A second recovery, or a late finish of the old run, changes nothing.
     const settled = agentStore(scope()).listMessages(run.conversationId);
-    expect(recovery.recoverInterruptedRuns()).toEqual({ recovered: [], skipped: [], failed: [], stopped: 0 });
+    expect(recovery.recoverInterruptedRuns()).toEqual({ recovered: [], skipped: [], waiting: [], failed: [], stopped: 0 });
     expect([receipts().listByRun(run.runId).length, agentStore(scope()).listMessages(run.conversationId)]).toEqual([1, settled]);
 
     // Undo after the restart restores exactly what the run changed, once.
@@ -291,14 +291,41 @@ describe("interrupted agent runs are recovered on restart", () => {
     ]);
   });
 
-  it("runs recovery once per process and never fails a chat over an unusable journal folder", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("a pass that cannot finish is run again by a later chat, at most once a minute, until one finishes; never fails a chat", () => {
+    const owner = scope(), store = agentStore(owner), conversation = store.createConversation("library", "Later");
+    const userMessage = store.appendMessage({ conversationId: conversation.id, role: "user", text: "hi", context: CTX });
+    const leftBy = (pid: number, deadlineAt: number) => {
+      const runId = `r_${randomBytes(16).toString("hex")}`;
+      const j = openRunJournal(journalDir(), {
+        runId, boot: randomBytes(16).toString("hex"), pid, startedAt: new Date().toISOString(), deadlineAt,
+        workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
+      });
+      j.change({ action: "create_board", boardId: `b_${runId.slice(2, 12)}` }, "Created board");
+      markAgentChange(getStore(owner), runId, 1);
+      j.keep();
+      return runId;
+    };
+    const recovered = (runId: string) => receipts().listByRun(runId).length;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined), t = Date.now();
+    // One run's server is gone; the other's still runs (a server stopping slowly) until the run's deadline.
+    const gone = leftBy(2 ** 22 + 9, t + 600_000), draining = leftBy(process.ppid, t + 120_000);
+    delete agentGlobals().runsRecovered;
+    // At start the journal folder is unusable: the pass fails, and chats within the next minute do not run it again.
     chmodSync(journalDir(), 0o755);
     try {
       expect(() => recovery.recoverInterruptedRuns()).toThrow(/unsafe/);
-      agentGlobals().runsRecovered = false;
-      recovery.ensureRunsRecovered(); recovery.ensureRunsRecovered();
-      expect([agentGlobals().runsRecovered, warn.mock.calls.map((c) => c.join(" "))]).toEqual([true, ["[agent] run recovery deferred"]]);
+      recovery.ensureRunsRecovered(t); recovery.ensureRunsRecovered(t + 59_999);
     } finally { chmodSync(journalDir(), 0o700); }
+    expect([warn.mock.calls.map((c) => c.join(" ")), recovered(gone), agentGlobals().runsRecovered]).toEqual([["[agent] run recovery deferred"], 0, t + 60_000]);
+    // A chat a minute on runs it: the gone run is recovered; the draining one still looks live, so the pass is not done.
+    recovery.ensureRunsRecovered(t + 60_000);
+    expect([recovered(gone), recovered(draining), agentGlobals().runsRecovered]).toEqual([1, 0, t + 120_000]);
+    // At its deadline a later chat recovers it, and the pass is done: a journal left after that waits for the next start.
+    recovery.ensureRunsRecovered(t + 120_000);
+    expect([recovered(draining), agentGlobals().runsRecovered]).toEqual([1, true]);
+    const late = leftBy(2 ** 22 + 9, t + 600_000);
+    recovery.ensureRunsRecovered(t + 900_000);
+    expect(recovered(late)).toBe(0);
+    expect(recovery.recoverInterruptedRuns(t + 900_000).recovered).toEqual([late]);
   });
 });
