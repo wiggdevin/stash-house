@@ -6,7 +6,7 @@ import {
   type NodeSnapshot, type OpOrigin, type PlaceItemInput,
 } from "./ops.ts";
 import { beginNodeRemoval, type NodeRemovalInverse } from "./removal-inverse.ts";
-import { secs } from "./group-bounds.ts";
+import { deletedGroup, secs } from "./group-bounds.ts";
 import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
 import { groupNodes, setGroup, setGroupProblem } from "./group-ops.ts";
@@ -53,6 +53,40 @@ export function agentCreateSection(doc: Y.Doc, input: { name: string; nodeIds?: 
     patch(doc, "sections", id, { createdBy: origin });
     if (ids.length) setGroup(doc, ids, id, origin);
     return id;
+  });
+}
+/** Why agentEnsureSectionOnce would refuse this id for this origin before looking at members, or null. */
+export function sectionOnceProblem(doc: Y.Doc, id: string, origin: OpOrigin): string | null {
+  if (typeof id !== "string" || !PLACE_ONCE_ID.test(id)) return `bad group id ${JSON.stringify(id)}`;
+  if (docInternals.get<Json>(doc, "artboards", id)) return `${id} is taken by a node that is not a group`;
+  const s = get<Json>(doc, "sections", id);
+  if (!s) return deletedGroup(doc, id) ? `group ${id} was deleted` : null;
+  if (s.createdBy !== origin) return `group ${id} was made by someone else`;
+  return s.locked === true ? `group ${id} is locked` : null;
+}
+export interface EnsureSectionOnceInput { name: string; nodeIds: readonly string[] }
+export interface EnsureSectionOnceResult { id: string; status: "created" | "joined"; added: string[] }
+/**
+ * A group under a caller-chosen id, for retries and peers that must agree on one group. With nothing at
+ * the id it makes an auto-fit group of nodeIds stamped createdBy = origin; with this origin's unlocked group
+ * there it moves nodeIds in (a rename by the person does not matter). Anything else at the id, a deleted
+ * group included, is refused before any write. One transaction; safe inside a caller's transaction.
+ */
+export function agentEnsureSectionOnce(doc: Y.Doc, id: string, input: EnsureSectionOnceInput, origin: OpOrigin): EnsureSectionOnceResult {
+  return tx(doc, origin, () => {
+    const conflict = sectionOnceProblem(doc, id, origin);
+    if (conflict) throw new Error(`agentEnsureSectionOnce: ${conflict}`);
+    const ids = [...new Set(input.nodeIds)];
+    if (secs(doc).has(id)) {
+      if (!ids.length) return { id, status: "joined" as const, added: [] };
+      const problem = setGroupProblem(doc, ids, id);
+      if (problem) throw new Error(`agentEnsureSectionOnce: ${problem}`);
+      return { id, status: "joined" as const, added: setGroup(doc, ids, id, origin) };
+    }
+    const name = groupName(input.name), problem = setGroupProblem(doc, ids, null);
+    if (problem) throw new Error(`agentEnsureSectionOnce: ${problem}`);
+    docInternals.put(doc, "sections", { ...docInternals.basePlaced(doc, { id, name, left: 0, top: 0, width: 1, height: 1 }), type: "section", sectionType: "default", autoFitEnabled: true, createdBy: origin });
+    return { id, status: "created" as const, added: setGroup(doc, ids, id, origin) };
   });
 }
 export const createdByOrigin = (node: Pick<CanvasItemNode, "createdBy"> | { createdBy?: unknown }, origin: OpOrigin): boolean =>
