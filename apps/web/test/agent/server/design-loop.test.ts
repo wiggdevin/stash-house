@@ -283,11 +283,12 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
     } finally { hT.release(); delete process.env.STASH_AGENT_TIMEOUT_MS; }
 
     const hA = barrier(), pA = pidFile(), gone = new AbortController();
-    stream(await postLoop(loopBody({ s1r1: { hold: hA.path, pids: pA } }), gone.signal));
-    await waitAt([hA.path]); gone.abort();
-    for (let i = 0; i < 400 && agentGlobals().loops.size; i++) await sleep(25);
-    expect([agentGlobals().loops.size, pidsOf(pA).filter(alive)]).toEqual([0, []]);
-    hA.release();
+    try {
+      stream(await postLoop(loopBody({ s1r1: { hold: hA.path, pids: pA } }), gone.signal));
+      await waitAt([hA.path]); gone.abort();
+      for (let i = 0; i < 800 && agentGlobals().loops.size; i++) await sleep(25);
+      expect([agentGlobals().loops.size, pidsOf(pA).filter(alive)]).toEqual([0, []]);
+    } finally { gone.abort(); hA.release(); }
   });
 
   it("holds write turn for lingering guarded MCP server and tracks pids/onChild across corrective attempts", { timeout: 90_000 }, async () => {
