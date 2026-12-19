@@ -85,6 +85,9 @@ describe("tools/check.sh live data guard", () => {
     const script = join(dir, "tools/check.sh"), live = join(T, "projects/stash-house-v2/data");
     mkdirSync(live, { recursive: true });
     symlinkSync(live, join(T, "via-link"));
+    // A broken operator release file must neither disable the guard nor block safe tests.
+    mkdirSync(join(T, ".config/stash-house"), { recursive: true });
+    writeFileSync(join(T, ".config/stash-house/releases.json"), "{invalid");
     expect(run(script, safe()).passed).toBe(true);
     refused(run(script, { ...safe(), db: join(live, "stash.db") }), /STASH_DB points into/);
     refused(run(script, { ...safe(), canvas: join(T, "via-link/canvas.db") }), /STASH_CANVAS_DB points into/);
@@ -99,6 +102,15 @@ describe("tools/check.sh live data guard", () => {
       console.log(JSON.stringify(liveValues(undefined, true)));
     `], { cwd: repoRoot, env: { HOME: home }, encoding: "utf8" });
     expect(load().status).toBe(1);
+    const status = () => spawnSync(process.execPath, ["tools/switch/live.mjs", "status"], {
+      cwd: repoRoot, env: { HOME: home }, encoding: "utf8",
+    });
+    for (const invalid of [null, "{invalid"]) {
+      if (invalid) writeFileSync(join(dir, "releases.json"), invalid);
+      const result = status();
+      expect(result.status, result.stderr).toBe(40);
+      expect(JSON.parse(result.stdout)).toMatchObject({ refused: true, error: expect.stringContaining("releases.json") });
+    }
     const set = (id: string) => writeFileSync(join(dir, "releases.json"), JSON.stringify({
       oldRelease: "123abcd", newRelease: id, db: "/unrelated/example.db",
     }));

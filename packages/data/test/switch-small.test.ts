@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openIdentityStore } from "../src/store";
 import { GENERATION_FOLLOW_VERSION } from "../src/generation-follow";
 import { GENERATION_APPROVAL_VERSION } from "../src/generation-approval";
@@ -67,13 +67,17 @@ function makeLaunchctlMock(cfg: any, init: string[], hooks: { onBootstrap?: (pli
 
 beforeAll(() => {
   work = realpathSync(mkdtempSync(join(tmpdir(), "switch-small-"))); seed = join(work, "seed.db");
-  process.env.STASH_STORE_MEDIA = join(work, "store");
+  vi.stubEnv("HOME", work);
+  vi.stubEnv("STASH_STORE_MEDIA", join(work, "store"));
   const store = openIdentityStore(seed);
   store.db.exec(`DROP INDEX generation_jobs_approval; DROP TABLE generation_follow; DELETE FROM schema_migrations WHERE version IN ('${GENERATION_FOLLOW_VERSION}','${GENERATION_APPROVAL_VERSION}'); PRAGMA wal_checkpoint(TRUNCATE);`);
   store.db.close();
   for (const s of ["-wal", "-shm"]) rmSync(seed + s, { force: true });
 });
-afterAll(() => rmSync(work, { recursive: true, force: true }));
+afterAll(() => {
+  vi.unstubAllEnvs();
+  rmSync(work, { recursive: true, force: true });
+});
 
 describe("checks 3, 4 & 5: config guard, file checks & stop proof", { timeout: 60000 }, () => {
   it("enforces disjoint live/test configs, rejects mixed/copied/missing/extra keys, and keeps dangling links", () => {

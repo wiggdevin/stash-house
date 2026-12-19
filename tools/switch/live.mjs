@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Operator only. Read architecture/verification.md before using status, switch or start-old.
-import { main } from "./core.mjs";
+import { main, REFUSED_EXIT } from "./core.mjs";
 import { liveValues } from "./live-values.mjs";
 
 // Home-relative defaults keep the guard available without a release pair.
@@ -17,4 +17,12 @@ const template = /* LIVE-JSON-BEGIN */ {
   "newRelease": "~/.local/share/stash-house-v2/releases/unconfigured-new"
 } /* LIVE-JSON-END */;
 
-process.exitCode = await main(liveValues(undefined, true), process.argv.slice(2));
+let config;
+try {
+  config = liveValues(undefined, true);
+} catch {
+  // Do not print the contents of a malformed local configuration.
+  console.log(JSON.stringify({ refused: true, error: "Check the live.mjs template and ~/.config/stash-house/releases.json. Two distinct release IDs are required." }));
+  process.exitCode = REFUSED_EXIT;
+}
+if (config) process.exitCode = await main(config, process.argv.slice(2));

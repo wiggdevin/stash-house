@@ -50,6 +50,10 @@ This does not test a deployed build, actual launch agents or production traffic.
 pnpm --filter @stash/data exec vitest run test/check-guard.test.ts test/switch-small.test.ts
 ```
 
+All live commands (`status`, `switch`, `start-old`) require a valid local release pair.
+Missing or invalid configuration returns refusal code 40 before contacting any service.
+The check script reads just the protected paths. The rehearsal uses a disposable home.
+
 A live switch is a separate operator action. It requires explicit release approval,
 an idle service, a verified backup and two verified release builds. Only on the operator
 machine, keep the pair in `~/.config/stash-house/releases.json` with fields
