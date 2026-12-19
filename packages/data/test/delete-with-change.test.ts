@@ -3,7 +3,7 @@ import { CreateItemInputSchema } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
   PickStore, ReceiptStore, StoreAccessError, UNDO_PENDING_MAX, UndoConflictError, addSavesWithChange, buildUserItem, deleteBoardWithChange,
-  deleteItemWithChange, revertAgentChange,
+  deleteItemWithChange, removeSavesWithChange, revertAgentChange,
 } from "../src/index";
 import { Store } from "../src/store";
 import { fixtureMember, fixtureStore, type FixtureStore } from "./fixture-store";
@@ -79,7 +79,57 @@ describe("deleteItemWithChange", () => {
     const { s, item } = setup(), member = fixtureMember(s, "u_member"), before = tables(s);
     process.env.STASH_AUTH_MODE = "google";
     expect(() => deleteItemWithChange(member, item)).toThrow(StoreAccessError);
+    // A member learns nothing about which ids exist: a missing one is refused the same way.
+    expect(() => deleteItemWithChange(member, "u_00000000000000000000000000000000")).toThrow(StoreAccessError);
+    expect(() => deleteBoardWithChange(member, "b_missing")).toThrow(StoreAccessError);
     expect(tables(s)).toEqual(before);
+  });
+});
+
+describe("references to items that were already gone", () => {
+  const drop = (s: FixtureStore, id: string) => s.db.prepare("DELETE FROM items WHERE workspace_id='personal' AND id=?").run(id);
+
+  it("records them, so undo puts back a save, a cover and a kit membership exactly as they stood", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), gone = userItem(s, "Gone"), kit = userItem(s, "Kit");
+    const [save] = s.addSaves(b.id, [gone, "lib_00"]);
+    s.updateBoard(b.id, { cover: gone });
+    s.addMembership({ kitId: kit, itemId: gone, part: null, role: "member" });
+    drop(s, gone); // removed some older way that left its references behind
+    const before = tables(s);
+
+    const saves = removeSavesWithChange(s, [save!.id]).change;
+    expect(saves.missingItems).toEqual([gone]);
+    revertAgentChange(s, saves);
+    expect(tables(s)).toEqual(before);
+
+    const board = deleteBoardWithChange(s, b.id)!.change;
+    expect(board.missingItems).toEqual([gone]);
+    revertAgentChange(s, board);
+    expect(tables(s)).toEqual(before);
+
+    const kitDelete = deleteItemWithChange(s, kit)!.change;
+    expect(kitDelete.missingItems).toEqual([gone]);
+    revertAgentChange(s, kitDelete);
+    expect(tables(s)).toEqual(before);
+  });
+
+  it("does not list items the change itself deletes or library items, and still refuses an item deleted after it", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), item = userItem(s, "Item"), later = userItem(s, "Later");
+    s.addSaves(b.id, [item, later, "lib_00"]);
+    const own = deleteItemWithChange(s, item)!.change;
+    expect(own).not.toHaveProperty("missingItems");
+    const all = removeSavesWithChange(s, s.listSaves(b.id).map((x) => x.id)).change;
+    expect(all).not.toHaveProperty("missingItems");
+    drop(s, later);
+    expect(conflictsOf(() => revertAgentChange(s, all)).map((c) => [c.entity, c.code])).toEqual([["save", "dependency_missing"]]);
+  });
+
+  it("refuses them without the record, as an older change has it", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), gone = userItem(s, "Gone"), [save] = s.addSaves(b.id, [gone]);
+    drop(s, gone);
+    const { missingItems, ...older } = removeSavesWithChange(s, [save!.id]).change;
+    expect(missingItems).toEqual([gone]);
+    expect(conflictsOf(() => revertAgentChange(s, older)).map((c) => [c.entity, c.code])).toEqual([["save", "dependency_missing"]]);
   });
 });
 
@@ -112,6 +162,16 @@ describe("deleteBoardWithChange", () => {
     s.db.prepare("UPDATE boards SET slug=? WHERE id=?").run(child.slug, taker.id);
     const before = tables(s);
     expect(conflictsOf(() => revertAgentChange(s, res.change)).map((c) => [c.entity, c.code])).toContainEqual(["board", "occupied"]);
+    expect(tables(s)).toEqual(before);
+  });
+
+  it("puts back boards whose parents form a cycle in older data, without tripping the parent link", () => {
+    const s = fixtureStore(), a = s.createBoard({ title: "A" }), b = s.createBoard({ title: "B", parentId: a.id });
+    s.addSaves(b.id, ["lib_00"]);
+    s.db.prepare("UPDATE boards SET parent_id=? WHERE id=?").run(b.id, a.id);
+    const before = tables(s), res = deleteBoardWithChange(s, a.id)!;
+    expect([res.boardIds, res.removedSaves, s.listBoards()]).toEqual([[a.id, b.id], 1, []]);
+    revertAgentChange(s, res.change);
     expect(tables(s)).toEqual(before);
   });
 
@@ -149,5 +209,18 @@ describe("pending undo on a receipt", () => {
     for (const bad of [null, [], "x"]) expect(() => receipts.beginUndo(r.id, bad as never)).toThrow("JSON object");
     expect(() => receipts.beginUndo(r.id, { big: "x".repeat(UNDO_PENDING_MAX) })).toThrow(`over ${UNDO_PENDING_MAX}`);
     expect(receipts.undoPending(r.id)).toBeNull();
+  });
+
+  it("checks what would be stored, and does not read a damaged record as no undo under way", () => {
+    const s = fixtureStore(), r = receipt(s), receipts = new ReceiptStore(s);
+    // An object whose JSON is not an object would read back as nothing pending.
+    for (const sneaky of [{ toJSON: () => null }, { toJSON: () => [1] }, { toJSON: () => undefined }]) expect(() => receipts.beginUndo(r.id, sneaky)).toThrow("JSON object");
+    expect(receipts.undoPending(r.id)).toBeNull();
+    expect(receipts.beginUndo(r.id, { step: 1, at: { toJSON: () => "now" } })).toBe(true);
+    expect(receipts.undoPending(r.id)).toEqual({ step: 1, at: "now" });
+    for (const stored of ["null", "[]", "3"]) {
+      s.db.prepare("UPDATE agent_receipt_undo SET pending_json=? WHERE receipt_id=?").run(stored, r.id);
+      expect(() => receipts.undoPending(r.id)).toThrow(`pending undo record of receipt ${r.id} is not a JSON object`);
+    }
   });
 });

@@ -133,9 +133,22 @@ function storeChange(store: Store, action: StoreChangeAction, rows: Partial<RowD
   const full = { ...emptyRowDiffSet(), ...rows };
   const largest = Math.max(...Object.values(full).map((d) => d.length), merge?.copies.length ?? 0, merge?.duplicates.length ?? 0);
   if (largest > AGENT_CHANGE_ROWS_MAX) throw new AgentChangeTooLargeError(action, largest);
-  const change = StoreAgentChangeSchema.parse({ v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso() });
+  const missing = missingItemsOf(store, full);
+  const change = StoreAgentChangeSchema.parse({ v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso(), ...(missing.length ? { missingItems: missing } : {}) });
   const hold = holdMedia(store, uploadPathsOfChange(change));
   return hold ? { ...change, mediaHoldId: hold } : change;
+}
+/**
+ * User items that rows undo would put back point at but that the store does not hold right after the forward write,
+ * and that the change itself does not bring back: they were already gone, so undo restores the reference as it was.
+ */
+function missingItemsOf(store: Store, rows: RowDiffSet): string[] {
+  const back = new Set(rows.items.filter((d) => d.before !== null).map((d) => d.before!.id)), refs = new Set<string>();
+  for (const d of rows.saves) if (d.before) refs.add(d.before.itemId);
+  for (const d of rows.memberships) if (d.before) { refs.add(d.before.kitId); refs.add(d.before.itemId); }
+  for (const d of rows.picks) if (d.before) refs.add(d.before.itemId);
+  for (const d of rows.boards) if (d.before?.cover) refs.add(d.before.cover);
+  return [...refs].filter((id) => USER_ITEM_ID.test(id) && !back.has(id) && !readItemRow(store, id)).sort();
 }
 export const isStoreChangeEmpty = (c: StoreAgentChange): boolean => Object.values(c.rows).every((d) => d.length === 0);
 const slot = (s: Pick<Save, "itemId" | "part">) => `${s.itemId}\u0000${s.part ?? ""}`;
@@ -269,6 +282,7 @@ export function deleteSavedItemsWithChange(
  * every save back under its own id. Null (nothing written) when the store holds no such item.
  */
 export function deleteItemWithChange(store: Store, id: string): { removedSaves: number; change: StoreAgentChange } | null {
+  if (strictWorkspace()) store.assertOwner();
   return store.transaction(() => {
     const snap = snapshotItem(store, id);
     if (!snap.item) return null;
@@ -284,6 +298,7 @@ export function deleteItemWithChange(store: Store, id: string): { removedSaves: 
  * first.
  */
 export function deleteBoardWithChange(store: Store, id: string): { boardIds: string[]; removedSaves: number; change: StoreAgentChange } | null {
+  if (strictWorkspace()) store.assertOwner();
   return store.transaction(() => {
     const root = readBoardRow(store, id);
     if (!root) return null;
@@ -377,14 +392,21 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push(c); };
   const { boards, items, saves, memberships, picks, chromes } = change.rows;
   let allBefore = true;
-  /** `placed`: fields an earlier undo may have moved when it put the row back (an order key re-keyed off a newer row). */
+  /**
+   * `placed`: position fields (an order key) that do not decide whether a whole row is this change's: an undo may
+   * have re-keyed a row it put back (placeRestored), and deleting a row the change created does not depend on where
+   * it sits. They are ignored for rows the change removed or created; an edit of them still counts.
+   */
   const check = <T extends object>(entity: RowEntity, ds: readonly RowDiff<T>[], key: (r: T) => string, read: (r: T) => T | null, content: (r: T) => Content = withoutStamp, placed: readonly string[] = []) => {
     for (const d of ds) {
-      const ref = (d.after ?? d.before)!, current = read(ref), fields = editedFields(d, content as (r: never) => Content);
+      const fields = editedFields(d, content as (r: never) => Content);
+      // An edit that changed nothing undo compares (only its stamps moved) has nothing to check or put back.
+      if (fields !== null && fields.length === 0) continue;
+      const ref = (d.after ?? d.before)!, current = read(ref);
       const norm = (r: T | null) => (r === null ? null : project(content(r), fields));
-      const normBack = (r: T | null) => { const n = norm(r); return n && d.after === null ? Object.fromEntries(Object.entries(n).filter(([k]) => !placed.includes(k))) : n; };
-      if (!same(normBack(current), normBack(d.before))) allBefore = false;
-      if (!same(norm(current), norm(d.after))) add(stateConflict(entity, key(ref), current, d.after));
+      const whole = (r: T | null) => { const n = norm(r); return n && fields === null ? Object.fromEntries(Object.entries(n).filter(([k]) => !placed.includes(k))) : n; };
+      if (!same(whole(current), whole(d.before))) allBefore = false;
+      if (!same(whole(current), whole(d.after))) add(stateConflict(entity, key(ref), current, d.after));
     }
   };
   check("board", boards, boardRowKey, (r) => readBoardRow(store, r.id));
@@ -408,10 +430,13 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   const membershipsTouched = new Set(memberships.map((d) => membershipRowKey((d.after ?? d.before)!)));
   const picksTouched = new Set(picks.map((d) => pickRowKey((d.after ?? d.before)!)));
   const boardExistsAfter = (id: string) => boardsBack.has(id) || (!boardsGone.has(id) && readBoardRow(store, id) !== null);
+  const missingBefore = new Set(change.missingItems ?? []);
   const itemExistsAfter = (id: string) => {
     if (itemsBack.has(id)) return true;
     if (itemsGone.has(id)) return false;
     if (readItemRow(store, id)) return true;
+    // Already gone when the change committed: undo puts the reference back exactly as it stood.
+    if (missingBefore.has(id)) return true;
     // A user item (u_<hex>) that is no longer in the store was deleted; library items are checked by the store's rule.
     if (USER_ITEM_ID.test(id)) return false;
     try { store.assertItemReference(id); return true; } catch (e) { if (e instanceof StoreAccessError && e.status === 403) throw e; return false; }
@@ -522,44 +547,43 @@ interface OrderRow { id: string; key: string; time: string | null; restored: boo
 
 /**
  * New order keys for the rows an undo wrote back into one ordered group (re-inserted, or given an earlier key).
- * Rows the undo did not write keep their keys.
+ * Rows the undo did not write keep their keys, so other receipts stay valid, and a restored row never shares a key
+ * with one of them: on equal keys the restored row goes first.
  *
- * With `at` (when the change committed), a row saved after it was added after the change. Between two
- * rows that were there already, the restored rows come first and those newer rows follow, so a remove-then-add
- * never interleaves the two, and a restored row never shares a key with a newer row. A tie with a row that was there
- * already is how the group stood before the change, so it is kept. Without `at` (or `time`) no row can be told
- * apart, so a restored row goes before any row it ties with and shares a key with none of them. A row saved in the
- * same millisecond as the change counts as there already: a tie with it is kept rather than guessed away.
+ * Rows added after the change follow the restored rows between the two rows around them that were there already, so
+ * a remove-then-add never interleaves the two groups. A save counts as added after the change when it was saved after
+ * `at`. Kit members keep no time, but a new member is only ever appended, so one that holds a restored member's key
+ * took it after the change (`tiesAreNew`).
  *
- * Restored rows keep their order among themselves. Returns only the keys that change; a run that cannot be re-keyed
- * (no room between equal keys, or legacy keys fractional-indexing cannot read) keeps its keys.
+ * Restored rows keep their order among themselves. Only the restored rows that sit on or past a neighbour's key are
+ * re-keyed. Returns only the keys that change; a run that cannot be re-keyed (no room between equal keys, or legacy
+ * keys fractional-indexing cannot read) keeps its keys.
  */
-function placeRestored(rows: readonly OrderRow[], at: string | undefined): Map<string, string> {
-  const late = (r: OrderRow) => !r.restored && at !== undefined && r.time !== null && r.time > at;
-  const byKey = (a: OrderRow, b: OrderRow) => (a.key !== b.key ? (a.key < b.key ? -1 : 1) : 0);
-  const byId = (a: OrderRow, b: OrderRow) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  // Known times: equal keys keep the stored tie order (key, id). Unknown: a restored row goes first among equals.
-  const cmp = at === undefined
-    ? (a: OrderRow, b: OrderRow) => byKey(a, b) || (a.restored === b.restored ? 0 : a.restored ? -1 : 1) || byId(a, b)
-    : (a: OrderRow, b: OrderRow) => byKey(a, b) || byId(a, b);
+function placeRestored(rows: readonly OrderRow[], at: string | undefined, tiesAreNew: boolean): Map<string, string> {
+  const restoredKeys = new Set(rows.filter((r) => r.restored).map((r) => r.key));
+  const late = (r: OrderRow) => !r.restored && ((at !== undefined && r.time !== null && r.time > at) || (tiesAreNew && restoredKeys.has(r.key)));
+  const cmp = (a: OrderRow, b: OrderRow) =>
+    (a.key !== b.key ? (a.key < b.key ? -1 : 1) : 0) || (a.restored === b.restored ? 0 : a.restored ? -1 : 1) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const sorted = [...rows].sort(cmp), newer = sorted.filter(late), out: OrderRow[] = [];
   let next = 0;
   const flush = (limit: OrderRow | null) => { while (next < newer.length && (limit === null || cmp(newer[next]!, limit) < 0)) out.push(newer[next++]!); };
   for (const r of sorted) if (!late(r)) { if (!r.restored) flush(r); out.push(r); }
   flush(null);
-  // A restored row may tie with a neighbour that was there before the change (known times only), never with another.
-  const tieOk = (r: OrderRow) => at !== undefined && !late(r);
   const keys = new Map<string, string>();
+  const rekey = (run: OrderRow[], lo: string | null, hi: string | null) => {
+    if (!run.length || (lo !== null && hi !== null && lo >= hi)) return;
+    try { generateNKeysBetween(lo, hi, run.length).forEach((k, n) => keys.set(run[n]!.id, k)); } catch { /* keys fractional-indexing cannot read: keep them */ }
+  };
   for (let i = 0; i < out.length;) {
     if (!out[i]!.restored) { i++; continue; }
     let j = i;
     while (j < out.length && out[j]!.restored) j++;
-    const run = out.slice(i, j), below = out[i - 1], above = out[j];
-    const fits = (!below || run[0]!.key > below.key || (tieOk(below) && run[0]!.key === below.key))
-      && (!above || run[run.length - 1]!.key < above.key || (tieOk(above) && run[run.length - 1]!.key === above.key));
-    if (!fits && (!below || !above || below.key < above.key)) {
-      try { generateNKeysBetween(below?.key ?? null, above?.key ?? null, run.length).forEach((k, n) => keys.set(run[n]!.id, k)); } catch { /* keys fractional-indexing cannot read: keep them */ }
-    }
+    const run = out.slice(i, j), lo = i > 0 ? out[i - 1]!.key : null, hi = j < out.length ? out[j]!.key : null;
+    // Rows on or below the key before the run, and rows on or above the key after it, move; the rest keep theirs.
+    const ok = run.filter((r) => (lo === null || r.key > lo) && (hi === null || r.key < hi));
+    const first = ok.length ? run.indexOf(ok[0]!) : run.length, last = ok.length ? run.indexOf(ok[ok.length - 1]!) : -1;
+    if (!ok.length) rekey(run, lo, hi);
+    else { rekey(run.slice(0, first), lo, ok[0]!.key); rekey(run.slice(last + 1), ok[ok.length - 1]!.key, hi); }
     i = j;
   }
   return keys;
@@ -571,11 +595,11 @@ function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>,
   for (const boardId of new Set(restored.values())) {
     const rows = (store.prepare("SELECT id, ord, saved_at FROM saves WHERE workspace_id=:workspace AND board_id=?").all(boardId) as Row[])
       .map((r) => ({ id: str(r.id), key: str(r.ord), time: optStr(r.saved_at), restored: restored.has(str(r.id)) }));
-    for (const [id, key] of placeRestored(rows, at)) setOrder.run(key, id);
+    for (const [id, key] of placeRestored(rows, at, false)) setOrder.run(key, id);
   }
 }
 
-/** Places the kit members an undo wrote back in each kit (memberships keep no time, so nothing counts as newer). */
+/** Places the kit members an undo wrote back in each kit (members keep no time: one holding a restored key is newer). */
 function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string>): void {
   const setOrder = store.prepare("UPDATE memberships SET ord=? WHERE workspace_id=:workspace AND kit_id=? AND item_id=? AND ifnull(part,'')=?");
   const id = (itemId: string, part: string) => `${itemId}\u0000${part}`;
@@ -583,7 +607,7 @@ function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string
     const rows = (store.prepare("SELECT item_id, ifnull(part,'') AS part, ord FROM memberships WHERE workspace_id=:workspace AND kit_id=?").all(kitId) as Row[])
       .map((r) => ({ id: id(str(r.item_id), str(r.part)), key: str(r.ord), time: null, restored: restored.has(`${kitId}\u0000${id(str(r.item_id), str(r.part))}`), itemId: str(r.item_id), part: str(r.part) }));
     const byId = new Map(rows.map((r) => [r.id, r]));
-    for (const [rowId, key] of placeRestored(rows, undefined)) { const r = byId.get(rowId)!; setOrder.run(key, kitId, r.itemId, r.part); }
+    for (const [rowId, key] of placeRestored(rows, undefined, true)) { const r = byId.get(rowId)!; setOrder.run(key, kitId, r.itemId, r.part); }
   }
 }
 
@@ -612,19 +636,13 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
   const goneBoards = boards.filter((d) => d.before === null).map((d) => d.after!.id).sort((a, b) => depth(store, b) - depth(store, a));
   const delBoard = store.prepare("DELETE FROM boards WHERE workspace_id=:workspace AND id=?");
   for (const id of goneBoards) delBoard.run(id);
-  // 3. Boards it removed back as their exact rows, parents before children; then the fields of boards it edited.
-  const back = boards.filter((d) => d.before !== null && d.after === null).map((d) => d.before!), backIds = new Set(back.map((b) => b.id)), placed = new Set<string>();
-  const ordered: BoardRowSnapshot[] = [];
-  const visit = (b: BoardRowSnapshot, trail: Set<string>) => {
-    if (placed.has(b.id) || trail.has(b.id)) return;
-    trail.add(b.id);
-    const parent = b.parentId && backIds.has(b.parentId) ? back.find((x) => x.id === b.parentId) : undefined;
-    if (parent) visit(parent, trail);
-    placed.add(b.id); ordered.push(b);
-  };
-  for (const b of back) visit(b, new Set());
+  // 3. Boards it removed back as their exact rows. A parent that is coming back too is linked once every board is in,
+  // so the order of the rows (or a parent cycle in older data) never trips the parent foreign key.
+  const back = boards.filter((d) => d.before !== null && d.after === null).map((d) => d.before!), backIds = new Set(back.map((b) => b.id));
   const insBoard = store.prepare("INSERT INTO boards (workspace_id, created_by, id, slug, title, description, cover, parent_id, is_private, created_at, updated_at, ord) VALUES (:workspace, ?,?,?,?,?,?,?,?,?,?,?)");
-  for (const b of ordered) insBoard.run(b.createdBy, b.id, b.slug, b.title, b.description, b.cover, b.parentId, b.isPrivate ? 1 : 0, b.createdAt, b.updatedAt, b.ord);
+  for (const b of back) insBoard.run(b.createdBy, b.id, b.slug, b.title, b.description, b.cover, b.parentId && backIds.has(b.parentId) ? null : b.parentId, b.isPrivate ? 1 : 0, b.createdAt, b.updatedAt, b.ord);
+  const linkBoard = store.prepare("UPDATE boards SET parent_id=? WHERE workspace_id=:workspace AND id=?");
+  for (const b of back) if (b.parentId && backIds.has(b.parentId)) linkBoard.run(b.parentId, b.id);
   for (const d of boards) if (d.before && d.after) writeFields(store, "boards", BOARD_COLUMNS, editedFields(d, withoutStamp)!, d.before, "id=?", [d.before.id], now);
   // 4. Items back, then the rows that point at them.
   const insItem = store.prepare("INSERT INTO items (workspace_id, created_by, id, kind, json, created_at, updated_at) VALUES (:workspace, ?,?,?,?,?,?)");
