@@ -29,7 +29,7 @@ vi.mock("@/inspo/twentyfirst", () => ({ searchComponents: mocks.searchComponents
 const { fixtureScope } = await import("../../fixture-store");
 const { startSyncHttp, tempStore } = await import("../server/helpers");
 const {
-  apiRouter, idRoute, paramRoute, plainRoute, scriptedCli, scriptResults, sleep, syntheticLibrary, toolJson, waitFor, writeScript,
+  apiRouter, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, sleep, syntheticLibrary, toolJson, waitFor, writeScript,
 } = await import("./harness");
 const { withFixtureDoc } = await import("../../../../sync/test/fixture");
 
@@ -41,7 +41,9 @@ process.env.USER ||= "lane8";
 const { getIdentityStore, getStore } = await import("@stash/data");
 const { ResearchResultItemSchema } = await import("@stash/schema");
 const { listItemNodes } = await import("@stash/doc");
-const { agentStore, settleJobs } = await import("@/agent-server/state");
+const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
+// The agent run this file starts (through the page), so teardown can end it and its two child processes.
+const guard = runGuard(() => agentGlobals().runs.keys());
 const { solidPng } = await import("@/agent-server/providers/mock");
 
 // --- the server side: real sync server and real route handlers ----------------------------------------------------
@@ -89,11 +91,13 @@ const inspoHit = (i: number) => ({ slug: `room-${i}`, title: `Inspo room ${i}`, 
 const awwwardsHit = (i: number) => ({ title: `Awwwards studio ${i}`, liveUrl: `https://live.lane8.example/studio/${i}`, pageUrl: `https://www.awwwards.com/sites/lane8-studio-${i}`, studio: `Studio ${i}`, awards: ["SOTD"], tags: ["editorial"] });
 const ASSET_HOSTS = new Set(["inspo.lane8.example", "live.lane8.example"]);
 const remoteHits = new Map<string, number>(), failOnce = new Set<string>();
+/** Every server fetch the stub refused, recorded before it throws, so a refusal some caller swallows still fails. */
+const serverRefused: string[] = [];
 const holds = new Map<string, { reached: boolean; release: () => void; gate: Promise<void> }>();
 const png = (seed: number) => new Response(new Uint8Array(solidPng(16, 16, [seed % 256, (seed * 7) % 256, (seed * 13) % 256])), { status: 200, headers: { "content-type": "image/png" } });
 
 async function serverFetch(url: URL): Promise<Response> {
-  if (!ASSET_HOSTS.has(url.hostname)) throw new Error(`test refused a server fetch to ${url.href}`);
+  if (!ASSET_HOSTS.has(url.hostname)) { serverRefused.push(url.href); throw new Error(`test refused a server fetch to ${url.href}`); }
   remoteHits.set(url.href, (remoteHits.get(url.href) ?? 0) + 1);
   const hold = holds.get(url.href);
   if (hold) { holds.delete(url.href); hold.reached = true; await hold.gate; }
@@ -191,6 +195,7 @@ function expectNoRemoteLoads() {
   expect(document.querySelector("img, picture, source, video, audio, iframe, object, embed, link[rel=preload], [src], [srcset], [poster]")).toBeNull();
   expect(document.body.innerHTML).not.toMatch(/url\(/);
   expect(pageViolations).toEqual([]);
+  expect(serverRefused).toEqual([]);
 }
 /** The text fallback and the explicit source link of one card. */
 function expectCard(r: ResearchResultItem, n: number) {
@@ -205,20 +210,26 @@ function expectCard(r: ResearchResultItem, n: number) {
 }
 
 afterAll(async () => {
+  let failure: unknown;
+  try { await guard.stop(); await settleJobs(); } catch (e) { failure = e; }
   cleanup();
   dom.teardown(globalThis);
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  await settleJobs();
   await srv.stop();
+  // The fixtures go only once no CLI or MCP server of this file can still read or write them.
+  const left = guard.leftovers();
+  if (left.length) throw new Error(`kept ${dir}: this file's agent processes ${left.join(", ")} still run`);
   rmSync(dir, { recursive: true, force: true });
   rmSync(lib, { recursive: true, force: true });
+  if (failure) throw failure;
 });
 
 describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloaded and replayed", () => {
   it("renders the real research event as a grid and places eight of twenty with only the failed subset retried", { timeout: 120_000 }, async () => {
     // 1. The agent searches two named sources. The page renders the typed payload from the live stream.
     const { message, files } = writeScript(dir, "grid-search", { calls: [["research_web", { query: QUERY, sources: ["inspo", "awwwards"], limit: 20 }]], hold: false, answer: "Here are twenty references." });
+    guard.track(files);
     process.env.STASH_CLAUDE_BIN = scriptedCli(dir);
     __resetAgentStores();
     showThread();
@@ -303,8 +314,10 @@ describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloa
       expect(researchMeta(item)).toMatchObject({ resultId: r.id, source: r.source, query: QUERY });
     }
     const nodes = await canvasNodes(canvasId);
-    expect(nodes).toHaveLength(8);
-    expect(new Set(nodes.map((n) => n.itemId))).toEqual(new Set(items.map((i) => i.id)));
+    // One whole-item node for each of the eight saved items, and for nothing else.
+    expect(nodes.map((n) => n.itemId).sort()).toEqual(items.map((i) => i.id).sort());
+    expect(new Set(nodes.map((n) => n.id)).size).toBe(8);
+    expect(nodes.every((n) => n.part === null)).toBe(true);
     // The first attempt's nodes stay as they were; the retry only added the two that were missing.
     const byId = (list: { id: string }[]) => [...list].sort((a, b) => a.id.localeCompare(b.id));
     expect(byId(nodes.filter((n) => firstNodes.some((f) => f.id === n.id)))).toEqual(byId(firstNodes));

@@ -11,7 +11,7 @@ import { ResearchResultItemSchema, type ChatEvent, type StashItem } from "@stash
 import { fixtureScope } from "../../fixture-store";
 import { post, startSyncHttp, tempStore } from "../server/helpers";
 import {
-  apiRouter, chatStream, idRoute, plainRoute, scriptedCli, scriptResults, syntheticLibrary, toolJson, waitFor, writeScript, type RouteEntry,
+  apiRouter, chatStream, idRoute, plainRoute, runGuard, scriptedCli, scriptResults, syntheticLibrary, toolJson, writeScript, type RouteEntry,
 } from "./harness";
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn(), searchInspo: vi.fn(), searchWebReferences: vi.fn(), searchComponents: vi.fn() }));
@@ -33,6 +33,8 @@ const { solidPng } = await import("@/agent-server/providers/mock");
 const chat = await import("@/app/api/agent/chat/route");
 const clientAck = await import("@/app/api/agent/client-ack/route");
 const itemRoute = await import("@/app/api/items/[id]/route");
+const canvasesRoute = await import("@/app/api/canvases/route");
+const canvasPosts: unknown[] = [];
 
 const HOME = "lane8-s2-home", NEW = "lane8-s2-refs", QUERY = "quiet editorial interiors", OP = "lane8-s2-place-op";
 const scope = () => fixtureScope(HOME);
@@ -44,12 +46,14 @@ const awwwardsHit = (i: number) => ({ title: `Awwwards studio ${i}`, liveUrl: `h
 const ASSET_HOSTS = new Set(["inspo.lane8.example", "live.lane8.example"]);
 const failOnce = new Set<string>();
 const remoteHits = new Map<string, number>();
+/** Every fetch the stub refused, recorded before it throws, so a refusal some caller swallows still fails the test. */
+const refused: string[] = [];
 const png = (seed: number) => new Response(new Uint8Array(solidPng(16, 16, [seed % 256, (seed * 7) % 256, (seed * 13) % 256])), { status: 200, headers: { "content-type": "image/png" } });
 const realFetch = globalThis.fetch;
 const fetchStub = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
   if (url.hostname === "127.0.0.1") return realFetch(input as Request, init); // the test's own servers only
-  if (!ASSET_HOSTS.has(url.hostname)) throw new Error(`test refused a network fetch to ${url.href}`);
+  if (!ASSET_HOSTS.has(url.hostname)) { refused.push(url.href); throw new Error(`test refused a network fetch to ${url.href}`); }
   remoteHits.set(url.href, (remoteHits.get(url.href) ?? 0) + 1);
   if (failOnce.delete(url.href)) return new Response("busy", { status: 503 });
   return png([...url.pathname].reduce((a, c) => a + c.charCodeAt(0), 0));
@@ -60,7 +64,11 @@ const itemBusyOnce = new Set<string>();
 const sourceUrlOf = (id: string) => getStore(fixtureScope()).getItem(id)?.provenance.sourceUrl ?? null;
 const routes: RouteEntry[] = [
   plainRoute(/^\/api\/agent\/research$/, await import("@/app/api/agent/research/route")),
-  plainRoute(/^\/api\/canvases$/, await import("@/app/api/canvases/route")),
+  // The agent's create_canvas lands here; each registration request is kept to compare with what is stored.
+  plainRoute(/^\/api\/canvases$/, {
+    ...canvasesRoute,
+    POST: async (req: Request) => { canvasPosts.push(await req.clone().json().catch(() => null)); return canvasesRoute.POST(req); },
+  }),
   idRoute(/^\/api\/items\/([^/]+)$/, {
     GET: (req, ctx) => ctx.params.then(({ id }) => {
       const url = sourceUrlOf(id);
@@ -78,16 +86,21 @@ beforeAll(async () => {
   fixtureScope(HOME);
   srv = await startSyncHttp(dir, apiRouter(routes, unknownRoutes), { resolveItem: (id: string, s: never) => getStore(s).getItem(id) });
 }, 65_000);
+// Every agent run this file starts, so a failure at any point still ends it and its two child processes.
+const guard = runGuard(() => agentGlobals().runs.keys());
 afterEach(async () => {
-  await waitFor("agent runs to end", () => agentGlobals().runs.size === 0, 15_000).catch(() => undefined);
-  await settleJobs();
+  try { await guard.stop(); } finally { await settleJobs(); }
 });
 afterAll(async () => {
+  let failure: unknown;
+  try { await guard.stop(); await settleJobs(); } catch (e) { failure = e; }
   vi.unstubAllGlobals();
-  await settleJobs();
   await srv?.stop();
+  const left = guard.leftovers();
+  if (left.length) throw new Error(`kept ${dir}: this file's agent processes ${left.join(", ")} still run`);
   rmSync(dir, { recursive: true, force: true });
   rmSync(lib, { recursive: true, force: true });
+  if (failure) throw failure;
 });
 
 function useFixtures() {
@@ -105,15 +118,18 @@ async function browserAck(e: Extract<ChatEvent, { type: "client_command" }>) {
 /** One agent turn on the home canvas, run to the end. */
 async function turn(name: string, calls: [string, Record<string, unknown>][], conversationId?: string) {
   const { message, files } = writeScript(dir, name, { calls, hold: false });
+  const tracked = guard.track(files);
   process.env.STASH_CLAUDE_BIN = scriptedCli(dir);
   const res = await chat.POST(post(`${srv.origin}/api/agent/chat`, {
     scope: { type: "canvas", canvasId: HOME }, context: { surface: "canvas", selectedNodeIds: [], itemIds: [] }, message,
     ...(conversationId ? { conversationId } : {}),
   }));
   expect(res.status).toBe(200);
-  const stream = chatStream(res, browserAck);
+  const stream = (tracked.stream = chatStream(res, browserAck));
   const start = await stream.first("start");
+  tracked.runId = start.runId;
   await stream.done;
+  expect(refused).toEqual([]);
   expect(stream.events.at(-1)).toMatchObject({ type: "done" });
   return { start, events: stream.events, results: scriptResults(files) };
 }
@@ -129,13 +145,17 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     useFixtures();
 
     // Turn 1, search only: the agent asks for two named sources and 20 results.
+    expect(store().listCanvases().map((c) => (c as { id: string }).id)).toEqual([HOME]);
     const search = await turn("s2-search", [["research_web", { query: QUERY, sources: ["inspo", "awwwards"], limit: 20 }]]);
     expect(search.results.map((r) => [r.name, r.isError])).toEqual([["research_web", false]]);
-    const found = toolJson(search.results[0]!.text) as { results: unknown[]; sources: { requested: string[]; searched: string[] } };
+    const found = toolJson(search.results[0]!.text) as { results: unknown[]; warnings: string[]; sources: Record<string, unknown> };
     expect(found.results).toHaveLength(20);
     const results = found.results.map((r) => ResearchResultItemSchema.parse(r));
     expect(new Set(results.map((r) => r.source))).toEqual(new Set(["inspo", "awwwards"]));
-    expect(found.sources).toMatchObject({ requested: ["inspo", "awwwards"], searched: expect.arrayContaining(["inspo", "awwwards"]) });
+    // Exactly the two chosen sources ran: none skipped, none failed, nothing else searched (21st and web stay out).
+    expect(found.sources).toEqual({ requested: ["inspo", "awwwards"], searched: ["inspo", "awwwards"], skipped: [], failed: [] });
+    expect(found.warnings).toEqual([]);
+    expect([mocks.searchInspo.mock.calls.length, mocks.searchWebReferences.mock.calls.length]).toEqual([1, 1]);
     for (const r of results) {
       expect(r.id).toBe(researchResultId(r.url));
       expect(r.provenance).toMatchObject({ source: r.source, query: QUERY });
@@ -172,6 +192,12 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     ]);
     for (const i of [1, 6]) expect(run1.results[i]!.text).toMatch(/503/);
     const savedIds = picked.map((_, i) => (run1.results[i]!.isError ? null : (toolJson(run1.results[i]!.text).item.id as string)));
+    // The new canvas is stored under the id and title the agent asked for, registered by its own create_canvas
+    // request. Checked before anything below opens the canvas: the sync test fixture's grant registers a missing
+    // canvas (under its id as title), which would hide a missing registration.
+    expect(toolJson(run1.results[8]!.text)).toEqual({ canvasId: NEW, title: "Lane 8 research picks" });
+    expect(canvasPosts).toEqual([{ id: NEW, title: "Lane 8 research picks" }]);
+    expect(store().listCanvases().map((c) => ({ ...(c as object) }))).toEqual([{ id: HOME, title: HOME }, { id: NEW, title: "Lane 8 research picks" }]);
 
     // Provenance survives the save: the result id, the chosen source, the query, and the server's own check.
     for (const [i, r] of picked.entries()) {
@@ -209,20 +235,30 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     expect(toolJson(run2.results[2]!.text)).toMatchObject({ deduplicated: true, item: { id: savedIds[3] } });
     const last = toolJson(run2.results[3]!.text);
     expect(last.counts).toEqual({ requested: 3, placed: 2, alreadyPlaced: 1, failed: 0 });
+    // The saved item of every pick, in pick order: six from turn 2, the two redone saves from turn 3.
+    const itemOf = picked.map((_, i) => savedIds[i] ?? (toolJson(run2.results[again.indexOf(i)]!.text).item.id as string));
+    expect(new Set(itemOf).size).toBe(8);
+    const outcomes = last.outcomes as { itemId: string; nodeId: string; status: string }[];
+    expect(outcomes.map((o) => [o.status, o.itemId])).toEqual([["placed", itemOf[1]], ["placed", itemOf[6]], ["already_placed", itemOf[3]]]);
+    expect(outcomes[2]!.nodeId).toBe(nodeOf.get(itemOf[3]!));
+    for (const o of outcomes.slice(0, 2)) nodeOf.set(o.itemId, o.nodeId);
 
-    // Exactly one node per selected result, one library item per URL, earlier nodes untouched.
+    // Exactly one node per selected result: the canvas holds eight whole-item nodes whose ids are the ones the tool
+    // reported, one for each of the eight saved items and none for anything else, all in the one section.
     canvas = await canvasNodes();
-    expect(canvas.items).toHaveLength(8);
-    expect(canvas.sections).toHaveLength(1);
-    expect(new Set(canvas.items.map((n) => `${n.itemId}\u0000${n.part ?? ""}`)).size).toBe(8);
-    for (const [itemId, nodeId] of nodeOf) expect(canvas.items.find((n) => n.itemId === itemId)?.id).toBe(nodeId);
+    expect(canvas.sections).toEqual([first.sectionId]);
+    const byNode = (list: { id: string; itemId: string }[]) => [...list].map((n) => [n.id, n.itemId]).sort((a, b) => a[0]!.localeCompare(b[0]!));
+    expect(byNode(canvas.items)).toEqual(byNode(itemOf.map((itemId) => ({ id: nodeOf.get(itemId)!, itemId }))));
+    expect(canvas.items.map((n) => [n.part, n.parentId])).toEqual(Array.from({ length: 8 }, () => [null, first.sectionId]));
+    // One library item per URL: the eight saved items are the research items, each from its pick's URL.
     const items = researchItems();
-    expect(items).toHaveLength(8);
-    expect(new Set(items.map((i) => i.provenance.sourceUrl)).size).toBe(8);
+    expect(items.map((i) => i.id).sort()).toEqual([...itemOf].sort());
+    for (const [i, r] of picked.entries()) expect(store().getItem(itemOf[i]!)?.provenance.sourceUrl).toBe(r.url);
     expect(new Set(items.map((i) => (i.provenance.sourceMeta as { research: { resultId: string } }).research.resultId))).toEqual(new Set(picked.map((r) => r.id)));
     // Each failing host was asked twice (failure, retry); every other picked URL once; nothing unpicked was fetched.
     expect([...remoteHits.keys()].sort()).toEqual(picked.map((r) => r.url).sort());
     for (const [i, r] of picked.entries()) expect(remoteHits.get(r.url)).toBe(i === 1 || i === 6 ? 2 : i === 3 ? 2 : 1);
     expect(unknownRoutes).toEqual([]);
+    expect(refused).toEqual([]);
   });
 });
