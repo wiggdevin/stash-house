@@ -164,6 +164,9 @@ export type KitTail = z.infer<typeof KitTailSchema>;
  * `kitTails` gives, for each kit whose members undo would write back, its highest member key right after the change
  * committed. Members are only ever appended, so one past that key was added since: undo places restored members
  * before those, as it does for saves saved after `at`.
+ *
+ * `seq` numbers the change among its workspace's changes (a counter the store keeps, so it orders changes made in
+ * the same millisecond too). Undo uses it to tell which of its own earlier order-key moves came after this change.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -175,6 +178,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   at: z.iso.datetime().optional(),
   missingItems: z.array(z.string().min(1).max(256)).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   kitTails: z.array(KitTailSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
+  seq: z.number().int().positive().optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
