@@ -85,6 +85,18 @@ CREATE TABLE IF NOT EXISTS agent_change_marks (
   PRIMARY KEY (workspace_id, run_id, n)
 ) WITHOUT ROWID;
 
+-- Order keys an undo moved a save or kit member to, off the key it wrote back (placeRestored in agent-changes.ts).
+-- A later undo reads the row at to_key as still at from_key, so a row restored into a tie is not mistaken for one
+-- changed since. Written in the undo's transaction.
+CREATE TABLE IF NOT EXISTS agent_undo_rekeys (
+  workspace_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  to_key TEXT NOT NULL,
+  from_key TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, entity, row_key, to_key)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS component_artifacts (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
