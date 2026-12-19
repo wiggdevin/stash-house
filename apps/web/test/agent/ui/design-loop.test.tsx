@@ -130,10 +130,10 @@ it("streams tools, keeps sites across rounds, jumps to results/notes, handles re
   expect(screen.getByTestId("agent-image-toggle").getAttribute("aria-expanded")).toBe("false");
   click("Seat 1 site 2");
   expect(focusNodes).toHaveBeenCalledWith([site]);
-  fireEvent.click(screen.getByTestId("agent-dock-toggle"));
+  fireEvent.click(await screen.findByTestId("agent-dock-toggle"));
   click("Notes card");
   expect(focusNodes).toHaveBeenCalledWith([notes]);
-  fireEvent.click(screen.getByTestId("agent-dock-toggle"));
+  fireEvent.click(await screen.findByTestId("agent-dock-toggle"));
   focusNodes.mockClear();
   act(() => remove(doc, [site], LOCAL));
   click("Seat 1 site 2");
