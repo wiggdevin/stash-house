@@ -1268,7 +1268,9 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
                 tags: c.motion ? ["component", "motion"] : ["component"],
               }));
             }
-          } else if (requested) {
+          } else {
+            // Every attempted search reports a links-only answer, chosen or not: a default search runs 21st.dev only
+            // with a key (see the plan), so this is a rate limit, a refused key or an outage, never the no-key skip.
             const reason = found.status === undefined ? found.reason : `${found.reason} (HTTP ${found.status})`;
             fail("21st", `21st.dev search returned links only (${reason})`, reason, linksOnlyRetryable(found));
           }

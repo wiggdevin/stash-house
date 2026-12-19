@@ -950,6 +950,67 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
     }
   });
 
+  it("reports every attempted 21st.dev search that answers links only, on a default search too, and still leaves it out without a key (Astra review of 14338f6)", async () => {
+    const ddg = (q: string) => `https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`;
+    // Both default forms: sources left out, and an empty list (the route drops it; researchWeb treats it the same).
+    const forms = [["omitted", {}], ["empty", { sources: [] as string[] }]] as const;
+    const actual = await vi.importActual<typeof import("@/inspo/twentyfirst")>("@/inspo/twentyfirst");
+    const endpointCalls = (fetchFn: ReturnType<typeof routeFetch>) => fetchFn.mock.calls.filter(([u]) => String(u) === actual.TWENTYFIRST_ENDPOINT).length;
+
+    // No key: a default search leaves 21st.dev out, as before. It is not searched, not called and not a failure.
+    mocks.searchComponents.mockImplementation((q: string) => actual.searchComponents(q));
+    for (const [form, sources] of forms) {
+      const q = `default ${form} without key`;
+      const fetchFn = routeFetch({ [ddg(q)]: () => Response.json({}) });
+      const out = await researchWeb(scope, { query: q, ...sources });
+      expect(out.sources).toEqual({ requested: null, searched: ["web", "inspo", "awwwards"], skipped: [], failed: [] });
+      expect(out.warnings.some((w) => w.includes("21st.dev"))).toBe(false);
+      expect(endpointCalls(fetchFn)).toBe(0);
+    }
+
+    // With a key, through the real adapter with 21st.dev's answer faked at the fetch seam: one request per search, and
+    // a links-only answer is a failure classified exactly as for an explicit choice.
+    vi.stubEnv("TWENTYFIRST_API_KEY", "fake-key-for-tests");
+    const statuses = [
+      [429, "refused (HTTP 429)", true],
+      [401, "refused (HTTP 401)", false],
+      [403, "refused (HTTP 403)", false],
+      [503, "unavailable (HTTP 503)", true],
+      [404, "unavailable (HTTP 404)", false],
+    ] as const;
+    for (const [form, sources] of forms) {
+      for (const [status, reason, retryable] of statuses) {
+        const q = `default ${form} ${status}`;
+        const fetchFn = routeFetch({ [ddg(q)]: () => Response.json({}), [actual.TWENTYFIRST_ENDPOINT]: () => Response.json({ error: "no" }, { status }) });
+        const out = await researchWeb(scope, { query: q, ...sources });
+        expect(out.sources).toEqual({ requested: null, searched: ["web", "inspo", "awwwards", "21st"], skipped: [], failed: [{ source: "21st", reason, retryable }] });
+        expect(out.warnings).toContain(`21st.dev search returned links only (${reason})`);
+        expect(endpointCalls(fetchFn)).toBe(1);
+        expect(JSON.stringify(out)).not.toContain("fake-key-for-tests");
+      }
+    }
+
+    // The same through the route, for both forms, and an explicit choice reports the same 429 as before.
+    for (const body of [{ query: "route omitted 429" }, { query: "route empty 429", sources: [] }, { query: "route explicit 429", sources: ["21st"] }]) {
+      routeFetch({ [ddg(body.query)]: () => Response.json({}), [actual.TWENTYFIRST_ENDPOINT]: () => Response.json({ error: "no" }, { status: 429 }) });
+      const res = await route.POST(jsonReq(body));
+      expect(res.status).toBe(200);
+      const out = (await res.json()) as { sources: { failed: unknown[] } };
+      expect(out.sources.failed).toEqual([{ source: "21st", reason: "refused (HTTP 429)", retryable: true }]);
+    }
+
+    // Answers the adapter gives without an HTTP status, on a default search: no answer may pass later, and a key that
+    // went missing between the plan and the call is not retryable.
+    for (const [form, sources] of forms) {
+      for (const [answer, retryable] of [[{ reason: "unavailable" }, true], [{ reason: "no_key" }, false]] as const) {
+        routeFetch({ [ddg(`default ${form} ${answer.reason}`)]: () => Response.json({}) });
+        mocks.searchComponents.mockResolvedValueOnce({ mode: "links", query: "q", home: "https://21st.dev/", ...answer });
+        const out = await researchWeb(scope, { query: `default ${form} ${answer.reason}`, ...sources });
+        expect(out.sources?.failed).toEqual([{ source: "21st", reason: answer.reason, retryable }]);
+      }
+    }
+  });
+
   // Last in this block: it replaces the in-memory sightings and loads the module again, as a process restart does.
   it("treats a restart as lost evidence, so a later sighting never verifies an earlier result", async () => {
     const url = "https://restart.example/a", other = "https://restart.example/b", fresh = "https://restart.example/c", fresh2 = "https://restart.example/d";
