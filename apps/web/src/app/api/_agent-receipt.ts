@@ -72,6 +72,19 @@ export function commitAgentChange<T>(
 }
 
 /**
+ * A write that people and agent runs both make: without a run header it runs as it always has and keeps nothing;
+ * with one it goes through commitAgentChange, so it commits only together with its recorded change.
+ */
+export function agentWrite<T>(
+  req: Request, store: Store, write: () => T, describe: (result: T) => { change: Record<string, unknown>; label: string } | null,
+): T {
+  return agentRunIdOf(req) === null ? write() : commitAgentChange(req, store, write, describe);
+}
+
+/**
+ * @deprecated Records after the write has committed, so a run that cannot take the change still gets the write.
+ * Kept only for agent/research/route.ts until its owner moves it to commitAgentChange; do not add callers.
+ *
  * Record-after-commit, for routes outside this lane that still record their legacy change after the write: adds
  * the change to the request's live run of the same workspace and user. Returns whether it was kept. Prefer
  * commitAgentChange, which refuses the write instead of committing it without its change.
