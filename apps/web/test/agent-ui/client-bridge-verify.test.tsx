@@ -558,6 +558,16 @@ describe("open_item and close_modal are verified", () => {
     );
   });
 
+  it("a close with nothing to close does not supersede a navigation that has already landed", async () => {
+    ackOk();
+    slowFrames(20);
+    const nav = run({ type: "navigate", href: "/b/board-1" }, { router: routerTo(), getRevision: () => 1 }, "cmd_nav");
+    await vi.waitFor(() => expect(here()).toBe("/b/board-1"));
+    const close = await run({ type: "close_modal" }, { router: routerTo() }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false } });
+    expect(await nav).toMatchObject({ ok: true, result: { navigated: "/b/board-1" } });
+  });
+
   it("a close after an open that has landed closes it with back()", async () => {
     ackOk();
     const router = routerTo({ onLand: () => mountItem("it_1") });

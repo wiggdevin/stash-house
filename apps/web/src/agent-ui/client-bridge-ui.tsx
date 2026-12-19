@@ -919,29 +919,28 @@ export async function executeClientCommand(
         return finish({ ok: true, result: { id: command.id, presentation, href: target } });
       }
       case "close_modal": {
-        // The close is the newest command: an older one still waiting (an open, say) is superseded.
+        const here = currentUrl();
+        // An earlier navigation that has not landed yet (an open, say).
+        const unlanded = inFlight !== null && here !== null && !samePath(here, inFlight.target) ? inFlight : null;
+        if (!unlanded && !isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
+        // The close acts, so it is the newest command: an older one still waiting is superseded.
         const epoch = ++navigationEpoch;
-        const pending = inFlight;
         inFlight = null;
         const beforeRev = readRevision();
-        const here = currentUrl();
-        const pendingLanded = pending !== null && here !== null && samePath(here, pending.target);
-        if (pending && !pendingLanded && here) {
-          // That navigation has not landed. Navigating to where the page is now discards it (Next keeps only the
-          // newest navigation), so a late open cannot land after this close and leave the item open.
+        if (unlanded && here && !isItemModalOpen()) {
+          // Nothing is open yet. Navigating to where the page is now discards the unlanded navigation (Next keeps
+          // only the newest one), so a late open cannot land after this close and leave the item open.
           (env.router.replace ?? env.router.push)(displayLocation(here)!, { scroll: false });
-        }
-        if (!isItemModalOpen()) {
-          if (!pending || pendingLanded) return finish({ ok: true, result: { closed: false } });
-          const stays = () => !isItemModalOpen() && !samePath(currentUrl() ?? here!, pending.target);
+          const stays = () => !isItemModalOpen() && !samePath(currentUrl() ?? here, unlanded.target);
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
           if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
           if (outcome === "expired") return finish(expiredFailure("closing the item", null));
           if (outcome !== "matched") {
             return finish(failure("modal_still_open", "An earlier navigation opened the item view after all.", { actual: displayLocation(currentUrl()) }));
           }
-          return finish({ ok: true, result: { closed: false, discarded: displayLocation(pending.target) } });
+          return finish({ ok: true, result: { closed: false, discarded: displayLocation(unlanded.target) } });
         }
+        // An item is open. Going back closes it, and as the newest navigation it also discards one still pending.
         env.router.back();
         const outcome = await confirmState(() => !isItemModalOpen(), epoch, limits(), beforeRev, readRevision);
         if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
