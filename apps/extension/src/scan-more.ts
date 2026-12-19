@@ -1,25 +1,14 @@
-const SCAN_MORE_SCREENS = 20;
-const SCAN_MORE_IDLE = 2;
-export const SCAN_MORE_WALL_MS = 60_000;
-export const SCAN_MORE_STEP_MS = 5_000;
-const SCAN_MORE_BACK_PX = 2;
+export const SCAN_MORE_WALL_MS = 60_000, SCAN_MORE_STEP_MS = 5_000;
 
 interface ScanMoreSteps {
-  begin(): Promise<number>;
-  step(): Promise<unknown>;
-  wait(): Promise<void>;
-  collect(isLive: () => boolean): Promise<number>;
-  restore(to: number): Promise<number | void>;
-  stopped(): boolean;
+  begin(): Promise<number>; step(): Promise<unknown>; wait(): Promise<void>;
+  collect(isLive: () => boolean): Promise<number>; restore(to: number): Promise<number | void>; stopped(): boolean;
 }
-interface ScanMoreClock { now?: () => number; timer?: (ms: number) => Promise<void>; }
 type ScanMoreEnd = "bound" | "idle" | "stopped" | "time" | "failed";
-interface ScanMoreResult { screens: number; added: number; reason: ScanMoreEnd; error?: string; back: boolean; }
+interface ScanMoreResult { screens: number; added: number; reason: ScanMoreEnd; error?: string; back: boolean }
 
-export async function scanMore(s: ScanMoreSteps, clock: ScanMoreClock = {}): Promise<ScanMoreResult> {
-  const now = clock.now ?? Date.now;
-  const timer = clock.timer ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const t0 = now();
+export async function scanMore(s: ScanMoreSteps, clock: { now?: () => number; timer?: (ms: number) => Promise<void> } = {}): Promise<ScanMoreResult> {
+  const now = clock.now ?? Date.now, timer = clock.timer ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))), t0 = now();
   const bounded = async <T>(f: (isLive: () => boolean) => Promise<T>, own = false): Promise<T> => {
     let live = true;
     const ms = own ? SCAN_MORE_STEP_MS : Math.max(0, Math.min(SCAN_MORE_STEP_MS, SCAN_MORE_WALL_MS - (now() - t0)));
@@ -31,7 +20,7 @@ export async function scanMore(s: ScanMoreSteps, clock: ScanMoreClock = {}): Pro
     const at0 = await bounded(() => s.begin());
     if (typeof at0 !== "number" || !Number.isFinite(at0)) throw new Error("The page gave no scroll position");
     start = at0;
-    while (screens < SCAN_MORE_SCREENS) {
+    while (screens < 20) {
       if (s.stopped()) { reason = "stopped"; break; }
       if (now() - t0 >= SCAN_MORE_WALL_MS) { reason = "time"; break; }
       await bounded(() => s.step());
@@ -41,18 +30,13 @@ export async function scanMore(s: ScanMoreSteps, clock: ScanMoreClock = {}): Pro
       if (s.stopped()) { reason = "stopped"; break; }
       const n = await bounded((isLive) => s.collect(isLive));
       added += n;
-      idle = n > 0 ? 0 : idle + 1;
-      if (idle >= SCAN_MORE_IDLE) { reason = "idle"; break; }
+      if ((idle = n > 0 ? 0 : idle + 1) >= 2) { reason = "idle"; break; }
     }
-  } catch (e) {
-    reason = "failed";
-    error = e instanceof Error ? e.message : "Scan more failed";
-  }
+  } catch (e) { reason = "failed"; error = e instanceof Error ? e.message : "Scan more failed"; }
   let back = false;
   if (start !== null) {
-    const to = start;
-    const at = await bounded(() => Promise.resolve(s.restore(to)), true).catch(() => undefined);
-    back = typeof at === "number" && Number.isFinite(at) && Math.abs(at - to) <= SCAN_MORE_BACK_PX;
+    const to = start, at = await bounded(() => Promise.resolve(s.restore(to)), true).catch(() => undefined);
+    back = typeof at === "number" && Number.isFinite(at) && Math.abs(at - to) <= 2;
   }
   return { screens, added, reason, ...(error ? { error } : {}), back };
 }

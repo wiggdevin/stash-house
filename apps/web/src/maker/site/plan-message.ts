@@ -1,31 +1,25 @@
 import { PickRoleSchema, SITE_SECTION_TYPES, SiteScrollRoleSchema } from "@stash/schema";
-import { directionIds, directionStep, PLAN_BUILD_HEAD, PLAN_REBUILD_TAIL, PLAN_SECTIONS_HEAD, PLAN_VERSIONS, type PlanVersion } from "./plan";
+import {
+  directionIds, directionStep, FONTS_NONE, formatSectionBody, formatSteps, formatStyleLines, PALETTE_NONE,
+  PLAN_BUILD_HEAD, PLAN_REBUILD_TAIL, PLAN_SECTIONS_HEAD, PLAN_VERSIONS, planQuote, type PlanVersion,
+} from "./plan";
 
-const LINE_MAX = 80;
-const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
-const ID = "[A-Za-z0-9_-]{1,200}", KEY = "[a-z0-9][a-z0-9-]{0,39}", PART = String.raw`\w{1,40}(?:\[\d{1,4}\])?`;
-const HEX = "#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?";
+const LINE_MAX = 80, JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
+const ID = "[A-Za-z0-9_-]{1,200}", KEY = "[a-z0-9][a-z0-9-]{0,39}", PART = String.raw`\w{1,40}(?:\[\d{1,4}\])?`, HEX = "#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?";
 const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const TYPES = SITE_SECTION_TYPES.map((t) => escRe(t.label)).join("|");
-const ROLES = PickRoleSchema.options.join("|");
-const ACTS = SiteScrollRoleSchema.options.join("|");
 
 const BUILD_HEAD = new RegExp(`^${escRe(PLAN_BUILD_HEAD[0])}(${ID})${escRe(PLAN_BUILD_HEAD[1])}$`);
 const TITLE = new RegExp(`^Title: (${JSON_STRING})\\.$`);
 const REBUILD_HEAD = new RegExp(`^Rebuild only the section with key (${KEY}) of site make (${ID}) \\(current rev (\\d{1,9})\\)${escRe(PLAN_REBUILD_TAIL)}$`);
 const SECTION_HEAD = new RegExp(`^\\d{1,3}\\. key (${KEY}) · (.*)$`);
-const SECTION_BODY = new RegExp(`^(${TYPES}) · name (${JSON_STRING})(?: · notes (${JSON_STRING}))?(?: · scroll act (${ACTS}))? · references: (.+)$`);
-const REF = new RegExp(`^(${ID})(?:#(${PART}))? \\((${ROLES})\\)$`);
-const PALETTE_NONE = "Palette: choose one from the references (at most 6 colours).";
+const SECTION_BODY = new RegExp(`^(${SITE_SECTION_TYPES.map((t) => escRe(t.label)).join("|")}) · name (${JSON_STRING})(?: · notes (${JSON_STRING}))?(?: · scroll act (${SiteScrollRoleSchema.options.join("|")}))? · references: (.+)$`);
+const REF = new RegExp(`^(${ID})(?:#(${PART}))? \\((${PickRoleSchema.options.join("|")})\\)$`);
 const PALETTE = new RegExp(`^Palette(?: \\(from item (${ID})\\))?: (${HEX}(?:, ${HEX})*)\\. Pass it as palette; use bg-p1, text-p2 and so on\\.$`);
-const FONTS_NONE = "Fonts: the default (Inter).";
 const FONTS = new RegExp(`^Fonts: (${ID}) \\(font-f1, display\\)(?:, (${ID}) \\(font-f2, text\\)(?:, (${ID}) \\(font-f3\\))?)?\\. Pass them as fontItemIds\\.$`);
 
-type Ref = { id: string; part: string | undefined; role: string };
-type Section = { label: string; name: string; notes: string; act: string | undefined; refs: Ref[] };
+type Section = { label: string; name: string; notes: string; act: string | undefined; refs: { itemId: string; part: string | undefined; role: string }[] };
 type Style = { palette: { itemId: string | undefined; hexes: string } | null; fonts: string[] };
 
-const quote = (s: string) => JSON.stringify(s.replace(/\s+/g, " ").trim());
 function str(json: string | undefined): string | null {
   if (json === undefined) return null;
   try { const v: unknown = JSON.parse(json); return typeof v === "string" ? v : null; } catch { return null; }
@@ -43,12 +37,12 @@ function parseSection(body: string): Section | null {
   if (!m) return null;
   const name = str(m[2]), notes = m[3] === undefined ? "" : str(m[3]);
   if (name === null || notes === null) return null;
-  const refs: Ref[] = [];
+  const refs: Section["refs"] = [];
   if (m[5] !== "none") {
     for (const r of m[5]!.split(", ")) {
       const x = REF.exec(r);
       if (!x) return null;
-      refs.push({ id: x[1]!, part: x[2], role: x[3]! });
+      refs.push({ itemId: x[1]!, part: x[2], role: x[3]! });
     }
   }
   return { label: m[1]!, name, notes, act: m[4], refs };
@@ -61,19 +55,7 @@ function parseStyle(palette: string | undefined, fonts: string | undefined): Sty
   return { palette: p ? { itemId: p[1], hexes: p[2]! } : null, fonts: f ? f.slice(1).filter((x): x is string => x !== undefined) : [] };
 }
 
-const sectionBody = (s: Section, v: PlanVersion, scroll: boolean) =>
-  `${s.label} · name ${quote(s.name)}${s.notes.trim() ? ` · notes ${quote(s.notes)}` : ""}${v.scrollWords && scroll && s.act ? ` · scroll act ${s.act}` : ""} · references: ${s.refs.length ? s.refs.map((r) => `${r.id}${r.part ? `#${r.part}` : ""} (${r.role})`).join(", ") : "none"}`;
-const styleLines = (st: Style): string[] => [
-  st.palette ? `Palette${st.palette.itemId ? ` (from item ${st.palette.itemId})` : ""}: ${st.palette.hexes}. Pass it as palette; use bg-p1, text-p2 and so on.` : PALETTE_NONE,
-  st.fonts.length ? `Fonts: ${st.fonts.map((id, i) => `${id} (font-f${i + 1}${i === 0 ? ", display" : i === 1 ? ", text" : ""})`).join(", ")}. Pass them as fontItemIds.` : FONTS_NONE,
-];
-const steps = (sections: readonly Section[], call: string) => {
-  const ids = [...new Set(sections.flatMap((s) => s.refs.map((r) => r.id)))];
-  return ids.length ? `Steps: 1) call view_items on ${ids.join(", ")} and look at them. 2) call ${call}` : `Steps: call ${call}`;
-};
-const rules = (v: PlanVersion, scroll: boolean) => [...v.rules, ...(scroll ? v.scrollRules : [])];
-const direction = (v: PlanVersion, sections: readonly Section[], st: Style) =>
-  v.directionWords ? directionStep(directionIds([...new Set(sections.flatMap((s) => s.refs.map((r) => r.id)))], st.palette?.itemId ?? null, st.fonts, v.directionCap), st.palette !== null) : "";
+const refIdsOf = (sections: readonly Section[]) => [...new Set(sections.flatMap((s) => s.refs.map((r) => r.itemId)))];
 
 function buildLine(message: string, lines: readonly string[], v: PlanVersion): string | null {
   const frame = BUILD_HEAD.exec(lines[0]!)?.[1], title = str(TITLE.exec(lines[1] ?? "")?.[1]);
@@ -88,12 +70,14 @@ function buildLine(message: string, lines: readonly string[], v: PlanVersion): s
   }
   const style = parseStyle(lines[3 + sections.length], lines[4 + sections.length]);
   if (!sections.length || !style) return null;
+  const ids = refIdsOf(sections);
+  const dir = v.directionWords ? directionStep(directionIds(ids, style.palette?.itemId ?? null, style.fonts, v.directionCap), style.palette !== null) : "";
   for (const scroll of [false, true]) {
     const made = [
-      `${PLAN_BUILD_HEAD[0]}${frame}${PLAN_BUILD_HEAD[1]}`, `Title: ${quote(title)}.`, PLAN_SECTIONS_HEAD,
-      ...sections.map((s, i) => `${i + 1}. key ${s.key} · ${sectionBody(s, v, scroll)}`),
-      ...styleLines(style), ...rules(v, scroll), steps(sections, "build_site once"),
-      `with frameId ${frame}${v.scrollWords && scroll ? ', mode "scroll"' : ""}, one page "index", and one section per plan section in this order, each with its key and name.${direction(v, sections, style)}`,
+      `${PLAN_BUILD_HEAD[0]}${frame}${PLAN_BUILD_HEAD[1]}`, `Title: ${planQuote(title)}.`, PLAN_SECTIONS_HEAD,
+      ...sections.map((s, i) => `${i + 1}. key ${s.key} · ${formatSectionBody(s.label, s.name, s.notes, s.act, s.refs, v.scrollWords && scroll)}`),
+      ...formatStyleLines(style.palette, style.fonts), ...v.rules, ...(scroll ? v.scrollRules : []), formatSteps(ids, "build_site once"),
+      `with frameId ${frame}${v.scrollWords && scroll ? ', mode "scroll"' : ""}, one page "index", and one section per plan section in this order, each with its key and name.${dir}`,
       v.buildClosing,
     ].join("\n");
     if (made === message) return fit("Build site from plan: ", title, `, ${sections.length} ${sections.length === 1 ? "section" : "sections"}`);
@@ -108,8 +92,9 @@ function rebuildLine(message: string, lines: readonly string[], v: PlanVersion):
   for (const scroll of [false, true]) {
     const made = [
       `Rebuild only the section with key ${key} of site make ${make} (current rev ${Number(rev)})${PLAN_REBUILD_TAIL}`,
-      `Section: ${sectionBody(s, v, scroll)}`, ...styleLines(style), ...rules(v, scroll), steps([s], "rebuild_site_section"),
-      `with makeId ${make}, rev ${Number(rev)}, key ${key}, name ${quote(s.name)} and the new HTML of this one section.`,
+      `Section: ${formatSectionBody(s.label, s.name, s.notes, s.act, s.refs, v.scrollWords && scroll)}`,
+      ...formatStyleLines(style.palette, style.fonts), ...v.rules, ...(scroll ? v.scrollRules : []), formatSteps(refIdsOf([s]), "rebuild_site_section"),
+      `with makeId ${make}, rev ${Number(rev)}, key ${key}, name ${planQuote(s.name)} and the new HTML of this one section.`,
       v.rebuildClosing,
     ].join("\n");
     if (made === message) return fit("Rebuild section: ", s.name);

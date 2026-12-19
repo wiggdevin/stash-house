@@ -5,14 +5,13 @@ import { BrandKitSpecSchema, NodePlanListSchema, type BrandKitSpec, type FrameNo
 import { useCallback, useEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { makeActionsApi } from "../make-actions-api";
-import { applyPlan } from "./apply";
+import { applyPlan, keptNote, missingNote } from "./apply";
 import { RouteFailure, brandKitRoute, ensureMake, loadFonts, loadSources, type MakeState } from "./data";
 import { kitEdit, markKitEdited, markKitSaved } from "./kit-edits";
 import { kitSpecFromFrame, withStoredKit } from "./read";
 
 type SavedOutput = { kind: "design-md" | "tokens-css"; url: string; bytes: number };
 const NOT_BUILT = "This kit's make was never built, so it does not record which items the kit came from. Rebuild from picks to save it.";
-const keptNote = (kept: number) => (kept ? [`${kept} locked node${kept === 1 ? "" : "s"} kept as they are.`] : []);
 const message = (e: unknown) =>
   e instanceof RouteFailure && e.status === 409 ? "The kit changed somewhere else. Build again to pick up the latest." : e instanceof Error ? e.message : "Something went wrong.";
 
@@ -25,8 +24,7 @@ export function layoutKit(doc: Y.Doc, frameId: string, spec: BrandKitSpec): numb
 
 export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: string; frame: FrameNode }) {
   const [spec, setSpec] = useState<BrandKitSpec | null>(() => kitSpecFromFrame(doc, frame));
-  const [fonts, setFonts] = useState<FontOption[]>([]);
-  const [busy, setBusy] = useState<null | "build" | "save">(null);
+  const [fonts, setFonts] = useState<FontOption[]>([]), [busy, setBusy] = useState<null | "build" | "save">(null);
   const [notes, setNotes] = useState<string[]>([]), [error, setError] = useState<string | null>(null);
   const [make, setMake] = useState<MakeState | null>(frame.makeId ? { makeId: frame.makeId } : null);
   const [rev, setRev] = useState<number | undefined>(undefined), [saved, setSaved] = useState<SavedOutput[] | null>(null);
@@ -54,18 +52,15 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
     const next = pending.current;
     pending.current = null;
     if (!next) return;
-    try { setNotes(keptNote(layoutKit(doc, frame.id, next))); }
-    catch (e) { setError(message(e)); }
+    try { setNotes(keptNote(layoutKit(doc, frame.id, next))); } catch (e) { setError(message(e)); }
   }, [doc, frame.id]);
   useEffect(() => flush, [flush]);
 
   const edit = useCallback((patch: Partial<BrandKitSpec>) => {
-    markKitEdited(doc, frame.id);
-    setSaved(null);
+    markKitEdited(doc, frame.id); setSaved(null);
     setSpec((cur) => {
       if (!cur) return cur;
-      const next = { ...cur, ...patch };
-      pending.current = next;
+      const next = (pending.current = { ...cur, ...patch });
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(flush, 220);
       return next;
@@ -87,8 +82,7 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
       } else {
         const [loaded, fontList] = await Promise.all([loadSources(ids), fonts.length ? Promise.resolve(fonts) : loadFonts().catch(() => [])]);
         const d = deriveBrandKit({ name, sources: loaded.sources, fonts: fontList, componentIds: componentIds.filter((id) => !loaded.missing.includes(id)) });
-        next = d.spec;
-        out = [...(loaded.missing.length ? [`${loaded.missing.length} pick${loaded.missing.length === 1 ? " is" : "s are"} no longer in the library and were skipped.`] : []), ...d.notes];
+        next = d.spec; out = [...missingNote(loaded.missing.length), ...d.notes];
       }
       pending.current = null;
       const kept = layoutKit(doc, frame.id, next);
@@ -97,8 +91,7 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
       setSpec(next);
       if (m.makeId) markKitSaved(doc, frame.id, editToken);
       setNotes([...out, ...keptNote(kept)]);
-    } catch (e) { setError(message(e)); }
-    finally { setBusy(null); }
+    } catch (e) { setError(message(e)); } finally { setBusy(null); }
   }, [make, doc, canvasId, frame, fonts]);
 
   const save = useCallback(async () => {
@@ -119,8 +112,7 @@ export function useBrandKit({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: st
       }
       const r = await brandKitRoute(make.makeId, { action: "write", spec: out, expectRev });
       setRev(r.rev); setSaved(r.outputs); markKitSaved(doc, frame.id, editToken);
-    } catch (e) { setError(message(e)); }
-    finally { setBusy(null); }
+    } catch (e) { setError(message(e)); } finally { setBusy(null); }
   }, [spec, make, rev, flush, doc, frame.id]);
 
   return { spec, fonts, busy, notes, error, make, saved, build, edit, save, flush, dismissError: () => setError(null) };

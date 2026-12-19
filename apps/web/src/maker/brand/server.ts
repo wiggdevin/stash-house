@@ -35,27 +35,18 @@ async function checkAgent(req: Request, itemIds: readonly string[]) {
   return run;
 }
 
-const needType = (make: Make, type: Make["makeType"]) => {
-  if (make.makeType !== type) throw new RouteError(409, `make ${make.id} is a ${make.makeType} make, not ${type}`);
-};
+const needType = (make: Make, type: Make["makeType"]) => { if (make.makeType !== type) throw new RouteError(409, `make ${make.id} is a ${make.makeType} make, not ${type}`); };
 
 function writeOutput(makes: MakeStore, makeId: string, rel: string, kind: "design-md" | "tokens-css", text: string) {
-  const { abs, mediaPath } = makePath(makeId, rel, makes.store.scope);
-  mkdirSync(dirname(abs), { recursive: true });
-  const bytes = Buffer.byteLength(text, "utf8");
-  writeFileSync(abs, text, "utf8");
-  const media = { root: "store" as const, path: mediaPath };
+  const { abs, mediaPath } = makePath(makeId, rel, makes.store.scope), bytes = Buffer.byteLength(text, "utf8"), media = { root: "store" as const, path: mediaPath };
+  mkdirSync(dirname(abs), { recursive: true }); writeFileSync(abs, text, "utf8");
   makes.addOutput(makeId, { kind, media, width: null, height: null, bytes });
   return { kind, url: mediaUrl(media), bytes };
 }
 
 async function composeForMake(req: Request, makes: MakeStore, input: AdComposeInput, kitTag: string | null = null) {
-  const scope = requestStoreScope(req);
-  const bg = input.backgroundItemId ? summaries(scope, [input.backgroundItemId])[0]! : null;
-  const comps = summaries(scope, input.componentItemIds ?? []);
-  const palette = input.paletteItemId ? summaries(scope, [input.paletteItemId])[0]! : null;
-  const font = input.fontItemId ? fontsById(scope, [input.fontItemId])[0]! : null;
-  const kit = input.brandMakeId ? makes.get(input.brandMakeId) : null;
+  const scope = requestStoreScope(req), bg = input.backgroundItemId ? summaries(scope, [input.backgroundItemId])[0]! : null, comps = summaries(scope, input.componentItemIds ?? []);
+  const palette = input.paletteItemId ? summaries(scope, [input.paletteItemId])[0]! : null, font = input.fontItemId ? fontsById(scope, [input.fontItemId])[0]! : null, kit = input.brandMakeId ? makes.get(input.brandMakeId) : null;
   if (kitTag !== null && (!kit || kitTag !== `"${kit.rev}"`)) throw new RouteError(409, "The kit changed. Compare layouts again.");
   let brand: { makeId: string; spec: BrandKitSpec } | null = null;
   if (input.brandMakeId) {
@@ -68,15 +59,11 @@ async function composeForMake(req: Request, makes: MakeStore, input: AdComposeIn
   const palSrc = palette ? toSource(palette, findItem(palette.id, getStore(scope))) : null;
   return buildAdSpec({
     frame: { width: input.width, height: input.height }, headline: input.headline, subline: input.subline, cta: input.cta, templateId: input.templateId,
-    background: bg ? toSource(bg) : null, components: comps.map((s) => toSource(s)),
-    palette: palSrc ? { itemId: palSrc.id, colors: palSrc.swatches?.map((w) => w.hex) ?? palSrc.colors } : null, brand, font,
+    background: bg ? toSource(bg) : null, components: comps.map((s) => toSource(s)), palette: palSrc ? { itemId: palSrc.id, colors: palSrc.swatches?.map((w) => w.hex) ?? palSrc.colors } : null, brand, font,
   });
 }
 
-const routeErr = (e: unknown) =>
-  e instanceof RouteError ? Response.json({ error: e.message }, { status: e.status })
-    : e instanceof MakeRevConflict ? Response.json({ error: "the kit changed since you opened it", rev: e.current }, { status: 409 })
-      : errorResponse(e);
+const routeErr = (e: unknown) => e instanceof RouteError ? Response.json({ error: e.message }, { status: e.status }) : e instanceof MakeRevConflict ? Response.json({ error: "the kit changed since you opened it", rev: e.current }, { status: 409 }) : errorResponse(e);
 
 export async function adSpecsRoute(req: Request): Promise<Response> {
   const denied = rejectForeignCaller(req);
@@ -105,16 +92,13 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
   if (!makeId.success) return badInput("bad make id");
   const parsed = BrandKitRouteInputSchema.safeParse(await readJson(req));
   if (!parsed.success) return badInput(parsed.error.issues);
-  const input = parsed.data, scope = requestStoreScope(req), store = getStore(scope), makes = new MakeStore(store);
-  const make = makes.get(makeId.data);
+  const input = parsed.data, scope = requestStoreScope(req), store = getStore(scope), makes = new MakeStore(store), make = makes.get(makeId.data);
   if (!make) return notFound("unknown make");
   try {
     if (input.action === "derive") {
       needType(make, "brand-kit");
-      const board = input.boardId ? listItems({ board: input.boardId, limit: 40 }, store).items : [];
-      const named = summaries(scope, [...input.sourceItemIds, ...(input.componentItemIds ?? [])]);
-      const all = [...named, ...board.filter((b) => !named.some((n) => n.id === b.id))].slice(0, 40);
-      const explicitFonts = fontsById(scope, input.fontItemIds ?? []);
+      const board = input.boardId ? listItems({ board: input.boardId, limit: 40 }, store).items : [], named = summaries(scope, [...input.sourceItemIds, ...(input.componentItemIds ?? [])]);
+      const all = [...named, ...board.filter((b) => !named.some((n) => n.id === b.id))].slice(0, 40), explicitFonts = fontsById(scope, input.fontItemIds ?? []);
       const run = await checkAgent(req, [...all.map((s) => s.id), ...explicitFonts.map((f) => f.itemId)]);
       const fonts = listItems({ kind: "font-family", limit: 200 }, store).items.map((s) => ({ itemId: s.id, family: s.title })).filter((f) => !run || run.sourceItemIds.has(f.itemId));
       const { spec, madeFrom, notes } = deriveBrandKit({ name: input.name, sources: all.map((s) => toSource(s, findItem(s.id, store))), palette: input.palette, fonts, explicitFonts, componentIds: input.componentItemIds });
@@ -123,22 +107,16 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
     }
     if (input.action === "write") {
       needType(make, "brand-kit");
-      const prior = (make.spec as { sourceItemIds?: string[] } | null)?.sourceItemIds ?? [];
-      const spec = input.spec.sourceItemIds.length ? input.spec : { ...input.spec, sourceItemIds: prior };
+      const prior = (make.spec as { sourceItemIds?: string[] } | null)?.sourceItemIds ?? [], spec = input.spec.sourceItemIds.length ? input.spec : { ...input.spec, sourceItemIds: prior };
       await checkAgent(req, [...spec.assets.map((a) => a.itemId), ...spec.typefaces.flatMap((t) => (t.fontItemId ? [t.fontItemId] : []))]);
-      const rank = ["background", "component", "font", "palette", "reference", "recipe", "media"] as const;
-      const roles = new Map<string, (typeof rank)[number]>();
+      const rank = ["background", "component", "font", "palette", "reference", "recipe", "media"] as const, roles = new Map<string, (typeof rank)[number]>();
       const use = (id: string, r: (typeof rank)[number]) => { if (!roles.has(id) || rank.indexOf(r) < rank.indexOf(roles.get(id)!)) roles.set(id, r); };
-      spec.sourceItemIds.forEach((id) => use(id, "reference"));
-      spec.typefaces.forEach((t) => t.fontItemId && use(t.fontItemId, "font"));
-      spec.assets.forEach((a) => use(a.itemId, a.role === "component" ? "component" : "media"));
-      const madeFrom = [...roles].map(([itemId, role]) => ({ itemId, part: null, role }));
-      const next = makes.update(make.id, { spec, madeFrom, title: spec.name }, { expectRev: input.expectRev, bumpRev: true });
+      spec.sourceItemIds.forEach((id) => use(id, "reference")); spec.typefaces.forEach((t) => t.fontItemId && use(t.fontItemId, "font")); spec.assets.forEach((a) => use(a.itemId, a.role === "component" ? "component" : "media"));
+      const next = makes.update(make.id, { spec, madeFrom: [...roles].map(([itemId, role]) => ({ itemId, part: null, role })), title: spec.name }, { expectRev: input.expectRev, bumpRev: true });
       return Response.json({ makeId: make.id, rev: next.rev, outputs: [writeOutput(makes, make.id, `rev-${next.rev}/DESIGN.md`, "design-md", designMd(spec)), writeOutput(makes, make.id, `rev-${next.rev}/tokens.css`, "tokens-css", tokensCss(spec))] });
     }
     needType(make, "ad");
-    const { persist = true, action: _action, ...compose } = input;
-    const { spec, madeFrom, notes } = await composeForMake(req, makes, compose, req.headers.get("if-match"));
+    const { persist = true, action: _action, ...compose } = input, { spec, madeFrom, notes } = await composeForMake(req, makes, compose, req.headers.get("if-match"));
     if (persist) makes.update(make.id, { spec, madeFrom }, { bumpRev: true });
     return Response.json({ makeId: make.id, spec, madeFrom, plan: composeAd(spec, compose).plan, notes });
   } catch (e) { return routeErr(e); }

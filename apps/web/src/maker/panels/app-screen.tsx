@@ -1,6 +1,6 @@
 "use client";
 import { LOCAL } from "@stash/doc";
-import { appPath, mediaUrl, type MediaRef } from "@stash/schema";
+import { mediaUrl } from "@stash/schema";
 import { Play } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { BrokenLinks, FlowMap, LinkPicker, ReferenceShortlist, ScreenStates, SECONDARY, type RefItem } from "@/genui/lib/app/parts";
@@ -12,40 +12,34 @@ import { FootBar } from "@/maker-canvas/panel-slot";
 import { splitStateName, type AppState } from "../app/flow";
 import { appIntents, type AppIntentCtx } from "../app/intents";
 import { useFlow } from "../app/use-flow";
+import { fetchItem } from "../brand/data";
 import { Group } from "../brand/ui";
 import { addPick, usePicks } from "../picks";
 import type { MakerPanel, MakerPanelProps } from "../types";
-import { ExportStatus, MakePanelShell, postMakeExport } from "./shared";
+import { MakePanelShell, postMakeExport } from "./shared";
 
 function usePickItems(ids: readonly string[]): ReadonlyMap<string, RefItem> {
-  const [items, setItems] = useState<ReadonlyMap<string, RefItem>>(new Map());
-  const key = ids.join(",");
+  const [items, setItems] = useState<ReadonlyMap<string, RefItem>>(new Map()), key = ids.join(",");
   useEffect(() => {
-    const c = new AbortController();
-    Promise.all((key ? key.split(",") : []).map(async (id): Promise<RefItem | null> => {
-      const r = await fetch(appPath(`/api/items/${encodeURIComponent(id)}`), { signal: c.signal }).catch(() => null);
-      const it = ((await r?.json().catch(() => null)) as { item?: { id: string; kind: string; title?: string; cover?: { media?: MediaRef; width?: number; height?: number } | null } } | null)?.item;
+    let live = true;
+    void Promise.all((key ? key.split(",") : []).map(async (id): Promise<RefItem | null> => {
+      const it = await fetchItem(id).catch(() => null);
       if (!it) return null;
       const m = it.cover?.media;
       return { id: it.id, kind: it.kind, title: it.title ?? "", cover: m && m.root !== "remote" ? mediaUrl(m) : null, width: it.cover?.width ?? null, height: it.cover?.height ?? null };
-    })).then((all) => !c.signal.aborted && setItems(new Map(all.filter((x): x is RefItem => !!x).map((x) => [x.id, x]))));
-    return () => c.abort();
+    })).then((all) => live && setItems(new Map(all.filter((x): x is RefItem => !!x).map((x) => [x.id, x]))));
+    return () => { live = false; };
   }, [key]);
   return items;
 }
 
 function Flow({ canvasId, doc, frame, selectedNodeIds, focusNodes, makeId }: MakerPanelProps & { makeId: string }) {
-  const flow = useFlow(doc, makeId);
-  const picks = usePicks(canvasId);
-  const items = usePickItems(useMemo(() => picks.map((p) => p.itemId), [picks]));
-  const [status, setStatus] = useState<{ text: string; url?: string; error?: boolean } | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const screen = flow.screens.find((s) => s.id === frame.id) ?? frame;
-  const kids = flow.kids.get(screen.id) ?? [];
+  const flow = useFlow(doc, makeId), picks = usePicks(canvasId), items = usePickItems(useMemo(() => picks.map((p) => p.itemId), [picks]));
+  const [status, setStatus] = useState<{ text: string; url?: string; error?: boolean } | null>(null), [busy, setBusy] = useState<string | null>(null);
+  const screen = flow.screens.find((s) => s.id === frame.id) ?? frame, kids = flow.kids.get(screen.id) ?? [];
   const node = selectedNodeIds.length === 1 ? (kids.find((n) => n.id === selectedNodeIds[0]) ?? null) : null;
   const outLinks = useMemo(() => { const m = new Map<string, number>(); flow.links.forEach((l) => m.set(l.fromFrameId, (m.get(l.fromFrameId) ?? 0) + 1)); return m; }, [flow.links]);
-  const base = splitStateName(screen.name).base;
-  const have = new Set<AppState>(flow.screens.map((s) => splitStateName(s.name)).filter((s) => s.base === base && s.state).map((s) => s.state!));
+  const base = splitStateName(screen.name).base, have = new Set<AppState>(flow.screens.map((s) => splitStateName(s.name)).filter((s) => s.base === base && s.state).map((s) => s.state!));
   const ctx: AppIntentCtx = {
     doc, canvasId, makeId, focus: focusNodes ? (ids) => focusNodes(ids) : undefined,
     exportFlow: async (format, scale) => { const r = await postMakeExport(makeId, "app/flow-sheet", "flow sheet", { format, scale }); const text = `Flow sheet ready (${format.toUpperCase()})`; setStatus({ text, url: r.url }); return text; },
@@ -56,11 +50,7 @@ function Flow({ canvasId, doc, frame, selectedNodeIds, focusNodes, makeId }: Mak
     doc.transact(() => {
       for (const link of flow.broken) {
         if (appIntents["app.link"]({ nodeId: link.nodeId, toFrameId: null }, ctx).ok) cleared++;
-        else {
-          const source = flow.screens.find((f) => f.id === link.frameId);
-          const layer = flow.kids.get(link.frameId)?.find((n) => n.id === link.nodeId);
-          blocked.push(source?.locked ? `“${source.name}”` : `“${layer?.name || "Layer"}” on “${source?.name || "Screen"}”`);
-        }
+        else { const source = flow.screens.find((f) => f.id === link.frameId), layer = flow.kids.get(link.frameId)?.find((n) => n.id === link.nodeId); blocked.push(source?.locked ? `“${source.name}”` : `“${layer?.name || "Layer"}” on “${source?.name || "Screen"}”`); }
       }
     }, LOCAL);
     const unlock = blocked.length ? ` Unlock ${[...new Set(blocked)].join(", ")} to clear the remaining ${blocked.length === 1 ? "link" : "links"}.` : "";
@@ -88,7 +78,9 @@ function Flow({ canvasId, doc, frame, selectedNodeIds, focusNodes, makeId }: Mak
         <button type="button" data-testid="app-play" className={cn(PANEL_BUTTON, "inline-flex items-center gap-1.5")} disabled={!n} onClick={() => report(appIntents["app.play"]({}, ctx))}><Play aria-hidden className="size-3.5" fill="currentColor" /> Play flow</button>
         <button type="button" data-testid="app-export" aria-busy={busy === "png" || undefined} disabled={busy === "png" || busy === "pdf"} className={SECONDARY} onClick={() => void exportFlow("png")}>{busy === "png" ? "Exporting…" : "Export flow sheet"}</button>
         <button type="button" data-testid="app-export-pdf" aria-label="Export flow sheet as PDF" disabled={busy === "png" || busy === "pdf"} className={SECONDARY} onClick={() => void exportFlow("pdf")}>{busy === "pdf" ? "…" : "PDF"}</button>
-        <ExportStatus status={status} testId="app-status" link={status?.url && <ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid="app-sheet-link" className="text-[#fdfdfd] inline-flex items-center underline underline-offset-2 max-sm:min-h-11 pointer-coarse:min-h-11 max-sm:px-2 pointer-coarse:px-2">Open</ScopedAnchor>} />
+        <div aria-live="polite" data-testid="app-status" className={cn("min-h-[18px] w-full text-[13px] leading-[18px]", status?.error ? "text-[#fca5a5]" : "text-[#a3a3a3]")}>
+          {status?.text}{status?.url && <>{" · "}<ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid="app-sheet-link" className="inline-flex items-center text-[#fdfdfd] underline underline-offset-2 max-sm:min-h-11 max-sm:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2">Open</ScopedAnchor></>}
+        </div>
       </FootBar>
     </div>
   );

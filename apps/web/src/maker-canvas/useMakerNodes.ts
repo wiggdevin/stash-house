@@ -5,20 +5,13 @@ import { useMemo, useRef, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 
 export interface MakerNodes { frames: FrameNode[]; children: Map<string, NativeNode[]>; byId: Map<string, MakerNode> }
-
 const EMPTY_MAKER: MakerNodes = { frames: [], children: new Map(), byId: new Map() };
 
 export function readMakerNodes(doc: Y.Doc): MakerNodes {
   const frames = listFrames(doc);
   if (!frames.length) return EMPTY_MAKER;
-  const children = new Map<string, NativeNode[]>();
-  const byId = new Map<string, MakerNode>();
-  for (const f of frames) {
-    byId.set(f.id, f);
-    const kids = frameChildren(doc, f.id);
-    children.set(f.id, kids);
-    for (const k of kids) byId.set(k.id, k);
-  }
+  const children = new Map<string, NativeNode[]>(), byId = new Map<string, MakerNode>();
+  for (const f of frames) { byId.set(f.id, f); const kids = frameChildren(doc, f.id); children.set(f.id, kids); for (const k of kids) byId.set(k.id, k); }
   return { frames, children, byId };
 }
 
@@ -53,11 +46,7 @@ export function useMakerNodes(doc: Y.Doc | null): MakerNodes {
         if (refresh()) cb();
         return () => doc.off("update", onUpdate);
       },
-      read() {
-        if (!doc) return EMPTY_MAKER;
-        if (cache.current.doc !== doc) cache.current = { doc, nodes: readMakerNodes(doc) };
-        return cache.current.nodes;
-      },
+      read() { if (!doc) return EMPTY_MAKER; if (cache.current.doc !== doc) cache.current = { doc, nodes: readMakerNodes(doc) }; return cache.current.nodes; },
     };
   }, [doc]);
   return useSyncExternalStore(store.subscribe, store.read, () => EMPTY_MAKER);

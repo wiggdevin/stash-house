@@ -5,7 +5,7 @@ import type { FontOption } from "@stash/maker/brand";
 import { NodePlanListSchema, type AdComposeInput, type AdSpec, type AdTemplateId, type BrandKitSpec, type FrameNode, type NodePlan } from "@stash/schema";
 import { useCallback, useState } from "react";
 import type * as Y from "yjs";
-import { applyPlan, planProblem } from "./apply";
+import { applyPlan, keptNote, missingNote, planProblem } from "./apply";
 import { RouteFailure, brandKitRoute, commitAdSpecs, createMake, loadSources, type MakeState } from "./data";
 import { kitSpecFromFrame } from "./read";
 
@@ -63,7 +63,7 @@ export async function planAd(
       brand: opts.comparedKit ?? (kit ? { makeId: kit.makeId, spec: kit.spec } : null), font,
     });
     spec = built.spec;
-    out = [...(loaded.missing.length ? [`${loaded.missing.length} pick${loaded.missing.length === 1 ? " is" : "s are"} no longer in the library and were skipped.`] : []), ...built.notes];
+    out = [...missingNote(loaded.missing.length), ...built.notes];
   }
   const { background, plan } = composeAd(spec, f);
   return { background, plan: NodePlanListSchema.parse(plan), notes: out, makeId: m.makeId, newMake: !!m.makeId && f.makeId !== m.makeId, templateId: spec.templateId, commit };
@@ -94,9 +94,8 @@ export function useAd({ doc, canvasId, frame }: { doc: Y.Doc; canvasId: string; 
       if (p.newMake && p.makeId) setFrameMake(doc, frameId, p.makeId, LOCAL);
       const { kept } = applyPlan(doc, frameId, "ad.", p.background, p.plan);
       setComposedTemplate(p.templateId);
-      setNotes([...p.notes, ...(kept ? [`${kept} locked node${kept === 1 ? "" : "s"} kept as they are.`] : [])]);
-    } catch (e) { setError(message(e)); }
-    finally { setBusy(false); }
+      setNotes([...p.notes, ...keptNote(kept)]);
+    } catch (e) { setError(message(e)); } finally { setBusy(false); }
   }, [doc, canvasId, frameId, make]);
 
   return { busy, notes, error, make, composedTemplate, compose };

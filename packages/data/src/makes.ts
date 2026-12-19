@@ -7,22 +7,15 @@ import { USER_SOURCE, newUserItemId } from "./user-items";
 import { nowIso, uid } from "./util";
 
 type Row = Record<string, unknown>;
-export class MakeRevConflict extends Error {
-  constructor(readonly current: number) { super(`make rev is ${current}`); }
-}
+export class MakeRevConflict extends Error { constructor(readonly current: number) { super(`make rev is ${current}`); } }
 
 function toMake(r: Row): Make {
   const extra = JSON.parse(r.json as string) as { outputs?: unknown; madeFrom?: unknown; spec?: unknown };
-  return MakeSchema.parse({
-    id: r.id, canvasId: r.canvas_id, frameId: r.frame_id, makeType: r.make_type, title: r.title, status: r.status,
-    itemId: r.item_id ?? null, rev: Number(r.rev), outputs: extra.outputs ?? [], madeFrom: extra.madeFrom ?? [], spec: extra.spec ?? null,
-    createdAt: r.created_at, updatedAt: r.updated_at,
-  });
+  return MakeSchema.parse({ id: r.id, canvasId: r.canvas_id, frameId: r.frame_id, makeType: r.make_type, title: r.title, status: r.status, itemId: r.item_id ?? null, rev: Number(r.rev), outputs: extra.outputs ?? [], madeFrom: extra.madeFrom ?? [], spec: extra.spec ?? null, createdAt: r.created_at, updatedAt: r.updated_at });
 }
 
 export class MakeStore {
   constructor(readonly store: Store) {}
-
   ensure(input: CreateMakeInput): Make {
     this.store.assertCanvasReference(input.canvasId);
     const found = this.byFrame(input.canvasId, input.frameId);
@@ -32,24 +25,14 @@ export class MakeStore {
       .run(uid("m"), input.canvasId, input.frameId, input.makeType, input.title, JSON.stringify({ outputs: [], madeFrom: [], spec: null }), now, now);
     return this.byFrame(input.canvasId, input.frameId)!;
   }
-
-  get = (id: string): Make | null => {
-    const r = this.store.prepare("SELECT * FROM makes WHERE workspace_id=:workspace AND id=?").get(id) as Row | undefined;
-    return r ? toMake(r) : null;
-  };
-
-  byFrame = (canvasId: string, frameId: string): Make | null => {
-    const r = this.store.prepare("SELECT * FROM makes WHERE workspace_id=:workspace AND canvas_id=? AND frame_id=?").get(canvasId, frameId) as Row | undefined;
-    return r ? toMake(r) : null;
-  };
-
+  get = (id: string): Make | null => { const r = this.store.prepare("SELECT * FROM makes WHERE workspace_id=:workspace AND id=?").get(id) as Row | undefined; return r ? toMake(r) : null; };
+  byFrame = (canvasId: string, frameId: string): Make | null => { const r = this.store.prepare("SELECT * FROM makes WHERE workspace_id=:workspace AND canvas_id=? AND frame_id=?").get(canvasId, frameId) as Row | undefined; return r ? toMake(r) : null; };
   list(filter: { canvasId?: string; status?: Make["status"] } = {}): Make[] {
     const where = ["workspace_id=:workspace"], args: string[] = [];
     if (filter.canvasId) (where.push("canvas_id=?"), args.push(filter.canvasId));
     if (filter.status) (where.push("status=?"), args.push(filter.status));
     return (this.store.prepare(`SELECT * FROM makes WHERE ${where.join(" AND ")} ORDER BY updated_at DESC`).all(...args) as Row[]).map(toMake);
   }
-
   update(id: string, patch: Partial<Pick<Make, "title" | "status" | "itemId" | "outputs" | "madeFrom" | "spec">>, opts: { expectRev?: number; bumpRev?: boolean } = {}): Make {
     return this.store.transaction(() => {
       const cur = this.get(id);
@@ -63,35 +46,21 @@ export class MakeStore {
       return next;
     });
   }
-
   addOutput(id: string, output: Omit<MakeOutput, "rev" | "createdAt">, opts: { rev?: number } = {}): Make {
     const cur = this.get(id);
     if (!cur) throw new Error(`make ${id} not found`);
     const rev = opts.rev !== undefined && opts.rev <= cur.rev ? opts.rev : cur.rev;
     return this.update(id, { outputs: [...cur.outputs, { ...output, rev, createdAt: nowIso() }].slice(-50) }, { expectRev: cur.rev });
   }
-
-  madeItemIds = (limit = 500): string[] =>
-    (this.store.prepare("SELECT item_id FROM makes WHERE workspace_id=:workspace AND status='saved' AND item_id IS NOT NULL ORDER BY updated_at DESC LIMIT ?").all(limit) as Row[]).map((r) => r.item_id as string);
-
+  madeItemIds = (limit = 500): string[] => (this.store.prepare("SELECT item_id FROM makes WHERE workspace_id=:workspace AND status='saved' AND item_id IS NOT NULL ORDER BY updated_at DESC LIMIT ?").all(limit) as Row[]).map((r) => r.item_id as string);
   delete = (id: string): boolean => Number(this.store.prepare("DELETE FROM makes WHERE workspace_id=:workspace AND id=?").run(id).changes) > 0;
 }
 
-export function buildMadeItem(input: {
-  make: Make; title?: string; payload: StashItem["payload"]; cover: SizedMedia | null; colors?: string[];
-  parts?: string[]; size?: { width: number | null; height: number | null }; sources: { itemId: string; rights: Rights }[];
-  madeFrom?: MadeFrom[]; links?: { label: string; url: string }[]; id?: string; now?: string;
-}): StashItem {
+export function buildMadeItem(input: { make: Make; title?: string; payload: StashItem["payload"]; cover: SizedMedia | null; colors?: string[]; parts?: string[]; size?: { width: number | null; height: number | null }; sources: { itemId: string; rights: Rights }[]; madeFrom?: MadeFrom[]; links?: { label: string; url: string }[]; id?: string; now?: string }): StashItem {
   const now = input.now ?? nowIso(), kind: ItemKind = SAVED_KIND[input.make.makeType];
   return StashItemSchema.parse({
-    id: input.id ?? input.make.itemId ?? newUserItemId(), kind, title: input.title ?? input.make.title,
-    summary: null, tags: ["made", input.make.makeType], colors: input.colors ?? [], boards: [],
-    cover: input.cover, assets: [], links: input.links ?? [],
-    provenance: {
-      origin: "user", source: USER_SOURCE, sourceUrl: null, packetPath: null, packetType: null, run: null, derivedFrom: null,
-      madeFrom: input.madeFrom ?? input.make.madeFrom,
-      sourceMeta: { makeId: input.make.id, makeType: input.make.makeType, canvasId: input.make.canvasId, frameId: input.make.frameId, rev: input.make.rev },
-    },
+    id: input.id ?? input.make.itemId ?? newUserItemId(), kind, title: input.title ?? input.make.title, summary: null, tags: ["made", input.make.makeType], colors: input.colors ?? [], boards: [], cover: input.cover, assets: [], links: input.links ?? [],
+    provenance: { origin: "user", source: USER_SOURCE, sourceUrl: null, packetPath: null, packetType: null, run: null, derivedFrom: null, madeFrom: input.madeFrom ?? input.make.madeFrom, sourceMeta: { makeId: input.make.id, makeType: input.make.makeType, canvasId: input.make.canvasId, frameId: input.make.frameId, rev: input.make.rev } },
     rights: makeRights(input.sources, now.slice(0, 10)), commercialReference: null, docPath: null,
     canvas: canvasRepresentation(kind, input.size ?? { width: input.cover?.width ?? null, height: input.cover?.height ?? null }, input.parts ?? []),
     createdAt: now, updatedAt: now, payload: input.payload,

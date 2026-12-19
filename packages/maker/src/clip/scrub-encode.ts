@@ -3,29 +3,22 @@ import { createReadStream, existsSync, mkdirSync, renameSync, rmSync } from "nod
 import { join } from "node:path";
 import { resolveFfmpeg, runTool, ToolRunError } from "./run";
 
-export const SCRUB_MAX_SECONDS = 30;
+export const SCRUB_MAX_SECONDS = 30, SCRUB_PRESET = "gop8-v1";
 const SCRUB_MAX_WIDTH = 1920;
-export const SCRUB_PRESET = "gop8-v1";
 export class ScrubEncodeError extends Error {}
 export interface ScrubEncoded { video: string; poster: string; }
-
 export const scrubEncodeArgs = (input: string, output: string): string[] => [
-  "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-t", String(SCRUB_MAX_SECONDS),
-  "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1",
-  "-vf", `scale='trunc(min(${SCRUB_MAX_WIDTH},iw)/2)*2':-2:flags=lanczos,format=yuv420p`,
-  "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-profile:v", "high",
+  "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-t", String(SCRUB_MAX_SECONDS), "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1",
+  "-vf", `scale='trunc(min(${SCRUB_MAX_WIDTH},iw)/2)*2':-2:flags=lanczos,format=yuv420p`, "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-profile:v", "high",
   "-g", "8", "-keyint_min", "8", "-sc_threshold", "0", "-bf", "0", "-movflags", "+faststart", "-f", "mp4", output,
 ];
-
-export const scrubPosterArgs = (video: string, output: string): string[] =>
-  ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", video, "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", "-q:v", "3", output];
+export const scrubPosterArgs = (video: string, output: string): string[] => ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", video, "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", "-q:v", "3", output];
 
 async function fileHash(file: string): Promise<string> {
   const h = createHash("sha256");
   for await (const chunk of createReadStream(file)) h.update(chunk as Buffer);
   return h.digest("hex").slice(0, 24);
 }
-
 export async function encodeScrubVideo(file: string, cacheDir: string, opts: { timeoutMs?: number; ffmpeg?: string } = {}): Promise<ScrubEncoded> {
   const ffmpeg = opts.ffmpeg ?? resolveFfmpeg()?.ffmpeg;
   if (!ffmpeg) throw new ScrubEncodeError("ffmpeg is not installed");
@@ -36,14 +29,8 @@ export async function encodeScrubVideo(file: string, cacheDir: string, opts: { t
   try {
     await runTool(ffmpeg, scrubEncodeArgs(file, `${tmp}.mp4`), { timeoutMs: opts.timeoutMs ?? 180_000 });
     await runTool(ffmpeg, scrubPosterArgs(`${tmp}.mp4`, `${tmp}.jpg`), { timeoutMs: 30_000 });
-    renameSync(`${tmp}.mp4`, video);
-    renameSync(`${tmp}.jpg`, poster);
+    renameSync(`${tmp}.mp4`, video); renameSync(`${tmp}.jpg`, poster);
     return { video, poster };
-  } catch (e) {
-    if (e instanceof ToolRunError) throw new ScrubEncodeError(`the video could not be made scrub-ready (${e.reason})`);
-    throw e;
-  } finally {
-    rmSync(`${tmp}.mp4`, { force: true });
-    rmSync(`${tmp}.jpg`, { force: true });
-  }
+  } catch (e) { if (e instanceof ToolRunError) throw new ScrubEncodeError(`the video could not be made scrub-ready (${e.reason})`); throw e; }
+  finally { rmSync(`${tmp}.mp4`, { force: true }); rmSync(`${tmp}.jpg`, { force: true }); }
 }

@@ -9,7 +9,7 @@ import * as makerApp from "./maker/app";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
 import * as makerClip from "./maker/clip";
-import { flushed, MAX_VIEW_CALLS, mediaOut, origin, post, refundMakerBudget, takeMakerBudget } from "./maker/http";
+import { allowNonGrow, apiFetch, assertEditableIds, flushed, MAX_VIEW_CALLS, mediaOut, needCanvas as needCanvasPair, origin, post, refundMakerBudget, takeMakerBudget } from "./maker/http";
 import * as makerLibrary from "./maker/library";
 import * as makerMotion from "./maker/motion";
 import * as makerSite from "./maker/site";
@@ -22,7 +22,6 @@ import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { UNTRUSTED_PREFIX, untrusted } from "./untrusted";
 
 export { MAX_VIEW_CALLS, mediaOut, refundMakerBudget, takeMakerBudget, ToolError, UNTRUSTED_PREFIX, untrusted };
-
 export interface ToolContext {
   config: AgentMcpConfig;
   api(path: string, init?: RequestInit): Promise<Response>;
@@ -34,7 +33,6 @@ export interface ToolContext {
   budget: { telemetry?: ToolLog; generations: number; removals: number; views?: number; siteViews?: number; reviewSites?: Map<string, string>; seen?: Set<string>; partialMotion?: Map<string, { itemId: string; part: string | null; coverage: string; resumeAtMs?: number; lastFrameMs?: number }>; viewing?: Set<string>; tried?: Set<string>; selection?: { ids: string[]; unreadable: number }; maker?: Partial<Record<keyof typeof MAKER_RUN_CAPS, number>> };
   jobs?: Set<string>;
 }
-
 type ToolHandler<N extends AgentToolName> = (ctx: ToolContext, input: AgentToolInput<N>) => Promise<unknown>;
 export type ToolHandlers = { [N in AgentToolName]: ToolHandler<N> };
 type Json = Record<string, any>;
@@ -43,7 +41,6 @@ export const SKIP_REASON_MAX = 200, SELECTION_PAGE = 20;
 const DOC_MAX_CHARS = 20_000, TEXT_MAX = 400, REFERENCE_READ_BUDGET = 10_000, READ_RESPONSE_MAX = 200_000, REFERENCE_PREVIEW_NOTE = 300;
 const CARD_READ_BUDGET = 40_000, CARD_PREVIEW_ROWS = 10, CARD_PREVIEW_TEXT = 200, CARD_PREVIEW_BODY = 1000, GROUP_READ_MAX = 1_000;
 const SECTION_MEMBERS_SHOWN = 50, SECTION_MEMBERS_TOTAL = 200, MAX_LANDING_FRAMES = 24, REASONS_MAX = 8, REASON_MAX = 120;
-
 export class ImageResult { constructor(readonly meta: unknown, readonly images: readonly { data: string; mimeType: "image/jpeg" | "image/png" }[]) {} }
 class HttpToolError extends ToolError { constructor(message: string, readonly status: number) { super(message); } }
 
@@ -53,7 +50,7 @@ const fits = (out: Json) => quoted(`${UNTRUSTED_PREFIX}\n`) + quoted(out) <= REA
 const mapJson = (doc: Doc, bag: "artboards" | "sections", id: string) => (root(doc, bag).get(id) as { toJSON(): Json } | undefined)?.toJSON?.();
 const artGet = (doc: Doc, id: string, key: string) => (root(doc, "artboards").get(id) as { get(k: string): unknown } | undefined)?.get(key);
 const allowShrink = (shrinking: boolean) => ({ kind: "cards" as const, allowOverCap: ({ result, beforeBytes, afterBytes }: { result: unknown; beforeBytes: number; afterBytes: number }) => !result || afterBytes <= beforeBytes || (shrinking && afterBytes <= beforeBytes + 64) });
-const allowNonGrow = { allowOverCap: ({ beforeBytes, afterBytes }: { beforeBytes: number; afterBytes: number }) => afterBytes <= beforeBytes };
+const needCanvas = (ctx: ToolContext): Doc => needCanvasPair(ctx).doc;
 
 function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): unknown {
   if (depth > 12) return null;
@@ -63,24 +60,13 @@ function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): 
     if (value.length > maxArray) out.push(`… ${value.length - maxArray} more`);
     return out;
   }
-  if (value && typeof value === "object")
-    return Object.fromEntries(Object.entries(value).slice(0, maxArray).map(([k, v]) => [k.slice(0, 200), clipDeep(v, maxString, maxArray, depth + 1)]));
-  return value;
+  return value && typeof value === "object" ? Object.fromEntries(Object.entries(value).slice(0, maxArray).map(([k, v]) => [k.slice(0, 200), clipDeep(v, maxString, maxArray, depth + 1)])) : value;
 }
-
 async function call<T>(ctx: ToolContext, path: string, init?: RequestInit): Promise<T> {
-  let res: Response;
-  try { res = await ctx.api(path, init); } catch { throw new ToolError("the Stash House web API is not reachable"); }
-  const body: any = await res.json().catch(() => null);
+  const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) throw new HttpToolError(`${typeof body?.error === "string" ? body.error.slice(0, 300) : `HTTP ${res.status}`}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status);
   return body as T;
 }
-
-function needCanvas(ctx: ToolContext): Doc {
-  if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError("this tool works only in a canvas conversation");
-  return ctx.canvas;
-}
-
 function fitRead(out: Json, keys: readonly string[]): Json {
   let over = quoted(`${UNTRUSTED_PREFIX}\n`) + quoted(out) - READ_RESPONSE_MAX;
   if (over <= 0) return out;
@@ -96,18 +82,15 @@ function fitRead(out: Json, keys: readonly string[]): Json {
   out.omitted = omitted;
   return out;
 }
-
 function omitUnseenIds(out: Json) {
   if (!Array.isArray(out.notViewed)) return;
   delete out.notViewed;
   out.note = `${out.notViewedCount} readable selected items still lack images. The id list did not fit. Report the gap and use get_selection to page through the items.${out.partialMotion ? " Report partialMotion separately." : ""}`;
 }
-
-function selectionSummary(item: Json) {
+const selectionSummary = (item: Json) => {
   const s = summaryOut({ ...item, source: item.provenance?.source, origin: item.provenance?.origin, commercialUse: item.rights?.commercialUse });
   return { ...s, tags: s.tags.map((t: unknown) => clip(t, 80)) };
-}
-
+};
 function fitSelection(out: Json, items: Json[], offset: number, total: number): Json {
   const page = (list: Json[]) => Object.assign(out, { items: list, nextOffset: list.length && offset + list.length < total ? offset + list.length : null });
   let list = items;
@@ -119,7 +102,6 @@ function fitSelection(out: Json, items: Json[], offset: number, total: number): 
   if (!fits(out)) throw new ToolError("this selection page is too large to return; ask the user to select fewer items");
   return out;
 }
-
 export class ReferenceReader {
   private used = 0;
   omitted = 0;
@@ -132,10 +114,7 @@ export class ReferenceReader {
   fields(n: Json): Json {
     const out: Json = {};
     if (typeof n.referenceRole === "string") out.referenceRole = n.referenceRole;
-    if (typeof n.referenceNote === "string") {
-      out.referenceNote = clip(n.referenceNote, REFERENCE_PREVIEW_NOTE);
-      if (n.referenceNote.length > REFERENCE_PREVIEW_NOTE) out.noteTruncated = true;
-    }
+    if (typeof n.referenceNote === "string") { out.referenceNote = clip(n.referenceNote, REFERENCE_PREVIEW_NOTE); if (n.referenceNote.length > REFERENCE_PREVIEW_NOTE) out.noteTruncated = true; }
     const gid = typeof n.parentId === "string" && this.groupNames.has(n.parentId) ? n.parentId : null;
     if (gid) out.group = { id: gid, name: clip(this.groupNames.get(gid), 200) };
     if (!Object.keys(out).length) return out;
@@ -145,7 +124,6 @@ export class ReferenceReader {
     return out;
   }
 }
-
 const compactNode = (n: CanvasItemNode, me: OpOrigin, refs: ReferenceReader) => ({
   id: n.id, type: "item", itemId: n.itemId, itemKind: n.itemKind, part: n.part, name: clip(n.name, 200),
   x: n.left, y: n.top, width: n.width, height: n.height, parentId: n.parentId ?? null, display: n.display,
@@ -156,16 +134,13 @@ const cardBase = (v: ReturnType<typeof cardView>, me: OpOrigin) => ({
   id: v.id, type: "card", cardKind: v.cardKind, title: clip(v.title, 200),
   x: v.left, y: v.top, width: v.width, height: v.height, parentId: v.parentId, locked: v.locked, mine: v.createdBy === me,
 });
-
 function cardSummaries(cards: Parameters<typeof cardView>[0][], me: OpOrigin): Json[] {
   let used = 0;
   return cards.map((n) => {
     const v = cardView(n), base: Json = cardBase(v, me);
     let rich: Json;
-    if (v.cardKind === "note") {
-      const body = v.body ?? "";
-      rich = { ...base, body: clip(body, CARD_PREVIEW_BODY), truncated: body.length > CARD_PREVIEW_BODY };
-    } else {
+    if (v.cardKind === "note") { const body = v.body ?? ""; rich = { ...base, body: clip(body, CARD_PREVIEW_BODY), truncated: body.length > CARD_PREVIEW_BODY }; }
+    else {
       const shown = v.rows.slice(0, CARD_PREVIEW_ROWS);
       Object.assign(base, { rowCount: v.rows.length, doneCount: v.rows.filter((r) => r.done).length });
       rich = { ...base, rows: shown.map((r) => ({ rowId: r.id, text: clip(r.text, CARD_PREVIEW_TEXT), done: r.done })), truncated: v.rows.length > shown.length || shown.some((r) => r.text.length > CARD_PREVIEW_TEXT) };
@@ -176,7 +151,6 @@ function cardSummaries(cards: Parameters<typeof cardView>[0][], me: OpOrigin): J
     return rich;
   });
 }
-
 const compactCard = (n: Parameters<typeof cardView>[0], me: OpOrigin) => {
   const v = cardView(n);
   return { ...cardBase(v, me), ...(v.cardKind === "note" ? { body: clip(v.body ?? "", 2000) } : { rows: v.rows.map((r) => ({ rowId: r.id, text: clip(r.text, 500), done: r.done })) }) };
@@ -186,7 +160,6 @@ const safeDocOp = <T>(fn: () => T, fallback: string): T => {
 };
 const cardOp = <T>(fn: () => T) => safeDocOp(fn, "the card edit was refused");
 const assertCard = (ctx: ToolContext, doc: Doc, id: string) => { if (!getCard(doc, id)) throw new ToolError(`card ${id} not found`); assertEditable(ctx, doc, [id]); };
-
 const compactNative = (n: Json, me: OpOrigin, refs: ReferenceReader) => ({
   id: n.id, type: n.type, name: clip(n.name, 200), frameId: n.parentId, x: n.left, y: n.top, width: n.width, height: n.height, locked: Boolean(n.locked), mine: n.createdBy === me,
   ...(n.type === "text" ? { text: clip(n.text, 300), fontFamily: clip(n.fontFamily, 80), fontSize: n.fontSize, color: n.color, stroke: n.stroke ?? null, strokeWidth: n.strokeWidth ?? 0, noFill: n.noFill ?? false } : {}),
@@ -194,7 +167,6 @@ const compactNative = (n: Json, me: OpOrigin, refs: ReferenceReader) => ({
   ...(n.type === "shape" ? { shape: n.shape, fill: n.fill } : {}),
   ...(n.type === "swatch" ? { hex: n.hex, label: clip(n.label, 80) } : {}),
 });
-
 function compactFrame(doc: Doc, f: Json, me: OpOrigin, childLimit: number, refs: ReferenceReader) {
   const kids = frameChildren(doc, f.id);
   for (const k of kids.slice(childLimit) as Json[]) if (k.referenceNote !== undefined || k.referenceRole !== undefined) refs.omitted++;
@@ -204,19 +176,15 @@ function compactFrame(doc: Doc, f: Json, me: OpOrigin, childLimit: number, refs:
     childCount: kids.length, children: kids.slice(0, childLimit).map((k) => compactNative(k as Json, me, refs)), ...(refs.fields({ parentId: f.parentId }) as Json),
   };
 }
-
 export function frameNote(shown: number, skipped: number, more: number, timed = false): string {
   return [
-    shown && timed
-      ? "One image block follows with stills in frameTimesMs order, left to right then down. Video layers are static. Only the sampled times are shown."
-      : shown
-      ? "One image block follows per entry of `shown`, in this order: a still render of each frame (downscaled; videos show a poster, motion its rest pose). Judge those frames from the images."
+    shown && timed ? "One image block follows with stills in frameTimesMs order, left to right then down. Video layers are static. Only the sampled times are shown."
+      : shown ? "One image block follows per entry of `shown`, in this order: a still render of each frame (downscaled; videos show a poster, motion its rest pose). Judge those frames from the images."
       : "No image came back: you have NOT seen any frame in this call. Tell the user plainly that you could not see it and why (see `skipped`), then answer only from the layout (get_canvas), saying it is layout only.",
     ...(shown && skipped ? ["You did NOT see the frames in `skipped`: say so and why, and treat anything you say about them as layout only."] : []),
     ...(more ? [`${more} more frame(s) are in view but were not rendered; pass their frameIds to see them.`] : []),
   ].join(" ");
 }
-
 export function framesInView(doc: Doc, context: AgentMcpConfig["context"]): { ids: string[]; more: number } {
   const frames = listFrames(doc) as Json[], selected = new Set(context.selectedNodeIds), picked = frames.filter((f) => selected.has(f.id));
   if (picked.length) return { ids: picked.slice(0, 3).map((f) => f.id), more: Math.max(0, picked.length - 3) };
@@ -229,41 +197,28 @@ export function framesInView(doc: Doc, context: AgentMcpConfig["context"]): { id
   }).filter((f) => f.area > 0).sort((a, b) => b.area - a.area);
   return { ids: seen.slice(0, 3).map((f) => f.id), more: Math.max(0, seen.length - 3) };
 }
-
 function sections(doc: Doc, me: OpOrigin, picked: ReadonlySet<string> = new Set()) {
   const made = root(doc, "sections"), all = listGroups(doc);
   let listed = 0;
   return [...all.filter((g) => picked.has(g.id)), ...all.filter((g) => !picked.has(g.id))].map((g) => {
     const shown = g.memberIds.slice(0, Math.min(SECTION_MEMBERS_SHOWN, SECTION_MEMBERS_TOTAL - listed));
     listed += shown.length;
-    return {
-      id: g.id, type: "section", name: clip(g.name, 200), x: g.bounds.left, y: g.bounds.top, width: g.bounds.width, height: g.bounds.height,
-      locked: g.locked, autoFit: g.autoFitEnabled, mine: (made.get(g.id) as { get(k: string): unknown } | undefined)?.get("createdBy") === me,
-      memberCount: g.memberIds.length, memberIds: shown,
-    };
+    return { id: g.id, type: "section", name: clip(g.name, 200), x: g.bounds.left, y: g.bounds.top, width: g.bounds.width, height: g.bounds.height, locked: g.locked, autoFit: g.autoFitEnabled, mine: (made.get(g.id) as { get(k: string): unknown } | undefined)?.get("createdBy") === me, memberCount: g.memberIds.length, memberIds: shown };
   });
 }
-
 const summaryOut = (s: Json) => ({
   id: s.id, kind: s.kind, title: clip(s.title, 200), summary: clip(s.summary),
-  tags: Array.isArray(s.tags) ? s.tags.slice(0, 12) : [], colors: s.colors ?? [],
-  source: s.source, origin: s.origin, commercialUse: s.commercialUse,
+  tags: Array.isArray(s.tags) ? s.tags.slice(0, 12) : [], colors: s.colors ?? [], source: s.source, origin: s.origin, commercialUse: s.commercialUse,
   cover: s.cover?.media ? mediaOut(s.cover.media) : null, coverSize: s.cover ? { width: s.cover.width, height: s.cover.height } : null,
 });
-
-function assertEditable(ctx: ToolContext, doc: Doc, ids: readonly string[], inPlace = false): void {
-  const grants = inPlace && ctx.config.mode !== "google" ? { grantFrameIds: ctx.config.grantFrameIds ?? [] } : {};
-  const problems = [...new Set(ids)].flatMap((id) => { const why = agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, grants); return why ? [why] : []; });
-  if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. Edit only nodes you placed or the user selected.`);
-}
-
+const assertEditable = (ctx: ToolContext, doc: Doc, ids: readonly string[], inPlace = false) =>
+  assertEditableIds(ctx, doc, ids, "Edit only nodes you placed or the user selected.", inPlace && ctx.config.mode !== "google" ? { grantFrameIds: ctx.config.grantFrameIds ?? [] } : {});
 const nodeExists = (doc: Doc, id: string) => root(doc, "artboards").has(id) || root(doc, "sections").has(id);
 function assertSectionParent(ctx: ToolContext, doc: Doc, parentId: string | null | undefined): void {
   if (!parentId) return;
   if (!root(doc, "sections").has(parentId)) throw new ToolError(`section ${parentId} not found`);
   assertEditable(ctx, doc, [parentId]);
 }
-
 function outsideMoveTargets(doc: Doc, ids: readonly string[], withParents = true): string[] {
   const artboards = root(doc, "artboards"), sectionsMap = root(doc, "sections"), checked = new Set<string>();
   const visit = (id: string) => {
@@ -276,14 +231,10 @@ function outsideMoveTargets(doc: Doc, ids: readonly string[], withParents = true
   for (const id of ids) {
     checked.add(id);
     const n = mapJson(doc, "artboards", id) ?? mapJson(doc, "sections", id);
-    if (n) {
-      if (withParents && typeof n.parentId === "string" && !sectionsMap.has(n.parentId)) checked.add(n.parentId);
-      visit(id);
-    }
+    if (n) { if (withParents && typeof n.parentId === "string" && !sectionsMap.has(n.parentId)) checked.add(n.parentId); visit(id); }
   }
   return [...checked];
 }
-
 function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json | undefined {
   if (ctx.config.scope.type !== "canvas") { if (frameId) throw new ToolError("a frameId works only in a canvas conversation"); return undefined; }
   const canvasId = ctx.config.scope.canvasId;
@@ -293,8 +244,7 @@ function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json |
     return { canvasId, frameId };
   }
   if (!ctx.canvas) return { canvasId };
-  const doc = ctx.canvas;
-  const ids = new Set(ctx.config.context.selectedNodeIds.map((id) => { const p = artGet(doc, id, "parentId"); return typeof p === "string" && getFrame(doc, p) ? p : id; }));
+  const doc = ctx.canvas, ids = new Set(ctx.config.context.selectedNodeIds.map((id) => { const p = artGet(doc, id, "parentId"); return typeof p === "string" && getFrame(doc, p) ? p : id; }));
   const boxes = obstacles(doc).filter((b) => ids.has(b.id));
   if (boxes.length) {
     const top = Math.min(...boxes.map((b) => b.top)), bottom = Math.max(...boxes.map((b) => b.top + b.height));
@@ -303,13 +253,11 @@ function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json |
   const band = bandOf(ctx.config.context.visible);
   return band ? { canvasId, x: band.x + band.width / 2, y: band.y + band.height / 2 } : { canvasId };
 }
-
 function landingFrames(ctx: ToolContext): { id: string; name: string }[] {
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) return [];
   const doc = ctx.canvas, selected = ctx.config.context.selectedNodeIds;
   return listFrames(doc).filter((f) => { const t = generationTarget(doc, f.id); return t.ok && (t.kind === "shot" || selected.includes(f.id)) && !agentEditRefusal(doc, f.id, origin(ctx), selected); }).map((f) => ({ id: f.id, name: f.name }));
 }
-
 const placeholderNote = (j: GenJob) =>
   j.provider === "mock" ? { placeholder: true as const, note: "Placeholder: the mock image provider made a flat colour, not a real image. Say so in your reply; do not describe it as a finished image or use it as a reference." } : {};
 const jobOut = (j: GenJob) => ({ id: j.id, status: j.status, mode: j.mode, provider: j.provider, model: j.model, credits: j.credits, itemId: j.itemId, nodeId: j.nodeId, errorCode: j.errorCode });
@@ -334,13 +282,11 @@ async function startGeneration(ctx: ToolContext, mode: "generate" | "remix", inp
     return { job: jobOut(job), estimate: { credits: estimate.credits, spentToday: estimate.spentToday, dailyCap: estimate.dailyCap }, ...placeholderNote(job) };
   } catch (e) { ctx.budget.generations--; throw e; }
 }
-
 const searchRowOut = (s: Json) => ({
   ...summaryOut(s),
   typefaces: Array.isArray(s.typefaces) ? s.typefaces.slice(0, 4).map((t: unknown) => clip(t, 80)) : [],
   boards: Array.isArray(s.boardTitles) ? s.boardTitles.slice(0, 6).map((t: unknown) => clip(t, 80)) : [],
 });
-
 async function similarTo(ctx: ToolContext, seedId: string, limit: number | undefined) {
   const q = new URLSearchParams({ similarTo: seedId, ...(limit !== undefined ? { limit: String(limit) } : {}) });
   type Page = { items: Json[]; pageInfo?: { total?: number }; reasons?: Record<string, unknown> };
@@ -390,14 +336,12 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     return untrusted(fitRead(out, ["nodes", "cards", "frames", "sections"]));
   },
   async get_selection(ctx, input) {
-    const c = ctx.config.context, me = origin(ctx), offset = input?.offset ?? 0;
-    const out: Json = { surface: c.surface, viewport: c.viewport ?? null, boardId: c.boardId ?? null };
+    const c = ctx.config.context, me = origin(ctx), offset = input?.offset ?? 0, out: Json = { surface: c.surface, viewport: c.viewport ?? null, boardId: c.boardId ?? null };
     let refs: ReferenceReader | undefined;
     if (offset === 0 && ctx.canvas) {
-      const byId = new Map(listItemNodes(ctx.canvas).map((n) => [n.id, n])), r = (refs = ReferenceReader.of(ctx.canvas)), picked = new Set(c.selectedNodeIds);
+      const byId = new Map(listItemNodes(ctx.canvas).map((n) => [n.id, n])), r = (refs = ReferenceReader.of(ctx.canvas)), picked = new Set(c.selectedNodeIds), native = c.selectedNodeIds.filter((id) => !byId.has(id));
       out.selectedNodes = c.selectedNodeIds.flatMap((id) => { const n = byId.get(id); return n ? [compactNode(n, me, r)] : []; });
       out.selectedGroups = sections(ctx.canvas, me, picked).filter((g) => picked.has(g.id));
-      const native = c.selectedNodeIds.filter((id) => !byId.has(id));
       out.selectedFrames = await Promise.all(native.flatMap((id) => {
         const f = getFrame(ctx.canvas!, id);
         if (!f) return [];
@@ -411,16 +355,11 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       const frameIds = new Set((out.selectedFrames as Json[]).map((f) => f.id));
       out.selectedCards = cardSummaries(native.flatMap((id) => { const card = getCard(ctx.canvas!, id); return card ? [card] : []; }), me);
       const cardIds = new Set((out.selectedCards as Json[]).map((x) => x.id));
-      out.selectedLayers = native.flatMap((id) => {
-        if (frameIds.has(id) || cardIds.has(id)) return [];
-        const j = mapJson(ctx.canvas!, "artboards", id);
-        return j && j.type !== "frame" ? [compactNative(j, me, r)] : [];
-      });
+      out.selectedLayers = native.flatMap((id) => { if (frameIds.has(id) || cardIds.has(id)) return []; const j = mapJson(ctx.canvas!, "artboards", id); return j && j.type !== "frame" ? [compactNative(j, me, r)] : []; });
     } else if (offset === 0) out.selectedNodes = [];
     const sel = resolvedSelection(ctx, offset === 0), all = sel.ids;
     const items: Json[] = await Promise.all(all.slice(offset, offset + SELECTION_PAGE).map((id) =>
-      Promise.resolve().then(() => call<{ item: Json }>(ctx, `/items/${encodeURIComponent(id)}`)).then(({ item }) => selectionSummary(item)).catch(() => ({ id, missing: true })),
-    ));
+      Promise.resolve().then(() => call<{ item: Json }>(ctx, `/items/${encodeURIComponent(id)}`)).then(({ item }) => selectionSummary(item)).catch(() => ({ id, missing: true }))));
     if (Array.isArray(out.selectedFrames))
       out.selectedFrames = (out.selectedFrames as Json[]).map((f) => {
         if (f.pageView && !makerSite.pageViewHolds(ctx, f.id, f as never)) { const { pageView: _v, makeId: _m, ...bare } = f; return bare; }
@@ -571,8 +510,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const doc = needCanvas(ctx);
     assertCard(ctx, doc, input.nodeId);
     const card = getCard(doc, input.nodeId)!, bLen = Buffer.byteLength;
-    const dTitle = input.title !== undefined ? bLen(input.title) - bLen(card.title) : 0;
-    const dBody = input.body !== undefined && card.cardKind === "note" ? bLen(input.body) - bLen(card.body ?? "") : 0;
+    const dTitle = input.title !== undefined ? bLen(input.title) - bLen(card.title) : 0, dBody = input.body !== undefined && card.cardKind === "note" ? bLen(input.body) - bLen(card.body ?? "") : 0;
     const changed = cardOp(() => runWithCanvasCap(ctx, doc, (t) => setCardFields(t, input.nodeId, { title: input.title, body: input.body }, origin(ctx)), allowShrink(dTitle <= 0 && dBody <= 0 && (dTitle < 0 || dBody < 0))));
     return flushed(ctx, { nodeId: input.nodeId, changed });
   },
@@ -581,9 +519,8 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     if (input.done === undefined && input.text === undefined) throw new ToolError("pass done, text or both");
     assertCard(ctx, doc, input.nodeId);
     if (input.text === undefined) return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed: cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done }, origin(ctx))) });
-    const existing = cardView(getCard(doc, input.nodeId)!).rows.find((r) => r.id === input.rowId);
-    const shrinking = existing !== undefined && Buffer.byteLength(input.text) < Buffer.byteLength(existing.text);
-    const changed = cardOp(() => runWithCanvasCap(ctx, doc, (t) => setCardRow(t, input.nodeId, input.rowId, { done: input.done, text: input.text }, origin(ctx)), allowShrink(shrinking)));
+    const text = input.text, existing = cardView(getCard(doc, input.nodeId)!).rows.find((r) => r.id === input.rowId);
+    const changed = cardOp(() => runWithCanvasCap(ctx, doc, (t) => setCardRow(t, input.nodeId, input.rowId, { done: input.done, text }, origin(ctx)), allowShrink(existing !== undefined && Buffer.byteLength(text) < Buffer.byteLength(existing.text))));
     return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed });
   },
   async add_card_row(ctx, input) {
@@ -611,8 +548,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const used = ctx.budget.views ?? 0;
     if (used >= MAX_VIEW_CALLS) throw new ToolError(`this run may call view_items at most ${MAX_VIEW_CALLS} times; work from what you have seen`);
     ctx.viewSignal?.throwIfAborted();
-    const unreadable = resolvedSelection(ctx).unreadable, batch = input.items ? null : viewable(ctx).slice(0, 6);
-    const list = input.items ?? batch!.map((itemId) => ({ itemId, part: null }));
+    const unreadable = resolvedSelection(ctx).unreadable, batch = input.items ? null : viewable(ctx).slice(0, 6), list = input.items ?? batch!.map((itemId) => ({ itemId, part: null }));
     if (!list.length && ctx.budget.partialMotion?.size) throw new ToolError("Some motion was only partly inspected. Check get_selection for partialMotion, then pass explicit items and motion windows.");
     if (!list.length && unreadable) throw new ToolError(`${unreadable} selected item id${unreadable === 1 ? "" : "s"} cannot be read or viewed. Report this and use get_selection for details.`);
     if (!list.length) throw new ToolError(notViewed(ctx).length ? "the selected items not viewed yet could not be shown or are being shown by another call; name them in your reply, or pass items to try one" : "every selected item has been viewed, or nothing is selected; pass items to look at one");
@@ -629,16 +565,14 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const skipped = Array.isArray(out.skipped) ? out.skipped : [];
     for (const image of images) {
       if (!image.motion || typeof image.itemId !== "string") continue;
-      const part = image.part ?? null, key = JSON.stringify([image.itemId, part]), gaps = (ctx.budget.partialMotion ??= new Map());
-      const coverage = image.motion.kind === "still" ? "still" : image.motion.coverage;
+      const part = image.part ?? null, key = JSON.stringify([image.itemId, part]), gaps = (ctx.budget.partialMotion ??= new Map()), coverage = image.motion.kind === "still" ? "still" : image.motion.coverage;
       if (coverage === "clip") gaps.delete(key);
       else if (coverage === "partial" || !gaps.has(key)) gaps.set(key, { itemId: image.itemId, part, coverage, ...(Number.isFinite(image.motion.resumeAtMs) ? { resumeAtMs: image.motion.resumeAtMs } : {}), ...(Number.isFinite(image.motion.lastFrameMs) ? { lastFrameMs: image.motion.lastFrameMs } : {}) });
     }
     recordSeen(ctx, images.map((i) => i.itemId));
     const tried = (ctx.budget.tried ??= new Set());
     for (const k of skipped) if (!k.part && typeof k.itemId === "string" && !/another call/.test(String(k.reason))) tried.add(k.itemId);
-    const { note: unseen, ...rest } = notViewedFields(ctx, MAX_VIEW_CALLS - ctx.budget.views);
-    const balance = makerSite.viewBalance(ctx), remaining = balance.siteViewsLeft && !balance.viewsLeft ? " Only site reviews remain." : "";
+    const { note: unseen, ...rest } = notViewedFields(ctx, MAX_VIEW_CALLS - ctx.budget.views), balance = makerSite.viewBalance(ctx), remaining = balance.siteViewsLeft && !balance.viewsLeft ? " Only site reviews remain." : "";
     const meta: Json = {
       note: `One image block follows per entry of \`shown\`, in this order. Say in your reply which references you used.${unseen ? ` ${unseen}` : ""}${remaining}`,
       shown: images.map((i) => ({ itemId: i.itemId, part: i.part ?? null, title: clip(i.title, 200), width: i.width, height: i.height, ...(i.motion ? { motion: i.motion } : {}) })),
@@ -662,24 +596,18 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     let out: { images: Json[]; skipped: Json[] };
     try { out = await call<{ images: Json[]; skipped: Json[] }>(ctx, "/agent/view", post({ frames: frameIds, timesMs: input.timesMs, site: input.site })); }
     catch (e) {
-      if (e instanceof HttpToolError && (e.status === 400 || e.status === 403)) {
-        if (site) ctx.budget.siteViews = Math.max(0, (ctx.budget.siteViews ?? 1) - 1); else ctx.budget.views = Math.max(0, (ctx.budget.views ?? 1) - 1);
-      }
+      if (e instanceof HttpToolError && (e.status === 400 || e.status === 403)) { if (site) ctx.budget.siteViews = Math.max(0, (ctx.budget.siteViews ?? 1) - 1); else ctx.budget.views = Math.max(0, (ctx.budget.views ?? 1) - 1); }
       throw e;
     }
     const images = (Array.isArray(out.images) ? out.images : []).filter((i) => typeof i.data === "string" && i.mimeType === "image/jpeg");
     const skipped = (Array.isArray(out.skipped) ? out.skipped : []).slice(0, 3).map((k) => ({ frameId: k.frameId, reason: clip(k.reason, SKIP_REASON_MAX) }));
     if (input.site && images.some((i) => !i.site)) { images.length = 0; skipped.push({ frameId: frameIds[0], reason: "This connection did not verify the site position. No image shown." }); }
-    const meta = {
-      ...makerSite.viewBalance(ctx), note: frameNote(images.length, skipped.length, inView?.more ?? 0, !!input.timesMs),
-      shown: images.map((i) => ({ frameId: i.frameId, name: clip(i.name, 200), width: i.width, height: i.height, frameTimesMs: i.frameTimesMs, ...(i.site ? { site: i.site } : {}) })), skipped,
-    };
+    const meta = { ...makerSite.viewBalance(ctx), note: frameNote(images.length, skipped.length, inView?.more ?? 0, !!input.timesMs), shown: images.map((i) => ({ frameId: i.frameId, name: clip(i.name, 200), width: i.width, height: i.height, frameTimesMs: i.frameTimesMs, ...(i.site ? { site: i.site } : {}) })), skipped };
     return new ImageResult(meta, images.map((i) => ({ data: i.data as string, mimeType: "image/jpeg" as const })));
   },
   async get_board(ctx, input) {
     const { board } = await call<{ board: Json }>(ctx, `/boards/${encodeURIComponent(input.boardId)}`);
-    const q = new URLSearchParams({ board: input.boardId, limit: String(input.limit ?? 30), ...(input.cursor ? { cursor: input.cursor } : {}) });
-    const page = await call<{ items: Json[]; pageInfo: { total: number; nextCursor: string | null } }>(ctx, `/items?${q}`);
+    const page = await call<{ items: Json[]; pageInfo: { total: number; nextCursor: string | null } }>(ctx, `/items?${new URLSearchParams({ board: input.boardId, limit: String(input.limit ?? 30), ...(input.cursor ? { cursor: input.cursor } : {}) })}`);
     return untrusted({
       board: { id: board.id, title: clip(board.title, 200), description: clip(board.description), origin: board.origin, itemCount: board.itemCount },
       total: page.pageInfo?.total ?? page.items.length, nextCursor: page.pageInfo?.nextCursor ?? null,
@@ -691,7 +619,6 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const { job } = await call<{ job: GenJob }>(ctx, `/generate/${input.jobId}`);
     return { job: jobOut(job), ...placeholderNote(job) };
   },
-
   ...makerCanvas.handlers, ...makerLibrary.handlers, ...makerBrand.handlers, ...makerSite.handlers, ...makerClip.handlers, ...makerWeb.handlers, ...makerStoryboard.handlers, ...makerApp.handlers, ...makerMotion.handlers,
 });
 

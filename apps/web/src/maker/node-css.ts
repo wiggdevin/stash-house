@@ -43,26 +43,17 @@ function textPaint(n: TextNode): Css {
 }
 
 function textCss(n: TextNode): Css {
-  return {
-    fontFamily: textFontStack(n), fontSize: `${n.fontSize}px`, fontWeight: n.fontWeight, fontStyle: n.fontStyle,
-    lineHeight: n.lineHeight, letterSpacing: `${n.letterSpacing}em`, ...textPaint(n),
-    textAlign: n.align, textTransform: n.textTransform ?? "none", whiteSpace: "pre-wrap", overflowWrap: "break-word",
-  };
+  return { fontFamily: textFontStack(n), fontSize: `${n.fontSize}px`, fontWeight: n.fontWeight, fontStyle: n.fontStyle, lineHeight: n.lineHeight, letterSpacing: `${n.letterSpacing}em`, ...textPaint(n), textAlign: n.align, textTransform: n.textTransform ?? "none", whiteSpace: "pre-wrap", overflowWrap: "break-word" };
 }
 
 export const layerMediaCss = (n: Pick<LayerNode, "fit">): Css => ({ display: "block", width: "100%", height: "100%", objectFit: n.fit, pointerEvents: "none", userSelect: "none" });
 
 function shapeCss(n: ShapeNode): Css {
   if (n.shape === "line") {
-    const colour = n.stroke ?? n.fill ?? "transparent";
-    return { background: `linear-gradient(${colour}, ${colour}) center / 100% ${Math.max(1, n.strokeWidth || 2)}px no-repeat` };
+    const c = n.stroke ?? n.fill ?? "transparent";
+    return { background: `linear-gradient(${c}, ${c}) center / 100% ${Math.max(1, n.strokeWidth || 2)}px no-repeat` };
   }
-  return {
-    background: n.fill ?? "transparent",
-    border: n.stroke && n.strokeWidth > 0 ? `${n.strokeWidth}px solid ${n.stroke}` : "none",
-    borderRadius: n.shape === "ellipse" ? "50%" : `${n.radius}px`,
-    boxSizing: "border-box",
-  };
+  return { background: n.fill ?? "transparent", border: n.stroke && n.strokeWidth > 0 ? `${n.strokeWidth}px solid ${n.stroke}` : "none", borderRadius: n.shape === "ellipse" ? "50%" : `${n.radius}px`, boxSizing: "border-box" };
 }
 
 export function nodeCss(frame: FrameBox, n: NativeNode): { box: NodeBox; css: Css } {
@@ -73,29 +64,19 @@ export function nodeCss(frame: FrameBox, n: NativeNode): { box: NodeBox; css: Cs
     : { background: (n as SwatchNode).hex, borderRadius: "16px" };
   return {
     box,
-    css: {
-      position: "absolute", opacity: n.opacity ?? 1, transform: n.angle ? `rotate(${n.angle}deg)` : "none",
-      visibility: n.visible === false ? "hidden" : "visible",
-      left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, ...own,
-    },
+    css: { position: "absolute", opacity: n.opacity ?? 1, transform: n.angle ? `rotate(${n.angle}deg)` : "none", visibility: n.visible === false ? "hidden" : "visible", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, ...own },
   };
 }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
-
 export function poseCss(n: Pick<NativeNode, "anim">, t: number): Css {
   const p = poseAt(n.anim, t);
   return { translate: `${r3(p.x)}px ${r3(p.y)}px`, scale: `${r3(p.scale)}`, rotate: `${r3(p.rotate)}deg`, opacity: `${r3(Math.min(1, Math.max(0, p.opacity)))}` };
 }
 
 export function posedNodeCss(frame: FrameBox, n: NativeNode, t: number): { box: NodeBox; wrapper: Css; inner: Css } {
-  const { box, css } = nodeCss(frame, n);
-  const { left: _l, top: _t, width: _w, height: _h, ...own } = css;
-  return {
-    box,
-    wrapper: { position: "absolute", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, ...poseCss(n, t) },
-    inner: { ...own, position: "absolute", inset: "0", width: "100%", height: "100%" },
-  };
+  const { box, css } = nodeCss(frame, n), { left: _l, top: _t, width: _w, height: _h, ...own } = css;
+  return { box, wrapper: { position: "absolute", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, ...poseCss(n, t) }, inner: { ...own, position: "absolute", inset: "0", width: "100%", height: "100%" } };
 }
 
 export const layerSrc = (n: LayerNode): string => mediaUrl(n.media);

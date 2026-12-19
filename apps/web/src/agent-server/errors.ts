@@ -3,9 +3,7 @@ import type { GenErrorCode } from "@stash/schema";
 import { isRequestScopeError, requestScopeMessage } from "@/lib/auth/errors";
 
 export class AgentHttpError extends Error {
-  constructor(readonly status: number, message: string, readonly code: GenErrorCode | null = null, readonly extra: Record<string, unknown> = {}) {
-    super(message);
-  }
+  constructor(readonly status: number, message: string, readonly code: GenErrorCode | null = null, readonly extra: Record<string, unknown> = {}) { super(message); }
 }
 
 export function errorResponse(e: unknown): Response {
@@ -17,11 +15,9 @@ export function errorResponse(e: unknown): Response {
 }
 
 export const AGENT_RUN_HEADER = "x-stash-agent-run";
-const RUN_ID_RE = /^r_[0-9a-f]{32}$/;
-
 export function agentRunOf(req: Request): string | undefined {
   const v = req.headers.get(AGENT_RUN_HEADER);
   if (v === null) return undefined;
-  if (!RUN_ID_RE.test(v)) throw new AgentHttpError(403, "bad agent run id");
+  if (!/^r_[0-9a-f]{32}$/.test(v)) throw new AgentHttpError(403, "bad agent run id");
   return v;
 }

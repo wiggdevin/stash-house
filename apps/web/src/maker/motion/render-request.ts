@@ -5,17 +5,19 @@ export const FRESHNESS_LABEL: Record<MotionFreshness, string> = { none: "No rend
 
 const freshness = new Map<string, MotionFreshness>();
 const subs = new Set<() => void>();
+const listen = <T>(name: string, fn: (e: CustomEvent<T>) => void) => {
+  const h = (e: Event) => fn(e as CustomEvent<T>);
+  window.addEventListener(name, h);
+  return () => window.removeEventListener(name, h);
+};
 
 export function requestMotionRender(frameId: string): boolean {
   const e = new CustomEvent(EVENT, { detail: { frameId }, cancelable: true });
   window.dispatchEvent(e);
   return e.defaultPrevented;
 }
-export function onMotionRenderRequest(frameId: string, render: () => void): () => void {
-  const fn = (e: Event) => { if ((e as CustomEvent<{ frameId: string }>).detail?.frameId === frameId) { e.preventDefault(); render(); } };
-  window.addEventListener(EVENT, fn);
-  return () => window.removeEventListener(EVENT, fn);
-}
+export const onMotionRenderRequest = (frameId: string, render: () => void) =>
+  listen<{ frameId: string }>(EVENT, (e) => { if (e.detail?.frameId === frameId) { e.preventDefault(); render(); } });
 export function setMotionFreshness(frameId: string, f: MotionFreshness | null): void {
   if ((freshness.get(frameId) ?? null) === f) return;
   f ? freshness.set(frameId, f) : freshness.delete(frameId);
@@ -24,8 +26,5 @@ export function setMotionFreshness(frameId: string, f: MotionFreshness | null): 
 export const getMotionFreshness = (frameId: string): MotionFreshness | null => freshness.get(frameId) ?? null;
 export const onMotionFreshness = (cb: () => void): (() => void) => { subs.add(cb); return () => void subs.delete(cb); };
 export const notifyMotionRender = (canvasId: string, makeId: string) => window.dispatchEvent(new CustomEvent(RESULT, { detail: { canvasId, makeId } }));
-export function onMotionRenderResult(canvasId: string, makeId: string, refresh: () => void) {
-  const fn = (e: Event) => { const r = (e as CustomEvent).detail; if (r?.canvasId === canvasId && r.makeId === makeId) refresh(); };
-  window.addEventListener(RESULT, fn);
-  return () => window.removeEventListener(RESULT, fn);
-}
+export const onMotionRenderResult = (canvasId: string, makeId: string, refresh: () => void) =>
+  listen<{ canvasId?: string; makeId?: string }>(RESULT, (e) => { if (e.detail?.canvasId === canvasId && e.detail.makeId === makeId) refresh(); });

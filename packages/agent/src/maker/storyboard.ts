@@ -4,17 +4,13 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, freeSpotRight, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { apiFetch, call, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
 
 type Names = "make_storyboard";
-
 function shotRow(doc: Doc, n: number, w: number, h: number): { x: number; y: number }[] {
-  const step = w + FRAME_DUPLICATE_GAP, rowW = n * w + (n - 1) * FRAME_DUPLICATE_GAP;
-  const at = freeSpotRight(doc, rowW, h);
-  const x0 = at.x - rowW / 2 + w / 2;
+  const step = w + FRAME_DUPLICATE_GAP, rowW = n * w + (n - 1) * FRAME_DUPLICATE_GAP, at = freeSpotRight(doc, rowW, h), x0 = at.x - rowW / 2 + w / 2;
   return Array.from({ length: n }, (_, i) => ({ x: x0 + i * step, y: at.y }));
 }
-
 function shotOneRefusal(ctx: ToolContext, doc: Doc, frameId: string): string | null {
   const why = agentEditRefusal(doc, frameId, origin(ctx), ctx.config.context.selectedNodeIds);
   if (why) return why;
@@ -23,80 +19,56 @@ function shotOneRefusal(ctx: ToolContext, doc: Doc, frameId: string): string | n
   if (f.makeType !== "storyboard") return `frame ${frameId} is a ${f.makeType} frame, not a storyboard frame`;
   if (f.presetId !== "custom" && !(STORYBOARD_PRESET_IDS as readonly string[]).includes(f.presetId)) return `frame ${frameId} has the preset ${f.presetId}, not a storyboard preset`;
   if (frameChildIds(doc, f.id).length) return `frame ${frameId} has layers`;
-  if (f.makeId && makeFrames(doc, f.makeId).some((x) => x.id !== f.id)) return `frame ${frameId} is one of the shots of a board`;
-  return null;
+  return f.makeId && makeFrames(doc, f.makeId).some((x) => x.id !== f.id) ? `frame ${frameId} is one of the shots of a board` : null;
 }
-
 function notOwnDraft(make: Make, canvasId: string, frameId: string): string | null {
   if (make.status !== "draft" || make.rev > 0 || make.outputs.length) return `frame ${frameId} belongs to a saved or exported make`;
-  if (make.canvasId !== canvasId || make.makeType !== "storyboard" || make.frameId !== frameId) return `frame ${frameId} belongs to another make`;
-  return null;
+  return make.canvasId !== canvasId || make.makeType !== "storyboard" || make.frameId !== frameId ? `frame ${frameId} belongs to another make` : null;
 }
-
 async function postMake(ctx: ToolContext, body: unknown): Promise<{ make: Make; status: number }> {
-  let res: Response;
-  try { res = await ctx.api("/makes", post(body)); } catch { throw new ToolError("the Stash House web API is not reachable"); }
-  const json: any = await res.json().catch(() => null);
+  const res = await apiFetch(ctx, "/makes", post(body)), json: any = await res.json().catch(() => null);
   if (!res.ok) throw new ToolError(typeof json?.error === "string" ? json.error.slice(0, 300) : `HTTP ${res.status}`);
   return { make: MakeResponseSchema.parse(json).make, status: res.status };
 }
-
 function rowFrom(doc: Doc, f: FrameNode, n: number): { x: number; y: number }[] | string {
-  const step = f.width + FRAME_DUPLICATE_GAP, g = PLACEMENT_GAP;
+  const step = f.width + FRAME_DUPLICATE_GAP, g = PLACEMENT_GAP, obs = obstacles(doc, [f.id]);
   const at = Array.from({ length: n }, (_, i) => ({ x: f.left + i * step, y: f.top }));
-  const obs = obstacles(doc, [f.id]);
-  const hit = (p: { x: number; y: number }) =>
-    obs.some((b) => b.left < p.x + f.width / 2 + g && b.left + b.width > p.x - f.width / 2 - g && b.top < p.y + f.height / 2 + SHOT_CAPTION_BAND + g && b.top + b.height > p.y - f.height / 2 - g);
+  const hit = (p: { x: number; y: number }) => obs.some((b) => b.left < p.x + f.width / 2 + g && b.left + b.width > p.x - f.width / 2 - g && b.top < p.y + f.height / 2 + SHOT_CAPTION_BAND + g && b.top + b.height > p.y - f.height / 2 - g);
   return at.slice(1).some(hit) ? `the row to the right of frame ${f.id} is not free` : at;
 }
-
 const makeFields = (f: FrameNode): FrameMakeFields => ({ makeId: f.makeId, page: f.page, shotCaption: f.shotCaption, shotType: f.shotType, shotCamera: f.shotCamera, shotDurationS: f.shotDurationS });
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_storyboard(ctx, input) {
-    const { doc, canvasId } = needCanvas(ctx);
-    const preset = framePreset(input.presetId);
-    if (!preset || preset.makeType !== "storyboard" || !(STORYBOARD_PRESET_IDS as readonly string[]).includes(preset.id))
-      throw new ToolError("use sb-wide, sb-scope, sb-vertical or sb-square");
+    const { doc, canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
+    if (!preset || preset.makeType !== "storyboard" || !(STORYBOARD_PRESET_IDS as readonly string[]).includes(preset.id)) throw new ToolError("use sb-wide, sb-scope, sb-vertical or sb-square");
     const shots = input.shots, named = input.frameId !== undefined, sel = ctx.config.context.selectedNodeIds;
     const candidate = input.frameId ?? (sel.length === 1 && getFrame(doc, sel[0]!)?.makeType === "storyboard" ? sel[0] : undefined);
     let reuse: FrameNode | null = null, note: string | undefined;
     const skip = (why: string) => {
       if (named) throw new ToolError(`${why}. Nothing was made. Name an empty storyboard frame you made or the user selected, or leave frameId out.`);
-      note = `The selected frame was not used as shot 1 (${why}), so the board is a new row.`;
-      reuse = null;
+      note = `The selected frame was not used as shot 1 (${why}), so the board is a new row.`; reuse = null;
     };
-    if (candidate) {
-      const f = getFrame(doc, candidate);
-      const why = shotOneRefusal(ctx, doc, candidate) ?? (f ? rowFrom(doc, f, shots.length) : null);
-      if (typeof why === "string") skip(why); else reuse = f;
-    }
-    const covered = shots.filter((s) => s.itemId).length + shots.filter((s) => s.text).length;
-    let taken = shots.length - (reuse ? 1 : 0) + covered;
+    if (candidate) { const f = getFrame(doc, candidate), why = shotOneRefusal(ctx, doc, candidate) ?? (f ? rowFrom(doc, f, shots.length) : null); if (typeof why === "string") skip(why); else reuse = f; }
+    let taken = shots.length - (reuse ? 1 : 0) + shots.filter((s) => s.itemId).length + shots.filter((s) => s.text).length;
     takeMakerBudget(ctx, "nodes", taken);
     const covers = new Map<string, { item: LayerSourceItem; src: Exclude<ReturnType<typeof layerSourceFor>, string> }>();
     let kept: Make | null = null;
     try {
       for (const id of new Set(shots.flatMap((s) => (s.itemId ? [s.itemId] : [])))) {
-        const { item } = await call(ctx, `/items/${encodeURIComponent(id)}?use=make`);
-        const src = layerSourceFor(item as LayerSourceItem, null);
+        const { item } = await call(ctx, `/items/${encodeURIComponent(id)}?use=make`), src = layerSourceFor(item as LayerSourceItem, null);
         if (typeof src === "string") throw new ToolError(src);
         covers.set(id, { item: item as LayerSourceItem, src });
       }
       if (reuse && (reuse as FrameNode).makeId) {
         let got: Make | string;
-        try {
-          const { make } = MakeResponseSchema.parse(await call(ctx, `/makes/${encodeURIComponent(reuse.makeId!)}`));
-          got = notOwnDraft(make, canvasId, reuse.id) ?? make;
-        } catch (e) { if (!(e instanceof ToolError)) throw e; got = e.message; }
-        if (typeof got === "string") { skip(got); takeMakerBudget(ctx, "nodes"); taken++; }
-        else kept = got;
+        try { const { make } = MakeResponseSchema.parse(await call(ctx, `/makes/${encodeURIComponent(reuse.makeId!)}`)); got = notOwnDraft(make, canvasId, reuse.id) ?? make; }
+        catch (e) { if (!(e instanceof ToolError)) throw e; got = e.message; }
+        if (typeof got === "string") { skip(got); takeMakerBudget(ctx, "nodes"); taken++; } else kept = got;
       }
     } catch (e) { refundMakerBudget(ctx, "nodes", taken); throw e; }
 
-    const o = origin(ctx), shotOne: FrameNode | null = reuse;
-    const w = shotOne ? shotOne.width : preset.width, h = shotOne ? shotOne.height : preset.height;
-    const presetId = shotOne ? shotOne.presetId : preset.id;
+    const o = origin(ctx), shotOne: FrameNode | null = reuse, w = shotOne ? shotOne.width : preset.width, h = shotOne ? shotOne.height : preset.height, presetId = shotOne ? shotOne.presetId : preset.id;
     const frameIds: string[] = [], newFrames: string[] = [], created = new Set<string>();
     let madeMake: string | null = null, wrote: FrameMakeFields = {}, prev: FrameMakeFields = {};
     const mint = async (frameId: string) => {
@@ -115,8 +87,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
           ?? (now!.makeId !== shotOne.makeId && now!.makeId !== make.id ? "its make changed" : now!.width !== w || now!.height !== h ? "it was resized" : now!.presetId !== shotOne.presetId ? "its preset changed" : null)
           ?? rowFrom(doc, now!, shots.length);
         if (typeof why === "string") throw new ToolError(`frame ${shotOne.id} changed while the storyboard was made (${why}). Nothing was made.`);
-        at = why;
-        prev = makeFields(now!);
+        at = why; prev = makeFields(now!);
       } else {
         at = shotRow(doc, shots.length, w, h);
         frameMade(createFrame(doc, { makeType: "storyboard", presetId, x: at[0]!.x, y: at[0]!.y, name: input.title.slice(0, 200), background: STORYBOARD_FILL }, o));
@@ -136,10 +107,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
           if (reused) wrote = { ...wrote, ...shot };
           const cover = s.itemId ? covers.get(s.itemId) : undefined;
           if (cover) created.add(addLayer(doc, { frameId, itemId: cover.item.id, itemKind: cover.item.kind, part: null, media: cover.src.media, mediaKind: cover.src.mediaKind, item: cover.item, fit: "cover", role: "background", x: 0, y: 0, width: w, height: h, name: "sb.still" }, o));
-          if (s.text) {
-            const pad = Math.round(Math.min(w, h) * 0.06);
-            created.add(addText(doc, { frameId, x: pad, y: Math.round(h * 0.72), width: w - pad * 2, height: Math.round(h * 0.2), text: s.text, style: { fontSize: Math.round(Math.min(w, h) * 0.06) } }, o));
-          }
+          if (s.text) { const pad = Math.round(Math.min(w, h) * 0.06); created.add(addText(doc, { frameId, x: pad, y: Math.round(h * 0.72), width: w - pad * 2, height: Math.round(h * 0.2), text: s.text, style: { fontSize: Math.round(Math.min(w, h) * 0.06) } }, o)); }
         });
       }, o);
       await ctx.flush?.();
@@ -150,9 +118,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         totalS: Math.round(totalS * 100) / 100, ...(note ? { note } : {}),
       });
     } catch (e) {
-      const left = rollBack(doc, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev });
-      let synced = true;
-      await Promise.resolve(ctx.flush?.()).catch(() => (synced = false));
+      const left = rollBack(doc, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev }), synced = await flushOk(ctx);
       if (!left.length && synced) refundMakerBudget(ctx, "nodes", taken);
       const mk = madeMake as string | null;
       if (mk) {
@@ -161,10 +127,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         else if (linked.length) left.push(`make ${mk} was kept: frame ${linked.join(", ")} still links it`);
         else {
           const res = await ctx.api(`/makes/${encodeURIComponent(mk)}`, { method: "DELETE" }).catch(() => null);
-          if (!res?.ok) {
-            const err = await res?.json().then((b: any) => b?.error, () => undefined);
-            left.push(`make ${mk} could not be deleted (${res ? `HTTP ${res.status}` : "the web API is not reachable"}${typeof err === "string" ? `: ${err.slice(0, 200)}` : ""})`);
-          }
+          if (!res?.ok) { const err = await res?.json().then((b: any) => b?.error, () => undefined); left.push(`make ${mk} could not be deleted (${res ? `HTTP ${res.status}` : "the web API is not reachable"}${typeof err === "string" ? `: ${err.slice(0, 200)}` : ""})`); }
         }
       }
       if (!left.length) throw e;
@@ -192,7 +155,6 @@ function rollBack(doc: Doc, o: OpOrigin, r: { newFrames: string[]; created: Set<
   }, o);
   return left;
 }
-
 export const descriptions: Record<Names, string> = {
   make_storyboard: "Make a storyboard: shot frames in a row (one make, shot order = page), each with a caption, shot type, camera and duration, an optional cover layer from an allowed item and an optional text node. 24 shots and 60 s at most. When the user selected one empty storyboard frame (unlocked, no layers, not a shot of another board), it becomes shot 1: it keeps its place, size and preset (presetId is then ignored) and the other shots continue its row. frameId names such a frame (one you made or the user selected); it is refused when it does not qualify. The result gives reusedFrameId, and a note when a selected frame was not used.",
 };

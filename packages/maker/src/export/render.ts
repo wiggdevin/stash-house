@@ -13,13 +13,9 @@ export function isAllowedExportUrl(raw: string, origin?: string): boolean {
 }
 
 export interface GuardRoute {
-  request(): { url(): string };
-  abort(reason?: string): Promise<void>;
-  continue(): Promise<void>;
-  fetch?(opts: { url?: string; maxRedirects?: number }): Promise<{ status(): number; headers(): Record<string, string> }>;
-  fulfill?(opts: { response: unknown }): Promise<void>;
+  request(): { url(): string }; abort(reason?: string): Promise<void>; continue(): Promise<void>;
+  fetch?(opts: { url?: string; maxRedirects?: number }): Promise<{ status(): number; headers(): Record<string, string> }>; fulfill?(opts: { response: unknown }): Promise<void>;
 }
-
 export async function guardRoute(route: GuardRoute, origin: string | undefined, blocked: string[]): Promise<boolean> {
   const deny = async (u: string) => { blocked.push(u.slice(0, 200)); await route.abort("blockedbyclient"); return false; };
   let url = route.request().url();
@@ -32,8 +28,7 @@ export async function guardRoute(route: GuardRoute, origin: string | undefined, 
     let next: string;
     try { next = new URL(location, url).toString(); } catch { return deny(location); }
     if (hop >= MAX_REDIRECT_HOPS || !isAllowedExportUrl(next, origin)) return deny(next);
-    url = next;
-    res = await route.fetch({ url, maxRedirects: 0 });
+    url = next; res = await route.fetch({ url, maxRedirects: 0 });
   }
   await route.fulfill({ response: res });
   return true;
@@ -42,26 +37,16 @@ export async function guardRoute(route: GuardRoute, origin: string | undefined, 
 export type ExportFormat = "png" | "jpg" | "pdf";
 export type RouteLike = GuardRoute;
 export interface PageLike {
-  route(pattern: string, handler: (route: RouteLike) => Promise<void> | void): Promise<void>;
-  goto(url: string, opts: { timeout: number; waitUntil: "load" | "networkidle" }): Promise<unknown>;
-  evaluate?<T>(fn: (arg: T) => void, arg: T): Promise<unknown>;
-  screenshot(opts: { type: "png" | "jpeg"; quality?: number; fullPage: boolean; timeout: number }): Promise<Buffer>;
-  pdf(opts: { width: string; height: string; printBackground: boolean }): Promise<Buffer>;
+  route(pattern: string, handler: (route: RouteLike) => Promise<void> | void): Promise<void>; goto(url: string, opts: { timeout: number; waitUntil: "load" | "networkidle" }): Promise<unknown>;
+  evaluate?<T>(fn: (arg: T) => void, arg: T): Promise<unknown>; screenshot(opts: { type: "png" | "jpeg"; quality?: number; fullPage: boolean; timeout: number }): Promise<Buffer>; pdf(opts: { width: string; height: string; printBackground: boolean }): Promise<Buffer>;
 }
-export interface BrowserLike {
-  newPage(opts: { viewport: { width: number; height: number }; deviceScaleFactor: number; javaScriptEnabled: boolean }): Promise<PageLike>;
-  close(): Promise<void>;
-}
+export interface BrowserLike { newPage(opts: { viewport: { width: number; height: number }; deviceScaleFactor: number; javaScriptEnabled: boolean }): Promise<PageLike>; close(): Promise<void>; }
 export type Launch = (opts: { executablePath: string; timeout: number }) => Promise<BrowserLike>;
 type ExportLimits = { timeoutMs: number; loadTimeoutMs: number; maxEdgePx: number; maxBytes: number; concurrency: number };
 export class ExportUnavailableError extends Error {}
 export class ExportBusyError extends Error {}
 export class ExportLimitError extends Error {}
-export type RenderRequest = {
-  url: string; width: number; height: number; format: ExportFormat;
-  scale?: number; quality?: number; javaScript?: boolean; requireLoadedAssets?: boolean; settleVideo?: boolean;
-  positionSite?: (page: PageLike) => Promise<void>;
-};
+export type RenderRequest = { url: string; width: number; height: number; format: ExportFormat; scale?: number; quality?: number; javaScript?: boolean; requireLoadedAssets?: boolean; settleVideo?: boolean; positionSite?: (page: PageLike) => Promise<void> };
 export type RenderResult = { bytes: Buffer; contentType: string; blocked: string[] };
 
 let running = 0;
@@ -69,11 +54,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   return Promise.race([p, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new ExportLimitError(`export took longer than ${ms} ms`)), ms); })]).finally(() => clearTimeout(timer));
 }
-
-export async function renderPage(
-  req: RenderRequest,
-  deps: { launch?: Launch; executablePath?: string | null; limits?: ExportLimits; signal?: AbortSignal } = {},
-): Promise<RenderResult> {
+export async function renderPage(req: RenderRequest, deps: { launch?: Launch; executablePath?: string | null; limits?: ExportLimits; signal?: AbortSignal } = {}): Promise<RenderResult> {
   const limits = deps.limits ?? EXPORT_LIMITS, scale = req.scale ?? 1;
   if (!/^https?:/.test(req.url) || !isAllowedExportUrl(req.url)) throw new ExportLimitError("export url must be loopback http(s)");
   if (![req.width, req.height, scale].every(Number.isFinite) || scale <= 0 || req.width < 1 || req.height < 1 || req.width * scale > limits.maxEdgePx || req.height * scale > limits.maxEdgePx)

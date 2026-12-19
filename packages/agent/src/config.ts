@@ -2,24 +2,10 @@ import { lstatSync, readFileSync } from "node:fs";
 import { AgentContextSchema, AgentScopeSchema, LoopSeatSettingSchema, MAKER_TOOL_INPUTS, type AgentContext, type AgentScope, type LoopSeatSetting } from "@stash/schema";
 
 export interface AgentMcpConfig {
-  api: string;
-  sync: string;
-  agentName: string;
-  scope: AgentScope;
-  context: AgentContext;
-  runId: string;
-  allowGeneration: boolean;
-  maxGenerations: number;
-  maxRemovals: number;
-  tools?: ReadonlySet<string> | null;
-  maxCalls?: number;
-  mode?: "open" | "google";
-  credential?: string;
-  grantFrameIds?: readonly string[];
-  fenceFrameId?: string;
-  maxCardCanvasBytes?: number;
-  outsideAgent?: boolean;
-  seat?: LoopSeatSetting;
+  api: string; sync: string; agentName: string; scope: AgentScope; context: AgentContext; runId: string;
+  allowGeneration: boolean; maxGenerations: number; maxRemovals: number;
+  tools?: ReadonlySet<string> | null; maxCalls?: number; mode?: "open" | "google"; credential?: string;
+  grantFrameIds?: readonly string[]; fenceFrameId?: string; maxCardCanvasBytes?: number; outsideAgent?: boolean; seat?: LoopSeatSetting;
 }
 
 const LOOPBACK_URL = /^(https?|wss?):\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+(\/.*)?$/;
@@ -44,7 +30,6 @@ export function readConfig(settings: Record<string, string | undefined> = proces
       if (!/^[A-Za-z0-9_-]{43}$/.test(credential)) throw Error();
     } catch { throw new Error("private run credential unavailable"); }
   } else if (mode !== "open" || settings.STASH_AGENT_CREDENTIAL_FILE) throw new Error("invalid MCP authority");
-
   let seat: LoopSeatSetting | undefined;
   if (settings.STASH_AGENT_SEAT !== undefined) {
     try { seat = LoopSeatSettingSchema.parse(JSON.parse(settings.STASH_AGENT_SEAT)); } catch { throw new Error("stash-mcp: bad STASH_AGENT_SEAT"); }
@@ -54,18 +39,13 @@ export function readConfig(settings: Record<string, string | undefined> = proces
   if (fenceRaw !== undefined && (!fenceRaw || fenceRaw.length > 100)) throw new Error("stash-mcp: bad STASH_AGENT_FENCE_FRAME");
   const context = AgentContextSchema.parse(JSON.parse(need("STASH_AGENT_CONTEXT")));
   return {
-    mode, credential, api, sync, agentName,
-    scope: AgentScopeSchema.parse(JSON.parse(need("STASH_AGENT_SCOPE"))),
+    mode, credential, api, sync, agentName, scope: AgentScopeSchema.parse(JSON.parse(need("STASH_AGENT_SCOPE"))),
     context: seat ? { ...context, selectedNodeIds: [], itemIds: [], siteStart: undefined, siteSelection: undefined, picks: undefined } : context,
-    runId: need("STASH_AGENT_RUN"),
-    allowGeneration: settings.STASH_AGENT_ALLOW_GENERATE === "1",
-    maxGenerations: num("STASH_AGENT_MAX_GENERATE", 4),
-    maxRemovals: num("STASH_AGENT_MAX_REMOVE", 20),
+    runId: need("STASH_AGENT_RUN"), allowGeneration: settings.STASH_AGENT_ALLOW_GENERATE === "1",
+    maxGenerations: num("STASH_AGENT_MAX_GENERATE", 4), maxRemovals: num("STASH_AGENT_MAX_REMOVE", 20),
     tools: settings.STASH_AGENT_TOOLS === undefined ? null : new Set(settings.STASH_AGENT_TOOLS.split(",").filter(Boolean)),
-    maxCalls: num("STASH_AGENT_MAX_CALLS", 60),
-    grantFrameIds: mode === "google" || seat ? [] : frameGrants(settings.STASH_AGENT_FRAME_GRANTS),
-    ...(fenceRaw !== undefined ? { fenceFrameId: fenceRaw } : {}),
-    ...(seat ? { seat } : {}),
+    maxCalls: num("STASH_AGENT_MAX_CALLS", 60), grantFrameIds: mode === "google" || seat ? [] : frameGrants(settings.STASH_AGENT_FRAME_GRANTS),
+    ...(fenceRaw !== undefined ? { fenceFrameId: fenceRaw } : {}), ...(seat ? { seat } : {}),
   };
 }
 

@@ -1,4 +1,3 @@
-/** Local V2 connection broker. No provider credentials or raw bearer tokens are stored. */
 import { record } from "../telemetry";
 import { MAKER_RUN_CAPS, SITE_REVIEW_VIEWS, scopeKey, AgentScopeSchema, CANVAS_ID_PATTERN, type AgentScope, type AgentToolName } from "@stash/schema";
 import type { RemoteBudget } from "@stash/agent/remote";
@@ -6,13 +5,12 @@ import { z } from "zod";
 import { PERSONAL_WORKSPACE_ID } from "@stash/data";
 import { LIVE_GOAL_MAX, LIVE_TASK_MAX, LIVE_WAIT_ALLOWANCE } from "@/contracts/live-canvas";
 import { dropLiveGoal, dropLiveOwnerCanvas, liveGoal, resetLiveForTests, touchLive, wakeLiveTag } from "./live-state";
-import { bearerHash, ConnectError, makeToken, newId, sha256 } from "./shared";
+import { bearerHash, chainGate, ConnectError, globalState, makeToken, newId, ownEntry, sha256, trimTimes } from "./shared";
 
 export { ConnectError };
 
 const DAY = 24 * 60 * 60_000, JOB_TTL = 15 * 60_000, MINUTE = 60_000, MAKER_WINDOW = 15 * MINUTE;
-const HEX32 = z.string().regex(/^[a-f0-9]{32}$/);
-const ACTIVE_JOB = new Set(["queued", "awaiting", "running"]);
+const HEX32 = z.string().regex(/^[a-f0-9]{32}$/), ACTIVE_JOB = new Set(["queued", "awaiting", "running"]);
 export const CANVAS_MCP_SITE_TOOLS = ["build_site", "read_site", "change_site", "rebuild_site_section"] as const satisfies readonly AgentToolName[];
 export const CONNECT_TOOLS = [
   "report_friction", "search_library", "get_item", "list_boards", "get_board", "get_canvas", "get_selection", "get_card", "get_reference",
@@ -21,13 +19,8 @@ export const CONNECT_TOOLS = [
   "add_card", "update_card", "add_card_row", "set_card_row",
 ] as const satisfies readonly AgentToolName[];
 
-const CREATE = z.strictObject({
-  action: z.literal("create"), name: z.string().trim().min(1).max(60), kind: z.enum(["mcp", "companion", "observer"]),
-  scope: AgentScopeSchema, live: z.boolean().optional(), task: z.string().max(LIVE_TASK_MAX).optional(),
-  seeImages: z.boolean().optional(), pixels: z.boolean().optional(), motion: z.boolean().optional(),
-});
 export const MANAGE = z.discriminatedUnion("action", [
-  CREATE,
+  z.strictObject({ action: z.literal("create"), name: z.string().trim().min(1).max(60), kind: z.enum(["mcp", "companion", "observer"]), scope: AgentScopeSchema, live: z.boolean().optional(), task: z.string().max(LIVE_TASK_MAX).optional(), seeImages: z.boolean().optional(), pixels: z.boolean().optional(), motion: z.boolean().optional() }),
   z.strictObject({ action: z.literal("revoke"), id: HEX32 }),
   z.strictObject({ action: z.literal("send"), id: HEX32, message: z.string().trim().min(1).max(4000) }),
   z.strictObject({ action: z.literal("cancel"), id: HEX32 }),
@@ -45,90 +38,61 @@ type Job = { id: string; message: string; status: "queued" | "awaiting" | "runni
 const makerKeys = ["siteBuilds", "siteEdits", "nodes"] as const;
 const freshUsage = () => ({ requests: [] as number[], calls: [] as number[], views: [] as number[], siteBuilds: [] as number[], siteEdits: [] as number[], nodes: [] as number[] });
 type Usage = ReturnType<typeof freshUsage>;
-const caps = { requests: 500, calls: 120, views: 8, ...MAKER_RUN_CAPS };
-const lifeCaps = { calls: 300, views: 32, siteBuilds: 8 };
+const caps = { requests: 500, calls: 120, views: 8, ...MAKER_RUN_CAPS }, lifeCaps = { calls: 300, views: 32, siteBuilds: 8 };
 
 export function lifetime(c: Connection) {
-  const balance = (key: keyof typeof lifeCaps, enabled = true) => { const max = enabled ? lifeCaps[key] : 0; return { max, left: max - c.spent[key] }; };
-  return { calls: balance("calls"), views: balance("views", !!c.seeImages), siteBuilds: balance("siteBuilds", c.kind === "mcp" && c.scope.type === "canvas") };
+  const b = (k: keyof typeof lifeCaps, on = true) => { const max = on ? lifeCaps[k] : 0; return { max, left: max - c.spent[k] }; };
+  return { calls: b("calls"), views: b("views", !!c.seeImages), siteBuilds: b("siteBuilds", c.kind === "mcp" && c.scope.type === "canvas") };
 }
-export function lifetimeError(c: Connection, key: keyof typeof lifeCaps) {
-  const remaining = Object.entries(lifetime(c)).map(([name, b]) => `${b.left} ${name}`).join(", ");
-  return `Lifetime ${key} cap reached. Remaining: ${remaining}. The owner can make a new pairing.`;
-}
-function trim(times: number[], now: number, windowMs: number) {
-  while (times.length && times[0]! <= now - windowMs) times.shift();
-}
+export const lifetimeError = (c: Connection, key: keyof typeof lifeCaps) =>
+  `Lifetime ${key} cap reached. Remaining: ${Object.entries(lifetime(c)).map(([n, b]) => `${b.left} ${n}`).join(", ")}. The owner can make a new pairing.`;
+
 export function limits(c: Connection) {
-  const limit = (key: keyof Usage, seconds: number, used = c.usage[key].length) => ({ max: caps[key], left: caps[key] - used, seconds });
-  const maker = (key: typeof makerKeys[number]) => limit(key, MAKER_WINDOW / 1000, c.budget.maker?.[key] ?? 0);
-  return {
-    requests: limit("requests", 60), calls: limit("calls", 60),
-    ...(c.seeImages ? { views: limit("views", 60) } : {}),
-    ...(c.scope.type === "canvas" ? { siteBuilds: maker("siteBuilds"), siteEdits: maker("siteEdits"), nodes: maker("nodes") } : {}),
-  };
+  const lim = (k: keyof Usage, seconds: number, used = c.usage[k].length) => ({ max: caps[k], left: caps[k] - used, seconds });
+  const maker = (k: typeof makerKeys[number]) => lim(k, MAKER_WINDOW / 1000, c.budget.maker?.[k] ?? 0);
+  return { requests: lim("requests", 60), calls: lim("calls", 60), ...(c.seeImages ? { views: lim("views", 60) } : {}), ...(c.scope.type === "canvas" ? { siteBuilds: maker("siteBuilds"), siteEdits: maker("siteEdits"), nodes: maker("nodes") } : {}) };
 }
 
 type Connection = {
-  spent: typeof lifeCaps;
-  id: string; ownerHash: string; tokenHash: string; name: string; kind: "mcp" | "companion" | "observer"; scope: AgentScope;
+  spent: typeof lifeCaps; id: string; ownerHash: string; tokenHash: string; name: string; kind: "mcp" | "companion" | "observer"; scope: AgentScope;
   expires: number; lastSeen: number | null; live: boolean; task: string | null; waiting: boolean; waits: number;
   job?: Job; history: { message: string; text: string }[]; usage: Usage; seeImages?: true; busy: boolean; queued: number; tail?: Promise<void>; budget: RemoteBudget;
   reports: number; siteMakes: Set<string>; siteReviews: Map<string, { makeId: string; rev: number }>;
-  observed?: { requests: number[]; reads: number[]; pending: number; views: number[] };
-  pixels?: true; images?: { count: number; lastAt: number | null }; motion?: true;
+  observed?: { requests: number[]; reads: number[]; pending: number; views: number[] }; pixels?: true; images?: { count: number; lastAt: number | null }; motion?: true;
 };
 export type BrokerConnection = Connection;
 export type LiveConnection = Pick<Connection, "live" | "kind" | "scope" | "ownerHash"> & Partial<Pick<Connection, "task">>;
 
-const taskOf = (task: string | undefined) => (task?.trim() ? task : null);
-const COOKIE = "stash_v2_agent_owner";
-const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-const KEY = Symbol.for("stash.v2.connection-broker");
-const CANVAS_KEY = Symbol.for("stash.v2.connection-canvas-locks");
-const g = globalThis as typeof globalThis & { [KEY]?: Map<string, Connection>; [CANVAS_KEY]?: Map<string, Promise<void>> };
-const connections = () => (g[KEY] ??= new Map());
-const canvasLocks = () => (g[CANVAS_KEY] ??= new Map());
+const taskOf = (task: string | undefined) => (task?.trim() ? task : null), COOKIE = "stash_v2_agent_owner", TOKEN = /^[A-Za-z0-9_-]{43}$/;
+const connections = globalState("stash.v2.connection-broker", () => new Map<string, Connection>()).get;
+const canvasLocks = globalState("stash.v2.connection-canvas-locks", () => new Map<string, Promise<void>>()).get;
+const endConnection = (c: Connection, reason: "cancelled" | "expired") => { const cid = c.kind === "companion" ? c.job?.id : c.id; if (cid) record((log) => log.finish(cid, reason)); };
 
-function endConnection(c: Connection, reason: "cancelled" | "expired") {
-  const cid = c.kind === "companion" ? c.job?.id : c.id;
-  if (cid) record((log) => log.finish(cid, reason));
-}
 function sweep() {
   const now = Date.now();
   for (const [cid, c] of connections()) {
     if (c.expires <= now) { connections().delete(cid); endConnection(c, "expired"); forgetLive(c); continue; }
-    if (c.job && c.job.expires <= now && ACTIVE_JOB.has(c.job.status)) {
-      endConnection(c, "expired"); c.job.status = "error"; c.job.text = "Connection request expired."; delete c.job.runHash;
-    }
+    if (c.job && c.job.expires <= now && ACTIVE_JOB.has(c.job.status)) { endConnection(c, "expired"); c.job.status = "error"; c.job.text = "Connection request expired."; delete c.job.runHash; }
   }
 }
 
 const eligible = (c: Connection) => c.scope.type === "canvas" && ((c.kind === "mcp" && c.live) || c.kind === "observer");
-const livePairing = (c: Connection, owner: string, canvasId: string) =>
-  eligible(c) && c.ownerHash === owner && c.scope.type === "canvas" && c.scope.canvasId === canvasId;
+const livePairing = (c: Connection, owner: string, canvasId: string) => eligible(c) && c.ownerHash === owner && c.scope.type === "canvas" && c.scope.canvasId === canvasId;
 
 function forgetLive(c: Connection) {
   if (!eligible(c) || c.scope.type !== "canvas") return;
   wakeLiveTag(c.id);
   const canvasId = c.scope.canvasId;
-  if (![...connections().values()].some((o) => o.expires > Date.now() && livePairing(o, c.ownerHash, canvasId))) {
-    dropLiveOwnerCanvas(c.ownerHash, canvasId); dropLiveGoal(c.ownerHash, canvasId);
-  }
+  if (![...connections().values()].some((o) => o.expires > Date.now() && livePairing(o, c.ownerHash, canvasId))) { dropLiveOwnerCanvas(c.ownerHash, canvasId); dropLiveGoal(c.ownerHash, canvasId); }
 }
 
-export function hasLivePairing(owner: string, canvasId: string): boolean {
-  sweep(); return [...connections().values()].some((c) => livePairing(c, owner, canvasId));
-}
+export const hasLivePairing = (owner: string, canvasId: string) => (sweep(), [...connections().values()].some((c) => livePairing(c, owner, canvasId)));
 
 function cookieToken(req: Request): string | undefined {
   const value = req.headers.get("cookie")?.split(";").map((s) => s.trim()).find((s) => s.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
   return value && TOKEN.test(value) ? value : undefined;
 }
-export function existingOwner(req: Request): string | null {
-  const tok = cookieToken(req);
-  return tok ? sha256(tok) : null;
-}
+export const existingOwner = (req: Request): string | null => { const tok = cookieToken(req); return tok ? sha256(tok) : null; };
 export function browserOwner(req: Request, renew = false): { owner: string; cookie?: string } {
   const existing = cookieToken(req);
   if (existing && !renew) return { owner: sha256(existing) };
@@ -138,37 +102,26 @@ export function browserOwner(req: Request, renew = false): { owner: string; cook
 
 function publicConnection(c: Connection) {
   const goal = eligible(c) && c.scope.type === "canvas" ? { goal: liveGoal({ workspaceId: PERSONAL_WORKSPACE_ID, owner: c.ownerHash, canvasId: c.scope.canvasId }) } : {};
-  if (c.kind === "observer") {
-    return {
-      id: c.id, name: c.name, kind: c.kind, scope: c.scope, expires: c.expires, lastSeen: c.lastSeen, ...goal,
-      ...(c.pixels ? { pixels: true as const, images: { ...c.images! } } : {}), ...(c.motion ? { motion: true as const } : {}),
-    };
-  }
+  const base = { id: c.id, name: c.name, kind: c.kind, scope: c.scope, expires: c.expires, lastSeen: c.lastSeen, ...goal };
+  if (c.kind === "observer") return { ...base, ...(c.pixels ? { pixels: true as const, images: { ...c.images! } } : {}), ...(c.motion ? { motion: true as const } : {}) };
   const job = c.job;
-  return {
-    id: c.id, name: c.name, kind: c.kind, scope: c.scope, live: c.live, ...(c.live ? { task: c.task } : {}), expires: c.expires, lastSeen: c.lastSeen,
-    ...(c.seeImages ? { seeImages: true } : {}), ...goal, history: c.history, job: job ? { id: job.id, message: job.message, status: job.status, text: job.text } : null,
-  };
+  return { ...base, live: c.live, ...(c.live ? { task: c.task } : {}), ...(c.seeImages ? { seeImages: true } : {}), history: c.history, job: job ? { id: job.id, message: job.message, status: job.status, text: job.text } : null };
 }
-export function list(owner: string) {
-  sweep(); return [...connections().values()].filter((c) => c.ownerHash === owner).map(publicConnection);
-}
-function own(owner: string, cid: string): Connection {
-  sweep(); const c = connections().get(cid);
-  if (!c || c.ownerHash !== owner) throw new ConnectError(404, "Connection not found");
-  return c;
-}
+export const list = (owner: string) => (sweep(), [...connections().values()].filter((c) => c.ownerHash === owner).map(publicConnection));
 
 export const MOTION_NEEDS_PIXELS = "Motion is only for an observer with pixels";
 export function manage(owner: string, input: z.infer<typeof MANAGE>) {
   if (input.action === "create") {
     sweep();
-    if (input.live && (input.kind !== "mcp" || input.scope.type !== "canvas")) throw new ConnectError(400, "Live selection is only for a canvas MCP connection");
-    if (input.task !== undefined && !input.live) throw new ConnectError(400, "A task is only for a live canvas connection");
-    if (input.kind === "observer" && input.scope.type !== "canvas") throw new ConnectError(400, "An observer is for one canvas");
-    if (input.seeImages !== undefined && (input.kind !== "mcp" || input.scope.type !== "canvas")) throw new ConnectError(400, "Images require a canvas MCP pairing");
-    if (input.pixels !== undefined && input.kind !== "observer") throw new ConnectError(400, "Pixels are only for an observer");
-    if (input.motion !== undefined && (input.kind !== "observer" || input.pixels !== true)) throw new ConnectError(400, MOTION_NEEDS_PIXELS);
+    const canvasMcp = input.kind === "mcp" && input.scope.type === "canvas";
+    for (const [bad, msg] of [
+      [input.live && !canvasMcp, "Live selection is only for a canvas MCP connection"],
+      [input.task !== undefined && !input.live, "A task is only for a live canvas connection"],
+      [input.kind === "observer" && input.scope.type !== "canvas", "An observer is for one canvas"],
+      [input.seeImages !== undefined && !canvasMcp, "Images require a canvas MCP pairing"],
+      [input.pixels !== undefined && input.kind !== "observer", "Pixels are only for an observer"],
+      [input.motion !== undefined && (input.kind !== "observer" || input.pixels !== true), MOTION_NEEDS_PIXELS],
+    ] as [boolean, string][]) if (bad) throw new ConnectError(400, msg);
     if (connections().size >= 64 || list(owner).length >= 8) throw new ConnectError(429, "Connection limit reached");
     const token = makeToken();
     const c: Connection = {
@@ -186,7 +139,8 @@ export function manage(owner: string, input: z.infer<typeof MANAGE>) {
     return { connection: publicConnection(c), token };
   }
   if (input.action === "setLiveGoal") throw new ConnectError(400, "Bad request");
-  const c = own(owner, input.id);
+  sweep();
+  const c = ownEntry(connections(), owner, input.id, "Connection not found");
   if (c.kind === "observer" && input.action !== "revoke") throw new ConnectError(400, "An observer is read only");
   if (input.action === "setLiveTask") {
     if (!c.live || c.scope.type !== "canvas") throw new ConnectError(400, "A task is only for a live canvas connection");
@@ -248,47 +202,34 @@ export function claimLiveWait(c: Connection): () => void {
 }
 
 export async function beginMcp(req: Request, isCall: boolean, waited = false) {
-  const c = authenticate(req, "mcp");
-  const counted = isCall && !waited;
+  const c = authenticate(req, "mcp"), counted = isCall && !waited;
   if (c.queued >= 4) throw new ConnectError(429, "Too many concurrent requests");
   const now = Date.now(), usage = c.usage;
-  trim(usage.requests, now, MINUTE);
-  trim(usage.calls, now, MINUTE);
+  trimTimes(usage.requests, now - MINUTE); trimTimes(usage.calls, now - MINUTE);
   if (counted && c.spent.calls >= lifeCaps.calls) throw new ConnectError(429, lifetimeError(c, "calls"));
   const full = usage.requests.length >= caps.requests ? usage.requests : counted && usage.calls.length >= caps.calls ? usage.calls : null;
   if (full) throw new ConnectError(429, "Request limit reached. Retry after the rolling minute.", { "Retry-After": String(Math.ceil((full[0]! + MINUTE - now) / 1000)) });
   usage.requests.push(now);
   if (counted) { usage.calls.push(now); c.spent.calls++; }
-  const prior = c.tail ?? Promise.resolve();
-  let unlock!: () => void;
-  const gate = new Promise<void>((resolve) => { unlock = resolve; });
-  c.tail = prior.then(() => gate); c.queued++; c.busy = true;
+  const { prior, tail, unlock } = chainGate(c.tail);
+  c.tail = tail; c.queued++; c.busy = true;
   let releaseCanvas = () => {};
   const release = () => { releaseCanvas(); releaseCanvas = () => {}; c.queued--; c.busy = c.queued > 0; unlock(); };
   await prior;
-  const recheck = () => {
-    if (req.signal.aborted) throw new ConnectError(409, "Request cancelled");
-    if (authenticate(req, "mcp") !== c) throw new ConnectError(401, "Connection revoked");
-  };
+  const recheck = () => { if (req.signal.aborted) throw new ConnectError(409, "Request cancelled"); if (authenticate(req, "mcp") !== c) throw new ConnectError(401, "Connection revoked"); };
   try {
     recheck();
     if (isCall && c.scope.type === "canvas") {
-      const canvasId = c.scope.canvasId, locks = canvasLocks(), priorCanvas = locks.get(canvasId) ?? Promise.resolve();
-      let unlockCanvas!: () => void;
-      const canvasGate = new Promise<void>((resolve) => { unlockCanvas = resolve; });
-      const tailCanvas = priorCanvas.then(() => canvasGate);
-      locks.set(canvasId, tailCanvas);
-      releaseCanvas = () => { if (locks.get(canvasId) === tailCanvas) locks.delete(canvasId); unlockCanvas(); };
-      await priorCanvas;
-      recheck();
+      const canvasId = c.scope.canvasId, locks = canvasLocks(), cg = chainGate(locks.get(canvasId));
+      locks.set(canvasId, cg.tail);
+      releaseCanvas = () => { if (locks.get(canvasId) === cg.tail) locks.delete(canvasId); cg.unlock(); };
+      await cg.prior; recheck();
     }
   } catch (e) { release(); throw e; }
-  c.lastSeen = Date.now();
-  const runId = c.kind === "companion" ? c.job!.id : c.id, budget = c.budget, started = Date.now();
-  for (const key of makerKeys) { trim(usage[key], started, MAKER_WINDOW); (budget.maker ??= {})[key] = usage[key].length; }
-  trim(usage.views, started, MINUTE);
-  budget.views = c.seeImages ? usage.views.length : caps.views;
-  budget.siteViews = SITE_REVIEW_VIEWS;
+  const started = (c.lastSeen = Date.now()), runId = c.kind === "companion" ? c.job!.id : c.id, budget = c.budget;
+  for (const key of makerKeys) { trimTimes(usage[key], started - MAKER_WINDOW); (budget.maker ??= {})[key] = usage[key].length; }
+  trimTimes(usage.views, started - MINUTE);
+  budget.views = c.seeImages ? usage.views.length : caps.views; budget.siteViews = SITE_REVIEW_VIEWS;
   budget.telemetry = {
     report(input) {
       if (req.signal.aborted || authenticate(req, "mcp") !== c || c.budget !== budget) throw new ConnectError(401, "Pairing ended");
@@ -303,8 +244,7 @@ export async function beginMcp(req: Request, isCall: boolean, waited = false) {
     release: () => {
       c.spent.siteBuilds += (budget.maker?.siteBuilds ?? 0) - usage.siteBuilds.length;
       for (const key of makerKeys) while (usage[key].length < (budget.maker?.[key] ?? 0)) usage[key].push(started);
-      delete budget.telemetry;
-      release();
+      delete budget.telemetry; release();
     },
   };
 }

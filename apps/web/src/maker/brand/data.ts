@@ -19,13 +19,16 @@ const errorOf = async (res: Response) => {
   return typeof body?.error === "string" ? body.error.slice(0, 200) : `HTTP ${res.status}`;
 };
 
-async function postJson<T>(url: string, body: unknown, schema: z.ZodType<T>, label: string, headers: Record<string, string> = {}): Promise<T> {
-  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-  if (!res.ok) throw new RouteFailure(res.status, await errorOf(res));
+async function fetchJson<T>(url: string, schema: z.ZodType<T>, badMsg: string, init?: RequestInit, useRouteErr = false): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) throw useRouteErr ? new RouteFailure(res.status, await errorOf(res)) : new Error(await errorOf(res));
   const parsed = schema.safeParse(await res.json());
-  if (!parsed.success) throw new RouteFailure(500, `the ${label} response does not match the contract`);
+  if (!parsed.success) throw useRouteErr ? new RouteFailure(500, badMsg) : new Error(badMsg);
   return parsed.data;
 }
+
+const postJson = <T>(url: string, body: unknown, schema: z.ZodType<T>, label: string, headers: Record<string, string> = {}) =>
+  fetchJson(url, schema, `the ${label} response does not match the contract`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }, true);
 
 export async function fetchItem(id: string): Promise<StashItem | null> {
   const res = await fetch(appPath(`/api/items/${encodeURIComponent(id)}`));
@@ -41,19 +44,14 @@ export async function loadSources(ids: readonly string[]) {
   const items = new Map<string, StashItem>(), missing: string[] = [], sources: BrandSource[] = [];
   got.forEach((item, i) => {
     if (!item) return void missing.push(unique[i]!);
-    items.set(item.id, item);
-    sources.push(toSource(summaryFromItem(item), item));
+    items.set(item.id, item); sources.push(toSource(summaryFromItem(item), item));
   });
   return { sources, items, missing };
 }
 
-export async function loadFonts(): Promise<FontOption[]> {
-  const res = await fetch(appPath(`/api/items?kind=font-family&limit=${PAGE_SIZE_MAX}`));
-  if (!res.ok) throw new Error(await errorOf(res));
-  const parsed = ItemsPageSchema.safeParse(await res.json());
-  if (!parsed.success) throw new Error("the font list does not match the contract");
-  return parsed.data.items.map((s) => ({ itemId: s.id, family: s.title }));
-}
+export const loadFonts = (): Promise<FontOption[]> =>
+  fetchJson(appPath(`/api/items?kind=font-family&limit=${PAGE_SIZE_MAX}`), ItemsPageSchema, "the font list does not match the contract")
+    .then((d) => d.items.map((s) => ({ itemId: s.id, family: s.title })));
 
 export async function createMake(canvasId: string, frame: FrameNode, title: string): Promise<MakeState> {
   let res: Response;
@@ -82,16 +80,12 @@ type Action = keyof typeof RESPONSES;
 export const brandKitRoute = <A extends Action>(makeId: string, body: Extract<BrandKitRouteInput, { action: A }>, kitRev?: number) =>
   postJson(appPath(`/api/makes/${encodeURIComponent(makeId)}/brand-kit`), body, RESPONSES[body.action as A] as unknown as z.ZodType<z.infer<(typeof RESPONSES)[A]>>, "brand-kit", kitRev === undefined ? {} : { "if-match": `"${kitRev}"` });
 
-export async function commitAdSpecs(items: { makeId: string; compose: AdComposeInput; spec: AdSpec }[]): Promise<void> {
+export const commitAdSpecs = async (items: { makeId: string; compose: AdComposeInput; spec: AdSpec }[]): Promise<void> => {
   if (items.length) await postJson(appPath("/api/makes/ad-specs"), { items }, AdSpecsCommitResponseSchema, "ad-specs");
-}
+};
 
 const itemCache = new Map<string, Promise<StashItem | null>>();
-function cachedItem(id: string): Promise<StashItem | null> {
-  let p = itemCache.get(id);
-  if (!p) itemCache.set(id, (p = fetchItem(id).catch(() => { itemCache.delete(id); return null; })));
-  return p;
-}
+const cachedItem = (id: string) => itemCache.get(id) ?? (itemCache.set(id, fetchItem(id).catch(() => (itemCache.delete(id), null))), itemCache.get(id)!);
 
 export function useItemTitles(ids: readonly string[]): ReadonlyMap<string, string> {
   const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map());
@@ -99,7 +93,7 @@ export function useItemTitles(ids: readonly string[]): ReadonlyMap<string, strin
   useEffect(() => {
     let live = true;
     void Promise.all((key ? key.split("|") : []).map(async (id) => [id, (await cachedItem(id))?.title.slice(0, 60) || "Missing item"] as const))
-      .then((pairs) => { if (live) setTitles(new Map(pairs)); });
+      .then((pairs) => live && setTitles(new Map(pairs)));
     return () => { live = false; };
   }, [key]);
   return titles;

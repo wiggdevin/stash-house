@@ -5,39 +5,24 @@ import { colourToken, paletteToken, translucentUse } from "./colors";
 import { attrVal, elementRecords, elementsInOrder, elementText, isEl, ownRuns, safeClassTokens, stashIdOf, type HtmlElement, type HtmlNode } from "./html";
 import { parseStashRef } from "./sanitize";
 import { utilityHeads } from "./tailwind";
-import { locate, locateRemovable, NEVER_TEXT, SiteWriteError, type Located, type SiteRevPage } from "./write";
+import { fragHtml, locate, locateRemovable, NEVER_TEXT, SiteWriteError, type Located, type SiteRevPage } from "./write";
 
 const ATTR_MAX = 2048, EXACT_ENVELOPE_BYTES = 2048, ROLES = ["display", "body", "extra"] as const;
 const attr = (el: HtmlElement, name: string) => attrVal(el, name) ?? null;
 const clip = (v: string | null, max: number): [string | null, boolean] => (v !== null && v.length > max ? [v.slice(0, max), true] : [v, false]);
 const jsonBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
-
-function clipBytes(v: string, max: number): string {
-  let out = "", n = 0;
-  for (const ch of v) { if ((n += Buffer.byteLength(ch)) > max) break; out += ch; }
-  return out;
-}
+function clipBytes(v: string, max: number): string { let out = "", n = 0; for (const ch of v) { if ((n += Buffer.byteLength(ch)) > max) break; out += ch; } return out; }
 
 export interface SiteReadFilter { page?: string; section?: string; stashId?: string; }
-export interface SiteReadBody {
-  title: string;
-  pages: { path: string; title: string; sections: { key: string | null; name: string }[]; sectionsOmitted?: number }[];
-  fragments: SiteReadFragment[]; truncated?: true; total?: { fragments: number; elements: number }; theme: SiteReadTheme;
-}
+export interface SiteReadBody { title: string; pages: { path: string; title: string; sections: { key: string | null; name: string }[]; sectionsOmitted?: number }[]; fragments: SiteReadFragment[]; truncated?: true; total?: { fragments: number; elements: number }; theme: SiteReadTheme; }
 
 function classesOf(el: HtmlElement): { classes: string; clipped: boolean } {
   let classes = "";
-  for (const t of safeClassTokens(attrVal(el, "class") ?? "").kept) {
-    const next = classes ? `${classes} ${t}` : t;
-    if (next.length > SITE_READ_CLASSES_MAX) return { classes, clipped: true };
-    classes = next;
-  }
+  for (const t of safeClassTokens(attrVal(el, "class") ?? "").kept) { const next = classes ? `${classes} ${t}` : t; if (next.length > SITE_READ_CLASSES_MAX) return { classes, clipped: true }; classes = next; }
   return { classes, clipped: false };
 }
-
 function mediaOf(spec: SiteSpec, bindings: SiteBindings | null, at: Located, el: HtmlElement): string | null {
-  const source = at.frag === "header" || at.frag === "footer" ? spec[at.frag]!.html : spec.pages[at.pi]!.sections[at.frag]!.html;
-  const tag = parseFragment(source.slice(at.src.start, at.src.startTagEnd)).childNodes.find(isEl);
+  const tag = parseFragment(fragHtml(spec, at.pi, at.frag).slice(at.src.start, at.src.startTagEnd)).childNodes.find(isEl);
   const ref = tag ? parseStashRef(attrVal(tag, "src") ?? "") : null;
   if (!ref) return null;
   const name = bindings?.media[mediaBindingKey(ref, el.tagName === "img" ? "image" : "any")];

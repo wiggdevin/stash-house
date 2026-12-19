@@ -9,7 +9,7 @@ import type { Doc } from "yjs";
 import { ScopedIframe, ScopedVideo } from "@/lib/auth/scoped-tags";
 import { useFocusTrap } from "@/library/focus-trap";
 import { useHotkeyScope } from "@/library/hotkeys";
-import { focusRing, IconButton, Segmented } from "../clip/ui";
+import { focusRing, IconButton, Segmented, useViewport } from "../clip/ui";
 import { NO_FILL_CANVAS } from "../node-css";
 import { resolveFramePage, siteGone } from "../site/binding";
 import { previewUrl, siteApi } from "../site/client";
@@ -24,7 +24,6 @@ type Source = Live | Film | { canvasId: string; render: MotionRenderRef };
 type Destination = { frameId: string; makeId: string; rev: number; path: string; file: string; label: string };
 
 const siteOwners = (doc: Doc) => listFrames(doc).filter((f) => f.makeType === "site" && f.makeId && !isSitePageView(f));
-const viewport = () => ({ w: window.innerWidth, h: window.innerHeight });
 const bar = "absolute left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-gray-950/95 p-1 text-xs text-gray-200 ring-1 ring-white/10";
 const destination = (state: SiteState, frame: FrameNode, canvasId: string, path: string): Destination | null => {
   const result = resolveFramePage(state, frame, canvasId, path, () => undefined);
@@ -32,8 +31,7 @@ const destination = (state: SiteState, frame: FrameNode, canvasId: string, path:
 };
 
 export function MotionFullscreen({ source }: { source: Source }) {
-  const [opened, setOpened] = useState<Source | null>(null);
-  const [root, opener] = [useRef<HTMLDivElement>(null), useRef<HTMLButtonElement>(null)];
+  const [opened, setOpened] = useState<Source | null>(null), [root, opener] = [useRef<HTMLDivElement>(null), useRef<HTMLButtonElement>(null)];
   const close = useCallback(() => setOpened(null), []);
   const show = (button: HTMLButtonElement) => { opener.current = button; flushSync(() => setOpened(source)); void root.current?.requestFullscreen?.().catch(() => {}); };
   return (
@@ -47,9 +45,7 @@ export function MotionFullscreen({ source }: { source: Source }) {
 }
 
 function PageChoice({ frames, canvasId, chosen, choose }: { frames: FrameNode[]; canvasId: string; chosen: Destination | null; choose(page: Destination | null): void }) {
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const qc = useQueryClient();
+  const [open, setOpen] = useState(false), trigger = useRef<HTMLButtonElement>(null), qc = useQueryClient();
   const pages = useQueries({ queries: frames.map((f) => siteQuery(f.makeId!)) }).flatMap(({ data }, i) => {
     const frame = frames[i]!;
     return !data || siteGone(qc, frame.makeId!) ? [] : data.pages.flatMap((p) => destination(data, frame, canvasId, p.path) ?? []);
@@ -75,52 +71,36 @@ function PageChoice({ frames, canvasId, chosen, choose }: { frames: FrameNode[];
 }
 
 function HandoffPage({ doc, canvasId, page }: { doc: Doc; canvasId: string; page: Destination }) {
-  const [status, setStatus] = useState<"checking" | "loading" | "ready" | "failed">("checking");
-  const started = useRef(0);
-  const url = previewUrl(page.makeId, page.rev, page.file);
+  const [status, setStatus] = useState<"checking" | "loading" | "ready" | "failed">("checking"), started = useRef(0), url = previewUrl(page.makeId, page.rev, page.file);
   useEffect(() => {
     if (status !== "checking") return;
     const ac = new AbortController();
-    Promise.all([siteApi.state(page.makeId), fetch(url, { method: "HEAD", signal: ac.signal })])
-      .then(([state, res]) => {
-        if (ac.signal.aborted) return;
-        const frame = getFrame(doc, page.frameId);
-        const valid = frame?.makeType === "site" && !isSitePageView(frame) && frame.makeId === page.makeId && destination(state, frame, canvasId, page.path);
-        started.current = performance.now();
-        setStatus(valid && res.ok && res.headers.get("content-type")?.startsWith("text/html") ? "loading" : "failed");
-      }).catch(() => !ac.signal.aborted && setStatus("failed"));
+    Promise.all([siteApi.state(page.makeId), fetch(url, { method: "HEAD", signal: ac.signal })]).then(([state, res]) => {
+      if (ac.signal.aborted) return;
+      const frame = getFrame(doc, page.frameId);
+      const valid = frame?.makeType === "site" && !isSitePageView(frame) && frame.makeId === page.makeId && destination(state, frame, canvasId, page.path);
+      started.current = performance.now();
+      setStatus(valid && res.ok && res.headers.get("content-type")?.startsWith("text/html") ? "loading" : "failed");
+    }).catch(() => !ac.signal.aborted && setStatus("failed"));
     return () => ac.abort();
   }, [canvasId, doc, page, status, url]);
-  useEffect(() => {
-    if (status === "ready" || status === "failed") return;
-    const timer = window.setTimeout(() => setStatus("failed"), 15000);
-    return () => window.clearTimeout(timer);
-  }, [status]);
+  useEffect(() => { if (status === "ready" || status === "failed") return; const t = window.setTimeout(() => setStatus("failed"), 15000); return () => window.clearTimeout(t); }, [status]);
   if (status === "failed") return <p role="alert" className="absolute inset-0 grid place-items-center bg-black">This page is unavailable</p>;
   if (status === "checking") return <span role="status" className="sr-only">Loading page…</span>;
   return (
     <ScopedIframe src={url} title={page.label} sandbox="allow-scripts" referrerPolicy="no-referrer" tabIndex={-1} inert data-testid="motion-site-page" onError={() => setStatus("failed")} onLoad={(e) => {
-      const entries = performance.getEntriesByName?.(e.currentTarget.src, "resource") as PerformanceResourceTiming[] | undefined;
-      const code = entries?.findLast((r) => r.initiatorType === "iframe" && r.startTime >= started.current)?.responseStatus;
+      const code = (performance.getEntriesByName?.(e.currentTarget.src, "resource") as PerformanceResourceTiming[] | undefined)?.findLast((r) => r.initiatorType === "iframe" && r.startTime >= started.current)?.responseStatus;
       setStatus(code === 0 || (code !== undefined && code >= 400) ? "failed" : "ready");
     }} className={`pointer-events-none absolute inset-0 size-full border-0 bg-white ${status === "ready" ? "" : "invisible"}`} />
   );
 }
 
 function Preview({ source, root, opener, close }: { source: Source; root: RefObject<HTMLDivElement | null>; opener: RefObject<HTMLButtonElement | null>; close(): void }) {
-  const [vp, setVp] = useState(viewport);
-  const [size, setSize] = useState<"Fit" | "1:1" | null>(null);
-  const [film, setFilm] = useState<Film | null>("url" in source ? source : null);
-  const [failed, setFailed] = useState("url" in source && (!source.width || !source.height));
-  const live = "frame" in source ? source : null;
-  const [player] = useState(() => new MotionPlayer());
-  const [page, setPage] = useState<Destination | null>(null);
-  const [showPage, setShowPage] = useState(false);
-  const owners = live ? siteOwners(live.doc) : [];
-  const video = useRef<HTMLVideoElement>(null);
-  useFocusTrap(root, true, opener);
-  useHotkeyScope("motion-preview", { blocking: true });
-
+  const vp = useViewport(), [size, setSize] = useState<"Fit" | "1:1" | null>(null), [film, setFilm] = useState<Film | null>("url" in source ? source : null);
+  const [failed, setFailed] = useState("url" in source && (!source.width || !source.height)), live = "frame" in source ? source : null;
+  const [player] = useState(() => new MotionPlayer()), [page, setPage] = useState<Destination | null>(null), [showPage, setShowPage] = useState(false);
+  const owners = live ? siteOwners(live.doc) : [], video = useRef<HTMLVideoElement>(null);
+  useFocusTrap(root, true, opener); useHotkeyScope("motion-preview", { blocking: true });
   useEffect(() => {
     if (!("render" in source)) return;
     let current = true;
@@ -128,23 +108,21 @@ function Preview({ source, root, opener, close }: { source: Source; root: RefObj
     return () => { current = false; };
   }, [source]);
   useLayoutEffect(() => {
-    const canvas = motionPlayer(); const resume = canvas.state?.playing; canvas.pause(); const paused = canvas.state;
+    const canvas = motionPlayer(), resume = canvas.state?.playing; canvas.pause(); const paused = canvas.state;
     if (live) { player.open(live.canvasId, live.frame.id, live.frame.durationS ?? MOTION_DEFAULTS.durationS); player.setLoop(paused?.loop ?? false); player.play(); }
     return () => { player.close(); if (resume && canvas.state === paused) canvas.play(); };
   }, [live, player]);
   useEffect(() => {
-    const el = root.current; const resize = () => setVp(viewport()); let prev = document.fullscreenElement;
+    const el = root.current; let prev = document.fullscreenElement;
     const changed = () => { if (el && prev === el && !document.fullscreenElement) close(); prev = document.fullscreenElement; };
-    window.addEventListener("resize", resize); document.addEventListener("fullscreenchange", changed);
-    return () => { window.removeEventListener("resize", resize); document.removeEventListener("fullscreenchange", changed); if (el && document.fullscreenElement === el) void document.exitFullscreen().catch(() => {}); };
+    document.addEventListener("fullscreenchange", changed);
+    return () => { document.removeEventListener("fullscreenchange", changed); if (el && document.fullscreenElement === el) void document.exitFullscreen().catch(() => {}); };
   }, [root, close]);
   useLayoutEffect(() => { if (!page) return; player.onEnded = () => setShowPage(true); return () => { player.onEnded = undefined; }; }, [page, player]);
   useLayoutEffect(() => { if (showPage) root.current?.focus({ preventScroll: true }); }, [showPage, root]);
-
   const [width, height] = [live?.frame.width ?? film?.width, live?.frame.height ?? film?.height];
   const fit = width && height ? Math.min(vp.w / width, (page ? vp.h : Math.max(1, vp.h - 128)) / height) : 1;
-  const mode = size ?? (fit < 1 ? "Fit" : "1:1");
-  const scale = page || mode === "Fit" ? fit : 1;
+  const mode = size ?? (fit < 1 ? "Fit" : "1:1"), scale = page || mode === "Fit" ? fit : 1;
   const replay = () => {
     if (live) { setShowPage(false); player.open(live.canvasId, live.frame.id, live.frame.durationS ?? MOTION_DEFAULTS.durationS, 0); player.play(); }
     else if (video.current) { video.current.currentTime = 0; void video.current.play().catch(() => {}); }
@@ -185,8 +163,7 @@ function Preview({ source, root, opener, close }: { source: Source; root: RefObj
 }
 
 function LiveControls({ player }: { player: MotionPlayer }) {
-  const view = usePlayerView(player);
-  const [time, scrub] = [useRef<HTMLSpanElement>(null), useRef<HTMLInputElement>(null)];
+  const view = usePlayerView(player), [time, scrub] = [useRef<HTMLSpanElement>(null), useRef<HTMLInputElement>(null)];
   useEffect(() => player.onTime((t) => { if (time.current) time.current.textContent = t.toFixed(2); if (scrub.current) scrub.current.value = String(t); }), [player]);
   return (
     <div className={bar + " bottom-3 w-[min(28rem,94vw)] gap-3 pr-4"}>

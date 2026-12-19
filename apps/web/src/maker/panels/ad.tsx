@@ -14,30 +14,21 @@ import type { MakerPanel, MakerPanelProps } from "../types";
 import { AdSheet } from "./ad-sheet";
 import { AUTO_STYLE, sheetStyle } from "./ad-sheet-panel";
 
-const COMPONENTS_MAX = 6;
-const DROP_BOX = "flex min-h-11 flex-wrap items-center justify-center gap-1 rounded-[10px] border border-dashed border-gray-700 p-1 text-xs text-muted-foreground";
+const COMPONENTS_MAX = 6, DROP_BOX = "flex min-h-11 flex-wrap items-center justify-center gap-1 rounded-[10px] border border-dashed border-gray-700 p-1 text-xs text-muted-foreground";
 
 function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
-  const picks = usePicks(canvasId);
-  const ad = useAd({ doc, canvasId, frame });
-  const [collapsed, setCollapsed] = useState(false);
-  const [fonts, setFonts] = useState<FontOption[]>([]);
-  const [storedFonts, setStoredFonts] = useState<FontOption[]>([]);
-  const onFrame = useMemo(() => readAd(doc, frame.id), [doc, frame.id]);
-  const backgrounds = picks.filter((p) => p.role === "background");
-  const components = picks.filter((p) => p.role === "component");
-  const kits = useMemo(() => kitsOnCanvas(doc), [doc]);
+  const picks = usePicks(canvasId), ad = useAd({ doc, canvasId, frame }), [collapsed, setCollapsed] = useState(false);
+  const [fonts, setFonts] = useState<FontOption[]>([]), [storedFonts, setStoredFonts] = useState<FontOption[]>([]);
+  const onFrame = useMemo(() => readAd(doc, frame.id), [doc, frame.id]), kits = useMemo(() => kitsOnCanvas(doc), [doc]);
+  const backgrounds = picks.filter((p) => p.role === "background"), components = picks.filter((p) => p.role === "component");
   const [inputs, setInputs] = useState<AdInputs>(() => ({
     headline: onFrame.headline, subline: onFrame.subline, cta: onFrame.cta, templateId: onFrame.templateId,
     backgroundItemId: onFrame.backgroundItemId ?? backgrounds[0]?.itemId ?? null,
     componentItemIds: onFrame.built ? onFrame.componentItemIds : components.slice(0, COMPONENTS_MAX).map((p) => p.itemId),
     colors: kits.length ? `kit:${kits[kits.length - 1]!.frameId}` : "auto", fontItemId: "auto",
   }));
-  const [dirty, setDirty] = useState(false);
-  const built = onFrame.built || ad.composedTemplate !== null;
-  const touched = useRef({ colors: false, font: false });
-  const [makeId] = useState(frame.makeId);
-  const [styleRead, setStyleRead] = useState<"loading" | "done" | string>(makeId ? "loading" : "done");
+  const [dirty, setDirty] = useState(false), built = onFrame.built || ad.composedTemplate !== null;
+  const touched = useRef({ colors: false, font: false }), [makeId] = useState(frame.makeId), [styleRead, setStyleRead] = useState<"loading" | "done" | string>(makeId ? "loading" : "done");
 
   useEffect(() => {
     if (!makeId) return;
@@ -51,25 +42,15 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
     }).catch((e: unknown) => live && setStyleRead(e instanceof Error ? e.message : String(e)));
     return () => { live = false; };
   }, [doc, frame.id, makeId]);
+  useEffect(() => { let live = true; loadFonts().then((f) => live && f.length && setFonts(f)).catch(() => {}); return () => { live = false; }; }, []);
 
-  useEffect(() => {
-    let live = true;
-    loadFonts().then((f) => live && f.length && setFonts(f)).catch(() => {});
-    return () => { live = false; };
-  }, []);
-
-  const styleLoading = styleRead === "loading";
-  const paletteId = inputs.colors.startsWith("item:") ? inputs.colors.slice(5) : null;
+  const styleLoading = styleRead === "loading", paletteId = inputs.colors.startsWith("item:") ? inputs.colors.slice(5) : null;
   const titles = useItemTitles([...picks.map((p) => p.itemId), ...(inputs.backgroundItemId ? [inputs.backgroundItemId] : []), ...inputs.componentItemIds, ...(paletteId ? [paletteId] : [])]);
   const allFonts = useMemo(() => [...fonts, ...storedFonts.filter((x) => !fonts.some((f) => f.itemId === x.itemId))], [fonts, storedFonts]);
   const set = (patch: Partial<AdInputs>) => { if ("colors" in patch) touched.current.colors = true; if ("fontItemId" in patch) touched.current.font = true; setInputs((s) => ({ ...s, ...patch })); setDirty(true); };
   const compose = (next: AdInputs = inputs) => { if (styleLoading) return void setDirty(true); setDirty(false); void ad.compose(next, allFonts); };
-  const hasBg = !!inputs.backgroundItemId;
-  const shown: AdTemplateId = ad.composedTemplate ?? inputs.templateId ?? defaultTemplate(hasBg, frame);
-  const background = (items: ItemSummary[]) => {
-    if (items.length !== 1 || !isLocalImage(items[0]!)) return "Drop one local image for the background.";
-    addPick(canvasId, { itemId: items[0]!.id, part: null, role: "background" }); set({ backgroundItemId: items[0]!.id });
-  };
+  const hasBg = !!inputs.backgroundItemId, shown: AdTemplateId = ad.composedTemplate ?? inputs.templateId ?? defaultTemplate(hasBg, frame);
+  const background = (items: ItemSummary[]) => items.length !== 1 || !isLocalImage(items[0]!) ? "Drop one local image for the background." : (addPick(canvasId, { itemId: items[0]!.id, part: null, role: "background" }), set({ backgroundItemId: items[0]!.id }));
   const logos = (items: ItemSummary[]) => {
     const ids = [...new Set([...inputs.componentItemIds, ...items.map((item) => item.id)])];
     if (ids.length > COMPONENTS_MAX || !items.every(isLocalImage)) return "Use up to six local images for logos and components.";
@@ -86,12 +67,8 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
       <Group label="Copy"><TextField testId="ad-headline" label="Headline" value={inputs.headline} maxLength={200} placeholder="Say the one thing" onChange={(headline) => set({ headline })} onEnter={() => compose()} /></Group>
       <Group label="Media">
         <div className="grid grid-cols-2 gap-2" data-testid={!bgChoices.length && !compChoices.length ? "ad-empty" : undefined}>
-          <ItemDrop label="Background" onItems={background}>
-            <div className={DROP_BOX}>Drop background{bgChoices.map((id) => <PickChip key={id} testId={`ad-bg-${id}`} title={titles.get(id) ?? "Loading…"} role="background" pressed={inputs.backgroundItemId === id} onClick={() => set({ backgroundItemId: inputs.backgroundItemId === id ? null : id })} />)}</div>
-          </ItemDrop>
-          <ItemDrop label="Components" onItems={logos}>
-            <div className={DROP_BOX}>Drop logo{compChoices.map((id) => { const on = inputs.componentItemIds.includes(id); return <PickChip key={id} testId={`ad-component-${id}`} title={titles.get(id) ?? "Loading…"} role="component" pressed={on} onClick={() => set({ componentItemIds: on ? inputs.componentItemIds.filter((x) => x !== id) : [...inputs.componentItemIds, id].slice(0, COMPONENTS_MAX) })} />; })}</div>
-          </ItemDrop>
+          <ItemDrop label="Background" onItems={background}><div className={DROP_BOX}>Drop background{bgChoices.map((id) => <PickChip key={id} testId={`ad-bg-${id}`} title={titles.get(id) ?? "Loading…"} role="background" pressed={inputs.backgroundItemId === id} onClick={() => set({ backgroundItemId: inputs.backgroundItemId === id ? null : id })} />)}</div></ItemDrop>
+          <ItemDrop label="Components" onItems={logos}><div className={DROP_BOX}>Drop logo{compChoices.map((id) => { const on = inputs.componentItemIds.includes(id); return <PickChip key={id} testId={`ad-component-${id}`} title={titles.get(id) ?? "Loading…"} role="component" pressed={on} onClick={() => set({ componentItemIds: on ? inputs.componentItemIds.filter((x) => x !== id) : [...inputs.componentItemIds, id].slice(0, COMPONENTS_MAX) })} />; })}</div></ItemDrop>
         </div>
       </Group>
       <AdvancedFields doc={doc} hidden={collapsed}>
@@ -103,9 +80,7 @@ function AdPanel({ canvasId, doc, frame }: MakerPanelProps) {
           <SelectField testId="ad-colors" label="Colours" value={inputs.colors} options={[{ value: "auto", label: "Stash House dark" }, ...kits.map((k) => ({ value: `kit:${k.frameId}`, label: `Kit: ${k.spec.name}` })), ...[...picks.map((p) => p.itemId), ...(paletteId && !picks.some((p) => p.itemId === paletteId) ? [paletteId] : [])].map((id) => ({ value: `item:${id}`, label: `From ${titles.get(id) ?? "pick"}` }))]} onChange={(colors) => set({ colors })} />
           <SelectField testId="ad-font" label="Font" value={inputs.fontItemId} options={[{ value: "auto", label: inputs.colors.startsWith("kit:") ? "Kit display face" : "Inter" }, ...allFonts.map((f) => ({ value: f.itemId, label: f.family }))]} onChange={(fontItemId) => set({ fontItemId })} />
         </Group>
-        <ItemDrop label="Contact sheet background" destination="Background" onItems={background}>
-          <Group label="Contact sheet">{!styleLoading && <AdSheet canvasId={canvasId} doc={doc} frame={frame} inputs={inputs} fonts={allFonts} ad={ad} onApplied={(templateId) => setInputs((s) => ({ ...s, templateId }))} />}</Group>
-        </ItemDrop>
+        <ItemDrop label="Contact sheet background" destination="Background" onItems={background}><Group label="Contact sheet">{!styleLoading && <AdSheet canvasId={canvasId} doc={doc} frame={frame} inputs={inputs} fonts={allFonts} ad={ad} onApplied={(templateId) => setInputs((s) => ({ ...s, templateId }))} />}</Group></ItemDrop>
       </AdvancedFields>
       <FootBar doc={doc} hidden={collapsed} inPlace="sticky -bottom-4 -mx-4 -mb-4" className="flex items-center gap-2 border-t border-white/[.06] bg-gray-950 p-3">
         <Button testId="ad-compose" onClick={() => compose()} busy={ad.busy} disabled={!inputs.headline.trim() || styleLoading}>{built ? "Update ad" : "Compose ad"}</Button>

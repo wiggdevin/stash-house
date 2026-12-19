@@ -9,7 +9,7 @@ import { resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { MAX_VIEW_CALLS, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { apiFetch, flushOk, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
 
 type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site" | "duplicate_site";
 export const SITE_CHANGE_BODY_MAX = 1 << 20;
@@ -22,11 +22,7 @@ const ItemAnswerSchema = z.object({ item: z.object({ kind: ItemKindSchema, color
 type Reference = { id: string; kind: string; colors: string[] };
 
 const siteReview = (ctx: ToolContext, frameId: string, makeId: string) => ((ctx.budget.reviewSites ??= new Map()).set(frameId, makeId), viewBalance(ctx));
-export const viewBalance = (ctx: ToolContext) => ({
-  viewsLeft: MAX_VIEW_CALLS - (ctx.budget.views ?? 0),
-  siteViewsLeft: ctx.budget.reviewSites?.size ? SITE_REVIEW_VIEWS - (ctx.budget.siteViews ?? 0) : 0,
-});
-
+export const viewBalance = (ctx: ToolContext) => ({ viewsLeft: MAX_VIEW_CALLS - (ctx.budget.views ?? 0), siteViewsLeft: ctx.budget.reviewSites?.size ? SITE_REVIEW_VIEWS - (ctx.budget.siteViews ?? 0) : 0 });
 class SiteRefusal extends ToolError {
   constructor(message: string, readonly code: string | null = null, readonly opIndex: number | null = null) {
     super(code ? `${message} [code ${code}${opIndex !== null ? `, operation ${opIndex}` : ""}]` : message);
@@ -34,14 +30,12 @@ class SiteRefusal extends ToolError {
 }
 class LinkTaken extends Error { constructor(readonly makeId: string) { super("link taken"); } }
 class LinkTooLarge extends Error {}
-
 const probeLink = (ctx: ToolContext, doc: Doc, frameId: string, makeId: string) =>
   runWithCanvasCap(ctx, doc, (t) => { if (t !== doc) setFrameMake(t, frameId, makeId, origin(ctx)); });
+const canvasOf = (ctx: ToolContext) => needCanvas(ctx, "site tools work only in a canvas chat");
 
 async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodType<T>, body?: unknown): Promise<{ data: T; status: number }> {
-  let res: Response;
-  try { res = await ctx.api(path, body === undefined ? undefined : post(body)); } catch { throw new ToolError("the Stash House web API is not reachable"); }
-  const json: unknown = await res.json().catch(() => null);
+  const res = await apiFetch(ctx, path, body === undefined ? undefined : post(body)), json: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const o = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
     const msg = typeof o.error === "string" && o.error ? o.error.slice(0, 2000) : res.status === 501 ? "this part of the site maker is not available yet" : `HTTP ${res.status}`;
@@ -52,11 +46,6 @@ async function apiWithStatus<T>(ctx: ToolContext, path: string, schema: z.ZodTyp
   return { data: parsed.data, status: res.status };
 }
 const api = async <T>(ctx: ToolContext, path: string, schema: z.ZodType<T>, body?: unknown) => (await apiWithStatus(ctx, path, schema, body)).data;
-
-function canvasOf(ctx: ToolContext) {
-  if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError("site tools work only in a canvas chat");
-  return { doc: ctx.canvas, canvasId: ctx.config.scope.canvasId };
-}
 
 function startFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id: string; makeId: string | null; created: false } {
   const { doc } = canvasOf(ctx), start = ctx.config.context.siteStart!;
@@ -69,17 +58,15 @@ function startFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id
   if (frameChildIds(doc, frame.id).length) throw new ToolError(`The frame this site was started from has layers now. ${START_AGAIN}`);
   return { id: frame.id, makeId: frame.makeId, created: false };
 }
-
 function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id: string; makeId: string | null; created: boolean } {
   const { doc } = canvasOf(ctx);
   if (ctx.config.context.siteStart) return startFrame(ctx, input);
   const frameId = input.frameId;
   if (frameId) {
-    const view = getFrame(doc, frameId);
-    if (view && isSitePageView(view)) throw new ToolError(`${sitePageViewRefusal(view)}. Nothing was built.`);
+    const frame = getFrame(doc, frameId);
+    if (frame && isSitePageView(frame)) throw new ToolError(`${sitePageViewRefusal(frame)}. Nothing was built.`);
     const why = agentEditRefusal(doc, frameId, origin(ctx), ctx.config.context.selectedNodeIds);
     if (why) throw new ToolError(`${why}. Build into a frame you made or the user selected, or leave frameId out.`);
-    const frame = getFrame(doc, frameId);
     if (!frame) throw new ToolError(`node ${frameId} is not a frame`);
     if (frame.makeType !== "site") throw new ToolError(`frame ${frameId} is a ${frame.makeType} frame, not a site frame`);
     return { id: frame.id, makeId: frame.makeId, created: false };
@@ -89,25 +76,18 @@ function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id:
     const preset = framePreset(PRESET)!, band = bandOf(ctx.config.context.visible);
     const near = ctx.config.seat ? ctx.config.seat.lane : band ? { x: band.x + band.width / 2, y: band.y + band.height / 2 } : { x: 0, y: 0 };
     const at = findFreeCentre(doc, { near, width: preset.width, height: preset.height });
-    const id = runWithCanvasCap(ctx, doc, (t) => {
-      const made = createFrame(t, { makeType: "site", presetId: PRESET, name: input.title, x: at.x, y: at.y }, origin(ctx));
-      if (t !== doc) setFrameMake(t, made, LINK_PROBE_ID, origin(ctx));
-      return made;
-    });
+    const id = runWithCanvasCap(ctx, doc, (t) => { const made = createFrame(t, { makeType: "site", presetId: PRESET, name: input.title, x: at.x, y: at.y }, origin(ctx)); if (t !== doc) setFrameMake(t, made, LINK_PROBE_ID, origin(ctx)); return made; });
     return { id, makeId: null, created: true };
   } catch (e) { refundMakerBudget(ctx, "nodes"); throw e; }
 }
-
 async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Promise<void> {
-  const { doc, canvasId } = canvasOf(ctx);
-  const state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);
+  const { doc, canvasId } = canvasOf(ctx), state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema);
   if (state.canvasId !== canvasId) throw new ToolError(`make ${makeId} is not on this canvas`);
   const frame = getFrame(doc, state.frameId);
   if (!frame || frame.makeId !== makeId || frame.makeType !== "site" || isSitePageView(frame)) throw new ToolError(`make ${makeId} has no frame on this canvas`);
   const why = agentEditRefusal(doc, frame.id, origin(ctx), ctx.config.context.selectedNodeIds);
   if (why) throw new ToolError(`${why}. The site's own frame is ${ctx.config.seat ? "" : `"${frame.name.slice(0, 80)}" `}(${frame.id}); a selected page view does not count. ${hint}`);
 }
-
 async function selectedItem(ctx: ToolContext, id: string): Promise<Reference | null> {
   const fail = (why: string) => new ToolError(`could not read selected item ${id} (${why}), so its kind is unknown; try again. Nothing was built.`);
   let res: Response;
@@ -118,15 +98,12 @@ async function selectedItem(ctx: ToolContext, id: string): Promise<Reference | n
   if (!parsed.success) throw fail("its answer could not be read");
   return { id, kind: parsed.data.item.kind, colors: parsed.data.item.colors ?? [] };
 }
-
 async function selectedReferences(ctx: ToolContext): Promise<{ ids: string[]; refs: Reference[] }> {
   const { ids } = resolvedSelection(ctx), found: (Reference | null)[] = [];
   for (let i = 0; i < ids.length; i += 20) found.push(...(await Promise.all(ids.slice(i, i + 20).map((id) => selectedItem(ctx, id)))));
   return { ids, refs: found.filter((r): r is Reference => r !== null && REFERENCE_KINDS.includes(r.kind)) };
 }
-
 const membersOf = (r: { itemId: string; sequence?: string[] }): string[] => !r.sequence ? [r.itemId] : r.sequence.includes(r.itemId) ? r.sequence : [r.itemId, ...r.sequence];
-
 function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[]; refs: Reference[] }): string[] {
   const d = input.direction, nothing = "Nothing was built.";
   if (!d) {
@@ -147,19 +124,11 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[
       const notStill = [...new Set(r.sequence.filter((id) => selected.has(id) && !stills.has(id)))];
       if (notStill.length) problems.push(`direction.refs (${r.itemId}).sequence holds ${notStill.join(", ")}, not a still image; a sequence holds only selected images`);
     }
+    if (r.skip !== undefined) { const len = r.skip.trim().length; if (len < 1 || len > SITE_DIRECTION_SKIP_MAX) problems.push(`direction.refs (${r.itemId}).skip is ${len} characters; needs 1 to ${SITE_DIRECTION_SKIP_MAX}`); }
   }
   const missing = sel.refs.filter((r) => !seen.has(r.id)).map((r) => r.id);
   if (missing.length) problems.push(`direction.refs leaves out the selected references ${missing.join(", ")}; account for each (takes, or skip with a reason)`);
-  for (const r of d.refs) {
-    if (r.skip !== undefined) {
-      const len = r.skip.trim().length;
-      if (len < 1 || len > SITE_DIRECTION_SKIP_MAX) problems.push(`direction.refs (${r.itemId}).skip is ${len} characters; needs 1 to ${SITE_DIRECTION_SKIP_MAX}`);
-    }
-  }
-  for (const k of ["display", "body"] as const) {
-    const len = d.typePair[k].trim().length;
-    if (len > SITE_DIRECTION_TYPE_MAX) problems.push(`direction.typePair.${k} is ${len} characters; at most ${SITE_DIRECTION_TYPE_MAX}`);
-  }
+  for (const k of ["display", "body"] as const) { const len = d.typePair[k].trim().length; if (len > SITE_DIRECTION_TYPE_MAX) problems.push(`direction.typePair.${k} is ${len} characters; at most ${SITE_DIRECTION_TYPE_MAX}`); }
   const palette = d.refs.filter((r) => r.takes?.includes("palette"));
   if (palette.length > 1) problems.push(`direction.refs: at most one ref takes palette (${palette.map((r) => r.itemId).join(", ")}); ${palette.length} took palette`);
   if ((d.palette.source === "derived" || d.palette.source === "exact") && !d.palette.from) problems.push(`direction.palette.from is required for source "${d.palette.source}": the ref whose takes holds palette`);
@@ -168,30 +137,24 @@ function checkDirection(input: AgentToolInput<"build_site">, sel: { ids: string[
   const keys = input.pages.flatMap((p) => p.sections.map((s) => s.key));
   if (keys.some((k) => k === undefined)) problems.push("direction.sections: give every section a key");
   else {
-    const named = d.sections.map((s) => s.key);
-    const dup = named.filter((k, i) => named.indexOf(k) !== i), absent = keys.filter((k) => !named.includes(k!)), extra = named.filter((k) => !keys.includes(k));
+    const named = d.sections.map((s) => s.key), dup = named.filter((k, i) => named.indexOf(k) !== i), absent = keys.filter((k) => !named.includes(k!)), extra = named.filter((k) => !keys.includes(k));
     if (dup.length || absent.length || extra.length)
       problems.push(`direction.sections must name every section key once${absent.length ? `; missing ${absent.join(", ")}` : ""}${extra.length ? `; not a section: ${extra.join(", ")}` : ""}${dup.length ? `; twice: ${[...new Set(dup)].join(", ")}` : ""}`);
   }
-  for (const s of d.sections) {
-    const len = s.pattern.trim().length;
-    if (len < 1 || len > SITE_DIRECTION_PATTERN_MAX) problems.push(`direction.sections (${s.key}).pattern is ${len} characters; at most ${SITE_DIRECTION_PATTERN_MAX}`);
-  }
+  for (const s of d.sections) { const len = s.pattern.trim().length; if (len < 1 || len > SITE_DIRECTION_PATTERN_MAX) problems.push(`direction.sections (${s.key}).pattern is ${len} characters; at most ${SITE_DIRECTION_PATTERN_MAX}`); }
   const need = Math.min(SITE_DIRECTION_PATTERNS_MIN, keys.length), patterns = new Set(d.sections.map((s) => s.pattern.trim().toLowerCase())).size;
   if (patterns < need) problems.push(`direction.sections: use at least ${need} different patterns (${patterns} now)`);
   if (problems.length) throw new ToolError(`${problems.join(". ")}. ${nothing}`);
   const visual = d.refs.filter((r) => membersOf(r).some((id) => sel.refs.some((s) => s.id === id)));
   return visual.length && visual.every((r) => r.skip !== undefined) ? [`every selected reference was skipped: ${visual.map((r) => r.skip!.trim()).join("; ")}`.slice(0, 300)] : [];
 }
-
 async function copyWarnings(ctx: ToolContext, makeId: string, rev: number, refs: readonly Reference[]): Promise<string[]> {
   const candidates = refs.filter((r) => !EXACT_PALETTE_KINDS.includes(r.kind) && paletteCopies(r.colors, r.colors).length);
   if (!candidates.length) return [];
   let read: SiteReadThemed;
   try { read = await api(ctx, `/makes/${makeId}/site?view=read`, SiteReadThemedSchema); } catch { return ["palette copy check skipped: the site's theme could not be read"]; }
   if (read.makeId !== makeId || read.rev !== rev) return ["palette copy check skipped: the site changed"];
-  const { theme } = read;
-  const palette = theme.palette.filter((_, i) => !theme.translucentPalette?.includes(i));
+  const { theme } = read, palette = theme.palette.filter((_, i) => !theme.translucentPalette?.includes(i));
   const copied = paletteCopyWarnings([...palette, ...theme.colors.filter((c) => !c.translucent).map((c) => c.rgb)], candidates);
   return theme.truncated ? [...copied, "palette copy check incomplete: the site's theme was cut to fit"] : copied;
 }
@@ -205,19 +168,16 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const undo = async (): Promise<boolean> => {
       refundMakerBudget(ctx, "siteBuilds");
       if (!frame?.created || !ctx.canvas) return true;
-      const gone = removeOwnNodes(ctx.canvas, [frame.id], origin(ctx)).removed.includes(frame.id);
-      const synced = await Promise.resolve(ctx.flush?.()).then(() => true, () => false);
+      const gone = removeOwnNodes(ctx.canvas, [frame.id], origin(ctx)).removed.includes(frame.id), synced = await flushOk(ctx);
       if (gone && synced) refundMakerBudget(ctx, "nodes");
       return gone;
     };
     try {
-      const { canvasId } = canvasOf(ctx);
+      const { canvasId } = canvasOf(ctx), start = ctx.config.context.siteStart;
       frame = siteFrame(ctx, input);
-      const start = ctx.config.context.siteStart;
       if (!frame.makeId) {
         const { data, status } = await apiWithStatus(ctx, "/makes", MakeResponseSchema, { canvasId, frameId: frame.id, makeType: "site", title: input.title });
-        makeId = data.make.id;
-        makeCreated = status === 201;
+        makeId = data.make.id; makeCreated = status === 201;
         if (!makeCreated && data.make.rev > 0) throw new ToolError(`The frame has a site now (rev ${data.make.rev}). ${START_AGAIN}`);
         expectRev = 0;
       } else {
@@ -244,32 +204,22 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (now && now.rev === 0) await ctx.api(`/makes/${makeId}`, { method: "DELETE" }).catch(() => null);
     };
     const unlinkable = async (why: string, rev: number): Promise<ToolError> => {
-      const gone = frame!.created ? removeOwnNodes(doc, [frame!.id], origin(ctx)).removed.includes(frame!.id) : true;
-      const synced = await Promise.resolve(ctx.flush?.()).then(() => true, () => false);
+      const gone = frame!.created ? removeOwnNodes(doc, [frame!.id], origin(ctx)).removed.includes(frame!.id) : true, synced = await flushOk(ctx);
       if (frame!.created && gone && synced) refundMakerBudget(ctx, "nodes");
       const frameNote = frame!.created ? (gone ? `frame ${frame!.id} was removed` : `frame ${frame!.id} could not be removed`) : `frame ${frame!.id} was left as it was`;
       return new ToolError(`${why}. The site was built but linking it to frame ${frame!.id} would pass the canvas size limit: ${frameNote}, and make ${makeId} (rev ${rev}) was kept with no frame linking it${synced ? "" : " (the sync did not answer)"}.`);
     };
     const spec = { title: input.title, lang: "en", palette: input.palette ?? [], fontItemIds: input.fontItemIds ?? [], pages: input.pages, mode: input.mode ?? siteModeOf(input.pages), ...(input.header ? { header: input.header } : {}), ...(input.footer ? { footer: input.footer } : {}) };
     const now = getFrame(doc, frame.id);
-    if (!now || isSitePageView(now)) {
-      await undo();
-      await dropOwnDraft();
-      throw new ToolError(now ? `${sitePageViewRefusal(now)}. Nothing was built.` : `frame ${frame.id} is gone from the canvas. Nothing was built.`);
-    }
+    if (!now || isSitePageView(now)) { await undo(); await dropOwnDraft(); throw new ToolError(now ? `${sitePageViewRefusal(now)}. Nothing was built.` : `frame ${frame.id} is gone from the canvas. Nothing was built.`); }
     if (now.makeId !== makeId) {
-      try { probeLink(ctx, doc, frame.id, makeId); } catch (e) {
-        await undo();
-        throw e instanceof ToolError ? new ToolError(`${e.message}. Nothing was built; make ${makeId} was kept with no frame linking it.`) : e;
-      }
+      try { probeLink(ctx, doc, frame.id, makeId); } catch (e) { await undo(); throw e instanceof ToolError ? new ToolError(`${e.message}. Nothing was built; make ${makeId} was kept with no frame linking it.`) : e; }
     }
     let out;
-    try {
-      out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) });
-    } catch (e) {
+    try { out = await api(ctx, `/makes/${makeId}/site/build`, SiteWriteResponseSchema, { source: "spec", spec, ...(expectRev === undefined ? {} : { expectRev }) }); }
+    catch (e) {
       if (!(e instanceof SiteRefusal)) { await link().catch(() => undefined); throw e; }
-      await undo();
-      await dropOwnDraft();
+      await undo(); await dropOwnDraft();
       if (e.code === "source_not_found" && e.message.includes("not allowed:"))
         throw new ToolError(e.message + ". The selection was fixed when the message was sent. Media can also come from this run's library search or generated results. Ask the person to select the item and send again, or build without it and say so.");
       throw e;
@@ -280,32 +230,27 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (e instanceof LinkTaken) throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but another site was linked to frame ${frame.id} meanwhile (make ${e.makeId}); the frame keeps that one`);
       throw new ToolError(`the site was built (make ${makeId}, rev ${out.version.rev}) but frame ${frame.id} is gone from the canvas`);
     }
-    const source = input.direction?.palette.source;
-    const copied = source === "exact" || source === "given" ? [] : await copyWarnings(ctx, makeId, out.version.rev, sel.refs);
+    const source = input.direction?.palette.source, copied = source === "exact" || source === "given" ? [] : await copyWarnings(ctx, makeId, out.version.rev, sel.refs);
     return untrusted({
       makeId, frameId: frame.id, frameCreated: frame.created, ...siteReview(ctx, frame.id, makeId), rev: out.version.rev,
       pages: pagesOf(out.state).map((p, i) => ({ ...p, preview: `/makes/site/${makeId}/${out.version.rev}/${out.version.pages[i]?.file ?? `${p.path}.html`}` })),
       warnings: [...out.version.warnings, ...directionWarnings, ...copied], note: out.version.note, ...(input.direction ? { direction: input.direction } : {}),
     });
   },
-
   async edit_site(ctx, input) {
     takeMakerBudget(ctx, "siteEdits");
     await ownSiteMake(ctx, input.makeId, "Edit a site whose frame you made or the user selected.");
     const out = await api(ctx, `/makes/${input.makeId}/site/edit`, SiteWriteResponseSchema, { rev: input.rev, edits: input.edits });
     return untrusted({ makeId: input.makeId, rev: out.version.rev, note: out.version.note, warnings: out.version.warnings });
   },
-
   async rebuild_site_section(ctx, input) {
     takeMakerBudget(ctx, "siteEdits");
     await ownSiteMake(ctx, input.makeId, "Rebuild a section of a site whose frame you made or the user selected.");
     const out = await api(ctx, `/makes/${input.makeId}/site/section`, SiteWriteResponseSchema, { rev: input.rev, key: input.key, html: input.html, ...(input.name ? { name: input.name } : {}) });
     return untrusted({ ...siteReview(ctx, out.state.frameId, input.makeId), makeId: input.makeId, rev: out.version.rev, note: out.version.note, warnings: out.version.warnings });
   },
-
   async duplicate_site(ctx, input) {
-    const { doc, canvasId } = canvasOf(ctx), nothing = "Nothing was copied.";
-    const src = getFrame(doc, input.frameId);
+    const { doc, canvasId } = canvasOf(ctx), nothing = "Nothing was copied.", src = getFrame(doc, input.frameId);
     if (!src) throw new ToolError(`frame ${input.frameId} is not on this canvas. ${nothing}`);
     if (src.makeType !== "site") throw new ToolError(`frame ${src.id} is a ${src.makeType} frame, not a site frame. ${nothing}`);
     if (isSitePageView(src)) throw new ToolError(`${sitePageViewRefusal(src)}. ${nothing}`);
@@ -326,8 +271,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const drop = async (msg: string): Promise<never> => {
       const r = await ctx.api(`/makes/${copyId}`, { method: "DELETE" }).catch(() => null);
       if (!r?.ok) throw new ToolError(`${msg} Site make ${copyId} was copied but could not be deleted (${r ? `status ${r.status}` : "no answer"}); it may still exist with no frame.`);
-      refund();
-      throw new ToolError(`${msg} ${nothing}`);
+      refund(); throw new ToolError(`${msg} ${nothing}`);
     };
     if (input.title) {
       const saved = await ctx.api(`/makes/${copyId}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: input.title }) }).catch(() => null);
@@ -340,13 +284,11 @@ export const handlers: Pick<ToolHandlers, Names> = {
     try { await ctx.flush?.(); } catch { throw new ToolError(`frame ${frameId} with site make ${copyId} was placed, but the canvas did not confirm it was saved; check the canvas before copying again.`); }
     return untrusted({ frameId, makeId: copyId, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
   },
-
   async read_site(ctx, input) {
     if (input.section !== undefined && input.page === undefined) throw new ToolError("a section filter needs its page: pass page as well");
     if (input.stashId !== undefined && input.page === undefined) throw new ToolError("a stashId filter needs its page: pass page as well");
     if (input.section !== undefined && input.stashId !== undefined) throw new ToolError("narrow a read with section or stashId, not both");
-    const own = await selectedSite(ctx, input.frameId);
-    const site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId) : null);
+    const own = await selectedSite(ctx, input.frameId), site = own ?? (ctx.config.seat || isOutsideAgent(ctx) ? await readableSite(ctx, input.frameId) : null);
     if (!site) throw new ToolError(notOwner(input.frameId, "Nothing was read"));
     const bound = () => (own ? boundSiteMake(ctx, input.frameId) : readableSiteMake(ctx, input.frameId));
     const q = new URLSearchParams({ view: "read", ...(input.page ? { page: input.page } : {}), ...(input.section ? { section: input.section } : {}), ...(input.stashId ? { stashId: input.stashId } : {}) });
@@ -358,7 +300,6 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (read.makeId !== site.makeId || bound() !== site.makeId) throw new ToolError(`the site of frame ${input.frameId} changed while it was read. Nothing was read.`);
     return cappedRead(read, input.stashId !== undefined);
   },
-
   async change_site(ctx, input) {
     takeMakerBudget(ctx, "siteEdits");
     const site = await selectedSite(ctx, input.frameId);
@@ -373,8 +314,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (boundSiteMake(ctx, input.frameId) !== site.makeId) throw new ToolError(notOwner(input.frameId, "Nothing was changed"));
     const out = await api(ctx, `/makes/${site.makeId}/site/change`, SiteWriteResponseSchema, body);
     const copied = !out.unchanged && input.ops.some((o) => o.op === "palette")
-      ? await selectedReferences(ctx).then((sel) => copyWarnings(ctx, site.makeId, out.version.rev, sel.refs), () => ["palette copy check skipped: a selected item could not be read"])
-      : [];
+      ? await selectedReferences(ctx).then((sel) => copyWarnings(ctx, site.makeId, out.version.rev, sel.refs), () => ["palette copy check skipped: a selected item could not be read"]) : [];
     return untrusted({ ...(out.unchanged ? viewBalance(ctx) : siteReview(ctx, input.frameId, site.makeId)), makeId: site.makeId, rev: out.version.rev, note: out.version.note, warnings: [...out.version.warnings, ...copied], ...(out.unchanged ? { unchanged: true } : {}) });
   },
 };
@@ -391,18 +331,12 @@ function expandRowOps(ops: readonly SiteAgentWriteOp[], pages: ReadonlySet<strin
   });
   return { ops: out, problems };
 }
-
 const notOwner = (frameId: string, nothing: string) =>
   `frame ${frameId} is not the unlocked own frame of a built site you made or the user selected (a page view does not count). ${nothing}.`;
-
 export function cappedRead(read: SiteReadThemed, exact = false): string {
   type Rec = { kind: "page"; i: number } | { kind: "frag"; f: number } | { kind: "el"; f: number; e: number };
-  const pageRecs: Rec[] = read.pages.map((_, i) => ({ kind: "page" as const, i }));
-  const fragRecs: Rec[] = [];
-  read.fragments.forEach((frag, f) => {
-    fragRecs.push({ kind: "frag", f });
-    frag.elements.forEach((_, e) => fragRecs.push({ kind: "el", f, e }));
-  });
+  const pageRecs: Rec[] = read.pages.map((_, i) => ({ kind: "page", i }));
+  const fragRecs: Rec[] = read.fragments.flatMap((frag, f): Rec[] => [{ kind: "frag", f }, ...frag.elements.map((_, e): Rec => ({ kind: "el", f, e }))]);
   const recs = exact ? [...fragRecs, ...pageRecs] : [...pageRecs, ...fragRecs];
   const shown = (k: number): string => {
     const pages: SiteReadThemed["pages"] = [], fragments: SiteReadFragment[] = [];
@@ -412,12 +346,9 @@ export function cappedRead(read: SiteReadThemed, exact = false): string {
       else if (r.kind === "frag") { fragments.push({ ...read.fragments[r.f]!, elements: [] }); lastF = r.f; }
       else fragments[fragments.length - 1]!.elements.push(read.fragments[r.f]!.elements[r.e]!);
     }
-    const truncated = k < recs.length || !!read.truncated;
-    const last = fragments[fragments.length - 1];
+    const truncated = k < recs.length || !!read.truncated, last = fragments[fragments.length - 1];
     if (k < recs.length && last && last.elements.length < read.fragments[lastF]!.elements.length) last.incomplete = true;
-    const shownEls = fragments.reduce((n, x) => n + x.elements.length, 0);
-    const allEls = read.total?.elements ?? read.fragments.reduce((n, x) => n + x.elements.length, 0);
-    const allFrags = read.total?.fragments ?? read.fragments.length;
+    const shownEls = fragments.reduce((n, x) => n + x.elements.length, 0), allEls = read.total?.elements ?? read.fragments.reduce((n, x) => n + x.elements.length, 0), allFrags = read.total?.fragments ?? read.fragments.length;
     return untrusted({
       makeId: read.makeId, rev: read.rev, title: read.title, truncated,
       ...(truncated ? { note: `Cut at the ${SITE_READ_MAX_BYTES}-byte read limit: ${shownEls} of ${allEls} elements and ${fragments.length} of ${allFrags} fragments shown. Before acting, read again narrowed to one page (and one section, @header or @footer, or one stashId); never guess an address you did not read.` } : {}),
@@ -430,15 +361,10 @@ export function cappedRead(read: SiteReadThemed, exact = false): string {
   while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (fits(mid)) lo = mid; else hi = mid - 1; }
   return shown(lo);
 }
-
-function pagesOf(state: SiteState): { path: string; title: string; sections: { key: string | null; name: string }[] | null }[] {
+function pagesOf(state: SiteState) {
   const trusted = specDescribesPages(state);
-  return state.pages.map((p) => {
-    const spec = trusted ? state.spec?.pages.find((s) => s.path === p.path) : undefined;
-    return { path: p.path, title: p.title, sections: spec ? spec.sections.map((s) => ({ key: s.key ?? null, name: s.name })) : null };
-  });
+  return state.pages.map((p) => { const spec = trusted ? state.spec?.pages.find((s) => s.path === p.path) : undefined; return { path: p.path, title: p.title, sections: spec ? spec.sections.map((s) => ({ key: s.key ?? null, name: s.name })) : null }; });
 }
-
 function specDescribesPages(state: SiteState): boolean {
   let rev: number | null = state.rev;
   for (let steps = 0; rev !== null && steps <= state.versions.length; steps++) {
@@ -446,24 +372,19 @@ function specDescribesPages(state: SiteState): boolean {
     if (!v) return false;
     if (v.kind === "build") return true;
     if (v.copiedFrom) return v.specSync === true;
-    if (v.kind === "restore") {
-      if (v.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w))) return false;
-      rev = v.fromRev;
-    } else rev = rev - 1;
+    if (v.kind === "restore") { if (v.warnings.some((w) => (SITE_SPEC_KEPT_WARNINGS as readonly string[]).includes(w))) return false; rev = v.fromRev; }
+    else rev = rev - 1;
   }
   return false;
 }
-
 function siteMakeOf(ctx: ToolContext, frameId: string, checkEdit: boolean): string | null {
   if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return null;
   const f = getFrame(ctx.canvas, frameId);
   if (!f || f.id !== frameId || f.makeType !== "site" || isSitePageView(f) || !MakeIdSchema.safeParse(f.makeId).success) return null;
   return checkEdit && agentEditRefusal(ctx.canvas, frameId, origin(ctx), ctx.config.context.selectedNodeIds) ? null : f.makeId!;
 }
-
 export const boundSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, true);
 const readableSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, false);
-
 async function verifiedSite(ctx: ToolContext, frameId: string, checkEdit: boolean): Promise<SiteState | null> {
   const makeId = siteMakeOf(ctx, frameId, checkEdit);
   if (!makeId || ctx.config.scope.type !== "canvas") return null;
@@ -471,10 +392,8 @@ async function verifiedSite(ctx: ToolContext, frameId: string, checkEdit: boolea
   try { state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema); } catch { return null; }
   return state.makeId === makeId && state.canvasId === ctx.config.scope.canvasId && state.frameId === frameId && siteMakeOf(ctx, frameId, checkEdit) === makeId ? state : null;
 }
-
 const readableSite = async (ctx: ToolContext, frameId: string) => { const s = await verifiedSite(ctx, frameId, false); return s ? { makeId: s.makeId } : null; };
 export const selectedSite = async (ctx: ToolContext, frameId: string) => { const s = await verifiedSite(ctx, frameId, true); return s ? { makeId: s.makeId, rev: s.rev, pages: pagesOf(s) } : null; };
-
 export async function selectedPageView(ctx: ToolContext, frameId: string): Promise<{ makeId: string; pageView: { path: string; ownerFrameId: string } } | null> {
   if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return null;
   const canvasId = ctx.config.scope.canvasId, view = getFrame(ctx.canvas, frameId);
@@ -482,21 +401,16 @@ export async function selectedPageView(ctx: ToolContext, frameId: string): Promi
   const makeId = view.makeId!;
   let state: SiteState;
   try { state = await api(ctx, `/makes/${makeId}/site`, SiteStateSchema); } catch { return null; }
-  const out = { makeId, pageView: { path: view.sitePage!, ownerFrameId: state.frameId } };
-  const page = state.pages.find((p) => p.path === view.sitePage);
-  if (state.makeId !== makeId || state.canvasId !== canvasId || state.rev < 1 || !page || page.file !== `${page.path}.html`) return null;
-  return pageViewHolds(ctx, frameId, out) ? out : null;
+  const out = { makeId, pageView: { path: view.sitePage!, ownerFrameId: state.frameId } }, page = state.pages.find((p) => p.path === view.sitePage);
+  return state.makeId === makeId && state.canvasId === canvasId && state.rev >= 1 && page && page.file === `${page.path}.html` && pageViewHolds(ctx, frameId, out) ? out : null;
 }
-
 export function pageViewHolds(ctx: ToolContext, frameId: string, v: { makeId: string; pageView: { path: string; ownerFrameId: string } }): boolean {
   if (ctx.config.mode === "google" || !ctx.canvas) return false;
   const view = getFrame(ctx.canvas, frameId), owner = getFrame(ctx.canvas, v.pageView.ownerFrameId);
   return !!view && isSitePageView(view) && view.makeId === v.makeId && view.sitePage === v.pageView.path && !!owner && owner.makeType === "site" && !isSitePageView(owner) && owner.makeId === v.makeId;
 }
-
-export function siteModeOf(pages: readonly { sections: readonly { html: string }[] }[]): "static" | "scroll" {
-  return pages.some((p) => p.sections.some((s) => /<[a-z][^>]*\sdata-sc-[a-z-]+[\s=>/]/i.test(s.html))) ? "scroll" : "static";
-}
+export const siteModeOf = (pages: readonly { sections: readonly { html: string }[] }[]): "static" | "scroll" =>
+  pages.some((p) => p.sections.some((s) => /<[a-z][^>]*\sdata-sc-[a-z-]+[\s=>/]/i.test(s.html))) ? "scroll" : "static";
 
 export const descriptions: Record<Names, string> = {
   build_site: `Tailwind HTML sections, no scripts or handlers. Media stash:<itemId>#<part>. Video src: stash:<itemId> with no part. #cover and image slots give the poster. One page unless asked, at most six. Home page is "index", paths short lower-case words. Use a site-unique key per section (from plan), returned as pages[].sections[].key. Shared header (<nav> links to every page by path) and footer as {html} once. Only id="anchor-<word>" on stable section containers, href="#anchor-<word>" or "programs#anchor-<word>". No form tags, never replace a form with a mailto: link, never invent an email address. Draw <div role="group" aria-label="<purpose> (form preview, not connected)"> with <p>Form preview: not connected yet.</p>, each field a <span> label and <div> box with <span> hint (no brackets), and one <button>. Header brand + nav: "flex flex-wrap items-center justify-between gap-x-6 gap-y-2", nav class "flex flex-wrap gap-x-4 gap-y-1" (over five links: "overflow-x-auto whitespace-nowrap"). Nav never hidden at base width. Use your or selected site frameId. With context.siteStart omit frameId to build only into that frame. With neither it creates a site frame. Selected items need direction (not font-family, motion, recipe, prompt, editing-tactic): refs (at most ${SITE_DIRECTION_REFS_MAX}), one per selected reference {itemId, takes:[palette|type|layout|imagery|mood]|skip:"why" (<= ${SITE_DIRECTION_SKIP_MAX} chars)}, naming only items the person selected (fonts go in typePair, never in refs); ordered frames from one video (selected stills) are one entry: sequence:[itemId, next frame, ...] (itemId first, at most ${SITE_DIRECTION_SEQUENCE_MAX}) shares its takes or skip, and only the first frame may be palette.from; palette {source:derived|exact|given|default, from: palette ref (derived/exact)}; typePair {display, body} (<= ${SITE_DIRECTION_TYPE_MAX} chars); spacing tight|regular|airy; sections [{key, pattern (<= ${SITE_DIRECTION_PATTERN_MAX} chars)}] each, ${SITE_DIRECTION_PATTERNS_MIN} distinct patterns, or one per section when fewer. Scroll via data-sc-*. Acts: data-sc-act=scrub|pin|pan|flow + data-sc-span=0.5..10 with one child <div data-sc-stage class="sc-stage">; scrubbed video: <img class="sc-stage__poster" src=stash:..> + <video data-sc-scrub src=stash:..>. Inside an act: data-sc-cue="from [to [rampIn [rampOut]]]" (1-4 numbers 0..1; one enters and stays, two enter and leave; rampIn, rampOut: fractions of that window; defaults 0.18 for one, 0.3 each for two) + optional data-sc-rise=0..4, data-sc-kinetic=lines|words|chars, data-sc-reveal=up|down|left|right|iris + optional data-sc-reveal-at="from to" (0..1 of act). Default wipe: cue ramp-in (instant on held hero), else 0..0.5. Rise has no effect with kinetic. Separate layer data-sc-parallax=-2..2 (100px × rate, centered at mid-act), wide rail data-sc-pan=0..10 (0 safe, extra overflow multiples). On act: data-sc-dwell=0..1 slows middle, data-sc-drift=#rrggbb shifts page background. The hero heading and its main action read at load: in the first act their cue starts at 0 (one value, data-sc-cue="0", stays to the end of the pin). Count-up: data-sc-count="from to" (commas ok, e.g. "0 3,500"); outside an act data-sc-count-ms=0..10000, inside an act data-sc-count-at="from to" (0..1, default 0.1 0.55), eased. Linear scrub sync: data-sc-count-linear data-sc-count-at="0 1", act data-sc-clip-map="travel" ties clip to pin without dwell. Reveal anywhere: data-sc-in (no value). Staggered list: <ul data-sc-in data-sc-stagger="60"> (0..2000 ms, no unit); children need nothing. No ticker or marquee (no looping animation); data-sc-act=pan + data-sc-pan moves a row with scroll. No URL attributes. Pass mode "scroll" when the site plan asks for scroll. Removed attribute warnings: fix and retry once.`,

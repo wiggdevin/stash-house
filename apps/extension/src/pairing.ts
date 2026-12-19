@@ -1,4 +1,4 @@
-export interface PairToken { token: string; tokenId: string; expiresAt: string; }
+export interface PairToken { token: string; tokenId: string; expiresAt: string }
 type PollState = "paired" | "pending" | "closed";
 
 export interface PairDeps<P> {
@@ -11,7 +11,6 @@ export interface PairDeps<P> {
   cancelOnServer(pair: P): Promise<boolean>;
 }
 
-/** Runs async tasks strictly one after another. */
 export function serialQueue() {
   let tail: Promise<unknown> = Promise.resolve();
   return <T>(fn: () => Promise<T>): Promise<T> => {
@@ -20,6 +19,8 @@ export function serialQueue() {
     return next;
   };
 }
+
+const released = (r: unknown) => (r === undefined ? {} : { released: r });
 
 export class Pairing<P> {
   readonly run = serialQueue();
@@ -40,16 +41,13 @@ export class Pairing<P> {
       await this.deps.keep(got, pair);
       if (asked !== this.cancels) {
         await this.deps.forget(got).catch(() => undefined);
-        const revoked = await this.revoke(got, pair);
-        return { state: "closed" as const, revoked, ...released(await this.deps.drop(pair).catch(() => undefined)) };
+        return { state: "closed" as const, revoked: await this.revoke(got, pair), ...released(await this.deps.drop(pair).catch(() => undefined)) };
       }
       return { state: "paired" as const };
     });
   }
 
-  private revoke(got: PairToken, pair: P): Promise<boolean> {
-    return this.deps.revoke(got, pair).then(() => true, () => false);
-  }
+  private revoke = (got: PairToken, pair: P) => this.deps.revoke(got, pair).then(() => true, () => false);
 
   cancel(): Promise<{ ok: true; serverClosed: boolean; released?: unknown }> {
     this.cancels++;
@@ -60,5 +58,3 @@ export class Pairing<P> {
     });
   }
 }
-
-const released = (r: unknown) => (r === undefined ? {} : { released: r });

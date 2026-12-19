@@ -1,12 +1,13 @@
 "use client";
 import { SHOT_DEFAULTS, STORYBOARD_LIMITS, mediaUrl } from "@stash/schema";
 import { Copy, Plus } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PANEL_BUTTON } from "@/genui/lib/panel-ui";
 import { ScopedAnchor } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { FootBar } from "@/maker-canvas/panel-slot";
 import { Group, Notes } from "../brand/ui";
+import { useResizeWidth } from "../clip/ui";
 import { makeActionsApi } from "../make-actions-api";
 import { storyboardIntents, type StoryboardIntentCtx } from "../storyboard/intents";
 import { CAMERA_OPTIONS, SHOT_TYPE_OPTIONS } from "../storyboard/labels";
@@ -20,31 +21,16 @@ import { ExportStatus, MakePanelShell, postMakeExport } from "./shared";
 const SECONDARY = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-[#2f2f2f] px-3 text-xs font-medium text-[#d4d4d4] transition-colors duration-150 hover:bg-white/[.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11";
 
 function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
-  const { shots, kids } = useBoard(doc, makeId);
-  const layout = boardLayout(shots);
-  const view = useBoardView(makeId);
+  const { shots, kids } = useBoard(doc, makeId), layout = boardLayout(shots), view = useBoardView(makeId);
   const [status, setStatus] = useState<{ text: string; url?: string; error?: boolean } | null>(null);
-  const [animaticUrl, setAnimaticUrl] = useState<string | null>(null);
-  const animaticVersion = useRef(0);
-  const [busy, setBusy] = useState<"png" | "pdf" | "mp4" | null>(null);
-  const wrap = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(232);
-  useLayoutEffect(() => {
-    const el = wrap.current;
-    if (!el) return;
-    setWidth(el.clientWidth);
-    const ro = new ResizeObserver(([e]) => setWidth(Math.round(e!.contentRect.width)));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  const [animaticUrl, setAnimaticUrl] = useState<string | null>(null), [busy, setBusy] = useState<"png" | "pdf" | "mp4" | null>(null);
+  const animaticVersion = useRef(0), wrap = useRef<HTMLDivElement>(null), wasPlaying = useRef(false), width = useResizeWidth(wrap, 232);
 
-  const current = shots.find((s) => s.id === view.current) ?? shots.find((s) => s.id === frame.id) ?? shots[0] ?? null;
-  const index = current ? shots.indexOf(current) : -1;
+  const current = shots.find((s) => s.id === view.current) ?? shots.find((s) => s.id === frame.id) ?? shots[0] ?? null, index = current ? shots.indexOf(current) : -1;
   useEffect(() => setBoardView(makeId, { current: frame.id }), [makeId, frame.id]);
   useEffect(() => () => setBoardView(makeId, { playing: false, playingId: null }), [makeId]);
   useEffect(() => {
-    let live = true;
-    const v = animaticVersion.current;
+    let live = true; const v = animaticVersion.current;
     void makeActionsApi.get(makeId).then((make) => {
       if (!live || animaticVersion.current !== v) return;
       const out = make?.outputs.findLast((o) => o.kind === "mp4" && o.media.root === "store" && o.media.path.startsWith(`makes/${makeId}/animatic/animatic-`));
@@ -53,11 +39,8 @@ function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
     return () => { live = false; };
   }, [makeId]);
 
-  const playhead = usePlayhead(layout.totalS);
-  const { time, playing, seek } = playhead;
+  const playhead = usePlayhead(layout.totalS), { time, playing, seek } = playhead, currentId = current?.id ?? null;
   const shotUnder = (t: number) => shots[Math.max(0, shotAt(layout, t).index)]?.id ?? null;
-  const wasPlaying = useRef(false);
-  const currentId = current?.id ?? null;
   useEffect(() => {
     const at = shotUnder(time);
     if (playing) { wasPlaying.current = true; return setBoardView(makeId, { playing: true, playingId: at }); }
@@ -77,12 +60,10 @@ function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
   const add = (mode: "blank" | "duplicate") => {
     if (!current) return;
     playhead.pause();
-    const before = new Set(shots.map((s) => s.id));
-    const r = storyboardIntents["storyboard.addShot"]({ afterId: current.id, mode }, ctx);
+    const before = new Set(shots.map((s) => s.id)), r = storyboardIntents["storyboard.addShot"]({ afterId: current.id, mode }, ctx);
     report(r);
     if (!r.ok) return;
-    const next = readShots(doc, makeId);
-    const at = next.findIndex((s) => !before.has(s.id));
+    const next = readShots(doc, makeId), at = next.findIndex((s) => !before.has(s.id));
     if (at >= 0) { setBoardView(makeId, { current: next[at]!.id }); seek(shotSeekS(boardLayout(next), at)!); }
   };
   const runExport = async (kind: "png" | "pdf" | "mp4") => {
@@ -92,8 +73,7 @@ function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
     if (!r.ok) setStatus({ text: r.reason, error: true });
     setBusy(null);
   };
-  const full = shots.length >= STORYBOARD_LIMITS.maxShots;
-  const tooLong = (s: number) => sumDurations(shots) + s > STORYBOARD_LIMITS.maxDurationS + 1e-9;
+  const full = shots.length >= STORYBOARD_LIMITS.maxShots, tooLong = (s: number) => sumDurations(shots) + s > STORYBOARD_LIMITS.maxDurationS + 1e-9;
 
   return (
     <div ref={wrap} data-testid="sb-board" data-shots={shots.length}>
@@ -114,7 +94,7 @@ function Board({ doc, frame, makeId }: MakerPanelProps & { makeId: string }) {
             <button type="button" data-testid="sb-export-pdf" aria-label="Export contact sheet as PDF" disabled={!!busy} className={SECONDARY} onClick={() => void runExport("pdf")}>{busy === "pdf" ? "…" : "PDF"}</button>
             <button type="button" data-testid="sb-export-animatic" aria-busy={busy === "mp4" || undefined} disabled={!!busy} className={SECONDARY} onClick={() => void runExport("mp4")}>{busy === "mp4" ? "Rendering…" : "Export MP4"}</button>
             {animaticUrl && <ScopedAnchor href={animaticUrl} target="_blank" rel="noreferrer" data-testid="sb-animatic-link" className={SECONDARY}>Open animatic</ScopedAnchor>}
-            <ExportStatus status={status} testId="sb-status" link={status?.url && <ScopedAnchor href={status.url} target="_blank" rel="noreferrer" data-testid="sb-sheet-link" className="text-[#fdfdfd] underline underline-offset-2 max-sm:inline-flex max-sm:min-h-11 max-sm:items-center max-sm:px-2">Open</ScopedAnchor>} />
+            <ExportStatus status={status} testId="sb-status" linkTestId="sb-sheet-link" />
           </FootBar>
         </>
       ) : <Notes testId="sb-loading" notes={["Loading the board…"]} />}

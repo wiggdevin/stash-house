@@ -4,36 +4,27 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGENT_MCP_NAME, AGENT_TOOL_NAMES, type AgentToolName } from "@stash/schema";
 import { agentServerConfig } from "../config";
-import { childEnv, contentText, guarded, logRaw, SESSION_RE, str, type Driver, type McpLaunch, type Sink } from "./types";
+import { childEnv, contentText, guarded, killGroup, logRaw, SESSION_RE, str, type Driver, type McpLaunch, type Sink } from "./types";
 
-export const CODEX_FEATURES_OFF = [
+const CODEX_FEATURES_OFF = [
   "apps", "browser_annotation_api", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "code_mode", "code_mode_host",
   "computer_use", "goals", "hooks", "image_generation", "in_app_browser", "in_app_local_automation", "multi_agent_v2", "plugin_sharing",
   "plugins", "remote_plugin", "shell_snapshot", "shell_tool", "skill_mcp_dependency_install", "sleep_tool", "tool_suggest", "unified_exec",
   "unified_exec_tty", "view_image", "workspace_dependencies", "write_stdin_approval", "daemon_auto_start",
 ];
 const CODEX_HARNESS_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
-const KNOWN = new Set<string>(AGENT_TOOL_NAMES);
-const ITEM_OK = new Set(["agent_message", "reasoning", "mcp_tool_call", "error"]);
-const PREFLIGHT_TIMEOUT_MS = 60_000;
-const PREFLIGHT_MAX = 8 << 20;
-const q = JSON.stringify;
+const KNOWN = new Set<string>(AGENT_TOOL_NAMES), ITEM_OK = new Set(["agent_message", "reasoning", "mcp_tool_call", "error"]);
+const PREFLIGHT_TIMEOUT_MS = 60_000, PREFLIGHT_MAX = 8 << 20, q = JSON.stringify;
 
 function runOnce(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, own: Set<ChildProcess>): Promise<{ code: number | null; out: string }> {
   return new Promise((ok) => {
     const child = spawn(bin, args, { cwd, env, stdio: ["ignore", "pipe", "ignore"], detached: true });
     own.add(child);
     let out = "";
-    const kill = (sig: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { /* gone */ } };
     child.stdout!.setEncoding("utf8").on("data", (d: string) => { if (out.length < PREFLIGHT_MAX) out += d; });
-    const t = setTimeout(() => kill("SIGKILL"), PREFLIGHT_TIMEOUT_MS);
+    const t = setTimeout(() => killGroup(child, "SIGKILL"), PREFLIGHT_TIMEOUT_MS);
     child.on("error", () => { clearTimeout(t); own.delete(child); ok({ code: null, out: "" }); });
-    child.on("close", (code) => {
-      clearTimeout(t);
-      kill("SIGTERM");
-      setTimeout(() => { kill("SIGKILL"); own.delete(child); }, 2000).unref();
-      ok({ code, out });
-    });
+    child.on("close", (code) => { clearTimeout(t); killGroup(child, "SIGTERM", () => own.delete(child)); ok({ code, out }); });
   });
 }
 
@@ -45,45 +36,26 @@ export function lockedCatalog(catalog: any, model: string) {
   return { models: [m] };
 }
 
-export function codexConfigToml(o: { model: string; catalogPath: string; mcp: McpLaunch }) {
-  return [
-    `model = ${q(o.model)}`, 'model_reasoning_effort = "medium"', 'service_tier = "priority"',
-    `model_catalog_json = ${q(o.catalogPath)}`, 'approval_policy = "never"', 'sandbox_mode = "read-only"',
-    'web_search = "disabled"', "check_for_update_on_startup = false", "",
-    "[features]", ...CODEX_FEATURES_OFF.map((f) => `${f} = false`), "",
-    "[agents]", "enabled = false", "", "[tools.experimental_request_user_input]", "enabled = false", "",
-    `[mcp_servers.${AGENT_MCP_NAME}]`, `command = ${q(o.mcp.command)}`, `args = ${q(o.mcp.args)}`, 'default_tools_approval_mode = "approve"', "",
-  ].join("\n");
-}
+export const codexConfigToml = (o: { model: string; catalogPath: string; mcp: McpLaunch }) =>
+  `model = ${q(o.model)}\nmodel_reasoning_effort = "medium"\nservice_tier = "priority"\nmodel_catalog_json = ${q(o.catalogPath)}\napproval_policy = "never"\nsandbox_mode = "read-only"\nweb_search = "disabled"\ncheck_for_update_on_startup = false\n\n[features]\n${CODEX_FEATURES_OFF.map((f) => `${f} = false`).join("\n")}\n\n[agents]\nenabled = false\n\n[tools.experimental_request_user_input]\nenabled = false\n\n[mcp_servers.${AGENT_MCP_NAME}]\ncommand = ${q(o.mcp.command)}\nargs = ${q(o.mcp.args)}\ndefault_tools_approval_mode = "approve"\n`;
 
 export const codexToolNames = (input: unknown): string[] => codexTools(input).names;
 
 export function codexTools(input: unknown): { names: string[]; shown: string[] } {
   if (!Array.isArray(input)) throw new Error("prompt-input is not a list");
-  const names: string[] = [], shown: string[] = [];
-  const ok = (v: unknown) => typeof v === "string";
+  const names: string[] = [], shown: string[] = [], push = (name: string, valid: boolean) => { names.push(name); shown.push(valid ? name : "malformed"); };
   for (const item of input) {
     if (!item || typeof item !== "object" || !Array.isArray(item.tools)) continue;
     for (const t of item.tools) {
-      if (t?.type === "namespace") {
-        for (const n of t.tools ?? []) {
-          const name = `${t.name}/${n?.name ?? n?.type}`;
-          names.push(name);
-          shown.push(ok(t.name) && ok(n?.name ?? n?.type) ? name : "malformed");
-        }
-      } else {
-        const name = String(t?.name ?? t?.type);
-        names.push(name);
-        shown.push(ok(t?.name ?? t?.type) ? name : "malformed");
-      }
+      if (t?.type === "namespace") for (const n of t.tools ?? []) push(`${t.name}/${n?.name ?? n?.type}`, typeof t.name === "string" && typeof (n?.name ?? n?.type) === "string");
+      else push(String(t?.name ?? t?.type), typeof (t?.name ?? t?.type) === "string");
     }
   }
   return { names, shown };
 }
 
 export function checkCodexInventory(names: string[], allowed: ReadonlySet<AgentToolName>, shown?: readonly string[]): AgentToolName[] {
-  const ns = `mcp__${AGENT_MCP_NAME}/`;
-  const stash: AgentToolName[] = [], bad: string[] = [];
+  const ns = `mcp__${AGENT_MCP_NAME}/`, stash: AgentToolName[] = [], bad: string[] = [];
   let firstBad = -1;
   for (const [i, n] of names.entries()) {
     if (CODEX_HARNESS_TOOLS.some((h) => n === h || n === `functions/${h}`)) continue;
@@ -96,29 +68,17 @@ export function checkCodexInventory(names: string[], allowed: ReadonlySet<AgentT
   return stash;
 }
 
-const codexEnvFlags = (mcpEnv: Record<string, string>) =>
-  Object.entries(mcpEnv).flatMap(([k, v]) => ["-c", `mcp_servers.${AGENT_MCP_NAME}.env.${k}=${q(v)}`]);
-
-const setups = new Map<string, Promise<void>>();
-const setupOwn = new Set<ChildProcess>();
-
+const codexEnvFlags = (mcpEnv: Record<string, string>) => Object.entries(mcpEnv).flatMap(([k, v]) => ["-c", `mcp_servers.${AGENT_MCP_NAME}.env.${k}=${q(v)}`]);
+const setups = new Map<string, Promise<void>>(), setupOwn = new Set<ChildProcess>();
 const exists = (fn: () => unknown) => { try { fn(); return true; } catch { return false; } };
 
-function relink(link: string, target: string) {
-  if (exists(() => lstatSync(link))) {
-    if (exists(() => statSync(link))) return;
-    rmSync(link, { force: true });
-  }
-  if (exists(() => statSync(target))) symlinkSync(target, link);
-}
-
 function setupHome(bin: string, home: string, model: string, mcp: McpLaunch): Promise<void> {
-  const key = q([bin, home, model, mcp.command, mcp.args]);
-  const hit = setups.get(key);
+  const key = q([bin, home, model, mcp.command, mcp.args]), hit = setups.get(key);
   if (hit) return hit;
   const p = (async () => {
     mkdirSync(join(home, "work"), { recursive: true, mode: 0o700 });
-    relink(join(home, "auth.json"), join(homedir(), ".codex", "auth.json"));
+    const link = join(home, "auth.json"), target = join(homedir(), ".codex", "auth.json");
+    if (!exists(() => statSync(link))) { if (exists(() => lstatSync(link))) rmSync(link, { force: true }); if (exists(() => statSync(target))) symlinkSync(target, link); }
     for (const f of ["config.toml", "catalog.json"]) rmSync(join(home, f), { force: true });
     const models = await runOnce(bin, ["debug", "models"], childEnv(process.env, { CODEX_HOME: home }), join(home, "work"), setupOwn);
     if (models.code !== 0) throw new Error("codex debug models failed");
@@ -126,8 +86,7 @@ function setupHome(bin: string, home: string, model: string, mcp: McpLaunch): Pr
     writeFileSync(catalogPath, q(lockedCatalog(JSON.parse(models.out), model)), { mode: 0o600 });
     writeFileSync(join(home, "config.toml"), codexConfigToml({ model, catalogPath, mcp }), { mode: 0o600 });
   })();
-  setups.set(key, p);
-  p.catch(() => setups.delete(key));
+  setups.set(key, p); p.catch(() => setups.delete(key));
   return p;
 }
 
@@ -148,39 +107,25 @@ export function handleCodex(tools: AgentToolName[]) {
           else sink.toolCall(id, null, it.arguments ?? {}, logRaw(it.tool, str(it.type)));
           if (e.type === "item.started") return;
         }
-        if (e.type === "item.completed") {
-          const ok = it.status === "completed" && !it.error && it.result?.is_error !== true;
-          return sink.toolResult(id, ok, contentText(it.result?.content) || str(it.error?.message));
-        }
-        return;
-      }
-      if (it.type === "agent_message" && e.type === "item.completed" && str(it.text).trim()) return sink.text(it.text);
-      return;
-    }
-    if (e.type === "turn.completed") return sink.done("");
-    if (e.type === "turn.failed") return sink.error("turn_failed");
-    if (e.type === "error") return sink.error("codex_error");
+        if (e.type === "item.completed") sink.toolResult(id, it.status === "completed" && !it.error && it.result?.is_error !== true, contentText(it.result?.content) || str(it.error?.message));
+      } else if (it.type === "agent_message" && e.type === "item.completed" && str(it.text).trim()) sink.text(it.text);
+    } else if (e.type === "turn.completed") sink.done("");
+    else if (e.type === "turn.failed") sink.error("turn_failed");
+    else if (e.type === "error") sink.error("codex_error");
   };
 }
 
 export const codexDriver: Driver = {
   label: "Codex CLI",
   async prepare(i) {
-    const bin = agentServerConfig().codexBin;
-    const home = join(i.workRoot, "codex-home");
-    const mcp = guarded(i.mcp);
+    const bin = agentServerConfig().codexBin, home = join(i.workRoot, "codex-home"), mcp = guarded(i.mcp);
     await setupHome(bin, home, i.model, mcp);
     if (i.stopped()) throw new Error("stopped");
-    const runEnv = childEnv(process.env, { CODEX_HOME: home });
-    const work = join(home, "work");
+    const runEnv = childEnv(process.env, { CODEX_HOME: home }), work = join(home, "work");
     const pi = await runOnce(bin, ["debug", "prompt-input", ...codexEnvFlags(mcp.env), "inventory"], runEnv, work, i.own);
     if (pi.code !== 0) throw new Error("codex debug prompt-input failed");
-    const inventory = codexTools(JSON.parse(pi.out));
-    const tools = checkCodexInventory(inventory.names, i.allowed, inventory.shown);
+    const inventory = codexTools(JSON.parse(pi.out)), tools = checkCodexInventory(inventory.names, i.allowed, inventory.shown);
     const flags = ["--json", "--skip-git-repo-check", "--ignore-rules", ...codexEnvFlags(mcp.env), "-c", `developer_instructions=${q(i.system)}`];
-    return {
-      launch: { bin, args: i.resume ? ["exec", "resume", ...flags, i.resume, "-"] : ["exec", ...flags, "-"], env: runEnv, cwd: work, stdin: i.prompt },
-      handle: handleCodex(tools),
-    };
+    return { launch: { bin, args: i.resume ? ["exec", "resume", ...flags, i.resume, "-"] : ["exec", ...flags, "-"], env: runEnv, cwd: work, stdin: i.prompt }, handle: handleCodex(tools) };
   },
 };

@@ -12,24 +12,11 @@ export function agentRun(req: Request): LiveRun | null {
   if (!run) throw new AgentHttpError(403, "this agent run is not live");
   return run;
 }
-
-export const timelineItemIds = (t: ClipTimeline) => [
-  ...t.segments.map((s) => ({ itemId: s.itemId })),
-  ...t.overlays.flatMap((o) => (o.fontItemId ? [{ itemId: o.fontItemId }] : [])),
-];
-
-export async function checkAgentSources(run: LiveRun | null, ids: readonly { itemId: string }[]): Promise<void> {
-  if (run && ids.length) await checkRunSources(run, ids);
-}
-
-export function clipRoute(handler: (req: Request, makeId: string) => Promise<Response>) {
-  return guarded(async (req: Request, ctx: { params: Promise<{ makeId: string }> }) => {
-    const denied = rejectForeignCaller(req);
-    if (denied) return denied;
-    try { return await handler(req, safeDecode((await ctx.params).makeId)); }
-    catch (e) {
-      if (e instanceof MakeRevConflict) return Response.json({ error: "the clip changed since you loaded it; reload to continue", rev: e.current }, { status: 409 });
-      return errorResponse(e);
-    }
-  });
-}
+export const timelineItemIds = (t: ClipTimeline) => [...t.segments.map((s) => ({ itemId: s.itemId })), ...t.overlays.flatMap((o) => (o.fontItemId ? [{ itemId: o.fontItemId }] : []))];
+export const checkAgentSources = async (run: LiveRun | null, ids: readonly { itemId: string }[]): Promise<void> => { if (run && ids.length) await checkRunSources(run, ids); };
+export const clipRoute = (handler: (req: Request, makeId: string) => Promise<Response>) => guarded(async (req: Request, ctx: { params: Promise<{ makeId: string }> }) => {
+  const denied = rejectForeignCaller(req);
+  if (denied) return denied;
+  try { return await handler(req, safeDecode((await ctx.params).makeId)); }
+  catch (e) { return e instanceof MakeRevConflict ? Response.json({ error: "the clip changed since you loaded it; reload to continue", rev: e.current }, { status: 409 }) : errorResponse(e); }
+});

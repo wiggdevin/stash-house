@@ -23,7 +23,6 @@ export function elementsInOrder(root: HtmlNode, includeTemplates = false): HtmlE
   }
   return out;
 }
-
 export function elementRecords(html: string): Map<string, { el: HtmlElement; parent: string | null }> {
   const out = new Map<string, { el: HtmlElement; parent: string | null }>();
   const walk = (n: HtmlNode, parent: string | null) => {
@@ -34,55 +33,29 @@ export function elementRecords(html: string): Map<string, { el: HtmlElement; par
   walk(parse(html) as unknown as HtmlNode, null);
   return out;
 }
-
 export const idsUnder = (el: HtmlElement): string[] => elementsInOrder(el).flatMap((n) => { const id = stashIdOf(n); return id ? [id] : []; });
 export const findByStashId = (source: string, stashId: string): HtmlElement | null =>
   elementsInOrder(parse(source, { sourceCodeLocationInfo: true }) as unknown as HtmlNode).find((el) => stashIdOf(el) === stashId) ?? null;
-export const ownRuns = (el: HtmlElement) =>
-  el.childNodes.filter((c): c is DefaultTreeAdapterMap["textNode"] => c.nodeName === "#text" && "value" in c && !!c.value.trim());
-export const elementText = (el: HtmlElement): string | null =>
-  el.childNodes.some(isEl) ? null : el.childNodes.map((c) => (c.nodeName === "#text" ? (c as DefaultTreeAdapterMap["textNode"]).value : "")).join("");
+export const ownRuns = (el: HtmlElement) => el.childNodes.filter((c): c is DefaultTreeAdapterMap["textNode"] => c.nodeName === "#text" && "value" in c && !!c.value.trim());
+export const elementText = (el: HtmlElement): string | null => el.childNodes.some(isEl) ? null : el.childNodes.map((c) => (c.nodeName === "#text" ? (c as DefaultTreeAdapterMap["textNode"]).value : "")).join("");
 
-const CLASS_TOKEN = /^[A-Za-z0-9_\-:/.[\]#%(),!*&>+~=@']{1,160}$/;
-const CLASS_FORBIDDEN = /url\(|image\(|image-set|src\(|\/\/|@import|expression|\\/i;
+const CLASS_TOKEN = /^[A-Za-z0-9_\-:/.[\]#%(),!*&>+~=@']{1,160}$/, CLASS_FORBIDDEN = /url\(|image\(|image-set|src\(|\/\/|@import|expression|\\/i;
 export const safeClassToken = (token: string): boolean => CLASS_TOKEN.test(token) && !CLASS_FORBIDDEN.test(token);
-
 export function safeClassTokens(value: string, max = 120): { kept: string[]; dropped: number } {
   const kept: string[] = [];
   let dropped = 0;
-  for (const t of value.split(/\s+/)) {
-    if (!t) continue;
-    if (kept.length < max && safeClassToken(t) && !kept.includes(t)) kept.push(t); else dropped++;
-  }
+  for (const t of value.split(/\s+/)) if (t) { if (kept.length < max && safeClassToken(t) && !kept.includes(t)) kept.push(t); else dropped++; }
   return { kept, dropped };
 }
-
 export function idAllocator(pageIndex: number, start = 0): () => string {
   let n = start;
   const page = pageIndex.toString(36);
   return () => `s${page}${(n++).toString(36).padStart(3, "0")}`;
 }
-
 export function pageDocument(p: { lang: string; siteTitle: string; pageTitle: string; body: string; scroll?: boolean; header?: string; footer?: string }): string {
   const title = p.pageTitle === p.siteTitle ? p.siteTitle : `${p.pageTitle} | ${p.siteTitle}`;
-  return `<!doctype html>
-<html lang="${escAttr(p.lang)}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="Stash House site maker">
-<title>${escText(title)}</title>
-${p.scroll ? `${SCROLL_HEAD_TAGS}\n` : ""}<link rel="stylesheet" href="styles.css">
-</head>
-<body>
-${p.header ? `${p.header}\n` : ""}<main>
-${p.body}
-</main>
-${p.footer ? `${p.footer}\n` : ""}${p.scroll ? `${SCROLL_BODY_TAGS}\n` : ""}</body>
-</html>
-`;
+  return `<!doctype html>\n<html lang="${escAttr(p.lang)}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="generator" content="Stash House site maker">\n<title>${escText(title)}</title>\n${p.scroll ? `${SCROLL_HEAD_TAGS}\n` : ""}<link rel="stylesheet" href="styles.css">\n</head>\n<body>\n${p.header ? `${p.header}\n` : ""}<main>\n${p.body}\n</main>\n${p.footer ? `${p.footer}\n` : ""}${p.scroll ? `${SCROLL_BODY_TAGS}\n` : ""}</body>\n</html>\n`;
 }
-
 const PH_ATTRS = new Set(["alt", "title", "aria-label"]), PH_SKIP = new Set(["script", "style", "noscript", "template"]);
 const PH_PATTERNS = [/\[[^[\]\n]{2,60}\]/gu, /\{\{[^{}\n]{1,60}\}\}/g, /lorem ipsum/gi];
 function placeholderAllHits(html: string): string[] {

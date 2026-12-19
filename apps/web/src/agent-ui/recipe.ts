@@ -1,27 +1,24 @@
 import { GEN_MAX_SOURCES, GEN_SIDE_MAX, GEN_SIDE_MIN, type GenerationProvenance, type GenEstimateRequest, type GenMode, type GenOptions, type GenSource } from "@stash/schema";
 import { choiceFields, findModel, resolveChoice, type GenChoice } from "./genOptions";
 import { stopName } from "./makeBar";
+import { maxSourcesOf, plural } from "./shared";
 
-export const RECIPE_ACTIONS = ["rerun", "remix", "variations", "reference"] as const;
-export type RecipeAction = (typeof RECIPE_ACTIONS)[number];
+export type RecipeAction = "rerun" | "remix" | "variations" | "reference";
 export const ACTION_LABEL: Record<RecipeAction, string> = { rerun: "Re-run", remix: "Remix", variations: "Variations", reference: "Use as reference" };
-export const VARIATIONS_COUNT = 4;
 export interface RecipeAnchor { nodeId: string; itemId: string; part: string | null; frameId: string | null; title: string; }
 export interface Recipe { action: RecipeAction; anchor: RecipeAnchor; mode: GenMode; prompt: string; sources: GenSource[]; choice: GenChoice | null; count: number; aspect: string | null; notes: string[]; }
 export type SourceIssue = { reason: "gone" | "not-image" | "unchecked"; name: string };
-export interface ActionState { action: RecipeAction; enabled: boolean; hint: string; }
-export const recipeSourceKey = (s: GenSource): string => JSON.stringify([s.itemId, s.part ?? null]);
+export const recipeSourceKey = (s: GenSource) => JSON.stringify([s.itemId, s.part ?? null]);
 const ISSUE_WORDS: Record<SourceIssue["reason"], string> = { gone: "no longer in the library", "not-image": "not an image the model can read", unchecked: "could not be checked" };
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function actionsFor(record: GenerationProvenance | null | undefined, inFrame: boolean, refusal: string | null = null): ActionState[] {
-  const remix: ActionState = { action: "remix", enabled: true, hint: "new prompt, this as source" }, reference: ActionState = { action: "reference", enabled: true, hint: "empty prompt" };
-  const list: ActionState[] = !record ? [remix, reference] : [{ action: "rerun", enabled: true, hint: "same recipe" }, remix, inFrame ? { action: "variations", enabled: false, hint: "one at a time in a frame" } : { action: "variations", enabled: true, hint: `${VARIATIONS_COUNT} runs` }, reference];
+export function actionsFor(record: GenerationProvenance | null | undefined, inFrame: boolean, refusal: string | null = null) {
+  const remix = { action: "remix" as const, enabled: true, hint: "new prompt, this as source" }, reference = { action: "reference" as const, enabled: true, hint: "empty prompt" };
+  const list = !record ? [remix, reference] : [{ action: "rerun" as const, enabled: true, hint: "same recipe" }, remix, { action: "variations" as const, enabled: !inFrame, hint: inFrame ? "one at a time in a frame" : "4 runs" }, reference];
   return refusal ? list.map((a) => ({ ...a, enabled: false, hint: "frame cannot take it" })) : list;
 }
 export const remixRequest = (prompt: string, sources: GenSource[], options: GenOptions | null, choice: Partial<GenChoice> | null): GenEstimateRequest => ({ mode: "remix", prompt, sources, ...(options ? choiceFields(resolveChoice(options, "remix", choice)) : {}) });
 export const recordSources = (r: GenerationProvenance): GenSource[] => r.sources ? r.sources.map((s) => ({ itemId: s.itemId, part: s.part })) : r.sourceItemIds.map((itemId) => ({ itemId, part: null }));
-export const levelSide = (value: string | null | undefined): number | null => { const m = value ? /^(\d+(?:\.\d+)?)k$/.exec(value) : null; return m ? Math.round(Number(m[1]) * 1024) : null; };
+const levelSide = (v: string | null | undefined) => { const m = v ? /^(\d+(?:\.\d+)?)k$/.exec(v) : null; return m ? Math.round(Number(m[1]) * 1024) : null; };
 
 export function recipeSize(options: GenOptions | null, choice: GenChoice | null, aspect: string | null | undefined): { width: number; height: number } | null {
   const m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(aspect ?? "");
@@ -32,9 +29,8 @@ export function recipeSize(options: GenOptions | null, choice: GenChoice | null,
   const r = w / h, clamp = (v: number) => Math.max(GEN_SIDE_MIN, Math.min(GEN_SIDE_MAX, Math.round(v)));
   return r >= 1 ? { width: clamp(long), height: clamp(long / r) } : { width: clamp(long * r), height: clamp(long) };
 }
-export function recipeFields(r: Pick<Recipe, "mode" | "sources" | "anchor" | "aspect">, options: GenOptions | null, choice: GenChoice | null, canvasId: string) {
-  const size = r.anchor.frameId ? null : recipeSize(options, choice, r.aspect);
-  return { mode: r.mode, sources: r.sources, ...(r.anchor.frameId ? { canvas: { canvasId, frameId: r.anchor.frameId } } : {}), ...(size ?? {}), ...(choice ? choiceFields(choice) : {}) };
+export function recipeFields(r: Pick<Recipe, "mode" | "sources" | "anchor" | "aspect">, options: GenOptions | null, choice: GenChoice | null, canvasId: string): Omit<GenEstimateRequest, "prompt"> {
+  return { mode: r.mode, sources: r.sources, ...(r.anchor.frameId ? { canvas: { canvasId, frameId: r.anchor.frameId } } : recipeSize(options, choice, r.aspect) ?? {}), ...(choice ? choiceFields(choice) : {}) };
 }
 
 function choiceFor(options: GenOptions | null, mode: GenMode, record: GenerationProvenance, notes: string[]): GenChoice | null {
@@ -43,10 +39,7 @@ function choiceFor(options: GenOptions | null, mode: GenMode, record: Generation
   const found = findModel(options, record.model), label = findModel(options, c.model)?.label ?? c.model;
   if (!found) notes.push(`${record.model} is no longer offered: using ${label}.`);
   else if (found.id !== c.model) notes.push(`${found.label} cannot ${mode}: using ${label}.`);
-  else for (const [field, words] of [["resolution", "level"], ["quality", "quality"]] as const) {
-    const want = record[field];
-    if (want && c[field] !== want) notes.push(`${label} no longer offers ${words} ${stopName(want)}: using ${c[field] ? stopName(c[field]!) : "its default"}.`);
-  }
+  else for (const [f, w] of [["resolution", "level"], ["quality", "quality"]] as const) if (record[f] && c[f] !== record[f]) notes.push(`${label} no longer offers ${w} ${stopName(record[f]!)}: using ${c[f] ? stopName(c[f]!) : "its default"}.`);
   return c;
 }
 function capPrompt(prompt: string, options: GenOptions | null, choice: GenChoice | null, notes: string[]): string {
@@ -70,17 +63,16 @@ export function buildRecipe(action: RecipeAction, anchor: RecipeAnchor, record: 
     else notes.push(`${what}: using the other ${plural(sources.length, "source")}.`);
   }
   const choice = choiceFor(options, mode, record, notes), model = options && choice ? findModel(options, choice.model) : undefined;
-  const max = Math.min(GEN_MAX_SOURCES, model ? (model.slots?.find((s) => s.id === "sources")?.max ?? model.limits?.sourcesMax ?? model.maxSources) : GEN_MAX_SOURCES);
+  const max = Math.min(GEN_MAX_SOURCES, model ? maxSourcesOf(model) : GEN_MAX_SOURCES);
   if (sources.length > max) {
     notes.push(`${model?.label ?? "The model"} takes ${max ? `at most ${plural(max, "source image")}` : "no source images"}: using the first ${max}.`);
     sources = sources.slice(0, max);
     if (mode === "remix" && !sources.length) mode = "generate";
   }
-  return { action, anchor, mode, prompt: capPrompt(record.prompt, options, choice, notes), sources, choice, count: action === "variations" && !anchor.frameId ? VARIATIONS_COUNT : 1, aspect: anchor.frameId ? null : (record.aspect ?? null), notes };
+  return { action, anchor, mode, prompt: capPrompt(record.prompt, options, choice, notes), sources, choice, count: action === "variations" && !anchor.frameId ? 4 : 1, aspect: anchor.frameId ? null : (record.aspect ?? null), notes };
 }
 
 export function recipeLine(r: Pick<Recipe, "action" | "anchor" | "mode" | "sources">): string {
   const of = `${ACTION_LABEL[r.action]} of ${r.anchor.title || "the picture"}`;
-  if (r.action === "reference") return `${of} · source of a remix`;
-  return r.mode === "remix" ? `${of} · remix of ${plural(r.sources.length, "source")}` : r.sources.length ? `${of} · ${plural(r.sources.length, "reference")}` : `${of} · from the prompt`;
+  return r.action === "reference" ? `${of} · source of a remix` : r.mode === "remix" ? `${of} · remix of ${plural(r.sources.length, "source")}` : r.sources.length ? `${of} · ${plural(r.sources.length, "reference")}` : `${of} · from the prompt`;
 }

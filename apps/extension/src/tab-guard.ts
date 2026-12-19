@@ -1,38 +1,29 @@
 export const TAB_CHANGED_MESSAGE = "Capture cancelled: the tab changed.";
+export class TabChanged extends Error { constructor() { super(TAB_CHANGED_MESSAGE); this.name = "TabChanged"; } }
 
-export class TabChanged extends Error {
-  constructor() { super(TAB_CHANGED_MESSAGE); this.name = "TabChanged"; }
-}
-
-export interface TabFacts { activeTabId: number | undefined; url: string | undefined; documentId: string | undefined; }
-export interface TabGuard { check(): Promise<void>; release(): void; lost: Promise<void>; }
+export interface TabFacts { activeTabId: number | undefined; url: string | undefined; documentId: string | undefined }
+export interface TabGuard { check(): Promise<void>; release(): void; lost: Promise<void> }
 type TabWatch = (spoil: () => void) => () => void;
-type Listener<A extends unknown[]> = { addListener(cb: (...args: A) => void): void; removeListener(cb: (...args: A) => void): void };
+export type Listener<A extends unknown[]> = { addListener(cb: (...args: A) => void): void; removeListener(cb: (...args: A) => void): void };
 export interface TabEvents {
-  onActivated: Listener<[info: { tabId: number; windowId: number }]>;
-  onUpdated: Listener<[tabId: number, change: { url?: string; status?: string }]>;
-  onRemoved: Listener<[tabId: number]>;
+  onActivated: Listener<[{ tabId: number; windowId: number }]>;
+  onUpdated: Listener<[number, { url?: string; status?: string }]>;
+  onRemoved: Listener<[number]>;
 }
 
-export function tabWatch(tabId: number, windowId: number, events: TabEvents): TabWatch {
-  return (spoil) => {
-    const activated = (info: { windowId: number }) => { if (info.windowId === windowId) spoil(); };
-    const updated = (id: number, change: { url?: string; status?: string }) => { if (id === tabId && (change.url !== undefined || change.status === "loading")) spoil(); };
-    const removed = (id: number) => { if (id === tabId) spoil(); };
-    events.onActivated.addListener(activated);
-    events.onUpdated.addListener(updated);
-    events.onRemoved.addListener(removed);
-    return () => {
-      events.onActivated.removeListener(activated);
-      events.onUpdated.removeListener(updated);
-      events.onRemoved.removeListener(removed);
-    };
-  };
-}
+export const on = <A extends unknown[]>(ev: Listener<A>, cb: (...args: A) => void) => (ev.addListener(cb), () => ev.removeListener(cb));
+
+export const tabWatch = (tabId: number, windowId: number, events: TabEvents): TabWatch => (spoil) => {
+  const offs = [
+    on(events.onActivated, (i) => { if (i.windowId === windowId) spoil(); }),
+    on(events.onUpdated, (id, c) => { if (id === tabId && (c.url !== undefined || c.status === "loading")) spoil(); }),
+    on(events.onRemoved, (id) => { if (id === tabId) spoil(); }),
+  ];
+  return () => offs.forEach((f) => f());
+};
 
 export async function tabGuard(tabId: number, read: () => Promise<TabFacts>, watch: TabWatch = () => () => undefined): Promise<TabGuard> {
-  let spoiled = false;
-  let markLost = () => undefined as void;
+  let spoiled = false, markLost = () => {};
   const lost = new Promise<void>((r) => (markLost = r));
   const stop = watch(() => { spoiled = true; markLost(); });
   try {
@@ -44,8 +35,7 @@ export async function tabGuard(tabId: number, read: () => Promise<TabFacts>, wat
         const now = await read().catch(() => { throw new TabChanged(); });
         if (spoiled || now.activeTabId !== tabId || now.url !== start.url || now.documentId !== start.documentId) throw new TabChanged();
       },
-      release: stop,
-      lost,
+      release: stop, lost,
     };
   } catch (e) { stop(); throw e; }
 }
@@ -61,9 +51,8 @@ export async function guardedPick<T>(guard: TabGuard, pick: () => Promise<T | nu
   const picking = pick();
   picking.catch(() => undefined);
   let picked: T | null;
-  try {
-    picked = await Promise.race([picking, guard.lost.then(() => Promise.reject(new TabChanged()))]);
-  } catch (e) {
+  try { picked = await Promise.race([picking, guard.lost.then(() => Promise.reject(new TabChanged()))]); }
+  catch (e) {
     if (e instanceof TabChanged) { await cancel().catch(() => undefined); throw e; }
     await Promise.race([guard.lost, new Promise((r) => setTimeout(r, settleMs))]);
     await guard.check();

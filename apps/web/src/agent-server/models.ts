@@ -5,30 +5,25 @@ import { AGENT_DEFAULT_MODEL, AGENT_MODEL_REGISTRY, type AgentModelEntry, type A
 import { agentServerConfig, type AgentServerConfig } from "./config";
 
 const executable = (p: string) => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } };
-
-export function resolvesBin(bin: string, path = process.env.PATH ?? ""): boolean {
-  return bin.includes("/") ? isAbsolute(bin) && executable(bin) : path.split(delimiter).some((dir) => dir && executable(join(dir, bin)));
-}
+const resolvesBin = (bin: string, path = process.env.PATH ?? "") =>
+  bin.includes("/") ? isAbsolute(bin) && executable(bin) : path.split(delimiter).some((dir) => dir && executable(join(dir, bin)));
 
 type Check = { available: boolean; reason: string | null };
 
 export function runnerAvailability(runner: AgentModelEntry["runner"], cfg: AgentServerConfig = agentServerConfig(), home = homedir()): Check {
-  const no = (reason: string): Check => ({ available: false, reason });
+  const no = (reason: string): Check => ({ available: false, reason }), ok: Check = { available: true, reason: null };
   if (process.env.STASH_AUTH_MODE === "google" && runner !== "claude-cli") return no("This CLI is not enabled for private run credentials.");
   if (runner === "claude-cli") {
     if (!resolvesBin(cfg.claudeBin)) return no("The Claude CLI is not installed.");
-    if (!process.env.USER?.trim()) return no("The Claude CLI needs USER to find its login. Set that server environment variable and restart.");
-    return { available: true, reason: null };
+    return process.env.USER?.trim() ? ok : no("The Claude CLI needs USER to find its login. Set that server environment variable and restart.");
   }
   if (runner === "codex-cli") {
     if (!resolvesBin(cfg.codexBin)) return no("The Codex CLI is not installed.");
-    if (!existsSync(join(home, ".codex", "auth.json"))) return no("Codex is not signed in (run codex login).");
-    return { available: true, reason: null };
+    return existsSync(join(home, ".codex", "auth.json")) ? ok : no("Codex is not signed in (run codex login).");
   }
   if (process.platform !== "darwin") return no("The Antigravity CLI runs here only on macOS.");
   if (!resolvesBin(cfg.agyBin)) return no("The Antigravity CLI is not installed.");
-  if (!existsSync(join(home, "Library", "Keychains"))) return no("Antigravity cannot reach the login Keychain.");
-  return { available: true, reason: null };
+  return existsSync(join(home, "Library", "Keychains")) ? ok : no("Antigravity cannot reach the login Keychain.");
 }
 
 export function agentModels(cfg: AgentServerConfig = agentServerConfig()): AgentModelInfo[] {

@@ -24,18 +24,12 @@ export function applySlotPlan(doc: Y.Doc, frameId: string, prefix: string, backg
   const frame = getFrame(doc, frameId);
   if (!frame) throw new Error("The frame is gone.");
   if (frame.locked) throw new Error("The frame is locked. Unlock it first.");
-  const own = slotNodes(doc, frameId, prefix);
-  const keep = new Set(own.filter((n) => n.locked).map((n) => n.name));
-  const total = frameChildIds(doc, frameId).length - own.filter((n) => !n.locked).length + plan.filter((n) => !keep.has(n.slot)).length;
+  const cur = slotNodes(doc, frameId, prefix), locked = new Set(cur.filter((n) => n.locked).map((n) => n.name)), stale = cur.filter((n) => !n.locked).map((n) => n.id);
+  const total = frameChildIds(doc, frameId).length - stale.length + plan.filter((n) => !locked.has(n.slot)).length;
   if (total > FRAME_CHILDREN_MAX) throw new Error(`The frame would hold ${total} layers; the most is ${FRAME_CHILDREN_MAX}.`);
-  const result: SlotPlanResult = { added: 0, kept: 0, removed: 0, ids: [] };
+  const result: SlotPlanResult = { added: 0, kept: 0, removed: stale.length, ids: [] }, ids = slotPlanIds(doc, frameId, plan, new Set(stale));
   doc.transact(() => {
-    const cur = slotNodes(doc, frameId, prefix);
-    const locked = new Set(cur.filter((n) => n.locked).map((n) => n.name));
-    const stale = cur.filter((n) => !n.locked).map((n) => n.id);
-    const ids = slotPlanIds(doc, frameId, plan, new Set(stale));
     if (stale.length) remove(doc, stale, origin);
-    result.removed = stale.length;
     setStyle(doc, [frameId], { background }, origin);
     for (const [i, n] of plan.entries()) {
       if (locked.has(n.slot)) { result.kept += 1; continue; }
@@ -48,8 +42,7 @@ export function applySlotPlan(doc: Y.Doc, frameId: string, prefix: string, backg
         addLayer(doc, { ...box, itemId: a.itemId, itemKind: a.itemKind, part: a.part, media: a.media, mediaKind: a.mediaKind, fit: n.fit, role: n.pickRole }, origin);
         if (n.radius > 0) setStyle(doc, [box.id], { radius: n.radius }, origin);
       }
-      result.added += 1;
-      result.ids.push(box.id);
+      result.added += 1; result.ids.push(box.id);
     }
   }, origin);
   return result;

@@ -9,6 +9,7 @@ import { useSelection } from "@/library/stores";
 import { useAgentCapabilities } from "./capabilities";
 import { DockShell } from "./dock/DockShell";
 import { GenerationStatus } from "./GenerationStatus";
+import { plural } from "./shared";
 import { clearPinnedContext, closeLibraryDock, libraryDock, openLibraryDock, useLibraryDock, useOpenItem } from "./store";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import { useGeneration } from "./useGeneration";
@@ -31,7 +32,6 @@ function EnabledLibraryAgentDock() {
     return () => c.abort();
   }, [dock.open, boardId]);
   const boardLabel = board?.id === boardId ? board : null;
-
   const ctx = useMemo((): { surface: "library" | "item"; itemIds: readonly string[]; pinned: boolean } =>
     dock.pinned ? { ...dock.pinned, pinned: true } : selection.ids.length ? { surface: "library", itemIds: selection.ids, pinned: false } : item ? { surface: "item", itemIds: [item], pinned: false } : { surface: "library", itemIds: [], pinned: false },
   [dock.pinned, selection.ids, item]);
@@ -40,7 +40,6 @@ function EnabledLibraryAgentDock() {
     const { ctx: c, boardId: b } = live.current;
     return { surface: c.surface, selectedNodeIds: [], itemIds: c.itemIds.filter((id) => !excluded.has(id)).slice(0, 200), ...(b ? { boardId: b } : {}) };
   }, []);
-
   const [request, setRequest] = useState(0), wasOpen = useRef(dock.open);
   useEffect(() => { if (dock.open && !wasOpen.current) setRequest((n) => n + 1); wasOpen.current = dock.open; }, [dock.open]);
   const onOpenChange = useCallback((open: boolean) => { wasOpen.current = open; const stored = libraryDock.get().open; if (open && !stored) openLibraryDock(null); if (!open && stored) closeLibraryDock(); }, []);
@@ -55,10 +54,7 @@ function EnabledLibraryAgentDock() {
         status={generation && !item && !selection.ids.length ? <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} onRetry={gen.retry} /> : null}
         contextLine={
           <div data-testid="agent-context" className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate">
-              {ctx.itemIds.length ? (ctx.surface === "item" ? "Asking about the open item" : `Asking about ${ctx.itemIds.length} selected ${ctx.itemIds.length === 1 ? "item" : "items"}`)
-                : boardId ? `Using board ${boardLabel ? `${boardLabel.title} (${boardLabel.itemCount})` : ""}`.trim() : "Sees your whole library"}
-            </span>
+            <span className="min-w-0 truncate">{ctx.itemIds.length ? (ctx.surface === "item" ? "Asking about the open item" : `Asking about ${plural(ctx.itemIds.length, "selected item", "selected items")}`) : boardId ? `Using board ${boardLabel ? `${boardLabel.title} (${boardLabel.itemCount})` : ""}`.trim() : "Sees your whole library"}</span>
             {ctx.pinned && <button type="button" data-testid="agent-context-clear" aria-label="Stop using these items as context" onClick={clearPinnedContext} className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-gray-800 hover:text-white max-sm:size-11"><X className="size-3.5" aria-hidden /></button>}
           </div>
         } />

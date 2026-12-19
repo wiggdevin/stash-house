@@ -7,6 +7,8 @@ import { PanelHeader } from "@/maker-canvas/panel-slot";
 import { tabClass } from "@/tray/style";
 
 const OUT = "ease-[cubic-bezier(.25,.25,0,1)]", STD = "ease-[cubic-bezier(.4,0,.2,1)]", COARSE = "max-sm:h-11 pointer-coarse:h-11";
+const RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40";
+const FIELD = "rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] text-white focus-visible:ring-2 focus-visible:ring-gray-400 focus:border-[#737373] focus:outline-none";
 
 export function PanelShell({ testId, title, subtitle, collapsed, onCollapsedChange, children }: {
   testId: string; title: string; subtitle?: string; collapsed: boolean; onCollapsedChange: (v: boolean) => void; children: ReactNode;
@@ -22,11 +24,8 @@ export function PanelShell({ testId, title, subtitle, collapsed, onCollapsedChan
     return () => el.removeEventListener("keydown", onKey);
   }, [collapsed, onCollapsedChange]);
   return (
-    <section
-      ref={ref} data-testid={testId} aria-label={title} data-hotkey-boundary=""
-      onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}
-      className={cn("flex flex-col text-white transition-[opacity,translate] duration-over motion-reduce:transition-none", !header && "mx-2 my-2 overflow-clip rounded-[16px] bg-gray-950", OUT, shown ? "translate-x-0 opacity-100" : "translate-x-2 opacity-0")}
-    >
+    <section ref={ref} data-testid={testId} aria-label={title} data-hotkey-boundary="" onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}
+      className={cn("flex flex-col text-white transition-[opacity,translate] duration-over motion-reduce:transition-none", !header && "mx-2 my-2 overflow-clip rounded-[16px] bg-gray-950", OUT, shown ? "translate-x-0 opacity-100" : "translate-x-2 opacity-0")}>
       {header ? createPortal(
         <button type="button" ref={toggle} data-testid={`${testId}-toggle`} aria-label={`${collapsed ? "Show" : "Hide"} ${title} tools`} aria-expanded={!collapsed} aria-controls={bodyId} onClick={() => onCollapsedChange(!collapsed)}
           className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400 max-sm:size-11">
@@ -35,7 +34,7 @@ export function PanelShell({ testId, title, subtitle, collapsed, onCollapsedChan
         header,
       ) : (
         <button type="button" ref={toggle} data-panel-toggle data-testid={`${testId}-toggle`} aria-expanded={!collapsed} aria-controls={bodyId} onClick={() => onCollapsedChange(!collapsed)}
-          className={cn("flex h-12 shrink-0 items-center gap-2 px-4 text-left transition-colors duration-100 hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40", STD)}>
+          className={cn("flex h-12 shrink-0 items-center gap-2 px-4 text-left transition-colors duration-100 hover:bg-white/5", RING, STD)}>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[16px] leading-[22px] font-medium">{title}</span>
             {subtitle && <span className="block truncate text-[13px] leading-[16px] text-[#a3a3a3]">{subtitle}</span>}
@@ -58,8 +57,7 @@ export const Group = ({ label, children, aside }: { label: string; children: Rea
 export function TextField({ testId, label, value, onChange, placeholder, maxLength, multiline = false, onEnter }: {
   testId: string; label: string; value: string; onChange: (v: string) => void; placeholder?: string; maxLength: number; multiline?: boolean; onEnter?: () => void;
 }) {
-  const id = useId();
-  const cls = "w-full rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-2.5 text-sm text-white placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-gray-400 transition-colors duration-100 focus:border-[#737373] focus:outline-none";
+  const id = useId(), cls = cn("w-full px-2.5 text-sm placeholder:text-muted-foreground transition-colors duration-100", FIELD);
   return (
     <label htmlFor={id} className="mb-2 block last:mb-0">
       <span className="mb-1 block text-[13px] leading-4 text-[#a3a3a3]">{label}</span>
@@ -92,8 +90,7 @@ export function SelectField({ testId, label, value, options, onChange }: {
   return (
     <label htmlFor={id} className={cn("flex h-[34px] items-center justify-between gap-3", COARSE)}>
       <span className="w-16 shrink-0 text-xs text-muted-foreground">{label}</span>
-      <select id={id} data-testid={testId} value={value} onChange={(e) => onChange(e.target.value)}
-        className={cn("h-8 min-w-0 focus-visible:ring-2 focus-visible:ring-gray-400 flex-1 truncate rounded-[10px] border border-[#2f2f2f] bg-[#0e0e0e] px-2 text-[14px] text-[#fdfdfd] focus:border-[#737373] focus:outline-none", COARSE)}>
+      <select id={id} data-testid={testId} value={value} onChange={(e) => onChange(e.target.value)} className={cn("h-8 min-w-0 flex-1 truncate px-2 text-[14px] text-[#fdfdfd]", FIELD, COARSE)}>
         {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
     </label>
@@ -106,9 +103,7 @@ export const PillChoice = <T extends string>({ testId, label, value, options, on
   <div role="radiogroup" aria-label={label} data-testid={testId} className="flex flex-wrap gap-1.5">
     {options.map((o) => (
       <button key={o.id} type="button" role="radio" aria-checked={o.id === value} disabled={o.disabled} title={o.hint} data-testid={`${testId}-${o.id}`} onClick={() => onChange(o.id)}
-        className={cn(tabClass(o.id === value), "justify-center max-sm:h-11 max-sm:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11 disabled:cursor-not-allowed disabled:opacity-40")}>
-        {o.label}
-      </button>
+        className={cn(tabClass(o.id === value), "justify-center max-sm:min-w-11 pointer-coarse:min-w-11 disabled:cursor-not-allowed disabled:opacity-40", COARSE)}>{o.label}</button>
     ))}
   </div>
 );
@@ -117,7 +112,7 @@ export const Button = ({ testId, children, onClick, disabled, busy, variant = "p
   testId: string; children: ReactNode; onClick: () => void; disabled?: boolean; busy?: boolean; variant?: "primary" | "ghost"; label?: string;
 }) => (
   <button type="button" data-testid={testId} aria-label={label} aria-busy={busy || undefined} disabled={disabled || busy} onClick={onClick}
-    className={cn("inline-flex h-[34px] items-center justify-center gap-1.5 rounded-full px-4 text-[14px] leading-5 font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40", COARSE, STD,
+    className={cn("inline-flex h-[34px] items-center justify-center gap-1.5 rounded-full px-4 text-[14px] leading-5 font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40", RING, COARSE, STD,
       variant === "primary" ? "bg-[#fdfdfd] text-[#0e0e0e] hover:bg-[#e5e5e5]" : "border border-[#2f2f2f] text-[#d4d4d4] hover:bg-white/[.06]")}>
     {busy && <Loader2 aria-hidden className="size-4 animate-spin" />}{children}
   </button>
@@ -131,8 +126,7 @@ export const PickChip = ({ testId, title, role, onClick, pressed }: {
     <Tag {...(onClick ? { type: "button" as const, onClick, "aria-pressed": pressed } : {})} data-testid={testId} data-role={role}
       title={`${title} (${role === "background" ? "Background" : "Component"})`}
       className={cn("inline-flex h-8 max-sm:h-11 max-w-full items-center gap-1.5 rounded-full px-3.5 text-[14px] leading-5 font-medium transition-colors duration-over", OUT,
-        role === "background" ? "bg-[#fdfdfd] text-[#0e0e0e]" : "border border-[#2f2f2f] text-[#d4d4d4]",
-        onClick && "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40", pressed === false && "opacity-45")}>
+        role === "background" ? "bg-[#fdfdfd] text-[#0e0e0e]" : "border border-[#2f2f2f] text-[#d4d4d4]", onClick && RING, pressed === false && "opacity-45")}>
       <span className="truncate">{title}</span>
     </Tag>
   );

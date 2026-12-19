@@ -3,7 +3,7 @@ import { agentEditRefusal, completeGeneration, frameChildren, generationTarget, 
 import {
   CANVAS_ID_PATTERN, CreateItemInputSchema, generatedRights, GenEstimateRequestSchema, isFinalGenStatus, mediaUrl,
   PAID_RUN_OFF_MESSAGE, StashItemSchema, type GenApproval, type GenCanvasTarget, type GenErrorCode, type GenEstimate,
-  type GenEstimateRequest, type GenerateRequest, type GenJob, type GenKeyStatus, type GenProvider, type StashItem, type StoreScope,
+  type GenEstimateRequest, type GenerateRequest, type GenJob, type GenKeyStatus, type StashItem, type StoreScope,
 } from "@stash/schema";
 import { openCanvasPeerGrant, openJobCanvasPeerGrant, withCanvasPeer } from "./canvas-peer";
 import { agentServerConfig, paidRunAllowed } from "./config";
@@ -15,15 +15,16 @@ import type { GenChoice } from "./providers/options";
 import { resolveSource, snapshotSources, sourceApproval, sourceDigests, type ResolvedSource } from "./sources";
 import { agentGlobals, agentStore, liveRun, type LiveRun } from "./state";
 
-export interface StartJobOptions { requestedBy: string; runId?: string; }
-export type EstimateRouteArgs = Parameters<typeof estimateWithSources>[1] & { canvas?: GenEstimateRequest["canvas"] };
+interface StartJobOptions { requestedBy: string; runId?: string; }
+type EstimateRouteArgs = Parameters<typeof estimateWithSources>[1] & { canvas?: GenEstimateRequest["canvas"] };
 export const MAX_OPEN_JOBS = 4;
 
-const JOB_TIMEOUT_MS = 7 * 60_000;
-const APPROVAL_MAX = 500;
+const JOB_TIMEOUT_MS = 7 * 60_000, APPROVAL_MAX = 500;
 const NOT_LIVE = "this agent run is not live: no estimate card was shown in the chat";
 const PRE_PROVIDER: ReadonlySet<GenErrorCode> = new Set(["source_not_found", "source_not_image", "references_unsupported", "cap_exceeded", "estimate_changed"]);
 const hex32 = () => crypto.randomUUID().replaceAll("-", "");
+const err = (status: number, msg: string, code: GenErrorCode | null = null, extra?: Record<string, unknown>) => new AgentHttpError(status, msg, code, extra);
+const changed = (why: string) => err(409, `the estimate changed (${why}); check the price again`, "estimate_changed");
 
 export function nameFromPrompt(prompt: string): string {
   const words = prompt.replace(/[^\p{L}\p{N}\s'-]/gu, " ").split(/\s+/).filter(Boolean);
@@ -33,56 +34,63 @@ export function nameFromPrompt(prompt: string): string {
   return n.charAt(0).toUpperCase() + n.slice(1).toLowerCase();
 }
 
-export function runForGeneration(runId: string | undefined): LiveRun | null {
-  if (!runId) return null;
-  const run = liveRun(runId);
-  if (!run) throw new AgentHttpError(403, "this agent run is not live");
-  if (!run.allowGeneration) throw new AgentHttpError(403, "generation is not allowed in this run");
-  return run;
-}
-
 const outsideOf = (run: LiveRun, sources: readonly { itemId: string }[]) => sources.filter((s) => !run.sourceItemIds.has(s.itemId)).map((s) => s.itemId);
 
 export function refusePlaceholders(run: LiveRun, itemIds: readonly string[]): void {
-  if (!run.storeScope) return;
-  const mock = itemIds.filter((id) => isPlaceholderItem(run.storeScope, id));
-  if (mock.length) throw new AgentHttpError(403, `a mock placeholder is not a real image and cannot be used: ${mock.slice(0, 4).join(", ")}`, "source_not_found");
+  const mock = run.storeScope ? itemIds.filter((id) => isPlaceholderItem(run.storeScope, id)) : [];
+  if (mock.length) throw err(403, `a mock placeholder is not a real image and cannot be used: ${mock.slice(0, 4).join(", ")}`, "source_not_found");
 }
 
 export async function checkRunSources(run: LiveRun, sources: readonly { itemId: string }[]): Promise<void> {
   refusePlaceholders(run, sources.map((s) => s.itemId));
   if (!outsideOf(run, sources).length) return;
-  if (run.refreshSources) { try { await run.refreshSources(); } catch { /* keep current set */ } }
+  if (run.refreshSources) try { await run.refreshSources(); } catch {}
   const outside = outsideOf(run, sources);
-  if (outside.length) {
-    throw new AgentHttpError(403, `the agent may use only items the user selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 4).join(", ")}`, "source_not_found");
-  }
+  if (outside.length) throw err(403, `the agent may use only items the user selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 4).join(", ")}`, "source_not_found");
 }
 
-export function checkReferences(req: { mode: "generate" | "remix"; sources: readonly unknown[] }): void {
-  if (req.mode !== "generate" || req.sources.length === 0) return;
+function checkReferences(req: { mode: "generate" | "remix"; sources: readonly unknown[] }): void {
+  if (req.mode !== "generate" || !req.sources.length) return;
   const provider = getProvider(agentServerConfig().provider);
-  if (!provider.acceptsReferences("generate")) {
-    throw new AgentHttpError(422, `the ${provider.name} image provider cannot take reference images for generate; generate without sources, or remix them instead`, "references_unsupported");
-  }
+  if (!provider.acceptsReferences("generate")) throw err(422, `the ${provider.name} image provider cannot take reference images for generate; generate without sources, or remix them instead`, "references_unsupported");
 }
 
 async function canvasWrite(canvasId: string, fn: Parameters<typeof withCanvasPeer>[1]): Promise<boolean> {
-  try {
-    const grant = openCanvasPeerGrant(canvasId);
-    await withCanvasPeer(grant.documentName, fn, { token: grant.token });
-    return true;
-  } catch (e) {
-    console.warn("[generate] canvas write failed:", e instanceof Error ? e.name : "error");
-    return false;
-  }
+  try { const grant = openCanvasPeerGrant(canvasId); await withCanvasPeer(grant.documentName, fn, { token: grant.token }); return true; }
+  catch (e) { console.warn("[generate] canvas write failed:", e instanceof Error ? e.name : "error"); return false; }
+}
+
+const withJobPeer = <T>(storeScope: StoreScope, canvasId: string, jobId: string, fn: (doc: Parameters<Parameters<typeof withCanvasPeer>[1]>[0]) => T) => {
+  const grant = openJobCanvasPeerGrant(storeScope, canvasId, jobId);
+  return withCanvasPeer(grant.documentName, fn, { token: grant.token });
+};
+
+function recordJobFailure(
+  storeScope: StoreScope, jobId: string, code: GenErrorCode,
+  opts: { reported?: number | null; refund?: boolean; unknown?: boolean; frameId?: string | null; runId?: string } = {},
+) {
+  const store = agentStore(storeScope);
+  const failed = store.store.transaction(() => {
+    const row = store.getJob(jobId);
+    if (!row || isFinalGenStatus(row.status)) return null;
+    if (opts.reported != null) store.setSpend(jobId, opts.reported);
+    else if (opts.refund) store.refundSpend(jobId);
+    return store.putJob({
+      ...row, ...(opts.reported != null ? { chargedCredits: opts.reported } : {}), status: "failure", errorCode: code,
+      ...(opts.unknown ? { outcome: "unknown" as const } : {}), updatedAt: new Date().toISOString(),
+      ...(opts.frameId ? { landing: { placed: false, reason: "not made; the frame was left as it was" } } : {}),
+    });
+  });
+  if (failed && opts.runId) agentGlobals().runs.get(opts.runId)?.push({ type: "generation", job: failed });
+  return failed;
 }
 
 export function recoverOpenJobs(storeScope: StoreScope): void {
   const g = agentGlobals();
   if (g.recovered) return;
-  const recovered = recoverOutstandingGeneration(getIdentityStore(), new Set(g.jobs.keys()), process.env.STASH_AUTH_MODE === "open");
-  if (process.env.STASH_AUTH_MODE === "open") {
+  const openMode = process.env.STASH_AUTH_MODE === "open";
+  const recovered = recoverOutstandingGeneration(getIdentityStore(), new Set(g.jobs.keys()), openMode);
+  if (openMode) {
     for (const { workspaceId, userId, job } of recovered) {
       if (workspaceId !== storeScope.workspaceId || userId !== storeScope.userId) continue;
       try {
@@ -91,35 +99,24 @@ export function recoverOpenJobs(storeScope: StoreScope): void {
           const context = agentStore(storeScope).getFollowContext(job.id);
           if (!context) throw new Error("accepted generation has no recovery context");
           trackJob(storeScope, job, context);
-        } else if (job.canvasId) {
-          void canvasWrite(job.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
-        }
+        } else if (job.canvasId) void canvasWrite(job.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
       } catch (e) {
         console.warn("[generate] recovery context failed:", e instanceof Error ? e.name : "error");
         try {
-          const store = agentStore(storeScope);
-          const failed = store.store.transaction(() => {
-            const latest = store.getJob(job.id);
-            if (!latest || isFinalGenStatus(latest.status)) return null;
-            return store.putJob({ ...latest, status: "failure", errorCode: "internal", outcome: "unknown", updatedAt: new Date().toISOString() });
-          });
+          const failed = recordJobFailure(storeScope, job.id, "internal", { unknown: true });
           if (failed?.canvasId && !failed.frameId) void canvasWrite(failed.canvasId, (doc) => setGenerationStatus(doc, failed.id, "failure", "internal", SERVER));
-        } catch (writeError) {
-          console.warn("[generate] could not record unknown recovery:", writeError instanceof Error ? writeError.name : "error");
-        }
+        } catch (writeError) { console.warn("[generate] could not record unknown recovery:", writeError instanceof Error ? writeError.name : "error"); }
       }
     }
   }
   g.recovered = true;
 }
 
-interface Quote {
+interface Quote extends GenApproval {
   readonly workspaceId: string; readonly userId: string; readonly mode: "generate" | "remix";
   readonly prompt: string; readonly sources: string; readonly sourceApproval: string;
-  readonly provider: GenProvider; readonly model: string; readonly resolution: string | null;
-  readonly quality: string | null; readonly aspect: string; readonly sourceCount: number;
   readonly askedWidth: number | null; readonly askedHeight: number | null;
-  readonly width: number | null; readonly height: number | null; readonly credits: number;
+  readonly width: number | null; readonly height: number | null;
   readonly canvasId: string | null; readonly frameId: string | null; readonly state: string | null;
   readonly authority: "run" | "owner"; readonly levelNamed: boolean;
 }
@@ -128,37 +125,20 @@ interface Book { approvals: Map<string, Approval>; slots: Set<string>; retired: 
 
 const BOOK = Symbol.for("stash.gen-approvals");
 function book(): Book {
-  const g = globalThis as { [BOOK]?: Partial<Book> };
-  const b = (g[BOOK] ??= {});
-  b.approvals ??= new Map();
-  b.slots ??= new Set();
-  if (!(b.retired instanceof Map)) b.retired = new Map();
-  b.next ??= new Map();
+  const b = ((globalThis as { [BOOK]?: Partial<Book> })[BOOK] ??= {});
+  b.approvals ??= new Map(); b.slots ??= new Set(); if (!(b.retired instanceof Map)) b.retired = new Map(); b.next ??= new Map();
   return b as Book;
 }
-
-function trim<K, V>(m: Map<K, V>, keep?: (value: V) => boolean): void {
-  for (const [key, value] of m) {
-    if (m.size <= APPROVAL_MAX) break;
-    if (!keep?.(value)) m.delete(key);
-  }
-}
-
+const trim = <K, V>(m: Map<K, V>, keep?: (value: V) => boolean) => { for (const [k, v] of m) { if (m.size <= APPROVAL_MAX) break; if (!keep?.(v)) m.delete(k); } };
 const slotOf = (canvasId: string, frameId: string) => `${canvasId}\u0000${frameId}`;
-const changed = (why: string) => new AgentHttpError(409, `the estimate changed (${why}); check the price again`, "estimate_changed");
-const expired = () => new AgentHttpError(409, "this estimate has expired; check the price again", "estimate_changed");
 const sourcesKey = (sources: readonly { itemId: string; part?: string | null }[]) => JSON.stringify(sources.map((s) => [s.itemId, s.part ?? null]));
 const sameActor = (a: StoreScope | undefined, b: StoreScope) => a?.workspaceId === b.workspaceId && a.userId === b.userId;
 const scopeOf = (k: string, storeScope: StoreScope) => { const a = book().approvals.get(k); return a && sameActor(a, storeScope) ? a : null; };
 const runCanvas = (run: LiveRun) => (run.scope.startsWith("canvas:") ? run.scope.slice("canvas:".length) : null);
-
-function refuseBusySlot(canvasId: string, frameId: string): void {
-  if (book().slots.has(slotOf(canvasId, frameId))) throw new AgentHttpError(409, `a picture is already being made for frame ${frameId}; wait for it to finish`);
-}
+const refuseBusySlot = (canvasId: string, frameId: string) => { if (book().slots.has(slotOf(canvasId, frameId))) throw err(409, `a picture is already being made for frame ${frameId}; wait for it to finish`); };
 
 async function readTarget(canvasId: string, frameId: string, agent?: { origin: OpOrigin; selected: readonly string[] }) {
-  let t: ReturnType<typeof generationTarget>;
-  let refusal: string | null = null;
+  let t: ReturnType<typeof generationTarget>, refusal: string | null = null;
   try {
     const grant = openCanvasPeerGrant(canvasId);
     t = await withCanvasPeer(grant.documentName, (doc) => {
@@ -166,18 +146,16 @@ async function readTarget(canvasId: string, frameId: string, agent?: { origin: O
       if (target.ok && agent) refusal = agentEditRefusal(doc, frameId, agent.origin, agent.selected);
       return target;
     }, { token: grant.token });
-  } catch {
-    throw new AgentHttpError(503, "the canvas sync server is not reachable, so the frame cannot be read; nothing was spent", "internal");
-  }
-  if (!t.ok) throw new AgentHttpError(422, t.reason);
-  if (refusal) throw new AgentHttpError(403, `${refusal}; the agent may target only a frame it made or one the user selected`);
+  } catch { throw err(503, "the canvas sync server is not reachable, so the frame cannot be read; nothing was spent", "internal"); }
+  if (!t.ok) throw err(422, t.reason);
+  if (refusal) throw err(403, `${refusal}; the agent may target only a frame it made or one the user selected`);
   const f = t.frame;
   return { frame: { id: f.id, width: f.width, height: f.height, name: f.name.trim() || (t.kind === "shot" ? `Shot ${f.page + 1}` : "the frame"), fit: t.fit }, state: t.state };
 }
 
 async function jobOfKey(storeScope: StoreScope, key: string): Promise<GenJob | null> {
   const a = scopeOf(key, storeScope);
-  if (a?.starting) { try { await a.starting; } catch { /* refused start */ } }
+  if (a?.starting) try { await a.starting; } catch {}
   return agentStore(storeScope).findJobByApprovalKey(key);
 }
 
@@ -203,38 +181,24 @@ export async function approvalStatus(storeScope: StoreScope, key: string): Promi
 
 export function jobForApprovalKey(storeScope: StoreScope, key: string): GenJob | null {
   const store = agentStore(storeScope);
-  const own = store.findJobByApprovalKey(key);
-  if (own) return own;
-  for (const k of nextKeys(storeScope, key) ?? []) {
-    const later = store.findJobByApprovalKey(k);
-    if (later) return later;
-  }
+  for (const k of [key, ...(nextKeys(storeScope, key) ?? [])]) { const hit = store.findJobByApprovalKey(k); if (hit) return hit; }
   return null;
 }
 
 export function approvalKeysBefore(storeScope: StoreScope, key: string): string[] {
-  const b = book(), prev = new Map<string, string>();
+  const b = book(), prev = new Map<string, string>(), out: string[] = [];
   for (const [old, later] of b.next) prev.set(later, old);
-  const out: string[] = [];
   for (let k = prev.get(key); k && !out.includes(k) && k !== key; k = prev.get(k)) if (sameActor(b.retired.get(k), storeScope)) out.push(k);
   return out;
 }
 
-function retire(storeScope: StoreScope, key: string): { old: Approval | null; release(): void } {
+function retire(storeScope: StoreScope, key: string) {
   const b = book(), old = scopeOf(key, storeScope);
-  if (old?.starting || agentStore(storeScope).findJobByApprovalKey(key)) throw new AgentHttpError(409, "This estimate already made a picture. Ask for a new estimate.");
-  if (sameActor(b.retired.get(key), storeScope)) throw new AgentHttpError(409, "This estimate was already priced again in another place. Ask for a new estimate.");
-  if (!old) throw new AgentHttpError(409, "This estimate expired. Ask for a new one in the chat.");
-  b.retired.set(key, storeScope);
-  trim(b.retired);
+  if (old?.starting || agentStore(storeScope).findJobByApprovalKey(key)) throw err(409, "This estimate already made a picture. Ask for a new estimate.");
+  if (sameActor(b.retired.get(key), storeScope)) throw err(409, "This estimate was already priced again in another place. Ask for a new estimate.");
+  if (!old) throw err(409, "This estimate expired. Ask for a new one in the chat.");
+  b.retired.set(key, storeScope); trim(b.retired);
   return { old, release: () => b.retired.delete(key) };
-}
-
-function storedCanvas(target: GenCanvasTarget, req: GenEstimateRequest, estimate: GenEstimate): GenCanvasTarget {
-  const { frameId: _f, align, ...canvas } = target;
-  const width = req.width ?? estimate.width, height = req.height ?? estimate.height;
-  if (align !== "left" || canvas.x === undefined || !width || !height) return canvas;
-  return { ...canvas, x: canvas.x + placedSize({ cache: { title: "", cover: null, width, height } }).width / 2 };
 }
 
 function cardRequest(run: LiveRun, args: unknown, choice: GenChoice, estimate: GenEstimate, levelNamed: boolean): { request?: GenEstimateRequest; frameRequest?: GenEstimateRequest } {
@@ -245,23 +209,26 @@ function cardRequest(run: LiveRun, args: unknown, choice: GenChoice, estimate: G
   const req: GenEstimateRequest = { ...rest, model: choice.model, ...level };
   if (target?.frameId) return { frameRequest: { ...rest, model: choice.model, ...(levelNamed ? level : {}), canvas: { canvasId: target.canvasId, frameId: target.frameId } } };
   const canvasId = runCanvas(run);
-  const canvas = target ? storedCanvas(target, req, estimate) : canvasId ? { canvasId } : null;
+  let canvas: GenCanvasTarget | null = canvasId ? { canvasId } : null;
+  if (target) {
+    const { frameId: _f, align, ...base } = target, w = req.width ?? estimate.width, h = req.height ?? estimate.height;
+    canvas = align === "left" && base.x !== undefined && w && h ? { ...base, x: base.x + placedSize({ cache: { title: "", cover: null, width: w, height: h } }).width / 2 } : base;
+  }
   return { request: canvas ? { ...req, canvas } : req };
 }
 
 export async function estimateForRequest(storeScope: StoreScope, input: EstimateRouteArgs, runId?: string, replaces?: string, preview = false): Promise<GenEstimate> {
   recoverOpenJobs(storeScope);
   const run = liveRun(runId);
-  if (runId && !run) throw new AgentHttpError(403, NOT_LIVE);
+  if (runId && !run) throw err(403, NOT_LIVE);
   checkReferences(input);
   const canvasId = input.canvas?.canvasId ?? null, frameId = input.canvas?.frameId ?? null;
-  if (frameId && run && runCanvas(run) !== canvasId) throw new AgentHttpError(403, "an agent may target a frame only on the canvas of its own conversation");
+  if (frameId && run && runCanvas(run) !== canvasId) throw err(403, "an agent may target a frame only on the canvas of its own conversation");
   if (canvasId && frameId) refuseBusySlot(canvasId, frameId);
   const replaced = replaces ? retire(storeScope, replaces) : null;
   try {
     const old = replaced?.old;
-    const args = old && !old.levelNamed && (input.resolution ?? null) === old.resolution && (input.quality ?? null) === old.quality
-      ? { ...input, resolution: undefined, quality: undefined } : input;
+    const args = old && !old.levelNamed && (input.resolution ?? null) === old.resolution && (input.quality ?? null) === old.quality ? { ...input, resolution: undefined, quality: undefined } : input;
     const levelNamed = args.resolution !== undefined || args.quality !== undefined;
     const agent = run ? { origin: `agent:${run.agentName}` as OpOrigin, selected: run.selectedNodeIds ?? [] } : undefined;
     const target = canvasId && frameId ? await readTarget(canvasId, frameId, agent) : null;
@@ -269,7 +236,7 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
     const { estimate: priced, choice, sources } = await estimateWithSources(agentStore(storeScope), { ...args, frame: target?.frame });
     if (preview) { const { approvalKey: _none, ...price } = priced; return price; }
     const version = sourceApproval(sources, await sourceDigests(sources).catch(() => { throw changed("a source image is no longer available"); }));
-    if (run?.closed) throw new AgentHttpError(409, NOT_LIVE);
+    if (run?.closed) throw err(409, NOT_LIVE);
     const key = `a_${hex32()}`, { approvals } = book();
     approvals.set(key, {
       workspaceId: storeScope.workspaceId, userId: storeScope.userId, mode: args.mode, prompt: args.prompt,
@@ -279,20 +246,17 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
       width: priced.width ?? null, height: priced.height ?? null, credits: priced.credits, canvasId, frameId,
       state: target?.state ?? null, authority: run ? "run" : "owner", levelNamed, starting: null,
     });
-    trim(approvals, (approval) => approval.starting !== null);
+    trim(approvals, (a) => a.starting !== null);
     if (replaces) { book().next.set(replaces, key); trim(book().next); }
     const estimate: GenEstimate = { ...priced, approvalKey: key, issuedAt: Date.now() };
     run?.push({ type: "estimate", callId: "", estimate, ...cardRequest(run, args, choice, estimate, levelNamed) });
     return estimate;
-  } catch (e) {
-    replaced?.release();
-    throw e;
-  }
+  } catch (e) { replaced?.release(); throw e; }
 }
 
 function quoteMismatch(q: Quote, req: GenerateRequest): string | null {
   const a = req.approved;
-  const checks: [string, boolean][] = [
+  return ([
     ["provider", a.provider === q.provider && (req.provider === undefined || req.provider === q.provider)],
     ["model", a.model === q.model && (req.model === undefined || req.model === q.model)],
     ["level", a.resolution === q.resolution && (req.resolution === undefined || req.resolution === q.resolution)],
@@ -303,17 +267,12 @@ function quoteMismatch(q: Quote, req: GenerateRequest): string | null {
     ["request", req.mode === q.mode && req.prompt === q.prompt],
     ["size", (req.width ?? null) === q.askedWidth && (req.height ?? null) === q.askedHeight],
     ["target frame", (req.canvas?.frameId ?? null) === q.frameId && (!q.frameId || req.canvas?.canvasId === q.canvasId)],
-  ];
-  return checks.find(([, ok]) => !ok)?.[0] ?? null;
+  ] as [string, boolean][]).find(([, ok]) => !ok)?.[0] ?? null;
 }
 
-export function approvalMismatch(a: GenApproval, e: GenEstimate): string | null {
+function approvalMismatch(a: GenApproval, e: GenEstimate): string | null {
   const now: GenApproval = { provider: e.provider, model: e.model, resolution: e.resolution ?? null, quality: e.quality ?? null, aspect: e.aspect ?? "", sourceCount: e.sourceCount ?? 0, credits: e.credits };
   return (Object.keys(now) as (keyof GenApproval)[]).find((k) => now[k] !== a[k]) ?? null;
-}
-
-function freshMismatch(q: Quote, e: GenEstimate): string | null {
-  return approvalMismatch(q, e) ?? ((e.width ?? null) !== q.width ? "width" : (e.height ?? null) !== q.height ? "height" : null);
 }
 
 interface Claim { key: string; quote: Quote; slot: string | null; }
@@ -324,145 +283,124 @@ export async function startJob(storeScope: StoreScope, req: GenerateRequest, opt
   const key = req.approved?.key ?? null;
   if (!key) {
     if (req.canvas?.frameId) throw changed("a picture for a frame needs the approval key of its estimate");
-    return startOpen(storeScope, req, opts, null);
+    return startClaimed(storeScope, req, opts, null);
   }
   const a = scopeOf(key, storeScope);
   if (a?.starting) return a.starting;
   const prior = agentStore(storeScope).findJobByApprovalKey(key);
   if (prior) return prior;
-  if (!a) throw expired();
-  if (book().retired.has(key)) throw new AgentHttpError(409, "this estimate was priced again; run the new one", "estimate_changed");
+  if (!a) throw err(409, "this estimate has expired; check the price again", "estimate_changed");
+  if (book().retired.has(key)) throw err(409, "this estimate was priced again; run the new one", "estimate_changed");
   const moved = quoteMismatch(a, req);
   if (moved) throw changed(`${moved} is not what this estimate priced`);
   const slot = a.canvasId && a.frameId ? slotOf(a.canvasId, a.frameId) : null;
   if (slot) { refuseBusySlot(a.canvasId!, a.frameId!); book().slots.add(slot); }
-  const started = startOpen(storeScope, req, opts, { key, quote: a, slot });
+  const started = startClaimed(storeScope, req, opts, { key, quote: a, slot });
   a.starting = started;
-  try { return await started; }
-  catch (e) { if (slot) book().slots.delete(slot); throw e; }
-  finally { a.starting = null; }
+  try { return await started; } catch (e) { if (slot) book().slots.delete(slot); throw e; } finally { a.starting = null; }
 }
 
-async function startOpen(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions, claim: Claim | null): Promise<GenJob> {
-  const g = agentGlobals();
-  g.starting ??= 0;
-  if (g.jobs.size + g.starting >= MAX_OPEN_JOBS) throw new AgentHttpError(429, `${MAX_OPEN_JOBS} generations are already running; start this one when one finishes`);
+async function startClaimed(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions, claim: Claim | null): Promise<GenJob> {
+  const g = agentGlobals(); g.starting ??= 0;
+  if (g.jobs.size + g.starting >= MAX_OPEN_JOBS) throw err(429, `${MAX_OPEN_JOBS} generations are already running; start this one when one finishes`);
   g.starting++;
-  try { return await startForRun(storeScope, req, opts, claim); }
-  finally { g.starting--; }
-}
-
-async function startForRun(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions, claim: Claim | null): Promise<GenJob> {
-  const run = runForGeneration(opts.runId);
-  if (run && run.generations >= run.maxGenerations) throw new AgentHttpError(429, `this run may start at most ${run.maxGenerations} generations`);
-  checkReferences(req);
-  if (run) {
-    await checkRunSources(run, req.sources);
-    if (run.closed) throw new AgentHttpError(409, "this agent run has ended");
-    if (run.generations >= run.maxGenerations) throw new AgentHttpError(429, `this run may start at most ${run.maxGenerations} generations`);
-    run.generations++;
-  }
-  try { return await startCounted(storeScope, req, opts, run, claim); }
-  catch (e) { if (run) run.generations--; throw e; }
-}
-
-async function startCounted(storeScope: StoreScope, req: GenerateRequest, opts: StartJobOptions, run: LiveRun | null, claim: Claim | null): Promise<GenJob> {
-  const store = agentStore(storeScope);
-  try { store.requireGenerationFollow(); }
-  catch (error) {
-    if (!(error instanceof Error) || !error.message.includes("no such table: generation_follow")) throw error;
-    throw new AgentHttpError(503, "Generation needs a database migration: migrate.mjs --phase generation-follow --apply. Nothing was spent.", "internal");
-  }
-  if (claim && !store.store.hasGenerationApproval()) throw new AgentHttpError(503, "Generation needs a database migration: migrate.mjs --phase generation-approval --apply. Nothing was spent.", "internal");
-  const requestedBy = run ? `agent:${run.agentName}` : opts.requestedBy;
-  const origin = run ? (`agent:${run.agentName}` as `agent:${string}`) : SERVER;
-  if (req.canvas && !CANVAS_ID_PATTERN.test(req.canvas.canvasId)) throw new AgentHttpError(400, "bad canvas id");
-  if (req.boardId && !getStore(storeScope).getBoard(req.boardId)) throw new AgentHttpError(404, "board not found");
-
-  const config = agentServerConfig(), configured = config.provider;
-  if ((req.provider && req.provider !== configured) || req.approved.provider !== configured) throw new AgentHttpError(409, `the image provider changed to ${configured}; check the price again`, "estimate_changed");
-  if (!paidRunAllowed(config)) throw new AgentHttpError(403, PAID_RUN_OFF_MESSAGE, "paid_run_off");
-  if (!claim && configured !== "mock") {
-    choiceFor({ ...req, sourceCount: req.sources.length });
-    throw changed("a paid run needs the approval key of its estimate");
-  }
-  const frameId = req.canvas?.frameId ?? null;
-  const target = req.canvas && frameId ? await readTarget(req.canvas.canvasId, frameId) : null;
-  if (target && target.state !== claim?.quote.state) throw changed("the frame changed after the estimate");
-  const { estimate, sources, choice } = await estimateWithSources(store, { ...req, frame: target?.frame }).catch((error: unknown) => {
-    if (claim && error instanceof AgentHttpError && (error.code === "source_not_found" || error.code === "source_not_image")) throw changed("a source image is no longer available");
-    throw error;
-  });
-  if (run?.closed) throw new AgentHttpError(409, "this agent run has ended");
-  run?.push({ type: "estimate", callId: "", estimate });
-  if (estimate.credits > req.maxCredits) throw new AgentHttpError(409, `the estimate changed: ${estimate.credits} credits, more than the ${req.maxCredits} you approved`, "estimate_changed", { estimate });
-  const moved = approvalMismatch(req.approved, estimate) ?? (claim && freshMismatch(claim.quote, estimate));
-  if (moved) throw new AgentHttpError(409, `the estimate changed (${moved}); check the price again`, "estimate_changed", { estimate });
-  if (!estimate.allowed) throw new AgentHttpError(402, estimate.reason ?? "daily cap reached", "cap_exceeded", { estimate });
-
-  const now = new Date().toISOString(), size = { width: estimate.width!, height: estimate.height! };
-  const job: GenJob = {
-    id: `g_${hex32()}`, status: "initiated", mode: req.mode, provider: estimate.provider, model: choice.model,
-    resolution: choice.resolution, quality: choice.quality, aspect: choice.aspect, prompt: req.prompt,
-    sources: sources.map((s) => ({ itemId: s.itemId, part: s.part })), credits: estimate.credits, approvedCredits: req.maxCredits,
-    chargedCredits: null, itemId: `u_${hex32()}`, canvasId: req.canvas?.canvasId ?? null, nodeId: null, frameId,
-    approvalKey: claim?.key ?? null, ...size, requestedBy, errorCode: null, createdAt: now, updatedAt: now,
-  };
-  const cap = job.credits === 0 ? Number.POSITIVE_INFINITY : agentServerConfig().dailyCap;
-  const context: GenerationFollowContext = { boardId: req.boardId ?? null, state: claim?.quote.state ?? null, origin, sourceRights: sources.map((s) => s.rights) };
-  let snapshot: Awaited<ReturnType<typeof snapshotSources>> | undefined;
-  let handedOff = false;
+  let run: LiveRun | null = null, counted = false;
+  const checkRun = () => { if (run?.closed) throw err(409, "this agent run has ended"); };
   try {
-    if (claim && sources.length) {
-      const sourceChanged = () => changed("the source images or their rights changed after the estimate");
-      snapshot = await snapshotSources(sources).catch(() => { throw sourceChanged(); });
-      if (sourceApproval(sources, snapshot.digests) !== claim.quote.sourceApproval || !sourcesStillApproved(storeScope, sources, claim.quote.sourceApproval, snapshot.digests)) throw sourceChanged();
-      if (run?.closed) throw new AgentHttpError(409, "this agent run has ended");
+    if (opts.runId) {
+      run = liveRun(opts.runId) ?? null;
+      if (!run) throw err(403, "this agent run is not live");
+      if (!run.allowGeneration) throw err(403, "generation is not allowed in this run");
+      if (run.generations >= run.maxGenerations) throw err(429, `this run may start at most ${run.maxGenerations} generations`);
     }
-    const existing = store.store.transaction(() => {
-      const previous = claim && store.findJobByApprovalKey(claim.key);
-      if (previous) return previous;
-      if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), cap)) throw new AgentHttpError(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
-      store.putJob(job);
-      store.putFollowContext(job.id, context);
-      return null;
-    });
-    if (existing) return existing;
-
-    if (req.canvas && !frameId) {
-      const node = placedSize({ cache: { title: "", cover: null, ...size } }), canvas = req.canvas;
-      const x = canvas.x !== undefined && canvas.align === "left" ? canvas.x + node.width / 2 : canvas.x;
-      try {
-        const grant = openJobCanvasPeerGrant(storeScope, canvas.canvasId, job.id);
-        job.nodeId = await withCanvasPeer(grant.documentName, (doc) => placeGenerationPlaceholder(doc, { itemId: job.itemId, jobId: job.id, name: nameFromPrompt(req.prompt), ...node, x, y: canvas.y }, origin), { token: grant.token });
-      } catch {
-        store.refundSpend(job.id);
-        store.putJob({ ...job, status: "failure", errorCode: "internal", updatedAt: new Date().toISOString() });
-        void canvasWrite(canvas.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
-        throw new AgentHttpError(503, "the canvas sync server is not reachable; nothing was spent", "internal");
-      }
-      store.putJob(job);
-    }
-
+    checkReferences(req);
     if (run) {
-      if (job.provider !== "mock") run.sourceItemIds.add(job.itemId);
-      run.push({ type: "generation", job });
+      await checkRunSources(run, req.sources);
+      checkRun();
+      if (run.generations >= run.maxGenerations) throw err(429, `this run may start at most ${run.maxGenerations} generations`);
+      run.generations++; counted = true;
     }
-    const digests = snapshot?.digests;
-    trackJob(storeScope, job, context, {
-      choice, sources: snapshot?.sources ?? sources, cleanup: snapshot?.cleanup, runId: run?.runId,
-      stillApproved: claim && digests ? () => sourcesStillApproved(storeScope, sources, claim.quote.sourceApproval, digests) : undefined,
+    const store = agentStore(storeScope);
+    try { store.requireGenerationFollow(); } catch (e) {
+      if (!(e instanceof Error) || !e.message.includes("no such table: generation_follow")) throw e;
+      throw err(503, "Generation needs a database migration: migrate.mjs --phase generation-follow --apply. Nothing was spent.", "internal");
+    }
+    if (claim && !store.store.hasGenerationApproval()) throw err(503, "Generation needs a database migration: migrate.mjs --phase generation-approval --apply. Nothing was spent.", "internal");
+    const requestedBy = run ? `agent:${run.agentName}` : opts.requestedBy, origin = run ? (`agent:${run.agentName}` as `agent:${string}`) : SERVER;
+    if (req.canvas && !CANVAS_ID_PATTERN.test(req.canvas.canvasId)) throw err(400, "bad canvas id");
+    if (req.boardId && !getStore(storeScope).getBoard(req.boardId)) throw err(404, "board not found");
+
+    const config = agentServerConfig(), configured = config.provider;
+    if ((req.provider && req.provider !== configured) || req.approved.provider !== configured) throw err(409, `the image provider changed to ${configured}; check the price again`, "estimate_changed");
+    if (!paidRunAllowed(config)) throw err(403, PAID_RUN_OFF_MESSAGE, "paid_run_off");
+    if (!claim && configured !== "mock") { choiceFor({ ...req, sourceCount: req.sources.length }); throw changed("a paid run needs the approval key of its estimate"); }
+    const frameId = req.canvas?.frameId ?? null, target = req.canvas && frameId ? await readTarget(req.canvas.canvasId, frameId) : null;
+    if (target && target.state !== claim?.quote.state) throw changed("the frame changed after the estimate");
+    const { estimate, sources, choice } = await estimateWithSources(store, { ...req, frame: target?.frame }).catch((e: unknown) => {
+      if (claim && e instanceof AgentHttpError && (e.code === "source_not_found" || e.code === "source_not_image")) throw changed("a source image is no longer available");
+      throw e;
     });
-    handedOff = true;
-    return job;
-  } finally {
-    if (!handedOff) await snapshot?.cleanup();
-  }
+    checkRun(); run?.push({ type: "estimate", callId: "", estimate });
+    if (estimate.credits > req.maxCredits) throw err(409, `the estimate changed: ${estimate.credits} credits, more than the ${req.maxCredits} you approved`, "estimate_changed", { estimate });
+    const moved = approvalMismatch(req.approved, estimate) ?? (claim && (approvalMismatch(claim.quote, estimate) ?? ((estimate.width ?? null) !== claim.quote.width ? "width" : (estimate.height ?? null) !== claim.quote.height ? "height" : null)));
+    if (moved) throw err(409, `the estimate changed (${moved}); check the price again`, "estimate_changed", { estimate });
+    if (!estimate.allowed) throw err(402, estimate.reason ?? "daily cap reached", "cap_exceeded", { estimate });
+
+    const now = new Date().toISOString(), size = { width: estimate.width!, height: estimate.height! };
+    const job: GenJob = {
+      id: `g_${hex32()}`, status: "initiated", mode: req.mode, provider: estimate.provider, model: choice.model,
+      resolution: choice.resolution, quality: choice.quality, aspect: choice.aspect, prompt: req.prompt,
+      sources: sources.map((s) => ({ itemId: s.itemId, part: s.part })), credits: estimate.credits, approvedCredits: req.maxCredits,
+      chargedCredits: null, itemId: `u_${hex32()}`, canvasId: req.canvas?.canvasId ?? null, nodeId: null, frameId,
+      approvalKey: claim?.key ?? null, ...size, requestedBy, errorCode: null, createdAt: now, updatedAt: now,
+    };
+    const cap = job.credits === 0 ? Number.POSITIVE_INFINITY : agentServerConfig().dailyCap;
+    const context: GenerationFollowContext = { boardId: req.boardId ?? null, state: claim?.quote.state ?? null, origin, sourceRights: sources.map((s) => s.rights) };
+    let snapshot: Awaited<ReturnType<typeof snapshotSources>> | undefined, handedOff = false;
+    try {
+      if (claim && sources.length) {
+        const sourceChanged = () => changed("the source images or their rights changed after the estimate");
+        snapshot = await snapshotSources(sources).catch(() => { throw sourceChanged(); });
+        if (sourceApproval(sources, snapshot.digests) !== claim.quote.sourceApproval || !sourcesStillApproved(storeScope, sources, claim.quote.sourceApproval, snapshot.digests)) throw sourceChanged();
+        checkRun();
+      }
+      const existing = store.store.transaction(() => {
+        const previous = claim && store.findJobByApprovalKey(claim.key);
+        if (previous) return previous;
+        if (!store.reserveSpend(job.id, job.provider, job.credits, localDay(), cap)) throw err(402, "daily cap reached", "cap_exceeded", { estimate: { ...estimate, allowed: false } });
+        store.putJob(job); store.putFollowContext(job.id, context);
+        return null;
+      });
+      if (existing) return existing;
+
+      if (req.canvas && !frameId) {
+        const node = placedSize({ cache: { title: "", cover: null, ...size } }), canvas = req.canvas;
+        const x = canvas.x !== undefined && canvas.align === "left" ? canvas.x + node.width / 2 : canvas.x;
+        try {
+          job.nodeId = await withJobPeer(storeScope, canvas.canvasId, job.id, (doc) => placeGenerationPlaceholder(doc, { itemId: job.itemId, jobId: job.id, name: nameFromPrompt(req.prompt), ...node, x, y: canvas.y }, origin));
+        } catch {
+          store.refundSpend(job.id); store.putJob({ ...job, status: "failure", errorCode: "internal", updatedAt: new Date().toISOString() });
+          void canvasWrite(canvas.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", "internal", SERVER));
+          throw err(503, "the canvas sync server is not reachable; nothing was spent", "internal");
+        }
+        store.putJob(job);
+      }
+
+      if (run) { if (job.provider !== "mock") run.sourceItemIds.add(job.itemId); run.push({ type: "generation", job }); }
+      const digests = snapshot?.digests;
+      trackJob(storeScope, job, context, {
+        choice, sources: snapshot?.sources ?? sources, cleanup: snapshot?.cleanup, runId: run?.runId,
+        stillApproved: claim && digests ? () => sourcesStillApproved(storeScope, sources, claim.quote.sourceApproval, digests) : undefined,
+      });
+      handedOff = true; return job;
+    } finally { if (!handedOff) await snapshot?.cleanup(); }
+  } catch (e) { if (counted && run) run.generations--; throw e; }
+  finally { g.starting--; }
 }
 
 function sourcesStillApproved(scope: StoreScope, sources: ResolvedSource[], approved: string, digests: string[]): boolean {
   try { return sourceApproval(sources.map((s) => resolveSource(scope, s)), digests) === approved; }
-  catch (error) { if (error instanceof AgentHttpError) return false; throw error; }
+  catch (e) { if (e instanceof AgentHttpError) return false; throw e; }
 }
 
 function trackJob(storeScope: StoreScope, job: GenJob, context: GenerationFollowContext, submission?: Submission): void {
@@ -470,12 +408,9 @@ function trackJob(storeScope: StoreScope, job: GenJob, context: GenerationFollow
   if (g.jobs.has(job.id)) return;
   const slot = job.canvasId && job.frameId ? slotOf(job.canvasId, job.frameId) : null;
   if (slot) book().slots.add(slot);
-  const done = Promise.resolve().then(() => finish(storeScope, job, context, submission)).catch((e) => {
-    console.warn("[generate] background job failed:", e instanceof Error ? e.name : "error");
-  }).finally(async () => {
-    await submission?.cleanup?.();
-    if (g.jobs.get(job.id) === done) { g.jobs.delete(job.id); if (slot) book().slots.delete(slot); }
-  });
+  const done = Promise.resolve().then(() => finish(storeScope, job, context, submission))
+    .catch((e) => console.warn("[generate] background job failed:", e instanceof Error ? e.name : "error"))
+    .finally(async () => { await submission?.cleanup?.(); if (g.jobs.get(job.id) === done) { g.jobs.delete(job.id); if (slot) book().slots.delete(slot); } });
   g.jobs.set(job.id, done);
 }
 
@@ -489,8 +424,7 @@ async function finish(storeScope: StoreScope, job: GenJob, at: GenerationFollowC
   try {
     const store = agentStore(storeScope), latest = store.getJob(job.id);
     if (!latest || isFinalGenStatus(latest.status)) return;
-    current = latest;
-    providerStarted ||= !!current.providerJobId;
+    current = latest; providerStarted ||= !!current.providerJobId;
     const update = (fields: Partial<GenJob>, charged: number | null = null) => {
       current = store.store.transaction(() => {
         const row = store.getJob(job.id);
@@ -516,10 +450,7 @@ async function finish(storeScope: StoreScope, job: GenJob, at: GenerationFollowC
       timer.unref?.();
       const signal = deadline.signal, input = { mode: job.mode, prompt: job.prompt, choice, width: job.width, height: job.height, signal };
       const result = await (async () => {
-        if (current.providerJobId) {
-          if (!provider.follow) throw new ProviderError("provider_error", "provider cannot follow an accepted job");
-          return provider.follow(current.providerJobId, input);
-        }
+        if (current.providerJobId) { if (!provider.follow) throw new ProviderError("provider_error", "provider cannot follow an accepted job"); return provider.follow(current.providerJobId, input); }
         if (!submission) { providerStarted = true; unknown = true; throw new ProviderError("internal", "cannot follow without a provider job id"); }
         if (submission.stillApproved && !submission.stillApproved()) throw new ProviderError("estimate_changed", "a source image or its rights changed before submission", true);
         const runInput = { ...input, sourceFiles: submission.sources.map((s) => s.file) };
@@ -536,10 +467,8 @@ async function finish(storeScope: StoreScope, job: GenJob, at: GenerationFollowC
       if (ageExpired) throw new ProviderError("provider_timeout", "the job took too long", false, charged);
       update(charged === null ? {} : { chargedCredits: charged }, charged);
       const stored = getStore(storeScope).getItem(job.itemId);
-      if (stored?.provenance.generation?.jobId === job.id) {
-        item = stored;
-        itemStored = true;
-      } else {
+      if (stored?.provenance.generation?.jobId === job.id) { item = stored; itemStored = true; }
+      else {
         let saved: ReturnType<typeof saveUpload>;
         try { saved = saveUpload(result.bytes, getStore(storeScope)); }
         catch (e) { throw new ProviderError("bad_result", e instanceof UploadError ? "result is not an image" : "result could not be saved"); }
@@ -559,86 +488,54 @@ async function finish(storeScope: StoreScope, job: GenJob, at: GenerationFollowC
           provenance: {
             ...base.provenance,
             generation: {
-              jobId: job.id, mode: job.mode, provider: job.provider, model: result.model || job.model,
-              prompt: job.prompt, sourceItemIds: job.sources.map((s) => s.itemId), sources: job.sources,
-              resolution: choice.resolution, quality: choice.quality, aspect: choice.aspect,
-              canvasId: job.canvasId, frameId: job.frameId ?? null, width: job.width, height: job.height,
+              jobId: job.id, mode: job.mode, provider: job.provider, model: result.model || job.model, prompt: job.prompt,
+              sourceItemIds: job.sources.map((s) => s.itemId), sources: job.sources, resolution: choice.resolution, quality: choice.quality,
+              aspect: choice.aspect, canvasId: job.canvasId, frameId: job.frameId ?? null, width: job.width, height: job.height,
               resultWidth: result.width, resultHeight: result.height, quotedCredits: job.credits, chargedCredits: current.chargedCredits ?? null,
             },
           },
           rights: generatedRights({ setAt: now.slice(0, 10), provider: job.provider, model: result.model || job.model, sources: at.sourceRights, resolution: choice.resolution, quality: choice.quality }),
         });
-        getStore(storeScope).putItem(item);
-        itemStored = true;
+        getStore(storeScope).putItem(item); itemStored = true;
       }
     }
     if (item.kind !== "image") throw new ProviderError("bad_result", "stored result is not an image");
     const model = item.provenance.generation?.model || job.model;
-    if (at.boardId) { try { getStore(storeScope).addSaves(at.boardId, [item.id]); } catch { console.warn("[generate] could not save the result to its board"); } }
+    if (at.boardId) try { getStore(storeScope).addSaves(at.boardId, [item.id]); } catch { console.warn("[generate] could not save the result to its board"); }
 
-    if (job.frameId && job.canvasId) {
-      const frameId = job.frameId;
-      let landing: NonNullable<GenJob["landing"]>;
-      try {
-        const grant = openJobCanvasPeerGrant(storeScope, job.canvasId, job.id);
-        const r = await withCanvasPeer(grant.documentName, (doc) => {
-          const existing = frameChildren(doc, frameId).find((n) => n.type === "layer" && n.itemId === job.itemId);
-          return existing ? { ok: true as const, ids: [existing.id] } : landGeneration(doc, { frameId, state: at.state ?? "", item, name: nameFromPrompt(job.prompt) }, at.origin);
-        }, { token: grant.token });
-        landing = r.ok ? { placed: true, reason: null, layerId: r.ids[0] } : { placed: false, reason: `made, not placed: ${r.reason}` };
-      } catch { landing = { placed: false, reason: "made, not placed: the canvas sync server was not reachable" }; }
-      update({ status: "success", model, landing });
-      return;
-    }
-    if (current.canvasId) {
-      const { width, height, media } = item.payload;
-      if (!width || !height) throw new ProviderError("bad_result", "stored result has no dimensions");
-      let landing: NonNullable<GenJob["landing"]>;
-      try {
-        const grant = openJobCanvasPeerGrant(storeScope, current.canvasId, job.id);
-        const placed = await withCanvasPeer(grant.documentName, (doc) => {
-          const nodes = listItemNodes(doc);
-          if (nodes.some((n) => n.genJobId === job.id && n.itemId === job.itemId)) {
-            completeGeneration(doc, job.id, { title: item.title, cover: mediaUrl(media), width, height }, SERVER);
-            return true;
-          }
-          return nodes.some((n) => n.id === current.nodeId && n.itemId === job.itemId && !n.genJobId);
-        }, { token: grant.token });
-        landing = { placed, reason: placed ? null : "made, not placed: the placeholder is gone" };
-      } catch { landing = { placed: false, reason: "made, not placed: the canvas sync server did not confirm placement" }; }
-      update({ status: "success", model, landing });
-      return;
-    }
-    update({ status: "success", model });
+    const canvasId = job.frameId ? job.canvasId : current.canvasId;
+    if (!canvasId) { update({ status: "success", model }); return; }
+    if (!job.frameId && (!item.payload.width || !item.payload.height)) throw new ProviderError("bad_result", "stored result has no dimensions");
+    let landing: NonNullable<GenJob["landing"]>;
+    try {
+      landing = await withJobPeer(storeScope, canvasId, job.id, (doc) => {
+        if (job.frameId) {
+          const existing = frameChildren(doc, job.frameId).find((n) => n.type === "layer" && n.itemId === job.itemId);
+          const r = existing ? { ok: true as const, ids: [existing.id] } : landGeneration(doc, { frameId: job.frameId, state: at.state ?? "", item, name: nameFromPrompt(job.prompt) }, at.origin);
+          return r.ok ? { placed: true, reason: null, layerId: r.ids[0] } : { placed: false, reason: `made, not placed: ${r.reason}` };
+        }
+        const nodes = listItemNodes(doc), { width, height, media } = item.payload;
+        if (nodes.some((n) => n.genJobId === job.id && n.itemId === job.itemId)) {
+          completeGeneration(doc, job.id, { title: item.title, cover: mediaUrl(media), width: width!, height: height! }, SERVER);
+          return { placed: true, reason: null };
+        }
+        const placed = nodes.some((n) => n.id === current.nodeId && n.itemId === job.itemId && !n.genJobId);
+        return { placed, reason: placed ? null : "made, not placed: the placeholder is gone" };
+      });
+    } catch { landing = { placed: false, reason: job.frameId ? "made, not placed: the canvas sync server was not reachable" : "made, not placed: the canvas sync server did not confirm placement" }; }
+    update({ status: "success", model, landing });
   } catch (e) {
-    if (savedPath && !itemStored) { try { deleteUploads([savedPath], getStore(storeScope)); } catch { /* best effort */ } }
+    if (savedPath && !itemStored) try { deleteUploads([savedPath], getStore(storeScope)); } catch {}
     if (e instanceof JobAlreadyFinal) return;
     const code: GenErrorCode = e instanceof ProviderError ? e.code : "internal";
     console.warn(`[generate] job failed: ${code}`);
     try {
-      const store = agentStore(storeScope);
-      const failed = store.store.transaction(() => {
-        const row = store.getJob(job.id);
-        if (!row || isFinalGenStatus(row.status)) return null;
-        const reported = e instanceof ProviderError && e.charged !== null ? e.charged : null;
-        if (reported !== null) store.setSpend(job.id, reported);
-        else if (!unknown && !(ageExpired && providerStarted) && (!providerStarted || job.provider === "mock" || (e instanceof ProviderError && e.beforeSubmit) || PRE_PROVIDER.has(code))) store.refundSpend(job.id);
-        return store.putJob({
-          ...row, ...(reported !== null ? { chargedCredits: reported } : {}), status: "failure", errorCode: code,
-          ...(unknown ? { outcome: "unknown" as const } : {}), updatedAt: new Date().toISOString(),
-          ...(job.frameId ? { landing: { placed: false, reason: "not made; the frame was left as it was" } } : {}),
-        });
-      });
-      if (!failed) return;
-      agentGlobals().runs.get(runId ?? "")?.push({ type: "generation", job: failed });
-      if (failed.canvasId && !failed.frameId) await canvasWrite(failed.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", code, SERVER));
-    } catch (writeError) {
-      console.warn("[generate] could not record job failure:", writeError instanceof Error ? writeError.name : "error");
-    }
+      const reported = e instanceof ProviderError && e.charged !== null ? e.charged : null;
+      const refund = reported === null && !unknown && !(ageExpired && providerStarted) && (!providerStarted || job.provider === "mock" || (e instanceof ProviderError && e.beforeSubmit) || PRE_PROVIDER.has(code));
+      const failed = recordJobFailure(storeScope, job.id, code, { reported, refund, unknown, frameId: job.frameId, runId });
+      if (failed?.canvasId && !failed.frameId) await canvasWrite(failed.canvasId, (doc) => setGenerationStatus(doc, job.id, "failure", code, SERVER));
+    } catch (writeError) { console.warn("[generate] could not record job failure:", writeError instanceof Error ? writeError.name : "error"); }
   }
 }
 
-export function getJob(storeScope: StoreScope, id: string): GenJob | null {
-  recoverOpenJobs(storeScope);
-  return agentStore(storeScope).getJob(id);
-}
+export function getJob(storeScope: StoreScope, id: string): GenJob | null { recoverOpenJobs(storeScope); return agentStore(storeScope).getJob(id); }

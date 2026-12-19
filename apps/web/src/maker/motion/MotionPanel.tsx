@@ -20,86 +20,63 @@ import { FRESHNESS_LABEL, onMotionRenderRequest, onMotionRenderResult, setMotion
 
 const fmt = (t: number) => t.toFixed(2);
 const errMsg = (e: unknown, fallback: string) => (e instanceof MotionHttpError ? e.message : fallback);
+const FRESH_STYLE: Record<MotionFreshness, readonly [string, string]> = { current: ["text-emerald-300", "bg-emerald-400"], stale: ["text-amber-200", "bg-amber-300"], none: ["text-gray-300", "bg-gray-400"] };
 
 function useMotionRender(api: MotionApi, canvasId: string, doc: Y.Doc, frame: FrameNode) {
-  const [status, setStatus] = useState<{ makeId: string; state: MotionRenderState } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [posterUrl, setPosterUrl] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const makeId = frame.makeId;
-  const state = status?.makeId === makeId ? status?.state ?? null : null;
-  const active = isRenderActive(state?.job);
+  const [status, setStatus] = useState<{ makeId: string; state: MotionRenderState } | null>(null), [error, setError] = useState<string | null>(null);
+  const [posterUrl, setPosterUrl] = useState<string | null>(null), [loaded, setLoaded] = useState(false), [refresh, setRefresh] = useState(0);
+  const makeId = frame.makeId, state = status?.makeId === makeId ? status.state : null, active = isRenderActive(state?.job);
   const [ver, starting] = [useRef(0), useRef<Promise<string> | null>(null)];
-
   useEffect(() => (makeId ? onMotionRenderResult(canvasId, makeId, () => setRefresh((n) => n + 1)) : undefined), [canvasId, makeId]);
   useEffect(() => setLoaded(!makeId), [makeId]);
   useEffect(() => {
     if (!makeId) return;
     let live = true; const v = ver.current;
-    api.renderState(makeId).then(
-      (s) => { if (live && ver.current === v) { setStatus({ makeId, state: s }); setLoaded(true); } },
-      () => live && ver.current === v && setLoaded(true),
-    );
-    return () => void (live = false);
+    api.renderState(makeId).then((s) => live && ver.current === v && (setStatus({ makeId, state: s }), setLoaded(true)), () => live && ver.current === v && setLoaded(true));
+    return () => { live = false; };
   }, [api, makeId, refresh]);
   useEffect(() => {
     if (!makeId || !active) return;
     let live = true; let timer = setTimeout(poll, 800);
     async function poll() {
       const v = ver.current; let again = true;
-      try {
-        const next = await api.renderState(makeId!);
-        if (live && ver.current === v) { setStatus({ makeId: makeId!, state: next }); again = isRenderActive(next.job); }
-      } catch (e) { if (live && ver.current === v) setError(errMsg(e, "Lost the render.")); }
+      try { const next = await api.renderState(makeId!); if (live && ver.current === v) { setStatus({ makeId: makeId!, state: next }); again = isRenderActive(next.job); } }
+      catch (e) { if (live && ver.current === v) setError(errMsg(e, "Lost the render.")); }
       if (live && again) timer = setTimeout(poll, 800);
     }
     return () => { live = false; clearTimeout(timer); };
   }, [api, makeId, active]);
-
-  const ensureMake = useCallback(async () => {
-    const make = await api.ensureMake(canvasId, frame);
-    if (make.id !== frame.makeId) setFrameMake(doc, frame.id, make.id, LOCAL);
-    return make.id;
-  }, [api, canvasId, doc, frame]);
+  const ensureMake = useCallback(async () => { const make = await api.ensureMake(canvasId, frame); if (make.id !== frame.makeId) setFrameMake(doc, frame.id, make.id, LOCAL); return make.id; }, [api, canvasId, doc, frame]);
+  const fail = (e: unknown, fallback: string) => { const text = errMsg(e, fallback); setError(text); throw new Error(text); };
+  const commit = useCallback((id: string, v: number, next: MotionRenderState, done?: boolean) => { if (ver.current === v && getFrame(doc, frame.id)?.makeId === id) { ver.current++; setStatus({ makeId: id, state: next }); if (done) setLoaded(true); } }, [doc, frame.id]);
   const render = useCallback(() => starting.current ?? (starting.current = (async () => {
     setError(null); const v = ++ver.current;
-    try {
-      const id = await ensureMake();
-      const next = await api.startRender(id);
-      if (ver.current === v && getFrame(doc, frame.id)?.makeId === id) { ver.current++; setStatus({ makeId: id, state: next }); setLoaded(true); }
-      return "Rendering";
-    } catch (e) { const text = errMsg(e, "The render did not start."); setError(text); throw new Error(text); }
-    finally { starting.current = null; }
-  })()), [api, doc, ensureMake, frame.id]);
+    try { const id = await ensureMake(); commit(id, v, await api.startRender(id), true); return "Rendering"; }
+    catch (e) { return fail(e, "The render did not start."); } finally { starting.current = null; }
+  })()), [api, commit, ensureMake]);
   const cancel = useCallback(async () => {
     if (!makeId) return;
     const v = ++ver.current;
-    try {
-      const next = await api.cancelRender(makeId);
-      if (ver.current === v && getFrame(doc, frame.id)?.makeId === makeId) { ver.current++; setStatus({ makeId, state: next }); }
-    } catch (e) { setError(errMsg(e, "The render did not stop.")); }
-  }, [api, doc, frame.id, makeId]);
+    try { commit(makeId, v, await api.cancelRender(makeId)); } catch (e) { setError(errMsg(e, "The render did not stop.")); }
+  }, [api, commit, makeId]);
   const poster = useCallback(async (t: number) => {
     setError(null);
     try { setPosterUrl((await api.poster(await ensureMake(), frame.id, t)).url); return `Poster at ${fmt(t)} s saved`; }
-    catch (e) { const text = errMsg(e, "The poster did not export."); setError(text); throw new Error(text); }
+    catch (e) { return fail(e, "The poster did not export."); }
   }, [api, ensureMake, frame.id]);
   return { state, error, posterUrl, active, loaded, render, cancel, poster };
 }
 
 function Transport({ doc, canvasId, frame, kids, player }: { doc: Y.Doc; canvasId: string; frame: FrameNode; kids: NativeNode[]; player: MotionPlayer }) {
-  const view = usePlayerView(player);
-  const open = view?.canvasId === canvasId && view.frameId === frame.id;
-  const durationS = frame.durationS ?? MOTION_DEFAULTS.durationS;
-  const [scrub, readout, dragging] = [useRef<HTMLInputElement>(null), useRef<HTMLSpanElement>(null), useRef(false)];
-  const reduced = player.reducedMotion;
+  const view = usePlayerView(player), open = view?.canvasId === canvasId && view.frameId === frame.id, durationS = frame.durationS ?? MOTION_DEFAULTS.durationS;
+  const [scrub, readout, dragging] = [useRef<HTMLInputElement>(null), useRef<HTMLSpanElement>(null), useRef(false)], reduced = player.reducedMotion;
   useEffect(() => {
     const paint = (t: number) => { if (readout.current) readout.current.textContent = fmt(t); if (scrub.current && !dragging.current) scrub.current.value = String(t); };
     paint(open ? player.time : 0);
     return player.onTime((t) => open && paint(t));
   }, [player, open]);
   const ensureOpen = (at = 0) => { if (!open) player.open(canvasId, frame.id, durationS, at); };
+  const pill = "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs text-gray-300 hover:bg-white/10 max-sm:h-11";
   return (
     <div className="flex flex-col gap-2 px-4 pb-3" data-testid="motion-transport">
       <div className="flex items-center gap-1.5">
@@ -114,8 +91,8 @@ function Transport({ doc, canvasId, frame, kids, player }: { doc: Y.Doc; canvasI
       </div>
       {reduced && <p id={`motion-reduced-${frame.id}`} data-testid="motion-reduced-note" className="text-xs text-gray-300">Reduced motion is on. Drag the timeline to preview.</p>}
       <div className="flex items-center gap-1">
-        <button type="button" data-testid="motion-loop" aria-pressed={!!view?.loop && open} onClick={() => { ensureOpen(player.time); player.setLoop(!(view?.loop ?? false)); }} className={cn("flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs text-gray-300 hover:bg-white/10 max-sm:h-11", view?.loop && open && "bg-white/85 text-[#0e0e0e] hover:bg-white/85", focusRing)}><Repeat className="size-3.5" aria-hidden /> Loop</button>
-        <button type="button" data-testid="motion-stop" disabled={!open} onClick={() => player.close()} className={cn("flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs text-gray-300 hover:bg-white/10 disabled:opacity-35 max-sm:h-11", focusRing)}><Square className="size-3" aria-hidden /> Stop</button>
+        <button type="button" data-testid="motion-loop" aria-pressed={!!view?.loop && open} onClick={() => { ensureOpen(player.time); player.setLoop(!(view?.loop ?? false)); }} className={cn(pill, view?.loop && open && "bg-white/85 text-[#0e0e0e] hover:bg-white/85", focusRing)}><Repeat className="size-3.5" aria-hidden /> Loop</button>
+        <button type="button" data-testid="motion-stop" disabled={!open} onClick={() => player.close()} className={cn(pill, "disabled:opacity-35", focusRing)}><Square className="size-3" aria-hidden /> Stop</button>
         <span className="ml-auto text-[11px] text-gray-500" aria-live="polite">{open ? "Previewing on the canvas" : "Edit on the canvas"}</span>
       </div>
     </div>
@@ -123,27 +100,16 @@ function Transport({ doc, canvasId, frame, kids, player }: { doc: Y.Doc; canvasI
 }
 
 export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motionApi }: { canvasId: string; doc: Y.Doc; frame: FrameNode; selectedNodeIds: string[]; api?: MotionApi }) {
-  const [mounted, setMounted] = useState(false);
+  const [mounted, setMounted] = useState(false), tick = useDocTick(doc), player = motionPlayer();
   useEffect(() => setMounted(true), []);
-  const tick = useDocTick(doc);
-  const player = motionPlayer();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const kids = useMemo<NativeNode[]>(() => frameChildren(doc, frame.id), [doc, frame.id, tick]);
   const targets = useMemo(() => presetTargets(frame, kids, selectedNodeIds), [frame, kids, selectedNodeIds]);
-  const [chosen, setChosen] = useState<MotionPreset | null>(null);
-  const [status, setStatus] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
-  const r = useMotionRender(api, canvasId, doc, frame);
-  const durationS = frame.durationS ?? MOTION_DEFAULTS.durationS;
-  const fps = frame.fps ?? MOTION_DEFAULTS.fps;
-  const stored = r.state?.fingerprint;
-  const matches = useMemo(() => !!stored && motionFingerprintMatches(stored, frame, kids), [stored, frame, kids]);
+  const [chosen, setChosen] = useState<MotionPreset | null>(null), [status, setStatus] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
+  const r = useMotionRender(api, canvasId, doc, frame), durationS = frame.durationS ?? MOTION_DEFAULTS.durationS, fps = frame.fps ?? MOTION_DEFAULTS.fps;
+  const stored = r.state?.fingerprint, matches = useMemo(() => !!stored && motionFingerprintMatches(stored, frame, kids), [stored, frame, kids]);
   const freshness: MotionFreshness | null = !r.loaded ? null : !r.state?.output ? "none" : matches ? "current" : "stale";
-  const stale = freshness === "stale";
-  const job = r.state?.job;
-  const failed = job?.status === "failed" ? job.error : null;
-  const stopped = failed === "render cancelled";
-  const out = r.state?.output;
-
+  const stale = freshness === "stale", job = r.state?.job, failed = job?.status === "failed" ? job.error : null, stopped = failed === "render cancelled", out = r.state?.output;
   useEffect(() => setMotionFreshness(frame.id, freshness), [frame.id, freshness]);
   useEffect(() => () => setMotionFreshness(frame.id, null), [frame.id]);
   const wasActive = useRef(false);
@@ -152,7 +118,6 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
     else if (wasActive.current && job) { wasActive.current = false; setStatus(job.status === "done" ? { text: "MP4 ready", tone: "ok" } : null); }
   }, [r.active, job]);
   useEffect(() => () => { if (player.state?.canvasId === canvasId && player.state.frameId === frame.id) player.close(); }, [player, canvasId, frame.id]);
-
   const ctx: MotionIntentCtx = { doc, frameId: frame.id, player, render: r.render, poster: r.poster };
   const act = (name: MotionIntentName, payload: Record<string, unknown>) => {
     const done = (res: { ok: true; status: string } | { ok: false; reason: string }) => { setStatus(res.ok ? { text: res.status, tone: "ok" } : { text: res.reason, tone: "error" }); if (res.ok && name === "motion.applyPreset") setChosen(payload.preset as MotionPreset); };
@@ -161,7 +126,6 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
   };
   const actRef = useRef(act); actRef.current = act;
   useEffect(() => onMotionRenderRequest(frame.id, () => actRef.current("motion.render", {})), [frame.id]);
-
   if (!mounted) return null;
   return (
     <aside aria-label={`Motion: ${frame.name || "frame"}`} data-testid="motion-panel" data-hotkey-boundary="" onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()} onKeyDown={(e) => {
@@ -194,11 +158,7 @@ export function MotionPanel({ canvasId, doc, frame, selectedNodeIds, api = motio
               </>
             )}
           </div>
-          {freshness && !r.active && (
-            <p data-testid="motion-render-freshness" data-freshness={freshness} className={cn("flex items-center gap-1.5 text-xs", freshness === "current" ? "text-emerald-300" : freshness === "stale" ? "text-amber-200" : "text-gray-300")}>
-              <span aria-hidden className={cn("size-1.5 rounded-full", freshness === "current" ? "bg-emerald-400" : freshness === "stale" ? "bg-amber-300" : "bg-gray-400")} />{FRESHNESS_LABEL[freshness]}
-            </p>
-          )}
+          {freshness && !r.active && <p data-testid="motion-render-freshness" data-freshness={freshness} className={cn("flex items-center gap-1.5 text-xs", FRESH_STYLE[freshness][0])}><span aria-hidden className={cn("size-1.5 rounded-full", FRESH_STYLE[freshness][1])} />{FRESHNESS_LABEL[freshness]}</p>}
           {r.error || (failed && !stopped) ? <p role="alert" className="text-xs text-destructive" data-testid="motion-render-error">{r.error ?? `Render failed: ${failed}`}</p>
             : stopped && !r.active ? <p role="status" className="text-xs text-gray-400" data-testid="motion-render-stopped">Render stopped.</p> : null}
         </FootBar>

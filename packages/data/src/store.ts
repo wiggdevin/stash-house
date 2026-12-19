@@ -31,18 +31,15 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
 export class MoveSaveError extends Error {}
 export const STORE_ACCESS_ERROR_BRAND = Symbol.for("stash.StoreAccessError");
 export const storeAccessMessage = (status: 403 | 404): "forbidden" | "not found" => (status === 403 ? "forbidden" : "not found");
-
 export class StoreAccessError extends Error {
   readonly [STORE_ACCESS_ERROR_BRAND] = true;
   override readonly name = "StoreAccessError";
   constructor(readonly status: 403 | 404) { super(storeAccessMessage(status)); }
 }
-
 export function isStoreAccessError(e: unknown): e is StoreAccessError {
   if (e instanceof StoreAccessError) return true;
-  if (!(e instanceof Error)) return false;
-  const c = e as Error & { status?: unknown; [STORE_ACCESS_ERROR_BRAND]?: unknown };
-  return c[STORE_ACCESS_ERROR_BRAND] === true && (c.status === 403 || c.status === 404);
+  const c = e instanceof Error ? (e as Error & { status?: unknown; [STORE_ACCESS_ERROR_BRAND]?: unknown }) : null;
+  return !!c && c[STORE_ACCESS_ERROR_BRAND] === true && (c.status === 403 || c.status === 404);
 }
 
 function itemRefs(item: StashItem): (string | undefined)[] {
@@ -136,11 +133,9 @@ export class Store {
       this.assertActive();
     } catch (error) { if (typeof pathOrDb === "string") this.#db.close(); throw error; }
   }
-
   ensureAssistantTables(): void { if (!ASSISTANT_READY.has(this.#db)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); ASSISTANT_READY.add(this.#db); } }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
-
   private assertActive(): void {
     if (!this.#db.prepare("SELECT 1 FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.status='active'").get(this.scope.workspaceId, this.scope.userId))
       throw new StoreAccessError(403);
@@ -149,11 +144,9 @@ export class Store {
     this.assertActive();
     if (!this.prepare("SELECT 1 FROM workspace_members WHERE workspace_id=:workspace AND user_id=:actor AND role='owner' AND status='active'").get()) throw new StoreAccessError(403);
   }
-
   prepare(sql: string) {
     if (!sql.includes(":workspace")) throw new Error("scope placeholder missing");
-    const statement = this.#db.prepare(sql);
-    const bindings: Record<string, SQLInputValue> = { ":workspace": this.scope.workspaceId };
+    const statement = this.#db.prepare(sql), bindings: Record<string, SQLInputValue> = { ":workspace": this.scope.workspaceId };
     if (sql.includes(":actor")) bindings[":actor"] = this.scope.userId;
     return {
       get: (...args: SQLInputValue[]) => { this.assertActive(); return statement.get(bindings, ...args); },
@@ -161,7 +154,6 @@ export class Store {
       run: (...args: SQLInputValue[]) => this.transaction(() => statement.run(bindings, ...args)),
     };
   }
-
   ownsWebRefSet(id: string): boolean { return !!this.prepare("SELECT 1 FROM web_ref_sets WHERE workspace_id=:workspace AND user_id=:actor AND id=?").get(id); }
   registerWebRefSet(id: string, createdAt: string): boolean {
     return this.transaction(() => {
@@ -177,35 +169,24 @@ export class Store {
     this.assertActive();
     return Number(this.#db.prepare("SELECT COALESCE(SUM(credits),0) AS n FROM generation_spend WHERE day=?").get(day)!.n) + credits <= cap;
   }
-
   private assertRef(table: "items" | "boards", id: string, inLib: () => unknown, label: string): void {
     this.assertActive();
     if (this.prepare(`SELECT 1 FROM ${table} WHERE workspace_id=:workspace AND id=?`).get(id)) return;
     if (strictWorkspace()) { if (!inLib()) throw new StoreAccessError(404); return; }
-    if (this.#db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND workspace_id<>? LIMIT 1`).get(id, this.scope.workspaceId) && !inLib())
-      throw new Error(`${label} not in workspace`);
+    if (this.#db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND workspace_id<>? LIMIT 1`).get(id, this.scope.workspaceId) && !inLib()) throw new Error(`${label} not in workspace`);
   }
   assertItemReference(id: string): void { this.assertRef("items", id, () => getLibrary().summary(id), "item"); }
   assertBoardReference(id: string): void { if (id !== MADE_BOARD_ID) this.assertRef("boards", id, () => getLibrary().board(id), "board"); else this.assertActive(); }
-
-  private requireCanvasPhase(): void {
-    if (!this.#db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION)) throw new Error("unmigrated stash.db; apply canvas migration phase");
-  }
+  private requireCanvasPhase(): void { if (!this.#db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(CANVAS_PHASE_VERSION)) throw new Error("unmigrated stash.db; apply canvas migration phase"); }
   assertCanvasReference(id: string): void {
     this.requireCanvasPhase(); this.assertActive();
     if (!this.prepare("SELECT 1 FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL").get(id)) throw new StoreAccessError(404);
   }
   registerCanvas(id: string, title: string): void {
     this.requireCanvasPhase();
-    this.transaction(() => {
-      this.prepare("INSERT INTO canvases(workspace_id,id,title,created_by,created_at) VALUES (:workspace,?,?,:actor,?) ON CONFLICT DO NOTHING").run(id, title, nowIso());
-      this.assertCanvasReference(id);
-    });
+    this.transaction(() => { this.prepare("INSERT INTO canvases(workspace_id,id,title,created_by,created_at) VALUES (:workspace,?,?,:actor,?) ON CONFLICT DO NOTHING").run(id, title, nowIso()); this.assertCanvasReference(id); });
   }
-  prepareSetupReceipts(now: number): void {
-    this.assertActive(); this.#db.exec(SETUP_RECEIPT_SCHEMA);
-    this.#db.prepare("DELETE FROM temp.workspace_setup_receipts WHERE expires <= ?").run(now);
-  }
+  prepareSetupReceipts(now: number): void { this.assertActive(); this.#db.exec(SETUP_RECEIPT_SCHEMA); this.#db.prepare("DELETE FROM temp.workspace_setup_receipts WHERE expires <= ?").run(now); }
   listCanvases() { this.requireCanvasPhase(); return this.prepare("SELECT id,title FROM canvases WHERE workspace_id=:workspace AND deleted_at IS NULL ORDER BY id").all(); }
   listCanvasSummaries(): { id: string; title: string; createdAt: string; makes: number }[] {
     this.requireCanvasPhase();
@@ -217,17 +198,14 @@ export class Store {
     if (strictWorkspace()) this.assertOwner();
     return Number(this.prepare("UPDATE canvases SET deleted_at=? WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL").run(nowIso(), id).changes) > 0;
   }
-
   saveBoardPairs(): { item_id: string; board_id: string }[] { return this.prepare("SELECT DISTINCT item_id, board_id FROM saves WHERE workspace_id=:workspace").all() as { item_id: string; board_id: string }[]; }
   boardsOfItem(itemId: string): string[] { return this.prepare("SELECT DISTINCT board_id FROM saves WHERE workspace_id=:workspace AND item_id=?").all(itemId).map((r) => String(r.board_id)); }
-
   private toBoard(r: Row): Board {
     const n = (this.prepare("SELECT count(*) AS n FROM saves WHERE workspace_id = :workspace AND board_id = ?").get(r.id as string) as { n: number }).n;
     return { id: r.id as string, slug: r.slug as string, title: r.title as string, description: (r.description as string | null) ?? null, cover: (r.cover as string | null) ?? null, origin: "user", parentId: (r.parent_id as string | null) ?? null, isPrivate: r.is_private === 1, itemCount: Number(n), createdAt: r.created_at as string, updatedAt: r.updated_at as string };
   }
   listBoards(): Board[] { return (this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace ORDER BY created_at").all() as Row[]).map((r) => this.toBoard(r)); }
   getBoard(id: string): Board | null { const r = this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined; return r ? this.toBoard(r) : null; }
-
   createBoard(input: { title: string; description?: string | null; parentId?: string | null; isPrivate?: boolean }): Board {
     if (input.parentId && !this.getBoard(input.parentId)) throw new StoreAccessError(404);
     const id = uid("b"), now = nowIso();
@@ -235,9 +213,7 @@ export class Store {
       .run(id, `${slugify(input.title)}-${id.slice(2, 8)}`, input.title, input.description ?? null, input.parentId ?? null, input.isPrivate ? 1 : 0, now, now);
     return this.getBoard(id)!;
   }
-
   transaction<T>(fn: () => T): T { return runInTransaction(this.#db, () => { this.assertActive(); return fn(); }); }
-
   addSaves(boardId: string, itemIds: string[], part: string | null = null, idOf: (itemId: string) => string = () => uid("s")): Save[] {
     this.transaction(() => {
       for (const id of itemIds) this.assertItemReference(id);
@@ -249,7 +225,6 @@ export class Store {
     });
     return this.listSaves(boardId).filter((s) => itemIds.includes(s.itemId) && s.part === part);
   }
-
   updateBoard(id: string, patch: { title?: string; description?: string | null; isPrivate?: boolean; cover?: string | null }): Board | null {
     return this.transaction(() => {
       const b = this.getBoard(id);
@@ -260,12 +235,10 @@ export class Store {
       return this.getBoard(id);
     });
   }
-
   deleteBoard(id: string): boolean {
     if (strictWorkspace()) this.assertOwner();
     return Number(this.prepare("DELETE FROM boards WHERE workspace_id = :workspace AND id = ?").run(id).changes) > 0;
   }
-
   removeSaves(saveIds: string[]): number {
     return this.transaction(() => {
       if (strictWorkspace()) {
@@ -277,7 +250,6 @@ export class Store {
       return saveIds.reduce((n, id) => n + Number(del.run(id).changes), 0);
     });
   }
-
   moveSave(saveId: string, before: string | null, after: string | null): string {
     const save = this.getSave(saveId);
     if (!save) throw new MoveSaveError(`unknown save ${saveId}`);
@@ -287,18 +259,17 @@ export class Store {
       notAdjMsg: "before and after are not adjacent", emptyMsg: "give before or after: the board has other saves",
     }, (m) => new MoveSaveError(m));
     return this.transaction(() => {
+      const set = this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?");
       if (rest.some((s, i) => i > 0 && rest[i - 1]!.order >= s.order)) {
-        const keys = generateNKeysBetween(null, null, rest.length), set = this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?");
+        const keys = generateNKeysBetween(null, null, rest.length);
         rest = rest.map((s, i) => { set.run(keys[i]!, s.id); return { ...s, order: keys[i]! }; });
       }
       const ord = generateKeyBetween(rest[at - 1]?.order ?? null, rest[at]?.order ?? null);
-      this.prepare("UPDATE saves SET ord = ? WHERE workspace_id = :workspace AND id = ?").run(ord, saveId);
+      set.run(ord, saveId);
       return ord;
     });
   }
-
   private toSave = (r: Row): Save => ({ id: r.id as string, boardId: r.board_id as string, itemId: r.item_id as string, part: (r.part as string | null) ?? null, order: r.ord as string, note: (r.note as string | null) ?? null, savedAt: r.saved_at as string });
-
   savedBoardsOf(itemIds: readonly string[]): { itemId: string; boardIds: string[] }[] {
     const ids = [...new Set(itemIds)];
     if (!ids.length) return [];
@@ -308,10 +279,8 @@ export class Store {
     for (const r of rows) out.set(r.item_id, [...(out.get(r.item_id) ?? []), r.board_id]);
     return [...out].map(([itemId, boardIds]) => ({ itemId, boardIds }));
   }
-
   listSaves(boardId: string): Save[] { return (this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND board_id = ? ORDER BY ord").all(boardId) as Row[]).map(this.toSave); }
   getSave(id: string): Save | null { const r = this.prepare("SELECT * FROM saves WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined; return r ? this.toSave(r) : null; }
-
   putItem(item: StashItem): StashItem {
     const parsed = StashItemSchema.parse(item);
     this.transaction(() => {
@@ -323,12 +292,7 @@ export class Store {
     });
     return parsed;
   }
-
-  getItem(id: string): StashItem | null {
-    const r = this.prepare("SELECT json FROM items WHERE workspace_id = :workspace AND id = ?").get(id) as { json: string } | undefined;
-    return r ? StashItemSchema.parse(JSON.parse(r.json)) : null;
-  }
-
+  getItem(id: string): StashItem | null { const r = this.prepare("SELECT json FROM items WHERE workspace_id = :workspace AND id = ?").get(id) as { json: string } | undefined; return r ? StashItemSchema.parse(JSON.parse(r.json)) : null; }
   deleteItem(id: string): { removedSaves: number } | null {
     if (strictWorkspace()) this.assertOwner();
     if (!this.prepare("SELECT 1 FROM items WHERE workspace_id = :workspace AND id = ?").get(id)) return null;
@@ -340,20 +304,16 @@ export class Store {
       return { removedSaves };
     });
   }
-
   listItems(): StashItem[] { return (this.prepare("SELECT json FROM items WHERE workspace_id = :workspace ORDER BY created_at DESC").all() as { json: string }[]).map((r) => StashItemSchema.parse(JSON.parse(r.json))); }
-
   addMembership(m: Omit<Membership, "order">): Membership {
     return this.transaction(() => {
       this.assertItemReference(m.kitId); this.assertItemReference(m.itemId);
       const last = this.prepare("SELECT ord FROM memberships WHERE workspace_id = :workspace AND kit_id = ? ORDER BY ord DESC LIMIT 1").get(m.kitId) as { ord: string } | undefined;
       const order = generateKeyBetween(last?.ord ?? null, null);
-      this.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT DO UPDATE SET role = excluded.role")
-        .run(m.kitId, m.itemId, m.part, m.role, order);
+      this.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, :actor, ?,?,?,?,?) ON CONFLICT DO UPDATE SET role = excluded.role").run(m.kitId, m.itemId, m.part, m.role, order);
       return { ...m, order };
     });
   }
-
   listMemberships(kitId: string): Membership[] {
     return (this.prepare("SELECT * FROM memberships WHERE workspace_id = :workspace AND kit_id = ? ORDER BY ord").all(kitId) as Row[]).map((r) => ({
       kitId: r.kit_id as string, itemId: r.item_id as string, part: (r.part as string | null) ?? null, role: r.role as string, order: r.ord as string,
@@ -366,14 +326,10 @@ type DatabaseEntry = { identity: IdentityStore; scopes: Map<string, Store> };
 const sharedStores = (): Map<string, DatabaseEntry> => ((globalThis as typeof globalThis & { [SHARED]?: Map<string, DatabaseEntry> })[SHARED] ??= new Map());
 function databaseEntry(path: string): DatabaseEntry {
   const stores = sharedStores();
-  let entry = stores.get(path);
-  if (!entry) stores.set(path, (entry = { identity: openIdentityStore(path), scopes: new Map() }));
-  return entry;
+  return stores.get(path) ?? (stores.set(path, { identity: openIdentityStore(path), scopes: new Map() }), stores.get(path)!);
 }
 export const getIdentityStore = (): IdentityStore => databaseEntry(defaultStorePath()).identity;
 export function getStore(scope: StoreScope): Store {
   const path = defaultStorePath(), entry = databaseEntry(path), key = JSON.stringify([scope.workspaceId, scope.userId]);
-  let store = entry.scopes.get(key);
-  if (!store) entry.scopes.set(key, (store = new Store(scope, entry.identity.db, () => sharedStores().delete(path))));
-  return store;
+  return entry.scopes.get(key) ?? (entry.scopes.set(key, new Store(scope, entry.identity.db, () => sharedStores().delete(path))), entry.scopes.get(key)!);
 }

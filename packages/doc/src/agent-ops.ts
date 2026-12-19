@@ -2,9 +2,10 @@ import type * as Y from "yjs";
 import { isNativeNodeType, type CanvasItemNode, type GenErrorCode, type GenJobStatus } from "@stash/schema";
 import {
   createSection, docInternals, findFreeCentre, frameChildIds, groupName, listItemNodes,
-  lockedPartOf, obstacles, partsOf, placeItem, placedSize, PLACEMENT_GAP, remove, root,
+  lockedPartOf, obstacles, partsOf, placeItem, placedSize, PLACEMENT_GAP, remove,
   type OpOrigin, type PlaceItemInput,
 } from "./ops.ts";
+import { secs } from "./group-bounds.ts";
 import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
 import { groupNodes, setGroup, setGroupProblem } from "./group-ops.ts";
@@ -13,17 +14,15 @@ const { tx, patch, get } = docInternals;
 type Json = Record<string, any>;
 export function anchor(doc: Y.Doc): { x: number; y: number } {
   const obs = obstacles(doc);
-  if (!obs.length) return { x: 0, y: 0 };
-  return {
-    x: (Math.min(...obs.map((b) => b.left)) + Math.max(...obs.map((b) => b.left + b.width))) / 2,
-    y: (Math.min(...obs.map((b) => b.top)) + Math.max(...obs.map((b) => b.top + b.height))) / 2,
-  };
+  return obs.length
+    ? { x: (Math.min(...obs.map((b) => b.left)) + Math.max(...obs.map((b) => b.left + b.width))) / 2, y: (Math.min(...obs.map((b) => b.top)) + Math.max(...obs.map((b) => b.top + b.height))) / 2 }
+    : { x: 0, y: 0 };
 }
+export const freeSpot = (doc: Y.Doc, x: number | undefined, y: number | undefined, width: number, height: number, exclude?: string[]) =>
+  x !== undefined && y !== undefined ? { x, y } : findFreeCentre(doc, { near: { x: x ?? anchor(doc).x, y: y ?? anchor(doc).y }, width, height, gap: PLACEMENT_GAP, exclude });
 export function agentPlaceItem(doc: Y.Doc, input: Omit<PlaceItemInput, "x" | "y"> & { x?: number; y?: number }, origin: OpOrigin): string {
   return tx(doc, origin, () => {
-    const at = input.x !== undefined && input.y !== undefined
-      ? { x: input.x, y: input.y }
-      : findFreeCentre(doc, { near: { x: input.x ?? anchor(doc).x, y: input.y ?? anchor(doc).y }, ...placedSize(input), gap: PLACEMENT_GAP });
+    const { width, height } = placedSize(input), at = freeSpot(doc, input.x, input.y, width, height);
     const id = placeItem(doc, { ...input, x: at.x, y: at.y }, origin);
     patch(doc, "artboards", id, { createdBy: origin });
     return id;
@@ -37,10 +36,7 @@ export function agentCreateSection(doc: Y.Doc, input: { name: string; nodeIds?: 
     if (input.x === undefined || input.y === undefined) return groupNodes(doc, ids, name, origin);
   }
   return tx(doc, origin, () => {
-    const { width, height } = BEHAVIOUR.sectionSize;
-    const at = input.x !== undefined && input.y !== undefined
-      ? { x: input.x, y: input.y }
-      : findFreeCentre(doc, { near: anchor(doc), width, height, gap: PLACEMENT_GAP });
+    const { width, height } = BEHAVIOUR.sectionSize, at = freeSpot(doc, input.x, input.y, width, height);
     const id = createSection(doc, { left: at.x, top: at.y, width, height, name }, origin);
     patch(doc, "sections", id, { createdBy: origin });
     if (ids.length) setGroup(doc, ids, id, origin);
@@ -55,14 +51,11 @@ export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { r
     for (const id of [...new Set(ids)]) {
       const n = get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
       const kids = n?.type === "frame" ? frameChildIds(doc, id).map((c) => get<Json>(doc, "artboards", c)) : [];
-      if (n && createdByOrigin(n, origin) && n.locked !== true && kids.every((k) => k && createdByOrigin(k, origin) && k.locked !== true) && !lockedPartOf(doc, id)) {
-        removed.push(id);
-      } else refused.push(id);
+      if (n && createdByOrigin(n, origin) && n.locked !== true && kids.every((k) => k && createdByOrigin(k, origin) && k.locked !== true) && !lockedPartOf(doc, id)) removed.push(id);
+      else refused.push(id);
     }
     const gone = new Set(removed);
-    const cascaded = removed
-      .flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])])
-      .filter((id) => !gone.has(id));
+    const cascaded = removed.flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])]).filter((id) => !gone.has(id));
     if (removed.length) remove(doc, removed, origin);
     return { removed, refused, cascaded: [...new Set(cascaded)] };
   });
@@ -83,22 +76,15 @@ export interface PlaceholderInput { itemId: string; jobId: string; name: string;
 export function placeGenerationPlaceholder(doc: Y.Doc, input: PlaceholderInput, origin: OpOrigin): string {
   if (!(input.width > 0 && input.height > 0)) throw new Error("placeholder width and height must be positive");
   return tx(doc, origin, () => {
-    const near = { x: input.x ?? anchor(doc).x, y: input.y ?? anchor(doc).y };
-    const at = findFreeCentre(doc, { near, width: input.width, height: input.height, gap: PLACEMENT_GAP, exclude: [...root(doc, "sections").keys()] });
-    const id = agentPlaceItem(doc, {
-      itemId: input.itemId, itemKind: "image", name: input.name, width: input.width, height: input.height,
-      cache: { title: input.name, cover: null, width: input.width, height: input.height }, x: at.x, y: at.y,
-    }, origin);
+    const at = findFreeCentre(doc, { near: { x: input.x ?? anchor(doc).x, y: input.y ?? anchor(doc).y }, width: input.width, height: input.height, gap: PLACEMENT_GAP, exclude: [...secs(doc).keys()] });
+    const id = agentPlaceItem(doc, { itemId: input.itemId, itemKind: "image", name: input.name, width: input.width, height: input.height, cache: { title: input.name, cover: null, width: input.width, height: input.height }, x: at.x, y: at.y }, origin);
     patch(doc, "artboards", id, { genJobId: input.jobId, genStatus: "initiated" });
     return id;
   });
 }
 const nodeForJob = (doc: Y.Doc, jobId: string) => listItemNodes(doc).find((n) => n.genJobId === jobId);
 export function setGenerationStatus(doc: Y.Doc, jobId: string, status: GenJobStatus, error: GenErrorCode | null, origin: OpOrigin): void {
-  tx(doc, origin, () => {
-    const n = nodeForJob(doc, jobId);
-    if (n) patch(doc, "artboards", n.id, { genStatus: status, genError: status === "failure" ? (error ?? "internal") : undefined });
-  });
+  tx(doc, origin, () => { const n = nodeForJob(doc, jobId); if (n) patch(doc, "artboards", n.id, { genStatus: status, genError: status === "failure" ? (error ?? "internal") : undefined }); });
 }
 export function completeGeneration(doc: Y.Doc, jobId: string, cache: CanvasItemNode["cache"], origin: OpOrigin): void {
   if (!(cache.width > 0 && cache.height > 0)) throw new Error("result width and height must be positive");

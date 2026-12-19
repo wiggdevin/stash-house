@@ -6,20 +6,15 @@ import { chatLibraryId, chatProgram, chatVersion } from "@/genui/lib/chat/source
 import { motionLibraryId, motionVersion } from "@/genui/lib/motion/source";
 import { readStoryboardPanel, storyboardLibraryId, storyboardVersion } from "@/genui/lib/storyboard/source";
 
-export type PanelKind =
-  | "Palette" | "CampaignBrief" | "CampaignBriefForm" | "ItemGrid" | "AdContactSheet"
-  | "FlowMap" | "MotionAudition" | "StoryboardStrip" | "BeatSheet" | "CoverageFlags" | "ShotStillPicker";
-
+type PanelKind = "Palette" | "CampaignBrief" | "CampaignBriefForm" | "ItemGrid" | "AdContactSheet" | "FlowMap" | "MotionAudition" | "StoryboardStrip" | "BeatSheet" | "CoverageFlags" | "ShotStillPicker";
 const FRAME_PANELS: ReadonlySet<PanelKind> = new Set(["FlowMap", "MotionAudition", "StoryboardStrip", "CoverageFlags", "ShotStillPicker"]);
-const ASKS_RE = new RegExp(`^(?:how|what|why|which|would|should|is there|are there|do you|(?:is|are|do|does|did|can|could|will|shall)\\s+(?:it|this|that|we|i|they))\\b|[,;:]\\s*(?:how|what|why|which|would|should|is there|are there|do you|(?:is|are|do|does|did|can|could|will|shall)\\s+(?:it|this|that|we|i|they))\\b`, "i");
-
+const ASKS = `(?:how|what|why|which|would|should|is there|are there|do you|(?:is|are|do|does|did|can|could|will|shall)\\s+(?:it|this|that|we|i|they))\\b`;
+const ASKS_RE = new RegExp(`^${ASKS}|[,;:]\\s*${ASKS}`, "i"), LEAD = "(?:(?:please|can you|could you)\\s+)*";
+const canvasRe = (verbs: string, tail: string) => new RegExp(`^${LEAD}(?:${verbs})\\b[^.!?]{0,40}\\b${tail}\\b`, "i");
 const CANVAS_PATTERNS: readonly [PanelKind, RegExp][] = [
-  ["FlowMap", /^(?:(?:please|can you|could you)\s+)*(?:show|open|draw)\b[^.!?]{0,40}\bflow\s*map\b/i],
-  ["MotionAudition", /^(?:(?:please|can you|could you)\s+)*(?:audition|preview|compare|show|suggest)\b[^.!?]{0,40}\bmotion\s+presets?\b/i],
-  ["StoryboardStrip", /^(?:(?:please|can you|could you)\s+)*(?:show|open)\b[^.!?]{0,40}\bstoryboard\s+strip\b/i],
-  ["BeatSheet", /^(?:(?:please|can you|could you)\s+)*(?:propose|plan|draft|write|outline|suggest|give)\b[^.!?]{0,40}\bbeat\s*sheet\b/i],
-  ["CoverageFlags", /^(?:(?:please|can you|could you)\s+)*(?:check|show|flag|review)\b[^.!?]{0,40}\b(?:shot\s+)?coverage\b/i],
-  ["ShotStillPicker", /^(?:(?:please|can you|could you)\s+)*(?:pick|choose)\b[^.!?]{0,40}\bstill\b/i],
+  ["FlowMap", canvasRe("show|open|draw", "flow\\s*map")], ["MotionAudition", canvasRe("audition|preview|compare|show|suggest", "motion\\s+presets?")],
+  ["StoryboardStrip", canvasRe("show|open", "storyboard\\s+strip")], ["BeatSheet", canvasRe("propose|plan|draft|write|outline|suggest|give", "beat\\s*sheet")],
+  ["CoverageFlags", canvasRe("check|show|flag|review", "(?:shot\\s+)?coverage")], ["ShotStillPicker", canvasRe("pick|choose", "still")],
 ];
 
 export function panelKind(req: ChatRequest): PanelKind | null {
@@ -27,8 +22,7 @@ export function panelKind(req: ChatRequest): PanelKind | null {
   if (/^(?:campaign brief:|apply\b|explain\b|what is\b)/i.test(message)) return null;
   const polite = /^(?:please\s+)?(?:can|could)\s+you\s+(?:please\s+)?[a-z]/i.test(message) && !/\b(?:or|should)\b/i.test(message);
   if ((/\?\s*$/.test(message) && !polite) || ASKS_RE.test(message) || /\bprompts?\b|\boptions\b|\badvice\b/i.test(message)) return null;
-  if (/\b(?:make|create|plan|start|build|rebuild)\s+(?:(?:me|us)\s+)?(?:a\s+|an\s+|the\s+)?(?:[\w-]+\s+){0,2}campaign\b/i.test(message))
-    return req.scope.type === "canvas" ? "CampaignBrief" : "CampaignBriefForm";
+  if (/\b(?:make|create|plan|start|build|rebuild)\s+(?:(?:me|us)\s+)?(?:a\s+|an\s+|the\s+)?(?:[\w-]+\s+){0,2}campaign\b/i.test(message)) return req.scope.type === "canvas" ? "CampaignBrief" : "CampaignBriefForm";
   if (/^(?:(?:please|can you|could you)\s+)*(?:(?:suggest|show|give|recommend|design|create|make|build|rebuild|generate|propose|choose|pick|find)\b[^.!?]{0,100}\b|(?:a |an )?)palette\b/i.test(message)) return "Palette";
   if (/\b(?:ad\s+contact\s+sheet|(?:compare|show|try|suggest)\b[^.!?]{0,40}\bad\s+layouts?)\b/i.test(message)) return "AdContactSheet";
   if (/^(?:(?:please|can you|could you)\s+)*(?:show|find|pull|gather)\b[^.!?]{0,100}\bas (?:a )?grid\b/i.test(message)) return "ItemGrid";
@@ -36,21 +30,14 @@ export function panelKind(req: ChatRequest): PanelKind | null {
   return null;
 }
 
-const CHAT_LIB = { libraryId: chatLibraryId, version: chatVersion };
-const SB_LIB = { libraryId: storyboardLibraryId, version: storyboardVersion };
+const CHAT_LIB = { libraryId: chatLibraryId, version: chatVersion }, SB_LIB = { libraryId: storyboardLibraryId, version: storyboardVersion };
 const PANEL_LIBRARY: Record<PanelKind, { libraryId: string; version: number }> = {
-  Palette: CHAT_LIB, CampaignBriefForm: CHAT_LIB, ItemGrid: CHAT_LIB,
-  AdContactSheet: { libraryId: adLibraryId, version: adVersion },
-  CampaignBrief: { libraryId: campaignLibraryId, version: campaignVersion },
-  FlowMap: { libraryId: appLibraryId, version: appVersion },
-  MotionAudition: { libraryId: motionLibraryId, version: motionVersion },
-  StoryboardStrip: SB_LIB, BeatSheet: SB_LIB, CoverageFlags: SB_LIB, ShotStillPicker: SB_LIB,
+  Palette: CHAT_LIB, CampaignBriefForm: CHAT_LIB, ItemGrid: CHAT_LIB, AdContactSheet: { libraryId: adLibraryId, version: adVersion },
+  CampaignBrief: { libraryId: campaignLibraryId, version: campaignVersion }, FlowMap: { libraryId: appLibraryId, version: appVersion },
+  MotionAudition: { libraryId: motionLibraryId, version: motionVersion }, StoryboardStrip: SB_LIB, BeatSheet: SB_LIB, CoverageFlags: SB_LIB, ShotStillPicker: SB_LIB,
 };
-
-export function panelTools(kind: PanelKind): ("search_library" | "get_item" | "get_canvas" | "compose_ad")[] {
-  if (FRAME_PANELS.has(kind)) return ["get_canvas"];
-  return kind === "CampaignBrief" ? ["search_library", "get_item", "get_canvas", "compose_ad"] : ["search_library", "get_item"];
-}
+export const panelTools = (kind: PanelKind): ("search_library" | "get_item" | "get_canvas" | "compose_ad")[] =>
+  FRAME_PANELS.has(kind) ? ["get_canvas"] : kind === "CampaignBrief" ? ["search_library", "get_item", "get_canvas", "compose_ad"] : ["search_library", "get_item"];
 
 const RULE: Record<PanelKind, string> = {
   Palette: 'Use exactly root = Palette("Short palette name", ["#112233", "#AABBCC"]). Choose 2–8 six-digit hex colours for this request. The person applies them.',
@@ -78,11 +65,7 @@ export function panelRules(req: ChatRequest): string[] {
 export class PanelStream {
   private source = "";
   private readonly made = new Set<string>();
-  constructor(
-    private readonly kind: PanelKind,
-    private readonly publish: (event: Extract<ChatEvent, { type: "panel" }>, final: boolean) => void,
-    private readonly fail: (code: "too_large" | "agent_error", message: string) => void,
-  ) {}
+  constructor(private readonly kind: PanelKind, private readonly publish: (event: Extract<ChatEvent, { type: "panel" }>, final: boolean) => void, private readonly fail: (code: "too_large" | "agent_error", message: string) => void) {}
   toolCall() { this.source = ""; }
   composed(frameId: string) { this.made.add(frameId); }
   delta(chunk: string) { this.replace(this.source + chunk); }
@@ -91,38 +74,31 @@ export class PanelStream {
     this.source = source;
     if (final && !new RegExp(`^\\s*root\\s*=\\s*${this.kind}\\s*\\(`).test(source)) return this.fail("agent_error", "The agent returned a different panel than requested.");
     if (!source.trim()) return;
-    if (final && this.kind === "CampaignBrief") {
-      const brief = readCampaignBrief(source);
-      if (brief && brief.frameIds.some((id) => !this.made.has(id))) return this.fail("agent_error", "The campaign named an ad this run did not make.");
-    }
+    if (final && this.kind === "CampaignBrief" && readCampaignBrief(source)?.frameIds.some((id) => !this.made.has(id))) return this.fail("agent_error", "The campaign named an ad this run did not make.");
     if (this.kind === "CampaignBrief" && !final) return;
     this.publish({ type: "panel", ...PANEL_LIBRARY[this.kind], source }, final);
   }
   finish(answer: string) { this.replace(answer || this.source, true); }
 }
 
-export const PANEL_SUMMARY_MAX = 300;
-
+const countUnit = (title: string, n: number, one: string) => ` ${JSON.stringify(title)}: ${n} ${n === 1 ? one : `${one}s`}`;
 export function panelSummary(e: { libraryId: string; version: number; source: string }): string {
   const name = /^\s*root\s*=\s*([A-Z][A-Za-z0-9]{0,39})\s*\(/.exec(e.source)?.[1];
   if (!name) return "Panel";
+  const is = (id: string, v: number) => e.libraryId === id && e.version === v;
   let line = `Panel ${name}`;
-  const program = e.libraryId === chatLibraryId && e.version === chatVersion ? chatProgram(e.source, false) : null;
+  const program = is(chatLibraryId, chatVersion) ? chatProgram(e.source, false) : null;
   if (program) {
     const args = JSON.parse(`[${program.slice(program.indexOf("(") + 1, -1)}]`) as [string | string[], string[]?];
-    line += Array.isArray(args[0]) ? ` items: ${args[0].join(", ")}` : ` ${JSON.stringify(args[0])}`;
-    if (args[1]?.length) line += `: ${args[1].join(", ")}`;
+    line += (Array.isArray(args[0]) ? ` items: ${args[0].join(", ")}` : ` ${JSON.stringify(args[0])}`) + (args[1]?.length ? `: ${args[1].join(", ")}` : "");
   }
-  const sheet = e.libraryId === adLibraryId && e.version === adVersion ? readAdSheet(e.source) : null;
+  const sheet = is(adLibraryId, adVersion) ? readAdSheet(e.source) : null;
   if (sheet) line += ` ${JSON.stringify(sheet.headline)}: ${sheet.templates.join(", ")}`;
-  const brief = e.libraryId === campaignLibraryId && e.version === campaignVersion ? readCampaignBrief(e.source) : null;
-  if (brief) line += ` ${JSON.stringify(brief.name)}: ${brief.frameIds.length} ${brief.frameIds.length === 1 ? "ad" : "ads"}`;
-  const flow = e.libraryId === appLibraryId && e.version === appVersion ? readFlowMap(e.source) : null;
-  if (flow) line += ` ${JSON.stringify(flow.title)}: ${flow.frameIds.length} ${flow.frameIds.length === 1 ? "screen" : "screens"}`;
-  const sb = e.libraryId === storyboardLibraryId && e.version === storyboardVersion ? readStoryboardPanel(e.source) : null;
-  if (sb) {
-    const n = sb.root === "BeatSheet" ? sb.props.shots.length : sb.root === "ShotStillPicker" ? 1 : sb.props.frameIds.length;
-    line += ` ${JSON.stringify(sb.props.title)}: ${n} ${n === 1 ? "shot" : "shots"}`;
-  }
-  return line.length > PANEL_SUMMARY_MAX ? `${line.slice(0, PANEL_SUMMARY_MAX - 1)}…` : line;
+  const brief = is(campaignLibraryId, campaignVersion) ? readCampaignBrief(e.source) : null;
+  if (brief) line += countUnit(brief.name, brief.frameIds.length, "ad");
+  const flow = is(appLibraryId, appVersion) ? readFlowMap(e.source) : null;
+  if (flow) line += countUnit(flow.title, flow.frameIds.length, "screen");
+  const sb = is(storyboardLibraryId, storyboardVersion) ? readStoryboardPanel(e.source) : null;
+  if (sb) line += countUnit(sb.props.title, sb.root === "BeatSheet" ? sb.props.shots.length : sb.root === "ShotStillPicker" ? 1 : sb.props.frameIds.length, "shot");
+  return line.length > 300 ? `${line.slice(0, 299)}…` : line;
 }

@@ -1,7 +1,3 @@
-/**
- * Shared wrapper for the site API routes (Maker-D): caller check first, make id check, then the handler; refusals
- * (SiteHttpError, AgentHttpError, canvas peer failures) answer JSON with their status.
- */
 import { WritePathError } from "@stash/data";
 import { MakeIdSchema } from "@stash/schema";
 import { CanvasPeerError } from "@/agent-server/canvas-peer";
@@ -26,8 +22,7 @@ export function siteRoute(handler: (req: Request, makeId: string) => Promise<Res
         const run = liveRun(agentRunOf(req));
         if (run) {
           const { state, unchanged } = await response.clone().json();
-          if (!unchanged && state.makeId === makeId && run.scope === "canvas:" + state.canvasId)
-            siteReviews(run).frames.set(state.frameId, { makeId, rev: state.rev });
+          if (!unchanged && state.makeId === makeId && run.scope === "canvas:" + state.canvasId) siteReviews(run).frames.set(state.frameId, { makeId, rev: state.rev });
         }
       }
       return response;
@@ -41,17 +36,12 @@ export function siteRoute(handler: (req: Request, makeId: string) => Promise<Res
   });
 }
 
-/**
- * An agent run (x-stash-agent-run) may put only items from its allowed set into a site: the user's selection, the
- * canvas, the context board, its own results, and library items it found with search_library. A header naming a run that is not live is refused.
- */
 export async function checkSiteRunItems(req: Request, itemIds: readonly string[]): Promise<void> {
   const runId = agentRunOf(req);
   if (!runId) return;
   const run = liveRun(runId);
   if (!run) throw new AgentHttpError(403, "this agent run is not live");
   refusePlaceholders(run, itemIds);
-  // Library items this run found with search_library count too (dock intent decision 6), on a fresh canvas as well.
   const rest = [...new Set(itemIds)].filter((id) => !run.siteSourceItemIds?.has(id));
   if (rest.length) await checkRunSources(run, rest.map((itemId) => ({ itemId })));
 }

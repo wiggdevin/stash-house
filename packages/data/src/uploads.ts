@@ -67,9 +67,7 @@ export function sniffUpload(b: Uint8Array): { ext: UploadExt; kind: "image" | "v
   return null;
 }
 
-export class UploadError extends Error {
-  constructor(message: string, readonly status: 400 | 413 | 415) { super(message); }
-}
+export class UploadError extends Error { constructor(message: string, readonly status: 400 | 413 | 415) { super(message); } }
 
 export function saveUpload(bytes: Uint8Array, store: Store): { path: string; kind: "image" | "video"; mime: string; bytes: number } {
   if (!bytes.length) throw new UploadError("empty file", 400);
@@ -82,8 +80,7 @@ export function saveUpload(bytes: Uint8Array, store: Store): { path: string; kin
     return store.transaction(() => {
       abs = workspaceMediaPath(store.scope, path);
       mkdirSync(dirname(abs), { recursive: true, mode: 0o700 });
-      const fd = openSync(abs, "wx", 0o600);
-      written = true;
+      const fd = openSync(abs, "wx", 0o600); written = true;
       try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
       store.prepare("INSERT INTO uploads (workspace_id,id,path,uploader_id,kind,bytes,created_at,status) VALUES (:workspace,?,?,:actor,?,?,?,'ready')").run(name, path, type.kind, bytes.length, nowIso());
       return { path, kind: type.kind, mime: type.mime, bytes: bytes.length };
@@ -98,29 +95,21 @@ export function uploadExists(path: string, store: Store): boolean {
   try { return lstatSync(workspaceMediaPath(store.scope, path)).isFile(); } catch { return false; }
 }
 
-export function uploadPathsOf(item: StashItem): string[] {
-  const out = new Set<string>();
-  const walk = (v: unknown): void => {
-    if (Array.isArray(v)) return v.forEach(walk);
-    if (!v || typeof v !== "object") return;
-    const o = v as Record<string, unknown>;
-    if (o.root === "store" && typeof o.path === "string" && UPLOAD_PATH_PATTERN.test(o.path)) out.add(o.path);
-    Object.values(o).forEach(walk);
-  };
-  walk(item);
-  return [...out];
+function collectUploads(v: unknown, out: Set<string>, strict: boolean): void {
+  if (Array.isArray(v)) { v.forEach((x) => collectUploads(x, out, strict)); return; }
+  if (strict && typeof v === "string") { const p = /^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1]; if (p && UPLOAD_PATH_PATTERN.test(p)) out.add(p); return; }
+  if (!v || typeof v !== "object") return;
+  const o = v as Record<string, unknown>;
+  if (o.root === "store") {
+    if (strict && typeof o.path !== "string") throw new Error("invalid media reference");
+    if (typeof o.path === "string" && UPLOAD_PATH_PATTERN.test(o.path)) out.add(o.path);
+  }
+  Object.values(o).forEach((x) => collectUploads(x, out, strict));
 }
+export const uploadPathsOf = (item: StashItem): string[] => { const out = new Set<string>(); collectUploads(item, out, false); return [...out]; };
 
 function references(query: (sql: string) => Record<string, unknown>[]): Set<string> {
-  const used = new Set<string>();
-  const walk = (v: unknown): void => {
-    if (Array.isArray(v)) { v.forEach(walk); return; }
-    if (typeof v === "string") { const p = /^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1]; if (p && UPLOAD_PATH_PATTERN.test(p)) used.add(p); return; }
-    if (!v || typeof v !== "object") return;
-    const o = v as Record<string, unknown>;
-    if (o.root === "store") { if (typeof o.path !== "string") throw new Error("invalid media reference"); if (UPLOAD_PATH_PATTERN.test(o.path)) used.add(o.path); }
-    Object.values(o).forEach(walk);
-  };
+  const used = new Set<string>(), walk = (v: unknown) => collectUploads(v, used, true);
   for (const r of query("SELECT json FROM items")) walk(StashItemSchema.parse(JSON.parse(String(r.json))));
   for (const t of ["makes", "make_versions"]) for (const r of query(`SELECT json FROM ${t}`)) {
     const v = JSON.parse(String(r.json));

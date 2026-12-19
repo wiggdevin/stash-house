@@ -14,9 +14,7 @@ const SOURCE = "awwwards";
 const CLIENT = Symbol.for("stash.web-refs.client");
 const awwwardsClient = (): PageClient => ((globalThis as { [CLIENT]?: PageClient })[CLIENT] ??= new AwwwardsClient());
 
-export class WebRefError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 429 | 502 | 503, message: string) { super(message); }
-}
+export class WebRefError extends Error { constructor(readonly status: 400 | 404 | 409 | 429 | 502 | 503, message: string) { super(message); } }
 
 function upstream(e: unknown, what: string): WebRefError {
   if (e instanceof WebRefError) return e;
@@ -28,12 +26,8 @@ function upstream(e: unknown, what: string): WebRefError {
 }
 
 function finishSet(input: SearchInput, scope: StoreScope, deps: WebRefDeps, source: StoredSet["source"], used: string, coverage: WebRefCoverage, results: StoredResult[]): WebRefSet {
-  const set: StoredSet = {
-    id: newSetId(), source, q: input.q.slice(0, 200), used: used.slice(0, 80),
-    createdAt: (deps.now?.() ?? new Date()).toISOString(), coverage, results: results.map((r, index) => ({ ...r, index })),
-  };
-  writeSet(set, scope);
-  pruneSets(scope);
+  const set: StoredSet = { id: newSetId(), source, q: input.q.slice(0, 200), used: used.slice(0, 80), createdAt: (deps.now?.() ?? new Date()).toISOString(), coverage, results: results.map((r, index) => ({ ...r, index })) };
+  writeSet(set, scope); pruneSets(scope);
   return publicSet(set);
 }
 
@@ -43,8 +37,7 @@ export async function searchWebReferences(input: SearchInput, scope: StoreScope,
     const a = searchInspo({ words: inspoWords(input.q), kind: input.kind, tags: canonicalTags(input.tags), technology: input.technology ? canonicalTags([input.technology])[0] : undefined, color: input.color, award: input.award }, limit);
     return finishSet(input, scope, deps, "inspo", a.used, a.coverage, a.hits.map((h) => ({ index: 0, slug: h.slug, title: h.title, studio: null, tags: h.tags, awards: [], pageUrl: h.pageUrl, liveUrl: h.liveUrl, savedItemId: null, kind: h.kind })));
   }
-  const plan = planSearch(input.q, { award: input.award, tags: input.tags, color: input.color, technology: input.technology });
-  const extra = input.kind === "component" ? ["kind component"] : [];
+  const plan = planSearch(input.q, { award: input.award, tags: input.tags, color: input.color, technology: input.technology }), extra = input.kind === "component" ? ["kind component"] : [];
   let html: string;
   try { html = await (deps.client ?? awwwardsClient()).page(plan.url); } catch (e) { throw upstream(e, "search"); }
   const cards = parseListing(html);
@@ -52,10 +45,7 @@ export async function searchWebReferences(input: SearchInput, scope: StoreScope,
   const picked = rankCards(cards.filter((c) => cardMatches(c, plan.checks)), plan.words).slice(0, limit);
   const coverage: WebRefCoverage = !picked.length ? "none" : plan.unchecked.length || extra.length ? "approximate" : "exact";
   const used = extra.length ? `${plan.used}${plan.unchecked.length ? ", " : " · not applied: "}${extra.join(", ")}` : plan.used;
-  return finishSet(input, scope, deps, "awwwards", used, coverage, picked.map((c) => ({
-    index: 0, slug: c.slug, title: c.title, studio: c.studio, tags: c.tags.slice(0, 20), awards: c.awards.slice(0, 8),
-    pageUrl: `${BASE_URL}${c.detailPath}`, liveUrl: c.liveUrl, savedItemId: null, kind: "site" as const, thumbnailPath: c.thumbnailPath, detailPath: c.detailPath,
-  })));
+  return finishSet(input, scope, deps, "awwwards", used, coverage, picked.map((c) => ({ index: 0, slug: c.slug, title: c.title, studio: c.studio, tags: c.tags.slice(0, 20), awards: c.awards.slice(0, 8), pageUrl: `${BASE_URL}${c.detailPath}`, liveUrl: c.liveUrl, savedItemId: null, kind: "site" as const, thumbnailPath: c.thumbnailPath, detailPath: c.detailPath })));
 }
 
 export function getWebRefSet(id: string, scope: StoreScope): WebRefSet | null {
@@ -74,48 +64,33 @@ function resultOf(setId: string, index: number, scope: StoreScope) {
 }
 
 const MIME_OF = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" } as const;
-
 export async function webRefThumb(setId: string, index: number, scope: StoreScope, deps: WebRefDeps = {}): Promise<{ bytes: Uint8Array; mime: string }> {
   const { result } = resultOf(setId, index, scope);
   if (!result.thumbnailPath) throw new WebRefError(404, "this reference has no screenshot");
-  const dir = thumbDirOf(scope, setId);
-  const cached = existsSync(dir) ? readdirSync(dir).find((f) => f.startsWith(`${index}.`)) : undefined;
-  if (cached) {
-    const ext = cached.slice(cached.indexOf(".") + 1) as keyof typeof MIME_OF;
-    if (ext in MIME_OF) return { bytes: new Uint8Array(readFileSync(thumbFileOf(scope, setId, cached))), mime: MIME_OF[ext] };
-  }
+  const dir = thumbDirOf(scope, setId), cached = existsSync(dir) ? readdirSync(dir).find((f) => f.startsWith(`${index}.`)) : undefined;
+  if (cached) { const ext = cached.slice(cached.indexOf(".") + 1) as keyof typeof MIME_OF; if (ext in MIME_OF) return { bytes: new Uint8Array(readFileSync(thumbFileOf(scope, setId, cached))), mime: MIME_OF[ext] }; }
   let img;
   try { img = await fetchScreenshot(result.thumbnailPath, 440, deps.fetchFn); } catch (e) { throw upstream(e, "screenshot"); }
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(thumbFileOf(scope, setId, `${index}.${img.ext}`), img.bytes);
+  mkdirSync(dir, { recursive: true }); writeFileSync(thumbFileOf(scope, setId, `${index}.${img.ext}`), img.bytes);
   return { bytes: img.bytes, mime: img.mime };
 }
 
 const httpUrl = (u: string | null | undefined) => (u && HttpUrlSchema.safeParse(u).success ? u : null);
-
 export function saveWebReference(storeScope: StoreScope, setId: string, index: number, deps: WebRefDeps = {}): Promise<{ item: StashItem; already: boolean }> {
   const first = resultOf(setId, index, storeScope);
   if (first.set.source !== "awwwards" || !first.result.detailPath || !first.result.thumbnailPath)
     throw new WebRefError(409, "this reference comes from the local catalogue; open its site instead, saving it is not available yet");
   return withSetLock(storeScope, setId, async () => {
-    const { set, result: row } = resultOf(setId, index, storeScope), store = getStore(storeScope);
-    const existing = row.savedItemId ? store.getItem(row.savedItemId) : null;
+    const { set, result: row } = resultOf(setId, index, storeScope), store = getStore(storeScope), existing = row.savedItemId ? store.getItem(row.savedItemId) : null;
     if (existing) return { item: existing, already: true };
-
-    let detail: SiteDetail | null = null;
+    let detail: SiteDetail | null = null, img;
     try { detail = parseDetail(await (deps.client ?? awwwardsClient()).page(row.detailPath!)); }
-    catch (e) {
-      if (e instanceof BlockedError) throw upstream(e, "site page");
-      console.warn(`[web-refs] site page ${row.detailPath} unread: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    let img;
+    catch (e) { if (e instanceof BlockedError) throw upstream(e, "site page"); console.warn(`[web-refs] site page ${row.detailPath} unread: ${e instanceof Error ? e.message : String(e)}`); }
     try { img = await fetchScreenshot(row.thumbnailPath!, 880, deps.fetchFn); } catch (e) { throw upstream(e, "screenshot"); }
-
     resultOf(setId, index, storeScope);
     const saved = saveUpload(img.bytes, store);
     try {
-      const now = (deps.now?.() ?? new Date()).toISOString();
-      const liveUrl = httpUrl(detail?.liveUrl) ?? httpUrl(row.liveUrl), demoUrl = liveUrl ?? row.pageUrl, title = row.title.slice(0, 200);
+      const now = (deps.now?.() ?? new Date()).toISOString(), liveUrl = httpUrl(detail?.liveUrl) ?? httpUrl(row.liveUrl), demoUrl = liveUrl ?? row.pageUrl, title = row.title.slice(0, 200);
       const rights: Rights = {
         use: "educational", educationalUse: true, commercialUse: false, redistribution: false,
         attribution: `${title}${row.studio ? ` by ${row.studio}` : ""}, found on Awwwards (${row.pageUrl})`,
@@ -125,24 +100,11 @@ export function saveWebReference(storeScope: StoreScope, setId: string, index: n
       const item = buildUserItem(CreateItemInputSchema.parse({
         kind: "site-template", title, summary: detail?.description ? detail.description.slice(0, 2000) : null,
         tags: [...new Set([...row.tags, ...row.awards].map((t) => t.trim().slice(0, 60)).filter(Boolean))].slice(0, 30),
-        payload: {
-          demoUrl, pages: [{ name: "Home", url: demoUrl, media: { media: { root: "store", path: saved.path }, width: img.width, height: img.height } }],
-          tech: (detail?.technologies ?? []).map((t) => t.slice(0, 60)).slice(0, 40),
-          palette: (detail?.palette ?? []).slice(0, 32).map((hex) => ({ hex })),
-        },
-      }), {
-        now,
-        origin: {
-          source: SOURCE, sourceUrl: row.pageUrl, rights,
-          sourceMeta: { slug: row.slug, studio: row.studio, liveUrl, awards: detail?.awards.length ? detail.awards : row.awards, nominee: detail?.nominee ?? null, setId: set.id, query: set.q, detailRead: detail !== null },
-        },
-      });
+        payload: { demoUrl, pages: [{ name: "Home", url: demoUrl, media: { media: { root: "store", path: saved.path }, width: img.width, height: img.height } }], tech: (detail?.technologies ?? []).map((t) => t.slice(0, 60)).slice(0, 40), palette: (detail?.palette ?? []).slice(0, 32).map((hex) => ({ hex })) },
+      }), { now, origin: { source: SOURCE, sourceUrl: row.pageUrl, rights, sourceMeta: { slug: row.slug, studio: row.studio, liveUrl, awards: detail?.awards.length ? detail.awards : row.awards, nominee: detail?.nominee ?? null, setId: set.id, query: set.q, detailRead: detail !== null } } });
       writeSet({ ...set, results: set.results.map((r) => (r.index === index ? { ...r, savedItemId: item.id } : r)) }, storeScope);
       store.putItem(item);
       return { item, already: false };
-    } catch (e) {
-      deleteUploads([saved.path], store);
-      throw e;
-    }
+    } catch (e) { deleteUploads([saved.path], store); throw e; }
   });
 }

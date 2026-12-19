@@ -3,42 +3,34 @@ import { ClipTimelineSchema, clipLayout, framePreset, type ApplyRecipeResponse, 
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, jsonInit, needCanvas, origin, pollRender, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { call, flushOk, jsonInit, needCanvas, origin, pollRender, post, refundMakerBudget, takeMakerBudget } from "./http";
 
 type Names = "make_clip" | "render_clip" | "apply_recipe";
 type Json = Record<string, any>;
-
 async function editableClip(ctx: ToolContext, makeId: string): Promise<ClipStateResponse> {
-  const { doc } = needCanvas(ctx);
-  const state = await call<ClipStateResponse>(ctx, `/makes/${encodeURIComponent(makeId)}/clip`);
+  const { doc } = needCanvas(ctx), state = await call<ClipStateResponse>(ctx, `/makes/${encodeURIComponent(makeId)}/clip`);
   if (ctx.config.scope.type === "canvas" && state.make.canvasId !== ctx.config.scope.canvasId) throw new ToolError("that make belongs to another canvas");
   const why = agentEditRefusal(doc, state.make.frameId, origin(ctx), ctx.config.context.selectedNodeIds);
   if (why) throw new ToolError(`${why}. Work only on clips you made or the user selected.`);
   return state;
 }
-
 function posterOf(item: Json): { ref: MediaRef; kind: string } | null {
-  const p = item?.payload ?? {};
-  const ref: MediaRef | null = item?.kind === "image" ? p.media : item?.kind === "video" || item?.kind === "motion" ? (p.poster ?? item?.cover?.media) : item?.cover?.media;
+  const p = item?.payload ?? {}, ref: MediaRef | null = item?.kind === "image" ? p.media : item?.kind === "video" || item?.kind === "motion" ? (p.poster ?? item?.cover?.media) : item?.cover?.media;
   return ref && typeof ref === "object" && ref.root !== "remote" ? { ref, kind: item.kind } : null;
 }
-
 const timelineOut = (s: ClipStateResponse) => ({
-  makeId: s.make.id, frameId: s.make.frameId, rev: s.make.rev,
-  totalS: s.timeline ? Math.round(clipLayout(s.timeline).totalS * 100) / 100 : 0,
+  makeId: s.make.id, frameId: s.make.frameId, rev: s.make.rev, totalS: s.timeline ? Math.round(clipLayout(s.timeline).totalS * 100) / 100 : 0,
   size: s.timeline ? `${s.timeline.width}x${s.timeline.height}@${s.timeline.fps}` : null,
   segments: s.timeline?.segments.map((x) => ({ id: x.id, itemId: x.itemId, part: x.part, inS: x.inS, durationS: x.durationS, fit: x.fit, transition: x.transition })) ?? [],
   overlays: s.timeline?.overlays.map((o) => ({ id: o.id, text: o.text.slice(0, 120), startS: o.startS, endS: o.endS, position: o.position })) ?? [],
   problems: s.problems,
 });
-
 export const renderWait = { pollMs: 1_000, maxMs: 120_000 };
 const leftRunning = new WeakMap<object, Map<string, string>>();
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async make_clip(ctx, input) {
-    const { doc, canvasId } = needCanvas(ctx);
-    const preset = framePreset(input.presetId);
+    const { doc, canvasId } = needCanvas(ctx), preset = framePreset(input.presetId);
     if (!preset || preset.makeType !== "clip") throw new ToolError("use clip-wide, clip-vertical or clip-square");
     const parsed = ClipTimelineSchema.safeParse({
       width: preset.width, height: preset.height, fps: 30, background: "#0e0e0e",
@@ -46,9 +38,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       overlays: (input.overlays ?? []).map((o, i) => ({ id: `o${i + 1}`, text: o.text, startS: o.startS, endS: o.endS, fontItemId: null, fontSize: Math.round(Math.min(preset.width, preset.height) * 0.06), color: "#fdfdfd", position: o.position ?? "bottom" })),
     });
     if (!parsed.success) throw new ToolError(`the timeline is not valid: ${parsed.error.issues[0]?.message ?? "bad input"}`);
-    const timeline = parsed.data;
-    const title = input.title ?? "Clip";
-    const first = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(timeline.segments[0]!.itemId)}`).catch(() => null);
+    const timeline = parsed.data, title = input.title ?? "Clip", first = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(timeline.segments[0]!.itemId)}`).catch(() => null);
     takeMakerBudget(ctx, "nodes", 2);
     const at = findFreeCentre(doc, { near: { x: 0, y: 0 }, width: preset.width, height: preset.height, gap: PLACEMENT_GAP });
     const frameId = createFrame(doc, { makeType: "clip", presetId: preset.id, name: title, x: at.x, y: at.y }, origin(ctx));
@@ -57,39 +47,31 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const { make } = await call<{ make: Make }>(ctx, "/makes", post({ canvasId, frameId, makeType: "clip", title }));
       makeId = make.id;
       setFrameMake(doc, frameId, make.id, origin(ctx));
-      const state = await call<ClipStateResponse>(ctx, `/makes/${make.id}/clip`, jsonInit("PUT", { rev: make.rev, timeline }));
-      const poster = first ? posterOf(first.item) : null;
+      const state = await call<ClipStateResponse>(ctx, `/makes/${make.id}/clip`, jsonInit("PUT", { rev: make.rev, timeline })), poster = first ? posterOf(first.item) : null;
       if (poster) addLayer(doc, { frameId, width: preset.width, height: preset.height, itemId: timeline.segments[0]!.itemId, itemKind: poster.kind as never, part: null, media: poster.ref, mediaKind: "image", item: first!.item as never, fit: "cover", role: "background", name: "Clip poster" }, origin(ctx));
       await ctx.flush?.();
       return untrusted({ ...timelineOut(state), next: "Call render_clip with this makeId to make the MP4." });
     } catch (e) {
-      const gone = removeOwnNodes(doc, [frameId], origin(ctx)).removed.includes(frameId);
-      const synced = await Promise.resolve(ctx.flush?.()).then(() => true, () => false);
+      const gone = removeOwnNodes(doc, [frameId], origin(ctx)).removed.includes(frameId), synced = await flushOk(ctx);
       if (gone && synced) refundMakerBudget(ctx, "nodes", 2);
       if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;
     }
   },
-
   async render_clip(ctx, input) {
     needCanvas(ctx);
     const { job, output, next } = await pollRender<RenderStateResponse>(ctx, leftRunning, renderWait, {
-      resolve: async () => {
-        const current = await editableClip(ctx, input.makeId);
-        return { makeId: input.makeId, path: `/makes/${encodeURIComponent(input.makeId)}/clip/render`, current: { job: current.job, output: current.output } };
-      },
+      resolve: async () => { const current = await editableClip(ctx, input.makeId); return { makeId: input.makeId, path: `/makes/${encodeURIComponent(input.makeId)}/clip/render`, current: { job: current.job, output: current.output } }; },
       nextHint: "Still rendering. Call render_clip again with this makeId to keep waiting; it does not start a second render.",
     });
     return untrusted({ job, output, ...(next ? { next } : {}) });
   },
-
   async apply_recipe(ctx, input) {
     const state = await editableClip(ctx, input.makeId);
     const res = await call<ApplyRecipeResponse>(ctx, `/makes/${encodeURIComponent(input.makeId)}/recipe`, post({ itemId: input.itemId, rev: state.make.rev, ...(input.stepIndexes ? { stepIndexes: input.stepIndexes } : {}) }));
     return untrusted({ makeId: input.makeId, rev: res.rev, changed: !res.dryRun, applied: res.applied, skipped: res.skipped, totalS: Math.round(clipLayout(res.timeline).totalS * 100) / 100 });
   },
 };
-
 export const descriptions: Record<Names, string> = {
   make_clip: "Make a clip frame and timeline (≤60 s) from library items: images hold for durationS, videos play from inS. Segments may crossfade (transition fade) and cover or contain the frame. Optional text overlays with a time range. Returns the makeId.",
   render_clip: "Render a clip make to MP4 (H.264 + AAC, ffmpeg on this machine) and wait for it (up to two minutes; call again to keep waiting on a running render). At most 2 renders per run. Only clips you made or the user selected.",

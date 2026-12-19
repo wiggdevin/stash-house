@@ -16,28 +16,22 @@ import { runnerAvailability } from "./models";
 import { assertOpenCanvas, ChatRefused, runChat } from "./runner";
 import { agentGlobals, AsyncQueue, type LoopReservation } from "./state";
 
-export const LOOP_LOCK_WAIT_MS = 120_000;
+const LOOP_LOCK_WAIT_MS = 120_000, LANE_GAP = 600, NOTES_WIDTH = 560, NOTES_HEIGHT = 720;
 export const LOOP_LOCK_TTL_MS = 60_000;
-const LANE_GAP = 600, NOTES_WIDTH = 560, NOTES_HEIGHT = 720;
 const NOTES_ORIGIN = (loopId: string) => `agent:loop.${loopId}` as const;
 
 export class LoopRefused extends Error {
   constructor(readonly status: number, readonly code: LoopErrorCode, message: string) { super(message); }
 }
 
-export interface LoopRun { loopId: string; events: AsyncIterableIterator<LoopEvent>; stop(): void; }
+interface LoopRun { loopId: string; events: AsyncIterableIterator<LoopEvent>; stop(): void; }
 
 export function writeLock(live: (id: string) => boolean = () => false) {
-  let holder: { id: string; lease: string; timer: NodeJS.Timeout } | null = null;
+  let holder: { id: string; lease: string; timer: NodeJS.Timeout } | null = null, closed = false;
   let waiting: { id: string; resolve: (lease: string | null) => void; timer: NodeJS.Timeout }[] = [];
-  let closed = false;
   const grant = (id: string, resolve: (lease: string | null) => void) => {
     const lease = randomBytes(16).toString("hex");
-    const expire = () => {
-      if (holder?.lease !== lease) return;
-      if (live(id)) holder.timer = setTimeout(expire, LOOP_LOCK_TTL_MS).unref();
-      else next();
-    };
+    const expire = () => { if (holder?.lease === lease) { if (live(id)) holder.timer = setTimeout(expire, LOOP_LOCK_TTL_MS).unref(); else next(); } };
     holder = { id, lease, timer: setTimeout(expire, LOOP_LOCK_TTL_MS).unref() };
     resolve(lease);
   };
@@ -45,9 +39,12 @@ export function writeLock(live: (id: string) => boolean = () => false) {
     if (holder) clearTimeout(holder.timer);
     holder = null;
     const w = waiting.shift();
-    if (!w) return;
-    clearTimeout(w.timer);
-    grant(w.id, w.resolve);
+    if (w) { clearTimeout(w.timer); grant(w.id, w.resolve); }
+  };
+  const cancelWaiting = (pred: (w: (typeof waiting)[number]) => boolean) => {
+    const keep: typeof waiting = [];
+    for (const w of waiting) if (pred(w)) { clearTimeout(w.timer); w.resolve(null); } else keep.push(w);
+    waiting = keep;
   };
   return {
     acquire(id: string): Promise<string | null> {
@@ -58,43 +55,23 @@ export function writeLock(live: (id: string) => boolean = () => false) {
         waiting.push(w);
       });
     },
-    release(id: string, lease: string): boolean {
-      if (holder?.id !== id || holder.lease !== lease) return false;
-      next();
-      return true;
-    },
-    drop(id: string) {
-      for (const w of waiting.filter((x) => x.id === id)) { clearTimeout(w.timer); w.resolve(null); }
-      waiting = waiting.filter((x) => x.id !== id);
-      if (holder?.id === id) next();
-    },
-    close() {
-      closed = true;
-      for (const w of waiting) { clearTimeout(w.timer); w.resolve(null); }
-      waiting = [];
-      if (holder) clearTimeout(holder.timer);
-      holder = null;
-    },
+    release: (id: string, lease: string) => holder?.id === id && holder.lease === lease && (next(), true),
+    drop(id: string) { cancelWaiting((w) => w.id === id); if (holder?.id === id) next(); },
+    close() { closed = true; cancelWaiting(() => true); if (holder) clearTimeout(holder.timer); holder = null; },
   };
 }
 
 function noteParts(reply: string, round: number, earlier: string): { kind: "peer" | "own"; text: string } {
-  const lines = `${reply}\n${earlier}`.split("\n").map((l) => l.replace(/^[\s>*_#-]+/, ""));
-  const peer = /^peer\s+note\s*:\s*/i;
+  const lines = `${reply}\n${earlier}`.split("\n").map((l) => l.replace(/^[\s>*_#-]+/, "")), peer = /^peer\s+note\s*:\s*/i;
   let text = reply, kind: "peer" | "own" = "own";
   for (const m of round > 1 ? [peer, /^note\s*:\s*/i] : [/^note\s*:\s*/i]) {
     const line = lines.find((l) => m.test(l));
-    if (line) {
-      text = line.replace(m, "").replace(/^[*_\s]+/, "").replace(/[*_]+$/, "");
-      if (m === peer) kind = "peer";
-      break;
-    }
+    if (line) { text = line.replace(m, "").replace(/^[*_\s]+/, "").replace(/[*_]+$/, ""); if (m === peer) kind = "peer"; break; }
   }
   return { kind, text: text.replace(/\s+/g, " ").trim().slice(0, LOOP_NOTE_MAX) || "(no note)" };
 }
 
-export const noteOf = (reply: string, round = 1, earlier = ""): string => noteParts(reply, round, earlier).text;
-
+export const noteOf = (reply: string, round = 1, earlier = "") => noteParts(reply, round, earlier).text;
 export function loopNote(reply: string, round: number, earlier: string, readSeats: number[]): string {
   const { kind, text } = noteParts(reply, round, earlier);
   if (round < 2) return text;
@@ -105,49 +82,31 @@ export function loopNote(reply: string, round: number, earlier: string, readSeat
 export function roundTurn(round: number, brief: string, peers: LoopPeer[], own: string[], seat = 1): string {
   const peer = [...peers].sort((a, b) => ((a.seat - seat + 99) % 99) - ((b.seat - seat + 99) % 99)).find((p) => p.frameIds.length);
   const read = peer ? `First call read_site with frameId ${peer.frameIds[0]} (seat ${peer.seat}'s site) to read it.` : "No other seat made a site you can read; say so in your Peer note.";
-  return [
-    `Design loop round ${round}. ${read}`,
-    'Then write one line that starts with "Peer note: " and says one thing you take from that site or will do differently because of it.',
-    `Then revise your own site${own.length ? ` (frame ${own[0]})` : ""} with read_site and change_site. Do not build a new site.`,
-    "", `The brief: ${brief}`,
-  ].join("\n");
+  return `Design loop round ${round}. ${read}\nThen write one line that starts with "Peer note: " and says one thing you take from that site or will do differently because of it.\nThen revise your own site${own.length ? ` (frame ${own[0]})` : ""} with read_site and change_site. Do not build a new site.\n\nThe brief: ${brief}`;
 }
 
-export function noteRowText(row: LoopNoteRow): string {
-  return (`Round ${row.round} · seat ${row.seat} · ${row.model} · ${row.frameIds.join(", ") || "no frame"} · ` + row.note).slice(0, CARD_LIMITS.rowText);
-}
-
+export const noteRowText = (row: LoopNoteRow) => `Round ${row.round} · seat ${row.seat} · ${row.model} · ${row.frameIds.join(", ") || "no frame"} · ${row.note}`.slice(0, CARD_LIMITS.rowText);
 export function appendNotes(body: string, rows: LoopNoteRow[]): string {
   const sep = body ? "\n\n" : "", room = CARD_LIMITS.body - body.length - sep.length;
-  if (room <= 0) return body;
-  const added = rows.map(noteRowText).join("\n\n").slice(0, room);
+  const added = room > 0 ? rows.map(noteRowText).join("\n\n").slice(0, room) : "";
   return added ? body + sep + added : body;
 }
 
-interface Seat {
-  seat: number; model: AgentModel; conversationId?: string; frameIds: string[];
-  lastReply: string; roundText: string; readFrames: Set<string>;
-}
+interface Seat { seat: number; model: AgentModel; conversationId?: string; frameIds: string[]; lastReply: string; roundText: string; readFrames: Set<string>; }
 
 function lanes(doc: Y.Doc, seats: number): { x: number; y: number }[] {
   let bottom = -Infinity, left = Infinity;
   doc.getMap("artboards").forEach((v) => {
     const n = (v as { toJSON(): Record<string, unknown> }).toJSON();
-    if (n.parentId || typeof n.top !== "number" || typeof n.height !== "number" || typeof n.left !== "number" || typeof n.width !== "number") return;
-    bottom = Math.max(bottom, n.top + n.height / 2);
-    left = Math.min(left, n.left - n.width / 2);
+    if (!n.parentId && typeof n.top === "number" && typeof n.height === "number" && typeof n.left === "number" && typeof n.width === "number") {
+      bottom = Math.max(bottom, n.top + n.height / 2); left = Math.min(left, n.left - n.width / 2);
+    }
   });
-  const preset = framePreset("site-desktop")!;
-  const y = (Number.isFinite(bottom) ? bottom + LANE_GAP : 0) + preset.height / 2;
-  const x0 = (Number.isFinite(left) ? left : 0) + preset.width / 2;
+  const preset = framePreset("site-desktop")!, y = (Number.isFinite(bottom) ? bottom + LANE_GAP : 0) + preset.height / 2, x0 = (Number.isFinite(left) ? left : 0) + preset.width / 2;
   return Array.from({ length: seats }, (_, i) => ({ x: x0 + i * (preset.width + LANE_GAP), y }));
 }
 
-function mcpGroups(file: string): number[] {
-  try {
-    return readFileSync(file, "utf8").split("\n").map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid);
-  } catch { return []; }
-}
+const mcpGroups = (file: string) => { try { return readFileSync(file, "utf8").split("\n").map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid); } catch { return []; } };
 
 export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { apiBase: string }): LoopRun {
   if (process.env.STASH_AUTH_MODE === "google") throw new LoopRefused(400, "bad_input", "a design loop is not available in this mode");
@@ -167,9 +126,8 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
   const scope = scopeKey(scopeObj), busy = loopAdmissionRefusal(scope);
   if (busy) throw new LoopRefused(409, "busy", busy);
 
-  const loopId = `l_${randomBytes(16).toString("hex")}`, abort = new AbortController();
-  const liveHolders = new Set<string>([`loop:${loopId}`]), lock = writeLock((id) => liveHolders.has(id));
-  const pidDir = mkdtempSync(join(tmpdir(), "stash-loop-"));
+  const loopId = `l_${randomBytes(16).toString("hex")}`, abort = new AbortController(), liveHolders = new Set<string>([`loop:${loopId}`]);
+  const lock = writeLock((id) => liveHolders.has(id)), pidDir = mkdtempSync(join(tmpdir(), "stash-loop-"));
   const reservation: LoopReservation = { loopId, storeScope, stop: () => abort.abort(), lock };
   g.loops.set(scope, reservation);
 
@@ -177,11 +135,7 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
   const seats: Seat[] = input.seats.map((s, i) => ({ seat: i + 1, model: s.model, frameIds: [], lastReply: "", roundText: "", readFrames: new Set<string>() }));
   const pids = new Set<number>(), goneByFile = new Map<string, Set<number>>(), runIds = new Set<string>();
   let notesCardId: string | null = null;
-
-  const readCanvas = <T>(fn: (doc: Y.Doc) => T) => {
-    const grant = openCanvasPeerGrant(input.canvasId);
-    return withCanvasPeer(grant.documentName, fn, { token: grant.token, timeoutMs: cfg.canvasReadMs });
-  };
+  const readCanvas = <T>(fn: (doc: Y.Doc) => T) => { const grant = openCanvasPeerGrant(input.canvasId); return withCanvasPeer(grant.documentName, fn, { token: grant.token, timeoutMs: cfg.canvasReadMs }); };
 
   async function runSeat(s: Seat, round: number, lane: { x: number; y: number }): Promise<boolean> {
     const own = new Set<number>(), pidFile = join(pidDir, `s${s.seat}r${round}`);
@@ -191,27 +145,16 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
       context: { surface: "canvas", selectedNodeIds: [], itemIds: [] }, ...(s.conversationId ? { conversationId: s.conversationId } : {}),
     });
     let events: ReturnType<typeof runChat>;
-    try {
-      events = runChat(storeScope, req, {
-        apiBase: opts.apiBase, signal: abort.signal,
-        seat: { loopId, seat: s.seat, round, rounds: input.rounds, lane, ownFrames: s.frameIds, peers, pidFile, onChild: (pid) => { pids.add(pid); own.add(pid); } },
-      });
-    } catch (e) {
-      queue.push({ type: "error", code: "agent_error", message: e instanceof ChatRefused ? e.event.message : "the seat could not start", seat: s.seat, round } as LoopEvent);
-      return false;
-    }
+    try { events = runChat(storeScope, req, { apiBase: opts.apiBase, signal: abort.signal, seat: { loopId, seat: s.seat, round, rounds: input.rounds, lane, ownFrames: s.frameIds, peers, pidFile, onChild: (pid) => { pids.add(pid); own.add(pid); } } }); }
+    catch (e) { queue.push({ type: "error", code: "agent_error", message: e instanceof ChatRefused ? e.event.message : "the seat could not start", seat: s.seat, round } as LoopEvent); return false; }
     s.conversationId = events.conversationId;
     queue.push({ type: "seat_start", seat: s.seat, model: s.model, round, conversationId: events.conversationId });
     let ok = false, runId: string | null = null;
-    s.roundText = "";
-    s.readFrames = new Set();
+    s.roundText = ""; s.readFrames = new Set();
     const readCalls = new Map<string, string>();
     try {
       for await (const e of events as AsyncIterable<ChatEvent>) {
-        if (e.type === "tool_call" && e.name === "read_site") {
-          const frameId = (e.input as { frameId?: unknown } | null)?.frameId;
-          if (typeof frameId === "string") readCalls.set(e.callId, frameId);
-        }
+        if (e.type === "tool_call" && e.name === "read_site") { const frameId = (e.input as { frameId?: unknown } | null)?.frameId; if (typeof frameId === "string") readCalls.set(e.callId, frameId); }
         if (e.type === "tool_result" && e.ok && readCalls.has(e.callId)) s.readFrames.add(readCalls.get(e.callId)!);
         if (e.type === "start") { runIds.add((runId = e.runId)); liveHolders.add(e.runId); }
         if (e.type === "text") s.roundText += `${e.text}\n`;
@@ -257,13 +200,10 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
         id: f.id, makeType: f.makeType, makeId: typeof f.makeId === "string" ? f.makeId : null,
         by: typeof (f as unknown as { createdBy?: unknown }).createdBy === "string" ? (f as unknown as { createdBy: string }).createdBy : null,
       })));
-      const rows: LoopNoteRow[] = [];
-      const readSeats = (s: Seat) => seats.filter((p) => p !== s && p.frameIds.some((f) => s.readFrames.has(f))).map((p) => p.seat);
+      const rows: LoopNoteRow[] = [], readSeats = (s: Seat) => seats.filter((p) => p !== s && p.frameIds.some((f) => s.readFrames.has(f))).map((p) => p.seat);
       seats.forEach((s, i) => {
         if (s.conversationId) s.frameIds = frames.filter((f) => f.makeType === "site" && f.makeId && f.by === `agent:chat.${s.conversationId}`).map((f) => f.id).slice(0, 8);
-        if (!ok[i]) return;
-        rows.push(LoopNoteRowSchema.parse({ round, seat: s.seat, model: s.model, note: loopNote(s.lastReply, round, s.roundText, readSeats(s)), frameIds: s.frameIds }));
-        queue.push({ type: "seat_done", seat: s.seat, round, ok: true, frameIds: s.frameIds });
+        if (ok[i]) { rows.push(LoopNoteRowSchema.parse({ round, seat: s.seat, model: s.model, note: loopNote(s.lastReply, round, s.roundText, readSeats(s)), frameIds: s.frameIds })); queue.push({ type: "seat_done", seat: s.seat, round, ok: true, frameIds: s.frameIds }); }
       });
       seats.forEach((s, i) => { if (!ok[i]) queue.push({ type: "seat_done", seat: s.seat, round, ok: false, frameIds: s.frameIds }); });
       if (rows.length) await writeNotes(rows, lane[0]!);
@@ -276,8 +216,7 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
 
   void (async () => {
     let status: LoopStatus = "partial";
-    try { status = await drive(); }
-    catch {
+    try { status = await drive(); } catch {
       queue.push({ type: "error", code: "agent_error", message: abort.signal.aborted ? "The design loop was stopped." : "The design loop could not continue. What the seats made is kept." });
       status = abort.signal.aborted ? "stopped" : "partial";
     } finally {
@@ -285,11 +224,9 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
       for (let i = 0; i < 2400 && [...runIds].some((id) => g.runs.has(id)); i++) await new Promise((r) => setTimeout(r, 25));
       for (const f of readdirSync(pidDir)) for (const pid of mcpGroups(join(pidDir, f))) if (!goneByFile.get(join(pidDir, f))?.has(pid)) pids.add(pid);
       await Promise.all([...pids].map((pid) => groupGone(pid)));
-      rmSync(pidDir, { recursive: true, force: true });
-      lock.close();
+      rmSync(pidDir, { recursive: true, force: true }); lock.close();
       if (g.loops.get(scope) === reservation) g.loops.delete(scope);
-      queue.push({ type: "loop_done", loopId, status, notesCardId });
-      queue.end();
+      queue.push({ type: "loop_done", loopId, status, notesCardId }); queue.end();
     }
   })();
 
@@ -297,11 +234,7 @@ export function startLoop(storeScope: StoreScope, input: LoopRequest, opts: { ap
 }
 
 export function stopLoop(storeScope: StoreScope, loopId: string): boolean {
-  for (const r of agentGlobals().loops.values()) {
-    if (r.loopId === loopId && r.storeScope.workspaceId === storeScope.workspaceId && r.storeScope.userId === storeScope.userId) {
-      r.stop();
-      return true;
-    }
-  }
+  for (const r of agentGlobals().loops.values())
+    if (r.loopId === loopId && r.storeScope.workspaceId === storeScope.workspaceId && r.storeScope.userId === storeScope.userId) { r.stop(); return true; }
   return false;
 }

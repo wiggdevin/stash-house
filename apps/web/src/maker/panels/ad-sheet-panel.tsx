@@ -24,7 +24,6 @@ export function adSheetBlock(doc: Y.Doc | null, frameId: string | null, pinned: 
   if (frame.makeType !== "ad") return pinned ? "These layouts apply to ad frames only" : "Select an ad frame to compare these layouts.";
   return frame.locked ? "This frame is locked. Unlock it to apply a layout." : null;
 }
-
 const panelBlock = (doc: Y.Doc, id: string | null | undefined) => {
   if (!id) return null;
   const p = getLivePanel(doc, id);
@@ -32,14 +31,11 @@ const panelBlock = (doc: Y.Doc, id: string | null | undefined) => {
 };
 
 export async function sheetStyle(doc: Y.Doc, frameId: string): Promise<SheetStyle> {
-  const makeId = getFrame(doc, frameId)?.makeId;
-  const make = makeId ? await makeActionsApi.get(makeId) : null;
-  const spec = make?.makeType === "ad" ? AdSpecSchema.safeParse(make.spec) : null;
+  const makeId = getFrame(doc, frameId)?.makeId, make = makeId ? await makeActionsApi.get(makeId) : null, spec = make?.makeType === "ad" ? AdSpecSchema.safeParse(make.spec) : null;
   if (!make || !spec?.success) return AUTO_STYLE;
   const kit = spec.data.brandMakeId ? kitsOnCanvas(doc).find((k) => k.makeId === spec.data.brandMakeId) : undefined;
   if (spec.data.brandMakeId && !kit) throw new Error("This ad's brand kit is no longer on this canvas. Restore the kit frame, or pick other colours in the ad panel and update the ad.");
-  const palette = kit ? undefined : make.madeFrom.find((m) => m.role === "palette")?.itemId;
-  const { family, fontItemId } = spec.data.font;
+  const palette = kit ? undefined : make.madeFrom.find((m) => m.role === "palette")?.itemId, { family, fontItemId } = spec.data.font;
   return { colors: kit ? `kit:${kit.frameId}` : palette ? `item:${palette}` : "auto", fontItemId: fontItemId ?? "auto", fonts: fontItemId ? [{ itemId: fontItemId, family }] : [] };
 }
 
@@ -50,16 +46,10 @@ const sheetInputs = (doc: Y.Doc, frameId: string, headline: string, style: Pick<
 
 export function AdSheetPanel({ doc, frameId, canvasId, source, program, pinned = false, panelId = null }: { doc: Y.Doc; frameId: string | null; canvasId: string | null; source: string; program: string; pinned?: boolean; panelId?: string | null }) {
   useDocTick(doc);
-  const props = useMemo(() => readAdSheet(source), [source]);
-  const frame = frameId ? getFrame(doc, frameId) : null;
-  const adFrame = frame?.makeType === "ad" ? frame : null;
-  const [tiles, setTiles] = useState<ReadonlyMap<AdTemplateId, AdSheetTile>>(new Map());
-  const [busy, setBusy] = useState<AdTemplateId | null>(null);
-  const [applied, setApplied] = useState<{ frameId: string; templateId: AdTemplateId } | null>(null);
-  const [status, setStatus] = useState("");
-  const running = useRef(false);
-  const [fid, tw, th] = [adFrame?.id ?? null, adFrame?.width, adFrame?.height];
-  const onFrame = fid ? readAd(doc, fid) : null;
+  const props = useMemo(() => readAdSheet(source), [source]), frame = frameId ? getFrame(doc, frameId) : null, adFrame = frame?.makeType === "ad" ? frame : null;
+  const [tiles, setTiles] = useState<ReadonlyMap<AdTemplateId, AdSheetTile>>(new Map()), [busy, setBusy] = useState<AdTemplateId | null>(null);
+  const [applied, setApplied] = useState<{ frameId: string; templateId: AdTemplateId } | null>(null), [status, setStatus] = useState(""), running = useRef(false);
+  const [fid, tw, th] = [adFrame?.id ?? null, adFrame?.width, adFrame?.height], onFrame = fid ? readAd(doc, fid) : null;
   const content = onFrame ? JSON.stringify([onFrame.subline, onFrame.cta, onFrame.backgroundItemId, onFrame.componentItemIds]) : "";
 
   useEffect(() => {
@@ -76,13 +66,11 @@ export function AdSheetPanel({ doc, frameId, canvasId, source, program, pinned =
 
   const adLayout = (templateId: AdTemplateId) => {
     if (!props || !fid) return;
-    const target = fid;
-    running.current = true; setBusy(templateId);
+    const target = fid; running.current = true; setBusy(templateId);
     void (async () => {
       try {
         if (!getFrame(doc, target)?.makeId && !canvasId) throw new Error("Open the canvas this frame is on to apply a layout.");
-        const style = await sheetStyle(doc, target);
-        const p = await planAd(doc, canvasId ?? "", { id: target }, { ...sheetInputs(doc, target, props.headline, style), templateId }, style.fonts);
+        const style = await sheetStyle(doc, target), p = await planAd(doc, canvasId ?? "", { id: target }, { ...sheetInputs(doc, target, props.headline, style), templateId }, style.fonts);
         const stop = panelBlock(doc, panelId) ?? adSheetBlock(doc, target, pinned);
         if (stop) throw new Error(stop);
         let kept = 0;
@@ -98,14 +86,11 @@ export function AdSheetPanel({ doc, frameId, canvasId, source, program, pinned =
     })();
   };
 
-  const pState = panelId ? getLivePanel(doc, panelId)?.state : undefined;
-  const parsedT = AdTemplateIdSchema.safeParse(pState?.appliedTemplate);
+  const pState = panelId ? getLivePanel(doc, panelId)?.state : undefined, parsedT = AdTemplateIdSchema.safeParse(pState?.appliedTemplate);
   const curApplied = panelId ? (parsedT.success && typeof pState?.appliedFrameId === "string" ? { frameId: pState.appliedFrameId, templateId: parsedT.data } : null) : applied;
   const host: AdSheetHost = {
-    target: adFrame ? { name: adFrame.name, width: adFrame.width, height: adFrame.height } : null,
-    tiles, busy, blocked: panelBlock(doc, panelId) ?? adSheetBlock(doc, frameId, pinned),
-    applied: curApplied?.frameId === fid ? curApplied.templateId : null,
-    status: status || "One click applies a layout to this frame.",
+    target: adFrame ? { name: adFrame.name, width: adFrame.width, height: adFrame.height } : null, tiles, busy, blocked: panelBlock(doc, panelId) ?? adSheetBlock(doc, frameId, pinned),
+    applied: curApplied?.frameId === fid ? curApplied.templateId : null, status: status || "One click applies a layout to this frame.",
     apply(templateId) {
       if (running.current || !props?.templates.includes(templateId)) return;
       const stop = panelBlock(doc, panelId);
@@ -114,6 +99,5 @@ export function AdSheetPanel({ doc, frameId, canvasId, source, program, pinned =
       catch (e) { setStatus(e instanceof Error ? e.message : "The layout could not be applied."); }
     },
   };
-
   return <AdSheetContext.Provider value={host}><Suspense fallback={<p className="text-xs text-muted-foreground">Preparing panel…</p>}><AdRenderer program={program} /></Suspense></AdSheetContext.Provider>;
 }

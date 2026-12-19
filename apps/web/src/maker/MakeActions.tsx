@@ -23,22 +23,15 @@ const SAVE_HINT: Record<FrameNode["makeType"], string> = {
   clip: "Saves the newest rendered MP4.", storyboard: "Saves the newest sheet with every shot.",
   "app-screen": "Saves the newest sheet with every screen.", motion: "Saves the newest rendered MP4.",
 };
-type Result =
-  | { kind: "export"; url: string; size: string }
-  | { kind: "save"; itemId: string; title: string }
-  | { kind: "error"; text: string; renderAgain?: boolean }
-  | { kind: "rendering" };
-
+type Result = { kind: "export"; url: string; size: string } | { kind: "save"; itemId: string; title: string } | { kind: "error"; text: string; renderAgain?: boolean } | { kind: "rendering" };
 const LINK = "inline-flex items-center underline underline-offset-2 max-sm:min-h-11 pointer-coarse:min-h-11";
 const BTN = "inline-flex h-8 max-sm:h-11 pointer-coarse:h-11 items-center gap-1.5 rounded-full px-3.5 text-[14px] leading-5 font-medium transition-colors duration-100 ease-[cubic-bezier(.4,0,.2,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fdfdfd] disabled:opacity-50";
 const SECONDARY = `${BTN} border border-[#2f2f2f] text-[#fdfdfd] hover:bg-white/5`;
 const staleRender = (frame: FrameNode, e: unknown) => frame.makeType === "motion" && e instanceof MakeActionError && e.status === 409 && /render it again/.test(e.message);
 
 export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y.Doc; frame: FrameNode }) {
-  const queries = useQueryClient();
-  const invalidateLibrary = useInvalidateLibrary();
-  const [busy, setBusy] = useState<"export" | "save" | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
+  const queries = useQueryClient(), invalidateLibrary = useInvalidateLibrary();
+  const [busy, setBusy] = useState<"export" | "save" | null>(null), [result, setResult] = useState<Result | null>(null);
   const fresh = useSyncExternalStore(onMotionFreshness, () => (frame.makeType === "motion" ? getMotionFreshness(frame.id) : null), () => null);
   const kitPending = () => frame.makeType === "brand-kit" && !!kitEdit(doc, frame.id);
   const kitDirty = useSyncExternalStore(onKitEdits, kitPending, () => false);
@@ -47,14 +40,10 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
     : fresh === "stale" ? "The frame changed since the last render. Render again before saving." : null;
 
   const run = async (what: "export" | "save") => {
-    setBusy(what);
-    setResult(null);
-    let ensured = false;
+    setBusy(what); setResult(null); let ensured = false;
     try {
-      const live = () => getFrame(doc, frame.id);
-      const make = await makeActionsApi.ensure(canvasId, frame, live);
-      ensured = true;
-      assertLiveFrame(live);
+      const live = () => getFrame(doc, frame.id), make = await makeActionsApi.ensure(canvasId, frame, live);
+      ensured = true; assertLiveFrame(live);
       const expectFrame = EXPORTS.has(frame.makeType) ? motionFingerprint(live()!, frameChildren(doc, frame.id)) : undefined;
       if (what === "export") {
         const done = await makeActionsApi.exportPng(make.id, 1, frame.id, expectFrame);
@@ -66,11 +55,8 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
         if (editor) {
           let rev: number | null;
           do { rev = await editor.flush(); } while (rev !== null && editor.get().save === "pending");
-          if (rev === null) throw new MakeActionError(409, editor.get().save === "conflict"
-            ? "This clip changed elsewhere. Reload it before saving to Made. Reloading discards unsaved edits."
-            : "Save the clip before saving it to Made.");
-          expectRev = rev;
-          assertLiveFrame(live);
+          if (rev === null) throw new MakeActionError(409, editor.get().save === "conflict" ? "This clip changed elsewhere. Reload it before saving to Made. Reloading discards unsaved edits." : "Save the clip before saving it to Made.");
+          expectRev = rev; assertLiveFrame(live);
         }
         const done = expectFrame ? await makeActionsApi.save(make.id, undefined, expectFrame) : await makeActionsApi.save(make.id, expectRev);
         invalidateLibrary();
@@ -79,28 +65,19 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
       }
     } catch (e) {
       const text = e instanceof MakeActionError
-        ? (e.status === 503 && ensured && e.message.startsWith("export unavailable") ? "Export needs the local Chromium shell, which is missing."
-          : e.status === 429 ? "An export is already running. Try again in a moment." : e.message)
+        ? (e.status === 503 && ensured && e.message.startsWith("export unavailable") ? "Export needs the local Chromium shell, which is missing." : e.status === 429 ? "An export is already running. Try again in a moment." : e.message)
         : "The request failed.";
       setResult({ kind: "error", text, renderAgain: staleRender(frame, e) });
     } finally { setBusy(null); }
   };
-
   const renderAgain = () => setResult(requestMotionRender(frame.id) ? { kind: "rendering" } : { kind: "error", text: "Open the motion panel to render this frame." });
-
   return (
     <InSlot doc={doc} actions>
       <section data-testid="make-actions" aria-label="Make" className="border-t border-gray-900 px-3 py-2.5">
         <h3 className="mb-2 text-[13px] leading-4 font-medium text-[#d4d4d4]">Make</h3>
         <div className="flex flex-wrap gap-2">
-          {EXPORTS.has(frame.makeType) && (
-            <button type="button" data-testid="make-export-png" aria-label={`Export ${frame.name} as PNG`} disabled={!!busy} onClick={() => void run("export")} className={SECONDARY}>
-              {busy === "export" && <Loader2 className="size-4 animate-spin" aria-hidden />}Export PNG
-            </button>
-          )}
-          <button type="button" data-testid="make-save" aria-label={`Save ${frame.name} to the Made board`} aria-describedby={waits ? `make-save-waits-${frame.id}` : undefined} disabled={!!busy || !!waits} onClick={() => void run("save")} className={`${BTN} bg-[#fdfdfd] text-[#0e0e0e] hover:bg-[#e5e5e5]`}>
-            {busy === "save" && <Loader2 className="size-4 animate-spin" aria-hidden />}Save to Made
-          </button>
+          {EXPORTS.has(frame.makeType) && <button type="button" data-testid="make-export-png" aria-label={`Export ${frame.name} as PNG`} disabled={!!busy} onClick={() => void run("export")} className={SECONDARY}>{busy === "export" && <Loader2 className="size-4 animate-spin" aria-hidden />}Export PNG</button>}
+          <button type="button" data-testid="make-save" aria-label={`Save ${frame.name} to the Made board`} aria-describedby={waits ? `make-save-waits-${frame.id}` : undefined} disabled={!!busy || !!waits} onClick={() => void run("save")} className={`${BTN} bg-[#fdfdfd] text-[#0e0e0e] hover:bg-[#e5e5e5]`}>{busy === "save" && <Loader2 className="size-4 animate-spin" aria-hidden />}Save to Made</button>
         </div>
         {waits ? (
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -114,9 +91,7 @@ export function MakeActions({ canvasId, doc, frame }: { canvasId: string; doc: Y
             : result?.kind === "error" ? <span data-testid="make-actions-error">{result.text}</span>
             : result?.kind === "rendering" ? <span data-testid="make-rendering">Rendering. Save again when the MP4 is ready.</span> : null}
         </p>
-        {result?.kind === "error" && result.renderAgain && (
-          <button type="button" data-testid="make-render-again" onClick={renderAgain} className={`${SECONDARY} mt-2`}>Render again</button>
-        )}
+        {result?.kind === "error" && result.renderAgain && <button type="button" data-testid="make-render-again" onClick={renderAgain} className={`${SECONDARY} mt-2`}>Render again</button>}
       </section>
     </InSlot>
   );

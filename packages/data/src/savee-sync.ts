@@ -184,12 +184,8 @@ const cdnFetch: Fetcher = async (url) => {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const c of res.body) { size += c.length; if (size > UPLOAD_MAX_BYTES) return (await res.body.cancel().catch(() => {}), null); chunks.push(c); }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) (bytes.set(c, at), (at += c.length));
-  return size > 0 ? bytes : null;
+  return size > 0 ? Buffer.concat(chunks, size) : null;
 };
-
 interface Fetched { kind: "image" | "video"; media: string; poster: string | null; variant: string }
 async function firstOf(urls: string[], want: "image" | "video", fetcher: Fetcher): Promise<{ bytes: Uint8Array; url: string } | null> {
   for (const url of urls) { const bytes = await fetcher(url); if (bytes && sniffUpload(bytes)?.kind === want) return { bytes, url }; }
@@ -220,18 +216,12 @@ function saveeItem(save: SaveeSave, got: Fetched, now: string): StashItem {
 }
 
 interface SyncReport {
-  itemsAdded: number; alreadyInLibrary: number; alreadyInLibraryOnBoard: number; itemsKept: number;
-  boardsCreated: number; savesAdded: number; savesRemoved: number; placementsKept: number;
+  itemsAdded: number; alreadyInLibrary: number; alreadyInLibraryOnBoard: number; itemsKept: number; boardsCreated: number; savesAdded: number; savesRemoved: number; placementsKept: number;
   failed: { saveId: string; url: string; reason: string }[];
   boards: { savee: string; title: string; boardId: string; saveeCount: number; storeCount: number; collapsed: number; personHeld: number; placementsKept: number }[];
   retired: { savee: string; title: string; boardId: string; reason: string; savesRemoved: number; placementsKept: number }[];
 }
-
-function mirrorsOf(store: Store): Map<string, Board> {
-  const out = new Map<string, Board>();
-  for (const b of store.listBoards()) { const id = saveeBoardIdOf(b); if (id && !out.has(id)) out.set(id, b); }
-  return out;
-}
+const mirrorOf = (store: Store, id: string): Board | undefined => store.listBoards().find((b) => saveeBoardIdOf(b) === id);
 
 export async function applySync(store: Store, plan: SyncPlan, opts: { fetcher?: Fetcher; now?: () => Date; log?: (s: string) => void } = {}): Promise<SyncReport> {
   const fetcher = opts.fetcher ?? cdnFetch, log = opts.log ?? (() => {}), hold = plan.holdPrivateSaves;
@@ -241,14 +231,12 @@ export async function applySync(store: Store, plan: SyncPlan, opts: { fetcher?: 
   const byActor = store.prepare("SELECT 1 FROM saves WHERE workspace_id=:workspace AND id=? AND created_by=:actor");
   const isOwn = (s: { id: string; boardId: string; itemId: string }) => (s.id === placementId(s.boardId, s.itemId) || store.getItem(s.itemId)?.provenance.source === SAVEE_SOURCE) && !!byActor.get(s.id);
   const targetOf = (s: SaveeSave) => plan.inLibrary.get(s.id) ?? (store.getItem(itemIdFor(s.id)) ? itemIdFor(s.id) : null);
-
   for (const save of plan.saves) {
     if (plan.inLibrary.has(save.id)) continue;
     if (store.getItem(itemIdFor(save.id))) { report.itemsKept++; continue; }
     let got: Fetched | null = null;
     try {
-      got = await fetchMedia(save, fetcher, store);
-      if (!got) throw new Error("no usable media on the CDN");
+      if (!(got = await fetchMedia(save, fetcher, store))) throw new Error("no usable media on the CDN");
       store.putItem(saveeItem(save, got, stamp()));
       report.itemsAdded++;
     } catch (e) {
@@ -257,10 +245,9 @@ export async function applySync(store: Store, plan: SyncPlan, opts: { fetcher?: 
       report.failed.push({ saveId: save.id, url: save.url, reason }); log(`${save.url}: ${reason}`);
     }
   }
-
   for (const { board: sb, saves, collapsed, heldPrivate } of plan.boards) {
     report.boards.push(store.transaction(() => {
-      let board = mirrorsOf(store).get(sb.id);
+      let board = mirrorOf(store, sb.id);
       if (!board) { board = store.createBoard({ title: sb.name, description: `Synced from Savee, one way: ${sb.url} (savee board ${sb.id})`, isPrivate: false }); report.boardsCreated++; }
       else if (board.title !== sb.name) board = store.updateBoard(board.id, { title: sb.name })!;
       const boardId = board.id, want = [...new Set(saves.map(targetOf).filter((id): id is string => id !== null))], wantSet = new Set(want);
@@ -282,13 +269,11 @@ export async function applySync(store: Store, plan: SyncPlan, opts: { fetcher?: 
       return { savee: sb.id, title: sb.name, boardId, saveeCount: sb.saves_count - heldPrivate.length - collapsed, storeCount: counted.length, collapsed, personHeld: counted.filter((s) => !isOwn(s)).length, placementsKept: keptIds.size };
     }));
   }
-
   for (const skip of plan.skippedBoards) {
     store.transaction(() => {
-      const board = mirrorsOf(store).get(skip.id);
-      if (!board) return;
-      const off = store.listSaves(board.id).filter((s) => s.part === null && isOwn(s));
-      if (!off.length) return;
+      const board = mirrorOf(store, skip.id);
+      const off = board ? store.listSaves(board.id).filter((s) => s.part === null && isOwn(s)) : [];
+      if (!board || !off.length) return;
       const n = hold ? 0 : store.removeSaves(off.map((s) => s.id)), kept = hold ? off.length : 0;
       if (!hold && !n) return;
       report.savesRemoved += n; report.placementsKept += kept;

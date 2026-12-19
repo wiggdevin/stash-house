@@ -4,16 +4,12 @@ import { memo } from "react";
 import { cameraLabel, shotTypeLabel } from "./labels";
 import { formatS } from "./model";
 
-const CAPTION_SHARE = 0.1, META_SHARE = 0.08;
 export const SHOT_FACE_MIN_PX = 7;
-
-const short = (f: Pick<FrameNode, "width" | "height">) => Math.min(f.width, f.height);
+const CAPTION_SHARE = 0.1, META_SHARE = 0.08, short = (f: Pick<FrameNode, "width" | "height">) => Math.min(f.width, f.height);
 export const shotFaceMinZoom = (f: Pick<FrameNode, "width" | "height">) => SHOT_FACE_MIN_PX / (short(f) * CAPTION_SHARE);
 export const shotMetaMinZoom = (f: Pick<FrameNode, "width" | "height">) => SHOT_FACE_MIN_PX / (short(f) * META_SHARE);
-
-export type ShotFaceLevel = "none" | "caption" | "full";
-export const shotFaceLevel = (f: Pick<FrameNode, "width" | "height">, zoom: number): ShotFaceLevel =>
-  zoom < shotFaceMinZoom(f) ? "none" : zoom < shotMetaMinZoom(f) ? "caption" : "full";
+type ShotFaceLevel = "none" | "caption" | "full";
+export const shotFaceLevel = (f: Pick<FrameNode, "width" | "height">, zoom: number): ShotFaceLevel => (zoom < shotFaceMinZoom(f) ? "none" : zoom < shotMetaMinZoom(f) ? "caption" : "full");
 
 let page: number[] | null = null;
 function seenFill(background: string | null): string | null {

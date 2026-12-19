@@ -11,9 +11,7 @@ const MIME: Record<string, string> = {
   ".json": "application/json", ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".css": "text/plain; charset=utf-8",
 };
 export const mimeFor = (path: string): string | null => MIME[extname(path).toLowerCase()] ?? null;
-export class MediaPathError extends Error {
-  constructor(message: string, readonly status: 400 | 403 | 404 | 415) { super(message); }
-}
+export class MediaPathError extends Error { constructor(message: string, readonly status: 400 | 403 | 404 | 415) { super(message); } }
 
 export function resolveMediaPath(root: string, relative: string): { path: string; mime: string; size: number } {
   if (relative.includes("\0") || relative.startsWith("/") || relative.split(/[\\/]/).includes("..")) throw new MediaPathError("bad path", 400);
@@ -27,17 +25,14 @@ export function resolveMediaPath(root: string, relative: string): { path: string
   if (!st.isFile()) throw new MediaPathError("not a file", 404);
   return { path: real, mime, size: st.size };
 }
-
 export function parseRange(header: string | null, size: number): { start: number; end: number } | "invalid" | null {
   const m = header ? /^bytes=(\d*)-(\d*)$/.exec(header.trim()) : null;
   if (!m) return null;
   const [, a, b] = m;
   if (a === "" && b === "") return "invalid";
-  const start = a === "" ? Math.max(0, size - Number(b)) : Number(a);
-  const end = a === "" || b === "" ? size - 1 : Math.min(Number(b), size - 1);
+  const start = a === "" ? Math.max(0, size - Number(b)) : Number(a), end = a === "" || b === "" ? size - 1 : Math.min(Number(b), size - 1);
   return start > end || start >= size ? "invalid" : { start, end };
 }
-
 export function authorizedStoreMedia(store: Store, name: string): string {
   let allowed = registeredUpload(store, name);
   const makeId = /^makes\/(m_[0-9a-f]{32})\//.exec(name)?.[1];
@@ -45,15 +40,9 @@ export function authorizedStoreMedia(store: Store, name: string): string {
     const row = store.prepare("SELECT json,item_id FROM makes WHERE workspace_id=:workspace AND id=?").get(makeId);
     const matches = (v: unknown): boolean => Array.isArray(v) ? v.some(matches)
       : !!v && typeof v === "object" && (((v as Record<string, unknown>).root === "store" && (v as Record<string, unknown>).path === name) || Object.values(v).some(matches));
-    if (row) {
-      allowed = matches(JSON.parse(String(row.json))) ||
-        store.prepare("SELECT json FROM make_versions WHERE workspace_id=:workspace AND make_id=?").all(makeId).some((r) => matches(JSON.parse(String(r.json)))) ||
-        (typeof row.item_id === "string" && matches(store.getItem(row.item_id)));
-    }
+    if (row) allowed = matches(JSON.parse(String(row.json))) || store.prepare("SELECT json FROM make_versions WHERE workspace_id=:workspace AND make_id=?").all(makeId).some((r) => matches(JSON.parse(String(r.json)))) || (typeof row.item_id === "string" && matches(store.getItem(row.item_id)));
   }
   if (!allowed) throw new MediaPathError("not found", 404);
   try { return workspaceMediaPath(store.scope, name); } catch { throw new MediaPathError("not found", 404); }
 }
-
-export const resolveAuthorizedStoreMedia = (store: Store, name: string) =>
-  (authorizedStoreMedia(store, name), resolveMediaPath(workspaceMediaPath(store.scope), name));
+export const resolveAuthorizedStoreMedia = (store: Store, name: string) => (authorizedStoreMedia(store, name), resolveMediaPath(workspaceMediaPath(store.scope), name));

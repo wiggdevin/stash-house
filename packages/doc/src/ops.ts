@@ -3,12 +3,12 @@ import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
   CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, CanvasItemNodeSchema, FRAME_CHILDREN_MAX, FRAME_EDGE_MAX,
   GROUP_NAME_MAX, GenPanelStateSchema, LIVE_PANEL_NODE_TYPE, LivePanelNodeSchema, PartSnapshotSchema,
-  VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey,
+  VIEW_KEY_PATTERN, WORLD_LIMIT, cardSize, isCardRowKey, isNativeNodeType,
   type CanvasItemNode, type GenPanelState, type ItemKind, type LivePanelNode,
 } from "@stash/schema";
 import { slotNodeId, uuidv7 } from "./ids.ts";
 import { BEHAVIOUR, type ItemNode, type Section } from "./schema.ts";
-import { containerLockProblem, groupAbove, parentIndex, refitAutoInPlace, refitGroupsOf } from "./group-bounds.ts";
+import { arts, clampWorld, containerLockProblem, groupAbove, parentIndex, refitAutoInPlace, refitGroupsOf, secs } from "./group-bounds.ts";
 
 export type Origin = string | object | null;
 export type OpOrigin = "local-user" | "server" | `agent:${string}`;
@@ -16,15 +16,10 @@ export const LOCAL = "local-user" as const;
 export const SERVER = "server" as const;
 const AGENT_RE = /^agent:[A-Za-z0-9._-]{1,64}$/;
 export function assertOrigin(o: unknown): asserts o is OpOrigin {
-  if (o !== LOCAL && o !== SERVER && !(typeof o === "string" && AGENT_RE.test(o))) {
+  if (o !== LOCAL && o !== SERVER && !(typeof o === "string" && AGENT_RE.test(o)))
     throw new Error(`invalid origin ${JSON.stringify(o)}: use "local-user", "server" or "agent:<name>"`);
-  }
 }
-export const agentOrigin = (name: string): OpOrigin => {
-  const o = `agent:${name}` as OpOrigin;
-  assertOrigin(o);
-  return o;
-};
+export const agentOrigin = (name: string): OpOrigin => { const o = `agent:${name}` as OpOrigin; assertOrigin(o); return o; };
 type Entity = Record<string, unknown> & { id: string };
 type Json = Record<string, any>;
 type MapName = "artboards" | "sections";
@@ -35,8 +30,7 @@ export function cardRowMap(row: Record<string, unknown>): Y.Map<unknown> {
   return m;
 }
 function put(doc: Y.Doc, name: MapName, e: Entity): void {
-  const m = new Y.Map<unknown>();
-  const card = e.type === CANVAS_CARD_NODE_TYPE;
+  const m = new Y.Map<unknown>(), card = e.type === CANVAS_CARD_NODE_TYPE;
   for (const [k, v] of Object.entries(e)) {
     if (v === undefined) continue;
     m.set(k, card && isCardRowKey(k) && v !== null && typeof v === "object" && !(v instanceof Y.AbstractType) ? cardRowMap(v as Record<string, unknown>) : v);
@@ -55,39 +49,29 @@ function patch(doc: Y.Doc, name: MapName, id: string, fields: Record<string, unk
     else if (m.get(k) !== v) m.set(k, v);
   }
 }
-const tx = <T>(doc: Y.Doc, origin: OpOrigin, fn: () => T): T => {
-  assertOrigin(origin);
-  let out!: T;
-  doc.transact(() => { out = fn(); }, origin);
-  return out;
-};
-const values = <T = Entity>(doc: Y.Doc, name: MapName): T[] =>
-  [...root(doc, name).values()].map((m: Y.Map<unknown>) => m.toJSON() as T);
-const touch = (doc: Y.Doc) => {
-  const now = Date.now();
-  root(doc, "meta").set("lastModifiedAt", now);
-  root(doc, "meta").set("lastModified", new Date(now).toISOString());
-};
+const tx = <T>(doc: Y.Doc, origin: OpOrigin, fn: () => T): T => { assertOrigin(origin); let out!: T; doc.transact(() => { out = fn(); }, origin); return out; };
+const values = <T = Entity>(doc: Y.Doc, name: MapName): T[] => [...root(doc, name).values()].map((m: Y.Map<unknown>) => m.toJSON() as T);
+const touch = (doc: Y.Doc) => { const now = Date.now(), meta = root(doc, "meta"); meta.set("lastModifiedAt", now); meta.set("lastModified", new Date(now).toISOString()); };
+const patchTouch = (doc: Y.Doc, name: MapName, id: string, fields: Record<string, unknown>, origin: OpOrigin) => tx(doc, origin, () => { patch(doc, name, id, fields); touch(doc); });
+const stamp = (origin: OpOrigin) => (origin.startsWith("agent:") ? { createdBy: origin } : {});
 const byOrder = (x: { orderIndex: string; id: string }, y: { orderIndex: string; id: string }) =>
   x.orderIndex < y.orderIndex ? -1 : x.orderIndex > y.orderIndex ? 1 : x.id < y.id ? -1 : 1;
 const listByType = <T extends { orderIndex: string; id: string; type?: unknown }>(doc: Y.Doc, type: string): T[] =>
   values<T>(doc, "artboards").filter((n) => n.type === type).sort(byOrder);
 const basePlaced = (doc: Y.Doc, o: { id?: string; name: string; parentId?: string | null; left: number; top: number; width: number; height: number }) => ({
   id: o.id ?? uuidv7(), name: o.name, orderIndex: nextOrderIndex(doc), parentId: o.parentId ?? null,
-  left: o.left, top: o.top, width: o.width, height: o.height,
-  scaleX: 1, scaleY: 1, angle: 0, visible: true, locked: false,
+  left: o.left, top: o.top, width: o.width, height: o.height, scaleX: 1, scaleY: 1, angle: 0, visible: true, locked: false,
 });
 function writeParent(doc: Y.Doc, id: string, parentId: string | null): void {
-  const m = root(doc, "artboards").get(id) as Y.Map<unknown>;
-  m.set("type", m.get("type"));
-  m.set("parentId", parentId);
+  const m = arts(doc).get(id)!;
+  m.set("type", m.get("type")); m.set("parentId", parentId);
   if (m.get("orderIndex") !== undefined) m.set("orderIndex", m.get("orderIndex"));
 }
+const orderTarget = (where: "front" | "back" | "forward" | "backward", i: number, len: number) =>
+  where === "front" ? len : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, len) : Math.max(i - 1, 0);
 export function applyOrder(
-  doc: Y.Doc, id: string, origin: OpOrigin,
-  others: { id: string; orderIndex?: string }[], at: number,
-  lo: string | null | undefined, hi: string | null | undefined,
-  mapOf: (id: string) => MapName = (x) => nodeMap(doc, x),
+  doc: Y.Doc, id: string, origin: OpOrigin, others: { id: string; orderIndex?: string }[], at: number,
+  lo: string | null | undefined, hi: string | null | undefined, mapOf: (id: string) => MapName = (x) => nodeMap(doc, x),
 ): void {
   let key: string | null = null;
   try { key = lo !== undefined && hi !== undefined ? generateKeyBetween(lo, hi) : null; } catch { key = null; }
@@ -101,12 +85,9 @@ export function applyOrder(
     touch(doc);
   });
 }
-export const docInternals = {
-  tx, patch, get, put, values, touch, byOrder, listByType, basePlaced, writeParent, applyOrder,
-};
+export const docInternals = { tx, patch, patchTouch, stamp, get, put, values, touch, byOrder, listByType, basePlaced, writeParent, orderTarget, applyOrder };
 export function nextOrderIndex(doc: Y.Doc): string {
-  const keys = [...values<Entity>(doc, "artboards"), ...values<Entity>(doc, "sections")]
-    .map((e) => e.orderIndex as string).filter(Boolean).sort();
+  const keys = [...values<Entity>(doc, "artboards"), ...values<Entity>(doc, "sections")].map((e) => e.orderIndex as string).filter(Boolean).sort();
   return generateKeyBetween(keys.at(-1) ?? null, null);
 }
 export function initDoc(doc: Y.Doc, origin: OpOrigin = SERVER): void {
@@ -114,26 +95,18 @@ export function initDoc(doc: Y.Doc, origin: OpOrigin = SERVER): void {
     const meta = root(doc, "meta");
     if (meta.get("schemaVersion")) return;
     const now = Date.now(), iso = new Date(now).toISOString();
-    meta.set("schemaVersion", 1);
-    meta.set("createdAt", iso);
-    meta.set("lastModified", iso);
-    meta.set("lastModifiedAt", now);
+    meta.set("schemaVersion", 1); meta.set("createdAt", iso); meta.set("lastModified", iso); meta.set("lastModifiedAt", now);
   });
 }
-const nodeMap = (doc: Y.Doc, id: string): MapName => (root(doc, "sections").has(id) ? "sections" : "artboards");
+const nodeMap = (doc: Y.Doc, id: string): MapName => (secs(doc).has(id) ? "sections" : "artboards");
 const finite = (v: number, what: string) => {
   if (!Number.isFinite(v)) throw new Error(`${what} must be a finite number`);
   if (Math.abs(v) > WORLD_LIMIT) throw new Error(`${what} must be within ±${WORLD_LIMIT}`);
   return v;
 };
-const clampWorld = (v: number) => Math.min(WORLD_LIMIT, Math.max(-WORLD_LIMIT, v));
 const AGENT_KEYS = ["createdBy", "genJobId", "genStatus", "genError"] as const;
-const withoutAgentKeys = <T extends Record<string, unknown>>(n: T): T => {
-  for (const k of AGENT_KEYS) delete n[k];
-  return n;
-};
+const withoutAgentKeys = <T extends Record<string, unknown>>(n: T): T => { for (const k of AGENT_KEYS) delete n[k]; return n; };
 
-// ---------- item nodes ----------
 export interface PlaceItemInput {
   itemId: string; itemKind: ItemKind; part?: string | null; x: number; y: number;
   width?: number; height?: number; display?: "card" | "sheet"; parentId?: string | null;
@@ -142,8 +115,7 @@ export interface PlaceItemInput {
 const PART_RE = /^[A-Za-z][A-Za-z0-9-]*(\[\d+\])?$/;
 export const cleanParts = (parts: unknown): string[] =>
   Array.isArray(parts) ? [...new Set(parts.filter((p): p is string => typeof p === "string" && PART_RE.test(p)))] : [];
-export const placeItem = (doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin): string =>
-  placeItemAs(doc, uuidv7(), input, origin);
+export const placeItem = (doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin): string => placeItemAs(doc, uuidv7(), input, origin);
 function placeItemAs(doc: Y.Doc, id: string, input: PlaceItemInput, origin: OpOrigin): string {
   if (!input.itemId) throw new Error("placeItem: itemId is required");
   const spec = CANVAS_SPEC[input.itemKind];
@@ -153,19 +125,13 @@ function placeItemAs(doc: Y.Doc, id: string, input: PlaceItemInput, origin: OpOr
   return tx(doc, origin, () => {
     if (input.parentId && !hasNode(doc, input.parentId)) throw new Error(`placeItem: parent ${input.parentId} not found`);
     if (input.parentId && isMakerParent(doc, input.parentId)) throw new Error("placeItem: an item cannot go inside a frame; add a layer instead");
-    const parentType = input.parentId ? (root(doc, "artboards").get(input.parentId) as Y.Map<unknown> | undefined)?.get("type") : undefined;
+    const parentType = input.parentId ? arts(doc).get(input.parentId)?.get("type") : undefined;
     if (parentType !== undefined && parentType !== "item") throw new Error("placeItem: an item's parent must be a section or an item");
     const title = input.cache?.title ?? input.name ?? input.itemId;
     const node: ItemNode = {
       ...basePlaced(doc, { id, name: input.name ?? title, parentId: input.parentId ?? null, left: finite(input.x, "x"), top: finite(input.y, "y"), width, height }),
-      type: "item", itemId: input.itemId, itemKind: input.itemKind, part: input.part ?? null,
-      display: input.display ?? spec.defaultDisplay,
-      cache: {
-        title, cover: input.cache?.cover ?? null,
-        width: input.cache?.width && input.cache.width > 0 ? input.cache.width : width,
-        height: input.cache?.height && input.cache.height > 0 ? input.cache.height : height,
-        ...(input.cache?.colors ? { colors: [...input.cache.colors] } : {}),
-      },
+      type: "item", itemId: input.itemId, itemKind: input.itemKind, part: input.part ?? null, display: input.display ?? spec.defaultDisplay,
+      cache: { title, cover: input.cache?.cover ?? null, width: input.cache?.width && input.cache.width > 0 ? input.cache.width : width, height: input.cache?.height && input.cache.height > 0 ? input.cache.height : height, ...(input.cache?.colors ? { colors: [...input.cache.colors] } : {}) },
       subdocGuid: null, embedded: null, detachedFrom: null, parts: cleanParts(input.parts),
     };
     CanvasItemNodeSchema.parse(node);
@@ -182,25 +148,18 @@ function itemNode(doc: Y.Doc, id: string): ItemNode {
 export const partsOf = (doc: Y.Doc, id: string): ItemNode[] =>
   values<ItemNode>(doc, "artboards").filter((n) => n.type === "item" && n.parentId === id && n.part != null && !n.detachedFrom).sort(byOrder);
 export const FRAME_DUPLICATE_GAP = 80;
-const NATIVE = new Set(["text", "layer", "shape", "swatch"]);
-const isNative = (n: Record<string, unknown> | undefined) => !!n && NATIVE.has(n.type as string);
+const isNative = (n: Record<string, unknown> | undefined) => !!n && isNativeNodeType(n.type);
 export const isSitePageView = (frame: { readonly makeType?: unknown; readonly sitePage?: unknown; readonly [k: string]: unknown } | null | undefined): boolean =>
   !!frame && frame.makeType === "site" && typeof frame.sitePage === "string";
-const isMakerParent = (doc: Y.Doc, id: string): boolean =>
-  (root(doc, "artboards").get(id) as Y.Map<unknown> | undefined)?.get("type") === "frame";
+const isMakerParent = (doc: Y.Doc, id: string): boolean => arts(doc).get(id)?.get("type") === "frame";
 export const frameChildIds = (doc: Y.Doc, frameId: string): string[] =>
   values<Entity>(doc, "artboards").filter((n) => n.parentId === frameId && isNative(n)).sort(byOrder as (a: Entity, b: Entity) => number).map((n) => n.id);
 function childrenOf(doc: Y.Doc, id: string, index: Map<string, string[]>): string[] {
   const kids = index.get(id) ?? [];
-  if (root(doc, "sections").has(id)) return kids;
-  return kids.filter((c) => {
-    const m = root(doc, "artboards").get(c) as Y.Map<unknown> | undefined;
-    return !(m?.get("type") === "item" && m.get("detachedFrom"));
-  });
+  return secs(doc).has(id) ? kids : kids.filter((c) => { const m = arts(doc).get(c); return !(m?.get("type") === "item" && m.get("detachedFrom")); });
 }
 function validateView(kind: ItemKind, view: Record<string, unknown>): void {
-  const allowed = CANVAS_SPEC[kind]?.viewKeys ?? [];
-  const keys = Object.keys(view);
+  const allowed = CANVAS_SPEC[kind]?.viewKeys ?? [], keys = Object.keys(view);
   if (!keys.length) throw new Error("setView: empty view patch");
   for (const k of keys) {
     if (!VIEW_KEY_PATTERN.test(k)) throw new Error(`setView: ${k} is not a view key (view<Name>)`);
@@ -209,20 +168,14 @@ function validateView(kind: ItemKind, view: Record<string, unknown>): void {
     if (v === undefined) continue;
     if (typeof v === "function" || typeof v === "symbol" || typeof v === "bigint") throw new Error(`setView: ${k} is not JSON`);
     if (typeof v === "number" && !Number.isFinite(v)) throw new Error(`setView: ${k} must be finite`);
-    if (v !== null && typeof v === "object") {
-      try { JSON.stringify(v); } catch { throw new Error(`setView: ${k} is not JSON`); }
-    }
+    if (v !== null && typeof v === "object") try { JSON.stringify(v); } catch { throw new Error(`setView: ${k} is not JSON`); }
   }
 }
 export function setView(doc: Y.Doc, id: string, view: Record<`view${string}`, unknown>, origin: OpOrigin): void {
   assertOrigin(origin);
   validateView(itemNode(doc, id).itemKind, view);
-  tx(doc, origin, () => {
-    const clean: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(view)) clean[k] = v !== null && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v;
-    patch(doc, "artboards", id, clean);
-    touch(doc);
-  });
+  const clean = Object.fromEntries(Object.entries(view).map(([k, v]) => [k, v !== null && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v]));
+  patchTouch(doc, "artboards", id, clean, origin);
 }
 const SHEET_MIN_WIDTH = 480;
 export function setDisplay(doc: Y.Doc, id: string, display: "card" | "sheet", origin: OpOrigin): void {
@@ -245,10 +198,9 @@ export function setItemParts(doc: Y.Doc, id: string, parts: string[], origin: Op
   itemNode(doc, id);
   const clean = cleanParts(parts);
   tx(doc, origin, () => {
-    const m = root(doc, "artboards").get(id) as Y.Map<unknown>;
+    const m = arts(doc).get(id)!;
     if (JSON.stringify(m.get("parts") ?? []) === JSON.stringify(clean)) return;
-    m.set("parts", clean);
-    touch(doc);
+    m.set("parts", clean); touch(doc);
   });
 }
 export type PartRatios = Readonly<Record<string, number>>;
@@ -262,8 +214,7 @@ export function partSize(part: string, ratio?: number): { width: number; height:
   }
   if (base === "palette" || base === "swatches") return { width: 320, height: 120 };
   if (base === "prompt" || base === "text" || base === "body") return { width: 320, height: 200 };
-  if (base === "typefaces") return { width: 240, height: 160 };
-  return { width: 200, height: 200 };
+  return base === "typefaces" ? { width: 240, height: 160 } : { width: 200, height: 200 };
 }
 const partLabel = (part: string) => part.replace(/\[(\d+)\]$/, (_, i: string) => ` ${Number(i) + 1}`);
 export function explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: PartRatios): string[] {
@@ -276,32 +227,22 @@ export function explode(doc: Y.Doc, id: string, origin: OpOrigin, ratios?: PartR
   return tx(doc, origin, () => {
     const existing = partsOf(doc, id);
     if (existing.length) return existing.map((p) => p.id);
-    const gap = BEHAVIOUR.explodeGap, cols = Math.ceil(Math.sqrt(parts.length));
-    const sizes = parts.map((p) => partSize(p, ratios?.[p]));
+    const gap = BEHAVIOUR.explodeGap, cols = Math.ceil(Math.sqrt(parts.length)), sizes = parts.map((p) => partSize(p, ratios?.[p]));
     const cellW = Math.max(...sizes.map((s) => s.width)), cellH = Math.max(...sizes.map((s) => s.height));
     const x0 = n.left + (n.width * n.scaleX) / 2 + gap * 2, y0 = n.top - (n.height * n.scaleY) / 2;
-    const out: string[] = [];
-    parts.forEach((part, i) => {
+    const out = parts.map((part, i) => {
       const s = sizes[i]!, slot = slotNodeId(id, `part:${part}`);
       const child: ItemNode = {
-        ...basePlaced(doc, {
-          id: root(doc, "artboards").has(slot) ? uuidv7() : slot,
-          name: `${n.name} · ${partLabel(part)}`, parentId: id,
-          left: x0 + (i % cols) * (cellW + gap) + s.width / 2,
-          top: y0 + Math.floor(i / cols) * (cellH + gap) + s.height / 2,
-          width: s.width, height: s.height,
-        }),
+        ...basePlaced(doc, { id: arts(doc).has(slot) ? uuidv7() : slot, name: `${n.name} · ${partLabel(part)}`, parentId: id, left: x0 + (i % cols) * (cellW + gap) + s.width / 2, top: y0 + Math.floor(i / cols) * (cellH + gap) + s.height / 2, width: s.width, height: s.height }),
         type: "item", itemId: n.itemId, itemKind: n.itemKind, part, display: "card",
         cache: { title: `${n.cache.title} · ${partLabel(part)}`, cover: null, width: s.width, height: s.height, ...(n.cache.colors ? { colors: [...n.cache.colors] } : {}) },
-        subdocGuid: null, embedded: null, detachedFrom: null,
-        ...(origin.startsWith("agent:") ? { createdBy: origin } : {}),
+        subdocGuid: null, embedded: null, detachedFrom: null, ...stamp(origin),
       };
       CanvasItemNodeSchema.parse(child);
       put(doc, "artboards", child as unknown as Entity);
-      out.push(child.id);
+      return child.id;
     });
-    refitGroupsOf(doc, [id]);
-    touch(doc);
+    refitGroupsOf(doc, [id]); touch(doc);
     return out;
   });
 }
@@ -317,16 +258,12 @@ export function detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Reco
   const parent = n.parentId ? get<ItemNode>(doc, "artboards", n.parentId) : undefined;
   if (!parent || parent.type !== "item") throw new Error(`detach: ${id} has no source item node`);
   const copy = embedded == null ? null : (PartSnapshotSchema.parse(JSON.parse(JSON.stringify(embedded))) as Record<string, unknown>);
-  const nodes = root(doc, "artboards");
-  const src = (nodes.get(id) as unknown as { _item?: { id: { client: number; clock: number } } | null })._item?.id;
+  const nodes = arts(doc), src = (nodes.get(id) as unknown as { _item?: { id: { client: number; clock: number } } | null })._item?.id;
   const slot = src ? `detached:${src.client}:${src.clock}` : "detached";
-  let k = 0;
-  while (nodes.has(slotNodeId(id, slot, k))) k++;
+  let k = 0; while (nodes.has(slotNodeId(id, slot, k))) k++;
   return tx(doc, origin, () => {
     const out = { ...(get<Entity>(doc, "artboards", id) as Entity), id: slotNodeId(id, slot, k), detachedFrom: parent.id, parentId: null, embedded: copy } as Entity;
-    nodes.delete(id);
-    put(doc, "artboards", out);
-    touch(doc);
+    nodes.delete(id); put(doc, "artboards", out); touch(doc);
     const t = (doc as unknown as { _transaction: Y.Transaction | null })._transaction;
     t?.meta.set(DETACH_META, [...((t.meta.get(DETACH_META) as DetachRecord[] | undefined) ?? []), { partId: id, copyId: out.id, sourceId: parent.id, part: n.part! }]);
     return out.id;
@@ -334,7 +271,6 @@ export function detach(doc: Y.Doc, id: string, origin: OpOrigin, embedded?: Reco
 }
 export const listItemNodes = (doc: Y.Doc): CanvasItemNode[] => listByType<ItemNode>(doc, "item");
 
-// ---------- create & edit ----------
 export function groupName(name: unknown): string {
   const n = typeof name === "string" ? name.trim() : "";
   if (!n) throw new Error("a group name cannot be empty");
@@ -343,18 +279,13 @@ export function groupName(name: unknown): string {
 }
 export function createSection(doc: Y.Doc, o: { left: number; top: number; width?: number; height?: number; name?: string }, origin: OpOrigin): string {
   return tx(doc, origin, () => {
-    const s: Section = {
-      ...basePlaced(doc, { name: groupName(o.name ?? "Section"), left: o.left, top: o.top, width: o.width ?? BEHAVIOUR.sectionSize.width, height: o.height ?? BEHAVIOUR.sectionSize.height }),
-      type: "section", sectionType: "default", autoFitEnabled: false,
-    };
-    put(doc, "sections", s as unknown as Entity);
-    touch(doc);
+    const s: Section = { ...basePlaced(doc, { name: groupName(o.name ?? "Section"), left: o.left, top: o.top, width: o.width ?? BEHAVIOUR.sectionSize.width, height: o.height ?? BEHAVIOUR.sectionSize.height }), type: "section", sectionType: "default", autoFitEnabled: false };
+    put(doc, "sections", s as unknown as Entity); touch(doc);
     return s.id;
   });
 }
 export function moveBy(doc: Y.Doc, ids: string[], dx: number, dy: number, origin: OpOrigin): void {
-  finite(dx, "dx");
-  finite(dy, "dy");
+  finite(dx, "dx"); finite(dy, "dy");
   tx(doc, origin, () => {
     const seen = new Set<string>(), index = parentIndex(doc);
     const visit = (id: string, inFrame = false) => {
@@ -366,7 +297,7 @@ export function moveBy(doc: Y.Doc, ids: string[], dx: number, dy: number, origin
       for (const c of childrenOf(doc, id, index)) visit(c, e.type === "frame");
     };
     for (const id of ids) visit(id);
-    refitGroupsOf(doc, [...seen].filter((id) => !root(doc, "sections").has(id)));
+    refitGroupsOf(doc, [...seen].filter((id) => !secs(doc).has(id)));
     touch(doc);
   });
 }
@@ -376,22 +307,16 @@ export function setBounds(doc: Y.Doc, id: string, b: Partial<{ left: number; top
   tx(doc, origin, () => {
     const fields: Record<string, unknown> = Object.fromEntries(Object.entries(b).filter(([, v]) => Number.isFinite(v)));
     const maxEdge = e?.type === "frame" ? FRAME_EDGE_MAX : WORLD_LIMIT;
-    for (const k of ["width", "height"] as const) {
-      if (fields[k] !== undefined) fields[k] = Math.min(maxEdge, Math.max(BEHAVIOUR.minNodeEdge, fields[k] as number));
-    }
-    if (fields.left !== undefined) fields.left = clampWorld(fields.left as number);
-    if (fields.top !== undefined) fields.top = clampWorld(fields.top as number);
-    if (e?.type === "frame" && ((fields.width !== undefined && fields.width !== e.width) || (fields.height !== undefined && fields.height !== e.height))) {
-      fields.presetId = "custom";
-    }
+    for (const k of ["width", "height"] as const) if (fields[k] !== undefined) fields[k] = Math.min(maxEdge, Math.max(BEHAVIOUR.minNodeEdge, fields[k] as number));
+    for (const k of ["left", "top"] as const) if (fields[k] !== undefined) fields[k] = clampWorld(fields[k] as number);
+    if (e?.type === "frame" && ((fields.width !== undefined && fields.width !== e.width) || (fields.height !== undefined && fields.height !== e.height))) fields.presetId = "custom";
     patch(doc, name, id, fields);
     if (name === "artboards") refitGroupsOf(doc, [id]);
     touch(doc);
   });
 }
 export function resizeNode(doc: Y.Doc, id: string, width: number, height: number, origin: OpOrigin): void {
-  finite(width, "width");
-  finite(height, "height");
+  finite(width, "width"); finite(height, "height");
   if (width <= 0 || height <= 0) throw new Error("resizeNode: width and height must be positive");
   assertOrigin(origin);
   const e = get<Entity>(doc, nodeMap(doc, id), id);
@@ -400,73 +325,58 @@ export function resizeNode(doc: Y.Doc, id: string, width: number, height: number
 }
 export function rename(doc: Y.Doc, id: string, name: string, origin: OpOrigin): void {
   if (typeof name !== "string" || name.length > GROUP_NAME_MAX) throw new Error(`rename: a name is at most ${GROUP_NAME_MAX} characters`);
-  tx(doc, origin, () => { patch(doc, nodeMap(doc, id), id, { name }); touch(doc); });
+  patchTouch(doc, nodeMap(doc, id), id, { name }, origin);
 }
 const patchFlag = (doc: Y.Doc, ids: string[], fields: Record<string, boolean>, origin: OpOrigin) =>
   tx(doc, origin, () => { for (const id of ids) patch(doc, nodeMap(doc, id), id, fields); touch(doc); });
 export const setVisible = (doc: Y.Doc, ids: string[], visible: boolean, origin: OpOrigin): void => patchFlag(doc, ids, { visible }, origin);
 export const setLocked = (doc: Y.Doc, ids: string[], locked: boolean, origin: OpOrigin): void => patchFlag(doc, ids, { locked }, origin);
-export function lockedPartOf(doc: Y.Doc, id: string): ItemNode | null {
-  return get<ItemNode>(doc, "artboards", id)?.type === "item" ? (partsOf(doc, id).find((p) => p.locked) ?? null) : null;
-}
+export const lockedPartOf = (doc: Y.Doc, id: string): ItemNode | null =>
+  get<ItemNode>(doc, "artboards", id)?.type === "item" ? (partsOf(doc, id).find((p) => p.locked) ?? null) : null;
 export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
   tx(doc, origin, () => {
     const left = new Set(ids.map((id) => groupAbove(doc, id)).filter((g): g is string => g !== null));
     for (const id of ids) {
       if (get<Json>(doc, "artboards", id)?.locked === true || get<Json>(doc, "sections", id)?.locked === true || lockedPartOf(doc, id)) continue;
-      if (root(doc, "sections").has(id)) {
-        root(doc, "sections").delete(id);
+      if (secs(doc).has(id)) {
+        secs(doc).delete(id);
         for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) writeParent(doc, a.id, null);
         continue;
       }
-      if (!root(doc, "artboards").has(id)) continue;
-      for (const p of partsOf(doc, id)) root(doc, "artboards").delete(p.id);
-      if (isMakerParent(doc, id)) for (const c of frameChildIds(doc, id)) root(doc, "artboards").delete(c);
-      root(doc, "artboards").delete(id);
+      if (!arts(doc).has(id)) continue;
+      for (const p of partsOf(doc, id)) arts(doc).delete(p.id);
+      if (isMakerParent(doc, id)) for (const c of frameChildIds(doc, id)) arts(doc).delete(c);
+      arts(doc).delete(id);
     }
-    refitAutoInPlace(doc, [...left].filter((g) => root(doc, "sections").has(g)));
+    refitAutoInPlace(doc, [...left].filter((g) => secs(doc).has(g)));
     touch(doc);
   });
 }
 export function setParent(doc: Y.Doc, ids: string[], parentId: string | null, origin: OpOrigin): string[] {
   const toFrame = parentId !== null && isMakerParent(doc, parentId);
-  if (parentId !== null && !toFrame && !root(doc, "sections").has(parentId)) throw new Error(`parent ${parentId} is not a section or a frame`);
+  if (parentId !== null && !toFrame && !secs(doc).has(parentId)) throw new Error(`parent ${parentId} is not a section or a frame`);
   for (const id of ids) {
-    if (root(doc, "sections").has(id)) throw new Error(`${id} is a section; sections cannot have a parent`);
-    if (!root(doc, "artboards").has(id)) throw new Error(`node ${id} not found`);
+    if (secs(doc).has(id)) throw new Error(`${id} is a section; sections cannot have a parent`);
+    if (!arts(doc).has(id)) throw new Error(`node ${id} not found`);
     const native = isNative(get<Entity>(doc, "artboards", id));
     if (native !== toFrame) throw new Error(native ? `${id} is a frame layer; its parent must be a frame` : `${id} cannot go inside a frame`);
   }
   if (toFrame && isSitePageView(get<Json>(doc, "artboards", parentId!))) throw new Error(`frame ${parentId} is a page view; it takes no layers`);
   return tx(doc, origin, () => {
-    const changed: string[] = [];
-    for (const id of ids) {
-      if ((get<Entity>(doc, "artboards", id)!.parentId ?? null) === parentId) continue;
-      writeParent(doc, id, parentId);
-      changed.push(id);
-    }
+    const changed = ids.filter((id) => (get<Entity>(doc, "artboards", id)!.parentId ?? null) !== parentId);
+    for (const id of changed) writeParent(doc, id, parentId);
     if (changed.length) touch(doc);
     return changed;
   });
 }
 
-// ---------- duplicate & reorder ----------
 const clampFrameCopy = (doc: Y.Doc, src: Json, copy: Json, dx: number, dy: number) => {
-  const sh = frameCopyShift(doc, src, dx, dy);
-  copy.makeId = null;
-  delete copy.sitePage;
-  copy.left = src.left + sh.dx;
-  copy.top = src.top + sh.dy;
+  let left = src.left as number, top = src.top as number;
+  for (const cid of frameChildIds(doc, src.id)) { const c = get<Json>(doc, "artboards", cid); if (c) { left = Math.max(left, c.left); top = Math.max(top, c.top); } }
+  const sh = { dx: Math.max(0, Math.min(dx, WORLD_LIMIT - left)), dy: Math.max(0, Math.min(dy, WORLD_LIMIT - top)) };
+  copy.makeId = null; delete copy.sitePage; copy.left = src.left + sh.dx; copy.top = src.top + sh.dy;
   return sh;
 };
-function frameCopyShift(doc: Y.Doc, f: Json, dx: number, dy: number): { dx: number; dy: number } {
-  let left = f.left as number, top = f.top as number;
-  for (const cid of frameChildIds(doc, f.id)) {
-    const c = get<Json>(doc, "artboards", cid);
-    if (c) { left = Math.max(left, c.left); top = Math.max(top, c.top); }
-  }
-  return { dx: Math.max(0, Math.min(dx, WORLD_LIMIT - left)), dy: Math.max(0, Math.min(dy, WORLD_LIMIT - top)) };
-}
 function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number): void {
   for (const cid of frameChildIds(doc, from)) {
     const c = get<Json>(doc, "artboards", cid)!;
@@ -476,16 +386,12 @@ function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number
 export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[] {
   const wanted = new Set(ids);
   return tx(doc, origin, () => {
-    const index = parentIndex(doc);
-    const groups = new Set([...wanted].filter((id) => root(doc, "sections").has(id)));
+    const index = parentIndex(doc), groups = new Set([...wanted].filter((id) => secs(doc).has(id)));
     const brought = [...groups].flatMap((sid) => (index.get(sid) ?? []).flatMap((m) => [m, ...(isMakerParent(doc, m) ? frameChildIds(doc, m) : [])]));
-    for (const id of [...wanted, ...brought]) {
-      if (root(doc, nodeMap(doc, id)).get(id)?.get("subdocGuid") != null) throw new Error("Cannot duplicate a selection containing a legacy body");
-    }
+    for (const id of [...wanted, ...brought]) if (root(doc, nodeMap(doc, id)).get(id)?.get("subdocGuid") != null) throw new Error("Cannot duplicate a selection containing a legacy body");
     const out: string[] = [], refit = new Set<string>(), off = BEHAVIOUR.duplicateOffset;
-    const parentOf = (pid: unknown) => (typeof pid === "string" ? root(doc, "artboards").get(pid)?.get("parentId") : undefined);
-    const comesAlong = (e: Json) =>
-      typeof e.parentId === "string" && ((isNative(e) && (wanted.has(e.parentId) || groups.has(parentOf(e.parentId) as string))) || groups.has(e.parentId));
+    const parentOf = (pid: unknown) => (typeof pid === "string" ? arts(doc).get(pid)?.get("parentId") : undefined);
+    const comesAlong = (e: Json) => typeof e.parentId === "string" && ((isNative(e) && (wanted.has(e.parentId) || groups.has(parentOf(e.parentId) as string))) || groups.has(e.parentId));
     for (const id of ids) {
       const e = get<Json>(doc, nodeMap(doc, id), id);
       if (!e || comesAlong(e) || (e.type === "item" && e.part != null && !e.detachedFrom)) continue;
@@ -494,14 +400,13 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
     }
     for (const id of ids) {
       const mapName = nodeMap(doc, id), e = get<Json>(doc, mapName, id);
-      if (!e || e.genJobId != null || comesAlong(e)) continue;
-      if (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX) continue;
+      if (!e || e.genJobId != null || comesAlong(e) || (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX)) continue;
       const copy: Json = { ...e, id: uuidv7(), name: `${String(e.name).slice(0, 193)} (copy)`, orderIndex: nextOrderIndex(doc), left: clampWorld(e.left + off), top: clampWorld(e.top + off) };
       if (copy.type === "item" && copy.part != null && copy.parentId && !copy.detachedFrom) copy.parentId = null;
       const frameShift = copy.type === "frame" ? clampFrameCopy(doc, e, copy, e.width + FRAME_DUPLICATE_GAP, 0) : null;
       put(doc, mapName, withoutAgentKeys(copy) as Entity);
       out.push(copy.id as string);
-      if (typeof copy.parentId === "string" && root(doc, "sections").has(copy.parentId)) refit.add(copy.parentId);
+      if (typeof copy.parentId === "string" && secs(doc).has(copy.parentId)) refit.add(copy.parentId);
       if (frameShift) copyLayers(doc, id, copy.id, frameShift.dx, 0);
       if (mapName === "sections") {
         const members = (index.get(id) ?? []).map((m) => get<Json>(doc, "artboards", m)!).filter((m) => m.genJobId == null).sort(byOrder as (a: Json, b: Json) => number);
@@ -514,11 +419,9 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
           renamed.set(m.id, mc.id);
           if (mc.type === "frame") shifts.set(m.id, clampFrameCopy(doc, m, mc, off, off));
           copies.push(mc);
-          if (mc.type === "item") {
-            for (const pid of index.get(m.id) ?? []) {
-              const p = get<Json>(doc, "artboards", pid);
-              if (p?.type === "item" && p.part != null && !p.detachedFrom) copies.push(shifted(p, mc.id));
-            }
+          if (mc.type === "item") for (const pid of index.get(m.id) ?? []) {
+            const p = get<Json>(doc, "artboards", pid);
+            if (p?.type === "item" && p.part != null && !p.detachedFrom) copies.push(shifted(p, mc.id));
           }
         }
         for (const mc of copies) {
@@ -534,11 +437,8 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
     return out;
   });
 }
-function stackBand(n: TopNode): string | null {
-  if (n.kind === "section") return "section";
-  const t = (n as { type?: unknown }).type;
-  return t === "item" || t === "frame" || t === LIVE_PANEL_NODE_TYPE || t === CANVAS_CARD_NODE_TYPE ? String(t) : null;
-}
+const stackBand = (n: TopNode): string | null =>
+  n.kind === "section" ? "section" : ((t) => (t === "item" || t === "frame" || t === LIVE_PANEL_NODE_TYPE || t === CANVAS_CARD_NODE_TYPE ? String(t) : null))((n as { type?: unknown }).type);
 export function reorder(doc: Y.Doc, id: string, where: "front" | "back" | "forward" | "backward", origin: OpOrigin): void {
   const all = topLevel(doc), me = all.find((n) => n.id === id);
   if (!me) return;
@@ -546,24 +446,20 @@ export function reorder(doc: Y.Doc, id: string, where: "front" | "back" | "forwa
   if (!band) throw new Error(`${id} is a frame layer; reorder it within its frame`);
   if (me.locked) throw new Error(`${id} is locked`);
   const stack = all.filter((n) => stackBand(n) === band), i = stack.indexOf(me), rest = stack.filter((n) => n !== me);
-  const target = where === "front" ? rest.length : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, rest.length) : Math.max(i - 1, 0);
+  const target = orderTarget(where, i, rest.length);
   if (target === i || !rest.length) return;
-  const others = all.filter((n) => n !== me);
-  const at = target < rest.length ? others.indexOf(rest[target]!) : others.indexOf(rest[target - 1]!) + 1;
+  const others = all.filter((n) => n !== me), at = target < rest.length ? others.indexOf(rest[target]!) : others.indexOf(rest[target - 1]!) + 1;
   const keyOf = (n: TopNode | undefined) => (n === undefined ? null : typeof n.orderIndex === "string" && n.orderIndex ? n.orderIndex : undefined);
   applyOrder(doc, id, origin, others, at, keyOf(others[at - 1]), keyOf(others[at]));
 }
 
-// ---------- read & placement ----------
 export type TopNode = (ItemNode | Section) & { kind: "item" | "section" };
-export function topLevel(doc: Y.Doc): TopNode[] {
-  return [
-    ...values<ItemNode>(doc, "artboards").map((a) => ({ ...a, kind: "item" }) as TopNode),
-    ...values<Section>(doc, "sections").map((s) => ({ ...s, kind: "section" }) as TopNode),
-  ].sort(byOrder);
-}
+export const topLevel = (doc: Y.Doc): TopNode[] => [
+  ...values<ItemNode>(doc, "artboards").map((a) => ({ ...a, kind: "item" }) as TopNode),
+  ...values<Section>(doc, "sections").map((s) => ({ ...s, kind: "section" }) as TopNode),
+].sort(byOrder);
 export const snapshot = (doc: Y.Doc): Record<string, unknown> => ({
-  meta: root(doc, "meta").toJSON(), artboards: root(doc, "artboards").toJSON(), sections: root(doc, "sections").toJSON(),
+  meta: root(doc, "meta").toJSON(), artboards: arts(doc).toJSON(), sections: secs(doc).toJSON(),
 });
 type Box = { left: number; top: number; width: number; height: number };
 export type Direction = "right" | "left" | "bottom" | "top";
@@ -572,19 +468,13 @@ const PLACEMENT_LINES = 64;
 const hits = (a: Box, b: Box, g: number) =>
   b.left < a.left + a.width + g && b.left + b.width > a.left - g && b.top < a.top + a.height + g && b.top + b.height > a.top - g;
 export function obstacles(doc: Y.Doc, exclude: string[] = []): (Box & { id: string })[] {
-  return [...values<Json>(doc, "artboards"), ...values<Json>(doc, "sections")]
-    .filter((n) => !exclude.includes(n.id))
-    .map((n) => {
-      const w = n.width * (n.scaleX ?? 1), h = n.height * (n.scaleY ?? 1);
-      return { id: n.id as string, left: n.left - w / 2, top: n.top - h / 2, width: w, height: h };
-    });
+  return [...values<Json>(doc, "artboards"), ...values<Json>(doc, "sections")].filter((n) => !exclude.includes(n.id)).map((n) => {
+    const w = n.width * (n.scaleX ?? 1), h = n.height * (n.scaleY ?? 1);
+    return { id: n.id as string, left: n.left - w / 2, top: n.top - h / 2, width: w, height: h };
+  });
 }
-export function findPlacement(
-  doc: Y.Doc,
-  o: { start: { x: number; y: number }; width: number; height: number; direction?: Direction; exclude?: string[]; gap?: number },
-): { x: number; y: number } {
-  const dir = o.direction ?? "bottom", gap = o.gap ?? PLACEMENT_GAP;
-  const c: Box = { left: o.start.x, top: o.start.y, width: o.width, height: o.height };
+export function findPlacement(doc: Y.Doc, o: { start: { x: number; y: number }; width: number; height: number; direction?: Direction; exclude?: string[]; gap?: number }): { x: number; y: number } {
+  const dir = o.direction ?? "bottom", gap = o.gap ?? PLACEMENT_GAP, c: Box = { left: o.start.x, top: o.start.y, width: o.width, height: o.height };
   const key = (b: Box) => (dir === "right" ? b.left : dir === "left" ? -b.left : dir === "bottom" ? b.top : -b.top);
   let obs = obstacles(doc, o.exclude)
     .filter((b) => dir === "right" ? b.left + b.width >= c.left : dir === "left" ? b.left <= c.left + c.width : dir === "bottom" ? b.top + b.height >= c.top : b.top <= c.top + c.height)
@@ -605,14 +495,9 @@ export function placedSize(input: Pick<PlaceItemInput, "width" | "height" | "cac
   const card = cardSize(input.cache?.width ?? null, input.cache?.height ?? null);
   const width = Math.max(BEHAVIOUR.minNodeEdge, finite(input.width ?? card.cardWidth, "width"));
   const height = Math.max(BEHAVIOUR.minNodeEdge, finite(input.height ?? card.cardHeight, "height"));
-  return input.display === "sheet" && width < SHEET_MIN_WIDTH
-    ? { width: SHEET_MIN_WIDTH, height: height * (SHEET_MIN_WIDTH / width) }
-    : { width, height };
+  return input.display === "sheet" && width < SHEET_MIN_WIDTH ? { width: SHEET_MIN_WIDTH, height: height * (SHEET_MIN_WIDTH / width) } : { width, height };
 }
-export function findFreeCentre(
-  doc: Y.Doc,
-  o: { near: { x: number; y: number }; width: number; height: number; gap?: number; exclude?: string[] },
-): { x: number; y: number } {
+export function findFreeCentre(doc: Y.Doc, o: { near: { x: number; y: number }; width: number; height: number; gap?: number; exclude?: string[] }): { x: number; y: number } {
   const gap = o.gap ?? PLACEMENT_GAP, w = finite(o.width, "width"), h = finite(o.height, "height");
   const near = { x: finite(o.near.x, "x"), y: finite(o.near.y, "y") }, obs = obstacles(doc, o.exclude);
   const free = (cx: number, cy: number) => !obs.some((b) => hits({ left: cx - w / 2, top: cy - h / 2, width: w, height: h }, b, gap));
@@ -620,42 +505,28 @@ export function findFreeCentre(
   const nearest = (v: number[], at: number) => [...new Set(v)].sort((a, b) => Math.abs(a - at) - Math.abs(b - at)).slice(0, PLACEMENT_LINES);
   const xs = nearest([near.x, ...obs.flatMap((b) => [b.left + b.width + gap + w / 2, b.left - gap - w / 2])], near.x);
   const ys = nearest([near.y, ...obs.flatMap((b) => [b.top + b.height + gap + h / 2, b.top - gap - h / 2])], near.y);
-  const cands: { x: number; y: number; d: number }[] = [];
-  for (const x of xs) for (const y of ys) cands.push({ x, y, d: (x - near.x) ** 2 + (y - near.y) ** 2 });
-  cands.sort((a, b) => a.d - b.d);
+  const cands = xs.flatMap((x) => ys.map((y) => ({ x, y, d: (x - near.x) ** 2 + (y - near.y) ** 2 }))).sort((a, b) => a.d - b.d);
   for (const c of cands) if (free(c.x, c.y)) return { x: c.x, y: c.y };
   return { x: Math.max(...obs.map((b) => b.left + b.width)) + gap + w / 2, y: near.y };
 }
-export function placeItemFree(doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): string {
-  const at = findFreeCentre(doc, { near: { x: input.x, y: input.y }, ...placedSize(input), gap });
-  return placeItem(doc, { ...input, x: at.x, y: at.y }, origin);
-}
+const freeInput = (doc: Y.Doc, input: PlaceItemInput, gap: number) => ({ ...input, ...findFreeCentre(doc, { near: { x: input.x, y: input.y }, ...placedSize(input), gap }) });
+export const placeItemFree = (doc: Y.Doc, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): string => placeItem(doc, freeInput(doc, input, gap), origin);
 export function placeItemOnce(doc: Y.Doc, id: string, input: PlaceItemInput, origin: OpOrigin, gap = PLACEMENT_GAP): { id: string; written: boolean } {
   if (!/^[A-Za-z0-9_:-]{1,100}$/.test(id)) throw new Error(`placeItemOnce: bad node id ${JSON.stringify(id)}`);
-  return tx(doc, origin, () => {
-    if (hasNode(doc, id)) return { id, written: false };
-    const at = findFreeCentre(doc, { near: { x: input.x, y: input.y }, ...placedSize(input), gap });
-    placeItemAs(doc, id, { ...input, x: at.x, y: at.y }, origin);
-    return { id, written: true };
-  });
+  return tx(doc, origin, () => (hasNode(doc, id) ? { id, written: false } : (placeItemAs(doc, id, freeInput(doc, input, gap), origin), { id, written: true })));
 }
-export const hasNode = (doc: Y.Doc, id: string): boolean => root(doc, "artboards").has(id) || root(doc, "sections").has(id);
+export const hasNode = (doc: Y.Doc, id: string): boolean => arts(doc).has(id) || secs(doc).has(id);
 
-// ---------- undo & live panels ----------
 export function createUndoManager(doc: Y.Doc, origin: OpOrigin = LOCAL): Y.UndoManager {
   assertOrigin(origin);
-  const um = new Y.UndoManager([root(doc, "artboards"), root(doc, "sections")], { trackedOrigins: new Set([origin]), captureTimeout: 500 });
+  const um = new Y.UndoManager([arts(doc), secs(doc)], { trackedOrigins: new Set([origin]), captureTimeout: 500 });
   type Meta = { meta: Map<unknown, unknown> };
   const add = (item: Meta | undefined, recs: unknown) => {
     if (item && Array.isArray(recs) && recs.length) item.meta.set(DETACH_META, [...((item.meta.get(DETACH_META) as DetachRecord[] | undefined) ?? []), ...recs]);
   };
   const onTx = (t: Y.Transaction) => { if (t.origin === origin && t.meta.has(DETACH_META)) add(um.undoStack.at(-1) as unknown as Meta | undefined, t.meta.get(DETACH_META)); };
-  const onAdded = (e: { stackItem: Meta }) => {
-    const from = (um as unknown as { currStackItem: Meta | null }).currStackItem;
-    if (from && from !== e.stackItem) add(e.stackItem, from.meta.get(DETACH_META));
-  };
-  doc.on("afterTransaction", onTx);
-  um.on("stack-item-added", onAdded as never);
+  const onAdded = (e: { stackItem: Meta }) => { const from = (um as unknown as { currStackItem: Meta | null }).currStackItem; if (from && from !== e.stackItem) add(e.stackItem, from.meta.get(DETACH_META)); };
+  doc.on("afterTransaction", onTx); um.on("stack-item-added", onAdded as never);
   const destroy = um.destroy.bind(um);
   um.destroy = () => { doc.off("afterTransaction", onTx); um.off("stack-item-added", onAdded as never); destroy(); };
   return um;
@@ -666,30 +537,25 @@ export interface PinLivePanelInput {
   x: number; y: number; width?: number; height?: number; name?: string; parentId?: string | null; state?: GenPanelState;
 }
 export function pinLivePanel(doc: Y.Doc, input: PinLivePanelInput, origin: OpOrigin): string {
-  finite(input.x, "x");
-  finite(input.y, "y");
+  finite(input.x, "x"); finite(input.y, "y");
   const parentId = input.parentId ?? null;
-  if (parentId !== null && !root(doc, "sections").has(parentId)) throw new Error(`pinLivePanel: parent ${parentId} is not a section`);
+  if (parentId !== null && !secs(doc).has(parentId)) throw new Error(`pinLivePanel: parent ${parentId} is not a section`);
   const node: LivePanelNode = LivePanelNodeSchema.parse({
     ...basePlaced(doc, { name: (input.name ?? "Generated panel").slice(0, 200), parentId, left: input.x, top: input.y, width: input.width ?? LIVE_PANEL_SIZE.width, height: input.height ?? LIVE_PANEL_SIZE.height }),
-    type: LIVE_PANEL_NODE_TYPE, libraryId: input.libraryId, version: input.version, source: input.source,
-    targetIds: [...new Set(input.targetIds)], state: input.state ?? {},
+    type: LIVE_PANEL_NODE_TYPE, libraryId: input.libraryId, version: input.version, source: input.source, targetIds: [...new Set(input.targetIds)], state: input.state ?? {},
   });
   return tx(doc, origin, () => { put(doc, "artboards", node as unknown as Entity); touch(doc); return node.id; });
 }
 export const listLivePanels = (doc: Y.Doc): LivePanelNode[] => listByType<LivePanelNode & Entity>(doc, LIVE_PANEL_NODE_TYPE) as LivePanelNode[];
-export function getLivePanel(doc: Y.Doc, id: string): LivePanelNode | null {
-  const n = get<Json>(doc, "artboards", id);
-  return n?.type === LIVE_PANEL_NODE_TYPE ? (n as LivePanelNode) : null;
-}
+export const getLivePanel = (doc: Y.Doc, id: string): LivePanelNode | null => { const n = get<Json>(doc, "artboards", id); return n?.type === LIVE_PANEL_NODE_TYPE ? (n as LivePanelNode) : null; };
 export function setLivePanelState(doc: Y.Doc, id: string, patchState: Record<string, GenPanelState[string] | undefined>, origin: OpOrigin): boolean {
   const n = getLivePanel(doc, id);
   if (!n) throw new Error(`live panel ${id} not found`);
   if (n.locked) return false;
   const next: Record<string, unknown> = { ...n.state };
-  for (const [k, v] of Object.entries(patchState)) { if (v === undefined) delete next[k]; else next[k] = v; }
+  for (const [k, v] of Object.entries(patchState)) if (v === undefined) delete next[k]; else next[k] = v;
   const state = GenPanelStateSchema.parse(next);
   if (JSON.stringify(state) === JSON.stringify(n.state)) return false;
-  tx(doc, origin, () => { patch(doc, "artboards", id, { state }); touch(doc); });
+  patchTouch(doc, "artboards", id, { state }, origin);
   return true;
 }

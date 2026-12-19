@@ -5,7 +5,7 @@ import { allocateSiteKey, scrollAttrOk, SITE_BUILD_MAX_BYTES, SITE_MEDIA_MAX, SI
 import {
   allocateSectionWrapperAnchor, boundElsewhere, BoundMediaMissing, finishSite, fragmentIdCounts, FragmentIdsMismatch,
   linkTargetWarnings, maxStashCounter, mediaBindingKey, mediaFileName, mentionsPopover, planSiteFonts, POPOVER_OFF,
-  popoverProbe, preparedFontBytes, renderSitePages, scrubVideoRefs, SiteBuildError, siteCssTail, siteMediaSink, specMediaUses,
+  popoverProbe, preparedFontBytes, refKey, renderSitePages, scrubVideoRefs, SiteBuildError, siteCssTail, siteMediaSink, specMediaUses,
   type FragmentSlot, type RenderedFragment, type RenderedSite, type RenderEnv, type ResolvedMedia, type SiteBindings, type SiteBuildInput, type SiteMediaUse,
 } from "./build";
 import { colourBearingRules, colourToken, hexLiterals, normalizedRgb, rewriteColourToken } from "./colors";
@@ -17,24 +17,18 @@ import { FontBundleError, prepareTargetFonts, targetFontPlan } from "./target-fo
 export { elementRecords, SITE_NEEDS_REBUILD };
 export type { SiteWriteOp } from "@stash/schema";
 export type SiteWriteErrorCode = "not_found" | "not_text" | "bad_value" | "bad_page" | "ambiguous" | "wrapper" | "collision" | "structure" | "no_section" | "duplicate_key" | "needs_rebuild" | "invalid_spec" | "no_effect" | "class_conflict";
-export class SiteWriteError extends Error {
-  constructor(message: string, readonly code: SiteWriteErrorCode, readonly opIndex: number | null = null) { super(message); }
-}
+export class SiteWriteError extends Error { constructor(message: string, readonly code: SiteWriteErrorCode, readonly opIndex: number | null = null) { super(message); } }
 export interface SiteRevPage { path: string; title: string; file: string; html: string; }
 export type SiteBaseInput = Pick<SiteWriteInput, "spec" | "bindings" | "current">;
 export interface SiteWriteInput extends Pick<SiteBuildInput, "outDir" | "mediaDir" | "resolveMedia" | "fonts" | "defaultFont" | "tailwindDir" | "encodeScrub" | "maxBytes" | "newMediaDir" | "rebind"> {
-  spec: SiteSpec | null; bindings: SiteBindings | null; current: readonly SiteRevPage[]; ops: readonly SiteWriteOp[];
-  currentCss?: string | null;
+  spec: SiteSpec | null; bindings: SiteBindings | null; current: readonly SiteRevPage[]; ops: readonly SiteWriteOp[]; currentCss?: string | null;
   prepareResources?: (spec: SiteSpec, bindings: SiteBindings, uses: readonly SiteMediaUse[], requirements: { strictImages: ReadonlySet<string>; freshFontIds: readonly string[] | null }) => Promise<Pick<SiteBuildInput, "resolveMedia" | "fonts" | "rebind"> & { bindings: SiteBindings }>;
 }
-export type SiteWriteResult =
-  | { unchanged: true }
-  | { unchanged: false; spec: SiteSpec; bindings: SiteBindings; pages: { path: string; title: string; file: string }[]; bytes: number; warnings: string[]; newLinkWarnings: string[]; sources: MadeFrom[]; lifted: number };
+export type SiteWriteResult = { unchanged: true } | { unchanged: false; spec: SiteSpec; bindings: SiteBindings; pages: { path: string; title: string; file: string }[]; bytes: number; warnings: string[]; newLinkWarnings: string[]; sources: MadeFrom[]; lifted: number };
 export interface Located { frag: FragmentSlot; pi: number; src: ElementSource; }
 export const NEVER_TEXT: ReadonlySet<string> = new Set(["html", "head", "body", "main", "img", "video", "source", "br", "hr", "picture"]);
 
-const PLACEHOLDER = /^media\/ref-(\d+)$/;
-const LEAVE_COLOUR = "leave that colour out of the recolor and tell the user it stays";
+const PLACEHOLDER = /^media\/ref-(\d+)$/, LEAVE_COLOUR = "leave that colour out of the recolor and tell the user it stays";
 function fail(msg: string, code: SiteWriteErrorCode, i: number | null = null): never { throw new SiteWriteError(msg, code, i); }
 function tooBig(): never { throw new SiteBuildError("the site is larger than its byte limit"); }
 function tooManyMedia(): never { throw new SiteBuildError(`the change would use more than ${SITE_MEDIA_MAX} media files; remove one first`); }
@@ -46,6 +40,8 @@ const fragKey = (pi: number, frag: FragmentSlot) => (frag === "header" || frag =
 const classList = (el: HtmlElement) => safeClassTokens(attrVal(el, "class") ?? "").kept;
 const directText = (el: HtmlElement) => kids(el).map((c) => (c.nodeName === "#text" && "value" in c ? c.value : "")).join("");
 const stableJson = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) : x));
+export const fragHtml = (spec: SiteSpec, pi: number, slot: FragmentSlot): string => (slot === "header" || slot === "footer" ? spec[slot]!.html : spec.pages[pi]!.sections[slot]!.html);
+const setFragHtml = (spec: SiteSpec, frag: string, html: string) => { if (frag === "header" || frag === "footer") spec[frag] = { html }; else { const [pi, si] = frag.split(":").map(Number); spec.pages[pi!]!.sections[si!]!.html = html; } };
 const fragSource = (spec: SiteSpec, frag: string): string => (frag === "header" || frag === "footer" ? spec[frag]!.html : (() => { const [pi, si] = frag.split(":").map(Number); return spec.pages[pi!]!.sections[si!]!.html; })());
 const eachUniqueFrag = <T>(list: readonly Map<FragmentSlot, T>[]) => list.flatMap((frags, pi) => [...frags].filter(([slot]) => typeof slot === "number" || pi === 0).map(([slot, val]) => [pi, slot, val] as const));
 
@@ -133,13 +129,9 @@ function applyFragmentEdits(html: string, edits: readonly SourceEdit[]): string 
 }
 
 function applySourceEdits(spec: SiteSpec, edits: readonly SourceEdit[]): SiteSpec {
-  const last = new Map(edits.map((e) => [e.key, e])), byFrag = new Map<string, SourceEdit[]>(), out: SiteSpec = structuredClone(spec);
-  for (const e of last.values()) byFrag.set(e.frag, [...(byFrag.get(e.frag) ?? []), e]);
-  for (const [frag, list] of byFrag) {
-    const html = applyFragmentEdits(fragSource(out, frag), list);
-    if (frag === "header" || frag === "footer") out[frag] = { html };
-    else { const [pi, si] = frag.split(":").map(Number); out.pages[pi!]!.sections[si!]!.html = html; }
-  }
+  const byFrag = new Map<string, SourceEdit[]>(), out: SiteSpec = structuredClone(spec);
+  for (const e of new Map(edits.map((x) => [x.key, x])).values()) byFrag.set(e.frag, [...(byFrag.get(e.frag) ?? []), e]);
+  for (const [frag, list] of byFrag) setFragHtml(out, frag, applyFragmentEdits(fragSource(out, frag), list));
   return out;
 }
 
@@ -453,8 +445,7 @@ type PaletteChange = NonNullable<ReturnType<typeof prepareCandidate>["palette"]>
 async function applyRecolor(spec: SiteSpec, site: RenderedSite, correspondence: Map<FragmentSlot, FragmentChange>[], palette: PaletteChange, probe: ReturnType<typeof utilityProbes>) {
   const used = new Set<string>();
   for (const [pi, slot, f] of eachUniqueFrag(correspondence)) {
-    const fragment = site.fragments[pi]!.get(slot)!, source = typeof slot === "number" ? spec.pages[pi]!.sections[slot]!.html : spec[slot]!.html;
-    const label = typeof slot === "number" ? spec.pages[pi]!.sections[slot]!.key : `@${slot}`;
+    const fragment = site.fragments[pi]!.get(slot)!, source = fragHtml(spec, pi, slot), label = typeof slot === "number" ? spec.pages[pi]!.sections[slot]!.key : `@${slot}`;
     for (const [id, { el }] of elementRecords(fragment.html)) {
       const before = classList(el), pairs: (ReturnType<typeof rewriteColourToken> & { before: string })[] = [];
       for (const t of before) {
@@ -475,10 +466,7 @@ async function applyRecolor(spec: SiteSpec, site: RenderedSite, correspondence: 
       for (const p of pairs) p.matches.forEach((x) => used.add(x));
       (f.recolors ??= new Map()).set(at.start, { edit: attrEdit(located, "class", after.join(" "), source), before, after, pairs: pairs.map((p) => ({ before: p.before, after: p.token, supported: p.supported })) });
     }
-    if (f.recolors?.size) {
-      const html = applyFragmentEdits(source, recolorEdits(f));
-      if (typeof slot === "number") spec.pages[pi]!.sections[slot]!.html = html; else spec[slot]!.html = html;
-    }
+    if (f.recolors?.size) setFragHtml(spec, fragKey(pi, slot), applyFragmentEdits(source, recolorEdits(f)));
   }
   for (const from of palette.mapping.keys()) if (!used.has(from)) fail(`recolor "${from}" is not used by any literal hex colour class. Named utilities such as bg-white need a class op. The revision did not move.`, "no_effect");
 }
@@ -691,12 +679,12 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
     const on = { pages, scroll, canvas: base.canvas }, had = new Set(popoverProbe(base.spec, on)), added = popoverProbe(spec, on).filter((w) => !had.has(w));
     if (added.length) fail(added.join("; "), "bad_value");
   }
+  const pinnedPath = (name: string | null | undefined) => (name && existsSync(join(input.mediaDir, name)) ? join(input.mediaDir, name) : null);
   const htmlBytes = preflight.docs.reduce((n, d) => n + Buffer.byteLength(d.html), 0);
   if (htmlBytes > max) tooBig();
-  const uses = specMediaUses(spec);
-  const pinnedFiles = uses.flatMap(({ ref, slot }) => { const name = base.bindings.media[mediaBindingKey(ref, slot)]; return name && existsSync(join(input.mediaDir, name)) ? [join(input.mediaDir, name)] : []; });
+  const uses = specMediaUses(spec), pinnedFiles = uses.flatMap(({ ref, slot }) => { const p = pinnedPath(base.bindings.media[mediaBindingKey(ref, slot)]); return p ? [p] : []; });
   if (pinnedFiles.length > SITE_MEDIA_MAX) tooManyMedia();
-  const boundFontBytes = (fonts ? [] : base.bindings.fonts?.faces ?? []).reduce((n, f) => { const file = join(input.mediaDir, f.src.slice(6)); return n + (existsSync(file) ? statSync(file).size : 0); }, 0);
+  const boundFontBytes = (fonts ? [] : base.bindings.fonts?.faces ?? []).reduce((n, f) => { const p = pinnedPath(f.src.slice(6)); return n + (p ? statSync(p).size : 0); }, 0);
   if (htmlBytes + boundFontBytes + pinnedFiles.reduce((n, file) => n + statSync(file).size, 0) > max) tooBig();
 
   let fontPlan: ReturnType<typeof targetFontPlan> | null = null;
@@ -708,25 +696,25 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   const fontBytes = preparedFontBytes(preparedFonts, input.mediaDir);
   if (htmlBytes + fontBytes > max) tooBig();
 
-  const missing = uses.filter(({ ref, slot }) => { const name = resources.bindings.media[mediaBindingKey(ref, slot)]; return name && !existsSync(join(input.mediaDir, name)) && !resources.rebind?.has(ref.itemId); }).map((u) => u.ref.itemId);
+  const missing = uses.filter(({ ref, slot }) => { const name = resources.bindings.media[mediaBindingKey(ref, slot)]; return name && !pinnedPath(name) && !resources.rebind?.has(ref.itemId); }).map((u) => u.ref.itemId);
   if (missing.length) throw new BoundMediaMissing([...new Set(missing)]);
   const resolved = new Map<string, ResolvedMedia | null>();
-  const scrubRefs = new Set(scroll && input.encodeScrub ? spec.pages.flatMap((p) => p.sections).flatMap((sec) => scrubVideoRefs(sec.html)).map((ref) => `${ref.itemId}#${ref.part ?? ""}`) : []);
+  const scrubRefs = new Set(scroll && input.encodeScrub ? spec.pages.flatMap((p) => p.sections).flatMap((sec) => scrubVideoRefs(sec.html)).map(refKey) : []);
   let count = 0, bytes = htmlBytes + fontBytes;
   for (const { ref, slot } of uses) {
-    const key = mediaBindingKey(ref, slot), name = resources.bindings.media[key];
+    const key = mediaBindingKey(ref, slot), name = resources.bindings.media[key], onDisk = pinnedPath(name);
     if (name === null) { requireImage(name, key); continue; }
-    if (name && existsSync(join(input.mediaDir, name))) {
+    if (onDisk) {
       requireImage(name, key);
-      if (swaps.has(key) && !statSync(join(input.mediaDir, name)).isFile()) fail("the requested image file is missing", "bad_value", swaps.get(key)!.index);
-      count++; bytes += statSync(join(input.mediaDir, name)).size;
+      if (swaps.has(key) && !statSync(onDisk).isFile()) fail("the requested image file is missing", "bad_value", swaps.get(key)!.index);
+      count++; bytes += statSync(onDisk).size;
     } else {
       if (name && !resources.rebind?.has(ref.itemId)) throw new BoundMediaMissing([ref.itemId]);
       const found = resources.resolveMedia(ref, slot);
       requireImage(found?.file, key);
       if (swaps.has(key) && (!found || !existsSync(found.file) || !statSync(found.file).isFile())) fail("the requested image file is missing", "bad_value", swaps.get(key)!.index);
       resolved.set(key, found);
-      if (found) { count++; if (!scrubRefs.has(`${ref.itemId}#${ref.part ?? ""}`)) bytes += statSync(found.file).size; }
+      if (found) { count++; if (!scrubRefs.has(refKey(ref))) bytes += statSync(found.file).size; }
     }
     if (count > SITE_MEDIA_MAX) tooManyMedia();
     if (bytes > max) tooBig();
@@ -736,7 +724,7 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   if (scroll && input.encodeScrub) {
     const scrub = new Map<string, { video: string; poster: string }>(), bindingInput = { bindings: resources.bindings, mediaDir: input.mediaDir, rebind: resources.rebind };
     for (const [pi, p] of spec.pages.entries()) for (const [si, sec] of p.sections.entries()) for (const ref of scrubVideoRefs(sec.html)) {
-      const k = `${ref.itemId}#${ref.part ?? ""}`, f = correspondence[pi]!.get(si)!, bound = base.bindings.media[mediaBindingKey(ref, "any")] !== undefined;
+      const k = refKey(ref), f = correspondence[pi]!.get(si)!, bound = base.bindings.media[mediaBindingKey(ref, "any")] !== undefined;
       if (scrub.has(k) || (!bound && !f.fresh && !f.replaced) || boundElsewhere(bindingInput, ref, "any")) continue;
       const found = resolveMedia(ref, "any"), encoded = found && /\.(mp4|webm|mov|m4v)$/i.test(found.file) ? await input.encodeScrub(found.file) : null;
       if (encoded) scrub.set(k, encoded);
@@ -744,7 +732,7 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
     const raw = resolveMedia;
     resolveMedia = (ref, slot = "any") => {
       if (!resolved.has(mediaBindingKey(ref, slot))) return null;
-      const hit = scrub.get(`${ref.itemId}#${ref.part ?? ""}`), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined;
+      const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined;
       return file ? { file, bytes: statSync(file).size } : raw(ref, slot);
     };
   }
@@ -752,8 +740,8 @@ export async function writeSiteChange(input: SiteWriteInput): Promise<SiteWriteR
   const finalMedia = new Map<string, string | null>();
   let finalMediaBytes = 0;
   for (const { ref, slot } of uses) {
-    const key = mediaBindingKey(ref, slot), pinned = resources.bindings.media[key];
-    if (pinned === null || (pinned && existsSync(join(input.mediaDir, pinned)))) { if (pinned) finalMediaBytes += statSync(join(input.mediaDir, pinned)).size; finalMedia.set(key, pinned); }
+    const key = mediaBindingKey(ref, slot), pinned = resources.bindings.media[key], onDisk = pinnedPath(pinned);
+    if (pinned === null || onDisk) { if (onDisk) finalMediaBytes += statSync(onDisk).size; finalMedia.set(key, pinned ?? null); }
     else { const found = resolveMedia(ref, slot); if (found && htmlBytes + fontBytes + (finalMediaBytes += statSync(found.file).size) > max) tooBig(); finalMedia.set(key, found ? mediaFileName(ref, found.file) : null); }
   }
   const plannedMedia: RenderEnv["media"] = (ref, slot) => { const n = finalMedia.get(mediaBindingKey(ref, slot)); return n ? `media/${n}` : null; };

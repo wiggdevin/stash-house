@@ -7,14 +7,8 @@ import { ChoiceError, frameFit, normalizeChoice, pixelSize, type GenChoice } fro
 import { resolveSource, type ResolvedSource } from "./sources";
 
 export interface EstimateArgs {
-  mode: "generate" | "remix";
-  prompt: string;
-  sources: GenSource[];
-  model?: string;
-  resolution?: string;
-  quality?: string;
-  width?: number;
-  height?: number;
+  mode: "generate" | "remix"; prompt: string; sources: GenSource[];
+  model?: string; resolution?: string; quality?: string; width?: number; height?: number;
   frame?: { id: string; width: number; height: number; name?: string; fit?: "contain" | "cover" };
 }
 
@@ -24,46 +18,30 @@ export function choiceFor(args: Omit<EstimateArgs, "prompt" | "sources"> & { sou
 }
 
 export async function estimateWithSources(store: AgentStore, args: EstimateArgs): Promise<{ estimate: GenEstimate; sources: ResolvedSource[]; choice: GenChoice }> {
-  const cfg = agentServerConfig();
-  const choice = choiceFor({ ...args, sourceCount: args.sources.length });
-  const sources = args.sources.map((source) => resolveSource(store.store.scope, source));
-  const provider = getProvider(cfg.provider);
+  const cfg = agentServerConfig(), choice = choiceFor({ ...args, sourceCount: args.sources.length });
+  const sources = args.sources.map((source) => resolveSource(store.store.scope, source)), provider = getProvider(cfg.provider);
   let priced: { credits: number };
-  try {
-    priced = await provider.estimate({ mode: args.mode, prompt: args.prompt, choice });
-  } catch (e) {
+  try { priced = await provider.estimate({ mode: args.mode, prompt: args.prompt, choice }); }
+  catch (e) {
     if (e instanceof ProviderError) {
       const status = e.code === "provider_auth" || e.code === "provider_credits" ? 503 : e.code === "provider_rejected" ? 422 : 502;
       throw new AgentHttpError(status, `the provider could not price this (${e.code})`, e.code);
     }
     throw e;
   }
-  const spentToday = store.spentOn(localDay());
-  const allowed = priced.credits === 0 || spentToday + priced.credits <= cfg.dailyCap;
+  const spentToday = store.spentOn(localDay()), allowed = priced.credits === 0 || spentToday + priced.credits <= cfg.dailyCap;
   return {
-    sources,
-    choice,
+    sources, choice,
     estimate: {
-      provider: cfg.provider,
-      model: choice.model,
-      resolution: choice.resolution,
-      quality: choice.quality,
-      aspect: choice.aspect,
-      sourceCount: choice.sourceCount,
-      livePrice: provider.table.livePrice,
+      provider: cfg.provider, model: choice.model, resolution: choice.resolution, quality: choice.quality, aspect: choice.aspect,
+      sourceCount: choice.sourceCount, livePrice: provider.table.livePrice,
       ...(!args.frame && args.width && args.height ? { width: args.width, height: args.height } : pixelSize(provider.table, choice)),
       ...(args.frame ? { frame: { id: args.frame.id, width: args.frame.width, height: args.frame.height, ...frameFit(provider.table, choice, args.frame), ...(args.frame.fit === "contain" ? { crop: false } : {}), ...(args.frame.name ? { name: args.frame.name } : {}) } } : {}),
-      credits: priced.credits,
-      spentToday,
-      dailyCap: cfg.dailyCap,
-      allowed,
+      credits: priced.credits, spentToday, dailyCap: cfg.dailyCap, allowed,
       reason: allowed ? null : `daily cap: ${spentToday} of ${cfg.dailyCap} credits spent today; this needs ${priced.credits}`,
       sendsMedia: sources.map((s) => ({ itemId: s.itemId, part: s.part, title: s.title, rightsUse: s.rights.use, commercialUse: s.rights.commercialUse })),
     },
   };
 }
 
-export function localDay(d = new Date()): string {
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

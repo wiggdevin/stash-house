@@ -6,13 +6,7 @@ import type { MakerActResult } from "../types";
 import { APP_STATES, STATE_LABEL, splitStateName, statePlacement } from "./flow";
 import { appPlayer } from "./player-store";
 
-export interface AppIntentCtx {
-  doc: Y.Doc;
-  canvasId: string;
-  makeId: string;
-  focus?: (ids: string[]) => void;
-  exportFlow?: (format: "png" | "pdf", scale: 1 | 2) => Promise<string>;
-}
+export interface AppIntentCtx { doc: Y.Doc; canvasId: string; makeId: string; focus?: (ids: string[]) => void; exportFlow?: (format: "png" | "pdf", scale: 1 | 2) => Promise<string> }
 
 const id = z.string().min(1).max(100);
 const FocusScreen = z.strictObject({ frameId: id });
@@ -29,9 +23,10 @@ const Play = z.strictObject({ frameId: id.optional() });
 const ExportFlow = z.strictObject({ format: z.enum(["png", "pdf"]).default("png"), scale: z.union([z.literal(1), z.literal(2)]).default(1) });
 
 const fail = (reason: string): MakerActResult => ({ ok: false, reason });
+const parseErr = (e: z.ZodError) => fail(e.issues[0]?.message ? `That does not fit: ${e.issues[0].message}.` : "That does not fit an app screen.");
 const parse = <T, R extends MakerActResult = MakerActResult>(schema: z.ZodType<T>, raw: unknown, run: (data: T) => R): R | MakerActResult => {
   const p = schema.safeParse(raw);
-  return p.success ? run(p.data) : fail(p.error.issues[0]?.message ? `That does not fit: ${p.error.issues[0].message}.` : "That does not fit an app screen.");
+  return p.success ? run(p.data) : parseErr(p.error);
 };
 const screenOf = (doc: Y.Doc, makeId: string, frameId: string): FrameNode | null => {
   const f = getFrame(doc, frameId);
@@ -48,7 +43,6 @@ export const appIntents = {
       ctx.focus([f.id]);
       return { ok: true, status: f.name };
     }),
-
   "app.link": (raw: unknown, ctx: AppIntentCtx): MakerActResult =>
     parse(Link, raw, ({ nodeId, toFrameId }) => {
       const node = get<{ parentId?: string | null; locked?: boolean }>(ctx.doc, "artboards", nodeId);
@@ -61,7 +55,6 @@ export const appIntents = {
       setLink(ctx.doc, nodeId, to?.id ?? null, LOCAL);
       return { ok: true, status: to ? `Linked to ${to.name}` : "Link removed" };
     }),
-
   "app.addState": (raw: unknown, ctx: AppIntentCtx): MakerActResult & { frameId?: string } =>
     parse(AddState, raw, ({ frameId, state }) => {
       const parent = screenOf(ctx.doc, ctx.makeId, frameId);
@@ -70,8 +63,7 @@ export const appIntents = {
       if (containerLockProblem(ctx.doc, parent.parentId)) return fail("Unlock the group to add a state.");
       const all = makeFrames(ctx.doc, ctx.makeId);
       if (all.some((f) => f.locked)) return fail("Unlock every screen of this flow to add a state.");
-      const place = statePlacement(all, parent, state);
-      const label = STATE_LABEL[state].toLowerCase();
+      const place = statePlacement(all, parent, state), label = STATE_LABEL[state].toLowerCase();
       if (all.some((f) => f.name === place.name)) return fail(`${splitStateName(place.name).base} already has ${/^[aeiou]/.test(label) ? "an" : "a"} ${label} state.`);
       let copyId = "";
       ctx.doc.transact(() => {
@@ -84,19 +76,14 @@ export const appIntents = {
       }, LOCAL);
       return { ok: true, status: `Added ${place.name}`, frameId: copyId };
     }),
-
   "app.placeReference": (raw: unknown, ctx: AppIntentCtx): MakerActResult =>
     parse(PlaceReference, raw, ({ frameId, item }) => {
       const f = screenOf(ctx.doc, ctx.makeId, frameId);
       if (!f) return fail(MISSING);
       const cw = item.width ?? 400, ch = item.height ?? 500, h = Math.min(f.height, Math.round((240 * ch) / cw));
-      placeItemFree(ctx.doc, {
-        itemId: item.id, itemKind: item.kind, x: f.left - f.width / 2 - 200, y: f.top - f.height / 2 + h / 2,
-        width: 240, height: h, name: item.title || "Reference", cache: { title: item.title, cover: item.cover, width: cw, height: ch },
-      }, LOCAL);
+      placeItemFree(ctx.doc, { itemId: item.id, itemKind: item.kind, x: f.left - f.width / 2 - 200, y: f.top - f.height / 2 + h / 2, width: 240, height: h, name: item.title || "Reference", cache: { title: item.title, cover: item.cover, width: cw, height: ch } }, LOCAL);
       return { ok: true, status: `Reference placed beside ${f.name}` };
     }),
-
   "app.play": (raw: unknown, ctx: AppIntentCtx): MakerActResult =>
     parse(Play, raw ?? {}, ({ frameId }) => {
       const screens = makeFrames(ctx.doc, ctx.makeId).filter((f) => f.makeType === "app-screen");
@@ -105,10 +92,9 @@ export const appIntents = {
       appPlayer.open({ canvasId: ctx.canvasId, makeId: ctx.makeId, startFrameId: start.id });
       return { ok: true, status: `Playing from ${start.name}` };
     }),
-
   async "app.exportFlow"(raw: unknown, ctx: AppIntentCtx): Promise<MakerActResult> {
     const p = ExportFlow.safeParse(raw ?? {});
-    if (!p.success) return fail(p.error.issues[0]?.message ? `That does not fit: ${p.error.issues[0].message}.` : "That does not fit an app screen.");
+    if (!p.success) return parseErr(p.error);
     if (!ctx.exportFlow) return fail("Export is not available here.");
     try { return { ok: true, status: await ctx.exportFlow(p.data.format, p.data.scale) }; }
     catch (e) { return fail(e instanceof Error ? e.message : "The flow sheet did not export."); }

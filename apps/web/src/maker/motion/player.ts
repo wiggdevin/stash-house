@@ -15,28 +15,24 @@ export class MotionPlayer {
   private readonly bound = new Map<string, { el: HTMLElement; node: Pick<NativeNode, "anim"> }>();
   private readonly viewListeners = new Set<() => void>();
   private readonly timeListeners = new Set<(t: number) => void>();
-
   constructor(private readonly clock: typeof animate = animate, private readonly reduced: () => boolean = reducedQuery) {}
   get state(): PlayerView | null { return this.view; }
   get time(): number { return this.t; }
   get clockControls(): AnimationPlaybackControls | null { return this.controls; }
   get reducedMotion(): boolean { return this.reduced(); }
-  subscribe = (fn: () => void): (() => void) => { this.viewListeners.add(fn); return () => this.viewListeners.delete(fn); };
+  subscribe = (fn: () => void): (() => void) => (this.viewListeners.add(fn), () => this.viewListeners.delete(fn));
   getView = (): PlayerView | null => this.view;
   onTime(fn: (t: number) => void): () => void { this.timeListeners.add(fn); return () => this.timeListeners.delete(fn); }
   private set(next: PlayerView | null) { this.view = next; this.viewListeners.forEach((fn) => fn()); }
   private draw(t: number) { this.t = t; this.bound.forEach((b) => applyPose(b.el, b.node, t)); this.timeListeners.forEach((fn) => fn(t)); }
-
   private build(durationS: number, loop: boolean, at: number) {
     this.controls?.stop();
     const controls = this.clock(0, durationS, {
-      duration: durationS, ease: "linear", autoplay: false, repeat: loop ? Infinity : 0,
-      onUpdate: (v: number) => this.draw(v),
+      duration: durationS, ease: "linear", autoplay: false, repeat: loop ? Infinity : 0, onUpdate: (v: number) => this.draw(v),
       onComplete: () => {
         if (!this.view || this.view.loop || this.controls !== controls) return;
         const playing = this.view.playing;
-        this.draw(this.view.durationS);
-        this.set({ ...this.view, playing: false });
+        this.draw(this.view.durationS); this.set({ ...this.view, playing: false });
         if (playing) this.onEnded?.();
       },
     });
@@ -53,11 +49,9 @@ export class MotionPlayer {
     this.set({ ...next, playing: false });
     if (v.playing) this.play();
   }
-
   open(canvasId: string, frameId: string, durationS: number, at = this.view?.frameId === frameId ? this.t : 0): void {
     const loop = this.view?.loop ?? false;
-    this.build(durationS, loop, at);
-    this.set({ canvasId, frameId, durationS, playing: false, loop });
+    this.build(durationS, loop, at); this.set({ canvasId, frameId, durationS, playing: false, loop });
   }
   setDuration(durationS: number): void { this.rebuild({ durationS }); }
   setLoop(loop: boolean): void { this.rebuild({ loop }); }
@@ -69,11 +63,7 @@ export class MotionPlayer {
   }
   pause(): void { if (this.view) { this.controls?.pause(); if (this.view.playing) this.set({ ...this.view, playing: false }); } }
   toggle(): void { this.view?.playing ? this.pause() : this.play(); }
-  seek(t: number): void {
-    if (!this.view || !this.controls) return;
-    const at = Math.min(Math.max(0, t), this.view.durationS);
-    this.pause(); this.controls.time = at; this.draw(at);
-  }
+  seek(t: number): void { if (!this.view || !this.controls) return; const at = Math.min(Math.max(0, t), this.view.durationS); this.pause(); this.controls.time = at; this.draw(at); }
   close(): void { this.controls?.stop(); this.controls = null; this.t = 0; this.set(null); }
   bind(nodeId: string, el: HTMLElement | null, node?: Pick<NativeNode, "anim">): void {
     if (!el || !node) return void this.bound.delete(nodeId);

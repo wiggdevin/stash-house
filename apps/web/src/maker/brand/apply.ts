@@ -14,5 +14,8 @@ export function planProblem(doc: Y.Doc, frameId: string, prefix: string, plan: r
   return total > FRAME_CHILDREN_MAX ? `the frame would hold ${total} layers; the most is ${FRAME_CHILDREN_MAX}` : null;
 }
 
+export const keptNote = (kept: number) => (kept ? [`${kept} locked node${kept === 1 ? "" : "s"} kept as they are.`] : []);
+export const missingNote = (n: number) => (n ? [`${n} pick${n === 1 ? " is" : "s are"} no longer in the library and were skipped.`] : []);
+
 export const applyPlan = (doc: Y.Doc, frameId: string, prefix: string, background: string, plan: readonly NodePlan[]) =>
   applySlotPlan(doc, frameId, prefix, background, plan, LOCAL);

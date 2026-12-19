@@ -3,24 +3,14 @@ import { DuplicateBoardInputSchema, MergeBoardsInputSchema, type DuplicateBoardI
 import type { Store } from "./store";
 import { nowIso, uid } from "./util";
 
-export class BoardToolError extends Error {
-  constructor(message: string, readonly status: 400 | 404 | 409) { super(message); }
-}
-
+export class BoardToolError extends Error { constructor(message: string, readonly status: 400 | 404 | 409) { super(message); } }
 const key = (s: Pick<Save, "itemId" | "part">) => `${s.itemId}\u0000${s.part ?? ""}`;
-const userBoard = (store: Store, id: string, role: string) => {
-  const b = store.getBoard(id);
-  if (!b) throw new BoardToolError(`unknown user board ${id} (${role}); library boards cannot be merged`, 404);
-  return b;
-};
+const userBoard = (store: Store, id: string, role: string) => { const b = store.getBoard(id); if (!b) throw new BoardToolError(`unknown user board ${id} (${role}); library boards cannot be merged`, 404); return b; };
 
 function appendSaves(store: Store, boardId: string, saves: readonly Save[], now: string): void {
   let prev = (store.prepare("SELECT ord FROM saves WHERE workspace_id=:workspace AND board_id=? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
   const insert = store.prepare("INSERT INTO saves (workspace_id,created_by,id,board_id,item_id,part,ord,note,saved_at) VALUES (:workspace,:actor,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
-  for (const s of saves) {
-    const ord = generateKeyBetween(prev, null);
-    if (Number(insert.run(uid("s"), boardId, s.itemId, s.part, ord, s.note, now).changes) > 0) prev = ord;
-  }
+  for (const s of saves) { const ord = generateKeyBetween(prev, null); if (Number(insert.run(uid("s"), boardId, s.itemId, s.part, ord, s.note, now).changes) > 0) prev = ord; }
 }
 
 export function mergeBoards(store: Store, targetId: string, rawInput: MergeBoardsInput, opts: { preview: boolean }): MergeImpact {
@@ -38,10 +28,7 @@ export function mergeBoards(store: Store, targetId: string, rawInput: MergeBoard
     }
     const seen = new Set(store.listSaves(targetId).map(key)), totalBefore = seen.size, toMove: Save[] = [];
     let duplicates = 0;
-    for (const s of sources) for (const save of store.listSaves(s.id)) {
-      const k = key(save);
-      if (seen.has(k)) duplicates++; else (seen.add(k), toMove.push(save));
-    }
+    for (const s of sources) for (const save of store.listSaves(s.id)) { const k = key(save); if (seen.has(k)) duplicates++; else (seen.add(k), toMove.push(save)); }
     return { toMove, impact: { targetId, moved: toMove.length, duplicates, deletedBoards: input.deleteSources ? sourceIds : [], totalAfter: totalBefore + toMove.length } };
   };
   if (opts.preview) return plan().impact;
@@ -60,12 +47,10 @@ function copyTitle(store: Store, title: string): string {
   if (!titles.has(base)) return base;
   for (let n = 2; ; n++) { const t = `${title.slice(0, 190)} copy ${n}`; if (!titles.has(t)) return t; }
 }
-
 export function duplicateBoard(store: Store, boardId: string, rawInput: DuplicateBoardInput, opts: { preview: boolean }): DuplicateImpact & { boardId?: string } {
   const input = DuplicateBoardInputSchema.parse(rawInput), source = store.getBoard(boardId);
   if (!source) throw new BoardToolError(`unknown user board ${boardId}; library boards cannot be duplicated`, 404);
-  const title = input.title ?? copyTitle(store, source.title), saves = store.listSaves(boardId);
-  const impact: DuplicateImpact = { sourceId: boardId, title, items: saves.length };
+  const title = input.title ?? copyTitle(store, source.title), saves = store.listSaves(boardId), impact: DuplicateImpact = { sourceId: boardId, title, items: saves.length };
   if (opts.preview) return impact;
   const copy = store.transaction(() => {
     const created = store.createBoard({ title, description: source.description, parentId: source.parentId, isPrivate: source.isPrivate });

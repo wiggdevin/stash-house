@@ -4,20 +4,13 @@ import { activeRenderJob, createRenderJob, failRenderJob, finishRenderJob, getId
 import { ClipInputError, ClipUnavailableError, renderClip, resolveFfmpeg, ToolRunError, type OverlayFont, type RenderClipDeps } from "@stash/maker/clip";
 import type { Make, RenderJob, StoreScope } from "@stash/schema";
 import { AgentHttpError } from "@/agent-server/errors";
-import { findItem } from "@/library/server/catalog";
-import { loadOverlayFont } from "./sources";
-import { makeStore, resolveSources, timelineOf } from "./state";
+import { loadOverlayFont, makeStore, resolveSources, timelineOf } from "./state";
 
-interface ClipGlobals {
-  running: Map<string, { makeId: string; workspaceId: string; userId: string; abort: AbortController; done: Promise<void> }>;
-  swept: boolean;
-  deps?: RenderClipDeps;
-}
-const KEY = Symbol.for("stash.clip-render");
+interface ClipGlobals { running: Map<string, { makeId: string; workspaceId: string; userId: string; abort: AbortController; done: Promise<void> }>; swept: boolean; deps?: RenderClipDeps }
+const KEY = Symbol.for("stash.clip-render"), SCRATCH = /^(\.frames-[0-9a-f]{12}|\.shot-[0-9a-f]{12}-\d{1,3}\.png|\.render-[0-9a-f]{12}\.tmp\.mp4)$/;
 export const clipGlobals = (): ClipGlobals => ((globalThis as typeof globalThis & { [KEY]?: ClipGlobals })[KEY] ??= { running: new Map(), swept: false });
 export const renderKey = (scope: StoreScope, jobId: string) => JSON.stringify([scope.workspaceId, jobId]);
 export const renderHex = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-const SCRATCH = /^(\.frames-[0-9a-f]{12}|\.shot-[0-9a-f]{12}-\d{1,3}\.png|\.render-[0-9a-f]{12}\.tmp\.mp4)$/;
 
 function removeDeadScratch(scope: StoreScope): void {
   for (const m of new MakeStore(getStore(scope)).list().map((x) => x.id)) {
@@ -38,25 +31,17 @@ export function sweepStaleJobs(storeScope: StoreScope): void {
   if (process.env.STASH_AUTH_MODE === "open" && !activeRenderJob(getStore(storeScope))) removeDeadScratch(storeScope);
 }
 
-export const publicError = (e: unknown): string =>
-  (e instanceof Error ? e.message : "render failed").replace(/(?:file:)?\/(?:[^\s/|'"]+\/)+([^\s/|'"]+)/g, "$1").slice(0, 400) || "render failed";
-
-export function renderFailMessage(e: unknown, isKnown: (err: unknown) => boolean): string {
-  if (e instanceof ToolRunError && e.reason === "aborted") return "render cancelled";
-  if (e instanceof ToolRunError && e.reason === "timeout") return "render took longer than 3 minutes and was stopped";
-  return isKnown(e) ? publicError(e) : "render failed";
-}
+export const publicError = (e: unknown): string => (e instanceof Error ? e.message : "render failed").replace(/(?:file:)?\/(?:[^\s/|'"]+\/)+([^\s/|'"]+)/g, "$1").slice(0, 400) || "render failed";
+export const renderFailMessage = (e: unknown, isKnown: (err: unknown) => boolean): string =>
+  e instanceof ToolRunError && e.reason === "aborted" ? "render cancelled" : e instanceof ToolRunError && e.reason === "timeout" ? "render took longer than 3 minutes and was stopped" : isKnown(e) ? publicError(e) : "render failed";
 
 export function launchRenderJob(opts: {
   scope: StoreScope; store: Store; makeId: string; job: RenderJob; dirAbs: string; finalAbs: string; logTag: string;
   run: (ctx: { abort: AbortController; progress: (p: number) => void }) => Promise<void>;
-  formatError: (e: unknown, aborted: boolean) => string;
-  onCleanup?: () => void;
+  formatError: (e: unknown, aborted: boolean) => string; onCleanup?: () => void;
 }): RenderJob {
-  const g = clipGlobals();
-  const abort = new AbortController();
-  let last = 0;
-  let finished = false;
+  const g = clipGlobals(), abort = new AbortController();
+  let last = 0, finished = false;
   const done = (async () => {
     try {
       mkdirSync(opts.dirAbs, { recursive: true });
@@ -67,11 +52,7 @@ export function launchRenderJob(opts: {
       const msg = opts.formatError(e, abort.signal.aborted);
       if (msg === "render failed") console.error(`[${opts.logTag}] render failed:`, e instanceof Error ? e.name : typeof e);
       failRenderJob(opts.store, opts.job.id, msg);
-    } finally {
-      finished = true;
-      opts.onCleanup?.();
-      g.running.delete(renderKey(opts.scope, opts.job.id));
-    }
+    } finally { finished = true; opts.onCleanup?.(); g.running.delete(renderKey(opts.scope, opts.job.id)); }
   })();
   if (!finished) g.running.set(renderKey(opts.scope, opts.job.id), { makeId: opts.makeId, ...opts.scope, abort, done });
   return opts.job;
@@ -80,8 +61,7 @@ export function launchRenderJob(opts: {
 export function startRender(storeScope: StoreScope, make: Make): RenderJob {
   sweepStaleJobs(storeScope);
   if (!resolveFfmpeg()) throw new AgentHttpError(503, "ffmpeg is not installed at /opt/homebrew/bin/ffmpeg");
-  const g = clipGlobals();
-  const store = getStore(storeScope);
+  const g = clipGlobals(), store = getStore(storeScope);
   if (g.running.size > 0 || activeRenderJob(store)) throw new AgentHttpError(429, "a clip is already rendering; wait for it to finish");
   const t = timelineOf(make);
   if (!t) throw new AgentHttpError(422, "this clip has no timeline yet; add a segment first");
@@ -89,12 +69,8 @@ export function startRender(storeScope: StoreScope, make: Make): RenderJob {
   const { problems, files } = resolveSources(storeScope, t);
   if (problems.length) throw new AgentHttpError(422, `a source cannot be used: ${problems[0]!.reason}`, null, { problems });
   const fonts = new Map<string, OverlayFont>();
-  for (const o of t.overlays) if (o.fontItemId && !fonts.has(o.fontItemId)) { const f = loadOverlayFont(o.fontItemId, (id) => findItem(id, store), store); if (f) fonts.set(o.fontItemId, f); }
-
-  const tag = renderHex();
-  const dir = makePath(make.id, "clip", storeScope);
-  const tmp = makePath(make.id, `clip/.render-${tag}.tmp.mp4`, storeScope);
-  const final = makePath(make.id, `clip/clip-r${make.rev}-${tag}.mp4`, storeScope);
+  for (const o of t.overlays) if (o.fontItemId && !fonts.has(o.fontItemId)) { const f = loadOverlayFont(o.fontItemId, store); if (f) fonts.set(o.fontItemId, f); }
+  const tag = renderHex(), dir = makePath(make.id, "clip", storeScope), tmp = makePath(make.id, `clip/.render-${tag}.tmp.mp4`, storeScope), final = makePath(make.id, `clip/clip-r${make.rev}-${tag}.mp4`, storeScope);
   const job = createRenderJob(store, make.id);
   return launchRenderJob({
     scope: storeScope, store, makeId: make.id, job, dirAbs: dir.abs, finalAbs: final.abs, logTag: "clip",

@@ -6,22 +6,18 @@ import {
 } from "@stash/schema";
 import { assertOrigin, cleanParts, createSection, docInternals, groupName, type OpOrigin } from "./ops.ts";
 import { BEHAVIOUR } from "./schema.ts";
-import { containerLockProblem, deletedGroup, parentIndex, refitAutoInPlace } from "./group-bounds.ts";
+import { arts, containerLockProblem, deletedGroup, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
 
 export { GROUP_PAD, containerLockProblem, deletedGroup, groupAbove, groupMemberIds, liveGroupOf } from "./group-bounds.ts";
 
-const { tx, patch, touch, byOrder, writeParent } = docInternals;
-type YM = Y.Map<unknown>;
-const arts = (doc: Y.Doc) => doc.getMap<YM>("artboards");
-const secs = (doc: Y.Doc) => doc.getMap<YM>("sections");
+const { tx, patch, patchTouch, stamp, touch, byOrder, writeParent } = docInternals;
 export interface ReferencePatch { referenceNote?: string | null; referenceRole?: ReferenceRole | null }
 export function referenceTargetProblem(doc: Y.Doc, id: string): string | null {
   const m = arts(doc).get(id);
   if (!(m instanceof Y.Map)) return secs(doc).has(id) ? `${id} is a group; notes go on its members` : `node ${id} not found`;
   const t = m.get("type");
   if (t !== "item" && t !== "layer") return `node ${id} is not an item or a media layer`;
-  if (m.get("locked") === true) return `node ${id} is locked`;
-  return containerLockProblem(doc, m.get("parentId"));
+  return m.get("locked") === true ? `node ${id} is locked` : containerLockProblem(doc, m.get("parentId"));
 }
 function referenceFields(p: unknown): Record<string, unknown> {
   if (p === null || typeof p !== "object" || Array.isArray(p)) throw new Error("setReference: the patch must be an object");
@@ -32,17 +28,9 @@ function referenceFields(p: unknown): Record<string, unknown> {
     if (k === "referenceNote") {
       if (v === null) fields.referenceNote = undefined;
       else if (typeof v !== "string") throw new Error("setReference: referenceNote must be a string or null");
-      else {
-        const t = v.trim();
-        if (t.length > REFERENCE_NOTE_MAX) throw new Error(`setReference: a note is at most ${REFERENCE_NOTE_MAX} characters`);
-        fields.referenceNote = t || undefined;
-      }
+      else { const t = v.trim(); if (t.length > REFERENCE_NOTE_MAX) throw new Error(`setReference: a note is at most ${REFERENCE_NOTE_MAX} characters`); fields.referenceNote = t || undefined; }
     } else if (v === null) fields.referenceRole = undefined;
-    else {
-      const r = ReferenceRoleSchema.safeParse(v);
-      if (!r.success) throw new Error(`setReference: unknown role ${JSON.stringify(v)}`);
-      fields.referenceRole = r.data;
-    }
+    else { const r = ReferenceRoleSchema.safeParse(v); if (!r.success) throw new Error(`setReference: unknown role ${JSON.stringify(v)}`); fields.referenceRole = r.data; }
   }
   if (!Object.keys(fields).length) throw new Error("setReference: the patch is empty");
   return fields;
@@ -54,7 +42,7 @@ export function setReference(doc: Y.Doc, nodeId: string, p: ReferencePatch, orig
   const m = arts(doc).get(nodeId)!;
   for (const [k, v] of Object.entries(fields)) if (v === undefined ? !m.has(k) : m.get(k) === v) delete fields[k];
   if (!Object.keys(fields).length) return false;
-  tx(doc, origin, () => { patch(doc, "artboards", nodeId, fields); touch(doc); });
+  patchTouch(doc, "artboards", nodeId, fields, origin);
   return true;
 }
 export function groupMemberProblem(doc: Y.Doc, id: string): string | null {
@@ -75,7 +63,8 @@ const groupProblem = (doc: Y.Doc, id: string): string | null => {
 };
 export function setGroupProblem(doc: Y.Doc, ids: readonly string[], sectionId: string | null): string | null {
   if (!Array.isArray(ids) || !ids.length) return "no nodes given";
-  if (sectionId !== null) { const g = groupProblem(doc, sectionId); if (g) return g; }
+  const g0 = sectionId !== null ? groupProblem(doc, sectionId) : null;
+  if (g0) return g0;
   for (const id of ids) {
     if (typeof id !== "string") return "node ids must be strings";
     const p = groupMemberProblem(doc, id);
@@ -90,8 +79,7 @@ function regroup(doc: Y.Doc, ids: readonly string[], sectionId: string | null): 
   for (const id of new Set(ids)) {
     const cur = arts(doc).get(id)!.get("parentId") ?? null;
     if (cur === sectionId) continue;
-    writeParent(doc, id, sectionId);
-    changed.push(id);
+    writeParent(doc, id, sectionId); changed.push(id);
     if (typeof cur === "string") touched.add(cur);
     if (sectionId) touched.add(sectionId);
   }
@@ -106,14 +94,12 @@ export function setGroup(doc: Y.Doc, ids: readonly string[], sectionId: string |
 }
 export function groupNodes(doc: Y.Doc, ids: readonly string[], name: string | undefined, origin: OpOrigin): string {
   assertOrigin(origin);
-  const clean = groupName(name ?? "Group"), unique = [...new Set(ids)];
-  const problem = setGroupProblem(doc, unique, null);
+  const clean = groupName(name ?? "Group"), unique = [...new Set(ids)], problem = setGroupProblem(doc, unique, null);
   if (problem) throw new Error(`groupNodes: ${problem}`);
   return tx(doc, origin, () => {
     const sid = createSection(doc, { left: 0, top: 0, width: 1, height: 1, name: clean }, origin);
-    patch(doc, "sections", sid, { autoFitEnabled: true, ...(origin.startsWith("agent:") ? { createdBy: origin } : {}) });
-    regroup(doc, unique, sid);
-    touch(doc);
+    patch(doc, "sections", sid, { autoFitEnabled: true, ...stamp(origin) });
+    regroup(doc, unique, sid); touch(doc);
     return sid;
   });
 }
@@ -121,7 +107,7 @@ export function renameGroup(doc: Y.Doc, sectionId: string, name: string, origin:
   assertOrigin(origin);
   const clean = groupName(name), problem = groupProblem(doc, sectionId);
   if (problem) throw new Error(`renameGroup: ${problem}`);
-  tx(doc, origin, () => { patch(doc, "sections", sectionId, { name: clean }); touch(doc); });
+  patchTouch(doc, "sections", sectionId, { name: clean }, origin);
 }
 export function ungroup(doc: Y.Doc, sectionId: string, origin: OpOrigin): string[] {
   assertOrigin(origin);
@@ -130,8 +116,7 @@ export function ungroup(doc: Y.Doc, sectionId: string, origin: OpOrigin): string
   return tx(doc, origin, () => {
     const members = parentIndex(doc).get(sectionId) ?? [];
     for (const id of members) writeParent(doc, id, null);
-    secs(doc).delete(sectionId);
-    touch(doc);
+    secs(doc).delete(sectionId); touch(doc);
     return [...members];
   });
 }
@@ -144,12 +129,7 @@ export function listGroups(doc: Y.Doc): GroupInfo[] {
   for (const [id, s] of secs(doc)) {
     if (!(s instanceof Y.Map)) continue;
     const n = (k: string, d: number) => (typeof s.get(k) === "number" ? (s.get(k) as number) : d);
-    out.push({
-      id, name: String(s.get("name") ?? ""),
-      bounds: { left: n("left", 0), top: n("top", 0), width: n("width", 0) * n("scaleX", 1), height: n("height", 0) * n("scaleY", 1) },
-      memberIds: [...(index.get(id) ?? [])], locked: s.get("locked") === true, autoFitEnabled: s.get("autoFitEnabled") === true,
-      orderIndex: String(s.get("orderIndex") ?? ""),
-    });
+    out.push({ id, name: String(s.get("name") ?? ""), bounds: { left: n("left", 0), top: n("top", 0), width: n("width", 0) * n("scaleX", 1), height: n("height", 0) * n("scaleY", 1) }, memberIds: [...(index.get(id) ?? [])], locked: s.get("locked") === true, autoFitEnabled: s.get("autoFitEnabled") === true, orderIndex: String(s.get("orderIndex") ?? "") });
   }
   return out.sort(byOrder).map(({ orderIndex: _o, ...g }) => g);
 }
@@ -175,12 +155,9 @@ export function replaceItemNode(doc: Y.Doc, nodeId: string, item: ReplaceItemInp
   if (problem) throw new Error(`replaceItemNode: ${problem}`);
   const spec = CANVAS_SPEC[item?.itemKind];
   if (!item?.itemId || !spec) throw new Error("replaceItemNode: itemId and a known itemKind are required");
-  const m = arts(doc).get(nodeId)!;
-  const cw = item.cache?.width > 0 ? item.cache.width : null, ch = item.cache?.height > 0 ? item.cache.height : null;
-  const card = cardSize(cw, ch), aspect = cw && ch ? cw / ch : card.cardWidth / card.cardHeight;
-  const edge = Math.max(Number(m.get("width")), Number(m.get("height")));
-  const width = Math.max(BEHAVIOUR.minNodeEdge, aspect >= 1 ? edge : edge * aspect);
-  const height = Math.max(BEHAVIOUR.minNodeEdge, aspect >= 1 ? edge / aspect : edge);
+  const m = arts(doc).get(nodeId)!, cw = item.cache?.width > 0 ? item.cache.width : null, ch = item.cache?.height > 0 ? item.cache.height : null;
+  const card = cardSize(cw, ch), aspect = cw && ch ? cw / ch : card.cardWidth / card.cardHeight, edge = Math.max(Number(m.get("width")), Number(m.get("height")));
+  const width = Math.max(BEHAVIOUR.minNodeEdge, aspect >= 1 ? edge : edge * aspect), height = Math.max(BEHAVIOUR.minNodeEdge, aspect >= 1 ? edge / aspect : edge);
   const title = String(item.cache?.title ?? item.name ?? item.itemId);
   const fields: Record<string, unknown> = {
     itemId: item.itemId, itemKind: item.itemKind, name: (item.name ?? title).slice(0, 200),

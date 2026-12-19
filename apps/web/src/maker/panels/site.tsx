@@ -9,17 +9,10 @@ import { SiteEditor } from "../site/SiteEditor";
 import type { MakerPanel, MakerPanelProps } from "../types";
 
 function SitePanel({ canvasId, doc, frame }: MakerPanelProps) {
-  const [open, setOpen] = useState(true);
-  const { pending: creating, error, start: startMake } = useSiteStart(canvasId, frame.id);
-  const chatRunning = useFrameChatRunning(canvasId, frame.id);
-  const pill = useRef<HTMLButtonElement>(null);
-  const wasOpen = useRef(open);
+  const [open, setOpen] = useState(true), { pending: creating, error, start: startMake } = useSiteStart(canvasId, frame.id);
+  const chatRunning = useFrameChatRunning(canvasId, frame.id), pill = useRef<HTMLButtonElement>(null), wasOpen = useRef(open);
   useEffect(() => { if (wasOpen.current && !open) pill.current?.focus(); wasOpen.current = open; }, [open]);
-  if (!open) return (
-    <button ref={pill} type="button" onClick={() => setOpen(true)} onPointerDown={(e) => e.stopPropagation()} data-hotkey-boundary="" className="mx-2 my-2 inline-flex h-9 max-w-[calc(100%-1rem)] items-center gap-2 truncate rounded-full border border-gray-800 bg-gray-950 px-4 text-[14px] leading-5 text-white transition-colors duration-over hover:border-white/30" data-testid="site-panel-open">
-      <Globe className="size-4" aria-hidden /> Show site tools
-    </button>
-  );
+  if (!open) return <button ref={pill} type="button" onClick={() => setOpen(true)} onPointerDown={(e) => e.stopPropagation()} data-hotkey-boundary="" className="mx-2 my-2 inline-flex h-9 max-w-[calc(100%-1rem)] items-center gap-2 truncate rounded-full border border-gray-800 bg-gray-950 px-4 text-[14px] leading-5 text-white transition-colors duration-over hover:border-white/30" data-testid="site-panel-open"><Globe className="size-4" aria-hidden /> Show site tools</button>;
   return (
     <section aria-label="Site maker" className="mx-2 my-2 flex flex-col rounded-[16px] border border-gray-800 bg-gray-950 text-white" data-testid="site-panel" data-hotkey-boundary="" onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
       <div className="flex flex-col gap-4 p-4">

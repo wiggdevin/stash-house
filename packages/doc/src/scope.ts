@@ -12,14 +12,10 @@ export interface FrameSummary {
 }
 const SCOPE_NAME_MAX = 80;
 const nodeOf = (doc: Y.Doc, id: string): Json | undefined => get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
-const frameOf = (doc: Y.Doc, id: string | null | undefined): Json | null => {
-  const n = id ? get<Json>(doc, "artboards", id) : undefined;
-  return n?.type === "frame" ? n : null;
-};
+const frameOf = (doc: Y.Doc, id: string | null | undefined): Json | null => { const n = id ? get<Json>(doc, "artboards", id) : undefined; return n?.type === "frame" ? n : null; };
 const frameGrantable = (f: { readonly [k: string]: unknown } | null | undefined): boolean =>
   !!f && f.type === "frame" && f.visible !== false && !isSitePageView(f) && !(f.makeType === "site" && typeof f.makeId === "string");
-export const grantFrameIds = (doc: Y.Doc, selected: readonly string[]): string[] =>
-  [...new Set(selected)].filter((id) => frameGrantable(frameOf(doc, id)));
+export const grantFrameIds = (doc: Y.Doc, selected: readonly string[]): string[] => [...new Set(selected)].filter((id) => frameGrantable(frameOf(doc, id)));
 export function frameScopeGrant(doc: Y.Doc, id: string, grants: readonly string[]): boolean {
   const n = get<Json>(doc, "artboards", id);
   if (!n || n.locked === true || !isNativeNodeType(n.type)) return false;
@@ -40,33 +36,22 @@ export function resolveSelectionScope(doc: Y.Doc, ids: readonly string[], opts: 
       if (target && frameOf(doc, target)) frame = { id: target, via: "panel" };
     }
   }
-  const editable = new Set(selected.filter((id) => nodeOf(doc, id)?.locked !== true));
-  const grants = grantFrameIds(doc, selected);
+  const editable = new Set(selected.filter((id) => nodeOf(doc, id)?.locked !== true)), grants = grantFrameIds(doc, selected);
   for (const f of grants) for (const c of frameChildIds(doc, f)) if (frameScopeGrant(doc, c, grants)) editable.add(c);
   return { selected, dropped, frames, frame, editable: [...editable] };
 }
+const SHOT_MAP = [["shotCaption", "caption", "string"], ["shotType", "type", "string"], ["shotCamera", "camera", "string"], ["shotDurationS", "durationS", "number"], ["shotTransition", "transition", "string"]] as const;
 export function frameSummary(doc: Y.Doc, id: string): FrameSummary | null {
   const f = frameOf(doc, id);
   if (!f) return null;
   const layerIds = frameChildIds(doc, id);
-  const shot = {
-    ...(typeof f.shotCaption === "string" ? { caption: f.shotCaption } : {}),
-    ...(typeof f.shotType === "string" ? { type: f.shotType } : {}),
-    ...(typeof f.shotCamera === "string" ? { camera: f.shotCamera } : {}),
-    ...(typeof f.shotDurationS === "number" ? { durationS: f.shotDurationS } : {}),
-    ...(typeof f.shotTransition === "string" ? { transition: f.shotTransition } : {}),
-  };
-  return {
-    id, name: typeof f.name === "string" ? f.name : "", makeType: String(f.makeType),
-    makeId: typeof f.makeId === "string" ? f.makeId : null, locked: f.locked === true,
-    layers: layerIds.length, layerIds, ...(Object.keys(shot).length ? { shot } : {}),
-  };
+  const shot = Object.fromEntries(SHOT_MAP.flatMap(([src, dst, typ]) => (typeof f[src] === typ ? [[dst, f[src]]] : [])));
+  return { id, name: typeof f.name === "string" ? f.name : "", makeType: String(f.makeType), makeId: typeof f.makeId === "string" ? f.makeId : null, locked: f.locked === true, layers: layerIds.length, layerIds, ...(Object.keys(shot).length ? { shot } : {}) };
 }
 export function focusScope(doc: Y.Doc, ids: readonly string[]): AgentFocusScope | null {
-  const live = resolveSelectionScope(doc, ids).selected;
-  const only = live.length === 1 ? live[0]! : null;
-  const s = resolveSelectionScope(doc, ids, { pinnedPanelId: only && getLivePanel(doc, only) ? only : null });
-  if (!s.selected.length) return null;
+  const live = [...new Set(ids)].filter((id) => nodeOf(doc, id));
+  if (!live.length) return null;
+  const s = resolveSelectionScope(doc, live, { pinnedPanelId: live.length === 1 && getLivePanel(doc, live[0]!) ? live[0]! : null });
   const frameIds = s.frames.length ? s.frames : s.frame ? [s.frame.id] : [];
   const frames = frameIds.slice(0, SCOPE_FRAMES_MAX).map((id) => {
     const f = frameSummary(doc, id)!;
@@ -74,11 +59,9 @@ export function focusScope(doc: Y.Doc, ids: readonly string[]): AgentFocusScope 
   });
   const via = s.frames.length ? "selected" : (s.frame?.via ?? null);
   if (via === "child") {
-    const kids = new Set(frameChildIds(doc, s.frame!.id));
-    const inside = s.selected.filter((id) => kids.has(id)).length;
+    const kids = new Set(frameChildIds(doc, s.frame!.id)), inside = s.selected.filter((id) => kids.has(id)).length;
     return { frames, frameCount: frameIds.length, via, others: s.selected.length - inside, inside };
   }
   const inFrames = new Set(s.frames.flatMap((f) => frameChildIds(doc, f)));
-  const others = via === "selected" ? s.selected.filter((id) => !s.frames.includes(id) && !inFrames.has(id)).length : s.selected.length;
-  return { frames, frameCount: frameIds.length, via, others };
+  return { frames, frameCount: frameIds.length, via, others: via === "selected" ? s.selected.filter((id) => !s.frames.includes(id) && !inFrames.has(id)).length : s.selected.length };
 }

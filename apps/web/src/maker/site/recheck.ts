@@ -6,12 +6,11 @@ import { clearSiteSelection, getSiteSelectionEntry, type SelectionEntry, type Si
 
 export const STALE_SELECTION = "The selected element changed. Pick it again.";
 export const CHANGED_DURING_SEND = "The selection changed while sending. Send again.";
-export type RecheckInput = { canvasId: string; doc: Y.Doc | null; selectedNodeIds: () => readonly string[]; readState: (makeId: string) => Promise<SiteState> };
+type RecheckInput = { canvasId: string; doc: Y.Doc | null; selectedNodeIds: () => readonly string[]; readState: (makeId: string) => Promise<SiteState> };
 export type SendCheck = { ok: false; line: string } | { ok: true; selection: SiteSelectionContext; confirm: () => string | null };
 
 function holds(entry: SelectionEntry, input: RecheckInput): boolean {
-  const { owner, selection } = entry;
-  const frame = input.doc && owner.frameId ? getFrame(input.doc, owner.frameId) : null;
+  const { owner, selection } = entry, frame = input.doc && owner.frameId ? getFrame(input.doc, owner.frameId) : null;
   if (owner.canvasId !== input.canvasId || !frame || frame.makeId !== selection.makeId) return false;
   if (owner.surface !== "canvas") return true;
   const ids = input.selectedNodeIds();
@@ -32,16 +31,8 @@ export function recheckSiteSelection(input: RecheckInput): null | Promise<SendCh
   };
   return input.readState(selection.makeId).then(
     (state) => fits(state) && state.rev === selection.rev
-      ? {
-          ok: true as const, selection,
-          confirm: () => {
-            if (getSiteSelectionEntry() !== entry) return CHANGED_DURING_SEND;
-            if (holds(entry, input) && fits(state)) return null;
-            clearSiteSelection(entry.seq);
-            return CHANGED_DURING_SEND;
-          },
-        }
+      ? { ok: true as const, selection, confirm: () => (getSiteSelectionEntry() === entry && holds(entry, input) && fits(state) ? null : (clearSiteSelection(entry.seq), CHANGED_DURING_SEND)) }
       : stale(),
-    () => stale(),
+    stale,
   );
 }

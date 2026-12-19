@@ -1,5 +1,5 @@
 import { Download, Loader2, X } from "lucide-react";
-import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject } from "react";
 import type * as Y from "yjs";
 import type { z } from "zod";
 import { ScopedAnchor, ScopedVideo } from "@/lib/auth/scoped-tags";
@@ -16,12 +16,30 @@ export function useDocTick(doc: Y.Doc): number {
   return tick;
 }
 
+export function useResizeWidth(ref: RefObject<HTMLElement | null>, initial = 0): number {
+  const [w, setW] = useState(initial);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setW(el.clientWidth);
+    const ro = new ResizeObserver(([e]) => setW(Math.round(e!.contentRect.width)));
+    ro.observe(el); return () => ro.disconnect();
+  }, [ref]);
+  return w;
+}
+
+export function useViewport(): { w: number; h: number } {
+  const read = () => (typeof window === "undefined" ? { w: 1440, h: 900 } : { w: window.innerWidth, h: window.innerHeight });
+  const [vp, setVp] = useState(read);
+  useEffect(() => { const on = () => setVp(read()); window.addEventListener("resize", on); return () => window.removeEventListener("resize", on); }, []);
+  return vp;
+}
+
 export async function fetchJsonSchema<T, E extends Error>(url: string, schema: z.ZodType<T>, mkError: (status: number, msg: string, body: Record<string, unknown>) => E, msg501: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try { res = await fetch(url, { cache: "no-store", ...init }); }
   catch { throw mkError(0, "Stash House is not reachable. Check that the app is running.", {}); }
-  const body: unknown = await res.json().catch(() => null);
-  const o = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const body: unknown = await res.json().catch(() => null), o = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
   if (!res.ok) throw mkError(res.status, typeof o.error === "string" && o.error ? o.error : res.status === 501 ? msg501 : `Request failed (HTTP ${res.status}).`, o);
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw mkError(res.status, "The server answered in an unexpected shape.", o);
@@ -34,9 +52,7 @@ export const IconButton = ({ label, className, children, ...rest }: ButtonHTMLAt
 
 export const Segmented = <T extends string | number>({ label, value, options, onChange, testId }: { label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (v: T) => void; testId: string }) => (
   <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1" data-testid={testId}>
-    {options.map((o) => (
-      <button key={String(o.value)} type="button" role="radio" aria-checked={o.value === value} data-testid={`${testId}-${o.value}`} onClick={() => onChange(o.value)} className={cn("h-6 rounded-full px-3.5 text-xs font-medium transition-colors duration-150 max-sm:h-11 max-sm:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11", o.value === value ? "bg-white/85 text-[#0e0e0e]" : "text-gray-300 hover:bg-white/10", focusRing)}>{o.label}</button>
-    ))}
+    {options.map((o) => <button key={String(o.value)} type="button" role="radio" aria-checked={o.value === value} data-testid={`${testId}-${o.value}`} onClick={() => onChange(o.value)} className={cn("h-6 rounded-full px-3.5 text-xs font-medium transition-colors duration-150 max-sm:h-11 max-sm:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11", o.value === value ? "bg-white/85 text-[#0e0e0e]" : "text-gray-300 hover:bg-white/10", focusRing)}>{o.label}</button>)}
   </div>
 );
 
@@ -46,11 +62,7 @@ export function NumberField({ label, value, step = 0.1, min, max, unit, onCommit
     <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-gray-400">
       <span>{label}</span>
       <span className="flex h-8 items-center gap-1 rounded-[10px] bg-white/[0.06] px-2.5 focus-within:ring-1 focus-within:ring-white/40 max-sm:h-11 pointer-coarse:h-11">
-        <input key={value} type="number" inputMode="decimal" defaultValue={shown} step={step} min={min} max={max} aria-label={label} data-testid={testId} className="h-full w-full min-w-0 bg-transparent text-sm text-white tabular-nums outline-none" onBlur={(e) => {
-          const text = e.currentTarget.value.trim(); const v = Number(text);
-          if (text === "" || e.currentTarget.validity.badInput || !Number.isFinite(v)) e.currentTarget.value = String(shown);
-          else if (v !== shown) onCommit(v);
-        }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+        <input key={value} type="number" inputMode="decimal" defaultValue={shown} step={step} min={min} max={max} aria-label={label} data-testid={testId} className="h-full w-full min-w-0 bg-transparent text-sm text-white tabular-nums outline-none" onBlur={(e) => { const text = e.currentTarget.value.trim(), v = Number(text); if (text === "" || e.currentTarget.validity.badInput || !Number.isFinite(v)) e.currentTarget.value = String(shown); else if (v !== shown) onCommit(v); }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
         {unit && <span className="text-gray-500">{unit}</span>}
       </span>
     </label>
@@ -59,8 +71,7 @@ export function NumberField({ label, value, step = 0.1, min, max, unit, onCommit
 
 export const Section = ({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) => (
   <section className="flex flex-col gap-2.5 border-t border-white/[0.06] px-4 py-3.5" aria-label={title}>
-    <div className="flex h-6 items-center justify-between"><h3 className="text-xs font-medium text-white">{title}</h3>{action}</div>
-    {children}
+    <div className="flex h-6 items-center justify-between"><h3 className="text-xs font-medium text-white">{title}</h3>{action}</div>{children}
   </section>
 );
 

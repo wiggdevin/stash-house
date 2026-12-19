@@ -1,10 +1,7 @@
 import type { Viewport } from "@stash/doc";
 
 export type { Viewport };
-
-export const MIN_ZOOM = 0.02;
-export const MAX_ZOOM = 8;
-
+export const MIN_ZOOM = 0.02, MAX_ZOOM = 8;
 export interface Size { width: number; height: number }
 export interface Rect { left: number; top: number; right: number; bottom: number }
 export interface Insets { top: number; right: number; bottom: number; left: number }
@@ -15,14 +12,12 @@ export const screenToWorld = (v: Viewport, p: { x: number; y: number }) => ({ x:
 export const centredViewport = (size: Size, zoom = 1): Viewport => ({ zoom, x: size.width / 2, y: size.height / 2 });
 
 export function zoomAt(v: Viewport, zoom: number, at: { x: number; y: number }): Viewport {
-  const z = clampZoom(zoom);
-  const w = screenToWorld(v, at);
+  const z = clampZoom(zoom), w = screenToWorld(v, at);
   return { zoom: z, x: at.x - w.x * z, y: at.y - w.y * z };
 }
 
 export function visibleWorldRect(v: Viewport, size: Size): Rect {
-  const a = screenToWorld(v, { x: 0, y: 0 });
-  const b = screenToWorld(v, { x: size.width, y: size.height });
+  const a = screenToWorld(v, { x: 0, y: 0 }), b = screenToWorld(v, { x: size.width, y: size.height });
   return { left: a.x, top: a.y, right: b.x, bottom: b.y };
 }
 
@@ -34,8 +29,7 @@ export function fitInsets(size: Size): Insets {
 export function fitViewport(r: Rect | null, size: Size, padding: number | Insets = fitInsets(size)): Viewport {
   if (!r || r.right <= r.left || r.bottom <= r.top) return centredViewport(size);
   const p = typeof padding === "number" ? { top: padding, right: padding, bottom: padding, left: padding } : padding;
-  const availW = Math.max(1, size.width - p.left - p.right);
-  const availH = Math.max(1, size.height - p.top - p.bottom);
+  const availW = Math.max(1, size.width - p.left - p.right), availH = Math.max(1, size.height - p.top - p.bottom);
   const zoom = clampZoom(Math.min(availW / (r.right - r.left), availH / (r.bottom - r.top), 1.5));
   return { zoom, x: p.left + availW / 2 - ((r.left + r.right) / 2) * zoom, y: p.top + availH / 2 - ((r.top + r.bottom) / 2) * zoom };
 }

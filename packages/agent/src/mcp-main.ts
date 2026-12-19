@@ -12,17 +12,13 @@ import { assertFencedTool, assertSeatTool, withSeatLock } from "./fence";
 import { CanvasPeer, fetchOpenPeerGrant, fetchRunPeerGrant, freshGrantToken } from "./peer";
 import { ImageResult, MAX_VIEW_CALLS, TOOL_DESCRIPTIONS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
 
-export function toolsForScope(scope: ToolContext["config"]["scope"]): AgentToolName[] {
-  return scope.type === "canvas" ? [...AGENT_ACTIVE_TOOL_NAMES] : AGENT_ACTIVE_TOOL_NAMES.filter((n) => !CANVAS_WRITE_TOOLS.includes(n) && !CANVAS_READ_TOOLS.includes(n));
-}
-
+export const toolsForScope = (scope: ToolContext["config"]["scope"]): AgentToolName[] =>
+  scope.type === "canvas" ? [...AGENT_ACTIVE_TOOL_NAMES] : AGENT_ACTIVE_TOOL_NAMES.filter((n) => !CANVAS_WRITE_TOOLS.includes(n) && !CANVAS_READ_TOOLS.includes(n));
 export function registeredTools(config: ToolContext["config"]): AgentToolName[] {
   const run = config.tools ?? null;
   return toolsForScope(config.scope).filter((n) => (!config.fenceFrameId || FENCED_RUN_TOOLS.includes(n)) && (!config.seat || SEAT_RUN_TOOLS.includes(n)) && (config.mode === "google" ? !!run?.has(n) && googleToolAllowed(n) : !run || run.has(n)));
 }
-
 const RECEIPTS_MAX = MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS;
-
 function recordImageReceipts(images: ImageResult["images"]): void {
   const path = process.env.STASH_AGY_VIEWS;
   if (!path || !images.length) return;
@@ -34,7 +30,6 @@ function recordImageReceipts(images: ImageResult["images"]): void {
     writeSync(fd, images.map((i) => createHash("sha256").update(i.data, "base64").digest("hex") + "\n").join(""));
   } finally { closeSync(fd); }
 }
-
 export function explainErrors(transport: Transport, names: string[], canvas: boolean, access?: ConnectionAccess) {
   const send = transport.send.bind(transport);
   transport.send = (message, options) => {
@@ -47,7 +42,6 @@ export function explainErrors(transport: Transport, names: string[], canvas: boo
     return send(message, options);
   };
 }
-
 export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HANDLERS, access?: ConnectionAccess): McpServer {
   const server = new McpServer(
     { name: AGENT_MCP_NAME, version: "0.1.0" },
@@ -59,9 +53,7 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
     const handler = handlers[name] as (c: ToolContext, i: unknown) => Promise<unknown>;
     const description = access && name === "view_frame"
       ? "Pass frameIds for up to 3 frames on this canvas. For a site pass its owner frame alone to see the first screen of the revision this pairing wrote. For one motion frame pass timesMs. Skipped frames were not seen."
-      : access && name === "get_selection"
-        ? "Connect has no chat selection. Use get_live_canvas if available for read-only live selection."
-        : TOOL_DESCRIPTIONS[name];
+      : access && name === "get_selection" ? "Connect has no chat selection. Use get_live_canvas if available for read-only live selection." : TOOL_DESCRIPTIONS[name];
     server.registerTool(name, { description, inputSchema: AGENT_TOOL_INPUTS[name] }, async (input: unknown, extra: { signal: AbortSignal }) => {
       if (++calls > maxCalls) return { isError: true, content: [{ type: "text" as const, text: `this run may make at most ${maxCalls} tool calls` }] };
       try {
@@ -69,8 +61,7 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
         const refusal = access?.limitError(name);
         if (refusal) throw new ToolError(refusal);
         await ctx.ready?.();
-        assertFencedTool(ctx, name);
-        assertSeatTool(ctx, name);
+        assertFencedTool(ctx, name); assertSeatTool(ctx, name);
         const out = await withSeatLock(ctx, name, () => handler(name === "view_items" ? { ...ctx, viewSignal: extra.signal } : ctx, input));
         if (access && name === "search_library" && typeof out === "string") {
           const hint = ctx.config.tools?.has("view_items") ? "For previews call view_items with items: [{itemId}] using each result's id." : "The owner can turn on images when creating a new canvas MCP pairing.";
@@ -81,22 +72,18 @@ export function buildServer(ctx: ToolContext, handlers: ToolHandlers = TOOL_HAND
           return { content: [{ type: "text" as const, text: untrusted(out.meta) }, ...out.images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))] };
         }
         return { content: [{ type: "text" as const, text: typeof out === "string" ? out : JSON.stringify(out) }] };
-      } catch (err) {
-        return { isError: true, content: [{ type: "text" as const, text: err instanceof ToolError ? err.message : "tool failed" }] };
-      }
+      } catch (err) { return { isError: true, content: [{ type: "text" as const, text: err instanceof ToolError ? err.message : "tool failed" }] }; }
     });
   }
   return server;
 }
-
 export async function main(): Promise<void> {
   const config = readConfig();
   const api: ToolContext["api"] = (path, init) => {
     if (config.mode !== "google") return fetch(`${config.api}${path}`, { ...init, redirect: "error", headers: { ...(init?.headers as Record<string, string> | undefined), "x-stash-agent-run": config.runId } });
     return new Promise((resolve, reject) => {
       const headers = new Headers(init?.headers);
-      headers.set("x-stash-agent-run", config.runId);
-      headers.set("x-stash-agent-credential", config.credential!);
+      headers.set("x-stash-agent-run", config.runId); headers.set("x-stash-agent-credential", config.credential!);
       const req = httpRequest(config.api + path, { method: init?.method ?? "GET", headers: Object.fromEntries(headers), signal: init?.signal ?? undefined }, (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -105,8 +92,7 @@ export async function main(): Promise<void> {
         res.on("end", () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode ?? 500, headers: Object.fromEntries(Object.entries(res.headers).filter(([, v]) => typeof v === "string") as [string, string][]) })));
       });
       req.setTimeout(path === "/agent/view" ? 50_000 : 15_000, () => req.destroy(new Error("private request timed out")));
-      req.on("error", reject);
-      req.end(typeof init?.body === "string" ? init.body : undefined);
+      req.on("error", reject); req.end(typeof init?.body === "string" ? init.body : undefined);
     });
   };
   const canvasId = config.scope.type === "canvas" ? config.scope.canvasId : null;
@@ -118,13 +104,8 @@ export async function main(): Promise<void> {
   const shutdown = async () => {
     if (closing) return;
     closing = true;
-    await peer?.flush().catch(() => {});
-    peer?.close();
-    await server.close().catch(() => {});
-    process.exit(0);
+    await peer?.flush().catch(() => {}); peer?.close(); await server.close().catch(() => {}); process.exit(0);
   };
-  process.stdin.on("end", shutdown);
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  process.stdin.on("end", shutdown); process.on("SIGTERM", shutdown); process.on("SIGINT", shutdown);
   await server.connect(new StdioServerTransport());
 }

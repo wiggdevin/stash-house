@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type * as Y from "yjs";
 import { cn } from "@/lib/cn";
 import { itemDragOver } from "@/maker-canvas/ItemDrop";
+import { composing, navIndex, on } from "../utils";
 import { arrangeRefusal, blockReason, commitRename, editStart, moveAmong, NAME_MAX, renameRefusal, renameValue, siblingsOf, type EditStart } from "./layer-edit";
 import type { LayerKind, LayerRow } from "./layer-tree";
 
@@ -17,85 +18,58 @@ const ROW_KEYS: (keyof LayerRow)[] = ["id", "name", "detail", "depth", "kind", "
 const sameRow = (a: LayerRow, b: LayerRow) => a === b || ROW_KEYS.every((k) => a[k] === b[k]);
 
 export interface LayerEdit { doc: Y.Doc; run: (what: string, fn: () => void) => void; undo: (dir: "undo" | "redo") => void }
-
 interface RowActions {
   toggle: (id: string) => void; pick: (id: string) => void; startEdit: (id: string) => void;
   commit: (id: string, draft: string, start: string, focus: boolean) => void;
-  cancel: (id: string, focus: boolean) => void;
-  press: (id: string, e: ReactPointerEvent, handle: boolean) => void;
+  cancel: (id: string, focus: boolean) => void; press: (id: string, e: ReactPointerEvent, handle: boolean) => void;
 }
+interface Drag { id: string; parentId: string | null; pointerId: number; x0: number; y0: number; el: Element | null; started: boolean; cancelled: boolean; target: { id: string; side: "before" | "after" } | null }
 
 function RenameField({ row, rows, actions }: { row: LayerRow; rows: readonly LayerRow[]; actions: RowActions }) {
-  const [start] = useState(row.name);
-  const [draft, setDraft] = useState(start);
-  const input = useRef<HTMLInputElement>(null);
-  const state = useRef({ composing: false, ended: false, blurred: false });
+  const [start] = useState(row.name), [draft, setDraft] = useState(start);
+  const input = useRef<HTMLInputElement>(null), st = useRef({ composing: false, ended: false, blurred: false });
   useLayoutEffect(() => { input.current?.focus({ preventScroll: true }); input.current?.select(); }, []);
   useLayoutEffect(() => {
     const el = input.current;
-    if (el && !state.current.ended && document.activeElement !== el && state.current.blurred && (!document.activeElement || document.activeElement === document.body)) {
-      state.current.blurred = false;
-      el.focus({ preventScroll: true });
-    }
+    if (el && !st.current.ended && document.activeElement !== el && st.current.blurred && (!document.activeElement || document.activeElement === document.body)) { st.current.blurred = false; el.focus({ preventScroll: true }); }
   }, [rows]);
-  const end = (fn: () => void) => { if (!state.current.ended) { state.current.ended = true; fn(); } };
+  const end = (fn: () => void) => { if (!st.current.ended) { st.current.ended = true; fn(); } };
   return (
-    <input
-      ref={input} data-testid={`canvas-layer-rename-${row.id}`} aria-label={`Rename ${KIND_LABEL[row.kind].toLowerCase()} ${row.name}`}
+    <input ref={input} data-testid={`canvas-layer-rename-${row.id}`} aria-label={`Rename ${KIND_LABEL[row.kind].toLowerCase()} ${row.name}`}
       value={draft} maxLength={NAME_MAX} spellCheck={false} onChange={(e) => setDraft(e.target.value)}
-      onCompositionStart={() => (state.current.composing = true)} onCompositionEnd={() => (state.current.composing = false)}
+      onCompositionStart={() => (st.current.composing = true)} onCompositionEnd={() => (st.current.composing = false)}
       onKeyDown={(e) => {
         if (e.key !== "Tab") e.stopPropagation();
-        if (state.current.composing || e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (st.current.composing || composing(e)) return;
         if (e.key === "Enter") { e.preventDefault(); end(() => actions.commit(row.id, draft, start, true)); }
         else if (e.key === "Escape") { e.preventDefault(); end(() => actions.cancel(row.id, true)); }
       }}
       onBlur={() => {
-        if (state.current.ended) return;
-        state.current.blurred = true;
-        queueMicrotask(() => {
-          if (!state.current.blurred) return;
-          state.current.blurred = false;
-          end(() => (state.current.composing ? actions.cancel(row.id, false) : actions.commit(row.id, input.current?.value ?? draft, start, false)));
-        });
+        if (st.current.ended) return;
+        st.current.blurred = true;
+        queueMicrotask(() => { if (!st.current.blurred) return; st.current.blurred = false; end(() => (st.current.composing ? actions.cancel(row.id, false) : actions.commit(row.id, input.current?.value ?? draft, start, false))); });
       }}
       onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
-      className="h-6 max-sm:h-11 pointer-coarse:h-11 min-w-0 flex-1 rounded-[6px] bg-gray-950 px-1.5 text-[13px] text-foreground outline-none ring-2 ring-gray-400"
-    />
+      className="h-6 max-sm:h-11 pointer-coarse:h-11 min-w-0 flex-1 rounded-[6px] bg-gray-950 px-1.5 text-[13px] text-foreground outline-none ring-2 ring-gray-400" />
   );
 }
 
-interface RowProps {
+const Row = memo(function Row({ row, count, collapsed, selected, tabbable, editing, dragging, sheet, canEdit, rows, actions }: {
   count: number; collapsed: boolean; row: LayerRow; selected: boolean; tabbable: boolean;
-  editing: boolean; dragging: boolean; sheet: boolean; canEdit: boolean;
-  rows: readonly LayerRow[] | null; actions: RowActions;
-}
-
-const Row = memo(function Row({ row, count, collapsed, selected, tabbable, editing, dragging, sheet, canEdit, rows, actions }: RowProps) {
-  const group = row.kind === "frame" || row.kind === "section";
-  const loose = row.id === LOOSE;
-  const depth = Math.min(row.depth, 5);
-  const Mark = loose ? Layers : ICON[row.kind];
+  editing: boolean; dragging: boolean; sheet: boolean; canEdit: boolean; rows: readonly LayerRow[] | null; actions: RowActions;
+}) {
+  const group = row.kind === "frame" || row.kind === "section", loose = row.id === LOOSE, depth = Math.min(row.depth, 5), Mark = loose ? Layers : ICON[row.kind];
   const icon = <Mark className={cn("size-4 shrink-0", group ? "text-foreground" : "text-muted-foreground")} aria-hidden />;
   const rowClass = cn(ROW, sheet ? "h-11" : "h-8 pointer-coarse:h-11", group && "font-medium text-white", selected ? "bg-gray-800 text-white" : "hover:bg-white/[.06] hover:text-white", ((!group && !selected) || row.hidden) && "text-gray-400");
-  const glyphs = (
-    <>
-      {group && <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{!loose && `${row.detail ?? "Section"} · `}{count}</span>}
-      {row.hidden && <EyeOff className="size-4 shrink-0 text-gray-400" aria-label="Hidden" />}
-      {row.locked && <Lock className="size-4 shrink-0 text-gray-400" aria-label="Locked" />}
-    </>
-  );
+  const glyphs = <>{group && <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{!loose && `${row.detail ?? "Section"} · `}{count}</span>}{row.hidden && <EyeOff className="size-4 shrink-0 text-gray-400" aria-label="Hidden" />}{row.locked && <Lock className="size-4 shrink-0 text-gray-400" aria-label="Locked" />}</>;
   const label = <>{icon}<span className="min-w-0 flex-1 truncate">{row.name}</span>{glyphs}</>;
   return (
-    <li
-      data-hover-id={row.id} data-group={group ? row.kind : undefined}
+    <li data-hover-id={row.id} data-group={group ? row.kind : undefined}
       className={cn("flex min-w-0 items-center", dragging && "opacity-50", group && "mt-2 rounded-[10px] bg-gray-900 first:mt-0", row.kind === "section" && "mt-4 bg-transparent", !group && "border-l border-gray-800")}
-      style={{ marginLeft: group ? depth * 14 : Math.max(0, depth - 1) * 14 + 16 }}
-    >
+      style={{ marginLeft: group ? depth * 14 : Math.max(0, depth - 1) * 14 + 16 }}>
       {!row.selectable ? (
         <button type="button" data-testid={loose ? "canvas-layer-loose" : `canvas-layer-row-${row.id}`} data-kind={row.kind} aria-expanded={count ? !collapsed : undefined} disabled={!count} onClick={() => actions.toggle(row.id)} className={cn(rowClass, "px-2 text-sm")}>
-          {label}
-          {count > 0 && <ChevronRight aria-hidden className={cn("size-4 text-muted-foreground", !collapsed && "rotate-90")} />}
+          {label}{count > 0 && <ChevronRight aria-hidden className={cn("size-4 text-muted-foreground", !collapsed && "rotate-90")} />}
         </button>
       ) : (
         <>
@@ -107,16 +81,11 @@ const Row = memo(function Row({ row, count, collapsed, selected, tabbable, editi
           {editing && rows ? (
             <div data-testid={`canvas-layer-row-${row.id}`} data-editing data-kind={row.kind} className={cn(rowClass, "pl-2")}>{icon}<RenameField row={row} rows={rows} actions={actions} />{glyphs}</div>
           ) : (
-            <button
-              type="button" data-testid={`canvas-layer-row-${row.id}`} data-layer-id={row.id} data-kind={row.kind}
-              aria-current={selected || undefined} tabIndex={tabbable ? 0 : -1}
+            <button type="button" data-testid={`canvas-layer-row-${row.id}`} data-layer-id={row.id} data-kind={row.kind} aria-current={selected || undefined} tabIndex={tabbable ? 0 : -1}
               aria-label={`${KIND_LABEL[row.kind]} ${row.name}${row.detail && row.kind === "frame" ? `, ${row.detail}` : ""}${row.hidden ? ", hidden" : ""}${row.locked ? ", locked" : ""}`}
               aria-keyshortcuts={canEdit ? "F2 Enter BracketRight BracketLeft" : undefined} title={canEdit ? blockReason(row) ?? undefined : undefined}
               onClick={() => actions.pick(row.id)} onDoubleClick={canEdit ? () => actions.startEdit(row.id) : undefined} onPointerDown={canEdit ? (e) => actions.press(row.id, e, false) : undefined}
-              className={cn(rowClass, "pl-2", group && count > 0 && "pl-0")}
-            >
-              {label}
-            </button>
+              className={cn(rowClass, "pl-2", group && count > 0 && "pl-0")}>{label}</button>
           )}
           {sheet && canEdit && !editing && (
             <>
@@ -129,11 +98,6 @@ const Row = memo(function Row({ row, count, collapsed, selected, tabbable, editi
     </li>
   );
 }, (a, b) => a.count === b.count && a.collapsed === b.collapsed && a.selected === b.selected && a.tabbable === b.tabbable && a.editing === b.editing && a.dragging === b.dragging && a.sheet === b.sheet && a.canEdit === b.canEdit && a.rows === b.rows && a.actions === b.actions && sameRow(a.row, b.row));
-
-interface Drag {
-  id: string; parentId: string | null; pointerId: number; x0: number; y0: number;
-  el: Element | null; started: boolean; cancelled: boolean; target: { id: string; side: "before" | "after" } | null;
-}
 
 function visibleRect(el: HTMLElement) {
   let { left, top, right, bottom } = el.getBoundingClientRect();
@@ -150,17 +114,10 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
   rows: readonly LayerRow[]; selected: readonly string[]; onPick: (id: string) => void;
   onHover?: (ids: string[]) => void; edit?: LayerEdit | null; sheet?: boolean;
 }) {
-  const list = useRef<HTMLUListElement>(null);
-  const tabEl = useRef<HTMLElement | null>(null);
-  const sel = useMemo(() => new Set(selected), [selected]);
-  const byId = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [line, setLine] = useState<{ top: number; left: number } | null>(null);
-  const drag = useRef<Drag | null>(null);
-  const swallowClick = useRef(false);
-  const started = useRef<EditStart | null>(null);
-  const focusAfter = useRef<string | null>(null);
+  const list = useRef<HTMLUListElement>(null), tabEl = useRef<HTMLElement | null>(null);
+  const sel = useMemo(() => new Set(selected), [selected]), byId = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
+  const [editing, setEditing] = useState<string | null>(null), [dragId, setDragId] = useState<string | null>(null), [line, setLine] = useState<{ top: number; left: number } | null>(null);
+  const drag = useRef<Drag | null>(null), swallowClick = useRef(false), started = useRef<EditStart | null>(null), focusAfter = useRef<string | null>(null);
   const groups = useMemo(() => {
     const m = new Map<string, string[]>();
     for (const r of rows) { const id = parent(r); if (id) (m.get(id) ?? (m.set(id, []), m.get(id)!)).push(r.id); }
@@ -169,8 +126,7 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
   const [folds, setCollapsed] = useState<Set<string> | null>(null);
   const collapsed = useMemo(() => folds ?? new Set(rows.length > 60 ? rows.filter((r) => r.kind === "frame" && r.hasChildren).slice(1).map((r) => r.id) : []), [rows, folds]);
   const visible = useMemo(() => {
-    const out: LayerRow[] = [];
-    const hidden = new Set(collapsed);
+    const out: LayerRow[] = [], hidden = new Set(collapsed);
     let loose = false;
     for (const r of rows) {
       const id = parent(r);
@@ -188,11 +144,9 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
   const rowButton = (id: string) => list.current?.querySelector<HTMLButtonElement>(`button[data-layer-id="${CSS.escape(id)}"]`) ?? null;
   const refuse = (what: string, msg: string) => live.current.edit?.run(what, () => { throw new Error(msg); });
 
-  const lastPaths = useRef(new Map<string, string[]>());
-  const reveal = useRef<string | null>(null);
+  const lastPaths = useRef(new Map<string, string[]>()), reveal = useRef<string | null>(null);
   useLayoutEffect(() => {
-    const paths = new Map<string, string[]>();
-    const next = new Set(collapsed);
+    const paths = new Map<string, string[]>(), next = new Set(collapsed);
     for (const id of selected) {
       if (!byId.has(id)) continue;
       const path: string[] = [];
@@ -218,18 +172,15 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
   });
   useEffect(() => {
     if (!editing || byId.has(editing)) return;
-    setEditing(null);
-    started.current = null;
+    setEditing(null); started.current = null;
     if (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected) focusAfter.current = tabbableId ?? "";
   }, [byId, editing, tabbableId]);
 
   const moveRow = useCallback((row: LayerRow, want: number) => {
     const { edit: e, rows: all } = live.current;
     if (!e) return;
-    const sibs = siblingsOf(all, row);
-    const at = sibs.findIndex((r) => r.id === row.id);
+    const sibs = siblingsOf(all, row), at = sibs.findIndex((r) => r.id === row.id), refused = arrangeRefusal(row);
     focusAfter.current = row.id;
-    const refused = arrangeRefusal(row);
     if (refused) return refuse("Arrange", refused);
     if (at >= 0 && want >= 0 && want < sibs.length && want !== at) e.run("Arrange", () => moveAmong(e.doc, row, sibs.map((r) => r.id), want));
   }, []);
@@ -240,18 +191,14 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
       toggle: (id) => setCollapsed((old) => { const next = new Set(old ?? live.current.collapsed); if (!next.delete(id)) next.add(id); return next; }),
       pick: (id) => (swallowClick.current ? void (swallowClick.current = false) : live.current.onPick(id)),
       startEdit: (id) => {
-        const { byId: map, edit: e } = live.current;
-        const row = map.get(id);
+        const { byId: map, edit: e } = live.current, row = map.get(id);
         if (!row || !e) return;
         const refused = renameRefusal(row);
         if (refused) return refuse("Rename", refused);
-        started.current = editStart(e.doc, id);
-        if (started.current) setEditing(id);
+        if ((started.current = editStart(e.doc, id))) setEditing(id);
       },
       commit: (id, draft, start, focus) => {
-        const { byId: map, edit: e } = live.current;
-        const row = map.get(id);
-        const from = started.current;
+        const { byId: map, edit: e } = live.current, row = map.get(id), from = started.current;
         stopEdit(id, focus);
         const name = row ? renameValue(row, draft, start) : null;
         if (e && from?.id === id && row && name !== null) e.run("Rename", () => commitRename(e.doc, from, row.name, name));
@@ -266,15 +213,11 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
   }, []);
 
   const lineFor = useCallback((d: Drag, t: NonNullable<Drag["target"]>): { top: number; left: number } | null => {
-    const ul = list.current;
-    const row = live.current.byId.get(d.id);
+    const ul = list.current, row = live.current.byId.get(d.id);
     if (!ul || !row || row.parentId !== d.parentId) return null;
-    const all = live.current.visible;
-    const sibs = siblingsOf(all, row);
-    const i = sibs.findIndex((r) => r.id === t.id);
+    const all = live.current.visible, sibs = siblingsOf(all, row), i = sibs.findIndex((r) => r.id === t.id);
     if (i < 0) return null;
-    const slot = i + (t.side === "after" ? 1 : 0);
-    const u = ul.getBoundingClientRect();
+    const slot = i + (t.side === "after" ? 1 : 0), u = ul.getBoundingClientRect();
     let top: number;
     if (slot < sibs.length) top = (rowButton(sibs[slot]!.id)?.getBoundingClientRect().top ?? u.top) - u.top;
     else {
@@ -297,24 +240,20 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
   useEffect(() => {
     const clearDrag = () => { setDragId(null); setLine(null); };
     const where = (x: number, y: number, d: Drag): Drag["target"] => {
-      const ul = list.current;
-      const row = live.current.byId.get(d.id);
+      const ul = list.current, row = live.current.byId.get(d.id);
       if (!ul || !row || row.parentId !== d.parentId) return null;
       const v = visibleRect(ul);
       if (x < v.left || x >= v.right || y < v.top || y >= v.bottom) return null;
-      const sibs = siblingsOf(live.current.rows, row);
-      const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("li[data-hover-id]");
+      const sibs = siblingsOf(live.current.rows, row), el = document.elementFromPoint(x, y)?.closest<HTMLElement>("li[data-hover-id]");
       if (!el || !ul.contains(el)) return null;
-      let hit = live.current.byId.get(el.dataset.hoverId!) ?? null;
       const b = (el.querySelector("[data-layer-id]") ?? el).getBoundingClientRect();
-      let below = y >= b.top + b.height / 2;
+      let hit = live.current.byId.get(el.dataset.hoverId!) ?? null, below = y >= b.top + b.height / 2;
       for (let up = hit; up && !sibs.includes(up); ) { below = true; up = up.parentId ? live.current.byId.get(up.parentId) ?? null : null; hit = up; }
       return hit ? { id: hit.id, side: below ? "after" : "before" } : null;
     };
     const finish = (d: Drag, release: boolean) => {
       if (d.el?.hasPointerCapture?.(d.pointerId)) d.el.releasePointerCapture(d.pointerId);
-      drag.current = null;
-      clearDrag();
+      drag.current = null; clearDrag();
       if (release && d.started) { swallowClick.current = true; setTimeout(() => (swallowClick.current = false), 0); }
     };
     const cancel = (d: Drag) => { d.cancelled = true; d.target = null; clearDrag(); };
@@ -341,52 +280,37 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
       const ok = e.type === "pointerup" && d.started && !d.cancelled;
       finish(d, e.type === "pointerup");
       if (!ok) return;
-      const t = where(e.clientX, e.clientY, d);
-      const row = live.current.byId.get(d.id);
+      const t = where(e.clientX, e.clientY, d), row = live.current.byId.get(d.id);
       if (!t || !row || row.parentId !== d.parentId || t.id === d.id) return;
-      const sibs = siblingsOf(live.current.rows, row);
-      const [ti, at] = [sibs.findIndex((r) => r.id === t.id), sibs.findIndex((r) => r.id === row.id)];
+      const sibs = siblingsOf(live.current.rows, row), [ti, at] = [sibs.findIndex((r) => r.id === t.id), sibs.findIndex((r) => r.id === row.id)];
       if (ti < 0 || at < 0) return;
-      const slot = ti + (t.side === "after" ? 1 : 0);
-      const want = slot > at ? slot - 1 : slot;
+      const slot = ti + (t.side === "after" ? 1 : 0), want = slot > at ? slot - 1 : slot;
       if (want !== at) moveRow(row, want);
     };
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      const d = drag.current;
-      if (e.key === "Escape" && d?.started && !d.cancelled) { e.preventDefault(); e.stopPropagation(); cancel(d); }
-    };
-    const bindings: [string, EventListener, boolean?][] = [["pointermove", onMove as EventListener], ["pointerup", onUp as EventListener], ["pointercancel", onUp as EventListener], ["keydown", onKey as EventListener, true], ["blur", () => drag.current && finish(drag.current, false)]];
-    for (const [ev, fn, cap] of bindings) window.addEventListener(ev, fn, cap);
-    return () => { for (const [ev, fn, cap] of bindings) window.removeEventListener(ev, fn, cap); if (drag.current) finish(drag.current, false); };
+    const onKey = (e: globalThis.KeyboardEvent) => { const d = drag.current; if (e.key === "Escape" && d?.started && !d.cancelled) { e.preventDefault(); e.stopPropagation(); cancel(d); } };
+    const off = on([window, "pointermove", onMove as EventListener], [window, "pointerup", onUp as EventListener], [window, "pointercancel", onUp as EventListener], [window, "keydown", onKey as EventListener, true], [window, "blur", () => { if (drag.current) finish(drag.current, false); }]);
+    return () => { off(); if (drag.current) finish(drag.current, false); };
   }, [moveRow, lineFor]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
     const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>("button[data-layer-id]") ?? [])];
-    const row = byId.get(buttons.find((b) => b === document.activeElement)?.dataset.layerId ?? "");
-    const mod = e.metaKey || e.ctrlKey;
-    if (row && edit && !e.altKey && !(e.nativeEvent.isComposing || e.keyCode === 229)) {
+    const row = byId.get(buttons.find((b) => b === document.activeElement)?.dataset.layerId ?? ""), mod = e.metaKey || e.ctrlKey;
+    if (row && edit && !e.altKey && !composing(e)) {
       if ((e.key === "F2" || e.key === "Enter") && !mod && !e.shiftKey) { e.preventDefault(); return actions.startEdit(row.id); }
       if ((e.key === "]" || e.key === "[") && !e.shiftKey) {
         e.preventDefault();
-        const sibs = siblingsOf(rows, row);
-        const at = sibs.findIndex((r) => r.id === row.id);
+        const sibs = siblingsOf(rows, row), at = sibs.findIndex((r) => r.id === row.id);
         return moveRow(row, e.key === "]" ? (mod ? 0 : at - 1) : mod ? sibs.length - 1 : at + 1);
       }
       if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); focusAfter.current = row.id; return edit.undo(e.shiftKey ? "redo" : "undo"); }
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || !buttons.length) return;
-    e.preventDefault();
-    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    buttons[e.key === "Home" ? 0 : e.key === "End" ? buttons.length - 1 : Math.max(0, Math.min(buttons.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
+    const idx = navIndex(e.key, buttons.indexOf(document.activeElement as HTMLButtonElement), buttons.length, { wrap: false, vertical: true });
+    if (idx !== null) { e.preventDefault(); buttons[idx]?.focus(); }
   };
 
-  if (!rows.length) {
-    return <p ref={(el) => void (tabEl.current = el)} data-testid="canvas-layers-empty" className="px-4 py-6 text-center text-sm text-muted-foreground">Nothing on this canvas yet. Frames, their layers and cards show here.</p>;
-  }
+  if (!rows.length) return <p ref={(el) => void (tabEl.current = el)} data-testid="canvas-layers-empty" className="px-4 py-6 text-center text-sm text-muted-foreground">Nothing on this canvas yet. Frames, their layers and cards show here.</p>;
   return (
-    <ul
-      ref={(el) => void ((list.current = el), el && (tabEl.current = el))}
-      aria-label="Layers" data-testid="canvas-layers" onKeyDown={onKeyDown}
+    <ul ref={(el) => void ((list.current = el), el && (tabEl.current = el))} aria-label="Layers" data-testid="canvas-layers" onKeyDown={onKeyDown}
       onPointerOver={(e) => {
         if (!onHover || sheet || e.pointerType === "touch" || e.buttons) return;
         const li = (e.target as Element).closest<HTMLElement>("li[data-hover-id]");
@@ -394,12 +318,8 @@ export const LayersPanel = memo(function LayersPanel({ rows, selected, onPick, o
         const id = li?.dataset.hoverId;
         onHover(!id ? [] : id === LOOSE || byId.get(id)?.kind === "section" ? groups.get(id) ?? [] : [id]);
       }}
-      onPointerLeave={() => onHover?.([])} onPointerDown={() => onHover?.([])}
-      className="relative flex flex-col px-1 pb-2"
-    >
-      {visible.map((r) => (
-        <Row key={r.id} row={r} collapsed={collapsed.has(r.id)} count={groups.get(r.id)?.length ?? 0} selected={sel.has(r.id)} tabbable={r.id === tabbableId} editing={r.id === editing} dragging={r.id === dragId} sheet={sheet} canEdit={!!edit} rows={r.id === editing ? rows : null} actions={actions} />
-      ))}
+      onPointerLeave={() => onHover?.([])} onPointerDown={() => onHover?.([])} className="relative flex flex-col px-1 pb-2">
+      {visible.map((r) => <Row key={r.id} row={r} collapsed={collapsed.has(r.id)} count={groups.get(r.id)?.length ?? 0} selected={sel.has(r.id)} tabbable={r.id === tabbableId} editing={r.id === editing} dragging={r.id === dragId} sheet={sheet} canEdit={!!edit} rows={r.id === editing ? rows : null} actions={actions} />)}
       {line && <li aria-hidden data-testid="canvas-layers-drop-line" className="pointer-events-none absolute right-2 h-0.5 rounded-full bg-[rgb(var(--brand))]" style={{ top: line.top, left: line.left }} />}
     </ul>
   );

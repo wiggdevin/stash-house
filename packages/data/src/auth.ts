@@ -60,52 +60,41 @@ export function signInGoogle(store: IdentityStore, subject: string, address: str
 }
 
 const activeSession = (s: IdentityStore, a: AuthSession, now: number) =>
-  s.db.prepare("SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.user_id=? AND s.verified_email=? AND s.revoked_at IS NULL AND s.expires_at>? AND s.last_seen_at>? AND u.status='active'")
-    .get(a.id, a.userId, a.email, now, now - SESSION_IDLE_MS);
+  s.db.prepare("SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.user_id=? AND s.verified_email=? AND s.revoked_at IS NULL AND s.expires_at>? AND s.last_seen_at>? AND u.status='active'").get(a.id, a.userId, a.email, now, now - SESSION_IDLE_MS);
 const isOwner = (s: IdentityStore, userId: string, workspaceId: string) =>
-  s.db.prepare("SELECT 1 FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.user_id=? AND m.workspace_id=? AND m.role='owner' AND m.status='active' AND u.status='active'")
-    .get(userId, workspaceId);
+  s.db.prepare("SELECT 1 FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.user_id=? AND m.workspace_id=? AND m.role='owner' AND m.status='active' AND u.status='active'").get(userId, workspaceId);
+const markMemberLeft = (s: IdentityStore, workspaceId: string, userId: string, now: number) =>
+  s.db.prepare("UPDATE workspace_members SET status='left', updated_at=? WHERE workspace_id=? AND user_id=? AND role='member' AND status='active'").run(now, workspaceId, userId).changes === 1;
 
 export const createInvitation = (store: IdentityStore, session: AuthSession, workspaceId: string, address: string, now = Date.now()) =>
   runInTransaction(store.db, () => {
     if (!activeSession(store, session, now) || !isOwner(store, session.userId, workspaceId)) return null;
     const token = randomAuthToken(), id = randomUUID();
-    store.db.prepare("INSERT INTO invitations(id,workspace_id,email,role,inviter_id,token_hash,created_at,expires_at) VALUES (?,?,?,'member',?,?,?,?)")
-      .run(id, workspaceId, normEmail(address), session.userId, sha256(token), now, now + INVITE_MS);
+    store.db.prepare("INSERT INTO invitations(id,workspace_id,email,role,inviter_id,token_hash,created_at,expires_at) VALUES (?,?,?,'member',?,?,?,?)").run(id, workspaceId, normEmail(address), session.userId, sha256(token), now, now + INVITE_MS);
     return { id, token };
   });
-
 export const revokeInvitation = (store: IdentityStore, session: AuthSession, id: string, now = Date.now()): boolean =>
   runInTransaction(store.db, () => {
     const row = store.db.prepare("SELECT workspace_id FROM invitations WHERE id=?").get(id) as { workspace_id: string } | undefined;
-    return !!row && !!activeSession(store, session, now) && !!isOwner(store, session.userId, row.workspace_id) &&
-      store.db.prepare("UPDATE invitations SET revoked_at=? WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL").run(now, id).changes === 1;
+    return !!row && !!activeSession(store, session, now) && !!isOwner(store, session.userId, row.workspace_id) && store.db.prepare("UPDATE invitations SET revoked_at=? WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL").run(now, id).changes === 1;
   });
-
 export function acceptInvitation(store: IdentityStore, session: AuthSession, token: string, now = Date.now()): boolean {
   if (!tokenShape.test(token)) return false;
   return runInTransaction(store.db, () => {
     if (!activeSession(store, session, now)) return false;
-    const inv = store.db.prepare("SELECT id,workspace_id,inviter_id FROM invitations WHERE token_hash=? AND email=? AND bound_user_id=? AND expires_at>? AND consumed_at IS NULL AND revoked_at IS NULL")
-      .get(sha256(token), session.email, session.userId, now) as { id: string; workspace_id: string; inviter_id: string } | undefined;
+    const inv = store.db.prepare("SELECT id,workspace_id,inviter_id FROM invitations WHERE token_hash=? AND email=? AND bound_user_id=? AND expires_at>? AND consumed_at IS NULL AND revoked_at IS NULL").get(sha256(token), session.email, session.userId, now) as { id: string; workspace_id: string; inviter_id: string } | undefined;
     if (!inv || !isOwner(store, inv.inviter_id, inv.workspace_id)) return false;
     store.db.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES (?,?,'member',?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET status='active', role='member', joined_at=excluded.joined_at, updated_at=excluded.updated_at WHERE workspace_members.status='left' AND workspace_members.role='member'").run(inv.workspace_id, session.userId, now, now);
     if (store.db.prepare("UPDATE invitations SET consumed_at=? WHERE id=? AND consumed_at IS NULL").run(now, inv.id).changes !== 1) throw new Error("invitation already consumed");
     return true;
   });
 }
-
 export const leaveWorkspace = (store: IdentityStore, session: AuthSession, workspaceId: string, now = Date.now()): boolean =>
-  runInTransaction(store.db, () => !!activeSession(store, session, now) &&
-    store.db.prepare("UPDATE workspace_members SET status='left', updated_at=? WHERE workspace_id=? AND user_id=? AND role='member' AND status='active'").run(now, workspaceId, session.userId).changes === 1);
-
+  runInTransaction(store.db, () => !!activeSession(store, session, now) && markMemberLeft(store, workspaceId, session.userId, now));
 export const isBoundOperator = (store: IdentityStore, userId: string): boolean =>
   personalOwnerId(store.db) === userId && !!store.db.prepare("SELECT 1 FROM identities WHERE provider='google' AND user_id=?").get(userId);
-
 export const removeWorkspaceMember = (store: IdentityStore, session: AuthSession, workspaceId: string, userId: string, now = Date.now()): boolean =>
-  runInTransaction(store.db, () => session.userId !== userId && !!activeSession(store, session, now) && !!isOwner(store, session.userId, workspaceId) &&
-    store.db.prepare("UPDATE workspace_members SET status='left', updated_at=? WHERE workspace_id=? AND user_id=? AND role='member' AND status='active'").run(now, workspaceId, userId).changes === 1);
-
+  runInTransaction(store.db, () => session.userId !== userId && !!activeSession(store, session, now) && !!isOwner(store, session.userId, workspaceId) && markMemberLeft(store, workspaceId, userId, now));
 export function provisionWorkspace(store: IdentityStore, operatorId: string, id: string, name: string, now = Date.now()): boolean {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || id === PERSONAL_WORKSPACE_ID || !name.trim()) return false;
   return runInTransaction(store.db, () => {

@@ -9,11 +9,8 @@ import { copyScrollRuntime, SCROLL_FALLBACK_CSS, ScrollRuntimeError } from "./sc
 import { compileSiteCss, type SiteFontFace } from "./tailwind";
 
 export class SiteBuildError extends Error {}
-export class BoundMediaMissing extends SiteBuildError {
-  constructor(readonly itemIds: string[]) { super(`a file this version uses is gone from the site's media folder (${itemIds.join(", ")}); allow the item again or rebuild the site`); }
-}
+export class BoundMediaMissing extends SiteBuildError { constructor(readonly itemIds: string[]) { super(`a file this version uses is gone from the site's media folder (${itemIds.join(", ")}); allow the item again or rebuild the site`); } }
 export class FragmentIdsMismatch extends Error {}
-
 export interface ResolvedMedia { file: string; bytes: number; }
 export interface SiteFontSource { itemId: string; family: string; files: { file: string; format: "ttf" | "otf" | "woff" | "woff2"; style: "normal" | "italic"; variable: boolean; weight?: number }[]; }
 export interface SiteBoundFonts { families: string[]; faces: SiteFontFace[]; defaultFamily: string; itemIds: string[]; warnings?: string[]; }
@@ -26,8 +23,7 @@ export interface RenderedFragment { html: string; ids: string[]; wrapper: string
 export interface RenderEnv { pages: ReadonlySet<string>; media: (ref: MediaRef, slot: MediaSlot) => string | null; scroll: boolean; canvas: boolean; popover?: boolean; }
 export interface RenderedSite { docs: { path: string; title: string; file: string; html: string }[]; fragments: Map<FragmentSlot, RenderedFragment>[]; finals: Map<FragmentSlot, string>[]; classes: Set<string>; warnings: string[]; popover: string[]; }
 export interface SiteBuildInput {
-  spec: SiteSpec; outDir: string; mediaDir: string;
-  resolveMedia: (ref: MediaRef, slot?: MediaSlot) => ResolvedMedia | null;
+  spec: SiteSpec; outDir: string; mediaDir: string; resolveMedia: (ref: MediaRef, slot?: MediaSlot) => ResolvedMedia | null;
   fonts: readonly SiteFontSource[]; defaultFont: { family: string; file: string } | null;
   tailwindDir?: string; maxBytes?: number; encodeScrub?: (file: string) => Promise<{ video: string; poster: string } | null>;
   source?: "spec" | "canvas"; popoverFallback?: boolean; storedBuild?: boolean; bindings?: SiteBindings; newMediaDir?: string; rebind?: ReadonlySet<string>;
@@ -38,23 +34,20 @@ export interface SiteSectionRebuildInput extends Omit<SiteBuildInput, "spec"> { 
 const FORMAT = { ttf: "truetype", otf: "opentype", woff: "woff", woff2: "woff2" } as const;
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
-const refKey = (r: MediaRef) => `${r.itemId}#${r.part ?? ""}`;
+export const refKey = (r: MediaRef) => `${r.itemId}#${r.part ?? ""}`;
 const tooLarge = (max: number) => new SiteBuildError(`the site is larger than ${Math.round(max / 1048576)} MB`);
 const topNodes = (html: string) => parseFragment(html).childNodes.filter((n) => isEl(n) || (n.nodeName === "#text" && (n as { value: string }).value.trim() !== ""));
 const addWarnings = (warnings: string[], more: readonly string[]) => { for (const w of more) if (!warnings.includes(w)) warnings.push(w); };
 const allSpecHtmls = (spec: Pick<SiteSpec, "pages" | "header" | "footer">) => [...spec.pages.flatMap((p) => p.sections.map((s) => s.html)), ...[spec.header, spec.footer].flatMap((f) => (f ? [f.html] : []))];
-const HIDDEN_AT_BASE = new Set(["hidden", "invisible", "sr-only"]);
-const PLACEHOLDER = /^media\/ref-(\d+)$/;
+const HIDDEN_AT_BASE = new Set(["hidden", "invisible", "sr-only"]), PLACEHOLDER = /^media\/ref-(\d+)$/;
 const LOCAL_LINK = /^(?:\.?\/)?([a-z0-9][a-z0-9-]{0,39})(?:\.html)?(#[A-Za-z][A-Za-z0-9_-]{0,79})?$/;
 
 export const POPOVER_OFF = "open and close buttons are off on this build (their panels show as plain blocks) until the panels are fixed";
 export const mentionsPopover = (html: string): boolean => /popover/i.test(html);
-export const mediaBindingKey = (ref: MediaRef, slot: MediaSlot) => `${ref.itemId}#${ref.part ?? ""}@${slot}`;
+export const mediaBindingKey = (ref: MediaRef, slot: MediaSlot) => `${refKey(ref)}@${slot}`;
 export const boundFontsOnDisk = (fonts: SiteBoundFonts, mediaDir: string) => fonts.faces.every((f) => existsSync(join(mediaDir, f.src.slice(6))));
 export const pageSlots = (spec: SiteSpec, pi: number, includeShared = true): FragmentSlot[] => [
-  ...(includeShared && spec.header ? (["header"] as const) : []),
-  ...spec.pages[pi]!.sections.map((_, si) => si),
-  ...(includeShared && spec.footer ? (["footer"] as const) : []),
+  ...(includeShared && spec.header ? (["header"] as const) : []), ...spec.pages[pi]!.sections.map((_, si) => si), ...(includeShared && spec.footer ? (["footer"] as const) : []),
 ];
 
 export function mediaFileName(ref: MediaRef, file: string): string {
@@ -63,43 +56,31 @@ export function mediaFileName(ref: MediaRef, file: string): string {
   try { content = `#${createHash("sha256").update(readFileSync(file)).digest("hex")}`; } catch {}
   return `m-${hash(`${refKey(ref)}${content}`)}${ext}`;
 }
-
 export function sectionMediaRefs(html: string): { refs: MediaRef[]; scrub: MediaRef[]; uses: SiteMediaUse[] } {
   const used: SiteMediaUse[] = [];
   const kept = sanitizeFragment(html, { nextId: () => "s0", pages: new Set(), scroll: true, media: (r, slot) => (used.push({ ref: r, slot }), `media/ref-${used.length - 1}`) });
   const refs = new Map<string, MediaRef>(), uses = new Map<string, SiteMediaUse>(), scrub = new Map<string, MediaRef>();
   for (const u of used) { refs.set(refKey(u.ref), u.ref); uses.set(mediaBindingKey(u.ref, u.slot), u); }
   const add = (el: HtmlElement) => { const m = PLACEHOLDER.exec(attrVal(el, "src") ?? ""), ref = m ? used[Number(m[1])]?.ref : undefined; if (ref) scrub.set(refKey(ref), ref); };
-  for (const el of elementsInOrder(parseFragment(kept.html) as unknown as HtmlNode)) {
+  for (const el of elementsInOrder(parseFragment(kept.html) as unknown as HtmlNode))
     if (el.tagName === "video" && attrVal(el, "data-sc-scrub") !== undefined) { add(el); for (const c of el.childNodes) if (isEl(c) && c.tagName === "source") add(c); }
-  }
   return { refs: [...refs.values()], scrub: [...scrub.values()], uses: [...uses.values()] };
 }
-
 export function specMediaUses(spec: Pick<SiteSpec, "pages" | "header" | "footer">): SiteMediaUse[] {
   const uses = new Map<string, SiteMediaUse>();
   for (const html of allSpecHtmls(spec)) for (const u of sectionMediaRefs(html).uses) uses.set(mediaBindingKey(u.ref, u.slot), u);
   return [...uses.values()];
 }
-
-export function specMediaRefs(spec: SiteSpec): MediaRef[] {
-  const refs = new Map<string, MediaRef>();
-  for (const html of allSpecHtmls(spec)) for (const r of sectionMediaRefs(html).refs) refs.set(refKey(r), r);
-  return [...refs.values()];
-}
-
+export const specMediaRefs = (spec: SiteSpec): MediaRef[] => [...new Map(specMediaUses(spec).map((u) => [refKey(u.ref), u.ref])).values()];
 export const scrubVideoRefs = (html: string): MediaRef[] => sectionMediaRefs(html).scrub;
-
-function authorizedResolver(spec: SiteSpec, resolve: SiteBuildInput["resolveMedia"]): SiteBuildInput["resolveMedia"] {
+const authorizedResolver = (spec: SiteSpec, resolve: SiteBuildInput["resolveMedia"]): SiteBuildInput["resolveMedia"] => {
   const allowed = new Set(specMediaRefs(spec).map(refKey));
   return (ref, slot) => (allowed.has(refKey(ref)) ? resolve(ref, slot) : null);
-}
-
+};
 export function boundElsewhere(input: Pick<SiteBuildInput, "bindings" | "mediaDir" | "rebind">, ref: MediaRef, slot: MediaSlot): boolean {
   const name = input.bindings?.media[mediaBindingKey(ref, slot)];
   return name !== undefined && !(typeof name === "string" && !existsSync(join(input.mediaDir, name)) && input.rebind?.has(ref.itemId));
 }
-
 async function scrubFiles(input: Pick<SiteBuildInput, "encodeScrub" | "resolveMedia">, htmls: readonly string[]): Promise<Map<string, { video: string; poster: string }>> {
   const out = new Map<string, { video: string; poster: string }>();
   if (!input.encodeScrub) return out;
@@ -112,11 +93,8 @@ async function scrubFiles(input: Pick<SiteBuildInput, "encodeScrub" | "resolveMe
   }
   return out;
 }
-
-function withScrub(resolve: SiteBuildInput["resolveMedia"], scrub: ReadonlyMap<string, { video: string; poster: string }>): SiteBuildInput["resolveMedia"] {
-  if (!scrub.size) return resolve;
-  return (ref, slot) => { const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined; return file ? { file, bytes: statSync(file).size } : resolve(ref, slot); };
-}
+const withScrub = (resolve: SiteBuildInput["resolveMedia"], scrub: ReadonlyMap<string, { video: string; poster: string }>): SiteBuildInput["resolveMedia"] =>
+  !scrub.size ? resolve : (ref, slot) => { const hit = scrub.get(refKey(ref)), file = hit ? (slot === "image" ? hit.poster : hit.video) : undefined; return file ? { file, bytes: statSync(file).size } : resolve(ref, slot); };
 
 export function allocateSectionWrapperAnchor(section: SiteSpec["pages"][number]["sections"][number], si: number, canvas: boolean, used: Set<string>): string | null {
   const top = topNodes(section.html);
@@ -215,7 +193,6 @@ const applyCuts = (html: string, cuts: readonly { start: number; end: number }[]
 
 export function popoverProblems(html: string, page: string): string[] {
   const out: string[] = [], ids = new Map<string, HtmlElement[]>(), panels: HtmlElement[] = [], targets: string[] = [];
-  const add = (w: string) => { if (!out.includes(w)) out.push(w); };
   for (const el of elementsInOrder(parse(html) as unknown as HtmlNode)) {
     const id = attrVal(el, "id");
     if (id !== undefined) ids.set(id, [...(ids.get(id) ?? []), el]);
@@ -225,18 +202,18 @@ export function popoverProblems(html: string, page: string): string[] {
   }
   for (const el of panels) {
     const id = attrVal(el, "id");
-    if (id === undefined) add(`page "${page}": a popover panel has no id; give it its own id="anchor-…"`);
-    else if (ids.get(id)!.length > 1) add(`page "${page}": duplicate id "${id}": the panel shares it with ${ids.get(id)!.length - 1} other element(s); give each panel its own id`);
+    if (id === undefined) addWarnings(out, [`page "${page}": a popover panel has no id; give it its own id="anchor-…"`]);
+    else if (ids.get(id)!.length > 1) addWarnings(out, [`page "${page}": duplicate id "${id}": the panel shares it with ${ids.get(id)!.length - 1} other element(s); give each panel its own id`]);
   }
   for (const el of panels) {
     const id = attrVal(el, "id");
-    if (id !== undefined && !targets.includes(id)) add(`page "${page}": panel "${id}" has no button that opens it; keep a <button popovertarget="${id}">, or remove the panel too`);
+    if (id !== undefined && !targets.includes(id)) addWarnings(out, [`page "${page}": panel "${id}" has no button that opens it; keep a <button popovertarget="${id}">, or remove the panel too`]);
   }
   for (const t of targets) {
     const holders = ids.get(t) ?? [];
-    if (!holders.length) add(`page "${page}": a button opens panel "${t}", which is missing from this page; add <div popover="auto" id="${t}"> or fix the button`);
-    else if (holders.length > 1) add(`page "${page}": a button opens "${t}", which is ambiguous: ${holders.length} elements on this page have that id`);
-    else if (attrVal(holders[0]!, "popover") === undefined) add(`page "${page}": a button opens "${t}", which is a <${holders[0]!.tagName}>, not a panel; use <div popover="auto" id="${t}">`);
+    if (!holders.length) addWarnings(out, [`page "${page}": a button opens panel "${t}", which is missing from this page; add <div popover="auto" id="${t}"> or fix the button`]);
+    else if (holders.length > 1) addWarnings(out, [`page "${page}": a button opens "${t}", which is ambiguous: ${holders.length} elements on this page have that id`]);
+    else if (attrVal(holders[0]!, "popover") === undefined) addWarnings(out, [`page "${page}": a button opens "${t}", which is a <${holders[0]!.tagName}>, not a panel; use <div popover="auto" id="${t}">`]);
   }
   return out;
 }
@@ -248,12 +225,9 @@ export function renderSitePages(spec: SiteSpec, env: RenderEnv, idsFor: (pi: num
   const warnings: string[] = [], classes = new Set<string>(), docs: RenderedSite["docs"] = [], fragments: RenderedSite["fragments"] = [], finals: RenderedSite["finals"] = [], popover: string[] = [];
   spec.pages.forEach((page, pi) => {
     const used = new Set<string>(), frags = new Map<FragmentSlot, RenderedFragment>();
-    const renderOrder: FragmentSlot[] = [...page.sections.map((_, si) => si), ...(spec.header ? (["header"] as const) : []), ...(spec.footer ? (["footer"] as const) : [])];
-    for (const slot of renderOrder) {
+    for (const slot of [...page.sections.map((_, si) => si), ...(spec.header ? (["header"] as const) : []), ...(spec.footer ? (["footer"] as const) : [])]) {
       const f = renderFragment(spec, pi, slot, idsFor(pi, slot), env, used);
-      f.classes.forEach((c) => classes.add(c));
-      addWarnings(warnings, f.warnings);
-      frags.set(slot, f);
+      f.classes.forEach((c) => classes.add(c)); addWarnings(warnings, f.warnings); frags.set(slot, f);
     }
     const raw = pageDocument({ lang: spec.lang, siteTitle: spec.title, pageTitle: page.title, body: page.sections.map((_, si) => frags.get(si)!.html).join("\n"), scroll: env.scroll, header: frags.get("header")?.html, footer: frags.get("footer")?.html });
     if (env.popover !== false && raw.includes("popover")) popover.push(...popoverProblems(raw, page.path));

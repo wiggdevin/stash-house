@@ -12,13 +12,11 @@ import { coverageFlags } from "./coverage";
 import type { StoryboardIntentCtx } from "./intents";
 import { useBoard } from "./store";
 
-const StoryboardRenderer = lazy(() => import("@/genui/lib/storyboard/library"));
-const NO_DOC = new Y.Doc();
-const loading = <p className="text-xs text-muted-foreground">Preparing panel…</p>;
+const StoryboardRenderer = lazy(() => import("@/genui/lib/storyboard/library")), NO_DOC = new Y.Doc();
 
 function useNamedMake(doc: Y.Doc | null, ids: readonly string[]): string | null {
   const key = ids.join(",");
-  const sub = useCallback((l: () => void) => { if (!doc) return () => {}; doc.on("update", l); return () => doc.off("update", l); }, [doc]);
+  const sub = useCallback((l: () => void) => (!doc ? () => {} : (doc.on("update", l), () => doc.off("update", l))), [doc]);
   const get = useCallback(() => {
     if (!doc || !key) return null;
     for (const id of key.split(",")) { const f = getFrame(doc, id); if (f?.makeType === "storyboard" && f.makeId) return f.makeId; }
@@ -28,8 +26,7 @@ function useNamedMake(doc: Y.Doc | null, ids: readonly string[]): string | null 
 }
 
 function usePickItems(canvasId: string | null, on: boolean) {
-  const picks = usePicks(canvasId ?? "");
-  const [items, setItems] = useState<ReadonlyMap<string, LayerSourceItem | null>>(new Map());
+  const picks = usePicks(canvasId ?? ""), [items, setItems] = useState<ReadonlyMap<string, LayerSourceItem | null>>(new Map());
   const ids = on ? [...new Set(picks.map((p) => p.itemId))].join(",") : "";
   useEffect(() => {
     if (!ids) return;
@@ -59,28 +56,19 @@ function usePickItems(canvasId: string | null, on: boolean) {
   }, [on, picks, items]);
 }
 
-export function StoryboardPanelHost({
-  doc, canvasId, source, program, focusNodes, locked = false, pinned = false,
-}: { doc: Y.Doc | null; canvasId: string | null; source: string; program: string; focusNodes?: (ids: readonly string[]) => void; locked?: boolean; pinned?: boolean }) {
-  const answer = useContext(PanelAnswer);
-  const panel = useMemo(() => readStoryboardPanel(source), [source]);
-  const named = useMemo(() => (panel ? storyboardFrameIds(panel) : []), [panel]);
-  const makeId = useNamedMake(doc, named);
-  const raw = useBoard(doc ?? NO_DOC, doc ? makeId : null);
-  const { loaded, choices, pending } = usePickItems(canvasId, panel?.root === "ShotStillPicker");
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<StoryboardStatus | null>(null);
-  const seq = useRef(0);
+export function StoryboardPanelHost({ doc, canvasId, source, program, focusNodes, locked = false, pinned = false }: {
+  doc: Y.Doc | null; canvasId: string | null; source: string; program: string; focusNodes?: (ids: readonly string[]) => void; locked?: boolean; pinned?: boolean;
+}) {
+  const answer = useContext(PanelAnswer), panel = useMemo(() => readStoryboardPanel(source), [source]), named = useMemo(() => (panel ? storyboardFrameIds(panel) : []), [panel]);
+  const makeId = useNamedMake(doc, named), raw = useBoard(doc ?? NO_DOC, doc ? makeId : null), { loaded, choices, pending } = usePickItems(canvasId, panel?.root === "ShotStillPicker");
+  const [busy, setBusy] = useState(false), [status, setStatus] = useState<StoryboardStatus | null>(null), seq = useRef(0);
   const board = makeId && raw.shots.length ? { makeId, ...raw } : null;
   const missing = !doc ? "Open the canvas this storyboard is on to see its shots." : !board ? "The shots this panel names are not on this canvas." : null;
   const say = (tone: StoryboardStatus["tone"], text: string) => setStatus({ tone, text, seq: ++seq.current });
-
   const host: StoryboardHost = {
     board, missing, named: board ? named.filter((id) => raw.shots.some((s) => s.id === id)) : [],
-    flags: board && panel?.root === "CoverageFlags" ? coverageFlags(board.shots) : [],
-    picks: choices, picksLoading: pending, canAnswer: !!answer,
-    answerWhy: answer ? null : pinned ? "Open chat to make these shots." : "Wait for the reply to finish.",
-    busy, status,
+    flags: board && panel?.root === "CoverageFlags" ? coverageFlags(board.shots) : [], picks: choices, picksLoading: pending, canAnswer: !!answer,
+    answerWhy: answer ? null : pinned ? "Open chat to make these shots." : "Wait for the reply to finish.", busy, status,
     act(name: StoryboardIntentName, payload: Record<string, unknown>) {
       if (busy) return;
       if (locked) return say("error", "This panel is locked. Unlock it first.");
@@ -91,12 +79,10 @@ export function StoryboardPanelHost({
       else say(r.ok ? "ok" : "error", r.ok ? r.status : r.reason);
     },
   };
-  return <StoryboardContext.Provider value={host}><Suspense fallback={loading}><StoryboardRenderer program={program} /></Suspense></StoryboardContext.Provider>;
+  return <StoryboardContext.Provider value={host}><Suspense fallback={<p className="text-xs text-muted-foreground">Preparing panel…</p>}><StoryboardRenderer program={program} /></Suspense></StoryboardContext.Provider>;
 }
 
 export function StoryboardLivePanel({ doc, canvasId, panel, focusNodes }: { doc: Y.Doc; canvasId: string | null; panel: LivePanelNode; focusNodes?: (ids: readonly string[]) => void }) {
   const program = storyboardProgram(panel.source);
-  return program
-    ? <StoryboardPanelHost doc={doc} canvasId={canvasId} source={panel.source} program={program} focusNodes={focusNodes} locked={panel.locked} pinned />
-    : <p className="text-xs text-muted-foreground">This panel needs a newer version of the app.</p>;
+  return program ? <StoryboardPanelHost doc={doc} canvasId={canvasId} source={panel.source} program={program} focusNodes={focusNodes} locked={panel.locked} pinned /> : <p className="text-xs text-muted-foreground">This panel needs a newer version of the app.</p>;
 }

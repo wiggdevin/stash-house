@@ -30,62 +30,40 @@ export function buildSummary(row: RawLibraryItem): ItemSummary {
   const isVideo = row.kind === "video", own = mediaFor(row.file, row.remote);
   const coverRef: MediaRef | null = isVideo ? (row.poster ? { root: "library", path: row.poster } : null) : own;
   return {
-    id: row.id, kind: rowKind(row), title: row.title, summary: row.note ?? null, tags: row.tags,
-    colors: validHexes(row.colors), boards: row.boards,
-    cover: coverRef ? sized(coverRef, row.width, row.height) : null,
-    playable: isVideo || row.kind === "gif" ? own : null,
-    source: SOURCE_ALIASES[row.source] ?? row.source, sourceUrl: row.sourceUrl || null,
-    packetType: row.packetType ?? null, assetCount: row.assetCount ?? 0, typefaces: row.typefaces ?? [],
-    hasPrompt: row.packetType === "style" ? false : (row.hasPrompt ?? false),
+    id: row.id, kind: rowKind(row), title: row.title, summary: row.note ?? null, tags: row.tags, colors: validHexes(row.colors), boards: row.boards,
+    cover: coverRef ? sized(coverRef, row.width, row.height) : null, playable: isVideo || row.kind === "gif" ? own : null,
+    source: SOURCE_ALIASES[row.source] ?? row.source, sourceUrl: row.sourceUrl || null, packetType: row.packetType ?? null,
+    assetCount: row.assetCount ?? 0, typefaces: row.typefaces ?? [], hasPrompt: row.packetType === "style" ? false : (row.hasPrompt ?? false),
     commercialUse: row.rights.commercialUse, origin: "library",
   };
 }
-
 function derivePoster(libPath: string, exists: Exists): MediaRef | null {
   const base = libPath.replace(/\.[^./]+$/, "");
-  for (const c of [`${base}.poster.jpg`, `${base}-poster.jpg`, `${base}.jpg`, `${base}-frame.jpg`])
-    if (c !== libPath && exists(c)) return { root: "library", path: c };
+  for (const c of [`${base}.poster.jpg`, `${base}-poster.jpg`, `${base}.jpg`, `${base}-frame.jpg`]) if (c !== libPath && exists(c)) return { root: "library", path: c };
   return null;
 }
-
-function buildAssets(packetPath: string, packet: RawPacket, exists: Exists): Asset[] {
-  return packet.assets.map((a) => {
-    const kind = ASSET_KIND[a.kind] ?? "file", path = joinLibraryPath(packetPath, a.file);
-    const poster: MediaRef | null = a.poster ? { root: "library", path: joinLibraryPath(packetPath, a.poster) }
-      : kind === "svg" ? { root: "library", path: `${path}.png` } : kind === "video" ? derivePoster(path, exists) : null;
-    return {
-      label: a.label ?? a.file, role: a.role ?? "asset", kind, media: { root: "library", path }, poster,
-      width: pos(a.width), height: pos(a.height), durationS: num(a.duration),
-      sourceUrl: a.sourceUrl ?? null, chapterStart: num(a.chapterStart), tags: a.tags ?? [],
-    };
-  });
-}
-
+const assetMedia = (a: Asset): SizedMedia => ({ media: a.media, width: a.width, height: a.height });
+const buildAssets = (packetPath: string, packet: RawPacket, exists: Exists): Asset[] => packet.assets.map((a) => {
+  const kind = ASSET_KIND[a.kind] ?? "file", path = joinLibraryPath(packetPath, a.file);
+  const poster: MediaRef | null = a.poster ? { root: "library", path: joinLibraryPath(packetPath, a.poster) } : kind === "svg" ? { root: "library", path: `${path}.png` } : kind === "video" ? derivePoster(path, exists) : null;
+  return { label: a.label ?? a.file, role: a.role ?? "asset", kind, media: { root: "library", path }, poster, width: pos(a.width), height: pos(a.height), durationS: num(a.duration), sourceUrl: a.sourceUrl ?? null, chapterStart: num(a.chapterStart), tags: a.tags ?? [] };
+});
 const swatches = (packet: RawPacket | null): Swatch[] => arr(packet?.palette).flatMap((p): Swatch[] => {
   const hex = isObj(p) ? str(p.hex) : null;
-  return hex && HexSchema.safeParse(hex).success && isObj(p)
-    ? [{ name: str(p.name) ?? hex, hex, role: str(p.role), usage: str(p.usage) ?? str(p.use) }] : [];
+  return hex && HexSchema.safeParse(hex).success && isObj(p) ? [{ name: str(p.name) ?? hex, hex, role: str(p.role), usage: str(p.usage) ?? str(p.use) }] : [];
 });
-
 const typefaces = (packet: RawPacket | null): Typeface[] => arr(packet?.typefaces).flatMap((t): Typeface[] =>
   isObj(t) && str(t.name) ? [{ name: str(t.name)!, role: str(t.role), foundry: str(t.foundry), licence: str(t.licence), url: str(t.url), classification: str(t.classification), substitute: str(t.substitute) }] : [],
 );
-
-export function chapters(values: unknown): Chapter[] {
-  return arr(values).flatMap((c): Chapter[] => {
-    const title = isObj(c) ? (str(c.title) ?? str(c.name)) : null;
-    if (!title || !isObj(c)) return [];
-    const start = num(c.start ?? c.t), page = num(c.pdfPage);
-    return [{ title, label: str(c.label), startS: start !== null && start >= 0 ? start : null, page: page !== null && page >= 0 ? Math.round(page) : null }];
-  });
-}
-
+export const chapters = (values: unknown): Chapter[] => arr(values).flatMap((c): Chapter[] => {
+  const title = isObj(c) ? (str(c.title) ?? str(c.name)) : null;
+  if (!title || !isObj(c)) return [];
+  const start = num(c.start ?? c.t), page = num(c.pdfPage);
+  return [{ title, label: str(c.label), startS: start !== null && start >= 0 ? start : null, page: page !== null && page >= 0 ? Math.round(page) : null }];
+});
 function partsFor(kind: ItemKind, palette: Swatch[], faces: Typeface[], assets: Asset[], prompt: string | null): string[] {
   const parts = [...(palette.length ? ["palette"] : []), ...(prompt ? ["prompt"] : [])];
-  if (kind === "design-kit" || kind === "brand-guideline" || kind === "site-template") {
-    faces.forEach((_, i) => parts.push(`typefaces[${i}]`));
-    assets.forEach((_, i) => parts.push(`assets[${i}]`));
-  }
+  if (kind === "design-kit" || kind === "brand-guideline" || kind === "site-template") parts.push(...faces.map((_, i) => `typefaces[${i}]`), ...assets.map((_, i) => `assets[${i}]`));
   return parts;
 }
 
@@ -131,14 +109,13 @@ export function buildItem(row: RawLibraryItem, packet: RawPacket | null, ctx: { 
         ...envelope, kind, payload: {
           family: faces[0]?.name ?? row.title, classification: str(meta.classification), designer: str(meta.designer),
           licence: str(meta.licence) ?? faces[0]?.licence ?? null, variable: meta.variable === true,
-          weights: arr(meta.weights).map(num).filter((n): n is number => n !== null),
-          styles: arr(meta.styles).map(str).filter((s): s is string => s !== null),
+          weights: arr(meta.weights).map(num).filter((n): n is number => n !== null), styles: arr(meta.styles).map(str).filter((s): s is string => s !== null),
           axes: arr(meta.axes).flatMap((a) => {
             if (!isObj(a)) return [];
             const tag = str(a.tag), min = num(a.min), max = num(a.max), def = num(a.defaultValue ?? a.default);
             return tag && min !== null && max !== null && def !== null ? [{ tag, min, max, default: def }] : [];
           }),
-          files, specimens: assets.filter((a) => a.kind === "image").map((a) => ({ media: a.media, width: a.width, height: a.height })),
+          files, specimens: assets.filter((a) => a.kind === "image").map(assetMedia),
           pairsWith: arr(meta.pairsWith).flatMap((p) => (isObj(p) && str(p.family) ? [{ family: str(p.family)!, role: str(p.role) }] : [])),
           cssFamily: str(css.fontFamily)?.split(",")[0]?.replace(/["']/g, "").trim() ?? null, sampleText: null,
         },
@@ -158,21 +135,19 @@ export function buildItem(row: RawLibraryItem, packet: RawPacket | null, ctx: { 
         },
       };
     }
-    case "motion":
-      return {
-        ...envelope, kind, payload: {
-          variant: row.packetType === "intro" ? "intro-film" : row.packetType === "background" ? "background-loop" : "logo-animation",
-          media: own, poster, width, height, durationS: mainAsset?.durationS ?? num(isObj(meta.film) ? meta.film.duration : null),
-          loop: row.packetType === "background", chapters: chapters(meta.chapters), spec: null,
-        },
-      };
-    case "brand-guideline":
-      return {
-        ...envelope, kind, payload: {
-          palette, typefaces: faces, chapters: chapters(meta.chapters), pdf: assets.find((a) => a.kind === "pdf")?.media ?? null, format: str(meta.format),
-          pages: assets.filter((a) => (a.role === "page" || a.role === "entry") && a.kind === "image").map((a, i) => ({ label: a.label, media: { media: a.media, width: a.width, height: a.height }, page: i })),
-        },
-      };
+    case "motion": return {
+      ...envelope, kind, payload: {
+        variant: row.packetType === "intro" ? "intro-film" : row.packetType === "background" ? "background-loop" : "logo-animation",
+        media: own, poster, width, height, durationS: mainAsset?.durationS ?? num(isObj(meta.film) ? meta.film.duration : null),
+        loop: row.packetType === "background", chapters: chapters(meta.chapters), spec: null,
+      },
+    };
+    case "brand-guideline": return {
+      ...envelope, kind, payload: {
+        palette, typefaces: faces, chapters: chapters(meta.chapters), pdf: assets.find((a) => a.kind === "pdf")?.media ?? null, format: str(meta.format),
+        pages: assets.filter((a) => (a.role === "page" || a.role === "entry") && a.kind === "image").map((a, i) => ({ label: a.label, media: assetMedia(a), page: i })),
+      },
+    };
     case "site-template": {
       if (!packet) {
         const full = `templates/savee-site/${row.id.replace(/^savee-template-/, "")}/home-full.png`;
@@ -185,7 +160,7 @@ export function buildItem(row: RawLibraryItem, packet: RawPacket | null, ctx: { 
       return {
         ...envelope, kind, payload: {
           variant, scope: variant === "section" ? "section" : "site",
-          pages: assets.filter((a) => pageRoles.has(a.role) && (a.kind === "image" || a.kind === "gif")).map((a) => ({ name: a.label, url: a.sourceUrl, media: { media: a.media, width: a.width, height: a.height }, fullHeight: a.height })),
+          pages: assets.filter((a) => pageRoles.has(a.role) && (a.kind === "image" || a.kind === "gif")).map((a) => ({ name: a.label, url: a.sourceUrl, media: assetMedia(a), fullHeight: a.height })),
           demoUrl: str(meta.demoUrl) ?? str(meta.liveUrl) ?? null, tech: arr(meta.techStack).map(str).filter((s): s is string => s !== null),
           palette, typefaces: faces, prompt, motion: row.kind === "video" ? sized(own, width, height) : null, sourceFolder: null,
         },

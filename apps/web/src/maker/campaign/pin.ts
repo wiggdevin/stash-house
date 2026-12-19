@@ -20,22 +20,15 @@ export function pinCampaignBrief(doc: Y.Doc, source: string, opts: { state?: Par
   const held = ads.map((f) => readAd(doc, f.id)).find((a) => a.built);
   const picks: Partial<CampaignState> = held ? { backgroundItemId: held.backgroundItemId, componentItemIds: held.componentItemIds.slice(0, 6) } : {};
   const width = opts.width ?? 400, height = 880;
-  const tl = findPlacement(doc, {
-    start: { x: Math.max(...ads.map((f) => f.left + f.width / 2)) + 40, y: Math.min(...ads.map((f) => f.top - f.height / 2)) },
-    width, height, direction: "right",
-  });
+  const tl = findPlacement(doc, { start: { x: Math.max(...ads.map((f) => f.left + f.width / 2)) + 40, y: Math.min(...ads.map((f) => f.top - f.height / 2)) }, width, height, direction: "right" });
   try {
-    const id = pinLivePanel(
-      doc,
-      {
+    return {
+      ok: true,
+      id: pinLivePanel(doc, {
         libraryId: campaignLibraryId, version: campaignVersion, source: campaignBriefSource(brief), targetIds: brief.frameIds,
         x: tl.x + width / 2, y: tl.y + height / 2, width, height, name: brief.name,
         state: toPanelState(initialCampaignState(brief, ads.map(formatOf), { ...picks, ...opts.state })),
-      },
-      opts.origin ?? LOCAL,
-    );
-    return { ok: true, id };
-  } catch (e) {
-    return { ok: false, message: e instanceof Error ? e.message : "The panel could not be pinned." };
-  }
+      }, opts.origin ?? LOCAL),
+    };
+  } catch (e) { return { ok: false, message: e instanceof Error ? e.message : "The panel could not be pinned." }; }
 }

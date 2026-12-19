@@ -8,14 +8,13 @@ import { bandOf } from "../placement";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { flushed, needCanvas, origin } from "./http";
+import { allowNonGrow, apiFetch, assertEditableIds, flushed, needCanvas, origin } from "./http";
 
 type Names = "create_frame" | "add_text" | "add_layer" | "add_shape" | "add_elements" | "reorder_layers" | "set_style" | "set_text" | "replace_image" | "apply_palette" | "layout_frame";
 const r = Math.round, CLIP = 200;
 const clipText = (s: string) => (s.length > CLIP ? `${s.slice(0, CLIP)}…` : s);
 const bindingOf = (m: { toJSON(): Record<string, unknown> } | undefined) => (m ? bindingKey(m.toJSON()) : null);
 const padOf = (f: Pick<FrameNode, "width" | "height">) => r(Math.min(f.width, f.height) * 0.06);
-const allowNonGrow = { allowOverCap: ({ beforeBytes, afterBytes }: { beforeBytes: number; afterBytes: number }) => afterBytes <= beforeBytes };
 
 function takeNodes(ctx: ToolContext, n: number, unit?: string): (unused: number) => void {
   const used = (ctx.budget.maker ??= {}), next = (used.nodes ?? 0) + n;
@@ -30,7 +29,6 @@ async function withNodeBudget<T>(ctx: ToolContext, n: number, fn: () => Promise<
   const refund = takeNodes(ctx, n, unit);
   try { return await fn(); } catch (e) { refund(n); throw e; }
 }
-
 function editableFrame(ctx: ToolContext, doc: Doc, frameId: string): FrameNode {
   const frame = getFrame(doc, frameId);
   if (!frame) throw new ToolError(`frame ${frameId} not found; create_frame returns frame ids, and the user's selection lists theirs`);
@@ -38,40 +36,29 @@ function editableFrame(ctx: ToolContext, doc: Doc, frameId: string): FrameNode {
   if (why) throw new ToolError(`${why}. Work in frames you created or the user selected.`);
   return frame;
 }
-
-function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly string[], suffix: string, grants?: { grantFrameIds?: readonly string[] }): void {
-  const problems = [...new Set(ids)].flatMap((id) => { const why = agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, grants); return why ? [why] : []; });
-  if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. ${suffix}`);
-}
-
 function assertOutsideParentFrames(ctx: ToolContext, doc: Doc, nodeIds: readonly string[]): void {
   const parentIds = new Set<string>(), artboards = doc.getMap("artboards");
   for (const id of nodeIds) { const pid = (artboards.get(id) as { get(k: string): unknown } | undefined)?.get("parentId"); if (typeof pid === "string" && getFrame(doc, pid)) parentIds.add(pid); }
   assertEditableIds(ctx, doc, [...parentIds], "Work in frames you created or the user selected.");
 }
-
 function assertLayerEditable(ctx: ToolContext, doc: Doc, id: string, want: "text" | "layer" | "order"): void {
   const grantFrameIds = ctx.config.mode === "google" ? [] : (ctx.config.grantFrameIds ?? []);
   const why = agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, { grantFrameIds }) ?? layerEditProblem(doc, id, want);
   if (why) throw new ToolError(`${why}. Change only layers you made or the user selected.`);
   if (isOutsideAgent(ctx)) assertOutsideParentFrames(ctx, doc, [id]);
 }
-
 export function cardDrawOf(ctx: ToolContext, item: { title?: unknown; cover?: { media?: MediaRef; width?: number | null; height?: number | null } | null; colors?: string[] }): CanvasItemNode["cache"] {
   const cover = item.cover?.media ? mediaUrl(item.cover.media, ctx.workspaceId ? { workspaceId: ctx.workspaceId } : undefined, ctx.config.mode) : null;
   return { title: item.title as string, cover, width: item.cover?.width ?? 400, height: item.cover?.height ?? 500, ...(item.colors?.length ? { colors: item.colors.slice(0, 5) } : {}) };
 }
-
 function whyOf(e: unknown): string {
   if (e instanceof ToolError) return e.message;
   const issues = (e as { issues?: { path: unknown[]; message: string }[] }).issues;
   return Array.isArray(issues) ? issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") : e instanceof Error ? e.message.slice(0, 300) : "the canvas refused the change";
 }
 const op = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(whyOf(e)); } };
-
 async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceItem> {
-  let res: Response;
-  try { res = await ctx.api(`/items/${encodeURIComponent(itemId)}?use=make`); } catch { throw new ToolError("the Stash House web API is not reachable"); }
+  const res = await apiFetch(ctx, `/items/${encodeURIComponent(itemId)}?use=make`);
   if (res.status === 404) throw new ToolError(`item ${itemId} not found`);
   if (res.status === 403) {
     const why = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
@@ -82,7 +69,6 @@ async function fetchItem(ctx: ToolContext, itemId: string): Promise<LayerSourceI
   if (!body?.item || typeof body.item.id !== "string" || typeof body.item.kind !== "string") throw new ToolError(`item ${itemId} came back malformed`);
   return body.item;
 }
-
 async function fontFamilyOf(ctx: ToolContext, fontItemId: string | null | undefined): Promise<string | null> {
   if (typeof fontItemId !== "string") return null;
   if (!fontItemId) throw new ToolError("fontItemId must be a font item id, or null to clear the font");
@@ -90,23 +76,19 @@ async function fontFamilyOf(ctx: ToolContext, fontItemId: string | null | undefi
   if (!font) throw new ToolError(`item ${fontItemId} is not a font family with a font file`);
   return font.fontFamily;
 }
-
 function contentBottom(doc: Doc, frame: FrameNode): number | null {
   const ids = frameChildIds(doc, frame.id);
   if (!ids.length) return null;
   const top0 = frame.top - frame.height / 2;
   return Math.max(...ids.map((id) => { const n = doc.getMap("artboards").get(id) as { get(k: string): number }; return n.get("top") + n.get("height") / 2 - top0; }));
 }
-
 export function textHeight(text: string, width: number, fontSize: number, lineHeight: number): number {
   const perLine = Math.max(1, Math.floor(width / (fontSize * 0.55)));
   return Math.max(1, Math.ceil(text.split("\n").reduce((a, p) => a + Math.max(1, Math.ceil(p.length / perLine)), 0) * fontSize * lineHeight));
 }
-
 function textGeometry(doc: Doc, frame: FrameNode, text: string, style: StylePatch, input: { x?: number; y?: number; width?: number }) {
   const pad = padOf(frame), fontSize = style.fontSize ?? 48, lineHeight = style.lineHeight ?? 1.2;
-  const x = r(input.x ?? pad), width = r(input.width ?? Math.max(fontSize, frame.width - x - pad));
-  const height = textHeight(text, width, fontSize, lineHeight), bottom = contentBottom(doc, frame);
+  const x = r(input.x ?? pad), width = r(input.width ?? Math.max(fontSize, frame.width - x - pad)), height = textHeight(text, width, fontSize, lineHeight), bottom = contentBottom(doc, frame);
   return { x, y: r(input.y ?? (bottom === null ? pad : Math.min(bottom + r(pad / 2), Math.max(pad, frame.height - pad - height)))), width, height };
 }
 
@@ -118,7 +100,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (!preset && (input.width === undefined) !== (input.height === undefined)) throw new ToolError("give both width and height, or a presetId");
     const width = r(input.width ?? preset?.width ?? fallback.width), height = r(input.height ?? preset?.height ?? fallback.height);
     const presetId = input.width !== undefined || input.height !== undefined ? (preset && preset.width === width && preset.height === height ? preset.id : "custom") : (preset ?? fallback).id;
-    const out = await withNodeBudget(ctx, 1, async () => {
+    return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
       let at: { x: number; y: number };
       if (input.x !== undefined && input.y !== undefined) at = { x: input.x, y: input.y };
       else {
@@ -129,26 +111,23 @@ export const handlers: Pick<ToolHandlers, Names> = {
       }
       const id = op(() => runWithCanvasCap(ctx, doc, (t) => createFrame(t, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, origin(ctx))));
       return { frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." };
-    });
-    return flushed(ctx, out);
+    }));
   },
   async add_text(ctx, input) {
     const { doc } = needCanvas(ctx);
     editableFrame(ctx, doc, input.frameId);
-    const out = await withNodeBudget(ctx, 1, async () => {
+    return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
       let style: StylePatch = { ...input.style, ...textStrokeAdjustment({}, input.style ?? {}) };
       const family = await fontFamilyOf(ctx, style.fontItemId);
       if (family && !style.fontFamily) style = { ...style, fontFamily: family };
       const frame = editableFrame(ctx, doc, input.frameId), box = textGeometry(doc, frame, input.text, style, input);
-      const id = op(() => runWithCanvasCap(ctx, doc, (t) => addText(t, { frameId: frame.id, text: input.text, ...box, style }, origin(ctx))));
-      return { nodeId: id, frameId: frame.id, ...box };
-    });
-    return flushed(ctx, out);
+      return { nodeId: op(() => runWithCanvasCap(ctx, doc, (t) => addText(t, { frameId: frame.id, text: input.text, ...box, style }, origin(ctx)))), frameId: frame.id, ...box };
+    }));
   },
   async add_layer(ctx, input) {
     const { doc } = needCanvas(ctx);
     editableFrame(ctx, doc, input.frameId);
-    const out = await withNodeBudget(ctx, 1, async () => {
+    return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
       const item = await fetchItem(ctx, input.itemId), src = layerSourceFor(item, input.part ?? null);
       if (typeof src === "string") throw new ToolError(src);
       const frame = editableFrame(ctx, doc, input.frameId), cover = input.role === "background" && input.width === undefined && input.height === undefined;
@@ -159,26 +138,22 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (input.y !== undefined) box.y = r(input.y);
       const id = op(() => runWithCanvasCap(ctx, doc, (t) => addLayer(t, { frameId: frame.id, itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, item, fit: input.fit ?? "cover", role: input.role ?? null, ...box, name: (item.title ?? item.id).slice(0, 200) }, origin(ctx))));
       return untrusted({ nodeId: id, frameId: frame.id, itemId: item.id, title: (item.title ?? "").slice(0, 200), part: src.part, mediaKind: src.mediaKind, ...box });
-    });
-    return flushed(ctx, out);
+    }));
   },
   async add_shape(ctx, input) {
     const { doc } = needCanvas(ctx), frame = editableFrame(ctx, doc, input.frameId);
-    const out = await withNodeBudget(ctx, 1, async () => {
+    return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
       const box = { x: r(input.x), y: r(input.y), width: r(input.width), height: r(input.height) };
-      const id = op(() => runWithCanvasCap(ctx, doc, (t) => addShape(t, { frameId: frame.id, shape: input.shape, ...box, style: input.style }, origin(ctx))));
-      return { nodeId: id, frameId: frame.id, shape: input.shape, ...box };
-    });
-    return flushed(ctx, out);
+      return { nodeId: op(() => runWithCanvasCap(ctx, doc, (t) => addShape(t, { frameId: frame.id, shape: input.shape, ...box, style: input.style }, origin(ctx)))), frameId: frame.id, shape: input.shape, ...box };
+    }));
   },
   async add_elements(ctx, input) {
-    const { doc } = needCanvas(ctx);
+    const { doc } = needCanvas(ctx), n = input.elements.length;
     editableFrame(ctx, doc, input.frameId);
-    const n = input.elements.length;
     if (n < 1 || n > ADD_ELEMENTS_MAX) throw new ToolError(`add_elements takes 1 to ${ADD_ELEMENTS_MAX} elements, got ${n}; split the batch into smaller calls`);
     const chars = addElementsTextChars(input.elements);
     if (chars > ADD_ELEMENTS_TEXT_MAX) throw new ToolError(addElementsTextMessage(chars));
-    const out = await withNodeBudget(ctx, n, async () => {
+    return flushed(ctx, await withNodeBudget(ctx, n, async () => {
       const fonts = new Map<string, string | { problem: string }>();
       for (const el of input.elements) {
         const id = el.type === "text" ? el.style?.fontItemId : null;
@@ -188,10 +163,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const frame = editableFrame(ctx, doc, input.frameId), o = origin(ctx);
       type Plan = { problem: string } | ((target: Doc) => { nodeId: string; type: "shape" | "text"; x: number; y: number; width: number; height: number });
       const plans: Plan[] = input.elements.map((el) => {
-        if (el.type === "shape") {
-          const box = { x: r(el.x), y: r(el.y), width: r(el.width), height: r(el.height) };
-          return (t) => ({ nodeId: addShape(t, { frameId: frame.id, shape: el.shape, ...box, style: el.style }, o), type: "shape", ...box });
-        }
+        if (el.type === "shape") { const box = { x: r(el.x), y: r(el.y), width: r(el.width), height: r(el.height) }; return (t) => ({ nodeId: addShape(t, { frameId: frame.id, shape: el.shape, ...box, style: el.style }, o), type: "shape", ...box }); }
         let style: StylePatch = { ...el.style, ...textStrokeAdjustment({}, el.style ?? {}) };
         const font = typeof style.fontItemId === "string" ? fonts.get(style.fontItemId) : undefined;
         if (typeof font === "object") return font;
@@ -210,8 +182,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (problems.length) throw new ToolError(`nothing was added: ${problems.length} of ${n} elements are invalid. ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? `; and ${problems.length - 5} more` : ""}. Fix them and send the whole batch again.`);
       const nodes = op(() => runWithCanvasCap(ctx, doc, (t) => t.transact(() => plans.map((plan) => (plan as Exclude<Plan, { problem: string }>)(t)), o)));
       return { frameId: frame.id, added: nodes.length, nodes };
-    }, "elements");
-    return flushed(ctx, out);
+    }, "elements"));
   },
   async reorder_layers(ctx, { nodeId, where, siblingId }) {
     const { doc } = needCanvas(ctx);
@@ -237,9 +208,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const { doc } = needCanvas(ctx);
     assertInFence(ctx, doc, [input.nodeId]);
     assertLayerEditable(ctx, doc, input.nodeId, "text");
-    const before = String((doc.getMap("artboards").get(input.nodeId) as { get(k: string): unknown }).get("text") ?? "");
-    const strictlyShrinking = Buffer.byteLength(input.text) < Buffer.byteLength(before);
-    op(() => runWithCanvasCap(ctx, doc, (t) => setText(t, input.nodeId, input.text, origin(ctx)), { allowOverCap: ({ beforeBytes, afterBytes }) => afterBytes <= beforeBytes || (strictlyShrinking && afterBytes <= beforeBytes + 64) }));
+    const before = String((doc.getMap("artboards").get(input.nodeId) as { get(k: string): unknown }).get("text") ?? ""), shrinking = Buffer.byteLength(input.text) < Buffer.byteLength(before);
+    op(() => runWithCanvasCap(ctx, doc, (t) => setText(t, input.nodeId, input.text, origin(ctx)), { allowOverCap: ({ beforeBytes, afterBytes }) => afterBytes <= beforeBytes || (shrinking && afterBytes <= beforeBytes + 64) }));
     return flushed(ctx, untrusted({ nodeId: input.nodeId, changed: "text", before: clipText(before), after: clipText(input.text) }));
   },
   async replace_image(ctx, input) {
@@ -281,8 +251,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (stray.length) throw new ToolError(`not layers of frame ${frame.id}: ${stray.slice(0, 5).join(", ")}`);
     }
     if (isOutsideAgent(ctx)) {
-      const wanted = input.nodeIds ? new Set(input.nodeIds) : null;
-      const active = frameChildren(doc, frame.id).filter((n) => !n.locked && n.visible !== false && (!wanted || wanted.has(n.id)));
+      const wanted = input.nodeIds ? new Set(input.nodeIds) : null, active = frameChildren(doc, frame.id).filter((n) => !n.locked && n.visible !== false && (!wanted || wanted.has(n.id)));
       const movedIds = input.layout === "background-cover"
         ? (() => { const o = [...active.filter((n) => n.type === "layer" && n.role === "background"), ...active.filter((n) => n.type === "layer"), ...active], p = o.find((n) => n.type === "layer") ?? o[0]; return p ? [p.id] : []; })()
         : active.map((n) => n.id);

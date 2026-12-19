@@ -16,15 +16,12 @@ const PAGE_RE = /^[a-z0-9][a-z0-9-]{0,39}\.html$/, MEDIA_RE = /^[A-Za-z0-9_-][A-
 const RUNTIME_FILES = new Set(["scrollcraft.js", "scrollcraft.css", "boot.js"]);
 const PREVIEW_HEADERS = { "Content-Security-Policy": SITE_PREVIEW_CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" } as const;
 const SCROLL_PREVIEW_HEADERS = { ...PREVIEW_HEADERS, "Content-Security-Policy": SCROLL_PREVIEW_CSP } as const;
-
-const answer = (status: number, error: string) =>
-  new Response(JSON.stringify({ error }), { status, headers: { ...PREVIEW_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" } });
+const notFound = () => new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { ...PREVIEW_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" } });
 
 function containedFile(root: string, name: string): { path: string; size: number } | null {
   try {
-    const realRoot = realpathSync(root);
+    const realRoot = realpathSync(root), scope = openMediaScope();
     if (!insideReal(makesHome(), realRoot)) return null;
-    const scope = openMediaScope();
     const real = realpathSync(workspaceMediaPath(scope, relative(workspaceMediaPath(scope), join(root, name))));
     if (!real.startsWith(realRoot + sep)) return null;
     const st = statSync(real);
@@ -32,11 +29,11 @@ function containedFile(root: string, name: string): { path: string; size: number
   } catch { return null; }
 }
 
-function allowAnyOrigin(o: { head: boolean; scroll: boolean; isRuntime: boolean; type: string; revDir: string; mediaName: string | null }): boolean {
-  if (o.head) return false;
-  if (o.isRuntime) return o.scroll && o.type.startsWith("text/javascript");
-  if (!o.mediaName || !(o.type.startsWith("font/") || (o.scroll && o.type.startsWith("video/")))) return false;
-  try { return revMediaNames(o.revDir).has(o.mediaName); } catch { return false; }
+function allowAnyOrigin(head: boolean, scroll: boolean, isRuntime: boolean, type: string, revDir: string, mediaName: string | null): boolean {
+  if (head) return false;
+  if (isRuntime) return scroll && type.startsWith("text/javascript");
+  if (!mediaName || !(type.startsWith("font/") || (scroll && type.startsWith("video/")))) return false;
+  try { return revMediaNames(revDir).has(mediaName); } catch { return false; }
 }
 
 function previewTarget(makeId: string, rev: number, path: readonly string[]): { root: string; name: string } | null {
@@ -48,34 +45,25 @@ function previewTarget(makeId: string, rev: number, path: readonly string[]): { 
 }
 
 export function servePreview(req: Request, params: { makeId: string; rev: string; path?: string[] }, head: boolean): Response {
-  if (!MakeIdSchema.safeParse(params.makeId).success || !REV_RE.test(params.rev)) return answer(404, "not found");
+  if (!MakeIdSchema.safeParse(params.makeId).success || !REV_RE.test(params.rev)) return notFound();
   const rev = Number(params.rev), make = new MakeStore(getStore(requestStoreScope(req))).get(params.makeId);
-  if (!make || make.makeType !== "site" || rev > make.rev) return answer(404, "not found");
-  if (!params.path?.length) {
-    const here = new URL(req.url).pathname.replace(/\/+$/, "");
-    return new Response(null, { status: 308, headers: { ...PREVIEW_HEADERS, Location: `${here}/index.html`, "Cache-Control": "no-store" } });
-  }
-  const target = previewTarget(params.makeId, rev, params.path);
-  const type = target ? TYPES[extname(target.name).toLowerCase()] : undefined;
-  if (!target || !type) return answer(404, "not found");
-  const revDir = siteRevDir(params.makeId, rev);
-  const scroll = isScrollSiteDir(revDir);
-  const isRuntime = target.name.startsWith(`${SCROLL_RUNTIME_FOLDER}/`);
-  if ((isRuntime && (!scroll || scrollRuntimeProblems(target.root).length)) || (type.startsWith("text/javascript") && !isRuntime)) return answer(404, "not found");
+  if (!make || make.makeType !== "site" || rev > make.rev) return notFound();
+  if (!params.path?.length) return new Response(null, { status: 308, headers: { ...PREVIEW_HEADERS, Location: `${new URL(req.url).pathname.replace(/\/+$/, "")}/index.html`, "Cache-Control": "no-store" } });
+  const target = previewTarget(params.makeId, rev, params.path), type = target ? TYPES[extname(target.name).toLowerCase()] : undefined;
+  if (!target || !type) return notFound();
+  const revDir = siteRevDir(params.makeId, rev), scroll = isScrollSiteDir(revDir), isRuntime = target.name.startsWith(`${SCROLL_RUNTIME_FOLDER}/`);
+  if ((isRuntime && (!scroll || scrollRuntimeProblems(target.root).length)) || (type.startsWith("text/javascript") && !isRuntime)) return notFound();
   const file = containedFile(target.root, target.name);
-  if (!file) return answer(404, "not found");
+  if (!file) return notFound();
   const headers: Record<string, string> = { ...(scroll ? SCROLL_PREVIEW_HEADERS : PREVIEW_HEADERS), "Content-Type": type, "Cache-Control": type.startsWith("text/") ? "no-cache" : "private, max-age=3600" };
-  if (allowAnyOrigin({ head, scroll, isRuntime, type, revDir, mediaName: params.path[0] === "media" ? target.name : null })) headers["Access-Control-Allow-Origin"] = "*";
+  if (allowAnyOrigin(head, scroll, isRuntime, type, revDir, params.path[0] === "media" ? target.name : null)) headers["Access-Control-Allow-Origin"] = "*";
   if (isRuntime) {
     const bytes = readScrollRuntime().get(target.name.slice(SCROLL_RUNTIME_FOLDER.length + 1) as "scrollcraft.js")!;
-    headers["Content-Length"] = String(bytes.byteLength);
-    return new Response(head ? null : new Uint8Array(bytes), { headers });
+    return new Response(head ? null : new Uint8Array(bytes), { headers: { ...headers, "Content-Length": String(bytes.byteLength) } });
   }
   if (type.startsWith("text/html")) {
-    const page = readFileSync(file.path, "utf8");
-    const body = injectPreviewScript(scroll ? addRuntimeIntegrity(page) : page);
-    headers["Content-Length"] = String(Buffer.byteLength(body));
-    return new Response(head ? null : body, { headers });
+    const page = readFileSync(file.path, "utf8"), body = injectPreviewScript(scroll ? addRuntimeIntegrity(page) : page);
+    return new Response(head ? null : body, { headers: { ...headers, "Content-Length": String(Buffer.byteLength(body)) } });
   }
   headers["Accept-Ranges"] = "bytes";
   const range = type.startsWith("video/") ? parseRange(req.headers.get("range"), file.size) : null;
@@ -83,6 +71,5 @@ export function servePreview(req: Request, params: { makeId: string; rev: string
   const start = range?.start ?? 0, end = range?.end ?? file.size - 1;
   headers["Content-Length"] = String(file.size === 0 ? 0 : end - start + 1);
   if (range) headers["Content-Range"] = `bytes ${start}-${end}/${file.size}`;
-  const body = head || file.size === 0 ? null : (Readable.toWeb(createReadStream(file.path, { start, end })) as ReadableStream<Uint8Array>);
-  return new Response(body, { status: range ? 206 : 200, headers });
+  return new Response(head || file.size === 0 ? null : (Readable.toWeb(createReadStream(file.path, { start, end })) as ReadableStream<Uint8Array>), { status: range ? 206 : 200, headers });
 }

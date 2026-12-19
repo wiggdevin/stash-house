@@ -8,15 +8,13 @@ export type MotionRenderState = z.infer<typeof MotionRenderStateSchema>;
 const PosterResponseSchema = z.object({ url: z.string() });
 
 export class MotionHttpError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message);
-    this.name = "MotionHttpError";
-  }
+  constructor(readonly status: number, message: string) { super(message); this.name = "MotionHttpError"; }
 }
 
 const req = <T>(url: string, schema: z.ZodType<T>, init?: RequestInit) =>
   fetchJsonSchema(url, schema, (s, m) => new MotionHttpError(s, m), "Rendering motion is not available in this build yet.", init);
 const base = (makeId: string) => appPath(`/api/makes/${encodeURIComponent(makeId)}`);
+const renderReq = (id: string, init?: RequestInit) => req(`${base(id)}/motion/render`, MotionRenderStateSchema, init);
 
 export interface MotionApi {
   ensureMake(canvasId: string, frame: Pick<FrameNode, "id" | "makeType" | "name" | "makeId">): Promise<Make>;
@@ -28,9 +26,9 @@ export interface MotionApi {
 
 export const motionApi: MotionApi = {
   ensureMake: (canvasId, frame) => makeActionsApi.ensure(canvasId, frame),
-  renderState: (id) => req(`${base(id)}/motion/render`, MotionRenderStateSchema),
-  startRender: (id) => req(`${base(id)}/motion/render`, MotionRenderStateSchema, { method: "POST", headers: JSON_HEADERS, body: "{}" }),
-  cancelRender: (id) => req(`${base(id)}/motion/render`, MotionRenderStateSchema, { method: "DELETE" }),
+  renderState: (id) => renderReq(id),
+  startRender: (id) => renderReq(id, { method: "POST", headers: JSON_HEADERS, body: "{}" }),
+  cancelRender: (id) => renderReq(id, { method: "DELETE" }),
   poster: (id, frameId, t) => req(`${base(id)}/export`, PosterResponseSchema, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ format: "png", scale: 1, frameId, t: Math.round(t * 1000) / 1000 }) }),
 };
 

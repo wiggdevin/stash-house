@@ -2,6 +2,7 @@
 import { TRAY_WIDTH } from "@stash/schema";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readTrayWidth, writeTrayWidth } from "@/tray/width";
+import { composing, on } from "../utils";
 import { SIDEBAR_DEFAULT, isMac, isSidebarShortcut, patchSidebar, readSidebar, type SidebarState, type SidebarTab } from "./state";
 
 const SIDEBAR = '[data-testid="canvas-sidebar"]';
@@ -20,58 +21,37 @@ export interface CanvasSidebar {
 export function useCanvasSidebar({ initialAssets, narrow }: { initialAssets: boolean; narrow: boolean }): CanvasSidebar {
   const [s, setS] = useState<SidebarState>(() => (initialAssets ? { open: true, tab: "assets", pinned: false } : SIDEBAR_DEFAULT));
   const [width, setWidth] = useState<number>(TRAY_WIDTH.default);
-  useEffect(() => {
-    if (!initialAssets) setS(readSidebar());
-    setWidth(readTrayWidth());
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- restore once after hydration
-  }, []);
+  useEffect(() => { if (!initialAssets) setS(readSidebar()); setWidth(readTrayWidth()); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleRef = useRef<HTMLButtonElement | null>(null);
-  const opener = useRef<HTMLElement | null>(null);
-  const focusBack = useRef(false);
-  const focusIn = useRef(false);
-  const latest = useRef(s);
-  latest.current = s;
-  const pending = useRef<Partial<SidebarState> | null>(null);
+  const refs = useRef({ opener: null as HTMLElement | null, focusBack: false, focusIn: false, latest: s, pending: null as Partial<SidebarState> | null });
+  refs.current.latest = s;
 
   const change = useCallback((f: (p: SidebarState) => SidebarState) => {
-    const p = latest.current;
-    const n = f(p);
+    const p = refs.current.latest, n = f(p);
     if (n === p) return;
-    const patch: Partial<SidebarState> = { ...pending.current };
+    const patch: Partial<SidebarState> = { ...refs.current.pending };
     for (const k of ["open", "tab", "pinned"] as const) if (n[k] !== p[k]) Object.assign(patch, { [k]: n[k] });
-    pending.current = patch;
-    latest.current = n;
+    refs.current.pending = patch; refs.current.latest = n;
     setS(n);
   }, []);
 
-  useEffect(() => {
-    if (pending.current) { patchSidebar(pending.current); pending.current = null; }
-  }, [s]);
+  useEffect(() => { if (refs.current.pending) { patchSidebar(refs.current.pending); refs.current.pending = null; } }, [s]);
 
   const show = useCallback((tab?: SidebarTab) => {
     const a = typeof document === "undefined" ? null : document.activeElement;
-    if (a instanceof HTMLElement && !a.closest(SIDEBAR)) opener.current = a === document.body ? null : a;
-    focusIn.current = true;
+    if (a instanceof HTMLElement && !a.closest(SIDEBAR)) refs.current.opener = a === document.body ? null : a;
+    refs.current.focusIn = true;
     change((p) => (p.open && (!tab || p.tab === tab) ? p : { ...p, open: true, tab: tab ?? p.tab }));
   }, [change]);
-  const hide = useCallback((back = true) => {
-    focusBack.current = back;
-    change((p) => (p.open ? { ...p, open: false } : p));
-  }, [change]);
+  const hide = useCallback((back = true) => { refs.current.focusBack = back; change((p) => (p.open ? { ...p, open: false } : p)); }, [change]);
 
   useEffect(() => {
-    if (s.open && focusIn.current) {
-      focusIn.current = false;
-      document.querySelector<HTMLElement>(`${SIDEBAR} [role="tab"][aria-selected="true"]`)?.focus();
-    } else if (!s.open && focusBack.current) {
-      focusBack.current = false;
-      (opener.current?.isConnected ? opener.current : toggleRef.current)?.focus();
-    }
+    if (s.open && refs.current.focusIn) { refs.current.focusIn = false; document.querySelector<HTMLElement>(`${SIDEBAR} [role="tab"][aria-selected="true"]`)?.focus(); }
+    else if (!s.open && refs.current.focusBack) { refs.current.focusBack = false; (refs.current.opener?.isConnected ? refs.current.opener : toggleRef.current)?.focus(); }
   }, [s.open, s.tab]);
 
-  const { open, tab } = s;
-  const pinned = s.pinned && !narrow;
+  const { open, tab } = s, pinned = s.pinned && !narrow;
   const toggle = useCallback(() => (open ? hide() : show()), [open, hide, show]);
   const library = useCallback(() => (open && tab === "assets" ? hide(false) : show("assets")), [open, tab, hide, show]);
   const setTab = useCallback((t: SidebarTab) => change((p) => (p.tab === t ? p : { ...p, tab: t })), [change]);
@@ -81,23 +61,16 @@ export function useCanvasSidebar({ initialAssets, narrow }: { initialAssets: boo
   toggleNow.current = toggle;
   useEffect(() => {
     const mac = isMac();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229 || !isSidebarShortcut(e, mac)) return;
+    return on([window, "keydown", ((e: KeyboardEvent) => {
+      if (e.repeat || e.defaultPrevented || composing(e) || !isSidebarShortcut(e, mac)) return;
       const modal = e.target instanceof Element ? e.target.closest(MODAL) : null;
-      if (modal && !modal.matches(OWN)) return;
-      e.preventDefault();
-      toggleNow.current();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+      if (!modal || modal.matches(OWN)) { e.preventDefault(); toggleNow.current(); }
+    }) as EventListener, true]);
   }, []);
 
-  useEffect(() => {
-    if (!open || pinned || narrow) return;
-    const onDown = (e: PointerEvent) => { if (!(e.target instanceof Element && e.target.closest(INSIDE))) hide(false); };
-    document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [open, pinned, narrow, hide]);
+  useEffect(() => (open && !pinned && !narrow
+    ? on([document, "pointerdown", ((e: PointerEvent) => { if (!(e.target instanceof Element && e.target.closest(INSIDE))) hide(false); }) as EventListener, true])
+    : undefined), [open, pinned, narrow, hide]);
 
   return { open, tab, pinned, width, toggleRef, show, hide, toggle, setTab, setPinned, library, setWidth, commitWidth: writeTrayWidth };
 }

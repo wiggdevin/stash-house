@@ -1,24 +1,27 @@
 "use client";
 import type { CanvasCardNode, CanvasItemNode, ItemSummary } from "@stash/schema";
-import { Pin, PinOff, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { MessageSquarePlus, Pin, PinOff, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
+import { useAgentCapabilities } from "@/agent-ui/capabilities";
+import { ConversationList } from "@/agent-ui/ConversationList";
+import { deleteThread, ensureThreads, openThread, pendingOp, renameThread, resetSession, useChatSession } from "@/agent-ui/store";
+import { dockThreadActions } from "@/agent-ui/thread-actions";
 import { useFocusTrap } from "@/library/focus-trap";
 import { cn } from "@/lib/cn";
 import type { MakerNodes } from "@/maker-canvas/useMakerNodes";
 import { ResizeHandle } from "@/tray/ResizeHandle";
-import { tabClass } from "@/tray/style";
+import { rowClass, tabClass } from "@/tray/style";
 import { CanvasTray, type CanvasTrayProps } from "../CanvasTray";
 import type { SidebarFit } from "../layout";
-import { ChatsPanel } from "./ChatsPanel";
+import { navIndex, useDocStore } from "../utils";
 import { LayersPanel, type LayerEdit } from "./LayersPanel";
 import { buildLayerRows, sameLayerInput, type LayerRow, type LayerTreeInput, type SectionLite } from "./layer-tree";
 import { SIDEBAR_TABS, type SidebarTab } from "./state";
 import type { CanvasSidebar as SidebarModel } from "./useCanvasSidebar";
 
 const TAB_LABEL: Record<SidebarTab, string> = { layers: "Layers", chats: "Chats", assets: "Assets" };
-const NO_SECTIONS: readonly SectionLite[] = [];
-const NO_ROWS: readonly LayerRow[] = [];
+const NO_SECTIONS: readonly SectionLite[] = [], NO_ROWS: readonly LayerRow[] = [];
 const HEADER_BTN = "grid size-8 max-sm:size-11 pointer-coarse:size-11 shrink-0 place-items-center rounded-full text-[#a3a3a3] outline-none transition-colors duration-150 hover:bg-white/[.06] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400";
 
 function tabStop(el: HTMLElement, root: HTMLElement): boolean {
@@ -30,29 +33,33 @@ function tabStop(el: HTMLElement, root: HTMLElement): boolean {
   return true;
 }
 
-function useSections(doc: Y.Doc | null): readonly SectionLite[] {
-  const cache = useRef<{ doc: Y.Doc | null; key: string; value: readonly SectionLite[] }>({ doc: null, key: "[]", value: NO_SECTIONS });
-  const store = useMemo(() => ({
-    subscribe: (on: () => void) => {
-      if (!doc) return () => {};
-      const map = doc.getMap("sections");
-      map.observeDeep(on);
-      return () => map.unobserveDeep(on);
-    },
-    get: () => {
-      if (!doc) return NO_SECTIONS;
-      const value: SectionLite[] = [];
-      doc.getMap("sections").forEach((v, id) => {
-        const m = v as { get?: (k: string) => unknown };
-        if (typeof m?.get === "function")
-          value.push({ id, name: String(m.get("name") ?? ""), parentId: (m.get("parentId") as string | null | undefined) ?? null, orderIndex: String(m.get("orderIndex") ?? ""), visible: m.get("visible") !== false, locked: m.get("locked") === true });
-      });
-      const key = JSON.stringify(value);
-      const c = cache.current;
-      return c.doc === doc && c.key === key ? c.value : (cache.current = { doc, key, value: value.length ? value : NO_SECTIONS }).value;
-    },
-  }), [doc]);
-  return useSyncExternalStore(store.subscribe, store.get, () => NO_SECTIONS);
+const readSections = (doc: Y.Doc): readonly SectionLite[] => {
+  const out: SectionLite[] = [];
+  doc.getMap("sections").forEach((v, id) => {
+    const m = v as { get?: (k: string) => unknown };
+    if (typeof m?.get === "function")
+      out.push({ id, name: String(m.get("name") ?? ""), parentId: (m.get("parentId") as string | null | undefined) ?? null, orderIndex: String(m.get("orderIndex") ?? ""), visible: m.get("visible") !== false, locked: m.get("locked") === true });
+  });
+  return out.length ? out : NO_SECTIONS;
+};
+const watchSections = (doc: Y.Doc, cb: () => void) => { const m = doc.getMap("sections"); m.observeDeep(cb); return () => m.unobserveDeep(cb); };
+
+function ChatsPanel({ canvasId, onOpenDock }: { canvasId: string; onOpenDock: () => void }) {
+  const chatOn = useAgentCapabilities().agent, scope = useMemo(() => ({ type: "canvas" as const, canvasId }), [canvasId]), session = useChatSession(scope);
+  useEffect(() => { if (chatOn) void ensureThreads(scope); }, [chatOn, scope]);
+  if (!chatOn) return <p data-testid="canvas-chats-off" className="px-4 py-6 text-center text-sm text-[#737373]">Chat is not on for this page.</p>;
+  const op = pendingOp(session);
+  return (
+    <div data-testid="canvas-chats" className="flex flex-col px-3 py-2 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
+      <button type="button" data-testid="canvas-sidebar-new-chat" disabled={!!op} className={`${rowClass} disabled:opacity-50`}
+        onClick={() => { const d = dockThreadActions(scope); if (d) d.newChat(); else resetSession(scope); onOpenDock(); }}>
+        <MessageSquarePlus className="size-4 shrink-0 text-[#a3a3a3]" aria-hidden />New chat
+      </button>
+      <ConversationList convs={session.threads} note={session.threadsNote} activeId={session.conversationId} busy={session.busy || !!op}
+        onOpen={(c) => void (dockThreadActions(scope)?.open(c) ?? openThread(scope, c.id)).then((r) => { if (r !== "stale") onOpenDock(); })}
+        onRename={(id, t) => void renameThread(scope, id, t)} onDelete={(id) => dockThreadActions(scope)?.remove(id) ?? deleteThread(scope, id)} />
+    </div>
+  );
 }
 
 interface CanvasSidebarProps {
@@ -66,8 +73,7 @@ interface CanvasSidebarProps {
 }
 
 export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, maker, items, canvasCards, selected, onPick, onHover, edit = null, onOpenDock, onAdd, onAddSelection, onDragStart, onSeen }: CanvasSidebarProps) {
-  const onLayers = model.tab === "layers";
-  const sections = useSections(onLayers ? doc : null);
+  const onLayers = model.tab === "layers", sections = useDocStore(onLayers ? doc : null, readSections, NO_SECTIONS, watchSections);
   const lastInput = useRef<LayerTreeInput | null>(null);
   const input = useMemo(() => {
     if (!onLayers) return (lastInput.current = null);
@@ -76,29 +82,14 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
   }, [onLayers, maker, items, sections, canvasCards]);
   const rows = useMemo(() => (input ? buildLayerRows(input) : NO_ROWS), [input]);
 
-  const { hide, pinned } = model;
+  const { hide, pinned } = model, width = fit.width;
   const pick = useCallback((id: string) => { onPick(id); if (narrow) hide(false); }, [onPick, narrow, hide]);
   const openDock = useCallback(() => { onOpenDock(); if (narrow) hide(false); }, [onOpenDock, narrow, hide]);
-  const tabs = useRef<HTMLDivElement>(null);
-  const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const i = SIDEBAR_TABS.indexOf(model.tab);
-    const len = SIDEBAR_TABS.length;
-    const next = e.key === "ArrowRight" ? SIDEBAR_TABS[(i + 1) % len] : e.key === "ArrowLeft" ? SIDEBAR_TABS[(i + len - 1) % len] : e.key === "Home" ? SIDEBAR_TABS[0] : e.key === "End" ? SIDEBAR_TABS[len - 1] : null;
-    if (!next) return;
-    e.preventDefault();
-    model.setTab(next);
-    tabs.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus();
-  };
-
-  const width = fit.width;
-  const sheetRef = useRef<HTMLElement>(null);
+  const tabs = useRef<HTMLDivElement>(null), sheetRef = useRef<HTMLElement>(null), wasSheet = useRef(narrow);
   useFocusTrap(sheetRef, narrow, sheetRef);
-  const wasSheet = useRef(narrow);
   useEffect(() => {
-    const was = wasSheet.current;
-    wasSheet.current = narrow;
-    const root = sheetRef.current;
-    const at = document.activeElement;
+    const was = wasSheet.current; wasSheet.current = narrow;
+    const root = sheetRef.current, at = document.activeElement;
     if (narrow && !was && root && (at === root || !root.contains(at))) (root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? root).focus();
   }, [narrow]);
 
@@ -120,7 +111,14 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
     >
       {!narrow && <ResizeHandle width={width} onWidth={(w) => model.setWidth(Math.min(w, fit.max))} onCommit={(w) => model.commitWidth(Math.min(w, fit.max))} />}
       <div className="flex items-center gap-1 px-3 pt-3 pb-2">
-        <div ref={tabs} role="tablist" aria-label="Sidebar" className="flex min-w-0 flex-1 gap-1" onKeyDown={onTabKey}>
+        <div ref={tabs} role="tablist" aria-label="Sidebar" className="flex min-w-0 flex-1 gap-1" onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
+          const idx = navIndex(e.key, SIDEBAR_TABS.indexOf(model.tab), SIDEBAR_TABS.length);
+          if (idx === null) return;
+          e.preventDefault();
+          const next = SIDEBAR_TABS[idx]!;
+          model.setTab(next);
+          tabs.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus();
+        }}>
           {SIDEBAR_TABS.map((t) => (
             <button key={t} type="button" role="tab" id={`canvas-sidebar-tab-${t}`} data-tab={t} data-testid={`canvas-sidebar-tab-${t}`} aria-selected={model.tab === t} aria-controls="canvas-sidebar-panel" tabIndex={model.tab === t ? 0 : -1} className={cn(tabClass(model.tab === t), "max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11", !narrow && width < 334 && "justify-center px-1")} onClick={() => model.setTab(t)}>
               {TAB_LABEL[t]}
@@ -132,18 +130,12 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
             {pinned ? <PinOff className="size-4" aria-hidden /> : <Pin className="size-4" aria-hidden />}
           </button>
         )}
-        <button type="button" data-testid="canvas-sidebar-close" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => model.hide()} className={HEADER_BTN}>
-          <X className="size-4" aria-hidden />
-        </button>
+        <button type="button" data-testid="canvas-sidebar-close" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => model.hide()} className={HEADER_BTN}><X className="size-4" aria-hidden /></button>
       </div>
       <div id="canvas-sidebar-panel" role="tabpanel" aria-labelledby={`canvas-sidebar-tab-${model.tab}`} className="flex min-h-0 flex-1 flex-col">
-        {onLayers ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"><LayersPanel rows={rows} selected={selected} onPick={pick} onHover={onHover} edit={edit} sheet={narrow} /></div>
-        ) : model.tab === "chats" ? (
-          <div className="min-h-0 flex-1 overflow-y-auto"><ChatsPanel canvasId={canvasId} onOpenDock={openDock} /></div>
-        ) : (
-          <CanvasTray key={doc?.guid} embedded={{ width }} canvasId={canvasId} onAdd={onAdd} onAddSelection={onAddSelection} onDragStart={onDragStart} onClose={() => model.hide()} onSeen={onSeen} />
-        )}
+        {onLayers ? <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"><LayersPanel rows={rows} selected={selected} onPick={pick} onHover={onHover} edit={edit} sheet={narrow} /></div>
+          : model.tab === "chats" ? <div className="min-h-0 flex-1 overflow-y-auto"><ChatsPanel canvasId={canvasId} onOpenDock={openDock} /></div>
+          : <CanvasTray key={doc?.guid} embedded={{ width }} canvasId={canvasId} onAdd={onAdd} onAddSelection={onAddSelection} onDragStart={onDragStart} onClose={() => model.hide()} onSeen={onSeen} />}
       </div>
     </aside>
   );

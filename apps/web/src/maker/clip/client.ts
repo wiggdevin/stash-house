@@ -3,15 +3,13 @@ import type { z } from "zod";
 import { fetchJsonSchema, JSON_HEADERS } from "./ui";
 
 export class ClipHttpError extends Error {
-  constructor(readonly status: number, message: string, readonly rev: number | null = null) {
-    super(message);
-    this.name = "ClipHttpError";
-  }
+  constructor(readonly status: number, message: string, readonly rev: number | null = null) { super(message); this.name = "ClipHttpError"; }
   get unavailable(): boolean { return this.status === 501 || this.status === 0; }
 }
 
 const req = <T>(url: string, schema: z.ZodType<T>, init?: RequestInit) =>
   fetchJsonSchema(url, schema, (s, m, o) => new ClipHttpError(s, m, typeof o.rev === "number" ? o.rev : null), "This part of Stash House is not available yet.", init);
+const post = <T>(url: string, schema: z.ZodType<T>, body: unknown, method = "POST") => req(url, schema, { method, headers: JSON_HEADERS, body: JSON.stringify(body) });
 const base = (makeId: string) => appPath(`/api/makes/${encodeURIComponent(makeId)}`);
 
 export interface ClipApi {
@@ -26,10 +24,10 @@ export interface ClipApi {
 
 export const clipApi: ClipApi = {
   get: (id) => req(`${base(id)}/clip`, ClipStateResponseSchema),
-  save: (id, rev, timeline) => req(`${base(id)}/clip`, ClipStateResponseSchema, { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ rev, timeline }) }),
-  startRender: (id, expectRev) => req(`${base(id)}/clip/render`, RenderStateResponseSchema, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(expectRev === undefined ? {} : { expectRev }) }),
+  save: (id, rev, timeline) => post(`${base(id)}/clip`, ClipStateResponseSchema, { rev, timeline }, "PUT"),
+  startRender: (id, expectRev) => post(`${base(id)}/clip/render`, RenderStateResponseSchema, expectRev === undefined ? {} : { expectRev }),
   renderState: (id) => req(`${base(id)}/clip/render`, RenderStateResponseSchema),
   cancelRender: (id) => req(`${base(id)}/clip/render`, RenderStateResponseSchema, { method: "DELETE" }),
-  applyRecipe: (id, input) => req(`${base(id)}/recipe`, ApplyRecipeResponseSchema, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(input) }),
-  createMake: async (input) => (await req(appPath("/api/makes"), MakeResponseSchema, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ ...input, makeType: "clip" }) })).make,
+  applyRecipe: (id, input) => post(`${base(id)}/recipe`, ApplyRecipeResponseSchema, input),
+  createMake: async (input) => (await post(appPath("/api/makes"), MakeResponseSchema, { ...input, makeType: "clip" })).make,
 };

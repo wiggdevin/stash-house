@@ -5,20 +5,12 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apiPort, callApi, readTokenFile, TOKEN_SHAPE, type ApiReply } from "./library-mcp";
 
-interface SetupIo {
-  out(line: string): void;
-  sleep(ms: number): Promise<void>;
-  now(): number;
-  env: NodeJS.ProcessEnv;
-  beforeRename?: () => void;
-}
+interface SetupIo { out(line: string): void; sleep(ms: number): Promise<void>; now(): number; env: NodeJS.ProcessEnv; beforeRename?: () => void; }
 const defaultIo: SetupIo = { out: (line) => process.stdout.write(`${line}\n`), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: Date.now, env: process.env };
-
 export const POLL_MS = 2_000;
 const SELF = fileURLToPath(new URL("../bin/stash-library-mcp.mjs", import.meta.url));
 export const libraryBin = (env: NodeJS.ProcessEnv) => (env.STASH_LIBRARY_BIN?.startsWith("/") ? env.STASH_LIBRARY_BIN : SELF);
-export const tokenPath = (env: NodeJS.ProcessEnv, port: number) =>
-  join(env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(homedir(), ".config"), "stash-house", `assistant-${port}.token`);
+export const tokenPath = (env: NodeJS.ProcessEnv, port: number) => join(env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(homedir(), ".config"), "stash-house", `assistant-${port}.token`);
 
 function ensureTokenDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -32,11 +24,7 @@ export function writeTokenFile(file: string, token: string, beforeRename?: () =>
   let fd: number | undefined;
   try {
     fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    fchmodSync(fd, 0o600);
-    writeSync(fd, token);
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
+    fchmodSync(fd, 0o600); writeSync(fd, token); fsyncSync(fd); closeSync(fd); fd = undefined;
     beforeRename?.();
     renameSync(tmp, file);
   } catch (error) {
@@ -56,8 +44,7 @@ export async function setup(argv: string[], io: SetupIo = defaultIo): Promise<nu
   if (port === null || !api) { io.out("Usage: stash-library-mcp setup --api http://127.0.0.1:<port>/api [--name <assistant name>]"); return 2; }
   const clientName = (arg(argv, "--name") ?? "Assistant").trim().slice(0, 60) || "Assistant";
   const file = tokenPath(io.env, port), old = existsSync(file) ? readTokenFile(file) : null;
-  const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const verifier = randomBytes(32).toString("base64url"), challenge = createHash("sha256").update(verifier).digest("base64url");
   let started: ApiReply;
   try { started = await callApi(port, "POST", "/assistant/pair/start", null, { clientName, challenge }); }
   catch { io.out(`Stash is not answering on 127.0.0.1:${port}. Start it and run setup again.`); return 1; }
@@ -65,7 +52,6 @@ export async function setup(argv: string[], io: SetupIo = defaultIo): Promise<nu
   const pair = started.body as { pairId: string; userCode: string; approveUrl: string; expiresAt: string };
   io.out(`Open this page and approve the connection:\n  ${pair.approveUrl}`);
   io.out(`Check that the page shows the code ${pair.userCode}. Waiting up to 5 minutes…`);
-
   const until = Date.parse(pair.expiresAt) + 5_000;
   let token: string | null = null;
   while (token === null) {
@@ -79,7 +65,6 @@ export async function setup(argv: string[], io: SetupIo = defaultIo): Promise<nu
     if (polled.status !== 200 || typeof got !== "string" || !TOKEN_SHAPE.test(got)) { io.out(`Stash refused the request: ${errorOf(polled)}`); return 1; }
     token = got;
   }
-
   try { ensureTokenDir(dirname(file)); writeTokenFile(file, token, io.beforeRename); } catch {
     await callApi(port, "POST", "/assistant/me/revoke", token).catch(() => null);
     io.out(`Could not save the connection to ${file}; it was revoked. The old file is unchanged.`);
@@ -90,7 +75,6 @@ export async function setup(argv: string[], io: SetupIo = defaultIo): Promise<nu
     const revoked = await callApi(port, "POST", "/assistant/me/revoke", old).catch(() => null);
     io.out(revoked?.status === 200 ? "Revoked the previous connection." : revoked?.status === 401 ? "The previous connection was already invalid." : "Could not revoke the previous connection; revoke it on /connect-assistant.");
   }
-
   const env = { STASH_LIBRARY_API: api, STASH_LIBRARY_TOKEN_FILE: file }, BIN = libraryBin(io.env), q = (s: string) => JSON.stringify(s);
   io.out(`\nClaude Code:\n  claude mcp add stash-library --env STASH_LIBRARY_API=${api} --env STASH_LIBRARY_TOKEN_FILE=${file} -- node ${BIN}`);
   io.out(`\nCodex (~/.codex/config.toml):\n  [mcp_servers.stash-library]\n  command = "node"\n  args = [${q(BIN)}]\n  [mcp_servers.stash-library.env]\n  STASH_LIBRARY_API = ${q(api)}\n  STASH_LIBRARY_TOKEN_FILE = ${q(file)}\n  [mcp_servers.stash-library.tools.save_image_url]\n  approval_mode = "approve"`);

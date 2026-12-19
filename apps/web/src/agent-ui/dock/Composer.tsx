@@ -4,40 +4,34 @@ import { ArrowUp, Square } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useId, type KeyboardEvent, type RefObject } from "react";
 import { cn } from "@/lib/cn";
+import { PromptLimit } from "../shared";
 import { EO, REDUCED } from "./motion";
 
 export const rowsOf = (text: string) => Math.min(6, Math.max(1, text.split("\n").length + Math.floor(text.length / 52)));
 export const codePointLength = (text: string) => [...text].length;
-
 export function promptLimitText(text: string, limit: number, count = codePointLength(text)): { count: number; over: boolean; near: boolean; text: string | null } {
-  if (count > limit) {
-    const extra = count - limit;
-    return { count, over: true, near: false, text: `${extra.toLocaleString("en-US")} ${extra === 1 ? "character" : "characters"} over the ${limit.toLocaleString("en-US")}-character limit` };
-  }
+  if (count > limit) { const extra = count - limit; return { count, over: true, near: false, text: `${extra.toLocaleString("en-US")} ${extra === 1 ? "character" : "characters"} over the ${limit.toLocaleString("en-US")}-character limit` }; }
   return count >= Math.floor(limit * 0.9) ? { count, over: false, near: true, text: `${count.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} characters` } : { count, over: false, near: false, text: null };
 }
-
 const round = "grid size-9 shrink-0 place-items-center rounded-full transition-colors duration-over focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(255_255_255/.32)] active:scale-[.97] max-sm:size-11 pointer-coarse:size-11";
 
 export function Composer({ value, setValue, busy, loop = false, stopping, sending = false, blocked = false, placeholder, inputRef, onSend, onStop, onEmptyBackspace, onRecall, reduced }: {
-  value: string; setValue: (v: string) => void; busy: boolean; loop?: boolean; stopping?: boolean; sending?: boolean; blocked?: boolean;
-  placeholder: string; inputRef: RefObject<HTMLTextAreaElement | null>; onSend: () => void; onStop: () => void; onEmptyBackspace: () => void; onRecall: () => void; reduced: boolean;
+  value: string; setValue: (v: string) => void; busy: boolean; loop?: boolean; stopping?: boolean; sending?: boolean; blocked?: boolean; placeholder: string; inputRef: RefObject<HTMLTextAreaElement | null>; onSend: () => void; onStop: () => void; onEmptyBackspace: () => void; onRecall: () => void; reduced: boolean;
 }) {
   const id = useId(), limit = loop ? promptLimitText(value, LOOP_BRIEF_MAX, codePointLength(value.trim())) : promptLimitText(value, AGENT_MESSAGE_MAX);
-  const submit = () => { if (!blocked && !limit.over) onSend(); };
+  const submit = () => { if (!blocked && !limit.over) onSend(); }, swap = reduced ? REDUCED : { duration: 0.14, ease: EO };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
     else if (e.key === "Backspace" && !value) onEmptyBackspace();
     else if (e.key === "ArrowUp" && !value) { e.preventDefault(); onRecall(); }
   };
-  const swap = reduced ? REDUCED : { duration: 0.14, ease: EO };
   return (
     <form aria-label="Ask Stash House" data-testid="agent-form" onSubmit={(e) => { e.preventDefault(); submit(); }} className="flex min-w-0 flex-1 flex-col py-[7px] pr-[7px]">
       <div className="flex min-w-0 items-end gap-2">
         <label htmlFor={`${id}-input`} className="sr-only">{loop ? "Design brief" : "Message the agent"}</label>
         <textarea ref={inputRef} id={`${id}-input`} data-testid="agent-composer" data-pill-ring data-state={sending ? "sending" : busy ? "running" : "idle"}
-          aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `${id}-limit` : undefined}
-          rows={rowsOf(value)} readOnly={loop && busy} value={value} placeholder={placeholder} onChange={(e) => setValue(e.target.value)} onKeyDown={onKeyDown}
+          aria-invalid={limit.over || undefined} aria-describedby={limit.text ? `${id}-limit` : undefined} rows={rowsOf(value)} readOnly={loop && busy} value={value} placeholder={placeholder}
+          onChange={(e) => setValue(e.target.value)} onKeyDown={onKeyDown}
           className="max-h-36 min-h-[42px] min-w-0 flex-1 resize-none bg-transparent py-[11px] text-sm leading-5 text-white outline-none placeholder:text-gray-400 max-sm:min-h-11 max-sm:py-3 pointer-coarse:min-h-11" />
         <motion.div layout={reduced ? false : "position"} className="flex shrink-0 items-end gap-2">
           {busy ? (
@@ -45,14 +39,13 @@ export function Composer({ value, setValue, busy, loop = false, stopping, sendin
               <AnimatePresence initial={false}><motion.span key="stop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={swap} className="grid place-items-center"><Square className="size-3 fill-current" aria-hidden /></motion.span></AnimatePresence>
             </button>
           ) : (
-            <button type="submit" data-testid="agent-send" aria-label={loop ? "Run" : "Send"} title={loop ? "Run (Enter)" : "Send (Enter)"} disabled={blocked || limit.over || !value.trim()}
-              className={cn(round, "bg-white text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-gray-400", loop && "w-auto px-4")}>
+            <button type="submit" data-testid="agent-send" aria-label={loop ? "Run" : "Send"} title={loop ? "Run (Enter)" : "Send (Enter)"} disabled={blocked || limit.over || !value.trim()} className={cn(round, "bg-white text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-gray-400", loop && "w-auto px-4")}>
               <motion.span key="send" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={swap} className="grid place-items-center">{loop ? <span className="text-xs font-medium">Run</span> : <ArrowUp className="size-4" aria-hidden />}</motion.span>
             </button>
           )}
         </motion.div>
       </div>
-      {limit.text && <p id={`${id}-limit`} data-testid="agent-composer-limit" role={limit.over ? "alert" : "status"} className={cn("pr-2 pb-1 text-xs tabular-nums", limit.over ? "text-amber-200" : "text-muted-foreground")}>{limit.text}</p>}
+      <PromptLimit limit={limit} id={`${id}-limit`} testId="agent-composer-limit" className="pr-2 pb-1" />
     </form>
   );
 }

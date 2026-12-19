@@ -17,16 +17,10 @@ const unescapeCss = (s: string) => s.replace(/\\([0-9a-fA-F]{1,6}) ?|\\(.)/g, (_
 
 export function themeCss(theme: SiteTheme): string {
   const def = `${quoteFamily(theme.defaultFamily)}, ${STACK}`, fam = theme.families.slice(0, 3).map((f) => `${quoteFamily(f)}, ${def}`);
-  const vars = [
-    ...theme.palette.slice(0, 12).map((hex, i) => `  --color-p${i + 1}: ${hex};`),
-    ...fam.map((f, i) => `  --font-f${i + 1}: ${f};`),
-    `  --font-sans: ${fam[1] ?? fam[0] ?? def};`,
-    `  --font-display: ${fam[0] ?? def};`,
-  ];
+  const vars = [...theme.palette.slice(0, 12).map((hex, i) => `  --color-p${i + 1}: ${hex};`), ...fam.map((f, i) => `  --font-f${i + 1}: ${f};`), `  --font-sans: ${fam[1] ?? fam[0] ?? def};`, `  --font-display: ${fam[0] ?? def};`];
   const faces = theme.faces.map((f) => `@font-face {\n  font-family: ${quoteFamily(f.family)};\n  src: url("${f.src}") format("${f.format}");\n  font-style: ${f.style};\n  font-weight: ${f.weight};\n  font-display: swap;\n}`);
   return `@import "tailwindcss";\n@theme {\n${vars.join("\n")}\n}\n${faces.join("\n")}\n@layer base {\n  h1, h2, h3 { font-family: var(--font-display); }\n  body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }\n  img, video { max-width: 100%; }\n}\n`;
 }
-
 export function cssProblems(css: string): string[] {
   const out: string[] = /@import\b/i.test(css) ? ["CSS @import"] : [];
   for (const m of css.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)) {
@@ -35,21 +29,16 @@ export function cssProblems(css: string): string[] {
   }
   return out;
 }
-
-const siteCompiler = (theme: SiteTheme, tailwindDir: string) =>
-  compile(themeCss(theme), {
-    base: tailwindDir,
-    loadStylesheet: async (id: string, base: string) => {
-      const rel = id === "tailwindcss" ? "index.css" : id.replace(/^tailwindcss\//, "").replace(/^\.\//, "");
-      const abs = join(id.startsWith(".") ? base : tailwindDir, rel), back = relative(tailwindDir, abs);
-      if (back.startsWith("..") || isAbsolute(back) || !abs.endsWith(".css")) throw new SiteCssError(`stylesheet ${id} is not part of tailwindcss`);
-      return { path: abs, base: dirname(abs), content: await readFile(abs, "utf8") };
-    },
-  });
-
+const siteCompiler = (theme: SiteTheme, tailwindDir: string) => compile(themeCss(theme), {
+  base: tailwindDir,
+  loadStylesheet: async (id: string, base: string) => {
+    const abs = join(id.startsWith(".") ? base : tailwindDir, id === "tailwindcss" ? "index.css" : id.replace(/^tailwindcss\//, "").replace(/^\.\//, "")), back = relative(tailwindDir, abs);
+    if (back.startsWith("..") || isAbsolute(back) || !abs.endsWith(".css")) throw new SiteCssError(`stylesheet ${id} is not part of tailwindcss`);
+    return { path: abs, base: dirname(abs), content: await readFile(abs, "utf8") };
+  },
+});
 export async function compileSiteCss(classes: Iterable<string>, theme: SiteTheme, tailwindDir = defaultTailwindDir()): Promise<string> {
-  const css = (await siteCompiler(theme, tailwindDir)).build([...classes]);
-  const problems = cssProblems(css);
+  const css = (await siteCompiler(theme, tailwindDir)).build([...classes]), problems = cssProblems(css);
   if (problems.length) throw new SiteCssError(`the site CSS would load something remote: ${problems.slice(0, 3).join(", ")}`);
   return css;
 }
@@ -75,9 +64,7 @@ export function classSegments(token: string): string[] {
   parts.push(token.slice(start));
   return parts;
 }
-
 interface CssBlock { head: string; declarations: string[]; children: CssBlock[] }
-
 function cssBlocks(css: string): CssBlock {
   const root: CssBlock = { head: "", declarations: [], children: [] }, stack = [root];
   let start = 0;
@@ -88,26 +75,22 @@ function cssBlocks(css: string): CssBlock {
   }, (i, end) => { if (!css.slice(start, i).trim()) start = end; });
   return root;
 }
-
 function topLevelChannels(value: string): Set<string> {
   const reads = new Set<string>();
   scanTopLevel(value, "(", ")", (c, i) => { if (c === "v") { const m = /^var\(\s*(--tw-[\w-]+)(?=[,\s)])/.exec(value.slice(i)); if (m) reads.add(m[1]!); } });
   return reads;
 }
-
 function primaryProperty(declarations: UtilityRule["declarations"], token: string): Pick<UtilityRule, "primary" | "shared"> {
   const props = declarations.map((d) => d.property), base = classSegments(token).at(-1)!;
   const meaningful = declarations.filter((d) => !(d.property === "content" && d.value === "var(--tw-content)" && !base.replace(/^!/, "").startsWith("content-")));
   const channels = meaningful.filter((d) => d.property.startsWith("--tw-")).map((d) => d.property);
   const ordinary = meaningful.find((d) => !d.property.startsWith("--tw-") && (!( /^var\(\s*(--tw-[\w-]+)\s*\)$/.test(d.value)) || channels.includes(/^var\(\s*(--tw-[\w-]+)\s*\)$/.exec(d.value)![1]!)));
   if (ordinary) {
-    const reads = topLevelChannels(ordinary.value);
-    if (channels.some((c) => reads.has(c))) return { primary: [...new Set(channels)], shared: ordinary.property };
+    if (channels.some((c) => topLevelChannels(ordinary.value).has(c))) return { primary: [...new Set(channels)], shared: ordinary.property };
     if (channels.length && ["box-shadow", "transform", "filter", "backdrop-filter", "background-image"].includes(ordinary.property)) return { primary: [channels[0]!], shared: ordinary.property };
   }
   return { primary: [props.includes("font-size") ? "font-size" : (ordinary?.property ?? meaningful[0]?.property ?? props[0]!)] };
 }
-
 function utilityRules(css: string, token: string): UtilityRule[] {
   const utilities = cssBlocks(css).children.find((n) => n.head === "@layer utilities"), rules: UtilityRule[] = [];
   if (!utilities) return rules;
@@ -121,7 +104,6 @@ function utilityRules(css: string, token: string): UtilityRule[] {
   utilities.children.forEach((c) => walk(c, [], false));
   return rules;
 }
-
 function selectorClasses(head: string): string[] {
   const out: string[] = [];
   scanTopLevel(head, "[", "]", (c, i) => {
@@ -131,43 +113,33 @@ function selectorClasses(head: string): string[] {
   });
   return out;
 }
-
 export function utilityHeads(css: string): Set<string> | null {
   const root = cssBlocks(css);
   if (!root.declarations.includes("@layer theme, base, components, utilities")) return null;
-  const out = new Set<string>(), utilities = root.children.find((n) => n.head === "@layer utilities");
-  const walk = (node: CssBlock) => {
+  const out = new Set<string>(), walk = (node: CssBlock) => {
     if (!node.head.startsWith("@")) { const head = selectorClasses(node.head).sort((a, b) => b.length - a.length)[0]; if (head) out.add(head); }
     node.children.forEach(walk);
   };
-  utilities?.children.forEach(walk);
+  root.children.find((n) => n.head === "@layer utilities")?.children.forEach(walk);
   return out;
 }
-
 export async function probeUtility(token: string, theme: SiteTheme, tailwindDir = defaultTailwindDir()): Promise<UtilityRule[]> {
-  const compiler = await siteCompiler(theme, tailwindDir);
-  const common = new Set(utilityRules(compiler.build([]), token).map((r) => JSON.stringify(r)));
+  const compiler = await siteCompiler(theme, tailwindDir), common = new Set(utilityRules(compiler.build([]), token).map((r) => JSON.stringify(r)));
   return utilityRules(compiler.build([token]), token).filter((r) => !common.has(JSON.stringify(r)));
 }
-
 export function utilityProbes(base: SiteTheme, final: SiteTheme, dir?: string) {
   const cache = new Map<string, Map<SiteTheme, Promise<UtilityRule[]>>>();
   return async (token: string, which: "base" | "final" = "final") => {
     const theme = which === "base" ? base : final;
     let entry = cache.get(token);
     if (!entry) { if (cache.size >= 256) throw new TooManyProbes(); cache.set(token, (entry = new Map())); }
-    let rules = entry.get(theme);
-    if (!rules) entry.set(theme, (rules = probeUtility(token, theme, dir)));
-    return rules;
+    return entry.get(theme) ?? (entry.set(theme, probeUtility(token, theme, dir)), entry.get(theme)!);
   };
 }
-
 const selectorContext = (token: string, rule: UtilityRule) => rule.context.filter((c) => !c.startsWith("@")).map((c) => unescapeCss(c).replace("." + token, ".<candidate>")).join(" ");
 export const ruleIdentity = (token: string, rule: UtilityRule) => JSON.stringify([rule.primary, rule.shared ?? null, selectorContext(token, rule), rule.context.filter((c) => c.startsWith("@"))]);
-
 export function competing(a: string, ar: UtilityRule[], b: string, br: UtilityRule[]): boolean {
   if (classSegments(a).slice(0, -1).join(":") !== classSegments(b).slice(0, -1).join(":")) return false;
-  const overlap = (r: UtilityRule, s: UtilityRule) =>
-    r.primary.some((p) => s.primary.includes(p)) || (!!r.shared && !s.shared && s.primary.includes(r.shared)) || (!!s.shared && !r.shared && r.primary.includes(s.shared));
+  const overlap = (r: UtilityRule, s: UtilityRule) => r.primary.some((p) => s.primary.includes(p)) || (!!r.shared && !s.shared && s.primary.includes(r.shared)) || (!!s.shared && !r.shared && r.primary.includes(s.shared));
   return ar.some((r) => br.some((s) => overlap(r, s) && selectorContext(a, r) === selectorContext(b, s)));
 }

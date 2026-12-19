@@ -1,4 +1,3 @@
-/** Observer view lifecycle, single-flight capture slot, and view_live_selection. */
 import type * as Y from "yjs";
 import { encodeSnapshot, snapshot } from "yjs";
 import { get } from "@stash/doc";
@@ -8,25 +7,15 @@ import { snapshotFromDoc, type FrameSnapshot } from "@/library/server/export/fra
 import * as review from "./review-frame";
 import { readLive, waitLive, type LiveKey, type LiveTabView } from "./live-state";
 import { personalScope } from "./setup-plan";
-import { abortable, ConnectError, sha256 } from "./shared";
+import { abortable, ConnectError, globalState, sameLiveKey, sha256 } from "./shared";
 
 type PixelPeer = { doc: Y.Doc; live: () => boolean; release: () => void };
 export interface PixelContext {
-  authorize(): LiveKey;
-  signal: AbortSignal;
-  tag: string;
-  expiresAt(): number;
-  openPeer(signal: AbortSignal): Promise<PixelPeer>;
-  peerRef(signal: AbortSignal): Promise<PixelPeer>;
-  origin: string;
-  delivered(): void;
+  authorize(): LiveKey; signal: AbortSignal; tag: string; expiresAt(): number;
+  openPeer(signal: AbortSignal): Promise<PixelPeer>; peerRef(signal: AbortSignal): Promise<PixelPeer>; origin: string; delivered(): void;
 }
-
 type Flight = { key: string; callers: number; ctrl: AbortController; settled: boolean; result: Promise<unknown> };
-type State = { flights: Map<string, Flight>; running: number };
-const KEY = Symbol.for("stash.v2.observer-pixels");
-const g = globalThis as typeof globalThis & { [KEY]?: State };
-const state = () => (g[KEY] ??= { flights: new Map(), running: 0 });
+const state = globalState("stash.v2.observer-pixels", () => ({ flights: new Map<string, Flight>(), running: 0 })).get;
 
 type Shared = "no_selection" | "stale_revision" | "stale_selection" | "tab_not_live" | "busy" | "render_failed";
 interface ViewTool<A extends PixelViewArgs, T, R, C extends string> {
@@ -38,11 +27,7 @@ interface ViewTool<A extends PixelViewArgs, T, R, C extends string> {
 }
 
 const revisionOf = (doc: Y.Doc) => sha256(encodeSnapshot(snapshot(doc)));
-
-function reauthorize(ctx: PixelContext, key: LiveKey): void {
-  const now = ctx.authorize();
-  if (now.workspaceId !== key.workspaceId || now.owner !== key.owner || now.canvasId !== key.canvasId) throw new ConnectError(403, "Canvas observer is not allowed here");
-}
+const reauthorize = (ctx: PixelContext, key: LiveKey) => { if (!sameLiveKey(ctx.authorize(), key)) throw new ConnectError(403, "Canvas observer is not allowed here"); };
 
 type TabCheck = { tab: LiveTabView } | { refusal: Shared; revision?: string };
 function checkTab(key: LiveKey, args: PixelViewArgs, election: string): TabCheck {
@@ -50,16 +35,13 @@ function checkTab(key: LiveKey, args: PixelViewArgs, election: string): TabCheck
   if (!t || !t.fresh || t.focused !== true || t.visible !== true) return { refusal: "tab_not_live" };
   if (t.revision !== args.revision) return { refusal: "stale_revision", revision: t.revision };
   if (t.revision !== election) return { refusal: "stale_revision" };
-  if (r.activeTabId !== args.tabId) return { refusal: "tab_not_live" };
-  if (t.cursor !== args.cursor) return { refusal: "stale_selection" };
-  return { tab: t };
+  return r.activeTabId !== args.tabId ? { refusal: "tab_not_live" } : t.cursor !== args.cursor ? { refusal: "stale_selection" } : { tab: t };
 }
 
 export function selectFrameTarget(doc: Y.Doc, { selectedIds: ids, overflow }: LiveTabView, shown: (s: FrameSnapshot) => FrameSnapshot): FrameSnapshot | { refusal: "no_selection" | "not_one_frame" } {
   if (overflow > 0) return { refusal: "not_one_frame" };
   if (!ids.length) return { refusal: "no_selection" };
-  const first = get<{ id: string; type?: string; parentId?: string }>(doc, "artboards", ids[0]!);
-  const frameId = first?.type === "frame" ? first.id : first?.parentId;
+  const first = get<{ id: string; type?: string; parentId?: string }>(doc, "artboards", ids[0]!), frameId = first?.type === "frame" ? first.id : first?.parentId;
   const raw = frameId ? snapshotFromDoc(doc, frameId) : null;
   if (!raw) return { refusal: "not_one_frame" };
   const snap = shown(raw);
@@ -69,68 +51,35 @@ export function selectFrameTarget(doc: Y.Doc, { selectedIds: ids, overflow }: Li
   return ids.every((id) => drawn.has(id)) ? snap : { refusal: "not_one_frame" };
 }
 
-export function frameRefusalOf(e: unknown): PixelRefusal {
-  if (e instanceof review.NotClearedError) return "not_cleared";
-  if (e instanceof ConnectError) {
-    if (e.status === 413) return "too_large";
-    if (e.status === 409) return "stale_revision";
-    if (e.status === 429) return "busy";
-    if (e.status === 404) return "not_one_frame";
-  }
-  return "render_failed";
-}
+const STATUS_REFUSAL: Record<number, PixelRefusal> = { 413: "too_large", 409: "stale_revision", 429: "busy", 404: "not_one_frame" };
+export const frameRefusalOf = (e: unknown): PixelRefusal =>
+  e instanceof review.NotClearedError ? "not_cleared" : e instanceof ConnectError && e.status in STATUS_REFUSAL ? STATUS_REFUSAL[e.status]! : "render_failed";
 
-export const readFrameSnap = (read: () => Y.Doc, frameId: string) => async () => {
-  const now = snapshotFromDoc(read(), frameId);
-  if (!now) throw new ConnectError(404, "That frame is not on the canvas any more.");
-  return now;
-};
-
-function startFlight<R>(key: string, ctx: PixelContext, revision: string, work: (read: () => Y.Doc, signal: AbortSignal) => Promise<R>): Flight {
-  const s = state(), ctrl = new AbortController();
-  const flight: Flight = { key, callers: 0, ctrl, settled: false, result: null as unknown as Promise<R> };
-  s.running++;
-  flight.result = (async () => {
-    const peer = await ctx.peerRef(ctrl.signal);
-    try {
-      const read = () => {
-        if (!peer.live()) throw new ConnectError(503, "The canvas could not be read right now; try again.");
-        if (revisionOf(peer.doc) !== revision) throw new ConnectError(409, "The canvas changed.");
-        return peer.doc;
-      };
-      const out = await work(read, ctrl.signal);
-      if (!peer.live()) throw new ConnectError(503, "The canvas connection was lost.");
-      if (revisionOf(peer.doc) !== revision) throw new ConnectError(409, "The canvas changed.");
-      return out;
-    } finally { peer.release(); }
-  })();
-  flight.result.catch(() => {}).finally(() => {
-    flight.settled = true;
-    s.running--;
-    if (s.flights.get(key) === flight) s.flights.delete(key);
-  });
-  s.flights.set(key, flight);
-  return flight;
-}
+export const readFrameSnap = (read: () => Y.Doc, frameId: string) => async () =>
+  snapshotFromDoc(read(), frameId) ?? (() => { throw new ConnectError(404, "That frame is not on the canvas any more."); })();
 
 function join<R>(ctx: PixelContext, key: string, revision: string, work: (read: () => Y.Doc, signal: AbortSignal) => Promise<R>) {
   const s = state();
-  let flight = s.flights.get(key);
-  if (!flight) {
+  let own = s.flights.get(key);
+  if (!own) {
     if (s.running >= PIXEL_LIMITS.capturesInFlight) return null;
-    flight = startFlight(key, ctx, revision, work);
+    const ctrl = new AbortController();
+    const flight: Flight = { key, callers: 0, ctrl, settled: false, result: null as unknown as Promise<R> };
+    s.running++;
+    flight.result = (async () => {
+      const peer = await ctx.peerRef(ctrl.signal);
+      const assertPeer = (lost: string) => { if (!peer.live()) throw new ConnectError(503, lost); if (revisionOf(peer.doc) !== revision) throw new ConnectError(409, "The canvas changed."); return peer.doc; };
+      try { const out = await work(() => assertPeer("The canvas could not be read right now; try again."), ctrl.signal); assertPeer("The canvas connection was lost."); return out; }
+      finally { peer.release(); }
+    })();
+    flight.result.catch(() => {}).finally(() => { flight.settled = true; s.running--; if (s.flights.get(key) === flight) s.flights.delete(key); });
+    s.flights.set(key, (own = flight));
   }
-  const own = flight;
   own.callers++;
   let left = false;
   return {
     flight: own,
-    leave: () => {
-      if (left) return; left = true;
-      if (--own.callers) return;
-      if (s.flights.get(key) === own) s.flights.delete(key);
-      if (!own.settled) own.ctrl.abort();
-    },
+    leave: () => { if (left || (left = true, --own.callers)) return; if (s.flights.get(key) === own) s.flights.delete(key); if (!own.settled) own.ctrl.abort(); },
   };
 }
 
@@ -140,8 +89,7 @@ function watch(ctx: PixelContext, key: LiveKey, args: PixelViewArgs, invalid: Ab
     while (!done.aborted && !invalid.signal.aborted) {
       const since = readLive(key, {}).cursor, now = checkTab(key, args, args.revision);
       if ("refusal" in now) { seen.lost = now; return invalid.abort(); }
-      const ms = Math.min(LIVE_STALE_MS - now.tab.ageMs, ctx.expiresAt() - Date.now(), PIXEL_LIMITS.deadlineMs);
-      await waitLive(key, since, Math.max(1, ms), ctx.tag, done);
+      await waitLive(key, since, Math.max(1, Math.min(LIVE_STALE_MS - now.tab.ageMs, ctx.expiresAt() - Date.now(), PIXEL_LIMITS.deadlineMs)), ctx.tag, done);
       if (done.aborted) return;
       try { reauthorize(ctx, key); } catch { return invalid.abort(); }
     }
@@ -151,16 +99,10 @@ function watch(ctx: PixelContext, key: LiveKey, args: PixelViewArgs, invalid: Ab
 
 export async function serveView<A extends PixelViewArgs, T, R, C extends string>(ctx: PixelContext, args: A, tool: ViewTool<A, T, R, C>): Promise<PixelOutcome> {
   const refuse = (refusal: C | Shared, revision?: string): PixelOutcome => ({ ok: false, refusal, message: tool.refusals[refusal], ...(revision ? { revision } : {}) });
-  const key = ctx.authorize(), invalid = new AbortController();
-  const left = ctx.expiresAt() - Date.now();
-  const limit = left < PIXEL_LIMITS.deadlineMs ? Math.max(0, left + 10) : PIXEL_LIMITS.deadlineMs;
-  const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(limit), invalid.signal]);
+  const key = ctx.authorize(), invalid = new AbortController(), left = ctx.expiresAt() - Date.now();
+  const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(left < PIXEL_LIMITS.deadlineMs ? Math.max(0, left + 10) : PIXEL_LIMITS.deadlineMs), invalid.signal]);
   let peer: PixelPeer;
-  try { peer = await ctx.openPeer(signal); } catch (e) {
-    if (ctx.signal.aborted) throw e;
-    reauthorize(ctx, key);
-    return refuse("render_failed");
-  }
+  try { peer = await ctx.openPeer(signal); } catch (e) { if (ctx.signal.aborted) throw e; reauthorize(ctx, key); return refuse("render_failed"); }
   let joined: ReturnType<typeof join>, tab: LiveTabView, target: T;
   try {
     reauthorize(ctx, key);
@@ -188,8 +130,7 @@ export async function serveView<A extends PixelViewArgs, T, R, C extends string>
   if (failure) return refuse(failure);
   if (!result) return refuse("render_failed");
   const out = tool.success(args, tab, target, result.value);
-  reauthorize(ctx, key);
-  ctx.delivered();
+  reauthorize(ctx, key); ctx.delivered();
   return { ok: true, meta: out.meta, image: out.image };
 }
 
@@ -199,28 +140,17 @@ export function viewLiveSelection(ctx: PixelContext, args: PixelViewArgs): Promi
     refusals: PIXEL_REFUSALS,
     target(doc, tab, _args, key) {
       const snap = selectFrameTarget(doc, tab, review.visibleSnapshot);
-      if ("refusal" in snap) return snap;
-      return { key: `pixels\u0000${key.canvasId}\u0000${snap.frame.id}\u0000${tab.revision}`, target: { canvasId: key.canvasId, frameId: snap.frame.id } };
+      return "refusal" in snap ? snap : { key: `pixels\u0000${key.canvasId}\u0000${snap.frame.id}\u0000${tab.revision}`, target: { canvasId: key.canvasId, frameId: snap.frame.id } };
     },
     async work({ canvasId, frameId }, read, signal) {
       const out = await review.renderReviewFrame({ canvasId, frameId, scope: personalScope(), origin: ctx.origin, signal }, readFrameSnap(read, frameId));
       return { frameRevision: out.revision, image: out.image as Render["image"] };
     },
     failure: frameRefusalOf,
-    success(_args, tab, target, render) {
-      return {
-        meta: {
-          tabId: args.tabId, frameId: target.frameId, selectedIds: [...tab.selectedIds],
-          revision: args.revision, frameRevision: render.frameRevision, cursor: args.cursor,
-          width: render.image.width, height: render.image.height,
-        },
-        image: { mimeType: "image/jpeg", data: render.image.data },
-      };
+    success(_args, tab, target, { frameRevision, image }) {
+      return { meta: { tabId: args.tabId, frameId: target.frameId, selectedIds: [...tab.selectedIds], revision: args.revision, frameRevision, cursor: args.cursor, width: image.width, height: image.height }, image: { mimeType: "image/jpeg", data: image.data } };
     },
   });
 }
 
-export function pixelStateForTests() {
-  const s = state();
-  return { flights: s.running, callers: [...s.flights.values()].reduce((n, f) => n + f.callers, 0) };
-}
+export const pixelStateForTests = () => { const s = state(); return { flights: s.running, callers: [...s.flights.values()].reduce((n, f) => n + f.callers, 0) }; };

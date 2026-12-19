@@ -10,8 +10,7 @@ import { fontFaceRules, fontFamilyFor } from "../node-css";
 import { clockAt, overlaysAt } from "./timeline-edit";
 
 function Media({ seg, src, sourceS, playing, volume = 1, testId }: { seg: ClipSegment; src: ClipSource | undefined; sourceS: number; playing: boolean; volume?: number; testId: string }) {
-  const ref = useRef<HTMLVideoElement>(null);
-  const fit = seg.fit === "contain" ? "object-contain" : "object-cover";
+  const ref = useRef<HTMLVideoElement>(null), fit = seg.fit === "contain" ? "object-contain" : "object-cover";
   useEffect(() => { if (ref.current) ref.current.volume = Math.min(1, Math.max(0, volume)); }, [volume]);
   useEffect(() => {
     const v = ref.current;
@@ -21,14 +20,13 @@ function Media({ seg, src, sourceS, playing, volume = 1, testId }: { seg: ClipSe
     if (!playing && !v.paused) v.pause();
   }, [sourceS, playing, src?.url]);
   if (!src) return <div data-testid={testId} className="absolute inset-0 grid place-items-center text-xs text-gray-500"><span className="flex items-center gap-1.5"><ImageOff className="size-4" aria-hidden /> Source not available</span></div>;
-  if (src.kind === "video") return <ScopedVideo ref={ref} data-testid={testId} src={src.url} poster={src.poster ?? undefined} muted={seg.muted} playsInline preload="auto" aria-hidden className={`absolute inset-0 size-full ${fit}`} />;
-  // eslint-disable-next-line @next/next/no-img-element
-  return <ScopedImg data-testid={testId} src={src.url} alt="" className={`absolute inset-0 size-full ${fit}`} />;
+  return src.kind === "video"
+    ? <ScopedVideo ref={ref} data-testid={testId} src={src.url} poster={src.poster ?? undefined} muted={seg.muted} playsInline preload="auto" aria-hidden className={`absolute inset-0 size-full ${fit}`} />
+    : <ScopedImg data-testid={testId} src={src.url} alt="" className={`absolute inset-0 size-full ${fit}`} />;
 }
 
 function Caption({ overlay, timeline }: { overlay: ClipOverlay; timeline: ClipTimeline }) {
-  const id = overlay.fontItemId;
-  const font = useQuery({ queryKey: keys.item(id ?? ""), queryFn: ({ signal }) => api.item(id!, signal), enabled: !!id });
+  const id = overlay.fontItemId, font = useQuery({ queryKey: keys.item(id ?? ""), queryFn: ({ signal }) => api.item(id!, signal), enabled: !!id });
   const file = font.data?.kind === "font-family" ? captionFontFile(font.data.payload.files) : undefined;
   const family = file && id ? fontFamilyFor(`clip-caption-${id}`) : null;
   const css = family && file && id ? fontFaceRules([{ itemId: id, family, url: mediaUrl(file.media), weight: String(CAPTION_WEIGHT), style: "normal" }]) : null;
@@ -42,8 +40,7 @@ function Caption({ overlay, timeline }: { overlay: ClipOverlay; timeline: ClipTi
 }
 
 export function Preview({ timeline: t, sources, time, playing }: { timeline: ClipTimeline; sources: Record<string, ClipSource>; time: number; playing: boolean }) {
-  const at = clockAt(t, time);
-  const under = at.under ? t.segments[at.under.index]! : null;
+  const at = clockAt(t, time), under = at.under ? t.segments[at.under.index]! : null;
   return (
     <div className="flex justify-center rounded-[10px] bg-black/40 p-2">
       <div data-testid="clip-preview" role="img" aria-label={`Clip preview at ${time.toFixed(1)} seconds, segment ${at.index + 1} of ${t.segments.length}`} className="relative overflow-hidden rounded-md [container-type:inline-size]" style={{ aspectRatio: `${t.width} / ${t.height}`, background: t.background, width: t.height > t.width ? `${Math.round((t.width / t.height) * 62)}%` : "100%" }}>

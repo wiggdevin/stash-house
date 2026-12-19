@@ -121,7 +121,7 @@ export class BlockedError extends Error {
 
 export class RateLimiter {
   private last = 0;
-  private chain: Promise<void> = Promise.resolve();
+  private chain = Promise.resolve();
   constructor(private readonly intervalMs: number) {}
   acquire(): Promise<void> {
     const next = this.chain.then(async () => {
@@ -135,11 +135,12 @@ export class RateLimiter {
 }
 
 export async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+  const tooBig = () => new Error(`response is larger than ${max} bytes`);
   const declared = Number(res.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > max) { await res.body?.cancel().catch(() => {}); throw new Error(`response is larger than ${max} bytes`); }
+  if (Number.isFinite(declared) && declared > max) { await res.body?.cancel().catch(() => {}); throw tooBig(); }
   if (!res.body) {
     const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.byteLength > max) throw new Error(`response is larger than ${max} bytes`);
+    if (buf.byteLength > max) throw tooBig();
     return buf;
   }
   const reader = res.body.getReader(), chunks: Uint8Array[] = [];
@@ -147,7 +148,7 @@ export async function readCapped(res: Response, max: number): Promise<Uint8Array
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if ((total += value.byteLength) > max) { await reader.cancel().catch(() => {}); throw new Error(`response is larger than ${max} bytes`); }
+    if ((total += value.byteLength) > max) { await reader.cancel().catch(() => {}); throw tooBig(); }
     chunks.push(value);
   }
   const out = new Uint8Array(total);
@@ -159,7 +160,6 @@ export async function readCapped(res: Response, max: number): Promise<Uint8Array
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const LISTING_PATH = /^\/websites\/(?:(?:[a-z0-9_-]{1,80}|%23[0-9A-F]{6})\/?)?$/;
 const SITE_PATH = /^\/sites\/[a-z0-9][a-z0-9-]{0,120}\/?$/;
-
 export interface PageClient { page(pathOrUrl: string): Promise<string> }
 
 export class AwwwardsClient implements PageClient {
@@ -173,13 +173,7 @@ export class AwwwardsClient implements PageClient {
       await this.limiter.acquire();
       const res = await this.fetchFn(url.toString(), { headers: { "user-agent": USER_AGENT, accept: "text/html" }, redirect: "manual", signal: AbortSignal.timeout(this.timeoutMs) });
       const drop = () => res.body?.cancel().catch(() => {});
-      if (REDIRECTS.has(res.status)) {
-        const loc = res.headers.get("location");
-        await drop();
-        if (!loc) throw new Error(`HTTP ${res.status} without a Location`);
-        url = new URL(loc, url);
-        continue;
-      }
+      if (REDIRECTS.has(res.status)) { const loc = res.headers.get("location"); await drop(); if (!loc) throw new Error(`HTTP ${res.status} without a Location`); url = new URL(loc, url); continue; }
       if (res.status === 403 || res.status === 429) { await drop(); throw new BlockedError(res.status); }
       if (!res.ok) { await drop(); throw new Error(`HTTP ${res.status} from Awwwards`); }
       if (!/^text\/html\b/i.test(res.headers.get("content-type") ?? "")) { await drop(); throw new Error("Awwwards answered with something that is not a web page"); }

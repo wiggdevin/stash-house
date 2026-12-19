@@ -3,45 +3,32 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 
-const DEFAULT_FFMPEG = "/opt/homebrew/bin/ffmpeg";
-const DEFAULT_FFPROBE = "/opt/homebrew/bin/ffprobe";
+const DEFAULT_FFMPEG = "/opt/homebrew/bin/ffmpeg", DEFAULT_FFPROBE = "/opt/homebrew/bin/ffprobe";
 type Vars = Partial<Record<"STASH_FFMPEG_PATH" | "STASH_FFPROBE_PATH", string>>;
-
-const pick = (override: string | undefined, fallback: string, exists: (p: string) => boolean): string | null =>
-  override && isAbsolute(override) && exists(override) ? override : exists(fallback) ? fallback : null;
-
+const pick = (override: string | undefined, fallback: string, exists: (p: string) => boolean): string | null => override && isAbsolute(override) && exists(override) ? override : exists(fallback) ? fallback : null;
 export function resolveFfmpeg(vars: Vars = process.env as Vars, exists: (p: string) => boolean = existsSync): { ffmpeg: string; ffprobe: string } | null {
-  const ffmpeg = pick(vars.STASH_FFMPEG_PATH, DEFAULT_FFMPEG, exists);
-  const ffprobe = pick(vars.STASH_FFPROBE_PATH, DEFAULT_FFPROBE, exists);
+  const ffmpeg = pick(vars.STASH_FFMPEG_PATH, DEFAULT_FFMPEG, exists), ffprobe = pick(vars.STASH_FFPROBE_PATH, DEFAULT_FFPROBE, exists);
   return ffmpeg && ffprobe ? { ffmpeg, ffprobe } : null;
 }
 
 export class ClipUnavailableError extends Error {}
 export class ClipBusyError extends Error {}
 export class ClipInputError extends Error {}
-
 export interface RunOptions { timeoutMs: number; signal?: AbortSignal; onStdout?: (chunk: string) => void; maxBuffer?: number; }
-export class ToolRunError extends Error {
-  constructor(message: string, readonly reason: "timeout" | "aborted" | "failed", readonly stderr: string) { super(message); }
-}
-
+export class ToolRunError extends Error { constructor(message: string, readonly reason: "timeout" | "aborted" | "failed", readonly stderr: string) { super(message); } }
 export const lastLines = (s: string, n = 3): string => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-n).join(" | ").slice(0, 500);
 
 export function runTool(bin: string, args: readonly string[], opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
   if (!isAbsolute(bin)) return Promise.reject(new ToolRunError("tool path must be absolute", "failed", ""));
   return new Promise((resolve, reject) => {
-    const child = execFile(
-      bin, [...args],
-      { timeout: opts.timeoutMs, killSignal: "SIGKILL", signal: opts.signal, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { LANG: "C" } as unknown as NodeJS.ProcessEnv },
-      (err, stdout, stderr) => {
-        if (!err) return resolve({ stdout, stderr });
-        const tail = lastLines(String(stderr ?? ""));
-        if (opts.signal?.aborted) return reject(new ToolRunError("render cancelled", "aborted", tail));
-        const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
-        if (e.killed && e.signal === "SIGKILL") return reject(new ToolRunError("render timed out", "timeout", tail));
-        reject(new ToolRunError(tail || e.message, "failed", tail));
-      },
-    );
+    const child = execFile(bin, [...args], { timeout: opts.timeoutMs, killSignal: "SIGKILL", signal: opts.signal, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { LANG: "C" } as unknown as NodeJS.ProcessEnv }, (err, stdout, stderr) => {
+      if (!err) return resolve({ stdout, stderr });
+      const tail = lastLines(String(stderr ?? ""));
+      if (opts.signal?.aborted) return reject(new ToolRunError("render cancelled", "aborted", tail));
+      const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+      if (e.killed && e.signal === "SIGKILL") return reject(new ToolRunError("render timed out", "timeout", tail));
+      reject(new ToolRunError(tail || e.message, "failed", tail));
+    });
     if (opts.onStdout) child.stdout?.on("data", (c: Buffer | string) => opts.onStdout!(String(c)));
   });
 }
@@ -56,21 +43,22 @@ export function parseProgress(buffer: string, totalS: number): { progress: numbe
   }
   return { progress, rest };
 }
+export function progressStdout(totalS: number, onProgress?: (fraction: number) => void): (chunk: string) => void {
+  let buf = "";
+  return (chunk) => { const r = parseProgress(buf + chunk, totalS); buf = r.rest; if (r.progress !== null) onProgress?.(Math.min(0.99, r.progress)); };
+}
+export const timeLeft = (deadline: number) => () => { const ms = deadline - Date.now(); if (ms <= 0) throw new ToolRunError("the render ran out of time", "timeout", ""); return ms; };
 
 const ProbeJson = z.object({
   streams: z.array(z.object({ codec_type: z.string().optional(), codec_name: z.string().optional(), width: z.number().optional(), height: z.number().optional(), duration: z.string().optional() })).default([]),
   format: z.object({ duration: z.string().optional(), size: z.string().optional(), format_name: z.string().optional() }).optional(),
 });
-
 export interface MediaProbe { durationS: number | null; width: number | null; height: number | null; hasVideo: boolean; hasAudio: boolean; videoCodec: string | null; audioCodec: string | null; formatName: string | null; }
 const toNum = (s: string | undefined): number | null => { const n = s === undefined ? NaN : Number(s); return Number.isFinite(n) ? n : null; };
-
 export function parseProbe(json: unknown): MediaProbe {
-  const p = ProbeJson.parse(json);
-  const v = p.streams.find((s) => s.codec_type === "video"), a = p.streams.find((s) => s.codec_type === "audio");
+  const p = ProbeJson.parse(json), v = p.streams.find((s) => s.codec_type === "video"), a = p.streams.find((s) => s.codec_type === "audio");
   return { durationS: toNum(p.format?.duration) ?? toNum(v?.duration), width: v?.width ?? null, height: v?.height ?? null, hasVideo: Boolean(v), hasAudio: Boolean(a), videoCodec: v?.codec_name ?? null, audioCodec: a?.codec_name ?? null, formatName: p.format?.format_name ?? null };
 }
-
 export async function probeMedia(ffprobe: string, absPath: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<MediaProbe> {
   const { stdout } = await runTool(ffprobe, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-protocol_whitelist", "file", `file:${absPath}`], { timeoutMs: opts.timeoutMs ?? 20_000, signal: opts.signal, maxBuffer: 4 * 1024 * 1024 });
   return parseProbe(JSON.parse(stdout));

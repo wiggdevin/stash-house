@@ -19,22 +19,19 @@ const isMotionFrame = (ctx: MotionIntentCtx) => getFrame(ctx.doc, ctx.frameId)?.
 
 function checkNodes(ctx: MotionIntentCtx, ids: readonly string[]): string | null {
   if (getFrame(ctx.doc, ctx.frameId)?.locked) return "This motion frame is locked. Unlock it to animate it.";
-  const mine = new Set(frameChildIds(ctx.doc, ctx.frameId));
-  const kids = new Map(frameChildren(ctx.doc, ctx.frameId).map((n) => [n.id, n]));
+  const mine = new Set(frameChildIds(ctx.doc, ctx.frameId)), kids = new Map(frameChildren(ctx.doc, ctx.frameId).map((n) => [n.id, n]));
   for (const id of ids) {
     if (!mine.has(id)) return "One of those layers is not in this motion frame any more.";
     if (kids.get(id)?.locked) return `${kids.get(id)?.name || "A layer"} is locked. Unlock it to animate it.`;
   }
   return null;
 }
-
 function run(ctx: MotionIntentCtx, ids: readonly string[] | null, fn: () => string): MakerActResult {
   if (!isMotionFrame(ctx)) return fail("Select a motion frame first.");
   const bad = ids ? checkNodes(ctx, ids) : null;
   if (bad) return fail(bad);
   try { return { ok: true, status: fn() }; } catch (e) { return fail(e instanceof Error ? e.message : "That did not work."); }
 }
-
 async function runAsync(ctx: MotionIntentCtx, fn: (() => Promise<string>) | undefined, unavailable: string, fallback: string): Promise<MakerActResult> {
   if (!isMotionFrame(ctx)) return fail("Select a motion frame first.");
   if (!fn) return fail(unavailable);
@@ -58,28 +55,11 @@ export const motionIntents = {
       return `${MOTION_PRESET_LABEL[p.data.preset]} on ${n} layer${n === 1 ? "" : "s"}`;
     });
   },
-  "motion.setTiming"(raw: unknown, ctx: MotionIntentCtx): MakerActResult {
-    const p = SetTiming.safeParse(raw);
-    return p.success ? run(ctx, null, () => { setTiming(ctx.doc, ctx.frameId, p.data, LOCAL); return "Timing changed"; }) : fail(`A motion frame runs ${MOTION_LIMITS.minDurationS} to ${MOTION_LIMITS.maxDurationS} seconds at 24 or 30 fps.`);
-  },
-  "motion.setSteps"(raw: unknown, ctx: MotionIntentCtx): MakerActResult {
-    const p = SetSteps.safeParse(raw);
-    return p.success ? run(ctx, [p.data.nodeId], () => { setAnim(ctx.doc, p.data.nodeId, p.data.steps, LOCAL); return "Steps changed"; }) : fail(p.error.issues[0]?.message ?? "Those steps are not valid.");
-  },
-  "motion.clearNode"(raw: unknown, ctx: MotionIntentCtx): MakerActResult {
-    const p = ClearNode.safeParse(raw);
-    return p.success ? run(ctx, [p.data.nodeId], () => { setAnim(ctx.doc, p.data.nodeId, null, LOCAL); return "Animation cleared"; }) : fail("Pick a layer to clear.");
-  },
-  "motion.loop"(raw: unknown, ctx: MotionIntentCtx): MakerActResult {
-    const p = Loop.safeParse(raw);
-    if (!p.success || !ctx.player) return fail("The player is not open.");
-    ctx.player.setLoop(p.data.on);
-    return { ok: true, status: p.data.on ? "Loop on" : "Loop off" };
-  },
+  "motion.setTiming": (raw: unknown, ctx: MotionIntentCtx): MakerActResult => { const p = SetTiming.safeParse(raw); return p.success ? run(ctx, null, () => (setTiming(ctx.doc, ctx.frameId, p.data, LOCAL), "Timing changed")) : fail(`A motion frame runs ${MOTION_LIMITS.minDurationS} to ${MOTION_LIMITS.maxDurationS} seconds at 24 or 30 fps.`); },
+  "motion.setSteps": (raw: unknown, ctx: MotionIntentCtx): MakerActResult => { const p = SetSteps.safeParse(raw); return p.success ? run(ctx, [p.data.nodeId], () => (setAnim(ctx.doc, p.data.nodeId, p.data.steps, LOCAL), "Steps changed")) : fail(p.error.issues[0]?.message ?? "Those steps are not valid."); },
+  "motion.clearNode": (raw: unknown, ctx: MotionIntentCtx): MakerActResult => { const p = ClearNode.safeParse(raw); return p.success ? run(ctx, [p.data.nodeId], () => (setAnim(ctx.doc, p.data.nodeId, null, LOCAL), "Animation cleared")) : fail("Pick a layer to clear."); },
+  "motion.loop": (raw: unknown, ctx: MotionIntentCtx): MakerActResult => { const p = Loop.safeParse(raw); if (!p.success || !ctx.player) return fail("The player is not open."); ctx.player.setLoop(p.data.on); return { ok: true, status: p.data.on ? "Loop on" : "Loop off" }; },
   "motion.render": (_raw: unknown, ctx: MotionIntentCtx) => runAsync(ctx, ctx.render, "Rendering is not available here.", "The render did not start."),
-  "motion.poster"(raw: unknown, ctx: MotionIntentCtx): Promise<MakerActResult> {
-    const p = Poster.safeParse(raw ?? {});
-    return p.success ? runAsync(ctx, ctx.poster ? () => ctx.poster!(p.data.t ?? ctx.player?.time ?? 0) : undefined, "Posters are not available here.", "The poster did not export.") : Promise.resolve(fail("Pick a time inside the frame."));
-  },
+  "motion.poster": (raw: unknown, ctx: MotionIntentCtx): Promise<MakerActResult> => { const p = Poster.safeParse(raw ?? {}); return p.success ? runAsync(ctx, ctx.poster ? () => ctx.poster!(p.data.t ?? ctx.player?.time ?? 0) : undefined, "Posters are not available here.", "The poster did not export.") : Promise.resolve(fail("Pick a time inside the frame.")); },
 } as const;
 export type MotionIntentName = keyof typeof motionIntents;

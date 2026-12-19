@@ -9,17 +9,13 @@ import {
   type NativeNode, type NodeAnim, type PickRole, type ShapeNode, type ShotPatch, type StylePatch,
   type SwatchNode, type TextNode,
 } from "@stash/schema";
-import { liveGroupOf, refitGroupsOf } from "./group-bounds.ts";
-import {
-  FRAME_DUPLICATE_GAP, cleanParts, docInternals, frameChildIds, hasNode, isSitePageView,
-  obstacles, root, type OpOrigin,
-} from "./ops.ts";
+import { arts, liveGroupOf, refitGroupsOf } from "./group-bounds.ts";
+import { FRAME_DUPLICATE_GAP, cleanParts, docInternals, frameChildIds, hasNode, isSitePageView, obstacles, type OpOrigin } from "./ops.ts";
 
-const { tx, patch, get, put, touch, listByType, basePlaced, applyOrder } = docInternals;
+const { tx, patch, patchTouch, stamp, get, put, touch, listByType, basePlaced, orderTarget, applyOrder } = docInternals;
 type Json = Record<string, any>;
-const stamp = (origin: OpOrigin) => (origin.startsWith("agent:") ? { createdBy: origin } : {});
-const patchTouch = (doc: Y.Doc, id: string, fields: Record<string, unknown>, origin: OpOrigin) =>
-  tx(doc, origin, () => { patch(doc, "artboards", id, fields); touch(doc); });
+const patchArt = (doc: Y.Doc, id: string, fields: Record<string, unknown>, origin: OpOrigin) => patchTouch(doc, "artboards", id, fields, origin);
+const inkOn = (bg: string) => (contrast("#fdfdfd", bg) >= contrast("#0e0e0e", bg) ? "#fdfdfd" : "#0e0e0e");
 function resolvePreset(makeType: MakeType, presetId?: string) {
   if (!presetId || presetId === "custom") return undefined;
   const preset = framePreset(presetId);
@@ -32,35 +28,25 @@ export interface CreateFrameInput {
   background?: string | null; x: number; y: number; parentId?: string | null; page?: number; makeId?: string | null; sitePage?: string;
 }
 export function createFrame(doc: Y.Doc, input: CreateFrameInput, origin: OpOrigin): string {
-  const preset = resolvePreset(input.makeType, input.presetId);
-  const width = input.width ?? preset?.width, height = input.height ?? preset?.height;
+  const preset = resolvePreset(input.makeType, input.presetId), width = input.width ?? preset?.width, height = input.height ?? preset?.height;
   if (!width || !height) throw new Error("createFrame: a preset or width and height are required");
   return tx(doc, origin, () => {
     if (input.parentId && !get(doc, "sections", input.parentId)) throw new Error(`frame parent ${input.parentId} is not a section`);
     if (input.id !== undefined && hasNode(doc, input.id)) throw new Error(`node ${input.id} already exists`);
     const frame: FrameNode = FrameNodeSchema.parse({
       ...basePlaced(doc, { id: input.id, name: input.name ?? preset?.label ?? "Frame", parentId: input.parentId ?? null, left: input.x, top: input.y, width, height }),
-      type: "frame", makeType: input.makeType, presetId: preset?.id ?? "custom",
-      background: input.background ?? FRAME_NEW_FILL, makeId: input.makeId ?? null, page: input.page ?? 0,
-      ...(input.sitePage !== undefined ? { sitePage: input.sitePage } : {}),
-      ...(preset?.device ? { device: preset.device } : {}),
-      ...stamp(origin),
+      type: "frame", makeType: input.makeType, presetId: preset?.id ?? "custom", background: input.background ?? FRAME_NEW_FILL, makeId: input.makeId ?? null, page: input.page ?? 0,
+      ...(input.sitePage !== undefined ? { sitePage: input.sitePage } : {}), ...(preset?.device ? { device: preset.device } : {}), ...stamp(origin),
     });
-    put(doc, "artboards", frame as Json & { id: string });
-    touch(doc);
+    put(doc, "artboards", frame as Json & { id: string }); touch(doc);
     return frame.id;
   });
 }
-export function getFrame(doc: Y.Doc, id: string): FrameNode | null {
-  const n = get<Json>(doc, "artboards", id);
-  return n?.type === "frame" ? (n as FrameNode) : null;
-}
+export const getFrame = (doc: Y.Doc, id: string): FrameNode | null => { const n = get<Json>(doc, "artboards", id); return n?.type === "frame" ? (n as FrameNode) : null; };
 export const listFrames = (doc: Y.Doc): FrameNode[] => listByType<FrameNode>(doc, "frame");
-export const frameChildren = (doc: Y.Doc, frameId: string): NativeNode[] =>
-  frameChildIds(doc, frameId).map((id) => get<NativeNode>(doc, "artboards", id)!);
+export const frameChildren = (doc: Y.Doc, frameId: string): NativeNode[] => frameChildIds(doc, frameId).map((id) => get<NativeNode>(doc, "artboards", id)!);
 export const toWorld = (frame: Pick<FrameNode, "left" | "top" | "width" | "height">, x: number, y: number, w: number, h: number) => ({
-  left: frame.left - frame.width / 2 + x + w / 2,
-  top: frame.top - frame.height / 2 + y + h / 2,
+  left: frame.left - frame.width / 2 + x + w / 2, top: frame.top - frame.height / 2 + y + h / 2,
 });
 interface ChildBox { frameId: string; x?: number; y?: number; width: number; height: number; name?: string; id?: string }
 function addChild<T extends NativeNode>(
@@ -74,51 +60,35 @@ function addChild<T extends NativeNode>(
     if (isSitePageView(frame)) throw new Error(`frame ${frame.id} is a page view; it takes no layers`);
     if (frameChildIds(doc, frame.id).length >= FRAME_CHILDREN_MAX) throw new Error(`frame ${frame.id} is full (${FRAME_CHILDREN_MAX} nodes)`);
     if (box.id !== undefined && hasNode(doc, box.id)) throw new Error(`node ${box.id} already exists`);
-    const at = toWorld(frame, box.x ?? 0, box.y ?? 0, box.width, box.height);
     const node = schema.parse({
-      ...basePlaced(doc, { id: box.id, name: box.name ?? String(fields.type), parentId: frame.id, ...at, width: box.width, height: box.height }),
+      ...basePlaced(doc, { id: box.id, name: box.name ?? String(fields.type), parentId: frame.id, ...toWorld(frame, box.x ?? 0, box.y ?? 0, box.width, box.height), width: box.width, height: box.height }),
       ...fields, ...stamp(origin),
     });
-    put(doc, "artboards", node as Json & { id: string });
-    touch(doc);
+    put(doc, "artboards", node as Json & { id: string }); touch(doc);
     return node.id;
   });
 }
-const TEXT_DEFAULTS = {
-  fontFamily: "Inter Variable", fontItemId: null, fontSize: 48, fontWeight: 500,
-  fontStyle: "normal", lineHeight: 1.2, letterSpacing: 0, color: "#fdfdfd", align: "left",
-} as const satisfies Partial<TextNode>;
-export function addText(doc: Y.Doc, input: ChildBox & { text: string; style?: StylePatch }, origin: OpOrigin): string {
-  const style = pickStyle("text", input.style ?? {});
-  const color = defaultTextColor(getFrame(doc, input.frameId)?.background ?? null);
-  return addChild<TextNode>(doc, { ...input, name: input.name ?? input.text.slice(0, 40) }, { type: "text", text: input.text, ...TEXT_DEFAULTS, color, ...style } as never, TextNodeSchema, origin);
-}
+const TEXT_DEFAULTS = { fontFamily: "Inter Variable", fontItemId: null, fontSize: 48, fontWeight: 500, fontStyle: "normal", lineHeight: 1.2, letterSpacing: 0, color: "#fdfdfd", align: "left" } as const satisfies Partial<TextNode>;
+export const addText = (doc: Y.Doc, input: ChildBox & { text: string; style?: StylePatch }, origin: OpOrigin): string =>
+  addChild<TextNode>(doc, { ...input, name: input.name ?? input.text.slice(0, 40) }, { type: "text", text: input.text, ...TEXT_DEFAULTS, color: defaultTextColor(getFrame(doc, input.frameId)?.background ?? null), ...pickStyle("text", input.style ?? {}) } as never, TextNodeSchema, origin);
 export function defaultTextColor(background: string | null): string {
   if (!background || !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(background)) return TEXT_DEFAULTS.color;
   const a = background.length === 9 ? parseInt(background.slice(7), 16) / 255 : 1;
-  const solid = "#" + [1, 3, 5].map((i) => Math.round(parseInt(background.slice(i, i + 2), 16) * a + 255 * (1 - a)).toString(16).padStart(2, "0")).join("");
-  return contrast("#fdfdfd", solid) >= contrast("#0e0e0e", solid) ? "#fdfdfd" : "#0e0e0e";
+  return inkOn("#" + [1, 3, 5].map((i) => Math.round(parseInt(background.slice(i, i + 2), 16) * a + 255 * (1 - a)).toString(16).padStart(2, "0")).join(""));
 }
 export function addLayer(
-  doc: Y.Doc,
-  input: ChildBox & { itemId: string; itemKind: ItemKind; part?: string | null; media: MediaRef; mediaKind: "image" | "video"; fit?: "cover" | "contain" | "fill"; role?: PickRole | null; item?: LayerSourceItem },
-  origin: OpOrigin,
+  doc: Y.Doc, input: ChildBox & { itemId: string; itemKind: ItemKind; part?: string | null; media: MediaRef; mediaKind: "image" | "video"; fit?: "cover" | "contain" | "fill"; role?: PickRole | null; item?: LayerSourceItem }, origin: OpOrigin,
 ): string {
   if (input.item) {
     const problem = layerBindingProblem({ itemId: input.itemId, itemKind: input.itemKind, part: input.part ?? null, media: input.media, mediaKind: input.mediaKind }, input.item);
     if (problem) throw new Error(problem);
   }
-  return addChild<LayerNode>(doc, input, {
-    type: "layer", itemId: input.itemId, itemKind: input.itemKind, part: input.part ?? null,
-    media: input.media, mediaKind: input.mediaKind, fit: input.fit ?? "cover", role: input.role ?? null,
-  } as never, LayerNodeSchema, origin);
+  return addChild<LayerNode>(doc, input, { type: "layer", itemId: input.itemId, itemKind: input.itemKind, part: input.part ?? null, media: input.media, mediaKind: input.mediaKind, fit: input.fit ?? "cover", role: input.role ?? null } as never, LayerNodeSchema, origin);
 }
-export function addShape(doc: Y.Doc, input: ChildBox & { shape: ShapeNode["shape"]; style?: StylePatch }, origin: OpOrigin): string {
-  return addChild<ShapeNode>(doc, input, { type: "shape", shape: input.shape, fill: "#2f2f2f", stroke: null, strokeWidth: 0, radius: 0, ...pickStyle("shape", input.style ?? {}) } as never, ShapeNodeSchema, origin);
-}
-export function addSwatch(doc: Y.Doc, input: ChildBox & { hex: string; label?: string | null; swatchRole?: string | null }, origin: OpOrigin): string {
-  return addChild<SwatchNode>(doc, input, { type: "swatch", hex: input.hex, label: input.label ?? null, swatchRole: input.swatchRole ?? null } as never, SwatchNodeSchema, origin);
-}
+export const addShape = (doc: Y.Doc, input: ChildBox & { shape: ShapeNode["shape"]; style?: StylePatch }, origin: OpOrigin): string =>
+  addChild<ShapeNode>(doc, input, { type: "shape", shape: input.shape, fill: "#2f2f2f", stroke: null, strokeWidth: 0, radius: 0, ...pickStyle("shape", input.style ?? {}) } as never, ShapeNodeSchema, origin);
+export const addSwatch = (doc: Y.Doc, input: ChildBox & { hex: string; label?: string | null; swatchRole?: string | null }, origin: OpOrigin): string =>
+  addChild<SwatchNode>(doc, input, { type: "swatch", hex: input.hex, label: input.label ?? null, swatchRole: input.swatchRole ?? null } as never, SwatchNodeSchema, origin);
 function pickStyle(type: keyof typeof STYLE_KEYS, style: StylePatch): Record<string, unknown> {
   const parsed = StylePatchSchema.parse(style), allowed = STYLE_KEYS[type];
   for (const k of Object.keys(parsed)) if (!allowed.includes(k)) throw new Error(`style key ${k} does not apply to a ${type} node`);
@@ -151,27 +121,19 @@ export function showSitePages(doc: Y.Doc, ownerId: string, pages: readonly { pat
   const shown = new Set(listFrames(doc).filter((f) => isSitePageView(f) && f.makeId === owner.makeId).map((f) => f.sitePage));
   const missing = pages.filter((p, i) => p.path !== "index" && !shown.has(p.path) && pages.findIndex((q) => q.path === p.path) === i);
   if (!missing.length) return [];
-  const group = liveGroupOf(doc, owner.parentId), obs = obstacles(doc, group ? [group] : []);
-  const hit = (l: number, t: number) => (b: { left: number; top: number; width: number; height: number }) =>
-    l < b.left + b.width + FRAME_DUPLICATE_GAP && b.left < l + owner.width + FRAME_DUPLICATE_GAP && t < b.top + b.height && b.top < t + owner.height;
-  const top = owner.top - owner.height / 2;
+  const group = liveGroupOf(doc, owner.parentId), obs = obstacles(doc, group ? [group] : []), top = owner.top - owner.height / 2;
+  const hit = (l: number) => (b: { left: number; top: number; width: number; height: number }) =>
+    l < b.left + b.width + FRAME_DUPLICATE_GAP && b.left < l + owner.width + FRAME_DUPLICATE_GAP && top < b.top + b.height && b.top < top + owner.height;
   let left = owner.left + owner.width / 2 + FRAME_DUPLICATE_GAP;
   const spots = missing.map(() => {
-    for (let b = obs.find(hit(left, top)); b; b = obs.find(hit(left, top))) left = b.left + b.width + FRAME_DUPLICATE_GAP;
-    if (left < -WORLD_LIMIT || left + owner.width > WORLD_LIMIT || top < -WORLD_LIMIT || top + owner.height > WORLD_LIMIT) {
-      throw new Error("no room right of the site frame for its page views");
-    }
+    for (let b = obs.find(hit(left)); b; b = obs.find(hit(left))) left = b.left + b.width + FRAME_DUPLICATE_GAP;
+    if (left < -WORLD_LIMIT || left + owner.width > WORLD_LIMIT || top < -WORLD_LIMIT || top + owner.height > WORLD_LIMIT) throw new Error("no room right of the site frame for its page views");
     const spot = { left, top, width: owner.width, height: owner.height };
-    obs.push({ id: "", ...spot });
-    left += owner.width + FRAME_DUPLICATE_GAP;
+    obs.push({ id: "", ...spot }); left += owner.width + FRAME_DUPLICATE_GAP;
     return spot;
   });
   return tx(doc, origin, () => {
-    const ids = missing.map((p, i) => createFrame(doc, {
-      makeType: "site", presetId: owner.presetId, width: owner.width, height: owner.height,
-      name: p.title.slice(0, 200), background: owner.background,
-      x: spots[i]!.left + owner.width / 2, y: owner.top, parentId: group, makeId: owner.makeId, sitePage: p.path,
-    }, origin));
+    const ids = missing.map((p, i) => createFrame(doc, { makeType: "site", presetId: owner.presetId, width: owner.width, height: owner.height, name: p.title.slice(0, 200), background: owner.background, x: spots[i]!.left + owner.width / 2, y: owner.top, parentId: group, makeId: owner.makeId, sitePage: p.path }, origin));
     refitGroupsOf(doc, ids);
     return ids;
   });
@@ -181,31 +143,22 @@ export function setFrameMake(doc: Y.Doc, frameId: string, makeId: string, origin
     const frame = getFrame(doc, frameId);
     if (!frame) throw new Error(`frame ${frameId} not found`);
     if (isSitePageView(frame)) throw new Error(`frame ${frameId} is a page view; it links to no make`);
-    patch(doc, "artboards", frameId, { makeId });
-    touch(doc);
+    patch(doc, "artboards", frameId, { makeId }); touch(doc);
   });
 }
 
-// ---------- editing ----------
-export function frameAt(doc: Y.Doc, x: number, y: number): FrameNode | null {
-  return listFrames(doc).filter((f) => f.visible !== false && !f.locked && Math.abs(x - f.left) <= f.width / 2 && Math.abs(y - f.top) <= f.height / 2).at(-1) ?? null;
-}
+export const frameAt = (doc: Y.Doc, x: number, y: number): FrameNode | null =>
+  listFrames(doc).filter((f) => f.visible !== false && !f.locked && Math.abs(x - f.left) <= f.width / 2 && Math.abs(y - f.top) <= f.height / 2).at(-1) ?? null;
 export function resizeFrame(doc: Y.Doc, frameId: string, size: { presetId?: string; width?: number; height?: number }, origin: OpOrigin): void {
   const frame = getFrame(doc, frameId);
   if (!frame) throw new Error(`frame ${frameId} not found`);
   if (frame.locked) return;
   const preset = resolvePreset(frame.makeType, size.presetId);
-  const width = Math.round(size.width ?? preset?.width ?? frame.width);
-  const height = Math.round(size.height ?? preset?.height ?? frame.height);
-  const next = FrameNodeSchema.parse({
-    ...frame, width, height,
-    left: frame.left - frame.width / 2 + width / 2, top: frame.top - frame.height / 2 + height / 2,
-    presetId: preset?.id ?? "custom",
-  });
+  const width = Math.round(size.width ?? preset?.width ?? frame.width), height = Math.round(size.height ?? preset?.height ?? frame.height);
+  const next = FrameNodeSchema.parse({ ...frame, width, height, left: frame.left - frame.width / 2 + width / 2, top: frame.top - frame.height / 2 + height / 2, presetId: preset?.id ?? "custom" });
   tx(doc, origin, () => {
     patch(doc, "artboards", frameId, { width: next.width, height: next.height, left: next.left, top: next.top, presetId: next.presetId, device: preset ? preset.device : frame.device });
-    refitGroupsOf(doc, [frameId]);
-    touch(doc);
+    refitGroupsOf(doc, [frameId]); touch(doc);
   });
 }
 export function setText(doc: Y.Doc, id: string, text: string, origin: OpOrigin): void {
@@ -214,16 +167,15 @@ export function setText(doc: Y.Doc, id: string, text: string, origin: OpOrigin):
   if (n.locked) return;
   const next = TextNodeSchema.parse({ ...n, text });
   const autoName = n.name === String(n.text).slice(0, 40) || n.name === "text";
-  patchTouch(doc, id, { text: next.text, ...(autoName ? { name: next.text.slice(0, 40) || "Text" } : {}) }, origin);
+  patchArt(doc, id, { text: next.text, ...(autoName ? { name: next.text.slice(0, 40) || "Text" } : {}) }, origin);
 }
 const STILL_SLOT_NAME = "sb.still";
 export function layerEditProblem(doc: Y.Doc, id: string, want: "text" | "layer" | "order"): string | null {
   const n = get<Json>(doc, "artboards", id);
   if (!n) return `node ${id} not found`;
   if (n.genJobId != null || n.genStatus === "initiated") return `node ${id} is still being generated; wait for it to finish`;
-  if (want === "order") {
-    if (!isNativeNodeType(n.type)) return `node ${id} is not a frame layer`;
-  } else if (n.type !== want) {
+  if (want === "order") { if (!isNativeNodeType(n.type)) return `node ${id} is not a frame layer`; }
+  else if (n.type !== want) {
     if (want === "text" && n.type === "frame" && n.makeType === "storyboard") return `node ${id} is a storyboard shot frame; its caption is a shot field, not a text layer`;
     return `node ${id} is a ${String(n.type)} node, not ${want === "text" ? "a text layer" : "an image layer"}`;
   }
@@ -233,23 +185,18 @@ export function layerEditProblem(doc: Y.Doc, id: string, want: "text" | "layer" 
   if (!frame) return `node ${id} has no frame`;
   if (frame.locked) return `node ${id} is in locked frame ${frame.id}`;
   const built = frame.makeType === "site" && typeof frame.makeId === "string";
-  if (isSitePageView(frame) || built || (want === "layer" && frame.makeType === "site")) {
+  if (isSitePageView(frame) || built || (want === "layer" && frame.makeType === "site"))
     return `node ${id} is in ${built ? "built site" : "site"} frame ${frame.id}; change a site with change_site`;
-  }
-  if (want === "layer" && frame.makeType === "storyboard" && frame.makeId !== null && String(n.name).startsWith(STILL_SLOT_NAME)) {
+  if (want === "layer" && frame.makeType === "storyboard" && frame.makeId !== null && String(n.name).startsWith(STILL_SLOT_NAME))
     return `layer ${id} is the still of storyboard shot ${frame.id}; set a shot's still with the ShotStillPicker panel or a generated picture for that frame`;
-  }
   return null;
 }
 export function replaceLayerItem(
-  doc: Y.Doc, id: string,
-  input: { item: LayerSourceItem; part?: string | null; card?: { cache: CanvasItemNode["cache"]; parts?: readonly string[] } },
-  origin: OpOrigin,
+  doc: Y.Doc, id: string, input: { item: LayerSourceItem; part?: string | null; card?: { cache: CanvasItemNode["cache"]; parts?: readonly string[] } }, origin: OpOrigin,
 ): { nodeId: string; before: { itemId: string; part: string | null }; after: { itemId: string; part: string | null } } {
   const problem = layerEditProblem(doc, id, "layer");
   if (problem) throw new Error(problem);
-  const n = get<Json>(doc, "artboards", id)!;
-  const src = layerSourceFor(input.item, input.part ?? null);
+  const n = get<Json>(doc, "artboards", id)!, src = layerSourceFor(input.item, input.part ?? null);
   if (typeof src === "string") throw new Error(src);
   if (src.mediaKind !== "image") throw new Error(`${input.item.id}${src.part ? ` ${src.part}` : ""} draws a video; an image layer takes a picture`);
   if ("path" in src.media && /\.svg$/i.test(src.media.path)) throw new Error(`${input.item.id}${src.part ? ` ${src.part}` : ""} is a raw SVG file; a layer draws its rendered .svg.png`);
@@ -261,7 +208,7 @@ export function replaceLayerItem(
   const cache = carded ? CanvasItemNodeSchema.shape.cache.parse(input.card!.cache) : null;
   LayerNodeSchema.parse({ ...n, ...binding });
   tx(doc, origin, () => {
-    const m = root(doc, "artboards").get(id) as Y.Map<unknown>;
+    const m = arts(doc).get(id)!;
     for (const [k, v] of Object.entries(binding)) m.set(k, v);
     if (cache) m.set("cache", { ...cache, ...(cache.colors ? { colors: [...cache.colors] } : {}) });
     if (carded && m.has("parts")) m.set("parts", cleanParts(input.card!.parts));
@@ -280,23 +227,18 @@ export function reorderInFrame(doc: Y.Doc, id: string, where: "front" | "back" |
     const sibling = rest.findIndex((c) => c.id === where.siblingId);
     if (sibling < 0) throw new Error(`choose a different sibling layer in frame ${n.parentId}`);
     target = sibling + (where.side === "above" ? 1 : 0);
-  } else target = where === "front" ? rest.length : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, rest.length) : Math.max(i - 1, 0);
+  } else target = orderTarget(where, i, rest.length);
   if (target === i) return;
   applyOrder(doc, id, origin, rest, target, rest[target - 1]?.orderIndex ?? null, rest[target]?.orderIndex ?? null, () => "artboards");
 }
 
-// ---------- layout ----------
 export const FRAME_LAYOUTS = ["stack-vertical", "stack-horizontal", "grid", "center", "background-cover"] as const;
 export type FrameLayout = (typeof FRAME_LAYOUTS)[number];
 export interface LayoutOptions { gap?: number; padding?: number; nodeIds?: string[] }
 type Box = { x: number; y: number; w: number; h: number };
-const fitInto = (w: number, h: number, maxW: number, maxH: number) => {
-  const k = Math.min(1, maxW / w, maxH / h);
-  return { w: Math.max(1, w * k), h: Math.max(1, h * k) };
-};
+const fitInto = (w: number, h: number, maxW: number, maxH: number) => { const k = Math.min(1, maxW / w, maxH / h); return { w: Math.max(1, w * k), h: Math.max(1, h * k) }; };
 export function layoutBoxes(frame: Pick<FrameNode, "width" | "height">, nodes: Pick<NativeNode, "id" | "type" | "width" | "height">[], layout: FrameLayout, gap: number, padding: number): Map<string, Box> {
-  const out = new Map<string, Box>();
-  const innerW = Math.max(1, frame.width - 2 * padding), innerH = Math.max(1, frame.height - 2 * padding);
+  const out = new Map<string, Box>(), innerW = Math.max(1, frame.width - 2 * padding), innerH = Math.max(1, frame.height - 2 * padding);
   if (layout === "background-cover") {
     const bg = nodes.find((n) => n.type === "layer") ?? nodes[0];
     if (bg) out.set(bg.id, { x: 0, y: 0, w: frame.width, h: frame.height });
@@ -306,17 +248,16 @@ export function layoutBoxes(frame: Pick<FrameNode, "width" | "height">, nodes: P
     for (const n of nodes) { const s = fitInto(n.width, n.height, innerW, innerH); out.set(n.id, { x: (frame.width - s.w) / 2, y: (frame.height - s.h) / 2, ...s }); }
     return out;
   }
-  if (layout === "stack-vertical") {
-    const sizes = nodes.map((n) => (n.type === "text" ? { w: innerW, h: n.height } : fitInto(n.width, n.height, innerW, innerH)));
-    let y = padding + Math.max(0, (innerH - (sizes.reduce((a, s) => a + s.h, 0) + gap * Math.max(0, nodes.length - 1))) / 2);
-    nodes.forEach((n, i) => { const s = sizes[i]!; out.set(n.id, { x: padding + (innerW - s.w) / 2, y, ...s }); y += s.h + gap; });
-    return out;
-  }
-  if (layout === "stack-horizontal") {
-    const count = Math.max(1, nodes.length), slot = Math.max(1, (innerW - gap * (count - 1)) / count);
-    const sizes = nodes.map((n) => (n.type === "text" ? { w: slot, h: n.height } : fitInto(n.width, n.height, slot, innerH)));
-    let x = padding + Math.max(0, (innerW - (sizes.reduce((a, s) => a + s.w, 0) + gap * (count - 1))) / 2);
-    nodes.forEach((n, i) => { const s = sizes[i]!; out.set(n.id, { x, y: padding + (innerH - s.h) / 2, ...s }); x += s.w + gap; });
+  if (layout === "stack-vertical" || layout === "stack-horizontal") {
+    const horiz = layout === "stack-horizontal", count = Math.max(1, nodes.length), slotW = horiz ? Math.max(1, (innerW - gap * (count - 1)) / count) : innerW;
+    const sizes = nodes.map((n) => (n.type === "text" ? { w: slotW, h: n.height } : fitInto(n.width, n.height, slotW, innerH)));
+    const span = sizes.reduce((a, s) => a + (horiz ? s.w : s.h), 0) + gap * Math.max(0, nodes.length - 1);
+    let pos = padding + Math.max(0, ((horiz ? innerW : innerH) - span) / 2);
+    nodes.forEach((n, i) => {
+      const s = sizes[i]!;
+      out.set(n.id, horiz ? { x: pos, y: padding + (innerH - s.h) / 2, ...s } : { x: padding + (innerW - s.w) / 2, y: pos, ...s });
+      pos += (horiz ? s.w : s.h) + gap;
+    });
     return out;
   }
   const cols = Math.max(1, Math.ceil(Math.sqrt(nodes.length))), rows = Math.max(1, Math.ceil(nodes.length / cols));
@@ -328,25 +269,18 @@ export function layoutBoxes(frame: Pick<FrameNode, "width" | "height">, nodes: P
   return out;
 }
 export function layoutFrame(doc: Y.Doc, frameId: string, layout: FrameLayout, opts: LayoutOptions, origin: OpOrigin): string[] {
-  const frame = unlockedFrame(doc, frameId);
-  const short = Math.min(frame.width, frame.height);
-  const gap = opts.gap ?? Math.round(short * 0.03), padding = opts.padding ?? Math.round(short * 0.06);
-  const wanted = opts.nodeIds ? new Set(opts.nodeIds) : null;
+  const frame = unlockedFrame(doc, frameId), short = Math.min(frame.width, frame.height);
+  const gap = opts.gap ?? Math.round(short * 0.03), padding = opts.padding ?? Math.round(short * 0.06), wanted = opts.nodeIds ? new Set(opts.nodeIds) : null;
   const kids = frameChildren(doc, frameId).filter((n) => !n.locked && n.visible !== false && (!wanted || wanted.has(n.id)));
   const ordered = layout === "background-cover"
     ? [...kids.filter((n) => n.type === "layer" && n.role === "background"), ...kids.filter((n) => n.type === "layer"), ...kids]
     : [...kids].sort((a, b) => (layout === "stack-horizontal" ? a.left - b.left || a.top - b.top : a.top - b.top || a.left - b.left));
   const boxes = layoutBoxes(frame, ordered, layout, gap, padding);
   return tx(doc, origin, () => {
-    const moved: string[] = [];
-    for (const [id, b] of boxes) {
-      patch(doc, "artboards", id, { ...toWorld(frame, b.x, b.y, b.w, b.h), width: b.w, height: b.h, scaleX: 1, scaleY: 1 });
-      moved.push(id);
-    }
+    const moved = [...boxes].map(([id, b]) => (patch(doc, "artboards", id, { ...toWorld(frame, b.x, b.y, b.w, b.h), width: b.w, height: b.h, scaleX: 1, scaleY: 1 }), id));
     const bg = layout === "background-cover" ? moved[0] : undefined;
     if (bg) {
-      const firstOther = frameChildIds(doc, frameId).find((c) => c !== bg);
-      const key = firstOther ? (get<Json>(doc, "artboards", firstOther)!.orderIndex as string) : null;
+      const firstOther = frameChildIds(doc, frameId).find((c) => c !== bg), key = firstOther ? (get<Json>(doc, "artboards", firstOther)!.orderIndex as string) : null;
       try { if (key) patch(doc, "artboards", bg, { orderIndex: generateKeyBetween(null, key) }); } catch { /* malformed legacy key */ }
       if (get<Json>(doc, "artboards", bg)!.type === "layer") patch(doc, "artboards", bg, { fit: "cover" });
     }
@@ -355,7 +289,6 @@ export function layoutFrame(doc: Y.Doc, frameId: string, layout: FrameLayout, op
   });
 }
 
-// ---------- palette ----------
 export function luminance(hex: string): number {
   const h = hex.replace("#", ""), full = h.length === 3 ? [...h].map((c) => c + c).join("") : h.slice(0, 6);
   const [r, g, b] = [0, 2, 4].map((i) => { const c = parseInt(full.slice(i, i + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
@@ -370,21 +303,15 @@ export interface ApplyPaletteResult extends PaletteRoles { changed: string[]; ad
 export function paletteRoles(swatches: string[]): PaletteRoles {
   const list = [...new Set(swatches.map((s) => s.toLowerCase()))];
   if (!list.length) throw new Error("a palette needs at least one colour");
-  const background = list[0]!;
-  const best = list.slice(1).sort((a, b) => contrast(b, background) - contrast(a, background))[0];
-  const text = best && contrast(best, background) >= 4.5 ? best : contrast("#fdfdfd", background) >= contrast("#0e0e0e", background) ? "#fdfdfd" : "#0e0e0e";
-  const accents = list.slice(1).filter((c) => c !== text);
+  const background = list[0]!, best = list.slice(1).sort((a, b) => contrast(b, background) - contrast(a, background))[0];
+  const text = best && contrast(best, background) >= 4.5 ? best : inkOn(background), accents = list.slice(1).filter((c) => c !== text);
   return { background, text, accents: accents.length ? accents : [text] };
 }
 export function applyPalette(doc: Y.Doc, frameId: string, swatches: string[], opts: { addSwatches?: boolean }, origin: OpOrigin): ApplyPaletteResult {
-  const frame = unlockedFrame(doc, frameId);
-  const roles = paletteRoles(swatches);
-  const swatchHexes = [...new Set(swatches.map((s) => s.toLowerCase()))].slice(0, 12);
+  const frame = unlockedFrame(doc, frameId), roles = paletteRoles(swatches), swatchHexes = [...new Set(swatches.map((s) => s.toLowerCase()))].slice(0, 12);
   for (const hex of [...swatchHexes, roles.background, roles.text, ...roles.accents]) HexSchema.parse(hex);
-  const kids = frameChildren(doc, frameId);
-  const existing = kids.filter((n): n is Extract<typeof n, { type: "swatch" }> => n.type === "swatch");
-  const have = new Set(existing.map((n) => n.hex.toLowerCase()));
-  const newHexes = opts.addSwatches ? swatchHexes.filter((hex) => !have.has(hex)) : [];
+  const kids = frameChildren(doc, frameId), existing = kids.filter((n): n is Extract<typeof n, { type: "swatch" }> => n.type === "swatch");
+  const have = new Set(existing.map((n) => n.hex.toLowerCase())), newHexes = opts.addSwatches ? swatchHexes.filter((hex) => !have.has(hex)) : [];
   if (kids.length + newHexes.length > FRAME_CHILDREN_MAX) throw new Error(`frame ${frameId} has no room for ${newHexes.length} swatches (${FRAME_CHILDREN_MAX} nodes at most)`);
   return tx(doc, origin, () => {
     const changed = [frameId], added: string[] = [];
@@ -393,25 +320,19 @@ export function applyPalette(doc: Y.Doc, frameId: string, swatches: string[], op
     for (const n of kids) {
       if (n.locked) continue;
       if (n.type === "text") patch(doc, "artboards", n.id, { color: roles.text });
-      else if (n.type === "shape") {
-        const fill = n.shape === "line" ? null : roles.accents[k++ % roles.accents.length]!;
-        patch(doc, "artboards", n.id, { fill, ...(n.stroke || n.shape === "line" ? { stroke: roles.text } : {}) });
-      } else continue;
+      else if (n.type === "shape") patch(doc, "artboards", n.id, { fill: n.shape === "line" ? null : roles.accents[k++ % roles.accents.length]!, ...(n.stroke || n.shape === "line" ? { stroke: roles.text } : {}) });
+      else continue;
       changed.push(n.id);
     }
     if (newHexes.length) {
       const size = Math.max(24, Math.min(120, Math.round(Math.min(frame.width, frame.height) / 10))), pad = Math.round(size / 2);
-      newHexes.forEach((hex, j) => {
-        const role = hex === roles.background ? "background" : hex === roles.text ? "text" : "accent";
-        added.push(addSwatch(doc, { frameId, hex, swatchRole: role, label: hex, x: pad + (existing.length + j) * (size + pad / 2), y: frame.height - pad - size, width: size, height: size, name: `Swatch ${hex}` }, origin));
-      });
+      newHexes.forEach((hex, j) => added.push(addSwatch(doc, { frameId, hex, swatchRole: hex === roles.background ? "background" : hex === roles.text ? "text" : "accent", label: hex, x: pad + (existing.length + j) * (size + pad / 2), y: frame.height - pad - size, width: size, height: size, name: `Swatch ${hex}` }, origin)));
     }
     touch(doc);
     return { ...roles, changed, added };
   });
 }
 
-// ---------- library items as frame layers ----------
 export interface LayerSourceItem {
   id: string; kind: ItemKind; title?: string;
   cover?: { media: MediaRef; width: number | null; height: number | null } | null;
@@ -426,8 +347,7 @@ const posNum = (v: unknown) => (typeof v === "number" && v > 0 ? v : null);
 function parseLayerPart(part: string): { kind: "cover" } | { kind: "asset"; index: number } | string {
   const m = LAYER_PART_RE.exec(part);
   if (m?.[1] === "cover" && m[2] === undefined) return { kind: "cover" };
-  if (m?.[1] === "assets" && m[2] !== undefined) return { kind: "asset", index: Number(m[2]) };
-  return `part ${part} is not assets[n] or cover`;
+  return m?.[1] === "assets" && m[2] !== undefined ? { kind: "asset", index: Number(m[2]) } : `part ${part} is not assets[n] or cover`;
 }
 export function layerSourceFor(item: LayerSourceItem, part: string | null = null): LayerSource | string {
   const payload = (item.payload ?? {}) as Record<string, unknown>;
@@ -448,14 +368,10 @@ export function layerSourceFor(item: LayerSourceItem, part: string | null = null
   return out.media.root === "remote" ? `${item.id} is remote media; a frame draws only library or store files` : out;
 }
 export function layerMediaOptions(item: LayerSourceItem, part: string | null): { media: MediaRef; mediaKind: "image" | "video" }[] | string {
-  const payload = (item.payload ?? {}) as Record<string, unknown>;
-  const out: { media: MediaRef; mediaKind: "image" | "video" }[] = [];
+  const payload = (item.payload ?? {}) as Record<string, unknown>, out: { media: MediaRef; mediaKind: "image" | "video" }[] = [];
   const add = (media: unknown, mediaKind: "image" | "video") => { if (isRef(media) && media.root !== "remote") out.push({ media, mediaKind }); };
-  if (part === null) {
-    add(payload.media, item.kind === "video" ? "video" : "image");
-    add(payload.poster, "image");
-    add(item.cover?.media, "image");
-  } else {
+  if (part === null) { add(payload.media, item.kind === "video" ? "video" : "image"); add(payload.poster, "image"); add(item.cover?.media, "image"); }
+  else {
     const p = parseLayerPart(part);
     if (typeof p === "string") return p;
     if (p.kind === "cover") add(item.cover?.media, "image");
@@ -469,9 +385,8 @@ export function layerBindingProblem(layer: LayerBinding, item: LayerSourceItem |
   if (layer.itemKind !== undefined && layer.itemKind !== item.kind) return `layer says ${layer.itemId} is a ${layer.itemKind}, the item is a ${item.kind}`;
   const options = layerMediaOptions(item, layer.part);
   if (typeof options === "string") return options;
-  if (!options.some((o) => o.mediaKind === layer.mediaKind && "path" in o.media && "path" in layer.media && o.media.root === layer.media.root && o.media.path === layer.media.path)) {
+  if (!options.some((o) => o.mediaKind === layer.mediaKind && "path" in o.media && "path" in layer.media && o.media.root === layer.media.root && o.media.path === layer.media.path))
     return `layer media is not the media of item ${layer.itemId}${layer.part ? ` ${layer.part}` : ""}`;
-  }
   return null;
 }
 export function fitLayerBox(frame: Pick<FrameNode, "width" | "height">, w: number | null, h: number | null, share = 0.6) {
@@ -492,7 +407,6 @@ export function fontOf(item: LayerSourceItem): { fontItemId: string; fontFamily:
   return { fontItemId: item.id, fontFamily: (typeof p.family === "string" && p.family.trim() ? p.family.trim() : (item.title ?? "Font")).slice(0, 120) };
 }
 
-// ---------- multi-frame makes, shots, links, motion ----------
 function unlockedFrame(doc: Y.Doc, frameId: string, types?: readonly MakeType[]): FrameNode {
   const frame = getFrame(doc, frameId);
   if (!frame) throw new Error(`frame ${frameId} not found`);
@@ -516,13 +430,12 @@ export function joinMake(doc: Y.Doc, frameId: string, makeId: string, page: numb
   const other = makeFrames(doc, makeId).find((f) => f.id !== frameId);
   if (other && other.makeType !== frame.makeType) throw new Error(`make ${makeId} holds ${other.makeType} frames, not ${frame.makeType}`);
   FrameNodeSchema.parse({ ...frame, makeId, page });
-  patchTouch(doc, frameId, { makeId, page }, origin);
+  patchArt(doc, frameId, { makeId, page }, origin);
 }
 export function setShot(doc: Y.Doc, frameId: string, shot: ShotPatch, origin: OpOrigin): void {
-  const frame = unlockedFrame(doc, frameId, ["storyboard"]);
-  const fields = ShotPatchSchema.parse(shot);
+  const frame = unlockedFrame(doc, frameId, ["storyboard"]), fields = ShotPatchSchema.parse(shot);
   FrameNodeSchema.parse({ ...frame, ...fields });
-  patchTouch(doc, frameId, fields, origin);
+  patchArt(doc, frameId, fields, origin);
 }
 export type FrameMakeFields = Partial<Pick<FrameNode, "makeId" | "page"> & ShotPatch>;
 const RESTORABLE = ["makeId", "page", "shotCaption", "shotType", "shotCamera", "shotDurationS", "shotTransition"] as const;
@@ -530,22 +443,14 @@ export function restoreFrameMake(doc: Y.Doc, frameId: string, wrote: FrameMakeFi
   const frame = getFrame(doc, frameId);
   if (!frame) return [];
   const back: Record<string, unknown> = {}, kept: string[] = [];
-  for (const k of RESTORABLE) {
-    if (!(k in wrote)) continue;
-    if (frame[k] === wrote[k]) back[k] = prev[k];
-    else kept.push(k);
-  }
-  if (Object.keys(back).length) {
-    FrameNodeSchema.parse({ ...frame, ...back });
-    patchTouch(doc, frameId, back, origin);
-  }
+  for (const k of RESTORABLE) if (k in wrote) { if (frame[k] === wrote[k]) back[k] = prev[k]; else kept.push(k); }
+  if (Object.keys(back).length) { FrameNodeSchema.parse({ ...frame, ...back }); patchArt(doc, frameId, back, origin); }
   return kept;
 }
 export function setPages(doc: Y.Doc, frameIds: string[], origin: OpOrigin): void {
   if (!frameIds.length) throw new Error("setPages: no frames");
   if (new Set(frameIds).size !== frameIds.length) throw new Error("setPages: a frame is listed twice");
-  const frames = frameIds.map((id) => unlockedFrame(doc, id, MULTI_FRAME_MAKE_TYPES));
-  const makeId = frames[0]!.makeId;
+  const frames = frameIds.map((id) => unlockedFrame(doc, id, MULTI_FRAME_MAKE_TYPES)), makeId = frames[0]!.makeId;
   if (!makeId || frames.some((f) => f.makeId !== makeId)) throw new Error("setPages: every frame must belong to one make");
   if (makeFrames(doc, makeId).length !== frames.length) throw new Error("setPages: list every frame of the make");
   tx(doc, origin, () => { frameIds.forEach((id, page) => patch(doc, "artboards", id, { page })); touch(doc); });
@@ -558,16 +463,14 @@ export function setLink(doc: Y.Doc, nodeId: string, toFrameId: string | null, or
     if (!to || to.makeType !== "app-screen") throw new Error(`frame ${toFrameId} is not an app screen`);
     if (!frame.makeId || to.makeId !== frame.makeId) throw new Error(`frame ${toFrameId} is not a screen of this make`);
   }
-  patchTouch(doc, nodeId, { linkTo: toFrameId ?? undefined }, origin);
+  patchArt(doc, nodeId, { linkTo: toFrameId ?? undefined }, origin);
 }
 export function setAnim(doc: Y.Doc, nodeId: string, steps: NodeAnim | null, origin: OpOrigin): void {
   if (unlockedChild(doc, nodeId).frame.makeType !== "motion") throw new Error(`layer ${nodeId} is not on a motion frame`);
-  patchTouch(doc, nodeId, { anim: steps?.length ? NodeAnimSchema.parse(steps) : undefined }, origin);
+  patchArt(doc, nodeId, { anim: steps?.length ? NodeAnimSchema.parse(steps) : undefined }, origin);
 }
 export function setTiming(doc: Y.Doc, frameId: string, timing: { durationS?: number; fps?: number }, origin: OpOrigin): void {
   unlockedFrame(doc, frameId, ["motion"]);
-  const fields: { durationS?: number; fps?: 24 | 30 } = {};
-  if (timing.durationS !== undefined) fields.durationS = MotionDurationSchema.parse(timing.durationS);
-  if (timing.fps !== undefined) fields.fps = MotionFpsSchema.parse(timing.fps);
-  if (Object.keys(fields).length) patchTouch(doc, frameId, fields, origin);
+  const fields = { ...(timing.durationS !== undefined ? { durationS: MotionDurationSchema.parse(timing.durationS) } : {}), ...(timing.fps !== undefined ? { fps: MotionFpsSchema.parse(timing.fps) } : {}) };
+  if (Object.keys(fields).length) patchArt(doc, frameId, fields, origin);
 }

@@ -15,9 +15,8 @@ import { kitsOnCanvas, type AdInputs, type ComparedKit, type useAd } from "../br
 import { useDocTick } from "../clip/ui";
 import { makeActionsApi } from "../make-actions-api";
 
-export type SheetProposal = { seq: number; libraryId: string; version: number; source: string; frameId: string; frameName: string; inputs: AdInputs; applied: AdTemplateId | null };
-const sheets = new Map<string, SheetProposal>();
-const listeners = new Map<string, Set<() => void>>();
+type SheetProposal = { seq: number; libraryId: string; version: number; source: string; frameId: string; frameName: string; inputs: AdInputs; applied: AdTemplateId | null };
+const sheets = new Map<string, SheetProposal>(), listeners = new Map<string, Set<() => void>>(), KIT_EDIT_HINT = "Use Save to make on the kit before comparing layouts.";
 let seq = 0;
 const emit = (id: string) => listeners.get(id)?.forEach((fn) => fn());
 export const getSheet = (id: string): SheetProposal | null => sheets.get(id) ?? null;
@@ -30,16 +29,11 @@ export function markApplied(id: string, sheetSeq: number, templateId: AdTemplate
   if (cur?.seq === sheetSeq) { sheets.set(id, { ...cur, applied: templateId }); emit(id); }
 }
 export const clearSheet = (id: string): void => { if (sheets.delete(id)) emit(id); };
-const useSheet = (id: string) => useSyncExternalStore(
-  (fn) => { const set = listeners.get(id) ?? new Set(); set.add(fn); listeners.set(id, set); return () => set.delete(fn); },
-  () => getSheet(id), () => null,
-);
+const useSheet = (id: string) => useSyncExternalStore((fn) => { const set = listeners.get(id) ?? new Set(); set.add(fn); listeners.set(id, set); return () => set.delete(fn); }, () => getSheet(id), () => null);
 
 export const AdRenderer = lazy(() => import("@/genui/lib/ad/library"));
-const KIT_EDIT_HINT = "Use Save to make on the kit before comparing layouts.";
 export const fillTiles = (templates: readonly AdTemplateId[], tile: AdSheetTile): ReadonlyMap<AdTemplateId, AdSheetTile> => new Map(templates.map((t) => [t, tile] as const));
 const hasKitEdits = (doc: Y.Doc, colors: string) => colors.startsWith("kit:") && !!getFrame(doc, colors.slice(4))?.makeId && !!kitEdit(doc, colors.slice(4));
-
 export const sheetTemplates = (frame: { width: number; height: number }): AdTemplateId[] =>
   [...new Set(([defaultTemplate(true, frame), "overlay", "split", "inset", "poster"] as AdTemplateId[]).filter((t) => !(frame.width / frame.height >= 3 && t === "overlay")))].slice(0, 3);
 
@@ -51,20 +45,17 @@ export function sheetBlock(doc: Y.Doc, sheet: Pick<SheetProposal, "frameId" | "f
 }
 
 export async function previewTiles(doc: Y.Doc, sheet: Pick<SheetProposal, "inputs" | "source">, templates: readonly AdTemplateId[], frame: { width: number; height: number }, fonts: readonly FontOption[]) {
-  const { inputs } = sheet;
-  const kit = inputs.colors.startsWith("kit:") ? (kitsOnCanvas(doc).find((k) => `kit:${k.frameId}` === inputs.colors) ?? null) : null;
+  const { inputs } = sheet, kit = inputs.colors.startsWith("kit:") ? (kitsOnCanvas(doc).find((k) => `kit:${k.frameId}` === inputs.colors) ?? null) : null;
   let comparedKit: ComparedKit | undefined;
   if (kit?.makeId) {
-    const saved = await makeActionsApi.get(kit.makeId);
-    const spec = BrandKitSpecSchema.safeParse(saved?.spec);
+    const saved = await makeActionsApi.get(kit.makeId), spec = BrandKitSpecSchema.safeParse(saved?.spec);
     if (saved?.makeType !== "brand-kit" || !spec.success) throw new Error("The saved kit is unavailable.");
     comparedKit = { makeId: saved.id, rev: saved.rev, spec: spec.data };
   }
   const paletteItemId = inputs.colors.startsWith("item:") ? inputs.colors.slice(5) : null;
   const font = inputs.fontItemId === "auto" ? null : (fonts.find((f) => f.itemId === inputs.fontItemId) ?? null);
   const loaded = await loadSources([inputs.backgroundItemId, ...inputs.componentItemIds, paletteItemId].filter((x): x is string => !!x));
-  const src = (id: string | null) => (id ? (loaded.sources.find((s) => s.id === id) ?? null) : null);
-  const pal = src(paletteItemId);
+  const src = (id: string | null) => (id ? (loaded.sources.find((s) => s.id === id) ?? null) : null), pal = src(paletteItemId);
   const tiles = new Map<AdTemplateId, AdSheetTile>();
   for (const templateId of templates) {
     try {
@@ -82,21 +73,14 @@ export async function previewTiles(doc: Y.Doc, sheet: Pick<SheetProposal, "input
 
 export function AdSheet({ canvasId, doc, frame, inputs, fonts, ad, onApplied }: { canvasId: string; doc: Y.Doc; frame: FrameNode; inputs: AdInputs; fonts: readonly FontOption[]; ad: Pick<ReturnType<typeof useAd>, "compose" | "busy" | "error">; onApplied?: (templateId: AdTemplateId) => void }) {
   useDocTick(doc);
-  const sheet = useSheet(canvasId);
-  const program = sheet ? adProgram(sheet.source) : null;
-  const props = useMemo(() => (sheet ? readAdSheet(sheet.source) : null), [sheet]);
-  const templates = useMemo(() => props?.templates ?? [], [props]);
-  const target = sheet ? getFrame(doc, sheet.frameId) : null;
-  const [tiles, setTiles] = useState<ReadonlyMap<AdTemplateId, AdSheetTile>>(new Map());
-  const [comparison, setComparison] = useState<{ seq: number; kit?: ComparedKit } | null>(null);
-  const [pending, setPending] = useState<{ seq: number; templateId: AdTemplateId } | null>(null);
-  const [status, setStatus] = useState("");
-  const applying = useRef(false);
+  const sheet = useSheet(canvasId), program = sheet ? adProgram(sheet.source) : null, props = useMemo(() => (sheet ? readAdSheet(sheet.source) : null), [sheet]);
+  const templates = useMemo(() => props?.templates ?? [], [props]), target = sheet ? getFrame(doc, sheet.frameId) : null;
+  const [tiles, setTiles] = useState<ReadonlyMap<AdTemplateId, AdSheetTile>>(new Map()), [comparison, setComparison] = useState<{ seq: number; kit?: ComparedKit } | null>(null);
+  const [pending, setPending] = useState<{ seq: number; templateId: AdTemplateId } | null>(null), [status, setStatus] = useState(""), applying = useRef(false);
   const headline = inputs.headline.trim();
   const kitDirty = useSyncExternalStore(onKitEdits, () => hasKitEdits(doc, inputs.colors), () => false);
   const sheetKitDirty = useSyncExternalStore(onKitEdits, () => !!sheet && hasKitEdits(doc, sheet.inputs.colors), () => false);
-  const canCompare = !!headline && !!inputs.backgroundItemId && !kitDirty;
-  const [tw, th] = [target?.width, target?.height];
+  const canCompare = !!headline && !!inputs.backgroundItemId && !kitDirty, [tw, th] = [target?.width, target?.height];
 
   useEffect(() => {
     setComparison(null);
@@ -122,13 +106,10 @@ export function AdSheet({ canvasId, doc, frame, inputs, fonts, ad, onApplied }: 
     if (!canCompare || hasKitEdits(doc, inputs.colors)) return;
     const source = adSheetSource(headline, sheetTemplates(frame));
     if (!adProgram(source)) return void setStatus("This headline cannot be shown in a contact sheet.");
-    setStatus("");
-    proposeSheet(canvasId, { libraryId: adLibraryId, version: adVersion, source, frameId: frame.id, frameName: frame.name, inputs: { ...inputs, headline } });
+    setStatus(""); proposeSheet(canvasId, { libraryId: adLibraryId, version: adVersion, source, frameId: frame.id, frameName: frame.name, inputs: { ...inputs, headline } });
   };
-
   const host: AdSheetHost = {
-    target: target ? { name: target.name, width: target.width, height: target.height } : null,
-    tiles, busy: pending?.templateId ?? null, applied: sheet?.applied ?? null,
+    target: target ? { name: target.name, width: target.width, height: target.height } : null, tiles, busy: pending?.templateId ?? null, applied: sheet?.applied ?? null,
     blocked: sheet ? sheetBlock(doc, sheet, frame.id) ?? (sheetKitDirty ? KIT_EDIT_HINT : null) : "Nothing to apply.",
     status: status || (sheet?.applied ? `Applied to “${target?.name ?? sheet.frameName}”. Cmd+Z undoes it.` : "One click applies a layout to this frame."),
     apply(templateId) {
@@ -139,25 +120,16 @@ export function AdSheet({ canvasId, doc, frame, inputs, fonts, ad, onApplied }: 
       void ad.compose({ ...sheet.inputs, headline: props.headline, templateId }, fonts, comparison.kit);
     },
   };
-
   return (
     <div data-testid="ad-sheet" className="space-y-2">
-      <button type="button" data-testid="ad-sheet-compare" className={PANEL_BUTTON} disabled={!canCompare} onClick={compare}>
-        {sheet && sheet.frameId === frame.id ? "Compare again" : "Compare layouts"}
-      </button>
+      <button type="button" data-testid="ad-sheet-compare" className={PANEL_BUTTON} disabled={!canCompare} onClick={compare}>{sheet && sheet.frameId === frame.id ? "Compare again" : "Compare layouts"}</button>
       {!canCompare && <p data-testid="ad-sheet-hint" className="text-xs text-muted-foreground">{kitDirty ? KIT_EDIT_HINT : headline ? "Pick a Background to compare three layouts." : "Write a headline to compare layouts."}</p>}
       {sheet && (program ? (
         <section data-testid="agent-generated-block" data-library={sheet.libraryId} data-version={sheet.version} data-sheet-frame={sheet.frameId === frame.id ? "selected" : "other"} className="rounded-xl border border-gray-800 bg-gray-900 px-3 py-3 text-gray-200">
-          <AdSheetContext.Provider value={host}>
-            <PanelBoundary library="ad" resetKey={`${sheet.seq}`}>
-              <Suspense fallback={<p className="text-xs text-muted-foreground">Preparing panel…</p>}><AdRenderer key={sheet.seq} program={program} /></Suspense>
-            </PanelBoundary>
-          </AdSheetContext.Provider>
+          <AdSheetContext.Provider value={host}><PanelBoundary library="ad" resetKey={`${sheet.seq}`}><Suspense fallback={<p className="text-xs text-muted-foreground">Preparing panel…</p>}><AdRenderer key={sheet.seq} program={program} /></Suspense></PanelBoundary></AdSheetContext.Provider>
         </section>
       ) : (
-        <p data-testid="ad-sheet-unavailable" className="text-xs text-muted-foreground">
-          Contact sheet unavailable. <button type="button" data-testid="ad-sheet-rebuild" className="underline max-sm:min-h-11" disabled={!canCompare} onClick={compare}>Rebuild</button>
-        </p>
+        <p data-testid="ad-sheet-unavailable" className="text-xs text-muted-foreground">Contact sheet unavailable. <button type="button" data-testid="ad-sheet-rebuild" className="underline max-sm:min-h-11" disabled={!canCompare} onClick={compare}>Rebuild</button></p>
       ))}
       {status && !sheet && <p role="status" className="text-xs text-muted-foreground">{status}</p>}
     </div>

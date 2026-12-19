@@ -3,7 +3,7 @@ import { Panel as ad } from "./panels/ad";
 import { Panel as appScreen } from "./panels/app-screen";
 import { Panel as board } from "./panels/board";
 import { Panel as brandKit } from "./panels/brand-kit";
-import { Panel as clip } from "./panels/clip";
+import { ClipPanel as clip } from "./clip/ClipPanel";
 import { Panel as motion } from "./panels/motion";
 import { Panel as site } from "./panels/site";
 import { Panel as storyboard } from "./panels/storyboard";

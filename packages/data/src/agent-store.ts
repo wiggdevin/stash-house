@@ -21,10 +21,11 @@ export type GenerationFollowContext = z.infer<typeof FollowContextSchema>;
 const toConv = (r: Row): Conversation => ({ id: r.id as string, scope: r.scope as string, title: r.title as string, createdAt: r.created_at as string, updatedAt: r.updated_at as string });
 const OWN_CONV = "agent_conversations WHERE workspace_id = :workspace AND user_id = :actor";
 const OWN_JOB = "generation_jobs WHERE workspace_id = :workspace AND requester_id = :actor";
+const OWN_W = "workspace_id = :workspace AND user_id = :actor";
+const REQ_W = "workspace_id = :workspace AND requester_id = :actor";
 
 export class AgentStore {
   constructor(readonly store: Store) {}
-
   createConversation(scope: string, title: string): Conversation {
     const now = nowIso(), id = uid("c"), clean = storedTitle(title);
     this.store.prepare("INSERT INTO agent_conversations (workspace_id, user_id, id, scope, title, claude_session, created_at, updated_at) VALUES (:workspace, :actor, ?, ?, ?, NULL, ?, ?)").run(id, scope, clean, now, now);
@@ -35,16 +36,14 @@ export class AgentStore {
     return (this.store.prepare(`SELECT * FROM ${OWN_CONV} AND scope = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?`).all(scope, Math.max(1, Math.min(200, Math.floor(limit)))) as Row[]).map(toConv);
   }
   renameConversation(id: string, title: string): Conversation | null {
-    this.store.prepare(`UPDATE agent_conversations SET title = ? WHERE workspace_id = :workspace AND user_id = :actor AND id = ?`).run(storedTitle(title), id);
+    this.store.prepare(`UPDATE agent_conversations SET title = ? WHERE ${OWN_W} AND id = ?`).run(storedTitle(title), id);
     return this.getConversation(id);
   }
   deleteConversation(id: string): boolean { return Number(this.store.prepare(`DELETE FROM ${OWN_CONV} AND id = ?`).run(id).changes) > 0; }
   private rawSession(id: string): unknown { return (this.store.prepare(`SELECT claude_session FROM ${OWN_CONV} AND id = ?`).get(id) as Row | undefined)?.claude_session; }
+  private writeSession(id: string, value: string | null): void { this.store.prepare(`UPDATE agent_conversations SET claude_session = ? WHERE ${OWN_W} AND id = ?`).run(value, id); }
   claudeSession(id: string): string | null { const s = this.rawSession(id); return typeof s === "string" && SESSION_RE.test(s) ? s : null; }
-  setClaudeSession(id: string, sid: string | null): void {
-    if (sid !== null && !SESSION_RE.test(sid)) throw new Error("invalid claude session id");
-    this.store.prepare("UPDATE agent_conversations SET claude_session = ? WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").run(sid, id);
-  }
+  setClaudeSession(id: string, sid: string | null): void { if (sid !== null && !SESSION_RE.test(sid)) throw new Error("invalid claude session id"); this.writeSession(id, sid); }
   agentSession(id: string): { model: string | null; sessionId: string } | null {
     const s = this.rawSession(id);
     if (typeof s !== "string") return null;
@@ -53,12 +52,11 @@ export class AgentStore {
     return m ? { model: m[1]!, sessionId: m[2]! } : null;
   }
   setAgentSession(id: string, model: string, sid: string | null): void {
-    if (sid === null) return this.setClaudeSession(id, null);
+    if (sid === null) return this.writeSession(id, null);
     const value = `${model}|${sid}`;
     if (!AGENT_SESSION_RE.test(value)) throw new Error("invalid agent session");
-    this.store.prepare("UPDATE agent_conversations SET claude_session = ? WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").run(value, id);
+    this.writeSession(id, value);
   }
-
   appendMessage(m: { conversationId: string; role: "user" | "assistant"; text: string; events?: ChatEvent[]; context?: AgentContext | null }): ChatMessage {
     const events = EventsSchema.parse(m.events ?? []), parsed = m.context == null ? null : AgentContextSchema.parse(m.context);
     const context = parsed && "visible" in parsed ? (({ visible: _v, ...rest }) => rest)(parsed) : parsed;
@@ -66,21 +64,20 @@ export class AgentStore {
     this.store.transaction(() => {
       if (Number(this.store.prepare("INSERT INTO agent_messages (workspace_id, user_id, id, conversation_id, role, text, events, context, created_at) VALUES (:workspace, :actor, ?, ?, ?, ?, ?, ?, ?)")
         .run(id, m.conversationId, m.role, m.text, JSON.stringify(events), context ? JSON.stringify(context) : null, now).changes) !== 1) throw new Error("message not stored");
-      this.store.prepare("UPDATE agent_conversations SET updated_at = ? WHERE workspace_id = :workspace AND user_id = :actor AND id = ?").run(now, m.conversationId);
+      this.store.prepare(`UPDATE agent_conversations SET updated_at = ? WHERE ${OWN_W} AND id = ?`).run(now, m.conversationId);
     });
     return { id, conversationId: m.conversationId, role: m.role, text: m.text, events, context, createdAt: now };
   }
   updateReply(conversationId: string, id: string, text: string, events: ChatEvent[]): void {
-    if (Number(this.store.prepare("UPDATE agent_messages SET text = ?, events = ? WHERE workspace_id = :workspace AND user_id = :actor AND conversation_id = ? AND id = ? AND role = 'assistant'").run(text, JSON.stringify(EventsSchema.parse(events)), conversationId, id).changes) !== 1)
+    if (Number(this.store.prepare(`UPDATE agent_messages SET text = ?, events = ? WHERE ${OWN_W} AND conversation_id = ? AND id = ? AND role = 'assistant'`).run(text, JSON.stringify(EventsSchema.parse(events)), conversationId, id).changes) !== 1)
       throw new Error("reply not stored");
   }
   listMessages(conversationId: string): ChatMessage[] {
-    return (this.store.prepare("SELECT * FROM agent_messages WHERE workspace_id = :workspace AND user_id = :actor AND conversation_id = ? ORDER BY created_at ASC, rowid ASC").all(conversationId) as Row[]).map((r) => ({
+    return (this.store.prepare(`SELECT * FROM agent_messages WHERE ${OWN_W} AND conversation_id = ? ORDER BY created_at ASC, rowid ASC`).all(conversationId) as Row[]).map((r) => ({
       id: r.id as string, conversationId: r.conversation_id as string, role: r.role as "user" | "assistant", text: r.text as string,
       events: readStoredEvents(JSON.parse(r.events as string)), context: r.context == null ? null : AgentContextSchema.parse(JSON.parse(r.context as string)), createdAt: r.created_at as string,
     }));
   }
-
   putJob(job: GenJob): GenJob {
     const j = GenJobSchema.parse(job);
     if (this.store.prepare("SELECT 1 FROM generation_spend WHERE workspace_id=:workspace AND job_id=? AND requester_id<>:actor").get(j.id)) throw new Error("job belongs to another actor");
@@ -91,11 +88,10 @@ export class AgentStore {
       .run(j.id, j.status, j.itemId, j.canvasId ?? null, JSON.stringify(j), j.createdAt, j.updatedAt).changes) throw new Error("job belongs to another actor");
     return j;
   }
-
-  requireGenerationFollow(): void { this.store.prepare("SELECT 1 FROM generation_follow WHERE workspace_id=:workspace AND requester_id=:actor LIMIT 1").get(); }
+  requireGenerationFollow(): void { this.store.prepare(`SELECT 1 FROM generation_follow WHERE ${REQ_W} LIMIT 1`).get(); }
   putFollowContext(id: string, ctx: GenerationFollowContext): void { this.store.prepare("INSERT INTO generation_follow (workspace_id,requester_id,job_id,context_json) VALUES (:workspace,:actor,?,?)").run(id, JSON.stringify(FollowContextSchema.parse(ctx))); }
   getFollowContext(id: string): GenerationFollowContext | null {
-    const r = this.store.prepare("SELECT context_json FROM generation_follow WHERE workspace_id=:workspace AND requester_id=:actor AND job_id=?").get(id);
+    const r = this.store.prepare(`SELECT context_json FROM generation_follow WHERE ${REQ_W} AND job_id=?`).get(id);
     return r ? FollowContextSchema.parse(JSON.parse(String(r.context_json))) : null;
   }
   getJob(id: string): GenJob | null { const r = this.store.prepare(`SELECT json FROM ${OWN_JOB} AND id = ?`).get(id) as Row | undefined; return r ? GenJobSchema.parse(JSON.parse(r.json as string)) : null; }
@@ -110,7 +106,7 @@ export class AgentStore {
     });
   }
   approvalKeyInOtherConversation(conversationId: string, keys: readonly string[]): boolean {
-    const q = this.store.prepare("SELECT 1 FROM agent_messages WHERE workspace_id = :workspace AND user_id = :actor AND conversation_id <> ? AND instr(events, ?) > 0 LIMIT 1");
+    const q = this.store.prepare(`SELECT 1 FROM agent_messages WHERE ${OWN_W} AND conversation_id <> ? AND instr(events, ?) > 0 LIMIT 1`);
     return keys.some((k) => !!q.get(conversationId, JSON.stringify(k)));
   }
   listOpenJobs(): GenJob[] {
@@ -119,7 +115,6 @@ export class AgentStore {
       catch { return []; }
     });
   }
-
   recordSpend(jobId: string, provider: GenProvider, credits: number, day: string): void {
     if (this.store.prepare("SELECT 1 FROM generation_jobs WHERE workspace_id=:workspace AND id=? AND requester_id<>:actor").get(jobId)) throw new Error("job belongs to another actor");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("day must be YYYY-MM-DD");
@@ -131,9 +126,9 @@ export class AgentStore {
   }
   setSpend(jobId: string, credits: number): void {
     if (!Number.isFinite(credits) || credits < 0) throw new Error("credits must be a finite number >= 0");
-    this.store.prepare("UPDATE generation_spend SET credits = ? WHERE workspace_id = :workspace AND requester_id = :actor AND job_id = ?").run(credits, jobId);
+    this.store.prepare(`UPDATE generation_spend SET credits = ? WHERE ${REQ_W} AND job_id = ?`).run(credits, jobId);
   }
-  refundSpend(jobId: string): void { this.store.prepare("DELETE FROM generation_spend WHERE workspace_id = :workspace AND requester_id = :actor AND job_id = ?").run(jobId); }
+  refundSpend(jobId: string): void { this.store.prepare(`DELETE FROM generation_spend WHERE ${REQ_W} AND job_id = ?`).run(jobId); }
   spentOn(day: string, provider?: GenProvider): number {
     const r = (provider ? this.store.prepare("SELECT COALESCE(SUM(credits), 0) AS n FROM generation_spend WHERE workspace_id = :workspace AND day = ? AND provider = ?").get(day, provider)
       : this.store.prepare("SELECT COALESCE(SUM(credits), 0) AS n FROM generation_spend WHERE workspace_id = :workspace AND day = ?").get(day)) as { n: number };

@@ -4,40 +4,47 @@ import type { FrameNode, NativeNode, SiteState } from "@stash/schema";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import type * as Y from "yjs";
+import { ScopedIframe } from "@/lib/auth/scoped-tags";
 import { cn } from "@/lib/cn";
 import { showToast } from "@/library/Toast";
 import { drawableState, owns, resolveFramePage, useSiteBinding, viewOwner } from "./binding";
-import { CanvasPreview } from "./CanvasPreview";
+import { previewUrl } from "./client";
 import { siteController } from "./controller";
 import { getDevicesFrame, getFrameBuiltView, getFramePage, useDevicesFrame, useFrameBuiltView, useFramePage } from "./frame-view";
-import { enterInteract, exitInteract, gatePreviewMessage, getActivePreview, postHighlights, useActivePreview, type PreviewTarget, type ViewDevice } from "./interact";
-import type { Box } from "./place";
-import { setSiteSelection, useSiteSelectionEntry } from "./selection-store";
+import { enterInteract, exitInteract, gatePreviewMessage, getActivePreview, postHighlights, registerActiveFrame, registerView, sameTarget, useActivePreview, type PreviewTarget, type ViewDevice } from "./interact";
+import { overlaps, rectOf, type Box } from "./place";
+import { getSiteSelection, setSiteSelection, useSiteSelectionEntry } from "./selection-store";
 import { siteKey } from "./useSite";
 import { stepBackTarget } from "./versions";
 
-const DEVICE_GAP = 48;
-const SIDE_DEVICES = [
-  { id: "tablet", label: "Tablet", width: 820, height: 1180 },
-  { id: "phone", label: "Phone", width: 390, height: 844 },
-] as const;
+const focusFrame = (el: HTMLIFrameElement) => { if (document.activeElement === el) el.blur(); el.focus(); el.contentWindow?.focus(); };
+export function CanvasPreview({ target, file, title, width, height, testid }: { target: PreviewTarget; file: string; title: string; width: number; height: number; testid: string }) {
+  const active = useActivePreview(), on = !!active && sameTarget(active, target), gen = on ? active.gen : 0;
+  const { canvasId, frameId, makeId, page, rev, device } = target, viewId = `${frameId}:${device}`;
+  const ref = useCallback((el: HTMLIFrameElement | null) => {
+    registerView(viewId, el ? { canvasId, frameId, makeId, page, rev, device, el } : null);
+    if (on) { registerActiveFrame(gen, el); if (el) focusFrame(el); }
+  }, [viewId, canvasId, frameId, makeId, page, rev, device, on, gen]);
+  return (
+    <ScopedIframe key={`${makeId}:${page}:${rev}:${gen}`} ref={ref} data-testid={testid} data-interact={on || undefined} src={previewUrl(makeId, rev, file)} title={on ? `${title}, interacting. Escape to leave.` : title} sandbox="allow-scripts" referrerPolicy="no-referrer" tabIndex={on ? 0 : -1} inert={!on} aria-hidden={on ? undefined : "true"} onLoad={(e) => { const el = e.currentTarget; postHighlights(getSiteSelection(), el); if (on && getActivePreview()?.gen === gen && document.activeElement === el) focusFrame(el); }} className="absolute top-0 left-0 block border-0" style={{ width, height, pointerEvents: on ? "auto" : "none" }} />
+  );
+}
 
-const rectOf = (f: FrameNode): Box => ({ l: f.left - f.width / 2, t: f.top - f.height / 2, r: f.left + f.width / 2, b: f.top + f.height / 2 });
-const overlaps = (a: Box, b: Box) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
+const DEVICE_GAP = 48, SIDE_DEVICES = [{ id: "tablet", label: "Tablet", width: 820, height: 1180 }, { id: "phone", label: "Phone", width: 390, height: 844 }] as const;
+const NO_OWNER = (): FrameNode | undefined => undefined;
+const enterRef: { current: ((frameId: string, device: ViewDevice) => void) | null } = { current: null };
+const requestInteract = (frameId: string, device: ViewDevice) => enterRef.current?.(frameId, device);
+const TEXT_ENTRY = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
+type View = { left: number; top: number; right: number; bottom: number } | undefined;
+type Live = { target: PreviewTarget; file: string; title: string } | { gone: true } | { culled: true } | null;
 
 function viewRect(f: FrameNode, device: ViewDevice): Box {
   const r = rectOf(f);
   if (device === "desktop") return r;
   let l = r.r + DEVICE_GAP;
-  for (const d of SIDE_DEVICES) {
-    if (d.id === device) return { l, t: r.t, r: l + d.width, b: r.t + d.height };
-    l += d.width + DEVICE_GAP;
-  }
+  for (const d of SIDE_DEVICES) { if (d.id === device) return { l, t: r.t, r: l + d.width, b: r.t + d.height }; l += d.width + DEVICE_GAP; }
   return r;
 }
-
-type View = { left: number; top: number; right: number; bottom: number } | undefined;
-type Live = { target: PreviewTarget; file: string; title: string } | { gone: true } | { culled: true } | null;
 
 export function liveView({ canvasId, frame, kids, builtView, state, page, devicesFrame, view, device, ownerOf }: {
   canvasId: string; frame: FrameNode | undefined; kids: number; builtView: boolean; state: SiteState | null;
@@ -53,26 +60,16 @@ export function liveView({ canvasId, frame, kids, builtView, state, page, device
   return { target: { canvasId, frameId: frame.id, makeId: frame.makeId, page: shown.path, rev: state.rev, device }, file: shown.file, title: shown.title || "Home" };
 }
 
-const NO_OWNER = (): FrameNode | undefined => undefined;
-const enterRef: { current: ((frameId: string, device: ViewDevice) => void) | null } = { current: null };
-const requestInteract = (frameId: string, device: ViewDevice) => enterRef.current?.(frameId, device);
-const TEXT_ENTRY = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
-
 export function InteractLayer({ canvasId, frames, childrenOf, selected, zoom, view, select, doc }: {
   canvasId: string; frames: readonly FrameNode[]; childrenOf: ReadonlyMap<string, NativeNode[]>;
   selected: ReadonlySet<string>; zoom: number; view: View; select?: (ids: string[]) => void; doc: Y.Doc;
 }) {
-  const qc = useQueryClient();
-  const active = useActivePreview();
-  const mine = active && active.canvasId === canvasId ? active : null;
-  useSiteBinding(mine?.makeId ?? null);
-  useFramePage(mine?.frameId ?? "");
-  useFrameBuiltView(mine?.frameId ?? "");
-  useDevicesFrame();
+  const qc = useQueryClient(), active = useActivePreview(), mine = active?.canvasId === canvasId ? active : null;
+  useSiteBinding(mine?.makeId ?? null); useFramePage(mine?.frameId ?? ""); useFrameBuiltView(mine?.frameId ?? ""); useDevicesFrame();
   const entry = useSiteSelectionEntry();
-
   const props = useRef({ canvasId, frames, childrenOf, selected, view, select, doc });
   props.current = { canvasId, frames, childrenOf, selected, view, select, doc };
+
   const live = useCallback((frameId: string, device: ViewDevice): Live => {
     const p = props.current, frame = p.frames.find((f) => f.id === frameId);
     return liveView({
@@ -105,11 +102,7 @@ export function InteractLayer({ canvasId, frames, childrenOf, selected, zoom, vi
       const a = got.active;
       if (got.kind === "select") {
         const m = got.msg;
-        setSiteSelection(
-          { makeId: a.makeId, rev: a.rev, page: a.page, stashId: m.stashId, tag: m.tag, text: m.text ?? "" },
-          { surface: "canvas", canvasId: a.canvasId, frameId: a.frameId },
-          m.section !== undefined && m.shared !== undefined ? { section: m.section, shared: m.shared } : undefined,
-        );
+        setSiteSelection({ makeId: a.makeId, rev: a.rev, page: a.page, stashId: m.stashId, tag: m.tag, text: m.text ?? "" }, { surface: "canvas", canvasId: a.canvasId, frameId: a.frameId }, m.section !== undefined && m.shared !== undefined ? { section: m.section, shared: m.shared } : undefined);
         return;
       }
       if (got.key === "Escape" || got.key === "zoom-exit") return exitInteract("frame");
@@ -138,13 +131,8 @@ export function InteractLayer({ canvasId, frames, childrenOf, selected, zoom, vi
     if (selected.size !== 1 || !selected.has(mine.frameId)) exitInteract("keep");
   });
 
-  const navKey = `${zoom}|${view?.left}|${view?.top}|${view?.right}|${view?.bottom}`;
-  const lastNav = useRef(navKey);
-  useEffect(() => {
-    if (lastNav.current === navKey) return;
-    lastNav.current = navKey;
-    if (getActivePreview()?.canvasId === canvasId) exitInteract("frame");
-  }, [navKey, canvasId]);
+  const navKey = `${zoom}|${view?.left}|${view?.top}|${view?.right}|${view?.bottom}`, lastNav = useRef(navKey);
+  useEffect(() => { if (lastNav.current !== navKey) { lastNav.current = navKey; if (getActivePreview()?.canvasId === canvasId) exitInteract("frame"); } }, [navKey, canvasId]);
 
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
@@ -158,25 +146,16 @@ export function InteractLayer({ canvasId, frames, childrenOf, selected, zoom, vi
       clearTimeout(check);
       check = window.setTimeout(() => {
         const at = document.activeElement;
-        if (getActivePreview()?.canvasId !== canvasId || !at || at === document.body) return;
-        if (at.matches("iframe[data-interact]") || at.closest("[data-site-interact-control]")) return;
+        if (getActivePreview()?.canvasId !== canvasId || !at || at === document.body || at.matches("iframe[data-interact]") || at.closest("[data-site-interact-control]")) return;
         exitInteract("keep");
       }, 0);
     };
-    document.addEventListener("pointerdown", onDown, true);
-    document.addEventListener("focusin", onFocusMove, true);
-    window.addEventListener("blur", onFocusMove);
-    return () => {
-      clearTimeout(check);
-      document.removeEventListener("pointerdown", onDown, true);
-      document.removeEventListener("focusin", onFocusMove, true);
-      window.removeEventListener("blur", onFocusMove);
-    };
+    document.addEventListener("pointerdown", onDown, true); document.addEventListener("focusin", onFocusMove, true); window.addEventListener("blur", onFocusMove);
+    return () => { clearTimeout(check); document.removeEventListener("pointerdown", onDown, true); document.removeEventListener("focusin", onFocusMove, true); window.removeEventListener("blur", onFocusMove); };
   }, [canvasId]);
 
   useEffect(() => {
-    const frameOf = (t: EventTarget | null) =>
-      (t instanceof Element ? t.closest<HTMLElement>('[data-testid^="maker-frame-"][role="group"]') : null)?.dataset.testid?.slice("maker-frame-".length) ?? null;
+    const frameOf = (t: EventTarget | null) => (t instanceof Element ? t.closest<HTMLElement>('[data-testid^="maker-frame-"][role="group"]') : null)?.dataset.testid?.slice("maker-frame-".length) ?? null;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
       const id = frameOf(e.target), p = props.current;
@@ -190,8 +169,7 @@ export function InteractLayer({ canvasId, frames, childrenOf, selected, zoom, vi
       const now = live(id, "desktop");
       if (now && "target" in now) enter(id, "desktop");
     };
-    document.addEventListener("keydown", onKey, true);
-    document.addEventListener("dblclick", onDbl);
+    document.addEventListener("keydown", onKey, true); document.addEventListener("dblclick", onDbl);
     return () => { document.removeEventListener("keydown", onKey, true); document.removeEventListener("dblclick", onDbl); };
   }, [live, enter]);
 
@@ -199,41 +177,20 @@ export function InteractLayer({ canvasId, frames, childrenOf, selected, zoom, vi
   return null;
 }
 
-export function FrameDevices({ canvasId, frame, kids, zoom, view, select }: {
-  canvasId: string; frame: FrameNode; kids: number; zoom: number; view: View; select?: (ids: string[]) => void;
-}) {
-  const px = 1 / Math.max(zoom, 0.01);
-  const binding = useSiteBinding(frame.makeId);
-  const builtView = useFrameBuiltView(frame.id);
-  const page = useFramePage(frame.id);
-  const devicesFrame = useDevicesFrame();
-  const active = useActivePreview();
+export function FrameDevices({ canvasId, frame, kids, zoom, view, select }: { canvasId: string; frame: FrameNode; kids: number; zoom: number; view: View; select?: (ids: string[]) => void }) {
+  const px = 1 / Math.max(zoom, 0.01), binding = useSiteBinding(frame.makeId), builtView = useFrameBuiltView(frame.id), page = useFramePage(frame.id), devicesFrame = useDevicesFrame(), active = useActivePreview();
   return (
     <>
       {SIDE_DEVICES.map((d) => {
         const now = liveView({ canvasId, frame, kids, builtView, state: binding.gone ? null : binding.data, page, devicesFrame, view, device: d.id, ownerOf: NO_OWNER });
         if (!now || !("target" in now)) return null;
-        const r = viewRect(frame, d.id);
-        const on = active?.canvasId === canvasId && active.frameId === frame.id && active.device === d.id;
+        const r = viewRect(frame, d.id), on = active?.canvasId === canvasId && active.frameId === frame.id && active.device === d.id;
         return (
           <div key={d.id} className="absolute" style={{ left: r.l, top: r.t, width: d.width, height: d.height }} data-testid={`site-device-view-${d.id}-${frame.id}`}>
-            <button
-              type="button" style={{ transform: `scale(${px})` }}
-              className={cn("pointer-events-auto absolute bottom-full left-0 mb-1.5 w-max origin-bottom-left rounded-full text-[11px] leading-none whitespace-nowrap transition-colors duration-over hover:text-white focus-visible:ring-2 focus-visible:ring-[#fdfdfd]/60 focus-visible:outline-none pointer-coarse:py-2", on ? "text-white" : "text-muted-foreground")}
-              aria-label={on ? `${d.label} ${d.width}, interacting` : `Interact with the ${d.label.toLowerCase()} view, ${d.width} wide`}
-              onPointerDown={(e) => e.stopPropagation()} onClick={() => (on ? exitInteract("frame") : requestInteract(frame.id, d.id))}
-              data-site-interact-control="" data-testid={`site-device-label-${d.id}-${frame.id}`}
-            >
-              <span className="font-medium">{d.label}</span>
-              <span className="ml-1.5 tabular-nums opacity-70">{d.width}</span>
-              {on ? <span className="ml-1.5">· Interacting</span> : null}
+            <button type="button" style={{ transform: `scale(${px})` }} className={cn("pointer-events-auto absolute bottom-full left-0 mb-1.5 w-max origin-bottom-left rounded-full text-[11px] leading-none whitespace-nowrap transition-colors duration-over hover:text-white focus-visible:ring-2 focus-visible:ring-[#fdfdfd]/60 focus-visible:outline-none pointer-coarse:py-2", on ? "text-white" : "text-muted-foreground")} aria-label={on ? `${d.label} ${d.width}, interacting` : `Interact with the ${d.label.toLowerCase()} view, ${d.width} wide`} onPointerDown={(e) => e.stopPropagation()} onClick={() => (on ? exitInteract("frame") : requestInteract(frame.id, d.id))} data-site-interact-control="" data-testid={`site-device-label-${d.id}-${frame.id}`}>
+              <span className="font-medium">{d.label}</span><span className="ml-1.5 tabular-nums opacity-70">{d.width}</span>{on && <span className="ml-1.5">· Interacting</span>}
             </button>
-            <div
-              className="pointer-events-auto absolute inset-0 overflow-hidden bg-white"
-              style={{ boxShadow: on ? `0 0 0 ${2 * px}px rgb(var(--brand))` : "0 0 0 1px rgb(var(--gray-800) / 0.6)" }}
-              onPointerDown={(e) => { if (e.button === 0 || e.pointerType !== "mouse") { e.stopPropagation(); select?.([frame.id]); } }}
-              onDoubleClick={() => requestInteract(frame.id, d.id)}
-            >
+            <div className="pointer-events-auto absolute inset-0 overflow-hidden bg-white" style={{ boxShadow: on ? `0 0 0 ${2 * px}px rgb(var(--brand))` : "0 0 0 1px rgb(var(--gray-800) / 0.6)" }} onPointerDown={(e) => { if (e.button === 0 || e.pointerType !== "mouse") { e.stopPropagation(); select?.([frame.id]); } }} onDoubleClick={() => requestInteract(frame.id, d.id)}>
               <CanvasPreview target={now.target} file={now.file} title={`${d.label} preview: ${now.title}`} width={d.width} height={d.height} testid={`site-device-preview-${d.id}-${frame.id}`} />
             </div>
           </div>

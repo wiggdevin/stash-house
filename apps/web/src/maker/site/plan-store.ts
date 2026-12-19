@@ -13,16 +13,14 @@ export const EMPTY_PLAN: SitePlan = { sections: [], palette: null, fontItemIds: 
 function writeWhole(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, file);
+  writeFileSync(tmp, text); renameSync(tmp, file);
 }
 
 export function readSitePlan(makeId: string): SitePlan {
   try {
     const file = sitePlanFile(makeId);
     if (!existsSync(file)) return EMPTY_PLAN;
-    const text = readFileSync(file, "utf8");
-    const parsed = SitePlanSchema.safeParse(JSON.parse(text));
+    const text = readFileSync(file, "utf8"), parsed = SitePlanSchema.safeParse(JSON.parse(text));
     if (!parsed.success) return EMPTY_PLAN;
     let roles: Record<string, z.infer<typeof SiteScrollRoleSchema>> = {};
     try {

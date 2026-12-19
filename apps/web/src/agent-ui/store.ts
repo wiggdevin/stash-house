@@ -6,6 +6,7 @@ import { notifyMotionRender } from "@/maker/motion/render-request";
 import { FRAME_SETTLING_MESSAGE } from "../frame-settling";
 import { AgentHttpError, deleteConversation, getConversation, listConversations, renameConversation, streamChat } from "./client";
 import { readEntry, writeEntry } from "./generation-history";
+import { createStore, lsGet, lsSet, sleep, useStore } from "./shared";
 import { applyEvent, finishTurn, newAssistantTurn, turnsFromMessages, type AssistantTurn, type Turn, type TurnPart, type UserTurn } from "./thread";
 import { forgetCollection } from "./thread/collection";
 
@@ -18,17 +19,12 @@ function referenceIndex({ refs = [], messages }: { refs?: ConversationRef[]; mes
     estimates.set(m.id, cards);
     for (const e of m.events) {
       if (e.type === "start") estimates.set(e.runId, cards);
-      if (e.type === "estimate") {
-        const key = e.estimate.approvalKey, ref = byKey.get(e.callId ? `estimate:${i}:${e.callId}` : key ? `estimate:${key}` : `estimate:#${eventIndex}`);
-        cards.push(ref);
-        if (ref && key) approval.set(key, ref);
-      }
+      if (e.type === "estimate") { const key = e.estimate.approvalKey, ref = byKey.get(e.callId ? `estimate:${i}:${e.callId}` : key ? `estimate:${key}` : `estimate:#${eventIndex}`); cards.push(ref); if (ref && key) approval.set(key, ref); }
       eventIndex++;
     }
   });
   const job = (j: GenJob) => byKey.get(`job:${j.id}`) ?? (j.approvalKey ? approval.get(j.approvalKey) : undefined) ?? byItem.get(j.itemId);
-  const card = (turn: AssistantTurn, part: TurnPart) => part.kind === "generation" ? job(part.job) : part.kind !== "estimate" ? undefined
-    : part.estimate.approvalKey ? approval.get(part.estimate.approvalKey) : estimates.get(turn.runId ?? turn.id)?.[turn.parts.filter((p) => p.kind === "estimate").indexOf(part)];
+  const card = (turn: AssistantTurn, part: TurnPart) => part.kind === "generation" ? job(part.job) : part.kind !== "estimate" ? undefined : part.estimate.approvalKey ? approval.get(part.estimate.approvalKey) : estimates.get(turn.runId ?? turn.id)?.[turn.parts.filter((p) => p.kind === "estimate").indexOf(part)];
   const readyIn = (turn: AssistantTurn) => {
     const shown = new Set<ConversationRef | undefined>();
     for (const part of turn.parts) {
@@ -41,91 +37,53 @@ function referenceIndex({ refs = [], messages }: { refs?: ConversationRef[]; mes
   return { refs, byItem, card, job, readyIn };
 }
 
-function createStore<T>(initial: T) {
-  let value = initial;
-  const subs = new Set<() => void>();
-  return {
-    get: () => value,
-    set(next: T | ((prev: T) => T)) {
-      const v = typeof next === "function" ? (next as (p: T) => T)(value) : next;
-      if (!Object.is(v, value)) { value = v; for (const s of subs) s(); }
-    },
-    subscribe: (fn: () => void) => (subs.add(fn), () => void subs.delete(fn)),
-  };
-}
-
-const lsGet = (k: string | null) => { try { return k ? (globalThis.localStorage?.getItem(k) ?? null) : null; } catch { return null; } };
-const lsSet = (k: string | null, v: string | null) => { if (!k) return; try { v !== null ? globalThis.localStorage?.setItem(k, v) : globalThis.localStorage?.removeItem(k); } catch { /* ignore */ } };
-
-export type ModelChoice = AgentModel;
-const MODEL_KEY = (key: string) => `stash.agent.model.${key}`;
-const storedModel = (key: string): ModelChoice => {
-  if (appPath("/") !== "/") return AGENT_DEFAULT_MODEL;
-  const p = StoredAgentModelSchema.safeParse(lsGet(MODEL_KEY(key)));
-  return p.success ? p.data : AGENT_DEFAULT_MODEL;
-};
-const THREAD_KEY = (scope: AgentScope) =>
-  scope.type !== "canvas" ? null : appPath("/") === "/" ? `stash.agent.thread.${scopeKey(scope)}` : `stash.agent.thread.${appPath("/")}${scopeKey(scope)}`;
-
-export type ThreadState = "idle" | "loading" | "ready" | "empty" | "new" | "failed";
+type ThreadState = "idle" | "loading" | "ready" | "empty" | "new" | "failed";
 export type ThreadOpKind = "restore" | "open" | "delete" | "rename";
-export interface ThreadOp { readonly kind: ThreadOpKind | "list"; }
 type UnsentTurn = { conversationId: string | null; user: UserTurn; reply: AssistantTurn };
-const withoutUnsent = (turns: Turn[], drafts: UnsentTurn[]) => turns.filter((t) => !drafts.some((d) => d.user.id === t.id || d.reply.id === t.id));
-const withUnsent = (s: ChatSession, id: string, turns: Turn[]) => [...turns, ...s.unsent.filter((t) => t.conversationId === id).flatMap((t) => [t.user, t.reply])];
-
 export interface ChatSession {
   key: string; scope: AgentScope; turns: Turn[]; references?: ReturnType<typeof referenceIndex>; busy: boolean; frames: FrameRun[];
-  conversationId: string | null; model: ModelChoice; thread: ThreadState; threads: Conversation[] | null;
-  threadsNote: string | null; listNote: string | null; op: ThreadOp | null; stale: boolean; unsent: UnsentTurn[];
+  conversationId: string | null; model: AgentModel; thread: ThreadState; threads: Conversation[] | null;
+  threadsNote: string | null; listNote: string | null; op: { readonly kind: ThreadOpKind | "list" } | null; stale: boolean; unsent: UnsentTurn[];
 }
 export interface FrameRun { frame: { id: string; name: string }; controller: AbortController; conversationId: string | null; turns: Turn[]; references?: ChatSession["references"]; live: boolean; settling: boolean; }
 
+const MODEL_KEY = (key: string) => `stash.agent.model.${key}`;
+const storedModel = (key: string): AgentModel => { const p = appPath("/") === "/" ? StoredAgentModelSchema.safeParse(lsGet(MODEL_KEY(key))) : null; return p?.success ? p.data : AGENT_DEFAULT_MODEL; };
+const THREAD_KEY = (scope: AgentScope) => scope.type !== "canvas" ? null : appPath("/") === "/" ? `stash.agent.thread.${scopeKey(scope)}` : `stash.agent.thread.${appPath("/")}${scopeKey(scope)}`;
+const withoutUnsent = (turns: Turn[], drafts: UnsentTurn[]) => turns.filter((t) => !drafts.some((d) => d.user.id === t.id || d.reply.id === t.id));
+const withUnsent = (s: ChatSession, id: string, turns: Turn[]) => [...turns, ...s.unsent.filter((t) => t.conversationId === id).flatMap((t) => [t.user, t.reply])];
+const loadedThread = (id: string, r: Awaited<ReturnType<typeof getConversation>>, extra: Partial<ChatSession> = {}) => (x: ChatSession): Partial<ChatSession> => ({ conversationId: id, references: referenceIndex(r), turns: withUnsent(x, id, turnsFromMessages(r.messages)), thread: "ready", stale: false, ...extra });
+
 const sessions = createStore<ReadonlyMap<string, ChatSession>>(new Map());
-const controllers = new Map<string, AbortController>(), blanks = new Map<string, ChatSession>(), reads = new Map<string, symbol>();
-const listReads = new Map<string, Promise<Conversation[]>>(), stoppedAt = new Map<string, number>();
+const controllers = new Map<string, AbortController>(), blanks = new Map<string, ChatSession>(), reads = new Map<string, symbol>(), listReads = new Map<string, Promise<Conversation[]>>(), stoppedAt = new Map<string, number>();
 let seq = 0, epoch = 0;
 const nextId = () => `t${++seq}`;
-const blank = (scope: AgentScope): ChatSession => ({
-  key: scopeKey(scope), scope, turns: [], busy: false, frames: [], conversationId: null, model: storedModel(scopeKey(scope)),
-  thread: "idle", threads: null, threadsNote: null, listNote: null, op: null, stale: false, unsent: [],
-});
-const update = (scope: AgentScope, fn: (s: ChatSession) => ChatSession) => {
-  const key = scopeKey(scope);
-  sessions.set((m) => new Map(m).set(key, fn(m.get(key) ?? blank(scope))));
-};
-const updateRunning = (scope: AgentScope, turnId: string, fn: (t: AssistantTurn) => AssistantTurn) =>
-  update(scope, (s) => ({ ...s, turns: s.turns.map((t) => (t.id === turnId && t.role === "assistant" ? fn(t) : t)) }));
+const blank = (scope: AgentScope): ChatSession => ({ key: scopeKey(scope), scope, turns: [], busy: false, frames: [], conversationId: null, model: storedModel(scopeKey(scope)), thread: "idle", threads: null, threadsNote: null, listNote: null, op: null, stale: false, unsent: [] });
+const update = (scope: AgentScope, fn: (s: ChatSession) => ChatSession) => { const key = scopeKey(scope); sessions.set((m) => new Map(m).set(key, fn(m.get(key) ?? blank(scope)))); };
+const updateRunning = (scope: AgentScope, turnId: string, fn: (t: AssistantTurn) => AssistantTurn) => update(scope, (s) => ({ ...s, turns: s.turns.map((t) => (t.id === turnId && t.role === "assistant" ? fn(t) : t)) }));
 
 export const getSession = (scope: AgentScope): ChatSession => sessions.get().get(scopeKey(scope)) ?? blank(scope);
 export function useChatSession(scope: AgentScope): ChatSession {
   const key = scopeKey(scope), read = () => sessions.get().get(key) ?? blanks.get(key) ?? (blanks.set(key, blank(scope)), blanks.get(key)!);
   return useSyncExternalStore(sessions.subscribe, read, read);
 }
-export function setModel(scope: AgentScope, model: ModelChoice) { if (appPath("/") === "/") lsSet(MODEL_KEY(scopeKey(scope)), model); update(scope, (s) => ({ ...s, model })); }
-export function clearUnsent(scope: AgentScope, id: string) {
-  update(scope, (s) => { const d = s.unsent.find((t) => t.user.id === id); return d ? { ...s, turns: withoutUnsent(s.turns, [d]), unsent: s.unsent.filter((t) => t !== d) } : s; });
-}
+export function setModel(scope: AgentScope, model: AgentModel) { if (appPath("/") === "/") lsSet(MODEL_KEY(scopeKey(scope)), model); update(scope, (s) => ({ ...s, model })); }
+export function clearUnsent(scope: AgentScope, id: string) { update(scope, (s) => { const d = s.unsent.find((t) => t.user.id === id); return d ? { ...s, turns: withoutUnsent(s.turns, [d]), unsent: s.unsent.filter((t) => t !== d) } : s; }); }
 
 export async function refreshReferences(scope: AgentScope, id: string) {
   const before = getSession(scope);
   if (before.conversationId !== id) return;
-  const token = Symbol();
-  reads.set(before.key, token);
+  const token = Symbol(); reads.set(before.key, token);
   try {
     const detail = await getConversation(id, before.key), cur = getSession(scope);
     if (reads.get(before.key) === token && cur.conversationId === id && cur.references === before.references) update(scope, (s) => ({ ...s, references: referenceIndex(detail) }));
   } catch { /* keep last snapshot */ } finally { if (reads.get(before.key) === token) reads.delete(before.key); }
 }
-
 export function resetSession(scope: AgentScope) {
   if (controllers.has(scopeKey(scope))) stopChat(scope);
   for (const r of getSession(scope).frames) if (!r.conversationId) r.controller.abort();
   const s = getSession(scope);
-  update(scope, (x) => ({
-    ...blank(scope), frames: x.frames, busy: x.busy, model: x.model, threads: x.threads, threadsNote: x.threadsNote, listNote: x.listNote,
-    unsent: x.unsent.filter((t) => t.conversationId !== null), thread: "new", op: x.op?.kind === "delete" || x.op?.kind === "rename" ? x.op : null,
-  }));
+  update(scope, (x) => ({ ...blank(scope), frames: x.frames, busy: x.busy, model: x.model, threads: x.threads, threadsNote: x.threadsNote, listNote: x.listNote, unsent: x.unsent.filter((t) => t.conversationId !== null), thread: "new", op: x.op?.kind === "delete" || x.op?.kind === "rename" ? x.op : null }));
   if (s.op?.kind === "restore" && s.threads === null) void refreshThreads(scope);
 }
 
@@ -134,19 +92,14 @@ const LIST_NOTES = ["Chat history is not available yet.", "Chat history could no
 const listNoteOf = (e: unknown) => (unbuilt(e) ? LIST_NOTES[0] : LIST_NOTES[1]);
 const listOk = (note: string | null) => ((LIST_NOTES as readonly string[]).includes(note ?? "") ? null : note);
 const OPEN_FAILED = "That chat could not be opened. Try again.", shows = (s: ChatSession) => s.thread === "ready" || s.turns.length > 0;
-
 function readList(key: string): Promise<Conversation[]> {
-  const p = listConversations(key);
-  listReads.set(key, p);
-  const clear = () => void (listReads.get(key) === p && listReads.delete(key));
-  p.then(clear, clear);
-  return p;
+  const p = listConversations(key), clear = () => void (listReads.get(key) === p && listReads.delete(key));
+  listReads.set(key, p); p.then(clear, clear); return p;
 }
-
 function take(scope: AgentScope, kind: ThreadOpKind | "list", adopt = false) {
   const s = getSession(scope);
   if (pendingOp(s) || (kind !== "list" && s.busy)) return null;
-  const token: ThreadOp = { kind }, relist = kind !== "list" && !adopt && s.op?.kind === "list", loading = kind === "restore" || (kind === "open" && !shows(s));
+  const token = { kind }, relist = kind !== "list" && !adopt && s.op?.kind === "list", loading = kind === "restore" || (kind === "open" && !shows(s));
   update(scope, (x) => ({ ...x, op: token, ...(loading ? { thread: "loading" as const, threadsNote: null } : {}) }));
   const owns = () => getSession(scope).op === token;
   const end = (patch: Partial<ChatSession> | ((s: ChatSession) => Partial<ChatSession>) = {}) => {
@@ -164,21 +117,18 @@ export async function refreshThreads(scope: AgentScope): Promise<void> {
   try { const threads = await readList(scopeKey(scope)); op.end((s) => ({ threads, threadsNote: listOk(s.threadsNote), listNote: null })); }
   catch (e) { const note = listNoteOf(e); op.end((s) => ({ threads: s.threads ?? [], threadsNote: listOk(s.threadsNote) ?? note, listNote: note })); }
 }
-
 export async function ensureThreads(scope: AgentScope): Promise<void> {
   const s = getSession(scope), pending = s.op?.kind === "list" ? listReads.get(scopeKey(scope)) : undefined;
   if (pending) return void (await pending.catch(() => undefined));
   if (s.threads === null || s.listNote !== null) return refreshThreads(scope);
 }
-
 export const pendingOp = (s: ChatSession): ThreadOpKind | null => (s.op && s.op.kind !== "list" ? s.op.kind : null);
 export const sendBlocked = (s: ChatSession): ThreadOpKind | "failed" | null => pendingOp(s) ?? (s.thread === "failed" ? "failed" : null);
 
 export async function restoreThread(scope: AgentScope): Promise<void> {
   const s = getSession(scope);
   if (scope.type !== "canvas" || s.busy || s.conversationId || s.turns.length) return ensureThreads(scope);
-  const key = scopeKey(scope), joined = s.op?.kind === "list" ? listReads.get(key) : undefined, loaded = s.threads !== null && s.listNote === null ? s.threads : null;
-  const op = take(scope, "restore", !!joined);
+  const key = scopeKey(scope), joined = s.op?.kind === "list" ? listReads.get(key) : undefined, loaded = s.threads !== null && s.listNote === null ? s.threads : null, op = take(scope, "restore", !!joined);
   if (!op) return;
   const storageKey = THREAD_KEY(scope), failList = (e: unknown) => op.end((x) => ({ threads: x.threads ?? [], threadsNote: listNoteOf(e), listNote: listNoteOf(e), thread: unbuilt(e) ? "empty" : "failed" }));
   let list: Conversation[];
@@ -186,14 +136,12 @@ export async function restoreThread(scope: AgentScope): Promise<void> {
   if (!op.owns()) return;
   update(scope, (x) => ({ ...x, threads: list, threadsNote: null, listNote: null }));
   const remembered = lsGet(storageKey);
-  let pick = remembered ?? list[0]?.id, relisted = false;
-  while (pick) {
+  for (let pick = remembered ?? list[0]?.id, relisted = false; pick; ) {
     const id = pick;
     try {
       const r = await getConversation(id, key);
       if (!op.owns()) return;
-      lsSet(storageKey, id);
-      return void op.end((x) => ({ conversationId: id, references: referenceIndex(r), turns: withUnsent(x, id, turnsFromMessages(r.messages)), thread: "ready", stale: false }));
+      lsSet(storageKey, id); return void op.end(loadedThread(id, r));
     } catch (e) {
       if (!op.owns()) return;
       if (!(e instanceof AgentHttpError && e.status === 404) || relisted) return void op.end({ conversationId: e instanceof AgentHttpError && e.status === 404 ? null : id, thread: "failed", threadsNote: OPEN_FAILED });
@@ -207,7 +155,6 @@ export async function restoreThread(scope: AgentScope): Promise<void> {
   }
   op.end({ thread: "empty" });
 }
-
 export async function openThread(scope: AgentScope, id: string): Promise<"opened" | "failed" | "stale"> {
   const s = getSession(scope), cached = s.frames.find((r) => r.conversationId === id);
   if (cached && !pendingOp(s) && !controllers.has(s.key)) { openFrameRun(scope, cached); return "opened"; }
@@ -217,67 +164,35 @@ export async function openThread(scope: AgentScope, id: string): Promise<"opened
   try {
     const r = await getConversation(id, scopeKey(scope));
     if (!op.owns()) return "stale";
-    lsSet(storageKey, id);
-    op.end((x) => ({ conversationId: id, references: referenceIndex(r), turns: withUnsent(x, id, turnsFromMessages(r.messages)), thread: "ready", stale: false, threadsNote: null }));
-    return "opened";
+    lsSet(storageKey, id); op.end(loadedThread(id, r, { threadsNote: null })); return "opened";
   } catch (e) {
     if (!op.owns()) return "stale";
     if (e instanceof AgentHttpError && e.status === 404) {
       if (lsGet(storageKey) === id) lsSet(storageKey, null);
       op.end((x) => ({ threads: x.threads?.filter((c) => c.id !== id) ?? null, threadsNote: "That chat no longer exists.", ...(x.conversationId === id || x.thread === "loading" ? { conversationId: null, references: undefined, turns: [], thread: "new" as const, stale: false } : {}) }));
-      return "failed";
-    }
-    op.end((x) => (shows(x) ? { threadsNote: OPEN_FAILED } : { conversationId: id, turns: [], thread: "failed", threadsNote: OPEN_FAILED }));
+    } else op.end((x) => (shows(x) ? { threadsNote: OPEN_FAILED } : { conversationId: id, turns: [], thread: "failed", threadsNote: OPEN_FAILED }));
     return "failed";
   }
 }
-
 export async function renameThread(scope: AgentScope, id: string, title: string): Promise<void> {
   const clean = cleanTitle(title), op = clean ? take(scope, "rename") : null;
   if (!op) return;
   try { const c = await renameConversation(id, scopeKey(scope), clean); op.end((s) => ({ threads: s.threads?.map((x) => (x.id === id ? c : x)) ?? null, threadsNote: null })); }
   catch (e) { op.end({ threadsNote: e instanceof AgentHttpError ? e.message : "That chat could not be renamed." }); }
 }
-
 function forgetThread(scope: AgentScope, id: string, storageKey: string | null, keep: readonly string[] = []): (s: ChatSession) => Partial<ChatSession> {
   if (lsGet(storageKey) === id) lsSet(storageKey, null);
   forgetCollection(scopeKey(scope), id);
-  return (x) => ({
-    threads: x.threads?.filter((c) => c.id !== id) ?? null, frames: x.frames.filter((r) => r.conversationId !== id),
-    ...(x.conversationId === id ? { conversationId: null, references: undefined, turns: x.turns.filter((t) => keep.includes(t.id)), thread: "new" as const, stale: false } : {}),
-  });
+  return (x) => ({ threads: x.threads?.filter((c) => c.id !== id) ?? null, frames: x.frames.filter((r) => r.conversationId !== id), ...(x.conversationId === id ? { conversationId: null, references: undefined, turns: x.turns.filter((t) => keep.includes(t.id)), thread: "new" as const, stale: false } : {}) });
 }
-
 export async function deleteThread(scope: AgentScope, id: string): Promise<boolean> {
   const op = take(scope, "delete");
   if (!op) return false;
-  const storageKey = THREAD_KEY(scope);
   try { await deleteConversation(id, scopeKey(scope)); } catch (e) { op.end({ threadsNote: e instanceof AgentHttpError ? e.message : "That chat could not be deleted." }); return false; }
-  return op.owns() && op.end((s) => ({ ...forgetThread(scope, id, storageKey)(s), threadsNote: null }));
-}
-
-export const STOP_GRACE_MS = 3000;
-const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
-  const t = setTimeout(resolve, ms);
-  signal?.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
-});
-
-async function* streamAfterStop(key: string, req: ChatRequest, signal: AbortSignal, onAccepted: (id: string) => void, point?: SendTarget["point"]) {
-  const checkPoint = () => { const p = point?.check(); if (p) throw new AgentHttpError(400, p); };
-  checkPoint();
-  try { yield* streamChat(req, signal, onAccepted); } catch (e) {
-    const since = Date.now() - (stoppedAt.get(key) ?? -Infinity);
-    if (!(e instanceof AgentHttpError && e.status === 409 && e.code === "busy" && since < STOP_GRACE_MS) || signal.aborted) throw e;
-    stoppedAt.delete(key);
-    await sleep(STOP_GRACE_MS - since, signal);
-    if (signal.aborted) return;
-    checkPoint();
-    yield* streamChat(req, signal, onAccepted);
-  }
+  return op.owns() && op.end((s) => ({ ...forgetThread(scope, id, THREAD_KEY(scope))(s), threadsNote: null }));
 }
 
 export const frameToStop = (active: FrameRun[], conversationId: string | null) => active.find((r) => conversationId && r.conversationId === conversationId) ?? (active.length === 1 ? active[0] : undefined);
-
 export function stopChat(scope: AgentScope, frameRun?: FrameRun) {
   const s = getSession(scope), active = s.frames.filter((r) => r.live), row = frameRun ?? frameToStop(active, s.conversationId);
   if (row) { if (active.some((r) => r.controller === row.controller)) { if (active.length === 1) stoppedAt.set(s.key, Date.now()); row.controller.abort(); } return; }
@@ -289,7 +204,7 @@ export function stopChat(scope: AgentScope, frameRun?: FrameRun) {
 
 export interface SendTarget { frame?: FrameRun["frame"]; newFrameThread?: boolean; checkFrame?: () => string | null; accepted?: () => void; point?: { mark: NonNullable<ChatRequest["mark"]>; check: () => string | null; accepted: () => void }; conversationId: string | null; epoch: number; }
 export const sendTarget = (scope: AgentScope): SendTarget => ({ conversationId: getSession(scope).conversationId, epoch });
-export interface SendResult { end: "ended" | "busy" | "gone" | "invalid"; notice?: string; completed?: boolean; refused?: boolean; withdraw: () => void; }
+interface SendResult { end: "ended" | "busy" | "gone" | "invalid"; notice?: string; completed?: boolean; refused?: boolean; withdraw: () => void; }
 
 export function startChat(scope: AgentScope, message: string, context: AgentContext, target?: SendTarget, pickedRefs?: number[]): Promise<SendResult> | null {
   const text = message.trim(), key = scopeKey(scope), s = getSession(scope), frame = target?.frame, live = s.frames.filter((r) => r.live);
@@ -298,22 +213,12 @@ export function startChat(scope: AgentScope, message: string, context: AgentCont
   if (s.busy && (!frame || live.length !== 1 || !live[0]!.conversationId || live[0]!.frame.id === frame.id)) return null;
   if (target && (target.epoch !== epoch || target.conversationId !== s.conversationId)) return null;
   const userTurn: UserTurn = { id: nextId(), role: "user", text, context }, reply = newAssistantTurn(nextId());
-  const req: ChatRequest = {
-    scope, message: text, context, model: s.model,
-    ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}),
-    ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}),
-  };
+  const req: ChatRequest = { scope, message: text, context, model: s.model, ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}), ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}) };
   if (target?.frame) return sendFrame(scope, req, target, userTurn, reply);
-  const ctl = new AbortController();
-  controllers.set(key, ctl);
-  update(scope, (x) => {
-    const last = x.turns.at(-1);
-    const turns = !x.conversationId && last?.role === "assistant" && last.status === "stopped" ? x.turns.slice(0, -2) : x.turns;
-    return { ...x, busy: true, thread: "ready", turns: [...turns, userTurn, reply] };
-  });
+  const ctl = new AbortController(); controllers.set(key, ctl);
+  update(scope, (x) => { const last = x.turns.at(-1), turns = !x.conversationId && last?.role === "assistant" && last.status === "stopped" ? x.turns.slice(0, -2) : x.turns; return { ...x, busy: true, thread: "ready", turns: [...turns, userTurn, reply] }; });
   return runChat(scope, req, s.stale, s.thread, userTurn, reply, ctl, target?.point);
 }
-
 export const sendChat = (scope: AgentScope, message: string, context: AgentContext): Promise<SendResult["end"] | "refused"> =>
   startChat(scope, message, context)?.then((r) => r.end) ?? Promise.resolve("refused");
 
@@ -338,13 +243,25 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
       if (fresh) update(scope, (x) => ({ ...x, stale: false, references: referenceIndex(fresh), turns: [...withUnsent(x, fresh.conversation.id, turnsFromMessages(fresh.messages)), userTurn, reply] }));
     }
     let done = false;
-    for await (const e of streamAfterStop(key, req, ctl.signal, acceptThread, point)) {
-      if (!mine()) return result("ended");
-      if (e.type === "start") acceptThread(e.conversationId);
-      if (scope.type === "canvas" && e.type === "tool_result" && e.name === "render_motion" && e.ok && e.motionRender) notifyMotionRender(scope.canvasId, e.motionRender.makeId);
-      if (getSession(scope).conversationId !== thread) continue;
-      if (e.type === "done") done = true;
-      updateRunning(scope, reply.id, (t) => applyEvent(t, e));
+    const checkPoint = () => { const p = point?.check(); if (p) throw new AgentHttpError(400, p); };
+    for (let retried = false; ; retried = true) {
+      checkPoint();
+      try {
+        for await (const e of streamChat(req, ctl.signal, acceptThread)) {
+          if (!mine()) return result("ended");
+          if (e.type === "start") acceptThread(e.conversationId);
+          if (scope.type === "canvas" && e.type === "tool_result" && e.name === "render_motion" && e.ok && e.motionRender) notifyMotionRender(scope.canvasId, e.motionRender.makeId);
+          if (getSession(scope).conversationId !== thread) continue;
+          if (e.type === "done") done = true;
+          updateRunning(scope, reply.id, (t) => applyEvent(t, e));
+        }
+        break;
+      } catch (e) {
+        const since = Date.now() - (stoppedAt.get(key) ?? -Infinity);
+        if (retried || !(e instanceof AgentHttpError && e.status === 409 && e.code === "busy" && since < 3000) || ctl.signal.aborted) throw e;
+        stoppedAt.delete(key); await sleep(3000 - since, ctl.signal);
+        if (ctl.signal.aborted) break;
+      }
     }
     if (mine()) updateRunning(scope, reply.id, (t) => finishTurn(t, ctl.signal.aborted ? "stopped" : "ended"));
     return { ...result("ended"), completed: accepted && done && mine() && !ctl.signal.aborted };
@@ -371,7 +288,6 @@ export function useFrameWorking(canvasId: string | undefined, frameId: string) {
   const read = () => !!canvasId && !!sessions.get().get("canvas:" + canvasId)?.frames.some((r) => r.live && r.frame.id === frameId);
   return useSyncExternalStore(sessions.subscribe, read, read);
 }
-
 export function openFrameRun(scope: AgentScope, run: FrameRun): boolean {
   const s = getSession(scope), row = s.frames.find((r) => r.controller === run.controller);
   if (!row?.conversationId || pendingOp(s) || controllers.has(s.key)) return false;
@@ -380,13 +296,8 @@ export function openFrameRun(scope: AgentScope, run: FrameRun): boolean {
   if (!row.live) void refreshReferences(scope, row.conversationId);
   return true;
 }
-
 const CUT_OFF = "stash.agent.frame-timeout";
-export function interruptedFrame(turn: Turn | undefined) {
-  if (turn?.role !== "assistant" || !turn.cutOff || !turn.runId) return null;
-  const id = turn.interruptedFrameId ?? readEntry(CUT_OFF, turn.runId);
-  return typeof id === "string" ? id : null;
-}
+export const interruptedFrame = (turn: Turn | undefined) => { const id = turn?.role === "assistant" && turn.cutOff && turn.runId ? (turn.interruptedFrameId ?? readEntry(CUT_OFF, turn.runId)) : null; return typeof id === "string" ? id : null; };
 
 async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget, user: UserTurn, reply: AssistantTurn): Promise<SendResult> {
   const before = getSession(scope), frame = target.frame!, controller = new AbortController(), { signal } = controller, storage = THREAD_KEY(scope);
@@ -396,20 +307,11 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
   const publish = (open = false) => {
     if (!current() || !thread) return;
     const next = [...turns, user, reply];
-    update(scope, (s) => ({
-      ...s, frames: s.frames.map((r) => (r.controller === controller ? { ...r, conversationId: thread, turns: next, references, settling: false } : r)),
-      ...(open || s.conversationId === thread ? { conversationId: thread, turns: next, references, thread: "ready" as const, stale: false } : {}),
-    }));
+    update(scope, (s) => ({ ...s, frames: s.frames.map((r) => (r.controller === controller ? { ...r, conversationId: thread, turns: next, references, settling: false } : r)), ...(open || s.conversationId === thread ? { conversationId: thread, turns: next, references, thread: "ready" as const, stale: false } : {}) }));
   };
-  const accept = (id: string) => {
-    if (signal.aborted || !current() || thread || (req.conversationId && id !== req.conversationId)) return;
-    thread = id; lsSet(storage, id); publish(true); target.point?.accepted(); target.accepted?.();
-  };
+  const accept = (id: string) => { if (signal.aborted || !current() || thread || (req.conversationId && id !== req.conversationId)) return; thread = id; lsSet(storage, id); publish(true); target.point?.accepted(); target.accepted?.(); };
   try {
-    if (before.stale && req.conversationId) {
-      const fresh = await getConversation(req.conversationId, before.key).catch(() => null);
-      if (fresh) { turns = withUnsent(before, req.conversationId, turnsFromMessages(fresh.messages)); references = referenceIndex(fresh); }
-    }
+    if (before.stale && req.conversationId) { const fresh = await getConversation(req.conversationId, before.key).catch(() => null); if (fresh) { turns = withUnsent(before, req.conversationId, turnsFromMessages(fresh.messages)); references = referenceIndex(fresh); } }
     for (let attempt = 0; !signal.aborted; attempt++) {
       const problem = target.checkFrame?.() ?? target.point?.check();
       if (problem) throw new AgentHttpError(400, problem);
@@ -447,18 +349,10 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
   } finally {
     if (current()) {
       publish();
-      update(scope, (s) => {
-        const frames = s.frames.flatMap((r) => (r.controller !== controller ? [r] : thread && thread !== s.conversationId ? [{ ...r, live: false }] : []));
-        return { ...s, frames, busy: frames.some((r) => r.live) };
-      });
+      update(scope, (s) => { const frames = s.frames.flatMap((r) => (r.controller !== controller ? [r] : thread && thread !== s.conversationId ? [{ ...r, live: false }] : [])); return { ...s, frames, busy: frames.some((r) => r.live) }; });
       if (thread) {
         void refreshReferences(scope, thread);
-        if (!req.conversationId && (before.busy || target.newFrameThread)) {
-          for (let i = 0; i < 5 && target.epoch === epoch; i++) {
-            try { await renameConversation(thread, before.key, frame.name); break; }
-            catch (e) { if (!(e instanceof AgentHttpError && e.status === 409)) break; await sleep(500); }
-          }
-        }
+        if (!req.conversationId && (before.busy || target.newFrameThread)) for (let i = 0; i < 5 && target.epoch === epoch; i++) { try { await renameConversation(thread, before.key, frame.name); break; } catch (e) { if (!(e instanceof AgentHttpError && e.status === 409)) break; await sleep(500); } }
       }
       if ((thread || signal.aborted) && current()) void refreshThreads(scope);
     }
@@ -466,20 +360,16 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
 }
 
 export function resetAgentAuthority() {
-  reads.clear();
-  for (const c of controllers.values()) c.abort();
+  reads.clear(); for (const c of controllers.values()) c.abort();
   for (const s of sessions.get().values()) for (const r of s.frames) if (r.live) r.controller.abort();
-  controllers.clear(); stoppedAt.clear(); epoch++; sessions.set(new Map()); blanks.clear(); listReads.clear(); libraryDock.set(DOCK_CLOSED); openItem.set(null);
+  [controllers, stoppedAt, blanks, listReads].forEach((m) => m.clear()); epoch++; sessions.set(new Map()); libraryDock.set(DOCK_CLOSED); openItem.set(null);
 }
 export const __resetAgentStores = resetAgentAuthority;
 
-export interface PinnedContext { surface: "library" | "item"; itemIds: readonly string[]; }
-export interface LibraryDockState { open: boolean; pinned: PinnedContext | null; }
+type LibraryDockState = { open: boolean; pinned: { surface: "library" | "item"; itemIds: readonly string[] } | null };
 const DOCK_CLOSED: LibraryDockState = { open: false, pinned: null };
-export const libraryDock = createStore<LibraryDockState>(DOCK_CLOSED);
-export const useLibraryDock = () => useSyncExternalStore(libraryDock.subscribe, libraryDock.get, () => DOCK_CLOSED);
-export const openLibraryDock = (pinned: PinnedContext | null = null) => libraryDock.set({ open: true, pinned });
+export const libraryDock = createStore<LibraryDockState>(DOCK_CLOSED), openItem = createStore<string | null>(null);
+export const useLibraryDock = () => useStore(libraryDock, DOCK_CLOSED), useOpenItem = () => useStore(openItem, null);
+export const openLibraryDock = (pinned: LibraryDockState["pinned"] = null) => libraryDock.set({ open: true, pinned });
 export const closeLibraryDock = () => libraryDock.set((s) => ({ ...s, open: false }));
 export const clearPinnedContext = () => libraryDock.set((s) => ({ ...s, pinned: null }));
-export const openItem = createStore<string | null>(null);
-export const useOpenItem = () => useSyncExternalStore(openItem.subscribe, openItem.get, () => null);

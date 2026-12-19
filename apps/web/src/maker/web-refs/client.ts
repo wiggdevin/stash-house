@@ -2,10 +2,7 @@ import { appPath, WebRefSetSchema, type WebRefSet } from "@stash/schema";
 import { z } from "zod";
 
 class WebRefHttpError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message);
-    this.name = "WebRefHttpError";
-  }
+  constructor(readonly status: number, message: string) { super(message); this.name = "WebRefHttpError"; }
 }
 
 export const setIdOfSummary = (summary: string): string | null => /\bset (wr_[0-9a-f]{16})$/.exec(summary)?.[1] ?? null;
@@ -13,11 +10,7 @@ export const thumbUrl = (setId: string, index: number) => appPath(`/api/web-refe
 
 async function call<T>(url: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
   let res: Response;
-  try {
-    res = await fetch(url, init);
-  } catch {
-    throw new WebRefHttpError(0, "The local server did not answer.");
-  }
+  try { res = await fetch(url, init); } catch { throw new WebRefHttpError(0, "The local server did not answer."); }
   const body: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const o = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
@@ -29,7 +22,6 @@ async function call<T>(url: string, schema: z.ZodType<T>, init?: RequestInit): P
 }
 
 const SavedSchema = z.object({ item: z.object({ id: z.string() }), already: z.boolean() });
-
 export const webRefApi = {
   set: (setId: string, signal?: AbortSignal): Promise<WebRefSet> => call(appPath(`/api/web-references/${setId}`), WebRefSetSchema, { signal }),
   save: (setId: string, index: number): Promise<{ itemId: string; already: boolean }> =>

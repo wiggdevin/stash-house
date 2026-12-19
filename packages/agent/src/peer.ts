@@ -4,18 +4,13 @@ import type * as Y from "yjs";
 import { ToolError } from "./errors";
 
 type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed";
-const OBSERVE_QUERY = "?stash_access=observe";
-const GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
-
+const OBSERVE_QUERY = "?stash_access=observe", GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 class CanvasProvider extends HocuspocusProvider {
   get socketOpen(): boolean { return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN; }
   override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
   override documentUpdateHandler(update: Uint8Array, origin: unknown): void { if (this.isAuthenticated && this.socketOpen) super.documentUpdateHandler(update, origin); }
 }
-
-class ObserveProvider extends CanvasProvider {
-  override documentUpdateHandler(): void {}
-}
+class ObserveProvider extends CanvasProvider { override documentUpdateHandler(): void {} }
 
 function waitFor(p: HocuspocusProvider, events: ProviderEvent[], done: () => boolean, timeoutMs: number, message: string): Promise<void> {
   if (done()) return Promise.resolve();
@@ -42,22 +37,15 @@ export class CanvasPeer {
       const t = setTimeout(() => fail(new Error(`could not sync canvas ${o.canvasId} within ${timeoutMs} ms; is the sync server running?`)), timeoutMs);
       const Provider = observe ? ObserveProvider : CanvasProvider;
       provider = new Provider({
-        url: observe ? o.url.replace(/\/+$/, "") + OBSERVE_QUERY : o.url,
-        ...(observe ? { awareness: null } : {}),
+        url: observe ? o.url.replace(/\/+$/, "") + OBSERVE_QUERY : o.url, ...(observe ? { awareness: null } : {}),
         name: o.documentName, token: o.token, document: doc,
-        onSynced: ({ state }) => {
-          if (!state) return;
-          if (observe && provider.authorizedScope !== "readonly") return fail(new Error("the sync server did not admit the observer read only"));
-          clearTimeout(t);
-          resolve();
-        },
+        onSynced: ({ state }) => { if (!state) return; if (observe && provider.authorizedScope !== "readonly") return fail(new Error("the sync server did not admit the observer read only")); clearTimeout(t); resolve(); },
         onAuthenticationFailed: () => fail(new Error("the sync server refused the canvas")),
       });
     });
     if (!observe) provider.setAwarenessField("user", { name: o.agentName, kind: "agent" });
     return new CanvasPeer(o.canvasId, doc, provider, timeoutMs, identity.workspaceId, observe);
   }
-
   ready(): Promise<void> { return waitFor(this.provider, ["synced"], () => this.provider.synced, this.timeoutMs, "lost the sync connection and it did not come back"); }
   live(): boolean { return this.provider.socketOpen && this.provider.synced; }
   flush(): Promise<void> {
@@ -79,21 +67,22 @@ export function freshGrantToken(first: { documentName: string; token: string }, 
   };
 }
 
+async function parseGrant(res: Response, validDoc: (docName: unknown) => boolean): Promise<{ documentName: string; token: string }> {
+  if (!res.ok) throw new Error("canvas grant refused");
+  const g = (await res.json().catch(() => null)) as { documentName?: unknown; token?: unknown } | null;
+  if (!g || typeof g !== "object" || typeof g.documentName !== "string" || !validDoc(g.documentName) || typeof g.token !== "string" || !GRANT_TOKEN_RE.test(g.token))
+    throw new Error("canvas grant refused");
+  return { documentName: g.documentName, token: g.token };
+}
+
 export async function fetchOpenPeerGrant(api: string, canvasId: string, signal?: AbortSignal): Promise<{ documentName: string; token: string }> {
   const url = new URL(api);
   if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || url.protocol !== "http:" || url.username || url.password) throw new Error("loopback grant endpoint required");
   const res = await fetch(api.replace(/\/$/, "") + `/canvases/${encodeURIComponent(canvasId)}/sync-grant`, { method: "POST", headers: { origin: url.origin }, redirect: "error", ...(signal ? { signal } : {}) });
-  if (!res.ok) throw new Error("canvas grant refused");
-  const grant = (await res.json().catch(() => null)) as { documentName?: unknown; token?: unknown } | null;
-  if (!grant || typeof grant !== "object" || grant.documentName !== canvasDocName("personal", canvasId) || typeof grant.token !== "string" || !GRANT_TOKEN_RE.test(grant.token)) throw new Error("canvas grant refused");
-  return { documentName: grant.documentName, token: grant.token };
+  return parseGrant(res, (d) => d === canvasDocName("personal", canvasId));
 }
 
 export async function fetchRunPeerGrant(api: (path: string, init?: RequestInit) => Promise<Response>, canvasId: string) {
   const res = await api(`/canvases/${encodeURIComponent(canvasId)}/sync-grant`, { method: "POST" });
-  if (!res.ok) throw new Error("canvas grant refused");
-  const grant = (await res.json()) as { documentName?: unknown; token?: unknown };
-  const identity = typeof grant.documentName === "string" ? parseDocumentName(grant.documentName) : null;
-  if (!identity || identity.canvasId !== canvasId || identity.subdocGuid !== null || typeof grant.token !== "string" || !GRANT_TOKEN_RE.test(grant.token)) throw new Error("canvas grant refused");
-  return { documentName: grant.documentName as string, token: grant.token };
+  return parseGrant(res, (d) => { const id = typeof d === "string" ? parseDocumentName(d) : null; return !!id && id.canvasId === canvasId && id.subdocGuid === null; });
 }

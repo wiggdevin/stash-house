@@ -5,12 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 export interface FontChoice { itemId: string; name: string }
-
-async function getJson(url: string, label: string) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`GET ${label} failed: ${res.status}`);
-  return res.json();
-}
+const getJson = async (url: string, label: string) => { const res = await fetch(url); if (!res.ok) throw new Error(`GET ${label} failed: ${res.status}`); return res.json(); };
 
 export function useLibraryFonts(enabled = true) {
   const faces = useQuery({ queryKey: ["maker-fonts"], queryFn: async () => FontsResponseSchema.parse(await getJson(appPath("/api/fonts"), "fonts")).fonts, enabled, staleTime: 5 * 60_000, retry: 1 });

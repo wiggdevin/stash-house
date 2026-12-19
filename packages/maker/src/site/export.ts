@@ -7,7 +7,6 @@ import { cssProblems } from "./tailwind";
 
 export class SiteExportError extends Error {}
 export interface SiteExportResult { files: string[]; bytes: number; }
-
 const LOAD_ATTRS = new Set(["src", "poster", "srcset", "data", "background", "action", "formaction", "ping", "manifest", "imagesrcset"]);
 const MEDIA_FILE = /^media\/[A-Za-z0-9._-]+$/;
 
@@ -37,45 +36,30 @@ export function htmlProblems(html: string, opts: { scroll?: boolean } = {}): str
   }
   return out;
 }
-
 export function pageMediaNames(html: string): Set<string> {
   const out = new Set<string>();
-  for (const n of elementsInOrder(parse(html) as unknown as HtmlNode, true)) {
-    for (const a of n.attrs) {
-      const v = a.value.trim();
-      if ((a.name === "src" || a.name === "poster" || a.name === "href" || a.name === "xlink:href") && MEDIA_FILE.test(v)) out.add(v.slice(6));
-    }
-  }
+  for (const n of elementsInOrder(parse(html) as unknown as HtmlNode, true))
+    for (const a of n.attrs) { const v = a.value.trim(); if ((a.name === "src" || a.name === "poster" || a.name === "href" || a.name === "xlink:href") && MEDIA_FILE.test(v)) out.add(v.slice(6)); }
   return out;
 }
-
 export const cssMediaNames = (css: string): Set<string> => new Set([...css.matchAll(/url\(\s*(["']?)media\/([A-Za-z0-9_-][A-Za-z0-9._-]*)\1\s*\)/g)].map((m) => m[2]!));
-
-export function plainFile(p: string): number | null {
-  try { const st = lstatSync(p); return st.isFile() && !st.isSymbolicLink() ? st.size : null; } catch { return null; }
-}
-
+export function plainFile(p: string): number | null { try { const st = lstatSync(p); return st.isFile() && !st.isSymbolicLink() ? st.size : null; } catch { return null; } }
+const fileMediaNames = (f: string, text: string) => (f.endsWith(".css") ? cssMediaNames(text) : pageMediaNames(text));
 export function revMediaNames(revDir: string): Set<string> {
   const out = new Set<string>();
-  for (const f of readdirSync(revDir)) {
-    if (!(f.endsWith(".html") || f === "styles.css") || plainFile(join(revDir, f)) === null) continue;
-    const text = readFileSync(join(revDir, f), "utf8");
-    for (const name of f.endsWith(".css") ? cssMediaNames(text) : pageMediaNames(text)) out.add(name);
-  }
+  for (const f of readdirSync(revDir)) if ((f.endsWith(".html") || f === "styles.css") && plainFile(join(revDir, f)) !== null) for (const name of fileMediaNames(f, readFileSync(join(revDir, f), "utf8"))) out.add(name);
   return out;
 }
-
 export function exportSite(revDir: string, mediaDir: string, outDir: string): SiteExportResult {
   const pages = readdirSync(revDir).filter((f) => f.endsWith(".html") || f === "styles.css").sort();
   if (!pages.includes("index.html")) throw new SiteExportError("the site has no index.html");
-  const scroll = isScrollSiteDir(revDir), problems = scroll ? scrollRuntimeProblems(revDir) : [];
-  const used = new Set<string>(), texts = new Map<string, string>();
+  const scroll = isScrollSiteDir(revDir), problems = scroll ? scrollRuntimeProblems(revDir) : [], used = new Set<string>(), texts = new Map<string, string>();
   for (const f of pages) {
     if (plainFile(join(revDir, f)) === null) throw new SiteExportError(`${f} is not a plain file`);
     const text = readFileSync(join(revDir, f), "utf8");
     texts.set(f, text);
     problems.push(...(f.endsWith(".css") ? cssProblems(text) : htmlProblems(text, { scroll })).map((p) => `${f}: ${p}`));
-    for (const name of f.endsWith(".css") ? cssMediaNames(text) : pageMediaNames(text)) used.add(name);
+    for (const name of fileMediaNames(f, text)) used.add(name);
   }
   if (problems.length) throw new SiteExportError(`not self-contained: ${problems.slice(0, 5).join("; ")}`);
   const sizes = new Map<string, number>();

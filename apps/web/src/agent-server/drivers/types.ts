@@ -12,45 +12,14 @@ export interface Sink {
   error(logCode: string): void;
   violation(message: string, detail?: string): void;
 }
-
-export interface Launch {
-  bin: string;
-  args: string[];
-  env: NodeJS.ProcessEnv;
-  cwd: string;
-  stdin: string;
-}
-
-export interface DriverRun {
-  launch: Launch;
-  handle(e: any, sink: Sink): void;
-  dispose?(): void;
-}
-
-export interface McpLaunch {
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-}
-
+export interface Launch { bin: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; stdin: string; }
+export interface DriverRun { launch: Launch; handle(e: any, sink: Sink): void; dispose?(): void; }
+export interface McpLaunch { command: string; args: string[]; env: Record<string, string>; }
 export interface DriverInput {
-  model: AgentModel | "grok-4.7";
-  resume: string | null;
-  system: string;
-  prompt: string;
-  mcp: McpLaunch;
-  workRoot: string;
-  conversationId: string;
-  allowed: ReadonlySet<AgentToolName>;
-  own: Set<ChildProcess>;
-  stopped(): boolean;
+  model: AgentModel | "grok-4.7"; resume: string | null; system: string; prompt: string; mcp: McpLaunch;
+  workRoot: string; conversationId: string; allowed: ReadonlySet<AgentToolName>; own: Set<ChildProcess>; stopped(): boolean;
 }
-
-export interface Driver {
-  label: string;
-  corrective?: string;
-  prepare(input: DriverInput): Promise<DriverRun>;
-}
+export interface Driver { label: string; corrective?: string; prepare(input: DriverInput): Promise<DriverRun>; }
 
 export const SESSION_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -65,6 +34,13 @@ export function childEnv(source: NodeJS.ProcessEnv = process.env, extra: Record<
   return { ...out, ...extra } as NodeJS.ProcessEnv;
 }
 
+export function killGroup(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM", onKill?: () => void) {
+  if (!child.pid) return;
+  const pid = child.pid, send = (sig: NodeJS.Signals) => { try { process.kill(-pid, sig); } catch { /* gone */ } };
+  send(signal);
+  if (signal !== "SIGKILL") setTimeout(() => { send("SIGKILL"); onKill?.(); }, 2000).unref();
+}
+
 const GUARD =
   `const c=require("child_process").spawn(process.execPath,process.argv.slice(1),{stdio:["pipe","inherit","inherit"],detached:true});` +
   `const pf=process.env.STASH_AGENT_PIDFILE;if(pf&&c.pid)try{require("fs").appendFileSync(pf,c.pid+"\\n")}catch{}` +
@@ -76,8 +52,6 @@ const GUARD =
 export const guarded = (mcp: McpLaunch): McpLaunch => ({ command: process.execPath, args: ["-e", GUARD, ...mcp.args], env: mcp.env });
 
 export const contentText = (content: unknown): string =>
-  typeof content === "string"
-    ? content
-    : Array.isArray(content)
-      ? content.map((c) => (c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string" ? (c as { text: string }).text : "")).join("")
-      : "";
+  typeof content === "string" ? content
+    : Array.isArray(content) ? content.map((c) => (c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string" ? (c as { text: string }).text : "")).join("")
+    : "";

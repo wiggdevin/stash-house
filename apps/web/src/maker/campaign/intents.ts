@@ -5,6 +5,7 @@ import type * as Y from "yjs";
 import { z } from "zod";
 import { CampaignStateSchema, CampaignTemplateSchema, readCampaignBrief, readCampaignState, toPanelState, type CampaignState } from "@/genui/lib/campaign/source";
 import { kitsOnCanvas } from "../brand/use-ad";
+import type { MakerActResult } from "../types";
 import { campaignTargets } from "./targets";
 import { savedNotDrawn, updateCampaign, type PlanFn } from "./update";
 
@@ -12,7 +13,6 @@ export interface CampaignCtx {
   doc: Y.Doc; canvasId: string; panelId: string; picks: readonly Pick[]; fonts: readonly FontOption[];
   focusNodes?: (ids: readonly string[]) => void; plan?: PlanFn; keyboardUndo?: boolean;
 }
-export type CampaignActResult = { ok: true; status: string } | { ok: false; reason: string };
 
 const S = CampaignStateSchema.shape;
 const schemas = {
@@ -25,17 +25,14 @@ const schemas = {
 } as const;
 export type CampaignIntentName = keyof typeof schemas;
 
-const no = (reason: string): CampaignActResult => ({ ok: false, reason });
+const no = (reason: string): MakerActResult => ({ ok: false, reason });
 const pickIds = (ctx: CampaignCtx) => new Set(ctx.picks.map((p) => p.itemId));
-const write = (ctx: CampaignCtx, patch: Partial<CampaignState>, status: string): CampaignActResult => {
-  setLivePanelState(ctx.doc, ctx.panelId, toPanelState(patch), LOCAL);
-  return { ok: true, status };
-};
+const write = (ctx: CampaignCtx, patch: Partial<CampaignState>, status: string): MakerActResult => (setLivePanelState(ctx.doc, ctx.panelId, toPanelState(patch), LOCAL), { ok: true, status });
 
 function runEdit<K extends CampaignIntentName>(
   key: K, raw: unknown, ctx: CampaignCtx, invalid: string | ((e: z.ZodError) => string),
-  fn: (data: z.infer<(typeof schemas)[K]>, o: { state: CampaignState; targetIds: string[] }) => CampaignActResult,
-): CampaignActResult {
+  fn: (data: z.infer<(typeof schemas)[K]>, o: { state: CampaignState; targetIds: string[] }) => MakerActResult,
+): MakerActResult {
   const r = schemas[key].safeParse(raw);
   if (!r.success) return no(typeof invalid === "function" ? invalid(r.error) : invalid);
   const panel = getLivePanel(ctx.doc, ctx.panelId);
@@ -52,9 +49,7 @@ export const campaignIntents = {
   "campaign.setPicks": (raw: unknown, ctx: CampaignCtx) =>
     runEdit("campaign.setPicks", raw, ctx, "That pick is not available here.", (d, o) => {
       const ok = pickIds(ctx);
-      if ((d.backgroundItemId && d.backgroundItemId !== o.state.backgroundItemId && !ok.has(d.backgroundItemId)) || d.componentItemIds?.some((id) => !ok.has(id) && !o.state.componentItemIds.includes(id))) {
-        return no("Pick that item on the canvas first.");
-      }
+      if ((d.backgroundItemId && d.backgroundItemId !== o.state.backgroundItemId && !ok.has(d.backgroundItemId)) || d.componentItemIds?.some((id) => !ok.has(id) && !o.state.componentItemIds.includes(id))) return no("Pick that item on the canvas first.");
       return write(ctx, d, "Picks saved");
     }),
 
@@ -77,7 +72,7 @@ export const campaignIntents = {
       return write(ctx, { templates }, "Layout saved");
     }),
 
-  async "campaign.update"(raw: unknown, ctx: CampaignCtx): Promise<CampaignActResult> {
+  async "campaign.update"(raw: unknown, ctx: CampaignCtx): Promise<MakerActResult> {
     if (!schemas["campaign.update"].safeParse(raw ?? {}).success) return no("That action is not available here.");
     const r = await updateCampaign(ctx.doc, ctx.canvasId, ctx.panelId, ctx.fonts, ctx.plan);
     if (!r.ok) return r;
@@ -87,7 +82,7 @@ export const campaignIntents = {
     return { ok: true, status: `Updated ${r.updated} ad${r.updated === 1 ? "" : "s"}.${kept} ${keep}${missed}` };
   },
 
-  "campaign.focus"(raw: unknown, ctx: CampaignCtx): CampaignActResult {
+  "campaign.focus"(raw: unknown, ctx: CampaignCtx): MakerActResult {
     const r = schemas["campaign.focus"].safeParse(raw);
     if (!r.success) return no("That ad is not in this campaign.");
     const panel = getLivePanel(ctx.doc, ctx.panelId), t = panel ? campaignTargets(ctx.doc, panel)[r.data.index] : undefined;
@@ -96,4 +91,4 @@ export const campaignIntents = {
     ctx.focusNodes([t.id]);
     return { ok: true, status: "" };
   },
-} satisfies Record<CampaignIntentName, (raw: unknown, ctx: CampaignCtx) => CampaignActResult | Promise<CampaignActResult>>;
+} satisfies Record<CampaignIntentName, (raw: unknown, ctx: CampaignCtx) => MakerActResult | Promise<MakerActResult>>;

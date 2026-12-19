@@ -5,7 +5,7 @@ import { FontFamilyPayloadSchema, type MediaRef, type StashItem } from "@stash/s
 const SITE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "video/mp4", "video/webm"]);
 const PART_RE = /^([A-Za-z]+)(?:\[(\d+)\])?$/;
 
-function localFile(ref: MediaRef | null | undefined, store: Store): { path: string; mime: string; size: number } | null {
+function localFile(ref: MediaRef | null | undefined, store: Store) {
   if (!ref || ref.root === "remote") return null;
   try { return ref.root === "library" ? resolveMediaPath(dataHome(), ref.path) : resolveAuthorizedStoreMedia(store, ref.path); }
   catch (e) { if (e instanceof MediaPathError) return null; throw e; }
@@ -15,32 +15,26 @@ function siteMediaRefOf(item: StashItem, part: string | null): MediaRef | null {
   if (part) {
     const m = PART_RE.exec(part);
     if (!m) return null;
-    if (m[1] === "assets" && m[2] !== undefined) {
-      const a = item.assets[Number(m[2])];
-      return !a ? null : a.kind === "image" || a.kind === "video" || a.kind === "gif" ? a.media : (a.poster ?? null);
-    }
+    if (m[1] === "assets" && m[2] !== undefined) { const a = item.assets[Number(m[2])]; return !a ? null : a.kind === "image" || a.kind === "video" || a.kind === "gif" ? a.media : (a.poster ?? null); }
     return m[1] === "cover" ? (item.cover?.media ?? null) : null;
   }
   const payload = item.payload as Record<string, unknown>;
-  if ((item.kind === "image" || item.kind === "video") && payload.media && typeof payload.media === "object") return payload.media as MediaRef;
-  return item.cover?.media ?? null;
+  return (item.kind === "image" || item.kind === "video") && payload.media && typeof payload.media === "object" ? (payload.media as MediaRef) : (item.cover?.media ?? null);
 }
 
 export function resolveSiteMedia(ref: SiteMediaRef, find: (id: string) => StashItem | null, store: Store, slot: MediaSlot = "any", strictImage = false): ResolvedMedia | null {
   const item = find(ref.itemId);
   if (!item) return null;
   if (strictImage) {
-    if (item.kind !== "image") return null;
     const asset = ref.part && /^assets\[(\d+)\]$/.exec(ref.part);
-    if ((ref.part && ref.part !== "cover" && !asset) || (asset && item.assets[Number(asset[1])]?.kind !== "image")) return null;
+    if (item.kind !== "image" || (ref.part && ref.part !== "cover" && !asset) || (asset && item.assets[Number(asset[1])]?.kind !== "image")) return null;
     const file = localFile(siteMediaRefOf(item, ref.part), store);
     return file && SITE_MIMES.has(file.mime) && file.mime.startsWith("image/") ? { file: file.path, bytes: file.size } : null;
   }
   let file = localFile(siteMediaRefOf(item, ref.part), store);
   if (slot === "image" && file?.mime.startsWith("video/")) {
     const m = ref.part ? PART_RE.exec(ref.part) : null;
-    const poster = m?.[1] === "assets" && m[2] !== undefined ? (item.assets[Number(m[2])]?.poster ?? item.cover?.media) : item.cover?.media;
-    file = localFile(poster, store);
+    file = localFile(m?.[1] === "assets" && m[2] !== undefined ? (item.assets[Number(m[2])]?.poster ?? item.cover?.media) : item.cover?.media, store);
     if (!file?.mime.startsWith("image/")) return null;
   }
   return file && SITE_MIMES.has(file.mime) ? { file: file.path, bytes: file.size } : null;
