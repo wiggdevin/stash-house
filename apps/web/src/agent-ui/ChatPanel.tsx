@@ -23,6 +23,8 @@ import { GenerationResultActions, GenerationSummary, type GenerationResults } fr
 import { ChargeNotice } from "./GenerationStatus";
 import { choiceOf, resolveChoice, useGenOptions } from "./genOptions";
 import { startKey, useKeyState, type KeyState } from "./key-state";
+import { ResearchResults } from "./ResearchResults";
+import { researchOf } from "./research-results";
 import { publishCard, runAll, stopRunAll, useRunAll } from "./run-all";
 import { runBody } from "./run-body";
 import { ICON_BTN, patchChoice, plural, PRIMARY_PILL } from "./shared";
@@ -282,8 +284,17 @@ export function Part({ part, canvasId, reference, live, hideCards = false, conve
           {canvasId && part.motionRender && <MotionFullscreen source={{ canvasId, render: part.motionRender }} />}
         </p>
       );
+      const research = !hideCards && researchOf(part);
       const cards = !hideCards && part.status === "ok" && part.items?.length ? <ToolResultCards items={part.items} label={`${TOOL_LABELS[part.name]} results`} /> : null;
-      return webSet || cards ? <div className="flex flex-col gap-2">{line}{webSet && <WebRefGrid setId={webSet} />}{cards}</div> : line;
+      if (!webSet && !cards && !research) return line;
+      return (
+        <div className="flex flex-col gap-2">
+          {line}
+          {research && <ResearchResults key={JSON.stringify([conversationId, canvasId, part.callId, research.results.map((r) => r.url)])} {...research} canvasId={canvasId} />}
+          {webSet && <WebRefGrid setId={webSet} />}
+          {cards}
+        </div>
+      );
     }
     case "estimate": return <EstimateCard reference={reference} key={part.estimate.approvalKey} conversationId={conversationId} estimate={part.estimate} request={part.frameRequest ?? part.request} live={live} onSettled={onSettled} />;
     case "generation": return <GenerationCard job={part.job} reference={reference} />;
