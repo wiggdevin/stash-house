@@ -784,6 +784,70 @@ describe("open_item and close_modal are verified", () => {
     expect(here()).toBe("/b/board-2");
   });
 
+  it("a close leaves a pending open alone once the person has started their own navigation, and never cancels theirs", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_2") });
+    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
+    await sleep(25);
+    // The person presses a link: their navigation replaces the open as the one Next has pending.
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    router.push("/b/person");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false, pending: "/i/it_2", mayStillLand: true } });
+    expect(close.result).not.toHaveProperty("discarded");
+    await sleep(270);
+    expect(here()).toBe("/b/person");
+    expect(router.restores).not.toHaveBeenCalled();
+    expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", actual: "/b/person" } });
+    expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+    expect(postedAcks(f).map((a) => [a.commandId, a.ok])).toEqual([
+      ["cmd_close", true],
+      ["cmd_open", false],
+    ]);
+  });
+
+  it("a full item page shown on request leaves the person's own pending navigation alone", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/i/it_1");
+    mountItem("it_1", "page");
+    const router = nextLikeRouter({ delayMs: 220 });
+    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
+    await sleep(25);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    router.push("/b/person");
+    const page = await run({ type: "open_item", id: "it_1", modal: false }, { router }, "cmd_page");
+    expect(page).toMatchObject({ ok: true, result: { id: "it_1", presentation: "page", pending: "/i/it_2", mayStillLand: true } });
+    expect(page.result).not.toHaveProperty("discarded");
+    await sleep(270);
+    expect(here()).toBe("/b/person");
+    expect(router.restores).not.toHaveBeenCalled();
+    expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open" } });
+  });
+
+  it("typing text is not a navigation: a failed push is still discarded, while Enter counts as one", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const field = document.createElement("textarea");
+    document.body.appendChild(field);
+    const router = nextLikeRouter({ delayMs: 300 });
+    const typed = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
+    await sleep(30);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    expect(await typed).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+    expect((await typed).result).not.toHaveProperty("mayStillLand");
+    expect(router.restores).toHaveBeenCalledTimes(1);
+
+    const entered = run({ type: "navigate", href: "/b/board-3" }, { router, navigationWaitMs: 100 });
+    await sleep(30);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(await entered).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
+    expect(router.restores).toHaveBeenCalledTimes(1);
+    await sleep(250);
+    expect(here()).toBe("/b/board-3");
+  });
+
   it("navigating to an item's address from that item's full page waits for the modal it shows", async () => {
     ackOk();
     window.history.replaceState({}, "", "/i/it_9");

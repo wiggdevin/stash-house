@@ -363,20 +363,32 @@ interface InFlightNavigation {
 let inFlight: InFlightNavigation | null = null;
 
 /**
- * When the person last did something in this tab that can start a navigation: a press, a key, a form, a history
- * traversal. A navigation they start replaces the command's as the one Next has pending, so after that a command's
- * failed push is left alone rather than discarded with theirs.
+ * When the person last did something in this tab that can start a navigation: a press, Enter (or Space outside a text
+ * field), a form, a history traversal. Typing text does not count. A navigation they start replaces the command's as
+ * the one Next has pending, so after that nothing a command left pending is discarded: the discard would cancel theirs.
  */
 let lastUserInputAt = -Infinity;
 let watchingUserInput = false;
+
+function isTextField(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
+  );
+}
+
 function watchUserInput(): void {
   if (watchingUserInput || typeof window === "undefined") return;
   watchingUserInput = true;
-  const note = () => {
+  const note = (ev: Event) => {
+    if (ev instanceof KeyboardEvent && ev.key !== "Enter" && (ev.key !== " " || isTextField(ev.target))) return;
     lastUserInputAt = Date.now();
   };
   for (const type of ["pointerdown", "keydown", "submit", "popstate"]) window.addEventListener(type, note, { capture: true, passive: true });
 }
+
+/** The person has acted since `nav` was pushed, so what Next has pending may be their own navigation. */
+const personActedSince = (nav: InFlightNavigation) => lastUserInputAt >= nav.pushedAt;
 
 type VerifyOutcome = "matched" | "superseded" | "expired" | "timeout" | "drifted";
 interface VerifyLimits { readonly waitUntil: number; readonly expiresAt: number | null }
@@ -532,12 +544,12 @@ const sameAddress = (a: URL, b: URL) => samePath(a, b) && a.search === b.search;
  */
 function settle(epoch: number, outcome: VerifyOutcome): boolean {
   if (inFlight?.epoch !== epoch) return false;
-  const { from, pushedAt } = inFlight;
+  const nav = inFlight;
   inFlight = null;
   if (outcome !== "timeout" && outcome !== "expired") return false;
   const now = currentUrl();
-  if (!from || !now || !sameAddress(now, from)) return false;
-  if (lastUserInputAt >= pushedAt) return true;
+  if (!nav.from || !now || !sameAddress(now, nav.from)) return false;
+  if (personActedSince(nav)) return true;
   discardPendingNavigation(now);
   return false;
 }
@@ -1059,11 +1071,16 @@ export async function executeClientCommand(
             );
           }
           // The page is the newest request: an older command still waiting is superseded, and a navigation it left
-          // pending is discarded, so it cannot land afterwards and take the page away.
-          const epoch = act(claimTurn());
+          // pending is discarded, so it cannot land afterwards and take the page away. If the person has acted since
+          // that navigation was pushed, what is pending may be theirs: it is left alone, the older command keeps its
+          // own answer, and the ack says a navigation may still land.
           const pending = pendingNavigation(here);
-          inFlight = null;
-          if (pending) discardPendingNavigation(here);
+          const leave = pending !== null && personActedSince(pending) ? pending : null;
+          const epoch = leave ? navigationEpoch : act(claimTurn());
+          if (!leave) {
+            inFlight = null;
+            if (pending) discardPendingNavigation(here);
+          }
           const beforeRev = readRevision();
           const stays = () => mountedItemView(command.id) === "page" && samePath(currentUrl() ?? here, here);
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
@@ -1082,7 +1099,13 @@ export async function executeClientCommand(
           }
           return finish({
             ok: true,
-            result: { id: command.id, presentation, href: displayLocation(here), ...(pending ? { discarded: displayLocation(pending.target) } : {}) },
+            result: {
+              id: command.id,
+              presentation,
+              href: displayLocation(here),
+              ...(pending && !leave ? { discarded: displayLocation(pending.target) } : {}),
+              ...(leave ? { pending: displayLocation(leave.target), mayStillLand: true } : {}),
+            },
           });
         }
         const shown = () => {
@@ -1125,6 +1148,11 @@ export async function executeClientCommand(
         const pending = pendingNavigation(here);
         const unlanded = pending !== null && pending.itemId !== null ? pending : null;
         if (!unlanded && !isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
+        if (unlanded && !isItemModalOpen() && personActedSince(unlanded)) {
+          // The person has acted since the open was pushed: what Next has pending may be their own navigation, which a
+          // discard would cancel. Nothing is touched, the open keeps its own answer, and the ack says it may still land.
+          return finish({ ok: true, result: { closed: false, pending: displayLocation(unlanded.target), mayStillLand: true } });
+        }
         // The close acts, so it is the newest command: an older one still waiting is superseded.
         const epoch = act(claimTurn());
         inFlight = null;
