@@ -56,12 +56,16 @@ describe("remove_nodes records its undo", () => {
       const doc = createCanvasDoc();
       const a = mine(doc, "a"), b = mine(doc, "b", 400);
       const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
-      const before = { nodes: listItemNodes(doc), groups: listGroups(doc) };
-      const { ctx } = recordingCtx(doc, answer);
+      const before = { nodes: listItemNodes(doc), groups: listGroups(doc), state: Y.encodeStateVector(doc) };
+      let flushes = 0, whenAsked: unknown = null;
+      const { ctx } = recordingCtx(doc, () => { whenAsked = Y.encodeStateVector(doc); return answer(); }, { flush: async () => { flushes++; } });
       const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [sid, a] });
       expect(res.isError).toBe(true);
       expect(res.text).toMatch(/^nothing was removed: the removal could not be recorded for undo \(/);
       expect(res.text).toMatch(why);
+      expect(whenAsked).toEqual(before.state); // the record is asked for before the canvas changes
+      expect(Y.encodeStateVector(doc)).toEqual(before.state); // and a refusal leaves no write behind, so nothing to put back
+      expect(flushes).toBe(0);
       expect(listItemNodes(doc)).toEqual(before.nodes);
       expect(listGroups(doc)).toEqual(before.groups);
       expect(groupMemberIds(doc, sid).sort()).toEqual([a, b].sort());
@@ -69,18 +73,28 @@ describe("remove_nodes records its undo", () => {
     }
   });
 
-  it("keeps the removal, counts it and says so when a peer edit makes putting it back impossible", async () => {
-    const doc = createCanvasDoc();
-    const a = mine(doc, "a"), b = mine(doc, "b", 400);
-    const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
-    // While the record is in flight a person deletes b, which the group removal had left loose.
-    const { ctx } = recordingCtx(doc, () => { remove(doc, [b], LOCAL); return jsonRes(404, { ok: false, recorded: false, error: "Agent run is not live" }); });
-    const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [sid, a] });
-    expect(res.isError).toBe(true);
-    expect(res.text).toMatch(/^the nodes were removed but could not be recorded for undo \(Agent run is not live; HTTP 404\), and putting them back was refused: member-missing /);
-    expect(listItemNodes(doc)).toEqual([]);
-    expect(listGroups(doc)).toEqual([]);
-    expect(ctx.budget.removals).toBe(2);
+  it("a peer edit while the record is in flight never leaves a removal without its record", async () => {
+    for (const accept of [false, true]) {
+      const doc = createCanvasDoc();
+      const a = mine(doc, "a"), b = mine(doc, "b", 400);
+      const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
+      // While the record is in flight a person deletes b, the member the group removal would let go.
+      const { ctx, sent } = recordingCtx(doc, (s) => {
+        remove(doc, [b], LOCAL);
+        return accept ? recorded(s) : jsonRes(404, { ok: false, recorded: false, error: "Agent run is not live" });
+      });
+      const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [sid, a] });
+      expect(res.isError).toBe(true);
+      expect(res.text).toBe(accept
+        ? "nothing was removed: these nodes changed on the canvas while the removal was being recorded, so they were left as they are; look at them again before you remove them"
+        : "nothing was removed: the removal could not be recorded for undo (Agent run is not live; HTTP 404)");
+      expect(sent).toHaveLength(1);
+      // the agent removed nothing: only the person's deletion happened
+      expect(listItemNodes(doc).map((n) => n.id)).toEqual([a]);
+      expect(listGroups(doc).map((g) => g.id)).toEqual([sid]);
+      expect(groupMemberIds(doc, sid)).toEqual([a]);
+      expect(ctx.budget.removals).toBe(0);
+    }
   });
 
   it("posts a whole record for a group removal: its member list and digest, valid after a JSON round trip", async () => {
@@ -96,23 +110,31 @@ describe("remove_nodes records its undo", () => {
     expect(nodeRemovalInverseProblem({ ...posted, unparented: posted.unparented.filter((u: { id: string }) => u.id !== b) })).toMatch(new RegExp(`member ${b} of group ${sid} has no unparented entry`));
   });
 
-  it("keeps the removal and names member-joined when a peer put a node in the group while the record was in flight", async () => {
-    const doc = createCanvasDoc();
-    const a = mine(doc, "a"), b = mine(doc, "b", 400), c = mine(doc, "c", 5000);
-    const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
-    const peer = new Y.Doc();
-    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
-    const seen = Y.encodeStateVector(doc);
-    setGroup(peer, [c], sid, LOCAL);
-    const { ctx } = recordingCtx(doc, () => { Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, seen)); return jsonRes(404, { ok: false, recorded: false, error: "Agent run is not live" }); });
-    const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [sid] });
-    expect(res.isError).toBe(true);
-    expect(res.text).toMatch(new RegExp(`^the nodes were removed but could not be recorded for undo \\(Agent run is not live; HTTP 404\\), and putting them back was refused: member-joined ${c}`));
-    expect(listGroups(doc)).toEqual([]);
-    expect(ctx.budget.removals).toBe(1);
+  it("leaves the group whole when a peer put a node in it while the record was in flight, refused or accepted", async () => {
+    for (const accept of [false, true]) {
+      const doc = createCanvasDoc();
+      const a = mine(doc, "a"), b = mine(doc, "b", 400), c = mine(doc, "c", 5000);
+      const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+      const seen = Y.encodeStateVector(doc);
+      setGroup(peer, [c], sid, LOCAL);
+      const { ctx, sent } = recordingCtx(doc, (s) => {
+        Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, seen));
+        return accept ? recorded(s) : jsonRes(404, { ok: false, recorded: false, error: "Agent run is not live" });
+      });
+      const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [sid] });
+      expect(res.isError).toBe(true);
+      expect(res.text).toMatch(accept ? /^nothing was removed: these nodes changed on the canvas while the removal was being recorded/ : /^nothing was removed: the removal could not be recorded for undo \(Agent run is not live; HTTP 404\)$/);
+      // the recorded group was a and b; the canvas keeps the group with the peer's c, untouched by the agent
+      expect(sent[0]!.body.record.inverse.groups).toEqual([{ id: sid, members: [a, b].sort() }]);
+      expect(listGroups(doc).map((g) => g.id)).toEqual([sid]);
+      expect(groupMemberIds(doc, sid).sort()).toEqual([a, b, c].sort());
+      expect(ctx.budget.removals).toBe(0);
+    }
   });
 
-  it("reserves the removal budget before it waits on the record and gives it back only after a confirmed rollback", async () => {
+  it("reserves the removal budget before it waits on the record and gives it back when the record is refused", async () => {
     const doc = createCanvasDoc();
     const a = mine(doc, "a"), b = mine(doc, "b", 400);
     let release!: (r: Response) => void;
@@ -125,9 +147,9 @@ describe("remove_nodes records its undo", () => {
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     await expect(H.remove_nodes(ctx, { nodeIds: [b] })).rejects.toThrow("this run may remove at most 1 nodes (0 left)");
     expect(sent).toHaveLength(1);
-    expect(listItemNodes(doc).map((n) => n.id)).toEqual([b]);
+    expect(listItemNodes(doc).map((n) => n.id).sort()).toEqual([a, b].sort()); // nothing is removed before its record is accepted
 
-    // A's record is refused: A is put back, sync confirms, and only then is the budget given back
+    // A's record is refused: nothing of A was removed, and the budget is given back
     release(jsonRes(409, { ok: false, recorded: false, error: "the run holds too many changes to record another" }));
     await expect(first).rejects.toThrow(/^nothing was removed: the removal could not be recorded for undo/);
     expect(ctx.budget.removals).toBe(0);
@@ -204,17 +226,18 @@ describe("remove_nodes records its undo", () => {
     expect(groupMemberIds(doc, sid).sort()).toEqual([a, b].sort());
   });
 
-  it("does not claim nothing was removed when the sync server has not confirmed the put-back", async () => {
+  it("does not claim success, or nothing removed, when a recorded removal is not confirmed by the sync server", async () => {
     const doc = createCanvasDoc();
     const a = mine(doc, "a");
-    const { ctx } = recordingCtx(doc, () => jsonRes(404, { ok: false, recorded: false, error: "Agent run is not live" }), {
+    const { ctx, sent } = recordingCtx(doc, recorded, {
       flush: async () => { throw new Error("the sync server did not confirm the write"); },
     });
     const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [a] });
     expect(res.isError).toBe(true);
-    expect(res.text).toBe("the removal could not be recorded for undo (Agent run is not live; HTTP 404); the nodes were put back here but the sync server has not confirmed it (the sync server did not confirm the write), so check the canvas before you remove them again");
-    expect(listItemNodes(doc).map((n) => n.id)).toEqual([a]);
-    expect(ctx.budget.removals).toBe(1); // not given back: the rollback is unconfirmed
+    expect(res.text).toBe("the nodes were removed and recorded for undo, but the sync server has not confirmed the canvas (the sync server did not confirm the write); check the canvas before you remove anything else");
+    expect(sent).toHaveLength(1);
+    expect(listItemNodes(doc)).toEqual([]);
+    expect(ctx.budget.removals).toBe(1); // recorded and removed: the charge stands
   });
 
   it("counts and restores a group that holds a part as the group alone: its part member is let go, not deleted", async () => {
@@ -253,14 +276,14 @@ describe("remove_nodes records its undo", () => {
   });
 });
 
-describe("remove_nodes checks that its undo works before it removes anything", () => {
+describe("remove_nodes refuses what its undo could not restore, before it removes anything", () => {
   const under = (doc: Y.Doc, itemId: string, parentId: string, part: string | null = null) =>
     agentPlaceItem(doc, { itemId, itemKind: "image", part, parentId, x: 40, y: 40, ...(part ? {} : { parts: ["palette"] }) }, ME);
 
   it.each([
     ["the record is refused", () => jsonRes(409, { ok: false, recorded: false, error: "the run holds too many changes to record another" })],
     ["the record is accepted", recorded],
-  ])("refuses, with nothing changed and nothing charged, removing a card that holds another item: %s", async (_case, answer) => {
+  ])("refuses as an error, with nothing changed, recorded or charged, removing a card that holds another item: %s", async (_case, answer) => {
     for (const nested of [false, true]) {
       const doc = createCanvasDoc();
       const a = mine(doc, "a"), b = under(doc, "b", a), part = nested ? under(doc, "b", b, "palette") : null;
@@ -268,7 +291,7 @@ describe("remove_nodes checks that its undo works before it removes anything", (
       const { ctx, sent } = recordingCtx(doc, answer);
       const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [a] });
       expect(res.isError).toBe(true);
-      expect(res.text).toMatch(new RegExp(`^nothing was removed: the removal could not be undone \\(member-joined ${b}; a node inside one of these is not removed with it, so add it to nodeIds to remove them together\\)$`));
+      expect(res.text).toBe(`nothing was removed: ${a} holds ${b}; a node inside one of these is not removed with it, so add it to nodeIds to remove them together`);
       expect(sent).toHaveLength(0);
       expect(ctx.budget.removals).toBe(0);
       expect(Y.encodeStateVector(doc)).toEqual(before);
@@ -323,10 +346,13 @@ describe("placements wait for a pending removal on the same canvas", () => {
 
     const removal = callMcpTool(ctx, "remove_nodes", { nodeIds: [first] });
     await settle();
-    expect(listItemNodes(doc)).toEqual([]); // removed here, its record still in flight
-    const resave = H.save_web_asset(ctx, input);
+    expect(listItemNodes(doc).map((n) => n.id)).toEqual([first]); // its record is in flight, so the card is still there
+    let settled = false;
+    const resave = H.save_web_asset(ctx, input).finally(() => { settled = true; });
     await settle();
-    expect(listItemNodes(doc)).toEqual([]); // the repeat save waits rather than read a slot the removal may put back
+    // the repeat save waits rather than read a slot the pending removal is about to change
+    expect(settled).toBe(false);
+    expect(listItemNodes(doc).map((n) => n.id)).toEqual([first]);
 
     answer(accepted ? accept() : refuse());
     expect((await removal).isError).toBe(!accepted);
@@ -336,7 +362,7 @@ describe("placements wait for a pending removal on the same canvas", () => {
       expect(placed.alreadyPlaced).toBeUndefined();
       expect(placed.nodeId).not.toBe(first);
     } else {
-      // the removal was put back: the repeat finds the original card and adds nothing
+      // nothing was removed: the repeat finds the original card and adds nothing
       expect(placed).toEqual({ canvasId: "main", nodeId: first, alreadyPlaced: true });
     }
     expect(listItemNodes(doc).map((n) => n.id)).toEqual([placed.nodeId]);
@@ -352,8 +378,10 @@ describe("placements wait for a pending removal on the same canvas", () => {
 
     const removal = callMcpTool(ctx, "remove_nodes", { nodeIds: [first] });
     await settle();
-    const repeat = callMcpTool(ctx, "place_assets", input);
+    let settled = false;
+    const repeat = callMcpTool(ctx, "place_assets", input).finally(() => { settled = true; });
     await settle();
+    expect(settled).toBe(false); // waits for the pending removal
     answer(accepted ? accept() : refuse());
     expect((await removal).isError).toBe(!accepted);
     const res = await repeat;
