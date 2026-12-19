@@ -255,6 +255,8 @@ const UNDO_OUTCOME_HINTS: Record<string, { lead: string; hint: string }> = {
   pending: { lead: "only partly undid", hint: "The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; undo the same receipt again to finish (the data is not undone twice)." },
 };
 const UNDO_NODE_ID = /^[A-Za-z0-9_:-]{1,100}$/;
+/** A parentId the call supplied, whatever its value: null alone means no parent. */
+const hasParent = (entry: { parentId?: string | null }): entry is { parentId: string } => entry.parentId !== undefined && entry.parentId !== null;
 
 /**
  * POST /agent/undo for one receipt. Only a full undo is a success; every other answer is an error that says whether the
@@ -590,7 +592,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
           failed.set(index, failure("part_not_found", `item ${entry.itemId} has no part ${entry.part}`));
           return;
         }
-        if (entry.parentId) {
+        // any parentId the call supplies is checked, an empty one too: it fails this entry alone, never the whole update
+        if (hasParent(entry)) {
           const problem = parentProblem(ctx, doc, entry.parentId, { itemId: item.id, part: entry.part ?? null });
           if (problem) { failed.set(index, problem); return; }
         }
@@ -610,10 +613,10 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         ? placementSectionId({ ...input, sectionName: input.sectionName }, { canvasId, origin: o, runId: ctx.config.runId })
         : null;
       const sectionBlock = sectionSlot ? sectionOnceProblem(doc, sectionSlot, o) : null;
-      const toPlace = sectionBlock ? prepared.filter((p) => p.entry.parentId) : prepared;
+      const toPlace = sectionBlock ? prepared.filter((p) => hasParent(p.entry)) : prepared;
       if (sectionBlock) {
         for (const p of prepared) {
-          if (!p.entry.parentId) failed.set(p.index, failure("slot_conflict", `the group for this operation cannot take new items (${sectionBlock}); use a new operationId for a new group`));
+          if (!hasParent(p.entry)) failed.set(p.index, failure("slot_conflict", `the group for this operation cannot take new items (${sectionBlock}); use a new operationId for a new group`));
         }
       }
 
@@ -669,7 +672,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                         if (!r.written) { writeFailures.set(p.index, failure("slot_conflict", `node ${p.nodeId} appeared while placing`)); return; }
                         nodes.set(p.index, { nodeId: p.nodeId, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
                         if (sectionParent) intoSection.set(sectionParent, [...(intoSection.get(sectionParent) ?? []), p.nodeId]);
-                        else if (!p.entry.parentId) loose.push(p.nodeId);
+                        else if (!hasParent(p.entry)) loose.push(p.nodeId);
                       } catch (e) {
                         // placement validates before it writes, so a refusal leaves nothing behind for this entry
                         writeFailures.set(p.index, failure("invalid_item", e instanceof Error ? e.message : "the item could not be placed"));

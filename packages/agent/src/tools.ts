@@ -258,7 +258,7 @@ const assertEditable = (ctx: ToolContext, doc: Doc, ids: readonly string[], inPl
   assertEditableIds(ctx, doc, ids, "Edit only nodes you placed or the user selected.", inPlace && ctx.config.mode !== "google" ? { grantFrameIds: ctx.config.grantFrameIds ?? [] } : {});
 const nodeExists = (doc: Doc, id: string) => root(doc, "artboards").has(id) || root(doc, "sections").has(id);
 function assertSectionParent(ctx: ToolContext, doc: Doc, parentId: string | null | undefined): void {
-  if (!parentId) return;
+  if (parentId === undefined || parentId === null) return;
   if (!root(doc, "sections").has(parentId)) throw new ToolError(`section ${parentId} not found`);
   assertEditable(ctx, doc, [parentId]);
 }
@@ -591,8 +591,8 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
     if (input.part && !(item.canvas?.parts ?? []).includes(input.part)) throw new ToolError(`item ${input.itemId} has no part ${input.part}`);
     if (outside) assertSectionParent(ctx, doc, input.parentId);
-    else if (input.parentId && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
-    const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
+    else if (input.parentId !== undefined && input.parentId !== null && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
+    const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && (input.parentId === undefined || input.parentId === null) ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, placedSize({ cache })) : { x: input.x, y: input.y };
     const nodeId = runWithCanvasCap(ctx, doc, (t) => agentPlaceItem(t, { itemId: item.id, itemKind: item.kind, part: input.part ?? null, display: input.display, parentId: input.parentId ?? null, x: at.x, y: at.y, name: item.title, cache, parts: item.canvas?.parts ?? [] }, origin(ctx)));
     return flushed(ctx, { nodeId, itemId: item.id });
