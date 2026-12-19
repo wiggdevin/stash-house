@@ -161,6 +161,35 @@ describe("references kept as text", () => {
     s.close();
   });
 
+  it("walks text nested tens of thousands of levels deep in trash, receipts and pending changes without overflowing", () => {
+    const s = fixtureStore(fresh()), inTrash = oldUpload(s), inReceipt = oldUpload(s), inPending = oldUpload(s), loose = oldUpload(s);
+    const DEPTH = 50_000, deep = (path: string) => `${"[".repeat(DEPTH)}${JSON.stringify({ root: "store", path })}${"]".repeat(DEPTH)}`;
+    const at = new Date().toISOString();
+    const typed = (path: string, id: string) => ({
+      v: 2, kind: "store", action: "delete_items",
+      rows: { boards: [], saves: [], memberships: [], picks: [], chromes: [], items: [{ before: { id, kind: "link", json: deep(path), createdBy: "x", createdAt: at, updatedAt: at }, after: null }] },
+    });
+    new ReceiptStore(s).trashEntity("item", "u_deep", { row: { json: deep(inTrash) } });
+    new ReceiptStore(s).record({ runId: "r_8", scope: "library", summary: "x", changes: [typed(inReceipt, "u_00000000000000000000000000000008")] });
+    setPendingAgentChanges(() => [typed(inPending, "u_00000000000000000000000000000009")]);
+    expect([deleteUploads([inTrash, inReceipt, inPending], s), sweep(s, Date.now() + 2 * DAY)]).toEqual([0, [`personal/${loose}`]]);
+    expect([inTrash, inReceipt, inPending].map((p) => uploadExists(p, s))).toEqual([true, true, true]);
+    s.close();
+  });
+
+  it("keeps every upload, and says so, when a pending typed change holds item JSON that cannot be read", () => {
+    const s = fixtureStore(fresh()), upload = oldUpload(s), at = new Date().toISOString();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const row = { id: "u_0000000000000000000000000000000a", kind: "link", json: "{not json", createdBy: "x", createdAt: at, updatedAt: at };
+    setPendingAgentChanges(() => [{ v: 2, kind: "store", action: "delete_items", rows: { boards: [], saves: [], memberships: [], picks: [], chromes: [], items: [{ before: row, after: null }] } }]);
+    expect([deleteUploads([upload], s), uploadExists(upload, s)]).toEqual([0, true]);
+    expect(String(warn.mock.calls[0]?.[0] ?? "")).toContain("in-flight agent changes cannot be read");
+    expect([sweep(s, Date.now() + 2 * DAY), uploadExists(upload, s)]).toEqual([[], true]);
+    setPendingAgentChanges(null);
+    expect(sweep(s, Date.now() + 2 * DAY)).toEqual([`personal/${upload}`]);
+    s.close();
+  });
+
   it("keeps an upload a typed item row names by URL, and does not stop on toolbar text that is not JSON", () => {
     const s = fixtureStore(fresh()), byUrl = oldUpload(s), loose = oldUpload(s), at = new Date().toISOString();
     const row = { id: "u_00000000000000000000000000000001", kind: "link", json: JSON.stringify({ payload: { url: `/w/personal/media/store/${byUrl}` } }), createdBy: "x", createdAt: at, updatedAt: at };
