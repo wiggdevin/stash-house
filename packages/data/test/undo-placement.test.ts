@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CreateItemInputSchema, DEFAULT_CHROME_CONFIG, emptyRowDiffSet, type CanvasChromeConfig, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
-  ChromeStore, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
+  ChromeStore, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
   readChromeRow, removeSavesWithChange, revertAgentChange, setChromeWithChange,
 } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
@@ -216,6 +216,22 @@ describe("undo after an earlier undo re-keyed a row", () => {
     expect(board(s, b.id)).toEqual(frozen);
   });
 
+  it("does not follow an older undo's key move when a person's one move lands on its key", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" });
+    const [p, q, w, z, x] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03", "lib_04"]);
+    const cU = moveSaveWithChange(s, x!.id, null, p!.id).change;
+    s.removeSaves([z!.id]); nextMillisecond();
+    const [n1, n2] = s.addSaves(b.id, ["lib_05", "lib_06"]); s.removeSaves([n1!.id]);
+    revertAgentChange(s, cU); // re-keys x and records the move
+    s.moveSave(q!.id, x!.id, n2!.id); s.removeSaves([n2!.id]); s.moveSave(x!.id, null, p!.id);
+    const c = moveSaveWithChange(s, x!.id, q!.id, null).change;
+    s.moveSave(x!.id, w!.id, q!.id); // one move by a person, onto the key the old undo moved x to
+    const frozen = board(s, b.id);
+    expect(checkAgentChangeRevert(s, c).map((k) => k.code)).toEqual(["changed"]);
+    expect(conflictsOf(() => revertAgentChange(s, c)).map((k) => k.code)).toEqual(["changed"]);
+    expect(board(s, b.id)).toEqual(frozen);
+  });
+
   it("numbers changes in order even within one millisecond, and a change without a number follows no key move", () => {
     const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
     const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
@@ -239,6 +255,22 @@ describe("undo after an earlier undo re-keyed a row", () => {
     const frozen = board(s, b.id);
     expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["changed"]);
     expect(board(s, b.id)).toEqual(frozen);
+  });
+
+  it("keeps restored kit members together when the kit's last members were removed before a member was added", () => {
+    const s = fixtureStore(), here = s.createBoard({ title: "Here" });
+    const kit = userItem(s, "Kit"), o = userItem(s, "O"), r1 = userItem(s, "R1"), r2 = userItem(s, "R2"), t = userItem(s, "T");
+    for (const itemId of [o, r1, r2, t]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
+    const saveIds = s.addSaves(here.id, [r1, r2]).map((x) => x.id);
+    const { confirmation } = previewDeleteSaves(s, { boardId: here.id, saveIds });
+    const { change } = deleteSavedItemsWithChange(s, { boardId: here.id, saveIds, confirmation });
+    s.deleteItem(t); // the tail recorded with the change is gone, so the next member lands below it
+    const n = s.addMembership({ kitId: kit, itemId: userItem(s, "N"), part: null, role: "member" });
+    expect(n.order <= change.kitTails![0]!.tail!).toBe(true);
+    revertAgentChange(s, change);
+    const members = s.listMemberships(kit);
+    expect(members.map((m) => m.itemId)).toEqual([o, r1, r2, n.itemId]);
+    expect(new Set(members.map((m) => m.order)).size).toBe(4);
   });
 
   it("keeps restored kit members together when members added since filled a gap below them", () => {
