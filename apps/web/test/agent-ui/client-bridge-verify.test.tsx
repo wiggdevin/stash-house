@@ -39,6 +39,7 @@ const WIRE_KEYS = ["commandId", "ok", "reason", "result", "error", "revision"];
 const ackOk = () => mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }) });
 const postedAcks = (f: ReturnType<typeof mockFetch>) => f.find("POST", "/api/agent/client-ack").map((c) => c.body as AckBody);
 const here = () => `${window.location.pathname}${window.location.search}`;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * A router that lands on `land(href)` (default: the requested href) after `delayMs`; `onLand` then renders what the
@@ -65,25 +66,30 @@ function routerTo(opts: { delayMs?: number; land?: (href: string) => string | nu
 }
 
 /**
- * A router with Next's ordering: navigations land after `delayMs`, and a newer push or replace discards one that has
- * not landed yet.
+ * A router with Next's ordering: navigations land after `delayMs`, and a newer push discards one that has not landed
+ * yet. So does a history.replaceState from the app, which Next syncs as a restore of the current page (no request, no
+ * interception); `restores` records those calls.
  */
 function nextLikeRouter(opts: { delayMs: number; onLand?: (dest: string) => void }) {
   let pending: ReturnType<typeof setTimeout> | null = null;
-  const go = (href: string, replace: boolean) => {
+  const drop = () => {
     if (pending) clearTimeout(pending);
+    pending = null;
+  };
+  const original = window.history.replaceState.bind(window.history);
+  const restores = vi.spyOn(window.history, "replaceState").mockImplementation((data, unused, url) => {
+    drop();
+    original(data, unused, url);
+  });
+  const go = (href: string) => {
+    drop();
     pending = setTimeout(() => {
       pending = null;
-      if (replace) window.history.replaceState({}, "", href);
-      else window.history.pushState({}, "", href);
+      window.history.pushState({}, "", href);
       opts.onLand?.(href);
     }, opts.delayMs);
   };
-  return {
-    push: vi.fn((href: string) => go(href, false)),
-    replace: vi.fn((href: string) => go(href, true)),
-    back: vi.fn(),
-  };
+  return { push: vi.fn((href: string) => go(href)), back: vi.fn(), restores };
 }
 
 /** What the search route renders once it is mounted. */
@@ -284,6 +290,17 @@ describe("navigate is acknowledged only once the browser is there", () => {
     expect(f.find("POST", "/api/w/wsB/agent/client-ack")).toHaveLength(0);
   });
 
+  it("refuses an API address, in this workspace or another, instead of showing its response", async () => {
+    ackOk();
+    const router = routerTo();
+    for (const href of ["/api/items", "/w/ws2/api/agent/client-ack", "/%61pi/pills", "/api"]) {
+      const ack = await run({ type: "navigate", href }, { router });
+      expect(ack, href).toMatchObject({ ok: false, result: { reason: "invalid_href" } });
+    }
+    expect(router.push).not.toHaveBeenCalled();
+    expect(here()).toBe("/");
+  });
+
   it("refuses a command past its deadline before navigating", async () => {
     const f = ackOk();
     const router = routerTo();
@@ -324,7 +341,7 @@ describe("success is revalidated after the revision settles", () => {
     expect(ack).toMatchObject({ ok: false, result: { reason: "expired", expected: "/b/board-1" } });
   });
 
-  it("checks the deadline before the state, so a delayed first frame cannot report success", async () => {
+  it("reports expired, not success, when the first frame arrives after the deadline", async () => {
     ackOk();
     slowFrames(80);
     const ack = await run(
@@ -363,6 +380,43 @@ describe("success is revalidated after the revision settles", () => {
     await new Promise((r) => setTimeout(r, 40));
     mountItem("it_2");
     expect(await close).toMatchObject({ ok: false, result: { reason: "modal_still_open", drifted: true } });
+  });
+
+  it("revalidates apply_filters the same way: superseded, expired and drifted during the revision wait", async () => {
+    ackOk();
+    slowFrames(30);
+    const router = routerTo({ onLand: mountSearchPage });
+    const superseded = run({ type: "apply_filters", query: { q: "warm" } }, { router, getRevision: () => 1 }, "cmd_filters");
+    await vi.waitFor(() => expect(here()).toBe("/search?q=warm"));
+    await sleep(40);
+    const newer = run({ type: "navigate", href: "/b/newer" }, { router, getRevision: () => 1 }, "cmd_newer");
+    expect(await superseded).toMatchObject({ ok: false, result: { reason: "superseded", expected: "/search?q=warm" } });
+    expect(await newer).toMatchObject({ ok: true });
+
+    window.history.replaceState({}, "", "/");
+    const expired = await run(
+      { type: "apply_filters", query: { q: "warm" } },
+      { router, getRevision: () => 1, origin: meta({ expiresAt: Date.now() + 70 }) },
+    );
+    expect(here()).toBe("/search?q=warm");
+    expect(expired).toMatchObject({ ok: false, result: { reason: "expired" } });
+
+    window.history.replaceState({}, "", "/");
+    const drifted = run({ type: "apply_filters", query: { q: "warm" } }, { router, getRevision: () => 1 });
+    await vi.waitFor(() => expect(here()).toBe("/search?q=warm"));
+    await sleep(40);
+    window.history.pushState({}, "", "/search?q=cold");
+    expect(await drifted).toMatchObject({
+      ok: false,
+      result: { reason: "filters_mismatch", drifted: true, actualQuery: { q: "cold" }, expectedQuery: { q: "warm" } },
+    });
+  });
+
+  it("still confirms in a hidden tab, where animation frames never run", async () => {
+    ackOk();
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const ack = await run({ type: "navigate", href: "/b/board-1" }, { router: routerTo({ delayMs: 20 }), getRevision: () => 1 });
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/b/board-1" } });
   });
 });
 
@@ -432,6 +486,40 @@ describe("apply_filters goes through the search route and is acknowledged only w
     const invalid = await run({ type: "apply_filters", query: { kind: "nope", colors: "red", sort: { by: "x" } } }, { router });
     expect(invalid).toMatchObject({ ok: false, result: { reason: "filters_mismatch", unsupported: [], invalid: ["colors", "kind", "sort"] } });
     expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it("refuses kinds the item query drops, and writes colours the way the route reads them", async () => {
+    ackOk();
+    const router = routerTo({ onLand: mountSearchPage });
+    const kinds = await run({ type: "apply_filters", query: { kinds: ["image", "nope"] } }, { router });
+    expect(kinds).toMatchObject({ ok: false, result: { reason: "filters_mismatch", unsupported: [], invalid: ["kinds"] } });
+    expect(router.push).not.toHaveBeenCalled();
+    const colors = await run({ type: "apply_filters", query: { colors: ["#FF8800", " #00aa11"] } }, { router });
+    expect(router.push).toHaveBeenCalledWith("/search?colors=ff8800%2C00aa11");
+    expect(colors).toMatchObject({ ok: true, result: { query: { colors: "ff8800,00aa11" } } });
+  });
+
+  it("applies a saved filter tab only if this workspace has it, and never navigates for one it does not", async () => {
+    const pill = (slug: string) => ({ id: `p_${slug}`, slug, label: slug, source: "saved", filter: {}, hidden: false, position: "a0" });
+    const f = mockFetch({
+      "POST /api/agent/client-ack": () => json({ acked: true }),
+      "GET /api/pills": () => json({ pills: [pill("all"), pill("warm-tones")] }),
+    });
+    const router = routerTo({ onLand: mountSearchPage });
+    const known = await run({ type: "apply_filters", query: { tab: "warm-tones" } }, { router });
+    expect(known).toMatchObject({ ok: true, result: { query: { tab: "warm-tones" } } });
+    expect(router.push).toHaveBeenCalledWith("/search?tab=warm-tones");
+    const unknown = await run({ type: "apply_filters", query: { tab: "cold-tones" } }, { router });
+    expect(unknown).toMatchObject({ ok: false, result: { reason: "filters_mismatch", invalid: ["tab"] } });
+    expect(router.push).toHaveBeenCalledTimes(1);
+    const all = await run({ type: "apply_filters", query: { tab: "all", q: "x" } }, { router });
+    expect(all).toMatchObject({ ok: true });
+    expect(f.find("GET", "/api/pills")).toHaveLength(2);
+
+    mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }) });
+    const lookupFailed = await run({ type: "apply_filters", query: { tab: "warm-tones" } }, { router });
+    expect(lookupFailed).toMatchObject({ ok: false, result: { reason: "unavailable", tab: "warm-tones" } });
+    expect(router.push).toHaveBeenCalledTimes(2);
   });
 
   it("fails when the page drops a requested filter", async () => {
@@ -552,7 +640,8 @@ describe("open_item and close_modal are verified", () => {
     const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 1000 }, "cmd_open");
     const close = run({ type: "close_modal" }, { router, navigationWaitMs: 1000 }, "cmd_close");
     const [opened, closed] = await Promise.all([open, close]);
-    expect(router.replace).toHaveBeenCalledWith("/b/board-1", { scroll: false });
+    expect(router.restores).toHaveBeenCalledWith(null, "", "/b/board-1");
+    expect(router.push).toHaveBeenCalledTimes(1);
     expect(router.back).not.toHaveBeenCalled();
     expect(opened).toMatchObject({ ok: false, result: { reason: "superseded" } });
     expect(closed).toMatchObject({ ok: true, result: { closed: false, discarded: "/i/it_1" } });
@@ -563,6 +652,92 @@ describe("open_item and close_modal are verified", () => {
       expect.arrayContaining([
         ["cmd_open", false],
         ["cmd_close", true],
+      ]),
+    );
+  });
+
+  it("a close leaves a pending page or filters navigation alone: both land and succeed", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 60, onLand: (dest) => dest.startsWith("/search") && mountSearchPage() });
+    const nav = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 1000 }, "cmd_nav");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false } });
+    expect(close.result).not.toHaveProperty("discarded");
+    expect(await nav).toMatchObject({ ok: true, result: { navigated: "/b/board-2" } });
+
+    const filters = run({ type: "apply_filters", query: { q: "warm" } }, { router, navigationWaitMs: 1000 }, "cmd_filters");
+    expect(await run({ type: "close_modal" }, { router }, "cmd_close_2")).toMatchObject({ ok: true, result: { closed: false } });
+    expect(await filters).toMatchObject({ ok: true, result: { query: { board: "board-2", q: "warm" } } });
+    expect(router.restores).not.toHaveBeenCalled();
+    expect(postedAcks(f).every((a) => a.ok)).toBe(true);
+  });
+
+  it("on a full item page, a close after a pending open discards it without showing the page's item as a modal", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/i/it_9");
+    mountItem("it_9", "page");
+    // Any in-app navigation to an item route from here is intercepted and shows the item modal.
+    const router = nextLikeRouter({ delayMs: 80, onLand: (dest) => mountItem(decodeURIComponent(dest.slice(3))) });
+    const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 1000 }, "cmd_open");
+    const close = run({ type: "close_modal" }, { router, navigationWaitMs: 1000 }, "cmd_close");
+    const [opened, closed] = await Promise.all([open, close]);
+    expect(router.push).toHaveBeenCalledTimes(1);
+    expect(router.restores).toHaveBeenCalledWith(null, "", "/i/it_9");
+    expect(opened).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(closed).toMatchObject({ ok: true, result: { closed: false, discarded: "/i/it_1" } });
+    await sleep(150);
+    expect(here()).toBe("/i/it_9");
+    expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+    expect(document.querySelector('[data-testid="item-page"][data-item-id="it_9"]')).not.toBeNull();
+  });
+
+  it("the discard is confirmed: an open that lands anyway during the revision wait fails the close, and neither succeeds", async () => {
+    ackOk();
+    slowFrames(30);
+    window.history.replaceState({}, "", "/b/board-1");
+    // This router's navigation cannot be discarded any more (Next had already committed it).
+    const router = routerTo({ delayMs: 50, onLand: () => mountItem("it_1") });
+    const open = run({ type: "open_item", id: "it_1" }, { router, getRevision: () => 1, navigationWaitMs: 1000 }, "cmd_open");
+    const close = run({ type: "close_modal" }, { router, getRevision: () => 1, navigationWaitMs: 1000 }, "cmd_close");
+    const [opened, closed] = await Promise.all([open, close]);
+    expect(opened).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(closed).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
+  });
+
+  it("a failed open leaves nothing pending, so a later close with nothing open does nothing", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = routerTo({ land: () => null });
+    expect(await run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 60 })).toMatchObject({
+      ok: false,
+      result: { reason: "item_not_open" },
+    });
+    const restores = vi.spyOn(window.history, "replaceState");
+    const close = await run({ type: "close_modal" }, { router });
+    expect(close).toMatchObject({ ok: true, result: { closed: false } });
+    expect(close.result).not.toHaveProperty("discarded");
+    expect(restores).not.toHaveBeenCalled();
+    expect(router.push).toHaveBeenCalledTimes(1);
+  });
+
+  it("a full item page shown on request discards an older pending navigation, which then cannot take it away", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/i/it_1");
+    mountItem("it_1", "page");
+    const router = nextLikeRouter({ delayMs: 80, onLand: mountSearchPage });
+    const nav = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 1000 }, "cmd_nav");
+    const page = run({ type: "open_item", id: "it_1", modal: false }, { router }, "cmd_page");
+    const [navigated, shown] = await Promise.all([nav, page]);
+    expect(router.restores).toHaveBeenCalledWith(null, "", "/i/it_1");
+    expect(navigated).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(shown).toMatchObject({ ok: true, result: { id: "it_1", presentation: "page", href: "/i/it_1", discarded: "/search?q=warm" } });
+    await sleep(150);
+    expect(here()).toBe("/i/it_1");
+    expect(postedAcks(f).map((a) => [a.commandId, a.ok])).toEqual(
+      expect.arrayContaining([
+        ["cmd_nav", false],
+        ["cmd_page", true],
       ]),
     );
   });
@@ -782,7 +957,6 @@ describe("ack delivery and wire safety", () => {
   });
 });
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const LIBRARY: AgentScope = { type: "library" };
 const LIVE_CONV = "c_" + "7".repeat(32);
 type CommandEvent = Extract<ChatEvent, { type: "client_command" }>;
@@ -899,20 +1073,51 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     await chat.end();
   });
 
-  it("runs a replayed event once, and refuses one issued long before its budget as expired", async () => {
-    navState.push.mockImplementation((href: string) => window.history.pushState({}, "", href));
+  it("runs a replayed event once, and gives a command held up on the way no fresh budget", async () => {
     const ran = vi.fn();
     const refused = vi.fn();
     const off = registerClientCommandExecutor(ran, refused);
     const chat = liveChat();
     chat.command("cmd_dup", { type: "close_modal" }, fresh(5000));
     chat.command("cmd_dup", { type: "close_modal" }, fresh(5000));
+    // Issued 20 s before it arrived, with a 13 s budget: the stream's first command shows how long delivery takes.
+    chat.command("cmd_held", { type: "close_modal" }, { ...fresh(13_000), issuedAt: new Date(Date.now() - 20_000).toISOString() });
     chat.command("cmd_old", { type: "close_modal" }, { ...fresh(15_000), issuedAt: new Date(Date.now() - 3_600_000).toISOString() });
     await chat.flush();
     expect(ran.mock.calls.map((c) => c[0])).toEqual(["cmd_dup"]);
-    expect(refused.mock.calls.map((c) => [c[0], c[2].reason])).toEqual([["cmd_old", "expired"]]);
+    expect(refused.mock.calls.map((c) => [c[0], c[2].reason])).toEqual([
+      ["cmd_held", "expired"],
+      ["cmd_old", "expired"],
+    ]);
     off();
     await chat.end();
+  });
+
+  it("goes by the server's clock, so a tab clock that is minutes off neither expires nor extends commands", async () => {
+    const ran = vi.fn();
+    const refused = vi.fn();
+    const off = registerClientCommandExecutor(ran, refused);
+    const skew = 11 * 60_000;
+    // The server's clock is 11 minutes behind the tab's.
+    const behind = (ms: number) => ({ ...fresh(ms), issuedAt: new Date(Date.now() - skew).toISOString() });
+    const chat = liveChat();
+    chat.command("cmd_first", { type: "close_modal" }, behind(5000));
+    chat.command("cmd_second", { type: "close_modal" }, behind(5000));
+    await chat.flush();
+    expect(ran.mock.calls.map((c) => c[0])).toEqual(["cmd_first", "cmd_second"]);
+    const deadline = (ran.mock.calls[1]![2] as ClientCommandMeta).expiresAt!;
+    expect(deadline - Date.now()).toBeGreaterThan(4000);
+    expect(deadline - Date.now()).toBeLessThanOrEqual(5000);
+    await chat.end();
+
+    // The server's clock is 11 minutes ahead.
+    const ahead = liveChat();
+    ahead.command("cmd_ahead", { type: "close_modal" }, { ...fresh(5000), issuedAt: new Date(Date.now() + skew).toISOString() });
+    await ahead.flush();
+    expect(ran.mock.calls.map((c) => c[0])).toEqual(["cmd_first", "cmd_second", "cmd_ahead"]);
+    expect(refused).not.toHaveBeenCalled();
+    off();
+    await ahead.end();
   });
 
   it("after a switch to workspace B, refuses a workspace A command and acks it to A, never to B", async () => {
@@ -945,6 +1150,43 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     expect(chat.f.find("POST", "/api/w/wsA/agent/client-ack")[0]!.body).toMatchObject({ ok: false, reason: "workspace_mismatch" });
     expect(navState.push).not.toHaveBeenCalled();
     await chat.end();
+  });
+
+  it("runs a canvas command while an item modal covers its canvas, and refuses it once another canvas is shown", async () => {
+    const handled: string[] = [];
+    const onCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ commandId: string; respond: (res: unknown) => void }>).detail;
+      ev.preventDefault();
+      handled.push(detail.commandId);
+      detail.respond({ ok: true, result: { focused: 0 } });
+    };
+    window.addEventListener("stash:client-command", onCommand);
+    try {
+      window.history.replaceState({}, "", "/canvas/c1");
+      const host = document.createElement("div");
+      host.setAttribute("data-testid", "canvas-host");
+      host.setAttribute("data-canvas-id", "c1");
+      document.body.appendChild(host);
+      const chat = liveChat({ scope: { type: "canvas", canvasId: "c1" } });
+      render(<ClientCommandBridge />);
+      window.history.pushState({}, "", "/i/it_1");
+      mountItem("it_1");
+      chat.command("cmd_under_modal", { type: "focus_nodes", ids: [] }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
+      await chat.flush();
+      await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(1));
+      host.setAttribute("data-canvas-id", "c2");
+      chat.command("cmd_other", { type: "focus_nodes", ids: [] }, fresh(5000, { workspaceId: "local", canvasId: "c1" }));
+      await chat.flush();
+      await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(2));
+      expect(handled).toEqual(["cmd_under_modal"]);
+      expect(postedAcks(chat.f).map((a) => [a.commandId, a.ok, a.reason ?? null])).toEqual([
+        ["cmd_under_modal", true, null],
+        ["cmd_other", false, "workspace_mismatch"],
+      ]);
+      await chat.end();
+    } finally {
+      window.removeEventListener("stash:client-command", onCommand);
+    }
   });
 
   it("never hands a canvas command to another canvas", async () => {

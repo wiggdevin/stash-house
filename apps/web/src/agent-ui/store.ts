@@ -73,15 +73,16 @@ export type ClientCommandExecutor = (commandId: string, command: ClientCommand, 
 /** Acknowledges a command the tab refused before running it. Nothing of the command has run. */
 export type ClientCommandRefuser = (commandId: string, command: ClientCommand, refusal: ClientCommandRefusal, meta: ClientCommandMeta) => void;
 
-/** The chat stream that delivered a command. A stopped or finished stream's commands are dead: the server settled them. */
-interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly signal: AbortSignal; closed: boolean }
+/**
+ * The chat stream that delivered a command. A stopped or finished stream's commands are dead: the server settled them.
+ * `offset` is the smallest (receipt - issuedAt) seen on it: transit plus the difference between the two clocks.
+ */
+interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly signal: AbortSignal; closed: boolean; offset: number | null }
 interface QueuedCommand { readonly commandId: string; readonly command: ClientCommand; readonly meta: ClientCommandMeta; readonly stream: CommandStream; readonly displaced?: boolean }
-const commandStream = (scope: AgentScope, signal: AbortSignal): CommandStream => ({ base: appPath("/"), scope, signal, closed: false });
+const commandStream = (scope: AgentScope, signal: AbortSignal): CommandStream => ({ base: appPath("/"), scope, signal, closed: false, offset: null });
 
 const MAX_PENDING_CLIENT_COMMANDS = 16;
 const MAX_REMEMBERED_COMMANDS = 256;
-/** An event whose issuedAt is this much older than its budget is a replay, whatever the two clocks say. */
-const REPLAY_SKEW_MS = 10 * 60_000;
 const CANVAS_COMMANDS: ReadonlySet<ClientCommand["type"]> = new Set(["focus_nodes", "set_viewport", "open_inspector", "activate_action", "interact_preview"]);
 let clientCommandExecutor: ClientCommandExecutor | null = null;
 let clientCommandRefuser: ClientCommandRefuser | null = null;
@@ -96,13 +97,30 @@ function canvasOfPath(pathname: string): string | null {
   if (raw === undefined) return null;
   try { return decodeURIComponent(raw); } catch { return raw; }
 }
+/** The canvas this tab shows: the mounted canvas view (also under an item modal), else the one in the address. */
+function shownCanvasId(): string | null {
+  const host = document.querySelector('[data-testid="canvas-host"]');
+  return host ? host.getAttribute("data-canvas-id") : canvasOfPath(window.location.pathname);
+}
+
+/**
+ * The deadline counts from when the server issued the command, on the tab's clock: issuedAt plus the smallest offset
+ * the stream has shown, so a command held up on the way (a suspended tab, a busy main thread) gets no fresh budget,
+ * and a tab clock set wrong changes nothing. The stream's first command has only its own offset to go by.
+ */
+function deadlineOf(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream, receivedAt: number): number | null {
+  if (e.expiresInMs === undefined) return null;
+  const issued = e.issuedAt ? Date.parse(e.issuedAt) : NaN;
+  if (!Number.isFinite(issued)) return receivedAt + e.expiresInMs;
+  const offset = receivedAt - issued;
+  stream.offset = stream.offset === null ? offset : Math.min(stream.offset, offset);
+  return issued + stream.offset + e.expiresInMs;
+}
 
 function commandMeta(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream): ClientCommandMeta {
-  const receivedAt = Date.now(), issued = e.issuedAt ? Date.parse(e.issuedAt) : NaN;
-  const replayed = e.expiresInMs !== undefined && Number.isFinite(issued) && receivedAt - issued > e.expiresInMs + REPLAY_SKEW_MS;
   return {
     base: stream.base,
-    expiresAt: e.expiresInMs === undefined ? null : replayed ? receivedAt : receivedAt + e.expiresInMs,
+    expiresAt: deadlineOf(e, stream, Date.now()),
     workspaceId: e.origin ? e.origin.workspaceId : workspaceOfBase(stream.base),
     canvasId: e.origin ? e.origin.canvasId : stream.scope.type === "canvas" ? stream.scope.canvasId : null,
   };
@@ -126,7 +144,7 @@ export function clientCommandRefusal(command: ClientCommand, meta: ClientCommand
   if (scope && (scope.type === "canvas" ? scope.canvasId : null) !== meta.canvasId) {
     return { reason: "workspace_mismatch", error: "The command was issued for another canvas than the chat that received it." };
   }
-  if (CANVAS_COMMANDS.has(command.type) && meta.canvasId !== null && typeof window !== "undefined" && canvasOfPath(window.location.pathname) !== meta.canvasId) {
+  if (CANVAS_COMMANDS.has(command.type) && meta.canvasId !== null && typeof window !== "undefined" && shownCanvasId() !== meta.canvasId) {
     return { reason: "workspace_mismatch", error: "This tab no longer shows the canvas the command was issued for." };
   }
   return null;
