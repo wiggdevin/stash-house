@@ -174,6 +174,26 @@ describe("an agent run's research save", () => {
     expect(store().listSaves(board.id)).toEqual([]);
   });
 
+  it("keeps the new item with a board warning, recorded alone, when its board goes away during the download", async () => {
+    const board = store().createBoard({ title: "Journal gone board" });
+    const url = "https://journal.example/gone-board.png";
+    routeFetch({ [url]: offline(() => { expect(store().deleteBoard(board.id)).toBe(true); return png(17); }) });
+    const run = liveRun("real");
+
+    const res = await json(await save({ url, boardId: board.id }, run.runId));
+    // The board was there when the save began, so the item is kept as before (main's boardWarning), without a save.
+    expect(res.status).toBe(201);
+    expect(res.body.boardWarning).toContain(`adding to board ${board.id} failed`);
+    expect(res.body.saveIds).toBeUndefined();
+    expect(itemsAt(url)).toHaveLength(1);
+    // One record, the typed create_item of the item row only: the refused board save wrote nothing and names nothing.
+    expect(run.changes).toEqual([createdWith(res.body.item.id, [])]);
+    expect(run.changeLabels).toEqual([`Saved web asset "${res.body.item.title}"`]);
+
+    undo(run.changes![0]!);
+    expect(itemsAt(url)).toEqual([]);
+  });
+
   it("undoes an agent's new item exactly, and refuses whole while a person's later save or edit depends on it", async () => {
     const boardA = store().createBoard({ title: "Undo A" }), boardB = store().createBoard({ title: "Undo B" });
     const url = "https://journal.example/undo-guard.png";

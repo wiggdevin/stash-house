@@ -3,16 +3,14 @@ import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import { addSavesWithChange, buildUserItem, deleteUploads, getStore, isStoreChangeEmpty, readItemRow, saveUpload, sniffUpload, type Store } from "@stash/data";
+import { addSavesWithChange, buildUserItem, createItemWithChange, deleteUploads, getStore, isItemExistsError, isStoreChangeEmpty, saveUpload, sniffUpload, type Store } from "@stash/data";
 import {
   CreateItemInputSchema,
-  emptyRowDiffSet,
   HttpUrlSchema,
   normalizeResearchSource,
   RESEARCH_RESULT_ID_PATTERN,
   RESEARCH_SOURCES,
   ResearchResultItemSchema,
-  StoreAgentChangeSchema,
   UPLOAD_MAX_BYTES,
   WEB_REF_MAX,
   type ResearchProvenance,
@@ -1417,22 +1415,6 @@ function savedProvenance(scope: StoreScope, input: SaveWebAssetInput, now: numbe
   };
 }
 
-/**
- * LOCAL SHIM until @stash/data offers a typed create change (requested under "Needs integrator" on PR #7): the exact
- * rows a save created, the item and the board saves made with it, as a v2 store change. revertAgentChange then
- * deletes only those rows, and refuses whole, writing nothing, when the item was edited or gained a save, kit
- * membership or pick since. Call inside the save's transaction, after the writes.
- */
-function createItemChangeShim(store: Store, itemId: string, boardChange: StoreAgentChange | null): StoreAgentChange {
-  const item = readItemRow(store, itemId);
-  if (!item) throw new Error(`the new item ${itemId} is not in the store`);
-  return StoreAgentChangeSchema.parse({
-    v: 2, kind: "store", action: "create_item",
-    rows: { ...emptyRowDiffSet(), items: [{ before: null, after: item }], saves: boardChange?.rows.saves ?? [] },
-    at: new Date().toISOString(),
-  });
-}
-
 /** The change a save records for undo, and its receipt label; null when the save changed nothing. */
 export type SaveChange = { change: Record<string, unknown>; label: string } | null;
 /**
@@ -1441,6 +1423,7 @@ export type SaveChange = { change: Record<string, unknown>; label: string } | nu
  */
 export type SaveCommit = <T>(store: Store, write: () => T, describe: (result: T) => SaveChange) => T;
 export interface SaveWebAssetOptions {
+  /** Given (an agent run), the save also builds the exact typed change of what it wrote and passes it to `describe`. */
   commit?: SaveCommit;
 }
 const commitWithoutRecord: SaveCommit = (store, write) => store.transaction(write);
@@ -1465,6 +1448,8 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput, 
 }
 
 async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research: SavedResearchProvenance | null, commit: SaveCommit): Promise<SaveWebAssetOutput> {
+  // A caller that commits through its own function records the save's change (an agent run): build it exactly.
+  const recording = commit !== commitWithoutRecord;
   const fetched = await safeFetch(input.url, {
     accept: "image/*,video/*,text/html;q=0.8,*/*;q=0.5",
     timeoutMs: ASSET_TIMEOUT_MS,
@@ -1478,15 +1463,42 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
   const duplicateOf = (mediaSha256: string | null) => findDuplicate(store.listItems(), [fetched.finalUrl, input.url], mediaSha256);
   const researchMeta = research ? { research } : {};
 
-  /** Adds the item to the requested board inside the save's commit; a board that refuses it leaves a warning, not a failure. */
-  const addToBoard = (item: StashItem): { fields: Pick<SaveWebAssetOutput, "boardId" | "saveIds" | "boardWarning">; change: StoreAgentChange | null } => {
+  type BoardFields = Pick<SaveWebAssetOutput, "boardId" | "saveIds" | "boardWarning">;
+  const boardWarning = (e: unknown): BoardFields => ({
+    boardWarning: `item saved to library, but adding to board ${input.boardId} failed: ${e instanceof Error ? e.message : "unknown error"}`,
+  });
+  const savedTo = (change: StoreAgentChange): BoardFields =>
+    ({ boardId: input.boardId, saveIds: change.rows.saves.flatMap((d) => (d.after ? [d.after.id] : [])) });
+
+  /** Adds an existing item to the requested board inside the save's commit; a board that refuses it leaves a warning, not a failure. */
+  const addToBoard = (item: StashItem): { fields: BoardFields; change: StoreAgentChange | null } => {
     if (!input.boardId) return { fields: {}, change: null };
     try {
       const { change } = addSavesWithChange(store, input.boardId, [item.id]);
-      const saveIds = change.rows.saves.flatMap((d) => (d.after ? [d.after.id] : []));
-      return { fields: { boardId: input.boardId, saveIds }, change: isStoreChangeEmpty(change) ? null : change };
+      return { fields: savedTo(change), change: isStoreChangeEmpty(change) ? null : change };
     } catch (e) {
-      return { fields: { boardWarning: `item saved to library, but adding to board ${input.boardId} failed: ${e instanceof Error ? e.message : "unknown error"}` }, change: null };
+      return { fields: boardWarning(e), change: null };
+    }
+  };
+
+  /**
+   * Writes a new item and its board save inside the save's commit. An agent run (one that records) writes them through
+   * lane 1's createItemWithChange, whose typed create_item names exactly the item row and the board save rows. A board
+   * that refuses the save rolls back to the item alone, which is kept with a warning, as a save without a run always
+   * has been. A save without a run puts the item as before: nothing is recorded and no media hold is taken.
+   */
+  const createNew = (item: StashItem): { fields: BoardFields; change: StoreAgentChange | null } => {
+    if (!recording) {
+      store.putItem(item);
+      return addToBoard(item);
+    }
+    if (input.boardId === undefined) return { fields: {}, change: createItemWithChange(store, item).change };
+    try {
+      const { change } = createItemWithChange(store, item, input.boardId);
+      return { fields: savedTo(change), change };
+    } catch (e) {
+      if (isItemExistsError(e)) throw e;
+      return { fields: boardWarning(e), change: createItemWithChange(store, item).change };
     }
   };
 
@@ -1498,7 +1510,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
    * or reuses an existing item.
    */
   const persist = (fresh: StashItem | null, mediaSha256: string | null, uploads: readonly string[]): SaveWebAssetOutput => {
-    let written: { out: SaveWebAssetOutput; created: StashItem | null; boardChange: StoreAgentChange | null };
+    let written: { out: SaveWebAssetOutput; created: StashItem | null; change: StoreAgentChange | null };
     try {
       written = commit(store, () => {
         const duplicate = duplicateOf(mediaSha256);
@@ -1506,19 +1518,18 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
         if (!item) {
           throw new AgentHttpError(409, "the matching library item changed while saving; try again", null, { retryable: true });
         }
-        if (!duplicate) store.putItem(item);
-        const board = addToBoard(item);
+        const board = duplicate ? addToBoard(item) : createNew(item);
         // A duplicate keeps its own provenance; the response says so and how it matched, never passing it off as this save's.
         const out: SaveWebAssetOutput = duplicate
           ? { item, deduplicated: true, matchedBy: duplicate.matchedBy, ...board.fields, provenance: researchMetaOf(item) }
           : { item, deduplicated: false, ...board.fields, provenance: research };
-        return { out, created: duplicate ? null : item, boardChange: board.change };
-      }, ({ out, created, boardChange }) => {
-        if (created) {
-          return { change: createItemChangeShim(store, created.id, boardChange), label: `Saved web asset "${created.title}"${out.saveIds?.length ? " to a board" : ""}` };
-        }
-        const title = (out.item as StashItem).title;
-        return boardChange ? { change: boardChange, label: `Saved "${title}" to a board` } : null;
+        return { out, created: duplicate ? null : item, change: board.change };
+      }, ({ out, created, change }) => {
+        if (!change) return null;
+        const label = created
+          ? `Saved web asset "${created.title}"${out.saveIds?.length ? " to a board" : ""}`
+          : `Saved "${(out.item as StashItem).title}" to a board`;
+        return { change, label };
       });
     } catch (e) {
       if (uploads.length) deleteUploads([...uploads], store);
