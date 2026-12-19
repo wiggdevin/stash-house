@@ -5,23 +5,32 @@
 // bytes are removed. Requests without a run header save as before and record nothing.
 // Local fixtures only: DNS and fetch are stubbed as in research-sources.test.ts.
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getIdentityStore, getStore, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
+import { getIdentityStore, getStore, readItemRow, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
 import type { StashItem, StoreAgentChange } from "@stash/schema";
 import { solidPng } from "@/agent-server/providers/mock";
 import { openRunJournal } from "@/agent-server/recovery/journal";
-import { agentGlobals, MAX_RUN_CHANGES, type LiveRun } from "@/agent-server/state";
-import { undoLegacyChange } from "@/app/api/agent/undo/legacy";
+import { agentGlobals, MAX_RUN_CHANGES, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
 import { breakJournal, canBreakJournal } from "./run-restart-helpers";
 
 const dir = tempStore("research-journal");
+// The person routes used below read the library home: an empty one, as lane 4's journal tests use.
+const libDir = mkdtempSync(join(tmpdir(), "stash-research-journal-lib-"));
+writeFileSync(join(libDir, "library.json"), JSON.stringify({ version: 1, generated: new Date().toISOString(), boards: [], items: [] }));
+process.env.STASH_DATA_HOME = libDir;
 const mocks = vi.hoisted(() => ({ lookup: vi.fn() }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
 const route = await import("@/app/api/agent/research/route");
+const [savesRoute, itemRoute, undoRoute] = await Promise.all([
+  import("@/app/api/saves/route"),
+  import("@/app/api/items/[id]/route"),
+  import("@/app/api/agent/undo/route"),
+]);
 const { saveWebAsset } = await import("@/agent-server/research");
 type SaveCommit = import("@/agent-server/research").SaveCommit;
 
@@ -40,7 +49,18 @@ const offline = (answer: () => Response) => () => {
   expect(getIdentityStore().db.isTransaction).toBe(false);
   return answer();
 };
-const undo = (change: Record<string, unknown>) => undoLegacyChange(store(), new ReceiptStore(store()), change);
+const undo = (change: Record<string, unknown>) => revertAgentChange(store(), change as StoreAgentChange);
+/** The typed change of a new item saved with a board: exactly the item row and the board save rows it wrote. */
+const createdWith = (itemId: string, saveIds: readonly string[]) => expect.objectContaining({
+  v: 2, kind: "store", action: "create_item",
+  rows: expect.objectContaining({
+    items: [{ before: null, after: expect.objectContaining({ id: itemId }) }],
+    saves: saveIds.map((id) => ({ before: null, after: expect.objectContaining({ id, itemId }) })),
+    boards: [], memberships: [], picks: [],
+  }),
+});
+const person = (path: string, method: string, body: unknown) =>
+  new Request(`${BASE}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 /** Every file under the media store, to see that a refused save leaves no uploaded bytes behind. */
 function mediaFiles(root = process.env.STASH_STORE_MEDIA!): string[] {
   if (!existsSync(root)) return [];
@@ -92,6 +112,7 @@ afterEach(() => {
 });
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
+  rmSync(libDir, { recursive: true, force: true });
 });
 
 describe("an agent run's research save", () => {
@@ -103,7 +124,7 @@ describe("an agent run's research save", () => {
 
     const created = await json(await save({ url, boardId: boardA.id }, run.runId));
     expect(created.status).toBe(201);
-    expect(run.changes).toEqual([{ action: "create_item", itemId: created.body.item.id }]);
+    expect(run.changes).toEqual([createdWith(created.body.item.id, created.body.saveIds)]);
     expect(run.changeLabels).toEqual([`Saved web asset "${created.body.item.title}" to a board`]);
     expect(store().listSaves(boardA.id).map((s) => s.id)).toEqual(created.body.saveIds);
 
@@ -139,7 +160,7 @@ describe("an agent run's research save", () => {
     expect(res.status).toBe(201);
     expect(run.changes).toHaveLength(MAX_RUN_CHANGES);
     const last = run.changes!.at(-1)!;
-    expect(last).toMatchObject({ action: "create_item", itemId: res.body.item.id });
+    expect(last).toEqual(createdWith(res.body.item.id, res.body.saveIds));
     expect(store().listSaves(board.id).map((s) => s.itemId)).toEqual([res.body.item.id]);
     // The run is full now: the next save is refused whole.
     const next = "https://journal.example/after-last-slot.png";
@@ -148,6 +169,57 @@ describe("an agent run's research save", () => {
     expect(itemsAt(next)).toEqual([]);
 
     undo(last);
+    expect(itemsAt(url)).toEqual([]);
+    expect(store().listSaves(board.id)).toEqual([]);
+  });
+
+  it("undoes an agent's new item exactly, and refuses whole while a person's later save or edit depends on it", async () => {
+    const boardA = store().createBoard({ title: "Undo A" }), boardB = store().createBoard({ title: "Undo B" });
+    const url = "https://journal.example/undo-guard.png";
+    routeFetch({ [url]: () => png(13) });
+    const runId = liveRun().runId, run = agentGlobals().runs.get(runId)!;
+
+    // The agent saves a new asset to board A; the run's one change goes on its receipt.
+    const saved = await json(await save({ url, boardId: boardA.id }, runId));
+    expect(saved.status).toBe(201);
+    const itemId = saved.body.item.id as string;
+    const { changes } = takeRunChanges(run);
+    const receipt = new ReceiptStore(store()).record({ runId, scope: "library", summary: "Saved a web asset", changes });
+
+    // A person then saves the same item to board B, on their own.
+    expect((await savesRoute.POST(person("/api/saves", "POST", { boardId: boardB.id, itemIds: [itemId] }))).status).toBeLessThan(300);
+    const state = () => JSON.stringify({ item: readItemRow(store(), itemId), a: store().listSaves(boardA.id), b: store().listSaves(boardB.id) });
+    const before = state();
+    expect(store().listSaves(boardA.id)).toHaveLength(1);
+    expect(store().listSaves(boardB.id)).toHaveLength(1);
+
+    // Undo is refused whole: the item, its board A save and the person's board B save all stay.
+    const refused = await json(await undoRoute.POST(person("/api/agent/undo", "POST", { receiptId: receipt.id })));
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(refused.body)).toContain("dependents_added");
+    expect(state()).toBe(before);
+
+    // Once the person's save is gone, a person's edit of the item still stops it.
+    const bSave = store().listSaves(boardB.id)[0]!;
+    expect((await savesRoute.DELETE(person("/api/saves", "DELETE", { saveIds: [bSave.id] }))).status).toBeLessThan(300);
+    const renamed = await itemRoute.PATCH(person(`/api/items/${itemId}`, "PATCH", { title: "Renamed by a person" }), { params: Promise.resolve({ id: itemId }) });
+    expect(renamed.status).toBeLessThan(300);
+    const edited = state();
+    expect((await json(await undoRoute.POST(person("/api/agent/undo", "POST", { receiptId: receipt.id })))).status).toBe(409);
+    expect(state()).toBe(edited);
+  });
+
+  it("undoes an agent's new item and its board save when nothing changed since", async () => {
+    const board = store().createBoard({ title: "Undo clean" });
+    const url = "https://journal.example/undo-clean.png";
+    routeFetch({ [url]: () => png(14) });
+    const runId = liveRun().runId, run = agentGlobals().runs.get(runId)!;
+    const saved = await json(await save({ url, boardId: board.id }, runId));
+    expect(saved.status).toBe(201);
+    const receipt = new ReceiptStore(store()).record({ runId, scope: "library", summary: "Saved a web asset", changes: takeRunChanges(run).changes });
+
+    const undone = await json(await undoRoute.POST(person("/api/agent/undo", "POST", { receiptId: receipt.id })));
+    expect(undone.status).toBe(200);
     expect(itemsAt(url)).toEqual([]);
     expect(store().listSaves(board.id)).toEqual([]);
   });

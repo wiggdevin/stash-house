@@ -3,14 +3,16 @@ import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import { addSavesWithChange, buildUserItem, deleteUploads, getStore, isStoreChangeEmpty, saveUpload, sniffUpload, type Store } from "@stash/data";
+import { addSavesWithChange, buildUserItem, deleteUploads, getStore, isStoreChangeEmpty, readItemRow, saveUpload, sniffUpload, type Store } from "@stash/data";
 import {
   CreateItemInputSchema,
+  emptyRowDiffSet,
   HttpUrlSchema,
   normalizeResearchSource,
   RESEARCH_RESULT_ID_PATTERN,
   RESEARCH_SOURCES,
   ResearchResultItemSchema,
+  StoreAgentChangeSchema,
   UPLOAD_MAX_BYTES,
   WEB_REF_MAX,
   type ResearchProvenance,
@@ -19,6 +21,7 @@ import {
   type ResearchSourceId,
   type Rights,
   type StashItem,
+  type StoreAgentChange,
   type StoreScope,
 } from "@stash/schema";
 import { searchComponents } from "@/inspo/twentyfirst";
@@ -1408,6 +1411,22 @@ function savedProvenance(scope: StoreScope, input: SaveWebAssetInput, now: numbe
   };
 }
 
+/**
+ * LOCAL SHIM until @stash/data offers a typed create change (requested under "Needs integrator" on PR #7): the exact
+ * rows a save created, the item and the board saves made with it, as a v2 store change. revertAgentChange then
+ * deletes only those rows, and refuses whole, writing nothing, when the item was edited or gained a save, kit
+ * membership or pick since. Call inside the save's transaction, after the writes.
+ */
+function createItemChangeShim(store: Store, itemId: string, boardChange: StoreAgentChange | null): StoreAgentChange {
+  const item = readItemRow(store, itemId);
+  if (!item) throw new Error(`the new item ${itemId} is not in the store`);
+  return StoreAgentChangeSchema.parse({
+    v: 2, kind: "store", action: "create_item",
+    rows: { ...emptyRowDiffSet(), items: [{ before: null, after: item }], saves: boardChange?.rows.saves ?? [] },
+    at: new Date().toISOString(),
+  });
+}
+
 /** The change a save records for undo, and its receipt label; null when the save changed nothing. */
 export type SaveChange = { change: Record<string, unknown>; label: string } | null;
 /**
@@ -1454,7 +1473,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
   const researchMeta = research ? { research } : {};
 
   /** Adds the item to the requested board inside the save's commit; a board that refuses it leaves a warning, not a failure. */
-  const addToBoard = (item: StashItem): { fields: Pick<SaveWebAssetOutput, "boardId" | "saveIds" | "boardWarning">; change: Record<string, unknown> | null } => {
+  const addToBoard = (item: StashItem): { fields: Pick<SaveWebAssetOutput, "boardId" | "saveIds" | "boardWarning">; change: StoreAgentChange | null } => {
     if (!input.boardId) return { fields: {}, change: null };
     try {
       const { change } = addSavesWithChange(store, input.boardId, [item.id]);
@@ -1467,12 +1486,13 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
 
   /**
    * Writes the save in one commit: the new item, unless an equal one is in the library by then (it is reused), and
-   * the board save. An agent run records the change in that commit: create_item for a new item (its undo deletes
-   * the item with its saves), else the board saves it added. Uploaded bytes are removed when the save does not
-   * commit or reuses an existing item.
+   * the board save. An agent run records the change in that commit, as the exact rows it wrote: the new item with
+   * its board save, or the board save alone for an existing item. Its undo removes only those rows, and refuses
+   * whole while anything was added to them or edited since. Uploaded bytes are removed when the save does not commit
+   * or reuses an existing item.
    */
   const persist = (fresh: StashItem | null, mediaSha256: string | null, uploads: readonly string[]): SaveWebAssetOutput => {
-    let written: { out: SaveWebAssetOutput; created: StashItem | null; boardChange: Record<string, unknown> | null };
+    let written: { out: SaveWebAssetOutput; created: StashItem | null; boardChange: StoreAgentChange | null };
     try {
       written = commit(store, () => {
         const duplicate = duplicateOf(mediaSha256);
@@ -1489,7 +1509,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
         return { out, created: duplicate ? null : item, boardChange: board.change };
       }, ({ out, created, boardChange }) => {
         if (created) {
-          return { change: { action: "create_item", itemId: created.id }, label: `Saved web asset "${created.title}"${out.saveIds?.length ? " to a board" : ""}` };
+          return { change: createItemChangeShim(store, created.id, boardChange), label: `Saved web asset "${created.title}"${out.saveIds?.length ? " to a board" : ""}` };
         }
         const title = (out.item as StashItem).title;
         return boardChange ? { change: boardChange, label: `Saved "${title}" to a board` } : null;
