@@ -26,9 +26,10 @@ process.env.STASH_DATA_HOME = libDir;
 const mocks = vi.hoisted(() => ({ lookup: vi.fn() }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
 const route = await import("@/app/api/agent/research/route");
-const [savesRoute, itemRoute, undoRoute] = await Promise.all([
+const [savesRoute, itemRoute, boardRoute, undoRoute] = await Promise.all([
   import("@/app/api/saves/route"),
   import("@/app/api/items/[id]/route"),
+  import("@/app/api/boards/[id]/route"),
   import("@/app/api/agent/undo/route"),
 ]);
 const { saveWebAsset } = await import("@/agent-server/research");
@@ -207,6 +208,29 @@ describe("an agent run's research save", () => {
     const edited = state();
     expect((await json(await undoRoute.POST(person("/api/agent/undo", "POST", { receiptId: receipt.id })))).status).toBe(409);
     expect(state()).toBe(edited);
+  });
+
+  it("refuses to undo an agent's new item once a person made it a board's cover, and changes nothing", async () => {
+    const board = store().createBoard({ title: "Undo cover" });
+    const url = "https://journal.example/undo-cover.png";
+    routeFetch({ [url]: () => png(15) });
+    const runId = liveRun().runId, run = agentGlobals().runs.get(runId)!;
+    const saved = await json(await save({ url, boardId: board.id }, runId));
+    expect(saved.status).toBe(201);
+    const itemId = saved.body.item.id as string;
+    const receipt = new ReceiptStore(store()).record({ runId, scope: "library", summary: "Saved a web asset", changes: takeRunChanges(run).changes });
+
+    // A person makes the new item the board's cover.
+    const covered = await boardRoute.PATCH(person(`/api/boards/${board.id}`, "PATCH", { cover: itemId }), { params: Promise.resolve({ id: board.id }) });
+    expect(covered.status).toBeLessThan(300);
+    expect(store().getBoard(board.id)?.cover).toBe(itemId);
+    const state = () => JSON.stringify({ item: readItemRow(store(), itemId), saves: store().listSaves(board.id), cover: store().getBoard(board.id)?.cover });
+    const before = state();
+
+    const refused = await json(await undoRoute.POST(person("/api/agent/undo", "POST", { receiptId: receipt.id })));
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(refused.body)).toContain("dependents_added");
+    expect(state()).toBe(before);
   });
 
   it("undoes an agent's new item and its board save when nothing changed since", async () => {
