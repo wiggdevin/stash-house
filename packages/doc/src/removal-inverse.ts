@@ -288,6 +288,15 @@ export function parseNodeRemovalInverse(value: unknown): NodeRemovalInverse {
 }
 
 const sameAsSnapshot = (m: Y.Map<unknown>, s: NodeSnapshot): boolean => canon(m.toJSON()) === canon(s.data);
+/** The member as this record's restore leaves it: the same node (its map, or its data with the membership the restore wrote undone). */
+const restoredMember = (m: Y.Map<unknown>, u: RemovalUnparented): boolean =>
+  keyOf(m) === u.key && (refOf(m) === u.ref || digest({ ...m.toJSON(), parentId: null }) === u.sum);
+/** The parent as this record's restore leaves it: the same node (its map, or its data with the box a refit restored undone). */
+const restoredContainer = (m: Y.Map<unknown>, c: RemovalContainer): boolean => {
+  if (sameNode(m, c.ref, c.sum, c.key)) return true;
+  if (c.map !== "sections" || !c.box || keyOf(m) !== c.key) return false;
+  return digest({ ...m.toJSON(), ...Object.fromEntries(BOX_KEYS.map((k) => [k, c.box![k]])) }) === c.sum;
+};
 const sectionsFirst = (s: NodeSnapshot): number => (s.map === "sections" ? 0 : !isNativeNodeType(s.data.type) && s.data.part == null ? 1 : 2);
 type Plan = { conflicts: NodeRestoreConflict[]; already: boolean; nodes: NodeSnapshot[]; reparent: RemovalUnparented[]; refit: RemovalContainer[] };
 const refuse = (conflicts: NodeRestoreConflict[]): Plan => ({ conflicts, already: false, nodes: [], reparent: [], refit: [] });
@@ -327,25 +336,6 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
   }
   if (conflicts.length) return refuse(conflicts);
   if (!inv.nodes.length) return ALREADY;
-  const present = inv.nodes.filter((s) => liveAny(doc, s.id));
-  if (present.length === inv.nodes.length) {
-    for (const s of present) {
-      const m = live(doc, s.map, s.id);
-      if (!m || !sameAsSnapshot(m, s)) conflicts.push({ code: "node-exists", id: s.id, detail: `node ${s.id} is on the canvas and was changed after it came back` });
-    }
-    for (const u of inv.unparented) {
-      const m = live(doc, "artboards", u.id);
-      if (!m) conflicts.push({ code: "member-missing", id: u.id, detail: `member ${u.id} of group ${u.sectionId} was deleted` });
-      else if (m.get("parentId") !== u.sectionId) conflicts.push({ code: "member-moved", id: u.id, detail: `member ${u.id} is no longer in group ${u.sectionId}` });
-    }
-    for (const c of inv.containers) {
-      if (c.map !== "sections" || sameBox(c.before as never, c.box as never, BOX_KEYS)) continue;
-      const m = live(doc, "sections", c.id);
-      if (!m || !sameBox(boxOf(m) as never, c.before as never, BOX_KEYS)) conflicts.push({ code: "group-changed", id: c.id, detail: `group ${c.id} changed after it was restored` });
-    }
-    return conflicts.length ? refuse(conflicts) : ALREADY;
-  }
-  for (const s of present) conflicts.push({ code: "node-exists", id: s.id, detail: `node ${s.id} is on the canvas again` });
   const restoring = new Set(inv.nodes.map((s) => s.id)), users = new Map<string, string[]>();
   const up = new Map(inv.containers.map((c) => [c.id, c.parentId]));
   for (const s of inv.nodes) {
@@ -354,6 +344,34 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
       seen.add(pid); users.set(pid, [...(users.get(pid) ?? []), s.id]);
     }
   }
+  const present = inv.nodes.filter((s) => liveAny(doc, s.id));
+  if (present.length === inv.nodes.length) {
+    // Already restored only when the canvas is what this restore would have made: the same nodes, the same
+    // members back in their groups and the same parents. The identity checks are the ones a first restore
+    // makes, so a member or parent replaced in place, or a group put back some other way around another
+    // node, is not mistaken for this record's restore.
+    for (const s of present) {
+      const m = live(doc, s.map, s.id);
+      if (!m || !sameAsSnapshot(m, s)) conflicts.push({ code: "node-exists", id: s.id, detail: `node ${s.id} is on the canvas and was changed after it came back` });
+    }
+    for (const u of inv.unparented) {
+      const m = live(doc, "artboards", u.id);
+      if (!m) conflicts.push({ code: "member-missing", id: u.id, detail: `member ${u.id} of group ${u.sectionId} was deleted` });
+      else if (!restoredMember(m, u)) conflicts.push({ code: "member-replaced", id: u.id, detail: `${u.id} is a different node from the member group ${u.sectionId} let go of` });
+      else if (m.get("parentId") !== u.sectionId) conflicts.push({ code: "member-moved", id: u.id, detail: `member ${u.id} is no longer in group ${u.sectionId}` });
+    }
+    for (const c of inv.containers) {
+      if (c.map === null) continue;
+      const who = users.get(c.id) ?? [c.id], say = (code: NodeRestoreConflictCode, detail: string) => { for (const id of who) conflicts.push({ code, id, detail }); };
+      const m = live(doc, c.map, c.id);
+      if (!m) { say("parent-missing", `${who.join(", ")} sat in ${c.id}, which is gone`); continue; }
+      if (!restoredContainer(m, c)) { say("parent-replaced", `${c.id} is a different node from the one ${who.join(", ")} sat in`); continue; }
+      if (c.map === "sections" && !sameBox(c.before as never, c.box as never, BOX_KEYS) && !sameBox(boxOf(m) as never, c.before as never, BOX_KEYS))
+        conflicts.push({ code: "group-changed", id: c.id, detail: `group ${c.id} changed after it was restored` });
+    }
+    return conflicts.length ? refuse(conflicts) : ALREADY;
+  }
+  for (const s of present) conflicts.push({ code: "node-exists", id: s.id, detail: `node ${s.id} is on the canvas again` });
   const held = containerConflicts(doc, inv, users, parentIndex(doc));
   conflicts.push(...held.conflicts);
   const layersFor = new Map<string, number>();

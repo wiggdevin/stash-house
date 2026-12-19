@@ -1,8 +1,8 @@
 import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
 import {
-  createCanvasDoc, groupNodes, moveBy, nodeRemovalInverseProblem, parseNodeRemovalInverse,
-  placeItem, previewRestoreRemovedNodes, removeNodesAutonomously,
+  agentPlaceItem, createCanvasDoc, getNodeSnapshots, groupNodes, moveBy, nodeRemovalInverseProblem, parseNodeRemovalInverse,
+  placeItem, previewRestoreRemovedNodes, removeNodesAutonomously, replaceItemNode, restoreNodeSnapshots,
   restoreRemovedNodes, setGroup, setLocked, updateProblem,
   type NodeRemovalInverse,
 } from "../src/index.ts";
@@ -19,6 +19,7 @@ const json = (inv: NodeRemovalInverse) => parseNodeRemovalInverse(JSON.parse(JSO
 const updates = (d: Y.Doc) => { let n = 0; d.on("update", () => { n++; }); return () => n; };
 const codes = (r: { conflicts?: { code: string; id: string }[] }) => (r.conflicts ?? []).map((x) => `${x.code}:${x.id}`).sort();
 const width = (d: Y.Doc, id: string) => secs(d).get(id)!.get("width");
+const OTHER = { itemId: "other", itemKind: "image", cache: { title: "Other", cover: null, width: 300, height: 300 } } as const;
 
 /** Preview and restore both refuse with these conflicts, and neither writes to the document. */
 function refusedWithoutWrites(doc: Y.Doc, inv: NodeRemovalInverse, want: string[]) {
@@ -140,5 +141,63 @@ describe("Astra 8145039 #1: a surviving group's old box goes back only while its
     }
     const f = removeNodesAutonomously(frameDoc, [], A, own).inverse;
     expect(nodeRemovalInverseProblem({ ...f, containers: [{ ...c, map: "artboards", before: null }] })).toMatch(/only a group keeps a box from before the removal and its members' reach/);
+  });
+});
+
+describe("Astra 8145039 #3: already restored only when the members and parents are the same nodes", () => {
+  it("refuses when the group came back another way around a member replaced in place, on preview and restore, after a reload", () => {
+    const doc = createCanvasDoc();
+    const m = placeItem(doc, { itemId: "m", itemKind: "image", x: 0, y: 0, width: 300, height: 300 }, U);
+    const g = groupNodes(doc, [m], "G", U);
+    const gSnap = getNodeSnapshots(doc, [g]);
+    const inv = json(removeNodesAutonomously(doc, [g], A, own).inverse);
+    replaceItemNode(doc, m, OTHER, U);
+    restoreNodeSnapshots(doc, gSnap, U);
+    setGroup(doc, [m], g, U);
+    expect(art(doc, m)).toMatchObject({ itemId: "other", parentId: g });
+    expect(secs(doc).get(g)!.toJSON()).toEqual(gSnap[0]!.data);
+    const res = refusedWithoutWrites(reload(doc), inv, [`member-replaced:${m}`]);
+    expect(res).toMatchObject({ conflicts: [{ detail: expect.stringContaining(g) }] });
+  });
+
+  it("refuses when a parent item was replaced by another item at its id, whether the child came back through this record or another way", () => {
+    /** replaceItemNode refuses an item that holds others, so a peer's delete and put of another item at the id stands in. */
+    const swap = (doc: Y.Doc, id: string) => {
+      const [s] = getNodeSnapshots(doc, [id]);
+      doc.transact(() => { arts(doc).delete(id); });
+      restoreNodeSnapshots(doc, [{ ...s!, data: { ...s!.data, itemId: "other", cache: OTHER.cache } }], U);
+    };
+    for (const way of ["record", "snapshot"] as const) {
+      const doc = createCanvasDoc();
+      const p = placeItem(doc, { itemId: "p", itemKind: "image", x: 0, y: 0, width: 300, height: 300 }, U);
+      const c = agentPlaceItem(doc, { itemId: "c", itemKind: "image", x: 600, y: 0, parentId: p }, A);
+      const cSnap = getNodeSnapshots(doc, [c]);
+      const inv = json(removeNodesAutonomously(doc, [c], A, own).inverse);
+      expect(inv.containers.map((x) => x.id)).toEqual([p]);
+      if (way === "record") expect(restoreRemovedNodes(doc, inv, S).status).toBe("restored");
+      swap(doc, p);
+      if (way === "snapshot") restoreNodeSnapshots(doc, cSnap, U);
+      expect(valid(doc)).toBeNull();
+      refusedWithoutWrites(reload(doc), inv, [`parent-replaced:${c}`]);
+    }
+  });
+
+  it("still reports already-restored after a real restore, a reload, and a group put back as an identical copy", () => {
+    const t = survivor();
+    const inv = json(removeNodesAutonomously(t.base, [t.z], A, own).inverse);
+    restoresThenRepeats(t.base, inv);
+    const g = reload(t.base), snap = getNodeSnapshots(g, [t.g]);
+    g.transact(() => { secs(g).delete(t.g); });
+    restoreNodeSnapshots(g, snap, U);
+    expect(width(g, t.g)).toBe(1336);
+    const n = updates(g);
+    expect(restoreRemovedNodes(g, inv, S)).toEqual({ status: "already-restored", restored: [], reparented: [] });
+    expect(n()).toBe(0);
+
+    const doc = createCanvasDoc();
+    const [a, b] = [0, 400].map((x, i) => placeItem(doc, { itemId: `m${i}`, itemKind: "image", x, y: 0 }, U)) as [string, string];
+    const grp = groupNodes(doc, [a, b], "Pair", U);
+    const pair = json(removeNodesAutonomously(doc, [grp], A, own).inverse);
+    restoresThenRepeats(doc, pair);
   });
 });
