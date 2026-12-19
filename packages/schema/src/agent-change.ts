@@ -149,6 +149,10 @@ export const STORE_CHANGE_ACTIONS = [
 export const StoreChangeActionSchema = z.enum(STORE_CHANGE_ACTIONS);
 export type StoreChangeAction = z.infer<typeof StoreChangeActionSchema>;
 
+/** A canvas that was already soft-deleted when a change committed, with the deletion stamp it had then. */
+export const DeletedCanvasSchema = z.strictObject({ canvasId: rowId, deletedAt: stamp.min(1) });
+export type DeletedCanvas = z.infer<typeof DeletedCanvasSchema>;
+
 /** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
 export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
 
@@ -170,6 +174,11 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * `seq` numbers the change among its workspace's changes (a counter the store keeps, so it orders changes made in
  * the same millisecond too). Undo uses it to tell which saves and kit members arrived since, and which of its own
  * earlier order-key moves came after this change.
+ *
+ * `deletedCanvases` is present when undo would put canvas picks back: the canvases of those picks that were already
+ * soft-deleted when the change committed, each with its deletion stamp (empty when none was). Undo puts a pick back
+ * on a deleted canvas only when it is still that same deletion; a canvas deleted since, even in the same millisecond,
+ * is refused. A change without it (recorded earlier) falls back to comparing the deletion time with `at`.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -181,6 +190,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   at: z.iso.datetime().optional(),
   missingItems: z.array(z.string().min(1).max(256)).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   seq: z.number().int().positive().optional(),
+  deletedCanvases: z.array(DeletedCanvasSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 

@@ -37,6 +37,15 @@ describe("AgentChange v2 contract", () => {
     expect(parseAgentChange({ v: 2, kind: "store", action: "add_saves", rows: { saves: [{ before: save(), after: save({ id: "s_2" }) }] } }).version).toBe("invalid");
   });
 
+  it("carries the canvases a change's picks were already deleted from, with their deletion stamps", () => {
+    const change = { v: 2, kind: "store", action: "delete_item", rows: emptyRowDiffSet(), deletedCanvases: [{ canvasId: "cv1", deletedAt: "2026-12-19T12:00:00.000Z" }] };
+    expect(parseAgentChange(change)).toEqual({ version: 2, change });
+    expect(parseAgentChange({ ...change, deletedCanvases: [] }).version).toBe(2);
+    for (const deletedCanvases of [[{ canvasId: "", deletedAt: "t" }], [{ canvasId: "cv1", deletedAt: "" }], [{ canvasId: "cv1" }], [{ canvasId: "cv1", deletedAt: "t", extra: 1 }], "cv1", [null]]) {
+      expect(parseAgentChange({ ...change, deletedCanvases }).version).toBe("invalid");
+    }
+  });
+
   it("refuses typed envelopes of any other version, or with none, before they could reach a legacy undo path", () => {
     // Read as legacy, this record would have its board deleted by the legacy create_board undo.
     const v3 = { v: 3, kind: "store", action: "create_board", boardId: "b_1" };
