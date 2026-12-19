@@ -1,4 +1,4 @@
-import { createCanvasDoc, listItemNodes } from "@stash/doc";
+import { createCanvasDoc, listItemNodes, LOCAL, remove } from "@stash/doc";
 import { describe, expect, it } from "vitest";
 import { researchErrorText, retryableResearchSources } from "../src/research-errors";
 import { TOOL_HANDLERS as H } from "../src/tools";
@@ -68,6 +68,46 @@ describe("research source choice and provenance", () => {
     expect(viaMcp.isError).toBe(false);
     expect(calls.at(-1)!.body.provenance).toEqual({ source: "url", query: null, pageUrl: null });
     expect((await callMcpTool(ctx, "save_web_asset", { url: result.url, resultId: "rr_nothex" })).isError).toBe(true);
+  });
+
+  it.each([
+    ["the re-save is confirmed", false],
+    ["the re-save writes but its sync is not confirmed once", true],
+  ])("after the person deletes the card, a re-save places one replacement and every retry reuses it: %s", async (_case, flakyOnce) => {
+    {
+      const doc = createCanvasDoc();
+      let failNext = false, flushes = 0;
+      const { ctx } = makeTestCtx({
+        canvas: doc,
+        routes: { "POST /agent/research": () => [200, { item: savedItem, deduplicated: true }] },
+        flush: async () => { flushes++; if (failNext) { failNext = false; throw new Error("the sync server did not confirm the write"); } },
+      });
+      const input = { url: result.url, placeOnCanvas: true };
+      const firstId = parseUntrusted(await H.save_web_asset(ctx, input)).placed.nodeId as string;
+      remove(doc, [firstId], LOCAL); // the person deletes the card on purpose
+
+      // the re-save is a new request: one replacement, never the deleted id
+      failNext = flakyOnce;
+      let replacement: string;
+      if (flakyOnce) {
+        await expect(H.save_web_asset(ctx, input)).rejects.toThrow(/has not confirmed the canvas/);
+        replacement = listItemNodes(doc)[0]!.id; // written here, not yet confirmed
+        const retried = parseUntrusted(await H.save_web_asset(ctx, input)).placed;
+        expect(retried).toEqual({ canvasId: "main", nodeId: replacement, alreadyPlaced: true });
+      } else {
+        const resaved = parseUntrusted(await H.save_web_asset(ctx, input)).placed;
+        expect(resaved.alreadyPlaced).toBeUndefined();
+        replacement = resaved.nodeId;
+      }
+      expect(replacement).not.toBe(firstId);
+
+      // repeats find the replacement; the deleted card stays deleted
+      for (let i = 0; i < 3; i++) {
+        expect(parseUntrusted(await H.save_web_asset(ctx, input)).placed).toEqual({ canvasId: "main", nodeId: replacement, alreadyPlaced: true });
+      }
+      expect(listItemNodes(doc).map((n) => n.id)).toEqual([replacement]);
+      expect(flushes).toBe(flakyOnce ? 6 : 5);
+    }
   });
 
   it("a repeat save that finds its card already placed succeeds only once the sync server confirms the canvas", async () => {

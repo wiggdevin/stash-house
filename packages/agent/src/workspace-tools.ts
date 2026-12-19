@@ -1,5 +1,5 @@
 import {
-  agentEnsureSectionOnce, agentPlaceItem, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre,
+  agentEnsureSectionOnce, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre,
   frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
   rename, reorder, resizeFrame, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
@@ -60,6 +60,9 @@ async function withTargetCanvas<T>(
   }
   throw new ToolError(`cannot open canvas ${targetId}: multi-canvas peer manager is not configured`);
 }
+
+/** How many stable card slots save_web_asset tries for one item per canvas and run: each deletion uses one up. */
+const SAVE_CARD_SLOTS = 32;
 
 /** POST /agent/research; a refusal keeps the route's message, code, retryable flag and remote status. */
 async function researchCall(ctx: ToolContext, tool: "research_web" | "save_web_asset", body: Json): Promise<Json> {
@@ -957,13 +960,21 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       const savedItem = res.item;
       const o = origin(ctx);
       placed = await withTargetCanvas(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush }) => {
-        // a repeat save of the same URL returns the same item; in one run it lands on the canvas once
-        const stableId = slotNodeId(`save_web_asset\u0000${canvasId}\u0000${o}\u0000run:${ctx.config.runId}`, savedItem.id);
-        const had = get<Json>(doc, "artboards", stableId);
-        if (had?.type === "item" && had.itemId === savedItem.id && createdByOrigin(had, o)) {
-          await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
-          return { canvasId, nodeId: stableId, alreadyPlaced: true as const };
+        // A repeat save of the same URL returns the same item, and in one run its card is placed once. The card's id
+        // comes from a short chain of stable slots: a slot whose card was deleted stays deleted and the next slot holds
+        // the replacement, so a retry of the replacement finds it there instead of adding another card.
+        const scope = `save_web_asset\u0000${canvasId}\u0000${o}\u0000run:${ctx.config.runId}`;
+        let slotId: string | null = null;
+        for (let n = 0; n < SAVE_CARD_SLOTS && !slotId; n++) {
+          const id = slotNodeId(scope, savedItem.id, n), had = get<Json>(doc, "artboards", id);
+          if (had?.type === "item" && had.itemId === savedItem.id && createdByOrigin(had, o)) {
+            await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
+            return { canvasId, nodeId: id, alreadyPlaced: true as const };
+          }
+          if (!had && !deletedNode(doc, id)) slotId = id;
         }
+        if (!slotId) throw new ToolError(`save_web_asset: item ${savedItem.id} was placed and deleted on canvas ${canvasId} too often in this run to place it again`);
+        const stableId = slotId;
         const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
         const cache = cardDrawOf(ctxForDraw, savedItem);
         const size = placedSize({ cache });
@@ -981,9 +992,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                 cache,
                 parts: savedItem.canvas?.parts ?? [],
               };
-              // an id held by something else (never expected), or whose card was deleted, gets a fresh id: this is a new
-              // request to place the item, and a deleted id is never brought back
-              return hasNode(t, stableId) || deletedNode(t, stableId) ? agentPlaceItem(t, spec, o) : agentPlaceItemOnce(t, stableId, spec, o).id;
+              return agentPlaceItemOnce(t, stableId, spec, o).id;
             }),
           "could not place saved web asset on canvas",
         );
@@ -1174,7 +1183,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
   ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error.",
   research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st). When some sources fail, the result lists them in sources.failed and, if any may work later, carries `retry`: the same search limited to those sources. An error says whether the same call can work later (retryable); retry only then.",
-  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and provenance to keep where it came from; provenance.verified is true only when the claim matched what research saw (evidence). A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once. An error says whether the same call can work later (retryable).",
+  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and provenance to keep where it came from; provenance.verified is true only when the claim matched what research saw (evidence). A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once per run; if the person deleted that card, a re-save places one replacement, which later repeats reuse. An error says whether the same call can work later (retryable).",
   manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools (optional scope or canvasId; defaults to the current canvas or 'default' from library scope).",
   list_components: "List saved interactive component/widget artifacts (metadata without code; optional limit up to 100).",
   get_component: "Fetch a saved interactive component/widget artifact in full by artifactId (code, CSS, propsSchema, defaultProps, interactionModel).",
