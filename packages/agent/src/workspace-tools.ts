@@ -21,6 +21,7 @@ import {
   type PlaceAssetFailure, type PlacedNodeSummary,
 } from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
+import { researchErrorText, retryableResearchSources } from "./research-errors";
 import { isOwnerAutonomous, runWithCanvasCap } from "./room";
 import type { ToolContext, ToolHandlers } from "./tools";
 import { untrusted } from "./untrusted";
@@ -58,6 +59,14 @@ async function withTargetCanvas<T>(
     );
   }
   throw new ToolError(`cannot open canvas ${targetId}: multi-canvas peer manager is not configured`);
+}
+
+/** POST /agent/research; a refusal keeps the route's message, code, retryable flag and remote status. */
+async function researchCall(ctx: ToolContext, tool: "research_web" | "save_web_asset", body: Json): Promise<Json> {
+  const res = await apiFetch(ctx, "/agent/research", post(body));
+  const out: unknown = await res.json().catch(() => null);
+  if (!res.ok) throw new ToolError(researchErrorText(tool, res.status, out));
+  return out && typeof out === "object" && !Array.isArray(out) ? (out as Json) : {};
 }
 
 /** Waits for the sync server to confirm this copy of the canvas; a refusal names the call and says a repeat is safe. */
@@ -924,8 +933,11 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.mode !== undefined) body.mode = input.mode;
     if (input.sources !== undefined) body.sources = input.sources;
     if (input.limit !== undefined) body.limit = input.limit;
-    const res = await call<Json>(ctx, "/agent/research", post(body));
-    return untrusted(res);
+    const res = await researchCall(ctx, "research_web", body);
+    // a partial failure names the sources that may work later; retry carries the same search limited to those
+    const again = retryableResearchSources(res);
+    const { action: _search, ...asked } = body;
+    return untrusted(again.length ? { ...res, retry: { ...asked, sources: again } } : res);
   },
 
   async save_web_asset(ctx, input) {
@@ -937,7 +949,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.boardId !== undefined && input.boardId !== null) body.boardId = input.boardId;
     if (input.resultId !== undefined) body.resultId = input.resultId;
     if (input.provenance !== undefined) body.provenance = input.provenance;
-    const res = await call<{ item?: Json; boardId?: string; deduplicated?: boolean }>(ctx, "/agent/research", post(body));
+    const res = (await researchCall(ctx, "save_web_asset", body)) as { item?: Json; boardId?: string; deduplicated?: boolean };
     let placed: { canvasId: string; nodeId: string; alreadyPlaced?: true } | undefined;
     if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
       const savedItem = res.item;
@@ -1158,8 +1170,8 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   update_storyboard_shot: "Update a storyboard shot frame's caption, shotType, shotCamera, shotDurationS or shotTransition.",
   manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
   ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error.",
-  research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st).",
-  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and provenance to keep where it came from.",
+  research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st). When some sources fail, the result lists them in sources.failed and, if any may work later, carries `retry`: the same search limited to those sources. An error says whether the same call can work later (retryable); retry only then.",
+  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and provenance to keep where it came from; provenance.verified is true only when the claim matched what research saw (evidence). A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once. An error says whether the same call can work later (retryable).",
   manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools (optional scope or canvasId; defaults to the current canvas or 'default' from library scope).",
   list_components: "List saved interactive component/widget artifacts (metadata without code; optional limit up to 100).",
   get_component: "Fetch a saved interactive component/widget artifact in full by artifactId (code, CSS, propsSchema, defaultProps, interactionModel).",
