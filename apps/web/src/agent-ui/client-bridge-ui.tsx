@@ -52,6 +52,7 @@ export function __resetClientBridge(): void {
   newestActed = 0;
   inFlight = null;
   lastUserInputAt = -Infinity;
+  dispatchingOwnInput = false;
 }
 
 /**
@@ -359,16 +360,20 @@ interface InFlightNavigation {
   readonly from: URL | null;
   readonly itemId: string | null;
   readonly pushedAt: number;
+  /** Its command has already failed, but the push was kept because it may be the person's turn (see settle). */
+  readonly lingering?: boolean;
 }
 let inFlight: InFlightNavigation | null = null;
 
 /**
- * When the person last did something in this tab that can start a navigation: a press, Enter (or Space outside a text
- * field), a form, a history traversal. Typing text does not count. A navigation they start replaces the command's as
- * the one Next has pending, so after that nothing a command left pending is discarded: the discard would cancel theirs.
+ * When the person last did something in this tab that can start a navigation: a press, Enter or Escape (Escape closes
+ * the item modal), Space outside a text field, a form, a history traversal. Typing text does not count, nor do the
+ * events this bridge dispatches itself for interact_preview. A navigation they start replaces the command's as the one
+ * Next has pending, so after that nothing a command left pending is discarded: the discard would cancel theirs.
  */
 let lastUserInputAt = -Infinity;
 let watchingUserInput = false;
+let dispatchingOwnInput = false;
 
 function isTextField(target: EventTarget | null): boolean {
   return (
@@ -381,7 +386,8 @@ function watchUserInput(): void {
   if (watchingUserInput || typeof window === "undefined") return;
   watchingUserInput = true;
   const note = (ev: Event) => {
-    if (ev instanceof KeyboardEvent && ev.key !== "Enter" && (ev.key !== " " || isTextField(ev.target))) return;
+    if (dispatchingOwnInput) return;
+    if (ev instanceof KeyboardEvent && ev.key !== "Enter" && ev.key !== "Escape" && (ev.key !== " " || isTextField(ev.target))) return;
     lastUserInputAt = Date.now();
   };
   for (const type of ["pointerdown", "keydown", "submit", "popstate"]) window.addEventListener(type, note, { capture: true, passive: true });
@@ -549,7 +555,11 @@ function settle(epoch: number, outcome: VerifyOutcome): boolean {
   if (outcome !== "timeout" && outcome !== "expired") return false;
   const now = currentUrl();
   if (!nav.from || !now || !sameAddress(now, nav.from)) return false;
-  if (personActedSince(nav)) return true;
+  if (personActedSince(nav)) {
+    // Still tracked, so a later close or page open does not report a state this push may yet undo.
+    inFlight = { ...nav, lingering: true };
+    return true;
+  }
   discardPendingNavigation(now);
   return false;
 }
@@ -566,6 +576,12 @@ function itemRouteId(url: URL): string | null {
  */
 function pendingNavigation(here: URL | null): InFlightNavigation | null {
   if (inFlight === null || here === null) return null;
+  // A push kept after its command failed is pending only while the page has not moved: once it moves, Next has
+  // committed that push or something newer that replaced it.
+  if (inFlight.lingering && (inFlight.from === null || !sameAddress(here, inFlight.from))) {
+    inFlight = null;
+    return null;
+  }
   const arrived = samePath(here, inFlight.target) && (inFlight.itemId === null || mountedItemView(inFlight.itemId) === "modal");
   return arrived ? null : inFlight;
 }
@@ -705,7 +721,17 @@ function findNonCanvasPreview(targetId?: string): { container: HTMLElement; ifra
   return container ? { container, iframe: null } : null;
 }
 
+/** Runs a preview action; the events it dispatches are not the person's input. */
 function performNonCanvasDomAction(el: Element, cmd: InteractPreviewCommand): void {
+  dispatchingOwnInput = true;
+  try {
+    dispatchDomAction(el, cmd);
+  } finally {
+    dispatchingOwnInput = false;
+  }
+}
+
+function dispatchDomAction(el: Element, cmd: InteractPreviewCommand): void {
   const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
   const clientX = cmd.x ?? rect.left + rect.width / 2;
   const clientY = cmd.y ?? rect.top + rect.height / 2;
@@ -939,11 +965,11 @@ export async function executeClientCommand(
         }
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
         const beforeRev = readRevision();
-        // On an item's own full page the address already matches. In-app navigation to it shows the item in the
-        // modal, so arrival is the modal, not the address.
+        // On an item's own full page (shown, not a not-found page) the address already matches. In-app navigation to it
+        // shows the item in the modal, so arrival is the modal, not the address.
         const itemId = itemRouteId(expected);
         const from = currentUrl();
-        const needsModal = itemId !== null && from !== null && samePath(from, expected);
+        const needsModal = itemId !== null && from !== null && samePath(from, expected) && mountedItemView(itemId) === "page";
         const epoch = startNavigation(env.router, target, expected);
         const atTarget = () => {
           const now = currentUrl();
