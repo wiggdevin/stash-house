@@ -4,6 +4,7 @@
 // parts, memberships, canvas nodes, toolbar row) or, when a person changed something since, refuses the whole undo
 // with typed conflicts and writes nothing. Real runner, real MCP server (driven by a scripted fake CLI), real route
 // handlers, real sync server; no model, no network, no reference library.
+import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -11,11 +12,11 @@ import type * as Y from "yjs";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { ChatEvent, StashItem } from "@stash/schema";
 import { fixtureScope } from "../../fixture-store";
-import { alive, post, startSyncHttp, tempStore } from "../server/helpers";
+import { post, startSyncHttp, tempStore } from "../server/helpers";
 import { crashAndRestart } from "../../agent-server/run-restart-helpers";
 import {
-  apiRouter, atHold, chatStream, idRoute, plainRoute, scriptPids, scriptedCli, scriptResults, syntheticLibrary, toolJson, waitFor, writeScript,
-  type RouteEntry,
+  apiRouter, atHold, chatStream, commandOf, idRoute, plainRoute, runGuard, running, scriptPids, scriptedCli, scriptResults, syntheticLibrary,
+  toolJson, waitFor, writeScript, type RouteEntry, type Script, type TrackedRun,
 } from "./harness";
 
 const dir = tempStore("lane8-s1");
@@ -23,7 +24,7 @@ const lib = syntheticLibrary("s1");
 // runChat refuses the claude-cli runner without USER (cloud shells leave it empty); the fake CLI ignores it.
 process.env.USER ||= "lane8";
 
-const { getStore, ReceiptStore, ChromeStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemRow } = await import("@stash/data");
+const { getStore, ReceiptStore, ChromeStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemRow, readItemSaveRows } = await import("@stash/data");
 const { createSection, placeItem, root, setLocked, setParent, LOCAL } = await import("@stash/doc");
 const { withFixtureDoc } = await import("../../../../sync/test/fixture");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
@@ -32,13 +33,21 @@ const chat = await import("@/app/api/agent/chat/route");
 const undoRoute = await import("@/app/api/agent/undo/route");
 const savesRoute = await import("@/app/api/saves/route");
 const chromeRoute = await import("@/app/api/chrome/route");
+const undoRecords: { run: string | null; record: Record<string, unknown> }[] = [];
 const routes: RouteEntry[] = [
   idRoute(/^\/api\/boards\/([^/]+)\/merge$/, await import("@/app/api/boards/[id]/merge/route")),
   plainRoute(/^\/api\/saves\/batch$/, await import("@/app/api/saves/batch/route")),
   idRoute(/^\/api\/saves\/([^/]+)$/, await import("@/app/api/saves/[id]/route")),
   plainRoute(/^\/api\/saves$/, savesRoute),
   plainRoute(/^\/api\/chrome$/, chromeRoute),
-  plainRoute(/^\/api\/agent\/undo$/, undoRoute),
+  // Lane 6's remove_nodes posts its undo record here (lane 4's route); each record is kept to compare with the receipt.
+  plainRoute(/^\/api\/agent\/undo$/, {
+    POST: async (req: Request) => {
+      const body = (await req.clone().json().catch(() => null)) as { record?: Record<string, unknown> } | null;
+      if (body?.record) undoRecords.push({ run: req.headers.get("x-stash-agent-run"), record: body.record });
+      return undoRoute.POST(req);
+    },
+  }),
   plainRoute(/^\/api\/agent\/client-command$/, await import("@/app/api/agent/client-command/route")),
   plainRoute(/^\/api\/agent\/client-ack$/, await import("@/app/api/agent/client-ack/route")),
   idRoute(/^\/api\/items\/([^/]+)$/, await import("@/app/api/items/[id]/route")),
@@ -53,16 +62,22 @@ let dataDir = dir;
 const startStack = async () => {
   srv = await startSyncHttp(dataDir, route, { resolveItem: (id: string, scope: never) => getStore(scope).getItem(id) });
 };
+// Every agent run this file starts, so a failure at any point still ends it and its two child processes.
+const guard = runGuard(() => agentGlobals().runs.keys());
 beforeAll(startStack, 65_000);
 afterEach(async () => {
-  await waitFor("agent runs to end", () => agentGlobals().runs.size === 0, 15_000).catch(() => undefined);
-  await settleJobs();
+  try { await guard.stop(); } finally { await settleJobs(); }
 });
 afterAll(async () => {
-  await settleJobs();
+  let failure: unknown;
+  try { await guard.stop(); await settleJobs(); } catch (e) { failure = e; }
   await srv?.stop();
+  // The fixtures go only once no CLI or MCP server of this file can still read or write them.
+  const left = guard.leftovers();
+  if (left.length) throw new Error(`kept ${dir}: this file's agent processes ${left.join(", ")} still run`);
   rmSync(dir, { recursive: true, force: true });
   rmSync(lib, { recursive: true, force: true });
+  if (failure) throw failure;
 });
 
 const scope = () => fixtureScope();
@@ -81,6 +96,10 @@ interface Fixture {
 }
 
 const image = (id: string, title: string): StashItem => ({ ...FIXTURES.image, id, title } as StashItem);
+// The toolbar a person set up before the run, and the one tool the run adds.
+const ZOOM = { id: "zoom", name: "Zoom", icon: "percent", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom" } } as const;
+const FIT = { id: "fit", name: "Fit to content", icon: "maximize-2", placement: "rail", order: 1, builtIn: true, action: { kind: "builtin", ref: "fit" } } as const;
+const GRID = { id: "lane8-grid", name: "Grid", icon: "grid-3x3", placement: "rail", order: 2, action: { kind: "prompt", prompt: "Arrange the selection in a grid." } } as const;
 
 /** Two user boards to merge, a third to move into, parts and kit memberships, a canvas section and a toolbar row. */
 async function seed(p: string): Promise<Fixture> {
@@ -118,10 +137,7 @@ async function seed(p: string): Promise<Fixture> {
   });
   // A toolbar a person set up for this canvas before the run.
   const scopeKey = `canvas:${canvasId}`;
-  new ChromeStore(s).set({ version: 1, tools: [
-    { id: "zoom", name: "Zoom", icon: "percent", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom" } },
-    { id: "fit", name: "Fit to content", icon: "maximize-2", placement: "rail", order: 1, builtIn: true, action: { kind: "builtin", ref: "fit" } },
-  ] }, scopeKey);
+  new ChromeStore(s).set({ version: 1, tools: [ZOOM, FIT] }, scopeKey);
   return { p, canvasId, scopeKey, A, B, C, itemIds: [...imgs, prompt, palette, kit], moveSaveIds, nodes };
 }
 
@@ -162,29 +178,43 @@ const canvasState = (f: Fixture) => withFixtureDoc(srv.sync.hocuspocus, f.canvas
 }));
 async function state(f: Fixture) { return { store: storeState(f), canvas: await canvasState(f) }; }
 
+/**
+ * Starts one autonomous agent run on the fixture's canvas. The guard knows the run before it starts and learns its
+ * stream and id as they arrive, so whatever fails after this point, teardown can still end it.
+ */
+async function startRun(f: Fixture, name: string, script: Script) {
+  const { message, files } = writeScript(dir, name, script);
+  const tracked = guard.track(files);
+  process.env.STASH_CLAUDE_BIN = scriptedCli(dir);
+  const res = await chat.POST(post(`${srv.origin}/api/agent/chat`, { scope: { type: "canvas", canvasId: f.canvasId }, context: AGENT_CTX, message, autonomous: true }));
+  expect(res.status).toBe(200);
+  const stream = (tracked.stream = chatStream(res, browserAck));
+  const start = await stream.first("start");
+  tracked.runId = start.runId;
+  return { runId: start.runId, conversationId: start.conversationId, stream, files };
+}
+
 /** Runs the four writes in one agent run and stops at the hold, with the run still live. */
-async function runAgent(f: Fixture) {
-  const { message, files } = writeScript(dir, f.p, {
+async function runAgent(f: Fixture, opts: { afterHold?: () => void } = {}) {
+  const run = await startRun(f, f.p, {
     calls: [
       ["merge_boards", { targetId: f.B, sourceIds: [f.A], deleteSources: true }],
       ["manage_saves", { action: "move", boardId: f.B, destinationId: f.C, saveIds: f.moveSaveIds }],
       ["remove_nodes", { nodeIds: [f.nodes.n2] }],
-      ["manage_chrome", { action: "upsert_tool", canvasId: f.canvasId, tool: {
-        id: "lane8-grid", name: "Grid", icon: "grid-3x3", placement: "rail", order: 2, action: { kind: "prompt", prompt: "Arrange the selection in a grid." },
-      } }],
+      ["manage_chrome", { action: "upsert_tool", canvasId: f.canvasId, tool: GRID }],
     ],
     answer: "Merged, moved, removed and added a tool.",
   });
-  process.env.STASH_CLAUDE_BIN = scriptedCli(dir);
-  const res = await chat.POST(post(`${srv.origin}/api/agent/chat`, { scope: { type: "canvas", canvasId: f.canvasId }, context: AGENT_CTX, message, autonomous: true }));
-  expect(res.status).toBe(200);
-  const stream = chatStream(res, browserAck);
-  const start = await stream.first("start");
+  const { files } = run;
   await waitFor("the scripted tool calls", () => atHold(files), 60_000);
+  // Both of the run's own processes are recorded and still running while it waits at the hold.
+  expect(scriptPids(files)).toHaveLength(2);
+  expect(scriptPids(files).every(running)).toBe(true);
+  opts.afterHold?.();
   const results = scriptResults(files);
   expect(results.map((r) => [r.name, r.isError])).toEqual([["merge_boards", false], ["manage_saves", false], ["remove_nodes", false], ["manage_chrome", false]]);
   expect(toolJson(results[2]!.text)).toMatchObject({ removed: [f.nodes.n2], undoRecorded: true });
-  return { runId: start.runId, conversationId: start.conversationId, stream, files };
+  return run;
 }
 
 /**
@@ -205,7 +235,7 @@ async function crashRestartRecover(run: Awaited<ReturnType<typeof runAgent>>) {
   const report = recoverInterruptedRuns();
   expect(report).toMatchObject({ recovered: [run.runId], failed: [] });
   // The orphaned CLI and its MCP server were stopped, so they cannot write outside the receipt.
-  await waitFor("the orphaned agent to stop", () => scriptPids(run.files).every((pid) => !alive(pid)), 10_000);
+  await waitFor("the orphaned agent to stop", () => scriptPids(run.files).every((pid) => !running(pid)), 10_000);
   // The crashed process's run ends once its agent is gone. Whatever it does on the way out stays in the old database.
   await waitFor("the crashed run's stream to end", () => run.stream.ended || undefined, 15_000);
   // Recovery is idempotent: a second boot finds nothing to do and writes no second receipt.
@@ -221,6 +251,57 @@ async function crashRestartRecover(run: Awaited<ReturnType<typeof runAgent>>) {
   return receipts[0]!;
 }
 
+type FullState = Awaited<ReturnType<typeof state>>;
+const slots = (rows: readonly { itemId: string; part: string | null }[]) => rows.map((r) => [r.itemId, r.part]);
+const pick = ({ itemId, part, note, savedAt }: { itemId: string; part: string | null; note: string | null; savedAt: string }) => ({ itemId, part, note, savedAt });
+const savesStillStored = (ids: readonly string[]) =>
+  ids.filter((id) => store().prepare("SELECT 1 FROM saves WHERE workspace_id=:workspace AND id=?").get(id) !== undefined);
+
+/** Exactly what the run did, checked before any crash or undo, so the undo is proven against a known forward state. */
+function expectForwardState(f: Fixture, before: FullState, after: FullState) {
+  const id = (n: string) => `${f.p}-${n}`, was = before.store.saves, now = after.store.saves;
+  // Merge: A is gone, with every save it held. B keeps its own img3 row first and untouched, then gains A's other four
+  // saves as new rows in A's order. A's img3 duplicated B's (same item, no part) and was not added a second time.
+  expect(after.store.boards).toEqual([null, before.store.boards[1], before.store.boards[2]]);
+  expect(after.store.boardOrder).toEqual(before.store.boardOrder.filter((b) => b !== f.A));
+  expect(after.store.boardOrder.filter((b) => [f.A, f.B, f.C].includes(b))).toEqual([f.B, f.C]);
+  expect(now[f.A]).toEqual([]);
+  expect(savesStillStored(was[f.A]!.map((r) => r.id))).toEqual([]);
+  expect(slots(now[f.B]!)).toEqual([[id("img3"), null], [id("img1"), null], [id("img2"), null], [id("prompt"), "text"], [id("palette"), null]]);
+  expect(now[f.B]![0]).toEqual(was[f.B]![0]);
+  const merged = now[f.B]!.slice(1), aIds = new Set(was[f.A]!.map((r) => r.id));
+  expect(merged.filter((r) => aIds.has(r.id) || r.boardId !== f.B)).toEqual([]);
+  expect(merged.map((r) => r.note)).toEqual(was[f.A]!.filter((r) => r.itemId !== id("img3")).map((r) => r.note));
+  // Move, not copy: the five selected saves left B (their rows exist nowhere now) and C holds one new row for each,
+  // after its own img6 and in B's order, keeping each save's note and saved-at time. Swatches stay a part, not the item.
+  expect(slots(now[f.C]!)).toEqual([[id("img6"), null], [id("img4"), null], [id("img5"), null], [id("img7"), null], [id("img8"), null], [id("palette"), "swatches"]]);
+  expect(now[f.C]![0]).toEqual(was[f.C]![0]);
+  const moved = now[f.C]!.slice(1);
+  expect(moved.map(pick)).toEqual(was[f.B]!.filter((r) => f.moveSaveIds.includes(r.id)).map(pick));
+  expect(moved.filter((r) => f.moveSaveIds.includes(r.id))).toEqual([]);
+  expect(savesStillStored(f.moveSaveIds)).toEqual([]);
+  for (const n of ["img4", "img5", "img7", "img8"]) expect(readItemSaveRows(store(), id(n)).map((r) => [r.boardId, r.part]), n).toEqual([[f.C, null]]);
+  // Duplicates: no board holds an (item, part) twice; img3 is saved once in all, the palette once whole (on B) and
+  // once as its swatches part (on C); each board's order keys are distinct.
+  for (const b of [f.B, f.C]) {
+    expect(new Set(now[b]!.map((r) => `${r.itemId}\u0000${r.part ?? ""}`)).size).toBe(now[b]!.length);
+    expect(new Set(now[b]!.map((r) => r.order)).size).toBe(now[b]!.length);
+  }
+  expect(readItemSaveRows(store(), id("img3")).map((r) => [r.boardId, r.part])).toEqual([[f.B, null]]);
+  expect(readItemSaveRows(store(), id("palette")).map((r) => [r.boardId, r.part]).sort()).toEqual([[f.B, null], [f.C, "swatches"]].sort());
+  // Items and kit memberships are not the run's business: unchanged.
+  expect(after.store.items).toEqual(before.store.items);
+  expect(after.store.memberships).toEqual(before.store.memberships);
+  // The toolbar holds the person's two tools as they were, then exactly the new Grid tool.
+  expect(after.store.chrome).toEqual([{ scopeKey: f.scopeKey, config: { version: 1, tools: [ZOOM, FIT, GRID] } }]);
+  // Only n2 left the canvas: n1 (still in the section), n3 and the section are exactly as they were.
+  const { [f.nodes.n2]: removed, ...kept } = before.canvas.artboards as Record<string, unknown>;
+  expect(removed).toMatchObject({ id: f.nodes.n2, parentId: f.nodes.section });
+  expect(after.canvas.artboards).toEqual(kept);
+  expect(after.canvas.sections).toEqual(before.canvas.sections);
+  expect(after.canvas.artboards[f.nodes.n1]).toMatchObject({ parentId: f.nodes.section });
+}
+
 const undo = async (body: Record<string, unknown>, query = "") => {
   const res = await undoRoute.POST(post(`/api/agent/undo${query}`, body));
   return { status: res.status, body: (await res.json()) as Record<string, any> };
@@ -232,12 +313,7 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     const before = await state(f);
     const run = await runAgent(f);
     const after = await state(f);
-    // The run really changed every area: A is gone, five saves left B for C, n2 is off the canvas, a new tool exists.
-    expect(after.store.boards[0]).toBeNull();
-    expect(after.store.saves[f.C]).toHaveLength(6);
-    expect(Object.keys(after.canvas.artboards)).not.toContain(f.nodes.n2);
-    expect(after.store.chrome[0]).not.toEqual(before.store.chrome[0]);
-    expect(after.store.memberships).toEqual(before.store.memberships);
+    expectForwardState(f, before, after);
 
     const receipt = await crashRestartRecover(run);
     // Nothing was lost or applied twice across the crash: the restarted server sees exactly the run's writes.
@@ -245,6 +321,14 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(receipt.changes.map((c) => [c.kind ?? "legacy", c.action])).toEqual([
       ["store", "merge_boards"], ["store", "move_saves"], ["canvas", "remove_nodes"], ["legacy", "update_chrome"],
     ]);
+    // The node removal took the real receipt path: lane 6's remove_nodes posted its inverse to lane 4's undo route
+    // under this run, once, and the receipt recovered after the crash holds exactly that inverse.
+    const records = undoRecords.filter((r) => r.run === run.runId);
+    expect(records).toEqual([{ run: run.runId, record: expect.objectContaining({
+      action: "remove_nodes", canvasId: f.canvasId, inverse: expect.objectContaining({ removed: [f.nodes.n2], cascaded: [] }),
+    }) }]);
+    expect(receipt.changes[2]).toMatchObject({ kind: "canvas", action: "remove_nodes", canvasId: f.canvasId, nodeIds: [f.nodes.n2] });
+    expect((receipt.changes[2] as unknown as { inverse: unknown }).inverse).toEqual(records[0]!.record.inverse);
 
     const preview = await undo({ runId: run.runId }, "?preview=1");
     expect(preview.body).toMatchObject({ preview: true, undoable: true, conflicts: [] });
@@ -268,7 +352,9 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
 
   it("refuses the whole undo while a person's later edits conflict, writing nothing anywhere", { timeout: 120_000 }, async () => {
     const f = await seed("s1b");
+    const before = await state(f);
     const run = await runAgent(f);
+    expectForwardState(f, before, await state(f));
     const receipt = await crashRestartRecover(run);
 
     // 1. Canvas only: a person locks the section n2 sat in. The data half must not run either.
@@ -292,9 +378,7 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(cMoved).toHaveLength(5);
     const del = await savesRoute.DELETE(new Request(`${srv.origin}/api/saves`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ saveIds: [cMoved[0]!.id] }) }));
     expect(del.status).toBe(200);
-    const put = await chromeRoute.PUT(new Request(`${srv.origin}/api/chrome`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: f.scopeKey, config: { version: 1, tools: [
-      { id: "zoom", name: "Zoom", icon: "percent", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom" } },
-    ] } }) }));
+    const put = await chromeRoute.PUT(new Request(`${srv.origin}/api/chrome`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: f.scopeKey, config: { version: 1, tools: [ZOOM] } }) }));
     expect(put.status).toBe(200);
     const edited = await state(f);
     const r2 = await undo({ receiptId: receipt!.id });
@@ -308,4 +392,64 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(await state(f)).toEqual(edited);
     expect(new ReceiptStore(store()).get(receipt!.id)!.undoneAt).toBeNull();
   });
+
+  it("ends only this file's own agent processes when a test fails early, and a held CLI never outlives its run", { timeout: 90_000 }, async () => {
+    // A process this file started that is not an agent run: no cleanup below may touch it.
+    const bystander = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    const orphans: number[] = [];
+    try {
+      // 1. An assertion fails while the run waits at its hold, with its CLI and MCP server live and its writes recorded.
+      const f = await seed("s1c");
+      await expect(runAgent(f, { afterHold: () => { throw new Error("simulated early failure"); } })).rejects.toThrow("simulated early failure");
+      expect(guard.live).toHaveLength(1);
+      const failed = guard.live[0] as TrackedRun;
+      const pids = scriptPids(failed.files);
+      expect(pids).toHaveLength(2);
+      expect(pids.every(running)).toBe(true);
+      expect(agentGlobals().runs.has(failed.runId!)).toBe(true);
+      expect(failed.stream!.ended).toBe(false);
+      // The teardown every test here gets ends that run inside its grace period (stop() throws when it had to force
+      // anything), and only then may fixtures go: they are all still there.
+      await guard.stop(10_000);
+      expect(pids.some(running)).toBe(false);
+      expect(agentGlobals().runs.has(failed.runId!)).toBe(false);
+      expect(failed.stream!.ended).toBe(true);
+      expect([guard.live, guard.leftovers()]).toEqual([[], []]);
+      expect(existsSync(failed.files.script)).toBe(true);
+      expect(running(bystander.pid!)).toBe(true);
+
+      // 2. A hold nobody releases ends by itself: the CLI reports an error, stops its MCP server and exits.
+      const lone = await startRun(f, "s1c-unreleased", { calls: [], holdMs: 1_000 });
+      await waitFor("the CLI to give up on its hold", () => existsSync(`${lone.files.hold}.timeout`), 15_000);
+      await waitFor("the unreleased run's stream to end", () => lone.stream.ended || undefined, 15_000);
+      expect(scriptPids(lone.files)).toHaveLength(2);
+      await waitFor("the unreleased run's processes to exit", () => scriptPids(lone.files).every((pid) => !running(pid)), 5_000);
+      expect(agentGlobals().runs.has(lone.runId)).toBe(false);
+      expect(lone.stream.events.at(-1)).toMatchObject({ type: "error" });
+
+      // 3. A CLI whose parent dies (a crashed server) notices it was re-parented, stops its MCP server and exits, while
+      //    it still waits on that server. The stand-in server never answers, so only the parent check can end it.
+      const { message, files } = writeScript(dir, "s1c-orphan", { calls: [] });
+      const config = JSON.stringify({ mcpServers: { stash: { command: process.execPath, args: ["-e", "process.stdin.resume()", "lane8-orphan-mcp"], env: {} } } });
+      const parent = spawn(process.execPath, ["-e", ORPHAN_PARENT, scriptedCli(dir), config, message, files.pids], { stdio: "ignore" });
+      const parentExit = new Promise((r) => parent.once("exit", r));
+      await waitFor("the CLI to start its server", () => scriptPids(files).length === 2 || undefined, 15_000);
+      orphans.push(...scriptPids(files));
+      await parentExit;
+      await waitFor("the orphaned CLI and its server to exit", () => orphans.every((pid) => !running(pid)), 5_000);
+      expect(running(bystander.pid!)).toBe(true);
+    } finally {
+      for (const pid of orphans) if (running(pid) && /lane8-claude\.mjs|lane8-orphan-mcp/.test(commandOf(pid) ?? "")) process.kill(pid, "SIGKILL");
+      bystander.kill("SIGKILL");
+    }
+  });
 });
+
+/** Starts the fake CLI detached, the way the runner does, and exits once the CLI has started its MCP server. */
+const ORPHAN_PARENT = [
+  'const { spawn } = require("node:child_process"), { readFileSync } = require("node:fs");',
+  "const [cli, config, message, pidsFile] = process.argv.slice(1);",
+  'const c = spawn(process.execPath, [cli, "--mcp-config", config], { detached: true, stdio: ["pipe", "ignore", "ignore"] });',
+  "c.stdin.end(message); c.unref();",
+  'setInterval(() => { try { if (readFileSync(pidsFile, "utf8").trim().split(/\\s+/).length === 2) process.exit(0); } catch {} }, 20);',
+].join("\n");
