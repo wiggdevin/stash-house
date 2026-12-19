@@ -38,6 +38,8 @@ export function scriptedCli(dir: string): string {
 
 export interface Script {
   calls: [string, Record<string, unknown>][];
+  /** set to false to finish without waiting at the hold */
+  hold?: boolean;
   answer?: string;
 }
 export interface ScriptFiles { script: string; results: string; pids: string; hold: string }
@@ -48,10 +50,11 @@ export function writeScript(dir: string, name: string, script: Script): { messag
   const files: ScriptFiles = {
     script: join(base, `${name}.json`), results: join(base, `${name}.results.jsonl`), pids: join(base, `${name}.pids`), hold: join(base, `${name}.hold`),
   };
-  writeFileSync(files.script, JSON.stringify({ ...script, results: files.results, pids: files.pids, hold: files.hold }));
+  const { hold = true, ...rest } = script;
+  writeFileSync(files.script, JSON.stringify({ ...rest, results: files.results, pids: files.pids, ...(hold ? { hold: files.hold } : {}) }));
   return { message: `Run the lane 8 scenario. lane8-script:${files.script}`, files };
 }
-export const scriptResults = (files: ScriptFiles): { name: string; isError: boolean; text: string }[] =>
+export const scriptResults = (files: ScriptFiles): { name: string; input: Record<string, unknown>; isError: boolean; text: string }[] =>
   existsSync(files.results) ? readFileSync(files.results, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 export const releaseHold = (files: ScriptFiles) => writeFileSync(files.hold, "go");
 export const atHold = (files: ScriptFiles) => existsSync(`${files.hold}.at`);

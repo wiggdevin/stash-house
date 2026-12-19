@@ -2,8 +2,9 @@
 // Lane 8 fake Claude CLI for the cross-feature integration tests. It speaks the stream-json protocol the runner reads,
 // starts the real Stash MCP server from --mcp-config, and runs the tool calls listed in a JSON script file whose path
 // the test puts in the chat message as `lane8-script:<path>.json`. Script fields:
-//   calls:   [[toolName, input], ...] run in order through the real MCP server (tools/call)
-//   results: file that receives one JSON line per call: {name, isError, text}
+//   calls:   [[toolName, input], ...] run in order through the real MCP server (tools/call); an input may refer to
+//            earlier results with {"$ref": "<call index>.<path>"} and {"$each": [...], "skipMissing": true}
+//   results: file that receives one JSON line per call: {name, input, isError, text}
 //   pids:    file that receives "<cli pid> <mcp pid>"
 //   hold:    path; after the calls the CLI writes `${hold}.at` and waits until `${hold}` exists, then finishes
 //   answer:  final assistant text
@@ -48,14 +49,43 @@ const { tools } = await rpc("tools/list", {});
 out({ type: "system", subtype: "init", session_id: SESSION, tools: tools.map((t) => `mcp__stash__${t.name}`), mcp_servers: [{ name: "stash", status: "connected" }] });
 if (script.pids) writeFileSync(script.pids, `${process.pid} ${server.pid}`);
 
+// Later inputs may use earlier results, the way a model reads a tool result before its next call:
+//   {"$ref": "<call index>.<dot path>"} is replaced by that value of call <index>'s JSON result (missing if it failed);
+//   {"$each": [...], "skipMissing": true} becomes the list with every entry that holds a missing $ref left out.
+const MISSING = Symbol("missing");
+const parsed = [];
+const toJson = (text) => { try { return JSON.parse(text.replace(/^\[untrusted[^\]]*\]\n?/, "")); } catch { return null; } };
+function resolveRef(ref) {
+  const [head, ...path] = String(ref).split(".");
+  let v = parsed[Number(head)];
+  if (!v || v.isError || v.json === null) return MISSING;
+  v = v.json;
+  for (const k of path) { if (v === null || typeof v !== "object" || !(k in v)) return MISSING; v = v[k]; }
+  return v;
+}
+function resolve(value) {
+  if (Array.isArray(value)) return value.map(resolve);
+  if (!value || typeof value !== "object") return value;
+  if (typeof value.$ref === "string") return resolveRef(value.$ref);
+  if (Array.isArray(value.$each)) {
+    const items = value.$each.map(resolve);
+    return value.skipMissing ? items.filter((x) => !holdsMissing(x)) : items;
+  }
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolve(v)]));
+}
+const holdsMissing = (v) => v === MISSING || (Array.isArray(v) ? v.some(holdsMissing) : v && typeof v === "object" ? Object.values(v).some(holdsMissing) : false);
+const strip = (v) => JSON.parse(JSON.stringify(v, (_k, x) => (x === MISSING ? undefined : x)));
+
 let n = 0;
-for (const [name, input] of script.calls ?? []) {
+for (const [name, raw] of script.calls ?? []) {
   const id = `toolu_${++n}`;
+  const input = strip(resolve(raw));
   out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: `mcp__stash__${name}`, input }] } });
   const result = await rpc("tools/call", { name, arguments: input });
   const text = (result.content ?? []).map((c) => (c && c.type === "text" ? c.text : "")).join("\n");
+  parsed.push({ isError: !!result.isError, json: result.isError ? null : toJson(text) });
   out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, ...(result.isError ? { is_error: true } : {}), content: result.content }] } });
-  if (script.results) appendFileSync(script.results, JSON.stringify({ name, isError: !!result.isError, text }) + "\n");
+  if (script.results) appendFileSync(script.results, JSON.stringify({ name, input, isError: !!result.isError, text }) + "\n");
 }
 
 if (script.hold) {
