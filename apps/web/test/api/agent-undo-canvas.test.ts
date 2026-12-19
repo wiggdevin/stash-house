@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ReceiptStore, addSavesWithChange, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
-import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
+import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
@@ -670,17 +670,63 @@ describe("undoing a canvas removal", () => {
 });
 
 describe("@stash/doc restore conflicts on the shared undo codes", () => {
-  it("maps every doc code (the four added in eebe2fc and parent-changed included), and none falls through to unsupported", () => {
+  it("maps every doc code (the four added in eebe2fc, parent-changed and member-joined included), and none falls through to unsupported", () => {
     const expected: Record<NodeRestoreConflictCode, string> = {
       "node-exists": "occupied", "frame-full": "occupied", "parent-replaced": "occupied", "member-replaced": "occupied",
       "parent-missing": "dependency_missing", "member-missing": "missing",
       "parent-locked": "changed", "parent-changed": "changed", "member-moved": "changed", "member-locked": "changed", "member-changed": "changed", "group-changed": "changed",
+      "member-joined": "changed",
       invalid: "unsupported", rejected: "unsupported",
     };
     for (const [code, shared] of Object.entries(expected)) {
       expect(canvasConflict(code, "n1", "detail"), code).toEqual({ entity: "canvas_node", id: "n1", code: shared, message: `${code}: detail` });
     }
     expect(canvasConflict("some-new-code", "n1", "detail").code).toBe("unsupported");
+  });
+
+  it("refuses with changed when a peer put a node in the removed group while it was removed (member-joined), writing nothing", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const { saveId } = runRemovesSave(runId);
+    // A peer that has not seen the removal yet puts node c in the group; its update merges after the removal.
+    const peerDoc = loadDoc();
+    expect(setGroup(peerDoc, [ids.c], ids.group, "local-user")).toEqual([ids.c]);
+    expect((await record(runId, removeAsAgent([ids.group]))).status).toBe(200);
+    const receipt = flush(run);
+    docs.set(DOC, Y.mergeUpdates([docs.get(DOC)!, Y.encodeStateAsUpdate(peerDoc)]));
+    peerDoc.destroy();
+    expect(nodes().sections[ids.group]).toBeUndefined();
+    expect((nodes().artboards[ids.c] as { parentId: string }).parentId).toBe(ids.group);
+    const state = stateOf();
+
+    const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+    expect(preview.body).toMatchObject({ preview: true, undoable: false });
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", ok: false, undone: false, restored: [] });
+    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "canvas_node", id: ids.c, code: "changed", message: expect.stringMatching(/^member-joined: /) })]);
+    for (const body of [preview.body, res.body]) expect(body.conflicts[0].message).toMatch(/^member-joined: /);
+    // Nothing was written: the canvas, the store half (rolled back in the same transaction) and the receipt.
+    expect(stateOf()).toBe(state);
+    expect(store().getSave(saveId)).toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(pendingOf(receipt.id)).toBeNull();
+  });
+
+  it("refuses to record a removal whose record lost a member's entry, and undoes the whole record", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const inverse = removeAsAgent([ids.group]);
+    expect(inverse.groups).toEqual([expect.objectContaining({ id: ids.group })]);
+    const lost = JSON.parse(JSON.stringify({ ...inverse, unparented: inverse.unparented.filter((u) => u.id !== ids.b) }));
+    expect((await record(runId, lost)).status).toBe(400);
+    expect(run.changes ?? []).toEqual([]);
+    expect((await record(runId, inverse)).status).toBe(200);
+    const receipt = flush(run);
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body.outcome).toBe("undone");
+    for (const id of [ids.a, ids.b]) expect((nodes().artboards[id] as { parentId: string }).parentId).toBe(ids.group);
   });
 
   it("refuses with changed when the frame a removed layer sat in was moved afterwards (parent-changed)", async () => {
