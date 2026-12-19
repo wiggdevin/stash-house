@@ -1,6 +1,9 @@
-import { isStoreAccessError, isUndoConflictError, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
+import {
+  isStoreAccessError, isUndoConflictError, readBoardRow, readChromeRow, readItemMembershipRows, readItemPickRows, readItemRow, readSaveRow, ReceiptStore,
+  revertAgentChange, type Store,
+} from "@stash/data";
 import { SERVER } from "@stash/doc";
-import { parseAgentChange, type AgentReceipt, type RowDiff, type StoreAgentChange, type UndoConflict } from "@stash/schema";
+import { parseAgentChange, StoreAgentChangeSchema, type AgentReceipt, type RowDiffSet, type StoreAgentChange, type UndoConflict } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
 import { apiRoute, badInput, notFound, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -82,8 +85,47 @@ const undoing = (): Set<string> => ((globalThis as typeof globalThis & { [UNDOIN
 const labelOf = (change: Record<string, unknown>) =>
   typeof change.action === "string" ? change.action : typeof change.trashId === "string" ? `trash:${change.trashId}` : "unknown";
 
-/** What the store half of an undo did: the restored rows, and whether it can be put back exactly. */
-interface DataOutcome { restored: unknown[]; exact: boolean }
+/**
+ * What the store half of an undo did: the restored rows, and how to put it back exactly (null: it cannot be, because
+ * it has a legacy change or a trash restore). `putBack` holds typed changes, oldest first, whose revert writes back
+ * each row exactly as it was right before this undo, read from the store (a save a person moved since the run is put
+ * back where the person left it, not where the run did).
+ */
+interface DataOutcome { restored: unknown[]; putBack: StoreAgentChange[] | null }
+
+type RowNow = { [K in keyof RowDiffSet]: (RowDiffSet[K][number]["before"])[] };
+const sameRow = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** Every row a typed store change names, exactly as the store holds it now (null: absent), in the change's own order. */
+function rowsNow(store: Store, change: StoreAgentChange): RowNow {
+  const key = <T>(d: { before: T | null; after: T | null }): T => (d.after ?? d.before)!;
+  const r = change.rows;
+  return {
+    boards: r.boards.map((d) => readBoardRow(store, key(d).id)),
+    items: r.items.map((d) => readItemRow(store, key(d).id)),
+    saves: r.saves.map((d) => readSaveRow(store, key(d).id)),
+    memberships: r.memberships.map((d) => {
+      const k = key(d);
+      return readItemMembershipRows(store, k.itemId).find((m) => m.kitId === k.kitId && (m.part ?? null) === (k.part ?? null)) ?? null;
+    }),
+    picks: r.picks.map((d) => {
+      const k = key(d);
+      return readItemPickRows(store, k.itemId).find((p) => p.canvasId === k.canvasId && (p.part ?? null) === (k.part ?? null)) ?? null;
+    }),
+    chromes: r.chromes.map((d) => readChromeRow(store, key(d).scopeKey)),
+  };
+}
+/**
+ * The change whose revert puts back what reverting `change` did: each row from what the undo wrote (`after`) back to
+ * what the store held right before it (`before`). It carries no `seq` or `at`, so restored rows keep the keys they
+ * had (re-keyed only past an equal key) instead of being placed before rows that arrived since the run.
+ */
+function putBackOf(change: StoreAgentChange, before: RowNow, after: RowNow): StoreAgentChange {
+  const { seq: _seq, at: _at, mediaHoldId: _hold, ...rest } = change;
+  const rows = Object.fromEntries((Object.keys(change.rows) as (keyof RowDiffSet)[]).map((k) => [
+    k, change.rows[k].map((_, i) => ({ before: before[k][i] ?? null, after: after[k][i] ?? null })).filter((d) => !sameRow(d.before, d.after)),
+  ]));
+  return StoreAgentChangeSchema.parse({ ...rest, rows });
+}
 
 /**
  * Applies the store (non-canvas) inverses of a receipt, newest first. Call inside a store transaction: typed (v2)
@@ -92,7 +134,7 @@ interface DataOutcome { restored: unknown[]; exact: boolean }
  * that is already reverted is never reverted again here: a canvas undo records that it reverted it (pending.ts).
  */
 function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly Record<string, unknown>[], trashId?: string): DataOutcome {
-  const out: unknown[] = [], errors: string[] = [], conflicts: UndoConflict[] = [];
+  const out: unknown[] = [], errors: string[] = [], conflicts: UndoConflict[] = [], putBack: StoreAgentChange[] = [];
   let exact = true;
   if (trashId) {
     exact = false;
@@ -114,7 +156,11 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
     if (parsed.version === 2) {
       if (parsed.change.kind !== "store") continue;
       try {
+        const before = rowsNow(store, parsed.change);
         out.push({ action: parsed.change.action, restored: revertAgentChange(store, parsed.change) });
+        // Reverted newest first, so put back oldest first.
+        const back = putBackOf(parsed.change, before, rowsNow(store, parsed.change));
+        if (Object.values(back.rows).some((d) => d.length > 0)) putBack.unshift(back);
       } catch (e) {
         if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
         else if (isStoreAccessError(e)) throw e;
@@ -134,31 +180,26 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
     }
   }
   if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));
-  return { restored: out, exact };
-}
-
-/** The change that puts back what reverting `change` restored: each row's before and after swapped. */
-function forwardOf(change: StoreAgentChange): StoreAgentChange {
-  const rows = Object.fromEntries(Object.entries(change.rows).map(([k, ds]) => [k, (ds as RowDiff<unknown>[]).map((d) => ({ before: d.after, after: d.before }))]));
-  return { ...change, rows: rows as StoreAgentChange["rows"] };
+  return { restored: out, putBack: exact ? putBack : null };
 }
 
 /**
- * Puts a reverted all-typed store half back, oldest change first, in one savepoint of the caller's transaction, so
- * the receipt is whole and undoable again. Only while its rows still hold what the undo wrote (or already hold what
- * the run left): a person's edit since then wins, nothing is put back and this returns false.
+ * Puts a reverted all-typed store half back from its pending record's `putBack`, oldest change first, in one
+ * savepoint of the caller's transaction, so the receipt is whole and undoable again and every row is as it was right
+ * before the undo. Only while its rows still hold what the undo wrote (or already hold what was there before): a
+ * person's edit since then wins, nothing is put back and this returns false.
  */
-function putStoreHalfBack(store: Store, dataChanges: readonly Record<string, unknown>[]): boolean {
+function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown>[]): boolean {
   const typed: StoreAgentChange[] = [];
-  for (const change of dataChanges) {
-    const parsed = parseAgentChange(change);
-    if (parsed.version !== 2) return false;
-    if (parsed.change.kind === "store") typed.push(parsed.change);
+  for (const raw of putBack) {
+    const parsed = StoreAgentChangeSchema.safeParse(raw);
+    if (!parsed.success) return false;
+    typed.push(parsed.data);
   }
   try {
     store.transaction(() => {
       for (const change of typed) {
-        try { revertAgentChange(store, forwardOf(change)); } catch (e) {
+        try { revertAgentChange(store, change); } catch (e) {
           if (!(isUndoConflictError(e) && e.conflicts.every((c) => c.code === "already_undone"))) throw e;
         }
       }
@@ -299,7 +340,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
         const plan = planCanvasRestore(doc, u.changes, canvasRestoreGate(store, u.canvasId));
         if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
         if (u.preview) throw new DryRun(data.restored, planSummary(u.canvasId, plan));
-        const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.exact) : null;
+        const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.putBack) : null;
         if (pending) beginUndoPending(receipts, receipt.id, pending);
         else receipts.markUndone(receipt.id);
         return { data, plan, pending };
@@ -365,11 +406,11 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
         if (u.preview) throw plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
         if (plan.ok) {
           if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }
-          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, pending.exact);
+          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, pending.exact && pending.putBack ? pending.putBack : null);
           beginUndoPending(receipts, receipt.id, next);
           return { kind: "apply", plan: { ...plan, update: plan.update }, pending: next };
         }
-        if (pending.exact && putStoreHalfBack(store, u.dataChanges)) {
+        if (pending.exact && pending.putBack && putStoreHalfBack(store, pending.putBack)) {
           receipts.clearUndo(receipt.id);
           return { kind: "put-back", conflicts: plan.conflicts };
         }

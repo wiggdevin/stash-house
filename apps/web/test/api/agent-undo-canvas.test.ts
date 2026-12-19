@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
+import { ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, readSaveRow, removeSavesWithChange, revertAgentChange } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
@@ -1056,5 +1056,103 @@ describe("the restore passes the sync server's own gate", () => {
     expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "canvas_node", id: node, code: "unsupported", message: expect.stringMatching(/cover does not belong to item/) })]);
     expect(stateOf()).toBe(state);
     expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+  });
+});
+
+describe("Astra review of 853672e", () => {
+  /** A run that saved image b to a fresh board and then removed a frame's layer; a person's later save follows it. */
+  async function addedSaveAndLayerReceipt() {
+    const { frame, layer } = frameWithLayer();
+    putImage("fx-undo-b"); putImage("fx-undo-c");
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const boardId = store().createBoard({ title: uniq("Put back board") }).id;
+    const { saves: [added], change } = addSavesWithChange(store(), boardId, ["fx-undo-b"]);
+    expect(recordRunChange(runId, change, "Added a save")).toBe(true);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    // After the run a person saves image c, then moves the run's save past it: its key is no longer the run's.
+    const [later] = store().addSaves(boardId, ["fx-undo-c"]);
+    store().moveSave(added!.id, later!.id, null);
+    const moved = readSaveRow(store(), added!.id)!;
+    expect(moved.order).not.toBe(change.rows.saves[0]!.after!.order);
+    expect(store().listSaves(boardId).map((x) => x.id)).toEqual([later!.id, added!.id]);
+    return { frame, layer, boardId, added: added!, later: later!, moved, receipt };
+  }
+
+  it("item 1: a refused resume puts the save back where the person left it, not where the run did", async () => {
+    const { frame, layer, boardId, added, later, moved, receipt } = await addedSaveAndLayerReceipt();
+    const frameLeft = leftOf(frame);
+    peer.script = ["drop", "ok"];
+    peer.beforeOpen = (open) => { if (open === 2) editDoc((d) => setBounds(d, frame, { left: frameLeft + 30 }, "local-user")); };
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", pending: false });
+    expect(res.body.conflicts[0]).toMatchObject({ id: layer, code: "changed" });
+    expect(readSaveRow(store(), added.id)).toEqual(moved);
+    expect(store().listSaves(boardId).map((x) => x.id)).toEqual([later.id, added.id]);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(pendingOf(receipt.id)).toBeNull();
+  });
+
+  it("item 1: the pending record keeps the rows as they were before the undo, through a restart", async () => {
+    const { frame, layer, boardId, added, later, moved, receipt } = await addedSaveAndLayerReceipt();
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+    expect(store().getSave(added.id)).toBeNull();
+    expect(pendingOf(receipt.id)).toMatchObject({ exact: true, putBack: [expect.objectContaining({ kind: "store", action: "add_saves" })] });
+
+    const restarted = crashAndRestart(dir);
+    try {
+      editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+      const res = await undo({ receiptId: receipt.id });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused", pending: false });
+      expect(readSaveRow(store(), added.id)).toEqual(moved);
+      expect(store().listSaves(boardId).map((x) => x.id)).toEqual([later.id, added.id]);
+      expect(pendingOf(receipt.id)).toBeNull();
+    } finally {
+      restarted.restore();
+    }
+  });
+
+  it("item 5: a pending record this code cannot read resumes safely: no 500, the store half is not reverted twice", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending" });
+    expect(store().getSave(saveId)).not.toBeNull();
+    // Another version's record (or a damaged one) stands in its place.
+    expect(receipts().beginUndo(receipt.id, { v: 9, at: "", canvasId: "" })).toBe(true);
+
+    const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+    expect(preview.status).toBe(200);
+    expect(preview.body).toMatchObject({ preview: true, undoable: true, pending: true, canvas: { restored: [ids.c] } });
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ outcome: "undone", canvas: { restored: [ids.c], resumed: true, redelivered: true } });
+    const save = store().getSave(saveId)!;
+    expect(store().listSaves(save.boardId).filter((x) => x.itemId === save.itemId)).toHaveLength(1);
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+    expect(pendingOf(receipt.id)).toBeNull();
+  });
+
+  it("item 5: an unreadable pending record whose canvas changed stays pending and is never put back or reported undone", async () => {
+    const { frame, layer } = frameWithLayer();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const { saveId } = runRemovesSave(runId);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending" });
+    expect(receipts().beginUndo(receipt.id, { v: 9 })).toBe(true);
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const state = stateOf();
+
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(stateOf()).toBe(state);
+    expect(store().getSave(saveId)).not.toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(receipts().undoPending(receipt.id)).toEqual({ v: 9 });
   });
 });

@@ -321,6 +321,24 @@ describe("save receipts", () => {
     expect(readBoardSaveRows(store(), child)).toEqual([]);
   });
 
+  it("refuses a run's board delete too large to record exactly, before writing anything (Astra item 3)", async () => {
+    // 20,100 saves across a parent and 200 sub-boards: more rows of one kind than a change can record (20,000). A
+    // trash entry would bring the saves back under new ids, so an earlier receipt's typed changes to them would fail.
+    const ids = items(100);
+    const parent = board("Large board");
+    const boards = [parent, ...Array.from({ length: 200 }, (_, i) => store().createBoard({ title: uniq(`Large child ${i}`), parentId: parent }).id)];
+    store().transaction(() => { for (const b of boards) store().addSaves(b, ids); });
+    const before = boards.map((b) => readBoardSaveRows(store(), b).length).reduce((a, b) => a + b, 0);
+    expect(before).toBe(20_100);
+    const run = liveRunFor(nextRunId());
+    const del = await json(await boardByIdRoute.DELETE(req(`/api/boards/${parent}`, "DELETE", undefined, { "x-stash-agent-run": run.runId }), idCtx(parent)));
+    expect(del).toMatchObject({ status: 413, body: { reason: "too-large", changed: false } });
+    expect(boards.every((b) => store().getBoard(b) !== null)).toBe(true);
+    expect(boards.map((b) => readBoardSaveRows(store(), b).length).reduce((a, b) => a + b, 0)).toBe(before);
+    expect(run.changes ?? []).toEqual([]);
+    expect(new ReceiptStore(store()).listByRun(run.runId)).toEqual([]);
+  }, 120_000);
+
   describe("an item create undo refuses whole when the item gained dependents", () => {
     const counts = (itemId: string) => ({
       item: store().getItem(itemId) !== null, saves: readItemSaveRows(store(), itemId).map((r) => r.boardId).sort(),
