@@ -227,15 +227,16 @@ describe("save receipts", () => {
     const moving = readBoardSaveRows(store(), from).slice(1, 3).map((s) => s.id);
     expect((await batchRoute.POST(req("/api/saves/batch", "POST", { action: "move", boardId: from, saveIds: moving, destinationId: to }, hdr))).status).toBe(200);
     const receipt = flush(run);
-    // The person reorders the save the agent added, so the older add_saves no longer matches.
-    const own = readBoardSaveRows(store(), to);
+    // The person removes the save the agent added, so the older add_saves no longer matches. (A reorder no longer
+    // conflicts: lane 1's 2f28988 lets an add be undone after its save was moved.)
     const addedId = added.body.saves[0].id as string;
-    store().moveSave(addedId, own.at(-1)!.id, null);
+    expect(store().removeSaves([addedId])).toBe(1);
     const after = state([from, to]);
 
     const res = await undo({ receiptId: receipt.id });
     expect(res.status).toBe(409);
-    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "save", id: addedId, code: "changed" })]);
+    expect(res.body).toMatchObject({ outcome: "refused" });
+    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "save", id: addedId, code: "missing" })]);
     expect(state([from, to])).toEqual(after);
     expect(undoneAt(receipt.id)).toBeNull();
   });
@@ -355,47 +356,54 @@ describe("save receipts", () => {
       expect(readBoardSaveRows(store(), a)).toEqual([]);
     });
 
-    it("refuses an older record that names no saves when the item has a second save, a pick or a later save", async () => {
+    it("refuses an older record that names no saves whenever the item has any save, a pick or a cover, writing nothing", async () => {
       const a = board("Old created on"), b = board("Old saved later to");
       const oldReceipt = (itemId: string) => new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "Saved web asset", changes: [{ action: "create_item", itemId }] });
-      // An item made the way an agent's write makes one: created now (buildUserItem stamps createdAt).
       const fresh = (title: string) => store().putItem({ ...FIXTURES.image, id: uniq(title), title, createdAt: new Date().toISOString() } as StashItem).id;
-      // What the research save did: the item and its board save in one write, recorded without the save's id.
-      const made = (title: string) => {
-        const id = fresh(title);
-        store().addSaves(a, [id]);
-        return id;
+      const refusedWhole = async (itemId: string) => {
+        const receipt = oldReceipt(itemId), before = counts(itemId), cover = store().listBoards().map((x) => [x.id, x.cover]);
+        const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+        expect(preview.body, itemId).toMatchObject({ preview: true, undoable: false });
+        const res = await undo({ receiptId: receipt.id });
+        expect(res.status, itemId).toBe(409);
+        expect(res.body, itemId).toMatchObject({ outcome: "refused", conflicts: [expect.objectContaining({ entity: "item", id: itemId, code: "dependents_added" })] });
+        expect(counts(itemId), itemId).toEqual(before);
+        expect(store().listBoards().map((x) => [x.id, x.cover]), itemId).toEqual(cover);
+        expect(undoneAt(receipt.id), itemId).toBeNull();
       };
 
-      const twoSaves = made("two-saves");
-      store().addSaves(b, [twoSaves]);
-      const r1 = oldReceipt(twoSaves), s1 = counts(twoSaves);
-      expect((await undo({ receiptId: r1.id })).body).toMatchObject({ outcome: "refused", conflicts: [expect.objectContaining({ code: "dependents_added" })] });
-      expect(counts(twoSaves)).toEqual(s1);
-
-      const picked = made("picked");
-      new PickStore(store()).add("cv_dependents", { itemId: picked, part: null, role: null });
-      const r2 = oldReceipt(picked), s2 = counts(picked);
-      expect((await undo({ receiptId: r2.id })).status).toBe(409);
-      expect(counts(picked)).toEqual(s2);
-
-      // Only a person's save, made well after the item: it is not the run's, so the undo refuses.
+      // Devin's repro: the run made the item with no board save; a person's sole save follows within the first
+      // seconds (Date controlled at +0, +2000, +4999 and +5001 ms). Time proves nothing, so every one refuses.
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
-        const lone = fresh("lone");
-        vi.setSystemTime(Date.now() + 60_000);
-        store().addSaves(b, [lone]);
-        const r3 = oldReceipt(lone), s3 = counts(lone);
-        expect((await undo({ receiptId: r3.id })).body).toMatchObject({ outcome: "refused", conflicts: [expect.objectContaining({ entity: "item", id: lone, code: "dependents_added" })] });
-        expect(counts(lone)).toEqual(s3);
+        for (const after of [0, 2000, 4999, 5001]) {
+          vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z"));
+          const id = fresh(`sole-${after}`);
+          vi.setSystemTime(new Date(Date.parse("2026-12-19T12:00:00.000Z") + after));
+          const saved = await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: b, itemIds: [id] })));
+          expect(saved.status).toBe(201);
+          await refusedWhole(id);
+        }
       } finally { vi.useRealTimers(); }
 
-      // The run's own single save, written with the item: the undo deletes both.
-      const own = made("own");
-      const r4 = oldReceipt(own);
-      expect((await undo({ receiptId: r4.id })).body).toMatchObject({ outcome: "undone", ok: true });
-      expect(store().getItem(own)).toBeNull();
-      expect(undoneAt(r1.id)).toBeNull();
+      // Even the save written in the same write as the item: the record does not name it.
+      const own = fresh("own");
+      store().addSaves(a, [own]);
+      await refusedWhole(own);
+
+      const picked = fresh("picked");
+      new PickStore(store()).add("cv_dependents", { itemId: picked, part: null, role: null });
+      await refusedWhole(picked);
+
+      const cover = fresh("cover");
+      store().updateBoard(b, { cover });
+      await refusedWhole(cover);
+
+      // Nothing points at it: the undo deletes the item.
+      const bare = fresh("bare");
+      const res = await undo({ receiptId: oldReceipt(bare).id });
+      expect(res).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
+      expect(store().getItem(bare)).toBeNull();
     });
   });
 });

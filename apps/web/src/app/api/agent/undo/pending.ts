@@ -3,7 +3,7 @@
 // when the receipt is marked undone or its store half is put back. It lets an undo whose canvas restore was not
 // confirmed (lost acknowledgement, crash, unreachable sync server) resume later without reverting the store half
 // twice, and tells a delivered restore from one that never arrived.
-import type { ReceiptStore } from "@stash/data";
+import { isStoreAccessError, type ReceiptStore } from "@stash/data";
 import * as Y from "yjs";
 import { z } from "zod";
 
@@ -28,7 +28,8 @@ export type UndoPending = z.infer<typeof UndoPendingSchema>;
  */
 export function readUndoPending(receipts: ReceiptStore, receiptId: string): UndoPending | null {
   let raw: Record<string, unknown> | null;
-  try { raw = receipts.undoPending(receiptId); } catch (e) { if (e instanceof SyntaxError) raw = {}; else throw e; }
+  // A stored record that does not parse (or is not an object) is still a record: it reads as unreadable, not absent.
+  try { raw = receipts.undoPending(receiptId); } catch (e) { if (isStoreAccessError(e)) throw e; raw = {}; }
   if (raw === null) return null;
   const parsed = UndoPendingSchema.safeParse(raw);
   return parsed.success ? parsed.data : { v: 1, at: "", canvasId: "", update: {}, restored: [], reparented: [], exact: false };
