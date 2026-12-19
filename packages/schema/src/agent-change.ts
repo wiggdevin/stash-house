@@ -18,7 +18,11 @@ const nullableText = z.string().nullable();
 const orderKey = z.string().min(1).max(200);
 const stamp = z.string().max(64);
 const canvasIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-/** Upper bound on rows in one change; a merge of 20 boards of 500 saves stays well inside it. */
+/**
+ * Upper bound on rows of one kind in one change (a merge that deletes its sources records each source save twice
+ * over: once added to the target, once removed with its board). @stash/data refuses a bigger change with
+ * `AgentChangeTooLargeError` before anything is written.
+ */
 export const AGENT_CHANGE_ROWS_MAX = 20_000;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -26,8 +30,9 @@ export const AGENT_CHANGE_ROWS_MAX = 20_000;
 // ---------------------------------------------------------------------------------------------------------------
 
 export const BoardRowSnapshotSchema = z.strictObject({
-  id: rowId, slug: z.string().min(1).max(300), title: z.string().max(200), description: nullableText, cover: nullableText,
-  parentId: nullableText, isPrivate: z.boolean(), ord: z.number().int().nonnegative(),
+  // The store sets no length limit on titles or links, so snapshots take any stored value.
+  id: rowId, slug: z.string().min(1), title: z.string(), description: nullableText, cover: nullableText,
+  parentId: nullableText, isPrivate: z.boolean(), ord: z.number().int(),
   createdBy: rowId, createdAt: stamp, updatedAt: stamp,
 });
 export type BoardRowSnapshot = z.infer<typeof BoardRowSnapshotSchema>;
