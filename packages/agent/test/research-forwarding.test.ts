@@ -214,7 +214,7 @@ describe("research failures reach the agent as the route reports them", () => {
     expect(retryableResearchSources({ sources: { failed: "nope" } })).toEqual([]);
   });
 
-  it("saves a result from this run's research with its whole provenance, unchanged, whatever subset the agent passed", async () => {
+  it("fills a save's missing provenance from the one result that fits, and never replaces what the agent passed", async () => {
     const full = { ...result.provenance, alsoFoundIn: ["web", "inspo"] };
     const other = { ...result, id: "rr_00000000000000aa", url: "https://example.com/other.png", provenance: { source: "web", query: "swiss", pageUrl: null, retrievedAt: NOW } };
     const { ctx, calls } = makeTestCtx({
@@ -226,11 +226,15 @@ describe("research failures reach the agent as the route reports them", () => {
     });
     await H.research_web(ctx, { query: "swiss poster" });
 
-    // the agent names the result only, or passes part of its provenance: the whole one is sent
-    for (const provenance of [undefined, { source: "awwwards" as const }, { source: "awwwards" as const, query: "something else", pageUrl: null }]) {
+    // the agent names the result only, or passes a part of its provenance that fits it: the whole one is sent
+    for (const provenance of [undefined, { source: "awwwards" as const }, { source: "awwwards" as const, query: "swiss poster" }]) {
       await H.save_web_asset(ctx, { url: result.url, resultId: result.id, ...(provenance ? { provenance } : {}) });
       expect(calls.at(-1)!.body).toEqual({ action: "save", url: result.url, resultId: result.id, provenance: full });
     }
+    // a claim that does not fit what research returned is sent as the agent made it, never swapped for the result's
+    const elsewhere = { source: "awwwards" as const, query: "something else", pageUrl: null };
+    await H.save_web_asset(ctx, { url: result.url, resultId: result.id, provenance: elsewhere });
+    expect(calls.at(-1)!.body.provenance).toEqual(elsewhere);
     await H.save_web_asset(ctx, { url: other.url, resultId: other.id });
     expect(calls.at(-1)!.body.provenance).toEqual(other.provenance);
 
