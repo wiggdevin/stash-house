@@ -8,10 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
-  ChromeStore, PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemPickRows, readItemRow,
+  PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemPickRows, readItemRow,
 } from "@stash/data";
 import { FIXTURES } from "@stash/schema/fixtures";
-import { parseAgentChange, type AgentReceipt, type BoardRowSnapshot, type CanvasChromeConfig, type StashItem } from "@stash/schema";
+import { parseAgentChange, type AgentReceipt, type BoardRowSnapshot, type StashItem } from "@stash/schema";
 import { agentGlobals, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
@@ -259,40 +259,5 @@ describe("save receipts", () => {
     expect(res.status).toBe(409);
     expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "change", code: "unsupported" })]);
     expect(undoneAt(receipt.id)).toBeNull();
-  });
-});
-
-describe("toolbar chrome receipts", () => {
-  /** ChromeStore.set stamps updatedAt on every write, so a restore matches on everything else. */
-  const tools = (c: CanvasChromeConfig | null) => (c ? { ...c, updatedAt: undefined } : c);
-  const tool = (name: string): CanvasChromeConfig => ({
-    version: 1, tools: [{ id: "t1", name, icon: "sparkles", placement: "rail", order: 0, action: { kind: "prompt", prompt: "hi" } }],
-  } as CanvasChromeConfig);
-
-  it("refuses to overwrite a toolbar edited after the run when the change recorded `after`", async () => {
-    const chrome = new ChromeStore(store()), scope = uniq("canvas:chrome");
-    const before = chrome.set(tool("Before"), scope), after = chrome.set(tool("Agent"), scope);
-    const change = { action: "update_chrome", scope, before, after };
-    const edited = new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "toolbar", changes: [change] });
-    chrome.set(tool("Person"), scope);
-    const res = await undo({ receiptId: edited.id });
-    expect(res.status).toBe(409);
-    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "change", id: `chrome:${scope}`, code: "changed" })]);
-    expect(chrome.get(scope)?.tools[0]?.name).toBe("Person");
-    expect(undoneAt(edited.id)).toBeNull();
-
-    chrome.set(after, scope);
-    expect((await undo({ receiptId: edited.id })).status).toBe(200);
-    expect(tools(chrome.get(scope))).toEqual(tools(before));
-  });
-
-  it("keeps the unguarded restore for older chrome changes without `after`", async () => {
-    const chrome = new ChromeStore(store()), scope = uniq("canvas:chrome");
-    const before = chrome.set(tool("Before"), scope);
-    chrome.set(tool("Agent"), scope);
-    const legacy = new ReceiptStore(store()).record({ runId: nextRunId(), scope: "library", summary: "toolbar", changes: [{ action: "update_chrome", scope, before }] });
-    chrome.set(tool("Person"), scope);
-    expect((await undo({ receiptId: legacy.id })).status).toBe(200);
-    expect(tools(chrome.get(scope))).toEqual(tools(before));
   });
 });

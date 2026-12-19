@@ -25,7 +25,8 @@ export const PUT = jsonRoute(path, "PUT", PutChromeBodySchema, (data, req) => {
   const before = runId ? chrome.get(data.scope) : undefined;
   const config = chrome.set(data.config, data.scope);
   if (runId) {
-    recordAgentChange(req, { action: "update_chrome", scope: data.scope, before: before ?? null }, `Updated toolbar chrome (${data.scope})`);
+    // `after` lets undo refuse when the toolbar was edited after the run instead of overwriting that edit.
+    recordAgentChange(req, { action: "update_chrome", scope: data.scope, before: before ?? null, after: chrome.get(data.scope) }, `Updated toolbar chrome (${data.scope})`);
   }
   return Response.json({ config });
 });
@@ -38,7 +39,7 @@ export const DELETE = apiRoute(path, "DELETE", (req) => {
   const before = runId ? chrome.get(query.data.scope) : undefined;
   chrome.reset(query.data.scope);
   if (runId) {
-    recordAgentChange(req, { action: "update_chrome", scope: query.data.scope, before: before ?? null }, `Reset toolbar chrome (${query.data.scope})`);
+    recordAgentChange(req, { action: "update_chrome", scope: query.data.scope, before: before ?? null, after: null }, `Reset toolbar chrome (${query.data.scope})`);
   }
   return Response.json({ reset: true });
 });
