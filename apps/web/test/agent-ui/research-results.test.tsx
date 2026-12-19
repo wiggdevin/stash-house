@@ -23,9 +23,11 @@ afterEach(() => {
 });
 
 const tool = { kind: "tool", name: "research_web", status: "ok", callId: "find", error: null, summary: "20 web results" } as const;
+const provenance = { source: "web" as const, query: "posters", pageUrl: null, retrievedAt: "2026-11-12T12:00:00Z" };
 const result = (i: number) => ({
+  id: "rr_" + i.toString(16).padStart(16, "0"), savable: true, provenance,
   title: "Poster " + i, url: "https://example.org/posters/" + i, imageUrl: "https://example.org/images/" + i + ".png",
-  source: "web", snippet: "Study " + i, tags: ["poster"],
+  source: provenance.source, snippet: "Study " + i, tags: ["poster"],
 });
 const output = (count: number): ResearchWebOutput => ({ results: Array.from({ length: count }, (_, i) => result(i + 1)), warnings: [] });
 function show(research: ResearchWebOutput, canvasId?: string) {
@@ -152,9 +154,8 @@ it("filters unsafe, repeated and malformed results and falls back to text for un
   expect(screen.getByText("Study 1")).toBeTruthy();
 });
 
-it("keeps view-only results out of Select all and carries primary provenance through save", async () => {
-  const provenance = { source: "web", query: "posters", pageUrl: null, retrievedAt: "2026-11-12T12:00:00Z" };
-  const entry = { ...result(1), id: "rr_0123456789abcdef", savable: true, provenance: { ...provenance, alsoFoundIn: ["inspo"] } };
+it("keeps view-only results out of Select all and saves the full provenance on replay", async () => {
+  const entry = { ...result(1), provenance: { ...provenance, alsoFoundIn: ["inspo" as const, "21st" as const] } };
   const unavailable = { ...result(2), savable: false };
   const requests = mockFetch({ "POST /api/agent/research": () => saved("one") });
   show({ results: [entry, unavailable], warnings: [] });
@@ -162,5 +163,21 @@ it("keeps view-only results out of Select all and carries primary provenance thr
   click("Select all"); click("Save");
   await screen.findByText("1 of 1 saved");
   expect(requests.calls).toHaveLength(1);
-  expect(requests.calls[0]!.body).toEqual(expect.objectContaining({ url: entry.url, resultId: entry.id, provenance }));
+  expect(requests.calls[0]!.body).toEqual({
+    action: "save", url: entry.url, title: entry.title, tags: entry.tags, notes: "web\nStudy 1",
+    resultId: entry.id, provenance: entry.provenance,
+  });
+});
+
+it("rejects malformed secondary sources without dropping valid results that omit them", async () => {
+  const malformed = [["inspo", "unknown"], ["21st.dev"], ["web", 1], "web", Array(6).fill("url")];
+  const invalid = malformed.map((alsoFoundIn, i) => ({ ...result(i + 2), provenance: { ...provenance, alsoFoundIn } }));
+  const requests = mockFetch({ "POST /api/agent/research": () => saved("one") });
+  show({ results: [...invalid, result(1)], warnings: [] } as ResearchWebOutput);
+  expect(screen.getAllByRole("link")).toHaveLength(1);
+  click("Select all"); click("Save");
+  await screen.findByText("1 of 1 saved");
+  expect(requests.calls).toHaveLength(1);
+  expect(requests.calls[0]!.body).toMatchObject({ url: result(1).url, provenance });
+  expect(requests.calls[0]!.body).not.toHaveProperty("provenance.alsoFoundIn");
 });

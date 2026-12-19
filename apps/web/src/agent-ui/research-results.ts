@@ -11,10 +11,12 @@ const webUrl = HttpUrlSchema.pipe(z.string().refine((raw) => {
   const url = new URL(raw);
   return url.protocol === "https:" && !url.username && !url.password;
 }));
-// The save endpoint accepts the primary provenance only, not alsoFoundIn.
+// Mirror the shared research contract until it is exported on main.
+const sourceId = z.enum(["url", "web", "inspo", "awwwards", "21st"]);
 const provenance = z.object({
-  source: z.string(), query: z.string().max(500).nullable(),
+  source: sourceId, query: z.string().max(500).nullable(),
   pageUrl: HttpUrlSchema.nullable(), retrievedAt: z.iso.datetime(),
+  alsoFoundIn: z.array(sourceId).max(sourceId.options.length).optional(),
 });
 const row = z.object({
   id: z.string().regex(/^rr_[0-9a-f]{16}$/).optional(),
