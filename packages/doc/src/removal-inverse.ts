@@ -1,10 +1,10 @@
 import * as Y from "yjs";
 import { FRAME_CHILDREN_MAX, isNativeNodeType } from "@stash/schema";
 import { assertOrigin, docInternals, getNodeSnapshots, type NodeSnapshot, type OpOrigin } from "./ops.ts";
-import { arts, groupAbove, secs } from "./group-bounds.ts";
+import { arts, groupAbove, groupExtent, parentIndex, secs } from "./group-bounds.ts";
 import { entityProblem, updateProblem, type UpdateCheckOptions } from "./validate.ts";
 
-const { tx, put, touch } = docInternals;
+const { tx, put, touch, writeMembership } = docInternals;
 type Json = Record<string, any>;
 type MapName = "artboards" | "sections";
 
@@ -14,14 +14,17 @@ export const NODE_REMOVAL_INVERSE_VERSION = 1 as const;
 export interface RemovalBox { left: number; top: number; width: number; height: number; scaleX: number; scaleY: number }
 /** A node's own placement, which an exact restore of its group or its children depends on. */
 export interface RemovalMemberBox extends RemovalBox { angle: number }
+/** The space a member takes in its group's fit: its own box with the frame layers or attached parts that count with it. */
+export interface RemovalExtent { x0: number; y0: number; x1: number; y1: number }
 /**
  * A group member that the removal of its group left at the top level. `ref` is the Yjs id of the
  * member's map and `sum` a digest of its data right after the removal: either tells the same member
  * (or an identical copy put back by another undo) from a different node at the same id. `key` is a
  * digest of what the node shows (type, library item, part): it must match as well, so a node that
- * kept its map but now shows another item counts as a different node.
+ * kept its map but now shows another item counts as a different node. `reach` is the member's extent
+ * with its layers or attached parts: the group's box is restored as it was, so it must still fit.
  */
-export interface RemovalUnparented { id: string; sectionId: string; locked: boolean; ref: string; sum: string; key: string; box: RemovalMemberBox }
+export interface RemovalUnparented { id: string; sectionId: string; locked: boolean; ref: string; sum: string; key: string; box: RemovalMemberBox; reach: RemovalExtent }
 /**
  * A node that outlived the removal and that the restore relies on: the parent of a removed node and
  * every live ancestor above it (a grouped frame's group, a part's item and its group), each with its
@@ -64,6 +67,13 @@ export type RestoreRemovedNodesResult =
 
 const BOX_KEYS = ["left", "top", "width", "height", "scaleX", "scaleY"] as const;
 const MEMBER_BOX_KEYS = [...BOX_KEYS, "angle"] as const;
+const EXTENT_KEYS = ["x0", "y0", "x1", "y1"] as const;
+const REACH = "\u0000reach";
+/** A member's extent as groupExtent counts it (its box, a frame's layers, an item's attached parts). */
+function reachOf(doc: Y.Doc, id: string, index: Map<string, string[]>): RemovalExtent {
+  index.set(REACH, [id]);
+  try { return groupExtent(doc, REACH, index) ?? { x0: 0, y0: 0, x1: 0, y1: 0 }; } finally { index.delete(REACH); }
+}
 const isObj = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
 const live = (doc: Y.Doc, map: MapName, id: string): Y.Map<unknown> | undefined => {
   const m = doc.getMap(map).get(id);
@@ -122,11 +132,11 @@ export function beginNodeRemoval(doc: Y.Doc, removed: readonly string[], cascade
     finish(): NodeRemovalInverse {
       const nodes = before.filter((s) => !liveAny(doc, s.id)), gone = new Set(nodes.map((s) => s.id));
       const sections = new Set(nodes.filter((s) => s.map === "sections").map((s) => s.id));
-      const unparented: RemovalUnparented[] = [];
+      const unparented: RemovalUnparented[] = [], index = parentIndex(doc);
       for (const [id, sectionId] of members) {
         const m = live(doc, "artboards", id);
         if (!m || !sections.has(sectionId) || (m.get("parentId") ?? null) !== null) continue;
-        unparented.push({ id, sectionId, locked: m.get("locked") === true, ref: refOf(m), sum: digest(m.toJSON()), key: keyOf(m), box: memberBoxOf(m) });
+        unparented.push({ id, sectionId, locked: m.get("locked") === true, ref: refOf(m), sum: digest(m.toJSON()), key: keyOf(m), box: memberBoxOf(m), reach: reachOf(doc, id, index) });
       }
       const containers = new Map<string, RemovalContainer>();
       /** Records a live parent or ancestor (or a dangling parent) and returns the next id up. */
@@ -197,9 +207,9 @@ export function nodeRemovalInverseProblem(value: unknown): string | null {
   if (nodes.size !== listed.size || [...listed].some((id) => !nodes.has(id))) return "nodes must hold exactly the removed and cascaded ids";
   const members = new Set<string>();
   for (const u of value.unparented as unknown[]) {
-    if (!isObj(u) || !goodId(u.id) || !goodId(u.sectionId) || typeof u.locked !== "boolean") return "an unparented entry is not {id, sectionId, locked, ref, sum, key, box}";
+    if (!isObj(u) || !goodId(u.id) || !goodId(u.sectionId) || typeof u.locked !== "boolean") return "an unparented entry is not {id, sectionId, locked, ref, sum, key, box, reach}";
     if (!isRef(u.ref) || !isSum(u.sum) || !isSum(u.key)) return `member ${u.id}: ref, sum or key is missing`;
-    const b = boxProblem(u.box, MEMBER_BOX_KEYS, `member ${u.id}: box`);
+    const b = boxProblem(u.box, MEMBER_BOX_KEYS, `member ${u.id}: box`) ?? boxProblem(u.reach, EXTENT_KEYS, `member ${u.id}: reach`);
     if (b) return b;
     if (nodes.get(u.sectionId) !== "sections") return `member ${u.id}: its group ${u.sectionId} is not a removed group`;
     if (nodes.has(u.id) || members.has(u.id)) return `member ${u.id} is listed twice`;
@@ -309,7 +319,7 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
     for (const [, m] of arts(doc)) if (m instanceof Y.Map && isNativeNodeType(m.get("type"))) { const p = m.get("parentId") as string; count.set(p, (count.get(p) ?? 0) + 1); }
     for (const [fid, n] of layersFor) if ((count.get(fid) ?? 0) + n > FRAME_CHILDREN_MAX) conflicts.push({ code: "frame-full", id: fid, detail: `frame ${fid} would hold more than ${FRAME_CHILDREN_MAX} layers` });
   }
-  const reparent: RemovalUnparented[] = [];
+  const reparent: RemovalUnparented[] = [], index = parentIndex(doc);
   for (const u of inv.unparented) {
     const m = live(doc, "artboards", u.id);
     if (!m) { conflicts.push({ code: "member-missing", id: u.id, detail: `member ${u.id} of group ${u.sectionId} was deleted` }); continue; }
@@ -318,15 +328,18 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
     if (pid !== null) { conflicts.push({ code: "member-moved", id: u.id, detail: `member ${u.id} moved to ${String(pid)} after the removal` }); continue; }
     if (m.get("locked") === true && !u.locked) { conflicts.push({ code: "member-locked", id: u.id, detail: `member ${u.id} was locked after the removal` }); continue; }
     if (!sameBox(memberBoxOf(m) as never, u.box as never, MEMBER_BOX_KEYS)) { conflicts.push({ code: "member-changed", id: u.id, detail: `member ${u.id} was moved or resized after the removal` }); continue; }
+    if (!sameBox(reachOf(doc, u.id, index) as never, u.reach as never, EXTENT_KEYS)) { conflicts.push({ code: "member-changed", id: u.id, detail: `the layers or parts of member ${u.id} reach elsewhere since the removal, so group ${u.sectionId}'s box would no longer fit` }); continue; }
     reparent.push(u);
   }
   if (conflicts.length) return refuse(conflicts);
   return { conflicts: [], already: false, nodes: [...inv.nodes].sort((a, b) => sectionsFirst(a) - sectionsFirst(b)), reparent, refit: held.refit };
 }
-/** Writes only what the removal changed: the removed nodes, each member's parentId and the box keys a refit changed. */
+/** Writes only what the removal changed: the removed nodes, each member's membership pair and the box keys a refit changed. */
 function write(doc: Y.Doc, plan: Plan): void {
   for (const s of plan.nodes) put(doc, s.map, JSON.parse(JSON.stringify(s.data)) as Json & { id: string });
-  for (const u of plan.reparent) arts(doc).get(u.id)!.set("parentId", u.sectionId);
+  // The membership pair, as applyMembership writes it, so a concurrent move into a frame resolves to one
+  // peer's whole membership; orderIndex is left alone so a concurrent reorder survives.
+  for (const u of plan.reparent) writeMembership(doc, u.id, u.sectionId);
   for (const c of plan.refit) {
     const m = secs(doc).get(c.id)!;
     for (const k of BOX_KEYS) if (m.get(k) !== c.before![k]) m.set(k, c.before![k]);
