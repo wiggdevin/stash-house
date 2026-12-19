@@ -19,7 +19,7 @@ import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
 import {
-  journalHeaderPending, listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
+  journalHeaderPending, listRunJournals, JournalCutOffError, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
   type JournalChild, type JournalHeaderInput, type JournalState, type RunJournal,
 } from "./journal";
 
@@ -162,8 +162,14 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
       report.failed.push(h.runId);
       try {
         if (state.attempts + 1 >= MAX_RECOVERY_ATTEMPTS) { setJournalAside(path); warn("run recovery failed; journal set aside"); }
-        else if (countAttempt(path)) warn("run recovery failed; retried on the next start");
-        else { setJournalAside(path); warn("run recovery failed; journal with a cut-off last line set aside as it is"); }
+        else {
+          const counted = countAttempt(path);
+          if (counted === "counted") warn("run recovery failed; retried on the next start");
+          else if (counted === "cut-off") { setJournalAside(path); warn("run recovery failed; journal with a cut-off last line set aside as it is"); }
+          // The attempt could not be written (a full disk, say): the journal stays as it was, uncounted, and the pass is
+          // not finished, so a later chat tries it again.
+          else { report.waiting.push(h.runId); warn("run recovery failed; attempt not counted; retried later"); }
+        }
       } catch { warn("run recovery failed"); }
     }
   }
@@ -171,13 +177,14 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
 }
 
 /**
- * Counts a failed attempt in the journal. False when that cannot be done without changing the bytes already there (the
- * last line is cut off): the file is then set aside byte for byte, with its commit marks kept on the store, for a
+ * Counts a failed attempt in the journal. "cut-off" when that cannot be done without changing the bytes already there
+ * (the last line is cut off): the file is then set aside byte for byte, with its commit marks kept on the store, for a
  * person to look at. The upload sweep still reads it, so the media its lines name stays held, and nothing in it is
- * replayed.
+ * replayed. "failed" when the attempt could not be read or written (storage): nothing was changed.
  */
-function countAttempt(path: string): boolean {
-  try { noteRecoveryAttempt(path); return true; } catch { return false; }
+function countAttempt(path: string): "counted" | "cut-off" | "failed" {
+  try { noteRecoveryAttempt(path); return "counted"; }
+  catch (e) { return e instanceof JournalCutOffError ? "cut-off" : "failed"; }
 }
 
 /** Written by an earlier process that is gone, or by any process past the run's hard deadline. */
@@ -265,11 +272,14 @@ function finishRun(state: JournalState): void {
   const h = state.header, store = getStore({ workspaceId: h.workspaceId, userId: h.userId });
   const receipts = new ReceiptStore(store), agent = new AgentStore(store), receiptId = receiptIdFor(h.runId);
   store.transaction(() => {
-    const marked = agentChangeMarks(store, h.runId), committed = state.changes.filter((c) => marked.has(c.n));
-    // A committed change the journal no longer shows (a line before it could not be read) must not be dropped: the
-    // whole run waits, journal and marks kept, and is set aside after the last attempt for a person to look at.
+    // A prepared change kept unconfirmed (JournalChange.keep) goes on the receipt as it is, for the receipt's reader to
+    // settle; any other change only with its commit mark.
+    const marked = agentChangeMarks(store, h.runId), committed = state.changes.filter((c) => marked.has(c.n) || c.keep);
+    // A committed change the journal no longer shows (a line before it could not be read) must not be dropped, nor one
+    // a lost retract line took back put on the receipt: the whole run waits, journal and marks kept, and is set aside
+    // after the last attempt for a person to look at.
     const read = new Set([...state.changes.map((c) => c.n), ...state.retracted]);
-    if ([...marked].some((n) => !read.has(n)) || (state.damaged && marked.size > 0)) throw new Error("run journal is missing committed changes");
+    if ([...marked].some((n) => !read.has(n)) || (state.damaged && (marked.size > 0 || state.changes.some((c) => c.keep)))) throw new Error("run journal is missing committed changes");
     let receipt: AgentReceipt | null = receipts.get(receiptId);
     if (!receipt && committed.length) {
       const labels = committed.flatMap((c) => (c.label ? [c.label] : []));

@@ -14,7 +14,8 @@ import { alive, tempStore } from "../agent/server/helpers";
 const dir = tempStore("run-recovery-ownership");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
-const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const journalModule = await import("@/agent-server/recovery/journal");
+const { openRunJournal, readRunJournal } = journalModule;
 const { agentChangeMarks, getIdentityStore, getStore, markAgentChange, ReceiptStore } = await import("@stash/data");
 
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
@@ -128,6 +129,45 @@ describe("recovery finishes only what is certainly the run's own", () => {
     expect([again.recovered, again.failed].flat()).not.toContain(runId);
     expect(readFileSync(`${journal.path}.failed`, "utf8")).toBe(cut);
     rmSync(`${journal.path}.failed`);
+  });
+
+  it("a whole journal whose attempt cannot be written on a full disk stays where it is, uncounted, and is recovered on a retry", () => {
+    const c = conversation("Full disk"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(journal.change({ action: "create_board", boardId: "b_full_disk" }, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: false, damaged: false, attempts: 0 });
+    const bytes = readFileSync(journal.path, "utf8");
+    const full = (code: string) => Object.assign(new Error(`${code}: no space left`), { code });
+    vi.spyOn(ReceiptStore.prototype, "record").mockImplementationOnce(() => { throw full("SQLITE_FULL"); });
+    vi.spyOn(journalModule, "noteRecoveryAttempt").mockImplementationOnce(() => { throw full("ENOSPC"); });
+
+    const report = recovery.recoverInterruptedRuns();
+    expect([report.failed, report.waiting, report.recovered]).toEqual([[runId], [runId], []]);
+    // Not taken for a cut-off line: kept where recovery reads it, byte for byte, with no attempt counted.
+    expect([existsSync(journal.path), existsSync(`${journal.path}.failed`), readFileSync(journal.path, "utf8")]).toEqual([true, false, bytes]);
+    expect([readRunJournal(journal.path)!.attempts, [...agentChangeMarks(store, runId)], receiptOf(c, runId)]).toEqual([0, [1], null]);
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; attempt not counted; retried later"]);
+
+    vi.restoreAllMocks();
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect([receiptOf(c, runId)?.summary, [...agentChangeMarks(store, runId)], existsSync(journal.path)]).toEqual(["Created board", [], false]);
+  });
+
+  it("a store that is full once counts one attempt and recovers on the retry", () => {
+    const c = conversation("Store full"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(journal.change({ action: "create_board", boardId: "b_store_full" }, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    vi.spyOn(ReceiptStore.prototype, "record").mockImplementationOnce(() => { throw Object.assign(new Error("SQLITE_FULL"), { code: "SQLITE_FULL" }); });
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ failed: [runId], waiting: [], recovered: [] });
+    expect([readRunJournal(journal.path)!.attempts, [...agentChangeMarks(store, runId)]]).toEqual([1, [1]]);
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; retried on the next start"]);
+    vi.restoreAllMocks();
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect([receiptOf(c, runId)?.summary, [...agentChangeMarks(store, runId)]]).toEqual(["Created board", []]);
   });
 
   it("a journal that cannot be read just now is retried later, never set aside or counted as an attempt", () => {

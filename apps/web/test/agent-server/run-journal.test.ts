@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
-  listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
+  JournalCutOffError, listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
   type JournalHeaderInput,
 } from "@/agent-server/recovery/journal";
 import { breakJournal, canBreakJournal } from "./run-restart-helpers";
@@ -75,13 +75,25 @@ describe("run journal", () => {
     // An attempt cannot be counted after a cut-off line without completing it or cutting its bytes away: it is refused,
     // and the file is left byte for byte.
     const before = readFileSync(journal.path);
-    expect(() => noteRecoveryAttempt(journal.path)).toThrow("cut-off");
+    expect(() => noteRecoveryAttempt(journal.path)).toThrow(JournalCutOffError);
     expect(readFileSync(journal.path).equals(before)).toBe(true);
     expect(readRunJournal(journal.path)).toMatchObject({ torn: true, attempts: 0, changes: [{}, {}] });
     // After a whole last line it is counted.
     appendFileSync(journal.path, "\n");
     noteRecoveryAttempt(journal.path); noteRecoveryAttempt(journal.path);
     expect(readRunJournal(journal.path)).toMatchObject({ attempts: 2, changes: [{}, {}] });
+    // A fragment only an attempt line starts with is what an attempt write left when it failed and could not be cut
+    // back: it is that call's own, so it is cut off and the attempt counted. A shorter fragment every line type starts
+    // with could be a cut-off change: refused, byte for byte.
+    const whole = readFileSync(journal.path, "utf8");
+    appendFileSync(journal.path, '{"t":"atte');
+    noteRecoveryAttempt(journal.path);
+    expect(readFileSync(journal.path, "utf8")).toBe(`${whole}{"t":"attempt"}\n`);
+    expect(readRunJournal(journal.path)).toMatchObject({ attempts: 3, changes: [{}, {}] });
+    appendFileSync(journal.path, '{"t":"');
+    const ambiguous = readFileSync(journal.path);
+    expect(() => noteRecoveryAttempt(journal.path)).toThrow(JournalCutOffError);
+    expect(readFileSync(journal.path).equals(ambiguous)).toBe(true);
 
     // A last line without its newline was cut off mid-write, so its change was never confirmed: it is left out even
     // though it parses. A gap in the sequence ends the read.

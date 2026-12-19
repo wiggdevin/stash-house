@@ -38,7 +38,11 @@ export interface JournalHeader {
   store?: string;
 }
 export type JournalHeaderInput = Omit<JournalHeader, "v" | "t">;
-export interface JournalChange { n: number; change: Record<string, unknown>; label?: string }
+/**
+ * One change line. `keep`: a prepared change that goes on the receipt even without a commit mark, for the receipt's
+ * reader to settle against its own evidence (prepareRunChange's keepUnconfirmed).
+ */
+export interface JournalChange { n: number; change: Record<string, unknown>; label?: string; keep?: true }
 /** The agent CLI a run started, with its start time when it could be read, so a reused pid is never taken for it. */
 export interface JournalChild { pid: number; start: string | null }
 /** Why a change line was not written. Nothing of it is kept, apart from a cut-off partial line the reader ignores. */
@@ -73,9 +77,9 @@ export interface RunJournal {
    * Writes one change line. Returns its number once the whole line is written to the file (a crash of this process
    * no longer loses it; the flush to disk follows at the end of the tick). Otherwise the reason, and nothing is kept:
    * "invalid" (not JSON, the journal stays usable), "full" (the line does not fit in `room`), "failed" (this or an
-   * earlier write or flush failed).
+   * earlier write or flush failed). `keep` marks the line as JournalChange.keep.
    */
-  change(change: Record<string, unknown>, label?: string): number | JournalRefusal;
+  change(change: Record<string, unknown>, label?: string, keep?: boolean): number | JournalRefusal;
   /**
    * Takes back change `n`, whose write did not commit. When the retract line cannot be made durable (the journal
    * fails), what follows depends on `marked`, whether change n may hold a commit mark (it was marked on its own, with
@@ -152,10 +156,10 @@ export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (wh
     if (!open || failed) return;
     if (put(Buffer.from(`${JSON.stringify(line)}\n`, "utf8"))) sync(now);
   };
-  const change = (value: Record<string, unknown>, label?: string): number | JournalRefusal => {
+  const change = (value: Record<string, unknown>, label?: string, keep?: boolean): number | JournalRefusal => {
     if (!open || failed) return "failed";
     let text: string | undefined;
-    try { text = JSON.stringify({ t: "change", n: n + 1, change: value, ...(label ? { label } : {}) }); } catch { return "invalid"; }
+    try { text = JSON.stringify({ t: "change", n: n + 1, change: value, ...(label ? { label } : {}), ...(keep ? { keep: true } : {}) }); } catch { return "invalid"; }
     if (typeof text !== "string") return "invalid";
     const buf = Buffer.from(`${text}\n`, "utf8"), at = bytes;
     if (bytes + buf.length > limit) return "full";
@@ -240,9 +244,9 @@ function takeLine(s: Omit<JournalState, "header" | "torn" | "damaged">, seq: { l
   switch (line.t) {
     case "reply": if (!isId(line.replyId) || s.replyId !== null) return false; s.replyId = line.replyId; return true;
     case "change":
-      if (line.n !== seq.lastN + 1 || !isRecord(line.change) || (line.label !== undefined && typeof line.label !== "string")) return false;
+      if (line.n !== seq.lastN + 1 || !isRecord(line.change) || (line.label !== undefined && typeof line.label !== "string") || (line.keep !== undefined && line.keep !== true)) return false;
       seq.lastN = line.n as number;
-      s.changes.push({ n: seq.lastN, change: line.change, ...(typeof line.label === "string" && line.label ? { label: line.label } : {}) }); return true;
+      s.changes.push({ n: seq.lastN, change: line.change, ...(typeof line.label === "string" && line.label ? { label: line.label } : {}), ...(line.keep === true ? { keep: true as const } : {}) }); return true;
     case "retract": {
       const i = s.changes.findIndex((c) => c.n === line.n);
       if (i < 0) return false;
@@ -309,18 +313,44 @@ export function scanJournalChanges(dir: string, workspaceId?: string, store?: st
   return out;
 }
 
+/** noteRecoveryAttempt's answer for a file whose last line is cut off: certain, unlike a read or write that failed. */
+export class JournalCutOffError extends Error {
+  constructor() { super("run journal ends in a cut-off line"); this.name = "JournalCutOffError"; }
+}
+
+const ATTEMPT_LINE = `${JSON.stringify({ t: "attempt" })}\n`;
+/** The start every line type but this one shares; a fragment past it that fits this line can only be this line. */
+const SHARED_START = '{"t":"';
+
 /**
  * Counts one failed recovery attempt on a journal nobody writes any more. Only after a whole last line: a line added
  * after a cut-off one would complete it into a line that reads, and cutting it off would lose the only copy of its
- * bytes (a committed change can be among them). So on such a file it throws and changes nothing; the caller sets the
- * file aside as it is.
+ * bytes (a committed change can be among them). So on such a file it throws JournalCutOffError and changes nothing; the
+ * caller sets the file aside as it is. The one exception is what an earlier call of this left when its write failed
+ * and could not be cut back (a fragment only an attempt line starts with): those bytes are its own and are cut off.
+ * Any other failure (a read or write error, a full disk) throws that error, with the file as it was.
  */
 export function noteRecoveryAttempt(path: string): void {
   const fd = openSync(path, constants.O_RDWR | constants.O_APPEND);
   try {
-    const size = fstatSync(fd).size, last = Buffer.alloc(1);
-    if (size === 0 || readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== 0x0a) throw new Error("run journal ends in a cut-off line");
-    writeAll(fd, `${JSON.stringify({ t: "attempt" })}\n`);
+    let size = fstatSync(fd).size;
+    if (size > 0) {
+      const tailAt = Math.max(0, size - ATTEMPT_LINE.length), tail = Buffer.alloc(size - tailAt);
+      if (readSync(fd, tail, 0, tail.length, tailAt) !== tail.length) throw new Error("run journal could not be read");
+      if (tail[tail.length - 1] !== 0x0a) {
+        const nl = tail.lastIndexOf(0x0a), fragment = tail.subarray(nl + 1).toString("utf8");
+        const own = nl >= 0 && fragment.length > SHARED_START.length && ATTEMPT_LINE.startsWith(fragment);
+        if (!own) throw new JournalCutOffError();
+        ftruncateSync(fd, tailAt + nl + 1);
+        size = tailAt + nl + 1;
+      }
+    }
+    try { writeAll(fd, ATTEMPT_LINE); }
+    catch (e) {
+      // Only this call's own bytes are cut back; if that fails too, the fragment is recognised as ours next time.
+      try { ftruncateSync(fd, size); } catch { /* left as an attempt fragment */ }
+      throw e;
+    }
   } finally { closeSync(fd); }
 }
 
