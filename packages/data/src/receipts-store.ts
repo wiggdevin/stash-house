@@ -7,6 +7,7 @@ type Row = Record<string, unknown>;
 
 /** The most text a pending undo record may hold (beginUndo). */
 export const UNDO_PENDING_MAX = 1_048_576;
+const isJsonObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export interface RecordReceiptInput {
   id?: string;
@@ -146,8 +147,9 @@ export class ReceiptStore {
    * earlier pending record; returns whether it was set. markUndone and clearUndo remove it.
    */
   beginUndo(id: string, pending: Record<string, unknown>): boolean {
-    if (!pending || typeof pending !== "object" || Array.isArray(pending)) throw new Error("pending undo state must be a JSON object");
-    const json = JSON.stringify(pending);
+    // Checked as stored: a toJSON could turn an object into null, which would read back as "no undo under way".
+    const json = JSON.stringify(pending) as string | undefined;
+    if (typeof json !== "string" || !isJsonObject(JSON.parse(json))) throw new Error("pending undo state must be a JSON object");
     if (json.length > UNDO_PENDING_MAX) throw new Error(`pending undo state is over ${UNDO_PENDING_MAX} characters`);
     this.store.ensureAgentFirstTables();
     return this.store.transaction(() => {
@@ -166,7 +168,11 @@ export class ReceiptStore {
   undoPending(id: string): Record<string, unknown> | null {
     this.store.ensureAgentFirstTables();
     const row = this.store.prepare("SELECT pending_json FROM agent_receipt_undo WHERE workspace_id = :workspace AND receipt_id = ?").get(id) as Row | undefined;
-    return row ? (JSON.parse(String(row.pending_json)) as Record<string, unknown>) : null;
+    if (!row) return null;
+    const pending: unknown = JSON.parse(String(row.pending_json));
+    // A record that is there but unreadable must not read as "no undo under way".
+    if (!isJsonObject(pending)) throw new Error(`pending undo record of receipt ${id} is not a JSON object`);
+    return pending;
   }
 
   /** Removes the pending undo record (an undo given up, or finished another way); returns whether there was one. */
