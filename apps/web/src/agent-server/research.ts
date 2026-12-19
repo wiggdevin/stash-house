@@ -328,7 +328,7 @@ async function resolveSafePublicUrl(raw: string): Promise<ResolvedPublicUrl> {
   }
   try {
     const records = await lookup(host, { all: true, verbatim: true });
-    if (!records.length) throw new AgentHttpError(502, `host ${host} did not resolve`);
+    if (!records.length) throw new AgentHttpError(502, `host ${host} did not resolve`, null, { retryable: true });
     const addresses: ResolvedAddress[] = [];
     for (const rec of records) {
       if (isPrivateIp(rec.address)) {
@@ -339,7 +339,7 @@ async function resolveSafePublicUrl(raw: string): Promise<ResolvedPublicUrl> {
     return { url, host, literal: false, addresses };
   } catch (e) {
     if (e instanceof AgentHttpError) throw e;
-    throw new AgentHttpError(502, `could not resolve host ${host}`);
+    throw new AgentHttpError(502, `could not resolve host ${host}`, null, { retryable: true });
   }
 }
 
@@ -375,6 +375,14 @@ async function readStreamCapped(res: Response, maxBytes: number): Promise<Uint8A
 }
 
 const NATIVE_FETCH = globalThis.fetch;
+
+// A failed fetch says whether trying the same request again later can work: the remote end was busy, slow or
+// unreachable (retryable), or the request itself cannot succeed (not retryable).
+const TRANSIENT_HTTP = new Set([408, 425, 429, 500, 502, 503, 504]);
+const remoteStatusError = (status: number) =>
+  new AgentHttpError(502, `remote host returned HTTP ${status}`, null, { retryable: TRANSIENT_HTTP.has(status), remoteStatus: status });
+const unreachableError = (e: unknown) =>
+  new AgentHttpError(502, `could not fetch remote URL (${e instanceof Error ? e.name : "error"})`, null, { retryable: true });
 
 function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
   return (_hostname, options, cb) => {
@@ -468,7 +476,7 @@ async function pinnedHttpsRequest(
 
           if (status < 200 || status >= 300) {
             res.destroy();
-            done(() => reject(new AgentHttpError(502, `remote host returned HTTP ${status}`)));
+            done(() => reject(remoteStatusError(status)));
             return;
           }
 
@@ -537,7 +545,7 @@ async function pinnedHttpsRequest(
             req.destroy();
             done(() => {
               if (e instanceof AgentHttpError) reject(e);
-              else reject(new AgentHttpError(502, `could not fetch remote URL (${e instanceof Error ? e.name : "error"})`));
+              else reject(unreachableError(e));
             });
           };
 
@@ -549,7 +557,7 @@ async function pinnedHttpsRequest(
       req.on("error", (e) => {
         done(() => {
           if (e instanceof AgentHttpError) reject(e);
-          else reject(new AgentHttpError(502, `could not fetch remote URL (${e instanceof Error ? e.name : "error"})`));
+          else reject(unreachableError(e));
         });
       });
 
@@ -597,7 +605,7 @@ async function safeFetch(
         signal: AbortSignal.timeout(opts.timeoutMs),
       });
     } catch (e) {
-      throw new AgentHttpError(502, `could not fetch remote URL (${e instanceof Error ? e.name : "error"})`);
+      throw unreachableError(e);
     }
     if (res.status >= 300 && res.status < 400) {
       void res.body?.cancel().catch(() => undefined);
@@ -616,7 +624,7 @@ async function safeFetch(
     }
     if (!res.ok) {
       void res.body?.cancel().catch(() => undefined);
-      throw new AgentHttpError(502, `remote host returned HTTP ${res.status}`);
+      throw remoteStatusError(res.status);
     }
     const contentType = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
     const bytes = await readStreamCapped(res, opts.maxBytes);

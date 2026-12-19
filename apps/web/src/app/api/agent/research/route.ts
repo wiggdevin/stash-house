@@ -1,6 +1,6 @@
 import { HttpUrlSchema, ResearchResultIdSchema, ResearchSaveProvenanceSchema, ResearchSourceSelectionSchema } from "@stash/schema";
 import { z } from "zod";
-import { errorResponse } from "@/agent-server/errors";
+import { AgentHttpError, errorResponse } from "@/agent-server/errors";
 import { researchWeb, saveWebAsset } from "@/agent-server/research";
 import { apiRoute, badInput, requestStoreScope, scopedOptions } from "@/lib/api-kit";
 import { readJson } from "@/library/server/http";
@@ -80,6 +80,8 @@ export const POST = apiRoute(path, "POST", async (req) => {
     });
     return Response.json(out, { headers: { "cache-control": "no-store" } });
   } catch (e) {
+    // Every research failure says whether the same request may work later (a busy or unreachable remote host).
+    if (e instanceof AgentHttpError) return Response.json({ error: e.message, code: e.code, retryable: false, ...e.extra }, { status: e.status });
     return errorResponse(e);
   }
 });

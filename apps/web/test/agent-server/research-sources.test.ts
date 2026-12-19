@@ -1,6 +1,11 @@
 // @vitest-environment node
-// Source choice, provenance and save idempotency for web research. Local fixtures only: DNS, fetch and every
-// search adapter are stubbed, so nothing here reaches the network.
+// Source choice, provenance and save idempotency for web research. Local fixtures only, nothing reaches the network.
+//
+// Fixture seam (reuse it in other suites): mock `node:dns/promises` (lookup -> a public address) and stub the global
+// fetch with a vi.fn (safeFetch uses a mocked global fetch instead of its pinned https client), then mock the
+// search adapters `@/maker/web-refs/inspo` (searchInspo), `@/maker/web-refs/service` (searchWebReferences) and
+// `@/inspo/twentyfirst` (searchComponents). General web search goes through that fetch stub at
+// https://api.duckduckgo.com/?q=<query>&format=json&no_html=1&skip_disambig=1.
 import { rmSync } from "node:fs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getStore } from "@stash/data";
@@ -310,16 +315,38 @@ describe("save with provenance", () => {
 
   it("serialises concurrent saves of one page so its preview is stored once", async () => {
     const page = "https://race.example/", og = "https://race.example/og.png";
-    let ogCalls = 0;
+    let inFlight = 0, most = 0;
     routeFetch({
-      [page]: () => html("", `<title>Race</title><meta property="og:image" content="${og}">`),
-      [og]: async () => { ogCalls++; await new Promise((r) => setTimeout(r, 5)); return png(200); },
+      [page]: async () => {
+        most = Math.max(most, ++inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        return html("", `<title>Race</title><meta property="og:image" content="${og}">`);
+      },
+      [og]: async () => { await new Promise((r) => setTimeout(r, 5)); inFlight--; return png(200); },
     });
     const outs = await Promise.all([1, 2, 3].map(() => saveWebAsset(scope, { url: page })));
+    expect(most).toBe(1); // one save of this URL at a time
     expect(outs.filter((o) => !o.deduplicated)).toHaveLength(1);
     expect(new Set(outs.map((o) => (o.item as StashItem).id)).size).toBe(1);
     expect(getStore(scope).listItems().filter((i) => i.provenance.sourceUrl === page)).toHaveLength(1);
-    expect(ogCalls).toBe(3);
+  });
+
+  it("marks a busy or unreachable remote host as retryable and a refused request as not", async () => {
+    let answer: () => Response | Promise<Response> = () => new Response("busy", { status: 503 });
+    routeFetch({ "https://flaky.example/a.png": () => answer() });
+    await expect(saveWebAsset(scope, { url: "https://flaky.example/a.png" })).rejects.toMatchObject({ status: 502, code: null, extra: { retryable: true, remoteStatus: 503 } });
+    answer = () => { throw new TypeError("fetch failed"); };
+    await expect(saveWebAsset(scope, { url: "https://flaky.example/a.png" })).rejects.toMatchObject({ status: 502, extra: { retryable: true } });
+    answer = () => new Response("gone", { status: 404 });
+    await expect(saveWebAsset(scope, { url: "https://flaky.example/a.png" })).rejects.toMatchObject({ status: 502, extra: { retryable: false, remoteStatus: 404 } });
+
+    answer = () => new Response("busy", { status: 429 });
+    const res = await route.POST(jsonReq({ action: "save", url: "https://flaky.example/a.png" }));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "remote host returned HTTP 429", code: null, retryable: true, remoteStatus: 429 });
+    const refused = await route.POST(jsonReq({ action: "save", url: "https://flaky.example/a.png", boardId: "b_missing" }));
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).toMatchObject({ retryable: false });
   });
 });
 
