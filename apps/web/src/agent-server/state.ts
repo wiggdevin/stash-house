@@ -1,6 +1,6 @@
 import { agentChangeMarks, AgentStore, getStore, markAgentChange } from "@stash/data";
 import type { ChatEvent, RunContext, StoreScope } from "@stash/schema";
-import type { RunJournal } from "./recovery/journal";
+import type { RetractOutcome, RunJournal } from "./recovery/journal";
 
 export interface LiveRun {
   runId: string; scope: string; agentName: string; conversationId: string; readonly replyId?: string; storeScope: StoreScope;
@@ -142,21 +142,51 @@ export function preparedRunChange(runId: string | null | undefined, n: number): 
 }
 
 /**
- * Takes back prepared change `n` that was not confirmed (its write did not happen). True once it is taken back for
- * good, here and for recovery. False when the run is no longer live, holds no unconfirmed change `n`, or the take-back
- * could not be made durable: a kept change (keepUnconfirmed) counts on a recovered receipt unless its retract is on disk
- * or its journal line is gone, so if neither can be done it stays kept here too, and both receipts agree.
+ * What cancelRunChangeOutcome did with prepared change n, so a caller can say exactly that:
+ * - "cancelled": taken back for good, here and for recovery.
+ * - "kept": it stays, here and on disk, exactly as before: the take-back reached nothing (the journal could be neither
+ *   written, cut back nor set aside), and a change recovery would count (a kept one, or one that may hold a commit mark)
+ *   then stays counted on both receipts, which agree. A later cancel may still work.
+ * - "uncertain": taken off here, and a restart does not count it either: it reads what the OS holds, the retract (or,
+ *   when that was cut off mid-line, it replays none of the run's changes). But that could not be flushed to disk, so a
+ *   power loss before the OS wrote it out could still bring it back on a recovered receipt. Cancelling again cannot
+ *   change that (RetractOutcome "uncertain").
+ * - "none": the run is no longer live, or it holds no unconfirmed change n.
  */
-export function cancelRunChange(runId: string | null | undefined, n: number): boolean {
+export type CancelOutcome = "cancelled" | "kept" | "uncertain" | "none";
+
+/**
+ * Takes back prepared change `n` that was not confirmed (its write did not happen), and says how (CancelOutcome).
+ */
+export function cancelRunChangeOutcome(runId: string | null | undefined, n: number): CancelOutcome {
   const run = liveRun(runId ?? undefined), meta = run?.changeMeta;
   const m = meta ? meta.findIndex((e) => e.n === n && e.pending) : -1;
-  if (!run || !meta || m < 0) return false;
-  if (run.journal && !run.journal.retract(n, meta[m]!.keep === true || markedNow(run, n))) return false;
-  const [entry] = meta.splice(m, 1);
-  // meta, changes and labels are kept in step, so the change sits at the same place in `changes`.
+  if (!run || !meta || m < 0) return "none";
+  const taken = takeBack(run, m);
+  return taken === "done" ? "cancelled" : taken;
+}
+
+/**
+ * cancelRunChangeOutcome as a yes or no: true when change `n` is off the live run ("cancelled" or "uncertain"), false
+ * when it is still there ("kept") or there was none. Ask cancelRunChangeOutcome to tell those apart.
+ */
+export function cancelRunChange(runId: string | null | undefined, n: number): boolean {
+  const outcome = cancelRunChangeOutcome(runId, n);
+  return outcome === "cancelled" || outcome === "uncertain";
+}
+
+/**
+ * Takes the run's held change at `m` (in changeMeta, kept in step with changes and labels) back, journal first: when
+ * the journal says "kept" nothing is touched here either, so the live receipt keeps what a recovered one would.
+ */
+function takeBack(run: LiveRun, m: number): RetractOutcome {
+  const meta = run.changeMeta!, entry = meta[m]!;
+  const taken = run.journal ? run.journal.retract(entry.n, entry.keep === true || markedNow(run, entry.n)) : "done";
+  if (taken === "kept") return taken;
+  meta.splice(m, 1);
   run.changes?.splice(m, 1);
-  if (entry!.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
-  return true;
+  if (entry.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
+  return taken;
 }
 
 function keepChange(runId: string | null | undefined, change: Record<string, unknown>, label: string | undefined, commit: boolean, keep = false): number | null {
@@ -170,6 +200,8 @@ function keepChange(runId: string | null | undefined, change: Record<string, unk
     if (typeof wrote !== "number") return null;
     n = wrote;
     if (commit) {
+      // The caller does not commit after this refusal, so a mark written in its transaction rolls back with it. The
+      // retract keeps the line off any receipt even when the store cannot say whether the mark is there.
       try { markAgentChange(getStore(run.storeScope), run.runId, n); }
       catch { run.journal.retract(n, markedNow(run, n)); return null; }
     }
@@ -187,19 +219,16 @@ function keepChange(runId: string | null | undefined, change: Record<string, unk
 /**
  * Takes back a change recordRunChange accepted, when the write it stands for did not commit after all (the store
  * transaction threw, or a canvas write was refused for certain). `change` is the same object that was recorded; the
- * latest record of it is taken back. False when the run has ended (the change stays in its receipt) or holds no
- * such change.
+ * latest record of it is taken back. True when it is off the live run, as cancelRunChange. False when the run has
+ * ended (the change stays in its receipt), holds no such change, or the take-back reached nothing while recovery would
+ * still count the change ("kept" in CancelOutcome): it then stays here too, so the live receipt and a recovered one agree.
  */
 export function retractRunChange(runId: string | null | undefined, change: Record<string, unknown>): boolean {
   const run = liveRun(runId ?? undefined), meta = run?.changeMeta;
   if (!run || !meta || !run.changes) return false;
-  const m = meta.findLastIndex((e) => e.change === change), i = run.changes.lastIndexOf(change);
-  if (m < 0 || i < 0) return false;
-  const [entry] = meta.splice(m, 1);
-  run.changes.splice(i, 1);
-  if (entry!.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
-  if (run.journal) run.journal.retract(entry!.n, entry!.keep === true || markedNow(run, entry!.n));
-  return true;
+  const m = meta.findLastIndex((e) => e.change === change);
+  if (m < 0 || run.changes[m] !== change) return false;
+  return takeBack(run, m) !== "kept";
 }
 
 /** Whether change n of the run holds a commit mark now. Unknown (the store cannot say) counts as marked. */

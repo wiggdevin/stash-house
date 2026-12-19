@@ -244,8 +244,8 @@ describe("run journal", () => {
     b.change({ action: "delete_item", media: { root: "store", path: "uploads/b1.png" } });
     b.keep(); setJournalAside(b.path);
     appendFileSync(a.path, '{"t":"change","n":3,"chan'); // cut off before its payload: it can name nothing
-    // A header that does not read (but cannot carry a change) counts for every workspace.
-    writeFileSync(join(dir, `r_${"c".repeat(32)}.jsonl`), '{"v":1,"t":"run" broken\n{"t":"change","n":1,"change":{"action":"orphan","path":"uploads/c1.png"}}\n');
+    // A header that is not a journal header names no workspace: the file counts for every workspace.
+    writeFileSync(join(dir, `r_${"c".repeat(32)}.jsonl`), '{"v":1,"t":"run"}\n{"t":"change","n":1,"change":{"action":"orphan","path":"uploads/c1.png"}}\n');
     writeFileSync(join(dir, "notes.txt"), '{"t":"change","n":1,"change":{"action":"ignored"}}\n');
     const paths = (ws?: string) => scanJournalChanges(dir, ws).map((c) => JSON.stringify(c).match(/uploads\/\w+\.png/)?.[0]).sort();
     expect(paths()).toEqual(["uploads/a1.png", "uploads/a2.png", "uploads/b1.png", "uploads/c1.png"]);
@@ -268,6 +268,25 @@ describe("run journal", () => {
     appendFileSync(f.path, 'x{"t":"change","n":1,"change":{"path":"uploads/f1.png"}}\n');
     expect(() => scanJournalChanges(d2, "ws_f")).toThrow(/cannot be read/);
     e.discard(); f.discard();
+    // A whole line is judged by all of it, not by how it starts: two lines run together (a lost newline) can hide a
+    // change behind a child line; a line of a type this server never writes may be a damaged change.
+    for (const line of [
+      '{"t":"child","pid":5}{"t":"change","n":1,"change":{"path":"uploads/g1.png"}}',
+      '{"t":"chnage","n":1,"change":{"path":"uploads/g2.png"}}',
+      '{"t":"reply","replyId":"m_1"',
+      "[1,2]",
+    ]) {
+      const g = openRunJournal(d2, header({ workspaceId: "ws_g" }));
+      appendFileSync(g.path, `${line}\n`);
+      expect(() => scanJournalChanges(d2, "ws_g")).toThrow(/cannot be read/);
+      g.discard();
+    }
+    // So does a whole header line that does not read: its workspace is unknown, so it refuses for every workspace.
+    const broken = join(d2, `r_${"d".repeat(32)}.jsonl`);
+    writeFileSync(broken, '{"v":1,"t":"run" broken\n');
+    expect(() => scanJournalChanges(d2, "ws_other")).toThrow(/cannot be read/);
+    rmSync(broken);
+    expect(scanJournalChanges(d2)).toEqual([]);
     chmodSync(dir, 0o755);
     expect(() => scanJournalChanges(dir)).toThrow(/unsafe/);
     chmodSync(dir, 0o700);
