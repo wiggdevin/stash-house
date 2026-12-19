@@ -158,7 +158,7 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     expect([mocks.searchInspo.mock.calls.length, mocks.searchWebReferences.mock.calls.length]).toEqual([1, 1]);
     for (const r of results) {
       expect(r.id).toBe(researchResultId(r.url));
-      expect(r.provenance).toMatchObject({ source: r.source, query: QUERY });
+      expect(r.provenance).toMatchObject({ source: r.source, query: QUERY, retrievedAt: expect.any(String) });
     }
     expect(new Set(results.map((r) => r.url)).size).toBe(20);
     expect(mocks.searchComponents).not.toHaveBeenCalled();
@@ -170,7 +170,12 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     failOnce.add(picked[1]!.url);
     failOnce.add(picked[6]!.url);
     const key = (i: number) => `pick-${i}`;
-    const save = (r: (typeof picked)[number]) => ["save_web_asset", { url: r.url, resultId: r.id, provenance: { source: r.source, query: QUERY } }] as [string, Record<string, unknown>];
+    // A save passes back the provenance its result came with, whole, as the grid does: only a claim that carries the
+    // search's retrievedAt can name one search, so only that is verified. A partial claim may be passed instead.
+    const save = (r: (typeof picked)[number], claim: Record<string, unknown> = r.provenance) =>
+      ["save_web_asset", { url: r.url, resultId: r.id, provenance: claim }] as [string, Record<string, unknown>];
+    const verifiedFrom = (r: (typeof picked)[number]) =>
+      ({ research: { resultId: r.id, source: r.source, query: QUERY, retrievedAt: r.provenance.retrievedAt, verified: true, evidence: "matched" } });
 
     // Turn 2: save the 8, make the canvas, place what saved (the third pick's item read is busy once), take the
     // tool's own retry for the failed placement, then re-send the whole placement as a careless agent would.
@@ -180,7 +185,7 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
       items: { $each: picked.map((_, i) => ({ itemId: { $ref: `${i}.item.id` }, key: key(i) })), skipMissing: true },
     };
     const run1 = await turn("s2-save-place", [
-      ...picked.map(save),
+      ...picked.map((r) => save(r)),
       ["create_canvas", { id: NEW, title: "Lane 8 research picks" }],
       ["place_assets", placeInput],
       ["place_assets", { $ref: "9.retry" }],
@@ -199,11 +204,12 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     expect(canvasPosts).toEqual([{ id: NEW, title: "Lane 8 research picks" }]);
     expect(store().listCanvases().map((c) => ({ ...(c as object) }))).toEqual([{ id: HOME, title: HOME }, { id: NEW, title: "Lane 8 research picks" }]);
 
-    // Provenance survives the save: the result id, the chosen source, the query, and the server's own check.
+    // Provenance survives the save: the result id, the chosen source, the query, the search time, and the server's
+    // own check that the claim names exactly one search it ran.
     for (const [i, r] of picked.entries()) {
       if (!savedIds[i]) continue;
       const item = store().getItem(savedIds[i]!) as StashItem;
-      expect(item.provenance.sourceMeta).toMatchObject({ research: { resultId: r.id, source: r.source, query: QUERY, verified: true } });
+      expect(item.provenance.sourceMeta).toMatchObject(verifiedFrom(r));
     }
 
     const first = toolJson(run1.results[9]!.text);
@@ -222,10 +228,12 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     expect(new Set(canvas.items.map((n) => n.itemId))).toEqual(new Set(savedIds.filter(Boolean)));
 
     // Turn 3, a later retry turn in the same conversation: only the two failed saves are redone, one already saved
-    // URL is sent again by mistake, and all three are placed under the same operation and keys.
+    // URL is sent again by mistake, and all three are placed under the same operation and keys. The redo of pick 1
+    // carries a partial claim (source and query, no search time), as a careless agent might send.
     const again = [1, 6, 3];
+    const partial = { source: picked[1]!.source, query: QUERY };
     const run2 = await turn("s2-retry", [
-      ...again.map((i) => save(picked[i]!)),
+      ...again.map((i) => (i === 1 ? save(picked[i]!, partial) : save(picked[i]!))),
       ["place_assets", {
         canvasId: NEW, operationId: OP,
         items: again.map((i, n) => ({ itemId: { $ref: `${n}.item.id` }, key: key(i), parentId: first.sectionId })),
@@ -238,6 +246,12 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     // The saved item of every pick, in pick order: six from turn 2, the two redone saves from turn 3.
     const itemOf = picked.map((_, i) => savedIds[i] ?? (toolJson(run2.results[again.indexOf(i)]!.text).item.id as string));
     expect(new Set(itemOf).size).toBe(8);
+    // The partial claim is kept as given but stays unverified; the full one is verified; the repeat changed nothing.
+    expect(store().getItem(itemOf[1]!)!.provenance.sourceMeta).toMatchObject({ research: {
+      resultId: picked[1]!.id, source: picked[1]!.source, query: QUERY, retrievedAt: null, verified: false, evidence: "insufficient",
+    } });
+    expect(store().getItem(itemOf[6]!)!.provenance.sourceMeta).toMatchObject(verifiedFrom(picked[6]!));
+    expect(store().getItem(itemOf[3]!)!.provenance.sourceMeta).toMatchObject(verifiedFrom(picked[3]!));
     const outcomes = last.outcomes as { itemId: string; nodeId: string; status: string }[];
     expect(outcomes.map((o) => [o.status, o.itemId])).toEqual([["placed", itemOf[1]], ["placed", itemOf[6]], ["already_placed", itemOf[3]]]);
     expect(outcomes[2]!.nodeId).toBe(nodeOf.get(itemOf[3]!));
