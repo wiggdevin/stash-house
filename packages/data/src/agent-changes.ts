@@ -1,11 +1,12 @@
 import {
-  STORE_CHANGE_ACTIONS, StoreAgentChangeSchema, boardRowKey, emptyRowDiffSet, itemRowKey, membershipRowKey, pickRowKey, saveRowKey,
-  type BoardRowSnapshot, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
+  CanvasChromeConfigSchema, STORE_CHANGE_ACTIONS, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey, membershipRowKey, pickRowKey, saveRowKey,
+  type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
   type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot,
   type StoreAgentChange, type StoreChangeAction, type UndoConflict, type UndoCounts,
 } from "@stash/schema";
 import { MergeBoardsInputSchema } from "@stash/schema";
 import { copyOrMoveSaves, deleteSavedItems, removeBoardSaves } from "./batch-saves";
+import { ChromeStore } from "./chrome-store";
 import { mergeBoards } from "./board-tools";
 import { StoreAccessError, type Store } from "./store";
 import { nowIso, strictWorkspace } from "./util";
@@ -81,6 +82,11 @@ function readPickRow(store: Store, key: Pick<PickRowSnapshot, "canvasId" | "item
   store.ensureAgentFirstTables();
   const r = store.prepare("SELECT * FROM canvas_picks WHERE workspace_id=:workspace AND canvas_id=? AND item_id=? AND part=?").get(key.canvasId, key.itemId, key.part ?? "") as Row | undefined;
   return r ? toPickRow(r) : null;
+}
+export function readChromeRow(store: Store, scopeKey: string): ChromeRowSnapshot | null {
+  store.ensureAgentFirstTables();
+  const r = store.prepare("SELECT scope_key, config_json, updated_at FROM chrome_configs WHERE workspace_id=:workspace AND scope_key=?").get(scopeKey) as Row | undefined;
+  return r ? { scopeKey: str(r.scope_key), configJson: str(r.config_json), updatedAt: str(r.updated_at) } : null;
 }
 const readCoverBoardRows = (store: Store, itemId: string): BoardRowSnapshot[] => {
   store.ensureAgentFirstTables();
@@ -229,6 +235,24 @@ export function deleteSavedItemsWithChange(
   });
 }
 
+/** ChromeStore.set plus the exact config row before and after. */
+export function setChromeWithChange(store: Store, config: CanvasChromeConfig, scopeKey = "default"): { config: CanvasChromeConfig; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const before = readChromeRow(store, scopeKey);
+    const saved = new ChromeStore(store).set(CanvasChromeConfigSchema.parse(config), scopeKey);
+    return { config: saved, change: storeChange("update_chrome", { chromes: diffs(before ? [before] : [], [readChromeRow(store, scopeKey)!], chromeRowKey) }) };
+  });
+}
+
+/** ChromeStore.reset plus the exact config row it removed (an empty change when there was none). */
+export function resetChromeWithChange(store: Store, scopeKey = "default"): { reset: boolean; change: StoreAgentChange } {
+  return store.transaction(() => {
+    const before = readChromeRow(store, scopeKey);
+    const reset = new ChromeStore(store).reset(scopeKey);
+    return { reset, change: storeChange("reset_chrome", { chromes: before ? [{ before, after: null }] : [] }) };
+  });
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Undo
 // ---------------------------------------------------------------------------------------------------------------
@@ -248,7 +272,7 @@ interface Plan {
 
 const CONFLICT_MAX = 200;
 const USER_ITEM_ID = /^u_[0-9a-f]{32}$/;
-const label: Record<RowEntity, string> = { board: "board", item: "item", save: "save", membership: "kit membership", pick: "canvas pick" };
+const label: Record<RowEntity, string> = { board: "board", item: "item", save: "save", membership: "kit membership", pick: "canvas pick", chrome: "toolbar config" };
 
 function stateConflict<T>(entity: RowEntity, id: string, current: T | null, after: T | null): UndoConflict {
   if (after === null) return { entity, id, code: "occupied", message: `${label[entity]} ${id} exists again; undo would overwrite it` };
@@ -259,7 +283,7 @@ function stateConflict<T>(entity: RowEntity, id: string, current: T | null, afte
 function planRevert(store: Store, change: StoreAgentChange): Plan {
   store.ensureAgentFirstTables();
   const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push(c); };
-  const { boards, items, saves, memberships, picks } = change.rows;
+  const { boards, items, saves, memberships, picks, chromes } = change.rows;
   let allBefore = true;
   const check = <T>(entity: RowEntity, ds: readonly RowDiff<T>[], key: (r: T) => string, read: (r: T) => T | null, content: (r: T) => unknown = (r) => r) => {
     for (const d of ds) {
@@ -274,7 +298,12 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   check("save", saves, saveRowKey, (r) => readSaveRow(store, r.id));
   check("membership", memberships, membershipRowKey, (r) => readMembershipRow(store, r));
   check("pick", picks, pickRowKey, (r) => readPickRow(store, r));
-  if (allBefore && conflicts.length > 0) return { conflicts: [{ entity: "change", id: change.action, code: "already_undone", message: "this change was undone already" }], apply: () => { throw new Error("nothing to apply"); } };
+  check("chrome", chromes, chromeRowKey, (r) => readChromeRow(store, r.scopeKey), (r) => r.configJson);
+  // Every row already equals `before`, and at least one row the undo would bring back is back exactly: this change
+  // was reverted already. When the change only created rows, their absence cannot tell a revert from a delete, so
+  // those stay "missing".
+  const restoresRows = Object.values(change.rows).some((ds) => (ds as RowDiff<unknown>[]).some((d) => d.before !== null));
+  if (allBefore && restoresRows && conflicts.length > 0) return { conflicts: [{ entity: "change", id: change.action, code: "already_undone", message: "this change was undone already" }], apply: () => { throw new Error("nothing to apply"); } };
 
   // What exists once the revert is done (for dependency and slot checks).
   const boardsGone = new Set(boards.filter((d) => d.before === null).map((d) => d.after!.id));
@@ -359,7 +388,14 @@ function depth(store: Store, id: string): number {
 }
 
 function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
-  const { boards, items, saves, memberships, picks } = change.rows;
+  const { boards, items, saves, memberships, picks, chromes } = change.rows;
+  // 0. Toolbar chrome rows stand alone: put back the exact stored row, or remove the one the change made.
+  const delChrome = store.prepare("DELETE FROM chrome_configs WHERE workspace_id=:workspace AND scope_key=?");
+  const putChrome = store.prepare("INSERT INTO chrome_configs (workspace_id, scope_key, config_json, updated_at) VALUES (:workspace, ?, ?, ?) ON CONFLICT(workspace_id, scope_key) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at");
+  for (const d of chromes) {
+    if (d.before) putChrome.run(d.before.scopeKey, d.before.configJson, d.before.updatedAt);
+    else delChrome.run(d.after!.scopeKey);
+  }
   // 1. Rows with no dependents first: saves, memberships, picks the change made or changed.
   const delSave = store.prepare("DELETE FROM saves WHERE workspace_id=:workspace AND id=?");
   for (const d of saves) if (d.after) delSave.run(d.after.id);
@@ -405,7 +441,7 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
   for (const d of picks) if (d.before) { const p = d.before; insPick.run(p.canvasId, p.itemId, p.part ?? "", p.role, p.ord, p.createdAt); }
   // A merge undo leaves the target board touched now, like any other save change.
   if (change.merge && readBoardRow(store, change.merge.targetId)) store.prepare("UPDATE boards SET updated_at=? WHERE workspace_id=:workspace AND id=?").run(nowIso(), change.merge.targetId);
-  return { boards: boards.length, items: items.length, saves: saves.length, memberships: memberships.length, picks: picks.length, nodes: 0 };
+  return { boards: boards.length, items: items.length, saves: saves.length, memberships: memberships.length, picks: picks.length, nodes: 0, chromes: chromes.length };
 }
 
 /** Conflicts that would stop `revertAgentChange` right now (empty when it would succeed). Writes nothing. */
