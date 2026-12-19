@@ -149,8 +149,12 @@ export const STORE_CHANGE_ACTIONS = [
 export const StoreChangeActionSchema = z.enum(STORE_CHANGE_ACTIONS);
 export type StoreChangeAction = z.infer<typeof StoreChangeActionSchema>;
 
-/** A canvas that was already soft-deleted when a change committed, with the deletion stamp it had then. */
-export const DeletedCanvasSchema = z.strictObject({ canvasId: rowId, deletedAt: stamp.min(1) });
+/**
+ * A canvas that was already soft-deleted when a change committed: its deletion stamp then, and how many times it had
+ * been restored by then (`restores`; a record without it counts as 0). Two deletions with the same stamp are told
+ * apart by the restore between them.
+ */
+export const DeletedCanvasSchema = z.strictObject({ canvasId: rowId, deletedAt: stamp.min(1), restores: z.number().int().nonnegative().optional() });
 export type DeletedCanvas = z.infer<typeof DeletedCanvasSchema>;
 
 /** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
@@ -176,9 +180,10 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * earlier order-key moves came after this change.
  *
  * `deletedCanvases` is present when undo would put canvas picks back: the canvases of those picks that were already
- * soft-deleted when the change committed, each with its deletion stamp (empty when none was). Undo puts a pick back
- * on a deleted canvas only when it is still that same deletion; a canvas deleted since, even in the same millisecond,
- * is refused. A change without it (recorded earlier) falls back to comparing the deletion time with `at`.
+ * soft-deleted when the change committed, each with its deletion stamp and restore count (empty when none was). Undo
+ * puts a pick back on a deleted canvas only when it is still that same deletion (same stamp, no restore since); a
+ * canvas deleted since, even in the same millisecond, is refused. A change without it (recorded earlier) falls back to
+ * comparing the deletion time with `at`.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),

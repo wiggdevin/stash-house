@@ -41,7 +41,8 @@ describe("AgentChange v2 contract", () => {
     const change = { v: 2, kind: "store", action: "delete_item", rows: emptyRowDiffSet(), deletedCanvases: [{ canvasId: "cv1", deletedAt: "2026-12-19T12:00:00.000Z" }] };
     expect(parseAgentChange(change)).toEqual({ version: 2, change });
     expect(parseAgentChange({ ...change, deletedCanvases: [] }).version).toBe(2);
-    for (const deletedCanvases of [[{ canvasId: "", deletedAt: "t" }], [{ canvasId: "cv1", deletedAt: "" }], [{ canvasId: "cv1" }], [{ canvasId: "cv1", deletedAt: "t", extra: 1 }], "cv1", [null]]) {
+    expect(parseAgentChange({ ...change, deletedCanvases: [{ canvasId: "cv1", deletedAt: "t", restores: 0 }, { canvasId: "cv2", deletedAt: "t", restores: 3 }] }).version).toBe(2);
+    for (const deletedCanvases of [[{ canvasId: "cv1", deletedAt: "t", restores: -1 }], [{ canvasId: "cv1", deletedAt: "t", restores: 1.5 }], [{ canvasId: "cv1", deletedAt: "t", restores: "1" }], [{ canvasId: "", deletedAt: "t" }], [{ canvasId: "cv1", deletedAt: "" }], [{ canvasId: "cv1" }], [{ canvasId: "cv1", deletedAt: "t", extra: 1 }], "cv1", [null]]) {
       expect(parseAgentChange({ ...change, deletedCanvases }).version).toBe("invalid");
     }
   });
