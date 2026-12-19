@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
-  JournalCutOffError, listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
+  listRunJournals, MAX_JOURNAL_BYTES, noteRecoveryAttempt, openRunJournal, readRunJournal, scanJournalChanges, setJournalAside,
   type JournalHeaderInput,
 } from "@/agent-server/recovery/journal";
 import { breakJournal, canBreakJournal } from "./run-restart-helpers";
@@ -36,7 +36,7 @@ describe("run journal", () => {
     expect(JSON.stringify(changes[1]).length).toBeGreaterThan(1024 * 1024);
     const read = readRunJournal(journal.path)!;
     expect(read).toEqual({
-      header: { v: 1, t: "run", ...h }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, retracted: [],
+      header: { v: 1, t: "run", ...h }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, uncertain: false, retracted: [],
       changes: [{ n: 1, change: changes[0], label: "Created board \"Mood\"" }, { n: 2, change: changes[1] }, { n: 3, change: changes[2], label: "Updated board \"Mood\"" }],
     });
     // Byte-identical to what the receipt store would store for the same change.
@@ -72,28 +72,16 @@ describe("run journal", () => {
     journal.change({ action: "create_board", boardId: "b_2" });
     appendFileSync(journal.path, '{"t":"change","n":3,"change":{"action":"create_bo');
     expect(readRunJournal(journal.path)).toMatchObject({ torn: true, changes: [{ change: { boardId: "b_1" } }, { change: { boardId: "b_2" } }] });
-    // An attempt cannot be counted after a cut-off line without completing it or cutting its bytes away: it is refused,
-    // and the file is left byte for byte.
+    // A cut-off line that could be a change leaves the journal uncertain. Attempts are counted beside it, so its
+    // bytes stay exactly as they are.
+    expect(readRunJournal(journal.path)).toMatchObject({ uncertain: true, damaged: false, attempts: 0 });
     const before = readFileSync(journal.path);
-    expect(() => noteRecoveryAttempt(journal.path)).toThrow(JournalCutOffError);
-    expect(readFileSync(journal.path).equals(before)).toBe(true);
-    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, attempts: 0, changes: [{}, {}] });
-    // After a whole last line it is counted.
-    appendFileSync(journal.path, "\n");
     noteRecoveryAttempt(journal.path); noteRecoveryAttempt(journal.path);
-    expect(readRunJournal(journal.path)).toMatchObject({ attempts: 2, changes: [{}, {}] });
-    // A fragment only an attempt line starts with is what an attempt write left when it failed and could not be cut
-    // back: it is that call's own, so it is cut off and the attempt counted. A shorter fragment every line type starts
-    // with could be a cut-off change: refused, byte for byte.
-    const whole = readFileSync(journal.path, "utf8");
-    appendFileSync(journal.path, '{"t":"atte');
-    noteRecoveryAttempt(journal.path);
-    expect(readFileSync(journal.path, "utf8")).toBe(`${whole}{"t":"attempt"}\n`);
-    expect(readRunJournal(journal.path)).toMatchObject({ attempts: 3, changes: [{}, {}] });
-    appendFileSync(journal.path, '{"t":"');
-    const ambiguous = readFileSync(journal.path);
-    expect(() => noteRecoveryAttempt(journal.path)).toThrow(JournalCutOffError);
-    expect(readFileSync(journal.path).equals(ambiguous)).toBe(true);
+    expect([readFileSync(journal.path).equals(before), readRunJournal(journal.path)!.attempts]).toEqual([true, 2]);
+    expect(readFileSync(`${journal.path}.attempts`, "utf8")).toBe("..");
+    // Once a newline makes it a whole line that does not read, the journal is damaged: still uncertain.
+    appendFileSync(journal.path, "\n");
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, damaged: true, uncertain: true, attempts: 2, changes: [{}, {}] });
 
     // A last line without its newline was cut off mid-write, so its change was never confirmed: it is left out even
     // though it parses. A gap in the sequence ends the read.
@@ -106,7 +94,8 @@ describe("run journal", () => {
 
     expect(listRunJournals(dir).sort()).toEqual([journal.path, other.path].sort());
     const aside = setJournalAside(journal.path);
-    expect([existsSync(aside), listRunJournals(dir)]).toEqual([true, [other.path]]);
+    // The attempt count goes with it.
+    expect([existsSync(aside), existsSync(`${journal.path}.attempts`), listRunJournals(dir)]).toEqual([true, false, [other.path]]);
     writeFileSync(join(dir, "notes.txt"), "not a journal");
     expect(listRunJournals(dir)).toEqual([other.path]);
   });
@@ -165,7 +154,7 @@ describe("run journal", () => {
     expect([journal.failed, listRunJournals(dir)]).toEqual([true, [journal.path]]);
     journal.retract(1);
     expect([journal.path.endsWith(".failed"), listRunJournals(dir)]).toEqual([true, []]);
-    expect(warn.mock.calls.at(-1)).toEqual(["run journal set aside: a change whose write did not commit could not be taken back"]);
+    expect(warn.mock.calls.at(-1)).toEqual(["run journal set aside: a change whose write did not happen could not be taken back"]);
     journal.discard();
     expect(existsSync(journal.path)).toBe(false);
   });
@@ -254,13 +243,31 @@ describe("run journal", () => {
     a.retract(2);
     b.change({ action: "delete_item", media: { root: "store", path: "uploads/b1.png" } });
     b.keep(); setJournalAside(b.path);
-    appendFileSync(a.path, '{"t":"change","n":3,"change":{"act'); // a cut-off tail is skipped
-    writeFileSync(join(dir, `r_${"c".repeat(32)}.jsonl`), 'not json\n{"t":"change","n":1,"change":{"action":"orphan","path":"uploads/c1.png"}}\n');
+    appendFileSync(a.path, '{"t":"change","n":3,"chan'); // cut off before its payload: it can name nothing
+    // A header that does not read (but cannot carry a change) counts for every workspace.
+    writeFileSync(join(dir, `r_${"c".repeat(32)}.jsonl`), '{"v":1,"t":"run" broken\n{"t":"change","n":1,"change":{"action":"orphan","path":"uploads/c1.png"}}\n');
     writeFileSync(join(dir, "notes.txt"), '{"t":"change","n":1,"change":{"action":"ignored"}}\n');
     const paths = (ws?: string) => scanJournalChanges(dir, ws).map((c) => JSON.stringify(c).match(/uploads\/\w+\.png/)?.[0]).sort();
     expect(paths()).toEqual(["uploads/a1.png", "uploads/a2.png", "uploads/b1.png", "uploads/c1.png"]);
     expect(paths("ws_a")).toEqual(["uploads/a1.png", "uploads/a2.png", "uploads/c1.png"]);
     expect(paths("ws_b")).toEqual(["uploads/b1.png", "uploads/c1.png"]);
+
+    // A line that cannot be read but may carry a change payload (cut off inside it, or damaged) names unknown media:
+    // the scan refuses for every workspace that journal counts for, so the sweep keeps their uploads. Others still read.
+    appendFileSync(a.path, '\n{"t":"change","n":4,"change":{"action":"delete_item","media":{"root":"store","path":"uploads/a4');
+    expect(() => scanJournalChanges(dir, "ws_a")).toThrow(/cannot be read/);
+    expect(() => scanJournalChanges(dir)).toThrow(/cannot be read/);
+    expect(paths("ws_b")).toEqual(["uploads/b1.png", "uploads/c1.png"]);
+    appendFileSync(`${b.path}.failed`, '{"t":"change","n":2,"change":{"act\n');
+    expect(() => scanJournalChanges(dir, "ws_b")).toThrow(/cannot be read/);
+    // So does a change line whose payload is not an object, and a line that is not a journal line at all.
+    const d2 = fresh(), e = openRunJournal(d2, header({ workspaceId: "ws_e" }));
+    appendFileSync(e.path, '{"t":"change","n":1,"change":"uploads/e1.png"}\n');
+    expect(() => scanJournalChanges(d2, "ws_e")).toThrow(/cannot be read/);
+    const f = openRunJournal(d2, header({ workspaceId: "ws_f" }));
+    appendFileSync(f.path, 'x{"t":"change","n":1,"change":{"path":"uploads/f1.png"}}\n');
+    expect(() => scanJournalChanges(d2, "ws_f")).toThrow(/cannot be read/);
+    e.discard(); f.discard();
     chmodSync(dir, 0o755);
     expect(() => scanJournalChanges(dir)).toThrow(/unsafe/);
     chmodSync(dir, 0o700);

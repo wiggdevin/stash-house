@@ -19,7 +19,7 @@ import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
 import {
-  journalHeaderPending, listRunJournals, JournalCutOffError, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
+  journalHeaderPending, listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
   type JournalChild, type JournalHeaderInput, type JournalState, type RunJournal,
 } from "./journal";
 
@@ -162,14 +162,10 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
       report.failed.push(h.runId);
       try {
         if (state.attempts + 1 >= MAX_RECOVERY_ATTEMPTS) { setJournalAside(path); warn("run recovery failed; journal set aside"); }
-        else {
-          const counted = countAttempt(path);
-          if (counted === "counted") warn("run recovery failed; retried on the next start");
-          else if (counted === "cut-off") { setJournalAside(path); warn("run recovery failed; journal with a cut-off last line set aside as it is"); }
-          // The attempt could not be written (a full disk, say): the journal stays as it was, uncounted, and the pass is
-          // not finished, so a later chat tries it again.
-          else { report.waiting.push(h.runId); warn("run recovery failed; attempt not counted; retried later"); }
-        }
+        else if (countAttempt(path)) warn("run recovery failed; retried on the next start");
+        // The attempt could not be written (a full disk, say): the journal stays as it was, uncounted, and the pass is
+        // not finished, so a later chat tries it again.
+        else { report.waiting.push(h.runId); warn("run recovery failed; attempt not counted; retried later"); }
       } catch { warn("run recovery failed"); }
     }
   }
@@ -177,14 +173,11 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
 }
 
 /**
- * Counts a failed attempt in the journal. "cut-off" when that cannot be done without changing the bytes already there
- * (the last line is cut off): the file is then set aside byte for byte, with its commit marks kept on the store, for a
- * person to look at. The upload sweep still reads it, so the media its lines name stays held, and nothing in it is
- * replayed. "failed" when the attempt could not be read or written (storage): nothing was changed.
+ * Counts a failed attempt beside the journal, whose own bytes stay as they are (a cut-off last line included). False
+ * when the count could not be written (storage): nothing was changed.
  */
-function countAttempt(path: string): "counted" | "cut-off" | "failed" {
-  try { noteRecoveryAttempt(path); return "counted"; }
-  catch (e) { return e instanceof JournalCutOffError ? "cut-off" : "failed"; }
+function countAttempt(path: string): boolean {
+  try { noteRecoveryAttempt(path); return true; } catch { return false; }
 }
 
 /** Written by an earlier process that is gone, or by any process past the run's hard deadline. */
@@ -224,23 +217,36 @@ export function osBootId(): string | null {
   return id;
 }
 
+/** Runs a command for processStartTime: a seam, so the ps path is tested without a real process. */
+export type ProcessProbe = (command: string, args: readonly string[], env: NodeJS.ProcessEnv) => { status: number | null; stdout: string };
+const runProbe: ProcessProbe = (command, args, env) => {
+  const out = spawnSync(command, [...args], { encoding: "utf8", timeout: 2000, env });
+  return { status: out.status, stdout: typeof out.stdout === "string" ? out.stdout : "" };
+};
+/** ps lstart in the C locale, spaces collapsed: "Sun Nov 1 08:30:00 2026". */
+const LSTART_RE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} \d\d:\d\d:\d\d \d{4}$/;
+
 /**
- * Who a process is, for good: this OS boot, its pid (the caller's) and when it started (Linux: the start tick from
- * /proc; elsewhere: ps lstart, to the second; a pid comes round again only after the whole pid range is used, never
- * within a second). Null when any part cannot be read; callers then treat the process as not confirmed.
+ * Who a process is, for good: this OS boot, its pid (the caller's) and when it started. Linux: the start tick from
+ * /proc, counted from this boot. Elsewhere: ps lstart to the second, read in UTC and the C locale, since local time
+ * repeats an hour when the clock goes back (two starts an hour apart would read the same) and its words vary by
+ * locale; a pid comes round again only after the whole pid range is used, never within a second. Null when any part
+ * cannot be read or is not in that exact form; callers then treat the process as not confirmed.
  */
-export function processStartTime(pid: number): string | null {
+export function processStartTime(pid: number, platform: NodeJS.Platform = process.platform, probe: ProcessProbe = runProbe): string | null {
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   const boot = osBootId();
   if (!boot) return null;
+  if (platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return /^\d+$/.test(fields[19] ?? "") ? `proc:${boot}:${fields[19]}` : null;
+    } catch { return null; }
+  }
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return /^\d+$/.test(fields[19] ?? "") ? `proc:${boot}:${fields[19]}` : null;
-  } catch { if (process.platform === "linux") return null; }
-  try {
-    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
+    const ps = probe("ps", ["-o", "lstart=", "-p", String(pid)], { ...process.env, TZ: "UTC0", LC_ALL: "C", LANG: "C" });
     const at = ps.status === 0 ? ps.stdout.trim().replace(/\s+/g, " ") : "";
-    return at ? `ps:${boot}:${at}` : null;
+    return LSTART_RE.test(at) ? `ps-utc:${boot}:${at}` : null;
   } catch { return null; }
 }
 
@@ -249,14 +255,14 @@ export function processStartTime(pid: number): string | null {
  * started is touched: its recorded identity (OS boot, pid and start time) must equal the live one. A process whose
  * identity was not recorded, or cannot be read now, is left running: ownership that is not certain fails closed.
  */
-export function stopOrphanedAgent(runId: string, children: readonly JournalChild[]): number {
+export function stopOrphanedAgent(runId: string, children: readonly JournalChild[], identify: (pid: number) => string | null = processStartTime): number {
   let stopped = 0;
   const seen = new Set<number>();
   for (const { pid, start } of children) {
     if (pid <= 1 || pid === process.pid || seen.has(pid)) continue;
     seen.add(pid);
     try { process.kill(-pid, 0); } catch { continue; }
-    const now = processStartTime(pid), same = start !== null && now !== null && now === start;
+    const now = identify(pid), same = start !== null && now !== null && now === start;
     if (!same) { warn("orphaned agent not confirmed; left running"); continue; }
     try { process.kill(-pid, "SIGKILL"); stopped++; } catch { /* gone */ }
   }
@@ -275,11 +281,12 @@ function finishRun(state: JournalState): void {
     // A prepared change kept unconfirmed (JournalChange.keep) goes on the receipt as it is, for the receipt's reader to
     // settle; any other change only with its commit mark.
     const marked = agentChangeMarks(store, h.runId), committed = state.changes.filter((c) => marked.has(c.n) || c.keep);
-    // A committed change the journal no longer shows (a line before it could not be read) must not be dropped, nor one
-    // a lost retract line took back put on the receipt: the whole run waits, journal and marks kept, and is set aside
-    // after the last attempt for a person to look at.
+    // Nothing is replayed from a journal that is not certain (a line that cannot be read may be a kept change, the only
+    // evidence of its write, or a retract), nor when a committed change is missing from it: the whole run waits,
+    // journal, marks and media holds kept, and is set aside byte for byte after the last attempt for a person to look at.
+    if (state.uncertain) throw new Error("run journal is not certain");
     const read = new Set([...state.changes.map((c) => c.n), ...state.retracted]);
-    if ([...marked].some((n) => !read.has(n)) || (state.damaged && (marked.size > 0 || state.changes.some((c) => c.keep)))) throw new Error("run journal is missing committed changes");
+    if ([...marked].some((n) => !read.has(n))) throw new Error("run journal is missing committed changes");
     let receipt: AgentReceipt | null = receipts.get(receiptId);
     if (!receipt && committed.length) {
       const labels = committed.flatMap((c) => (c.label ? [c.label] : []));

@@ -142,19 +142,20 @@ export function preparedRunChange(runId: string | null | undefined, n: number): 
 }
 
 /**
- * Takes back prepared change `n` that was not confirmed (its write did not happen). False when the run is no longer
- * live or holds no unconfirmed change `n`. Not needed for safety (an unconfirmed change is never counted); it frees the
- * change's place and says so in the journal.
+ * Takes back prepared change `n` that was not confirmed (its write did not happen). True once it is taken back for
+ * good, here and for recovery. False when the run is no longer live, holds no unconfirmed change `n`, or the take-back
+ * could not be made durable: a kept change (keepUnconfirmed) counts on a recovered receipt unless its retract is on disk
+ * or its journal line is gone, so if neither can be done it stays kept here too, and both receipts agree.
  */
 export function cancelRunChange(runId: string | null | undefined, n: number): boolean {
   const run = liveRun(runId ?? undefined), meta = run?.changeMeta;
   const m = meta ? meta.findIndex((e) => e.n === n && e.pending) : -1;
   if (!run || !meta || m < 0) return false;
+  if (run.journal && !run.journal.retract(n, meta[m]!.keep === true || markedNow(run, n))) return false;
   const [entry] = meta.splice(m, 1);
   // meta, changes and labels are kept in step, so the change sits at the same place in `changes`.
   run.changes?.splice(m, 1);
   if (entry!.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
-  if (run.journal) run.journal.retract(n, markedNow(run, n));
   return true;
 }
 
@@ -197,7 +198,7 @@ export function retractRunChange(runId: string | null | undefined, change: Recor
   const [entry] = meta.splice(m, 1);
   run.changes.splice(i, 1);
   if (entry!.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
-  if (run.journal) run.journal.retract(entry!.n, markedNow(run, entry!.n));
+  if (run.journal) run.journal.retract(entry!.n, entry!.keep === true || markedNow(run, entry!.n));
   return true;
 }
 

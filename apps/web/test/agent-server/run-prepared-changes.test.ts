@@ -3,12 +3,14 @@
 // sync server) counts only once its write is confirmed: a record whose write never happened (a person changed the
 // canvas first, a lost answer, a crash) never reaches a receipt, live or recovered, so undo cannot act on it.
 import { randomBytes } from "node:crypto";
-import { rmSync } from "node:fs";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContext } from "@stash/schema";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
 import { post, tempStore } from "../agent/server/helpers";
+import { breakJournal, canBreakJournal } from "./run-restart-helpers";
 
 const dir = tempStore("run-prepared-changes");
 const {
@@ -25,6 +27,7 @@ const RUN_HEADER = "x-stash-agent-run";
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const made: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const id of made.splice(0)) {
     const run = agentGlobals().runs.get(id);
     if (run) { if (typeof run.journal?.discard === "function") run.journal.discard(); closeRun(run); agentGlobals().runs.delete(id); }
@@ -147,6 +150,41 @@ describe("prepared changes count only once confirmed", () => {
     crash(crashed);
     expect(recovery.recoverInterruptedRuns().recovered).toEqual([crashed.runId]);
     expect(new ReceiptStore(getStore(crashed.storeScope)).get(recovery.receiptIdFor(crashed.runId))!.changes).toEqual([kept]);
+  });
+
+  it.skipIf(!canBreakJournal)("a cancel whose retract cannot be written still takes a kept change off for good: its journal is set aside", () => {
+    const run = liveRun(), k = { ...removal("n_cancel"), clocks: { "4545": 2 } }, warn = vi.fn();
+    vi.spyOn(console, "warn").mockImplementation(warn);
+    expect(prepareRunChange(run.runId, k, "Removed n_cancel", { keepUnconfirmed: true })).toBe(1);
+    const path = run.journal!.path;
+    breakJournal(path); // the retract write fails, and so does cutting the line back off
+    expect(cancelRunChange(run.runId, 1)).toBe(true);
+    expect([run.journal!.path, existsSync(path), preparedRunChange(run.runId, 1)]).toEqual([`${path}.failed`, false, null]);
+    expect(takeRunChanges(run, () => false)).toEqual({ changes: [], labels: [] });
+    // The server stops: the set-aside journal is never replayed, so no receipt brings the cancelled removal back.
+    crash(run);
+    expect(recovery.recoverInterruptedRuns().recovered).not.toContain(run.runId);
+    expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))).toBeNull();
+    rmSync(`${path}.failed`);
+  });
+
+  it.skipIf(!canBreakJournal)("a cancel that can be made durable no way at all is refused, and the kept change stays kept here as after a restart", () => {
+    const run = liveRun(), k = { ...removal("n_stuck"), clocks: { "4646": 1 } };
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(prepareRunChange(run.runId, k, "Removed n_stuck", { keepUnconfirmed: true })).toBe(1);
+    // The file can be neither written, cut back, moved aside nor deleted: where it was and where it would go are both
+    // folders that are not empty, and the journal's descriptor now writes nowhere.
+    const path = run.journal!.path, moved = `${path}.moved`;
+    renameSync(path, moved);
+    for (const d of [path, `${path}.failed`]) { mkdirSync(d); writeFileSync(join(d, "x"), ""); }
+    breakJournal(moved);
+    expect(cancelRunChange(run.runId, 1)).toBe(false);
+    expect(preparedRunChange(run.runId, 1)).toBe(k);
+    expect(takeRunChanges(run, () => false)).toEqual({ changes: [k], labels: ["Removed n_stuck"] });
+    for (const d of [path, `${path}.failed`]) rmSync(d, { recursive: true });
+    // What a restart would read from that file: the kept change, as the live receipt has it.
+    renameSync(moved, path);
+    expect(readRunJournal(path)!.changes).toEqual([{ n: 1, change: k, label: "Removed n_stuck", keep: true }]);
   });
 
   it("a mixed receipt replayed after a crash undoes the run's real changes and never one whose write did not happen", async () => {
