@@ -1,4 +1,4 @@
-import { agentCreateSection, agentPlaceItem, createCanvasDoc, createFrame, createSection, get, groupMemberIds, listGroups, listItemNodes, LOCAL, setLocked, updateProblem } from "@stash/doc";
+import { agentCreateSection, agentPlaceItem, createCanvasDoc, createFrame, createSection, get, groupMemberIds, listGroups, listItemNodes, LOCAL, remove, setLocked, updateProblem } from "@stash/doc";
 import { PlaceAssetsInputSchema, PlaceAssetsResultSchema, type PlaceAssetsInput, type PlaceAssetsResult } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -200,6 +200,67 @@ describe("place_assets per-item outcomes", () => {
     expect(updateProblem(before, Y.mergeUpdates(updates))).toBeNull();
     const own = listItemNodes(doc).find((n) => n.id === res.nodeIds[1]);
     expect(own).toMatchObject({ itemId: "i1", part: "assets[0]", parentId: cardA });
+  });
+
+  it("two peers running one operation with a sectionName fill one group with every member, in either sync order", async () => {
+    // A cannot fetch i3 and B cannot fetch i1, so each peer places a different part of the same operation
+    const down = (id: string): RouteFn => () => [503, { error: `item ${id} is busy` }];
+    const routesA = { ...itemRoutes("i1", "i2"), "GET /items/i3": down("i3") };
+    const routesB = { ...itemRoutes("i2", "i3"), "GET /items/i1": down("i1") };
+    const input: PlaceAssetsInput = { operationId: "op-peers-001", sectionName: "Moodboard", layout: "row", items: [{ itemId: "i1" }, { itemId: "i2" }, { itemId: "i3" }] };
+    for (const order of ["A then B", "B then A"]) {
+      const a = createCanvasDoc(), b = createCanvasDoc(), server = createCanvasDoc();
+      const ra = await place(makeTestCtx({ canvas: a, routes: routesA }).ctx, input);
+      const rb = await place(makeTestCtx({ canvas: b, routes: routesB }).ctx, input);
+      expect(ra.outcomes.map((o) => o.status)).toEqual(["placed", "placed", "failed"]);
+      expect(rb.outcomes.map((o) => o.status)).toEqual(["failed", "placed", "placed"]);
+      expect(ra.sectionId).toBeDefined();
+      expect(rb.sectionId).toBe(ra.sectionId);
+      const sid = ra.sectionId!, all = [ra.nodeIds[0]!, ra.nodeIds[1]!, rb.nodeIds[1]!];
+      expect(rb.nodeIds[0]).toBe(ra.nodeIds[1]); // the same slot for i2 on both peers
+
+      const [first, second] = order === "A then B" ? [a, b] : [b, a];
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(first));
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(second));
+      Y.applyUpdate(first, Y.encodeStateAsUpdate(server));
+      Y.applyUpdate(second, Y.encodeStateAsUpdate(server));
+      for (const d of [a, b, server]) {
+        expect(listGroups(d).map((g) => g.id)).toEqual([sid]);
+        expect(groupMemberIds(d, sid).sort()).toEqual([...all].sort());
+        expect(listItemNodes(d)).toHaveLength(3);
+      }
+      expect(a.getMap("sections").toJSON()).toEqual(b.getMap("sections").toJSON());
+      expect(a.getMap("artboards").toJSON()).toEqual(server.getMap("artboards").toJSON());
+
+      // either peer's retry of its failed item joins the same group
+      const retry = await place(makeTestCtx({ canvas: a, routes: itemRoutes("i1", "i2", "i3") }).ctx, input);
+      expect(retry.outcomes.map((o) => o.status)).toEqual(["already_placed", "already_placed", "already_placed"]);
+      expect(retry.sectionId).toBe(sid);
+    }
+  });
+
+  it("does not refill a group the person deleted, and still places entries that name their own parent", async () => {
+    const doc = createCanvasDoc();
+    let busy = true;
+    const { ctx } = makeTestCtx({
+      canvas: doc,
+      routes: { ...itemRoutes("i1", "i3"), "GET /items/i2": () => (busy ? [503, { error: "busy" }] : [200, { item: item("i2") }]) },
+    });
+    const input: PlaceAssetsInput = { operationId: "op-deleted-1", sectionName: "Set", items: [{ itemId: "i1" }, { itemId: "i2" }] };
+    const first = await place(ctx, input);
+    const sid = first.sectionId!;
+    expect(groupMemberIds(doc, sid)).toEqual([first.nodeIds[0]]);
+    remove(doc, [sid], LOCAL); // the person deletes the group; its member stays, ungrouped
+    expect(listGroups(doc)).toEqual([]);
+
+    busy = false;
+    const own = agentCreateSection(doc, { name: "Elsewhere", nodeIds: [agentPlaceItem(doc, { itemId: "seed", itemKind: "image", x: -3000, y: 0 }, ME)] }, ME);
+    const again = await place(ctx, { ...input, items: [...input.items, { itemId: "i3", parentId: own }] });
+    expect(again.outcomes.map((o) => (o.status === "failed" ? o.code : o.status))).toEqual(["already_placed", "slot_conflict", "placed"]);
+    expect(again.outcomes[1]).toMatchObject({ retryable: false, error: expect.stringMatching(/was deleted/) });
+    expect(again.sectionId).toBeUndefined();
+    expect(listGroups(doc).map((g) => g.id)).toEqual([own]);
+    expect(listItemNodes(doc).filter((n) => n.itemId === "i2")).toEqual([]);
   });
 
   it("gives repeated items their own slots, and keys and operationIds decide what is a new copy", async () => {

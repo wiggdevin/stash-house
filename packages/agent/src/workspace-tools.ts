@@ -1,9 +1,9 @@
 import {
-  agentCreateSection, agentPlaceItem, agentPlaceItemOnce, createdByOrigin, detach, duplicateNodes, findFreeCentre,
-  frameScopeGrant, freeSpot, get, getFrame, getLivePanel, groupName, hasNode, LIVE_PANEL_SIZE, listLivePanels,
+  agentEnsureSectionOnce, agentPlaceItem, agentPlaceItemOnce, createdByOrigin, detach, duplicateNodes, findFreeCentre,
+  frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
   rename, reorder, resizeFrame, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
-  setNodeTransform, setParent, setShot, setView, setVisible, slotNodeId, updateLivePanel, type OpOrigin,
+  sectionOnceProblem, setNodeTransform, setParent, setShot, setView, setVisible, slotNodeId, updateLivePanel, type OpOrigin,
 } from "@stash/doc";
 import {
   resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
@@ -17,7 +17,7 @@ import {
   allowNonGrow, apiFetch, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
 } from "./maker/http";
 import {
-  clipError, failure, fetchPlaceableItem, isSection, parentProblem, placementResult, placementSlots, type FetchedItem,
+  clipError, failure, fetchPlaceableItem, isSection, parentProblem, placementResult, placementSectionId, placementSlots, type FetchedItem,
   type PlaceAssetFailure, type PlacedNodeSummary,
 } from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
@@ -515,7 +515,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
       const slots = placementSlots(input, { canvasId, origin: o, runId: ctx.config.runId });
       const failed = new Map<number, PlaceAssetFailure>();
-      const existing = new Map<number, { nodeId: string; x: number; y: number; parentId: string | null }>();
+      const existing = new Map<number, { nodeId: string; x: number; y: number }>();
       const prepared: Array<{ index: number; entry: PlaceAssetsItemInput; nodeId: string; item: Json; cache: ReturnType<typeof cardDrawOf>; size: { width: number; height: number } }> = [];
       input.items.forEach((entry, index) => {
         const slot = slots[index]!, got = fetched.get(entry.itemId)!;
@@ -524,7 +524,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
           const n = get<Json>(doc, "artboards", slot.nodeId);
           const same = n?.type === "item" && createdByOrigin(n, o) && (n.part ?? null) === (entry.part ?? null)
             && (n.itemId === entry.itemId || ("item" in got && n.itemId === got.item.id));
-          if (same) existing.set(index, { nodeId: slot.nodeId, x: n.left, y: n.top, parentId: typeof n.parentId === "string" ? n.parentId : null });
+          if (same) existing.set(index, { nodeId: slot.nodeId, x: n.left, y: n.top });
           else failed.set(index, failure("slot_conflict", `key ${slot.key} already holds a different node on this canvas`));
           return;
         }
@@ -546,29 +546,34 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         }
       });
 
-      // A repeat of a call that made a section: new entries join the section its earlier entries are in.
-      const wantName = input.sectionName ? groupName(input.sectionName) : null;
-      const joinSection = wantName
-        ? [...existing.entries()].filter(([i]) => !input.items[i]!.parentId).map(([, e]) => e.parentId)
-          .find((sid): sid is string => {
-            const s = sid ? get<Json>(doc, "sections", sid) : undefined;
-            return !!s && s.name === wantName && createdByOrigin(s, o) && s.locked !== true;
-          })
-        : undefined;
+      // A sectionName groups the new entries without a parentId into one group per operation and name, under a stable
+      // id: a retry, a restart and a second peer running the same operation all fill the same group. When that id is
+      // taken (by someone else's group, a locked group, a group the person deleted, or a node), those entries fail
+      // before anything is written rather than land outside the group they asked for.
+      const sectionSlot = input.sectionName
+        ? placementSectionId({ ...input, sectionName: input.sectionName }, { canvasId, origin: o, runId: ctx.config.runId })
+        : null;
+      const sectionBlock = sectionSlot ? sectionOnceProblem(doc, sectionSlot, o) : null;
+      const toPlace = sectionBlock ? prepared.filter((p) => p.entry.parentId) : prepared;
+      if (sectionBlock) {
+        for (const p of prepared) {
+          if (!p.entry.parentId) failed.set(p.index, failure("slot_conflict", `the group for this operation cannot take new items (${sectionBlock}); use a new operationId for a new group`));
+        }
+      }
 
-      const positions = prepared.length
+      const positions = toPlace.length
         ? layoutPositions(
             ctx,
             doc,
             canvasId,
-            prepared.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
+            toPlace.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
             layout,
             gap,
           )
         : [];
 
       const empty = { nodes: new Map<number, PlacedNodeSummary>(), writeFailures: new Map<number, PlaceAssetFailure>(), sectionId: undefined as string | undefined };
-      const written = prepared.length
+      const written = toPlace.length
         ? safeDocOp(
             () =>
               runWithCanvasCap(ctx, doc, (t) =>
@@ -576,7 +581,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                   const nodes = new Map<number, PlacedNodeSummary>();
                   const writeFailures = new Map<number, PlaceAssetFailure>();
                   const intoSection = new Map<string, string[]>(), loose: string[] = [];
-                  prepared.forEach((p, idx) => {
+                  toPlace.forEach((p, idx) => {
                     const at = layout === "free"
                       ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
                       : positions[idx]!;
@@ -605,11 +610,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                     }
                   });
                   for (const [sid, ids] of intoSection) setGroup(t, ids, sid, o);
-                  let sectionId: string | undefined;
-                  if (wantName && loose.length) {
-                    if (joinSection) { setGroup(t, loose, joinSection, o); sectionId = joinSection; }
-                    else sectionId = agentCreateSection(t, { name: input.sectionName!, nodeIds: loose }, o);
-                  }
+                  const sectionId = sectionSlot && loose.length
+                    ? agentEnsureSectionOnce(t, sectionSlot, { name: input.sectionName!, nodeIds: loose }, o).id
+                    : undefined;
                   return { nodes, writeFailures, sectionId };
                 }, o),
               ),
@@ -626,7 +629,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         if (had) return { ...base, status: "already_placed", nodeId: had.nodeId, x: had.x, y: had.y };
         return { ...base, status: "failed", ...(failed.get(index) ?? failure("invalid_item", "the item was not placed")) };
       });
-      const sectionId = written.sectionId ?? joinSection;
+      const sectionId = written.sectionId ?? (sectionSlot && !sectionBlock && isSection(doc, sectionSlot) ? sectionSlot : undefined);
       const result = placementResult({
         input,
         canvasId,
@@ -1138,7 +1141,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   create_canvas: "Create a new canvas with a title and optional custom id.",
   rename_canvas: "Rename an existing canvas by canvasId.",
   delete_canvas: "Delete a canvas by canvasId.",
-  place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section. Returns one outcome per item (placed, already_placed or failed with a code); a failed item never blocks the others. Repeating a call with the same operationId (default: this run) and keys writes only what is missing, so send `retry` back as-is to try the retryable failures again. For an extra copy of something already placed use duplicate_nodes or a new operationId.",
+  place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section (one group per operationId and sectionName, so a retry or another peer fills the same group). Returns one outcome per item (placed, already_placed or failed with a code); a failed item never blocks the others. Repeating a call with the same operationId (default: this run) and keys writes only what is missing, so send `retry` back as-is to try the retryable failures again. For an extra copy of something already placed use duplicate_nodes or a new operationId.",
   rename_node: "Rename a node or section on this canvas.",
   duplicate_nodes: "Duplicate one or more canvas nodes with an optional dx/dy offset.",
   set_node_lock: "Lock or unlock one or more canvas nodes.",

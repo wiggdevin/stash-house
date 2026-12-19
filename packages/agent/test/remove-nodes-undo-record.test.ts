@@ -132,6 +132,26 @@ describe("remove_nodes records its undo", () => {
     expect(ctx.budget.removals).toBe(1); // not given back: the rollback is unconfirmed
   });
 
+  it("counts and restores a group that holds a part as the group alone: its part member is let go, not deleted", async () => {
+    for (const accept of [false, true]) {
+      const doc = createCanvasDoc();
+      const part = agentPlaceItem(doc, { itemId: "p", itemKind: "image", part: "palette", x: 0, y: 0 }, ME);
+      const sid = agentCreateSection(doc, { name: "Swatches", nodeIds: [part] }, ME);
+      const { ctx } = recordingCtx(doc, (s) => (accept ? recorded(s) : jsonRes(409, { ok: false, recorded: false, error: "full" })));
+      const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [sid] });
+      expect(listItemNodes(doc).map((n) => n.id)).toEqual([part]);
+      if (accept) {
+        expect(JSON.parse(res.text)).toMatchObject({ removed: [sid], cascaded: [], undoRecorded: true });
+        expect(ctx.budget.removals).toBe(1);
+        expect(listGroups(doc)).toEqual([]);
+      } else {
+        expect(res.text).toMatch(/^nothing was removed/);
+        expect(ctx.budget.removals).toBe(0);
+        expect(groupMemberIds(doc, sid)).toEqual([part]);
+      }
+    }
+  });
+
   it("records nothing when nothing was removed, and a paired outside agent keeps its inverse in the result only", async () => {
     const doc = createCanvasDoc();
     const human = placeItem(doc, { itemId: "h", itemKind: "image", x: 0, y: 0 }, LOCAL);

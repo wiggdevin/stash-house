@@ -1,4 +1,4 @@
-import { get, hasNode, root, slotNodeId, type OpOrigin } from "@stash/doc";
+import { get, groupName, hasNode, root, slotNodeId, type OpOrigin } from "@stash/doc";
 import {
   countPlacements, type PlaceAssetOutcome, type PlaceAssetsInput, type PlaceAssetsItemInput, type PlaceAssetsResult,
   type PlacementFailureCode, type PlacementLayout,
@@ -75,8 +75,18 @@ export const isSection = (doc: Doc, id: string | null | undefined): id is string
  */
 export interface PlacementSlot { key: string; nodeId: string; duplicate: boolean }
 export const PLACE_SCOPE_PREFIX = "place_assets";
-export function placementSlots(input: PlaceAssetsInput, o: { canvasId: string; origin: OpOrigin; runId: string }): PlacementSlot[] {
-  const scope = `${PLACE_SCOPE_PREFIX}\u0000${o.canvasId}\u0000${o.origin}\u0000${input.operationId ?? `run:${o.runId}`}`;
+type ScopeOf = { canvasId: string; origin: OpOrigin; runId: string };
+const placementScope = (input: PlaceAssetsInput, o: ScopeOf): string =>
+  `${PLACE_SCOPE_PREFIX}\u0000${o.canvasId}\u0000${o.origin}\u0000${input.operationId ?? `run:${o.runId}`}`;
+/**
+ * The section a call with a sectionName groups its new entries into: one id per operation and name, so a retry, a
+ * restart and a second peer running the same operation all land in the same section. Item keys never hold a NUL, so
+ * this id cannot be an item's slot.
+ */
+export const placementSectionId = (input: PlaceAssetsInput & { sectionName: string }, o: ScopeOf): string =>
+  slotNodeId(placementScope(input, o), `section\u0000${groupName(input.sectionName)}`);
+export function placementSlots(input: PlaceAssetsInput, o: ScopeOf): PlacementSlot[] {
+  const scope = placementScope(input, o);
   const occurrences = new Map<string, number>(), seen = new Set<string>();
   return input.items.map((entry) => {
     let key = entry.key;
