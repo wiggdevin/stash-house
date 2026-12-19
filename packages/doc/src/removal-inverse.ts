@@ -97,7 +97,7 @@ const sameNode = (m: Y.Map<unknown>, ref: string | null, sum: string | null) => 
 export function beginNodeRemoval(doc: Y.Doc, removed: readonly string[], cascaded: readonly string[]): { finish(): NodeRemovalInverse } {
   const before = getNodeSnapshots(doc, [...removed, ...cascaded]), taken = new Set(before.map((s) => s.id));
   const members = new Map<string, string>();
-  for (const s of before) if (s.map === "sections") for (const [id, m] of arts(doc)) if (m instanceof Y.Map && m.get("parentId") === s.id && !taken.has(id)) members.set(id, s.id);
+  for (const s of before) if (s.map === "sections") for (const [id, m] of arts(doc)) if (m instanceof Y.Map && m.get("parentId") === s.id) members.set(id, s.id);
   const groupsBefore = new Map<string, RemovalBox>();
   for (const s of before) {
     const g = s.map === "artboards" ? groupAbove(doc, s.id) : null;

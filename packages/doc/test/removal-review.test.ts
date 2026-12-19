@@ -6,6 +6,7 @@ import {
   reorder, restoreNodeSnapshots, restoreRemovedNodes, setBounds, setGroup, setLocked, updateProblem,
   type NodeRemovalInverse,
 } from "../src/index.ts";
+import { beginNodeRemoval } from "../src/removal-inverse.ts";
 import { art, arts, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
 
 const A = "agent:owner" as const;
@@ -58,6 +59,18 @@ describe("review: the inverse matches what the removal deleted", () => {
     expect(out.inverse.unparented.find((u) => u.id === t.part)).toMatchObject({ locked: true });
     expect(restoreRemovedNodes(t.doc, stored(out.inverse), S).status).toBe("restored");
     expect(art(t.doc, t.part)).toMatchObject({ locked: true, parentId: t.group });
+  });
+
+  it("records only nodes the removal actually deleted, even when told a survivor would go", () => {
+    const t = groupWithPart();
+    const rec = beginNodeRemoval(t.doc, [t.group], [t.part]);
+    remove(t.doc, [t.group], U);
+    const inv = rec.finish();
+    expect(nodeRemovalInverseProblem(inv)).toBeNull();
+    expect(inv.nodes.map((s) => s.id)).toEqual([t.group]);
+    expect(inv.cascaded).toEqual([]);
+    expect(inv.unparented.map((u) => u.id).sort()).toEqual([t.img, t.part].sort());
+    expect(restoreRemovedNodes(t.doc, inv, S).status).toBe("restored");
   });
 
   it("removeOwnNodes no longer reports a section's part member as cascaded", () => {
