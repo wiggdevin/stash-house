@@ -228,6 +228,14 @@ describe("research payload on tool_result events", () => {
     expect(ChatMessageSchema.parse({ id: "m", conversationId: "c", role: "assistant", text: "", events: [result(), result({ research: tooMany })], context: null, createdAt: "t" }).events).toHaveLength(2);
   });
 
+  it("keeps research on a live event only for a successful research_web result, as replay does", () => {
+    const research = { results: [row(1)], warnings: [] };
+    const cases = [result({ research }), result({ ok: false, error: "timed out", research }), result({ name: "search_library", research })];
+    const live = cases.map((e) => ChatEventSchema.parse(e) as Record<string, unknown>);
+    expect(live.map((e) => "research" in e)).toEqual([true, false, false]);
+    expect(live).toEqual(readStoredEvents(cases));
+  });
+
   it("replays older summary-only events and drops what cannot ride, without failing the conversation", () => {
     const stored = [
       result(),
