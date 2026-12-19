@@ -6,7 +6,10 @@ const TWENTYFIRST_HOME = "https://21st.dev/", COMPONENT_QUERY_MAX = 80, COMPONEN
 const CTRL = /[\u0000-\u001f\u007f]+/g;
 
 export interface ComponentRef { id: number; name: string; url: string; from: string | null; used: string | null; motion: boolean; }
-export type ComponentSearch = { mode: "results"; query: string; results: ComponentRef[] } | { mode: "links"; query: string; reason: "no_key" | "refused" | "unavailable"; home: string };
+export type ComponentSearch =
+  | { mode: "results"; query: string; results: ComponentRef[] }
+  /** status: the HTTP status 21st.dev answered with, when an error status caused the links-only answer (429 is a rate limit, 401 and 403 a refused key). */
+  | { mode: "links"; query: string; reason: "no_key" | "refused" | "unavailable"; home: string; status?: number };
 export interface SearchDeps { fetch?: typeof fetch; key?: () => string | undefined; }
 
 export const cleanQuery = (raw: unknown): string | null =>
@@ -47,11 +50,12 @@ export function searchComponents(query: string, deps: SearchDeps = {}): Promise<
 }
 
 async function send(query: string, key: string, doFetch: typeof fetch): Promise<ComponentSearch> {
-  const links = (reason: "refused" | "unavailable"): ComponentSearch => ({ mode: "links", query, reason, home: TWENTYFIRST_HOME });
+  const links = (reason: "refused" | "unavailable", status?: number): ComponentSearch => ({ mode: "links", query, reason, home: TWENTYFIRST_HOME, ...(status === undefined ? {} : { status }) });
   try {
     const res = await doFetch(TWENTYFIRST_ENDPOINT, { method: "POST", headers: { "content-type": "application/json", accept: "application/json", "x-api-key": key }, body: JSON.stringify(searchBody(query)), redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (res.status === 401 || res.status === 403 || res.status === 429) return links("refused");
-    if (!res.ok || !/^application\/json\b/i.test(res.headers.get("content-type") ?? "")) return links("unavailable");
+    if (res.status === 401 || res.status === 403 || res.status === 429) return links("refused", res.status);
+    if (!res.ok) return links("unavailable", res.status);
+    if (!/^application\/json\b/i.test(res.headers.get("content-type") ?? "")) return links("unavailable");
     const bytes = await readCapped(res, BODY_MAX);
     const results = bytes ? parseSearchAnswer(JSON.parse(new TextDecoder().decode(bytes))) : null;
     return results ? { mode: "results", query, results } : links("unavailable");

@@ -2,7 +2,7 @@ import { HttpUrlSchema, ResearchResultIdSchema, ResearchSaveProvenanceSchema, Re
 import { z } from "zod";
 import { AgentHttpError, errorResponse } from "@/agent-server/errors";
 import { researchWeb, saveWebAsset } from "@/agent-server/research";
-import { apiRoute, badInput, requestStoreScope, scopedOptions } from "@/lib/api-kit";
+import { apiRoute, requestStoreScope, scopedOptions } from "@/lib/api-kit";
 import { readJson } from "@/library/server/http";
 import { recordAgentChange } from "../../_agent-receipt";
 
@@ -35,6 +35,9 @@ const SaveBodySchema = z.object({
   resultId: ResearchResultIdSchema.optional(),
   provenance: ResearchSaveProvenanceSchema.optional(),
 });
+
+/** The shared bad-input body, marked permanent like every other research failure: the same request fails again. */
+const badInput = (detail: unknown) => Response.json({ error: "bad input", detail, retryable: false }, { status: 400 });
 
 export const POST = apiRoute(path, "POST", async (req) => {
   try {

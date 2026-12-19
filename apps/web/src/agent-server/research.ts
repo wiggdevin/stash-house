@@ -130,71 +130,122 @@ export function researchResultId(url: string): string {
   return `rr_${createHash("sha256").update(researchUrlIdentity(url)).digest("hex").slice(0, 16)}`;
 }
 
-const isSavableUrl = (url: string) => /^https:\/\//i.test(url) && HttpUrlSchema.safeParse(url).success;
-
 // Every provenance the server handed out, per workspace, user and result id, so a later save can be matched to the
-// sighting it came from. The same URL can be found by several searches (other sources, queries or pages); each
-// distinct sighting is kept. In memory only, bounded by age and count: after a restart a save has no evidence and
-// records the caller's claim as unverified.
+// sighting it came from. The same URL can be found by several searches (other sources, queries, pages or times);
+// each distinct sighting is kept. In memory only, bounded by age (6 hours), count (8 per result) and size (5000
+// results). A result id names a URL, not a search, so a save is verified only when its claim names one sighting the
+// memory still holds; see matchSighting.
 const PROVENANCE_TTL_MS = 6 * 60 * 60 * 1000;
 const PROVENANCE_MAX = 5000;
 const SIGHTINGS_PER_RESULT = 8;
-const PROVENANCE_MEMORY = Symbol.for("stash.research.provenance.v2");
-type Sighting = { provenance: ResearchProvenance; at: number };
-type Remembered = { sightings: Sighting[]; at: number };
-const provenanceMemory = (): Map<string, Remembered> =>
-  ((globalThis as { [PROVENANCE_MEMORY]?: Map<string, Remembered> })[PROVENANCE_MEMORY] ??= new Map());
+const PROVENANCE_MEMORY = Symbol.for("stash.research.provenance.v3");
+type Sighting = { provenance: ResearchProvenance & { alsoFoundIn: ResearchSourceId[] }; at: number };
+/** lostUpTo: the latest retrievedAt (ms) among this result's sightings the memory has dropped. */
+type Remembered = { sightings: Sighting[]; at: number; lostUpTo: number };
+/** lostUpTo: the memory knows nothing at or before it: its creation, and the latest sighting of any entry dropped whole. */
+type ProvenanceMemory = { entries: Map<string, Remembered>; lostUpTo: number };
+const provenanceMemory = (): ProvenanceMemory =>
+  ((globalThis as { [PROVENANCE_MEMORY]?: ProvenanceMemory })[PROVENANCE_MEMORY] ??= { entries: new Map(), lostUpTo: Date.now() - 1 });
 const memoryKey = (scope: StoreScope, resultId: string) => `${scope.workspaceId}\n${scope.userId}\n${resultId}`;
-const sightingKey = (p: ResearchProvenance) => JSON.stringify([p.source, p.query, p.pageUrl, p.retrievedAt, [...(p.alsoFoundIn ?? [])].sort()]);
-/** What a sighting says about where the URL came from; two sightings that agree on it are not ambiguous. */
-const originKey = (p: ResearchProvenance) => JSON.stringify([p.source, p.query, p.pageUrl]);
+const timeOf = (p: { retrievedAt: string }) => Date.parse(p.retrievedAt);
+const sightingKey = (p: Sighting["provenance"]) => JSON.stringify([p.source, p.query, p.pageUrl, timeOf(p), [...p.alsoFoundIn].sort()]);
+const latestTime = (sightings: readonly Sighting[]) => sightings.reduce((max, s) => Math.max(max, timeOf(s.provenance)), -Infinity);
+
+/** Drops one result's sightings older than the age bound and records how recent the dropped ones were. */
+function dropExpired(entry: Remembered, now: number): void {
+  const expired = entry.sightings.filter((s) => now - s.at >= PROVENANCE_TTL_MS);
+  if (!expired.length) return;
+  entry.lostUpTo = Math.max(entry.lostUpTo, latestTime(expired));
+  entry.sightings = entry.sightings.filter((s) => now - s.at < PROVENANCE_TTL_MS);
+}
+function dropEntry(memory: ProvenanceMemory, key: string, entry: Remembered): void {
+  memory.lostUpTo = Math.max(memory.lostUpTo, entry.lostUpTo, latestTime(entry.sightings));
+  memory.entries.delete(key);
+}
 
 function rememberProvenance(scope: StoreScope, results: readonly ResearchWebResultItem[], now: number): void {
   const memory = provenanceMemory();
   for (const r of results) {
     if (!r.savable) continue;
-    const key = memoryKey(scope, r.id), fresh = { ...r.provenance, ...(r.provenance.alsoFoundIn ? { alsoFoundIn: [...r.provenance.alsoFoundIn] } : {}) };
-    const kept = (memory.get(key)?.sightings ?? []).filter((s) => now - s.at < PROVENANCE_TTL_MS && sightingKey(s.provenance) !== sightingKey(fresh));
-    kept.push({ provenance: fresh, at: now });
-    memory.delete(key);
-    memory.set(key, { sightings: kept.slice(-SIGHTINGS_PER_RESULT), at: now });
+    const key = memoryKey(scope, r.id);
+    const fresh: Sighting["provenance"] = { ...r.provenance, alsoFoundIn: [...(r.provenance.alsoFoundIn ?? [])] };
+    const entry = memory.entries.get(key) ?? { sightings: [], at: now, lostUpTo: -Infinity };
+    dropExpired(entry, now);
+    entry.sightings = entry.sightings.filter((s) => sightingKey(s.provenance) !== sightingKey(fresh));
+    entry.sightings.push({ provenance: fresh, at: now });
+    const evicted = entry.sightings.splice(0, Math.max(0, entry.sightings.length - SIGHTINGS_PER_RESULT));
+    if (evicted.length) entry.lostUpTo = Math.max(entry.lostUpTo, latestTime(evicted));
+    entry.at = now;
+    memory.entries.delete(key);
+    memory.entries.set(key, entry);
   }
-  for (const [key, entry] of memory) {
-    if (memory.size <= PROVENANCE_MAX && now - entry.at < PROVENANCE_TTL_MS) break;
-    memory.delete(key);
+  for (const [key, entry] of memory.entries) {
+    if (memory.entries.size <= PROVENANCE_MAX && now - entry.at < PROVENANCE_TTL_MS) break;
+    dropEntry(memory, key, entry);
   }
 }
 
-function sightingsOf(scope: StoreScope, resultId: string, now: number): Sighting[] {
-  const memory = provenanceMemory(), key = memoryKey(scope, resultId), entry = memory.get(key);
-  const fresh = entry ? entry.sightings.filter((s) => now - s.at < PROVENANCE_TTL_MS) : [];
-  if (entry && !fresh.length) memory.delete(key);
-  return fresh;
+/** The sightings still held for a result, and the time at or before which some of its sightings may have been lost. */
+function sightingsOf(scope: StoreScope, resultId: string, now: number): { sightings: Sighting[]; horizon: number } {
+  const memory = provenanceMemory(), key = memoryKey(scope, resultId), entry = memory.entries.get(key);
+  if (!entry) return { sightings: [], horizon: memory.lostUpTo };
+  dropExpired(entry, now);
+  const horizon = Math.max(memory.lostUpTo, entry.lostUpTo);
+  if (!entry.sightings.length) dropEntry(memory, key, entry);
+  return { sightings: [...entry.sightings], horizon };
 }
-
-/** How a save's provenance was established. Only "matched" is verified. */
-export type ResearchEvidence = "matched" | "unmatched" | "ambiguous" | "missing";
-
-const sameText = (a: string | null | undefined, b: string | null) => (a ? cleanText(a, 500) || null : null) === (b ? cleanText(b, 500) || null : null);
-const samePage = (a: string | null, b: string | null) => (a === null || b === null ? a === b : researchUrlIdentity(a) === researchUrlIdentity(b));
 
 /**
- * Picks the sighting a save refers to. A claim narrows the sightings by each field it gives; without a claim every
- * sighting counts. It matches only when the remaining sightings all agree on source, query and page.
+ * How a save's provenance was established. Only "matched" is verified.
+ * - matched: the claim names exactly one sighting the server still holds.
+ * - unmatched: the claim contradicts every sighting held for the URL.
+ * - ambiguous: the claim fits more than one sighting, or one held sighting and possibly one the memory dropped.
+ * - expired: the claim names a search older than what the memory still holds (age, count or restart).
+ * - missing: nothing is held for this URL (or the resultId belongs to another URL).
+ * - insufficient: no claim, or a claim without retrievedAt: a result id names a URL, not a search, so it cannot
+ *   tell which sighting the client saw.
  */
-function matchSighting(sightings: readonly Sighting[], claim: ResearchSaveProvenance | undefined): { evidence: ResearchEvidence; provenance?: ResearchProvenance } {
-  if (!sightings.length) return { evidence: "missing" };
-  const claimed = claim ? researchSourceOf(claim.source) : null;
-  const fits = claim
-    ? sightings.filter(({ provenance: p }) =>
-      p.source === claimed
-      && (claim.query === undefined || sameText(claim.query, p.query))
-      && (claim.pageUrl === undefined || samePage(claim.pageUrl, p.pageUrl))
-      && (claim.retrievedAt === undefined || Date.parse(claim.retrievedAt) === Date.parse(p.retrievedAt)))
-    : [...sightings];
-  if (!fits.length) return { evidence: "unmatched" };
-  if (new Set(fits.map((s) => originKey(s.provenance))).size > 1) return { evidence: "ambiguous" };
-  return { evidence: "matched", provenance: fits.reduce((a, b) => (b.at >= a.at ? b : a)).provenance };
+export type ResearchEvidence = "matched" | "unmatched" | "ambiguous" | "expired" | "missing" | "insufficient";
+
+const sameText = (a: string | null, b: string | null) => (a ? cleanText(a, 500) || null : null) === (b ? cleanText(b, 500) || null : null);
+const samePage = (a: string | null, b: string | null) => (a === null || b === null ? a === b : researchUrlIdentity(a) === researchUrlIdentity(b));
+/** Other sources as a set of canonical ids, without the primary source, sorted. */
+function otherSources(ids: readonly string[], primary: ResearchSourceId | null): ResearchSourceId[] {
+  const set = new Set<ResearchSourceId>();
+  for (const id of ids) {
+    const canonical = researchSourceOf(id);
+    if (canonical && canonical !== primary) set.add(canonical);
+  }
+  return [...set].sort();
+}
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+/**
+ * Picks the sighting a save refers to. A sighting fits when it agrees with every field the claim gives (query and
+ * pageUrl normalised, retrievedAt as an instant, alsoFoundIn as a set). The save is verified only when the claim
+ * gives retrievedAt and exactly one held sighting fits, and no dropped sighting of that instant could differ in a
+ * field the claim left out.
+ */
+function matchSighting(held: { sightings: readonly Sighting[]; horizon: number }, claim: ResearchSaveProvenance | undefined): { evidence: ResearchEvidence; provenance?: ResearchProvenance } {
+  const { sightings, horizon } = held;
+  const at = claim?.retrievedAt === undefined ? null : Date.parse(claim.retrievedAt);
+  const lost = at !== null && at <= horizon;
+  if (!sightings.length) return { evidence: lost ? "expired" : "missing" };
+  if (!claim) return { evidence: "insufficient" };
+  const source = researchSourceOf(claim.source);
+  const others = claim.alsoFoundIn === undefined ? null : otherSources(claim.alsoFoundIn, source);
+  const fits = sightings.filter(({ provenance: p }) =>
+    p.source === source
+    && (claim.query === undefined || sameText(claim.query, p.query))
+    && (claim.pageUrl === undefined || samePage(claim.pageUrl, p.pageUrl))
+    && (at === null || at === timeOf(p))
+    && (others === null || sameSet(others, otherSources(p.alsoFoundIn, p.source))));
+  if (at === null) return { evidence: fits.length ? "insufficient" : "unmatched" };
+  if (!fits.length) return { evidence: lost ? "expired" : "unmatched" };
+  if (new Set(fits.map((s) => sightingKey(s.provenance))).size > 1) return { evidence: "ambiguous" };
+  const complete = claim.query !== undefined && claim.pageUrl !== undefined && claim.alsoFoundIn !== undefined;
+  if (!complete && lost) return { evidence: "ambiguous" };
+  return { evidence: "matched", provenance: fits[0]!.provenance };
 }
 
 // One save per workspace and URL at a time, so a retry racing the first attempt finds its item instead of copying it.
@@ -345,7 +396,11 @@ interface ResolvedPublicUrl {
   addresses: ResolvedAddress[];
 }
 
-async function resolveSafePublicUrl(raw: string): Promise<ResolvedPublicUrl> {
+/**
+ * The checks a URL must pass before any DNS lookup. Fetching and saving apply them, and a result is marked savable
+ * only when its URL passes them, so `savable` never promises a save the server would refuse on sight.
+ */
+function checkPublicUrlShape(raw: string): { url: URL; host: string; literal: ResolvedAddress | null } {
   if (typeof raw !== "string" || !raw.trim() || raw.length > 2048) {
     throw new AgentHttpError(400, "invalid URL");
   }
@@ -372,16 +427,28 @@ async function resolveSafePublicUrl(raw: string): Promise<ResolvedPublicUrl> {
   const ipKind = isIP(bareHost);
   if (ipKind !== 0) {
     if (isPrivateIp(bareHost)) throw new AgentHttpError(403, "private IP addresses are blocked");
-    return {
-      url,
-      host: bareHost,
-      literal: true,
-      addresses: [{ address: bareHost, family: ipKind === 6 ? 6 : 4 }],
-    };
+    return { url, host: bareHost, literal: { address: bareHost, family: ipKind === 6 ? 6 : 4 } };
   }
   if (!host.includes(".")) {
     throw new AgentHttpError(403, "single-label hostnames are blocked");
   }
+  return { url, host, literal: null };
+}
+
+/** Whether save_web_asset would try this URL: an http(s) URL the shared schema accepts that passes checkPublicUrlShape. */
+function isSavableUrl(url: string): boolean {
+  if (!HttpUrlSchema.safeParse(url).success) return false;
+  try {
+    checkPublicUrlShape(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveSafePublicUrl(raw: string): Promise<ResolvedPublicUrl> {
+  const { url, host, literal } = checkPublicUrlShape(raw);
+  if (literal) return { url, host, literal: true, addresses: [literal] };
   try {
     const records = await lookup(host, { all: true, verbatim: true });
     if (!records.length) throw new AgentHttpError(502, `host ${host} did not resolve`, null, { retryable: true });
@@ -444,6 +511,13 @@ function retryableOf(e: unknown): boolean {
   if (e instanceof AgentHttpError) return e.extra.retryable === true;
   const status = e && typeof e === "object" ? (e as { status?: unknown }).status : undefined;
   return typeof status === "number" && TRANSIENT_HTTP.has(status);
+}
+
+/** 21st.dev answered with links only: a rate limit (429), a busy server or no answer may pass later; no key or a refused key (401, 403) will not. */
+function linksOnlyRetryable(found: { reason: "no_key" | "refused" | "unavailable"; status?: number }): boolean {
+  if (found.reason === "no_key") return false;
+  if (found.status === undefined) return found.reason === "unavailable";
+  return TRANSIENT_HTTP.has(found.status);
 }
 
 function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
@@ -1140,7 +1214,8 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
               }));
             }
           } else if (requested) {
-            fail("21st", `21st.dev search returned links only (${found.reason})`, found.reason, found.reason === "unavailable");
+            const reason = found.status === undefined ? found.reason : `${found.reason} (HTTP ${found.status})`;
+            fail("21st", `21st.dev search returned links only (${reason})`, reason, linksOnlyRetryable(found));
           }
         } catch (e) {
           const message = e instanceof Error ? e.message : "unknown error";
@@ -1196,7 +1271,8 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
   };
   if (leftOut) warnings.push(`${leftOut} result${leftOut === 1 ? "" : "s"} without a usable http(s) link left out`);
 
-  // Ranking keeps the first hit per URL; record every other source that found the same URL.
+  // Ranking keeps the first hit per URL; record every other source that found the same URL. Every result states it,
+  // [] when no other source did, so a client that echoes a result's provenance names its sighting completely.
   const foundIn = new Map<string, Set<ResearchSourceId>>();
   for (const bucket of Object.values(valid)) {
     for (const r of bucket) {
@@ -1207,7 +1283,7 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
   }
   const results = rankAndMergeResults(valid, mode, limit, Boolean(textQuery)).map((r): ResearchWebResultItem => {
     const others = RESEARCH_SOURCES.filter((id) => id !== r.source && foundIn.get(urlKey(r.url))?.has(id));
-    return others.length ? { ...r, provenance: { ...r.provenance, alsoFoundIn: others } } : r;
+    return { ...r, provenance: { ...r.provenance, alsoFoundIn: others } };
   });
   rememberProvenance(scope, results, nowMs);
   return finish(results);
@@ -1266,7 +1342,7 @@ function savedProvenance(scope: StoreScope, input: SaveWebAssetInput, now: numbe
   if (!claim && input.resultId === undefined) return null;
   const urlId = researchResultId(input.url), resultId = input.resultId ?? urlId;
   // A resultId that belongs to another URL is no evidence for this one.
-  const found = resultId === urlId ? matchSighting(sightingsOf(scope, resultId, now), claim) : { evidence: "missing" as const };
+  const found: ReturnType<typeof matchSighting> = resultId === urlId ? matchSighting(sightingsOf(scope, resultId, now), claim) : { evidence: "missing" };
   if (found.provenance) {
     const p = found.provenance;
     return { source: p.source, query: p.query, pageUrl: p.pageUrl, retrievedAt: p.retrievedAt, resultId, alsoFoundIn: [...(p.alsoFoundIn ?? [])], verified: true, evidence: "matched" };
@@ -1278,7 +1354,7 @@ function savedProvenance(scope: StoreScope, input: SaveWebAssetInput, now: numbe
     pageUrl: claim?.pageUrl && HttpUrlSchema.safeParse(claim.pageUrl).success ? claim.pageUrl : null,
     retrievedAt: claim?.retrievedAt && !Number.isNaN(Date.parse(claim.retrievedAt)) ? claim.retrievedAt : null,
     resultId: input.resultId ?? null,
-    alsoFoundIn: [...new Set((claim?.alsoFoundIn ?? []).map((id) => researchSourceOf(id)).filter((id): id is ResearchSourceId => id !== null && id !== source))],
+    alsoFoundIn: otherSources(claim?.alsoFoundIn ?? [], source),
     verified: false,
     evidence: found.evidence,
   };
