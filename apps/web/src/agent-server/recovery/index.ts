@@ -193,36 +193,52 @@ function processAlive(pid: number): boolean {
   catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-const OS_BOOT = Symbol.for("stash.os-boot");
-/**
- * This boot of the operating system: Linux's boot id, or the BSD/macOS boot time (to the microsecond). It changes on
- * every reboot, so a process start recorded before a reboot never matches one after it. Null when it cannot be read.
- */
-export function osBootId(): string | null {
-  const g = globalThis as typeof globalThis & { [OS_BOOT]?: string | null };
-  if (g[OS_BOOT] !== undefined) return g[OS_BOOT];
-  let id: string | null = null;
-  try {
-    const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    if (/^[0-9a-f-]{36}$/.test(raw)) id = raw;
-  } catch {
-    if (process.platform !== "linux") try {
-      const out = spawnSync("sysctl", ["-n", "kern.boottime"], { encoding: "utf8", timeout: 2000 });
-      const m = out.status === 0 ? /sec\s*=\s*(\d+),\s*usec\s*=\s*(\d+)/.exec(out.stdout) : null;
-      if (m) id = `${m[1]}.${m[2]}`;
-    } catch { /* unknown */ }
-  }
-  // Read once: it cannot change while this process runs. An unreadable one is read again next time.
-  if (id) g[OS_BOOT] = id;
-  return id;
-}
-
-/** Runs a command for processStartTime: a seam, so the ps path is tested without a real process. */
+/** Runs a command for osBootId and processStartTime: a seam, so their non-Linux paths are tested without a real one. */
 export type ProcessProbe = (command: string, args: readonly string[], env: NodeJS.ProcessEnv) => { status: number | null; stdout: string };
 const runProbe: ProcessProbe = (command, args, env) => {
   const out = spawnSync(command, [...args], { encoding: "utf8", timeout: 2000, env });
   return { status: out.status, stdout: typeof out.stdout === "string" ? out.stdout : "" };
 };
+
+const OS_BOOT = Symbol.for("stash.os-boot");
+/**
+ * This boot of the operating system (readOsBootId), read once: it cannot change while this process runs. An unreadable
+ * one is read again next time.
+ */
+export function osBootId(): string | null {
+  const g = globalThis as typeof globalThis & { [OS_BOOT]?: string | null };
+  if (g[OS_BOOT] !== undefined) return g[OS_BOOT];
+  const id = readOsBootId();
+  if (id) g[OS_BOOT] = id;
+  return id;
+}
+
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+/**
+ * An id for this boot of the operating system, new on every reboot, so a process start recorded before a reboot never
+ * matches one after it. Linux: its boot id. macOS: its boot session UUID, which a clock change leaves alone. Elsewhere,
+ * or when that cannot be read: the boot time to the microsecond, which a stepped clock can shift (a run's processes are
+ * then no longer confirmed, and are left alone). Null when none can be read.
+ */
+export function readOsBootId(platform: NodeJS.Platform = process.platform, probe: ProcessProbe = runProbe): string | null {
+  if (platform === "linux") {
+    try {
+      const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      return UUID_RE.test(raw) ? raw : null;
+    } catch { return null; }
+  }
+  const sysctl = (name: string): string => {
+    try {
+      const out = probe("sysctl", ["-n", name], { ...process.env, LC_ALL: "C", LANG: "C" });
+      return out.status === 0 ? out.stdout.trim() : "";
+    } catch { return ""; }
+  };
+  const session = sysctl("kern.bootsessionuuid");
+  if (UUID_RE.test(session)) return `session:${session.toLowerCase()}`;
+  const m = /^\{\s*sec\s*=\s*(\d+),\s*usec\s*=\s*(\d+)\s*\}/.exec(sysctl("kern.boottime"));
+  return m ? `boottime:${m[1]}.${m[2]}` : null;
+}
+
 /** ps lstart in the C locale, spaces collapsed: "Sun Nov 1 08:30:00 2026". */
 const LSTART_RE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} \d\d:\d\d:\d\d \d{4}$/;
 

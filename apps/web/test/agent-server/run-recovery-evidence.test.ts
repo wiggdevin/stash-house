@@ -81,7 +81,7 @@ describe("an uncertain journal is never replayed or deleted", () => {
     const c = conversation("Retract cut off"), { runId, journal } = leftJournal(c);
     quiet();
     expect(journal.change(kept("n_3"), "Removed 1 node", true)).toBe(1);
-    expect(journal.retract(1, true)).toBe(true);
+    expect(journal.retract(1, true)).toBe("done");
     cutLastNewline(journal.path);
     // Without its newline the retract is not read, so the kept removal would count again.
     expect(readRunJournal(journal.path)).toMatchObject({ uncertain: true, changes: [{ n: 1, keep: true }], retracted: [] });
@@ -140,10 +140,14 @@ describe("a certain journal with a cut-off harmless line stays retryable, its by
       rmSync(journal.path);
       return !read.uncertain;
     };
-    expect(['{"t":"child","pid":12', '{"t":"chi', '{"t":"reply","replyId":"m_', '{"t":"rec', '{"t":"receipt","rec', '{"t":"e'].map(certain))
-      .toEqual([true, true, true, true, true, true]);
+    expect(['{"t":"child","pid":12', '{"t":"chi', '{"t":"reply","replyId":"m_', '{"t":"rec', '{"t":"receipt","rec', '{"t":"e', '{"t":"end"}', '{"t":"child","pid":12}'].map(certain))
+      .toEqual([true, true, true, true, true, true, true, true]);
     expect(['{"t":"change","n":1', '{"t":"c', '{"t":"retract","n":1}', '{"t":"re', '{"t":"', "{", "garbage"].map(certain))
       .toEqual([false, false, false, false, false, false, false]);
+    // A tail is judged by all of it, not by how it starts: a harmless start followed by more (two lines run together,
+    // a closed line with text after it, a control character) may hide a change or a retract.
+    expect(['{"t":"child","pid":1}{"t":"retract","n":1', '{"t":"end"}{"t":"change","n":2', '{"t":"end"}x', '{"t":"child","pid":1\u0000']
+      .map(certain)).toEqual([false, false, false, false]);
   });
 });
 
@@ -171,6 +175,25 @@ describe("macOS process identity", () => {
     const boot = recovery.osBootId();
     expect([a, b]).toEqual([`ps-utc:${boot}:Sun Nov 1 08:30:00 2026`, `ps-utc:${boot}:Sun Nov 1 09:30:00 2026`]);
     expect(a).not.toBe(b);
+  });
+
+  it("names the boot by its session UUID, which a stepped clock leaves alone, and falls back to the boot time", () => {
+    const sysctl = (answers: Record<string, string | null>, seen: string[] = []): import("@/agent-server/recovery").ProcessProbe => (command, args, env) => {
+      expect([command, args[0], env.LC_ALL]).toEqual(["sysctl", "-n", "C"]);
+      seen.push(args[1]!);
+      const out = answers[args[1]!];
+      return out === null || out === undefined ? { status: 1, stdout: "" } : { status: 0, stdout: out };
+    };
+    const uuid = "6C3B0E5A-1D2F-4B0C-9E8A-0123456789AB", seen: string[] = [];
+    // The clock was stepped between two reads: the boot time moved, the session did not.
+    const a = recovery.readOsBootId("darwin", sysctl({ "kern.bootsessionuuid": `${uuid}\n`, "kern.boottime": "{ sec = 1798761600, usec = 5 } Thu Jan  1 00:00:00 2027\n" }, seen));
+    const b = recovery.readOsBootId("darwin", sysctl({ "kern.bootsessionuuid": `${uuid}\n`, "kern.boottime": "{ sec = 1798761660, usec = 5 } Thu Jan  1 00:01:00 2027\n" }));
+    expect([a, b, seen]).toEqual([`session:${uuid.toLowerCase()}`, `session:${uuid.toLowerCase()}`, ["kern.bootsessionuuid"]]);
+    // No session UUID (an older system, or another BSD): the boot time, to the microsecond.
+    expect(recovery.readOsBootId("freebsd", sysctl({ "kern.bootsessionuuid": null, "kern.boottime": "{ sec = 1798761600, usec = 123456 } Thu Jan  1 00:00:00 2027\n" })))
+      .toBe("boottime:1798761600.123456");
+    expect(recovery.readOsBootId("darwin", sysctl({ "kern.bootsessionuuid": "not-a-uuid", "kern.boottime": "garbled" }))).toBeNull();
+    expect(recovery.readOsBootId("darwin", () => { throw new Error("spawn failed"); })).toBeNull();
   });
 
   it("anything not in the exact form, or a ps that fails, is not an identity, so the process is left alone", () => {
