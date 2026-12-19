@@ -128,6 +128,34 @@ export const createdByOrigin = (node: Pick<CanvasItemNode, "createdBy"> | { crea
 /** What remove() deletes along with a node: an item's attached parts and a frame's layers. A group only lets its members go. */
 const removalCascade = (doc: Y.Doc, id: string): string[] =>
   secs(doc).has(id) ? [] : [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])];
+/**
+ * The live nodes that removing `ids` the way remove() does (each node with its attached parts or frame layers)
+ * would leave pointing at a deleted node, listed by the requested id that strands them. A removed group's members
+ * are let go, so they are never stranded. A whole item whose parent is a removed item, or a node attached to a
+ * removed part, is: remove() does not delete it, and the sync gate refuses a node whose parent is gone. Listing
+ * the stranded node in the same removal takes it, and what is attached to it, along. Read only.
+ */
+export function strandedByRemoval(doc: Y.Doc, ids: readonly string[]): { id: string; stranded: string[] }[] {
+  const by = new Map<string, string>();
+  for (const id of new Set(ids)) {
+    if (!arts(doc).has(id)) continue;
+    for (const n of [id, ...removalCascade(doc, id)]) if (!by.has(n)) by.set(n, id);
+  }
+  const out = new Map<string, string[]>();
+  for (const map of [arts(doc), secs(doc)]) {
+    for (const [cid, m] of map) {
+      const pid = m instanceof Y.Map && !by.has(cid) ? m.get("parentId") : undefined, who = typeof pid === "string" ? by.get(pid) : undefined;
+      if (who) out.set(who, [...(out.get(who) ?? []), cid]);
+    }
+  }
+  return [...out].map(([id, stranded]) => ({ id, stranded: stranded.sort() }));
+}
+/** Moves every id whose removal would strand a node from `removed` to `refused`, until none does. */
+function refuseStranding(doc: Y.Doc, removed: string[], refused: string[]): void {
+  for (let left = strandedByRemoval(doc, removed); left.length; left = strandedByRemoval(doc, removed)) {
+    for (const { id } of left) { removed.splice(removed.indexOf(id), 1); refused.push(id); }
+  }
+}
 export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { removed: string[]; refused: string[]; cascaded: string[] } {
   return tx(doc, origin, () => {
     const removed: string[] = [], refused: string[] = [];
@@ -137,6 +165,7 @@ export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { r
       if (n && createdByOrigin(n, origin) && n.locked !== true && kids.every((k) => k && createdByOrigin(k, origin) && k.locked !== true) && !lockedPartOf(doc, id)) removed.push(id);
       else refused.push(id);
     }
+    refuseStranding(doc, removed, refused);
     const gone = new Set(removed);
     const cascaded = removed.flatMap((id) => removalCascade(doc, id)).filter((id) => !gone.has(id));
     if (removed.length) remove(doc, removed, origin);
@@ -165,6 +194,9 @@ export function removeNodesAutonomously(
       if (owned && unlocked) removed.push(id);
       else refused.push(id);
     }
+    // A node the removal would leave pointing at a deleted node (a whole item inside a removed item, a node
+    // attached to a removed part) makes the removal unsyncable and its undo ambiguous: refused before any write.
+    refuseStranding(doc, removed, refused);
     const gone = new Set(removed);
     const cascaded = [...new Set(removed.flatMap((id) => removalCascade(doc, id)).filter((id) => !gone.has(id)))];
     const sectionMembers = [...new Set(removed.filter((id) => get<Json>(doc, "sections", id)).flatMap((sid) => values<Json>(doc, "artboards").filter((a) => a.parentId === sid && !gone.has(String(a.id))).map((a) => String(a.id))))];
