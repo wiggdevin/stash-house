@@ -919,6 +919,95 @@ describe("open_item and close_modal are verified", () => {
     expect(router.restores).not.toHaveBeenCalled();
   });
 
+  it("a hotkey outside a text field counts as the person's navigation: a close then leaves the pending open alone", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem("it_2") });
+    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
+    await sleep(25);
+    // The Nav hotkey "b" goes to the boards page.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }));
+    router.push("/boards");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false, pending: "/i/it_2", mayStillLand: true } });
+    await sleep(270);
+    expect(here()).toBe("/boards");
+    expect(router.restores).not.toHaveBeenCalled();
+    await open;
+  });
+
+  it("with an item modal open, a close does not go back over the person's own pending navigation", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/i/it_1");
+    mountItem("it_1");
+    const router = nextLikeRouter({ delayMs: 200, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
+    const nav = run({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
+    await sleep(20);
+    // The person presses the modal's "next" button.
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    router.push("/i/it_3");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(router.back).not.toHaveBeenCalled();
+    expect(close).toMatchObject({ ok: false, result: { reason: "modal_still_open", pending: "/b/x", mayStillLand: true } });
+    await sleep(250);
+    expect(here()).toBe("/i/it_3");
+    expect(document.querySelector('[data-testid="item-modal"] [data-item-id="it_3"]')).not.toBeNull();
+    expect(await nav).toMatchObject({ ok: false });
+  });
+
+  it("a page open that leaves the person's navigation alone still supersedes an older filter whose lookup is pending", async () => {
+    const pill = (slug: string) => ({ id: `p_${slug}`, slug, label: slug, source: "saved", filter: {}, hidden: false, position: "a0" });
+    const lookup = deferred<Response>();
+    mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }), "GET /api/pills": () => lookup.promise });
+    window.history.replaceState({}, "", "/i/it_1");
+    mountItem("it_1", "page");
+    const router = nextLikeRouter({ delayMs: 200 });
+    const nav = run({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
+    await sleep(20);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    const filters = run({ type: "apply_filters", query: { tab: "warm-tones" } }, { router }, "cmd_filters");
+    const page = await run({ type: "open_item", id: "it_1", modal: false }, { router }, "cmd_page");
+    expect(page).toMatchObject({ ok: true, result: { presentation: "page", pending: "/b/x", mayStillLand: true } });
+    lookup.resolve(json({ pills: [pill("warm-tones")] }));
+    expect(await filters).toMatchObject({ ok: false, result: { reason: "superseded" } });
+    expect(router.push.mock.calls.map((c) => c[0])).toEqual(["/b/x"]);
+    await nav;
+  });
+
+  it("stops tracking a kept push once it has landed, even when the page comes back to its address", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/i/it_9");
+    mountItem("it_9", "page");
+    const router = nextLikeRouter({ delayMs: 150, onLand: () => mountItem("it_9") });
+    const open = run({ type: "open_item", id: "it_9" }, { router, navigationWaitMs: 60 }, "cmd_open");
+    await sleep(20);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(await open).toMatchObject({ ok: false, result: { mayStillLand: true } });
+    // The kept open lands and shows the modal; the person then closes it and is back on the full page.
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="item-modal"]')).not.toBeNull());
+    await sleep(150);
+    mountItem("it_9", "page");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false } });
+    expect(close.result).not.toHaveProperty("pending");
+  });
+
+  it("does not report as pending an open whose page has since committed the person's navigation", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 100 });
+    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
+    await sleep(20);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    router.push("/b/person");
+    await sleep(150);
+    expect(here()).toBe("/b/person");
+    const close = await run({ type: "close_modal" }, { router }, "cmd_close");
+    expect(close).toMatchObject({ ok: true, result: { closed: false } });
+    expect(close.result).not.toHaveProperty("pending");
+    expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", actual: "/b/person" } });
+  });
+
   it("navigating to a missing item's address from its not-found page is confirmed by the address", async () => {
     ackOk();
     window.history.replaceState({}, "", "/i/gone");

@@ -366,9 +366,9 @@ interface InFlightNavigation {
 let inFlight: InFlightNavigation | null = null;
 
 /**
- * When the person last did something in this tab that can start a navigation: a press, Enter or Escape (Escape closes
- * the item modal), Space outside a text field, a form, a history traversal. Typing text does not count, nor do the
- * events this bridge dispatches itself for interact_preview. A navigation they start replaces the command's as the one
+ * When the person last did something in this tab that can start a navigation: a press, any key outside a text field
+ * (the app's hotkeys navigate), Enter or Escape in one (Escape closes the item modal), a form, a history traversal.
+ * Typing text does not count, nor do the events this bridge dispatches itself for interact_preview. A navigation they start replaces the command's as the one
  * Next has pending, so after that nothing a command left pending is discarded: the discard would cancel theirs.
  */
 let lastUserInputAt = -Infinity;
@@ -387,7 +387,7 @@ function watchUserInput(): void {
   watchingUserInput = true;
   const note = (ev: Event) => {
     if (dispatchingOwnInput) return;
-    if (ev instanceof KeyboardEvent && ev.key !== "Enter" && ev.key !== "Escape" && (ev.key !== " " || isTextField(ev.target))) return;
+    if (ev instanceof KeyboardEvent && isTextField(ev.target) && ev.key !== "Enter" && ev.key !== "Escape") return;
     lastUserInputAt = Date.now();
   };
   for (const type of ["pointerdown", "keydown", "submit", "popstate"]) window.addEventListener(type, note, { capture: true, passive: true });
@@ -557,7 +557,9 @@ function settle(epoch: number, outcome: VerifyOutcome): boolean {
   if (!nav.from || !now || !sameAddress(now, nav.from)) return false;
   if (personActedSince(nav)) {
     // Still tracked, so a later close or page open does not report a state this push may yet undo.
-    inFlight = { ...nav, lingering: true };
+    const kept: InFlightNavigation = { ...nav, lingering: true };
+    inFlight = kept;
+    forgetWhenSettled(kept);
     return true;
   }
   discardPendingNavigation(now);
@@ -576,14 +578,42 @@ function itemRouteId(url: URL): string | null {
  */
 function pendingNavigation(here: URL | null): InFlightNavigation | null {
   if (inFlight === null || here === null) return null;
-  // A push kept after its command failed is pending only while the page has not moved: once it moves, Next has
-  // committed that push or something newer that replaced it.
-  if (inFlight.lingering && (inFlight.from === null || !sameAddress(here, inFlight.from))) {
-    inFlight = null;
+  if (!stillPending(inFlight, here)) {
+    if (inFlight.lingering) inFlight = null;
     return null;
   }
-  const arrived = samePath(here, inFlight.target) && (inFlight.itemId === null || mountedItemView(inFlight.itemId) === "modal");
-  return arrived ? null : inFlight;
+  return inFlight;
+}
+
+/**
+ * Whether Next may still have `nav` pending. It has landed once its address (and for an item open, its modal) shows.
+ * Once the page has committed any other address after the push, Next has dropped it: Next keeps only the newest
+ * navigation and commits nothing older.
+ */
+function stillPending(nav: InFlightNavigation, here: URL): boolean {
+  if (samePath(here, nav.target) && (nav.itemId === null || mountedItemView(nav.itemId) === "modal")) return false;
+  return nav.from === null || sameAddress(here, nav.from) || samePath(here, nav.target);
+}
+
+/** How long a push kept after its command failed is still tracked: past this, it is taken as gone. */
+const MAX_LINGER_MS = 60_000;
+
+/**
+ * Watches a kept push until it lands or the page commits something else, and then stops tracking it, so a later
+ * command never reports as pending a push that has since landed, even if the page has come back to its address.
+ */
+function forgetWhenSettled(nav: InFlightNavigation): void {
+  const until = Date.now() + MAX_LINGER_MS;
+  const tick = () => {
+    if (inFlight !== nav) return;
+    const here = currentUrl();
+    if (here === null || Date.now() >= until || !stillPending(nav, here)) {
+      inFlight = null;
+      return;
+    }
+    setTimeout(tick, VERIFY_POLL_MS * 4);
+  };
+  setTimeout(tick, VERIFY_POLL_MS * 4);
 }
 
 /**
@@ -1102,6 +1132,8 @@ export async function executeClientCommand(
           // own answer, and the ack says a navigation may still land.
           const pending = pendingNavigation(here);
           const leave = pending !== null && personActedSince(pending) ? pending : null;
+          // Leaving it still takes precedence over older commands that have not acted yet (a filter lookup, say).
+          if (leave) newestActed = Math.max(newestActed, claimTurn());
           const epoch = leave ? navigationEpoch : act(claimTurn());
           if (!leave) {
             inFlight = null;
@@ -1178,6 +1210,17 @@ export async function executeClientCommand(
           // The person has acted since the open was pushed: what Next has pending may be their own navigation, which a
           // discard would cancel. Nothing is touched, the open keeps its own answer, and the ack says it may still land.
           return finish({ ok: true, result: { closed: false, pending: displayLocation(unlanded.target), mayStillLand: true } });
+        }
+        if (isItemModalOpen() && pending !== null && personActedSince(pending)) {
+          // Going back would also drop what Next has pending, which may be the person's own navigation. Nothing is
+          // touched: the modal stays open, and the ack says why.
+          return finish(
+            failure("modal_still_open", "The item view is still open: the person has started a navigation that closing now would cancel.", {
+              actual: displayLocation(here),
+              pending: displayLocation(pending.target),
+              mayStillLand: true,
+            }),
+          );
         }
         // The close acts, so it is the newest command: an older one still waiting is superseded.
         const epoch = act(claimTurn());
