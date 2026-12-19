@@ -1156,3 +1156,45 @@ describe("Astra review of 853672e", () => {
     expect(receipts().undoPending(receipt.id)).toEqual({ v: 9 });
   });
 });
+
+describe("Astra review of 853672e, item 4: a receipt that removed nodes from a canvas and deleted or created it", () => {
+  /** The run removes node c from the canvas and then deletes (or created) the canvas itself, as its routes record it. */
+  async function removalAndCanvasChange(action: "delete_canvas" | "create_canvas") {
+    const ids = seed();
+    if (!store().listCanvasSummaries().some((x) => x.id === CANVAS)) store().registerCanvas(CANVAS, "Undo canvas");
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect((await record(runId, removeAsAgent([ids.c]))).status).toBe(200);
+    if (action === "delete_canvas") {
+      expect(store().deleteCanvas(CANVAS)).toBe(true);
+      const trash = receipts().trashEntity("canvas", CANVAS, { id: CANVAS, title: "Undo canvas" });
+      expect(recordRunChange(runId, { action, trashId: trash.id, canvasId: CANVAS, title: "Undo canvas" }, "Deleted the canvas")).toBe(true);
+    } else {
+      expect(recordRunChange(runId, { action, canvasId: CANVAS, title: "Undo canvas" }, "Created the canvas")).toBe(true);
+    }
+    return { ids, receipt: flush(run) };
+  }
+
+  for (const action of ["delete_canvas", "create_canvas"] as const) {
+    it(`${action}: refused as unsupported before anything is written, preview included`, async () => {
+      const { ids, receipt } = await removalAndCanvasChange(action);
+      const live = () => store().listCanvasSummaries().some((x) => x.id === CANVAS);
+      const before = { state: stateOf(), live: live(), opens: peer.opens };
+      try {
+        const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+        expect(preview.body).toMatchObject({ preview: true, undoable: false });
+        const res = await undo({ receiptId: receipt.id });
+        expect(res.status).toBe(409);
+        expect(res.body).toMatchObject({ outcome: "refused", undone: false, canvasRestoreSent: false });
+        expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "change", id: `canvas:${CANVAS}`, code: "unsupported" })]);
+        // Nothing moved: the canvas is as the run left it, the node stays removed, the sync server was never opened,
+        // and the receipt is whole with no pending record.
+        expect({ state: stateOf(), live: live(), opens: peer.opens }).toEqual(before);
+        expect(Object.keys(nodes().artboards)).not.toContain(ids.c);
+        expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+        expect(pendingOf(receipt.id)).toBeNull();
+      } finally {
+        if (!live()) store().restoreCanvas(CANVAS);
+      }
+    });
+  }
+});
