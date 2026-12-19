@@ -53,9 +53,18 @@ export const PickRowSnapshotSchema = z.strictObject({
 });
 export type PickRowSnapshot = z.infer<typeof PickRowSnapshotSchema>;
 
-/** A user item row; `json` is the stored StashItem text, kept verbatim so a restore is byte-exact. */
+/**
+ * A user item row; `json` is the stored StashItem text, kept verbatim so a restore is byte-exact. It must read as a
+ * JSON object naming this row's id and kind: a snapshot that is not this item is a corrupt change, never restored.
+ * (@stash/data checks the whole item against StashItemSchema before an undo writes it.)
+ */
 export const ItemRowSnapshotSchema = z.strictObject({
   id: rowId, kind: z.string().min(1).max(60), json: z.string().min(2), createdBy: rowId, createdAt: stamp, updatedAt: stamp,
+}).superRefine((row, ctx) => {
+  let item: unknown;
+  try { item = JSON.parse(row.json); } catch { ctx.addIssue({ code: "custom", path: ["json"], message: "item JSON cannot be read" }); return; }
+  const o = item && typeof item === "object" && !Array.isArray(item) ? (item as { id?: unknown; kind?: unknown }) : null;
+  if (!o || o.id !== row.id || o.kind !== row.kind) ctx.addIssue({ code: "custom", path: ["json"], message: "item JSON is not this row's item" });
 });
 export type ItemRowSnapshot = z.infer<typeof ItemRowSnapshotSchema>;
 
@@ -142,9 +151,6 @@ export type StoreChangeAction = z.infer<typeof StoreChangeActionSchema>;
 
 /** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
 export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
-/** The highest member order key a kit held right after a change committed (null: it held none). */
-export const KitTailSchema = z.strictObject({ kitId: rowId, tail: orderKey.nullable() });
-export type KitTail = z.infer<typeof KitTailSchema>;
 
 /**
  * A change to user-store rows (boards, items, saves, memberships, picks, toolbar chrome).
@@ -153,20 +159,17 @@ export type KitTail = z.infer<typeof KitTailSchema>;
  * uploads. The hold keeps those bytes until the change is recorded on a receipt (which releases it), so media an
  * undo needs is never swept while the change is only in a run's memory or journal.
  *
- * `at` is when the change committed. Undo uses it to tell saves saved since from rows that were there already, so
- * restored saves are placed before the newer ones. A restored row never shares an order key with a row undo did
- * not write.
+ * `at` is when the change committed. A restored row never shares an order key with a row undo did not write, and
+ * restored rows go before the rows that arrived on their board or kit since (told apart by `seq`; for a change
+ * without one, a save saved after `at`).
  *
  * `missingItems` lists user items that rows undo would put back referenced while they did not exist when the change
  * committed (a save, cover or kit membership already pointing at a deleted item). Undo puts those references back
  * as they were instead of refusing them as gone.
  *
- * `kitTails` gives, for each kit whose members undo would write back, its highest member key right after the change
- * committed. Members are only ever appended, so one past that key was added since: undo places restored members
- * before those, as it does for saves saved after `at`.
- *
  * `seq` numbers the change among its workspace's changes (a counter the store keeps, so it orders changes made in
- * the same millisecond too). Undo uses it to tell which of its own earlier order-key moves came after this change.
+ * the same millisecond too). Undo uses it to tell which saves and kit members arrived since, and which of its own
+ * earlier order-key moves came after this change.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -177,7 +180,6 @@ export const StoreAgentChangeSchema = z.strictObject({
   mediaHoldId: MediaHoldIdSchema.optional(),
   at: z.iso.datetime().optional(),
   missingItems: z.array(z.string().min(1).max(256)).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
-  kitTails: z.array(KitTailSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
   seq: z.number().int().positive().optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
@@ -197,7 +199,21 @@ export const CanvasInverseSchema = z.looseObject({
 });
 export type CanvasInverse = z.infer<typeof CanvasInverseSchema>;
 
-/** A change to one canvas document, undone by @stash/doc from its own inverse payload. */
+/**
+ * Where a canvas removal's own write ends: Yjs client id (decimal) -> the clock that write reaches. The canvas holds
+ * the removal exactly when its state vector reaches every clock. A clock of 0 would always look held, so each is at
+ * least 1.
+ */
+export const CanvasRemovalClocksSchema = z.record(z.string().regex(/^(0|[1-9]\d{0,9})$/), z.number().int().min(1).max(Number.MAX_SAFE_INTEGER))
+  .refine((c) => { const n = Object.keys(c).length; return n >= 1 && n <= 16; }, "clocks names 1 to 16 client ids");
+export type CanvasRemovalClocks = z.infer<typeof CanvasRemovalClocksSchema>;
+
+/**
+ * A change to one canvas document, undone by @stash/doc from its own inverse payload.
+ *
+ * `clocks` (optional: changes recorded without them stay readable) are where the run's own canvas write ends.
+ * `mediaHoldId` names the media hold taken on the uploads the inverse references, as for store changes.
+ */
 export const CanvasAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
   kind: z.literal("canvas"),
@@ -205,6 +221,8 @@ export const CanvasAgentChangeSchema = z.strictObject({
   canvasId: canvasIdSchema,
   nodeIds: z.array(z.string().min(1).max(100)).min(1).max(500),
   inverse: CanvasInverseSchema,
+  clocks: CanvasRemovalClocksSchema.optional(),
+  mediaHoldId: MediaHoldIdSchema.optional(),
 });
 export type CanvasAgentChange = z.infer<typeof CanvasAgentChangeSchema>;
 

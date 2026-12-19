@@ -93,8 +93,9 @@ CREATE TABLE IF NOT EXISTS agent_change_seq (
 
 -- Order keys an undo moved a save or kit member to, off the key it wrote back (placeRestored in agent-changes.ts),
 -- numbered from agent_change_seq. Undoing a change numbered below seq reads the row at to_key as still at from_key,
--- so a row restored into a tie is not mistaken for one changed since; a change made after the move never does.
--- Written in the undo's transaction.
+-- but only along an unbroken chain from the row's newest move, so a row restored into a tie is not mistaken for one
+-- changed since; a change made after the move never follows it. Written in the undo's transaction; a person's
+-- reorder of the row, or a new row on its key, deletes the row's moves (order-history.ts).
 CREATE TABLE IF NOT EXISTS agent_undo_key_moves (
   workspace_id TEXT NOT NULL,
   entity TEXT NOT NULL,
@@ -103,6 +104,17 @@ CREATE TABLE IF NOT EXISTS agent_undo_key_moves (
   to_key TEXT NOT NULL,
   from_key TEXT NOT NULL,
   PRIMARY KEY (workspace_id, entity, row_key, seq)
+) WITHOUT ROWID;
+
+-- When a save or kit member arrived on its board or kit: the workspace's latest change number (agent_change_seq) at
+-- the insert, so a row with after_seq >= a change's seq arrived after that change. Undo places the rows it restores
+-- before those (agent-changes.ts). Rows an undo puts back keep the record of their first arrival.
+CREATE TABLE IF NOT EXISTS agent_row_arrivals (
+  workspace_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  after_seq INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, entity, row_key)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS component_artifacts (

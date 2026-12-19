@@ -260,13 +260,13 @@ describe("undo after an earlier undo re-keyed a row", () => {
   it("keeps restored kit members together when the kit's last members were removed before a member was added", () => {
     const s = fixtureStore(), here = s.createBoard({ title: "Here" });
     const kit = userItem(s, "Kit"), o = userItem(s, "O"), r1 = userItem(s, "R1"), r2 = userItem(s, "R2"), t = userItem(s, "T");
-    for (const itemId of [o, r1, r2, t]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
+    const tailKey = [o, r1, r2, t].map((itemId) => s.addMembership({ kitId: kit, itemId, part: null, role: "member" }).order)[3]!;
     const saveIds = s.addSaves(here.id, [r1, r2]).map((x) => x.id);
     const { confirmation } = previewDeleteSaves(s, { boardId: here.id, saveIds });
     const { change } = deleteSavedItemsWithChange(s, { boardId: here.id, saveIds, confirmation });
-    s.deleteItem(t); // the tail recorded with the change is gone, so the next member lands below it
+    s.deleteItem(t); // the kit's last member when the change committed is gone, so the next member lands below it
     const n = s.addMembership({ kitId: kit, itemId: userItem(s, "N"), part: null, role: "member" });
-    expect(n.order <= change.kitTails![0]!.tail!).toBe(true);
+    expect(n.order <= tailKey).toBe(true);
     revertAgentChange(s, change);
     const members = s.listMemberships(kit);
     expect(members.map((m) => m.itemId)).toEqual([o, r1, r2, n.itemId]);
@@ -281,7 +281,7 @@ describe("undo after an earlier undo re-keyed a row", () => {
     const saveIds = s.addSaves(here.id, [r2, r3]).map((x) => x.id);
     const { confirmation } = previewDeleteSaves(s, { boardId: here.id, saveIds });
     const { change } = deleteSavedItemsWithChange(s, { boardId: here.id, saveIds, confirmation });
-    expect(change.kitTails).toEqual([{ kitId: kit, tail: s.listMemberships(kit)[0]!.order }]);
+    expect(s.listMemberships(kit).map((m) => m.itemId)).toEqual([o]); // only O is left below the members the change removed
     const added = ["N1", "N2", "N3"].map((t) => s.addMembership({ kitId: kit, itemId: userItem(s, t), part: null, role: "member" }));
     revertAgentChange(s, change);
     const members = s.listMemberships(kit);

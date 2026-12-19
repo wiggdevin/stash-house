@@ -1,0 +1,141 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CreateItemInputSchema } from "@stash/schema";
+import { CREATE_INPUTS } from "@stash/schema/fixtures";
+import {
+  UndoConflictError, buildUserItem, checkAgentChangeRevert, copyOrMoveSaves, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
+  removeSavesWithChange, revertAgentChange,
+} from "../src/index";
+import { fixtureStore, type FixtureStore } from "./fixture-store";
+
+afterEach(() => { vi.useRealTimers(); });
+
+const userItem = (s: FixtureStore, title: string) => s.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title }))).id;
+const conflictsOf = (fn: () => unknown) => {
+  try { fn(); } catch (e) { if (e instanceof UndoConflictError) return e.conflicts; throw e; }
+  throw new Error("expected an undo conflict");
+};
+/** A board's saves as the board shows them: ids in order, and whether every key is its own. */
+const board = (s: FixtureStore, id: string) => {
+  const rows = s.db.prepare("SELECT id, ord FROM saves WHERE board_id=? ORDER BY ord, id").all(id).map((r) => ({ id: String(r.id), ord: String(r.ord) }));
+  return { ids: rows.map((r) => r.id), keys: rows.map((r) => r.ord), distinct: new Set(rows.map((r) => r.ord)).size === rows.length };
+};
+const keyOf = (s: FixtureStore, saveId: string) => String(s.db.prepare("SELECT ord FROM saves WHERE id=?").get(saveId)!.ord);
+
+describe("an earlier undo's re-key is followed only through an unbroken history", () => {
+  it("does not read a save as untouched when a person's reorders put it back on a key an undo once moved it to", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" });
+    const [a, x, c, e, f, d] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03", "lib_04", "lib_05"]);
+    const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change; // the agent moves x to the end
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change; // then to the front
+    s.moveSave(a!.id, d!.id, null); // a person moves a to the end, onto x's key after c1
+    revertAgentChange(s, c2); // x goes back to that key and is re-keyed off a
+    const first = keyOf(s, x!.id);
+    const c4 = moveSaveWithChange(s, x!.id, null, c!.id).change; // the agent moves x to the front again
+    s.moveSave(c!.id, d!.id, a!.id); // a person puts c between d and a, onto x's re-keyed key
+    expect(keyOf(s, c!.id)).toBe(first);
+    revertAgentChange(s, c4); // x back to that key, re-keyed a second time, off c
+    expect(keyOf(s, x!.id)).not.toBe(first);
+    // A person's own reorders, ending with x between e and f: x lands on the key the first undo moved it to.
+    s.moveSave(c!.id, x!.id, a!.id); s.moveSave(e!.id, x!.id, c!.id); s.moveSave(f!.id, e!.id, c!.id); s.moveSave(x!.id, e!.id, f!.id);
+    expect([keyOf(s, x!.id), board(s, b.id).ids]).toEqual([first, [d!.id, e!.id, x!.id, f!.id, c!.id, a!.id]]);
+    const frozen = board(s, b.id);
+    expect(checkAgentChangeRevert(s, c1).map((k) => [k.entity, k.id, k.code])).toEqual([["save", x!.id, "changed"]]);
+    expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["changed"]);
+    expect(board(s, b.id)).toEqual(frozen);
+  });
+
+  it("does not read a save as untouched when a later agent move put it on a key an earlier undo moved it to", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" });
+    const [a, x, c, e, f, d] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03", "lib_04", "lib_05"]);
+    const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change;
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
+    s.moveSave(a!.id, d!.id, null);
+    revertAgentChange(s, c2);
+    const first = keyOf(s, x!.id);
+    const c4 = moveSaveWithChange(s, x!.id, null, c!.id).change;
+    s.moveSave(c!.id, d!.id, a!.id);
+    revertAgentChange(s, c4); // x re-keyed off c: its newest key move starts at `first`
+    s.moveSave(c!.id, x!.id, a!.id); s.moveSave(e!.id, x!.id, c!.id); s.moveSave(f!.id, e!.id, c!.id);
+    const c6 = moveSaveWithChange(s, x!.id, e!.id, f!.id).change; // this time the agent puts x between e and f
+    expect(keyOf(s, x!.id)).toBe(first);
+    const frozen = board(s, b.id);
+    expect(checkAgentChangeRevert(s, c1).map((k) => [k.entity, k.id, k.code])).toEqual([["save", x!.id, "changed"]]);
+    expect(board(s, b.id)).toEqual(frozen);
+    // Undone newest first, the history holds again.
+    revertAgentChange(s, c6);
+    revertAgentChange(s, c1);
+    expect(keyOf(s, x!.id)).toBe(x!.order);
+  });
+
+  it("drops a save's re-key history when a person reorders it, even back onto the re-keyed key", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
+    s.moveSave(a!.id, c!.id, null);
+    revertAgentChange(s, c2); // x re-keyed off a: c, x, a
+    const rekeyed = keyOf(s, x!.id);
+    s.moveSave(x!.id, null, c!.id); s.moveSave(x!.id, c!.id, a!.id); // a person moves x away and back between the same rows
+    expect(keyOf(s, x!.id)).toBe(rekeyed);
+    const frozen = board(s, b.id);
+    expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["changed"]);
+    expect(board(s, b.id)).toEqual(frozen);
+  });
+
+  it("still follows the history through an agent move that was undone in between", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c, d] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03"]);
+    const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change; // x to the end
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change; // x to the front
+    s.moveSave(a!.id, d!.id, null);
+    revertAgentChange(s, c2); // x re-keyed off a: c, d, x, a
+    const c3 = moveSaveWithChange(s, x!.id, c!.id, d!.id).change; // the agent moves it again, between c and d
+    expect(checkAgentChangeRevert(s, c1).map((k) => k.code)).toEqual(["changed"]); // c3 has it now
+    revertAgentChange(s, c3);
+    revertAgentChange(s, c1);
+    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, c!.id, d!.id, a!.id], distinct: true });
+    expect(keyOf(s, x!.id)).toBe(x!.order);
+  });
+});
+
+describe("rows added since are told apart by when they arrived, not by their time or key", () => {
+  it("keeps restored kit members together when a gap below them and the kit's tail were filled since", () => {
+    const s = fixtureStore(), here = s.createBoard({ title: "Here" });
+    const kit = userItem(s, "Kit"), [o, gap, r1, r2, t] = ["O", "Gap", "R1", "R2", "T"].map((title) => userItem(s, title));
+    for (const itemId of [o!, gap!, r1!, r2!, t!]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
+    s.deleteItem(gap!); // a gap below the members the change removes
+    const saveIds = s.addSaves(here.id, [r1!, r2!]).map((x) => x.id);
+    const { confirmation } = previewDeleteSaves(s, { boardId: here.id, saveIds });
+    const { change } = deleteSavedItemsWithChange(s, { boardId: here.id, saveIds, confirmation });
+    s.deleteItem(t!); // and the kit's last member goes too
+    const [n1, n2] = ["N1", "N2"].map((title) => s.addMembership({ kitId: kit, itemId: userItem(s, title), part: null, role: "member" }));
+    revertAgentChange(s, change);
+    const members = s.listMemberships(kit);
+    expect(members.map((m) => m.itemId)).toEqual([o, r1, r2, n1!.itemId, n2!.itemId]);
+    expect(new Set(members.map((m) => m.order)).size).toBe(5);
+    expect(members.slice(3).map((m) => m.order)).toEqual([n1!.order, n2!.order]);
+  });
+
+  it("keeps restored saves together before saves moved in from another board since, which keep their older save time", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), other = s.createBoard({ title: "Other" });
+    const [a, r1, r2] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    s.addSaves(other.id, ["lib_03", "lib_04"]); // saved before the change
+    const { change } = removeSavesWithChange(s, [r1!.id, r2!.id]);
+    copyOrMoveSaves(s, { boardId: other.id, saveIds: s.listSaves(other.id).map((x) => x.id), destinationId: b.id, move: true });
+    const moved = s.listSaves(b.id).filter((x) => x.id !== a!.id);
+    expect(moved.every((x) => x.savedAt <= change.at!)).toBe(true);
+    revertAgentChange(s, change);
+    expect(board(s, b.id)).toMatchObject({ ids: [a!.id, r1!.id, r2!.id, ...moved.map((x) => x.id)], distinct: true });
+    expect(moved.map((x) => keyOf(s, x.id))).toEqual(moved.map((x) => x.order));
+  });
+
+  it("keeps restored saves together before saves added since in the change's own millisecond", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-19T12:00:00.000Z"));
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, r1, r2] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const { change } = removeSavesWithChange(s, [r1!.id, r2!.id]);
+    const [n1, n2] = s.addSaves(b.id, ["lib_03", "lib_04"]);
+    expect([n1!.savedAt, n2!.savedAt]).toEqual([change.at, change.at]);
+    revertAgentChange(s, change);
+    expect(board(s, b.id)).toMatchObject({ ids: [a!.id, r1!.id, r2!.id, n1!.id, n2!.id], distinct: true });
+    expect([keyOf(s, n1!.id), keyOf(s, n2!.id)]).toEqual([n1!.order, n2!.order]);
+  });
+});
