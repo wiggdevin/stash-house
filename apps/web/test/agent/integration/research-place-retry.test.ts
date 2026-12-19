@@ -2,8 +2,10 @@
 // Lane 8, scenario 2 (agent path): research returns 20 results from two explicitly chosen sources, the agent saves 8
 // of them with their provenance, makes a new canvas and places what it saved. Two saves and one placement fail
 // transiently; retrying only the failed subset, plus re-sending work that already landed, leaves exactly one node per
-// selected result and one library item per URL. Real runner, real MCP server (scripted fake CLI), real routes, real
-// sync server. The search adapters, DNS and remote fetches are local fixtures: nothing reaches the network.
+// selected result and one library item per URL. A save sends its result's id and whole provenance back unchanged and
+// only a claim that names one search is verified; refusals say whether they are retryable; and a person's later save of
+// a researched item makes the run's undo refuse with dependents_added, writing nothing. Real runner, real MCP server
+// (scripted fake CLI), real routes, real sync server. Search adapters, DNS and remote fetches are local fixtures.
 import { rmSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
@@ -31,6 +33,10 @@ const { agentGlobals, settleJobs } = await import("@/agent-server/state");
 const { researchResultId } = await import("@/agent-server/research");
 const { solidPng } = await import("@/agent-server/providers/mock");
 const chat = await import("@/app/api/agent/chat/route");
+const researchRoute = await import("@/app/api/agent/research/route");
+const undoRoute = await import("@/app/api/agent/undo/route");
+/** Every request body the research route received, in order. */
+const researchPosts: Record<string, unknown>[] = [];
 const clientAck = await import("@/app/api/agent/client-ack/route");
 const itemRoute = await import("@/app/api/items/[id]/route");
 const canvasesRoute = await import("@/app/api/canvases/route");
@@ -63,7 +69,10 @@ const fetchStub = vi.fn(async (input: string | URL | Request, init?: RequestInit
 const itemBusyOnce = new Set<string>();
 const sourceUrlOf = (id: string) => getStore(fixtureScope()).getItem(id)?.provenance.sourceUrl ?? null;
 const routes: RouteEntry[] = [
-  plainRoute(/^\/api\/agent\/research$/, await import("@/app/api/agent/research/route")),
+  plainRoute(/^\/api\/agent\/research$/, {
+    ...researchRoute,
+    POST: async (req: Request) => { researchPosts.push(await req.clone().json().catch(() => null)); return researchRoute.POST(req); },
+  }),
   // The agent's create_canvas lands here; each registration request is kept to compare with what is stored.
   plainRoute(/^\/api\/canvases$/, {
     ...canvasesRoute,
@@ -77,7 +86,7 @@ const routes: RouteEntry[] = [
   }),
   plainRoute(/^\/api\/agent\/client-command$/, await import("@/app/api/agent/client-command/route")),
   plainRoute(/^\/api\/agent\/client-ack$/, clientAck),
-  plainRoute(/^\/api\/agent\/undo$/, await import("@/app/api/agent/undo/route")),
+  plainRoute(/^\/api\/agent\/undo$/, undoRoute),
 ];
 const unknownRoutes: string[] = [];
 let srv: Awaited<ReturnType<typeof startSyncHttp>>;
@@ -156,9 +165,13 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     expect(found.sources).toEqual({ requested: ["inspo", "awwwards"], searched: ["inspo", "awwwards"], skipped: [], failed: [] });
     expect(found.warnings).toEqual([]);
     expect([mocks.searchInspo.mock.calls.length, mocks.searchWebReferences.mock.calls.length]).toEqual([1, 1]);
+    // Every result carries the whole provenance a save sends back: source, query, the page it was found on (an
+    // Awwwards entry links its live site; an Inspo result is its own page), search time and the other chosen sources
+    // that returned the same URL (none here: the two sources' URLs differ).
     for (const r of results) {
       expect(r.id).toBe(researchResultId(r.url));
-      expect(r.provenance).toMatchObject({ source: r.source, query: QUERY, retrievedAt: expect.any(String) });
+      const pageUrl = r.source === "awwwards" ? expect.stringMatching(/^https:\/\/www\.awwwards\.com\/sites\/lane8-studio-\d+$/) : null;
+      expect(r.provenance).toEqual({ source: r.source, query: QUERY, pageUrl, retrievedAt: expect.any(String), alsoFoundIn: [] });
     }
     expect(new Set(results.map((r) => r.url)).size).toBe(20);
     expect(mocks.searchComponents).not.toHaveBeenCalled();
@@ -170,12 +183,18 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     failOnce.add(picked[1]!.url);
     failOnce.add(picked[6]!.url);
     const key = (i: number) => `pick-${i}`;
-    // A save passes back the provenance its result came with, whole, as the grid does: only a claim that carries the
-    // search's retrievedAt can name one search, so only that is verified. A partial claim may be passed instead.
+    // A save passes back its result's id and the provenance the result came with, whole and unchanged, as the grid
+    // does: only a claim that names exactly one search the server ran (its retrievedAt included) is "matched", and only
+    // "matched" is verified. A partial claim may be passed instead.
     const save = (r: (typeof picked)[number], claim: Record<string, unknown> = r.provenance) =>
       ["save_web_asset", { url: r.url, resultId: r.id, provenance: claim }] as [string, Record<string, unknown>];
-    const verifiedFrom = (r: (typeof picked)[number]) =>
-      ({ research: { resultId: r.id, source: r.source, query: QUERY, retrievedAt: r.provenance.retrievedAt, verified: true, evidence: "matched" } });
+    /** What a verified save records and answers: the search the server ran, whole, marked as matched. */
+    const verifiedFrom = (r: (typeof picked)[number]) => ({
+      resultId: r.id, source: r.source, query: QUERY, pageUrl: r.provenance.pageUrl, retrievedAt: r.provenance.retrievedAt,
+      alsoFoundIn: r.provenance.alsoFoundIn, verified: true, evidence: "matched",
+    });
+    const researchOf = (id: string) => (store().getItem(id)!.provenance.sourceMeta as { research: unknown }).research;
+    const saveBodies = () => researchPosts.filter((b) => b?.action === "save");
 
     // Turn 2: save the 8, make the canvas, place what saved (the third pick's item read is busy once), take the
     // tool's own retry for the failed placement, then re-send the whole placement as a careless agent would.
@@ -195,7 +214,12 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
       ...picked.map((_, i) => ["save_web_asset", i === 1 || i === 6]),
       ["create_canvas", false], ["place_assets", false], ["place_assets", false], ["place_assets", false],
     ]);
-    for (const i of [1, 6]) expect(run1.results[i]!.text).toMatch(/503/);
+    // Each save reached the route with exactly its result's id and provenance, as the search returned them.
+    expect(saveBodies()).toEqual(picked.map((r) => ({ action: "save", url: r.url, resultId: r.id, provenance: r.provenance })));
+    // A busy source is a refusal the agent may send again: the route says so, and the tool passes it on.
+    for (const i of [1, 6]) {
+      expect(JSON.parse(/\{[^{}]*\}$/.exec(run1.results[i]!.text)![0])).toEqual({ status: 502, code: null, retryable: true, remoteStatus: 503 });
+    }
     const savedIds = picked.map((_, i) => (run1.results[i]!.isError ? null : (toolJson(run1.results[i]!.text).item.id as string)));
     // The new canvas is stored under the id and title the agent asked for, registered by its own create_canvas
     // request. Checked before anything below opens the canvas: the sync test fixture's grant registers a missing
@@ -204,12 +228,13 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     expect(canvasPosts).toEqual([{ id: NEW, title: "Lane 8 research picks" }]);
     expect(store().listCanvases().map((c) => ({ ...(c as object) }))).toEqual([{ id: HOME, title: HOME }, { id: NEW, title: "Lane 8 research picks" }]);
 
-    // Provenance survives the save: the result id, the chosen source, the query, the search time, and the server's
-    // own check that the claim names exactly one search it ran.
+    // Provenance survives the save: the result id, the chosen source, the query, the page, the search time, the other
+    // sources, and the server's own check that the claim names exactly one search it ran. The tool answers the same.
     for (const [i, r] of picked.entries()) {
       if (!savedIds[i]) continue;
-      const item = store().getItem(savedIds[i]!) as StashItem;
-      expect(item.provenance.sourceMeta).toMatchObject(verifiedFrom(r));
+      expect((store().getItem(savedIds[i]!) as StashItem).provenance.sourceUrl).toBe(r.url);
+      expect(researchOf(savedIds[i]!)).toEqual(verifiedFrom(r));
+      expect(toolJson(run1.results[i]!.text)).toMatchObject({ deduplicated: false, provenance: verifiedFrom(r) });
     }
 
     const first = toolJson(run1.results[9]!.text);
@@ -246,12 +271,22 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     // The saved item of every pick, in pick order: six from turn 2, the two redone saves from turn 3.
     const itemOf = picked.map((_, i) => savedIds[i] ?? (toolJson(run2.results[again.indexOf(i)]!.text).item.id as string));
     expect(new Set(itemOf).size).toBe(8);
-    // The partial claim is kept as given but stays unverified; the full one is verified; the repeat changed nothing.
-    expect(store().getItem(itemOf[1]!)!.provenance.sourceMeta).toMatchObject({ research: {
-      resultId: picked[1]!.id, source: picked[1]!.source, query: QUERY, retrievedAt: null, verified: false, evidence: "insufficient",
-    } });
-    expect(store().getItem(itemOf[6]!)!.provenance.sourceMeta).toMatchObject(verifiedFrom(picked[6]!));
-    expect(store().getItem(itemOf[3]!)!.provenance.sourceMeta).toMatchObject(verifiedFrom(picked[3]!));
+    // The partial claim reached the route as given, is kept as given and stays unverified ("insufficient": no search
+    // time); the full one is verified; the repeat changed nothing and answers the provenance already recorded.
+    expect(saveBodies().slice(picked.length)).toEqual([
+      { action: "save", url: picked[1]!.url, resultId: picked[1]!.id, provenance: partial },
+      { action: "save", url: picked[6]!.url, resultId: picked[6]!.id, provenance: picked[6]!.provenance },
+      { action: "save", url: picked[3]!.url, resultId: picked[3]!.id, provenance: picked[3]!.provenance },
+    ]);
+    const insufficient = {
+      resultId: picked[1]!.id, source: picked[1]!.source, query: QUERY, pageUrl: null, retrievedAt: null, alsoFoundIn: [], verified: false, evidence: "insufficient",
+    };
+    expect(researchOf(itemOf[1]!)).toEqual(insufficient);
+    expect(toolJson(run2.results[0]!.text)).toMatchObject({ deduplicated: false, provenance: insufficient });
+    expect(researchOf(itemOf[6]!)).toEqual(verifiedFrom(picked[6]!));
+    expect(toolJson(run2.results[1]!.text)).toMatchObject({ deduplicated: false, provenance: verifiedFrom(picked[6]!) });
+    expect(researchOf(itemOf[3]!)).toEqual(verifiedFrom(picked[3]!));
+    expect(toolJson(run2.results[2]!.text)).toMatchObject({ provenance: verifiedFrom(picked[3]!) });
     const outcomes = last.outcomes as { itemId: string; nodeId: string; status: string }[];
     expect(outcomes.map((o) => [o.status, o.itemId])).toEqual([["placed", itemOf[1]], ["placed", itemOf[6]], ["already_placed", itemOf[3]]]);
     expect(outcomes[2]!.nodeId).toBe(nodeOf.get(itemOf[3]!));
@@ -272,6 +307,27 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     // Each failing host was asked twice (failure, retry); every other picked URL once; nothing unpicked was fetched.
     expect([...remoteHits.keys()].sort()).toEqual(picked.map((r) => r.url).sort());
     for (const [i, r] of picked.entries()) expect(remoteHits.get(r.url)).toBe(i === 1 || i === 6 ? 2 : i === 3 ? 2 : 1);
+
+    // Bad input is refused before anything runs, and sending it again would fail the same way: not retryable.
+    const settled = { items: researchItems().map((i) => i.id).sort(), canvas: await canvasNodes() };
+    const bad = await researchRoute.POST(post(`${srv.origin}/api/agent/research`, {
+      action: "save", url: picked[0]!.url, resultId: picked[0]!.id, provenance: { ...picked[0]!.provenance, retrievedAt: "yesterday" },
+    }));
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ error: "bad input", retryable: false });
+
+    // A person then saves one researched item to a board of their own. Undoing turn 2 would delete that item from
+    // under their save, so the whole undo is refused with dependents_added and nothing changes anywhere.
+    const board = store().createBoard({ title: "Lane 8 person's board" }).id;
+    store().addSaves(board, [itemOf[0]!]);
+    const personal = store().listSaves(board);
+    const undo = await undoRoute.POST(post("/api/agent/undo", { runId: run1.start.runId }));
+    expect(undo.status).toBe(409);
+    const refusal = (await undo.json()) as { ok: boolean; undone: boolean; conflicts: { entity: string; id: string; code: string }[] };
+    expect(refusal).toMatchObject({ ok: false, undone: false });
+    expect(refusal.conflicts).toEqual(expect.arrayContaining([expect.objectContaining({ entity: "item", id: itemOf[0], code: "dependents_added" })]));
+    expect({ items: researchItems().map((i) => i.id).sort(), canvas: await canvasNodes() }).toEqual(settled);
+    expect(store().listSaves(board)).toEqual(personal);
     expect(unknownRoutes).toEqual([]);
     expect(refused).toEqual([]);
   });

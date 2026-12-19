@@ -186,7 +186,7 @@ const card = (r: ResearchResultItem) => within(grid()).getByRole("link", { name:
 const domainOf = (url: string) => new URL(url).hostname.replace(/^www\./, "");
 const store = () => getStore(fixtureScope());
 const researchItems = () => store().listItems().filter((i: StashItem) => (i.provenance.sourceMeta as Record<string, unknown> | undefined)?.research !== undefined);
-const researchMeta = (i: StashItem) => (i.provenance.sourceMeta as { research: { resultId: string; source: string; query: string | null } }).research;
+const researchMeta = (i: StashItem) => (i.provenance.sourceMeta as { research: Record<string, unknown> }).research;
 const canvasNodes = (canvasId: string) => withFixtureDoc(srv.sync.hocuspocus, canvasId, (d: Y.Doc) => listItemNodes(d).map((n) => ({ id: n.id, itemId: n.itemId, part: n.part ?? null })));
 const since = (n: number) => page.slice(n).map((r) => `${r.method} ${r.url}`);
 
@@ -306,12 +306,16 @@ describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloa
     expect(button("Place selected").disabled).toBe(true);
     for (const r of picked) expect(within(card(r)).getByText("Placed")).toBeTruthy();
 
-    // Exactly one library item per selected URL, each with the result's provenance, and one node per item.
+    // Exactly one library item per selected URL, each with the result's provenance, and one node per item. The page
+    // sent each result's whole provenance, so the server matched it to the search it ran: verified.
     const items = researchItems();
     expect(items.map((i) => i.provenance.sourceUrl).sort()).toEqual(picked.map((r) => r.url).sort());
     for (const r of picked) {
       const item = items.find((i) => i.provenance.sourceUrl === r.url)!;
-      expect(researchMeta(item)).toMatchObject({ resultId: r.id, source: r.source, query: QUERY });
+      expect(researchMeta(item)).toEqual({
+        resultId: r.id, source: r.source, query: QUERY, pageUrl: r.provenance.pageUrl, retrievedAt: r.provenance.retrievedAt,
+        alsoFoundIn: r.provenance.alsoFoundIn, verified: true, evidence: "matched",
+      });
     }
     const nodes = await canvasNodes(canvasId);
     // One whole-item node for each of the eight saved items, and for nothing else.
@@ -327,9 +331,12 @@ describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloa
     expect(placeRequests.filter((r) => r.method === "POST" && r.url === "/api/canvases")).toHaveLength(1);
     const saves = placeRequests.filter((r) => r.url === "/api/agent/research").map((r) => r.body as { action: string; url: string; resultId: string; provenance: unknown });
     expect(saves.map((s) => s.url)).toEqual([...picked.map((r) => r.url), picked[1]!.url]);
+    // Each save sends the result's id and its provenance whole and unchanged, search time and other sources included.
     for (const s of saves) {
       const r = picked.find((p) => p.url === s.url)!;
-      expect(s).toMatchObject({ action: "save", resultId: r.id, provenance: r.provenance });
+      expect(s).toMatchObject({ action: "save", resultId: r.id });
+      expect(s.provenance).toEqual(r.provenance);
+      expect(r.provenance).toEqual(expect.objectContaining({ retrievedAt: expect.any(String), alsoFoundIn: expect.any(Array) }));
     }
     // The server downloaded only selected results: never one that was not picked.
     expect([...remoteHits.keys()].sort()).toEqual(picked.map((r) => r.url).sort());
@@ -351,7 +358,9 @@ describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloa
     fireEvent.click(button(`Select ${results.indexOf(again) + 1}. ${again.title}`));
     click("Save");
     await within(grid()).findByText("1 of 1 saved");
-    expect(page.filter((r) => r.url === "/api/agent/research").at(-1)).toMatchObject({ method: "POST", body: { action: "save", url: again.url, resultId: again.id, provenance: again.provenance } });
+    const replayed = page.filter((r) => r.url === "/api/agent/research").at(-1)!;
+    expect(replayed).toMatchObject({ method: "POST", body: { action: "save", url: again.url, resultId: again.id } });
+    expect((replayed.body as { provenance: unknown }).provenance).toEqual(again.provenance);
     expect(researchItems()).toHaveLength(8);
 
     // 5. Replay of a tampered stored payload: invalid, unsafe and repeated rows are dropped, valid rows keep their
