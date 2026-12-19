@@ -242,7 +242,7 @@ describe("restoreRemovedNodes", () => {
       [{ ...inv, nodes: inv.nodes.slice(1) }, /exactly the removed and cascaded/],
       [{ ...inv, nodes: inv.nodes.map((s, i) => (i ? s : { ...s, data: { ...s.data, id: "x" } })) }, /data.id does not match/],
       [{ ...inv, removed: [...inv.removed, inv.removed[0]] }, /repeat an id/],
-      [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: { left: 0, top: 0, width: 1, height: 1, scaleX: 1, scaleY: 1, angle: 0 } }] }, /not a removed group/],
+      [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: { left: 0, top: 0, width: 1, height: 1, scaleX: 1, scaleY: 1, angle: 0 }, reach: { x0: 0, y0: 0, x1: 1, y1: 1 } }] }, /not a removed group/],
       [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false }] }, /ref, sum or key is missing/],
       [{ ...inv, containers: [{ id: c.kit, map: "artboards", parentId: null, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: null, before: null }] }, /listed twice/],
       [{ ...inv, containers: [{ id: c.kit, map: "artboards", locked: false }] }, /container entry is not/],
