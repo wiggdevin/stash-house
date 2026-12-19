@@ -45,9 +45,11 @@ export async function fetchPlaceableItem(ctx: ToolContext, id: string): Promise<
 
 /**
  * The parent checks place_assets always made, now reported per entry, plus the refusals placement itself would hit
- * (a frame parent, a parent that is neither a section nor an item, a locked section).
+ * (a frame parent, a parent that is neither a section nor an item, a locked section) and the one the sync server
+ * makes: an attached part sits only on a card of its own library item. Each is caught here, before the batch, because
+ * the sync server refuses a whole update for one bad node, which would take the valid entries down with it.
  */
-export function parentProblem(ctx: ToolContext, doc: Doc, parentId: string): PlaceAssetFailure | null {
+export function parentProblem(ctx: ToolContext, doc: Doc, parentId: string, entry: { itemId: string; part?: string | null }): PlaceAssetFailure | null {
   if (!hasNode(doc, parentId)) return failure("parent_not_found", `parent ${parentId} not found`);
   const section = get<Json>(doc, "sections", parentId);
   if (isOutsideAgent(ctx)) {
@@ -59,6 +61,9 @@ export function parentProblem(ctx: ToolContext, doc: Doc, parentId: string): Pla
   const type = get<Json>(doc, "artboards", parentId)?.type;
   if (type === "frame") return failure("parent_not_allowed", `parent ${parentId} is a frame; an item cannot go inside a frame, add a layer instead`);
   if (type !== "item") return failure("parent_not_allowed", `parent ${parentId} is not a section or an item`);
+  if (entry.part && get<Json>(doc, "artboards", parentId)?.itemId !== entry.itemId) {
+    return failure("parent_not_allowed", `part ${entry.part} of item ${entry.itemId} can attach only to a card of that item, and ${parentId} shows another one`);
+  }
   return null;
 }
 export const isSection = (doc: Doc, id: string | null | undefined): id is string => typeof id === "string" && root(doc, "sections").has(id);

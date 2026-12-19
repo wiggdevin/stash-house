@@ -68,4 +68,23 @@ describe("research source choice and provenance", () => {
     expect(calls.at(-1)!.body.provenance).toEqual({ source: "url", query: null, pageUrl: null });
     expect((await callMcpTool(ctx, "save_web_asset", { url: result.url, resultId: "rr_nothex" })).isError).toBe(true);
   });
+
+  it("a repeat save that finds its card already placed succeeds only once the sync server confirms the canvas", async () => {
+    const doc = createCanvasDoc();
+    let fail = true, flushes = 0;
+    const { ctx } = makeTestCtx({
+      canvas: doc,
+      routes: { "POST /agent/research": () => [200, { item: savedItem, deduplicated: true }] },
+      flush: async () => { flushes++; if (fail) throw new Error("the sync server did not confirm the write"); },
+    });
+    const input = { url: result.url, placeOnCanvas: true };
+    await expect(H.save_web_asset(ctx, input)).rejects.toThrow(/^save_web_asset on canvas main: the sync server has not confirmed the canvas/);
+    expect(listItemNodes(doc)).toHaveLength(1);
+    await expect(H.save_web_asset(ctx, input)).rejects.toThrow(/has not confirmed the canvas/);
+    expect(flushes).toBe(2);
+    fail = false;
+    expect(parseUntrusted(await H.save_web_asset(ctx, input)).placed).toMatchObject({ alreadyPlaced: true });
+    expect(flushes).toBe(3);
+    expect(listItemNodes(doc)).toHaveLength(1);
+  });
 });

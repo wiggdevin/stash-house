@@ -17,7 +17,7 @@ import {
   allowNonGrow, apiFetch, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
 } from "./maker/http";
 import {
-  failure, fetchPlaceableItem, isSection, parentProblem, placementResult, placementSlots, type FetchedItem,
+  clipError, failure, fetchPlaceableItem, isSection, parentProblem, placementResult, placementSlots, type FetchedItem,
   type PlaceAssetFailure, type PlacedNodeSummary,
 } from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
@@ -58,6 +58,13 @@ async function withTargetCanvas<T>(
     );
   }
   throw new ToolError(`cannot open canvas ${targetId}: multi-canvas peer manager is not configured`);
+}
+
+/** Waits for the sync server to confirm this copy of the canvas; a refusal names the call and says a repeat is safe. */
+async function confirmSync(flush: () => Promise<void>, what: string): Promise<void> {
+  try { await flush(); } catch (e) {
+    throw new ToolError(`${what}: the sync server has not confirmed the canvas (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again in this run to confirm it; it writes nothing twice`);
+  }
 }
 
 function assertLockEditable(ctx: ToolContext, doc: Doc, ids: readonly string[]): void {
@@ -528,7 +535,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
           return;
         }
         if (entry.parentId) {
-          const problem = parentProblem(ctx, doc, entry.parentId);
+          const problem = parentProblem(ctx, doc, entry.parentId, { itemId: item.id, part: entry.part ?? null });
           if (problem) { failed.set(index, problem); return; }
         }
         try {
@@ -629,7 +636,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         placed: input.items.flatMap((_, index) => written.nodes.get(index) ?? []),
         ...(sectionId ? { sectionId } : {}),
       });
-      if (written.nodes.size) await flush();
+      // Confirm with the sync server whenever a node is reported as on the canvas: an already_placed slot may be one an
+      // earlier call wrote locally whose sync was never confirmed, and success must not rest on that copy alone.
+      if (result.nodeIds.length) await confirmSync(flush, `place_assets on canvas ${canvasId}`);
       if (!result.nodeIds.length) {
         throw new ToolError(`place_assets placed nothing on canvas ${canvasId}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
       }
@@ -931,7 +940,10 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         // a repeat save of the same URL returns the same item; in one run it lands on the canvas once
         const stableId = slotNodeId(`save_web_asset\u0000${canvasId}\u0000${o}\u0000run:${ctx.config.runId}`, savedItem.id);
         const had = get<Json>(doc, "artboards", stableId);
-        if (had?.type === "item" && had.itemId === savedItem.id && createdByOrigin(had, o)) return { canvasId, nodeId: stableId, alreadyPlaced: true as const };
+        if (had?.type === "item" && had.itemId === savedItem.id && createdByOrigin(had, o)) {
+          await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
+          return { canvasId, nodeId: stableId, alreadyPlaced: true as const };
+        }
         const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
         const cache = cardDrawOf(ctxForDraw, savedItem);
         const size = placedSize({ cache });
@@ -954,7 +966,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
             }),
           "could not place saved web asset on canvas",
         );
-        await flush();
+        await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
         return { canvasId, nodeId };
       });
     }

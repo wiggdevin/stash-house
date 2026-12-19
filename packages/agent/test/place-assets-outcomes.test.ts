@@ -1,4 +1,4 @@
-import { agentCreateSection, agentPlaceItem, createCanvasDoc, createFrame, createSection, get, groupMemberIds, listGroups, listItemNodes, LOCAL, setLocked } from "@stash/doc";
+import { agentCreateSection, agentPlaceItem, createCanvasDoc, createFrame, createSection, get, groupMemberIds, listGroups, listItemNodes, LOCAL, setLocked, updateProblem } from "@stash/doc";
 import { PlaceAssetsInputSchema, PlaceAssetsResultSchema, type PlaceAssetsInput, type PlaceAssetsResult } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -149,21 +149,57 @@ describe("place_assets per-item outcomes", () => {
     expect(listItemNodes(a)).toHaveLength(4);
   });
 
-  it("an interrupted call whose write landed is safe to send again", async () => {
+  it("an interrupted call whose write landed is safe to send again, and a repeat succeeds only once sync confirms", async () => {
     const doc = createCanvasDoc();
-    let fail = true;
+    let fail = true, flushes = 0;
     const { ctx } = makeTestCtx({
       canvas: doc,
       routes: itemRoutes("i1", "i2"),
-      flush: async () => { if (fail) throw new Error("sync server did not confirm"); },
+      flush: async () => { flushes++; if (fail) throw new Error("the sync server did not confirm the write"); },
     });
     const input: PlaceAssetsInput = { operationId: "op-interrupt-1", items: [{ itemId: "i1" }, { itemId: "i2" }] };
-    await expect(H.place_assets(ctx, input)).rejects.toThrow(/did not confirm/);
+    await expect(H.place_assets(ctx, input)).rejects.toThrow(/^place_assets on canvas main: the sync server has not confirmed the canvas \(the sync server did not confirm the write\); send the same call again/);
     expect(listItemNodes(doc)).toHaveLength(2);
+    expect(flushes).toBe(1);
+
+    // the repeat finds both slots filled locally, but that copy was never confirmed: it is not a success yet
+    const stillDown = await callMcpTool(ctx, "place_assets", input as Record<string, unknown>);
+    expect(stillDown.isError).toBe(true);
+    expect(stillDown.text).toMatch(/has not confirmed the canvas/);
+    expect(flushes).toBe(2);
+
     fail = false;
+    const before = Y.encodeStateVector(doc);
     const again = await place(ctx, input);
     expect(again.counts).toEqual({ requested: 2, placed: 0, alreadyPlaced: 2, failed: 0 });
+    expect(flushes).toBe(3);
+    expect(Y.encodeStateVector(doc)).toEqual(before);
     expect(listItemNodes(doc)).toHaveLength(2);
+  });
+
+  it("refuses an attached part under another item's card before the batch, so the update the sync server sees is valid", async () => {
+    const doc = createCanvasDoc();
+    const cardA = agentPlaceItem(doc, { itemId: "i1", itemKind: "image", x: 0, y: 0 }, ME);
+    const { ctx } = makeTestCtx({ canvas: doc, routes: itemRoutes("i1", "i2", "i3") });
+    const before = createCanvasDoc();
+    Y.applyUpdate(before, Y.encodeStateAsUpdate(doc));
+    const updates: Uint8Array[] = [];
+    doc.on("update", (u: Uint8Array) => updates.push(u));
+    const res = await place(ctx, {
+      operationId: "op-parts-01",
+      items: [
+        { itemId: "i2", part: "assets[0]", parentId: cardA }, // item B's part on item A's card: refused
+        { itemId: "i3" },
+        { itemId: "i1", part: "assets[0]", parentId: cardA }, // item A's own part on its card: fine
+      ],
+    });
+    expect(res.outcomes.map((o) => (o.status === "failed" ? o.code : o.status))).toEqual(["parent_not_allowed", "placed", "placed"]);
+    expect(res.outcomes[0]).toMatchObject({ retryable: false, error: expect.stringMatching(/part assets\[0\] of item i2 can attach only to a card of that item/) });
+    expect(res.retry).toBeUndefined();
+    expect(updates.length).toBeGreaterThan(0);
+    expect(updateProblem(before, Y.mergeUpdates(updates))).toBeNull();
+    const own = listItemNodes(doc).find((n) => n.id === res.nodeIds[1]);
+    expect(own).toMatchObject({ itemId: "i1", part: "assets[0]", parentId: cardA });
   });
 
   it("gives repeated items their own slots, and keys and operationIds decide what is a new copy", async () => {

@@ -1,5 +1,5 @@
 import { agentCreateSection, agentPlaceItem, createCanvasDoc, groupMemberIds, listGroups, listItemNodes, LOCAL, placeItem, remove } from "@stash/doc";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
 import type { ToolContext } from "../src/tools";
 import { TOOL_HANDLERS as H } from "../src/tools";
@@ -81,6 +81,55 @@ describe("remove_nodes records its undo", () => {
     expect(listItemNodes(doc)).toEqual([]);
     expect(listGroups(doc)).toEqual([]);
     expect(ctx.budget.removals).toBe(2);
+  });
+
+  it("reserves the removal budget before it waits on the record and gives it back only after a confirmed rollback", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a"), b = mine(doc, "b", 400);
+    let release!: (r: Response) => void;
+    const held = new Promise<Response>((r) => { release = r; });
+    const { ctx, sent } = recordingCtx(doc, (s) => (s.body.record.inverse.removed.includes(a) ? held : recorded(s)), { maxRemovals: 1 });
+
+    // A removes one node and waits on its record; B starts meanwhile and finds the budget already taken
+    const first = H.remove_nodes(ctx, { nodeIds: [a] });
+    expect(ctx.budget.removals).toBe(1);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await expect(H.remove_nodes(ctx, { nodeIds: [b] })).rejects.toThrow("this run may remove at most 1 nodes (0 left)");
+    expect(sent).toHaveLength(1);
+    expect(listItemNodes(doc).map((n) => n.id)).toEqual([b]);
+
+    // A's record is refused: A is put back, sync confirms, and only then is the budget given back
+    release(jsonRes(409, { ok: false, recorded: false, error: "the run holds too many changes to record another" }));
+    await expect(first).rejects.toThrow(/^nothing was removed: the removal could not be recorded for undo/);
+    expect(ctx.budget.removals).toBe(0);
+    expect(listItemNodes(doc).map((n) => n.id).sort()).toEqual([a, b].sort());
+    expect(await H.remove_nodes(ctx, { nodeIds: [b] })).toMatchObject({ removed: [b], undoRecorded: true });
+    expect(ctx.budget.removals).toBe(1);
+
+    // when A's record is accepted the reservation simply stands
+    const doc2 = createCanvasDoc();
+    const c = mine(doc2, "c"), e = mine(doc2, "e", 400);
+    let ok!: () => void;
+    const gate = new Promise<void>((r) => { ok = r; });
+    const two = recordingCtx(doc2, async (s) => { if (s.body.record.inverse.removed.includes(c)) await gate; return recorded(s); }, { maxRemovals: 1 });
+    const pending = H.remove_nodes(two.ctx, { nodeIds: [c] });
+    await expect(H.remove_nodes(two.ctx, { nodeIds: [e] })).rejects.toThrow("(0 left)");
+    ok();
+    expect(await pending).toMatchObject({ removed: [c], undoRecorded: true });
+    expect(two.ctx.budget.removals).toBe(1);
+  });
+
+  it("does not claim nothing was removed when the sync server has not confirmed the put-back", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a");
+    const { ctx } = recordingCtx(doc, () => jsonRes(404, { ok: false, recorded: false, error: "Agent run is not live" }), {
+      flush: async () => { throw new Error("the sync server did not confirm the write"); },
+    });
+    const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [a] });
+    expect(res.isError).toBe(true);
+    expect(res.text).toBe("the removal could not be recorded for undo (Agent run is not live; HTTP 404); the nodes were put back here but the sync server has not confirmed it (the sync server did not confirm the write), so check the canvas before you remove them again");
+    expect(listItemNodes(doc).map((n) => n.id)).toEqual([a]);
+    expect(ctx.budget.removals).toBe(1); // not given back: the rollback is unconfirmed
   });
 
   it("records nothing when nothing was removed, and a paired outside agent keeps its inverse in the result only", async () => {

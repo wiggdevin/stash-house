@@ -9,6 +9,7 @@ import * as makerApp from "./maker/app";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
 import * as makerClip from "./maker/clip";
+import { clipError } from "./place-outcomes";
 import { allowNonGrow, apiFetch, assertEditableIds, editRefusal, flushed, MAX_VIEW_CALLS, mediaOut, needCanvas as needCanvasPair, origin, post, refundMakerBudget, takeMakerBudget } from "./maker/http";
 import * as makerLibrary from "./maker/library";
 import * as makerMotion from "./maker/motion";
@@ -552,7 +553,10 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       const dry = doRemove(probe), n = dry.removed.length + dry.cascaded.length;
       if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
     } finally { probe.destroy(); }
-    const out = doRemove(doc);
+    const out = doRemove(doc), taken = out.removed.length + out.cascaded.length;
+    // Reserved before the first await, so a call that starts while this one waits on its undo record sees it. It is
+    // given back only once the nodes are confirmed back on the canvas.
+    ctx.budget.removals += taken;
     const recorded = out.removed.length > 0 && !isOutsideAgent(ctx);
     if (recorded) {
       // Removal and its undo record land together: if the record is refused, the nodes are put back. A paired
@@ -560,13 +564,17 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       const refusal = await recordRemoval(ctx, out.inverse);
       if (refusal) {
         const back = restoreRemovedNodes(doc, out.inverse, me);
-        await Promise.resolve(ctx.flush?.()).catch(() => {}); // keep the refusal as the error the agent sees
-        if (back.status !== "refused") throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${refusal})`);
-        ctx.budget.removals += out.removed.length + out.cascaded.length; // the removal stands, so it counts
-        throw new ToolError(`the nodes were removed but could not be recorded for undo (${refusal}), and putting them back was refused: ${back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}`.slice(0, 160)).join("; ")}`);
+        if (back.status === "refused") {
+          throw new ToolError(`the nodes were removed but could not be recorded for undo (${refusal}), and putting them back was refused: ${back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}`.slice(0, 160)).join("; ")}`);
+        }
+        const unsynced = await Promise.resolve(ctx.flush?.()).then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e)));
+        if (unsynced !== null) {
+          throw new ToolError(`the removal could not be recorded for undo (${refusal}); the nodes were put back here but the sync server has not confirmed it (${unsynced}), so check the canvas before you remove them again`);
+        }
+        ctx.budget.removals = Math.max(0, ctx.budget.removals - taken);
+        throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${refusal})`);
       }
     }
-    ctx.budget.removals += out.removed.length + out.cascaded.length;
     return flushed(ctx, {
       removed: out.removed,
       refused: out.refused,
