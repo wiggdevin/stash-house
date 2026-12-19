@@ -17,12 +17,14 @@ function recordingCtx(doc: Y.Doc, answer: (s: Sent) => Response | Promise<Respon
   return { ctx: makeTestCtx({ canvas: doc, api, ...opts }).ctx, sent };
 }
 const recorded = (s: Sent) => jsonRes(200, { ok: true, recorded: true, runId: s.headers.get("x-stash-agent-run"), canvasId: s.body.record.canvasId, pending: 1 });
+const clientsOf = (doc: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
 const mine = (doc: Y.Doc, itemId: string, x = 0) => agentPlaceItem(doc, { itemId, itemKind: "image", x, y: 0 }, ME);
 
 describe("remove_nodes records its undo", () => {
   it("posts the removal inverse to the run's undo list and reports it", async () => {
     const doc = createCanvasDoc();
     const a = mine(doc, "a"), human = placeItem(doc, { itemId: "h", itemKind: "image", x: 600, y: 0 }, LOCAL);
+    const writersBefore = clientsOf(doc);
     const { ctx, sent } = recordingCtx(doc, recorded);
     const out = await H.remove_nodes(ctx, { nodeIds: [a, human] }) as Record<string, unknown>;
     expect(out).toMatchObject({ removed: [a], refused: [human], undoRecorded: true });
@@ -38,8 +40,47 @@ describe("remove_nodes records its undo", () => {
         canvasId: "main",
         label: "Removed 1 node",
         inverse: expect.objectContaining({ kind: "canvas-node-removal", version: 1, removed: [a], cascaded: [] }),
+        clocks: expect.any(Object),
       },
     });
+    // the removal was written under a client id of its own, and the record carries the clock that write reached
+    const clocks = sent[0]!.body.record.clocks as Record<string, number>;
+    expect(Object.keys(clocks)).toHaveLength(1);
+    const [writer, clock] = Object.entries(clocks)[0]!;
+    expect(writer).toMatch(/^\d+$/);
+    expect(Number(writer)).not.toBe(doc.clientID);
+    expect(writersBefore.has(Number(writer))).toBe(false);
+    expect(clock).toBeGreaterThanOrEqual(1);
+    expect(clientsOf(doc).get(Number(writer))).toBe(clock); // the canvas holds exactly what the record says it wrote
+  });
+
+  it("never lets a record become undoable when a person deletes the node before its answer, even if the cancel is lost", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a");
+    // the route commits the record, then the person deletes the node before the agent hears 200
+    const { ctx, sent } = recordingCtx(doc, (s) => {
+      if (s.body.cancel) return jsonRes(200, { cancelled: true });
+      if (s.body.record.inverse.removed.includes(a)) remove(doc, [a], LOCAL);
+      return jsonRes(200, { ok: true, recorded: true, runId: s.headers.get("x-stash-agent-run"), canvasId: "main", changeId: 7, pending: 1 });
+    });
+    const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [a] });
+    expect(res.isError).toBe(true);
+    expect(res.text).toBe("nothing was removed: these nodes changed on the canvas while the removal was being recorded, so they were left as they are; look at them again before you remove them");
+    expect(ctx.budget.removals).toBe(0);
+    expect(listItemNodes(doc)).toEqual([]); // the person's deletion stands
+    // the prepared record is taken back, best effort, by the id the route gave it
+    expect(sent.map((s) => Object.keys(s.body)[0])).toEqual(["record", "cancel"]);
+    expect(sent[1]!.body).toEqual({ cancel: { canvasId: "main", changeId: 7 } });
+    expect(sent[1]!.headers.get("x-stash-agent-run")).toBe(ctx.config.runId);
+    // if that cancel is lost the record stays, but nothing ever writes under its client id, so the canvas never
+    // holds its clocks and the undo route restores nothing from it, even after the agent writes again
+    const phantom = sent[0]!.body.record.clocks as Record<string, number>;
+    const held = () => Object.entries(phantom).every(([id, n]) => (clientsOf(doc).get(Number(id)) ?? 0) >= n);
+    expect(held()).toBe(false);
+    const b = mine(doc, "b");
+    expect(await H.remove_nodes(ctx, { nodeIds: [b] })).toMatchObject({ removed: [b], undoRecorded: true });
+    expect(held()).toBe(false);
+    expect(Object.keys(sent[2]!.body.record.clocks)).not.toEqual(Object.keys(phantom));
   });
 
   it("puts everything back and errors when the record is refused or cannot be sent", async () => {

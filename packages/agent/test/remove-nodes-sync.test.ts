@@ -1,5 +1,5 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { agentPlaceItem, createCanvasDoc, listItemNodes, LOCAL, restoreRemovedNodes } from "@stash/doc";
+import { agentPlaceItem, createCanvasDoc, listItemNodes, LOCAL, remove, restoreRemovedNodes } from "@stash/doc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,8 @@ import { TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
 import { BASE_ENV, jsonRes } from "./helpers";
 
 // remove_nodes through a real sync server: the agent's peer, a person's browser and the server's stored document.
-// The undo route is stood in for by the test, which looks at what the server holds at the moment it is asked.
+// The undo route is stood in for by the test, which looks at what the server holds at the moment it is asked, and
+// undoes a receipt by the agreed rule: a kept removal is restored only when the server's canvas holds its clocks.
 
 afterEach(() => vi.unstubAllEnvs());
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -21,7 +22,7 @@ async function until(cond: () => boolean, what: string, ms = 5000) {
 }
 const AGENT = "synthetic.remover";
 
-type Env = { stored: () => string[]; storedVector: () => number[]; browser: Y.Doc; agent: () => Promise<CanvasPeer>; ctxFor: (peer: CanvasPeer, api: ToolContext["api"]) => ToolContext };
+type Env = { stored: () => string[]; storedVector: () => number[]; storedClocks: () => Map<number, number>; browser: Y.Doc; agent: () => Promise<CanvasPeer>; ctxFor: (peer: CanvasPeer, api: ToolContext["api"]) => ToolContext };
 async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "stash-remove-sync-"));
   vi.stubEnv("STASH_DB", join(dir, "stash.db")); vi.stubEnv("STASH_CANVAS_DB", join(dir, "canvas.db")); vi.stubEnv("STASH_STORE_MEDIA", join(dir, "store"));
@@ -44,6 +45,7 @@ async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
       stored: () => load((d) => listItemNodes(d).map((n) => n.id)),
       // every write the server ever stored shows in this vector; the server may compact its rows, never this
       storedVector: () => load((d) => [...Y.encodeStateVector(d)]),
+      storedClocks: () => load((d) => Y.decodeStateVector(Y.encodeStateVector(d))),
       browser,
       agent: async () => {
         const peer = await CanvasPeer.open({ url, canvasId, documentName: grant.name, token: grant.token, agentName: AGENT });
@@ -117,5 +119,107 @@ it("a refused record sends nothing to the server; an accepted one removes after 
     // undo, as the route does, from the stored JSON record: the card comes back for everyone
     expect(restoreRemovedNodes(env.browser, JSON.parse(JSON.stringify(inverse)), LOCAL).status).toBe("restored");
     await until(() => env.stored().includes(b) && listItemNodes(peer.doc).some((n) => n.id === b), "the restore on the server");
+  });
+}, 30_000);
+
+type Kept = { changeId: number; inverse: { removed: string[] }; clocks: Record<string, number> };
+/**
+ * The undo route, stood in: a record is committed (kept, as a change with clocks is) before it is answered, and a
+ * cancel is lost, so every record ever answered stays on the receipt. onRecord runs between the commit and the answer.
+ */
+function undoRoute(canvasId: string, onRecord?: (k: Kept) => unknown) {
+  const kept: Kept[] = [], cancels: number[] = [];
+  const api: ToolContext["api"] = async (path, init) => {
+    if (path !== "/agent/undo") return jsonRes(404, { error: "not found" });
+    const body = JSON.parse(String(init?.body));
+    if (body.cancel) { cancels.push(body.cancel.changeId); return jsonRes(200, { cancelled: true }); }
+    const k: Kept = { changeId: kept.length + 1, inverse: body.record.inverse, clocks: body.record.clocks };
+    kept.push(k);
+    await onRecord?.(k);
+    return jsonRes(200, { ok: true, recorded: true, runId: BASE_ENV.STASH_AGENT_RUN, canvasId, changeId: k.changeId, pending: kept.length });
+  };
+  return { api, kept, cancels };
+}
+const holds = (sv: Map<number, number>, clocks: Record<string, number>) =>
+  Object.keys(clocks).length > 0 && Object.entries(clocks).every(([id, n]) => (sv.get(Number(id)) ?? 0) >= n);
+/** Undoes a receipt newest first, as the route does: a removal the server's canvas does not hold is never restored. */
+function undoReceipt(env: Env, kept: Kept[]) {
+  const sv = env.storedClocks(), restored: string[] = [], notApplied: string[] = [];
+  for (const k of [...kept].reverse()) {
+    if (!holds(sv, k.clocks)) { notApplied.push(...k.inverse.removed); continue; }
+    const r = restoreRemovedNodes(env.browser, JSON.parse(JSON.stringify(k.inverse)), LOCAL);
+    expect(r.status).toBe("restored");
+    if (r.status === "restored") restored.push(...r.restored);
+  }
+  return { restored, notApplied };
+}
+const ids = (doc: Y.Doc) => listItemNodes(doc).map((n) => n.id);
+
+it("a person's deletion while the record is in flight is never undone, cancel lost or not, and a mixed receipt still undoes the real removal", async () => {
+  await withSync("remove-phantom", async (env) => {
+    const peer = await env.agent();
+    const g = await placed(env, peer, "syn-g"), p = await placed(env, peer, "syn-p");
+    // the route commits p's record, then the person deletes p, and only then does the agent hear 200
+    const route = undoRoute("remove-phantom", async (k) => {
+      if (!k.inverse.removed.includes(p)) return;
+      remove(env.browser, [p], LOCAL);
+      await until(() => !ids(peer.doc).includes(p) && !env.stored().includes(p), "the person's deletion");
+    });
+    const ctx = env.ctxFor(peer, route.api);
+    expect(await H.remove_nodes(ctx, { nodeIds: [g] })).toMatchObject({ removed: [g], undoRecorded: true });
+    await expect(H.remove_nodes(ctx, { nodeIds: [p] })).rejects.toThrow("nothing was removed: these nodes changed on the canvas while the removal was being recorded, so they were left as they are; look at them again before you remove them");
+    expect(ctx.budget.removals).toBe(1);
+    expect(route.cancels).toEqual([2]); // sent, and lost: both records stay on the receipt
+    expect(route.kept.map((k) => k.inverse.removed)).toEqual([[g], [p]]);
+    // the agent writes again before the receipt is undone; it still never writes under p's record's client id
+    const later = await placed(env, peer, "syn-later");
+    await until(() => !env.stored().includes(g), "g's removal on the server");
+    expect(holds(env.storedClocks(), route.kept[0]!.clocks)).toBe(true);
+    expect(holds(env.storedClocks(), route.kept[1]!.clocks)).toBe(false);
+
+    expect(undoReceipt(env, route.kept)).toEqual({ restored: [g], notApplied: [p] });
+    await until(() => env.stored().includes(g) && ids(peer.doc).includes(g), "g's restore on the server");
+    await pause(200);
+    expect(env.stored().sort()).toEqual([g, later].sort()); // p stays deleted, as the person left it
+    expect(ids(env.browser).sort()).toEqual([g, later].sort());
+  });
+}, 30_000);
+
+it("a lost answer or a run that dies before its write reaches the server leaves nothing to undo; one that dies after it stays undoable", async () => {
+  await withSync("remove-crash", async (env) => {
+    const peer = await env.agent();
+    const a = await placed(env, peer, "syn-a"), b = await placed(env, peer, "syn-b");
+    const route = undoRoute("remove-crash", (k) => {
+      if (k.inverse.removed.includes(a)) throw new Error("socket hang up"); // committed, but the answer is lost
+    });
+
+    // a: the record is kept, its answer lost; the agent removes nothing and has no change id to cancel
+    await expect(H.remove_nodes(env.ctxFor(peer, route.api), { nodeIds: [a] })).rejects.toThrow("nothing was removed: the removal could not be recorded for undo (the Stash House web API is not reachable)");
+    expect(route.cancels).toEqual([]);
+
+    // b: the removal reaches the server, then the run dies before the flush answers
+    const dying = { ...env.ctxFor(peer, route.api), flush: () => new Promise<void>(() => {}) };
+    void H.remove_nodes(dying, { nodeIds: [b] });
+    await until(() => !env.stored().includes(b), "b's removal on the server");
+    peer.close();
+
+    // c: a new run's peer; it dies after the record is answered but before its write leaves the process
+    const peer2 = await env.agent();
+    const c = await placed(env, peer2, "syn-c");
+    const route2 = undoRoute("remove-crash", () => { peer2.provider.destroy(); });
+    const lost = { ...env.ctxFor(peer2, route2.api), flush: async () => { throw new Error("the run stopped"); } };
+    await expect(H.remove_nodes(lost, { nodeIds: [c] })).rejects.toThrow(/^the nodes were removed and recorded for undo, but the sync server has not confirmed/);
+    expect(ids(peer2.doc)).not.toContain(c); // removed in the dying process only
+    await pause(300);
+    expect(env.stored().sort()).toEqual([a, c].sort());
+
+    const receipt = [...route.kept, ...route2.kept];
+    expect(receipt.map((k) => k.inverse.removed)).toEqual([[a], [b], [c]]);
+    expect(receipt.map((k) => holds(env.storedClocks(), k.clocks))).toEqual([false, true, false]);
+    expect(undoReceipt(env, receipt)).toEqual({ restored: [b], notApplied: [c, a] });
+    await until(() => env.stored().includes(b), "b's restore on the server");
+    await pause(200);
+    expect(env.stored().sort()).toEqual([a, b, c].sort()); // b back, a and c never left, and nothing doubled
+    expect(ids(env.browser).sort()).toEqual([a, b, c].sort());
   });
 }, 30_000);

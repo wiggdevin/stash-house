@@ -57,22 +57,41 @@ const artGet = (doc: Doc, id: string, key: string) => (root(doc, "artboards").ge
 const allowShrink = (shrinking: boolean) => ({ kind: "cards" as const, allowOverCap: ({ result, beforeBytes, afterBytes }: { result: unknown; beforeBytes: number; afterBytes: number }) => !result || afterBytes <= beforeBytes || (shrinking && afterBytes <= beforeBytes + 64) });
 const needCanvas = (ctx: ToolContext): Doc => needCanvasPair(ctx).doc;
 const RECORD_ERROR_MAX = 300;
-/** Records a canvas removal on this run's undo list (POST /agent/undo). Returns null when recorded, else why not. */
-async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse): Promise<string | null> {
-  if (ctx.config.scope.type !== "canvas") return "not a canvas conversation";
+/**
+ * The Yjs clocks one recorded removal writes under its own writer id (see rehearseRemoval). The canvas holds the
+ * removal exactly when its state vector reaches them, and no other write ever does, so the undo route restores a
+ * recorded removal only when the canvas holds them: a removal that was recorded but never applied is never undone.
+ */
+type RemovalClocks = Record<string, number>;
+type RecordAnswer = { refusal: string } | { refusal: null; changeId: number | null };
+/** Records a canvas removal on this run's undo list (POST /agent/undo) before the canvas changes. */
+async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse, clocks: RemovalClocks): Promise<RecordAnswer> {
+  if (ctx.config.scope.type !== "canvas") return { refusal: "not a canvas conversation" };
   const n = inverse.removed.length;
   let res: Response;
   try {
     res = await ctx.api("/agent/undo", {
       method: "POST",
       headers: { "content-type": "application/json", "x-stash-agent-run": ctx.config.runId },
-      body: JSON.stringify({ record: { action: "remove_nodes", canvasId: ctx.config.scope.canvasId, inverse, label: `Removed ${n} node${n === 1 ? "" : "s"}` } }),
+      body: JSON.stringify({ record: { action: "remove_nodes", canvasId: ctx.config.scope.canvasId, inverse, clocks, label: `Removed ${n} node${n === 1 ? "" : "s"}` } }),
     });
-  } catch { return "the Stash House web API is not reachable"; }
+  } catch { return { refusal: "the Stash House web API is not reachable" }; }
   const body: any = await res.json().catch(() => null);
-  if (res.ok && body?.recorded === true) return null;
+  if (res.ok && body?.recorded === true) return { refusal: null, changeId: Number.isSafeInteger(body.changeId) && body.changeId >= 0 ? body.changeId : null };
   const why = typeof body?.error === "string" ? body.error.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, RECORD_ERROR_MAX) : "";
-  return `${why || "the undo record was refused"}; HTTP ${res.status}`;
+  return { refusal: `${why || "the undo record was refused"}; HTTP ${res.status}` };
+}
+/** Takes back a recorded removal that was never applied. Best effort: its clocks are never held, so undo skips it anyway. */
+async function cancelRemoval(ctx: ToolContext, changeId: number | null): Promise<void> {
+  if (changeId === null || ctx.config.scope.type !== "canvas") return;
+  try {
+    const res = await ctx.api("/agent/undo", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-stash-agent-run": ctx.config.runId },
+      body: JSON.stringify({ cancel: { canvasId: ctx.config.scope.canvasId, changeId } }),
+    });
+    await res.body?.cancel().catch(() => {});
+  } catch { /* the record stays, unheld */ }
 }
 
 function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): unknown {
@@ -346,23 +365,52 @@ function undoProblem(after: Doc, inverse: NodeRemovalInverse): string | null {
   return `${listed}${inside}`;
 }
 type Removal = ReturnType<typeof removeNodesAutonomously>;
-/** What a removal would do, rehearsed on a scratch copy: the live canvas is not touched. */
-function rehearseRemoval(doc: Doc, doRemove: (target: Doc) => Removal, checkUndo: boolean): { dry: Removal; undo: string | null } {
+type Rehearsal = { dry: Removal; undo: string | null; writer: number; clock: number; update: Uint8Array | null };
+const clientsOf = (doc: Doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
+/** A Yjs client id that has never written to this canvas, for one removal's writes only. */
+function freshWriter(doc: Doc): number {
+  const used = clientsOf(doc);
+  for (;;) {
+    const id = crypto.getRandomValues(new Uint32Array(1))[0]!;
+    if (!used.has(id) && id !== doc.clientID) return id;
+  }
+}
+/**
+ * What a removal would do, rehearsed on a scratch copy written by `writer`: the live canvas is not touched. Returns the
+ * clock the removal brings that writer to, and the exact update, which applied to the live canvas in the same turn
+ * is that removal.
+ */
+function rehearseRemoval(doc: Doc, doRemove: (target: Doc) => Removal, checkUndo: boolean, writer: number): Rehearsal {
   const probe = new Y.Doc();
+  probe.clientID = writer;
   try {
     Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
+    const updates: Uint8Array[] = [];
+    probe.on("update", (u: Uint8Array) => { updates.push(u); });
     const dry = doRemove(probe);
-    return { dry, undo: checkUndo && dry.removed.length ? undoProblem(probe, dry.inverse) : null };
+    // Yjs gives a doc a new id when a remote update already used it; the writer's clock only counts if it kept the id
+    const clock = probe.clientID === writer ? clientsOf(probe).get(writer) ?? 0 : 0;
+    return {
+      dry,
+      undo: checkUndo && dry.removed.length ? undoProblem(probe, dry.inverse) : null,
+      writer,
+      clock,
+      update: updates.length ? Y.mergeUpdates(updates) : null,
+    };
   } finally { probe.destroy(); }
 }
 const unsyncedError = (e: unknown) => clipError(e instanceof Error ? e.message : String(e));
 
 /**
  * remove_nodes for one call, run in canvas order (canvas-order.ts). For an in-app run the undo record lands before the
- * canvas changes: the removal is rehearsed on a scratch copy, its record is sent, and only once the record is accepted
- * is the same removal applied to the live canvas, in the turn that checks it still matches. A run that stops while
- * its record is in flight therefore leaves the canvas as it was (and at most a record whose removal never happened),
- * never a removal without a record. A refused record changes nothing, so there is nothing to put back.
+ * canvas changes, and it becomes undoable only through evidence on the canvas that this agent removed the nodes:
+ * - the removal is rehearsed on a scratch copy written under a fresh Yjs client id that nothing else ever uses;
+ * - its record carries the clocks that writer reaches (RemovalClocks), and is sent before anything changes;
+ * - once the record is accepted, the removal is rehearsed again in the same turn under the same writer, and only if it
+ *   still matches is that exact rehearsal applied to the live canvas.
+ * A refused or unanswered record, a peer edit while it was in flight, or a run that stops before the write leaves the
+ * canvas as it was and that writer unused, so the canvas never holds the record's clocks and undo restores nothing
+ * from it. A removal that reached the canvas holds them, even when the run stops before it hears back.
  */
 async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]) {
   const left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx), me = origin(ctx);
@@ -378,7 +426,8 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
   const doRemove = (target: Doc) => removeNodesAutonomously(target, nodeIds, me, { ownerAutonomy: autonomous });
   // A paired outside agent has no run to hold receipts: it removes at once and keeps the inverse in its result only.
   const recorded = !isOutsideAgent(ctx);
-  const { dry, undo } = rehearseRemoval(doc, doRemove, recorded);
+  const writer = freshWriter(doc);
+  const { dry, undo, clock } = rehearseRemoval(doc, doRemove, recorded, writer);
   const n = dry.removed.length + dry.cascaded.length;
   if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
   const result = (out: Removal, withRecord: boolean) => ({
@@ -399,24 +448,29 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
     ctx.budget.removals += out.removed.length + out.cascaded.length;
     return flushed(ctx, result(out, false));
   }
-  // a recorded removal must be one its undo can restore, or it is refused here with nothing changed
+  // a recorded removal must be one its undo can restore, and one the canvas can show it applied, or it is refused
+  // here with nothing changed
   if (undo) throw new ToolError(`nothing was removed: the removal could not be undone (${undo})`);
+  if (clock < 1) throw new ToolError("nothing was removed: the removal could not be undone (it writes nothing the canvas can show it applied)");
   // Reserved before the first await, so a call that starts while this one waits on its record sees it.
   ctx.budget.removals += n;
   const refund = () => { ctx.budget.removals = Math.max(0, ctx.budget.removals - n); };
-  const refusal = await recordRemoval(ctx, dry.inverse);
-  if (refusal) { refund(); throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${refusal})`); }
-  // The record is accepted. The removal applied now must be the one it records: rehearsed again in this turn, so a
-  // peer edit to these nodes while the record was in flight leaves them in place rather than remove something else.
-  if (rehearseRemoval(doc, doRemove, false).dry.inverse.sum !== dry.inverse.sum) {
+  const answer = await recordRemoval(ctx, dry.inverse, { [String(writer)]: clock });
+  if (answer.refusal !== null) { refund(); throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${answer.refusal})`); }
+  // The record is accepted. The removal applied now must be the one it records: rehearsed again in this turn under
+  // the same writer, so a peer edit to these nodes while the record was in flight leaves them in place rather than
+  // remove something else, and the clocks the record carries are the ones this write reaches.
+  const now = rehearseRemoval(doc, doRemove, false, writer);
+  if (now.dry.inverse.sum !== dry.inverse.sum || now.clock !== clock || !now.update) {
     refund();
+    await cancelRemoval(ctx, answer.changeId);
     throw new ToolError("nothing was removed: these nodes changed on the canvas while the removal was being recorded, so they were left as they are; look at them again before you remove them");
   }
-  const out = doRemove(doc);
+  Y.applyUpdate(doc, now.update, me);
   try { await ctx.flush?.(); } catch (e) {
     throw new ToolError(`the nodes were removed and recorded for undo, but the sync server has not confirmed the canvas (${unsyncedError(e)}); check the canvas before you remove anything else`);
   }
-  return result(out, true);
+  return result(now.dry, true);
 }
 
 export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
