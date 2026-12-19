@@ -1,4 +1,4 @@
-import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, getNodeSnapshots, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, removeNodesAutonomously, removeOwnNodes, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, type NodeSnapshot, type OpOrigin, type ReferencePatch } from "@stash/doc";
+import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, removeNodesAutonomously, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, restoreRemovedNodes, type NodeRemovalInverse, type OpOrigin, type ReferencePatch } from "@stash/doc";
 import { frictionInstructions, MAKER_RUN_CAPS, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
@@ -54,6 +54,24 @@ const mapJson = (doc: Doc, bag: "artboards" | "sections", id: string) => (root(d
 const artGet = (doc: Doc, id: string, key: string) => (root(doc, "artboards").get(id) as { get(k: string): unknown } | undefined)?.get(key);
 const allowShrink = (shrinking: boolean) => ({ kind: "cards" as const, allowOverCap: ({ result, beforeBytes, afterBytes }: { result: unknown; beforeBytes: number; afterBytes: number }) => !result || afterBytes <= beforeBytes || (shrinking && afterBytes <= beforeBytes + 64) });
 const needCanvas = (ctx: ToolContext): Doc => needCanvasPair(ctx).doc;
+const RECORD_ERROR_MAX = 300;
+/** Records a canvas removal on this run's undo list (POST /agent/undo). Returns null when recorded, else why not. */
+async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse): Promise<string | null> {
+  if (ctx.config.scope.type !== "canvas") return "not a canvas conversation";
+  const n = inverse.removed.length;
+  let res: Response;
+  try {
+    res = await ctx.api("/agent/undo", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-stash-agent-run": ctx.config.runId },
+      body: JSON.stringify({ record: { action: "remove_nodes", canvasId: ctx.config.scope.canvasId, inverse, label: `Removed ${n} node${n === 1 ? "" : "s"}` } }),
+    });
+  } catch { return "the Stash House web API is not reachable"; }
+  const body: any = await res.json().catch(() => null);
+  if (res.ok && body?.recorded === true) return null;
+  const why = typeof body?.error === "string" ? body.error.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, RECORD_ERROR_MAX) : "";
+  return `${why || "the undo record was refused"}; HTTP ${res.status}`;
+}
 
 function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): unknown {
   if (depth > 12) return null;
@@ -523,33 +541,37 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     return wrote ? flushed(ctx, out) : { ...out, unchanged: true };
   },
   async remove_nodes(ctx, input) {
-    const doc = needCanvas(ctx), left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx);
+    const doc = needCanvas(ctx), left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx), me = origin(ctx);
     if (input.nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)`);
-    const doRemove = (target: Doc) =>
-      autonomous
-        ? removeNodesAutonomously(target, input.nodeIds, origin(ctx), { ownerAutonomy: true })
-        : removeOwnNodes(target, input.nodeIds, origin(ctx));
+    // One rule set for both paths: ownership unless the owner granted autonomy, and nothing locked. The result
+    // carries the JSON inverse that undo restores from, also after a restart.
+    const doRemove = (target: Doc) => removeNodesAutonomously(target, input.nodeIds, me, { ownerAutonomy: autonomous });
     const probe = new Y.Doc();
-    let probeRemovedIds: string[] = [];
     try {
       Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
       const dry = doRemove(probe), n = dry.removed.length + dry.cascaded.length;
       if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
-      probeRemovedIds = [...dry.removed, ...dry.cascaded];
     } finally { probe.destroy(); }
-    const preSnapshots: NodeSnapshot[] = autonomous ? [] : getNodeSnapshots(doc, probeRemovedIds);
     const out = doRemove(doc);
+    if (out.removed.length) {
+      // Removal and its undo record land together: if the record is refused, the nodes are put back.
+      const refusal = await recordRemoval(ctx, out.inverse);
+      if (refusal) {
+        const back = restoreRemovedNodes(doc, out.inverse, me);
+        await ctx.flush?.();
+        throw new ToolError(back.status === "refused"
+          ? `the nodes were removed but could not be recorded for undo (${refusal}), and putting them back was refused: ${back.conflicts.slice(0, 3).map((c) => c.detail).join("; ")}`
+          : `nothing was removed: the removal could not be recorded for undo (${refusal})`);
+      }
+    }
     ctx.budget.removals += out.removed.length + out.cascaded.length;
-    const snapshots: readonly NodeSnapshot[] = "snapshots" in out ? (out.snapshots as readonly NodeSnapshot[]) : preSnapshots;
-    const summary = {
+    return flushed(ctx, {
       removed: out.removed,
       refused: out.refused,
       cascaded: out.cascaded,
-      snapshotCount: snapshots.length,
-      snapshotIds: snapshots.map((s) => s.id),
-    };
-    return flushed(ctx, {
-      ...summary,
+      snapshotCount: out.snapshots.length,
+      snapshotIds: out.snapshots.map((s) => s.id),
+      ...(out.removed.length ? { undoRecorded: true } : {}),
       note: out.refused.length
         ? autonomous
           ? "refused: not found, locked, or with a locked attached part or layer"

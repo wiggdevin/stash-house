@@ -7,7 +7,7 @@ import { APP_MAKER_TOOL_INPUTS, MOTION_MAKER_TOOL_INPUTS, SITE_REVIEW_VIEWS, STO
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { MAX_VIEW_CALLS, TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
-import { MAKE_D as MAKE, makeTestCtx, parseUntrusted as parse, siteState as mkSiteState, siteVersion, TINY_JPEG as JPEG, withMcpClient, type ApiCall, type RouteFn } from "./helpers";
+import { MAKE_D as MAKE, makeTestCtx, parseUntrusted as parse, siteState as mkSiteState, siteVersion, TINY_JPEG as JPEG, UNDO_RECORD_ROUTES, withMcpClient, type ApiCall, type RouteFn } from "./helpers";
 
 const ME = "agent:chat" as const;
 const makeRow = (c: ApiCall) => ({ id: MAKE, canvasId: "main", frameId: c.body.frameId, makeType: c.body.makeType, title: c.body.title, status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: "t", updatedAt: "t" });
@@ -199,7 +199,7 @@ describe("audit3 miscellaneous fixes", () => {
 
     const dRm = createCanvasDoc(), fBig = createFrame(dRm, { makeType: "ad", presetId: "ad-square", x: 0, y: 0, name: "Ad" }, ME);
     for (let i = 0; i < 30; i++) addText(dRm, { frameId: fBig, text: `t${i}`, x: 10, y: 10 + i * 20, width: 100, height: 20 }, ME);
-    const cRm = ctxFor({}, { canvas: dRm });
+    const cRm = ctxFor(UNDO_RECORD_ROUTES, { canvas: dRm });
     await expect(H.remove_nodes(cRm.ctx, { nodeIds: [fBig] })).rejects.toThrow(/at most 20 nodes/);
     expect([getFrame(dRm, fBig) !== null, frameChildren(dRm, fBig).length, cRm.ctx.budget.removals]).toEqual([true, 30, 0]);
     const fSm = createFrame(dRm, { makeType: "ad", presetId: "ad-square", x: 3000, y: 0, name: "Sm" }, ME);

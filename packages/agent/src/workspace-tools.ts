@@ -1,13 +1,13 @@
 import {
-  agentCreateSection, agentPlaceItem, createdByOrigin, detach, duplicateNodes, findFreeCentre,
-  frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
+  agentCreateSection, agentPlaceItem, agentPlaceItemOnce, createdByOrigin, detach, duplicateNodes, findFreeCentre,
+  frameScopeGrant, freeSpot, get, getFrame, getLivePanel, groupName, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
-  rename, reorder, resizeFrame, setBounds, setDisplay, setLivePanelState, setLocked,
-  setNodeTransform, setParent, setShot, setView, setVisible, updateLivePanel, type OpOrigin,
+  rename, reorder, resizeFrame, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
+  setNodeTransform, setParent, setShot, setView, setVisible, slotNodeId, updateLivePanel, type OpOrigin,
 } from "@stash/doc";
 import {
   resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
-  type LivePanelNode, type WorkspaceAgentToolName,
+  type LivePanelNode, type PlaceAssetOutcome, type PlaceAssetsItemInput, type WorkspaceAgentToolName,
 } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "./errors";
@@ -17,8 +17,8 @@ import {
   allowNonGrow, apiFetch, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
 } from "./maker/http";
 import {
-  clipError, failure, fetchPlaceableItem, parentProblem, placementResult, type FetchedItem, type PlaceAssetEntry,
-  type PlaceAssetFailure, type PlaceAssetOutcome, type PlacedNodeSummary,
+  failure, fetchPlaceableItem, isSection, parentProblem, placementResult, placementSlots, type FetchedItem,
+  type PlaceAssetFailure, type PlacedNodeSummary,
 } from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
 import { isOwnerAutonomous, runWithCanvasCap } from "./room";
@@ -472,8 +472,10 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   },
 
   async place_assets(ctx, input) {
-    // Per-item outcomes: a missing item, part or parent fails only its own entry. Whole-call refusals (the canvas
-    // cannot open, the outside-agent size cap) still throw before anything is written.
+    // One outcome per requested item. A missing item, part or parent fails only its own entry, and every entry has
+    // a stable node id (operationId or run, canvas, agent, key), so a repeat call reports what is already there as
+    // already_placed and writes only what is missing. Whole-call refusals (the canvas cannot open, the outside-agent
+    // size cap) still throw before anything is written.
     const uniqueIds = [...new Set(input.items.map((i) => i.itemId))];
     const fetched = new Map<string, FetchedItem>(
       await Promise.all(uniqueIds.map(async (id) => [id, await fetchPlaceableItem(ctx, id)] as const)),
@@ -485,10 +487,21 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
 
     return withTargetCanvas(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush }) => {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
+      const slots = placementSlots(input, { canvasId, origin: o, runId: ctx.config.runId });
       const failed = new Map<number, PlaceAssetFailure>();
-      const prepared: Array<{ index: number; entry: PlaceAssetEntry; item: Json; cache: ReturnType<typeof cardDrawOf>; size: { width: number; height: number } }> = [];
+      const existing = new Map<number, { nodeId: string; x: number; y: number; parentId: string | null }>();
+      const prepared: Array<{ index: number; entry: PlaceAssetsItemInput; nodeId: string; item: Json; cache: ReturnType<typeof cardDrawOf>; size: { width: number; height: number } }> = [];
       input.items.forEach((entry, index) => {
-        const got = fetched.get(entry.itemId)!;
+        const slot = slots[index]!, got = fetched.get(entry.itemId)!;
+        if (slot.duplicate) { failed.set(index, failure("slot_conflict", `key ${slot.key} is used by more than one item in this call`)); return; }
+        if (hasNode(doc, slot.nodeId)) {
+          const n = get<Json>(doc, "artboards", slot.nodeId);
+          const same = n?.type === "item" && createdByOrigin(n, o) && (n.part ?? null) === (entry.part ?? null)
+            && (n.itemId === entry.itemId || ("item" in got && n.itemId === got.item.id));
+          if (same) existing.set(index, { nodeId: slot.nodeId, x: n.left, y: n.top, parentId: typeof n.parentId === "string" ? n.parentId : null });
+          else failed.set(index, failure("slot_conflict", `key ${slot.key} already holds a different node on this canvas`));
+          return;
+        }
         if (!("item" in got)) { failed.set(index, got); return; }
         const item = got.item;
         if (entry.part && !(item.canvas?.parts ?? []).includes(entry.part)) {
@@ -501,11 +514,21 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         }
         try {
           const cache = cardDrawOf(ctxForDraw, item);
-          prepared.push({ index, entry, item, cache, size: placedSize({ cache, display: entry.display }) });
+          prepared.push({ index, entry, nodeId: slot.nodeId, item, cache, size: placedSize({ cache, display: entry.display }) });
         } catch (e) {
           failed.set(index, failure("invalid_item", e instanceof Error ? e.message : `item ${entry.itemId} cannot be drawn`));
         }
       });
+
+      // A repeat of a call that made a section: new entries join the section its earlier entries are in.
+      const wantName = input.sectionName ? groupName(input.sectionName) : null;
+      const joinSection = wantName
+        ? [...existing.entries()].filter(([i]) => !input.items[i]!.parentId).map(([, e]) => e.parentId)
+          .find((sid): sid is string => {
+            const s = sid ? get<Json>(doc, "sections", sid) : undefined;
+            return !!s && s.name === wantName && createdByOrigin(s, o) && s.locked !== true;
+          })
+        : undefined;
 
       const positions = prepared.length
         ? layoutPositions(
@@ -518,6 +541,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
           )
         : [];
 
+      const empty = { nodes: new Map<number, PlacedNodeSummary>(), writeFailures: new Map<number, PlaceAssetFailure>(), sectionId: undefined as string | undefined };
       const written = prepared.length
         ? safeDocOp(
             () =>
@@ -525,61 +549,66 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                 t.transact(() => {
                   const nodes = new Map<number, PlacedNodeSummary>();
                   const writeFailures = new Map<number, PlaceAssetFailure>();
+                  const intoSection = new Map<string, string[]>(), loose: string[] = [];
                   prepared.forEach((p, idx) => {
                     const at = layout === "free"
                       ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
                       : positions[idx]!;
+                    // a section parent is joined through setGroup below so the section refits around its members
+                    const sectionParent = isSection(t, p.entry.parentId) ? p.entry.parentId : null;
                     try {
-                      const nid = agentPlaceItem(t, {
+                      const r = agentPlaceItemOnce(t, p.nodeId, {
                         itemId: p.item.id,
                         itemKind: p.item.kind,
                         part: p.entry.part ?? null,
                         display: p.entry.display,
-                        parentId: p.entry.parentId ?? null,
+                        parentId: sectionParent ? null : (p.entry.parentId ?? null),
                         x: at.x,
                         y: at.y,
                         name: p.item.title,
                         cache: p.cache,
                         parts: p.item.canvas?.parts ?? [],
                       }, o);
-                      nodes.set(p.index, { nodeId: nid, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
+                      if (!r.written) { writeFailures.set(p.index, failure("slot_conflict", `node ${p.nodeId} appeared while placing`)); return; }
+                      nodes.set(p.index, { nodeId: p.nodeId, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
+                      if (sectionParent) intoSection.set(sectionParent, [...(intoSection.get(sectionParent) ?? []), p.nodeId]);
+                      else if (!p.entry.parentId) loose.push(p.nodeId);
                     } catch (e) {
-                      // placeItem validates before it writes, so a refusal leaves nothing behind for this entry
+                      // placement validates before it writes, so a refusal leaves nothing behind for this entry
                       writeFailures.set(p.index, failure("invalid_item", e instanceof Error ? e.message : "the item could not be placed"));
                     }
                   });
+                  for (const [sid, ids] of intoSection) setGroup(t, ids, sid, o);
                   let sectionId: string | undefined;
-                  const warnings: string[] = [];
-                  if (input.sectionName && nodes.size) {
-                    try {
-                      sectionId = agentCreateSection(t, { name: input.sectionName, nodeIds: [...nodes.values()].map((n) => n.nodeId) }, o);
-                    } catch (e) {
-                      warnings.push(`the placed items were not grouped into a section: ${clipError(e instanceof Error ? e.message : "")}`);
-                    }
+                  if (wantName && loose.length) {
+                    if (joinSection) { setGroup(t, loose, joinSection, o); sectionId = joinSection; }
+                    else sectionId = agentCreateSection(t, { name: input.sectionName!, nodeIds: loose }, o);
                   }
-                  return { nodes, writeFailures, sectionId, warnings };
+                  return { nodes, writeFailures, sectionId };
                 }, o),
               ),
             "could not place assets onto canvas",
           )
-        : { nodes: new Map<number, PlacedNodeSummary>(), writeFailures: new Map<number, PlaceAssetFailure>(), sectionId: undefined, warnings: [] as string[] };
+        : empty;
 
       for (const [index, f] of written.writeFailures) failed.set(index, f);
       const outcomes: PlaceAssetOutcome[] = input.items.map((entry, index) => {
         const base = { index, itemId: entry.itemId, part: entry.part ?? null };
         const node = written.nodes.get(index);
         if (node) return { ...base, status: "placed", nodeId: node.nodeId, x: node.x, y: node.y };
-        const f = failed.get(index) ?? failure("invalid_item", "the item was not placed");
-        return { ...base, status: "failed", ...f };
+        const had = existing.get(index);
+        if (had) return { ...base, status: "already_placed", nodeId: had.nodeId, x: had.x, y: had.y };
+        return { ...base, status: "failed", ...(failed.get(index) ?? failure("invalid_item", "the item was not placed")) };
       });
+      const sectionId = written.sectionId ?? joinSection;
       const result = placementResult({
         input,
         canvasId,
         layout,
+        slots,
         outcomes,
         placed: input.items.flatMap((_, index) => written.nodes.get(index) ?? []),
-        ...(written.sectionId ? { sectionId: written.sectionId } : {}),
-        warnings: written.warnings,
+        ...(sectionId ? { sectionId } : {}),
       });
       if (written.nodes.size) await flush();
       if (!result.nodeIds.length) {
@@ -859,6 +888,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.query !== undefined) body.query = input.query;
     if (input.url !== undefined) body.url = input.url;
     if (input.mode !== undefined) body.mode = input.mode;
+    if (input.sources !== undefined) body.sources = input.sources;
     if (input.limit !== undefined) body.limit = input.limit;
     const res = await call<Json>(ctx, "/agent/research", post(body));
     return untrusted(res);
@@ -871,19 +901,26 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.summary !== undefined && input.summary !== null) body.notes = input.summary;
     if (input.tags !== undefined) body.tags = input.tags;
     if (input.boardId !== undefined && input.boardId !== null) body.boardId = input.boardId;
+    if (input.resultId !== undefined) body.resultId = input.resultId;
+    if (input.provenance !== undefined) body.provenance = input.provenance;
     const res = await call<{ item?: Json; boardId?: string; deduplicated?: boolean }>(ctx, "/agent/research", post(body));
-    let placed: { canvasId: string; nodeId: string } | undefined;
+    let placed: { canvasId: string; nodeId: string; alreadyPlaced?: true } | undefined;
     if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
       const savedItem = res.item;
+      const o = origin(ctx);
       placed = await withTargetCanvas(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush }) => {
+        // a repeat save of the same URL returns the same item; in one run it lands on the canvas once
+        const stableId = slotNodeId(`save_web_asset\u0000${canvasId}\u0000${o}\u0000run:${ctx.config.runId}`, savedItem.id);
+        const had = get<Json>(doc, "artboards", stableId);
+        if (had?.type === "item" && had.itemId === savedItem.id && createdByOrigin(had, o)) return { canvasId, nodeId: stableId, alreadyPlaced: true as const };
         const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
         const cache = cardDrawOf(ctxForDraw, savedItem);
         const size = placedSize({ cache });
         const at = defaultSpot(ctx, doc, canvasId, size.width, size.height);
         const nodeId = safeDocOp(
           () =>
-            runWithCanvasCap(ctx, doc, (t) =>
-              agentPlaceItem(t, {
+            runWithCanvasCap(ctx, doc, (t) => {
+              const spec = {
                 itemId: savedItem.id,
                 itemKind: savedItem.kind ?? "link",
                 part: null,
@@ -892,8 +929,10 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                 name: savedItem.title ?? input.title ?? input.url,
                 cache,
                 parts: savedItem.canvas?.parts ?? [],
-              }, origin(ctx)),
-            ),
+              };
+              // an id held by something else (never expected) falls back to a fresh id rather than refusing
+              return hasNode(t, stableId) ? agentPlaceItem(t, spec, o) : agentPlaceItemOnce(t, stableId, spec, o).id;
+            }),
           "could not place saved web asset on canvas",
         );
         await flush();
