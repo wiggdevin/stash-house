@@ -149,6 +149,10 @@ export const STORE_CHANGE_ACTIONS = [
 export const StoreChangeActionSchema = z.enum(STORE_CHANGE_ACTIONS);
 export type StoreChangeAction = z.infer<typeof StoreChangeActionSchema>;
 
+/** A canvas that was already soft-deleted when a change committed, with the deletion stamp it had then. */
+export const DeletedCanvasSchema = z.strictObject({ canvasId: rowId, deletedAt: stamp.min(1) });
+export type DeletedCanvas = z.infer<typeof DeletedCanvasSchema>;
+
 /** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
 export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
 
@@ -170,6 +174,11 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * `seq` numbers the change among its workspace's changes (a counter the store keeps, so it orders changes made in
  * the same millisecond too). Undo uses it to tell which saves and kit members arrived since, and which of its own
  * earlier order-key moves came after this change.
+ *
+ * `deletedCanvases` is present when undo would put canvas picks back: the canvases of those picks that were already
+ * soft-deleted when the change committed, each with its deletion stamp (empty when none was). Undo puts a pick back
+ * on a deleted canvas only when it is still that same deletion; a canvas deleted since, even in the same millisecond,
+ * is refused. A change without it (recorded earlier) falls back to comparing the deletion time with `at`.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -181,6 +190,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   at: z.iso.datetime().optional(),
   missingItems: z.array(z.string().min(1).max(256)).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
   seq: z.number().int().positive().optional(),
+  deletedCanvases: z.array(DeletedCanvasSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
@@ -241,11 +251,23 @@ export const isAgentChangeV2 = (raw: unknown): boolean =>
   typeof raw === "object" && raw !== null && (raw as { v?: unknown }).v === AGENT_CHANGE_VERSION;
 
 /**
- * Reads one stored receipt change. A record with `v: 2` must parse as a typed change (a corrupt one is "invalid",
- * never treated as legacy); every other record is a legacy change and stays on its existing undo path.
+ * Whether a record is a typed change envelope: it names a version (`v`, any value) or a typed kind ("store",
+ * "canvas"). Legacy records carry neither; they are `{ action, ... }` or `{ trashId, ... }` as routes recorded them.
+ */
+const isTypedEnvelope = (raw: Record<string, unknown>): boolean => raw.v !== undefined || raw.kind === "store" || raw.kind === "canvas";
+
+/**
+ * Reads one stored receipt change. A typed envelope must be `v: 2` and parse as a typed change: one of another
+ * version (a newer server's), with no version, or corrupt is "invalid", never treated as legacy, so it can never
+ * reach a legacy undo path that would act on its fields. Every other record is a legacy change and stays on its
+ * existing undo path.
  */
 export function parseAgentChange(raw: Record<string, unknown>): ParsedAgentChange {
-  if (!isAgentChangeV2(raw)) return { version: 1, change: raw };
+  if (!isTypedEnvelope(raw)) return { version: 1, change: raw };
+  if (!isAgentChangeV2(raw)) {
+    const error = raw.v === undefined ? "a typed change must name its version" : `unsupported change version ${String(JSON.stringify(raw.v)).slice(0, 40)}`;
+    return { version: "invalid", change: raw, error };
+  }
   const parsed = AgentChangeV2Schema.safeParse(raw);
   return parsed.success
     ? { version: 2, change: parsed.data }

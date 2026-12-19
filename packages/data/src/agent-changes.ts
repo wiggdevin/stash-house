@@ -2,7 +2,7 @@ import { generateNKeysBetween } from "fractional-indexing";
 import {
   AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, PICKS_MAX, STORE_CHANGE_ACTIONS, StashItemSchema, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
   membershipRowKey, pickRowKey, saveRowKey,
-  type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
+  type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type DeletedCanvas, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
   type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot, type StashItem,
   type StoreAgentChange, type StoreChangeAction, type UndoConflict, type UndoCounts,
 } from "@stash/schema";
@@ -10,7 +10,7 @@ import { MergeBoardsInputSchema } from "@stash/schema";
 import { copyOrMoveSaves, deleteSavedItems, removeBoardSaves } from "./batch-saves";
 import { ChromeStore } from "./chrome-store";
 import { mergeBoards } from "./board-tools";
-import { keepingOrderHistory } from "./order-history";
+import { forgetMovesSince, keepingOrderHistory } from "./order-history";
 import { StoreAccessError, itemRefs, type Store } from "./store";
 import { holdMedia, uploadPathsOfChange } from "./uploads";
 import { nowIso, strictWorkspace } from "./util";
@@ -112,6 +112,8 @@ function diffs<T>(before: readonly T[], after: readonly T[], key: (r: T) => stri
   return out;
 }
 const dedupe = <T>(rows: readonly T[], key: (r: T) => string): T[] => [...new Map(rows.map((r) => [key(r), r])).values()];
+/** The user items (u_<hex>) an item names: what undo has to find again when it puts the item back. */
+const userRefsOf = (item: StashItem): string[] => [...new Set(itemRefs(item).filter((r): r is string => !!r && USER_ITEM_ID.test(r)))];
 /** Stored item text as a valid StashItem, or null when it is not one. */
 function readItem(json: string): StashItem | null {
   try { const parsed = StashItemSchema.safeParse(JSON.parse(json)); return parsed.success ? parsed.data : null; } catch { return null; }
@@ -138,10 +140,10 @@ function storeChange(store: Store, action: StoreChangeAction, rows: Partial<RowD
   const full = { ...emptyRowDiffSet(), ...rows };
   const largest = Math.max(...Object.values(full).map((d) => d.length), merge?.copies.length ?? 0, merge?.duplicates.length ?? 0);
   if (largest > AGENT_CHANGE_ROWS_MAX) throw new AgentChangeTooLargeError(action, largest);
-  const missing = missingItemsOf(store, full);
+  const missing = missingItemsOf(store, full), deletedCanvases = deletedCanvasesOf(store, full);
   const change = StoreAgentChangeSchema.parse({
     v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso(),
-    ...(missing.length ? { missingItems: missing } : {}), seq: nextChangeSeq(store),
+    ...(missing.length ? { missingItems: missing } : {}), seq: nextChangeSeq(store), ...(deletedCanvases ? { deletedCanvases } : {}),
   });
   const hold = holdMedia(store, uploadPathsOfChange(change));
   return hold ? { ...change, mediaHoldId: hold } : change;
@@ -156,7 +158,18 @@ function missingItemsOf(store: Store, rows: RowDiffSet): string[] {
   for (const d of rows.memberships) if (d.before) { refs.add(d.before.kitId); refs.add(d.before.itemId); }
   for (const d of rows.picks) if (d.before) refs.add(d.before.itemId);
   for (const d of rows.boards) if (d.before?.cover) refs.add(d.before.cover);
+  for (const d of rows.items) if (d.before) { const item = readItem(d.before.json); if (item) for (const ref of userRefsOf(item)) refs.add(ref); }
   return [...refs].filter((id) => USER_ITEM_ID.test(id) && !back.has(id) && !readItemRow(store, id)).sort();
+}
+/**
+ * For a change whose undo would put canvas picks back: which of their canvases were soft-deleted already, with the
+ * stamp of that deletion, read in the forward transaction. Undefined when undo puts no pick back.
+ */
+function deletedCanvasesOf(store: Store, rows: RowDiffSet): DeletedCanvas[] | undefined {
+  const canvasIds = [...new Set(rows.picks.filter((d) => d.before !== null).map((d) => d.before!.canvasId))].sort();
+  if (!canvasIds.length) return undefined;
+  const read = store.prepare("SELECT deleted_at FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
+  return canvasIds.flatMap((canvasId) => { const r = read.get(canvasId) as Row | undefined; return r ? [{ canvasId, deletedAt: str(r.deleted_at) }] : []; });
 }
 /** The workspace's next change number (agent_change_seq), taken in the caller's transaction. */
 function nextChangeSeq(store: Store): number {
@@ -463,8 +476,9 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
    * A save's or member's current key read as `target`'s when undos made after this change only re-keyed it there
    * from that key (placeRestored). The walk starts at the row's newest key move and takes every move after this change
    * newest first, each one off the key the next newer one started from: a move whose key the row had already left
-   * (a reorder since, the agent's or a person's) breaks the chain. A person's reorder also deletes the row's moves
-   * (order-history.ts). A move made before this change, or a change without a number, is never followed.
+   * (a reorder since, the agent's or a person's) breaks the chain. A person's reorder also deletes the row's moves,
+   * and an undo that writes a row's key back deletes its moves numbered after that undo's change (order-history.ts).
+   * A move made before this change, or a change without a number, is never followed.
    */
   const movesAfter = store.prepare(`SELECT from_key, to_key FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=? AND seq>? ORDER BY seq DESC LIMIT ${REKEY_CHAIN_MAX}`);
   const asRekeyed = <T extends { order: string }>(entity: "save" | "membership", rowKey: (r: T) => string) => (current: T, target: T): T => {
@@ -577,10 +591,13 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     if (store.prepare("SELECT 1 FROM favorites WHERE workspace_id=:workspace AND item_id=? LIMIT 1").get(id)) add({ entity: "item", id, code: "dependents_added", message: `item ${id} was made a favorite since this change` });
   }
   for (const d of items) if (d.before && d.after === null) author("item", d.before.id, d.before.createdBy);
-  // An item row the undo writes is put back as its stored text, so that text must be a valid item: this one.
+  // An item row the undo writes is put back as its stored text, so that text must be a valid item: this one. The user
+  // items it names must still be there (or have been gone already when the change committed, as missingItems says).
   for (const d of items) if (d.before && writesAny(writes(d), "json", "kind")) {
     const b = d.before, item = readItem(b.json);
-    if (!item || item.id !== b.id || item.kind !== b.kind) add({ entity: "item", id: b.id, code: "unsupported", message: `the saved copy of item ${b.id} is not a valid item, so it cannot be put back` });
+    if (!item || item.id !== b.id || item.kind !== b.kind) { add({ entity: "item", id: b.id, code: "unsupported", message: `the saved copy of item ${b.id} is not a valid item, so it cannot be put back` }); continue; }
+    const gone = userRefsOf(item).filter((ref) => ref !== b.id && !itemExistsAfter(ref));
+    if (gone.length) add({ entity: "item", id: b.id, code: "dependency_missing", message: `item${gone.length === 1 ? "" : "s"} ${gone.slice(0, 3).join(", ")} that item ${b.id} uses ${gone.length === 1 ? "is" : "are"} gone` });
   }
 
   const restoredSlots = new Map<string, string>();
@@ -602,11 +619,22 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     if (!itemExistsAfter(b.kitId) || !itemExistsAfter(b.itemId)) add({ entity: "membership", id, code: "dependency_missing", message: `kit ${b.kitId} or member ${b.itemId} is gone` });
   }
   const pickCanvases = new Map<string, number>();
-  const canvasDeleted = store.prepare("SELECT 1 FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
+  // A canvas deleted after this change would get back a pick it never had while it was in use. One that is still under
+  // the deletion it had when the change committed (`deletedCanvases`) already held the pick, so undo puts it back as
+  // it stood. A change recorded without that list counts only a deletion strictly before its `at` as earlier: at the
+  // same millisecond the order is unknown, so it refuses.
+  const canvasDeletedAt = store.prepare("SELECT deleted_at FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
+  const deletedThen = change.deletedCanvases ? new Map(change.deletedCanvases.map((c) => [c.canvasId, c.deletedAt])) : null;
+  const canvasDeletedSince = (canvasId: string): boolean => {
+    const r = canvasDeletedAt.get(canvasId) as Row | undefined;
+    if (!r) return false;
+    const deletedAt = str(r.deleted_at);
+    return deletedThen ? deletedThen.get(canvasId) !== deletedAt : !(change.at !== undefined && deletedAt < change.at);
+  };
   for (const p of picks) if (p.before && p.after === null) {
     const id = pickRowKey(p.before).replaceAll("\u0000", "/");
     if (!itemExistsAfter(p.before.itemId)) add({ entity: "pick", id, code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick is gone` });
-    if (canvasDeleted.get(p.before.canvasId)) add({ entity: "pick", id, code: "dependency_missing", message: `canvas ${p.before.canvasId} of a canvas pick was deleted` });
+    if (canvasDeletedSince(p.before.canvasId)) add({ entity: "pick", id, code: "dependency_missing", message: `canvas ${p.before.canvasId} of a canvas pick was deleted after this change` });
     pickCanvases.set(p.before.canvasId, 0);
   }
   // A canvas holds at most PICKS_MAX picks: count what stays untouched plus every pick the undo leaves in place.
@@ -802,6 +830,8 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
       if (fields.includes("order") || fields.includes("boardId")) placedSaves.set(s.id, s.boardId);
     } else { insSave.run(s.createdBy, s.id, s.boardId, s.itemId, s.part, s.order, s.note, s.savedAt); placedSaves.set(s.id, s.boardId); }
   }
+  // Moves later undos recorded for these rows lead off keys the undo has just replaced; the placement records its own.
+  forgetMovesSince(store, "save", [...placedSaves.keys()], change.seq);
   const recordMove = keyMoveRecorder(store);
   placeRestoredSaves(store, placedSaves, change, recordMove);
   const insMember = store.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, ?,?,?,?,?,?)");
@@ -812,6 +842,7 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     else insMember.run(m.createdBy, m.kitId, m.itemId, m.part, m.role, m.order);
     if (!fields || fields.includes("order")) placedMembers.set(`${m.kitId}\u0000${m.itemId}\u0000${m.part ?? ""}`, m.kitId);
   }
+  forgetMovesSince(store, "membership", [...placedMembers.keys()], change.seq);
   placeRestoredMembers(store, placedMembers, change, recordMove);
   const insPick = store.prepare("INSERT INTO canvas_picks (workspace_id, canvas_id, item_id, part, role, ord, created_at) VALUES (:workspace, ?,?,?,?,?,?)");
   for (const d of picks) if (d.before) {

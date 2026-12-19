@@ -226,6 +226,16 @@ export class Store {
     if (strictWorkspace()) this.assertOwner();
     return Number(this.prepare("UPDATE canvases SET deleted_at=? WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL").run(nowIso(), id).changes) > 0;
   }
+  /**
+   * Puts a soft-deleted canvas back under its own id, owner only like deleteCanvas. Its document and makes never left
+   * disk, so its content comes back exactly. Sync grants and agent runs the delete ended stay ended. False (nothing
+   * written) unless the canvas is soft-deleted in this workspace.
+   */
+  restoreCanvas(id: string): boolean {
+    this.requireCanvasPhase();
+    if (strictWorkspace()) this.assertOwner();
+    return Number(this.prepare("UPDATE canvases SET deleted_at=NULL WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL").run(id).changes) > 0;
+  }
   renameCanvas(canvasId: string, title: string): boolean {
     this.requireCanvasPhase();
     const clean = title.trim();
