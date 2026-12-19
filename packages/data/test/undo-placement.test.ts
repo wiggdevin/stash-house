@@ -157,6 +157,108 @@ describe("order keys an undo writes back", () => {
   });
 });
 
+describe("undo after an earlier undo re-keyed a row", () => {
+  it("undoes two reorders of one save newest first when the later undo had to re-key it off an older save", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change; // x to the end
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change; // x to the front
+    s.moveSave(a!.id, c!.id, null); // a person moves a to the end, onto the key x had after c1
+    expect(keyOf(s, a!.id)).toBe(c1.rows.saves[0]!.after!.order);
+    revertAgentChange(s, c2);
+    expect(keyOf(s, x!.id)).not.toBe(keyOf(s, a!.id)); // re-keyed off a
+    // A repeat of the same undo reads the re-keyed save as where it put it: done already, not changed since.
+    expect(conflictsOf(() => revertAgentChange(s, c2)).map((k) => k.code)).toEqual(["already_undone"]);
+    revertAgentChange(s, c1);
+    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, c!.id, a!.id], distinct: true });
+    expect(keyOf(s, x!.id)).toBe(x!.order);
+  });
+
+  it("undoes a remove and an earlier reorder of the same save in one go after the remove's undo re-keyed it", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
+    const c2 = removeSavesWithChange(s, [x!.id]).change;
+    s.moveSave(a!.id, c!.id, null);
+    s.transaction(() => { revertAgentChange(s, c2); revertAgentChange(s, c1); });
+    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, c!.id, a!.id], distinct: true });
+  });
+
+  it("follows a save through two undo re-keys, with another change moved and undone in between", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c, d] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03"]);
+    const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change; // x to the end
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change; // x to the front
+    s.moveSave(a!.id, d!.id, null); // onto the key x had after c1
+    revertAgentChange(s, c2); // x re-keyed off a, between d and a
+    const between = keyOf(s, x!.id);
+    const c3 = moveSaveWithChange(s, x!.id, null, c!.id).change; // the agent moves x again
+    s.moveSave(c!.id, d!.id, a!.id); // a person puts c where x was
+    expect(keyOf(s, c!.id)).toBe(between);
+    revertAgentChange(s, c3); // x re-keyed a second time, off c
+    expect([keyOf(s, x!.id) !== between, board(s, b.id).distinct]).toEqual([true, true]);
+    revertAgentChange(s, c1);
+    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, d!.id, c!.id, a!.id], distinct: true });
+    expect(keyOf(s, x!.id)).toBe(x!.order);
+  });
+
+  it("does not follow a key move made before a later change, even when a person puts the save back on that key", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
+    s.moveSave(a!.id, c!.id, null);
+    revertAgentChange(s, c2); // x re-keyed off a: the move is recorded from c1's key to x's new key
+    const moved = keyOf(s, x!.id), old = c1.rows.saves[0]!.after!.order;
+    s.moveSave(x!.id, null, c!.id); s.moveSave(a!.id, x!.id, c!.id);
+    const c3 = moveSaveWithChange(s, x!.id, c!.id, null).change; // a new agent move, onto that old key
+    expect([keyOf(s, x!.id), c3.seq! > c2.seq!]).toEqual([old, true]);
+    s.moveSave(x!.id, null, a!.id); s.moveSave(a!.id, c!.id, null); s.moveSave(x!.id, c!.id, a!.id); // c, x, a by hand
+    expect([board(s, b.id).ids, keyOf(s, x!.id)]).toEqual([[c!.id, x!.id, a!.id], moved]);
+    const frozen = board(s, b.id);
+    expect(conflictsOf(() => revertAgentChange(s, c3)).map((k) => k.code)).toEqual(["changed"]);
+    expect(board(s, b.id)).toEqual(frozen);
+  });
+
+  it("numbers changes in order even within one millisecond, and a change without a number follows no key move", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
+    expect(c2.seq).toBe(c1.seq! + 1);
+    s.moveSave(a!.id, c!.id, null);
+    revertAgentChange(s, c2);
+    const { seq: _seq, ...unnumbered } = c1;
+    expect(conflictsOf(() => revertAgentChange(s, unnumbered)).map((k) => k.code)).toEqual(["changed"]);
+    revertAgentChange(s, c1);
+    expect(board(s, b.id).ids).toEqual([x!.id, c!.id, a!.id]);
+  });
+
+  it("does not read a save a person moved after the re-key as untouched", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
+    s.moveSave(a!.id, c!.id, null);
+    revertAgentChange(s, c2);
+    s.moveSave(x!.id, a!.id, null); // a person moves it to the end
+    const frozen = board(s, b.id);
+    expect(conflictsOf(() => revertAgentChange(s, c1)).map((k) => k.code)).toEqual(["changed"]);
+    expect(board(s, b.id)).toEqual(frozen);
+  });
+
+  it("keeps restored kit members together when members added since filled a gap below them", () => {
+    const s = fixtureStore(), here = s.createBoard({ title: "Here" });
+    const kit = userItem(s, "Kit"), o = userItem(s, "O"), r1 = userItem(s, "R1"), r2 = userItem(s, "R2"), r3 = userItem(s, "R3");
+    for (const itemId of [o, r1, r2, r3]) s.addMembership({ kitId: kit, itemId, part: null, role: "member" });
+    s.deleteItem(r1); // removed outside any change, leaving a gap
+    const saveIds = s.addSaves(here.id, [r2, r3]).map((x) => x.id);
+    const { confirmation } = previewDeleteSaves(s, { boardId: here.id, saveIds });
+    const { change } = deleteSavedItemsWithChange(s, { boardId: here.id, saveIds, confirmation });
+    expect(change.kitTails).toEqual([{ kitId: kit, tail: s.listMemberships(kit)[0]!.order }]);
+    const added = ["N1", "N2", "N3"].map((t) => s.addMembership({ kitId: kit, itemId: userItem(s, t), part: null, role: "member" }));
+    revertAgentChange(s, change);
+    const members = s.listMemberships(kit);
+    expect(members.map((m) => m.itemId)).toEqual([o, r2, r3, ...added.map((m) => m.itemId)]);
+    expect(new Set(members.map((m) => m.order)).size).toBe(6);
+    expect(members.slice(3).map((m) => m.order)).toEqual(added.map((m) => m.order));
+  });
+});
+
 describe("undoing an add after the save moved", () => {
   it("removes a save the agent added and then moved, undone newest first past a save added since", () => {
     const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, c] = s.addSaves(b.id, ["lib_00", "lib_01"]);
@@ -200,6 +302,18 @@ describe("lazily created tables", () => {
     const exec = vi.spyOn(s.db, "exec");
     s.ensureAgentFirstTables(); s.ensureAssistantTables();
     expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("makes them again after SQLite rolled the transaction that made them back on its own", () => {
+    const s = fixtureStore(), has = () => s.db.prepare("SELECT name FROM sqlite_master WHERE name='agent_receipts'").get() !== undefined;
+    const pages = Number(s.db.prepare("PRAGMA page_count").get()!.page_count);
+    s.db.exec(`PRAGMA max_page_count=${pages + 40}`); // the disk fills up mid-transaction
+    expect(() => s.transaction(() => { s.ensureAgentFirstTables(); new ReceiptStore(s).trashEntity("item", "u_x", { big: "x".repeat(2_000_000) }); })).toThrow();
+    expect([s.db.isTransaction, has()]).toEqual([false, false]);
+    s.db.exec("PRAGMA max_page_count=1073741823");
+    s.transaction(() => undefined);
+    expect(new ReceiptStore(s).list()).toEqual([]);
+    expect(has()).toBe(true);
   });
 
   it("makes them again in the outer transaction after the savepoint that made them rolled back", () => {

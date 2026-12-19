@@ -39,9 +39,13 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
     if (depth === 0) { for (const p of PENDING_READY.get(db) ?? []) p.ready.add(db); PENDING_READY.delete(db); }
     return out;
   } catch (e) {
-    db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`);
-    const kept = (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth);
-    if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
+    try { db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`); }
+    finally {
+      // Forgotten even when the rollback itself fails: SQLite may already have rolled the whole transaction back on
+      // its own (disk full), and then nothing made in it exists any more.
+      const kept = db.isTransaction ? (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth) : [];
+      if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
+    }
     throw e;
   }
   finally { TX_DEPTH.set(db, depth); }
