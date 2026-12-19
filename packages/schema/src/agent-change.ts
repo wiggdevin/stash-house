@@ -149,6 +149,9 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * `mediaHoldId` names the media hold written in the same transaction as the change, when its rows reference
  * uploads. The hold keeps those bytes until the change is recorded on a receipt (which releases it), so media an
  * undo needs is never swept while the change is only in a run's memory or journal.
+ *
+ * `at` is when the change committed. Undo uses it to tell rows added since (a save saved later) from rows that were
+ * there already, so a restored row is placed before the newer rows and never shares an order key with them.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -157,6 +160,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   rows: RowDiffSetSchema,
   merge: MergeDetailsSchema.optional(),
   mediaHoldId: MediaHoldIdSchema.optional(),
+  at: z.iso.datetime().optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 

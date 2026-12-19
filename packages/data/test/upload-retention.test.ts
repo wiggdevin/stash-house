@@ -8,9 +8,10 @@ import { PNG, fixtureStore, type FixtureStore } from "./fixture-store";
 const dir = mkdtempSync(join(tmpdir(), "stash-retention-"));
 process.env.STASH_STORE_MEDIA = join(dir, "store");
 const {
-  MEDIA_HOLD_TTL_MS, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, deleteSavedItemsWithChange, deleteUploads, previewDeleteSaves,
+  MEDIA_HOLD_TTL_MS, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, deleteSavedItemsWithChange, deleteUploads, holdChangeMedia, previewDeleteSaves,
   releaseMediaHolds, revertAgentChange, saveUpload, setPendingAgentChanges, sweepWorkspaceUploads, uploadExists, uploadPathsOf, uploadPathsOfChange,
 } = await import("../src/index");
+const { applySync } = await import("../src/savee-sync");
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 afterEach(() => { setPendingAgentChanges(null); vi.restoreAllMocks(); });
 
@@ -110,15 +111,18 @@ describe("uploads an agent change still needs", () => {
     s.close();
   });
 
-  it("keeps uploads that live runs' pending changes reference, and stops when they cannot be read", () => {
+  it("keeps uploads that live runs' pending changes reference, and keeps every upload when they cannot be read", () => {
     const s = fixtureStore(fresh()), upload = oldUpload(s);
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const seen: string[] = [];
     setPendingAgentChanges((workspaceId) => { seen.push(workspaceId); return [{ action: "future", media: { root: "store", path: upload } }]; });
     expect([deleteUploads([upload], s), sweep(s, Date.now() + 2 * DAY), uploadExists(upload, s)]).toEqual([0, [], true]);
     expect(new Set(seen)).toEqual(new Set(["personal"]));
     setPendingAgentChanges(() => { throw new Error("run journal folder unreadable"); });
-    expect(() => deleteUploads([upload], s)).toThrow("run journal folder unreadable");
+    // Cleanup after a failed save calls deleteUploads: it keeps the file and says so rather than throwing into it.
+    warn.mockClear();
+    expect([deleteUploads([upload], s), uploadExists(upload, s)]).toEqual([0, true]);
+    expect(String(warn.mock.calls[0]?.[1] ?? "")).toContain("run journal folder unreadable");
     expect([sweep(s, Date.now() + 2 * DAY), uploadExists(upload, s)]).toEqual([[], true]);
     setPendingAgentChanges(null);
     expect(sweep(s, Date.now() + 2 * DAY)).toEqual([`personal/${upload}`]);
@@ -136,6 +140,69 @@ describe("uploads an agent change still needs", () => {
     expect([copy.deleteUploads([upload], s), copy.sweepWorkspaceUploads({ db: s.db }, Date.now() + 2 * DAY), uploadExists(upload, s)]).toEqual([0, [], true]);
     copy.setPendingAgentChanges(null);
     expect(deleteUploads([upload], s)).toBe(1);
+    s.close();
+  });
+});
+
+describe("references kept as text", () => {
+  it("keeps an upload that a trash entry references through item JSON stored as text, at any depth", () => {
+    const s = fixtureStore(fresh()), shallow = oldUpload(s), deep = oldUpload(s), url = oldUpload(s), loose = oldUpload(s);
+    const item = (path: string) => buildUserItem({ kind: "image", title: "Trashed", payload: { media: { root: "store", path }, width: null, height: null } });
+    const trash = new ReceiptStore(s);
+    const a = trash.trashEntity("item", "u_a", { row: { kind: "image", json: JSON.stringify(item(shallow)) } });
+    trash.trashEntity("item", "u_b", { wrapped: JSON.stringify({ rows: [{ json: JSON.stringify(item(deep)) }] }) });
+    trash.trashEntity("item", "u_c", { row: { json: JSON.stringify({ payload: { poster: `/media/store/${url}` } }) }, note: "{not json" });
+    const later = Date.now() + 2 * DAY;
+    expect([deleteUploads([shallow, deep, url], s), sweep(s, later)]).toEqual([0, [`personal/${loose}`]]);
+    expect([shallow, deep, url].map((p) => uploadExists(p, s))).toEqual([true, true, true]);
+    // Restored from the trash, the entry no longer keeps its media; the item it went back to does, if it holds it.
+    s.db.prepare("UPDATE trash_entries SET restored_at=? WHERE id=?").run(new Date().toISOString(), a.id);
+    expect(sweep(s, later)).toEqual([`personal/${shallow}`]);
+    s.close();
+  });
+
+  it("keeps an upload a typed item row names by URL, and does not stop on toolbar text that is not JSON", () => {
+    const s = fixtureStore(fresh()), byUrl = oldUpload(s), loose = oldUpload(s), at = new Date().toISOString();
+    const row = { id: "u_00000000000000000000000000000001", kind: "link", json: JSON.stringify({ payload: { url: `/w/personal/media/store/${byUrl}` } }), createdBy: "x", createdAt: at, updatedAt: at };
+    const chrome = { scopeKey: "default", configJson: "not json", updatedAt: at };
+    const rows = { boards: [], items: [{ before: row, after: null }], saves: [], memberships: [], picks: [], chromes: [{ before: chrome, after: null }] };
+    new ReceiptStore(s).record({ runId: "r_5", scope: "library", summary: "x", changes: [{ v: 2, kind: "store", action: "delete_items", rows }] });
+    expect([sweep(s, Date.now() + 2 * DAY), uploadExists(byUrl, s), uploadExists(loose, s)]).toEqual([[`personal/${loose}`], true, false]);
+    s.close();
+  });
+});
+
+describe("legacy changes", () => {
+  it("hold their uploads through a restart before the pending source is registered, until a receipt has them", () => {
+    const path = fresh();
+    let s = fixtureStore(path);
+    const upload = oldUpload(s), later = Date.now() + 2 * DAY;
+    const legacy = s.transaction(() => holdChangeMedia(s, { action: "update_item", itemId: "u_x", before: { media: { root: "store", path: upload } } }));
+    expect([legacy.mediaHoldId, holds(s).map((h) => h.path)]).toEqual([expect.stringMatching(/^mh_[0-9a-f]{32}$/), [upload]]);
+    expect(holdChangeMedia(s, legacy)).toBe(legacy);
+    expect(holdChangeMedia(s, { action: "rename_board", boardId: "b_1" })).toEqual({ action: "rename_board", boardId: "b_1" });
+    s.close();
+    s = fixtureStore(path); // restarted: nothing has registered the pending source yet
+    expect([sweep(s, later), deleteUploads([upload], s), uploadExists(upload, s)]).toEqual([[], 0, true]);
+    new ReceiptStore(s).record({ runId: "r_6", scope: "library", summary: "x", changes: [legacy] });
+    expect([holds(s), sweep(s, later), uploadExists(upload, s)]).toEqual([[], [], true]);
+    s.close();
+  });
+});
+
+describe("cleanup that cannot delete", () => {
+  it("keeps a Savee import's files and reports the import failure when its cleanup throws", async () => {
+    const s = fixtureStore(fresh()), logs: string[] = [];
+    s.ensureAgentFirstTables();
+    s.db.prepare("INSERT INTO agent_receipts (id, workspace_id, run_id, scope, summary, changes_json, created_at, undone_at) VALUES ('rc_bad', 'personal', 'r_7', 'library', 'x', 'not json', ?, NULL)").run(new Date().toISOString());
+    vi.spyOn(s, "putItem").mockImplementation(() => { throw new Error("disk full"); });
+    const save = { id: "0".repeat(23) + "1", name: "One", url: "https://savee.com/i/s1/", is_private: false, media: { thumbnail: `https://dm.savee-cdn.com/asset-image/w420/${"0".repeat(21)}abc.avif`, width: 1, height: 1, type: "image" as const } };
+    const plan = { boards: [], skippedBoards: [], saves: [save], heldBack: [], heldBackPrivate: [], inLibrary: new Map<string, string>(), holdPrivateSaves: false };
+    const report = await applySync(s, plan as never, { fetcher: async (u) => (u.endsWith(".jpg") ? PNG : null), log: (l) => logs.push(l) });
+    expect(report.failed).toEqual([{ saveId: save.id, url: save.url, reason: "disk full" }]);
+    expect(logs.some((l) => l.startsWith(`kept the files of ${save.url}`))).toBe(true);
+    const kept = s.db.prepare("SELECT path FROM uploads").all().map((r) => String(r.path));
+    expect([kept.length, kept.every((p) => uploadExists(p, s))]).toEqual([1, true]);
     s.close();
   });
 });

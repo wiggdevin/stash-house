@@ -240,7 +240,8 @@ export async function applySync(store: Store, plan: SyncPlan, opts: { fetcher?: 
       store.putItem(saveeItem(save, got, stamp()));
       report.itemsAdded++;
     } catch (e) {
-      if (got) deleteUploads(got.poster ? [got.media, got.poster] : [got.media], store);
+      // Cleanup must not hide the failure: a delete that cannot run keeps the files for the sweep.
+      if (got) try { deleteUploads(got.poster ? [got.media, got.poster] : [got.media], store); } catch (cleanup) { log(`kept the files of ${save.url}: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`); }
       const reason = e instanceof Error ? e.message : String(e);
       report.failed.push({ saveId: save.id, url: save.url, reason }); log(`${save.url}: ${reason}`);
     }
