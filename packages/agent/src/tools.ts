@@ -1,8 +1,9 @@
-import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, removeNodesAutonomously, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, restoreRemovedNodes, type NodeRemovalInverse, type OpOrigin, type ReferencePatch } from "@stash/doc";
+import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, nodeRemovalInverseProblem, previewRestoreRemovedNodes, removeNodesAutonomously, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, restoreRemovedNodes, type NodeRemovalInverse, type OpOrigin, type ReferencePatch } from "@stash/doc";
 import { frictionInstructions, MAKER_RUN_CAPS, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
 import { appGuide } from "./app-guide";
+import { inCanvasOrder } from "./canvas-order";
 import type { AgentMcpConfig } from "./config";
 import { ToolError } from "./errors";
 import * as makerApp from "./maker/app";
@@ -326,20 +327,23 @@ async function similarTo(ctx: ToolContext, seedId: string, limit: number | undef
 }
 
 /**
- * remove_nodes calls on one canvas run one at a time, each from its removal through its undo record, rollback and sync
- * confirmation. A removal that depends on an earlier one (a group whose member is still waiting on its record) waits
- * for it, so receipts are made, and refusals happen, in the order the calls came in.
+ * Why a removal's undo would not work on the canvas the removal leaves behind, checked on a scratch copy before the
+ * live canvas changes: the record must pass the undo route's own check after a JSON round trip, and restoring it right
+ * after the removal must be possible. null when it is.
  */
-const removalQueues = new WeakMap<Doc, { tail: Promise<void>; active: number }>();
-function inRemovalOrder<T>(doc: Doc, fn: () => Promise<T>): Promise<T> {
-  const q = removalQueues.get(doc) ?? { tail: Promise.resolve(), active: 0 };
-  removalQueues.set(doc, q);
-  // with nothing in flight the call starts in this turn, so its budget reservation is visible at once
-  const run = q.active === 0 ? fn() : q.tail.then(fn);
-  q.active++;
-  const done = () => { q.active--; };
-  q.tail = run.then(done, done);
-  return run;
+function undoProblem(after: Doc, inverse: NodeRemovalInverse): string | null {
+  const stored: unknown = JSON.parse(JSON.stringify(inverse));
+  const invalid = nodeRemovalInverseProblem(stored);
+  if (invalid) return clipError(invalid);
+  const back = previewRestoreRemovedNodes(after, stored as NodeRemovalInverse);
+  if (back.status === "ready") return null;
+  if (back.status === "already-restored") return "the removal record would restore nothing";
+  const listed = back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}`.slice(0, 160)).join("; ");
+  // a node left inside a removed node (an item placed on a card, or a part on that item) blocks the undo
+  const inside = back.conflicts.some((c) => c.code === "member-joined")
+    ? "; a node inside one of these is not removed with it, so add it to nodeIds to remove them together"
+    : "";
+  return `${listed}${inside}`;
 }
 async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]) {
   const left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx), me = origin(ctx);
@@ -352,6 +356,9 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
     Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
     const dry = doRemove(probe), n = dry.removed.length + dry.cascaded.length;
     if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
+    // a recorded removal must be one its undo can restore, or it is refused here with nothing changed
+    const unrestorable = dry.removed.length && !isOutsideAgent(ctx) ? undoProblem(probe, dry.inverse) : null;
+    if (unrestorable) throw new ToolError(`nothing was removed: the removal could not be undone (${unrestorable})`);
   } finally { probe.destroy(); }
   const out = doRemove(doc), taken = out.removed.length + out.cascaded.length;
   // Reserved before the first await, so a call that starts while this one waits on its undo record sees it. It is
@@ -610,7 +617,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const doc = needCanvas(ctx), early = ctx.config.maxRemovals - ctx.budget.removals;
     // refused at once when the budget, counting removals still waiting on their undo record, cannot cover the ids
     if (input.nodeIds.length > early) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${early} left)`);
-    return inRemovalOrder(doc, () => removeNodesRecorded(ctx, doc, input.nodeIds));
+    return inCanvasOrder(doc, () => removeNodesRecorded(ctx, doc, input.nodeIds));
   },
   async get_card(ctx, input) {
     const doc = needCanvas(ctx), card = getCard(doc, input.nodeId);

@@ -10,6 +10,7 @@ import {
   type LivePanelNode, type PlaceAssetOutcome, type PlaceAssetsItemInput, type WorkspaceAgentToolName,
 } from "@stash/schema";
 import type { Doc } from "yjs";
+import { inCanvasOrder } from "./canvas-order";
 import { ToolError } from "./errors";
 import { clientAckErrorText, clientAckProblem } from "./client-ack";
 import { cardDrawOf } from "./maker/canvas";
@@ -562,7 +563,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     const gap = input.gap ?? PLACEMENT_GAP;
     const o = origin(ctx);
 
-    return withTargetCanvas(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush }) => {
+    // the slots are read only after any removal on this canvas has settled, as in save_web_asset
+    return withTargetCanvas(ctx, input.canvasId, "place_assets", ({ canvasId, doc, workspaceId, flush }) => inCanvasOrder(doc, async () => {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
       const slots = placementSlots(input, { canvasId, origin: o, runId: ctx.config.runId });
       const failed = new Map<number, PlaceAssetFailure>();
@@ -627,54 +629,62 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
 
       const empty = { nodes: new Map<number, PlacedNodeSummary>(), writeFailures: new Map<number, PlaceAssetFailure>(), sectionId: undefined as string | undefined };
       // An existing group of this operation is ensured even when nothing new joins it, so a repeat refits a group whose
-      // bounds came from another peer's half of the operation. Nodes already placed are never pulled back into it.
+      // bounds came from another peer's half of the operation. Nodes already placed are never pulled back into it. A
+      // call that places nothing and finds nothing already placed is an error, so it leaves the group as it is: an
+      // error must not rest on a write the sync server never confirmed.
       const sectionLive = !!sectionSlot && !sectionBlock && isSection(doc, sectionSlot);
-      const written = toPlace.length || sectionLive
-        ? safeDocOp(
-            () =>
-              runWithCanvasCap(ctx, doc, (t) =>
-                t.transact(() => {
-                  const nodes = new Map<number, PlacedNodeSummary>();
-                  const writeFailures = new Map<number, PlaceAssetFailure>();
-                  const intoSection = new Map<string, string[]>(), loose: string[] = [];
-                  toPlace.forEach((p, idx) => {
-                    const at = layout === "free"
-                      ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
-                      : positions[idx]!;
-                    // a section parent is joined through setGroup below so the section refits around its members
-                    const sectionParent = isSection(t, p.entry.parentId) ? p.entry.parentId : null;
-                    try {
-                      const r = agentPlaceItemOnce(t, p.nodeId, {
-                        itemId: p.item.id,
-                        itemKind: p.item.kind,
-                        part: p.entry.part ?? null,
-                        display: p.entry.display,
-                        parentId: sectionParent ? null : (p.entry.parentId ?? null),
-                        x: at.x,
-                        y: at.y,
-                        name: p.item.title,
-                        cache: p.cache,
-                        parts: p.item.canvas?.parts ?? [],
-                      }, o);
-                      if (!r.written) { writeFailures.set(p.index, failure("slot_conflict", `node ${p.nodeId} appeared while placing`)); return; }
-                      nodes.set(p.index, { nodeId: p.nodeId, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
-                      if (sectionParent) intoSection.set(sectionParent, [...(intoSection.get(sectionParent) ?? []), p.nodeId]);
-                      else if (!p.entry.parentId) loose.push(p.nodeId);
-                    } catch (e) {
-                      // placement validates before it writes, so a refusal leaves nothing behind for this entry
-                      writeFailures.set(p.index, failure("invalid_item", e instanceof Error ? e.message : "the item could not be placed"));
-                    }
-                  });
-                  for (const [sid, ids] of intoSection) setGroup(t, ids, sid, o);
-                  const sectionId = sectionSlot && !sectionBlock && (loose.length || isSection(t, sectionSlot))
-                    ? agentEnsureSectionOnce(t, sectionSlot, { name: input.sectionName!, nodeIds: loose }, o).id
-                    : undefined;
-                  return { nodes, writeFailures, sectionId };
-                }, o),
-              ),
-            "could not place assets onto canvas",
-          )
-        : empty;
+      let wrote = false;
+      const onWrite = () => { wrote = true; };
+      doc.on("update", onWrite);
+      let written: typeof empty;
+      try {
+        written = toPlace.length || (sectionLive && existing.size)
+          ? safeDocOp(
+              () =>
+                runWithCanvasCap(ctx, doc, (t) =>
+                  t.transact(() => {
+                    const nodes = new Map<number, PlacedNodeSummary>();
+                    const writeFailures = new Map<number, PlaceAssetFailure>();
+                    const intoSection = new Map<string, string[]>(), loose: string[] = [];
+                    toPlace.forEach((p, idx) => {
+                      const at = layout === "free"
+                        ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
+                        : positions[idx]!;
+                      // a section parent is joined through setGroup below so the section refits around its members
+                      const sectionParent = isSection(t, p.entry.parentId) ? p.entry.parentId : null;
+                      try {
+                        const r = agentPlaceItemOnce(t, p.nodeId, {
+                          itemId: p.item.id,
+                          itemKind: p.item.kind,
+                          part: p.entry.part ?? null,
+                          display: p.entry.display,
+                          parentId: sectionParent ? null : (p.entry.parentId ?? null),
+                          x: at.x,
+                          y: at.y,
+                          name: p.item.title,
+                          cache: p.cache,
+                          parts: p.item.canvas?.parts ?? [],
+                        }, o);
+                        if (!r.written) { writeFailures.set(p.index, failure("slot_conflict", `node ${p.nodeId} appeared while placing`)); return; }
+                        nodes.set(p.index, { nodeId: p.nodeId, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
+                        if (sectionParent) intoSection.set(sectionParent, [...(intoSection.get(sectionParent) ?? []), p.nodeId]);
+                        else if (!p.entry.parentId) loose.push(p.nodeId);
+                      } catch (e) {
+                        // placement validates before it writes, so a refusal leaves nothing behind for this entry
+                        writeFailures.set(p.index, failure("invalid_item", e instanceof Error ? e.message : "the item could not be placed"));
+                      }
+                    });
+                    for (const [sid, ids] of intoSection) setGroup(t, ids, sid, o);
+                    const sectionId = sectionSlot && !sectionBlock && (loose.length || (isSection(t, sectionSlot) && (nodes.size || existing.size)))
+                      ? agentEnsureSectionOnce(t, sectionSlot, { name: input.sectionName!, nodeIds: loose }, o).id
+                      : undefined;
+                    return { nodes, writeFailures, sectionId };
+                  }, o),
+                ),
+              "could not place assets onto canvas",
+            )
+          : empty;
+      } finally { doc.off("update", onWrite); }
 
       for (const [index, f] of written.writeFailures) failed.set(index, f);
       const outcomes: PlaceAssetOutcome[] = input.items.map((entry, index) => {
@@ -699,10 +709,13 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       // earlier call wrote locally whose sync was never confirmed, and success must not rest on that copy alone.
       if (result.nodeIds.length) await confirmSync(flush, `place_assets on canvas ${canvasId}`);
       if (!result.nodeIds.length) {
-        throw new ToolError(`place_assets placed nothing on canvas ${canvasId}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
+        // nothing above writes on a call that places nothing; should anything have, it is confirmed or the error says so
+        const unsynced = wrote ? await flush().then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e))) : null;
+        const note = unsynced ? `; the canvas was changed and the sync server has not confirmed it (${unsynced})` : "";
+        throw new ToolError(`place_assets placed nothing on canvas ${canvasId}${note}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
       }
       return result;
-    });
+    }));
   },
 
   // === Complete Canvas Doc Parity (canvas-only) ===
@@ -998,10 +1011,12 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
       const savedItem = res.item;
       const o = origin(ctx);
-      placed = await withTargetCanvas(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush }) => {
+      placed = await withTargetCanvas(ctx, input.canvasId, "save_web_asset", ({ canvasId, doc, workspaceId, flush }) => inCanvasOrder(doc, async () => {
         // A repeat save of the same URL returns the same item, and in one run its card is placed once. The card's id
         // comes from a short chain of stable slots: a slot whose card was deleted stays deleted and the next slot holds
-        // the replacement, so a retry of the replacement finds it there instead of adding another card.
+        // the replacement, so a retry of the replacement finds it there instead of adding another card. The slots are
+        // read only after any removal on this canvas has settled (recorded, or put back and confirmed), so a card that
+        // a refused removal brings back is found again rather than replaced.
         const scope = `save_web_asset\u0000${canvasId}\u0000${o}\u0000run:${ctx.config.runId}`;
         let slotId: string | null = null;
         for (let n = 0; n < SAVE_CARD_SLOTS && !slotId; n++) {
@@ -1037,7 +1052,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         );
         await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
         return { canvasId, nodeId };
-      });
+      }));
     }
     return untrusted({
       ...res,

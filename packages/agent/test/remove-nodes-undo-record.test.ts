@@ -253,6 +253,123 @@ describe("remove_nodes records its undo", () => {
   });
 });
 
+describe("remove_nodes checks that its undo works before it removes anything", () => {
+  const under = (doc: Y.Doc, itemId: string, parentId: string, part: string | null = null) =>
+    agentPlaceItem(doc, { itemId, itemKind: "image", part, parentId, x: 40, y: 40, ...(part ? {} : { parts: ["palette"] }) }, ME);
+
+  it.each([
+    ["the record is refused", () => jsonRes(409, { ok: false, recorded: false, error: "the run holds too many changes to record another" })],
+    ["the record is accepted", recorded],
+  ])("refuses, with nothing changed and nothing charged, removing a card that holds another item: %s", async (_case, answer) => {
+    for (const nested of [false, true]) {
+      const doc = createCanvasDoc();
+      const a = mine(doc, "a"), b = under(doc, "b", a), part = nested ? under(doc, "b", b, "palette") : null;
+      const before = Y.encodeStateVector(doc), nodes = listItemNodes(doc);
+      const { ctx, sent } = recordingCtx(doc, answer);
+      const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [a] });
+      expect(res.isError).toBe(true);
+      expect(res.text).toMatch(new RegExp(`^nothing was removed: the removal could not be undone \\(member-joined ${b}; a node inside one of these is not removed with it, so add it to nodeIds to remove them together\\)$`));
+      expect(sent).toHaveLength(0);
+      expect(ctx.budget.removals).toBe(0);
+      expect(Y.encodeStateVector(doc)).toEqual(before);
+      expect(listItemNodes(doc)).toEqual(nodes);
+      if (part) expect(listItemNodes(doc).find((n) => n.id === part)?.parentId).toBe(b);
+    }
+  });
+
+  it("removes the card and the item on it together, and that record restores both", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a"), b = under(doc, "b", a), part = under(doc, "b", b, "palette");
+    const nodes = listItemNodes(doc);
+    const { ctx, sent } = recordingCtx(doc, recorded);
+    expect(await H.remove_nodes(ctx, { nodeIds: [a, b] })).toMatchObject({ undoRecorded: true });
+    expect(listItemNodes(doc)).toEqual([]);
+    const inverse = JSON.parse(JSON.stringify(sent[0]!.body.record.inverse));
+    expect(restoreRemovedNodes(doc, inverse, LOCAL).status).toBe("restored");
+    expect(listItemNodes(doc).map((n) => [n.id, n.parentId ?? null]).sort()).toEqual(nodes.map((n) => [n.id, n.parentId ?? null]).sort());
+    expect(listItemNodes(doc).find((n) => n.id === part)?.parentId).toBe(b);
+  });
+});
+
+describe("placements wait for a pending removal on the same canvas", () => {
+  const savedItem = {
+    id: "web_1", kind: "image", title: "Poster", summary: "", tags: [],
+    cover: { media: { root: "store", path: "u/web_1.png" }, width: 800, height: 600 },
+    payload: { media: { root: "store", path: "u/web_1.png" }, width: 800, height: 600 },
+    provenance: { origin: "user", source: "web" }, updatedAt: NOW,
+  };
+  const libraryItem = { ...savedItem, id: "i1", provenance: { origin: "user", source: "upload" } };
+  /** A canvas whose undo record is held until the test answers it; saves and item reads answer at once. */
+  function heldRecord(doc: Y.Doc) {
+    let answer!: (r: Response) => void;
+    const held = new Promise<Response>((r) => { answer = r; });
+    const { ctx, sent } = recordingCtx(doc, (s) => {
+      if (s.path === "/agent/research") return jsonRes(200, { item: savedItem, deduplicated: true });
+      if (s.path === "/items/i1") return jsonRes(200, { item: libraryItem });
+      if (s.path === "/agent/undo") return held;
+      return jsonRes(404, { error: "not found" });
+    });
+    return { ctx, sent, answer };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  const refuse = () => jsonRes(409, { ok: false, recorded: false, error: "the run holds too many changes to record another" });
+  const accept = () => jsonRes(200, { ok: true, recorded: true, runId: "r", canvasId: "main", pending: 1 });
+
+  it.each([["refused", false], ["accepted", true]])("a repeat save_web_asset picks its card slot only after the removal is %s", async (_case, accepted) => {
+    const doc = createCanvasDoc();
+    const { ctx, answer } = heldRecord(doc);
+    const input = { url: "https://example.com/poster.png", placeOnCanvas: true };
+    const first = parseUntrusted(await H.save_web_asset(ctx, input)).placed.nodeId as string;
+
+    const removal = callMcpTool(ctx, "remove_nodes", { nodeIds: [first] });
+    await settle();
+    expect(listItemNodes(doc)).toEqual([]); // removed here, its record still in flight
+    const resave = H.save_web_asset(ctx, input);
+    await settle();
+    expect(listItemNodes(doc)).toEqual([]); // the repeat save waits rather than read a slot the removal may put back
+
+    answer(accepted ? accept() : refuse());
+    expect((await removal).isError).toBe(!accepted);
+    const placed = parseUntrusted(await resave).placed;
+    if (accepted) {
+      // the removal stands: one replacement in the next slot, and every retry finds it
+      expect(placed.alreadyPlaced).toBeUndefined();
+      expect(placed.nodeId).not.toBe(first);
+    } else {
+      // the removal was put back: the repeat finds the original card and adds nothing
+      expect(placed).toEqual({ canvasId: "main", nodeId: first, alreadyPlaced: true });
+    }
+    expect(listItemNodes(doc).map((n) => n.id)).toEqual([placed.nodeId]);
+    expect(parseUntrusted(await H.save_web_asset(ctx, input)).placed).toEqual({ canvasId: "main", nodeId: placed.nodeId, alreadyPlaced: true });
+    expect(listItemNodes(doc)).toHaveLength(1);
+  });
+
+  it.each([["refused", false], ["accepted", true]])("a repeat place_assets reads its slots only after the removal is %s", async (_case, accepted) => {
+    const doc = createCanvasDoc();
+    const { ctx, answer } = heldRecord(doc);
+    const input = { operationId: "op-wait-0001", items: [{ itemId: "i1" }] };
+    const first = (await H.place_assets(ctx, input) as { nodeIds: string[] }).nodeIds[0]!;
+
+    const removal = callMcpTool(ctx, "remove_nodes", { nodeIds: [first] });
+    await settle();
+    const repeat = callMcpTool(ctx, "place_assets", input);
+    await settle();
+    answer(accepted ? accept() : refuse());
+    expect((await removal).isError).toBe(!accepted);
+    const res = await repeat;
+    if (accepted) {
+      // a deletion the run recorded stays: the slot is not refilled
+      expect(res.isError).toBe(true);
+      expect(res.text).toMatch(/was deleted from the canvas, so it is not placed again/);
+      expect(listItemNodes(doc)).toEqual([]);
+    } else {
+      expect(res.isError).toBe(false);
+      expect(JSON.parse(res.text)).toMatchObject({ outcomes: [{ status: "already_placed", nodeId: first }] });
+      expect(listItemNodes(doc).map((n) => n.id)).toEqual([first]);
+    }
+  });
+});
+
 describe("undo_run refusals", () => {
   it("surfaces conflicts, failed checks, unreachable canvases and repeat undos as MCP errors", async () => {
     let reply: [number, unknown] = [200, { ok: true, undone: true, summary: "Undid: Removed 1 canvas node", restored: [] }];

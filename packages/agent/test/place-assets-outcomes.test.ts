@@ -287,6 +287,39 @@ describe("place_assets per-item outcomes", () => {
     }
   });
 
+  it("an all-failed call on a group split between peers writes nothing and flushes nothing; the next real repeat refits it", async () => {
+    const down: RouteFn = () => [503, { error: "busy" }];
+    const input: PlaceAssetsInput = {
+      operationId: "op-wide-0002", sectionName: "Spread", layout: "free",
+      items: [{ itemId: "i1", x: 0, y: 0 }, { itemId: "i2", x: 1500, y: 0 }, { itemId: "i3", x: 3000, y: 0 }],
+    };
+    const a = createCanvasDoc(), b = createCanvasDoc();
+    const ra = await place(makeTestCtx({ canvas: a, routes: { ...itemRoutes("i1", "i2"), "GET /items/i3": down } }).ctx, input);
+    const rb = await place(makeTestCtx({ canvas: b, routes: { ...itemRoutes("i2", "i3"), "GET /items/i1": down } }).ctx, input);
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+    const sid = ra.sectionId!, ids = [ra.nodeIds[0]!, ra.nodeIds[1]!, rb.nodeIds[1]!];
+    expect(groupMemberIds(a, sid).sort()).toEqual([...ids].sort());
+    const split = get<{ width: number }>(a, "sections", sid)!.width;
+    expect(ids.every((id) => inside(a, id, sid))).toBe(false); // the group's box came from one peer's half
+
+    let flushes = 0;
+    const flush = async () => { flushes++; };
+    const failing = makeTestCtx({ canvas: a, flush, routes: { "GET /items/gone": () => [404, { error: "unknown item" }] } }).ctx;
+    const before = Y.encodeStateVector(a);
+    const none = await callMcpTool(failing, "place_assets", { ...input, items: [{ itemId: "gone" }] });
+    expect(none.isError).toBe(true);
+    expect(none.text).toMatch(/^place_assets placed nothing on canvas main: /);
+    expect(Y.encodeStateVector(a)).toEqual(before);
+    expect(get<{ width: number }>(a, "sections", sid)!.width).toBe(split);
+    expect(flushes).toBe(0);
+
+    // a repeat that finds its members is a success: it refits the group and confirms that write
+    const repeat = await place(makeTestCtx({ canvas: a, flush, routes: itemRoutes("i1", "i2", "i3") }).ctx, input);
+    expect(repeat.counts).toEqual({ requested: 3, placed: 0, alreadyPlaced: 3, failed: 0 });
+    expect(ids.every((id) => inside(a, id, sid))).toBe(true);
+    expect(flushes).toBe(1);
+  });
+
   it("a repeat does not place again an item the person deleted, and its group fits the members that are left", async () => {
     const doc = createCanvasDoc();
     const { ctx } = makeTestCtx({ canvas: doc, routes: itemRoutes("i1", "i2", "i3") });
