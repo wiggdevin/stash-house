@@ -51,6 +51,7 @@ export function __resetClientBridge(): void {
   commandsStarted = 0;
   newestActed = 0;
   inFlight = null;
+  lastUserInputAt = -Infinity;
 }
 
 /**
@@ -352,8 +353,30 @@ function act(turn: number): number {
  * The newest navigation pushed by a command, until its command settles. Next keeps only the newest pending navigation.
  * `from`: the address when it was pushed. `itemId`: the item an item route shows in the modal, or null.
  */
-interface InFlightNavigation { readonly epoch: number; readonly target: URL; readonly from: URL | null; readonly itemId: string | null }
+interface InFlightNavigation {
+  readonly epoch: number;
+  readonly target: URL;
+  readonly from: URL | null;
+  readonly itemId: string | null;
+  readonly pushedAt: number;
+}
 let inFlight: InFlightNavigation | null = null;
+
+/**
+ * When the person last did something in this tab that can start a navigation: a press, a key, a form, a history
+ * traversal. A navigation they start replaces the command's as the one Next has pending, so after that a command's
+ * failed push is left alone rather than discarded with theirs.
+ */
+let lastUserInputAt = -Infinity;
+let watchingUserInput = false;
+function watchUserInput(): void {
+  if (watchingUserInput || typeof window === "undefined") return;
+  watchingUserInput = true;
+  const note = () => {
+    lastUserInputAt = Date.now();
+  };
+  for (const type of ["pointerdown", "keydown", "submit", "popstate"]) window.addEventListener(type, note, { capture: true, passive: true });
+}
 
 type VerifyOutcome = "matched" | "superseded" | "expired" | "timeout" | "drifted";
 interface VerifyLimits { readonly waitUntil: number; readonly expiresAt: number | null }
@@ -481,8 +504,15 @@ interface NavigationStart {
 
 /** Pushes a command's navigation and makes it the newest one: older commands still waiting are superseded. */
 function startNavigation(router: CommandRouterLike, target: string, expected: URL, start: NavigationStart = {}): number {
+  watchUserInput();
   const epoch = act(start.turn ?? claimTurn());
-  inFlight = { epoch, target: expected, from: currentUrl(), itemId: start.itemId !== undefined ? start.itemId : itemRouteId(expected) };
+  inFlight = {
+    epoch,
+    target: expected,
+    from: currentUrl(),
+    itemId: start.itemId !== undefined ? start.itemId : itemRouteId(expected),
+    pushedAt: Date.now(),
+  };
   if (start.options) router.push(target, start.options);
   else router.push(target);
   return epoch;
@@ -496,15 +526,23 @@ const sameAddress = (a: URL, b: URL) => samePath(a, b) && a.search === b.search;
  * navigation timeout), so the push is discarded: a command acknowledged as failed cannot land afterwards. A page that
  * moved anywhere, to the target or elsewhere, has nothing of this command left pending. A superseded command's entry is
  * already gone (a newer command replaced or cleared it), so this never touches a newer one.
+ *
+ * If the person has pressed, typed or gone back since the push, what Next has pending may be their own navigation, so
+ * nothing is discarded. Returns true then: the failure ack says the command's navigation may still land.
  */
-function settle(epoch: number, outcome: VerifyOutcome): void {
-  if (inFlight?.epoch !== epoch) return;
-  const { from } = inFlight;
+function settle(epoch: number, outcome: VerifyOutcome): boolean {
+  if (inFlight?.epoch !== epoch) return false;
+  const { from, pushedAt } = inFlight;
   inFlight = null;
-  if (outcome !== "timeout" && outcome !== "expired") return;
+  if (outcome !== "timeout" && outcome !== "expired") return false;
   const now = currentUrl();
-  if (from && now && sameAddress(now, from)) discardPendingNavigation(now);
+  if (!from || !now || !sameAddress(now, from)) return false;
+  if (lastUserInputAt >= pushedAt) return true;
+  discardPendingNavigation(now);
+  return false;
 }
+
+const mayLand = (yes: boolean) => (yes ? { mayStillLand: true } : {});
 
 function itemRouteId(url: URL): string | null {
   return /^\/i\/([^/]+)$/.exec(normalizePathname(unscopedPath(url.pathname)))?.[1] ?? null;
@@ -549,10 +587,11 @@ function supersededFailure(what: string, expected: string | null): ClientCommand
   });
 }
 
-function expiredFailure(what: string, expected: string | null): ClientCommandAckPayload {
+function expiredFailure(what: string, expected: string | null, mayStillLand = false): ClientCommandAckPayload {
   return failure("expired", `The command's deadline passed before ${what} was confirmed.`, {
     ...(expected !== null ? { expected } : {}),
     actual: displayLocation(currentUrl()),
+    ...mayLand(mayStillLand),
   });
 }
 
@@ -888,15 +927,25 @@ export async function executeClientCommand(
         }
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
         const beforeRev = readRevision();
+        // On an item's own full page the address already matches. In-app navigation to it shows the item in the
+        // modal, so arrival is the modal, not the address.
+        const itemId = itemRouteId(expected);
+        const from = currentUrl();
+        const needsModal = itemId !== null && from !== null && samePath(from, expected);
         const epoch = startNavigation(env.router, target, expected);
         const atTarget = () => {
           const now = currentUrl();
-          return now !== null && samePath(now, expected) && paramsInclude(now.searchParams, expected.searchParams);
+          return (
+            now !== null &&
+            samePath(now, expected) &&
+            paramsInclude(now.searchParams, expected.searchParams) &&
+            (!needsModal || (itemId !== null && mountedItemView(itemId) === "modal"))
+          );
         };
         const outcome = await confirmState(atTarget, epoch, limits(), beforeRev, readRevision);
-        settle(epoch, outcome);
+        const mayStillLand = settle(epoch, outcome);
         if (outcome === "superseded") return finish(supersededFailure(`navigation to ${target}`, target));
-        if (outcome === "expired") return finish(expiredFailure(`navigation to ${target}`, target));
+        if (outcome === "expired") return finish(expiredFailure(`navigation to ${target}`, target, mayStillLand));
         if (outcome === "timeout" || outcome === "drifted") {
           const actual = displayLocation(currentUrl());
           return finish(
@@ -904,6 +953,7 @@ export async function executeClientCommand(
               expected: target,
               actual,
               ...(outcome === "drifted" ? { drifted: true } : {}),
+              ...mayLand(mayStillLand),
             }),
           );
         }
@@ -950,9 +1000,9 @@ export async function executeClientCommand(
         const beforeRev = readRevision();
         const epoch = startNavigation(env.router, target, expected, { itemId: null, turn });
         const outcome = await confirmState(applied, epoch, limits(), beforeRev, readRevision);
-        settle(epoch, outcome);
+        const mayStillLand = settle(epoch, outcome);
         if (outcome === "superseded") return finish(supersededFailure("the filters", target));
-        if (outcome === "expired") return finish(expiredFailure("the filters", target));
+        if (outcome === "expired") return finish(expiredFailure("the filters", target, mayStillLand));
         if (outcome === "timeout" || outcome === "drifted") {
           const now = currentUrl();
           return finish(
@@ -963,6 +1013,7 @@ export async function executeClientCommand(
               actualQuery: now ? effectiveQuery(searchParamsInput(now.searchParams)) : null,
               searchPage: searchPageMounted(),
               ...(outcome === "drifted" ? { drifted: true } : {}),
+              ...mayLand(mayStillLand),
             }),
           );
         }
@@ -1041,9 +1092,9 @@ export async function executeClientCommand(
         const beforeRev = readRevision();
         const epoch = startNavigation(env.router, target, expected, { options: { scroll: false }, itemId: command.id });
         const outcome = await confirmState(shown, epoch, limits(), beforeRev, readRevision);
-        settle(epoch, outcome);
+        const mayStillLand = settle(epoch, outcome);
         if (outcome === "superseded") return finish(supersededFailure(`opening item ${command.id}`, target));
-        if (outcome === "expired") return finish(expiredFailure(`opening item ${command.id}`, target));
+        if (outcome === "expired") return finish(expiredFailure(`opening item ${command.id}`, target, mayStillLand));
         if (outcome === "timeout" || outcome === "drifted") {
           const now = currentUrl();
           const atAddress = now !== null && samePath(now, expected);
@@ -1060,6 +1111,7 @@ export async function executeClientCommand(
                 actual: displayLocation(now),
                 shown: mountedItemView(command.id),
                 ...(outcome === "drifted" ? { drifted: true } : {}),
+                ...mayLand(mayStillLand),
               },
             ),
           );

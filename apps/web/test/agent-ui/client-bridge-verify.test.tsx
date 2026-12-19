@@ -768,6 +768,32 @@ describe("open_item and close_modal are verified", () => {
     expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
   });
 
+  it("leaves a failed push alone when the person has acted since, and says it may still land", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 300 });
+    const pending = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
+    await sleep(30);
+    // A press anywhere in the page may have started the person's own navigation, which Next now has pending.
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
+    expect(router.restores).not.toHaveBeenCalled();
+    // Nothing else was pending here, so the command's own push does land, as the ack warned.
+    await sleep(250);
+    expect(here()).toBe("/b/board-2");
+  });
+
+  it("navigating to an item's address from that item's full page waits for the modal it shows", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/i/it_9");
+    mountItem("it_9", "page");
+    const router = nextLikeRouter({ delayMs: 200, onLand: () => mountItem("it_9") });
+    const ack = await run({ type: "navigate", href: "/i/it_9" }, { router, navigationWaitMs: 1000 });
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/i/it_9" } });
+    expect(document.querySelector('[data-testid="item-modal"] [data-item-id="it_9"]')).not.toBeNull();
+  });
+
   it("on a full item page, a close discards a pending open of that same item", async () => {
     ackOk();
     window.history.replaceState({}, "", "/i/it_9");
