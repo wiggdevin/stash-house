@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ReceiptStore, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
-import { createCanvasDoc, groupNodes, moveBy, placeItem, removeNodesAutonomously, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
+import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
@@ -500,6 +500,25 @@ describe("@stash/doc restore conflicts on the shared undo codes", () => {
       expect(canvasConflict(code, "n1", "detail"), code).toEqual({ entity: "canvas_node", id: "n1", code: shared, message: `${code}: detail` });
     }
     expect(canvasConflict("some-new-code", "n1", "detail").code).toBe("unsupported");
+  });
+
+  it("refuses with changed when the frame a removed layer sat in was moved afterwards (parent-changed)", async () => {
+    putImage("fx-undo-a");
+    const { frame, layer } = editDoc((d) => {
+      const f = createFrame(d, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, "local-user");
+      const l = addLayer(d, { frameId: f, itemId: "fx-undo-a", itemKind: "image", media: { root: "store", path: "u/a.png" }, mediaKind: "image", x: 10, y: 10, width: 100, height: 100 }, "local-user");
+      return { frame: f, layer: l };
+    });
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "canvas_node", id: layer, code: "changed", message: expect.stringMatching(/^parent-changed: /) })]);
+    expect(stateOf()).toBe(state);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
   });
 
   it("refuses with changed when a member the removed group let go was moved afterwards", async () => {
