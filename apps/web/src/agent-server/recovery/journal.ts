@@ -31,6 +31,11 @@ export interface JournalHeader {
   boot: string; pid: number;
   startedAt: string; deadlineAt: number;
   workspaceId: string; userId: string; scope: string; conversationId: string; userMessageId: string;
+  /**
+   * The store database the run wrote to, by its file name (journals sit next to it, so a name names one database in the
+   * folder). Recovery touches only journals of its own database; one without this is never recovered.
+   */
+  store?: string;
 }
 export type JournalHeaderInput = Omit<JournalHeader, "v" | "t">;
 export interface JournalChange { n: number; change: Record<string, unknown>; label?: string }
@@ -50,6 +55,10 @@ export interface JournalState {
   attempts: number;
   /** Lines after the last whole one were cut off or unreadable and were left out. */
   torn: boolean;
+  /** A whole line could not be read, so lines after it (changes or retracts) may be missing. */
+  damaged: boolean;
+  /** Numbers of the changes a retract line took back. */
+  retracted: number[];
 }
 
 export interface RunJournal {
@@ -200,7 +209,8 @@ function validHeader(h: unknown): h is JournalHeader {
   return h.v === JOURNAL_VERSION && h.t === "run" && typeof h.runId === "string" && RUN_ID_RE.test(h.runId) &&
     typeof h.boot === "string" && /^[a-f0-9]{32}$/.test(h.boot) && isPid(h.pid) &&
     typeof h.startedAt === "string" && !Number.isNaN(Date.parse(h.startedAt)) && Number.isSafeInteger(h.deadlineAt) &&
-    isId(h.workspaceId) && isId(h.userId) && isId(h.scope) && isId(h.conversationId) && isId(h.userMessageId);
+    isId(h.workspaceId) && isId(h.userId) && isId(h.scope) && isId(h.conversationId) && isId(h.userMessageId) &&
+    (h.store === undefined || isId(h.store));
 }
 
 /** Reads a journal. Anything after the first unreadable line is left out. Null when the header itself is unusable. */
@@ -211,7 +221,7 @@ export function readRunJournal(path: string): JournalState | null {
   // Every line this server writes ends in a newline before the call that wrote it returns. A last line without one
   // was cut off mid-write (so its change was never confirmed to the route), even when it happens to parse.
   let header: JournalHeader | null = null, torn = lines.pop() !== "", broken = false;
-  const state = { replyId: null as string | null, changes: [] as JournalChange[], children: [] as JournalChild[], receipt: null as JournalState["receipt"], ended: false, attempts: 0 };
+  const state = { replyId: null as string | null, changes: [] as JournalChange[], children: [] as JournalChild[], receipt: null as JournalState["receipt"], ended: false, attempts: 0, retracted: [] as number[] };
   const seq = { lastN: 0 };
   for (const [i, raw] of lines.entries()) {
     if (!raw) continue;
@@ -223,10 +233,10 @@ export function readRunJournal(path: string): JournalState | null {
     if (i === 0) { if (!validHeader(line)) return null; header = line; continue; }
     if (!isRecord(line) || !takeLine(state, seq, line)) { torn = broken = true; continue; }
   }
-  return header ? { header, ...state, torn } : null;
+  return header ? { header, ...state, torn, damaged: broken } : null;
 }
 
-function takeLine(s: Omit<JournalState, "header" | "torn">, seq: { lastN: number }, line: Record<string, unknown>): boolean {
+function takeLine(s: Omit<JournalState, "header" | "torn" | "damaged">, seq: { lastN: number }, line: Record<string, unknown>): boolean {
   switch (line.t) {
     case "reply": if (!isId(line.replyId) || s.replyId !== null) return false; s.replyId = line.replyId; return true;
     case "change":
@@ -236,7 +246,7 @@ function takeLine(s: Omit<JournalState, "header" | "torn">, seq: { lastN: number
     case "retract": {
       const i = s.changes.findIndex((c) => c.n === line.n);
       if (i < 0) return false;
-      s.changes.splice(i, 1); return true;
+      s.changes.splice(i, 1); s.retracted.push(line.n as number); return true;
     }
     case "child":
       if (!isPid(line.pid) || (line.start !== undefined && !isStart(line.start))) return false;
@@ -249,6 +259,21 @@ function takeLine(s: Omit<JournalState, "header" | "torn">, seq: { lastN: number
   }
 }
 
+/**
+ * Whether a journal whose header could not be read may still be getting its header: the file is empty or its first
+ * line has no newline yet, and it changed within `graceMs`. A writer writes and flushes the header before it records
+ * anything, so such a file is only set aside once it is older than that. Throws when the file cannot be read.
+ */
+export function journalHeaderPending(path: string, now: number, graceMs: number): boolean {
+  const stat = lstatSync(path);
+  if (!stat.isFile() || now - stat.mtimeMs >= graceMs) return false;
+  const fd = openSync(path, constants.O_RDONLY);
+  try {
+    const head = Buffer.alloc(Math.min(stat.size, 64 * 1024)), got = head.length ? readSync(fd, head, 0, head.length, 0) : 0;
+    return !head.subarray(0, got).includes(0x0a);
+  } finally { closeSync(fd); }
+}
+
 /** Journal files in the folder, oldest name order. A missing folder has none. */
 export function listRunJournals(dir: string): string[] {
   try { assertJournalDir(dir); }
@@ -258,10 +283,11 @@ export function listRunJournals(dir: string): string[] {
 
 /**
  * Every change line in the folder's journals, pending and set aside, for callers that must keep what those changes
- * name (the upload sweep). Lenient on purpose: retracted changes and lines after a damaged one are included too, and
- * a file whose header cannot be read counts for every workspace. Throws when the folder is not safe to read.
+ * name (the upload sweep). Lenient on purpose: retracted changes and lines after a damaged one are included too, and a
+ * file whose header cannot be read, or names no store, counts for every workspace and store. With `store`, journals
+ * of another database in the folder are left out. Throws when the folder is not safe to read.
  */
-export function scanJournalChanges(dir: string, workspaceId?: string): Array<Record<string, unknown>> {
+export function scanJournalChanges(dir: string, workspaceId?: string, store?: string): Array<Record<string, unknown>> {
   try { assertJournalDir(dir); }
   catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; }
   const out: Array<Record<string, unknown>> = [];
@@ -277,7 +303,8 @@ export function scanJournalChanges(dir: string, workspaceId?: string): Array<Rec
       if (i === 0) header = line;
       if (isRecord(line) && line.t === "change" && isRecord(line.change)) found.push(line.change);
     }
-    if (workspaceId === undefined || !validHeader(header) || header.workspaceId === workspaceId) out.push(...found);
+    if (!validHeader(header)) { out.push(...found); continue; }
+    if ((workspaceId === undefined || header.workspaceId === workspaceId) && (store === undefined || header.store === undefined || header.store === store)) out.push(...found);
   }
   return out;
 }

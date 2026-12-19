@@ -36,7 +36,7 @@ describe("run journal", () => {
     expect(JSON.stringify(changes[1]).length).toBeGreaterThan(1024 * 1024);
     const read = readRunJournal(journal.path)!;
     expect(read).toEqual({
-      header: { v: 1, t: "run", ...h }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false,
+      header: { v: 1, t: "run", ...h }, replyId: "m_reply", children: [{ pid: 4242, start: null }, { pid: 4243, start: "proc:98765" }, { pid: 4244, start: null }], receipt: null, ended: false, attempts: 0, torn: false, damaged: false, retracted: [],
       changes: [{ n: 1, change: changes[0], label: "Created board \"Mood\"" }, { n: 2, change: changes[1] }, { n: 3, change: changes[2], label: "Updated board \"Mood\"" }],
     });
     // Byte-identical to what the receipt store would store for the same change.

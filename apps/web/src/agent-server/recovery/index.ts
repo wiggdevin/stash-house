@@ -7,18 +7,19 @@
  *   2. the changes it recorded whose write committed (their commit mark is on the store) become its receipt, under an id
  *      derived from the run id, so it is never stored twice;
  *   3. its reply in its own conversation gets that receipt and a line saying the reply was cut off by the restart.
- * Nothing the agent did is run again, and recovery reads and writes only the run's own conversation.
+ * Nothing the agent did is run again, and recovery reads and writes only the run's own conversation. Journals belong to
+ * the store database that wrote them: a server on another database in the same folder never touches them.
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { agentChangeMarks, AgentStore, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
 import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
 import {
-  listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
+  journalHeaderPending, listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
   type JournalChild, type JournalHeaderInput, type JournalState, type RunJournal,
 } from "./journal";
 
@@ -43,6 +44,11 @@ export function bootId(): string {
 
 /** Next to the store database and outside the read-only data home, like the run credential folder. */
 export const journalRoot = (): string => assertOutsideDataHome(join(/*turbopackIgnore: true*/ dirname(defaultStorePath()), "agent-run-journal"), "agent run journal");
+/**
+ * This server's store database, as journals name it: its file name. The journal folder sits next to the database, so
+ * the name tells the databases of one folder apart, and it still matches when the folder moves with its database.
+ */
+export const storeName = (): string => basename(defaultStorePath());
 
 /** The run's one receipt id. The same run always gets the same id, so a receipt can be stored only once. */
 export const receiptIdFor = (runId: string): string => `rc_${createHash("sha256").update(`stash.agent-receipt:${runId}`).digest("hex").slice(0, 32)}`;
@@ -60,8 +66,8 @@ export function receiptSummary(labels: readonly string[], changeCount: number): 
  * Opens the run's journal. Null when it cannot be opened: the run still answers, but recordRunChange refuses its
  * changes, so routes do not commit writes that a crash would leave without a receipt.
  */
-export function openJournalFor(run: Omit<JournalHeaderInput, "boot" | "pid">): RunJournal | null {
-  try { return openRunJournal(journalRoot(), { ...run, boot: bootId(), pid: process.pid }, warn); }
+export function openJournalFor(run: Omit<JournalHeaderInput, "boot" | "pid" | "store">): RunJournal | null {
+  try { return openRunJournal(journalRoot(), { ...run, boot: bootId(), pid: process.pid, store: storeName() }, warn); }
   catch { warn("run journal unavailable"); return null; }
 }
 
@@ -69,14 +75,15 @@ const isErrorWith = (e: ChatEvent, message: string): e is ErrorEvent => e.type =
 /**
  * Every change an agent run recorded that is not (yet) in a stored receipt: the changes live runs hold, and every
  * change line in the journal folder, pending or set aside, retracted ones included. For the upload sweep, which must
- * keep the media they name. With a workspace id, journals of other workspaces are left out (a journal whose header
- * cannot be read counts for every workspace). Throws when the journal folder cannot be read safely: skip the sweep.
+ * keep the media they name. Journals of another store database in the folder are left out, and with a workspace id so
+ * are journals of other workspaces (a journal whose header cannot be read counts for every workspace and database).
+ * Throws when the journal folder cannot be read safely: skip the sweep.
  */
 export function pendingRunChanges(workspaceId?: string): Array<Record<string, unknown>> {
   const live = [...agentGlobals().runs.values()]
     .filter((run) => workspaceId === undefined || run.storeScope.workspaceId === workspaceId)
     .flatMap((run) => run.changes ?? []);
-  return [...live, ...scanJournalChanges(journalRoot(), workspaceId)];
+  return [...live, ...scanJournalChanges(journalRoot(), workspaceId, storeName())];
 }
 
 /**
@@ -92,13 +99,16 @@ export const wasCutOff = (m: Pick<ChatMessage, "role" | "events">): boolean =>
   m.role === "assistant" && m.events.some((e) => isErrorWith(e, INTERRUPTED_MESSAGE) || isErrorWith(e, RESTART_MESSAGE));
 
 /**
- * skipped: journals left for later (runs live here, runs of this process, runs of an earlier server that still look
- * live). waiting: the last kind, which a later pass in this process looks at again.
+ * skipped: journals left alone (runs live here, runs of this process, journals of another store database, and the
+ * waiting ones). waiting: journals a later pass in this process looks at again: runs of an earlier server that still
+ * look live, and files that could not be read just now or are still getting their header.
  */
 export interface RecoveryReport { recovered: string[]; skipped: string[]; waiting: string[]; failed: string[]; stopped: number }
 
 /** How long after a pass that could not finish (see ensureRunsRecovered) a later chat may look again. */
 export const RECOVERY_RECHECK_MS = 60_000;
+/** How long a journal without a whole header line may still be getting one before it is set aside. */
+export const HEADER_GRACE_MS = 60_000;
 
 /**
  * Recovers the runs earlier server processes left: at server start (the startup hook), else at the first chat. A pass
@@ -115,13 +125,28 @@ export function ensureRunsRecovered(now = Date.now()): void {
   catch { warn("run recovery deferred"); }
 }
 
-export function recoverInterruptedRuns(now = Date.now()): RecoveryReport {
-  const report: RecoveryReport = { recovered: [], skipped: [], waiting: [], failed: [], stopped: 0 };
+/**
+ * One recovery pass over this database's journals. `read` reads a journal (a seam for tests); when it throws (a read
+ * error that may pass), the journal is left as it is and the pass is not finished, so a later chat looks again.
+ */
+export function recoverInterruptedRuns(now = Date.now(), read: (path: string) => JournalState | null = readRunJournal): RecoveryReport {
+  const report: RecoveryReport = { recovered: [], skipped: [], waiting: [], failed: [], stopped: 0 }, store = storeName();
+  const later = (id: string) => { report.skipped.push(id); report.waiting.push(id); };
   for (const path of listRunJournals(journalRoot())) {
+    const id = basename(path).replace(/\.jsonl$/, "");
     let state: JournalState | null;
-    try { state = readRunJournal(path); } catch { state = null; }
-    if (!state) { try { setJournalAside(path); } catch { /* gone */ } warn("run journal unreadable; set aside"); continue; }
+    try { state = read(path); } catch { later(id); warn("run journal could not be read; retried later"); continue; }
+    if (!state) {
+      let pending: boolean;
+      try { pending = journalHeaderPending(path, now, HEADER_GRACE_MS); } catch { later(id); continue; }
+      if (pending) { later(id); continue; }
+      try { setJournalAside(path); } catch { /* gone */ }
+      warn("run journal unreadable; set aside");
+      continue;
+    }
     const h = state.header;
+    // Another database's journal (or one that names none) is never read further: no orphan stop, no receipt, no delete.
+    if (h.store !== store) { report.skipped.push(h.runId); continue; }
     if (!abandoned(state, now)) {
       report.skipped.push(h.runId);
       if (h.boot !== bootId() && !agentGlobals().runs.has(h.runId)) report.waiting.push(h.runId);
@@ -157,35 +182,54 @@ function processAlive(pid: number): boolean {
   catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-function commandLine(pid: number): string | null {
-  try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " "); } catch { /* not Linux, or gone */ }
+const OS_BOOT = Symbol.for("stash.os-boot");
+/**
+ * This boot of the operating system: Linux's boot id, or the BSD/macOS boot time (to the microsecond). It changes on
+ * every reboot, so a process start recorded before a reboot never matches one after it. Null when it cannot be read.
+ */
+export function osBootId(): string | null {
+  const g = globalThis as typeof globalThis & { [OS_BOOT]?: string | null };
+  if (g[OS_BOOT] !== undefined) return g[OS_BOOT];
+  let id: string | null = null;
   try {
-    const ps = spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
-    return ps.status === 0 && ps.stdout.trim() ? ps.stdout : null;
-  } catch { return null; }
+    const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    if (/^[0-9a-f-]{36}$/.test(raw)) id = raw;
+  } catch {
+    if (process.platform !== "linux") try {
+      const out = spawnSync("sysctl", ["-n", "kern.boottime"], { encoding: "utf8", timeout: 2000 });
+      const m = out.status === 0 ? /sec\s*=\s*(\d+),\s*usec\s*=\s*(\d+)/.exec(out.stdout) : null;
+      if (m) id = `${m[1]}.${m[2]}`;
+    } catch { /* unknown */ }
+  }
+  // Read once: it cannot change while this process runs. An unreadable one is read again next time.
+  if (id) g[OS_BOOT] = id;
+  return id;
 }
 
 /**
- * When a process started, as the system reports it (Linux: start tick from /proc; elsewhere: ps lstart). A pid and
- * its start time name one process for good, so a reused pid never matches. Null when it cannot be read.
+ * Who a process is, for good: this OS boot, its pid (the caller's) and when it started (Linux: the start tick from
+ * /proc; elsewhere: ps lstart, to the second; a pid comes round again only after the whole pid range is used, never
+ * within a second). Null when any part cannot be read; callers then treat the process as not confirmed.
  */
 export function processStartTime(pid: number): string | null {
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+  const boot = osBootId();
+  if (!boot) return null;
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return /^\d+$/.test(fields[19] ?? "") ? `proc:${fields[19]}` : null;
+    return /^\d+$/.test(fields[19] ?? "") ? `proc:${boot}:${fields[19]}` : null;
   } catch { if (process.platform === "linux") return null; }
   try {
     const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
     const at = ps.status === 0 ? ps.stdout.trim().replace(/\s+/g, " ") : "";
-    return at ? `ps:${at}` : null;
+    return at ? `ps:${boot}:${at}` : null;
   } catch { return null; }
 }
 
 /**
  * Stops an agent CLI process group that outlived its server. Only a group whose leader is the very process the run
- * started is touched: same pid and start time, or (when no start time was recorded) this run's id on its command line
- * as the claude and codex drivers pass it. A reused process id is never stopped.
+ * started is touched: its recorded identity (OS boot, pid and start time) must equal the live one. A process whose
+ * identity was not recorded, or cannot be read now, is left running: ownership that is not certain fails closed.
  */
 export function stopOrphanedAgent(runId: string, children: readonly JournalChild[]): number {
   let stopped = 0;
@@ -194,7 +238,7 @@ export function stopOrphanedAgent(runId: string, children: readonly JournalChild
     if (pid <= 1 || pid === process.pid || seen.has(pid)) continue;
     seen.add(pid);
     try { process.kill(-pid, 0); } catch { continue; }
-    const same = start !== null ? processStartTime(pid) === start : !!commandLine(pid)?.includes(runId);
+    const now = processStartTime(pid), same = start !== null && now !== null && now === start;
     if (!same) { warn("orphaned agent not confirmed; left running"); continue; }
     try { process.kill(-pid, "SIGKILL"); stopped++; } catch { /* gone */ }
   }
@@ -211,6 +255,10 @@ function finishRun(state: JournalState): void {
   const receipts = new ReceiptStore(store), agent = new AgentStore(store), receiptId = receiptIdFor(h.runId);
   store.transaction(() => {
     const marked = agentChangeMarks(store, h.runId), committed = state.changes.filter((c) => marked.has(c.n));
+    // A committed change the journal no longer shows (a line before it could not be read) must not be dropped: the
+    // whole run waits, journal and marks kept, and is set aside after the last attempt for a person to look at.
+    const read = new Set([...state.changes.map((c) => c.n), ...state.retracted]);
+    if ([...marked].some((n) => !read.has(n)) || (state.damaged && marked.size > 0)) throw new Error("run journal is missing committed changes");
     let receipt: AgentReceipt | null = receipts.get(receiptId);
     if (!receipt && committed.length) {
       const labels = committed.flatMap((c) => (c.label ? [c.label] : []));
@@ -228,13 +276,17 @@ function settleReply(agent: AgentStore, state: JournalState, receipt: AgentRecei
   const receiptEvent: ReceiptEvent | null = receipt
     ? { type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length }
     : null;
-  if (state.replyId) {
-    const reply = messages.find((m) => m.id === state.replyId && m.role === "assistant");
+  // The run's own reply: the one the journal names, else the one that starts with this run (the server can stop after
+  // the reply's first save and before its id reached the journal).
+  const own = state.replyId
+    ? messages.find((m) => m.id === state.replyId && m.role === "assistant")
+    : messages.find((m) => m.role === "assistant" && m.events.some((e) => e.type === "start" && e.runId === h.runId));
+  if (state.replyId || own) {
     // A reply the user deleted stays deleted; the receipt is still there for undo. Every save while the run is live
     // ends with the interrupted placeholder; only the run's final save does not. A reply without it was finished, even
     // when the journal outlived the run (a crash between the final save and the journal's removal).
-    const last = reply?.events.at(-1), finished = state.ended || !(last && isErrorWith(last, INTERRUPTED_MESSAGE));
-    if (reply) update(agent, h.conversationId, reply, settledEvents(reply.events, receiptEvent, finished));
+    const last = own?.events.at(-1), finished = state.ended || !(last && isErrorWith(last, INTERRUPTED_MESSAGE));
+    if (own) update(agent, h.conversationId, own, settledEvents(own.events, receiptEvent, finished));
     return;
   }
   const at = messages.findIndex((m) => m.id === h.userMessageId);

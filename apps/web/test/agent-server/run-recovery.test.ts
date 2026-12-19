@@ -211,7 +211,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     try {
       const runId = `r_${randomBytes(16).toString("hex")}`, deadlineAt = Date.now() + 60_000;
       const journal = openRunJournal(journalDir(), {
-        runId, boot: randomBytes(16).toString("hex"), pid: process.ppid, startedAt: new Date().toISOString(), deadlineAt,
+        store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid: process.ppid, startedAt: new Date().toISOString(), deadlineAt,
         workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
       });
       journal.change({ action: "create_board", boardId: "b_elsewhere" }, "Created board \"Elsewhere\"");
@@ -242,7 +242,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     const done: ChatEvent[] = [{ type: "tool_call", callId: "t1", name: "create_board", input: {} }, { type: "tool_result", callId: "t1", name: "create_board", ok: true, summary: "done", error: null }, receiptEvent];
     const reply = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Made it.", events: done, context: null });
     const journal = openRunJournal(journalDir(), {
-      runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+      store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
       workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
     });
     journal.reply(reply.id); journal.change(change, "Created board \"Finished\""); journal.receipt(receiptId, 1);
@@ -258,7 +258,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     const runId2 = `r_${randomBytes(16).toString("hex")}`;
     const mid = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Working", events: [{ type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE }], context: null });
     const j2 = openRunJournal(journalDir(), {
-      runId: runId2, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+      store: recovery.storeName(), runId: runId2, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
       workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
     });
     j2.reply(mid.id); j2.change(change, "Created board \"Finished\""); markAgentChange(getStore(owner), runId2, 1);
@@ -276,7 +276,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     const runId = `r_${randomBytes(16).toString("hex")}`;
     // A scope longer than a receipt allows: the receipt can never be stored.
     const journal = openRunJournal(journalDir(), {
-      runId, boot: randomBytes(16).toString("hex"), pid: process.pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+      store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid: process.pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
       workspaceId: owner.workspaceId, userId: owner.userId, scope: `canvas:${"x".repeat(150)}`, conversationId: conversation.id, userMessageId: userMessage.id,
     });
     journal.change({ action: "create_board", boardId: "b_never" });
@@ -297,7 +297,7 @@ describe("interrupted agent runs are recovered on restart", () => {
     const leftBy = (pid: number, deadlineAt: number) => {
       const runId = `r_${randomBytes(16).toString("hex")}`;
       const j = openRunJournal(journalDir(), {
-        runId, boot: randomBytes(16).toString("hex"), pid, startedAt: new Date().toISOString(), deadlineAt,
+        store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid, startedAt: new Date().toISOString(), deadlineAt,
         workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
       });
       j.change({ action: "create_board", boardId: `b_${runId.slice(2, 12)}` }, "Created board");

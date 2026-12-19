@@ -42,7 +42,7 @@ function crashedRun(upload: string, pid = 2 ** 22 + 11) {
   const user = store.appendMessage({ conversationId: conversation.id, role: "user", text: "delete it", context: CTX });
   const runId = `r_${randomBytes(16).toString("hex")}`;
   const journal = openRunJournal(journalDir(), {
-    runId, boot: randomBytes(16).toString("hex"), pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
+    store: recovery.storeName(), runId, boot: randomBytes(16).toString("hex"), pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
     workspaceId: scope.workspaceId, userId: scope.userId, scope: "library", conversationId: conversation.id, userMessageId: user.id,
   });
   const change = { action: "delete_item", item: { media: { root: "store", path: upload } } };
@@ -57,7 +57,7 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     const crashed = crashedRun(upload);
     // A run of this server that is still going has an upload in its journal. Before the hook, nothing tells the sweep.
     const pending = openRunJournal(journalDir(), {
-      runId: `r_${randomBytes(16).toString("hex")}`, boot: recovery.bootId(), pid: process.pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
+      store: recovery.storeName(), runId: `r_${randomBytes(16).toString("hex")}`, boot: recovery.bootId(), pid: process.pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
       workspaceId: store.scope.workspaceId, userId: store.scope.userId, scope: "library", conversationId: crashed.conversationId, userMessageId: `m_${"f".repeat(32)}`,
     });
     const [first, second] = [saveUpload(PNG_1X1, store).path, saveUpload(PNG_1X1, store).path];
