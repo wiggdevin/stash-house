@@ -93,11 +93,11 @@ describe("interrupted agent runs are recovered on restart", () => {
 
     restarted = crashAndRestart(dir);
     const orphan = readRunJournal(join(journalDir(), `${run.runId}.jsonl`))!.children;
-    expect(orphan).toHaveLength(1);
-    expect(alive(orphan[0]!)).toBe(true);
+    expect(orphan).toEqual([{ pid: expect.any(Number), start: recovery.processStartTime(orphan[0]!.pid) }]);
+    expect([alive(orphan[0]!.pid), orphan[0]!.start]).toEqual([true, expect.stringMatching(/^(proc|ps):/)]);
     const report = recovery.recoverInterruptedRuns();
     expect(report).toEqual({ recovered: [run.runId], skipped: [], failed: [], stopped: 1 });
-    await vi.waitFor(() => expect(alive(orphan[0]!)).toBe(false), { timeout: 5000 });
+    await vi.waitFor(() => expect(alive(orphan[0]!.pid)).toBe(false), { timeout: 5000 });
     expect(journalFiles()).toEqual([]);
 
     const stored = receipts().listByRun(run.runId);
@@ -186,10 +186,12 @@ describe("interrupted agent runs are recovered on restart", () => {
     expect(journalFiles().filter((n) => n.startsWith(start.runId))).toEqual([]);
   }, 30_000);
 
-  it("leaves a journal whose writer is alive until its deadline, then recovers it; never kills an unconfirmed process", async () => {
+  it("leaves a journal whose writer is alive until its deadline, then recovers it; stops only the very process the run started", async () => {
     const owner = scope(), store = agentStore(owner), conversation = store.createConversation("library", "Elsewhere");
     const userMessage = store.appendMessage({ conversationId: conversation.id, role: "user", text: "hello", context: CTX });
-    const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    // No start time and no run id on its command line; a start time that is not its own; its own start time (the
+    // agy driver's case: the run id is not on its command line).
+    const [sleeper, reused, started] = [0, 1, 2].map(() => spawn("sleep", ["30"], { detached: true, stdio: "ignore" }));
     try {
       const runId = `r_${randomBytes(16).toString("hex")}`, deadlineAt = Date.now() + 60_000;
       const journal = openRunJournal(journalDir(), {
@@ -197,16 +199,58 @@ describe("interrupted agent runs are recovered on restart", () => {
         workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
       });
       journal.change({ action: "create_board", boardId: "b_elsewhere" }, "Created board \"Elsewhere\"");
-      journal.child(sleeper.pid!);
+      journal.child(sleeper!.pid!);
+      journal.child(reused!.pid!, "proc:1");
+      journal.child(started!.pid!, recovery.processStartTime(started!.pid!));
       const early = recovery.recoverInterruptedRuns();
       expect([early.recovered, early.skipped]).toEqual([[], expect.arrayContaining([runId])]);
-      expect(recovery.recoverInterruptedRuns(deadlineAt + 1)).toMatchObject({ recovered: [runId], failed: [], stopped: 0 });
-      expect(alive(sleeper.pid!)).toBe(true);
+      expect(recovery.recoverInterruptedRuns(deadlineAt + 1)).toMatchObject({ recovered: [runId], failed: [], stopped: 1 });
+      expect([alive(sleeper!.pid!), alive(reused!.pid!)]).toEqual([true, true]);
+      await vi.waitFor(() => expect(alive(started!.pid!)).toBe(false), { timeout: 5000 });
       expect(store.listMessages(conversation.id).at(-1)?.events).toEqual([
         { type: "receipt", receiptId: recovery.receiptIdFor(runId), summary: "Created board \"Elsewhere\"", undoable: true, changeCount: 1 },
         restartError,
       ]);
-    } finally { sleeper.kill("SIGKILL"); }
+    } finally { for (const p of [sleeper, reused, started]) p!.kill("SIGKILL"); }
+  });
+
+  it("a reply the run finished stays finished when its journal outlived it, and a receipt already stored is not stored again", () => {
+    const owner = scope(), store = agentStore(owner), conversation = store.createConversation("library", "Finished");
+    const userMessage = store.appendMessage({ conversationId: conversation.id, role: "user", text: "make it", context: CTX });
+    const runId = `r_${randomBytes(16).toString("hex")}`, receiptId = recovery.receiptIdFor(runId);
+    const change = { action: "create_board", boardId: "b_finished" };
+    // The run stored its receipt and its final reply, then the server died before the journal was removed.
+    const receipt = receipts().record({ id: receiptId, runId, scope: "library", summary: "Created board \"Finished\"", changes: [change] });
+    const receiptEvent = { type: "receipt", receiptId, summary: receipt.summary, undoable: true, changeCount: 1 } as const;
+    const done: ChatEvent[] = [{ type: "tool_call", callId: "t1", name: "create_board", input: {} }, { type: "tool_result", callId: "t1", name: "create_board", ok: true, summary: "done", error: null }, receiptEvent];
+    const reply = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Made it.", events: done, context: null });
+    const journal = openRunJournal(journalDir(), {
+      runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+      workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
+    });
+    journal.reply(reply.id); journal.change(change, "Created board \"Finished\""); journal.receipt(receiptId, 1);
+    const record = vi.spyOn(ReceiptStore.prototype, "record");
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [runId], failed: [] });
+    expect(record).not.toHaveBeenCalled();
+    expect(receipts().listByRun(runId).map((r) => r.id)).toEqual([receiptId]);
+    expect(store.listMessages(conversation.id).at(-1)).toMatchObject({ id: reply.id, text: "Made it.", events: done });
+    expect(existsSync(journal.path)).toBe(false);
+    journal.discard();
+
+    // Same crash, but the receipt was not stored yet and the reply was only saved mid-run: one receipt, restart line.
+    const runId2 = `r_${randomBytes(16).toString("hex")}`;
+    const mid = store.appendMessage({ conversationId: conversation.id, role: "assistant", text: "Working", events: [{ type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE }], context: null });
+    const j2 = openRunJournal(journalDir(), {
+      runId: runId2, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+      workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
+    });
+    j2.reply(mid.id); j2.change(change, "Created board \"Finished\"");
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [runId2] });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(store.listMessages(conversation.id).at(-1)?.events).toEqual([
+      { type: "receipt", receiptId: recovery.receiptIdFor(runId2), summary: "Created board \"Finished\"", undoable: true, changeCount: 1 }, restartError,
+    ]);
+    j2.discard();
   });
 
   it("retries a journal that fails to recover, then sets it aside after three attempts", () => {

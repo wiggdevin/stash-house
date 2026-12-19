@@ -31,7 +31,7 @@ import { runnerAvailability } from "./models";
 import { realSourceSet, recentSourceSet } from "./placeholders";
 import { getProvider } from "./providers";
 import { conversationRefMap, refsPrompt, type RefsPrompt } from "./refs";
-import { ensureRunsRecovered, INTERRUPTED_MESSAGE, openJournalFor, receiptIdFor, receiptSummary, wasCutOff } from "./recovery";
+import { ensureRunsRecovered, INTERRUPTED_MESSAGE, openJournalFor, processStartTime, receiptIdFor, receiptSummary, wasCutOff } from "./recovery";
 import { createRunCredential, removeRunCredential } from "./run-credential";
 import { agentGlobals, agentStore, AsyncQueue, closeRun, takeRunChanges, type LiveRun } from "./state";
 import { record } from "./telemetry";
@@ -371,7 +371,12 @@ const URL_WITH_USERINFO = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]*@[^\s]*/gi;
  * carries a credential are dropped and URLs with a user part are taken out of warnings. Null when nothing usable is left.
  */
 export function researchPayloadOf(text: string): ResearchToolPayload | null {
-  const payload = sanitizeResearchPayload(parseResult(text));
+  const raw = parseResult(text);
+  // URLs with a user part come out of warnings before the schema cuts warnings short, so a cut never splits one.
+  const scrubbed = raw && typeof raw === "object" && !Array.isArray(raw) && Array.isArray(raw.warnings)
+    ? { ...raw, warnings: (raw.warnings as unknown[]).map((w) => (typeof w === "string" ? w.replace(URL_WITH_USERINFO, "[link removed]") : w)) }
+    : raw;
+  const payload = sanitizeResearchPayload(scrubbed);
   if (!payload) return null;
   const results = payload.results.filter((r: ResearchResultItem) => ![r.url, r.imageUrl, r.provenance.pageUrl].some(carriesCredential));
   const warnings = payload.warnings.map((w) => w.replace(URL_WITH_USERINFO, "[link removed]"));
@@ -850,7 +855,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     try { child = spawn(l.bin, l.args, { cwd: l.cwd, env: l.env, stdio: ["pipe", "pipe", "pipe"], detached: true }); }
     catch (err) { log("spawn failed", (err as NodeJS.ErrnoException)?.code); return stop("spawn_failed", `Could not start the ${driver.label}.`); }
     const proc = child;
-    if (proc.pid) live.journal?.child(proc.pid);
+    // Its start time goes with the pid, so recovery after a crash stops this process and never one that reused the pid.
+    if (proc.pid && live.journal) live.journal.child(proc.pid, processStartTime(proc.pid));
     proc.once("spawn", () => (launched = true));
     if (proc.pid) opts.seat?.onChild?.(proc.pid);
     armIdle(Date.now());
