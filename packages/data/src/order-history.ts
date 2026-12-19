@@ -22,10 +22,12 @@ export function keepingOrderHistory<T>(store: Store, fn: () => T): T {
   }
 }
 
+/** The row keys as one JSON array, so each write below is one statement however many rows a merge or batch touches. */
+const keysJson = (rowKeys: readonly string[]): string => JSON.stringify([...new Set(rowKeys)]);
+
 function dropKeyMoves(store: Store, entity: OrderEntity, rowKeys: readonly string[]): void {
   store.ensureAgentFirstTables();
-  const del = store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=?");
-  for (const k of new Set(rowKeys)) del.run(entity, k);
+  store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key IN (SELECT value FROM json_each(?))").run(entity, keysJson(rowKeys));
 }
 
 /** These rows' order keys were rewritten by something other than an agent change or its undo: undo no longer reads them through earlier moves. */
@@ -41,8 +43,8 @@ export function forgetOrderHistory(store: Store, entity: OrderEntity, rowKeys: r
 export function forgetMovesSince(store: Store, entity: OrderEntity, rowKeys: readonly string[], seq: number | undefined): void {
   if (!rowKeys.length) return;
   store.ensureAgentFirstTables();
-  const del = store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=? AND seq>?");
-  for (const k of new Set(rowKeys)) del.run(entity, k, seq ?? -1);
+  store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key IN (SELECT value FROM json_each(?)) AND seq>?")
+    .run(entity, keysJson(rowKeys), seq ?? -1);
 }
 
 /**
@@ -52,10 +54,11 @@ export function forgetMovesSince(store: Store, entity: OrderEntity, rowKeys: rea
 export function noteArrivals(store: Store, entity: OrderEntity, rowKeys: readonly string[]): void {
   if (!rowKeys.length) return;
   store.ensureAgentFirstTables();
-  const put = store.prepare(
-    "INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) VALUES (:workspace, ?, ?, COALESCE((SELECT n FROM agent_change_seq WHERE workspace_id=:workspace), 0)) " +
+  // `WHERE true` keeps SQLite from reading the upsert's ON CONFLICT as a join constraint of the SELECT.
+  store.prepare(
+    "INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) " +
+    "SELECT :workspace, ?, value, COALESCE((SELECT n FROM agent_change_seq WHERE workspace_id=:workspace), 0) FROM json_each(?) WHERE true " +
     "ON CONFLICT(workspace_id, entity, row_key) DO UPDATE SET after_seq=excluded.after_seq",
-  );
-  for (const k of new Set(rowKeys)) put.run(entity, k);
+  ).run(entity, keysJson(rowKeys));
   dropKeyMoves(store, entity, rowKeys);
 }
