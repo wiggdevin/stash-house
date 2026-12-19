@@ -41,9 +41,6 @@ export function researchSourceOf(raw: string): ResearchSourceId | null {
 const unknownSourceMessage = (raw: string) =>
   `unknown research source ${JSON.stringify(raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 60))}; use one of ${RESEARCH_SOURCES.join(", ")}`;
 
-/** Provenance a save carries: the shared save shape, plus alsoFoundIn so a result's provenance can be passed back whole. */
-export type ResearchSaveProvenanceInput = ResearchSaveProvenance & { alsoFoundIn?: ResearchSourceId[] };
-
 /** What a save records under `provenance.sourceMeta.research`. */
 export interface SavedResearchProvenance {
   source: ResearchSourceId | null;
@@ -91,7 +88,7 @@ export interface SaveWebAssetInput {
   tags?: string[];
   notes?: string;
   resultId?: string;
-  provenance?: ResearchSaveProvenanceInput;
+  provenance?: ResearchSaveProvenance;
 }
 
 export interface SaveWebAssetOutput {

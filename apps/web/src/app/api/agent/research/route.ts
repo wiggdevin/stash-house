@@ -1,7 +1,7 @@
-import { HttpUrlSchema, ResearchResultIdSchema, ResearchSaveProvenanceSchema, ResearchSourceIdSchema, RESEARCH_SOURCES, ResearchSourceSelectionSchema } from "@stash/schema";
+import { HttpUrlSchema, ResearchResultIdSchema, ResearchSaveProvenanceSchema, ResearchSourceSelectionSchema } from "@stash/schema";
 import { z } from "zod";
 import { errorResponse } from "@/agent-server/errors";
-import { researchSourceOf, researchWeb, saveWebAsset } from "@/agent-server/research";
+import { researchWeb, saveWebAsset } from "@/agent-server/research";
 import { apiRoute, badInput, requestStoreScope, scopedOptions } from "@/lib/api-kit";
 import { readJson } from "@/library/server/http";
 import { recordAgentChange } from "../../_agent-receipt";
@@ -14,32 +14,14 @@ const OptionalQuerySchema = z.preprocess(
   z.string().trim().min(1).max(500).optional(),
 );
 
-// An empty list has always meant "every source"; the shared selection needs at least one, so [] reads as omitted.
-const SourcesSchema = z.preprocess(
-  (v) => (Array.isArray(v) && v.length === 0 ? undefined : v),
-  ResearchSourceSelectionSchema.optional(),
-).superRefine((ids, ctx) => {
-  // Belt and braces over the shared normaliser: only canonical ids may pass.
-  for (const [i, id] of (ids ?? []).entries()) {
-    if (typeof id !== "string" || !researchSourceOf(id)) {
-      ctx.addIssue({ code: "custom", path: [i], message: `unknown research source; use one of ${RESEARCH_SOURCES.join(", ")}` });
-    }
-  }
-});
-
 const SearchBodySchema = z.object({
   action: z.literal("search").optional(),
   query: OptionalQuerySchema,
   url: HttpUrlSchema.optional(),
   mode: z.enum(["search", "fetch", "images"]).optional(),
-  sources: SourcesSchema,
+  sources: ResearchSourceSelectionSchema.optional(),
   limit: z.number().int().min(1).max(50).optional(),
 }).refine((v) => Boolean(v.query || v.url), { message: "give query or url" });
-
-// The shared save provenance, plus alsoFoundIn so a result's provenance can be sent back as it came.
-const SaveProvenanceSchema = ResearchSaveProvenanceSchema.extend({
-  alsoFoundIn: z.array(ResearchSourceIdSchema).max(RESEARCH_SOURCES.length).optional(),
-});
 
 const SaveBodySchema = z.object({
   action: z.literal("save"),
@@ -51,7 +33,7 @@ const SaveBodySchema = z.object({
   notes: z.string().trim().max(4000).optional(),
   summary: z.string().trim().max(2000).nullable().optional(),
   resultId: ResearchResultIdSchema.optional(),
-  provenance: SaveProvenanceSchema.optional(),
+  provenance: ResearchSaveProvenanceSchema.optional(),
 });
 
 export const POST = apiRoute(path, "POST", async (req) => {
@@ -92,7 +74,8 @@ export const POST = apiRoute(path, "POST", async (req) => {
       ...(query !== undefined ? { query } : {}),
       ...(url !== undefined ? { url } : {}),
       ...(mode !== undefined ? { mode } : {}),
-      ...(sources !== undefined ? { sources } : {}),
+      // An empty list has always meant every source.
+      ...(sources?.length ? { sources } : {}),
       ...(limit !== undefined ? { limit } : {}),
     });
     return Response.json(out, { headers: { "cache-control": "no-store" } });
