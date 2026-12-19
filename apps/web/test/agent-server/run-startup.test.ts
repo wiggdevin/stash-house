@@ -14,8 +14,9 @@ const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/st
 const recovery = await import("@/agent-server/recovery");
 const { openRunJournal } = await import("@/agent-server/recovery/journal");
 const { deleteUploads, getStore, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+const { sweepUploadsSometimes } = await import("@/library/server/upload-sweep");
 
-const STARTUP = Symbol.for("stash.agent.startup");
+const STARTUP = Symbol.for("stash.agent.startup"), SWEPT = Symbol.for("stash.uploads.lastSweep");
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
 const journalDir = () => join(dirname(process.env.STASH_DB!), "agent-run-journal");
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); setPendingAgentChanges(null); });
@@ -34,14 +35,14 @@ async function boot(runtime: string | undefined = "nodejs") {
   }
 }
 
-/** A journal a crashed earlier server left: another boot id, a writer pid that is not running. */
-function crashedRun(upload: string) {
+/** A journal a crashed earlier server left: another boot id, a writer pid that is not running (or, given, one that is). */
+function crashedRun(upload: string, pid = 2 ** 22 + 11) {
   const scope = fixtureScope(), store = agentStore(scope);
   const conversation = store.createConversation("library", "Before the crash");
   const user = store.appendMessage({ conversationId: conversation.id, role: "user", text: "delete it", context: CTX });
   const runId = `r_${randomBytes(16).toString("hex")}`;
   const journal = openRunJournal(journalDir(), {
-    runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 11, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
+    runId, boot: randomBytes(16).toString("hex"), pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
     workspaceId: scope.workspaceId, userId: scope.userId, scope: "library", conversationId: conversation.id, userMessageId: user.id,
   });
   const change = { action: "delete_item", item: { media: { root: "store", path: upload } } };
@@ -78,6 +79,30 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     expect([deleteUploads([upload, second], store), uploadExists(upload, store), uploadExists(second, store), existsSync(pending.path)]).toEqual([0, true, true, true]);
     pending.discard();
     expect(deleteUploads([second], store)).toBe(1);
+  });
+
+  it("keeps an old upload that only an earlier server's journal names through the first upload's sweep after a restart", async () => {
+    const store = getStore(fixtureScope()), later = Date.now() + 2 * 86_400_000;
+    // The upload route's sweep, as the first upload after the restart runs it, with every upload a day old by then.
+    const sweep = () => { delete (globalThis as Record<symbol, unknown>)[SWEPT]; sweepUploadsSometimes(store.scope, later); };
+    // Without the registration the sweep removes such an upload: the gap the startup hook closes.
+    const bare = saveUpload(PNG_1X1, store).path, unregistered = crashedRun(bare, process.ppid);
+    setPendingAgentChanges(null);
+    sweep();
+    expect(uploadExists(bare, store)).toBe(false);
+    rmSync(unregistered.path);
+
+    // One journal's writer is gone, so the hook recovers it; the other's writer still runs, so it waits for its deadline.
+    const [recovered, waiting] = [saveUpload(PNG_1X1, store).path, saveUpload(PNG_1X1, store).path];
+    const crashed = crashedRun(recovered), left = crashedRun(waiting, process.ppid);
+    await boot();
+    expect([existsSync(crashed.path), existsSync(left.path)]).toEqual([false, true]);
+    sweep();
+    // The receipt keeps the first; only the registration keeps the second, whose journal recovery left alone.
+    expect([uploadExists(recovered, store), uploadExists(waiting, store)]).toEqual([true, true]);
+    rmSync(left.path);
+    sweep();
+    expect([uploadExists(recovered, store), uploadExists(waiting, store)]).toEqual([true, false]);
   });
 
   it("never throws at boot: an unsafe journal folder defers recovery with a warning and the hook still finishes", async () => {
