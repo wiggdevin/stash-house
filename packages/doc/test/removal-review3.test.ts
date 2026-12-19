@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   addText, agentEnsureSectionOnce, agentPlaceItem, agentPlaceItemOnce, createCanvasDoc, createFrame, createSection, docInternals, explode,
   getNodeSnapshots, groupNodes, lockedPartOf, moveBy, nodeRemovalInverseProblem, parseNodeRemovalInverse, placeItem,
-  previewRestoreRemovedNodes, refitStaleGroups, remove, removeNodesAutonomously, removeOwnNodes, restoreNodeSnapshots, restoreRemovedNodes,
+  previewRestoreRemovedNodes, refitStaleGroups, remove, staleGroupsAfterUpdate, removeNodesAutonomously, removeOwnNodes, restoreNodeSnapshots, restoreRemovedNodes,
   setBounds, setGroup, setLocked, strandedByRemoval, updateProblem,
   type NodeRemovalInverse, type OpOrigin,
 } from "../src/index.ts";
@@ -287,6 +287,43 @@ describe("Astra 796a371 #3: a replay is not already-restored when a peer changed
       expect(width(d, t.g)).toBe(5336);
       expect(nodesOf(d)).toBe(nodesOf(a));
       peerChangesKept(t, d, edit);
+    }
+  });
+
+  it.each(EDITS)("staleGroupsAfterUpdate names the group when the second peer's update lands on the first (%s, %s)", (edit, order) => {
+    const t = survivor();
+    const removed = cloneDoc(t.base, 50);
+    const inv = json(removeNodesAutonomously(removed, [t.z], A, own).inverse);
+    const p50 = cloneDoc(removed, 50), p40 = cloneDoc(removed, 40);
+    restoreRemovedNodes(p50, inv, S);
+    if (edit === "move X to -4000") moveBy(p40, [t.x], -4000, 0, U);
+    else setGroup(p40, [t.y], t.g, U);
+    const [first, second] = order === "restore first" ? [p50, p40] : [p40, p50];
+    const before = cloneDoc(removed, 1);
+    Y.applyUpdate(before, delta(first, removed));
+    expect(staleGroupsAfterUpdate(removed, before)).toEqual([]);
+    const after = cloneDoc(before, 1);
+    Y.applyUpdate(after, delta(second, removed));
+    expect(staleGroupsAfterUpdate(before, after)).toEqual([t.g]);
+    expect(staleGroupsAfterUpdate(after, after)).toEqual([]);
+  });
+
+  it("staleGroupsAfterUpdate leaves out a box changed alone, a fitted move, auto-fit off and a locked group", () => {
+    const t = survivor();
+    const hand = cloneDoc(t.base, 2);
+    setBounds(hand, t.g, { width: 50 }, U);
+    expect(staleGroupsAfterUpdate(t.base, hand)).toEqual([]);
+    const moved = cloneDoc(t.base, 3);
+    moveBy(moved, [t.x], -4000, 0, U);
+    expect(staleGroupsAfterUpdate(t.base, moved)).toEqual([]);
+    for (const [key, value] of [["autoFitEnabled", false], ["locked", true]] as const) {
+      const before = cloneDoc(t.base, 4);
+      before.transact(() => secs(before).get(t.g)!.set(key, value), U);
+      const after = cloneDoc(before, 5);
+      after.transact(() => arts(after).get(t.x)!.set("left", -4000), U);
+      expect(staleGroupsAfterUpdate(before, after)).toEqual([]);
+      after.transact(() => secs(after).get(t.g)!.set(key, !value), U);
+      expect(staleGroupsAfterUpdate(before, after)).toEqual([t.g]);
     }
   });
 

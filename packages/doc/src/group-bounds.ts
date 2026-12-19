@@ -31,18 +31,25 @@ export function parentIndex(doc: Y.Doc): Map<string, string[]> {
 }
 export const groupMemberIds = (doc: Y.Doc, sectionId: string, index = parentIndex(doc)): string[] =>
   [...(index.get(sectionId) ?? [])];
-export function groupExtent(doc: Y.Doc, sectionId: string, index: Map<string, string[]>): Extent | null {
-  let e: Extent | null = null;
+/** Each member of a group with the space it takes in the group's fit: its box grown by a frame's layers or an item's attached items. */
+export function memberExtents(doc: Y.Doc, sectionId: string, index: Map<string, string[]>): [string, Extent][] {
+  const out: [string, Extent][] = [];
   for (const id of index.get(sectionId) ?? []) {
     const m = arts(doc).get(id);
     if (!(m instanceof Y.Map)) continue;
-    e = grow(e, extentOf(m));
+    let e = extentOf(m);
     const t = m.get("type");
     for (const c of index.get(id) ?? []) {
       const cm = arts(doc).get(c);
       if (cm instanceof Y.Map && ((t === "item" && cm.get("type") === "item" && !cm.get("detachedFrom")) || (t === "frame" && isNativeNodeType(cm.get("type"))))) e = grow(e, extentOf(cm));
     }
+    out.push([id, e]);
   }
+  return out;
+}
+export function groupExtent(doc: Y.Doc, sectionId: string, index: Map<string, string[]>): Extent | null {
+  let e: Extent | null = null;
+  for (const [, x] of memberExtents(doc, sectionId, index)) e = grow(e, x);
   return e;
 }
 const EDGE = 1e-6;
