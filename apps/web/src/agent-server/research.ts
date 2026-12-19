@@ -1370,35 +1370,38 @@ const RESEARCH_ITEM_SOURCE = "web-research";
 type Duplicate = { item: StashItem; matchedBy: "url" | "content" };
 
 /**
- * The URL a research save of this item was requested with (sourceMeta.originalUrl), while the item still stands for
- * the final URL that save stored (sourceMeta.finalUrl equal to its sourceUrl). An item someone repointed since, or one
- * saved before finalUrl was recorded, gives none, and only research saves record these keys, so no other item's
- * metadata is read as a link it was saved from.
+ * The URL a research save of this link or page was requested with (sourceMeta.originalUrl), while the item still
+ * stands for the final URL that save stored (sourceMeta.finalUrl equal to its sourceUrl). An item someone repointed
+ * since, one saved before finalUrl was recorded, and an image or video (identified by its bytes) give none. Only
+ * research saves record these keys, so no other item's metadata is read as a link it was saved from.
  */
 function requestedUrlOf(item: StashItem): string | null {
   const meta = item.provenance.sourceMeta as Record<string, unknown> | undefined;
   const { originalUrl, finalUrl } = meta ?? {};
   if (item.provenance.source !== RESEARCH_ITEM_SOURCE || !item.provenance.sourceUrl) return null;
+  if (item.kind === "image" || item.kind === "video") return null;
   if (typeof originalUrl !== "string" || !originalUrl.trim() || typeof finalUrl !== "string") return null;
   return researchUrlIdentity(finalUrl) === researchUrlIdentity(item.provenance.sourceUrl) ? originalUrl : null;
 }
 
 /**
- * The item a save would duplicate, by URL identity first: an item stored under the save's requested or final URL,
- * then, for a save without media bytes, an item a research save made from the same requested URL, so the same result
- * saved again after its redirect moved finds the first item. Media is identified by its bytes instead: image and
- * video bytes match by content, and a link or a page preview never does, because unrelated pages can share identical
- * HTML or a site-wide preview image, and matching them would hand back another link's item and provenance.
+ * The item a save would duplicate, by URL identity first: an item stored under the save's requested or final URL.
+ * Then, for a save without media bytes whose requested URL still redirects, a link or page a research save made from
+ * the same requested URL, so the same result saved again after its redirect moved finds the first item. A requested
+ * URL that now answers itself is that page, not the earlier landing. Media is identified by its bytes instead: image
+ * and video bytes match by content, and a link or a page preview never does, because unrelated pages can share
+ * identical HTML or a site-wide preview image, and matching them would hand back another link's item and provenance.
  */
-function findDuplicate(items: readonly StashItem[], urls: readonly string[], mediaSha256: string | null): Duplicate | null {
-  const wanted = new Set(urls.map(researchUrlIdentity));
+function findDuplicate(items: readonly StashItem[], at: { requestedUrl: string; finalUrl: string }, mediaSha256: string | null): Duplicate | null {
+  const requested = researchUrlIdentity(at.requestedUrl), final = researchUrlIdentity(at.finalUrl);
   for (const item of items) {
-    if (item.provenance.sourceUrl && wanted.has(researchUrlIdentity(item.provenance.sourceUrl))) return { item, matchedBy: "url" };
+    const stored = item.provenance.sourceUrl ? researchUrlIdentity(item.provenance.sourceUrl) : null;
+    if (stored === requested || stored === final) return { item, matchedBy: "url" };
   }
-  if (!mediaSha256) {
+  if (!mediaSha256 && requested !== final) {
     for (const item of items) {
-      const requested = requestedUrlOf(item);
-      if (requested && wanted.has(researchUrlIdentity(requested))) return { item, matchedBy: "url" };
+      const earlier = requestedUrlOf(item);
+      if (earlier && researchUrlIdentity(earlier) === requested) return { item, matchedBy: "url" };
     }
   }
   if (!mediaSha256) return null;
@@ -1487,7 +1490,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
   const notes = input.notes ? cleanText(input.notes, 2000) : null;
   const now = new Date().toISOString();
   // Read the library at each duplicate check, after every await, so a save that finished meanwhile is seen.
-  const duplicateOf = (mediaSha256: string | null) => findDuplicate(store.listItems(), [fetched.finalUrl, input.url], mediaSha256);
+  const duplicateOf = (mediaSha256: string | null) => findDuplicate(store.listItems(), { requestedUrl: input.url, finalUrl: fetched.finalUrl }, mediaSha256);
   const researchMeta = research ? { research } : {};
 
   type BoardFields = Pick<SaveWebAssetOutput, "boardId" | "saveIds" | "boardWarning">;

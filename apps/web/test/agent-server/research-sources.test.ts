@@ -498,7 +498,10 @@ describe("review regressions (Studio review of 53a22ba)", () => {
     routeFetch({
       "https://hop.example/r": () => new Response(null, { status: 302, headers: { location: `/landing?n=${++hops}` } }),
       "https://hop.example/landing?n=1": page, "https://hop.example/landing?n=2": page,
-      "https://claimed.example/page": page,
+      "https://claimed.example/page": () => new Response(null, { status: 302, headers: { location: "/landing" } }),
+      "https://claimed.example/landing": page,
+      "https://import.example/item": () => new Response(null, { status: 302, headers: { location: "/moved" } }),
+      "https://import.example/moved": page,
     });
     const first = await saveWebAsset(scope, { url: "https://hop.example/r" });
     expect(first).toMatchObject({ deduplicated: false });
@@ -515,6 +518,8 @@ describe("review regressions (Studio review of 53a22ba)", () => {
     const claimed = await saveWebAsset(scope, { url: "https://claimed.example/page" });
     expect(claimed.deduplicated).toBe(false);
     expect((claimed.item as StashItem).id).not.toBe(elsewhere.id);
+    // Any item stored under the URL a save asks for still matches it, as before, wherever that URL now redirects.
+    expect(await saveWebAsset(scope, { url: "https://import.example/item" })).toMatchObject({ deduplicated: true, matchedBy: "url", item: { id: elsewhere.id } });
     // Nor is a research item saved before the final URL was recorded: it keeps matching by its final URL only.
     const legacy = getStore(scope).putItem(buildUserItem(CreateItemInputSchema.parse({
       kind: "link", title: "Older research save", tags: [], payload: { url: "https://legacy.example/landing", description: null },
@@ -526,14 +531,25 @@ describe("review regressions (Studio review of 53a22ba)", () => {
   });
 
   it("prefers an item stored under the save's final URL to one matched by the URL it was requested with", async () => {
+    const listOrder = () => getStore(scope).listItems().map((i) => i.id);
     let hop = 0;
     const page = (title: string) => () => html("", `<title>${title}</title>`);
     routeFetch({
       "https://brand.example/us/": page("US"), "https://brand.example/en/": page("EN"),
       "https://brand.example/": () => new Response(null, { status: 302, headers: { location: ++hop === 1 ? "/en/" : "/us/" } }),
     });
-    const us = await saveWebAsset(scope, { url: "https://brand.example/us/" });
-    const en = await saveWebAsset(scope, { url: "https://brand.example/" });
+    // The /en/ item is made a second later, so it is the newer one whatever the library's order of equal times.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let us!: Awaited<ReturnType<typeof saveWebAsset>>, en!: Awaited<ReturnType<typeof saveWebAsset>>;
+    try {
+      vi.setSystemTime(Date.now() + 300_000);
+      us = await saveWebAsset(scope, { url: "https://brand.example/us/" });
+      vi.setSystemTime(Date.now() + 1_000);
+      en = await saveWebAsset(scope, { url: "https://brand.example/" });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(listOrder().indexOf((en.item as StashItem).id)).toBeLessThan(listOrder().indexOf((us.item as StashItem).id));
     expect((en.item as StashItem).provenance.sourceUrl).toBe("https://brand.example/en/");
     expect((en.item as StashItem).id).not.toBe((us.item as StashItem).id);
     // Now the redirect lands on /us/: the item stored under /us/ is the match, though the newer /en/ item was requested
@@ -549,6 +565,7 @@ describe("review regressions (Studio review of 53a22ba)", () => {
     routeFetch({
       "https://pics.example/latest": () => new Response(null, { status: 302, headers: { location: `/img/${++hop}.png` } }),
       "https://pics.example/img/1.png": () => png(250), "https://pics.example/img/2.png": () => png(251), "https://pics.example/img/3.png": () => png(250),
+      "https://pics.example/img/4.png": () => png(252), "https://pics.example/img/5.png": () => png(253),
     });
     const a = await saveWebAsset(scope, { url: "https://pics.example/latest" });
     const b = await saveWebAsset(scope, { url: "https://pics.example/latest" });
@@ -559,6 +576,47 @@ describe("review regressions (Studio review of 53a22ba)", () => {
     const c = await saveWebAsset(scope, { url: "https://pics.example/latest" });
     expect(c).toMatchObject({ deduplicated: true, matchedBy: "content" });
     expect((c.item as StashItem).id).toBe((a.item as StashItem).id);
+    // Saved as a link, the same requested URL is not answered by one of its images.
+    const asLink = await saveWebAsset(scope, { url: "https://pics.example/latest", kind: "link" });
+    expect(asLink.deduplicated).toBe(false);
+    expect((asLink.item as StashItem).kind).toBe("link");
+    // Nor is a new image answered by that link: media go by their bytes.
+    const d = await saveWebAsset(scope, { url: "https://pics.example/latest" });
+    expect(hop).toBe(5);
+    expect(d.deduplicated).toBe(false);
+    expect((d.item as StashItem).kind).toBe("image");
+  });
+
+  it("does not answer a requested URL that now serves its own page with the item its earlier redirect landed on", async () => {
+    let gated = true;
+    routeFetch({
+      "https://gate.example/a": () => (gated ? new Response(null, { status: 302, headers: { location: "/login" } }) : html("<p>The article</p>", "<title>Article</title>")),
+      "https://gate.example/login": () => html("<p>Sign in</p>", "<title>Sign in</title>"),
+    });
+    const login = await saveWebAsset(scope, { url: "https://gate.example/a" });
+    expect((login.item as StashItem).provenance.sourceUrl).toBe("https://gate.example/login");
+    // The page opens now: saving it is the page itself, not the sign-in landing saved before.
+    gated = false;
+    const page = await saveWebAsset(scope, { url: "https://gate.example/a" });
+    expect(page.deduplicated).toBe(false);
+    expect((page.item as StashItem).provenance.sourceUrl).toBe("https://gate.example/a");
+    expect((page.item as StashItem).id).not.toBe((login.item as StashItem).id);
+    // From then on the page is found under its own URL.
+    expect(await saveWebAsset(scope, { url: "https://gate.example/a" })).toMatchObject({ deduplicated: true, matchedBy: "url", item: { id: (page.item as StashItem).id } });
+
+    // Likewise when another URL now redirects to the page: the earlier landing does not answer for the page.
+    routeFetch({
+      "https://gate.example/b": () => (gated ? new Response(null, { status: 302, headers: { location: "/login-b" } }) : html("<p>Another article</p>", "<title>Another</title>")),
+      "https://gate.example/login-b": () => html("<p>Sign in</p>", "<title>Sign in</title>"),
+      "https://gate.example/short-b": () => new Response(null, { status: 302, headers: { location: "/b" } }),
+    });
+    gated = true;
+    const loginB = await saveWebAsset(scope, { url: "https://gate.example/b" });
+    gated = false;
+    const viaShort = await saveWebAsset(scope, { url: "https://gate.example/short-b" });
+    expect(viaShort.deduplicated).toBe(false);
+    expect((viaShort.item as StashItem).provenance.sourceUrl).toBe("https://gate.example/b");
+    expect((viaShort.item as StashItem).id).not.toBe((loginB.item as StashItem).id);
   });
 
   it("reports which failed sources may be retried", async () => {

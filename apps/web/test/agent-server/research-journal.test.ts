@@ -240,11 +240,13 @@ describe("an agent run's research save", () => {
   });
 
   it("stops matching an agent's item by the URL it was requested with once a person repoints it", async () => {
-    const url = "https://repointed.example/page", elsewhere = "https://elsewhere.example/other";
+    const url = "https://repointed.example/page", landing = "https://repointed.example/landing", elsewhere = "https://elsewhere.example/other";
     const page = () => new Response("<html><head><title>Repointed</title></head><body></body></html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
-    routeFetch({ [url]: offline(page) });
+    // The result URL keeps redirecting to the same landing page.
+    routeFetch({ [url]: offline(() => new Response(null, { status: 302, headers: { location: "/landing" } })), [landing]: offline(page) });
     const first = await json(await save({ url }, liveRun().runId));
     expect(first.status).toBe(201);
+    expect(first.body.item.provenance.sourceUrl).toBe(landing);
     const itemId = first.body.item.id as string;
     // A person points the link somewhere else: the item no longer stands for the URL it was saved from.
     const patched = await itemRoute.PATCH(person(`/api/items/${itemId}`, "PATCH", { payload: { url: elsewhere } }), { params: Promise.resolve({ id: itemId }) });
