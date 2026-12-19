@@ -91,25 +91,42 @@ export function registerPendingRunChanges(): void {
 export const wasCutOff = (m: Pick<ChatMessage, "role" | "events">): boolean =>
   m.role === "assistant" && m.events.some((e) => isErrorWith(e, INTERRUPTED_MESSAGE) || isErrorWith(e, RESTART_MESSAGE));
 
-export interface RecoveryReport { recovered: string[]; skipped: string[]; failed: string[]; stopped: number }
+/**
+ * skipped: journals left for later (runs live here, runs of this process, runs of an earlier server that still look
+ * live). waiting: the last kind, which a later pass in this process looks at again.
+ */
+export interface RecoveryReport { recovered: string[]; skipped: string[]; waiting: string[]; failed: string[]; stopped: number }
 
-/** Runs recovery once per server process. Never throws: a failure leaves the journals for the next start. */
-export function ensureRunsRecovered(): void {
+/** How long after a pass that could not finish (see ensureRunsRecovered) a later chat may look again. */
+export const RECOVERY_RECHECK_MS = 60_000;
+
+/**
+ * Recovers the runs earlier server processes left: at server start (the startup hook), else at the first chat. A pass
+ * that could not finish, because the journal folder was unusable or an earlier server's run still looked live, is
+ * run again by a later chat, at most once a minute, until one finishes. A journal whose own recovery failed is not
+ * part of that: it is retried on the next start. Never throws.
+ */
+export function ensureRunsRecovered(now = Date.now()): void {
   registerPendingRunChanges();
   const g = agentGlobals();
-  if (g.runsRecovered) return;
-  g.runsRecovered = true;
-  try { recoverInterruptedRuns(); } catch { warn("run recovery deferred"); }
+  if (g.runsRecovered === true || (typeof g.runsRecovered === "number" && now < g.runsRecovered)) return;
+  g.runsRecovered = now + RECOVERY_RECHECK_MS;
+  try { if (!recoverInterruptedRuns(now).waiting.length) g.runsRecovered = true; }
+  catch { warn("run recovery deferred"); }
 }
 
 export function recoverInterruptedRuns(now = Date.now()): RecoveryReport {
-  const report: RecoveryReport = { recovered: [], skipped: [], failed: [], stopped: 0 };
+  const report: RecoveryReport = { recovered: [], skipped: [], waiting: [], failed: [], stopped: 0 };
   for (const path of listRunJournals(journalRoot())) {
     let state: JournalState | null;
     try { state = readRunJournal(path); } catch { state = null; }
     if (!state) { try { setJournalAside(path); } catch { /* gone */ } warn("run journal unreadable; set aside"); continue; }
     const h = state.header;
-    if (!abandoned(state, now)) { report.skipped.push(h.runId); continue; }
+    if (!abandoned(state, now)) {
+      report.skipped.push(h.runId);
+      if (h.boot !== bootId() && !agentGlobals().runs.has(h.runId)) report.waiting.push(h.runId);
+      continue;
+    }
     try {
       report.stopped += stopOrphanedAgent(h.runId, state.children);
       finishRun(state);

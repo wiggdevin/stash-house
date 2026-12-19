@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContext, ChatEvent } from "@stash/schema";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
@@ -218,7 +218,7 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     rmSync(cPath); rmSync(`${dPath}.failed`);
   });
 
-  it.skipIf(!canBreakJournal)("a change taken back after its journal failed never reaches recovery, but its media stays protected", async () => {
+  it.skipIf(!canBreakJournal)("a change marked on its own and taken back after its journal failed never reaches recovery, but its media stays protected", async () => {
     const run = liveRun(), a = { action: "delete_item", media: { root: "store", path: "uploads/retracted.png" } };
     expect(recordRunChange(run.runId, a)).toBe(true);
     const first = run.journal!.path;
@@ -227,6 +227,31 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     expect(retractRunChange(run.runId, a)).toBe(true);
     expect([run.changes, run.journal!.path, existsSync(first), listRunJournals(journalDir()).includes(first)]).toEqual([[], `${first}.failed`, false, false]);
     expect(pendingRunChanges().map((c) => JSON.stringify(c))).toContain(JSON.stringify(a));
+  });
+
+  it.skipIf(!canBreakJournal)("a change whose write rolled back, taken back after its journal failed, leaves the run's committed changes to recovery", () => {
+    const run = liveRun(), store = getStore(run.storeScope), a = { action: "a" }, b = { action: "b" };
+    store.transaction(() => expect(recordRunChange(run.runId, a, "A")).toBe(true));
+    // b's write fails to commit, and the journal breaks before its retract can be written (as a full disk would).
+    expect(() => store.transaction(() => {
+      expect(recordRunChange(run.runId, b, "B")).toBe(true);
+      breakJournal(run.journal!.path);
+      throw new Error("commit failed");
+    })).toThrow("commit failed");
+    expect(retractRunChange(run.runId, b)).toBe(true);
+    // b has no commit mark, so the file stays where recovery reads it, and recovery keeps a alone.
+    const path = run.journal!.path, marked = agentChangeMarks(store, run.runId);
+    expect([run.journal!.failed, path.endsWith(".jsonl"), listRunJournals(journalDir()).includes(path)]).toEqual([true, true, true]);
+    expect(readRunJournal(path)!.changes.filter((c) => marked.has(c.n)).map((c) => c.change)).toEqual([a]);
+  });
+
+  it("the live receipt is built from the run itself, so another copy of this module sees what this one recorded", async () => {
+    const run = liveRun(), a = { action: "a" }, b = { action: "b" };
+    expect([recordRunChange(run.runId, a, "A"), recordRunChange(run.runId, b)]).toEqual([true, true]);
+    vi.resetModules(); // as a route bundle or a dev reload loads its own copy
+    const other = await import("@/agent-server/state");
+    expect(other.takeRunChanges).not.toBe(takeRunChanges);
+    expect(other.takeRunChanges(run, (n) => n === 1)).toEqual({ changes: [a], labels: ["A"] });
   });
 });
 
