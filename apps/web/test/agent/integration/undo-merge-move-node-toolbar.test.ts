@@ -4,19 +4,21 @@
 // parts, memberships, canvas nodes, toolbar row) or, when a person changed something since, refuses the whole undo
 // with typed conflicts and writes nothing. Real runner, real MCP server (driven by a scripted fake CLI), real route
 // handlers, real sync server; no model, no network, no reference library.
-import { rmSync } from "node:fs";
+import { copyFileSync, existsSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type * as Y from "yjs";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { ChatEvent, StashItem } from "@stash/schema";
 import { fixtureScope } from "../../fixture-store";
-import { post, startSyncHttp, tempStore } from "../server/helpers";
+import { alive, post, startSyncHttp, tempStore } from "../server/helpers";
+import { crashAndRestart } from "../../agent-server/run-restart-helpers";
 import {
-  apiRouter, atHold, chatStream, releaseHold, scriptedCli, scriptResults, syntheticLibrary, toolJson, waitFor, writeScript,
+  apiRouter, atHold, chatStream, scriptPids, scriptedCli, scriptResults, syntheticLibrary, toolJson, waitFor, writeScript,
   type RouteEntry,
 } from "./harness";
 
-let dir = tempStore("lane8-s1");
+const dir = tempStore("lane8-s1");
 const lib = syntheticLibrary("s1");
 // runChat refuses the claude-cli runner without USER (cloud shells leave it empty); the fake CLI ignores it.
 process.env.USER ||= "lane8";
@@ -25,6 +27,7 @@ const { getStore, ReceiptStore, ChromeStore, readBoardRow, readBoardSaveRows, re
 const { createSection, placeItem, root, setLocked, setParent, LOCAL } = await import("@stash/doc");
 const { withFixtureDoc } = await import("../../../../sync/test/fixture");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
+const { RESTART_MESSAGE, receiptIdFor, recoverInterruptedRuns } = await import("@/agent-server/recovery");
 const chat = await import("@/app/api/agent/chat/route");
 const undoRoute = await import("@/app/api/agent/undo/route");
 const routes: RouteEntry[] = [
@@ -43,8 +46,10 @@ const unknownRoutes: string[] = [];
 const route = apiRouter(routes, unknownRoutes);
 
 let srv: Awaited<ReturnType<typeof startSyncHttp>>;
+// The data folder of the current "process": the first one, then each restart's copy.
+let dataDir = dir;
 const startStack = async () => {
-  srv = await startSyncHttp(dir, route, { resolveItem: (id: string, scope: never) => getStore(scope).getItem(id) });
+  srv = await startSyncHttp(dataDir, route, { resolveItem: (id: string, scope: never) => getStore(scope).getItem(id) });
 };
 beforeAll(startStack, 65_000);
 afterEach(async () => {
@@ -180,6 +185,40 @@ async function runAgent(f: Fixture) {
   return { runId: start.runId, conversationId: start.conversationId, stream, files };
 }
 
+/**
+ * The web server dies with the run still live, then the host comes back: lane 3's crashAndRestart moves the server to
+ * a consistent copy of its database and journals (the dead run can never finish into it), and the sync service
+ * restarts on the same canvas documents. Recovery then runs the way the server's boot does.
+ */
+async function crashRestartRecover(run: Awaited<ReturnType<typeof runAgent>>) {
+  const journal = join(dirname(process.env.STASH_DB!), "agent-run-journal", `${run.runId}.jsonl`);
+  expect(existsSync(journal)).toBe(true);
+  const canvasDb = join(dataDir, "canvas.db");
+  const restarted = crashAndRestart(dir);
+  await srv.stop();
+  for (const ext of ["", "-wal", "-shm"]) if (existsSync(canvasDb + ext)) copyFileSync(canvasDb + ext, join(restarted.dir, `canvas.db${ext}`));
+  dataDir = restarted.dir;
+  await startStack();
+  expect(agentGlobals().runs.size).toBe(0);
+  const report = recoverInterruptedRuns();
+  expect(report).toMatchObject({ recovered: [run.runId], failed: [] });
+  // The orphaned CLI and its MCP server were stopped, so they cannot write outside the receipt.
+  await waitFor("the orphaned agent to stop", () => scriptPids(run.files).every((pid) => !alive(pid)), 10_000);
+  // The crashed process's run ends once its agent is gone. Whatever it does on the way out stays in the old database.
+  await waitFor("the crashed run's stream to end", () => run.stream.ended || undefined, 15_000);
+  // Recovery is idempotent: a second boot finds nothing to do and writes no second receipt.
+  expect(recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [] });
+  const receipts = new ReceiptStore(store()).listByRun(run.runId);
+  expect(receipts.map((r) => r.id)).toEqual([receiptIdFor(run.runId)]);
+  // The stored reply says what happened and carries the receipt, without the browser having been there.
+  const reply = agentStore(scope()).listMessages(run.conversationId).filter((m) => m.role === "assistant").at(-1)!;
+  expect(reply.events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: "receipt", receiptId: receipts[0]!.id, undoable: true, changeCount: 4 }),
+    expect.objectContaining({ type: "error", message: RESTART_MESSAGE }),
+  ]));
+  return receipts[0]!;
+}
+
 const undo = async (body: Record<string, unknown>, query = "") => {
   const res = await undoRoute.POST(post(`/api/agent/undo${query}`, body));
   return { status: res.status, body: (await res.json()) as Record<string, any> };
@@ -198,13 +237,12 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(after.store.chrome[0]).not.toEqual(before.store.chrome[0]);
     expect(after.store.memberships).toEqual(before.store.memberships);
 
-    // TODO(lane 3): crash and restart through crashAndRestart(), then recover.
-    run.stream.cancel();
-    releaseHold(run.files);
-    await waitFor("the run to end", () => agentGlobals().runs.size === 0, 15_000);
-    const receipts = new ReceiptStore(store()).listByRun(run.runId);
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]!.changes).toHaveLength(4);
+    const receipt = await crashRestartRecover(run);
+    // Nothing was lost or applied twice across the crash: the restarted server sees exactly the run's writes.
+    expect(await state(f)).toEqual(after);
+    expect(receipt.changes.map((c) => [c.kind ?? "legacy", c.action])).toEqual([
+      ["store", "merge_boards"], ["store", "move_saves"], ["canvas", "remove_nodes"], ["legacy", "update_chrome"],
+    ]);
 
     const preview = await undo({ runId: run.runId }, "?preview=1");
     expect(preview.body).toMatchObject({ preview: true, undoable: true, conflicts: [] });
@@ -218,23 +256,18 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     stampsForward(before.store.stamps, restored.store.stamps);
 
     // A repeat undo, by receipt or by run, changes nothing.
-    const again = await undo({ receiptId: receipts[0]!.id });
+    const again = await undo({ receiptId: receipt.id });
     expect(again.status).toBe(200);
     expect(again.body).toMatchObject({ undone: false, alreadyUndone: true });
     expect((await undo({ runId: run.runId })).status).toBe(404);
     expect(await state(f)).toEqual(restored);
     expect(unknownRoutes).toEqual([]);
-    void agentStore;
   });
 
   it("refuses the whole undo while a person's later edits conflict, writing nothing anywhere", { timeout: 120_000 }, async () => {
     const f = await seed("s1b");
     const run = await runAgent(f);
-    run.stream.cancel();
-    releaseHold(run.files);
-    await waitFor("the run to end", () => agentGlobals().runs.size === 0, 15_000);
-    const [receipt] = new ReceiptStore(store()).listByRun(run.runId);
-    expect(receipt).toBeDefined();
+    const receipt = await crashRestartRecover(run);
 
     // 1. Canvas only: a person locks the section n2 sat in. The data half must not run either.
     await withFixtureDoc(srv.sync.hocuspocus, f.canvasId, (d: Y.Doc) => setLocked(d, [f.nodes.section], true, LOCAL));
@@ -254,9 +287,6 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
 
     // 2. Store and toolbar: a person removes one moved save from C and edits the toolbar themselves.
     const savesRoute = routes.find((r) => r.pattern.source === "^\\/api\\/saves$")!.mod;
-    const removed = f.moveSaveIds[0]!;
-    const movedRow = store().listSaves(f.C).find((s) => s.itemId === readBoardSaveRows(store(), f.C).find((r) => r.id !== removed)?.itemId);
-    void movedRow;
     const cMoved = store().listSaves(f.C).filter((s) => s.itemId !== `${f.p}-img6`);
     expect(cMoved).toHaveLength(5);
     const del = await savesRoute.DELETE!(new Request(`${srv.origin}/api/saves`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ saveIds: [cMoved[0]!.id] }) }), { params: Promise.resolve({}) });
