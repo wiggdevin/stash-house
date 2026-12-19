@@ -1,4 +1,4 @@
-import { isAgentChangeTooLargeError, type Store } from "@stash/data";
+import { holdChangeMedia, isAgentChangeTooLargeError, type Store } from "@stash/data";
 import { AGENT_RUN_HEADER } from "@/agent-server/errors";
 import { liveRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal } from "@/agent-server/state";
 import { requestStoreScope } from "@/lib/api-kit";
@@ -57,10 +57,13 @@ export function commitAgentChange<T>(
     return store.transaction(() => {
       const result = write(), d = describe(result);
       if (d) {
-        if (!recordRunChange(runId, d.change, d.label)) {
+        // Uploads the change references are held in this transaction (typed changes carry their hold already), and the
+        // run's journal marks the change in it too, so the hold, the mark and the write commit or roll back together.
+        const change = holdChangeMedia(store, d.change);
+        if (!recordRunChange(runId, change, d.label)) {
           throw agentChangeRefusal(req) ?? new AgentChangeRefusedError(503, "the change could not be recorded for undo; nothing was changed", "journal-unavailable");
         }
-        held.change = d.change;
+        held.change = change;
       }
       return result;
     });
@@ -72,6 +75,19 @@ export function commitAgentChange<T>(
 }
 
 /**
+ * A write that people and agent runs both make: without a run header it runs as it always has and keeps nothing;
+ * with one it goes through commitAgentChange, so it commits only together with its recorded change.
+ */
+export function agentWrite<T>(
+  req: Request, store: Store, write: () => T, describe: (result: T) => { change: Record<string, unknown>; label: string } | null,
+): T {
+  return agentRunIdOf(req) === null ? write() : commitAgentChange(req, store, write, describe);
+}
+
+/**
+ * @deprecated Records after the write has committed, so a run that cannot take the change still gets the write.
+ * Kept only for agent/research/route.ts until its owner moves it to commitAgentChange; do not add callers.
+ *
  * Record-after-commit, for routes outside this lane that still record their legacy change after the write: adds
  * the change to the request's live run of the same workspace and user. Returns whether it was kept. Prefer
  * commitAgentChange, which refuses the write instead of committing it without its change.

@@ -15,9 +15,9 @@ const chat = await import("@/app/api/agent/chat/route");
 const {
   agentGlobals, closeRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal, settleJobs, takeRunChanges,
 } = await import("@/agent-server/state");
-const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { listRunJournals, openRunJournal, readRunJournal, setJournalAside } = await import("@/agent-server/recovery/journal");
 const { ensureRunsRecovered, pendingRunChanges } = await import("@/agent-server/recovery");
-const { deleteUploads, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+const { agentChangeMarks, deleteUploads, getIdentityStore, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 
 const cli = writeScriptedCli(dir);
 const LIB = { type: "library" } as const;
@@ -34,6 +34,13 @@ afterAll(async () => {
 
 const journalDir = () => join(dirname(process.env.STASH_DB!), "agent-run-journal");
 const newRunId = () => `r_${randomBytes(16).toString("hex")}`;
+/** Another workspace the fixture owner is an active member of (or, with `member` false, is not). */
+function workspace(workspaceId: string, member = true): string {
+  const db = getIdentityStore().db, { userId } = fixtureScope();
+  db.prepare("INSERT OR IGNORE INTO workspaces(id,name,created_at) VALUES (?,?,0)").run(workspaceId, workspaceId);
+  if (member) db.prepare("INSERT OR IGNORE INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES (?,?,'owner',0,0)").run(workspaceId, userId);
+  return workspaceId;
+}
 /** A live run as the routes see it: with a real journal, one that could not be opened (null), a failed one, or none. */
 function liveRun(journal: "real" | "none" | "null" | "failed" = "real", workspaceId?: string): LiveRun {
   const runId = newRunId(), storeScope = workspaceId ? { ...fixtureScope(), workspaceId } : fixtureScope();
@@ -161,21 +168,65 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     expect([taken, retractRunChange(run.runId, a)]).toEqual([{ changes: [a, d], labels: ["A", "D"] }, false]);
   });
 
+  it("marks each change in the caller's store transaction: a write that rolls back leaves no mark, and the receipt drops it", () => {
+    const run = liveRun(), store = getStore(run.storeScope);
+    const a = { action: "a" }, b = { action: "b" }, c = { action: "c" };
+    store.transaction(() => expect(recordRunChange(run.runId, a, "A")).toBe(true));
+    // The server stops between b's journal line and its COMMIT, and nothing takes b back: its mark rolls back with it.
+    expect(() => store.transaction(() => { expect(recordRunChange(run.runId, b, "B")).toBe(true); throw new Error("stopped"); })).toThrow("stopped");
+    // A record after the commit (no open transaction) commits its mark on its own.
+    expect(recordRunChange(run.runId, c, "C")).toBe(true);
+    const marked = agentChangeMarks(store, run.runId);
+    expect([[...marked], journalChanges(run).map(([n]) => n)]).toEqual([[1, 3], [1, 2, 3]]);
+    expect(takeRunChanges(run, (n) => marked.has(n))).toEqual({ changes: [a, c], labels: ["A", "C"] });
+  });
+
+  it("a mark the store refuses refuses the change and takes its journal line back; the journal stays usable", () => {
+    const run = liveRun("real", workspace("ws_marks_refused", false));
+    const before = snapshot(run);
+    expect(recordRunChange(run.runId, { action: "x" }, "X")).toBe(false);
+    expect([run.changes, run.changeLabels, journalChanges(run), runChangeRefusal(run.runId)]).toEqual([undefined, undefined, [], null]);
+    expect(snapshot(run)).not.toBe(before); // the journal holds the line and its retract
+  });
+
   it("pendingRunChanges returns live runs' changes and every journal's change lines, by workspace", () => {
     for (const id of [...agentGlobals().runs.keys()]) if (!made.includes(id)) agentGlobals().runs.delete(id);
-    const a = liveRun("real", "ws_pending_a"), b = liveRun("none", "ws_pending_b");
-    const ma = { action: "delete_item", media: { root: "store", path: "uploads/pa.png" } }, mb = { action: "delete_item", media: { root: "store", path: "uploads/pb.png" } };
+    const a = liveRun("real", workspace("ws_pending_a")), b = liveRun("none", workspace("ws_pending_b"));
+    const media = (name: string) => ({ action: "delete_item", media: { root: "store", path: `uploads/${name}.png` } });
+    const ma = media("pa"), mb = media("pb"), mc = media("pc"), md = media("pd");
     recordRunChange(a.runId, ma); recordRunChange(b.runId, mb);
-    const all = pendingRunChanges();
-    expect(all).toEqual(expect.arrayContaining([ma, mb]));
-    // a's change is both live and on disk: callers collect references, so a repeat is harmless.
-    expect(all.filter((c) => JSON.stringify(c) === JSON.stringify(ma)).length).toBeGreaterThanOrEqual(1);
-    const onlyA = pendingRunChanges("ws_pending_a").map((c) => JSON.stringify(c));
-    expect(onlyA).toContain(JSON.stringify(ma));
-    expect(onlyA).not.toContain(JSON.stringify(mb));
+    // Journals only (no live run): one of workspace b that a crashed server left, and one set aside, of workspace a.
+    const journalOnly = (workspaceId: string, change: Record<string, unknown>) => {
+      const j = openRunJournal(journalDir(), {
+        runId: newRunId(), boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 3, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+        workspaceId, userId: "u_x", scope: "library", conversationId: `c_${"a".repeat(32)}`, userMessageId: `m_${"b".repeat(32)}`,
+      });
+      j.change(change); j.keep();
+      return j.path;
+    };
+    const cPath = journalOnly("ws_pending_b", mc), dPath = journalOnly("ws_pending_a", md);
+    setJournalAside(dPath);
+    const count = (list: Array<Record<string, unknown>>, c: Record<string, unknown>) => list.filter((x) => JSON.stringify(x) === JSON.stringify(c)).length;
+    const all = pendingRunChanges(), onlyA = pendingRunChanges("ws_pending_a"), onlyB = pendingRunChanges("ws_pending_b");
+    // a's change is live and on disk (callers collect references, so the repeat is harmless); the rest once each.
+    expect([ma, mb, mc, md].map((c) => count(all, c))).toEqual([2, 1, 1, 1]);
+    expect([ma, mb, mc, md].map((c) => count(onlyA, c))).toEqual([2, 0, 0, 1]);
+    expect([ma, mb, mc, md].map((c) => count(onlyB, c))).toEqual([0, 1, 1, 0]);
     // A journal folder that is not private makes it throw, so the sweep skips instead of deleting.
     chmodSync(journalDir(), 0o755);
     try { expect(() => pendingRunChanges()).toThrow(/unsafe/); } finally { chmodSync(journalDir(), 0o700); }
+    rmSync(cPath); rmSync(`${dPath}.failed`);
+  });
+
+  it.skipIf(!canBreakJournal)("a change taken back after its journal failed never reaches recovery, but its media stays protected", async () => {
+    const run = liveRun(), a = { action: "delete_item", media: { root: "store", path: "uploads/retracted.png" } };
+    expect(recordRunChange(run.runId, a)).toBe(true);
+    const first = run.journal!.path;
+    breakJournal(first);
+    await new Promise((r) => setImmediate(r)); // the flush fails: the journal is failed
+    expect(retractRunChange(run.runId, a)).toBe(true);
+    expect([run.changes, run.journal!.path, existsSync(first), listRunJournals(journalDir()).includes(first)]).toEqual([[], `${first}.failed`, false, false]);
+    expect(pendingRunChanges().map((c) => JSON.stringify(c))).toContain(JSON.stringify(a));
   });
 });
 

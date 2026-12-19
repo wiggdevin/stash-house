@@ -95,38 +95,52 @@ export function uploadExists(path: string, store: Store): boolean {
   try { return lstatSync(workspaceMediaPath(store.scope, path)).isFile(); } catch { return false; }
 }
 
-function collectUploads(v: unknown, out: Set<string>, strict: boolean): void {
-  if (Array.isArray(v)) { v.forEach((x) => collectUploads(x, out, strict)); return; }
-  if (strict && typeof v === "string") { const p = /^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1]; if (p && UPLOAD_PATH_PATTERN.test(p)) out.add(p); return; }
+/**
+ * Upload paths referenced in `v`: `{root: "store", path}` media refs, and with `strings` also whole-string media URLs
+ * (`/media/store/uploads/…`). `strict` throws on a store ref with no path instead of skipping it. With `nested`, a
+ * string holding a JSON object or array (an item row's `json` kept as text) is read and walked too; text that only
+ * looks like JSON is skipped.
+ */
+function collectUploads(v: unknown, out: Set<string>, strict: boolean, strings = strict, nested = false): void {
+  if (Array.isArray(v)) { v.forEach((x) => collectUploads(x, out, strict, strings, nested)); return; }
+  if (typeof v === "string") {
+    if (strings) { const p = /^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1]; if (p && UPLOAD_PATH_PATTERN.test(p)) out.add(p); }
+    if (nested && /^\s*[[{]/.test(v)) {
+      let inner: unknown;
+      try { inner = JSON.parse(v); } catch { return; }
+      collectUploads(inner, out, false, strings, nested);
+    }
+    return;
+  }
   if (!v || typeof v !== "object") return;
   const o = v as Record<string, unknown>;
   if (o.root === "store") {
     if (strict && typeof o.path !== "string") throw new Error("invalid media reference");
     if (typeof o.path === "string" && UPLOAD_PATH_PATTERN.test(o.path)) out.add(o.path);
   }
-  Object.values(o).forEach((x) => collectUploads(x, out, strict));
+  Object.values(o).forEach((x) => collectUploads(x, out, strict, strings, nested));
 }
 export const uploadPathsOf = (item: StashItem): string[] => { const out = new Set<string>(); collectUploads(item, out, false); return [...out]; };
 
 /**
  * Upload paths in an agent change, or in a list of changes as a receipt or run journal keeps them: media references
- * anywhere in it, plus those inside the item JSON and toolbar config text that typed store rows keep verbatim.
- * Unreadable row text throws, so a caller that deletes bytes keeps them instead.
+ * and media URLs anywhere in it, including inside JSON kept as text (the item JSON and toolbar config of typed store
+ * rows, or an item row a legacy change carries). Typed item JSON that cannot be read throws, so a caller that deletes
+ * bytes keeps them instead. Toolbar config text holds no media and is stored as given, so text that is not JSON is
+ * skipped.
  */
 function collectChange(v: unknown, out: Set<string>): void {
   if (Array.isArray(v)) { v.forEach((x) => collectChange(x, out)); return; }
-  collectUploads(v, out, false);
+  collectUploads(v, out, false, true, true);
   if (!v || typeof v !== "object") return;
   const c = v as { v?: unknown; kind?: unknown; rows?: unknown };
   if (c.v !== 2 || c.kind !== "store" || !c.rows || typeof c.rows !== "object") return;
-  for (const [table, field] of [["items", "json"], ["chromes", "configJson"]] as const) {
-    const diffs = (c.rows as Record<string, unknown>)[table];
-    if (!Array.isArray(diffs)) continue;
-    for (const d of diffs) for (const side of ["before", "after"] as const) {
-      const row = d && typeof d === "object" ? (d as Record<string, unknown>)[side] : null;
-      const text = row && typeof row === "object" ? (row as Record<string, unknown>)[field] : undefined;
-      if (typeof text === "string") collectUploads(JSON.parse(text), out, false);
-    }
+  // The walk above read every item row's JSON that parses; one that does not must throw rather than count as none.
+  const diffs = (c.rows as Record<string, unknown>).items;
+  if (Array.isArray(diffs)) for (const d of diffs) for (const side of ["before", "after"] as const) {
+    const row = d && typeof d === "object" ? (d as Record<string, unknown>)[side] : null;
+    const text = row && typeof row === "object" ? (row as Record<string, unknown>).json : undefined;
+    if (typeof text === "string") JSON.parse(text);
   }
 }
 export const uploadPathsOfChange = (change: unknown): string[] => { const out = new Set<string>(); collectChange(change, out); return [...out]; };
@@ -151,6 +165,18 @@ export function holdMedia(store: Store, paths: readonly string[]): string | null
   return id;
 }
 
+/**
+ * The change with a media hold on the uploads it references, for a change built outside the typed `*WithChange`
+ * functions (a legacy route change). Call it inside the forward write's transaction, before the change is journaled:
+ * the hold outlives a restart, so the bytes stay even before the pending changes source is registered again.
+ * A change that already names a hold, or references no upload, comes back as it was.
+ */
+export function holdChangeMedia<T extends object>(store: Store, change: T): T & { mediaHoldId?: string } {
+  if (typeof (change as { mediaHoldId?: unknown }).mediaHoldId === "string") return change;
+  const hold = holdMedia(store, uploadPathsOfChange(change));
+  return hold ? { ...change, mediaHoldId: hold } : change;
+}
+
 /** Releases media holds; the uploads stay while anything else (an item, a receipt, another hold) references them. */
 export function releaseMediaHolds(store: Store, ids: readonly string[]): number {
   const valid = [...new Set(ids)].filter((id) => MEDIA_HOLD_ID.test(id));
@@ -168,8 +194,8 @@ export const mediaHoldIdsOf = (changes: readonly unknown[]): string[] => [...new
 
 /**
  * Changes that live agent runs and run journals hold but no receipt has yet (the web server's agent layer sets this;
- * packages cannot see its journal folder). Every upload they reference is kept. A source that throws stops the
- * delete or the sweep pass, so nothing is removed on a guess.
+ * packages cannot see its journal folder). Every upload they reference is kept. A source that throws keeps every
+ * upload: deleteUploads removes nothing and returns 0, and the sweep skips that workspace's pass.
  */
 export type PendingAgentChanges = (workspaceId: string) => readonly unknown[];
 /** Kept on globalThis, like the shared stores, so a route bundle with its own copy of this module sees the source too. */
@@ -177,6 +203,14 @@ export const PENDING_AGENT_CHANGES = Symbol.for("stash.data.pending-agent-change
 type PendingHolder = typeof globalThis & { [PENDING_AGENT_CHANGES]?: PendingAgentChanges | null };
 export function setPendingAgentChanges(source: PendingAgentChanges | null): void { (globalThis as PendingHolder)[PENDING_AGENT_CHANGES] = source; }
 const pendingAgentChanges = (): PendingAgentChanges | null => (globalThis as PendingHolder)[PENDING_AGENT_CHANGES] ?? null;
+
+/** The pending changes source threw: what in-flight changes reference is unknown, so no upload may go. */
+export class PendingChangesUnavailableError extends Error {
+  override readonly name = "PendingChangesUnavailableError";
+  constructor(readonly workspaceId: string, readonly reason: unknown) {
+    super(`pending agent changes of workspace ${workspaceId} cannot be read: ${reason instanceof Error ? reason.message : String(reason)}`);
+  }
+}
 
 const holdLive = (createdAt: unknown, now: number): boolean => {
   const t = Date.parse(String(createdAt));
@@ -207,25 +241,40 @@ function references(workspaceId: string, query: (sql: string) => Record<string, 
   }
   // These tables are created lazily (ensureAgentFirstTables). A row that cannot be read throws, so bytes stay.
   if (has("trash_entries")) for (const r of query("SELECT payload_json, restored_at FROM trash_entries"))
-    if (r.restored_at == null) collectUploads(JSON.parse(String(r.payload_json)), used, false);
+    if (r.restored_at == null) collectUploads(JSON.parse(String(r.payload_json)), used, false, true, true);
   if (has("agent_receipts")) for (const r of query("SELECT changes_json, undone_at FROM agent_receipts"))
     if (r.undone_at == null) collectChange(JSON.parse(String(r.changes_json)), used);
   if (has("media_holds")) for (const r of query("SELECT path, created_at FROM media_holds"))
     if (holdLive(r.created_at, now)) used.add(String(r.path));
   const pending = pendingAgentChanges();
-  if (pending) collectChange(pending(workspaceId), used);
+  if (pending) {
+    let changes: readonly unknown[];
+    try { changes = pending(workspaceId); } catch (e) { throw new PendingChangesUnavailableError(workspaceId, e); }
+    collectChange(changes, used);
+  }
   return used;
 }
 
+/**
+ * Removes uploads nothing references. Callers use it to clean up after a failed save, so when in-flight agent changes
+ * cannot be read it keeps every file, warns and returns 0 instead of throwing; the sweep takes them later. A stored
+ * row that cannot be read still throws.
+ */
 export function deleteUploads(paths: string[], store: Store): number {
   store.ensureAgentFirstTables();
-  return store.transaction(() => {
-    const used = references(store.scope.workspaceId, (sql) => store.prepare(`${sql} WHERE workspace_id=:workspace`).all(), () => true, Date.now());
-    const files = paths.filter((p) => !used.has(p) && registeredUpload(store, p)).map((p) => ({ p, abs: workspaceMediaPath(store.scope, p) }));
-    let n = 0;
-    for (const { p, abs } of files) { if (existsSync(abs)) { rmSync(abs); n++; } store.prepare("DELETE FROM uploads WHERE workspace_id=:workspace AND path=?").run(p); }
-    return n;
-  });
+  try {
+    return store.transaction(() => {
+      const used = references(store.scope.workspaceId, (sql) => store.prepare(`${sql} WHERE workspace_id=:workspace`).all(), () => true, Date.now());
+      const files = paths.filter((p) => !used.has(p) && registeredUpload(store, p)).map((p) => ({ p, abs: workspaceMediaPath(store.scope, p) }));
+      let n = 0;
+      for (const { p, abs } of files) { if (existsSync(abs)) { rmSync(abs); n++; } store.prepare("DELETE FROM uploads WHERE workspace_id=:workspace AND path=?").run(p); }
+      return n;
+    });
+  } catch (e) {
+    if (!(e instanceof PendingChangesUnavailableError)) throw e;
+    console.warn("stash: kept uploads, in-flight agent changes cannot be read:", e.message);
+    return 0;
+  }
 }
 
 export function sweepWorkspaceUploads(identity: IdentityStore, now = Date.now()): string[] {

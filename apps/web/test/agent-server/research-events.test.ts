@@ -63,6 +63,15 @@ describe("researchPayloadOf", () => {
       .toEqual({ results: [plain], warnings: ["one source failed"] });
     expect(researchPayloadOf(JSON.stringify({ results: [], warnings: ["no results"] }))).toEqual({ results: [], warnings: ["no results"] });
   });
+
+  it("takes a user part out of a warning even when the warning is cut short before its @", () => {
+    // The schema keeps 300 characters of a warning; the cut lands inside the user part, before the "@".
+    const warning = `${"x".repeat(280)} https://admin:hunter2@example.com/feed`;
+    const out = researchPayloadOf(JSON.stringify({ results: [], warnings: [warning] }));
+    expect(out?.warnings).toHaveLength(1);
+    expect(out!.warnings[0]!.length).toBeLessThanOrEqual(300);
+    expect(JSON.stringify(out)).not.toMatch(/admin|hunter/);
+  });
 });
 
 describe("research_web results ride on chat events", () => {

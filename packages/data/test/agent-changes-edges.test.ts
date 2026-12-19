@@ -18,6 +18,8 @@ function tables(s: FixtureStore) {
     memberships: all("SELECT * FROM memberships ORDER BY kit_id, item_id"), picks: all("SELECT * FROM canvas_picks ORDER BY canvas_id, item_id"),
   };
 }
+/** Waits for the clock's next millisecond, so rows saved now are saved after the change just made (its `at`). */
+const nextMillisecond = () => { const t = Date.now(); while (Date.now() <= t) { /* under a millisecond */ } };
 const userItem = (s: FixtureStore, title: string) => s.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title }))).id;
 const conflictsOf = (fn: () => unknown) => {
   try { fn(); } catch (e) { if (e instanceof UndoConflictError) return e.conflicts; throw e; }
@@ -74,6 +76,7 @@ describe("restoring into a board or canvas that changed", () => {
   it("keeps a put-back save before a save that took its order key since", () => {
     const s = fixtureStore(), board = s.createBoard({ title: "B" }), saves = s.addSaves(board.id, ["lib_00", "lib_01"]);
     const { change } = removeSavesWithChange(s, [saves[1]!.id]);
+    nextMillisecond();
     const [later] = s.addSaves(board.id, ["lib_02"]);
     expect(later!.order).toBe(saves[1]!.order);
     revertAgentChange(s, change);
