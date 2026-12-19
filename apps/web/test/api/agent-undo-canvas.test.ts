@@ -989,7 +989,7 @@ describe("confirming and cancelling a prepared removal", () => {
     const r = rehearse([ids.c]);
     const changeId = (await record(runId, r.inverse, { clocks: r.clocks })).body.changeId as number;
     expect((await cancel(runId, { canvasId: CANVAS, changeId: changeId + 1000 })).status).toBe(404);
-    expect(await cancel(runId, { canvasId: CANVAS, changeId })).toEqual({ status: 200, body: { ok: true, cancelled: true, runId, canvasId: CANVAS, changeId } });
+    expect(await cancel(runId, { canvasId: CANVAS, changeId })).toEqual({ status: 200, body: { ok: true, cancelled: true, durable: true, runId, canvasId: CANVAS, changeId } });
     expect((await cancel(runId, { canvasId: CANVAS, changeId })).status).toBe(404);
     expect((await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.c] })).status).toBe(404);
     expect(flushAsRunner(run)).toBeNull();
@@ -1010,7 +1010,7 @@ describe("confirming and cancelling a prepared removal", () => {
     breakJournal(moved);
     try {
       expect(await cancel(runId, { canvasId: CANVAS, changeId })).toEqual({
-        status: 503, body: { ok: false, cancelled: false, kept: true, retryable: true, error: expect.stringContaining("stays on the run's receipt") },
+        status: 503, body: { ok: false, cancelled: false, kept: true, durable: true, retryable: true, runId, canvasId: CANVAS, changeId, error: expect.stringContaining("stays on the run's receipt") },
       });
     } finally {
       for (const d of [path, `${path}.failed`]) rmSync(d, { recursive: true });

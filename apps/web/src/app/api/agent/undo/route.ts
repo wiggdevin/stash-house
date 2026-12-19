@@ -287,6 +287,11 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
     const e = new UndoAbortedError([], parsed.conflicts);
     return preview ? previewOf(couldNot, count, e) : refusal(e, couldNot);
   }
+  const lifecycle = canvasLifecycleConflict(receipts, receipt.changes.filter((c) => !isCanvasChange(c)), trashId, parsed.canvasId);
+  if (lifecycle) {
+    const e = new UndoAbortedError([], [lifecycle]);
+    return preview ? previewOf(couldNot, count, e) : refusal(e, couldNot, { canvasRestoreSent: false });
+  }
   let grant: () => CanvasGrant;
   try { grant = receiptCanvasGrant(req, parsed.canvasId); } catch (e) {
     if (e instanceof CanvasUnavailableError) return unavailable(preview, couldNot, count, parsed.canvasId, e);
@@ -305,6 +310,24 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
   } finally {
     if (!preview) inFlight.delete(receipt.id);
   }
+}
+
+/**
+ * A receipt that both removed nodes from a canvas and deleted or created that same canvas cannot be undone whole: the
+ * canvas half needs the canvas's sync access, which its delete ended for good (a restored canvas does not get it back),
+ * and undoing its create would take the canvas away under the nodes. Refused up front, before anything is written.
+ */
+function canvasLifecycleConflict(receipts: ReceiptStore, dataChanges: readonly Record<string, unknown>[], trashId: string | undefined, canvasId: string): UndoConflict | null {
+  const trashedCanvas = (id: unknown) => {
+    if (typeof id !== "string") return false;
+    const t = receipts.getTrash(id);
+    return t?.entityType === "canvas" && t.entityId === canvasId;
+  };
+  const hit = trashedCanvas(trashId) || dataChanges.some((c) =>
+    ((c.action === "delete_canvas" || c.action === "create_canvas") && c.canvasId === canvasId) || trashedCanvas(c.trashId));
+  return hit
+    ? { entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "unsupported", message: `this run removed nodes from canvas ${canvasId} and also deleted or created that canvas; the two cannot be undone together, so nothing was changed`.slice(0, 500) }
+    : null;
 }
 
 /** The canvas could not be reached (or no grant exists) before anything changed. */

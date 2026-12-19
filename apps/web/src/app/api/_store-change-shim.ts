@@ -1,12 +1,15 @@
 // LOCAL SHIM for the typed @stash/data wrappers lane 1 is adding (see PR #5, "Needs integrator"), with the
 // signatures lane 1 gave: createBoardWithChange, updateBoardWithChange, reorderBoardsWithChange,
-// duplicateBoardWithChange and updatePicksWithChange. Each runs the plain store write in one transaction and returns
-// lane 1's typed change of the exact rows it changed, so the run's undo goes through revertAgentChange: it refuses
-// with a typed conflict (changed, or dependents_added for a sub-board or save added to a board it would delete) when
-// the rows are no longer what the run left, and otherwise writes back exactly the rows before, absence included.
-// Built only from lane 1's exported row readers and the shared change schema. The changes carry no `seq`: board rows
-// have integer order, and nothing these writes touch is placed by key moves or arrivals. `change` is null when the
-// write changed nothing. Swap each for the @stash/data wrapper once it lands, and delete this file.
+// duplicateBoardWithChange and updatePicksWithChange, and the reader readCanvasPickRows. Each wrapper runs the plain
+// store write in one transaction and returns lane 1's typed change of the exact rows it changed, so the run's undo
+// goes through revertAgentChange: it refuses with a typed conflict (changed, or dependents_added for a sub-board or
+// save added to a board it would delete) when the rows are no longer what the run left, and otherwise writes back
+// exactly the rows before, absence included. Built only from lane 1's exported row readers and the shared change
+// schema. The changes carry no `seq`, `missingItems` or `deletedCanvases` (lane 1's wrappers add them): board rows
+// have integer order, nothing these writes touch is placed by key moves or arrivals, and without the other two lane
+// 1's undo refuses a pick of a gone item or on a canvas deleted at or after the change, rather than putting it back.
+// `change` is null when the write changed nothing. Swap each for the @stash/data wrapper once it lands, and delete
+// this file.
 import { AgentChangeTooLargeError, duplicateBoard, PickStore, readBoardRow, readBoardSaveRows, readItemPickRows, type Store } from "@stash/data";
 import {
   AGENT_CHANGE_ROWS_MAX, StoreAgentChangeSchema, emptyRowDiffSet,
@@ -37,15 +40,9 @@ function typedChange(action: ShimAction, rows: Partial<RowDiffSet>): StoreAgentC
 /** Every user board row of the workspace, exactly as stored. */
 const boardRows = (store: Store): BoardRowSnapshot[] =>
   store.listBoards().map((b) => readBoardRow(store, b.id)).filter((r): r is BoardRowSnapshot => r !== null);
-/**
- * Every pick row of one canvas, exactly as stored, those of trashed items included (PickStore.list hides them).
- * Stands in for lane 1's readCanvasPickRows.
- */
-function pickRows(store: Store, canvasId: string): PickRowSnapshot[] {
-  store.ensureAgentFirstTables();
-  const ids = (store.prepare("SELECT DISTINCT item_id FROM canvas_picks WHERE workspace_id=:workspace AND canvas_id=? ORDER BY item_id").all(canvasId) as Array<{ item_id: string }>).map((r) => r.item_id);
-  return ids.flatMap((itemId) => readItemPickRows(store, itemId).filter((r) => r.canvasId === canvasId));
-}
+/** Every pick row of one canvas, exactly as stored. Stands in for lane 1's readCanvasPickRows. */
+export const readCanvasPickRows = (store: Store, canvasId: string): PickRowSnapshot[] =>
+  [...new Set(new PickStore(store).list(canvasId).map((p) => p.itemId))].flatMap((itemId) => readItemPickRows(store, itemId).filter((r) => r.canvasId === canvasId));
 const pickKey = (r: PickRowSnapshot) => `${r.itemId}\u0000${r.part ?? ""}`;
 
 /** Runs a board write and diffs every board row around it (siblings it renumbered included). */
@@ -81,7 +78,7 @@ export function duplicateBoardWithChange(store: Store, boardId: string, input: D
 /** Any write to one canvas's picks (add, reorder, role, remove, clear), with the canvas's pick rows diffed around it. */
 export function updatePicksWithChange<T>(store: Store, canvasId: string, write: (picks: PickStore) => T): { result: T; change: StoreAgentChange | null } {
   return store.transaction(() => {
-    const before = pickRows(store, canvasId), result = write(new PickStore(store));
-    return { result, change: typedChange("update_picks", { picks: diffs(before, pickRows(store, canvasId), pickKey) }) };
+    const before = readCanvasPickRows(store, canvasId), result = write(new PickStore(store));
+    return { result, change: typedChange("update_picks", { picks: diffs(before, readCanvasPickRows(store, canvasId), pickKey) }) };
   });
 }

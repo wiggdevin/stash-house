@@ -11,7 +11,7 @@ import * as Y from "yjs";
 import { z } from "zod";
 import { CanvasPeerError, openCanvasPeerGrant, sessionCanvasPeerGrant, withCanvasPeer } from "@/agent-server/canvas-peer";
 import { AgentHttpError, agentRunOf } from "@/agent-server/errors";
-import { cancelRunChange, confirmRunChange, liveRun, liveRunForContext, preparedRunChange, prepareRunChange, runChangeRefusal, type LiveRun } from "@/agent-server/state";
+import { cancelRunChangeOutcome, confirmRunChange, liveRun, liveRunForContext, preparedRunChange, prepareRunChange, runChangeRefusal, type LiveRun } from "@/agent-server/state";
 import { requestStoreScope } from "@/lib/api-kit";
 import { readAuthConfig } from "@/lib/auth/config";
 import { requestContext } from "@/lib/auth/context";
@@ -209,17 +209,25 @@ export function confirmCanvasRemoval(req: Request, body: ConfirmBody["confirm"])
 }
 
 /**
- * POST /api/agent/undo {cancel}: takes back a prepared change the run did not carry out. 404 when the run holds no
- * such prepared change; 409 when it is confirmed already (it stays on the receipt) or is not a removal on this canvas.
- * 503 `retryable` when the take-back could not be made durable: the change stays as it was, here and for recovery.
- * A change with clocks then stays on the receipt (`kept`), where undo restores it only if the canvas holds the run's
- * own write, so a removal the run never made is not restored either way.
+ * POST /api/agent/undo {cancel}: takes back a prepared change the run did not carry out. Each answer says whether
+ * the change is off the run, whether that will hold across a restart, and whether asking again can help:
+ * - 200 cancelled: true. It is off the run for good, here and for recovery.
+ * - 200 cancelled: "uncertain", durable: false, retryable: false. It is off the run, and a restart reads the take-back
+ *   from what the OS holds and leaves it out too; but the take-back could not be flushed to disk, so a power loss
+ *   before the OS writes it could still bring it back on a recovered receipt (for a change with clocks, undo then
+ *   restores it only if the canvas holds the run's own write, so nothing the run did not remove comes back). The
+ *   journal takes no more writes, so asking again cannot change that: a repeat answers 404.
+ * - 503 cancelled: false, retryable: true. Nothing reached the journal: the change stays exactly as it was, here and
+ *   for recovery. A change with clocks stays on the receipt (`kept`), where undo restores it only if the canvas holds
+ *   the run's own write; one without stays unconfirmed and never reaches the receipt. Asking again may work.
+ * - 404 when the run holds no such prepared change; 409 when it is confirmed already (it stays on the run's receipt)
+ *   or is not a removal on this canvas.
  */
 export function cancelCanvasRemoval(req: Request, body: CancelBody["cancel"]): Response {
   const refuse = refusal("cancelled");
   const live = canvasRun(req, body.canvasId, refuse);
   if (live instanceof Response) return live;
-  const { runId } = live;
+  const { runId } = live, which = { runId, canvasId: body.canvasId, changeId: body.changeId };
   const prepared = preparedRemoval(runId, body.changeId, body.canvasId);
   if (prepared === null) {
     return confirmedRemoval(live.run, body.changeId, body.canvasId)
@@ -227,17 +235,26 @@ export function cancelCanvasRemoval(req: Request, body: CancelBody["cancel"]): R
       : refuse(404, "the run holds no such prepared change");
   }
   if (prepared === "other") return refuse(409, "mismatch: the change is not a node removal on this canvas");
-  if (!cancelRunChange(runId, body.changeId)) {
-    if (!preparedRunChange(runId, body.changeId)) return refuse(404, "the run holds no such prepared change");
+  const outcome = cancelRunChangeOutcome(runId, body.changeId);
+  if (outcome === "none") return refuse(404, "the run holds no such prepared change");
+  if (outcome === "kept") {
     const kept = prepared.clocks !== undefined;
     return Response.json({
-      ok: false, cancelled: false, kept, retryable: true,
+      ok: false, cancelled: false, kept, durable: true, retryable: true, ...which,
       error: kept
-        ? "the change could not be taken back durably: it stays on the run's receipt, and undo restores it only if the canvas holds the run's own write"
-        : "the change could not be taken back durably: it stays unconfirmed and never reaches the run's receipt",
+        ? "the change could not be taken back: it stays on the run's receipt, and undo restores it only if the canvas holds the run's own write"
+        : "the change could not be taken back: it stays unconfirmed and never reaches the run's receipt",
     }, { status: 503, headers: noStore });
   }
-  return Response.json({ ok: true, cancelled: true, runId, canvasId: body.canvasId, changeId: body.changeId }, { headers: noStore });
+  if (outcome === "uncertain") {
+    return Response.json({
+      ok: true, cancelled: "uncertain", durable: false, retryable: false, ...which,
+      warning: prepared.clocks !== undefined
+        ? "the change is taken back here and after a restart, but the take-back could not be flushed to disk: a power loss now could still bring it back on a recovered receipt, where undo restores it only if the canvas holds the run's own write. Cancelling again cannot change that."
+        : "the change is taken back here and after a restart, but the take-back could not be flushed to disk; it was never confirmed, so it reaches no receipt either way. Cancelling again cannot change that.",
+    }, { headers: noStore });
+  }
+  return Response.json({ ok: true, cancelled: true, durable: true, ...which }, { headers: noStore });
 }
 
 export type CanvasPlan =

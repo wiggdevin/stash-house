@@ -1,11 +1,14 @@
-// Undo for receipt changes recorded before typed changes existed (untyped `action` rows and trash entries).
-// Moved unchanged from route.ts so stored receipts keep undoing exactly as they did; new change kinds go through
-// typed inverses instead.
+// Undo for receipt changes that are not typed row changes (untyped `action` rows and trash entries): those recorded
+// before typed changes existed, and the component and canvas writes, which have no typed rows. Every inverse here
+// either checks that what it undoes is still exactly what the run left (and that nothing was added on top of it)
+// or refuses with a typed conflict before writing; a record too old to say what the run left is refused as
+// unsupported rather than overwriting whatever is there now. Board and pick writes record typed changes now.
 import {
-  ChromeStore, ComponentStore, PickStore, UndoConflictError, readItemMembershipRows, readItemPickRows, readItemRow, readItemSaveRows,
-  type ReceiptStore, type Store, type TrashEntry,
+  ChromeStore, ComponentStore, PickStore, UndoConflictError, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemPickRows,
+  readItemRow, readItemSaveRows, type ReceiptStore, type Store, type TrashEntry,
 } from "@stash/data";
-import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema } from "@stash/schema";
+import { readCanvasPickRows } from "../../_store-change-shim";
+import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema, type ComponentArtifact, type UndoConflict } from "@stash/schema";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 /** JSON with object keys sorted, so two equal configs compare equal whatever their key order. */
@@ -14,6 +17,32 @@ const canonical = (v: unknown): string =>
 
 /** A toolbar config for comparison: every write stamps a new updatedAt, so it is left out. */
 const toolbarOf = (config: unknown): string => canonical(isRecord(config) ? { ...config, updatedAt: undefined } : config);
+
+const refuse = (entity: UndoConflict["entity"], id: string, code: UndoConflict["code"], message: string): UndoConflictError =>
+  new UndoConflictError([{ entity, id: id.slice(0, 400), code, message: message.slice(0, 500) }]);
+/** A record from before this guard existed: it does not say what the run left, so its undo cannot check it. */
+const tooOld = (action: string, id: string): UndoConflictError =>
+  refuse("change", `${action}:${id}`, "unsupported", `this ${action.replaceAll("_", " ")} was recorded without the state it left, so undoing it could overwrite a later edit; undo it by hand`);
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** A live canvas's summary, or null (deleted or never registered). */
+const liveCanvas = (store: Store, canvasId: string) => store.listCanvasSummaries().find((c) => c.id === canvasId) ?? null;
+
+/**
+ * A component as compared for undo: every field but its version and stamps (as typed row changes ignore stamps), key
+ * order aside. A component put back from the trash starts again at version 1, so the version cannot tell an edit.
+ */
+const componentOf = (a: unknown): string =>
+  canonical(isRecord(a) ? { ...a, version: undefined, createdAt: undefined, updatedAt: undefined } : a);
+/**
+ * Refuses (nothing written) unless the component still holds exactly what the run left (`after`). Returns the
+ * current artifact, or null when it is gone.
+ */
+function guardComponent(components: ComponentStore, id: string, after: unknown): ComponentArtifact | null {
+  const cur = components.get(id);
+  if (cur && componentOf(cur) !== componentOf(after)) throw refuse("change", `component:${id}`, "changed", `component ${id} was edited after the run`);
+  return cur;
+}
 
 export type RestoredResult = {
   trashId: string;
@@ -56,20 +85,16 @@ export function restoreTrashEntry(store: Store, receipts: ReceiptStore, trashId:
   return { trashId: entry.id, entityType: entry.entityType, entityId: entry.entityId, restored };
 }
 
-function restoreCanvasMetadata(store: Store, canvasId: string, rawTitle: unknown): { id: string; title: string; previousId?: string } {
-  const title = typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim().slice(0, 200) : "Restored canvas";
-  const maybeRestore = (store as { restoreCanvas?: (id: string, title?: string) => boolean }).restoreCanvas;
-  if (typeof maybeRestore === "function" && maybeRestore.call(store, canvasId, title)) {
-    return { id: canvasId, title };
-  }
-  try {
-    store.registerCanvas(canvasId, title);
-    return { id: canvasId, title };
-  } catch {
-    const id = crypto.randomUUID();
-    store.registerCanvas(id, title);
-    return { id, previousId: canvasId, title };
-  }
+/**
+ * Puts a deleted canvas back exactly: the same id, title and creation stamp, and (since a delete is soft and its
+ * document and makes never leave disk) the same content. A canvas that is live already is left as it is. One that is
+ * gone for good, or was never in this workspace, is refused: undo never registers a new canvas in its place.
+ */
+function restoreCanvasExactly(store: Store, canvasId: string): { id: string; title: string; alreadyRestored?: true } {
+  const live = liveCanvas(store, canvasId);
+  if (live) return { id: canvasId, title: live.title, alreadyRestored: true };
+  if (!store.restoreCanvas(canvasId)) throw refuse("change", `canvas:${canvasId}`, "missing", `canvas ${canvasId} is gone for good, so it cannot be put back with its own id and content`);
+  return { id: canvasId, title: liveCanvas(store, canvasId)?.title ?? "" };
 }
 
 function restorePayload(store: Store, entry: TrashEntry): unknown {
@@ -153,9 +178,7 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
     return restoreSingleBoard(src, saves, entry.entityId);
   }
 
-  if (entry.entityType === "canvas" && payload && typeof payload === "object" && typeof payload.title === "string") {
-    return restoreCanvasMetadata(store, entry.entityId, payload.title);
-  }
+  if (entry.entityType === "canvas") return restoreCanvasExactly(store, entry.entityId);
 
   if (entry.entityType === "component" && payload && typeof payload === "object") {
     const runtime = ComponentRuntimeSchema.safeParse(payload.runtime);
@@ -196,72 +219,48 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
   throw new Error(`cannot restore ${entry.entityType} ${entry.entityId}: invalid payload`);
 }
 
+/**
+ * Undoes an agent's canvas create: the canvas goes to the trash (a soft delete, like the person's own delete, so its
+ * id, document and makes stay and it can be put back exactly). Refused, with nothing written, when the canvas was
+ * renamed since, or holds makes or picks, which a later person or run added on top of it. The document's content lives
+ * on the sync server and cannot be read here; the soft delete keeps it, so nothing on it is lost.
+ */
+function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string, title: string): unknown {
+  const live = liveCanvas(store, canvasId);
+  if (!live) return null;
+  if (live.title !== title) throw refuse("change", `canvas:${canvasId}`, "changed", `canvas ${canvasId} was renamed after the run`);
+  const picks = readCanvasPickRows(store, canvasId).length;
+  if (live.makes + picks > 0) {
+    const what = [live.makes && plural(live.makes, "make"), picks && plural(picks, "pick")].filter(Boolean).join(" and ");
+    throw refuse("change", `canvas:${canvasId}`, "dependents_added", `canvas ${canvasId} has ${what} added after the run`);
+  }
+  if (!store.deleteCanvas(canvasId)) return null;
+  const trash = receipts.trashEntity("canvas", canvasId, { id: live.id, title: live.title, createdAt: live.createdAt });
+  return { deletedCanvas: canvasId, trashId: trash.id };
+}
+
 export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: Record<string, unknown>): unknown {
   if (typeof change.trashId === "string") {
     return restoreTrashEntry(store, receipts, change.trashId);
   }
   const action = typeof change.action === "string" ? change.action : "";
   if (action === "create_board" && typeof change.boardId === "string") {
-    return store.deleteBoard(change.boardId) ? { deletedBoard: change.boardId } : null;
-  }
-  if (action === "update_board" && typeof change.boardId === "string" && change.before && typeof change.before === "object") {
-    const before = change.before as Record<string, unknown>;
-    return store.updateBoard(change.boardId, {
-      ...(typeof before.title === "string" ? { title: before.title } : {}),
-      ...(before.description === null || typeof before.description === "string" ? { description: before.description } : {}),
-      ...(typeof before.isPrivate === "boolean" ? { isPrivate: before.isPrivate } : {}),
-      ...(before.cover === null || typeof before.cover === "string" ? { cover: before.cover } : {}),
-      ...(before.parentId === null || typeof before.parentId === "string" ? { parentId: before.parentId } : {}),
-      ...(typeof before.ord === "number" ? { ord: before.ord } : {}),
-    });
-  }
-  if (action === "reorder_boards") {
-    if (Array.isArray(change.before)) {
-      const entries = change.before.filter(
-        (e): e is Record<string, unknown> => e !== null && typeof e === "object" && typeof (e as Record<string, unknown>).id === "string",
-      );
-      if (entries.length > 0) {
-        const existing = entries.filter((e) => store.getBoard(String(e.id)) !== null);
-        // Restore root boards (parentId === null) first to avoid transient parent cycles.
-        const ordered = [
-          ...existing.filter((e) => e.parentId === null || e.parentId === undefined),
-          ...existing.filter((e) => typeof e.parentId === "string"),
-        ];
-        let restoredCount = 0;
-        for (const e of ordered) {
-          const id = String(e.id);
-          const parentId = typeof e.parentId === "string"
-            ? (store.getBoard(e.parentId) ? e.parentId : null)
-            : e.parentId === null
-              ? null
-              : undefined;
-          const ord = typeof e.ord === "number" && Number.isInteger(e.ord) && e.ord >= 0 ? e.ord : undefined;
-          if (parentId === undefined && ord === undefined) continue;
-          const updated = store.updateBoard(id, {
-            ...(parentId !== undefined ? { parentId } : {}),
-            ...(ord !== undefined ? { ord } : {}),
-          });
-          if (updated) restoredCount += 1;
-        }
-        return restoredCount > 0 ? { restoredBoards: restoredCount } : null;
-      }
-      const ids = change.before.filter((x): x is string => typeof x === "string" && store.getBoard(x) !== null);
-      if (ids.length > 0) {
-        const parentId = change.parentId === null || typeof change.parentId === "string" ? change.parentId : undefined;
-        store.reorderBoards(ids, parentId);
-        return { restoredBoards: ids.length };
-      }
+    // A record from before board writes were typed. It cannot say what the run left, so it checks what deleting the
+    // board would take with it: a sub-board or save on it now was added after the run (the run's own later saves in the
+    // same receipt are undone first, newest first), and deleting the board would remove them.
+    const board = readBoardRow(store, change.boardId);
+    if (!board) return null;
+    const children = store.listBoards().filter((b) => b.parentId === board.id).length, saves = readBoardSaveRows(store, board.id).length;
+    if (children + saves > 0) {
+      const what = [children && plural(children, "sub-board"), saves && plural(saves, "save")].filter(Boolean).join(" and ");
+      throw refuse("board", board.id, "dependents_added", `board ${board.id} has ${what} added after the run; deleting it would remove them`);
     }
-    if (Array.isArray(change.boardIds)) {
-      const ids = change.boardIds.filter((x): x is string => typeof x === "string" && store.getBoard(x) !== null);
-      if (ids.length > 0) {
-        const parentId = change.parentId === null || typeof change.parentId === "string" ? change.parentId : undefined;
-        store.reorderBoards(ids, parentId);
-        return { restoredBoards: ids.length };
-      }
-    }
-    return null;
+    return store.deleteBoard(board.id) ? { deletedBoard: board.id } : null;
   }
+  // Records from before board writes were typed hold only the state before: a board edited or moved since would be
+  // overwritten, so they are refused. Board writes record typed changes now, whose undo checks the rows they left.
+  if (action === "update_board") throw tooOld(action, typeof change.boardId === "string" ? change.boardId : "?");
+  if (action === "reorder_boards") throw tooOld(action, typeof change.parentId === "string" ? change.parentId : "root");
   if (action === "add_saves") {
     if (Array.isArray(change.saveIds)) {
       const existingIds = change.saveIds.filter((x): x is string => typeof x === "string" && store.getSave(x) !== null);
@@ -302,21 +301,19 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
     refuseItemDependentsAdded(store, change, change.itemId);
     return store.deleteItem(change.itemId) !== null ? { deletedItem: change.itemId } : null;
   }
-  if (action === "update_item" && change.before) {
-    const parsed = StashItemSchema.safeParse(change.before);
-    if (parsed.success) return store.putItem(parsed.data);
-  }
+  // Item edits record typed changes now; an older record holds only the item before, so a later edit would be lost.
+  if (action === "update_item") throw tooOld(action, typeof change.itemId === "string" ? change.itemId : "?");
   if (action === "rename_canvas" && typeof change.canvasId === "string" && typeof change.previousTitle === "string") {
+    // `title`: the title the rename stored. Without it (an older record) a later rename cannot be told apart.
+    if (typeof change.title !== "string") throw tooOld(action, change.canvasId);
+    const live = liveCanvas(store, change.canvasId);
+    if (!live) throw refuse("change", `canvas:${change.canvasId}`, "missing", `canvas ${change.canvasId} was deleted after the run`);
+    if (live.title !== change.title) throw refuse("change", `canvas:${change.canvasId}`, "changed", `canvas ${change.canvasId} was renamed again after the run`);
     return store.renameCanvas(change.canvasId, change.previousTitle) ? { renamedCanvas: change.canvasId } : null;
   }
-  if (action === "delete_canvas" && typeof change.canvasId === "string") {
-    const beforeTitle =
-      typeof change.title === "string"
-        ? change.title
-        : change.before && typeof change.before === "object"
-          ? (change.before as Record<string, unknown>).title
-          : undefined;
-    return restoreCanvasMetadata(store, change.canvasId, beforeTitle);
+  if (action === "delete_canvas" && typeof change.canvasId === "string") return restoreCanvasExactly(store, change.canvasId);
+  if (action === "create_canvas" && typeof change.canvasId === "string" && typeof change.title === "string") {
+    return undoCanvasCreate(store, receipts, change.canvasId, change.title);
   }
   if (action === "update_chrome" && typeof change.scope === "string") {
     const chrome = new ChromeStore(store);
@@ -330,56 +327,39 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
     if (parsed.success) return chrome.set(parsed.data, change.scope);
   }
   if (action === "create_component" && typeof change.artifactId === "string") {
-    return new ComponentStore(store).delete(change.artifactId) ? { deletedComponent: change.artifactId } : null;
+    const components = new ComponentStore(store);
+    // `after`: the component as created. An older record has none, but a created component is at version 1 until
+    // its first edit, so that alone tells an untouched one.
+    const cur = "after" in change ? guardComponent(components, change.artifactId, change.after) : components.get(change.artifactId);
+    if (!cur) return null;
+    if (!("after" in change) && cur.version !== 1) throw refuse("change", `component:${cur.id}`, "changed", `component ${cur.id} was edited after the run`);
+    return components.delete(cur.id) ? { deletedComponent: cur.id } : null;
   }
   if (action === "update_component" && typeof change.artifactId === "string" && change.before && typeof change.before === "object") {
     const components = new ComponentStore(store);
-    const full = ComponentArtifactSchema.safeParse(change.before);
-    if (full.success) {
-      const prev = full.data;
-      return components.update(change.artifactId, {
-        title: prev.title,
-        runtime: prev.runtime,
-        code: prev.code,
-        css: prev.css ?? "",
-        ...(prev.propsSchema !== undefined ? { propsSchema: prev.propsSchema } : {}),
-        ...(prev.defaultProps !== undefined ? { defaultProps: prev.defaultProps } : {}),
-        sourceItemId: prev.sourceItemId ?? null,
-        interactionModel: prev.interactionModel ?? null,
-      });
+    const prev = ComponentArtifactSchema.safeParse(change.before);
+    if (!prev.success) throw tooOld(action, change.artifactId);
+    // `after`: the component as the edit left it. An older record has none, but every edit bumps the version by one,
+    // so the run's edit left exactly the version after `before`, and anything else was edited since.
+    const cur = "after" in change ? guardComponent(components, change.artifactId, change.after) : components.get(change.artifactId);
+    if (!cur) throw refuse("change", `component:${change.artifactId}`, "missing", `component ${change.artifactId} was deleted after the run`);
+    if (!("after" in change) && cur.version !== prev.data.version + 1) throw refuse("change", `component:${cur.id}`, "changed", `component ${cur.id} was edited after the run`);
+    // The store's update keeps a props schema or default props it is not given, so one the run added (absent before)
+    // cannot be taken away yet: refused rather than left in place. (Needs integrator: an exact ComponentStore write.)
+    const absent = (["propsSchema", "defaultProps"] as const).filter((k) => prev.data[k] === undefined && cur[k] !== undefined);
+    if (absent.length) {
+      throw refuse("change", `component:${cur.id}`, "unsupported", `component ${cur.id} had no ${absent.join(" or ")} before the run, and the store cannot remove one yet`);
     }
-    const before = change.before as Record<string, unknown>;
-    const runtime = before.runtime !== undefined ? ComponentRuntimeSchema.safeParse(before.runtime) : null;
-    return components.update(change.artifactId, {
-      ...(typeof before.title === "string" ? { title: before.title } : {}),
-      ...(runtime?.success ? { runtime: runtime.data } : {}),
-      ...(typeof before.code === "string" ? { code: before.code } : {}),
-      ...(typeof before.css === "string" ? { css: before.css } : {}),
-      ...(before.propsSchema && typeof before.propsSchema === "object" ? { propsSchema: before.propsSchema as Record<string, unknown> } : {}),
-      ...(before.defaultProps && typeof before.defaultProps === "object" ? { defaultProps: before.defaultProps as Record<string, unknown> } : {}),
-      ...(before.sourceItemId === null || typeof before.sourceItemId === "string" ? { sourceItemId: before.sourceItemId } : {}),
-      ...(before.interactionModel === null || (before.interactionModel && typeof before.interactionModel === "object")
-        ? { interactionModel: before.interactionModel as Record<string, unknown> | null }
-        : {}),
+    const p = prev.data;
+    return components.update(cur.id, {
+      title: p.title, runtime: p.runtime, code: p.code, css: p.css ?? "",
+      ...(p.propsSchema !== undefined ? { propsSchema: p.propsSchema } : {}),
+      ...(p.defaultProps !== undefined ? { defaultProps: p.defaultProps } : {}),
+      sourceItemId: p.sourceItemId ?? null, interactionModel: p.interactionModel ?? null,
     });
   }
-  if (action === "update_picks" && typeof change.canvasId === "string" && Array.isArray(change.before)) {
-    const picks = new PickStore(store);
-    picks.clear(change.canvasId);
-    const restoredPicks: unknown[] = [];
-    for (const raw of change.before) {
-      if (!raw || typeof raw !== "object") continue;
-      const p = raw as Record<string, unknown>;
-      if (typeof p.itemId !== "string") continue;
-      restoredPicks.push(
-        picks.add(change.canvasId, {
-          itemId: p.itemId,
-          part: typeof p.part === "string" ? p.part : null,
-          role: typeof p.role === "string" ? p.role : null,
-        }),
-      );
-    }
-    return { canvasId: change.canvasId, picks: restoredPicks };
-  }
+  // Pick writes record typed changes now; an older record cleared the canvas's picks and added the old ones back, which
+  // would drop any pick added since.
+  if (action === "update_picks") throw tooOld(action, typeof change.canvasId === "string" ? change.canvasId : "?");
   return null;
 }
