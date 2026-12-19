@@ -3,7 +3,6 @@ import type { DatabaseSync } from "node:sqlite";
 
 export const GENERATION_APPROVAL_VERSION = "generation-approval-v1";
 const INDEX = "generation_jobs_approval";
-// Older databases may contain corrupt legacy job JSON. Index only approvals that can actually be read.
 export const GENERATION_APPROVAL_KEY_SQL = "CASE WHEN json_valid(json) THEN json_extract(json, '$.approvalKey') END";
 const DDL = `CREATE UNIQUE INDEX ${INDEX}
   ON generation_jobs(workspace_id, requester_id, ${GENERATION_APPROVAL_KEY_SQL})
@@ -20,10 +19,8 @@ export function verifyGenerationApprovalSchema(db: DatabaseSync): void {
   if (!hasGenerationApprovalSchema(db)) throw new Error("generation-approval index or receipt missing or different");
 }
 
-/** Caller owns the transaction. Legacy jobs with no key are unaffected. */
 export function applyGenerationApprovalSchema(db: DatabaseSync): void {
   db.exec(DDL.replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS "));
-  db.prepare("INSERT OR IGNORE INTO schema_migrations VALUES (?,?,?,?)")
-    .run(GENERATION_APPROVAL_VERSION, new Date().toISOString(), GENERATION_APPROVAL_DIGEST, "");
+  db.prepare("INSERT OR IGNORE INTO schema_migrations VALUES (?,?,?,?)").run(GENERATION_APPROVAL_VERSION, new Date().toISOString(), GENERATION_APPROVAL_DIGEST, "");
   verifyGenerationApprovalSchema(db);
 }

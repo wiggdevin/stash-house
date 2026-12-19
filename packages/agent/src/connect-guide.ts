@@ -1,20 +1,11 @@
 import { AGENT_TOOL_INPUTS, AGENT_TOOL_NAMES, type AgentToolName } from "@stash/schema";
 import type { ToolContext } from "./tools";
 
-export type ConnectionAccess = {
-  api: ToolContext["api"];
-  describe?: () => object;
-  warnings: () => string[];
-  limitError: (name: AgentToolName) => string | undefined;
-  authorize: () => void;
-};
+export type ConnectionAccess = { api: ToolContext["api"]; describe?: () => object; warnings: () => string[]; limitError: (name: AgentToolName) => string | undefined; authorize: () => void };
 
 const ownership = "Connect edits only objects this pairing made. Live selection is read-only and never grants edits. Call get_canvas and look for mine: true.";
-const withheld = {
-  spend: ["estimate_generation", "generate_image", "remix_image", "run"],
-  deletion: ["remove_nodes", "remove_card_row"],
-  images: ["view_frame", "view_items"],
-};
+const withheld = { spend: ["estimate_generation", "generate_image", "remix_image", "run"], deletion: ["remove_nodes", "remove_card_row"], images: ["view_frame", "view_items"] };
+
 function reason(name: string, canvas: boolean) {
   if (withheld.spend.includes(name)) return "spend requires owner approval in the app";
   if (withheld.deletion.includes(name)) return "deletion is disabled";
@@ -35,8 +26,7 @@ export function guide(names: string[]) {
   }
   return {
     groups, ownership,
-    withheld: Object.fromEntries([...AGENT_TOOL_NAMES, "run", "get_live_canvas"]
-      .filter(n => !names.includes(n)).map(n => [n, reason(n, true)])),
+    withheld: Object.fromEntries([...AGENT_TOOL_NAMES, "run", "get_live_canvas"].filter((n) => !names.includes(n)).map((n) => [n, reason(n, true)])),
     selection: "get_selection has no chat selection. If offered, get_live_canvas reads the owner's live selection.",
     compose: "search_library with q, then create_frame, add_layer with itemId, add_text, layout_frame. Check get_canvas.",
     site: 'create_frame with makeType "site", build_site with frameId and pages (use stash:<itemId> for media), read_site, change_site with expectRev and ops. For a scroll op use page, stashId, name and value (null removes). Check view_frame with frameIds:[frameId] if enabled.',
@@ -50,23 +40,17 @@ function distance(a: string, b: string) {
   for (const ch of a.slice(0, 80)) {
     let prev = row[0]!;
     row[0] = prev + 1;
-    for (let j = 1; j <= b.length; j++) {
-      const old = row[j]!;
-      row[j] = Math.min(old + 1, row[j - 1]! + 1, prev + Number(ch !== b[j - 1]));
-      prev = old;
-    }
+    for (let j = 1; j <= b.length; j++) { const old = row[j]!; row[j] = Math.min(old + 1, row[j - 1]! + 1, prev + Number(ch !== b[j - 1])); prev = old; }
   }
   return row[b.length]!;
 }
 
-/** Decorate SDK errors after validation. Never dispatch a corrected call for the caller. */
 export function teach(text: string, names: string[], canvas: boolean, outside: boolean) {
   const unknown = /Tool (\S+) not found$/.exec(text)?.[1];
   if (unknown) {
-    const nearest = names.map(n => ({ n, d: distance(unknown, n) })).sort((a,b) => a.d - b.d).slice(0, 3);
-    const known = [...AGENT_TOOL_NAMES, "run", "get_live_canvas", "get_connection"].some(n => n === unknown);
-    const why = outside && known ? " Withheld on this connection. Reason: " + reason(unknown, canvas) + "." : "";
-    return text + "." + why + " Nearest available tools: " + nearest.map(x => x.n).join(", ");
+    const nearest = names.map((n) => ({ n, d: distance(unknown, n) })).sort((a, b) => a.d - b.d).slice(0, 3);
+    const known = [...AGENT_TOOL_NAMES, "run", "get_live_canvas", "get_connection"].includes(unknown);
+    return `${text}.${outside && known ? ` Withheld on this connection. Reason: ${reason(unknown, canvas)}.` : ""} Nearest available tools: ${nearest.map((x) => x.n).join(", ")}`;
   }
   const invalid = /Invalid arguments for tool (\w+):/.exec(text)?.[1];
   if (invalid === "get_connection") return text + "\nAccepted keys: none. Pass {}.";

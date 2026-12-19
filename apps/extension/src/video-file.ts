@@ -1,43 +1,20 @@
-/**
- * A downloaded video file, checked before it is sent (review B1, B2; narrowed by verify VB, V2, V5). The promise is
- * "the whole HTTP answer arrived, and the container is determinate", not "a playable file". Only header structure is
- * read, through `Blob.slice`, so a 100 MB file is not copied again:
- * - Whole: either the reader saw the body equal a readable Content-Length with no encoding showing (`lengthVerified`),
- *   or the container proves its own extent. MP4 and MOV (ISO-BMFF): every top-level box has an explicit size and they
- *   tile the file (a size-0 "to end of file" box proves nothing). WebM: the Segment has a known size that ends inside
- *   the file. Otherwise "unconfirmed". A file cut on the origin server itself cannot be told from a whole one.
- * - MP4 and MOV need a `moov`. Protection is read from structure only: a top-level or `moov` `pssh`, or a sample entry
- *   in moov/trak/mdia/minf/stbl/stsd of type encv, enca, drms or drmi (they carry `sinf`). Metadata text never counts.
- * - WebM: a track's ContentEncodings with ContentEncryption (or type 1) is protected; any other is "unsupported".
- * - At most BOX_BUDGET boxes or elements are visited; past it the file is "unconfirmed" (V5).
- * - An HLS or DASH manifest (by type or first bytes) is a stream. Anything else is unknown and is refused.
- * No chrome.* here (node --test).
- */
 export type VideoFileVerdict = "clear" | "protected" | "incomplete" | "unconfirmed" | "unsupported" | "streamed" | "unknown";
-export interface VideoFileFacts {
-  /** The body equalled a readable Content-Length and no Content-Encoding showed (media.ts `lengthMatched`). */
-  lengthVerified?: boolean;
-}
 
 const MANIFEST_TYPE = /mpegurl|dash\+xml/i;
 const PROTECTED_ENTRIES = new Set(["encv", "enca", "drms", "drmi"]);
-/** Largest moov or Tracks read in full to walk its structure (they hold the sample tables, not the media). */
 const HEADER_BOX_MAX = 16 * 1024 * 1024;
-/** Most boxes or elements visited in one file (V5): a normal file has a handful; a fragmented one, a few thousand. */
 const BOX_BUDGET = 20_000;
 class OverBudget extends Error {}
 const budget = () => {
   let left = BOX_BUDGET;
-  return () => {
-    if (--left < 0) throw new OverBudget();
-  };
+  return () => { if (--left < 0) throw new OverBudget(); };
 };
 
 const bytesOf = async (b: Blob, from: number, to: number) => new Uint8Array(await b.slice(from, Math.min(to, b.size)).arrayBuffer());
 const ascii = (b: Uint8Array, i: number, n: number) => String.fromCharCode(...b.subarray(i, i + n));
 const u32 = (b: Uint8Array, i: number) => ((b[i]! << 24) >>> 0) + (b[i + 1]! << 16) + (b[i + 2]! << 8) + b[i + 3]!;
 
-export async function checkVideoFile(file: Blob, facts: VideoFileFacts = {}): Promise<VideoFileVerdict> {
+export async function checkVideoFile(file: Blob, facts: { lengthVerified?: boolean } = {}): Promise<VideoFileVerdict> {
   if (MANIFEST_TYPE.test(file.type)) return "streamed";
   const head = await bytesOf(file, 0, 64);
   const start = ascii(head, 0, 16).replace(/^\uFEFF/, "").trimStart();
@@ -53,13 +30,11 @@ export async function checkVideoFile(file: Blob, facts: VideoFileFacts = {}): Pr
   return "unknown";
 }
 
-/** The boxes in `b` from `from` to `to`, read in memory. A malformed or "to end" size stops the list there. */
-function boxes(b: Uint8Array, from: number, to: number, tick: () => void): { type: string; body: number; end: number }[] {
+function boxes(b: Uint8Array, from: number, to: number, tick: () => void) {
   const out: { type: string; body: number; end: number }[] = [];
   for (let at = from; to - at >= 8; ) {
     tick();
-    let size = u32(b, at);
-    let header = 8;
+    let size = u32(b, at), header = 8;
     if (size === 1) {
       if (to - at < 16) break;
       size = u32(b, at + 8) * 2 ** 32 + u32(b, at + 12);
@@ -71,9 +46,8 @@ function boxes(b: Uint8Array, from: number, to: number, tick: () => void): { typ
   }
   return out;
 }
-const child = (b: Uint8Array, parent: { body: number; end: number }, type: string, tick: () => void) => boxes(b, parent.body, parent.end, tick).filter((x) => x.type === type);
+const child = (b: Uint8Array, p: { body: number; end: number }, type: string, tick: () => void) => boxes(b, p.body, p.end, tick).filter((x) => x.type === type);
 
-/** True when the moov body `m` shows protection: a pssh, or an encrypted sample entry in any track. */
 function moovProtected(m: Uint8Array, tick: () => void): boolean {
   const all = { body: 0, end: m.length };
   if (child(m, all, "pssh", tick).length) return true;
@@ -81,36 +55,28 @@ function moovProtected(m: Uint8Array, tick: () => void): boolean {
     for (const mdia of child(m, trak, "mdia", tick))
       for (const minf of child(m, mdia, "minf", tick))
         for (const stbl of child(m, minf, "stbl", tick))
-          for (const stsd of child(m, stbl, "stsd", tick)) {
-            // A full box: version and flags, then the entry count, then the sample entries.
-            const entries = boxes(m, stsd.body + 8, stsd.end, tick);
-            if (entries.some((e) => PROTECTED_ENTRIES.has(e.type))) return true;
-          }
+          for (const stsd of child(m, stbl, "stsd", tick))
+            if (boxes(m, stsd.body + 8, stsd.end, tick).some((e) => PROTECTED_ENTRIES.has(e.type))) return true;
   return false;
 }
 
 async function iso(file: Blob, verified: boolean, tick: () => void): Promise<VideoFileVerdict> {
-  let at = 0;
-  let moov = false;
+  let at = 0, moov = false;
   while (at < file.size) {
     tick();
     if (file.size - at < 8) return "incomplete";
     const h = await bytesOf(file, at, at + 16);
-    let size = u32(h, 0);
+    let size = u32(h, 0), header = 8;
     const type = ascii(h, 4, 4);
-    let header = 8;
     if (size === 1) {
       if (h.length < 16) return "incomplete";
       size = u32(h, 8) * 2 ** 32 + u32(h, 12);
       header = 16;
       if (size < 16) return "unknown";
     } else if (size === 0) {
-      // "To the end of the file" proves nothing about where the file ended: only a verified length does (VB).
       if (!verified) return "unconfirmed";
       size = file.size - at;
-    } else if (size < 8) {
-      return "unknown";
-    }
+    } else if (size < 8) return "unknown";
     if (at + size > file.size) return "incomplete";
     if (type === "pssh") return "protected";
     if (type === "moov") {
@@ -123,10 +89,9 @@ async function iso(file: Blob, verified: boolean, tick: () => void): Promise<Vid
   return moov ? "clear" : "unknown";
 }
 
-/** An EBML element id (marker bits kept) or size (marker removed; -1 = unknown) at `i`, with its length. */
 function vint(b: Uint8Array, i: number, keepMarker: boolean): { v: number; n: number } | null {
   const first = b[i];
-  if (first === undefined || first === 0) return null;
+  if (!first) return null;
   const n = Math.clz32(first) - 23;
   if (n > 8 || i + n > b.length) return null;
   let v = keepMarker ? first : first & (0xff >> n);
@@ -137,30 +102,17 @@ function vint(b: Uint8Array, i: number, keepMarker: boolean): { v: number; n: nu
   }
   return { v: !keepMarker && allOnes ? -1 : v, n };
 }
-interface Ebml {
-  id: number;
-  /** Offset of the element's data, and its size (-1: unknown size). */
-  data: number;
-  size: number;
-}
+
+type Ebml = { id: number; data: number; size: number };
 async function element(file: Blob, at: number): Promise<Ebml | null> {
   const h = await bytesOf(file, at, at + 12);
   const id = vint(h, 0, true);
   if (!id || id.n > 4) return null;
   const size = vint(h, id.n, false);
-  if (!size) return null;
-  return { id: id.v, data: at + id.n + size.n, size: size.v };
+  return size ? { id: id.v, data: at + id.n + size.n, size: size.v } : null;
 }
-const SEGMENT = 0x18538067;
-const TRACKS = 0x1654ae6b;
-const TRACK_ENTRY = 0xae;
-const CONTENT_ENCODINGS = 0x6d80;
-const CONTENT_ENCODING = 0x6240;
-const CONTENT_ENCODING_TYPE = 0x5033;
-const CONTENT_ENCRYPTION = 0x5035;
 
-/** The child elements of `b` from `from` to `to`, each read only inside its parent (V2). Null when malformed. */
-function kids(b: Uint8Array, from: number, to: number, tick: () => void): { id: number; data: number; end: number }[] | null {
+function kids(b: Uint8Array, from: number, to: number, tick: () => void) {
   const out: { id: number; data: number; end: number }[] = [];
   const own = b.subarray(0, to);
   for (let i = from; i < to; ) {
@@ -181,9 +133,8 @@ async function webm(file: Blob, verified: boolean, tick: () => void): Promise<Vi
   if (!header || header.size < 0) return "unknown";
   const seg = await element(file, header.data + header.size);
   if (!seg) return "incomplete";
-  if (seg.id !== SEGMENT) return "unknown";
+  if (seg.id !== 0x18538067) return "unknown";
   const known = seg.size >= 0;
-  // A Segment of unknown size does not say where the file ends: only a verified length does (VB).
   if (!known && !verified) return "unconfirmed";
   if (known && seg.data + seg.size > file.size) return "incomplete";
   const end = known ? seg.data + seg.size : file.size;
@@ -192,10 +143,9 @@ async function webm(file: Blob, verified: boolean, tick: () => void): Promise<Vi
     tick();
     const el = await element(file, at);
     if (!el) return known ? "unknown" : "incomplete";
-    // A child of unknown size (a live-written Cluster): the Segment's size or the verified length says where it ends.
     if (el.size < 0) break;
     if (el.data + el.size > end) return "incomplete";
-    if (el.id === TRACKS) tracks = el;
+    if (el.id === 0x1654ae6b) tracks = el;
     at = el.data + el.size;
   }
   if (!tracks || tracks.size > HEADER_BOX_MAX) return "unknown";
@@ -203,14 +153,14 @@ async function webm(file: Blob, verified: boolean, tick: () => void): Promise<Vi
   const entries = kids(t, 0, t.length, tick);
   if (!entries) return "unknown";
   let compressed = false;
-  for (const entry of entries.filter((e) => e.id === TRACK_ENTRY)) {
+  for (const entry of entries.filter((e) => e.id === 0xae)) {
     const inEntry = kids(t, entry.data, entry.end, tick);
     if (!inEntry) return "unknown";
-    for (const encs of inEntry.filter((e) => e.id === CONTENT_ENCODINGS)) {
-      for (const enc of kids(t, encs.data, encs.end, tick)?.filter((e) => e.id === CONTENT_ENCODING) ?? []) {
+    for (const encs of inEntry.filter((e) => e.id === 0x6d80)) {
+      for (const enc of kids(t, encs.data, encs.end, tick)?.filter((e) => e.id === 0x6240) ?? []) {
         const parts = kids(t, enc.data, enc.end, tick) ?? [];
-        const type = parts.find((p) => p.id === CONTENT_ENCODING_TYPE);
-        if (parts.some((p) => p.id === CONTENT_ENCRYPTION) || (type && type.end - type.data === 1 && t[type.data] === 1)) return "protected";
+        const type = parts.find((p) => p.id === 0x5033);
+        if (parts.some((p) => p.id === 0x5035) || (type && type.end - type.data === 1 && t[type.data] === 1)) return "protected";
       }
       compressed = true;
     }

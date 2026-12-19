@@ -1,10 +1,5 @@
-// reach-gateway joins the tailnet as its own node (tsnet, in-process, no
-// system daemon) and serves HTTPS on port 443 only. It proxies "/sync" to the
-// sync backend and everything else to the web backend, both on loopback.
-//
-// It opens no other listener: a tsnet node refuses inbound connections to
-// ports with no listener, so the host's other loopback services stay out of
-// reach from the tailnet.
+// reach-gateway joins the tailnet via tsnet and serves HTTPS on :443 only,
+// proxying "/sync" to the sync backend and all other paths to the web backend.
 package main
 
 import (
@@ -31,10 +26,18 @@ import (
 	"tailscale.com/tsnet"
 )
 
-// The gateway must be built with these tags. A default build also starts
-// Tailscale's PeerAPI listener (a second port that this gateway's allow list
-// does not cover) and the diagnostic log uploader.
 const requiredTags = "ts_omit_peerapiserver,ts_omit_logtail"
+
+type whoIsFunc func(ctx context.Context, remoteAddr string) (*apitype.WhoIsResponse, error)
+
+var nodeLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		log.Fatal(err)
+	}
+	return v
+}
 
 func checkBuild() error {
 	if buildfeatures.HasPeerAPIServer || buildfeatures.HasLogTail {
@@ -46,15 +49,13 @@ func checkBuild() error {
 func main() {
 	hostname := flag.String("hostname", "", "tailnet node name (required)")
 	stateDir := flag.String("state-dir", "", "private state directory, mode 0700 (required)")
-	webURL := flag.String("web", "", "web backend, for example http://127.0.0.1:5540 (required)")
-	syncURL := flag.String("sync", "", "sync backend, for example http://127.0.0.1:5541 (required)")
-	allow := flag.String("allow-login", "", "comma-separated tailnet login names whose untagged devices may connect (required)")
+	webURL := flag.String("web", "", "web backend, e.g. http://127.0.0.1:5540 (required)")
+	syncURL := flag.String("sync", "", "sync backend, e.g. http://127.0.0.1:5541 (required)")
+	allow := flag.String("allow-login", "", "comma-separated allowed tailnet login names (required)")
 	udpPort := flag.Uint("udp-port", 0, "WireGuard UDP port (0 picks one)")
 	flag.Parse()
 
-	if err := checkBuild(); err != nil {
-		log.Fatal(err)
-	}
+	must(0, checkBuild())
 	if os.Geteuid() == 0 {
 		log.Fatal("refusing to run as root")
 	}
@@ -65,40 +66,17 @@ func main() {
 	if *udpPort > 65535 {
 		log.Fatal("-udp-port must be 0 to 65535")
 	}
-	// No diagnostic upload to the vendor; the build also omits the uploader.
 	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
-	if err := checkStateDir(*stateDir); err != nil {
-		log.Fatalf("state dir: %v", err)
-	}
-	web, err := loopbackURL(*webURL)
-	if err != nil {
-		log.Fatalf("-web: %v", err)
-	}
-	sync, err := loopbackURL(*syncURL)
-	if err != nil {
-		log.Fatalf("-sync: %v", err)
-	}
+	must(0, checkStateDir(*stateDir))
+	web, sync := must(loopbackURL(*webURL)), must(loopbackURL(*syncURL))
 	allowed := parseAllow(*allow)
 	if len(allowed) == 0 {
 		log.Fatal("-allow-login needs at least one login name")
 	}
 
-	srv := &tsnet.Server{
-		Hostname:  *hostname,
-		Dir:       *stateDir,
-		Port:      uint16(*udpPort),
-		Ephemeral: false,
-	}
+	srv := &tsnet.Server{Hostname: *hostname, Dir: *stateDir, Port: uint16(*udpPort)}
 	defer srv.Close()
-
-	ln, err := srv.ListenTLS("tcp", ":443")
-	if err != nil {
-		log.Fatalf("listen: %v", err)
-	}
-	lc, err := srv.LocalClient()
-	if err != nil {
-		log.Fatalf("local client: %v", err)
-	}
+	ln, lc := must(srv.ListenTLS("tcp", ":443")), must(srv.LocalClient())
 
 	hosts := map[string]bool{}
 	for _, d := range srv.CertDomains() {
@@ -107,13 +85,7 @@ func main() {
 	if len(hosts) == 0 {
 		log.Fatal("the node has no HTTPS certificate name")
 	}
-	whois := func(ctx context.Context, remote string) (*apitype.WhoIsResponse, error) { return lc.WhoIs(ctx, remote) }
-
-	httpSrv := &http.Server{
-		Handler:           handler(whois, allowed, hosts, web, sync),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-	}
+	httpSrv := &http.Server{Handler: handler(lc.WhoIs, allowed, hosts, web, sync), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	go func() {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
@@ -129,10 +101,6 @@ func main() {
 	}
 }
 
-type whoIsFunc func(ctx context.Context, remoteAddr string) (*apitype.WhoIsResponse, error)
-
-var nodeLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
 func parseAllow(raw string) map[string]bool {
 	allowed := map[string]bool{}
 	for _, l := range strings.Split(raw, ",") {
@@ -143,18 +111,10 @@ func parseAllow(raw string) map[string]bool {
 	return allowed
 }
 
-// admitted reports whether the connecting tailnet peer may use the gateway:
-// an untagged node whose owner's login is on the allow list. This admits a
-// device, not a person; the app still does its own sign-in and membership.
 func admitted(who *apitype.WhoIsResponse, err error, allowed map[string]bool) bool {
-	if err != nil || who == nil || who.UserProfile == nil || who.Node == nil {
-		return false
-	}
-	return !who.Node.IsTagged() && allowed[who.UserProfile.LoginName]
+	return err == nil && who != nil && who.UserProfile != nil && who.Node != nil && !who.Node.IsTagged() && allowed[who.UserProfile.LoginName]
 }
 
-// syncPath maps a public "/sync" path to the backend path, or reports false
-// when the request is not for sync. Ambiguous sync paths are refused (bad).
 func syncPath(u *url.URL) (backend string, isSync, bad bool) {
 	p := u.Path
 	if p != "/sync" && !strings.HasPrefix(p, "/sync/") {
@@ -169,23 +129,18 @@ func syncPath(u *url.URL) (backend string, isSync, bad bool) {
 	return p, true, false
 }
 
-// handler checks the Host, admits only the allowed tailnet logins, then
-// proxies by path.
 func handler(whois whoIsFunc, allowed, hosts map[string]bool, web, sync *url.URL) http.Handler {
-	webProxy := proxyTo(web, false)
-	syncProxy := proxyTo(sync, true)
+	webProxy, syncProxy := proxyTo(web, false), proxyTo(sync, true)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !hosts[strings.ToLower(strings.TrimSuffix(r.Host, ":443"))] {
 			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 			return
 		}
-		who, err := whois(r.Context(), r.RemoteAddr)
-		if !admitted(who, err, allowed) {
+		if who, err := whois(r.Context(), r.RemoteAddr); !admitted(who, err, allowed) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		_, isSync, bad := syncPath(r.URL)
-		switch {
+		switch _, isSync, bad := syncPath(r.URL); {
 		case bad:
 			http.Error(w, "bad request", http.StatusBadRequest)
 		case isSync:
@@ -196,27 +151,21 @@ func handler(whois whoIsFunc, allowed, hosts map[string]bool, web, sync *url.URL
 	})
 }
 
-// proxyTo forwards to a loopback backend. Rewrite mode drops inbound
-// Forwarded and X-Forwarded-* headers; identity headers a client could forge
-// are dropped here too, because the app takes identity from its own sign-in.
 func proxyTo(target *url.URL, sync bool) *httputil.ReverseProxy {
-	return &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			for name := range pr.Out.Header {
-				if strings.HasPrefix(strings.ToLower(name), "tailscale-") {
-					pr.Out.Header.Del(name)
-				}
+	return &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		for name := range pr.Out.Header {
+			if strings.HasPrefix(strings.ToLower(name), "tailscale-") {
+				pr.Out.Header.Del(name)
 			}
-			if sync {
-				p, _, _ := syncPath(pr.In.URL)
-				pr.Out.URL.Path = p
-				pr.Out.URL.RawPath = ""
-			}
-			pr.SetURL(target)
-			pr.Out.Host = pr.In.Host
-			pr.SetXForwarded()
-		},
-	}
+		}
+		if sync {
+			pr.Out.URL.Path, _, _ = syncPath(pr.In.URL)
+			pr.Out.URL.RawPath = ""
+		}
+		pr.SetURL(target)
+		pr.Out.Host = pr.In.Host
+		pr.SetXForwarded()
+	}}
 }
 
 func loopbackURL(raw string) (*url.URL, error) {
@@ -235,8 +184,6 @@ func loopbackURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// checkStateDir requires a real directory (not a link) that this user owns,
-// mode 0700, so the node key is private and no other identity is reused.
 func checkStateDir(dir string) error {
 	if !filepath.IsAbs(dir) {
 		return errors.New("must be an absolute path")

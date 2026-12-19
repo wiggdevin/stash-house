@@ -1,29 +1,119 @@
-/**
- * Shared helpers for the maker agent handlers. A leaf module: it imports nothing from `../tools`, so a maker module
- * can use it without the lazy import that `../tools` needs (tools.ts imports the maker modules).
- */
+import { findFreeCentre, obstacles, PLACEMENT_GAP, type OpOrigin } from "@stash/doc";
+import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import type { ToolContext } from "../tools";
 
-/** The canvas doc and id; throws outside a canvas conversation. */
+export const MAX_VIEW_CALLS = 8;
+const isMediaRef = (v: unknown): v is MediaRef =>
+  !!v && typeof v === "object" && ((v as MediaRef).root === "library" || (v as MediaRef).root === "store" || (v as MediaRef).root === "remote") &&
+  (typeof (v as { path?: unknown }).path === "string" || typeof (v as { url?: unknown }).url === "string");
+
+export function mediaOut(value: unknown, depth = 0): unknown {
+  if (depth > 12) return null;
+  if (isMediaRef(value)) return value.root === "remote" ? null : mediaUrl(value);
+  if (Array.isArray(value)) return value.map((v) => mediaOut(v, depth + 1));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) if (k !== "docPath" && k !== "packetPath") out[k] = mediaOut(v, depth + 1);
+    return out;
+  }
+  return value;
+}
+
+export const origin = (ctx: ToolContext): OpOrigin => `agent:${ctx.config.agentName}`;
+export const jsonInit = (method: string, body: unknown): RequestInit => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+export const post = (body: unknown): RequestInit => jsonInit("POST", body);
+
 export function needCanvas(ctx: ToolContext): { doc: Doc; canvasId: string } {
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError("this tool works only in a canvas conversation");
   return { doc: ctx.canvas, canvasId: ctx.config.scope.canvasId };
 }
 
-/** Calls the web API; a non-2xx answer throws its `error` text (a 501 says the part is not available yet). */
-export async function call<T = any>(ctx: ToolContext, path: string, init?: RequestInit): Promise<T> {
+export async function flushed<T>(ctx: ToolContext, out: T): Promise<T> {
+  await ctx.flush?.();
+  return out;
+}
+
+export function takeMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
+  const used = (ctx.budget.maker ??= {});
+  const next = (used[key] ?? 0) + n;
+  if (next > MAKER_RUN_CAPS[key]) throw new ToolError(`this run has used its ${key} limit (${MAKER_RUN_CAPS[key]})`);
+  used[key] = next;
+}
+
+export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
+  const used = ctx.budget.maker;
+  if (used?.[key]) used[key] = Math.max(0, used[key]! - n);
+}
+
+export async function call<T = any>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<T> {
   let res: Response;
-  try {
-    res = await ctx.api(path, init);
-  } catch {
-    throw new ToolError("the Stash House web API is not reachable");
-  }
+  try { res = await ctx.api(path, init); } catch { throw new ToolError("the Stash House web API is not reachable"); }
   const body: any = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = typeof body?.error === "string" ? body.error.slice(0, 300) : `HTTP ${res.status}`;
-    throw new ToolError(res.status === 501 ? `${msg} (this part of Stash is not available yet)` : msg);
+    throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg);
   }
   return body as T;
+}
+
+export function freeSpotRight(doc: Doc, width: number, height: number, gap = PLACEMENT_GAP, rowGap = 160): { x: number; y: number } {
+  const obs = obstacles(doc);
+  const near = obs.length ? { x: Math.max(...obs.map((b) => b.left + b.width)) + rowGap + width / 2, y: Math.min(...obs.map((b) => b.top)) + height / 2 } : { x: 0, y: 0 };
+  return findFreeCentre(doc, { near, width, height, gap });
+}
+
+export async function pollRender<T extends RenderStateResponse>(
+  ctx: ToolContext,
+  leftRunning: WeakMap<object, Map<string, string>>,
+  wait: { pollMs: number; maxMs: number },
+  opts: {
+    resolve: (capped: unknown) => Promise<{ makeId: string; path: string; current: T }>;
+    on501?: (msg: string) => string;
+    requireJobId?: boolean;
+    throwOnSuperseded?: boolean;
+    checkOutput?: (state: T, jobId: string) => void;
+    nextHint: string;
+    preCap?: (capped: unknown) => void;
+  },
+) {
+  let capped: unknown = null;
+  try { takeMakerBudget(ctx, "renders"); } catch (e) { capped = e; }
+  if (capped) opts.preCap?.(capped);
+  let taken = !capped;
+  const refund = () => { if (taken) refundMakerBudget(ctx, "renders"); taken = false; };
+  const map = leftRunning.get(ctx.budget) ?? leftRunning.set(ctx.budget, new Map()).get(ctx.budget)!;
+  let makeId: string, path: string, started: T;
+  try {
+    const res = await opts.resolve(capped);
+    makeId = res.makeId;
+    path = res.path;
+    if (isRenderActive(res.current.job) || (res.current.job && res.current.job.id === map.get(makeId))) {
+      refund();
+      started = res.current;
+    } else {
+      if (capped) throw capped;
+      started = await call<T>(ctx, path, post({}), opts.on501);
+    }
+  } catch (e) { refund(); throw e; }
+  const jobId = started.job?.id;
+  if (opts.requireJobId && !jobId) throw new ToolError("the render job is unavailable");
+  let state = started;
+  const deadline = Date.now() + wait.maxMs;
+  while (isRenderActive(state.job) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, wait.pollMs));
+    state = await call<T>(ctx, path, undefined, opts.on501);
+    if (state.job?.id !== jobId) {
+      if (opts.throwOnSuperseded) throw new ToolError("the render was superseded; no MP4 returned");
+      break;
+    }
+  }
+  const job = state.job && { id: state.job.id, status: state.job.status, progress: Math.round(state.job.progress * 100) / 100, error: state.job.error };
+  if (job && isRenderActive(job)) map.set(makeId, job.id);
+  else map.delete(makeId);
+  if (job?.status === "failed") throw new ToolError(`the render failed: ${job.error ?? "unknown error"}`);
+  if (job?.status === "done" && jobId) opts.checkOutput?.(state, jobId);
+  const output = job?.status === "done" && state.output ? { url: state.output.url, width: state.output.width, height: state.output.height, bytes: state.output.bytes } : null;
+  return { makeId, job, output, ...(isRenderActive(job) ? { next: opts.nextHint } : {}) };
 }

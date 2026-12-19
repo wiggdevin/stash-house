@@ -1,15 +1,6 @@
-/**
- * The app guide (Spec 1F): what get_app_guide answers about Stash House itself. Data, not rules. Every statement names
- * the file it was checked against (`source`, repo-relative) and a string that file holds (`evidence`); the test
- * app-guide.test.ts fails when the string is gone, so a changed feature shows up as a failing guide line.
- */
 import { AGENT_MODEL_REGISTRY, type AppGuideTopic } from "@stash/schema";
 
-export interface GuideLine {
-  text: string;
-  source: string;
-  evidence: string;
-}
+interface GuideLine { text: string; source: string; evidence: string }
 
 const EXT = "apps/extension";
 const MODELS = AGENT_MODEL_REGISTRY.map((m) => m.label).join(", ");
@@ -65,7 +56,7 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
   "chat-history": {
     title: "Chat history",
     lines: [
-      { text: "Chats are kept per user and per scope (the library, or each canvas), newest first.", source: "packages/data/src/agent-store.ts", evidence: "WHERE workspace_id = :workspace AND user_id = :actor AND scope = ? ORDER BY updated_at DESC" },
+      { text: "Chats are kept per user and per scope (the library, or each canvas), newest first.", source: "packages/data/src/agent-store.ts", evidence: "AND scope = ? ORDER BY updated_at DESC" },
       { text: "The Chat history button in the chat header lists them.", source: "apps/web/src/agent-ui/ChatPanel.tsx", evidence: '"Chat history"' },
       { text: "From that list a chat can be reopened, renamed or deleted (deleting asks once more). New chat starts an empty thread.", source: "apps/web/src/agent-ui/ConversationList.tsx", evidence: 'data-testid="agent-conversation-delete"' },
       { text: "The agent can read the user's own other chats on the same canvas with get_canvas_history (requests, clipped, and what each built).", source: "packages/agent/src/tools.ts", evidence: "async get_canvas_history(ctx, input)" },

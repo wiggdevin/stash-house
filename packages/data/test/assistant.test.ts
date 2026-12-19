@@ -1,200 +1,117 @@
-import { fixtureStore } from "./fixture-store";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { CreateItemInputSchema } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
+import { fixtureStore } from "./fixture-store";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-assistant-"));
 process.env.STASH_STORE_MEDIA = join(dir, "store");
 const {
-  ASSISTANT_CLAIM_STALE_MS, ASSISTANT_REPLAY_MS, CREDENTIAL_MAX_AGE_MS, Store, assistantClaimExists, assistantUsageToday, buildUserItem,
-  claimAssistantSave, completeAssistantClaim, countAssistantCall, countAssistantSave, createCredential, releaseAssistantClaim, revokeCredential,
-  hashCredentialToken, touchCredential, verifyCredential,
+  ASSISTANT_CLAIM_STALE_MS, ASSISTANT_REPLAY_MS, CREDENTIAL_MAX_AGE_MS, CREDENTIAL_TTL_MS,
+  assistantClaimExists, assistantUsageToday, buildUserItem, claimAssistantSave, completeAssistantClaim,
+  countAssistantCall, countAssistantSave, createCredential, credentialBytesToday, hashCredentialToken,
+  listCredentials, releaseAssistantClaim, releaseCredentialBytes, reserveCredentialBytes, revokeCredential,
+  touchCredential, verifyCredential,
 } = await import("../src/index");
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-const DAY = 24 * 60 * 60 * 1000;
-const t0 = new Date("2026-12-15T00:00:00.000Z");
-const at = (ms: number) => new Date(t0.getTime() + ms);
-const SHAPE = (prefix: string) => new RegExp(`^${prefix}[A-Za-z0-9_-]{43}$`);
-const tables = (store: { db: { prepare(s: string): { all(): unknown[] } } }) =>
-  (store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'assistant_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
+const DAY = 24 * 60 * 60 * 1000, t0 = new Date("2026-12-15T00:00:00.000Z");
+const at = (ms: number) => new Date(t0.getTime() + ms), atDays = (d: number) => at(d * DAY);
+const tables = (s: { db: { prepare(q: string): { all(): unknown[] } } }) =>
+  (s.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'assistant_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
 
-describe("credential kinds (Spec 3A D3)", () => {
-  it("gives each kind its own prefix and never verifies a token as the other kind", () => {
-    const store = fixtureStore(":memory:");
-    const ext = createCredential(store, { kind: "extension", name: "saver", scopes: ["save"] }, t0);
+describe("credentials & assistant tables", () => {
+  it("hashes tokens without storing plaintext, enforces prefixes/kinds, expiry, 90d cap, malformed rows, and daily byte quota", () => {
+    const sub = join(dir, "cred"); mkdirSync(sub, { recursive: true });
+    const store = fixtureStore(join(sub, "store.sqlite"));
+    const ext = createCredential(store, { kind: "extension", name: "Chrome", browser: "chrome", scopes: ["save", "boards:read"] }, t0);
     const asst = createCredential(store, { kind: "assistant", name: "claude", scopes: ["library:read"] }, t0);
-    expect(ext.token).toMatch(SHAPE("shx_"));
-    expect(asst.token).toMatch(SHAPE("shm_"));
-    expect(verifyCredential(store, ext.token, "extension", t0)?.kind).toBe("extension");
-    expect(verifyCredential(store, asst.token, "assistant", t0)?.kind).toBe("assistant");
-    // A row whose kind does not match its token's prefix never verifies.
-    store.db.prepare("UPDATE credentials SET kind = 'extension' WHERE id = ?").run(asst.credential.id);
+    expect([/^shx_[A-Za-z0-9_-]{43}$/.test(ext.token), /^shm_[A-Za-z0-9_-]{43}$/.test(asst.token), (store.db.prepare("SELECT hash FROM credentials WHERE id=?").get(ext.credential.id) as { hash: string }).hash])
+      .toEqual([true, true, hashCredentialToken(ext.token)]);
+    expect(ext.credential).toMatchObject({ kind: "extension", name: "Chrome", browser: "chrome", scopes: ["save", "boards:read"], lastUsedAt: null, revokedAt: null, expiresAt: new Date(t0.getTime() + CREDENTIAL_TTL_MS).toISOString() });
+    for (const f of readdirSync(sub).filter((n) => n.startsWith("store.sqlite"))) expect(readFileSync(join(sub, f)).includes(Buffer.from(ext.token))).toBe(false);
+
+    expect([verifyCredential(store, ext.token, "extension", atDays(1))?.id, verifyCredential(store, asst.token, "assistant", atDays(1))?.id, verifyCredential(store, ext.token, "assistant", t0), verifyCredential(store, asst.token, "extension", t0), verifyCredential(store, ext.token + "x", "extension", t0), verifyCredential(store, "", "extension", t0), verifyCredential(store, "sha_" + asst.token.slice(4), "assistant", t0)])
+      .toEqual([ext.credential.id, asst.credential.id, null, null, null, null, null]);
+
+    store.db.prepare("UPDATE credentials SET kind='extension' WHERE id=?").run(asst.credential.id);
     expect(verifyCredential(store, asst.token, "assistant", t0)).toBeNull();
-    store.db.prepare("UPDATE credentials SET kind = 'assistant' WHERE id = ?").run(ext.credential.id);
-    expect(verifyCredential(store, ext.token, "extension", t0)).toBeNull();
-    expect(verifyCredential(store, "sha_" + asst.token.slice(4), "assistant", t0)).toBeNull();
+    store.db.prepare("UPDATE credentials SET kind='assistant' WHERE id=?").run(asst.credential.id);
+
+    expect(() => createCredential(store, { kind: "extension", name: "c", scopes: ["Not A Scope"] }, t0)).toThrow(/scopes/);
+    const newer = createCredential(store, { kind: "extension", name: "new", scopes: ["save"] }, atDays(1)).credential;
+    const bad = createCredential(store, { kind: "extension", name: "bad", scopes: [] }, atDays(2)).credential;
+    store.db.prepare("UPDATE credentials SET scopes_json='nope' WHERE id=?").run(bad.id);
+    const list = listCredentials(store, "extension");
+    expect([list.map((c) => c.id), JSON.stringify(list).includes("hash")]).toEqual([[newer.id, ext.credential.id], false]);
+    store.db.prepare("UPDATE credentials SET scopes_json='{\"admin\":true}' WHERE id=?").run(ext.credential.id);
+    expect([verifyCredential(store, ext.token, "extension", t0), touchCredential(store, ext.credential.id, t0)]).toEqual([null, null]);
+    store.db.prepare("UPDATE credentials SET scopes_json='[\"save\"]', expires_at='never' WHERE id=?").run(ext.credential.id);
+    expect([verifyCredential(store, ext.token, "extension", t0), touchCredential(store, ext.credential.id, t0)]).toEqual([null, null]);
+
+    expect([revokeCredential(store, newer.id, atDays(2)), revokeCredential(store, newer.id, atDays(3)), revokeCredential(store, "cr_missing", atDays(2)), verifyCredential(store, ext.token, "extension", atDays(2)), touchCredential(store, newer.id, atDays(2)), (store.db.prepare("SELECT revoked_at FROM credentials WHERE id=?").get(newer.id) as { revoked_at: string }).revoked_at])
+      .toEqual([true, true, false, null, null, atDays(2).toISOString()]);
+
+    for (const kind of ["extension", "assistant"] as const) {
+      const c = createCredential(store, { kind, name: "ttl", scopes: [] }, t0);
+      expect([verifyCredential(store, c.token, kind, atDays(30)), touchCredential(store, c.credential.id, atDays(29))?.expiresAt]).toEqual([null, atDays(59).toISOString()]);
+      touchCredential(store, c.credential.id, atDays(58));
+      expect([touchCredential(store, c.credential.id, atDays(80))?.expiresAt, verifyCredential(store, c.token, kind, atDays(89)) !== null, verifyCredential(store, c.token, kind, atDays(90))])
+        .toEqual([new Date(t0.getTime() + CREDENTIAL_MAX_AGE_MS).toISOString(), true, null]);
+    }
+
+    const q = createCredential(store, { kind: "extension", name: "q", scopes: ["save"] }, t0).credential;
+    expect([credentialBytesToday(store, q.id, t0), reserveCredentialBytes(store, q.id, 60, 100, t0), reserveCredentialBytes(store, q.id, 41, 100, t0), reserveCredentialBytes(store, q.id, 40, 100, t0), credentialBytesToday(store, q.id, t0), credentialBytesToday(store, q.id, atDays(1)), reserveCredentialBytes(store, q.id, 50, 100, atDays(1))])
+      .toEqual([0, true, false, true, 100, 0, true]);
+    releaseCredentialBytes(store, q.id, 30, t0);
+    expect([credentialBytesToday(store, q.id, t0), credentialBytesToday(store, q.id, atDays(1))]).toEqual([70, 50]);
+    releaseCredentialBytes(store, q.id, 999, t0);
+    expect(credentialBytesToday(store, q.id, t0)).toBe(0);
     store.close();
   });
 
-  it("takes the expected kind from the caller: a live token of the other kind is null, both ways", () => {
-    const store = fixtureStore(":memory:");
-    const ext = createCredential(store, { kind: "extension", name: "saver", scopes: ["save"] }, t0);
-    const asst = createCredential(store, { kind: "assistant", name: "claude", scopes: ["library:read"] }, t0);
-    expect(verifyCredential(store, asst.token, "extension", t0)).toBeNull();
-    expect(verifyCredential(store, ext.token, "assistant", t0)).toBeNull();
-    expect(verifyCredential(store, asst.token, "assistant", t0)?.id).toBe(asst.credential.id);
-    expect(verifyCredential(store, ext.token, "extension", t0)?.id).toBe(ext.credential.id);
-    store.close();
-  });
-
-  it("keeps the 90-day cap for assistant tokens renewed every day", () => {
-    const store = fixtureStore(":memory:");
-    const { credential, token } = createCredential(store, { kind: "assistant", name: "c", scopes: [] }, t0);
-    let last = null as null | { expiresAt: string };
-    for (let d = 1; d < 90; d += 1) last = touchCredential(store, credential.id, at(d * DAY));
-    expect(last?.expiresAt).toBe(new Date(t0.getTime() + CREDENTIAL_MAX_AGE_MS).toISOString());
-    expect(verifyCredential(store, token, "assistant", at(90 * DAY))).toBeNull();
-    store.close();
-  });
-});
-
-describe("assistant tables", () => {
-  it("are created on a database made before they existed, and survive a reopen", () => {
-    const path = join(dir, "older.sqlite");
-    const first = fixtureStore(path);
+  it("lazily creates assistant tables, enforces UTC-day caps, stays readable by old extension-only reader, and handles claims", () => {
+    const path = join(dir, "older.sqlite"), first = fixtureStore(path);
     expect(tables(first)).toEqual([]);
-    const { credential } = createCredential(first, { kind: "assistant", name: "c", scopes: [] }, t0);
+    const ext = createCredential(first, { kind: "extension", name: "saver", scopes: ["save"] }, t0);
+    const asst = createCredential(first, { kind: "assistant", name: "claude", scopes: ["library:read"] }, t0);
     first.close();
-    const reopened = fixtureStore(path);
-    expect(tables(reopened)).toEqual([]);
-    expect(countAssistantCall(reopened, credential.id, 5, t0)).toBe(true);
-    expect(tables(reopened)).toEqual(["assistant_save_claims", "assistant_usage"]);
-    reopened.close();
-    const again = fixtureStore(path);
-    expect(assistantUsageToday(again, credential.id, t0)).toEqual({ calls: 1, saves: 0 });
-    again.close();
-  });
 
-  it("a database written by this build still reads with the previous credential reader (rollback)", () => {
-    // The previous reader's rules, copied from 7d9edec0:packages/data/src/credentials.ts (kinds, prefix, row parser,
-    // list by kind): it knows only `extension` and `shx_`.
-    const OLD_KINDS = ["extension"];
-    const oldParse = (r: Record<string, unknown>) => {
-      let scopes: unknown;
-      try {
-        scopes = JSON.parse(r.scopes_json as string);
-      } catch {
-        return null;
-      }
-      if (typeof r.id !== "string" || !OLD_KINDS.includes(r.kind as string) || typeof r.name !== "string" || !Array.isArray(scopes)) return null;
-      return { id: r.id, kind: r.kind as string };
-    };
-    type OldStore = { prepare(sql: string): { get(...a: unknown[]): unknown; all(...a: unknown[]): unknown[] } };
-    const oldVerify = (store: OldStore, token: string) => {
-      if (!token.startsWith("shx_")) return null;
-      const r = store.prepare("SELECT * FROM credentials WHERE workspace_id = :workspace AND user_id = :actor AND hash = ?").get(hashCredentialToken(token)) as Record<string, unknown> | undefined;
-      return r ? oldParse(r) : null;
-    };
-    const oldList = (store: OldStore, kind: string) =>
-      (store.prepare("SELECT id, kind, name, browser, scopes_json, created_at, last_used_at, expires_at, revoked_at FROM credentials WHERE workspace_id = :workspace AND user_id = :actor AND kind = ? ORDER BY created_at DESC").all(kind) as Record<string, unknown>[])
-        .map(oldParse)
-        .filter((c) => c !== null);
-    const oldListAll = (store: OldStore) =>
-      (store.prepare("SELECT * FROM credentials WHERE workspace_id = :workspace AND user_id = :actor").all() as Record<string, unknown>[]).map(oldParse).filter((c) => c !== null);
-
-    // Its own folder: a fresh stash.db next to another test's canvas.db is refused.
-    const sub = join(dir, "rollback");
-    mkdirSync(sub, { recursive: true });
-    const path = join(sub, "stash.sqlite");
-    const now = fixtureStore(path);
-    const ext = createCredential(now, { kind: "extension", name: "saver", scopes: ["save"] }, t0);
-    const asst = createCredential(now, { kind: "assistant", name: "claude", scopes: ["library:read", "saves:create"] }, t0);
-    expect(countAssistantCall(now, asst.credential.id, 5, t0)).toBe(true);
-    // A finished claim (its item id need not exist for the reader check; items are not part of this test).
-    const claim = claimAssistantSave(now, asst.credential.id, "k", t0);
-    if (claim.state !== "claimed") throw new Error("unreachable");
-    expect(completeAssistantClaim(now, asst.credential.id, "k", claim.claimId, "u_rollback", t0)).toBe(true);
-    expect(countAssistantSave(now, asst.credential.id, 5, t0)).toBe(true);
-    now.close();
+    const s = fixtureStore(path);
+    expect([tables(s), countAssistantCall(s, asst.credential.id, 3, t0), countAssistantCall(s, asst.credential.id, 3, t0), countAssistantCall(s, asst.credential.id, 3, t0), countAssistantCall(s, asst.credential.id, 3, t0), countAssistantSave(s, asst.credential.id, 1, t0), countAssistantSave(s, asst.credential.id, 1, t0)])
+      .toEqual([[], true, true, true, false, true, false]);
+    expect([tables(s), assistantUsageToday(s, asst.credential.id, t0), countAssistantCall(s, asst.credential.id, 3, atDays(1)), assistantUsageToday(s, asst.credential.id, atDays(1))])
+      .toEqual([["assistant_save_claims", "assistant_usage"], { calls: 3, saves: 1 }, true, { calls: 1, saves: 0 }]);
+    s.close();
 
     const old = fixtureStore(path);
-    expect(tables(old)).toEqual(["assistant_save_claims", "assistant_usage"]);
-    expect(oldVerify(old, asst.token)).toBeNull();
-    expect(oldVerify(old, "shx_" + asst.token.slice(4))).toBeNull();
-    // Even a row found by hash is dropped by the old parser: its kind is unknown there.
-    const row = old.prepare("SELECT * FROM credentials WHERE workspace_id = :workspace AND user_id = :actor AND hash = ?").get(hashCredentialToken(asst.token)) as Record<string, unknown>;
-    expect(row.kind).toBe("assistant");
-    expect(oldParse(row)).toBeNull();
-    expect(oldVerify(old, ext.token)).toEqual({ id: ext.credential.id, kind: "extension" });
-    expect(oldList(old, "extension")).toEqual([{ id: ext.credential.id, kind: "extension" }]);
-    expect(oldListAll(old)).toEqual([{ id: ext.credential.id, kind: "extension" }]);
+    const oldParse = (r: Record<string, unknown>) => { try { const sc = JSON.parse(r.scopes_json as string); return typeof r.id === "string" && r.kind === "extension" && typeof r.name === "string" && Array.isArray(sc) ? { id: r.id, kind: r.kind } : null; } catch { return null; } };
+    const oldVerify = (tok: string) => { if (!tok.startsWith("shx_")) return null; const r = old.prepare("SELECT * FROM credentials WHERE workspace_id=:workspace AND user_id=:actor AND hash=?").get(hashCredentialToken(tok)) as Record<string, unknown> | undefined; return r ? oldParse(r) : null; };
+    expect([oldVerify(asst.token), oldVerify("shx_" + asst.token.slice(4)), oldVerify(ext.token), (old.prepare("SELECT * FROM credentials WHERE workspace_id=:workspace AND user_id=:actor").all() as Record<string, unknown>[]).map(oldParse).filter(Boolean), assistantUsageToday(old, asst.credential.id, t0)])
+      .toEqual([null, null, { id: ext.credential.id, kind: "extension" }, [{ id: ext.credential.id, kind: "extension" }], { calls: 3, saves: 1 }]);
     old.close();
-  });
 
-  it("counts calls and saves per UTC day and stops at the cap", () => {
-    const store = fixtureStore(":memory:");
-    const { credential } = createCredential(store, { kind: "assistant", name: "c", scopes: [] }, t0);
-    for (let i = 0; i < 3; i += 1) expect(countAssistantCall(store, credential.id, 3, t0)).toBe(true);
-    expect(countAssistantCall(store, credential.id, 3, t0)).toBe(false);
-    expect(countAssistantSave(store, credential.id, 1, t0)).toBe(true);
-    expect(countAssistantSave(store, credential.id, 1, t0)).toBe(false);
-    expect(assistantUsageToday(store, credential.id, t0)).toEqual({ calls: 3, saves: 1 });
-    expect(countAssistantCall(store, credential.id, 3, at(DAY))).toBe(true);
-    expect(assistantUsageToday(store, credential.id, at(DAY))).toEqual({ calls: 1, saves: 0 });
-    store.close();
-  });
-});
-
-describe("assistant save claims", () => {
-  const item = () => buildUserItem(CreateItemInputSchema.parse(CREATE_INPUTS.image), { now: t0.toISOString() });
-
-  it("claims once, blocks a second taker, replays a finished save and takes over stale or orphaned claims", () => {
-    const store = fixtureStore(":memory:");
-    const { credential } = createCredential(store, { kind: "assistant", name: "c", scopes: [] }, t0);
-    const id = credential.id;
-    const first = claimAssistantSave(store, id, "k", t0);
-    expect(first.state).toBe("claimed");
-    expect(claimAssistantSave(store, id, "k", at(1000)).state).toBe("busy");
-    // Stale unfinished claim: taken over, and the old claim id can no longer finish.
+    const store = fixtureStore(":memory:"), id = createCredential(store, { kind: "assistant", name: "c", scopes: [] }, t0).credential.id;
+    const c1 = claimAssistantSave(store, id, "k", t0);
+    expect([c1.state, claimAssistantSave(store, id, "k", at(1000)).state]).toEqual(["claimed", "busy"]);
     const taken = claimAssistantSave(store, id, "k", at(ASSISTANT_CLAIM_STALE_MS));
-    expect(taken.state).toBe("claimed");
-    const saved = item();
-    store.putItem(saved);
-    if (first.state !== "claimed" || taken.state !== "claimed") throw new Error("unreachable");
-    expect(completeAssistantClaim(store, id, "k", first.claimId, saved.id, at(ASSISTANT_CLAIM_STALE_MS))).toBe(false);
-    expect(completeAssistantClaim(store, id, "k", taken.claimId, saved.id, at(ASSISTANT_CLAIM_STALE_MS))).toBe(true);
-    expect(claimAssistantSave(store, id, "k", at(ASSISTANT_CLAIM_STALE_MS + 1000))).toEqual({ state: "done", itemId: saved.id });
-    // After 24 hours the finished claim no longer answers; a new save is claimed.
-    expect(claimAssistantSave(store, id, "k", at(ASSISTANT_CLAIM_STALE_MS + ASSISTANT_REPLAY_MS)).state).toBe("claimed");
-    // A finished claim whose item is gone is taken over at once.
-    const second = claimAssistantSave(store, id, "gone", t0);
-    if (second.state !== "claimed") throw new Error("unreachable");
-    expect(completeAssistantClaim(store, id, "gone", second.claimId, "it_missing", t0)).toBe(true);
-    expect(claimAssistantSave(store, id, "gone", at(1000)).state).toBe("claimed");
-    store.close();
-  });
+    const saved = store.putItem(buildUserItem(CreateItemInputSchema.parse(CREATE_INPUTS.image), { now: t0.toISOString() }));
+    if (c1.state !== "claimed" || taken.state !== "claimed") throw new Error("unreachable");
+    expect([completeAssistantClaim(store, id, "k", c1.claimId, saved.id, at(ASSISTANT_CLAIM_STALE_MS)), completeAssistantClaim(store, id, "k", taken.claimId, saved.id, at(ASSISTANT_CLAIM_STALE_MS)), claimAssistantSave(store, id, "k", at(ASSISTANT_CLAIM_STALE_MS + 1000)), claimAssistantSave(store, id, "k", at(ASSISTANT_CLAIM_STALE_MS + ASSISTANT_REPLAY_MS)).state])
+      .toEqual([false, true, { state: "done", itemId: saved.id }, "claimed"]);
 
-  it("releases only its own unfinished claim, and claims go with their credential", () => {
-    const store = fixtureStore(":memory:");
-    const { credential } = createCredential(store, { kind: "assistant", name: "c", scopes: [] }, t0);
-    const c = claimAssistantSave(store, credential.id, "k", t0);
-    if (c.state !== "claimed") throw new Error("unreachable");
-    releaseAssistantClaim(store, credential.id, "k", "someone-else");
-    expect(assistantClaimExists(store, credential.id, "k")).toBe(true);
-    releaseAssistantClaim(store, credential.id, "k", c.claimId);
-    expect(assistantClaimExists(store, credential.id, "k")).toBe(false);
-    claimAssistantSave(store, credential.id, "k2", t0);
-    countAssistantCall(store, credential.id, 5, t0);
-    revokeCredential(store, credential.id, t0);
-    expect(assistantClaimExists(store, credential.id, "k2")).toBe(true);
-    store.db.prepare("DELETE FROM credentials WHERE id = ?").run(credential.id);
-    expect(assistantClaimExists(store, credential.id, "k2")).toBe(false);
-    expect(assistantUsageToday(store, credential.id, t0)).toEqual({ calls: 0, saves: 0 });
+    const gone = claimAssistantSave(store, id, "gone", t0), rel = claimAssistantSave(store, id, "rel", t0);
+    if (gone.state !== "claimed" || rel.state !== "claimed") throw new Error("unreachable");
+    expect([completeAssistantClaim(store, id, "gone", gone.claimId, "it_missing", t0), claimAssistantSave(store, id, "gone", at(1000)).state]).toEqual([true, "claimed"]);
+    releaseAssistantClaim(store, id, "rel", "someone-else"); expect(assistantClaimExists(store, id, "rel")).toBe(true);
+    releaseAssistantClaim(store, id, "rel", rel.claimId); expect(assistantClaimExists(store, id, "rel")).toBe(false);
+
+    claimAssistantSave(store, id, "k2", t0); countAssistantCall(store, id, 5, t0); revokeCredential(store, id, t0);
+    expect(assistantClaimExists(store, id, "k2")).toBe(true);
+    store.db.prepare("DELETE FROM credentials WHERE id=?").run(id);
+    expect([assistantClaimExists(store, id, "k2"), assistantUsageToday(store, id, t0)]).toEqual([false, { calls: 0, saves: 0 }]);
     store.close();
-    void Store;
   });
 });

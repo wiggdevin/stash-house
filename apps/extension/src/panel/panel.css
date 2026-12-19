@@ -1,6 +1,4 @@
-/* Familjen Grotesk 700: the primary Stash action label only (capture 2). */
 @font-face { font-family: "Familjen Grotesk"; src: url("familjen-grotesk-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: block; }
-/* Saver panel: the dock's dark slab look (DOCK-SPEC section 2), plain CSS. */
 :root { color-scheme: dark; --bg: #0e0e0e; --slab: #151515; --line: #2f2f2f; --muted: #a3a3a3; --text: #fdfdfd; --brand: #3e46ff; --bad: #f43f5e; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, -apple-system, "Inter", sans-serif; }
@@ -24,13 +22,12 @@ button:focus-visible, input:focus-visible { outline: 2px solid rgba(255,255,255,
 .board[aria-pressed=true] { border-color: var(--text); }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
 .cell { position: relative; padding: 0; height: auto; aspect-ratio: 1; border-radius: 6px; overflow: hidden; }
-.cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cell img, .recent .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .cell img.small { object-fit: scale-down; image-rendering: auto; }
 .cell[aria-pressed=true] { outline: 2px solid var(--brand); outline-offset: 1px; }
 .recent { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .recent li { display: flex; gap: 10px; align-items: center; }
 .recent .thumb { flex: none; width: 40px; height: 40px; border-radius: 6px; overflow: hidden; background: var(--bg); border: 1px solid var(--line); }
-.recent .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .recent .thumb .none { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; font-size: 9px; line-height: 1.1; text-align: center; }
 .recent .meta { flex: 1; min-width: 0; display: grid; }
 .recent .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

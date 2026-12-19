@@ -14,8 +14,6 @@ cd tools/reach-gateway
 go test ./...
 go build -mod=readonly -trimpath -tags ts_omit_peerapiserver,ts_omit_logtail -o bin/reach-gateway ./cmd/gateway
 go version -m bin/reach-gateway | grep -- -tags     # must show both tags
-go build -mod=readonly -trimpath -o bin/reach-synth ./cmd/synth    # synthetic backends for the proof
-go build -mod=readonly -trimpath -o bin/reach-probe ./cmd/probe    # WebSocket check, run on a second device
 ```
 
 ## Run

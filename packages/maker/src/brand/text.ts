@@ -1,7 +1,6 @@
-/** DESIGN.md and tokens.css for a brand kit. Every library-sourced string is escaped for its format. */
-import type { BrandKitSpec } from "@stash/schema";
+import { DesignKitPayloadSchema, type BrandKitSpec } from "@stash/schema";
 import { contrast, oklchCss, readableOn } from "../color";
-import { roleHex, roleName } from "./assign";
+import { roleHex, roleName } from "./roles";
 import { typeRamp } from "./type";
 
 const md = (s: string) => s.replace(/[\\`*_{}[\]()<>#+!|~-]/g, (c) => `\\${c}`).replace(/\s+/g, " ");
@@ -9,7 +8,6 @@ const cssString = (s: string) => `"${s.replace(/["\\\n\r]/g, "")}"`;
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "x";
 const STACK = { display: "ui-sans-serif, system-ui, sans-serif", text: "ui-sans-serif, system-ui, sans-serif", mono: "ui-monospace, SFMono-Regular, Menlo, monospace" } as const;
 
-/** CSS custom property names per swatch: role names, numbered when a role repeats (accent, accent-2). */
 export function colorTokens(spec: BrandKitSpec): { token: string; hex: string; name: string }[] {
   const seen = new Map<string, number>();
   return spec.palette.map((s) => {
@@ -24,8 +22,7 @@ export function tokensCss(spec: BrandKitSpec): string {
   for (const t of colorTokens(spec)) lines.push(`  ${t.token}: ${oklchCss(t.hex)}; /* ${t.hex} */`);
   for (const f of spec.typefaces) lines.push(`  --font-${f.role}: ${cssString(f.family)}, ${STACK[f.role]};`);
   for (const r of typeRamp(spec.baseSize, spec.scaleRatio)) {
-    lines.push(`  --text-${slug(r.name)}: ${+(r.size / 16).toFixed(4)}rem;`);
-    lines.push(`  --text-${slug(r.name)}--line-height: ${r.lineHeight};`);
+    lines.push(`  --text-${slug(r.name)}: ${+(r.size / 16).toFixed(4)}rem;`, `  --text-${slug(r.name)}--line-height: ${r.lineHeight};`);
     if (r.tracking) lines.push(`  --text-${slug(r.name)}--letter-spacing: ${r.tracking}em;`);
   }
   lines.push(`  --radius-brand: ${spec.radius}px;`, "}", "");
@@ -52,4 +49,25 @@ export function designMd(spec: BrandKitSpec): string {
   if (spec.voice.length) out.push("", "## Voice", "", spec.voice.map(md).join(" · "));
   out.push("", "## Sources", "", spec.sourceItemIds.length ? spec.sourceItemIds.map((id) => `- \`${md(id)}\``).join("\n") : "None (palette and fonts given directly).", "");
   return out.join("\n");
+}
+
+export function brandKitPayload(spec: BrandKitSpec) {
+  const ramp = typeRamp(spec.baseSize, spec.scaleRatio);
+  return DesignKitPayloadSchema.parse({
+    variant: "collection",
+    palette: spec.palette.map((s) => ({ name: s.name, hex: s.hex, role: s.role, usage: null })),
+    typefaces: spec.typefaces.map((t) => ({ name: t.family, role: t.role, foundry: null, licence: null, url: null, classification: t.role === "mono" ? "monospace" : null, substitute: null })),
+    tokens: [
+      ...colorTokens(spec).map((t) => ({ token: t.token, value: t.hex })),
+      ...spec.typefaces.map((t) => ({ token: `--font-${t.role}`, value: t.family })),
+      ...ramp.map((r) => ({ token: `--text-${r.name}`, value: `${r.size}px` })),
+      { token: "--radius-brand", value: `${spec.radius}px` },
+    ],
+    members: [
+      ...spec.assets.map((a) => ({ role: a.role, ref: { itemId: a.itemId, part: a.part }, note: null })),
+      ...spec.typefaces.flatMap((t) => (t.fontItemId ? [{ role: "font", ref: { itemId: t.fontItemId, part: null }, note: `${t.role} face` }] : [])),
+    ],
+    spec: { kind: "brand-kit", name: spec.name, baseSize: spec.baseSize, scaleRatio: spec.scaleRatio, radius: spec.radius, ramp, voice: spec.voice },
+    film: null, chapters: [],
+  });
 }

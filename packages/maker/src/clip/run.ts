@@ -1,34 +1,37 @@
-/**
- * Runs ffmpeg or ffprobe: execFile with an absolute binary and a fixed argv (no shell), a hard timeout, an abort
- * signal and a capped buffer. `-progress pipe:1` lines are parsed into 0..1.
- */
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { z } from "zod";
 
-export interface RunOptions {
-  timeoutMs: number;
-  signal?: AbortSignal;
-  /** Called with each stdout chunk as it arrives. */
-  onStdout?: (chunk: string) => void;
-  maxBuffer?: number;
+const DEFAULT_FFMPEG = "/opt/homebrew/bin/ffmpeg";
+const DEFAULT_FFPROBE = "/opt/homebrew/bin/ffprobe";
+type Vars = Partial<Record<"STASH_FFMPEG_PATH" | "STASH_FFPROBE_PATH", string>>;
+
+const pick = (override: string | undefined, fallback: string, exists: (p: string) => boolean): string | null =>
+  override && isAbsolute(override) && exists(override) ? override : exists(fallback) ? fallback : null;
+
+export function resolveFfmpeg(vars: Vars = process.env as Vars, exists: (p: string) => boolean = existsSync): { ffmpeg: string; ffprobe: string } | null {
+  const ffmpeg = pick(vars.STASH_FFMPEG_PATH, DEFAULT_FFMPEG, exists);
+  const ffprobe = pick(vars.STASH_FFPROBE_PATH, DEFAULT_FFPROBE, exists);
+  return ffmpeg && ffprobe ? { ffmpeg, ffprobe } : null;
 }
 
+export class ClipUnavailableError extends Error {}
+export class ClipBusyError extends Error {}
+export class ClipInputError extends Error {}
+
+export interface RunOptions { timeoutMs: number; signal?: AbortSignal; onStdout?: (chunk: string) => void; maxBuffer?: number; }
 export class ToolRunError extends Error {
-  constructor(
-    message: string,
-    readonly reason: "timeout" | "aborted" | "failed",
-    readonly stderr: string,
-  ) {
-    super(message);
-  }
+  constructor(message: string, readonly reason: "timeout" | "aborted" | "failed", readonly stderr: string) { super(message); }
 }
+
+export const lastLines = (s: string, n = 3): string => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-n).join(" | ").slice(0, 500);
 
 export function runTool(bin: string, args: readonly string[], opts: RunOptions): Promise<{ stdout: string; stderr: string }> {
   if (!isAbsolute(bin)) return Promise.reject(new ToolRunError("tool path must be absolute", "failed", ""));
   return new Promise((resolve, reject) => {
     const child = execFile(
-      bin,
-      [...args],
+      bin, [...args],
       { timeout: opts.timeoutMs, killSignal: "SIGKILL", signal: opts.signal, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, windowsHide: true, env: { LANG: "C" } as unknown as NodeJS.ProcessEnv },
       (err, stdout, stderr) => {
         if (!err) return resolve({ stdout, stderr });
@@ -43,27 +46,32 @@ export function runTool(bin: string, args: readonly string[], opts: RunOptions):
   });
 }
 
-/** The last few non-empty stderr lines, trimmed, for an error message. Paths stay out of user-facing text upstream. */
-export function lastLines(s: string, n = 3): string {
-  return s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-n).join(" | ").slice(0, 500);
-}
-
-/**
- * Feed `-progress` output; returns the newest 0..1 fraction or null. Handles chunk boundaries: keep the returned
- * `rest` and pass it back in front of the next chunk.
- */
 export function parseProgress(buffer: string, totalS: number): { progress: number | null; rest: string } {
-  const lines = buffer.split("\n");
-  const rest = lines.pop() ?? "";
+  const lines = buffer.split("\n"), rest = lines.pop() ?? "";
   let progress: number | null = null;
   for (const raw of lines) {
     const [key, value] = raw.trim().split("=", 2);
     if (key === "progress" && value === "end") progress = 1;
-    else if ((key === "out_time_us" || key === "out_time_ms") && value && /^\d+$/.test(value)) {
-      // ffmpeg reports out_time_ms in microseconds too (a long-standing naming bug).
-      const s = Number(value) / 1_000_000;
-      if (totalS > 0) progress = Math.max(0, Math.min(1, s / totalS));
-    }
+    else if ((key === "out_time_us" || key === "out_time_ms") && value && /^\d+$/.test(value) && totalS > 0) progress = Math.max(0, Math.min(1, Number(value) / 1_000_000 / totalS));
   }
   return { progress, rest };
+}
+
+const ProbeJson = z.object({
+  streams: z.array(z.object({ codec_type: z.string().optional(), codec_name: z.string().optional(), width: z.number().optional(), height: z.number().optional(), duration: z.string().optional() })).default([]),
+  format: z.object({ duration: z.string().optional(), size: z.string().optional(), format_name: z.string().optional() }).optional(),
+});
+
+export interface MediaProbe { durationS: number | null; width: number | null; height: number | null; hasVideo: boolean; hasAudio: boolean; videoCodec: string | null; audioCodec: string | null; formatName: string | null; }
+const toNum = (s: string | undefined): number | null => { const n = s === undefined ? NaN : Number(s); return Number.isFinite(n) ? n : null; };
+
+export function parseProbe(json: unknown): MediaProbe {
+  const p = ProbeJson.parse(json);
+  const v = p.streams.find((s) => s.codec_type === "video"), a = p.streams.find((s) => s.codec_type === "audio");
+  return { durationS: toNum(p.format?.duration) ?? toNum(v?.duration), width: v?.width ?? null, height: v?.height ?? null, hasVideo: Boolean(v), hasAudio: Boolean(a), videoCodec: v?.codec_name ?? null, audioCodec: a?.codec_name ?? null, formatName: p.format?.format_name ?? null };
+}
+
+export async function probeMedia(ffprobe: string, absPath: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<MediaProbe> {
+  const { stdout } = await runTool(ffprobe, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-protocol_whitelist", "file", `file:${absPath}`], { timeoutMs: opts.timeoutMs ?? 20_000, signal: opts.signal, maxBuffer: 4 * 1024 * 1024 });
+  return parseProbe(JSON.parse(stdout));
 }

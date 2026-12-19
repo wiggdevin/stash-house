@@ -1,16 +1,35 @@
-/**
- * Ad layout: four templates as code over one text stack (headline, subline, CTA pill) and media slots. Sizes scale
- * from the frame's short edge, so every preset (1:1, 4:5, 9:16, 16:9, banners) gets sensible type. Every node has
- * an `ad.*` slot so recomposing replaces the composer's nodes and keeps anything the user added.
- */
 import type { AdSpec, AdTemplateId, BrandAsset, NodePlan } from "@stash/schema";
-import { fitText, ADVANCE_EM } from "./fit";
 
 type Box = { x: number; y: number; width: number; height: number };
 type Frame = { width: number; height: number };
-/** Component tiles the layouts draw in their row. */
 export const AD_MAX_COMPONENTS = 4;
 export type AdLayout = { background: string; plan: NodePlan[] };
+
+const ADVANCE_EM = 0.56;
+export function lineCount(text: string, size: number, width: number): number {
+  const perLine = Math.max(1, Math.floor(width / (size * ADVANCE_EM)));
+  let lines = 0;
+  for (const para of text.split("\n")) {
+    let len = 0;
+    lines++;
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const w = word.length;
+      if (len === 0) len = w;
+      else if (len + 1 + w <= perLine) len += 1 + w;
+      else { lines++; len = w; }
+      while (len > perLine) { lines++; len -= perLine; }
+    }
+  }
+  return lines;
+}
+
+export function fitText(text: string, box: { width: number; height: number }, max: number, min: number, lineHeight: number): { size: number; lines: number } {
+  for (let size = Math.floor(max); size > min; size -= Math.max(1, Math.floor(size / 24))) {
+    const lines = lineCount(text, size, box.width);
+    if (lines * size * lineHeight <= box.height) return { size, lines };
+  }
+  return { size: min, lines: lineCount(text, min, box.width) };
+}
 
 export const AD_TEMPLATES: readonly { id: AdTemplateId; label: string; needsMedia: boolean; hint: string }[] = [
   { id: "overlay", label: "Overlay", needsMedia: true, hint: "Full-bleed background, copy on a scrim" },
@@ -19,24 +38,14 @@ export const AD_TEMPLATES: readonly { id: AdTemplateId; label: string; needsMedi
   { id: "inset", label: "Inset", needsMedia: true, hint: "Framed media above the copy" },
 ];
 
-/** Overlay for square and tall frames with media, split for wide ones, poster without media. */
-export function defaultTemplate(hasBackground: boolean, frame: Frame): AdTemplateId {
-  if (!hasBackground) return "poster";
-  return frame.width / frame.height >= 1.6 ? "split" : "overlay";
-}
+export const defaultTemplate = (hasBackground: boolean, frame: Frame): AdTemplateId => (!hasBackground ? "poster" : frame.width / frame.height >= 1.6 ? "split" : "overlay");
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const b = (x: number, y: number, width: number, height: number): Box => ({ x: r2(x), y: r2(y), width: r2(Math.max(1, width)), height: r2(Math.max(1, height)) });
 
 export function composeAd(spec: AdSpec, frame: Frame): AdLayout {
-  const { width: W, height: H } = frame;
-  const short = Math.min(W, H);
-  const m = Math.round(short * 0.07);
-  const c = spec.colors;
-  const font = { fontFamily: spec.font.family, fontItemId: spec.font.fontItemId };
-  const plan: NodePlan[] = [];
-  const media = spec.background;
-  // Banner-wide frames (3:1 and wider) have no room for a scrim stack: overlay lays out as split there.
+  const { width: W, height: H } = frame, short = Math.min(W, H), m = Math.round(short * 0.07), c = spec.colors;
+  const font = { fontFamily: spec.font.family, fontItemId: spec.font.fontItemId }, plan: NodePlan[] = [], media = spec.background;
   const asked: AdTemplateId = spec.templateId === "overlay" && W / H >= 3 ? "split" : spec.templateId;
   const template: AdTemplateId = !media && asked !== "poster" ? "poster" : asked;
 
@@ -45,7 +54,6 @@ export function composeAd(spec: AdSpec, frame: Frame): AdLayout {
   const rect = (slot: string, box: Box, fill: string, radius = 0, opacity?: number) =>
     plan.push({ slot, type: "shape", shape: "rect", ...box, style: { fill, stroke: null, strokeWidth: 0, radius: r2(radius), ...(opacity === undefined ? {} : { opacity }) } });
 
-  /** Headline, subline, CTA stacked in `region`; `v` places the stack. Returns nothing: pushes nodes. */
   const stack = (region: Box, v: "top" | "center" | "bottom", headMax: number, align: "left" | "center" = "left") => {
     const head = fitText(spec.headline, { width: region.width, height: region.height * (spec.subline || spec.cta ? 0.62 : 1) }, headMax, Math.max(10, short * 0.03), 1.05);
     const headH = head.lines * head.size * 1.05;
@@ -57,8 +65,7 @@ export function composeAd(spec: AdSpec, frame: Frame): AdLayout {
     const ctaW = spec.cta ? Math.min(region.width, Math.round(spec.cta.length * ctaSize * ADVANCE_EM + ctaSize * 2.8)) : 0;
     const gap = Math.round(head.size * 0.32);
     const total = headH + (sub ? gap + subH : 0) + (spec.cta ? gap * 1.4 + ctaH : 0);
-    let y = v === "top" ? region.y : v === "bottom" ? region.y + region.height - total : region.y + (region.height - total) / 2;
-    y = Math.max(region.y, y);
+    let y = Math.max(region.y, v === "top" ? region.y : v === "bottom" ? region.y + region.height - total : region.y + (region.height - total) / 2);
     plan.push({ slot: "ad.headline", type: "text", text: spec.headline, ...b(region.x, y, region.width, headH), style: { ...font, fontSize: head.size, fontWeight: 700, lineHeight: 1.05, letterSpacing: -0.02, color: c.text, align } });
     y += headH;
     if (sub && spec.subline) {
@@ -74,14 +81,11 @@ export function composeAd(spec: AdSpec, frame: Frame): AdLayout {
     }
   };
 
-  /** Logos and components in a row of small tiles starting at (x, y). */
   const components = (x: number, y: number, maxW: number, center = false) => {
     const list = spec.components.slice(0, AD_MAX_COMPONENTS);
     if (!list.length) return 0;
-    const h = Math.round(short * 0.085);
-    const w = Math.min(h * 2, (maxW - (list.length - 1) * h * 0.3) / list.length);
-    const rowW = list.length * w + (list.length - 1) * h * 0.3;
-    const x0 = center ? x + (maxW - rowW) / 2 : x;
+    const h = Math.round(short * 0.085), w = Math.min(h * 2, (maxW - (list.length - 1) * h * 0.3) / list.length);
+    const x0 = center ? x + (maxW - (list.length * w + (list.length - 1) * h * 0.3)) / 2 : x;
     list.forEach((a, i) => layer(`ad.component.${i}`, a, b(x0 + i * (w + h * 0.3), y, w, h), "contain", "component"));
     return h;
   };
@@ -94,21 +98,19 @@ export function composeAd(spec: AdSpec, frame: Frame): AdLayout {
   } else if (template === "split" && media) {
     if (W >= H) {
       layer("ad.background", media, b(0, 0, W / 2, H), "cover", "background");
-      const top = components(W / 2 + m, m, W / 2 - 2 * m);
-      stack(b(W / 2 + m, m + (top ? top + m * 0.5 : 0), W / 2 - 2 * m, H - 2 * m - (top ? top + m * 0.5 : 0)), "center", Math.min(H * 0.16, W * 0.06));
+      const top = components(W / 2 + m, m, W / 2 - 2 * m), off = top ? top + m * 0.5 : 0;
+      stack(b(W / 2 + m, m + off, W / 2 - 2 * m, H - 2 * m - off), "center", Math.min(H * 0.16, W * 0.06));
     } else {
       layer("ad.background", media, b(0, 0, W, H * 0.55), "cover", "background");
-      const top = components(m, H * 0.55 + m, W - 2 * m);
-      const y = H * 0.55 + m + (top ? top + m * 0.5 : 0);
+      const top = components(m, H * 0.55 + m, W - 2 * m), y = H * 0.55 + m + (top ? top + m * 0.5 : 0);
       stack(b(m, y, W - 2 * m, H - y - m), "top", short * 0.11);
     }
   } else if (template === "inset" && media) {
-    const ih = (H - 2 * m) * (W > H ? 1 : 0.56);
-    const iw = W > H ? (W - 2 * m) * 0.5 : W - 2 * m;
+    const ih = (H - 2 * m) * (W > H ? 1 : 0.56), iw = W > H ? (W - 2 * m) * 0.5 : W - 2 * m;
     layer("ad.background", media, b(m, m, iw, ih), "cover", "background", m * 0.35);
     if (W > H) {
-      const top = components(m * 2 + iw, m, W - iw - 3 * m);
-      stack(b(m * 2 + iw, m + (top ? top + m * 0.5 : 0), W - iw - 3 * m, H - 2 * m - (top ? top + m * 0.5 : 0)), "center", Math.min(H * 0.14, W * 0.055));
+      const top = components(m * 2 + iw, m, W - iw - 3 * m), off = top ? top + m * 0.5 : 0;
+      stack(b(m * 2 + iw, m + off, W - iw - 3 * m, H - 2 * m - off), "center", Math.min(H * 0.14, W * 0.055));
     } else {
       stack(b(m, m * 1.6 + ih, W - 2 * m, H - ih - m * 2.6), "top", short * 0.1);
       components(m, H - m - short * 0.085, W - 2 * m);
