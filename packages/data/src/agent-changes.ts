@@ -1,6 +1,6 @@
 import { generateNKeysBetween } from "fractional-indexing";
 import {
-  AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, PICKS_MAX, STORE_CHANGE_ACTIONS, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
+  AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, PICKS_MAX, STORE_CHANGE_ACTIONS, StashItemSchema, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
   membershipRowKey, pickRowKey, saveRowKey,
   type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
   type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot, type StashItem,
@@ -112,6 +112,10 @@ function diffs<T>(before: readonly T[], after: readonly T[], key: (r: T) => stri
   return out;
 }
 const dedupe = <T>(rows: readonly T[], key: (r: T) => string): T[] => [...new Map(rows.map((r) => [key(r), r])).values()];
+/** Stored item text as a valid StashItem, or null when it is not one. */
+function readItem(json: string): StashItem | null {
+  try { const parsed = StashItemSchema.safeParse(JSON.parse(json)); return parsed.success ? parsed.data : null; } catch { return null; }
+}
 
 /**
  * A change too big to record (more than AGENT_CHANGE_ROWS_MAX rows of one kind). Thrown inside the forward
@@ -512,6 +516,19 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   /** A row the undo writes back whole (null) or only these fields of (an edit). */
   const writes = <T extends object>(d: RowDiff<T>, content: (r: T) => Content = withoutStamp) => editedFields(d, content as (r: never) => Content);
   const writesAny = (fields: string[] | null, ...names: string[]) => fields === null || names.some((n) => fields.includes(n));
+  /** Item JSON the undo writes back, by id: what those items will read as once it is done. */
+  const jsonBack = new Map(items.filter((d) => d.before && writesAny(writes(d), "json")).map((d) => [d.before!.id, d.before!.json]));
+  const refsIn = (json: string) => { const item = readItem(json); return item ? itemRefs(item) : []; };
+  /** Items other than `id` that will still name it once the undo is done (those it deletes or writes back aside, read as written back). */
+  const itemsNaming = (id: string): Set<string> => {
+    const users = new Set<string>(), named = JSON.stringify(id);
+    for (const r of store.prepare("SELECT id, json FROM items WHERE workspace_id=:workspace AND id<>? AND instr(json, ?) > 0").all(id, named) as Row[]) {
+      const other = str(r.id);
+      if (!itemsGone.has(other) && !jsonBack.has(other) && refsIn(str(r.json)).includes(id)) users.add(other);
+    }
+    for (const [other, json] of jsonBack) if (other !== id && !itemsGone.has(other) && refsIn(json).includes(id)) users.add(other);
+    return users;
+  };
 
   for (const d of boards) if (d.before) {
     const b = d.before, fields = writes(d);
@@ -522,6 +539,21 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
       if (slugTaken && !boardsGone.has(str(slugTaken.id))) add({ entity: "board", id: b.id, code: "occupied", message: `board link ${b.slug} is now used by board ${str(slugTaken.id)}` });
     }
     if (writesAny(fields, "cover") && b.cover && !itemExistsAfter(b.cover)) add({ entity: "board", id: b.id, code: "dependency_missing", message: `cover item ${b.cover} of board ${b.id} is gone` });
+  }
+  // The parent each board will have once the undo is done: the one it writes back, or the one the board has now. A
+  // board whose written-back parent leads to itself through a parent it has now (a board moved inside it since)
+  // would make a loop. A loop made only of parents the undo writes back is older data, put back as it was.
+  const parentsBack = new Map(boards.filter((d) => d.before && writesAny(writes(d), "parentId")).map((d) => [d.before!.id, d.before!.parentId]));
+  for (const [id, parentId] of parentsBack) {
+    const seen = new Set([id]);
+    let cursor = parentId, viaNow = false;
+    while (cursor && !seen.has(cursor) && seen.size <= 10_000) {
+      seen.add(cursor);
+      if (parentsBack.has(cursor)) cursor = parentsBack.get(cursor)!;
+      else if (boardsGone.has(cursor)) cursor = null;
+      else { viaNow = true; cursor = readBoardRow(store, cursor)?.parentId ?? null; }
+    }
+    if (cursor === id && viaNow) add({ entity: "board", id, code: "dependents_added", message: `board ${parentId} is inside board ${id} now; putting ${id} back under ${parentId} would make a loop` });
   }
   for (const id of boardsGone) {
     const kids = (store.prepare("SELECT id FROM boards WHERE workspace_id=:workspace AND parent_id=?").all(id) as Row[]).map((r) => str(r.id)).filter((k) => !boardsGone.has(k));
@@ -539,8 +571,17 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     // A board made the item its cover after this change: deleting the item would leave that cover pointing at nothing.
     const covers = readCoverBoardRows(store, id).map((b) => b.id).filter((b) => !coversSettled.has(b));
     if (covers.length) add({ entity: "item", id, code: "dependents_added", message: `item ${id} became the cover of board${covers.length === 1 ? "" : "s"} ${covers.slice(0, 3).join(", ")} after this change` });
+    // Items that stay (as they will read once the undo is done) and still point at it, and anyone's favorite of it.
+    const users = [...itemsNaming(id)];
+    if (users.length) add({ entity: "item", id, code: "dependents_added", message: `item ${id} is used by item${users.length === 1 ? "" : "s"} ${users.slice(0, 3).join(", ")} since this change` });
+    if (store.prepare("SELECT 1 FROM favorites WHERE workspace_id=:workspace AND item_id=? LIMIT 1").get(id)) add({ entity: "item", id, code: "dependents_added", message: `item ${id} was made a favorite since this change` });
   }
   for (const d of items) if (d.before && d.after === null) author("item", d.before.id, d.before.createdBy);
+  // An item row the undo writes is put back as its stored text, so that text must be a valid item: this one.
+  for (const d of items) if (d.before && writesAny(writes(d), "json", "kind")) {
+    const b = d.before, item = readItem(b.json);
+    if (!item || item.id !== b.id || item.kind !== b.kind) add({ entity: "item", id: b.id, code: "unsupported", message: `the saved copy of item ${b.id} is not a valid item, so it cannot be put back` });
+  }
 
   const restoredSlots = new Map<string, string>();
   for (const d of saves) {
@@ -561,8 +602,11 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     if (!itemExistsAfter(b.kitId) || !itemExistsAfter(b.itemId)) add({ entity: "membership", id, code: "dependency_missing", message: `kit ${b.kitId} or member ${b.itemId} is gone` });
   }
   const pickCanvases = new Map<string, number>();
+  const canvasDeleted = store.prepare("SELECT 1 FROM canvases WHERE workspace_id=:workspace AND id=? AND deleted_at IS NOT NULL");
   for (const p of picks) if (p.before && p.after === null) {
-    if (!itemExistsAfter(p.before.itemId)) add({ entity: "pick", id: pickRowKey(p.before).replaceAll("\u0000", "/"), code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick is gone` });
+    const id = pickRowKey(p.before).replaceAll("\u0000", "/");
+    if (!itemExistsAfter(p.before.itemId)) add({ entity: "pick", id, code: "dependency_missing", message: `item ${p.before.itemId} of a canvas pick is gone` });
+    if (canvasDeleted.get(p.before.canvasId)) add({ entity: "pick", id, code: "dependency_missing", message: `canvas ${p.before.canvasId} of a canvas pick was deleted` });
     pickCanvases.set(p.before.canvasId, 0);
   }
   // A canvas holds at most PICKS_MAX picks: count what stays untouched plus every pick the undo leaves in place.
