@@ -325,6 +325,71 @@ async function similarTo(ctx: ToolContext, seedId: string, limit: number | undef
   return untrusted({ similarTo: seedId, total: page.pageInfo?.total ?? page.items.length, items: page.items.map((s) => ({ ...searchRowOut(s), reasons: reasonsOf(s.id) })), nextCursor: null });
 }
 
+/**
+ * remove_nodes calls on one canvas run one at a time, each from its removal through its undo record, rollback and sync
+ * confirmation. A removal that depends on an earlier one (a group whose member is still waiting on its record) waits
+ * for it, so receipts are made, and refusals happen, in the order the calls came in.
+ */
+const removalQueues = new WeakMap<Doc, { tail: Promise<void>; active: number }>();
+function inRemovalOrder<T>(doc: Doc, fn: () => Promise<T>): Promise<T> {
+  const q = removalQueues.get(doc) ?? { tail: Promise.resolve(), active: 0 };
+  removalQueues.set(doc, q);
+  // with nothing in flight the call starts in this turn, so its budget reservation is visible at once
+  const run = q.active === 0 ? fn() : q.tail.then(fn);
+  q.active++;
+  const done = () => { q.active--; };
+  q.tail = run.then(done, done);
+  return run;
+}
+async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]) {
+  const left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx), me = origin(ctx);
+  if (nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)`);
+  // One rule set for both paths: ownership unless the owner granted autonomy, and nothing locked. The result
+  // carries the JSON inverse that undo restores from, also after a restart.
+  const doRemove = (target: Doc) => removeNodesAutonomously(target, nodeIds, me, { ownerAutonomy: autonomous });
+  const probe = new Y.Doc();
+  try {
+    Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
+    const dry = doRemove(probe), n = dry.removed.length + dry.cascaded.length;
+    if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
+  } finally { probe.destroy(); }
+  const out = doRemove(doc), taken = out.removed.length + out.cascaded.length;
+  // Reserved before the first await, so a call that starts while this one waits on its undo record sees it. It is
+  // given back only once the nodes are confirmed back on the canvas.
+  ctx.budget.removals += taken;
+  const recorded = out.removed.length > 0 && !isOutsideAgent(ctx);
+  if (recorded) {
+    // Removal and its undo record land together: if the record is refused, the nodes are put back. A paired
+    // outside agent has no run to hold receipts and keeps the inverse in its result only, as before.
+    const refusal = await recordRemoval(ctx, out.inverse);
+    if (refusal) {
+      const back = restoreRemovedNodes(doc, out.inverse, me);
+      if (back.status === "refused") {
+        throw new ToolError(`the nodes were removed but could not be recorded for undo (${refusal}), and putting them back was refused: ${back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}`.slice(0, 160)).join("; ")}`);
+      }
+      const unsynced = await Promise.resolve(ctx.flush?.()).then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e)));
+      if (unsynced !== null) {
+        throw new ToolError(`the removal could not be recorded for undo (${refusal}); the nodes were put back here but the sync server has not confirmed it (${unsynced}), so check the canvas before you remove them again`);
+      }
+      ctx.budget.removals = Math.max(0, ctx.budget.removals - taken);
+      throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${refusal})`);
+    }
+  }
+  return flushed(ctx, {
+    removed: out.removed,
+    refused: out.refused,
+    cascaded: out.cascaded,
+    snapshotCount: out.snapshots.length,
+    snapshotIds: out.snapshots.map((s) => s.id),
+    ...(recorded ? { undoRecorded: true } : {}),
+    note: out.refused.length
+      ? autonomous
+        ? "refused: not found, locked, or with a locked attached part or layer"
+        : "refused: not found, locked, with a locked attached part, or not created by this agent"
+      : undefined,
+  });
+}
+
 export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
   report_friction: reportFriction,
   async search_library(ctx, input) {
@@ -542,52 +607,10 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     return wrote ? flushed(ctx, out) : { ...out, unchanged: true };
   },
   async remove_nodes(ctx, input) {
-    const doc = needCanvas(ctx), left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx), me = origin(ctx);
-    if (input.nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)`);
-    // One rule set for both paths: ownership unless the owner granted autonomy, and nothing locked. The result
-    // carries the JSON inverse that undo restores from, also after a restart.
-    const doRemove = (target: Doc) => removeNodesAutonomously(target, input.nodeIds, me, { ownerAutonomy: autonomous });
-    const probe = new Y.Doc();
-    try {
-      Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
-      const dry = doRemove(probe), n = dry.removed.length + dry.cascaded.length;
-      if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
-    } finally { probe.destroy(); }
-    const out = doRemove(doc), taken = out.removed.length + out.cascaded.length;
-    // Reserved before the first await, so a call that starts while this one waits on its undo record sees it. It is
-    // given back only once the nodes are confirmed back on the canvas.
-    ctx.budget.removals += taken;
-    const recorded = out.removed.length > 0 && !isOutsideAgent(ctx);
-    if (recorded) {
-      // Removal and its undo record land together: if the record is refused, the nodes are put back. A paired
-      // outside agent has no run to hold receipts and keeps the inverse in its result only, as before.
-      const refusal = await recordRemoval(ctx, out.inverse);
-      if (refusal) {
-        const back = restoreRemovedNodes(doc, out.inverse, me);
-        if (back.status === "refused") {
-          throw new ToolError(`the nodes were removed but could not be recorded for undo (${refusal}), and putting them back was refused: ${back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}`.slice(0, 160)).join("; ")}`);
-        }
-        const unsynced = await Promise.resolve(ctx.flush?.()).then(() => null, (e: unknown) => clipError(e instanceof Error ? e.message : String(e)));
-        if (unsynced !== null) {
-          throw new ToolError(`the removal could not be recorded for undo (${refusal}); the nodes were put back here but the sync server has not confirmed it (${unsynced}), so check the canvas before you remove them again`);
-        }
-        ctx.budget.removals = Math.max(0, ctx.budget.removals - taken);
-        throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${refusal})`);
-      }
-    }
-    return flushed(ctx, {
-      removed: out.removed,
-      refused: out.refused,
-      cascaded: out.cascaded,
-      snapshotCount: out.snapshots.length,
-      snapshotIds: out.snapshots.map((s) => s.id),
-      ...(recorded ? { undoRecorded: true } : {}),
-      note: out.refused.length
-        ? autonomous
-          ? "refused: not found, locked, or with a locked attached part or layer"
-          : "refused: not found, locked, with a locked attached part, or not created by this agent"
-        : undefined,
-    });
+    const doc = needCanvas(ctx), early = ctx.config.maxRemovals - ctx.budget.removals;
+    // refused at once when the budget, counting removals still waiting on their undo record, cannot cover the ids
+    if (input.nodeIds.length > early) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${early} left)`);
+    return inRemovalOrder(doc, () => removeNodesRecorded(ctx, doc, input.nodeIds));
   },
   async get_card(ctx, input) {
     const doc = needCanvas(ctx), card = getCard(doc, input.nodeId);

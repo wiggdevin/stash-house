@@ -1,6 +1,6 @@
-import { agentCreateSection, agentPlaceItem, createCanvasDoc, groupMemberIds, listGroups, listItemNodes, LOCAL, placeItem, remove } from "@stash/doc";
+import { agentCreateSection, agentPlaceItem, createCanvasDoc, groupMemberIds, listGroups, listItemNodes, LOCAL, placeItem, remove, restoreRemovedNodes } from "@stash/doc";
 import { describe, expect, it, vi } from "vitest";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import type { ToolContext } from "../src/tools";
 import { TOOL_HANDLERS as H } from "../src/tools";
 import { callMcpTool, jsonRes, makeTestCtx, NOW, parseUntrusted } from "./helpers";
@@ -117,6 +117,62 @@ describe("remove_nodes records its undo", () => {
     ok();
     expect(await pending).toMatchObject({ removed: [c], undoRecorded: true });
     expect(two.ctx.budget.removals).toBe(1);
+  });
+
+  it("runs a group removal that overlaps a member's pending removal after it, and refuses both in submission order", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a"), b = mine(doc, "b", 400);
+    const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
+    let release!: (r: Response) => void;
+    const held = new Promise<Response>((r) => { release = r; });
+    const refuse = () => jsonRes(409, { ok: false, recorded: false, error: "the run holds too many changes to record another" });
+    const { ctx, sent } = recordingCtx(doc, (s) => (s.body.record.inverse.removed.includes(a) ? held : refuse()), { maxRemovals: 2 });
+
+    const first = H.remove_nodes(ctx, { nodeIds: [a] }); // A: one member, its record held
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const second = H.remove_nodes(ctx, { nodeIds: [sid] }); // S: the group, while A is still pending
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toHaveLength(1); // S waits: nothing of it is removed or sent yet
+    expect(listGroups(doc).map((g) => g.id)).toEqual([sid]);
+
+    release(refuse());
+    await expect(first).rejects.toThrow(/^nothing was removed: /);
+    await expect(second).rejects.toThrow(/^nothing was removed: /);
+    expect(sent.map((s) => s.body.record.inverse.removed)).toEqual([[a], [sid]]);
+    expect(listItemNodes(doc).map((n) => n.id).sort()).toEqual([a, b].sort());
+    expect(groupMemberIds(doc, sid).sort()).toEqual([a, b].sort());
+    expect(ctx.budget.removals).toBe(0);
+  });
+
+  it("records an accepted member removal before the overlapping group removal, so undoing newest first restores both", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a"), b = mine(doc, "b", 400);
+    const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const { ctx, sent } = recordingCtx(doc, async (s) => { if (s.body.record.inverse.removed.includes(a)) await gate; return recorded(s); }, { maxRemovals: 2 });
+
+    const first = H.remove_nodes(ctx, { nodeIds: [a] });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const second = H.remove_nodes(ctx, { nodeIds: [sid] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toHaveLength(1);
+    release();
+    expect(await first).toMatchObject({ removed: [a], undoRecorded: true });
+    expect(await second).toMatchObject({ removed: [sid], undoRecorded: true });
+    expect(ctx.budget.removals).toBe(2);
+    expect(sent.map((s) => s.body.record.inverse.removed)).toEqual([[a], [sid]]); // receipts in submission order
+    expect(listGroups(doc)).toEqual([]);
+
+    // undo runs newest first: the group comes back, then its member goes back into it
+    const [ofA, ofS] = sent.map((s) => s.body.record.inverse);
+    const wrongOrder = createCanvasDoc();
+    Y.applyUpdate(wrongOrder, Y.encodeStateAsUpdate(doc));
+    expect(restoreRemovedNodes(wrongOrder, ofA, ME).status).toBe("refused"); // A needs its group back first
+    expect(restoreRemovedNodes(doc, ofS, ME).status).toBe("restored");
+    expect(restoreRemovedNodes(doc, ofA, ME).status).toBe("restored");
+    expect(listGroups(doc).map((g) => g.id)).toEqual([sid]);
+    expect(groupMemberIds(doc, sid).sort()).toEqual([a, b].sort());
   });
 
   it("does not claim nothing was removed when the sync server has not confirmed the put-back", async () => {
