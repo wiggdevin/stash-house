@@ -2,6 +2,7 @@ import { ChromeStore } from "@stash/data";
 import { CanvasChromeConfigSchema } from "@stash/schema";
 import { z } from "zod";
 import { apiRoute, jsonRoute, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
+import { agentRunIdOf, recordAgentChange } from "../_agent-receipt";
 
 const path = "/api/chrome";
 const ScopeSchema = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9:_-]+$/);
@@ -19,14 +20,26 @@ export const GET = apiRoute(path, "GET", (req) => {
 });
 
 export const PUT = jsonRoute(path, "PUT", PutChromeBodySchema, (data, req) => {
-  const config = new ChromeStore(storeOf(req)).set(data.config, data.scope);
+  const chrome = new ChromeStore(storeOf(req));
+  const runId = agentRunIdOf(req);
+  const before = runId ? chrome.get(data.scope) : undefined;
+  const config = chrome.set(data.config, data.scope);
+  if (runId) {
+    recordAgentChange(req, { action: "update_chrome", scope: data.scope, before: before ?? null }, `Updated toolbar chrome (${data.scope})`);
+  }
   return Response.json({ config });
 });
 
 export const DELETE = apiRoute(path, "DELETE", (req) => {
   const query = parseQuery(req, ScopeQuerySchema);
   if (!query.ok) return query.res;
-  new ChromeStore(storeOf(req)).reset(query.data.scope);
+  const chrome = new ChromeStore(storeOf(req));
+  const runId = agentRunIdOf(req);
+  const before = runId ? chrome.get(query.data.scope) : undefined;
+  chrome.reset(query.data.scope);
+  if (runId) {
+    recordAgentChange(req, { action: "update_chrome", scope: query.data.scope, before: before ?? null }, `Reset toolbar chrome (${query.data.scope})`);
+  }
   return Response.json({ reset: true });
 });
 

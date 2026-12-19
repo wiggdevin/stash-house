@@ -1,8 +1,27 @@
+import { createRequire } from "node:module";
 import { createCanvasDoc, getLivePanel, listLivePanels, LOCAL, pinWidgetPanel, setLocked } from "@stash/doc";
-import type { ComponentArtifact } from "@stash/schema";
+import type { ComponentArtifact, ComponentRuntime } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+interface JsdomVirtualConsole {
+  on(event: "jsdomError", listener: (err: Error) => void): this;
+}
+
+interface JsdomInstance {
+  window: Window & typeof globalThis & { STASH_PROPS: Record<string, unknown> };
+}
+
+interface JsdomModule {
+  JSDOM: new (
+    html: string,
+    options?: { runScripts?: "dangerously" | "outside-only"; pretendToBeVisual?: boolean; virtualConsole?: JsdomVirtualConsole },
+  ) => JsdomInstance;
+  VirtualConsole: new () => JsdomVirtualConsole;
+}
+
+const { JSDOM, VirtualConsole } = createRequire(import.meta.url)("jsdom") as JsdomModule;
 import { buildSandboxSrcDoc, ComponentWidgetFrame, SANDBOX_CSP } from "@/genui/canvas/ComponentWidgetFrame";
 import { extractPropFields, transpileLightJsx } from "@/genui/canvas/widget-sandbox";
 import { GeneratedBlock } from "@/genui/GeneratedBlock";
@@ -120,6 +139,244 @@ export default function Counter({ label = "Count", accent = "#10b981" }) {
       ["tintColor", "color"],
     ]);
   });
+
+  const RUNTIME_FIXTURES: Record<ComponentRuntime, { code: string; css: string; defaultProps: Record<string, unknown> }> = {
+    react: {
+      code: `export default function InteractiveCard({ label = "Initial", active = false }) {
+  const [clicks, setClicks] = useState(0);
+  const [hovered, setHovered] = useState(false);
+  return (
+    <div className="card">
+      <h2 className="title">{label}</h2>
+      <span className="status">{active ? "ON" : "OFF"} · {clicks} · {hovered ? "hover" : "idle"}</span>
+      <button
+        type="button"
+        className="action-btn"
+        onMouseOver={() => setHovered(true)}
+        onClick={() => {
+          setClicks((c) => c + 1);
+          window.stashWidget.setProp("active", !active);
+        }}
+      >
+        Toggle
+      </button>
+      <input
+        type="text"
+        className="label-input"
+        value={label}
+        onChange={(e) => window.stashWidget.setProp("label", e.target.value)}
+      />
+    </div>
+  );
+}`,
+      css: ".card { display: flex; flex-direction: column; gap: 8px; }",
+      defaultProps: { label: "Initial", active: false },
+    },
+    html: {
+      code: `<div class="card">
+  <h2 class="title" id="title"></h2>
+  <span class="status" id="status"></span>
+  <button type="button" class="action-btn" id="btn">Toggle</button>
+  <input type="text" class="label-input" id="inp" />
+</div>
+<script>
+(function() {
+  var titleEl = document.getElementById("title");
+  var statusEl = document.getElementById("status");
+  var btnEl = document.getElementById("btn");
+  var inpEl = document.getElementById("inp");
+  var hovered = false;
+  function render(p) {
+    titleEl.textContent = String(p.label || "");
+    statusEl.textContent = (p.active ? "ON" : "OFF") + " · " + (hovered ? "hover" : "idle");
+    if (inpEl.value !== String(p.label || "")) inpEl.value = String(p.label || "");
+  }
+  btnEl.addEventListener("mouseover", function() {
+    hovered = true;
+    render(window.stashWidget.getProps());
+  });
+  btnEl.addEventListener("click", function() {
+    var cur = window.stashWidget.getProps();
+    window.stashWidget.setProp("active", !cur.active);
+  });
+  inpEl.addEventListener("input", function(e) {
+    window.stashWidget.setProp("label", e.target.value);
+  });
+  render(window.stashWidget.getProps());
+  window.stashWidget.onProps(render);
+})();
+</script>`,
+      css: ".card { display: flex; flex-direction: column; gap: 8px; }",
+      defaultProps: { label: "Initial", active: false },
+    },
+    declarative: {
+      code: JSON.stringify({
+        type: "card",
+        className: "card",
+        children: [
+          { type: "heading", className: "title", text: "{{label}}" },
+          { type: "text", className: "status", text: "Active: {{active}}" },
+          { type: "button", className: "action-btn", label: "Toggle", toggleProp: "active", emit: "toggled" },
+          { type: "input", className: "label-input", prop: "label", placeholder: "Edit label" },
+        ],
+      }),
+      css: ".card { padding: 8px; }",
+      defaultProps: { label: "Initial", active: false },
+    },
+  };
+
+  it.each(["react", "html", "declarative"] as const)(
+    "executes %s runtime in JSDOM with zero errors, live props updates, interactive controls, and verified stash:preview-interact acks",
+    async (runtime) => {
+      const fixture = RUNTIME_FIXTURES[runtime];
+      const channelId = `ch_test_${runtime}`;
+      const artifact = makeArtifact({
+        id: `cmp_rt_${runtime}`,
+        title: `Runtime ${runtime}`,
+        runtime,
+        code: fixture.code,
+        css: fixture.css,
+        defaultProps: fixture.defaultProps,
+      });
+      const srcDoc = buildSandboxSrcDoc(artifact, fixture.defaultProps, { channelId });
+      expect(srcDoc).toContain(`<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`);
+
+      const jsdomErrors: string[] = [];
+      const virtualConsole = new VirtualConsole();
+      virtualConsole.on("jsdomError", (err) => jsdomErrors.push(err.message));
+
+      const dom = new JSDOM(srcDoc, {
+        runScripts: "dangerously",
+        pretendToBeVisual: true,
+        virtualConsole,
+      });
+
+      try {
+        const win = dom.window;
+        const doc = win.document;
+        const scrollByCalls: Array<[number, number]> = [];
+        win.scrollBy = ((x?: number | ScrollToOptions, y?: number) => {
+          scrollByCalls.push([typeof x === "number" ? x : (x?.left ?? 0), typeof y === "number" ? y : (typeof x === "object" ? (x?.top ?? 0) : 0)]);
+        }) as typeof win.scrollBy;
+        win.scrollTo = (() => {}) as typeof win.scrollTo;
+        const runtimeErrors: string[] = [];
+        const acks: Array<Record<string, unknown>> = [];
+
+        win.addEventListener("error", (ev) => {
+          runtimeErrors.push(String(ev.error?.message ?? ev.message ?? "error"));
+        });
+        win.addEventListener("message", (ev) => {
+          const data = ev.data as Record<string, unknown> | null;
+          if (data && data.source === "stash-widget" && data.type === "preview-interact-ack") {
+            acks.push(data);
+          }
+        });
+
+        const sendInteract = async (payload: Record<string, unknown>, opts?: { channelId?: string | null; source?: Window | null }) => {
+          const before = acks.length;
+          const msg: Record<string, unknown> = { type: "stash:preview-interact", ...payload };
+          const ch = opts && "channelId" in opts ? opts.channelId : channelId;
+          if (ch !== null && ch !== undefined) msg.channelId = ch;
+          const src = opts && "source" in opts ? opts.source : win.parent;
+          win.dispatchEvent(new win.MessageEvent("message", { data: msg, source: src }));
+          await new Promise((r) => setTimeout(r, 15));
+          return acks.slice(before).find((m) => m.commandId === payload.commandId);
+        };
+
+        // 1. Zero syntax/runtime errors and initial DOM rendered
+        expect(jsdomErrors).toEqual([]);
+        expect(runtimeErrors).toEqual([]);
+        expect(doc.getElementById("stash-sandbox-error")).toBeNull();
+        expect(doc.querySelector(".title")?.textContent).toContain("Initial");
+        expect(doc.querySelector(".action-btn")).toBeTruthy();
+        expect(doc.querySelector(".label-input")).toBeTruthy();
+
+        // 1b. Security: spoofed props & interact messages with missing/wrong channelId or missing ev.source MUST be rejected
+        win.dispatchEvent(
+          new win.MessageEvent("message", {
+            data: { source: "stash-host", type: "props", props: { label: "Spoof Missing Channel", active: true } },
+            source: win.parent,
+          }),
+        );
+        win.dispatchEvent(
+          new win.MessageEvent("message", {
+            data: { source: "stash-host", channelId: "wrong_channel", type: "props", props: { label: "Spoof Wrong Channel", active: true } },
+            source: win.parent,
+          }),
+        );
+        win.dispatchEvent(
+          new win.MessageEvent("message", {
+            data: { source: "stash-host", channelId, type: "props", props: { label: "Spoof Missing Source", active: true } },
+            source: null,
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 15));
+        expect(doc.querySelector(".title")?.textContent).toContain("Initial");
+        expect(win.STASH_PROPS.active).toBe(false);
+
+        const spoofMissingChAck = await sendInteract(
+          { commandId: `cmd_spoof_missing_${runtime}`, action: "click", selector: ".action-btn" },
+          { channelId: null },
+        );
+        const spoofWrongChAck = await sendInteract(
+          { commandId: `cmd_spoof_wrong_${runtime}`, action: "click", selector: ".action-btn" },
+          { channelId: "wrong_channel" },
+        );
+        const spoofMissingSrcAck = await sendInteract(
+          { commandId: `cmd_spoof_src_${runtime}`, action: "click", selector: ".action-btn" },
+          { source: null },
+        );
+        expect(spoofMissingChAck).toBeUndefined();
+        expect(spoofWrongChAck).toBeUndefined();
+        expect(spoofMissingSrcAck).toBeUndefined();
+        expect(win.STASH_PROPS.active).toBe(false);
+
+        // 2. Host props update with matching source & channelId propagates cleanly into rendered DOM
+        win.dispatchEvent(
+          new win.MessageEvent("message", {
+            data: { source: "stash-host", channelId, type: "props", props: { label: "Updated Label", active: false } },
+            source: win.parent,
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 15));
+        expect(doc.querySelector(".title")?.textContent).toContain("Updated Label");
+
+        // 3. Verified stash:preview-interact: hover, click, type, scroll, resize
+        const hoverAck = await sendInteract({ commandId: `cmd_hover_${runtime}`, action: "hover", selector: ".action-btn" });
+        expect(hoverAck).toMatchObject({ source: "stash-widget", type: "preview-interact-ack", commandId: `cmd_hover_${runtime}`, ok: true, tagName: "BUTTON" });
+
+        const clickAck = await sendInteract({ commandId: `cmd_click_${runtime}`, action: "click", selector: ".action-btn" });
+        expect(clickAck).toMatchObject({ source: "stash-widget", type: "preview-interact-ack", commandId: `cmd_click_${runtime}`, ok: true, tagName: "BUTTON" });
+        await new Promise((r) => setTimeout(r, 15));
+        expect(win.STASH_PROPS.active).toBe(true);
+
+        const typeAck = await sendInteract({ commandId: `cmd_type_${runtime}`, action: "type", selector: ".label-input", text: "Typed Title" });
+        expect(typeAck).toMatchObject({ source: "stash-widget", type: "preview-interact-ack", commandId: `cmd_type_${runtime}`, ok: true, tagName: "INPUT" });
+        await new Promise((r) => setTimeout(r, 15));
+        expect(win.STASH_PROPS.label).toBe("Typed Title");
+        expect(doc.querySelector(".title")?.textContent).toContain("Typed Title");
+
+        const scrollAck = await sendInteract({ commandId: `cmd_scroll_${runtime}`, action: "scroll", x: 0, y: 40 });
+        expect(scrollAck).toMatchObject({ source: "stash-widget", type: "preview-interact-ack", commandId: `cmd_scroll_${runtime}`, ok: true });
+        expect(scrollByCalls).toEqual([[0, 40]]);
+
+        const resizeAck = await sendInteract({ commandId: `cmd_resize_${runtime}`, action: "resize", width: 480, height: 320 });
+        expect(resizeAck).toMatchObject({ source: "stash-widget", type: "preview-interact-ack", commandId: `cmd_resize_${runtime}`, ok: true });
+
+        // 4. Missing selector returns ok: false with error
+        const missingAck = await sendInteract({ commandId: `cmd_miss_${runtime}`, action: "click", selector: ".does-not-exist" });
+        expect(missingAck).toMatchObject({ source: "stash-widget", type: "preview-interact-ack", commandId: `cmd_miss_${runtime}`, ok: false });
+        expect(typeof missingAck?.error).toBe("string");
+
+        // Still zero errors after all interactions
+        expect(jsdomErrors).toEqual([]);
+        expect(runtimeErrors).toEqual([]);
+        expect(doc.getElementById("stash-sandbox-error")).toBeNull();
+      } finally {
+        dom.window.close();
+      }
+    },
+  );
 });
 
 describe("ComponentWidgetFrame", () => {
@@ -142,6 +399,8 @@ describe("ComponentWidgetFrame", () => {
     render(<ComponentWidgetFrame artifactId="cmp_live" />);
     const iframe = (await screen.findByTestId("widget-iframe")) as HTMLIFrameElement;
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(iframe.getAttribute("data-stash-preview")).toBe("widget");
+    expect(iframe.dataset.stashChannel).toBeTruthy();
     expect(iframe.getAttribute("title")).toBe("Widget v1");
     expect(iframe.getAttribute("srcdoc")).toContain("Body v1");
     expect(iframe.getAttribute("srcdoc")).toContain(SANDBOX_CSP);
@@ -207,8 +466,7 @@ describe("ComponentWidgetFrame", () => {
     fireEvent.change(within(editor).getByLabelText("Variant"), { target: { value: "outline" } });
     expect(onPropsChange).toHaveBeenLastCalledWith(expect.objectContaining({ variant: "outline" }));
 
-    // postMessage from sandbox iframe syncs props without reloading srcDoc, and forwards emit
-    const srcDocBeforeMsg = iframe.getAttribute("srcdoc");
+    // postMessage from sandbox iframe syncs props into docProps too (so compare mode preserves them), and forwards emit
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -227,7 +485,7 @@ describe("ComponentWidgetFrame", () => {
       );
     });
     expect(onPropsChange).toHaveBeenLastCalledWith(expect.objectContaining({ label: "From Sandbox" }));
-    expect(iframe.getAttribute("srcdoc")).toBe(srcDocBeforeMsg);
+    expect(iframe.getAttribute("srcdoc")).toContain("From Sandbox");
     expect(onEvent).toHaveBeenCalledWith("clicked", { n: 1 });
 
     // Source / Export toggle & 1-click Copy
@@ -237,14 +495,55 @@ describe("ComponentWidgetFrame", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     expect(writeText.mock.calls[0]![0]).toContain("<style>");
 
-    // Original MP4 toggle opens side-by-side comparison and loads source item
+    // Original MP4 toggle opens side-by-side comparison, loads source item, and preserves sandbox-updated props
     fireEvent.click(screen.getByTestId("widget-toggle-compare"));
     const compare = await screen.findByTestId("widget-compare-view");
     expect(within(compare).getByTestId("widget-compare-source")).toBeTruthy();
     expect(within(compare).getByTestId("widget-compare-live")).toBeTruthy();
+    expect(within(compare).getByTestId("widget-iframe").getAttribute("srcdoc")).toContain("From Sandbox");
     await waitFor(() => expect(within(compare).getByText(videoItem.title)).toBeTruthy());
     expect(compare.querySelector("video")).toBeTruthy();
     expect(within(compare).getByText(/420/)).toBeTruthy();
+  });
+
+  it("picks the higher version between inlineArtifact and fetchedArtifact and clears/catches sourceItem failures cleanly", async () => {
+    const v1Inline = makeArtifact({ id: "cmp_ver", version: 1, code: "<div>Inline v1</div>", sourceItemId: FIXTURES.video.id });
+    const v2Fetched = makeArtifact({ id: "cmp_ver", version: 2, code: "<div>Fetched v2</div>", sourceItemId: FIXTURES.video.id });
+    const v3Inline = makeArtifact({ id: "cmp_ver", version: 3, code: "<div>Inline v3</div>", sourceItemId: "item_broken_source" });
+
+    fetchSpy.mockImplementation(async (url: string) => {
+      if (String(url) === "/api/components/cmp_ver") {
+        return Response.json({ artifact: v2Fetched });
+      }
+      if (String(url) === `/api/items/${encodeURIComponent(FIXTURES.video.id)}`) {
+        return Response.json({ item: FIXTURES.video });
+      }
+      if (String(url) === "/api/items/item_broken_source") {
+        throw new Error("network down");
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const view = render(<ComponentWidgetFrame artifactId="cmp_ver" artifact={v1Inline} />);
+    expect(screen.getByTestId("widget-iframe").getAttribute("srcdoc")).toContain("Inline v1");
+
+    // Trigger reload -> fetched v2 > inline v1 so v2 wins
+    act(() => {
+      window.dispatchEvent(new CustomEvent("stash:component-updated", { detail: { artifactId: "cmp_ver" } }));
+    });
+    await waitFor(() => expect(screen.getByTestId("widget-iframe").getAttribute("srcdoc")).toContain("Fetched v2"));
+
+    // Open compare mode and load video source item
+    fireEvent.click(screen.getByTestId("widget-toggle-compare"));
+    const compare = await screen.findByTestId("widget-compare-view");
+    await waitFor(() => expect(within(compare).getByText(FIXTURES.video.title)).toBeTruthy());
+
+    // Parent passes newer inlineArtifact v3 (with failing sourceItemId) -> v3 wins over fetched v2,
+    // stale sourceItem from previous video is cleared, and rejected fetch is caught cleanly.
+    view.rerender(<ComponentWidgetFrame artifactId="cmp_ver" artifact={v3Inline} />);
+    expect(screen.getByTestId("widget-iframe").getAttribute("srcdoc")).toContain("Inline v3");
+    await waitFor(() => expect(within(screen.getByTestId("widget-compare-view")).queryByText(FIXTURES.video.title)).toBeNull());
+    expect(within(screen.getByTestId("widget-compare-view")).getByText("item_broken_source")).toBeTruthy();
   });
 
   it("hides Original MP4 toggle when artifact has no sourceItemId", () => {

@@ -1,23 +1,31 @@
 import { execFile } from "node:child_process";
 import { ComponentStore, getStore } from "@stash/data";
 import { resolveFfmpeg } from "@stash/maker/clip";
-import type { ComponentArtifact, ComponentRuntime, StashItem, StoreScope } from "@stash/schema";
+import type { ComponentArtifact, ComponentRuntime, MotionWindow, StashItem, StoreScope } from "@stash/schema";
 import { findItem } from "@/library/server/catalog";
 import { AgentHttpError } from "./errors";
 import { sampleMotionResult, VIEW_VIDEO_FORMAT_WHITELIST } from "./motion-samples";
 import { resolveVideoMedia } from "./sources";
 
+export type VideoCoverage = "clip" | "window" | "partial" | "synthetic";
+
 export interface VideoToComponentInput {
   itemId: string;
+  part?: string | null;
   title?: string;
   instructions?: string;
   runtime?: ComponentRuntime;
+  startMs?: number;
+  endMs?: number;
+  sampleFrames?: number;
 }
 
 export interface VideoToComponentOutput {
   artifact: ComponentArtifact;
   interactionModel: Record<string, unknown>;
   keyframes: number;
+  observed?: boolean;
+  coverage?: VideoCoverage;
   warnings: string[];
 }
 
@@ -126,15 +134,32 @@ interface StateDef {
   description: string;
 }
 
-function buildStates(durationMs: number, frameTimesMs: number[], peakChangesMs: number[]): StateDef[] {
-  const safeDuration = Math.max(400, durationMs);
-  const t0 = frameTimesMs[0] ?? 0;
-  const sortedPeaks = [...peakChangesMs].sort((a, b) => a - b);
-  const t1 = sortedPeaks[0] ?? Math.round(safeDuration * 0.28);
-  const t2 = sortedPeaks[1] ?? Math.round(safeDuration * 0.62);
-  const t3 = frameTimesMs.at(-1) ?? safeDuration;
+function downsampleFrames(times: number[], maxCount: number): number[] {
+  if (times.length <= maxCount) return times;
+  if (maxCount <= 1) return [times[0]!];
+  const out: number[] = [];
+  for (let i = 0; i < maxCount; i++) {
+    const idx = Math.round((i * (times.length - 1)) / (maxCount - 1));
+    out.push(times[idx]!);
+  }
+  return out;
+}
 
-  const pct = (ms: number) => Math.max(0, Math.min(1, Number((ms / safeDuration).toFixed(3))));
+function buildStates(
+  durationMs: number,
+  frameTimesMs: number[],
+  peakChangesMs: number[],
+  spanStartMs = 0,
+  spanEndMs = durationMs,
+): StateDef[] {
+  const safeSpan = Math.max(400, spanEndMs - spanStartMs);
+  const t0 = frameTimesMs[0] ?? spanStartMs;
+  const sortedPeaks = [...peakChangesMs].sort((a, b) => a - b);
+  const t1 = sortedPeaks[0] ?? Math.round(spanStartMs + safeSpan * 0.28);
+  const t2 = sortedPeaks[1] ?? Math.round(spanStartMs + safeSpan * 0.62);
+  const t3 = frameTimesMs.at(-1) ?? spanEndMs;
+
+  const pct = (ms: number) => Math.max(0, Math.min(1, Number(((ms - spanStartMs) / safeSpan).toFixed(3))));
   return [
     {
       id: "idle",
@@ -334,7 +359,11 @@ function generateHtmlCode(title: string, subtitle: string, states: StateDef[], d
 <script>
 (() => {
   const states = ${statesJson};
-  const props = Object.assign(${propsJson}, window.__STASH_PROPS__ || {});
+  const initialExternal =
+    window.stashWidget && typeof window.stashWidget.getProps === "function"
+      ? window.stashWidget.getProps()
+      : (window.STASH_PROPS || {});
+  const props = Object.assign(${propsJson}, initialExternal || {});
   const root = document.querySelector("[data-v2c-root]");
   if (!root) return;
   const stage = root.querySelector("[data-stage]");
@@ -351,7 +380,7 @@ function generateHtmlCode(title: string, subtitle: string, states: StateDef[], d
     root.style.setProperty("--v2c-accent", String(props.accentColor || "#38BDF8"));
     root.style.setProperty("--v2c-speed", String(Math.max(0.25, Math.min(3, Number(props.speed) || 1))));
     if (headlineEl && typeof props.headline === "string") headlineEl.textContent = props.headline;
-    playing = Boolean(props.autoplay);
+    if (next && "autoplay" in next) playing = Boolean(props.autoplay);
     sync();
   }
 
@@ -396,9 +425,9 @@ function generateHtmlCode(title: string, subtitle: string, states: StateDef[], d
       if (idx >= 0) { playing = false; setState(idx); sync(); }
     });
   }
-  window.addEventListener("message", (ev) => {
-    if (ev.data && ev.data.type === "stash:props" && ev.data.props) applyProps(ev.data.props);
-  });
+  if (window.stashWidget && typeof window.stashWidget.onProps === "function") {
+    window.stashWidget.onProps(applyProps);
+  }
   setState(0);
   applyProps(props);
 })();
@@ -410,18 +439,10 @@ function generateReactCode(title: string, subtitle: string, states: StateDef[], 
   const accent = JSON.stringify(defaultProps.accentColor ?? "#38BDF8");
   const headline = JSON.stringify(title);
   const sub = JSON.stringify(subtitle);
-  return `import React, { useMemo, useState } from "react";
+  return `import React, { useEffect, useMemo, useState } from "react";
 
 const STATES = ${statesJson};
 const DURATION_MS = ${Math.max(400, durationMs)};
-
-export interface VideoMotionComponentProps {
-  speed?: number;
-  autoplay?: boolean;
-  accentColor?: string;
-  headline?: string;
-  interactive?: boolean;
-}
 
 export default function VideoMotionComponent({
   speed = 1,
@@ -429,20 +450,24 @@ export default function VideoMotionComponent({
   accentColor = ${accent},
   headline = ${headline},
   interactive = true,
-}: VideoMotionComponentProps) {
+}) {
   const [stateIndex, setStateIndex] = useState(0);
-  const [playing, setPlaying] = useState(autoplay);
-  const current = STATES[stateIndex] ?? STATES[0];
+  const [playing, setPlaying] = useState(Boolean(autoplay));
+  const current = STATES[stateIndex] || STATES[0];
+
+  useEffect(() => {
+    setPlaying(Boolean(autoplay));
+  }, [autoplay]);
 
   const style = useMemo(
     () => ({
-      ["--v2c-accent" as string]: accentColor,
-      ["--v2c-speed" as string]: String(Math.max(0.25, Math.min(3, speed))),
+      "--v2c-accent": accentColor,
+      "--v2c-speed": String(Math.max(0.25, Math.min(3, Number(speed) || 1))),
     }),
     [accentColor, speed],
   );
 
-  const selectByTime = (ms: number) => {
+  const selectByTime = (ms) => {
     setPlaying(false);
     let best = 0;
     for (let i = 0; i < STATES.length; i++) {
@@ -514,18 +539,64 @@ export default function VideoMotionComponent({
 `;
 }
 
-function generateDeclarativeCode(title: string, states: StateDef[], defaultProps: Record<string, unknown>, palette: string[], durationMs: number): string {
+function generateDeclarativeCode(
+  title: string,
+  subtitle: string,
+  states: StateDef[],
+  palette: string[],
+  durationMs: number,
+): string {
   return JSON.stringify(
     {
-      schema: "stash.component.v1",
-      kind: "interactive-motion",
-      title,
-      durationMs,
-      palette,
-      defaultProps,
-      states,
-      controls: ["play_toggle", "timeline_scrubber", "state_pills"],
-      triggers: ["hover", "click", "keyboard"],
+      type: "card",
+      title: "{{headline}}",
+      style: { background: palette[0] ?? "#0F172A", borderColor: palette[2] ?? "#38BDF8" },
+      children: [
+        {
+          type: "row",
+          children: [
+            { type: "badge", text: "State: {{activeState}}" },
+            { type: "badge", text: `Duration: ${(durationMs / 1000).toFixed(1)}s` },
+            { type: "badge", text: "Speed: {{speed}}x" },
+          ],
+        },
+        { type: "text", text: subtitle || title },
+        { type: "progress", prop: "progressPct", value: 0 },
+        {
+          type: "row",
+          children: states.map((s) => ({
+            type: "button",
+            label: `${s.label} (${s.timeMs}ms)`,
+            setProp: {
+              activeState: s.id,
+              progressPct: Math.round(s.progress * 100),
+              autoplay: false,
+            },
+            emit: "select_state",
+            payload: { state: s.id, timeMs: s.timeMs },
+          })),
+        },
+        { type: "divider" },
+        {
+          type: "row",
+          children: [
+            { type: "toggle", prop: "autoplay", label: "Autoplay loop" },
+            { type: "toggle", prop: "interactive", label: "Interactive" },
+          ],
+        },
+        { type: "text", text: "Timeline progress ({{progressPct}}%)" },
+        { type: "slider", prop: "progressPct", min: 0, max: 100, step: 1, value: 0 },
+        { type: "text", text: "Playback speed ({{speed}}x)" },
+        { type: "slider", prop: "speed", min: 0.25, max: 3, step: 0.25, value: 1 },
+        {
+          type: "row",
+          children: palette.slice(0, 5).map((hex, i) => ({
+            type: "swatch",
+            color: hex,
+            label: i === 2 ? `Accent ${hex}` : hex,
+          })),
+        },
+      ],
     },
     null,
     2,
@@ -533,14 +604,49 @@ function generateDeclarativeCode(title: string, states: StateDef[], defaultProps
 }
 
 export async function videoToComponent(scope: StoreScope, input: VideoToComponentInput): Promise<VideoToComponentOutput> {
+  if (input.startMs !== undefined && (!Number.isInteger(input.startMs) || input.startMs < 0)) {
+    throw new AgentHttpError(400, "startMs must be a non-negative integer");
+  }
+  if (input.endMs !== undefined && (!Number.isInteger(input.endMs) || input.endMs <= 0)) {
+    throw new AgentHttpError(400, "endMs must be a positive integer");
+  }
+  if (input.startMs !== undefined && input.endMs !== undefined && input.endMs <= input.startMs) {
+    throw new AgentHttpError(400, "endMs must be greater than startMs");
+  }
+
   const store = getStore(scope);
-  const item = findItem(input.itemId, store);
+  let item: StashItem | null = store.getItem(input.itemId);
+  if (!item) {
+    try {
+      item = findItem(input.itemId, store);
+    } catch {
+      item = null;
+    }
+  }
   if (!item) {
     throw new AgentHttpError(404, `item ${input.itemId} not found`);
   }
 
+  const part = input.part ?? null;
+  const video = resolveVideoMedia(item, part, store);
+  if (!video) {
+    if (part) {
+      throw new AgentHttpError(
+        422,
+        `item ${item.id} part "${part}" does not reference playable video or animated media; video_to_component requires a video, motion, or animated gif source`,
+      );
+    }
+    if (item.kind !== "video" && item.kind !== "motion" && item.kind !== "gif") {
+      throw new AgentHttpError(
+        422,
+        `item ${item.id} (kind "${item.kind}") is not a video or animated item; video_to_component requires a video, motion, or animated gif source`,
+      );
+    }
+  }
+
   const warnings: string[] = [];
   const runtime: ComponentRuntime = input.runtime ?? "html";
+  const desiredFrames = input.sampleFrames !== undefined ? Math.max(1, Math.min(16, Math.floor(input.sampleFrames))) : undefined;
   const baseMeta = metadataFromItem(item);
   let width = baseMeta.width;
   let height = baseMeta.height;
@@ -550,9 +656,11 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
   let largestChangesMs: number[] = [];
   let analyzedFrames = 0;
   let confidence = 0.55;
+  let observed = false;
+  let coverage: VideoCoverage = "synthetic";
+  let motionWindow: MotionWindow | undefined;
 
   // Stage 1: Locate video, probe metadata & extract adaptive keyframes
-  const video = resolveVideoMedia(item, null, store);
   if (video?.kind === "local") {
     const tools = resolveFfmpeg();
     if (tools) {
@@ -567,13 +675,24 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
         warnings.push("ffprobe could not read stream metadata; used item fallback dimensions");
       }
 
-      const sampled = await sampleMotionResult(video.file);
+      if (input.startMs !== undefined || input.endMs !== undefined) {
+        const winStart = input.startMs ?? 0;
+        const winEnd = input.endMs ?? Math.max(winStart + 1000, durationMs);
+        if (winEnd <= winStart) {
+          throw new AgentHttpError(400, "endMs must be greater than startMs");
+        }
+        motionWindow = { startMs: winStart, endMs: winEnd };
+      }
+
+      const sampled = await sampleMotionResult(video.file, motionWindow);
       if (sampled.ok) {
-        frameTimesMs = sampled.motion.frameTimesMs;
+        observed = true;
+        coverage = sampled.motion.coverage;
+        frameTimesMs = desiredFrames !== undefined ? downsampleFrames(sampled.motion.frameTimesMs, desiredFrames) : sampled.motion.frameTimesMs;
         largestChangesMs = sampled.motion.largestChangesMs;
         analyzedFrames = sampled.motion.analyzedFrames;
         if (sampled.motion.lastFrameMs > durationMs) durationMs = sampled.motion.lastFrameMs;
-        confidence = 0.88;
+        confidence = coverage === "partial" ? 0.78 : 0.88;
       } else {
         warnings.push(`motion keyframe extraction fell back (${sampled.reason}); synthesized evenly-spaced keyframes`);
       }
@@ -583,44 +702,73 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
   } else if (video?.kind === "remote") {
     warnings.push("video media is remote; synthesized component from item metadata without local frame decode");
   } else {
-    warnings.push("item has no local video stream; generated interactive component from item metadata");
+    warnings.push("item has no local video stream; synthesized fallback timing from item metadata");
   }
 
+  if (!motionWindow && (input.startMs !== undefined || input.endMs !== undefined)) {
+    const winStart = input.startMs ?? 0;
+    const winEnd = input.endMs ?? Math.max(winStart + 1000, durationMs);
+    if (winEnd <= winStart) {
+      throw new AgentHttpError(400, "endMs must be greater than startMs");
+    }
+    motionWindow = { startMs: winStart, endMs: winEnd };
+  }
+
+  const spanStartMs = motionWindow?.startMs ?? 0;
+  const spanEndMs = motionWindow?.endMs ?? durationMs;
+  const spanDurationMs = Math.max(400, spanEndMs - spanStartMs);
+
   if (!frameTimesMs.length) {
-    const step = Math.max(100, Math.round(durationMs / 5));
-    frameTimesMs = [0, step, step * 2, step * 3, step * 4, durationMs];
-    largestChangesMs = [step, step * 3];
-    analyzedFrames = frameTimesMs.length;
+    observed = false;
+    coverage = "synthetic";
+    const count = desiredFrames ?? 6;
+    if (count === 1) {
+      frameTimesMs = [spanStartMs];
+    } else {
+      frameTimesMs = Array.from({ length: count }, (_, i) => Math.round(spanStartMs + (spanDurationMs * i) / (count - 1)));
+    }
+    largestChangesMs = [
+      Math.round(spanStartMs + spanDurationMs * 0.28),
+      Math.round(spanStartMs + spanDurationMs * 0.62),
+    ];
+    analyzedFrames = 0;
   }
 
   // Stage 2: Build structured InteractionModel
   const palette = derivePalette(item);
-  const states = buildStates(durationMs, frameTimesMs, largestChangesMs);
+  const states = buildStates(durationMs, frameTimesMs, largestChangesMs, spanStartMs, spanEndMs);
   const title = (input.title?.trim() || `${item.title} Component`).slice(0, 200);
   const subtitle = input.instructions?.trim()
     ? input.instructions.trim().slice(0, 220)
-    : `Interactive ${width}×${height} motion component (${frameTimesMs.length} keyframes · ${(durationMs / 1000).toFixed(1)}s)`;
+    : `Interactive ${width}×${height} motion component (${frameTimesMs.length} ${observed ? "observed" : "synthetic"} keyframes · ${(spanDurationMs / 1000).toFixed(1)}s)`;
   const aspectRatio = `${width} / ${height}`;
 
   const interactionModel: Record<string, unknown> = {
     sourceItemId: item.id,
+    part,
     width,
     height,
     durationMs,
     fps,
+    window: motionWindow ? { startMs: motionWindow.startMs, endMs: motionWindow.endMs } : null,
+    observed,
+    coverage,
+    syntheticFallback: !observed,
     states,
     transitions: [
       { from: "idle", to: "hover", trigger: "pointerenter", durationMs: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
       { from: "hover", to: "active", trigger: "click", durationMs: 360, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
-      { from: "active", to: "complete", trigger: "timeline", durationMs: Math.max(400, Math.round(durationMs * 0.38)), easing: "cubic-bezier(0.4, 0, 0.2, 1)" },
+      { from: "active", to: "complete", trigger: "timeline", durationMs: Math.max(400, Math.round(spanDurationMs * 0.38)), easing: "cubic-bezier(0.4, 0, 0.2, 1)" },
       { from: "complete", to: "idle", trigger: "reset", durationMs: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
     ],
     triggers: ["hover", "click", "play", "scrub", "keyboard"],
     palette,
     confidence,
-    observedFrames: frameTimesMs,
+    frameTimesMs,
+    observedFrames: observed ? frameTimesMs : [],
     peakChangesMs: largestChangesMs,
     analyzedFrames,
+    sampleFrames: desiredFrames ?? frameTimesMs.length,
     aspectRatio,
     instructions: input.instructions?.trim() || null,
   };
@@ -634,6 +782,12 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
       accentColor: { type: "string", format: "color", default: palette[2], title: "Accent color" },
       headline: { type: "string", maxLength: 160, default: title, title: "Headline" },
       interactive: { type: "boolean", default: true, title: "Interactive hover & click" },
+      ...(runtime === "declarative"
+        ? {
+            activeState: { type: "string", enum: states.map((s) => s.id), default: states[0]?.id ?? "idle", title: "Active state" },
+            progressPct: { type: "number", minimum: 0, maximum: 100, default: Math.round((states[0]?.progress ?? 0) * 100), title: "Timeline progress" },
+          }
+        : {}),
     },
   };
   const defaultProps: Record<string, unknown> = {
@@ -642,15 +796,21 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
     accentColor: palette[2],
     headline: title,
     interactive: true,
+    ...(runtime === "declarative"
+      ? {
+          activeState: states[0]?.id ?? "idle",
+          progressPct: Math.round((states[0]?.progress ?? 0) * 100),
+        }
+      : {}),
   };
 
-  const css = generateCss(palette, durationMs, states, aspectRatio);
+  const css = generateCss(palette, spanDurationMs, states, aspectRatio);
   const code =
     runtime === "react"
-      ? generateReactCode(title, subtitle, states, defaultProps, durationMs)
+      ? generateReactCode(title, subtitle, states, defaultProps, spanDurationMs)
       : runtime === "declarative"
-        ? generateDeclarativeCode(title, states, defaultProps, palette, durationMs)
-        : generateHtmlCode(title, subtitle, states, defaultProps, durationMs);
+        ? generateDeclarativeCode(title, subtitle, states, palette, spanDurationMs)
+        : generateHtmlCode(title, subtitle, states, defaultProps, spanDurationMs);
 
   // Stage 4 & 5: Save versioned ComponentArtifact via ComponentStore
   const artifact = new ComponentStore(store).create({
@@ -668,6 +828,8 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
     artifact,
     interactionModel,
     keyframes: frameTimesMs.length,
+    observed,
+    coverage,
     warnings,
   };
 }

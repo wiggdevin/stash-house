@@ -1,4 +1,4 @@
-import { AGENT_ACTIVE_TOOL_NAMES, AGENT_TOOL_NAMES, AGENT_TOOLS_PENDING, CANVAS_WRITE_TOOLS, MAKER_TOOL_INPUTS } from "@stash/schema";
+import { AGENT_ACTIVE_TOOL_NAMES, AGENT_TOOL_NAMES, AGENT_TOOLS_PENDING, CANVAS_WRITE_TOOLS, MAKER_TOOL_INPUTS, WORKSPACE_AGENT_TOOLS } from "@stash/schema";
 import { createCanvasDoc, listItemNodes, obstacles, ops } from "@stash/doc";
 import { describe, expect, it, vi } from "vitest";
 import { readConfig } from "../src/config";
@@ -34,7 +34,7 @@ describe("stash MCP scaffold & google mode", () => {
 
   it("Google MCP intersects advertised tools, fails closed without a run list, and refuses maker calls", async () => {
     const { ctx } = makeTestCtx({ mode: "google", tools: AGENT_ACTIVE_TOOL_NAMES, maxGenerations: 0, maxRemovals: 1 });
-    const denied = [...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references"), "estimate_generation", "generate_image", "remix_image", "get_generation", "set_text", "replace_image"];
+    const denied = [...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references"), ...WORKSPACE_AGENT_TOOLS, "estimate_generation", "generate_image", "remix_image", "get_generation", "set_text", "replace_image"];
     const names = registeredTools(ctx.config);
     expect(names.some((n) => denied.includes(n))).toBe(false);
     expect(names).toContain("place_item");

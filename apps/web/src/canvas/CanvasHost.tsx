@@ -8,7 +8,7 @@ import {
   type GroupInfo, type ItemNode, type OpOrigin, type ReferencePatch,
 } from "@stash/doc";
 import {
-  appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, FRAME_EDGE_MAX, ItemSummarySchema, PartSnapshotSchema,
+  appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, ClientCommandSchema, FRAME_EDGE_MAX, ItemSummarySchema, PartSnapshotSchema,
   TRAY_WIDTH, WORLD_LIMIT, type CanvasCardNode as CanvasCard, type CanvasItemNode, type CanvasToolDef, type CardKind, type ClientCommand, type ItemSummary,
   type LayerNode, type StashItem,
 } from "@stash/schema";
@@ -62,7 +62,7 @@ import { CanvasDots } from "./CanvasDots";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
 import { CanvasCardNode } from "./cards/CanvasCardNode";
-import { CLIENT_COMMAND_EVENT, normalizeBuiltInRef, useCanvasChrome, type ClientCommandEventDetail, type ClientCommandResponse } from "./chrome-config";
+import { CLIENT_COMMAND_EVENT, matchesToolShortcut, normalizeBuiltInRef, useCanvasChrome, type ClientCommandEventDetail, type ClientCommandResponse } from "./chrome-config";
 import { interactWithPreview } from "./client-command";
 import { contentRect, cullNodes, nodeRect, revealViewport } from "./cull";
 import { currentRequestScope, droppedFiles, dropNotice, hasFiles, ingestFiles, installFileDropGuard, placeDropped, recheckCreated, splitDroppedFiles, type CreatedBatch, type DropFailure, type DropTarget } from "./file-drop";
@@ -982,6 +982,14 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       if (m?.type === "layer" && reference?.id === id) openReference(id);
       else if (m?.type === "text" && sel.length === 1 && sel[0] === id && !m.locked) { if (!refuseHeld("Text")) setEditingId(id); }
       else setSelected([id]);
+    } else if (!e.repeat && !composing(e) && !t.closest(FIELD_SEL)) {
+      const customShortcutTool = canvasChrome.tools.find(
+        (tool) => !tool.hidden && tool.action.kind !== "builtin" && matchesToolShortcut(tool.shortcut, e.nativeEvent),
+      );
+      if (customShortcutTool) {
+        e.preventDefault();
+        void runChromeTool(customShortcutTool);
+      }
     }
   };
 
@@ -1318,7 +1326,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     return id;
   };
 
-  const runBuiltInAction = async (rawRef: string, args?: Record<string, unknown>): Promise<boolean> => {
+  const runBuiltInAction = async (rawRef: string, args?: Record<string, unknown>, visited: Set<string> = new Set()): Promise<boolean> => {
     const rawNorm = rawRef.trim().toLowerCase().replace(/_/g, "-");
     const ref = normalizeBuiltInRef(rawRef);
     switch (ref) {
@@ -1467,41 +1475,50 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
       case "reset-chrome":
         await canvasChrome.resetChrome();
         return true;
+      case "chrome:refresh":
+      case "refresh-chrome":
+        canvasChrome.refresh();
+        return true;
       case "client-command":
-      case "command":
-        if (args?.command && typeof args.command === "object") {
-          await handleClientCommand(args.command as ClientCommand, "macro");
-          return true;
-        }
-        return false;
+      case "command": {
+        const parsed = ClientCommandSchema.safeParse(args?.command);
+        if (!parsed.success) return false;
+        await handleClientCommand(parsed.data, "macro", visited);
+        return true;
+      }
       default:
         return false;
     }
   };
 
-  const runChromeTool = async (tool: CanvasToolDef, visited = new Set<string>()): Promise<boolean> => {
+  const runChromeTool = async (tool: CanvasToolDef, visited: Set<string> = new Set()): Promise<boolean> => {
     if (visited.has(tool.id)) return false;
     visited.add(tool.id);
-    if (tool.action.kind === "builtin") return runBuiltInAction(tool.action.ref);
-    if (tool.action.kind === "prompt") {
-      openCanvasChat(canvasId, tool.action.prompt);
-      return true;
-    }
-    if (tool.action.kind === "widget") {
-      pinWidget(tool.name, tool.action.artifactId);
-      return true;
-    }
-    for (const macroStep of tool.action.steps) {
-      const ran = await runBuiltInAction(macroStep.command, macroStep.args);
-      if (!ran) {
-        const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
-        if (nested) await runChromeTool(nested, visited);
+    try {
+      if (tool.action.kind === "builtin") return await runBuiltInAction(tool.action.ref, undefined, visited);
+      if (tool.action.kind === "prompt") {
+        openCanvasChat(canvasId, tool.action.prompt);
+        return true;
       }
+      if (tool.action.kind === "widget") {
+        pinWidget(tool.name, tool.action.artifactId);
+        return true;
+      }
+      for (const macroStep of tool.action.steps) {
+        const ran = await runBuiltInAction(macroStep.command, macroStep.args, visited);
+        if (!ran) {
+          const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
+          if (nested) await runChromeTool(nested, visited);
+        }
+      }
+      return true;
+    } catch (err) {
+      setError(`Tool ${tool.name}: ${errMsg(err)}`);
+      return false;
     }
-    return true;
   };
 
-  const handleClientCommand = (cmd: ClientCommand, commandId: string): ClientCommandResponse | Promise<ClientCommandResponse> | null => {
+  const handleClientCommand = (cmd: ClientCommand, commandId: string, visited: Set<string> = new Set()): ClientCommandResponse | Promise<ClientCommandResponse> | null => {
     if (cmd.type === "focus_nodes") {
       if (!cmd.ids.length) {
         if (cmd.select === true) setSelected([]);
@@ -1560,14 +1577,19 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
     if (cmd.type === "activate_action") {
       return (async (): Promise<ClientCommandResponse> => {
+        if (cmd.actionId === "chrome:refresh") {
+          canvasChrome.refresh();
+          return { ok: true, result: { actionId: cmd.actionId, kind: "chrome" } };
+        }
         const tool = canvasChrome.tools.find(
           (t) => t.id === cmd.actionId || (t.action.kind === "builtin" && normalizeBuiltInRef(t.action.ref) === normalizeBuiltInRef(cmd.actionId)),
         );
         if (tool && tool.action.kind !== "builtin") {
-          await runChromeTool(tool);
+          const ran = await runChromeTool(tool, visited);
+          if (!ran) return { ok: false, error: `Action cycle or failure in tool: ${tool.id}` };
           return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind } };
         }
-        const ran = await runBuiltInAction(tool?.action.kind === "builtin" ? tool.action.ref : cmd.actionId, cmd.payload);
+        const ran = await runBuiltInAction(tool?.action.kind === "builtin" ? tool.action.ref : cmd.actionId, cmd.payload, visited);
         if (!ran) return { ok: false, error: `Unknown canvas action: ${cmd.actionId}` };
         return { ok: true, result: { actionId: cmd.actionId, kind: "builtin" } };
       })();
@@ -1757,6 +1779,26 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   if (narrowPromotedItems.length && !insertedNarrow) {
     moreItems.unshift(...narrowPromotedItems);
   }
+  const extraSidebarTools = useMemo(
+    () => [...canvasChrome.sidebarTools, ...canvasChrome.trayTools],
+    [canvasChrome.sidebarTools, canvasChrome.trayTools],
+  );
+  for (const tool of extraSidebarTools) {
+    if (tool.action.kind === "builtin") {
+      const ref = normalizeBuiltInRef(tool.action.ref);
+      const item = renderBuiltInMoreItem(ref, { narrowFitLabel: narrow });
+      if (item) moreItems.push(item);
+    } else {
+      moreItems.push({
+        name: tool.id,
+        testId: sidebar.open ? `more-custom-tool-${tool.id}` : `custom-tool-${tool.id}`,
+        label: tool.name,
+        keys: tool.shortcut ? { show: tool.shortcut, aria: tool.shortcut } : undefined,
+        icon: <ChromeToolIcon icon={tool.icon} />,
+        onClick: () => void runChromeTool(tool),
+      });
+    }
+  }
 
   return (
     <div
@@ -1784,7 +1826,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           { name: "rail-left", label: "Left", icon: <PanelLeft />, radio: true, checked: !horizontal, onClick: () => moveRail("left") },
           { name: "rail-bottom", label: "Bottom", icon: <PanelBottom />, radio: true, checked: horizontal, onClick: () => moveRail("bottom") },
           { name: "settings-snap", label: snapLabel, keys: KEYS.snap, icon: snapIcon, checked: snapOn, onClick: toggleSnap },
-          { name: "restore-toolbar", label: "Restore default toolbar", icon: <RotateCcw className="size-4" />, onClick: () => void canvasChrome.resetChrome() },
+          { name: "restore-toolbar", label: "Restore default toolbar", icon: <RotateCcw className="size-4" />, onClick: () => void canvasChrome.resetChrome().catch((err) => setError(`Restore toolbar: ${errMsg(err)}`)) },
         ]} />}
       >
         {canvasChrome.railTools.map((tool, idx) =>
@@ -1795,7 +1837,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         <RailMoreMenu side={railW} items={moreItems} />
       </CanvasRail>
       {sidebar.open && (
-        <CanvasSidebar model={sidebar} narrow={sidebarSheet} fit={sideFit} left={sidebarSheet ? 0 : railW} canvasId={canvasId} doc={doc} maker={maker} items={nodes} canvasCards={cards} selected={sel} onPick={pickLayer} onHover={setHoveredLayers} edit={layerEdit} onOpenDock={() => narrow && setInspectorOpen(false)} onAdd={addTray} onAddSelection={addSelection} onDragStart={startTrayDrag} onSeen={onSeen} />
+        <CanvasSidebar model={sidebar} narrow={sidebarSheet} fit={sideFit} left={sidebarSheet ? 0 : railW} canvasId={canvasId} doc={doc} maker={maker} items={nodes} canvasCards={cards} selected={sel} onPick={pickLayer} onHover={setHoveredLayers} edit={layerEdit} onOpenDock={() => narrow && setInspectorOpen(false)} onAdd={addTray} onAddSelection={addSelection} onDragStart={startTrayDrag} onSeen={onSeen} extraTools={extraSidebarTools} onActivateTool={(tool) => void runChromeTool(tool)} />
       )}
 
       <div

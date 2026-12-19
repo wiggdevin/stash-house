@@ -80,7 +80,7 @@ describe("parallel dock", () => {
     type("Keep all tools"); send();
     await waitFor(() => expect(requests()).toHaveLength(1));
     expect(JSON.stringify(requests()[0]).replace(a, "FRAME")).toBe(
-      `{"scope":{"type":"canvas","canvasId":"frames"},"message":"Keep all tools","context":{"surface":"canvas","selectedNodeIds":["FRAME"],"itemIds":[],"viewport":{"x":0,"y":0,"zoom":1},"visible":{"x":24,"y":24,"width":976,"height":720}},"model":"claude-opus-5-5"}`,
+      `{"scope":{"type":"canvas","canvasId":"frames"},"message":"Keep all tools","context":{"surface":"canvas","selectedNodeIds":["FRAME"],"itemIds":[],"viewport":{"x":0,"y":0,"zoom":1},"visible":{"x":24,"y":24,"width":976,"height":720}},"model":"claude-opus-5-5","autonomous":true}`,
     );
     select([b]);
     expect([!!el("agent-stop"), screen.queryByTestId("agent-send")]).toEqual([true, null]);

@@ -1,5 +1,5 @@
 "use client";
-import type { CanvasCardNode, CanvasItemNode, ItemSummary } from "@stash/schema";
+import type { CanvasCardNode, CanvasItemNode, CanvasToolDef, ItemSummary } from "@stash/schema";
 import { MessageSquarePlus, Pin, PinOff, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type * as Y from "yjs";
@@ -15,6 +15,7 @@ import { rowClass, tabClass } from "@/tray/style";
 import { CanvasTray, type CanvasTrayProps } from "../CanvasTray";
 import type { SidebarFit } from "../layout";
 import { navIndex, useDocStore } from "../utils";
+import { ChromeToolIcon } from "./CanvasRail";
 import { LayersPanel, type LayerEdit } from "./LayersPanel";
 import { buildLayerRows, sameLayerInput, type LayerRow, type LayerTreeInput, type SectionLite } from "./layer-tree";
 import { SIDEBAR_TABS, type SidebarTab } from "./state";
@@ -70,9 +71,11 @@ interface CanvasSidebarProps {
   onOpenDock: () => void; onAdd: (summary: ItemSummary) => void; onAddSelection?: CanvasTrayProps["onAddSelection"];
   onDragStart: (summaries: ItemSummary | readonly ItemSummary[], e: ReactPointerEvent) => void;
   onSeen: (items: ItemSummary[]) => void;
+  extraTools?: readonly CanvasToolDef[];
+  onActivateTool?: (tool: CanvasToolDef) => void;
 }
 
-export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, maker, items, canvasCards, selected, onPick, onHover, edit = null, onOpenDock, onAdd, onAddSelection, onDragStart, onSeen }: CanvasSidebarProps) {
+export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, maker, items, canvasCards, selected, onPick, onHover, edit = null, onOpenDock, onAdd, onAddSelection, onDragStart, onSeen, extraTools, onActivateTool }: CanvasSidebarProps) {
   const onLayers = model.tab === "layers", sections = useDocStore(onLayers ? doc : null, readSections, NO_SECTIONS, watchSections);
   const lastInput = useRef<LayerTreeInput | null>(null);
   const input = useMemo(() => {
@@ -137,6 +140,33 @@ export function CanvasSidebar({ model, narrow, fit, left = 0, canvasId, doc, mak
           : model.tab === "chats" ? <div className="min-h-0 flex-1 overflow-y-auto"><ChatsPanel canvasId={canvasId} onOpenDock={openDock} /></div>
           : <CanvasTray key={doc?.guid} embedded={{ width }} canvasId={canvasId} onAdd={onAdd} onAddSelection={onAddSelection} onDragStart={onDragStart} onClose={() => model.hide()} onSeen={onSeen} />}
       </div>
+      {extraTools && extraTools.length > 0 && (
+        <div
+          data-testid="canvas-sidebar-tools"
+          role="toolbar"
+          aria-label="Sidebar tools"
+          className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/[.06] px-3 py-2"
+        >
+          {extraTools.map((tool) => {
+            const title = tool.shortcut ? `${tool.name} (${tool.shortcut})` : tool.name;
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                data-testid={`custom-tool-${tool.id}`}
+                aria-label={tool.name}
+                title={title}
+                aria-keyshortcuts={tool.shortcut}
+                onClick={() => onActivateTool?.(tool)}
+                className="inline-flex h-8 max-sm:min-h-11 pointer-coarse:min-h-11 items-center gap-1.5 rounded-full border border-white/[.08] bg-white/[.04] px-2.5 text-xs font-medium text-gray-200 outline-none transition-colors hover:bg-white/[.1] hover:text-white focus-visible:ring-2 focus-visible:ring-gray-400"
+              >
+                <ChromeToolIcon icon={tool.icon} />
+                <span className="truncate">{tool.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </aside>
   );
 }

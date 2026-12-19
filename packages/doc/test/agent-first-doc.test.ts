@@ -155,6 +155,40 @@ describe("owner autonomy on agentEditRefusal & removeNodesAutonomously", () => {
     expect(agentEditRefusal(doc, lockedFrame, A, [], { ownerAutonomy: true })).toBe(`node ${lockedFrame} is locked`);
     expect(agentEditRefusal(doc, layerInLockedFrame, A, [], undefined, true)).toBe(`node ${layerInLockedFrame} is in locked frame ${lockedFrame}`);
     expect(agentEditRefusal(doc, "missing", A, [], undefined, true)).toBe("node missing not found");
+
+    // Agent-created or user-selected layers inside a locked frame are STILL refused (locked-frame check runs before ownership/selection early return).
+    const agentLockedFrame = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 5000, y: 0 }, A);
+    const agentLayerInLockedFrame = addText(doc, { frameId: agentLockedFrame, text: "Mine In Locked", width: 200, height: 50 }, A);
+    setLocked(doc, [agentLockedFrame], true, U);
+    expect(agentEditRefusal(doc, agentLayerInLockedFrame, A, [])).toBe(`node ${agentLayerInLockedFrame} is in locked frame ${agentLockedFrame}`);
+    expect(agentEditRefusal(doc, agentLayerInLockedFrame, A, [agentLayerInLockedFrame])).toBe(`node ${agentLayerInLockedFrame} is in locked frame ${agentLockedFrame}`);
+    expect(agentEditRefusal(doc, layerInLockedFrame, B, [layerInLockedFrame], [lockedFrame])).toBe(`node ${layerInLockedFrame} is in locked frame ${lockedFrame}`);
+  });
+
+  it("removeNodesAutonomously captures section members in snapshots so restoreNodeSnapshots re-parents them to the section", () => {
+    const doc = createCanvasDoc();
+    const m1 = placeItem(doc, { itemId: "s1", itemKind: "image", x: 0, y: 0 }, U);
+    const m2 = placeItem(doc, { itemId: "s2", itemKind: "image", x: 400, y: 0 }, U);
+    const sec = groupNodes(doc, [m1, m2], "Hero Row", U);
+    expect(art(doc, m1)?.parentId).toBe(sec);
+    expect(art(doc, m2)?.parentId).toBe(sec);
+
+    const out = removeNodesAutonomously(doc, [sec], A, { ownerAutonomy: true });
+    expect(out.removed).toEqual([sec]);
+    expect(out.refused).toEqual([]);
+    // Section is deleted and members are unparented on canvas, while snapshots captured both section and members
+    expect(secs(doc).get(sec)).toBeUndefined();
+    expect(art(doc, m1)?.parentId).toBeNull();
+    expect(art(doc, m2)?.parentId).toBeNull();
+    expect(out.snapshots.map((s) => s.id).sort()).toEqual([m1, m2, sec].sort());
+
+    // Restoring snapshots brings back the section and re-attaches both members to it
+    expect(gateOf(doc, (d) => void restoreNodeSnapshots(d, out.snapshots, A))).toBeNull();
+    restoreNodeSnapshots(doc, out.snapshots, A);
+    expect(secs(doc).get(sec)?.toJSON()).toMatchObject({ id: sec, name: "Hero Row" });
+    expect(art(doc, m1)?.parentId).toBe(sec);
+    expect(art(doc, m2)?.parentId).toBe(sec);
+    expect(valid(doc)).toBeNull();
   });
 
   it("removeNodesAutonomously deletes unlocked human nodes with undo snapshots, respects locks, and supports forceUnlocked", () => {

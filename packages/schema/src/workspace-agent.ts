@@ -114,6 +114,100 @@ export const CanvasChromeConfigSchema = z.strictObject({
 });
 export type CanvasChromeConfig = z.infer<typeof CanvasChromeConfigSchema>;
 
+export const DEFAULT_CANVAS_TOOLS: readonly CanvasToolDef[] = [
+  { id: "zoom-out", name: "Zoom out", icon: "minus", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom-out" } },
+  { id: "zoom", name: "Zoom", icon: "percent", placement: "rail", order: 1, builtIn: true, action: { kind: "builtin", ref: "zoom" } },
+  { id: "zoom-in", name: "Zoom in", icon: "plus", placement: "rail", order: 2, builtIn: true, action: { kind: "builtin", ref: "zoom-in" } },
+  { id: "fit", name: "Fit to content", icon: "maximize-2", placement: "rail", order: 3, builtIn: true, action: { kind: "builtin", ref: "fit" } },
+  { id: "snap", name: "Snap", icon: "magnet", placement: "rail", order: 4, shortcut: "S", builtIn: true, action: { kind: "builtin", ref: "snap" } },
+  { id: "new-frame", name: "New frame", icon: "plus-square", placement: "rail", order: 5, builtIn: true, action: { kind: "builtin", ref: "new-frame" } },
+  { id: "recipe", name: "Recipes", icon: "sparkles", placement: "rail", order: 6, builtIn: true, action: { kind: "builtin", ref: "recipe" } },
+  { id: "delete", name: "Delete selection", icon: "trash-2", placement: "rail", order: 7, shortcut: "Delete", builtIn: true, action: { kind: "builtin", ref: "delete" } },
+  { id: "tray", name: "Library", icon: "library", placement: "more", order: 8, builtIn: true, action: { kind: "builtin", ref: "tray" } },
+  { id: "display", name: "Display", icon: "layers", placement: "more", order: 9, builtIn: true, action: { kind: "builtin", ref: "display" } },
+  { id: "explode", name: "Explode into parts", icon: "scissors", placement: "more", order: 10, builtIn: true, action: { kind: "builtin", ref: "explode" } },
+  { id: "detach", name: "Detach part", icon: "unlink", placement: "more", order: 11, builtIn: true, action: { kind: "builtin", ref: "detach" } },
+  { id: "motion", name: "Make motion", icon: "film", placement: "more", order: 12, builtIn: true, action: { kind: "builtin", ref: "motion" } },
+  { id: "lock", name: "Lock in place", icon: "lock", placement: "more", order: 13, shortcut: "⇧⌘L", builtIn: true, action: { kind: "builtin", ref: "lock" } },
+  { id: "front", name: "Bring to front", icon: "arrow-up-to-line", placement: "more", order: 14, shortcut: "⌘]", builtIn: true, action: { kind: "builtin", ref: "front" } },
+  { id: "forward", name: "Bring forward", icon: "arrow-up", placement: "more", order: 15, shortcut: "]", builtIn: true, action: { kind: "builtin", ref: "forward" } },
+  { id: "backward", name: "Send backward", icon: "arrow-down", placement: "more", order: 16, shortcut: "[", builtIn: true, action: { kind: "builtin", ref: "backward" } },
+  { id: "back", name: "Send to back", icon: "arrow-down-to-line", placement: "more", order: 17, shortcut: "⌘[", builtIn: true, action: { kind: "builtin", ref: "back" } },
+];
+
+export const DEFAULT_CHROME_CONFIG: CanvasChromeConfig = {
+  version: 1,
+  tools: [...DEFAULT_CANVAS_TOOLS],
+};
+
+const DEFAULT_TOOL_IDS = new Set(DEFAULT_CANVAS_TOOLS.map((t) => t.id));
+
+export function normalizeBuiltInRef(ref: string): string {
+  const key = ref.trim().toLowerCase().replace(/_/g, "-");
+  switch (key) {
+    case "arrange-front":
+    case "bring-to-front":
+      return "front";
+    case "arrange-forward":
+    case "bring-forward":
+      return "forward";
+    case "arrange-backward":
+    case "send-backward":
+      return "backward";
+    case "arrange-back":
+    case "send-to-back":
+      return "back";
+    case "open-tray":
+    case "toggle-tray":
+    case "library":
+      return "tray";
+    case "create-frame":
+      return "new-frame";
+    case "delete-selection":
+      return "delete";
+    case "toggle-snap":
+      return "snap";
+    case "toggle-lock":
+      return "lock";
+    case "fit-to-content":
+      return "fit";
+    case "make-motion":
+      return "motion";
+    case "toggle-display":
+      return "display";
+    default:
+      return key;
+  }
+}
+
+export function isBuiltInToolDef(tool: CanvasToolDef): boolean {
+  return tool.action.kind === "builtin" || tool.builtIn === true || DEFAULT_TOOL_IDS.has(normalizeBuiltInRef(tool.id));
+}
+
+function sortChromeTools(tools: readonly CanvasToolDef[]): CanvasToolDef[] {
+  return tools
+    .map((tool, index) => ({ tool, index }))
+    .sort((a, b) => a.tool.order - b.tool.order || a.index - b.index)
+    .map((entry) => entry.tool);
+}
+
+export function resolveChromeConfig(persisted: CanvasChromeConfig | null): CanvasChromeConfig {
+  if (!persisted) return DEFAULT_CHROME_CONFIG;
+  const hasBuiltIn = persisted.tools.some((t) => isBuiltInToolDef(t));
+  if (persisted.tools.length > 0 && !hasBuiltIn) {
+    return { ...persisted, tools: sortChromeTools([...DEFAULT_CANVAS_TOOLS, ...persisted.tools]) };
+  }
+  if (persisted.tools.length > 0 && persisted.tools.every((t) => t.hidden === true)) {
+    const byId = new Map(persisted.tools.map((t) => [normalizeBuiltInRef(t.id), t]));
+    const merged = DEFAULT_CANVAS_TOOLS.map((t) => byId.get(t.id) ?? t);
+    for (const t of persisted.tools) {
+      if (!DEFAULT_TOOL_IDS.has(normalizeBuiltInRef(t.id))) merged.push(t);
+    }
+    return { ...persisted, tools: sortChromeTools(merged) };
+  }
+  return { ...persisted, tools: sortChromeTools(persisted.tools) };
+}
+
 export const ComponentRuntimeSchema = z.enum(["declarative", "html", "react"]);
 export type ComponentRuntime = z.infer<typeof ComponentRuntimeSchema>;
 
@@ -161,6 +255,7 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
     targetId: itemId,
     sourceIds: z.array(itemId).min(1).max(20),
     deleteSources: z.boolean().optional(),
+    preview: z.boolean().optional(),
   }),
   duplicate_board: z.strictObject({
     boardId: itemId,
@@ -369,11 +464,11 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
 
   // Web Research & Ingestion
   research_web: z.strictObject({
-    query: trimStr(500),
+    query: trimStr(500).optional(),
     url: HttpUrlSchema.optional(),
     mode: z.enum(["search", "fetch", "images"]).optional(),
     limit: z.number().int().min(1).max(20).optional(),
-  }),
+  }).refine((v) => Boolean(v.query || v.url), { message: "give query or url" }),
   save_web_asset: z.strictObject({
     url: HttpUrlSchema,
     kind: z.enum(["image", "video", "link"]).optional(),
@@ -388,6 +483,8 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
   // Declarative Chrome
   manage_chrome: z.strictObject({
     action: z.enum(["get", "upsert_tool", "remove_tool", "reorder_tools", "reset"]),
+    scope: z.string().min(1).max(120).optional(),
+    canvasId: canvasId.optional(),
     tool: CanvasToolDefSchema.optional(),
     toolId: z.string().min(1).max(120).optional(),
     placement: CanvasToolPlacementSchema.optional(),
@@ -403,6 +500,12 @@ export const WORKSPACE_AGENT_TOOL_INPUTS = {
   }),
 
   // Interactive Widgets, Components & MP4->Component
+  list_components: z.strictObject({
+    limit: z.number().int().min(1).max(100).optional(),
+  }),
+  get_component: z.strictObject({
+    artifactId: z.string().min(1).max(120),
+  }),
   create_component: z.strictObject({
     title: trimStr(200),
     runtime: ComponentRuntimeSchema,

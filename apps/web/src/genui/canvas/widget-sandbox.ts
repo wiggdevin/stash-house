@@ -621,12 +621,175 @@ function buildBridgeScript(
   };
 
   window.addEventListener("message", function(ev) {
-    var d = ev && ev.data;
+    if (!ev || ev.source !== window.parent) return;
+    var d = ev.data;
     if (!d || typeof d !== "object" || d.source !== "stash-host") return;
-    if (d.channelId && d.channelId !== CHANNEL_ID) return;
+    if (typeof d.channelId !== "string" || d.channelId !== CHANNEL_ID) return;
     if (d.type === "props" && d.props && typeof d.props === "object") {
       window.STASH_PROPS = cloneProps(d.props);
       notify();
+    }
+  });
+
+  function sendInteractAck(ev, commandId, ok, tagName, error) {
+    var msg = {
+      source: "stash-widget",
+      channelId: CHANNEL_ID,
+      artifactId: ARTIFACT_ID,
+      type: "preview-interact-ack",
+      commandId: commandId,
+      ok: Boolean(ok)
+    };
+    if (tagName) msg.tagName = tagName;
+    if (error) msg.error = String(error);
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(msg, "*");
+      } else if (ev && ev.source && typeof ev.source.postMessage === "function") {
+        ev.source.postMessage(msg, "*");
+      } else if (typeof window.postMessage === "function") {
+        window.postMessage(msg, "*");
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener("message", function(ev) {
+    if (!ev || ev.source !== window.parent) return;
+    var d = ev.data;
+    if (!d || typeof d !== "object" || d.type !== "stash:preview-interact") return;
+    if (typeof d.channelId !== "string" || d.channelId !== CHANNEL_ID) return;
+    var commandId = d.commandId;
+    var action = d.action;
+    try {
+      if (action === "resize") {
+        var resizeEl = null;
+        if (typeof d.selector === "string" && d.selector) {
+          resizeEl = document.querySelector(d.selector);
+          if (!resizeEl) {
+            sendInteractAck(ev, commandId, false, undefined, "Selector not found: " + d.selector);
+            return;
+          }
+          if (typeof d.width === "number" && isFinite(d.width)) resizeEl.style.width = d.width + "px";
+          if (typeof d.height === "number" && isFinite(d.height)) resizeEl.style.height = d.height + "px";
+        } else {
+          resizeEl = document.getElementById("stash-root") || document.body || document.documentElement;
+        }
+        try { window.dispatchEvent(new Event("resize")); } catch (_) {}
+        sendInteractAck(ev, commandId, true, resizeEl ? resizeEl.tagName : "WINDOW");
+        return;
+      }
+
+      var target = null;
+      if (typeof d.selector === "string" && d.selector) {
+        target = document.querySelector(d.selector);
+        if (!target) {
+          sendInteractAck(ev, commandId, false, undefined, "Selector not found: " + d.selector);
+          return;
+        }
+      } else if (typeof d.x === "number" && isFinite(d.x) && typeof d.y === "number" && isFinite(d.y)) {
+        if (typeof document.elementFromPoint === "function") {
+          target = document.elementFromPoint(d.x, d.y);
+        }
+        if (!target) {
+          target = action === "scroll"
+            ? (document.scrollingElement || document.documentElement || document.body)
+            : (document.getElementById("stash-root") || document.body);
+        }
+      } else {
+        target = action === "scroll"
+          ? (document.scrollingElement || document.documentElement || document.body)
+          : (document.getElementById("stash-root") || document.body || document.documentElement);
+      }
+
+      if (!target) {
+        sendInteractAck(ev, commandId, false, undefined, "No target element found");
+        return;
+      }
+
+      var rect = typeof target.getBoundingClientRect === "function"
+        ? target.getBoundingClientRect()
+        : { left: 0, top: 0, width: 0, height: 0 };
+      var cx = typeof d.x === "number" && isFinite(d.x) ? d.x : rect.left + rect.width / 2;
+      var cy = typeof d.y === "number" && isFinite(d.y) ? d.y : rect.top + rect.height / 2;
+
+      if (action === "hover") {
+        if (typeof PointerEvent === "function") {
+          target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+          target.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, cancelable: false, clientX: cx, clientY: cy }));
+        } else {
+          target.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+        }
+        target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+        target.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, cancelable: false, clientX: cx, clientY: cy }));
+        target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+      } else if (action === "click") {
+        if (typeof PointerEvent === "function") {
+          target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+        }
+        target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+        if (typeof PointerEvent === "function") {
+          target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+        }
+        target.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+        if (typeof target.click === "function") {
+          target.click();
+        } else {
+          target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+        }
+      } else if (action === "type") {
+        var text = d.text !== undefined && d.text !== null ? String(d.text) : "";
+        if (typeof target.focus === "function") target.focus();
+        var tag = String(target.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA") {
+          var proto = Object.getPrototypeOf(target);
+          var desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+          if (desc && typeof desc.set === "function") desc.set.call(target, text);
+          else target.value = text;
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+        } else if (tag === "SELECT") {
+          target.value = text;
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+        } else if (target.isContentEditable) {
+          target.textContent = text;
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        var lastKey = text.length ? text.charAt(text.length - 1) : "Unidentified";
+        target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: lastKey }));
+        target.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: lastKey }));
+      } else if (action === "scroll") {
+        var sx = typeof d.x === "number" && isFinite(d.x) ? d.x : 0;
+        var sy = typeof d.y === "number" && isFinite(d.y) ? d.y : 0;
+        if (typeof d.selector === "string" && d.selector) {
+          if (typeof target.scrollBy === "function") {
+            try { target.scrollBy(sx, sy); } catch (_) { target.scrollLeft = sx; target.scrollTop = sy; }
+          } else if (typeof target.scrollTo === "function") {
+            try { target.scrollTo(sx, sy); } catch (_) { target.scrollLeft = sx; target.scrollTop = sy; }
+          } else {
+            target.scrollLeft = sx;
+            target.scrollTop = sy;
+          }
+        } else {
+          if (typeof window.scrollBy === "function") {
+            try { window.scrollBy(sx, sy); } catch (_) {}
+          } else if (typeof window.scrollTo === "function") {
+            try { window.scrollTo(sx, sy); } catch (_) {}
+          }
+          try {
+            if ("scrollLeft" in target) target.scrollLeft = sx;
+            if ("scrollTop" in target) target.scrollTop = sy;
+          } catch (_) {}
+        }
+        target.dispatchEvent(new Event("scroll", { bubbles: true }));
+      } else {
+        sendInteractAck(ev, commandId, false, undefined, "Unsupported action: " + String(action));
+        return;
+      }
+
+      sendInteractAck(ev, commandId, true, target.tagName);
+    } catch (err) {
+      sendInteractAck(ev, commandId, false, undefined, err && err.message ? err.message : String(err));
     }
   });
 

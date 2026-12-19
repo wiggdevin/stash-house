@@ -68,6 +68,7 @@ export function stubFetch(items: Record<string, StashItem | null> = {}, extra?: 
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const custom = extra ? await extra(url, init) : null;
     if (custom) return custom;
+    if (url === "/api/picks" || url.startsWith("/api/picks?")) return Response.json({ ok: true });
     const m = /^\/api\/items\/([^/?]+)$/.exec(url);
     if (m) {
       const id = decodeURIComponent(m[1]!);

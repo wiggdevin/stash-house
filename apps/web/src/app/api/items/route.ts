@@ -6,6 +6,7 @@ import { agentSearch, findBoard, listItems, pillFilter, similarItems, suggestion
 import { uploadDimensions } from "@/library/server/crop";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
 import { firstParams, unavailableBoard } from "@/library/server/http";
+import { recordAgentChange } from "../_agent-receipt";
 
 const path = "/api/items";
 const SIMILAR_KEYS = new Set(["similarTo", "limit"]);
@@ -64,6 +65,7 @@ export const POST = jsonRoute(path, "POST", CreateItemInputSchema, async (input,
   if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
   store.putItem(item);
   const saves = boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];
+  recordAgentChange(req, { action: "create_item", itemId: item.id }, `Created item "${item.title}"`);
   return Response.json({ item, saves }, { status: 201 });
 });
 export const OPTIONS = scopedOptions(path);

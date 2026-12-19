@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { parseScopeKey, scopeKey } from "@stash/schema";
+import { ReceiptStore } from "@stash/data";
+import { ChatEventSchema, parseScopeKey, scopeKey } from "@stash/schema";
 import { cleanTitle } from "@stash/data/title";
 import { conversationRefMap } from "@/agent-server/refs";
 import { agentGlobals, agentStore } from "@/agent-server/state";
 import { record } from "@/agent-server/telemetry";
-import { apiRoute, notFound, parseJson, requestStoreScope, scopedOptions } from "@/lib/api-kit";
+import { apiRoute, notFound, parseJson, requestStoreScope, scopedOptions, storeOf } from "@/lib/api-kit";
 
 export const dynamic = "force-dynamic";
 const path = "/api/agent/conversations/[id]", ID_RE = /^c_[0-9a-f]{32}$/;
@@ -26,10 +27,28 @@ export const GET = apiRoute(path, "GET", async (req, { params }: Ctx) => {
   const row = ownRow(req, id, scope);
   if (!row) return missing();
   const live = [...agentGlobals().runs.values()].find((r) => r.conversationId === id && !r.closed);
-  const messages = row.store.listMessages(id).filter((m) => m.id !== live?.replyId).map((m) =>
-    m.events?.length ? { ...m, events: m.events.map((e) => (e.type === "generation" ? { ...e, job: row.store.getJob(e.job.id) ?? e.job } : e)) } : m,
-  );
   const owner = requestStoreScope(req);
+  let receipts: ReceiptStore | null = null;
+  const receiptStore = () => (receipts ??= new ReceiptStore(storeOf(req)));
+  const messages = row.store.listMessages(id).filter((m) => m.id !== live?.replyId).map((m) =>
+    m.events?.length
+      ? {
+          ...m,
+          events: m.events.map((e) => {
+            if (e.type === "generation") return { ...e, job: row.store.getJob(e.job.id) ?? e.job };
+            if (e.type === "receipt") {
+              const rec = receiptStore().get(e.receiptId);
+              if (rec?.undoneAt) {
+                const candidate = { ...e, undoable: false, undone: true };
+                const parsed = ChatEventSchema.safeParse(candidate);
+                return parsed.success ? parsed.data : { ...e, undoable: false };
+              }
+            }
+            return e;
+          }),
+        }
+      : m,
+  );
   return Response.json({ conversation: row.conversation, run: record((log) => log.latest(id), owner.workspaceId), messages, refs: conversationRefMap(owner, messages) });
 });
 export const PATCH = apiRoute(path, "PATCH", async (req, { params }: Ctx) => {

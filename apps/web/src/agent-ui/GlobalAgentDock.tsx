@@ -1,9 +1,9 @@
 "use client";
 import { appPath, type AgentContext } from "@stash/schema";
-import { useQueryClient } from "@tanstack/react-query";
+import { QueryClientContext } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useHotkey } from "@/library/hotkeys";
 import { placeItemOrThrow } from "@/library/PlaceOnCanvas";
 import { useSelection } from "@/library/stores";
@@ -13,7 +13,7 @@ import { ClientCommandBridge } from "./client-bridge-ui";
 import { DockShell } from "./dock/DockShell";
 import { GenerationStatus } from "./GenerationStatus";
 import { plural } from "./shared";
-import { clearPinnedContext, closeLibraryDock, libraryDock, openLibraryDock, useLibraryDock, useOpenItem } from "./store";
+import { clearPinnedContext, closeLibraryDock, libraryDock, openLibraryDock, toggleAgentAutonomy, useAgentAutonomy, useChatSession, useLibraryDock, useOpenItem } from "./store";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import { useGeneration } from "./useGeneration";
 import { parseRouteIds, useWorkspaceContext } from "./workspace-context";
@@ -29,7 +29,7 @@ const SUGGESTIONS = [
 function MountedWorkspaceAgentEffects() {
   const router = useRouter();
   const pathname = usePathname();
-  const queryClient = useQueryClient();
+  const queryClient = useContext(QueryClientContext);
   const { activeCanvasId } = useMemo(() => parseRouteIds(pathname), [pathname]);
 
   useEffect(() => {
@@ -37,12 +37,16 @@ function MountedWorkspaceAgentEffects() {
   }, [activeCanvasId]);
 
   useEffect(() => {
-    const onUndo = () => {
-      void queryClient.invalidateQueries();
+    const refresh = () => {
+      if (queryClient) void queryClient.invalidateQueries();
       router.refresh();
     };
-    window.addEventListener("stash:undo-completed", onUndo);
-    return () => window.removeEventListener("stash:undo-completed", onUndo);
+    window.addEventListener("stash:undo-completed", refresh);
+    window.addEventListener("stash:workspace-mutated", refresh);
+    return () => {
+      window.removeEventListener("stash:undo-completed", refresh);
+      window.removeEventListener("stash:workspace-mutated", refresh);
+    };
   }, [queryClient, router]);
 
   return <ClientCommandBridge />;
@@ -69,7 +73,8 @@ export function GlobalAgentDock() {
 
 function MountedGlobalAgentDock() {
   const ws = useWorkspaceContext();
-  const yieldToCanvas = ws.activeCanvasId !== null && !ws.itemModalOpen && !ws.openItemId;
+  const librarySession = useChatSession(SCOPE);
+  const yieldToCanvas = ws.activeCanvasId !== null && !ws.itemModalOpen && !ws.openItemId && !librarySession.busy;
   if (yieldToCanvas) return null;
   return <EnabledGlobalAgentDock />;
 }
@@ -80,10 +85,7 @@ function EnabledGlobalAgentDock() {
   const item = useOpenItem();
   const ws = useWorkspaceContext();
   const { generation, authorityKey } = useAgentCapabilities();
-  const [autonomous, setAutonomous] = useState(() => authorityKey === null);
-  useEffect(() => {
-    setAutonomous(authorityKey === null);
-  }, [authorityKey]);
+  const autonomous = useAgentAutonomy(authorityKey);
 
   const gen = useGeneration({ scope: generation ? "library" : undefined });
   const boardId = ws.activeBoardId;
@@ -178,7 +180,7 @@ function EnabledGlobalAgentDock() {
         trapOver='[data-testid="item-modal"]'
         openRequest={request}
         onOpenChange={onOpenChange}
-        autonomy={authorityKey === null ? { on: autonomous, toggle: () => setAutonomous((v) => !v) } : undefined}
+        autonomy={authorityKey === null ? { on: autonomous, toggle: toggleAgentAutonomy } : undefined}
         status={generation && !item && !selection.ids.length ? <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} onRetry={gen.retry} /> : null}
         contextLine={
           <div data-testid="agent-context" className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">

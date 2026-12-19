@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { PICKS_MAX } from "@stash/schema";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ChromeStore,
@@ -7,6 +8,8 @@ import {
   ReceiptStore,
   Store,
   StoreAccessError,
+  buildUserItem,
+  deleteUploads,
   ensureAgentFirstTables,
   ensurePersonalOwner,
   getApprovalRecord,
@@ -14,8 +17,10 @@ import {
   pruneExpiredApprovals,
   retireApprovalRecord,
   saveApprovalRecord,
+  saveUpload,
+  uploadExists,
 } from "../src/index";
-import { fixtureStore, hex32, tempDirs, type FixtureStore } from "./fixture-store";
+import { PNG, fixtureStore, hex32, tempDirs, type FixtureStore } from "./fixture-store";
 
 const temps = tempDirs();
 afterEach(() => temps.clean());
@@ -271,6 +276,111 @@ describe("Agent-First Stash House stores", () => {
     // ensureAgentFirstTables is safely idempotent
     expect(() => ensureAgentFirstTables(s.db)).not.toThrow();
     expect(() => ensureAgentFirstTables(s.db)).not.toThrow();
+    s.close();
+  });
+
+  it("8. enforces PICKS_MAX cap and sequential unique ords on partial PickStore.reorder", () => {
+    const s = fixtureStore();
+    const picks = new PickStore(s);
+
+    for (let i = 0; i < PICKS_MAX; i++) {
+      picks.add("c_cap", { itemId: `item-${i}` });
+    }
+    expect(picks.list("c_cap")).toHaveLength(PICKS_MAX);
+    // Updating role on an existing pick at cap succeeds
+    expect(picks.add("c_cap", { itemId: "item-0", role: "hero" }).role).toBe("hero");
+    // Adding a distinct pick beyond PICKS_MAX is rejected
+    expect(() => picks.add("c_cap", { itemId: `item-${PICKS_MAX}` })).toThrow(new RegExp(`at most ${PICKS_MAX} picks`));
+
+    // Partial reorder (with duplicates & unknown entry) assigns sequential unique ords 0..n-1
+    picks.add("c_ord", { itemId: "a" });
+    picks.add("c_ord", { itemId: "b" });
+    picks.add("c_ord", { itemId: "c" });
+    picks.add("c_ord", { itemId: "d" });
+    const reordered = picks.reorder("c_ord", [
+      { itemId: "c" },
+      { itemId: "missing" },
+      { itemId: "c" },
+      { itemId: "a" },
+    ]);
+    expect(reordered.map((p) => [p.itemId, p.ord])).toEqual([
+      ["c", 0],
+      ["a", 1],
+      ["b", 2],
+      ["d", 3],
+    ]);
+    expect(new Set(reordered.map((p) => p.ord)).size).toBe(reordered.length);
+    s.close();
+  });
+
+  it("9. preserves explicit id/cover/ord in Store.createBoard and cleans canvas_picks in Store.deleteItem", () => {
+    const s = fixtureStore();
+    const picks = new PickStore(s);
+    const img = s.putItem(buildUserItem({
+      kind: "image",
+      title: "Cover Photo",
+      payload: { media: { root: "store", path: "uploads/u_00000000000000000000000000000001.png" }, width: 100, height: 100 },
+    }));
+    const kit = s.putItem(buildUserItem({
+      kind: "link",
+      title: "Kit Ref",
+      payload: { url: "https://example.com/kit" },
+    }));
+    s.addMembership({ kitId: kit.id, itemId: img.id, part: null, role: "asset" });
+    expect(s.listMembershipsOfItem(img.id)).toHaveLength(1);
+    expect(s.listMembershipsOfItem(kit.id)).toHaveLength(1);
+
+    const b1 = s.createBoard({ title: "Later", ord: 10 });
+    const restored = s.createBoard({ id: "b_custom_123", title: "Restored", cover: img.id, ord: 2 });
+    expect(restored.id).toBe("b_custom_123");
+    expect(restored.cover).toBe(img.id);
+    expect(s.listBoards().map((b) => b.id)).toEqual(["b_custom_123", b1.id]);
+
+    // Pick the item on two canvases, then deleteItem cleans canvas_picks, memberships, and board cover
+    picks.add("c1", { itemId: img.id, role: "hero" });
+    picks.add("c1", { itemId: img.id, part: "crop-1" });
+    picks.add("c2", { itemId: img.id });
+    picks.add("c1", { itemId: kit.id });
+
+    expect(s.deleteItem(img.id)).toEqual({ removedSaves: 0 });
+    expect(picks.list("c1").map((p) => p.itemId)).toEqual([kit.id]);
+    expect(picks.list("c2")).toEqual([]);
+    expect(s.listMembershipsOfItem(img.id)).toEqual([]);
+    expect(s.getBoard("b_custom_123")?.cover).toBeNull();
+    s.close();
+  });
+
+  it("10. deleteUploads preserves media referenced in unrestored trash_entries and un-undone agent_receipts", () => {
+    const dir = temps.make("stash-uploads-undo-");
+    const s = fixtureStore(join(dir, "stash.db"));
+    const receipts = new ReceiptStore(s);
+
+    const trashedPath = saveUpload(PNG, s).path;
+    const receiptPath = saveUpload(PNG, s).path;
+    const orphanPath = saveUpload(PNG, s).path;
+
+    const trash = receipts.trashEntity("item", "u_trashed", {
+      item: { cover: { media: { root: "store", path: trashedPath } } },
+    });
+    const receipt = receipts.record({
+      runId: "r_media",
+      scope: "library",
+      summary: "Deleted item",
+      changes: [{ op: "delete_item", media: { root: "store", path: receiptPath } }],
+    });
+
+    // While trash is unrestored and receipt is not undone, only the orphan upload can be deleted
+    expect(deleteUploads([trashedPath, receiptPath, orphanPath], s)).toBe(1);
+    expect(uploadExists(trashedPath, s)).toBe(true);
+    expect(uploadExists(receiptPath, s)).toBe(true);
+    expect(uploadExists(orphanPath, s)).toBe(false);
+
+    // Once restored / marked undone, their unreferenced uploads can be deleted
+    expect(receipts.restoreTrash(trash.id)).not.toBeNull();
+    expect(receipts.markUndone(receipt.id)).not.toBeNull();
+    expect(deleteUploads([trashedPath, receiptPath], s)).toBe(2);
+    expect(uploadExists(trashedPath, s)).toBe(false);
+    expect(uploadExists(receiptPath, s)).toBe(false);
     s.close();
   });
 });

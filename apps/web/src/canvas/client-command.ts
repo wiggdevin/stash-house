@@ -21,6 +21,9 @@ function findContainerById(root: Document | HTMLElement | null, id: string): HTM
   );
 }
 
+const PREVIEW_IFRAME_SELECTOR =
+  'iframe[data-stash-preview], iframe[data-testid="component-widget-iframe"], iframe[data-testid="widget-iframe"], [data-testid="site-editor"] iframe, [data-live-panel-id] iframe';
+
 function findPreviewContainer(
   host: HTMLElement | null,
   targetId: string | undefined,
@@ -32,15 +35,13 @@ function findPreviewContainer(
   }
   for (const id of selectedIds) {
     const el = findContainerById(host, id) ?? findContainerById(doc, id);
-    if (el && (el instanceof HTMLIFrameElement || el.querySelector("iframe") || el.hasAttribute("data-live-panel-id"))) {
+    if (el && (el instanceof HTMLIFrameElement || el.querySelector(PREVIEW_IFRAME_SELECTOR) || el.hasAttribute("data-live-panel-id"))) {
       return el;
     }
   }
-  const hostIframe = host?.querySelector<HTMLIFrameElement>("iframe");
+  const hostIframe = host?.querySelector<HTMLIFrameElement>(PREVIEW_IFRAME_SELECTOR);
   if (hostIframe) return hostIframe;
-  const docIframe = doc?.querySelector<HTMLIFrameElement>(
-    '[data-testid="site-editor"] iframe, [data-live-panel-id] iframe, [data-node-id] iframe, iframe',
-  );
+  const docIframe = doc?.querySelector<HTMLIFrameElement>(PREVIEW_IFRAME_SELECTOR);
   if (docIframe) return docIframe;
   if (selectedIds[0]) {
     return findContainerById(host, selectedIds[0]) ?? findContainerById(doc, selectedIds[0]);
@@ -120,21 +121,126 @@ function performDomAction(
   }
 }
 
-export function interactWithPreview(
+const DEFAULT_INTERACT_TIMEOUT_MS = 1500;
+let interactSeq = 0;
+
+function nextInteractCommandId(preferred?: string): string {
+  const trimmed = preferred?.trim();
+  if (trimmed && trimmed !== "macro") return trimmed;
+  interactSeq += 1;
+  return `pi_${Date.now().toString(36)}_${interactSeq}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+interface PreviewInteractAck {
+  source?: unknown;
+  type?: unknown;
+  commandId?: unknown;
+  ok?: unknown;
+  tagName?: unknown;
+  error?: unknown;
+}
+
+interface PreviewInteractPayload {
+  type: "stash:preview-interact";
+  commandId: string;
+  channelId?: string;
+  action: InteractPreviewCmd["action"];
+  selector?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  text?: string;
+}
+
+function postAndAwaitIframeAck(
+  iframe: HTMLIFrameElement,
+  payload: PreviewInteractPayload,
+  win: Window | null,
+  timeoutMs: number,
+  targetId: string | undefined,
+): Promise<ClientCommandResponse> {
+  const targetWindow = iframe.contentWindow;
+  if (!targetWindow || typeof targetWindow.postMessage !== "function" || !win) {
+    return Promise.resolve({ ok: false, error: "Preview iframe is not ready for interaction" });
+  }
+
+  return new Promise<ClientCommandResponse>((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      win.removeEventListener("message", onMessage);
+      clearTimeout(timer);
+    };
+    const finish = (res: ClientCommandResponse) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as PreviewInteractAck | null;
+      if (!data || typeof data !== "object") return;
+      if (data.source !== "stash-widget" || data.type !== "preview-interact-ack") return;
+      if (data.commandId !== payload.commandId) return;
+      if (!ev.source || ev.source !== targetWindow) return;
+      if (data.ok !== true) {
+        finish({
+          ok: false,
+          error: typeof data.error === "string" && data.error.trim() ? data.error : "Preview interaction failed",
+        });
+        return;
+      }
+      finish({
+        ok: true,
+        result: {
+          action: payload.action,
+          targetId: targetId ?? null,
+          selector: payload.selector ?? null,
+          tagName: typeof data.tagName === "string" ? data.tagName : null,
+          via: "iframe-postMessage",
+        },
+      });
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: `Preview iframe did not acknowledge "${payload.action}" within ${timeoutMs}ms` });
+    }, timeoutMs);
+
+    win.addEventListener("message", onMessage);
+    try {
+      targetWindow.postMessage(payload, "*");
+    } catch (err) {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to post interaction to preview iframe",
+      });
+    }
+  });
+}
+
+export async function interactWithPreview(
   host: HTMLElement | null,
   cmd: InteractPreviewCmd,
   opts?: {
     selectedIds?: readonly string[];
     resizeNode?: (id: string, width?: number, height?: number) => boolean;
     commandId?: string;
+    timeoutMs?: number;
   },
-): ClientCommandResponse {
+): Promise<ClientCommandResponse> {
   const container = findPreviewContainer(host, cmd.targetId, opts?.selectedIds ?? []);
   const iframe = container
     ? container instanceof HTMLIFrameElement
       ? container
       : container.querySelector<HTMLIFrameElement>("iframe")
     : null;
+  const win =
+    host?.ownerDocument?.defaultView ??
+    iframe?.ownerDocument?.defaultView ??
+    (typeof window !== "undefined" ? window : null);
+  const timeoutMs = opts?.timeoutMs ?? DEFAULT_INTERACT_TIMEOUT_MS;
+  const commandId = nextInteractCommandId(opts?.commandId);
+  const channelId = iframe?.dataset.stashChannel;
 
   if (cmd.action === "resize") {
     let docResized = false;
@@ -142,22 +248,44 @@ export function interactWithPreview(
       docResized = opts.resizeNode(cmd.targetId, cmd.width, cmd.height);
     }
     if (!container && !docResized) {
-      return { ok: false, error: cmd.targetId ? `Preview not found for ${cmd.targetId}` : "No active preview found on canvas" };
+      return { ok: false, error: "No matching preview mounted" };
     }
     if (iframe) {
       if (!docResized) {
         if (cmd.width !== undefined) iframe.style.width = `${cmd.width}px`;
         if (cmd.height !== undefined) iframe.style.height = `${cmd.height}px`;
       }
-      try {
-        iframe.contentWindow?.postMessage(
-          { type: "stash:preview-interact", commandId: opts?.commandId, action: "resize", width: cmd.width, height: cmd.height },
-          "*",
-        );
-      } catch {
-        // Ignore cross-origin postMessage failures.
-      }
-    } else if (container && !docResized) {
+      const ack = await postAndAwaitIframeAck(
+        iframe,
+        {
+          type: "stash:preview-interact",
+          commandId,
+          ...(channelId ? { channelId } : {}),
+          action: "resize",
+          selector: cmd.selector,
+          width: cmd.width,
+          height: cmd.height,
+        },
+        win,
+        timeoutMs,
+        cmd.targetId,
+      );
+      if (!ack.ok) return ack;
+      const ackResult = (ack.result && typeof ack.result === "object" ? ack.result : {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        result: {
+          ...ackResult,
+          action: "resize",
+          targetId: cmd.targetId ?? null,
+          width: cmd.width ?? null,
+          height: cmd.height ?? null,
+          docResized,
+          hasIframe: true,
+        },
+      };
+    }
+    if (container && !docResized) {
       if (cmd.width !== undefined) container.style.width = `${cmd.width}px`;
       if (cmd.height !== undefined) container.style.height = `${cmd.height}px`;
     }
@@ -169,83 +297,79 @@ export function interactWithPreview(
         width: cmd.width ?? null,
         height: cmd.height ?? null,
         docResized,
-        hasIframe: !!iframe,
+        hasIframe: false,
       },
     };
   }
 
   if (!container && !iframe) {
-    return { ok: false, error: cmd.targetId ? `Preview not found for ${cmd.targetId}` : "No active preview found on canvas" };
+    return { ok: false, error: "No matching preview mounted" };
   }
 
   if (iframe) {
-    let domActed = false;
-    let selectorError: string | null = null;
-    try {
-      const idoc = iframe.contentDocument;
-      if (idoc && idoc.body) {
-        let target: Element | null = null;
-        if (cmd.selector) {
-          try {
-            target = idoc.querySelector(cmd.selector);
-          } catch (err) {
-            selectorError = `Invalid selector: ${err instanceof Error ? err.message : String(err)}`;
-          }
-        } else if (cmd.x !== undefined && cmd.y !== undefined && typeof idoc.elementFromPoint === "function") {
-          target = idoc.elementFromPoint(cmd.x, cmd.y) ?? idoc.body;
-        } else {
-          target = idoc.body;
-        }
-        if (selectorError) return { ok: false, error: selectorError };
-        if (target) {
-          performDomAction(target, cmd, idoc.defaultView);
-          if (cmd.action === "scroll" && typeof iframe.contentWindow?.scrollTo === "function") {
+    const sandboxAttr = iframe.getAttribute("sandbox");
+    const isOpaqueSandbox = sandboxAttr !== null && !/\ballow-same-origin\b/i.test(sandboxAttr);
+
+    if (!isOpaqueSandbox) {
+      let selectorError: string | null = null;
+      try {
+        const idoc = iframe.contentDocument;
+        if (idoc && idoc.body && idoc.body.childElementCount > 0) {
+          let target: Element | null = null;
+          if (cmd.selector) {
             try {
-              iframe.contentWindow.scrollTo(cmd.x ?? 0, cmd.y ?? 0);
-            } catch {
-              // Ignore in jsdom if scrollTo is unimplemented.
+              target = idoc.querySelector(cmd.selector);
+            } catch (err) {
+              selectorError = `Invalid selector: ${err instanceof Error ? err.message : String(err)}`;
             }
+          } else if (cmd.x !== undefined && cmd.y !== undefined && typeof idoc.elementFromPoint === "function") {
+            target = idoc.elementFromPoint(cmd.x, cmd.y) ?? idoc.body;
+          } else {
+            target = idoc.body;
           }
-          domActed = true;
+          if (selectorError) return { ok: false, error: selectorError };
+          if (target) {
+            performDomAction(target, cmd, idoc.defaultView);
+            if (cmd.action === "scroll" && typeof iframe.contentWindow?.scrollTo === "function") {
+              try {
+                iframe.contentWindow.scrollTo(cmd.x ?? 0, cmd.y ?? 0);
+              } catch {
+                // Ignore in jsdom if scrollTo is unimplemented.
+              }
+            }
+            return {
+              ok: true,
+              result: {
+                action: cmd.action,
+                targetId: cmd.targetId ?? null,
+                selector: cmd.selector ?? null,
+                tagName: target.tagName,
+                via: "iframe-dom",
+              },
+            };
+          }
         }
+      } catch {
+        // Cross-origin iframe; fall through to verified postMessage below.
       }
-    } catch {
-      // Cross-origin iframe; fall back to postMessage below.
     }
 
-    let posted = false;
-    try {
-      if (iframe.contentWindow && typeof iframe.contentWindow.postMessage === "function") {
-        iframe.contentWindow.postMessage(
-          {
-            type: "stash:preview-interact",
-            commandId: opts?.commandId,
-            action: cmd.action,
-            selector: cmd.selector,
-            x: cmd.x,
-            y: cmd.y,
-            text: cmd.text,
-          },
-          "*",
-        );
-        posted = true;
-      }
-    } catch {
-      // Ignore postMessage failure.
-    }
-
-    if (!domActed && !posted) {
-      return { ok: false, error: cmd.selector ? `Selector "${cmd.selector}" not found in preview` : "Unable to interact with preview iframe" };
-    }
-    return {
-      ok: true,
-      result: {
+    return postAndAwaitIframeAck(
+      iframe,
+      {
+        type: "stash:preview-interact",
+        commandId,
+        ...(channelId ? { channelId } : {}),
         action: cmd.action,
-        targetId: cmd.targetId ?? null,
-        selector: cmd.selector ?? null,
-        via: domActed ? "iframe-dom" : "iframe-postMessage",
+        selector: cmd.selector,
+        x: cmd.x,
+        y: cmd.y,
+        text: cmd.text,
       },
-    };
+      win,
+      timeoutMs,
+      cmd.targetId,
+    );
   }
 
   let target: Element | null = container;
@@ -257,7 +381,7 @@ export function interactWithPreview(
     }
     if (!target) return { ok: false, error: `Selector "${cmd.selector}" not found in preview` };
   }
-  if (!target) return { ok: false, error: "Preview element not found" };
+  if (!target) return { ok: false, error: "No matching preview mounted" };
   performDomAction(target, cmd, host?.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null));
   return {
     ok: true,
@@ -265,6 +389,7 @@ export function interactWithPreview(
       action: cmd.action,
       targetId: cmd.targetId ?? null,
       selector: cmd.selector ?? null,
+      tagName: target.tagName,
       via: "dom",
     },
   };

@@ -79,8 +79,36 @@ export function parseSearchQuery(search: string): QueryContext | undefined {
 }
 
 const EMPTY_IDS: readonly string[] = [];
+const LOCATION_CHANGE_EVENT = "stash:location-change";
+let historyPatched = false;
 let globalRevision = 0;
 export const getWorkspaceRevision = () => globalRevision;
+
+function ensureHistoryPatched(): void {
+  if (historyPatched || typeof window === "undefined" || typeof window.history === "undefined") return;
+  historyPatched = true;
+  const origPush = window.history.pushState.bind(window.history);
+  const origReplace = window.history.replaceState.bind(window.history);
+  let queued = false;
+  const notify = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      window.dispatchEvent(new Event(LOCATION_CHANGE_EVENT));
+    });
+  };
+  window.history.pushState = function pushState(...args: Parameters<History["pushState"]>) {
+    const out = origPush(...args);
+    notify();
+    return out;
+  };
+  window.history.replaceState = function replaceState(...args: Parameters<History["replaceState"]>) {
+    const out = origReplace(...args);
+    notify();
+    return out;
+  };
+}
 
 export interface WorkspaceContextSnapshot {
   route: string;
@@ -89,6 +117,7 @@ export interface WorkspaceContextSnapshot {
   activeMakeId: string | null;
   query: QueryContext | undefined;
   selectedItemIds: readonly string[];
+  selectedSaveIds: readonly string[];
   openItemId: string | null;
   itemModalOpen: boolean;
   activeModal: AgentContext["activeModal"];
@@ -113,10 +142,15 @@ export function useWorkspaceContext(): WorkspaceContextSnapshot {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    ensureHistoryPatched();
     const syncSearch = () => setSearch(window.location.search);
     syncSearch();
     window.addEventListener("popstate", syncSearch);
-    return () => window.removeEventListener("popstate", syncSearch);
+    window.addEventListener(LOCATION_CHANGE_EVENT, syncSearch);
+    return () => {
+      window.removeEventListener("popstate", syncSearch);
+      window.removeEventListener(LOCATION_CHANGE_EVENT, syncSearch);
+    };
   }, [rawPathname]);
 
   useEffect(() => {
@@ -134,6 +168,10 @@ export function useWorkspaceContext(): WorkspaceContextSnapshot {
     [rawPathname],
   );
   const query = useMemo(() => parseSearchQuery(search), [search]);
+  const selectedSaveIds = useMemo(
+    () => (selection.saves?.length ? [...new Set(selection.saves.map((s) => s.id).filter(Boolean))].slice(0, 200) : EMPTY_IDS),
+    [selection.saves],
+  );
   const modalItemId = openItemId ?? routeIds.routeItemId;
   const itemModalOpen = domModalOpen || (openItemId !== null && routeIds.routeItemId !== null);
   const activeModal = useMemo<AgentContext["activeModal"]>(
@@ -141,7 +179,7 @@ export function useWorkspaceContext(): WorkspaceContextSnapshot {
     [itemModalOpen, openItemId, modalItemId],
   );
 
-  const sig = `${routeIds.route}|${search}|${selection.ids.join(",")}|${openItemId ?? ""}|${itemModalOpen ? 1 : 0}`;
+  const sig = `${routeIds.route}|${search}|${selection.ids.join(",")}|${selectedSaveIds.join(",")}|${openItemId ?? ""}|${itemModalOpen ? 1 : 0}`;
   const revRef = useRef<{ sig: string; rev: number }>({ sig, rev: globalRevision });
   if (revRef.current.sig !== sig) {
     globalRevision += 1;
@@ -165,16 +203,27 @@ export function useWorkspaceContext(): WorkspaceContextSnapshot {
       const excluded = opts?.excluded;
       const itemIds = (excluded ? rawItems.filter((id) => !excluded.has(id)) : [...rawItems]).slice(0, 200);
       const selectedNodeIds = (opts?.selectedNodeIds ? [...opts.selectedNodeIds] : []).slice(0, 200);
+      const rawSaves = cur.selection.saves ?? [];
+      const allowedItems = opts?.itemIds ? new Set(itemIds) : null;
+      const saveIds = [
+        ...new Set(
+          rawSaves
+            .filter((s) => Boolean(s.id) && (!excluded || !excluded.has(s.itemId)) && (!allowedItems || allowedItems.has(s.itemId)))
+            .map((s) => s.id),
+        ),
+      ].slice(0, 200);
+      const liveQuery = typeof window !== "undefined" ? parseSearchQuery(window.location.search) : cur.query;
       const visible = cur.visibleItemIds.slice(0, 200);
       return {
         surface,
         selectedNodeIds,
+        ...(saveIds.length ? { selectedSaveIds: saveIds } : {}),
         itemIds,
         route: cur.routeIds.route,
         ...(cur.routeIds.activeBoardId ? { boardId: cur.routeIds.activeBoardId } : {}),
         ...(cur.routeIds.activeCanvasId ? { activeCanvasId: cur.routeIds.activeCanvasId } : {}),
         ...(cur.routeIds.activeMakeId ? { activeMakeId: cur.routeIds.activeMakeId } : {}),
-        ...(cur.query ? { query: cur.query } : {}),
+        ...(liveQuery ? { query: liveQuery } : {}),
         ...(visible.length ? { visibleItemIds: visible } : {}),
         ...(cur.activeModal ? { activeModal: cur.activeModal } : {}),
         revision: cur.revision,
@@ -190,6 +239,7 @@ export function useWorkspaceContext(): WorkspaceContextSnapshot {
     activeMakeId: routeIds.activeMakeId,
     query,
     selectedItemIds: selection.ids,
+    selectedSaveIds,
     openItemId,
     itemModalOpen,
     activeModal,

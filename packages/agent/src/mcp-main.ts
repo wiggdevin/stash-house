@@ -14,10 +14,15 @@ import { CanvasPeerManager } from "./peer-manager";
 import { ImageResult, MAX_VIEW_CALLS, TOOL_DESCRIPTIONS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
 
 export const toolsForScope = (scope: ToolContext["config"]["scope"]): AgentToolName[] =>
-  scope.type === "canvas" ? [...AGENT_ACTIVE_TOOL_NAMES] : AGENT_ACTIVE_TOOL_NAMES.filter((n) => !CANVAS_WRITE_TOOLS.includes(n) && !CANVAS_READ_TOOLS.includes(n));
+  scope.type === "canvas" ? [...AGENT_ACTIVE_TOOL_NAMES] : AGENT_ACTIVE_TOOL_NAMES.filter((n) => !CANVAS_WRITE_TOOLS.includes(n) && (!CANVAS_READ_TOOLS.includes(n) || n === "get_canvas"));
 export function registeredTools(config: ToolContext["config"]): AgentToolName[] {
   const run = config.tools ?? null;
-  return toolsForScope(config.scope).filter((n) => (!config.fenceFrameId || FENCED_RUN_TOOLS.includes(n)) && (!config.seat || SEAT_RUN_TOOLS.includes(n)) && (config.mode === "google" ? !!run?.has(n) && googleToolAllowed(n) : !run || run.has(n)));
+  return toolsForScope(config.scope).filter((n) =>
+    !(config.scope.type === "library" && config.outsideAgent && n === "get_canvas")
+    && (!config.fenceFrameId || FENCED_RUN_TOOLS.includes(n))
+    && (!config.seat || SEAT_RUN_TOOLS.includes(n))
+    && (config.mode === "google" ? !!run?.has(n) && googleToolAllowed(n) : !run || run.has(n)),
+  );
 }
 const RECEIPTS_MAX = MAX_VIEW_CALLS * 6 + SITE_REVIEW_VIEWS;
 function recordImageReceipts(images: ImageResult["images"]): void {

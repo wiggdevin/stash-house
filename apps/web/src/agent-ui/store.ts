@@ -56,15 +56,57 @@ const THREAD_KEY = (scope: AgentScope) => {
 };
 
 export type ClientCommandExecutor = (commandId: string, command: ClientCommand) => void | Promise<unknown>;
+const MAX_PENDING_CLIENT_COMMANDS = 16;
 let clientCommandExecutor: ClientCommandExecutor | null = null;
+const pendingClientCommands: Array<{ commandId: string; command: ClientCommand }> = [];
 export function registerClientCommandExecutor(executor: ClientCommandExecutor | null): () => void {
   clientCommandExecutor = executor;
+  if (executor && pendingClientCommands.length > 0) {
+    const queued = pendingClientCommands.splice(0, pendingClientCommands.length);
+    for (const item of queued) {
+      if (clientCommandExecutor !== executor) break;
+      try {
+        void executor(item.commandId, item.command);
+      } catch {
+        // Keep draining remaining queued commands.
+      }
+    }
+  }
   return () => { if (clientCommandExecutor === executor) clientCommandExecutor = null; };
 }
 
+const WORKSPACE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
+  "create_board",
+  "update_board",
+  "delete_board",
+  "merge_boards",
+  "duplicate_board",
+  "reorder_boards",
+  "set_board_prefs",
+  "manage_saves",
+  "create_item",
+  "update_item",
+  "delete_item",
+  "crop_item",
+  "set_favorite",
+  "manage_pills",
+  "save_web_asset",
+  "create_canvas",
+  "rename_canvas",
+  "delete_canvas",
+  "undo_run",
+]);
+
 function dispatchSideEffects(scope: AgentScope, e: ChatEvent) {
   if (e.type === "client_command") {
-    void clientCommandExecutor?.(e.commandId, e.command);
+    if (clientCommandExecutor) {
+      void clientCommandExecutor(e.commandId, e.command);
+    } else {
+      if (pendingClientCommands.length >= MAX_PENDING_CLIENT_COMMANDS) {
+        pendingClientCommands.shift();
+      }
+      pendingClientCommands.push({ commandId: e.commandId, command: e.command });
+    }
     return;
   }
   if (typeof window === "undefined" || e.type !== "tool_result" || !e.ok) return;
@@ -75,6 +117,9 @@ function dispatchSideEffects(scope: AgentScope, e: ChatEvent) {
     window.dispatchEvent(new CustomEvent("stash:component-updated", { detail: { artifactId: m?.[1] } }));
   } else if (e.name === "manage_picks") {
     window.dispatchEvent(new CustomEvent("stash:picks-updated", { detail: { canvasId: scope.type === "canvas" ? scope.canvasId : undefined } }));
+  }
+  if (WORKSPACE_MUTATION_TOOLS.has(e.name)) {
+    window.dispatchEvent(new CustomEvent("stash:workspace-mutated", { detail: { tool: e.name } }));
   }
 }
 
@@ -400,8 +445,42 @@ export function resetAgentAuthority() {
   reads.clear(); for (const c of controllers.values()) c.abort();
   for (const s of sessions.get().values()) for (const r of s.frames) if (r.live) r.controller.abort();
   [controllers, stoppedAt, blanks, listReads].forEach((m) => m.clear()); epoch++; sessions.set(new Map()); libraryDock.set(DOCK_CLOSED); openItem.set(null);
+  pendingClientCommands.length = 0;
+  autonomyHydrated = false; agentAutonomy.set(true);
 }
 export const __resetAgentStores = resetAgentAuthority;
+
+const AUTONOMY_KEY = "stash:agent-autonomy";
+const readInitialAutonomy = (): boolean => {
+  const stored = lsGet(AUTONOMY_KEY);
+  return stored === null ? true : stored !== "0" && stored !== "false";
+};
+export const agentAutonomy = createStore<boolean>(true);
+let autonomyHydrated = false;
+function ensureAutonomyHydrated(): void {
+  if (!autonomyHydrated && typeof window !== "undefined") {
+    autonomyHydrated = true;
+    agentAutonomy.set(readInitialAutonomy());
+  }
+}
+export function useAgentAutonomy(authorityKey: string | null = null): boolean {
+  ensureAutonomyHydrated();
+  const stored = useStore(agentAutonomy, true);
+  return authorityKey === null ? stored : false;
+}
+export function getAgentAutonomy(authorityKey: string | null = null): boolean {
+  if (authorityKey !== null) return false;
+  ensureAutonomyHydrated();
+  return agentAutonomy.get();
+}
+export function setAgentAutonomy(on: boolean): void {
+  autonomyHydrated = true;
+  agentAutonomy.set(on);
+  lsSet(AUTONOMY_KEY, on ? "1" : "0");
+}
+export function toggleAgentAutonomy(): void {
+  setAgentAutonomy(!getAgentAutonomy());
+}
 
 type LibraryDockState = { open: boolean; pinned: { surface: "library" | "item"; itemIds: readonly string[] } | null };
 const DOCK_CLOSED: LibraryDockState = { open: false, pinned: null };

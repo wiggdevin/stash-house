@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ClientCommandSchema, type ClientCommand } from "@stash/schema";
+import { ClientCommandSchema, type ClientCommand, type StoreScope } from "@stash/schema";
 import { liveRun } from "./state";
 
 export interface ClientCommandResult {
@@ -19,9 +19,14 @@ export interface ClientCommandAckPayload {
 
 interface PendingCommand {
   readonly runId: string;
+  readonly storeScope: StoreScope;
   readonly timer: NodeJS.Timeout;
   readonly detachAbort?: () => void;
   resolve(payload: ClientCommandResult): void;
+}
+
+function sameActor(a: StoreScope, b: StoreScope): boolean {
+  return a.workspaceId === b.workspaceId && a.userId === b.userId;
 }
 
 const KEY = Symbol.for("stash.client-bridge");
@@ -49,6 +54,7 @@ export function dispatchClientCommand(
   runId: string,
   command: ClientCommand,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  scope?: StoreScope,
 ): Promise<ClientCommandResult> {
   const commandId = `cmd_${randomBytes(12).toString("hex")}`;
   const parsed = ClientCommandSchema.safeParse(command);
@@ -58,6 +64,9 @@ export function dispatchClientCommand(
   const run = liveRun(runId);
   if (!run) {
     return Promise.resolve({ ok: false, commandId, error: "Agent run is not live" });
+  }
+  if (scope && !sameActor(run.storeScope, scope)) {
+    return Promise.resolve({ ok: false, commandId, error: "Agent run belongs to a different actor or workspace" });
   }
 
   const clampedTimeout = Number.isFinite(timeoutMs)
@@ -95,7 +104,7 @@ export function dispatchClientCommand(
       detachAbort = () => signal.removeEventListener("abort", onRunEnded);
     }
 
-    map.set(commandId, { runId, timer, detachAbort, resolve });
+    map.set(commandId, { runId, storeScope: run.storeScope, timer, detachAbort, resolve });
 
     try {
       run.push({ type: "client_command", commandId, command: parsed.data });
@@ -109,8 +118,15 @@ export function dispatchClientCommand(
   });
 }
 
-export function ackClientCommand(commandId: string, payload: ClientCommandAckPayload): boolean {
+export function ackClientCommand(
+  commandId: string,
+  payload: ClientCommandAckPayload,
+  scope?: StoreScope,
+): boolean {
   if (!commandId || typeof commandId !== "string") return false;
+  const entry = pendingMap().get(commandId);
+  if (!entry) return false;
+  if (scope && !sameActor(entry.storeScope, scope)) return false;
   return settlePending(commandId, {
     ok: Boolean(payload.ok),
     commandId,

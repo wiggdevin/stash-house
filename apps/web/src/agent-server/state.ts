@@ -8,6 +8,7 @@ export interface LiveRun {
   refreshSources?: () => Promise<void>; siteReads?: Map<string, { makeId: string; rev: number }>; canvasSiteReads?: boolean;
   seat?: { loopId: string; seat: number; round: number }; canvasSnap?: import("./awareness").CanvasSnap | null;
   views?: number; tools?: ReadonlySet<string>; closed?: boolean; ended?: AbortController; shutdown?: () => void;
+  changes?: Array<Record<string, unknown>>; changeLabels?: string[];
   push(event: ChatEvent): void; request?(): () => void;
 }
 export interface LoopReservation {
@@ -47,6 +48,22 @@ export class AsyncQueue<T> implements AsyncIterableIterator<T> {
   }
   return(): Promise<IteratorResult<T>> { this.onReturn?.(); this.items = []; this.end(); return Promise.resolve({ value: undefined, done: true }); }
   [Symbol.asyncIterator]() { return this; }
+}
+
+const MAX_RUN_CHANGES = 500;
+export function recordRunChange(runId: string | null | undefined, change: Record<string, unknown>, label?: string): void {
+  const run = liveRun(runId ?? undefined);
+  if (!run) return;
+  const changes = (run.changes ??= []);
+  if (changes.length >= MAX_RUN_CHANGES) return;
+  changes.push(change);
+  const trimmed = label?.trim();
+  if (trimmed) (run.changeLabels ??= []).push(trimmed);
+}
+export function takeRunChanges(run: LiveRun): { changes: Array<Record<string, unknown>>; labels: string[] } {
+  const changes = run.changes ? run.changes.splice(0) : [];
+  const labels = run.changeLabels ? run.changeLabels.splice(0) : [];
+  return { changes, labels };
 }
 
 export const holdRunActivity = (runId: string | null): (() => void) => (runId ? liveRun(runId) : undefined)?.request?.() ?? (() => undefined);

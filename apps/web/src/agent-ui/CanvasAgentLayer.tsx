@@ -29,6 +29,7 @@ import { batchTotal, sameQuotes, useMakeBatch } from "./makeBar";
 import { buildRecipe, recipeFields, recipeLine, recipeSize, recipeSourceKey, recordSources, type Recipe, type RecipeAction, type RecipeAnchor, type SourceIssue } from "./recipe";
 import { anchorKeyOf, onRecipeRequest, recipeAnchor, type RecipeRequest } from "./RecipeMenu";
 import { patchChoice, plural } from "./shared";
+import { toggleAgentAutonomy, useAgentAutonomy } from "./store";
 import { scopeText } from "./thread";
 import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
 import type { ResultCardItem } from "./thread/ResultCard";
@@ -66,7 +67,7 @@ export function clearOfDock(w: number, h: number, panel: Pick<DOMRect, "top" | "
 }
 
 export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes, viewport, focusNodes, highlightNodeIds, onPinnedChange, onOpenChange, closeRequest, trayWidth = 0, dockLeft = 0, railHeight = 0, phoneLeft }: CanvasAgentLayerProps) {
-  const capabilities = useAgentCapabilities(), [pinned, setPinnedState] = useState(false), pinnedRef = useRef(pinned); pinnedRef.current = pinned;
+  const capabilities = useAgentCapabilities(), autonomous = useAgentAutonomy(capabilities.authorityKey), [pinned, setPinnedState] = useState(false), pinnedRef = useRef(pinned); pinnedRef.current = pinned;
   const setPinned = useCallback((p: boolean) => { setPinnedState(p); onPinnedChange?.(p); }, [onPinnedChange]);
   const [prompt, setPrompt] = useState(""), layerRef = useRef<HTMLDivElement>(null), inputRef = useRef<HTMLTextAreaElement>(null);
   const gen = useGeneration({ scope: capabilities.generation ? `canvas:${canvasId}` : undefined }), batch = useMakeBatch();
@@ -196,6 +197,7 @@ export function CanvasAgentLayer({ point, canvasId, doc, selectedNodeIds, nodes,
               contextLine={<CanvasContextChip selected={inspiration.selected} onCanvas={inspiration.onCanvas} scope={focus} reveal={selectedNodeIds.length && focusNodes ? () => focusNodes(selectedNodeIds) : undefined} />}
               countLabel={count} placeholder="Ask, or describe what to make" anchorRef={layerRef} insetLeft={dockLeft} bottom={{ wide: 24, narrow: 16 }}
               canPin kbd="A" hotkey hidden={itemOpen} inputRef={inputRef} onPinnedChange={setPinned} onOpenChange={onOpenChange} closeRequest={closeRequest} makeRequest={makeRequest} onViewPlaced={(ids) => { focusNodes?.(ids); highlightNodeIds?.(ids); }}
+              autonomy={capabilities.authorityKey === null ? { on: autonomous, toggle: toggleAgentAutonomy } : undefined}
               make={capabilities.generation ? {
                 value: prompt, setValue: (v) => { if (flow.phase === "error") gen.reset(); setPrompt(v); }, canRemix: remixNodes.length > 0, remixCount: remixNodes.length, busyMode, held, onGenerate: (n) => start("generate", n), onRemix: () => start("remix"), onClose: endRecipe,
                 recipe: recipe && recipeRequestFields ? { key: recipe.key, fields: recipeRequestFields, choice: recipeChoice, aspect: recipe.aspect, count: recipe.count, maxCount: recipe.anchor.frameId ? 1 : undefined, line: recipeLine(recipe), note: recipe.notes.length ? recipe.notes.join(" ") : null, onClear: () => { endRecipe(); inputRef.current?.closest('[data-testid="agent-dock"]')?.querySelector<HTMLElement>('[data-testid="prompt-input"]')?.focus(); } } : null,

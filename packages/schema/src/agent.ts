@@ -78,6 +78,7 @@ export function parseScopeKey(key: string): AgentScope | null {
 export const AgentContextSchema = z.strictObject({
   surface: z.enum(["canvas", "library", "item"]),
   selectedNodeIds: z.array(nodeId).max(200).default([]),
+  selectedSaveIds: z.array(itemId).max(200).optional(),
   itemIds: z.array(itemId).max(200).default([]),
   viewport: z.strictObject({ x: z.number().finite(), y: z.number().finite(), zoom: z.number().positive() }).nullable().optional(),
   visible: z.strictObject({
@@ -143,7 +144,10 @@ export type MotionWindow = z.infer<typeof MotionWindowSchema>;
 
 export const FRAME_MOTION_MAX_TILES = 9;
 export const FrameTimesMsSchema = z.array(z.number().int().min(0).lt(MOTION_LIMITS.maxDurationS * 1000)).min(1).max(FRAME_MOTION_MAX_TILES);
-export const APP_GUIDE_TOPICS = ["save-from-web", "agent-connect", "chat-models", "parallel-runs", "design-loop", "chat-history", "site-sizes"] as const;
+export const APP_GUIDE_TOPICS = [
+  "save-from-web", "agent-connect", "chat-models", "parallel-runs", "design-loop", "chat-history", "site-sizes",
+  "widgets", "toolbar-chrome", "web-research", "undo-receipts", "ui-follow",
+] as const;
 export type AppGuideTopic = (typeof APP_GUIDE_TOPICS)[number];
 
 export const AGENT_TOOL_INPUTS = {
@@ -165,7 +169,10 @@ export const AGENT_TOOL_INPUTS = {
   }),
   get_item: z.strictObject({ itemId, includeDoc: z.boolean().optional() }),
   list_boards: z.strictObject({}),
-  get_canvas: z.strictObject({ limit: z.number().int().min(1).max(500).optional() }),
+  get_canvas: z.strictObject({
+    canvasId: z.string().regex(CANVAS_ID_PATTERN).optional(),
+    limit: z.number().int().min(1).max(500).optional(),
+  }),
   get_selection: z.strictObject({ offset: z.number().int().min(0).max(1000).optional() }),
   place_item: z.strictObject({ itemId, part, ...at, display: z.enum(["card", "sheet"]).optional(), parentId: str(100).nullable().optional() }),
   move_nodes: z.strictObject({ nodeIds, dx: worldNumber, dy: worldNumber }),

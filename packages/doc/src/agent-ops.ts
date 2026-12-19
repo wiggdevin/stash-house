@@ -10,7 +10,7 @@ import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
 import { groupNodes, setGroup, setGroupProblem } from "./group-ops.ts";
 
-const { tx, patch, get } = docInternals;
+const { tx, patch, get, values } = docInternals;
 type Json = Record<string, any>;
 export function anchor(doc: Y.Doc): { x: number; y: number } {
   const obs = obstacles(doc);
@@ -80,7 +80,8 @@ export function removeNodesAutonomously(
     }
     const gone = new Set(removed);
     const cascaded = [...new Set(removed.flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])]).filter((id) => !gone.has(id)))];
-    const snapshots = getNodeSnapshots(doc, [...removed, ...cascaded]);
+    const sectionMembers = [...new Set(removed.filter((id) => get<Json>(doc, "sections", id)).flatMap((sid) => values<Json>(doc, "artboards").filter((a) => a.parentId === sid && !gone.has(String(a.id))).map((a) => String(a.id))))];
+    const snapshots = getNodeSnapshots(doc, [...removed, ...cascaded, ...sectionMembers]);
     if (removed.length) {
       if (forceUnlocked) {
         const lockedIds = [...removed, ...cascaded].filter((id) => (get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id))?.locked === true);
@@ -104,17 +105,13 @@ export function agentEditRefusal(
   const n = get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
   if (!n) return `node ${id} not found`;
   if (n.locked === true) return `node ${id} is locked`;
+  const parentFrame = typeof n.parentId === "string" ? get<Json>(doc, "artboards", n.parentId) : undefined;
+  if (parentFrame?.type === "frame" && parentFrame.locked === true && isNativeNodeType(n.type)) {
+    return `node ${id} is in locked frame ${parentFrame.id}`;
+  }
   if (createdByOrigin(n, origin) || selected.includes(id)) return null;
-  if (autonomous) {
-    const f = typeof n.parentId === "string" ? get<Json>(doc, "artboards", n.parentId) : undefined;
-    if (f?.type === "frame" && f.locked === true && isNativeNodeType(n.type)) return `node ${id} is in locked frame ${f.id}`;
-    return null;
-  }
-  if (grants) {
-    if (frameScopeGrant(doc, id, grants)) return null;
-    const f = typeof n.parentId === "string" ? get<Json>(doc, "artboards", n.parentId) : undefined;
-    if (f?.type === "frame" && f.locked === true && grants.includes(f.id) && isNativeNodeType(n.type)) return `node ${id} is in locked frame ${f.id}`;
-  }
+  if (autonomous) return null;
+  if (grants && frameScopeGrant(doc, id, grants)) return null;
   return `node ${id} was not made by this agent and is not selected`;
 }
 export interface PlaceholderInput { itemId: string; jobId: string; name: string; width: number; height: number; x?: number; y?: number }

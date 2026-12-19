@@ -286,7 +286,13 @@ export function ComponentWidgetFrame({
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
-  const artifact = fetchedArtifact ?? inlineArtifact ?? null;
+  const matchedFetched = fetchedArtifact && (!activeArtifactId || fetchedArtifact.id === activeArtifactId) ? fetchedArtifact : null;
+  const artifact =
+    inlineArtifact && matchedFetched
+      ? inlineArtifact.version >= matchedFetched.version
+        ? inlineArtifact
+        : matchedFetched
+      : matchedFetched ?? inlineArtifact ?? null;
 
   // Fetch component artifact when artifactId is provided (or reloaded via custom event)
   useEffect(() => {
@@ -339,11 +345,16 @@ export function ComponentWidgetFrame({
   // Fetch source reference item lazily when Original MP4 comparison is opened
   useEffect(() => {
     const sourceId = artifact?.sourceItemId;
-    if (!showCompare || !sourceId) return;
+    setSourceItem(null);
+    if (!showCompare || !sourceId) {
+      setSourceLoading(false);
+      return;
+    }
     const ctrl = new AbortController();
     setSourceLoading(true);
     fetchLibraryItem(sourceId, ctrl.signal)
       .then((item) => { if (!ctrl.signal.aborted) setSourceItem(item); })
+      .catch(() => { if (!ctrl.signal.aborted) setSourceItem(null); })
       .finally(() => { if (!ctrl.signal.aborted) setSourceLoading(false); });
     return () => ctrl.abort();
   }, [showCompare, artifact?.sourceItemId]);
@@ -383,9 +394,12 @@ export function ComponentWidgetFrame({
       if (typeof data.artifactId === "string" && activeArtifactId && data.artifactId !== activeArtifactId) return;
 
       if (data.type === "setProp" && typeof data.key === "string" && isSafePropKey(data.key)) {
-        const next = { ...propsStateRef.current, [data.key]: data.value };
+        const key = data.key;
+        const value = data.value;
+        const next = { ...propsStateRef.current, [key]: value };
         propsStateRef.current = next;
         setPropsState(next);
+        setDocProps((p) => ({ ...p, [key]: value }));
         onPropsChangeRef.current?.(next);
       } else if (data.type === "setProps" && data.props && typeof data.props === "object") {
         const patch = sanitizePropsRecord(data.props);
@@ -393,6 +407,7 @@ export function ComponentWidgetFrame({
         const next = { ...propsStateRef.current, ...patch };
         propsStateRef.current = next;
         setPropsState(next);
+        setDocProps((p) => ({ ...p, ...patch }));
         onPropsChangeRef.current?.(next);
       } else if (data.type === "emit" && typeof data.event === "string") {
         onEventRef.current?.(data.event, data.payload);
@@ -458,6 +473,8 @@ export function ComponentWidgetFrame({
     <iframe
       ref={iframeRef}
       data-testid="widget-iframe"
+      data-stash-preview="widget"
+      data-stash-channel={channelId}
       sandbox="allow-scripts"
       title={displayTitle}
       srcDoc={srcDoc}

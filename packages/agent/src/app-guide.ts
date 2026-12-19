@@ -72,6 +72,47 @@ export const APP_GUIDE: Record<AppGuideTopic, { title: string; lines: GuideLine[
       { text: "Its site option can render the site at width 1440 or 390 instead, with a scroll position.", source: "packages/schema/src/maker/site.ts", evidence: "width: z.union([z.literal(1440), z.literal(390)]).optional()," },
     ],
   },
+  widgets: {
+    title: "Interactive widgets & components",
+    lines: [
+      { text: "Interactive widgets are stored as versioned component artifacts (declarative, html or react) in ComponentStore and managed via list_components, get_component, create_component and update_component.", source: "packages/schema/src/workspace-agent.ts", evidence: 'export const ComponentRuntimeSchema = z.enum(["declarative", "html", "react"]);' },
+      { text: "Component code is capped at 200,000 characters and CSS at 100,000 characters, persisted via /api/components.", source: "packages/schema/src/workspace-agent.ts", evidence: "export const COMPONENT_CODE_MAX = 200_000;" },
+      { text: "Pin a widget onto a canvas with pinToCanvas: true or manage_live_panel, which creates a live-panel node whose state and props can be updated live.", source: "packages/agent/src/workspace-tools.ts", evidence: "async manage_live_panel(ctx, input)" },
+      { text: "video_to_component samples keyframes and probes video metadata from a library video item to synthesize a runnable component artifact.", source: "apps/web/src/agent-server/video-to-component.ts", evidence: "export interface VideoToComponentOutput {" },
+    ],
+  },
+  "toolbar-chrome": {
+    title: "Declarative toolbar chrome",
+    lines: [
+      { text: "Canvas toolbar tools are stored per scope (default or canvas:<id>) in ChromeStore via /api/chrome.", source: "packages/data/src/chrome-store.ts", evidence: 'get(scopeKey = "default"): CanvasChromeConfig | null' },
+      { text: "Each tool places an item in rail, more, tray or sidebar and triggers a builtin, macro, widget or prompt action.", source: "packages/schema/src/workspace-agent.ts", evidence: 'export const CanvasToolPlacementSchema = z.enum(["rail", "more", "tray", "sidebar"]);' },
+      { text: "Use manage_chrome to inspect, upsert_tool, remove_tool, reorder_tools or reset toolbar configs; from library scope it edits the default toolbar unless canvasId or scope is given.", source: "packages/agent/src/workspace-tools.ts", evidence: "async manage_chrome(ctx, input)" },
+    ],
+  },
+  "web-research": {
+    title: "Web research & asset saving",
+    lines: [
+      { text: "research_web searches web sources or inspects a URL via /api/agent/research; pass query, url or both.", source: "apps/web/src/app/api/agent/research/route.ts", evidence: 'const path = "/api/agent/research";' },
+      { text: "Outbound fetches block localhost, link-local, metadata and private IPv4/IPv6 addresses and follow at most 3 redirects.", source: "apps/web/src/agent-server/research.ts", evidence: "const MAX_REDIRECTS = 3;" },
+      { text: "save_web_asset downloads or saves a URL into the user library (optionally onto a board and placed on a canvas).", source: "packages/agent/src/workspace-tools.ts", evidence: "async save_web_asset(ctx, input)" },
+    ],
+  },
+  "undo-receipts": {
+    title: "Undo & action receipts",
+    lines: [
+      { text: "Agent mutations record receipts (with runId, scope, summary and changes) and soft-deleted trash entries in ReceiptStore.", source: "packages/data/src/receipts-store.ts", evidence: "export class ReceiptStore {" },
+      { text: "Call undo_run with a receiptId or runId to revert recorded changes via /api/agent/undo, restoring trashed items, boards, components, chrome configs or picks.", source: "apps/web/src/app/api/agent/undo/route.ts", evidence: 'const path = "/api/agent/undo";' },
+      { text: "When given a runId, undo_run queries /agent/undo?runId=... directly to find the undoable receipt for that run.", source: "packages/agent/src/workspace-tools.ts", evidence: "async undo_run(ctx, input)" },
+    ],
+  },
+  "ui-follow": {
+    title: "Live UI commands & follow mode",
+    lines: [
+      { text: "ui_command dispatches live browser actions (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview) and waits up to 15 seconds for browser acknowledgement.", source: "apps/web/src/agent-server/client-bridge.ts", evidence: "const DEFAULT_TIMEOUT_MS = 15_000;" },
+      { text: "The Follow Agent toggle (stored under stash:agent:follow, on by default) controls whether navigate commands move the open browser tab; when off, navigate returns skipped: true.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: 'const FOLLOW_KEY = "stash:agent:follow";' },
+      { text: "Only internal workspace paths starting with / are allowed for navigate commands; external URLs are rejected.", source: "apps/web/src/agent-ui/client-bridge-ui.tsx", evidence: '"Only in-app paths are allowed"' },
+    ],
+  },
 };
 
 /** No topic: the topic list. A topic: its statements, text only. */

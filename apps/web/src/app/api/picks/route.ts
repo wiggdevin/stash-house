@@ -2,6 +2,8 @@ import { PickStore } from "@stash/data";
 import { CANVAS_ID_PATTERN, PICKS_MAX } from "@stash/schema";
 import { z } from "zod";
 import { apiRoute, badInput, jsonRoute, notFound, parseOptionalJson, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
+import { itemExists } from "@/library/server/catalog";
+import { agentRunIdOf, recordAgentChange } from "../_agent-receipt";
 
 const path = "/api/picks";
 const CanvasIdSchema = z.string().regex(CANVAS_ID_PATTERN);
@@ -38,11 +40,12 @@ const DeletePickBodySchema = z.strictObject({
   clear: z.boolean().optional(),
 });
 
-const normalizeRole = (role: string | null | undefined): string | null | undefined => {
+const normalizeRole = (role: string | null | undefined): "background" | "component" | null | undefined => {
   if (role === undefined) return undefined;
   if (role === null) return null;
-  const trimmed = role.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  const trimmed = role.trim().toLowerCase();
+  if (!trimmed) return null;
+  return trimmed === "background" ? "background" : "component";
 };
 
 export const GET = apiRoute(path, "GET", (req) => {
@@ -53,24 +56,38 @@ export const GET = apiRoute(path, "GET", (req) => {
 });
 
 export const POST = jsonRoute(path, "POST", AddPickBodySchema, (data, req) => {
-  const store = new PickStore(storeOf(req));
+  const store = storeOf(req);
+  if (!itemExists(data.itemId, store)) return notFound("unknown item");
+  const picks = new PickStore(store);
+  const before = agentRunIdOf(req) ? picks.list(data.canvasId) : null;
   const role = normalizeRole(data.role);
-  store.add(data.canvasId, {
+  picks.add(data.canvasId, {
     itemId: data.itemId,
     part: data.part ?? null,
     ...(role !== undefined ? { role } : {}),
   });
-  return Response.json({ picks: store.list(data.canvasId) });
+  if (before) {
+    recordAgentChange(req, { action: "update_picks", canvasId: data.canvasId, before }, "Added canvas pick");
+  }
+  return Response.json({ picks: picks.list(data.canvasId) });
 });
 
 export const PATCH = jsonRoute(path, "PATCH", PatchPickBodySchema, (data, req) => {
-  const store = new PickStore(storeOf(req));
+  const picks = new PickStore(storeOf(req));
+  const before = agentRunIdOf(req) ? picks.list(data.canvasId) : null;
   if ("items" in data) {
-    return Response.json({ picks: store.reorder(data.canvasId, data.items) });
+    const next = picks.reorder(data.canvasId, data.items);
+    if (before) {
+      recordAgentChange(req, { action: "update_picks", canvasId: data.canvasId, before }, "Reordered canvas picks");
+    }
+    return Response.json({ picks: next });
   }
-  const updated = store.setRole(data.canvasId, data.itemId, normalizeRole(data.role) ?? null, data.part ?? null);
+  const updated = picks.setRole(data.canvasId, data.itemId, normalizeRole(data.role) ?? null, data.part ?? null);
   if (!updated) return notFound("pick not found");
-  return Response.json({ picks: store.list(data.canvasId) });
+  if (before) {
+    recordAgentChange(req, { action: "update_picks", canvasId: data.canvasId, before }, "Updated canvas pick role");
+  }
+  return Response.json({ picks: picks.list(data.canvasId) });
 });
 
 export const DELETE = apiRoute(path, "DELETE", async (req) => {
@@ -84,15 +101,19 @@ export const DELETE = apiRoute(path, "DELETE", async (req) => {
   const clear = body.data.clear ?? url.get("clear") === "1";
   const itemId = body.data.itemId ?? url.get("itemId") ?? undefined;
   const part = body.data.part !== undefined ? body.data.part : (url.get("part") ?? null);
-  const store = new PickStore(storeOf(req));
+  const picks = new PickStore(storeOf(req));
+  const before = agentRunIdOf(req) ? picks.list(canvasId) : null;
   if (clear) {
-    store.clear(canvasId);
+    picks.clear(canvasId);
   } else if (itemId) {
-    store.remove(canvasId, itemId, part);
+    picks.remove(canvasId, itemId, part);
   } else {
     return badInput("give itemId or clear: true");
   }
-  return Response.json({ picks: store.list(canvasId) });
+  if (before) {
+    recordAgentChange(req, { action: "update_picks", canvasId, before }, clear ? "Cleared canvas picks" : "Removed canvas pick");
+  }
+  return Response.json({ picks: picks.list(canvasId) });
 });
 
 export const OPTIONS = scopedOptions(path);

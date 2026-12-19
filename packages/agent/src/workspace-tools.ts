@@ -6,7 +6,7 @@ import {
   setNodeTransform, setParent, setShot, setView, setVisible, updateLivePanel, type OpOrigin,
 } from "@stash/doc";
 import {
-  scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
+  resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
   type LivePanelNode, type WorkspaceAgentToolName,
 } from "@stash/schema";
 import type { Doc } from "yjs";
@@ -200,6 +200,22 @@ async function pinArtifactOnCanvas(
   });
 }
 
+function resolveChromeScope(ctx: ToolContext, input: { scope?: string; canvasId?: string }): string {
+  if (input.scope) return input.scope;
+  if (input.canvasId) return `canvas:${input.canvasId}`;
+  if (ctx.config.scope.type === "canvas") return scopeKey(ctx.config.scope);
+  return "default";
+}
+
+async function readEffectiveChrome(ctx: ToolContext, scope: string): Promise<{ config: CanvasChromeConfig | null; inheritedFrom?: "default" }> {
+  const direct = await call<{ config: CanvasChromeConfig | null }>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`);
+  if (direct.config !== null || scope === "default") {
+    return { config: direct.config };
+  }
+  const fallback = await call<{ config: CanvasChromeConfig | null }>(ctx, "/chrome?scope=default");
+  return fallback.config !== null ? { config: fallback.config, inheritedFrom: "default" } : { config: null };
+}
+
 async function notifyChromeRefresh(ctx: ToolContext, scope: string): Promise<void> {
   try {
     const signal = typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(1500) : undefined;
@@ -238,9 +254,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   },
 
   async merge_boards(ctx, input) {
-    const body: Json = { sourceIds: input.sourceIds };
-    if (input.deleteSources !== undefined) body.deleteSources = input.deleteSources;
-    return call<Json>(ctx, `/boards/${encodeURIComponent(input.targetId)}/merge`, post(body));
+    const body: Json = { sourceIds: input.sourceIds, deleteSources: input.deleteSources ?? false };
+    const path = `/boards/${encodeURIComponent(input.targetId)}/merge${input.preview ? "?preview=1" : ""}`;
+    return call<Json>(ctx, path, post(body));
   },
 
   async duplicate_board(ctx, input) {
@@ -279,9 +295,25 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       }
       const { saves } = await call<{ saves: Json[] }>(ctx, `/saves?boardId=${encodeURIComponent(input.boardId!)}`);
       const wanted = new Set(input.itemIds!);
-      const matched = saves
-        .filter((s) => wanted.has(s.itemId) && (input.part === undefined || (s.part ?? null) === (input.part ?? null)))
-        .map((s) => String(s.id));
+      const matchedSaves = saves.filter(
+        (s) => wanted.has(s.itemId) && (input.part === undefined || (s.part ?? null) === (input.part ?? null)),
+      );
+      if (input.part === undefined) {
+        const byItem = new Map<string, Array<{ saveId: string; itemId: string; part: string | null }>>();
+        for (const s of matchedSaves) {
+          const entry = { saveId: String(s.id), itemId: String(s.itemId), part: typeof s.part === "string" ? s.part : null };
+          const list = byItem.get(entry.itemId);
+          if (list) list.push(entry);
+          else byItem.set(entry.itemId, [entry]);
+        }
+        const ambiguous = [...byItem.values()].filter((list) => list.length > 1).flat();
+        if (ambiguous.length) {
+          throw new ToolError(
+            `ambiguous remove: multiple saves match the same itemId on board ${input.boardId}. Pass saveIds or an explicit part (or part: null for the whole item). Candidates: ${JSON.stringify(ambiguous)}`,
+          );
+        }
+      }
+      const matched = matchedSaves.map((s) => String(s.id));
       if (!matched.length) return { action: "remove", boardId: input.boardId, removed: 0, saveIds: [] };
       const res = await call<Json>(ctx, "/saves", jsonInit("DELETE", { saveIds: matched }));
       return { action: "remove", boardId: input.boardId, saveIds: matched, ...res };
@@ -396,38 +428,13 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       const res = await call<{ picks: Json[] }>(ctx, "/picks", jsonInit("DELETE", { canvasId: cid, clear: true }));
       return untrusted({ canvasId: cid, picks: res.picks });
     }
-    // reorder: preserve existing roles using standard GET -> DELETE clear -> POST sequence
-    const current = await call<{ picks: Json[] }>(ctx, `/picks?canvasId=${encodeURIComponent(cid)}`);
-    const keyOf = (itemId: string, part?: string | null) => `${itemId}\u0000${part ?? ""}`;
-    const roleByKey = new Map<string, string | null>();
-    for (const p of current.picks) roleByKey.set(keyOf(p.itemId, p.part), p.role ?? null);
-    const seen = new Set<string>();
-    const ordered: Array<{ itemId: string; part: string | null; role: string | null }> = [];
-    for (const it of input.items!) {
-      const k = keyOf(it.itemId, it.part ?? null);
-      if (seen.has(k)) continue;
-      seen.add(k);
-      ordered.push({ itemId: it.itemId, part: it.part ?? null, role: roleByKey.get(k) ?? null });
-    }
-    for (const p of current.picks) {
-      const k = keyOf(p.itemId, p.part ?? null);
-      if (!seen.has(k)) {
-        seen.add(k);
-        ordered.push({ itemId: p.itemId, part: p.part ?? null, role: p.role ?? null });
-      }
-    }
-    await call<{ picks: Json[] }>(ctx, "/picks", jsonInit("DELETE", { canvasId: cid, clear: true }));
-    let latest: Json[] = [];
-    for (const entry of ordered) {
-      const res = await call<{ picks: Json[] }>(ctx, "/picks", post({
-        canvasId: cid,
-        itemId: entry.itemId,
-        ...(entry.part !== null ? { part: entry.part } : {}),
-        ...(entry.role !== null ? { role: entry.role } : {}),
-      }));
-      latest = res.picks;
-    }
-    return untrusted({ canvasId: cid, picks: latest });
+    // atomic reorder via PATCH /picks { canvasId, items }
+    const items = input.items!.map((it) => ({
+      itemId: it.itemId,
+      ...(it.part !== undefined ? { part: it.part } : {}),
+    }));
+    const res = await call<{ picks: Json[] }>(ctx, "/picks", jsonInit("PATCH", { canvasId: cid, items }));
+    return untrusted({ canvasId: cid, picks: res.picks });
   },
 
   // === Canvases & Cross-Canvas ===
@@ -448,8 +455,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   },
 
   async delete_canvas(ctx, input) {
-    await ctx.peerManager?.closeCanvas(input.canvasId);
     const res = await call<{ deleted?: string }>(ctx, `/canvases/${encodeURIComponent(input.canvasId)}`, { method: "DELETE" });
+    const scopeCanvasId = ctx.config.scope.type === "canvas" ? ctx.config.scope.canvasId : undefined;
+    if (input.canvasId !== scopeCanvasId) await ctx.peerManager?.closeCanvas(input.canvasId);
     return { deleted: res.deleted ?? input.canvasId };
   },
 
@@ -805,7 +813,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
 
   // === Web Research & Ingestion ===
   async research_web(ctx, input) {
-    const body: Json = { action: "search", query: input.query };
+    const body: Json = { action: "search" };
+    if (input.query !== undefined) body.query = input.query;
     if (input.url !== undefined) body.url = input.url;
     if (input.mode !== undefined) body.mode = input.mode;
     if (input.limit !== undefined) body.limit = input.limit;
@@ -858,19 +867,19 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
 
   // === Declarative Chrome ===
   async manage_chrome(ctx, input) {
-    const scope = scopeKey(ctx.config.scope);
+    const scope = resolveChromeScope(ctx, input);
     if (input.action === "get") {
-      const res = await call<{ config: CanvasChromeConfig | null }>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`);
-      return untrusted({ scope, config: res.config });
+      const { config, inheritedFrom } = await readEffectiveChrome(ctx, scope);
+      return untrusted({ scope, effective: true, ...(inheritedFrom ? { inheritedFrom } : {}), config: resolveChromeConfig(config) });
     }
     if (input.action === "reset") {
       const res = await call<Json>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`, { method: "DELETE" });
       await notifyChromeRefresh(ctx, scope);
-      return { scope, reset: true, ...res };
+      return { scope, effective: true, reset: true, ...res };
     }
 
-    const currentRes = await call<{ config: CanvasChromeConfig | null }>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`);
-    const base: CanvasChromeConfig = currentRes.config ?? { version: 1, tools: [] };
+    const { config: currentConfig } = await readEffectiveChrome(ctx, scope);
+    const base: CanvasChromeConfig = resolveChromeConfig(currentConfig);
     let nextTools: CanvasToolDef[] = [...base.tools];
 
     if (input.action === "upsert_tool") {
@@ -896,6 +905,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       nextTools = [...reordered, ...others];
     }
 
+    if (nextTools.length === 0) throw new ToolError("refusing to save an empty toolbar; use reset");
     const nextConfig: CanvasChromeConfig = {
       version: 1,
       tools: nextTools,
@@ -903,10 +913,35 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     };
     const saved = await call<{ config: CanvasChromeConfig }>(ctx, "/chrome", jsonInit("PUT", { scope, config: nextConfig }));
     await notifyChromeRefresh(ctx, scope);
-    return untrusted({ scope, config: saved.config });
+    return untrusted({ scope, effective: true, config: saved.config });
   },
 
   // === Interactive Widgets, Components & MP4->Component ===
+  async list_components(ctx, input) {
+    const qs = input.limit !== undefined ? `?limit=${encodeURIComponent(String(input.limit))}` : "";
+    const { artifacts } = await call<{ artifacts: ComponentArtifact[] }>(ctx, `/components${qs}`);
+    return untrusted({
+      artifacts: artifacts.map((a) => ({
+        id: a.id,
+        title: a.title,
+        version: a.version,
+        runtime: a.runtime,
+        sourceItemId: a.sourceItemId ?? null,
+        hasCss: Boolean(a.css),
+        createdAt: a.createdAt,
+        updatedAt: a.updatedAt,
+      })),
+    });
+  },
+
+  async get_component(ctx, input) {
+    const { artifact } = await call<{ artifact: ComponentArtifact }>(
+      ctx,
+      `/components/${encodeURIComponent(input.artifactId)}`,
+    );
+    return untrusted({ artifact });
+  },
+
   async create_component(ctx, input) {
     const body: Json = {
       title: input.title,
@@ -918,6 +953,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.defaultProps !== undefined) body.defaultProps = input.defaultProps;
     if (input.sourceItemId !== undefined) body.sourceItemId = input.sourceItemId;
     if (input.interactionModel !== undefined) body.interactionModel = input.interactionModel;
+    if (input.boardId !== undefined) body.boardId = input.boardId;
 
     const { artifact } = await call<{ artifact: ComponentArtifact }>(ctx, "/components", post(body));
     const pinned = input.pinToCanvas ? await pinArtifactOnCanvas(ctx, input.canvasId, artifact, "create_component") : undefined;
@@ -960,16 +996,17 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       const res = await call<Json>(ctx, "/agent/undo", post({ receiptId: input.receiptId }));
       return untrusted(res);
     }
-    const scope = scopeKey(ctx.config.scope);
-    const scoped = await call<{ receipts: Json[] }>(ctx, `/agent/undo?scope=${encodeURIComponent(scope)}&limit=50`);
-    let match = scoped.receipts.find((r) => r.runId === input.runId && !r.undoneAt);
+    const runId = input.runId!;
+    const direct = await call<{ receipts: Json[] }>(ctx, `/agent/undo?runId=${encodeURIComponent(runId)}`);
+    let match = direct.receipts.find((r) => r.runId === runId && !r.undoneAt);
     if (!match) {
-      const all = await call<{ receipts: Json[] }>(ctx, "/agent/undo?limit=50");
-      match = all.receipts.find((r) => r.runId === input.runId && !r.undoneAt);
+      const scope = scopeKey(ctx.config.scope);
+      const scoped = await call<{ receipts: Json[] }>(ctx, `/agent/undo?scope=${encodeURIComponent(scope)}&limit=50`);
+      match = scoped.receipts.find((r) => r.runId === runId && !r.undoneAt);
     }
-    if (!match) throw new ToolError(`no undoable receipt found for run ${input.runId}`);
+    if (!match) throw new ToolError(`no undoable receipt found for run ${runId}`);
     const res = await call<Json>(ctx, "/agent/undo", post({ receiptId: match.id }));
-    return untrusted({ ...res, receiptId: match.id, runId: input.runId });
+    return untrusted({ ...res, receiptId: match.id, runId });
   },
 };
 
@@ -977,7 +1014,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   create_board: "Create a new user board (optional description, parentId for a sub-board, isPrivate).",
   update_board: "Update a user board's title, description, privacy, cover item, parentId or ord.",
   delete_board: "Delete a user board and its nested sub-boards (removes their saves, not library items).",
-  merge_boards: "Merge saves from one or more source boards into targetId, optionally deleting the source boards.",
+  merge_boards: "Merge saves from one or more source boards into targetId (deleteSources defaults to false; pass preview: true for a dry-run impact preview).",
   duplicate_board: "Duplicate a board and its saves under an optional new title.",
   set_board_prefs: "Set a board's sort order (custom, newest, oldest, random) and optional shuffle seed.",
   reorder_boards: "Persist a custom display order for boards (optionally within a parentId).",
@@ -1009,7 +1046,9 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview).",
   research_web: "Search the web or inspect a URL for visual references, inspiration and metadata.",
   save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas).",
-  manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools for the current scope.",
+  manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools (optional scope or canvasId; defaults to the current canvas or 'default' from library scope).",
+  list_components: "List saved interactive component/widget artifacts (metadata without code; optional limit up to 100).",
+  get_component: "Fetch a saved interactive component/widget artifact in full by artifactId (code, CSS, propsSchema, defaultProps, interactionModel).",
   create_component: "Create an interactive component/widget artifact (declarative, html or react) and optionally pin it to a canvas.",
   update_component: "Update an existing interactive component/widget artifact's code, CSS, props or interaction model.",
   video_to_component: "Extract keyframes and an interaction model from a video item to synthesize a runnable interactive component, optionally pinning it to a canvas.",

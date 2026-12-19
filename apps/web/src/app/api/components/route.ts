@@ -2,6 +2,7 @@ import { ComponentStore } from "@stash/data";
 import { COMPONENT_CODE_MAX, COMPONENT_CSS_MAX, ComponentRuntimeSchema } from "@stash/schema";
 import { z } from "zod";
 import { apiRoute, jsonRoute, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
+import { recordAgentChange } from "../_agent-receipt";
 
 const path = "/api/components";
 
@@ -29,6 +30,7 @@ export const GET = apiRoute(path, "GET", (req) => {
 
 export const POST = jsonRoute(path, "POST", CreateComponentBodySchema, (data, req) => {
   const artifact = new ComponentStore(storeOf(req)).create(data);
+  recordAgentChange(req, { action: "create_component", artifactId: artifact.id }, `Created component "${artifact.title}"`);
   return Response.json({ artifact }, { status: 201 });
 });
 

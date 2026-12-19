@@ -214,13 +214,15 @@ export class Store {
   }
   listBoards(): Board[] { this.ensureAgentFirstTables(); return (this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace ORDER BY ord ASC, created_at ASC").all() as Row[]).map((r) => this.toBoard(r)); }
   getBoard(id: string): Board | null { const r = this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined; return r ? this.toBoard(r) : null; }
-  createBoard(input: { title: string; description?: string | null; parentId?: string | null; isPrivate?: boolean }): Board {
+  createBoard(input: { id?: string; title: string; description?: string | null; parentId?: string | null; isPrivate?: boolean; cover?: string | null; ord?: number }): Board {
     this.ensureAgentFirstTables();
     if (input.parentId && !this.getBoard(input.parentId)) throw new StoreAccessError(404);
-    const id = uid("b"), now = nowIso();
-    const nextOrd = Number((this.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS next_ord FROM boards WHERE workspace_id = :workspace").get() as { next_ord: number }).next_ord);
-    this.prepare("INSERT INTO boards (workspace_id, created_by, id, slug, title, description, parent_id, is_private, created_at, updated_at, ord) VALUES (:workspace, :actor, ?,?,?,?,?,?,?,?,?)")
-      .run(id, `${slugify(input.title)}-${id.slice(2, 8)}`, input.title, input.description ?? null, input.parentId ?? null, input.isPrivate ? 1 : 0, now, now, nextOrd);
+    const id = input.id && !this.getBoard(input.id) ? input.id : uid("b"), now = nowIso();
+    const nextOrd = input.ord !== undefined && Number.isInteger(input.ord) && input.ord >= 0
+      ? input.ord
+      : Number((this.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS next_ord FROM boards WHERE workspace_id = :workspace").get() as { next_ord: number }).next_ord);
+    this.prepare("INSERT INTO boards (workspace_id, created_by, id, slug, title, description, cover, parent_id, is_private, created_at, updated_at, ord) VALUES (:workspace, :actor, ?,?,?,?,?,?,?,?,?,?)")
+      .run(id, `${slugify(input.title)}-${id.slice(2, 8)}`, input.title, input.description ?? null, input.cover ?? null, input.parentId ?? null, input.isPrivate ? 1 : 0, now, now, nextOrd);
     return this.getBoard(id)!;
   }
   transaction<T>(fn: () => T): T { return runInTransaction(this.#db, () => { this.assertActive(); return fn(); }); }
@@ -268,15 +270,36 @@ export class Store {
       return this.getBoard(id);
     });
   }
-  reorderBoards(ids: readonly string[]): Board[] {
+  reorderBoards(ids: readonly string[], parentId?: string | null): Board[] {
     this.ensureAgentFirstTables();
     if (new Set(ids).size !== ids.length) throw new Error("board ids must be unique");
     return this.transaction(() => {
+      if (parentId !== undefined && parentId !== null) {
+        if (ids.includes(parentId)) throw new Error("board cannot be its own parent");
+        if (!this.prepare("SELECT 1 FROM boards WHERE workspace_id = :workspace AND id = ?").get(parentId)) throw new StoreAccessError(404);
+      }
       for (const id of ids) {
         if (!this.prepare("SELECT 1 FROM boards WHERE workspace_id = :workspace AND id = ?").get(id)) throw new StoreAccessError(404);
+        if (parentId !== undefined && parentId !== null) {
+          const visited = new Set<string>([id]);
+          let cursor: string | null = parentId;
+          while (cursor) {
+            if (visited.has(cursor)) throw new Error("board parent cycle detected");
+            visited.add(cursor);
+            const ancestor = this.prepare("SELECT parent_id FROM boards WHERE workspace_id = :workspace AND id = ?").get(cursor) as { parent_id: string | null } | undefined;
+            if (!ancestor) throw new StoreAccessError(404);
+            cursor = ancestor.parent_id;
+          }
+        }
       }
-      const now = nowIso(), stmt = this.prepare("UPDATE boards SET ord = ?, updated_at = ? WHERE workspace_id = :workspace AND id = ?");
-      ids.forEach((id, idx) => stmt.run(idx, now, id));
+      const now = nowIso();
+      if (parentId !== undefined) {
+        const stmt = this.prepare("UPDATE boards SET ord = ?, parent_id = ?, updated_at = ? WHERE workspace_id = :workspace AND id = ?");
+        ids.forEach((id, idx) => stmt.run(idx, parentId, now, id));
+      } else {
+        const stmt = this.prepare("UPDATE boards SET ord = ?, updated_at = ? WHERE workspace_id = :workspace AND id = ?");
+        ids.forEach((id, idx) => stmt.run(idx, now, id));
+      }
       return this.listBoards();
     });
   }
@@ -338,12 +361,18 @@ export class Store {
     return parsed;
   }
   getItem(id: string): StashItem | null { const r = this.prepare("SELECT json FROM items WHERE workspace_id = :workspace AND id = ?").get(id) as { json: string } | undefined; return r ? StashItemSchema.parse(JSON.parse(r.json)) : null; }
+  listMembershipsOfItem(id: string): Membership[] {
+    return (this.prepare("SELECT kit_id, item_id, part, role, ord FROM memberships WHERE workspace_id = :workspace AND (item_id = ? OR kit_id = ?) ORDER BY ord ASC").all(id, id) as Row[])
+      .map((r) => ({ kitId: String(r.kit_id), itemId: String(r.item_id), part: (r.part as string | null) ?? null, role: String(r.role) as Membership["role"], order: String(r.ord) }));
+  }
   deleteItem(id: string): { removedSaves: number } | null {
     if (strictWorkspace()) this.assertOwner();
     if (!this.prepare("SELECT 1 FROM items WHERE workspace_id = :workspace AND id = ?").get(id)) return null;
+    this.ensureAgentFirstTables();
     return this.transaction(() => {
       const removedSaves = Number(this.prepare("DELETE FROM saves WHERE workspace_id = :workspace AND item_id = ?").run(id).changes);
       this.prepare("DELETE FROM memberships WHERE workspace_id = :workspace AND (item_id = ? OR kit_id = ?)").run(id, id);
+      this.prepare("DELETE FROM canvas_picks WHERE workspace_id = :workspace AND item_id = ?").run(id);
       this.prepare("DELETE FROM items WHERE workspace_id = :workspace AND id = ?").run(id);
       this.prepare("UPDATE boards SET cover = NULL WHERE workspace_id = :workspace AND cover = ?").run(id);
       return { removedSaves };

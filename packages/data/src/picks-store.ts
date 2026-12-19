@@ -1,4 +1,4 @@
-import { PickRecordSchema, type PickRecord } from "@stash/schema";
+import { PICKS_MAX, PickRecordSchema, type PickRecord } from "@stash/schema";
 import type { Store } from "./store";
 import { nowIso } from "./util";
 
@@ -62,6 +62,18 @@ export class PickStore {
         }
         return toPick(existing);
       }
+      const count = Number(
+        (
+          this.store
+            .prepare(
+              "SELECT COUNT(*) AS n FROM canvas_picks WHERE workspace_id = :workspace AND canvas_id = ?",
+            )
+            .get(canvasId) as { n: number }
+        ).n,
+      );
+      if (count >= PICKS_MAX) {
+        throw new Error(`a canvas holds at most ${PICKS_MAX} picks`);
+      }
       const nextOrd = Number(
         (
           this.store
@@ -121,12 +133,24 @@ export class PickStore {
   reorder(canvasId: string, items: readonly { itemId: string; part?: string | null }[]): PickRecord[] {
     this.store.ensureAgentFirstTables();
     this.store.transaction(() => {
+      const existing = this.list(canvasId);
       const stmt = this.store.prepare(
         "UPDATE canvas_picks SET ord = ? WHERE workspace_id = :workspace AND canvas_id = ? AND item_id = ? AND part = ?",
       );
-      items.forEach((item, idx) => {
-        stmt.run(idx, canvasId, item.itemId, normPart(item.part));
-      });
+      const seen = new Set<string>();
+      let idx = 0;
+      for (const item of items) {
+        const key = `${item.itemId}\u0000${normPart(item.part)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const res = stmt.run(idx, canvasId, item.itemId, normPart(item.part));
+        if (Number(res.changes) > 0) idx++;
+      }
+      for (const p of existing) {
+        const key = `${p.itemId}\u0000${normPart(p.part)}`;
+        if (seen.has(key)) continue;
+        stmt.run(idx++, canvasId, p.itemId, normPart(p.part));
+      }
     });
     return this.list(canvasId);
   }

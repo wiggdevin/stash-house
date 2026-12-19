@@ -130,6 +130,20 @@ function references(query: (sql: string) => Record<string, unknown>[]): Set<stri
     }
     if (r.context !== null) walk(AgentContextSchema.parse(JSON.parse(String(r.context))));
   }
+  try {
+    for (const r of query("SELECT payload_json, restored_at FROM trash_entries")) {
+      if (r.restored_at == null && typeof r.payload_json === "string") {
+        collectUploads(JSON.parse(r.payload_json), used, false);
+      }
+    }
+  } catch { /* trash_entries table created lazily by ensureAgentFirstTables */ }
+  try {
+    for (const r of query("SELECT changes_json, undone_at FROM agent_receipts")) {
+      if (r.undone_at == null && typeof r.changes_json === "string") {
+        collectUploads(JSON.parse(r.changes_json), used, false);
+      }
+    }
+  } catch { /* agent_receipts table created lazily by ensureAgentFirstTables */ }
   return used;
 }
 

@@ -302,14 +302,16 @@ describe("Workspace agent tools registration, scoping and input validation", () 
     "research_web",
     "save_web_asset",
     "manage_chrome",
+    "list_components",
+    "get_component",
     "create_component",
     "update_component",
     "video_to_component",
     "undo_run",
   ] as const;
 
-  it("registers all 40 workspace agent tools in exact scopes without changing fenced/seat/canvas-read sets", () => {
-    expect(WORKSPACE_AGENT_TOOLS).toHaveLength(40);
+  it("registers all 42 workspace agent tools in exact scopes without changing fenced/seat/canvas-read sets", () => {
+    expect(WORKSPACE_AGENT_TOOLS).toHaveLength(42);
     expect([...WORKSPACE_AGENT_TOOLS].sort()).toEqual([...EXPECTED_CANVAS_ONLY, ...EXPECTED_WORKSPACE_WIDE].sort());
     expect([...WORKSPACE_CANVAS_WRITE_TOOLS].sort()).toEqual([...EXPECTED_CANVAS_ONLY].sort());
 
@@ -380,6 +382,8 @@ describe("Workspace agent tools registration, scoping and input validation", () 
       research_web: { query: "swiss poster grids", mode: "search", limit: 5 },
       save_web_asset: { url: "https://example.com/poster.png", kind: "image", boardId: "b1", placeOnCanvas: true },
       manage_chrome: { action: "get" },
+      list_components: { limit: 20 },
+      get_component: { artifactId: "cmp_1" },
       create_component: { title: "Dial", runtime: "html", code: "<button>Go</button>", pinToCanvas: true },
       update_component: { artifactId: "cmp_1", css: "button { color: red; }" },
       video_to_component: { itemId: "v1", runtime: "react", startMs: 0, endMs: 2500, sampleFrames: 6 },

@@ -2,7 +2,7 @@ import {
   createCanvasDoc, createFrame, explode, get, getFrame, getLivePanel, listGroups, listItemNodes,
   listLivePanels, LOCAL, pinWidgetPanel, placeItem, setLocked,
 } from "@stash/doc";
-import { WORKSPACE_AGENT_TOOLS, WORKSPACE_CANVAS_WRITE_TOOLS, type CanvasChromeConfig, type ComponentArtifact } from "@stash/schema";
+import { DEFAULT_CANVAS_TOOLS, WORKSPACE_AGENT_TOOLS, WORKSPACE_CANVAS_WRITE_TOOLS, type CanvasChromeConfig, type ComponentArtifact } from "@stash/schema";
 import { describe, expect, it, vi } from "vitest";
 import { readConfig } from "../src/config";
 import { call as makerCall } from "../src/maker/http";
@@ -50,8 +50,8 @@ const sampleItem = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("Stage 2 Lane 2A: config, error cap, CanvasPeerManager, autonomy & upgraded tools", () => {
-  it("registers all 40 workspace tools with handlers, descriptions, and proper scope filtering", () => {
-    expect(WORKSPACE_AGENT_TOOLS).toHaveLength(40);
+  it("registers all 42 workspace tools with handlers, descriptions, and proper scope filtering", () => {
+    expect(WORKSPACE_AGENT_TOOLS).toHaveLength(42);
     for (const name of WORKSPACE_AGENT_TOOLS) {
       expect(typeof H[name]).toBe("function");
       expect(typeof TOOL_DESCRIPTIONS[name]).toBe("string");
@@ -59,7 +59,7 @@ describe("Stage 2 Lane 2A: config, error cap, CanvasPeerManager, autonomy & upgr
     }
     const lib = toolsForScope({ type: "library" });
     for (const t of WORKSPACE_CANVAS_WRITE_TOOLS) expect(lib).not.toContain(t);
-    for (const crossCanvas of ["list_canvases", "create_canvas", "rename_canvas", "delete_canvas", "place_assets", "manage_picks", "ui_command", "research_web", "save_web_asset", "manage_chrome", "create_component", "update_component", "video_to_component", "undo_run"]) {
+    for (const crossCanvas of ["get_canvas", "list_canvases", "create_canvas", "rename_canvas", "delete_canvas", "place_assets", "manage_picks", "ui_command", "research_web", "save_web_asset", "manage_chrome", "list_components", "get_component", "create_component", "update_component", "video_to_component", "undo_run"]) {
       expect(lib).toContain(crossCanvas);
     }
   });
@@ -98,12 +98,16 @@ describe("Stage 2 Lane 2A: config, error cap, CanvasPeerManager, autonomy & upgr
     await H.move_nodes(autoCtx, { nodeIds: [humanA], dx: 50, dy: 25 });
     expect(get<{ left: number }>(doc, "artboards", humanA)?.left).toBe(50);
 
-    const rem = await H.remove_nodes(autoCtx, { nodeIds: [humanA, humanLocked] }) as { removed: string[]; refused: string[] };
+    const rem = await H.remove_nodes(autoCtx, { nodeIds: [humanA, humanLocked] }) as {
+      removed: string[]; refused: string[]; snapshotCount: number; snapshotIds: string[];
+    };
     expect(rem.removed).toEqual([humanA]);
     expect(rem.refused).toEqual([humanLocked]);
+    expect(rem.snapshotCount).toBe(1);
+    expect(rem.snapshotIds).toEqual([humanA]);
   });
 
-  it("allows direct paid generation when allowGeneration && ownerAutonomy, but blocks for outside agents", async () => {
+  it("decouples paid generation from ownerAutonomy alone and blocks outside agents", async () => {
     const routes = {
       "POST /generate/estimate": () => [200, {
         estimate: {
@@ -115,6 +119,11 @@ describe("Stage 2 Lane 2A: config, error cap, CanvasPeerManager, autonomy & upgr
         job: { id: "g_" + "a".repeat(32), status: "queued", mode: "generate", provider: "fal", model: "flux", credits: 2, itemId: null, nodeId: null, errorCode: null },
       }] as [number, unknown],
     };
+
+    // ownerAutonomy alone MUST NOT unlock paid generation when allowGeneration is false
+    const autoNoGen = makeTestCtx({ allowGeneration: false, ownerAutonomy: true, routes }).ctx;
+    await expect(H.generate_image(autoNoGen, { prompt: "sunset" })).rejects.toThrow(/cannot start a generation/);
+    await expect(H.remix_image(autoNoGen, { prompt: "sunset", sources: [{ itemId: "i1" }] })).rejects.toThrow(/cannot start a generation/);
 
     const nonAuto = makeTestCtx({ allowGeneration: true, ownerAutonomy: false, routes }).ctx;
     await expect(H.generate_image(nonAuto, { prompt: "sunset" })).rejects.toThrow(/paid run needs/);
@@ -198,14 +207,23 @@ describe("Stage 2 Lane 2A: config, error cap, CanvasPeerManager, autonomy & upgr
   });
 });
 
-describe("All 40 Workspace Agent Tools", () => {
-  it("handles all 7 board tools", async () => {
+describe("All 42 Workspace Agent Tools", () => {
+  it("handles all 7 board tools including safe merge defaults and preview", async () => {
     const { ctx, calls } = makeTestCtx({
       routes: {
         "POST /boards": (c) => [201, { board: { id: "b1", ...c.body } }],
         "PATCH /boards/b1": (c) => [200, { board: { id: "b1", ...c.body } }],
         "DELETE /boards/b1": () => [200, { deleted: "b1", boardIds: ["b1"], removedSaves: 2 }],
-        "POST /boards/b2/merge": (c) => [200, { preview: false, impact: { targetId: "b2", moved: 3, duplicates: 0, deletedBoards: c.body.sourceIds, totalAfter: 5 } }],
+        "POST /boards/b2/merge": (c) => [200, {
+          preview: c.path.includes("preview=1"),
+          impact: {
+            targetId: "b2",
+            moved: 3,
+            duplicates: 0,
+            deletedBoards: c.body.deleteSources ? c.body.sourceIds : [],
+            totalAfter: 5,
+          },
+        }],
         "POST /boards/b2/duplicate": (c) => [201, { preview: false, impact: { sourceId: "b2", title: c.body.title ?? "Copy", items: 5 }, board: { id: "b3", title: c.body.title ?? "Copy" } }],
         "PUT /boards/b2/prefs": (c) => [200, { prefs: { boardId: "b2", sort: c.body.sort, seed: c.body.seed ?? 0 } }],
         "POST /boards/reorder": () => [200, { ok: true }],
@@ -215,14 +233,19 @@ describe("All 40 Workspace Agent Tools", () => {
     expect(parseUntrusted(await H.create_board(ctx, { title: "Mood", description: "Refs", isPrivate: true })).board.id).toBe("b1");
     expect(parseUntrusted(await H.update_board(ctx, { boardId: "b1", title: "Mood 2", parentId: null, ord: 4 })).board.ord).toBe(4);
     expect(await H.delete_board(ctx, { boardId: "b1" })).toMatchObject({ deleted: "b1" });
-    expect(await H.merge_boards(ctx, { targetId: "b2", sourceIds: ["b1"], deleteSources: true })).toMatchObject({ impact: { moved: 3 } });
+    // Default merge keeps sources (deleteSources: false) and supports preview=1
+    const previewMerge = await H.merge_boards(ctx, { targetId: "b2", sourceIds: ["b1"], preview: true });
+    expect(previewMerge).toMatchObject({ preview: true, impact: { moved: 3, deletedBoards: [] } });
+    expect(await H.merge_boards(ctx, { targetId: "b2", sourceIds: ["b1"], deleteSources: true })).toMatchObject({ preview: false, impact: { moved: 3, deletedBoards: ["b1"] } });
     expect(parseUntrusted(await H.duplicate_board(ctx, { boardId: "b2", title: "Mood Clone" })).board.id).toBe("b3");
     expect(await H.set_board_prefs(ctx, { boardId: "b2", sort: "random", seed: 42 })).toMatchObject({ prefs: { sort: "random", seed: 42 } });
     expect(await H.reorder_boards(ctx, { boardIds: ["b3", "b2"] })).toMatchObject({ ok: true, boardIds: ["b3", "b2"] });
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
-      "POST /boards", "PATCH /boards/b1", "DELETE /boards/b1", "POST /boards/b2/merge",
+      "POST /boards", "PATCH /boards/b1", "DELETE /boards/b1", "POST /boards/b2/merge?preview=1", "POST /boards/b2/merge",
       "POST /boards/b2/duplicate", "PUT /boards/b2/prefs", "POST /boards/reorder",
     ]);
+    expect(calls[3]!.body).toEqual({ sourceIds: ["b1"], deleteSources: false });
+    expect(calls[4]!.body).toEqual({ sourceIds: ["b1"], deleteSources: true });
   });
 
   it("handles all 7 saves & library tools including crop_item dimension resolution", async () => {
@@ -272,9 +295,9 @@ describe("All 40 Workspace Agent Tools", () => {
     expect(await H.manage_pills(ctx, { action: "delete", pillId: "p2" })).toEqual({ deleted: "p2" });
   });
 
-  it("handles manage_picks (list, add, set_role, reorder, remove, clear)", async () => {
+  it("handles manage_picks (list, add, set_role, atomic PATCH reorder, remove, clear)", async () => {
     let picks: Array<{ canvasId: string; itemId: string; part: string | null; role: string | null; ord: number; createdAt: string }> = [];
-    const { ctx } = makeTestCtx({
+    const { ctx, calls } = makeTestCtx({
       routes: {
         "GET /picks": () => [200, { picks }],
         "POST /picks": (c) => {
@@ -282,6 +305,15 @@ describe("All 40 Workspace Agent Tools", () => {
           return [200, { picks: [...picks] }];
         },
         "PATCH /picks": (c) => {
+          if (Array.isArray(c.body.items)) {
+            const rank = new Map<string, number>(
+              (c.body.items as Array<{ itemId: string; part?: string | null }>).map((it, idx) => [`${it.itemId}\u0000${it.part ?? ""}`, idx]),
+            );
+            picks = [...picks]
+              .map((p) => ({ ...p, ord: rank.get(`${p.itemId}\u0000${p.part ?? ""}`) ?? p.ord + 1000 }))
+              .sort((a, b) => a.ord - b.ord);
+            return [200, { picks: [...picks] }];
+          }
           picks = picks.map((p) => (p.itemId === c.body.itemId ? { ...p, role: c.body.role } : p));
           return [200, { picks: [...picks] }];
         },
@@ -296,8 +328,12 @@ describe("All 40 Workspace Agent Tools", () => {
     await H.manage_picks(ctx, { action: "add", itemId: "i1", role: "palette" });
     await H.manage_picks(ctx, { action: "add", itemId: "i2", role: "layout" });
     await H.manage_picks(ctx, { action: "set_role", itemId: "i2", role: "motion" });
+    const beforeReorderCalls = calls.length;
     const reordered = parseUntrusted(await H.manage_picks(ctx, { action: "reorder", items: [{ itemId: "i2" }, { itemId: "i1" }] }));
     expect(reordered.picks.map((p: { itemId: string; role: string }) => [p.itemId, p.role])).toEqual([["i2", "motion"], ["i1", "palette"]]);
+    expect(calls.slice(beforeReorderCalls)).toEqual([
+      { method: "PATCH", path: "/picks", body: { canvasId: "main", items: [{ itemId: "i2" }, { itemId: "i1" }] } },
+    ]);
     expect(parseUntrusted(await H.manage_picks(ctx, { action: "remove", itemId: "i1" })).picks).toHaveLength(1);
     expect(parseUntrusted(await H.manage_picks(ctx, { action: "list" })).picks).toHaveLength(1);
     expect(parseUntrusted(await H.manage_picks(ctx, { action: "clear" })).picks).toHaveLength(0);
@@ -343,6 +379,12 @@ describe("All 40 Workspace Agent Tools", () => {
     expect(listItemNodes(targetPeer.doc)).toHaveLength(2);
     expect(listGroups(targetPeer.doc)).toHaveLength(1);
     expect(targetPeer.flushed).toBe(1);
+
+    // Cross-canvas get_canvas readback from library scope via peerManager
+    const readback = parseUntrusted(await H.get_canvas(ctx, { canvasId: "c_target" }));
+    expect(readback.canvasId).toBe("c_target");
+    expect(readback.nodes).toHaveLength(2);
+    expect(readback.sections).toHaveLength(1);
 
     // Deleting canvas closes its cached peer
     expect(await H.delete_canvas(ctx, { canvasId: "c_target" })).toEqual({ deleted: "c_target" });
@@ -451,6 +493,8 @@ describe("All 40 Workspace Agent Tools", () => {
         "GET /chrome": () => [200, { config: chromeConfig }],
         "PUT /chrome": (c) => { chromeConfig = c.body.config; return [200, { config: chromeConfig }]; },
         "DELETE /chrome": () => { chromeConfig = null; return [200, { reset: true }]; },
+        "GET /components": () => [200, { artifacts: [artifact] }],
+        "GET /components/art_42": () => [200, { artifact }],
         "POST /components": () => [201, { artifact }],
         "PATCH /components/art_42": (c) => [200, { artifact: { ...artifact, ...c.body, version: 2 } }],
         "POST /agent/video-to-component": () => [200, { artifact: { ...artifact, id: "art_vid", title: "Video Widget" }, interactionModel: { states: ["idle", "hover"] }, keyframes: 6, warnings: [] }],
@@ -483,9 +527,17 @@ describe("All 40 Workspace Agent Tools", () => {
     expect(removedChrome.config.tools).toHaveLength(2);
     expect(await H.manage_chrome(ctx, { action: "reset" })).toMatchObject({ reset: true });
 
-    // create_component + update_component + video_to_component (both pinning to canvas!)
-    const createdComp = parseUntrusted(await H.create_component(ctx, { title: "Spring Button", runtime: "html", code: "<button>Click</button>", pinToCanvas: true }));
+    // list_components + get_component + create_component (with boardId) + update_component + video_to_component
+    const listedComps = parseUntrusted(await H.list_components(ctx, { limit: 10 }));
+    expect(listedComps.artifacts).toEqual([
+      expect.objectContaining({ id: "art_42", title: "Spring Button", runtime: "html", version: 1 }),
+    ]);
+    expect(listedComps.artifacts[0].code).toBeUndefined();
+    const gotComp = parseUntrusted(await H.get_component(ctx, { artifactId: "art_42" }));
+    expect(gotComp.artifact.code).toBe("<button>Click</button>");
+    const createdComp = parseUntrusted(await H.create_component(ctx, { title: "Spring Button", runtime: "html", code: "<button>Click</button>", boardId: "b1", pinToCanvas: true }));
     expect(createdComp.pinned.panelId).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST" && c.path === "/components")?.body.boardId).toBe("b1");
     const updatedComp = parseUntrusted(await H.update_component(ctx, { artifactId: "art_42", title: "Spring Button v2" }));
     expect(updatedComp.artifact.version).toBe(2);
     const vidComp = parseUntrusted(await H.video_to_component(ctx, { itemId: "v1", instructions: "Replicate hover spring", pinToCanvas: true }));
@@ -493,13 +545,212 @@ describe("All 40 Workspace Agent Tools", () => {
     expect(vidComp.pinned.panelId).toBeTruthy();
     expect(listLivePanels(doc)).toHaveLength(2);
 
-    // undo_run by receiptId and by runId
+    // undo_run by receiptId and by direct runId query
     expect(parseUntrusted(await H.undo_run(ctx, { receiptId: "rec_direct" }))).toMatchObject({ undone: true, summary: "Undid rec_direct" });
     expect(parseUntrusted(await H.undo_run(ctx, { runId: "r_target" }))).toMatchObject({ undone: true, receiptId: "rec_1", runId: "r_target" });
+    expect(calls.some((c) => c.method === "GET" && c.path === "/agent/undo?runId=r_target")).toBe(true);
 
     // Verify end-to-end MCP tool call registration for a new workspace tool
     const mcpRes = await callMcpTool(ctx, "ui_command", { command: { type: "close_modal" } });
     expect(mcpRes.isError).toBe(false);
     expect(calls.some((c) => c.path === "/agent/client-command" && c.body.command.type === "close_modal")).toBe(true);
+  });
+
+  it("returns all multi-part saves matching page items in get_board and guards ambiguous manage_saves removes", async () => {
+    const boardSaves = [
+      { id: "s1", boardId: "b_user", itemId: "kit1", part: null, order: "a0", note: null, savedAt: NOW },
+      { id: "s2", boardId: "b_user", itemId: "kit1", part: "palette", order: "a1", note: null, savedAt: NOW },
+      { id: "s3", boardId: "b_user", itemId: "img2", part: null, order: "a2", note: null, savedAt: NOW },
+      { id: "s4", boardId: "b_user", itemId: "img_off_page", part: null, order: "a3", note: null, savedAt: NOW },
+    ];
+    const { ctx, calls } = makeTestCtx({
+      routes: {
+        "GET /boards/b_user": () => [200, { board: { id: "b_user", title: "User Board", description: null, origin: "user", itemCount: 4 } }],
+        "GET /items": () => [200, { items: [sampleItem("kit1"), sampleItem("img2")], pageInfo: { total: 3, nextCursor: "opaque_next" } }],
+        "GET /saves": () => [200, { saves: boardSaves }],
+        "DELETE /saves": (c) => [200, { removed: (c.body.saveIds as string[]).length }],
+      },
+    });
+
+    // Even with a cursor and limit=2, all 3 saves for page items [kit1, img2] are returned and off-page img_off_page is excluded
+    const boardPage = parseUntrusted(await H.get_board(ctx, { boardId: "b_user", cursor: "1", limit: 2 }));
+    expect(boardPage.saves).toEqual([
+      { saveId: "s1", itemId: "kit1", part: null, ord: "a0", savedAt: NOW },
+      { saveId: "s2", itemId: "kit1", part: "palette", ord: "a1", savedAt: NOW },
+      { saveId: "s3", itemId: "img2", part: null, ord: "a2", savedAt: NOW },
+    ]);
+
+    // Ambiguous remove (kit1 has 2 saves, no saveIds and no part) refuses without calling DELETE
+    await expect(H.manage_saves(ctx, { action: "remove", boardId: "b_user", itemIds: ["kit1"] }))
+      .rejects.toThrow(/ambiguous remove[\s\S]*"saveId":"s1"[\s\S]*"saveId":"s2"/);
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+
+    // Explicit part resolves ambiguity cleanly
+    const remPalette = await H.manage_saves(ctx, { action: "remove", boardId: "b_user", itemIds: ["kit1"], part: "palette" });
+    expect(remPalette).toMatchObject({ action: "remove", saveIds: ["s2"], removed: 1 });
+
+    // Explicit part: null targets only whole-item save
+    const remWhole = await H.manage_saves(ctx, { action: "remove", boardId: "b_user", itemIds: ["kit1"], part: null });
+    expect(remWhole).toMatchObject({ action: "remove", saveIds: ["s1"], removed: 1 });
+  });
+
+  it("manage_chrome resolves library->default, supports canvasId/scope overrides, and falls back to default when unconfigured", async () => {
+    const defaultCfg: CanvasChromeConfig = {
+      version: 1,
+      tools: [
+        { id: "select", name: "Select", icon: "cursor", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "select" } },
+      ],
+    };
+    const store = new Map<string, CanvasChromeConfig | null>([
+      ["default", defaultCfg],
+      ["canvas:c_fresh", null],
+    ]);
+    const { ctx, calls } = makeTestCtx({
+      scope: { type: "library" },
+      canvas: null,
+      routes: {
+        "GET /chrome": (c) => {
+          const s = new URL("http://test" + c.path).searchParams.get("scope") ?? "default";
+          return [200, { config: store.get(s) ?? null }];
+        },
+        "PUT /chrome": (c) => {
+          store.set(c.body.scope, c.body.config);
+          return [200, { config: c.body.config }];
+        },
+        "POST /agent/client-command": () => [200, { ok: true }],
+      },
+    });
+
+    // From library scope with no scope/canvasId, targets "default" (never "library")
+    const libGet = parseUntrusted(await H.manage_chrome(ctx, { action: "get" }));
+    expect(libGet).toMatchObject({ scope: "default", effective: true });
+    expect(libGet.config.tools).toHaveLength(1);
+
+    // Targeting a canvas with no persisted override falls back to "default" before upserting
+    const upserted = parseUntrusted(await H.manage_chrome(ctx, {
+      action: "upsert_tool",
+      canvasId: "c_fresh",
+      tool: { id: "custom", name: "Grid", icon: "grid", placement: "rail", order: 1, action: { kind: "prompt", prompt: "Grid" } },
+    }));
+    expect(upserted).toMatchObject({ scope: "canvas:c_fresh", effective: true });
+    expect(upserted.config.tools.map((t: { id: string }) => t.id)).toEqual(["select", "custom"]);
+    expect(calls.some((c) => c.method === "GET" && c.path === "/chrome?scope=default")).toBe(true);
+    expect(calls.some((c) => c.method === "PUT" && c.body.scope === "canvas:c_fresh")).toBe(true);
+  });
+
+  it("research_web supports url-only inspection without query", async () => {
+    const { ctx, calls } = makeTestCtx({
+      routes: {
+        "POST /agent/research": () => [200, { results: [{ title: "Page", url: "https://example.com", source: "url" }], warnings: [] }],
+      },
+    });
+    const res = parseUntrusted(await H.research_web(ctx, { url: "https://example.com", mode: "fetch" }));
+    expect(res.results).toHaveLength(1);
+    expect(calls[0]!.body).toEqual({ action: "search", url: "https://example.com", mode: "fetch" });
+  });
+
+  it("manage_chrome preserves built-in tools from fresh install (config: null) across get, upsert_tool, remove_tool, reorder_tools and refuses empty toolbar", async () => {
+    const makeFresh = (initial: CanvasChromeConfig | null = null) => {
+      let persisted: CanvasChromeConfig | null = initial;
+      const t = makeTestCtx({
+        scope: { type: "canvas", canvasId: "main" },
+        routes: {
+          "GET /chrome": () => [200, { config: persisted }],
+          "PUT /chrome": (c) => {
+            persisted = c.body.config;
+            return [200, { config: persisted }];
+          },
+          "POST /agent/client-command": () => [200, { ok: true }],
+        },
+      });
+      return { ...t, getPersisted: () => persisted };
+    };
+
+    // 1. get on fresh install returns resolved default built-in tools
+    const freshGet = makeFresh(null);
+    const got = parseUntrusted(await H.manage_chrome(freshGet.ctx, { action: "get" }));
+    expect(got.config.tools).toHaveLength(DEFAULT_CANVAS_TOOLS.length);
+    expect(got.config.tools.map((t: { id: string }) => t.id)).toEqual(DEFAULT_CANVAS_TOOLS.map((t) => t.id));
+
+    // 2. upsert_tool on fresh install keeps all built-in tools alongside the new tool
+    const freshUpsert = makeFresh(null);
+    const upserted = parseUntrusted(await H.manage_chrome(freshUpsert.ctx, {
+      action: "upsert_tool",
+      tool: { id: "custom-align", name: "Align", icon: "grid", placement: "rail", order: 99, action: { kind: "prompt", prompt: "Align nodes" } },
+    }));
+    expect(upserted.config.tools).toHaveLength(DEFAULT_CANVAS_TOOLS.length + 1);
+    for (const def of DEFAULT_CANVAS_TOOLS) {
+      expect(upserted.config.tools.some((t: { id: string }) => t.id === def.id)).toBe(true);
+    }
+    expect(upserted.config.tools.some((t: { id: string }) => t.id === "custom-align")).toBe(true);
+
+    // 3. remove_tool on fresh install removes only the target built-in tool, preserving the rest
+    const freshRemove = makeFresh(null);
+    const removed = parseUntrusted(await H.manage_chrome(freshRemove.ctx, { action: "remove_tool", toolId: "snap" }));
+    expect(removed.config.tools).toHaveLength(DEFAULT_CANVAS_TOOLS.length - 1);
+    expect(removed.config.tools.some((t: { id: string }) => t.id === "snap")).toBe(false);
+    expect(removed.config.tools.some((t: { id: string }) => t.id === "zoom-in")).toBe(true);
+
+    // 4. reorder_tools on fresh install reorders built-in tools without blanking
+    const freshReorder = makeFresh(null);
+    const reordered = parseUntrusted(await H.manage_chrome(freshReorder.ctx, {
+      action: "reorder_tools",
+      placement: "rail",
+      order: ["fit", "snap"],
+    }));
+    expect(reordered.config.tools).toHaveLength(DEFAULT_CANVAS_TOOLS.length);
+    const railIds = reordered.config.tools.filter((t: { placement: string }) => t.placement === "rail").map((t: { id: string }) => t.id);
+    expect(railIds.slice(0, 2)).toEqual(["fit", "snap"]);
+
+    // 5. Removing the sole remaining tool refuses to save an empty toolbar without calling PUT
+    const single = makeFresh({
+      version: 1,
+      tools: [{ id: "zoom-in", name: "Zoom in", icon: "plus", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom-in" } }],
+    });
+    await expect(H.manage_chrome(single.ctx, { action: "remove_tool", toolId: "zoom-in" }))
+      .rejects.toThrow(/refusing to save an empty toolbar; use reset/);
+    expect(single.calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+
+  it("delete_canvas sends DELETE before closing peers and never destroys the run's scope peer", async () => {
+    const scopePeer = makeFakePeer("main");
+    const otherPeer = makeFakePeer("c_other");
+    let allowOtherDelete = false;
+    const mgr = new CanvasPeerManager({
+      config: readConfig(BASE_ENV),
+      api: async () => new Response("{}", { status: 200 }),
+      initialPeer: scopePeer,
+      openPeer: async (id) => (id === "c_other" ? otherPeer : makeFakePeer(id)),
+    });
+    await mgr.open("c_other");
+
+    const { ctx } = makeTestCtx({
+      scope: { type: "canvas", canvasId: "main" },
+      canvas: scopePeer.doc,
+      peerManager: mgr,
+      routes: {
+        "DELETE /canvases/main": () => [400, { error: "cannot delete main canvas" }],
+        "DELETE /canvases/c_other": () =>
+          allowOtherDelete ? [200, { deleted: "c_other" }] : [403, { error: "forbidden" }],
+      },
+    });
+
+    // Failed DELETE on scope canvas must leave scope peer live and registered
+    await expect(H.delete_canvas(ctx, { canvasId: "main" })).rejects.toThrow(/cannot delete main canvas/);
+    expect(scopePeer.closed).toBe(false);
+    expect(mgr.has("main")).toBe(true);
+
+    // Failed DELETE on non-scope canvas must NOT close its peer prematurely
+    await expect(H.delete_canvas(ctx, { canvasId: "c_other" })).rejects.toThrow(/forbidden/);
+    expect(otherPeer.closed).toBe(false);
+    expect(mgr.has("c_other")).toBe(true);
+
+    // Succeeded DELETE on non-scope canvas closes only the non-scope peer
+    allowOtherDelete = true;
+    expect(await H.delete_canvas(ctx, { canvasId: "c_other" })).toEqual({ deleted: "c_other" });
+    expect(otherPeer.closed).toBe(true);
+    expect(mgr.has("c_other")).toBe(false);
+    expect(scopePeer.closed).toBe(false);
+    expect(mgr.has("main")).toBe(true);
   });
 });

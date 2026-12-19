@@ -24,6 +24,7 @@ export function mockFetch(extra: (c: Call) => Response | null = () => null) {
       const item = ITEMS.find((i) => i.id === decodeURIComponent(m[1]!));
       return item ? Response.json({ item }) : Response.json({ error: "not found" }, { status: 404 });
     }
+    if (url.startsWith("/api/picks")) return Response.json({});
     return url === "/api/makes" ? Response.json({ error: "not built" }, { status: 501 }) : Response.json({ error: "unexpected" }, { status: 500 });
   }));
   return calls;

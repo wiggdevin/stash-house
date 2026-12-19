@@ -180,7 +180,10 @@ describe("W3 panels: FlowMap, MotionAudition & Storyboard", () => {
     const mkPhoto = (id: string, title: string, path: string): LayerSourceItem => ({ id, kind: "image", title, payload: { media: { root: "store", path }, width: 1600, height: 900 } });
     const PHOTO = mkPhoto("it_a3_photo", "Dusk street", "p/photo.png"), PHOTO2 = mkPhoto("it_a3_photo2", "Neon sign", "p/photo2.png");
     const byUrl = new Map([PHOTO, PHOTO2].map((i) => [`/api/items/${i.id}`, i]));
-    vi.stubGlobal("fetch", vi.fn(async (u: string) => (byUrl.has(u) ? Response.json({ item: byUrl.get(u) }) : new Response(null, { status: 404 }))));
+    vi.stubGlobal("fetch", vi.fn(async (u: string) => {
+      if (u === "/api/picks") return Response.json({ ok: true });
+      return byUrl.has(u) ? Response.json({ item: byUrl.get(u) }) : new Response(null, { status: 404 });
+    }));
     try {
       expect(setShotStill(doc, SB, a, PHOTO, null, LOCAL).ok).toBe(true);
       addPick(CANVAS, { itemId: PHOTO.id, role: "background" }); addPick(CANVAS, { itemId: PHOTO2.id, role: "background" });

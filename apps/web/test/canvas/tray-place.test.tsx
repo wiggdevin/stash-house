@@ -20,9 +20,9 @@ afterEach(() => {
   cleanup();
   hideToast();
   vi.useRealTimers();
+  clearPicks("bulk");
   vi.unstubAllGlobals();
   localStorage.clear();
-  clearPicks("bulk");
   delete window.stash;
 });
 
@@ -63,6 +63,7 @@ describe("tray bulk placement", () => {
         const end = start + 12;
         return Response.json({ items: assets.slice(start, end).map(summaryFromItem), pageInfo: { total: 32, nextCursor: end < 32 ? String(end) : null } });
       }
+      if (url.pathname === "/api/picks") return Response.json({ ok: true });
       if (url.pathname.startsWith("/api/items/")) { const id = url.pathname.split("/").at(-1)!; reads.push(id); return read(id); }
       return new Response("{}", { status: 404 });
     });

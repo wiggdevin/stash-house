@@ -102,7 +102,7 @@ describe.each(IN_PLACE)("$name on a direct layer of a selected frame", (t) => {
     const cLk = canvas(t.kind); setLocked(cLk.doc, [cLk.f1], true, U);
     await refused(cLk, [cLk.F], cLk.f1, cLk.F, /is locked\./);
     const cFlk = canvas(t.kind); setLocked(cFlk.doc, [cFlk.F], true, U);
-    await refused(cFlk, [cFlk.F], cFlk.f1, cFlk.F, t.widened ? /is in locked frame/ : NOT_SELECTED);
+    await refused(cFlk, [cFlk.F], cFlk.f1, cFlk.F, /is in locked frame/);
   });
 });
 

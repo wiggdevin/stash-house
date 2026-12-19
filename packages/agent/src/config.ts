@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync } from "node:fs";
-import { AgentContextSchema, AgentScopeSchema, LoopSeatSettingSchema, MAKER_TOOL_INPUTS, type AgentContext, type AgentScope, type LoopSeatSetting } from "@stash/schema";
+import { AgentContextSchema, AgentScopeSchema, LoopSeatSettingSchema, MAKER_TOOL_INPUTS, WORKSPACE_AGENT_TOOLS, type AgentContext, type AgentScope, type LoopSeatSetting } from "@stash/schema";
 
 export interface AgentMcpConfig {
   api: string; sync: string; agentName: string; scope: AgentScope; context: AgentContext; runId: string;
@@ -60,5 +60,9 @@ function frameGrants(raw: string | undefined): string[] {
   } catch { return []; }
 }
 
-const excludedGoogleTools = new Set(["estimate_generation", "generate_image", "remix_image", "get_generation", "view_frame", "set_text", "replace_image", ...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references")]);
+const excludedGoogleTools = new Set([
+  "estimate_generation", "generate_image", "remix_image", "get_generation", "view_frame", "set_text", "replace_image",
+  ...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references"),
+  ...WORKSPACE_AGENT_TOOLS,
+]);
 export const googleToolAllowed = (name: string): boolean => !excludedGoogleTools.has(name);

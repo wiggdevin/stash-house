@@ -16,7 +16,7 @@ const BodySchema = z.strictObject({
 
 export const POST = apiRoute(path, "POST", async (req) => {
   try {
-    requestStoreScope(req);
+    const scope = requestStoreScope(req);
     const parsed = await parseJson(req, BodySchema, 128 * 1024);
     if (!parsed.ok) return parsed.res;
     const { commandId, ok, result, error, revision } = parsed.data;
@@ -25,7 +25,13 @@ export const POST = apiRoute(path, "POST", async (req) => {
       ...(result !== undefined ? { result } : {}),
       ...(error !== undefined ? { error } : {}),
       ...(revision !== undefined ? { revision } : {}),
-    });
+    }, scope);
+    if (!acked) {
+      return Response.json(
+        { acked: false, error: "Unknown or unauthorized client command" },
+        { status: 404, headers: { "cache-control": "no-store" } },
+      );
+    }
     return Response.json({ acked }, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     return errorResponse(e);

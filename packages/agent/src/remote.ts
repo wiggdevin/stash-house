@@ -16,11 +16,12 @@ export async function remoteMcp(req: Request, body: unknown, config: AgentMcpCon
   const peer = config.scope.type === "canvas" && rpc?.method === "tools/call" && rpc.params?.name !== "get_connection"
     ? await CanvasPeer.open({ url: config.sync, canvasId: config.scope.canvasId, ...await fetchOpenPeerGrant(config.api, config.scope.canvasId), agentName: config.agentName, timeoutMs: 5000 })
     : null;
+  const effectiveConfig: AgentMcpConfig = config.scope.type === "library" ? { ...config, outsideAgent: true } : config;
   const server = buildServer({
-    config, api: access?.api ?? ((path, init) => fetch(config.api + path, { ...init, redirect: "error" })),
+    config: effectiveConfig, api: access?.api ?? ((path, init) => fetch(config.api + path, { ...init, redirect: "error" })),
     canvas: peer?.doc ?? null, ready: peer ? () => peer.ready() : undefined, flush: peer ? () => peer.flush() : undefined, budget,
   }, undefined, access);
-  const names: string[] = registeredTools(config);
+  const names: string[] = registeredTools(effectiveConfig);
   if (access?.describe && config.scope.type === "canvas") {
     names.push("get_connection");
     server.registerTool("get_connection", { description: "Read this pairing's canvas, grants, limits and recipes.", inputSchema: z.strictObject({}) }, async () => {

@@ -49,6 +49,7 @@ export const TOOL_LABELS: Readonly<Record<UiToolName, string>> = Object.assign(O
   detach_node: "Detach layer", reorder_nodes: "Reorder layers", resize_frame_preset: "Resize frame",
   update_storyboard_shot: "Update shot", manage_live_panel: "Update live panel", ui_command: "Update workspace UI",
   research_web: "Research web", save_web_asset: "Save web asset", manage_chrome: "Customize toolbar",
+  list_components: "List components", get_component: "Inspect component",
   create_component: "Create component", update_component: "Update component", video_to_component: "Convert video to component",
   undo_run: "Undo run",
 });
@@ -151,6 +152,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
 const READ_ONLY_TOOLS: ReadonlySet<UiToolName> = new Set<UiToolName>([
   "search_library", "get_item", "list_boards", "get_canvas", "get_selection", "get_card", "get_reference", "estimate_generation",
   "get_generation", "view_items", "view_frame", "get_board", "get_facets", "read_site", "search_web_references", "get_canvas_history", "get_app_guide", "report_friction", "list_canvases", "research_web",
+  "list_components", "get_component",
 ]);
 const NO_CHANGE = /^(?:removed 0,|card unchanged$|row already gone$)/;
 export const savedSteps = (turn: Pick<AssistantTurn, "parts">) =>

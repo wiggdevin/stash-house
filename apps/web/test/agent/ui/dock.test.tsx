@@ -161,6 +161,7 @@ describe("canvas chat dock", () => {
       scope: { type: "canvas", canvasId: "main" },
       message: "What is selected?",
       model: "claude-opus-5-5",
+      autonomous: true,
       context: {
         surface: "canvas",
         selectedNodeIds: ["n1", "n2", "ph"],

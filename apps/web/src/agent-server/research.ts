@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import https from "node:https";
+import { isIP, type LookupFunction } from "node:net";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { buildUserItem, deleteUploads, getStore, saveUpload, sniffUpload } from "@stash/data";
 import { CreateItemInputSchema, HttpUrlSchema, UPLOAD_MAX_BYTES, type Rights, type StashItem, type StoreScope } from "@stash/schema";
 import { searchComponents } from "@/inspo/twentyfirst";
@@ -9,9 +11,12 @@ import { searchWebReferences } from "@/maker/web-refs/service";
 import { AgentHttpError } from "./errors";
 import { inspectImage } from "./providers/types";
 
+export type ResearchWebMode = "search" | "fetch" | "images";
+
 export interface ResearchWebInput {
   query?: string;
   url?: string;
+  mode?: ResearchWebMode;
   sources?: string[];
   limit?: number;
 }
@@ -43,6 +48,7 @@ export interface SaveWebAssetOutput {
   item: unknown;
   boardId?: string;
   deduplicated?: boolean;
+  boardWarning?: string;
 }
 
 const USER_AGENT = "StashHouse/1.0 (+https://stash.house; web-research)";
@@ -77,15 +83,79 @@ function isPrivateIpv4(ip: string): boolean {
   return false;
 }
 
+function parseIpv6Groups(raw: string): number[] | null {
+  let s = raw.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0]!;
+  if (!s) return null;
+
+  let ipv4Groups: [number, number] | null = null;
+  const dotted = /^(.+:)(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (dotted) {
+    const parts = dotted[2]!.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const [a, b, c, d] = parts as [number, number, number, number];
+    ipv4Groups = [(a << 8) | b, (c << 8) | d];
+    s = `${dotted[1]!}0:0`;
+  }
+
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+
+  const parts = [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill("0"), ...tail];
+  if (parts.length !== 8 || parts.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+
+  const groups = parts.map((g) => Number.parseInt(g, 16));
+  if (ipv4Groups) {
+    groups[6] = ipv4Groups[0];
+    groups[7] = ipv4Groups[1];
+  }
+  return groups;
+}
+
 function isPrivateIpv6(raw: string): boolean {
-  const ip = raw.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0]!;
-  if (ip === "::" || ip === "::1") return true;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
-  if (mapped) return isPrivateIpv4(mapped[1]!);
-  if (ip.startsWith("fc") || ip.startsWith("fd")) return true; // ULA fc00::/7
-  if (/^fe[89ab]/i.test(ip)) return true; // link-local fe80::/10
-  if (ip.startsWith("ff")) return true; // multicast
-  if (ip.startsWith("2001:db8:")) return true; // documentation
+  const groups = parseIpv6Groups(raw);
+  if (!groups) return true;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [number, number, number, number, number, number, number, number];
+
+  // Unspecified (::), loopback (::1), and IPv4-compatible (::/96, e.g. ::127.0.0.1 / ::7f00:1)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return true;
+
+  // IPv4-mapped IPv6 (::ffff:0:0/96) in both dotted (::ffff:127.0.0.1) and hex (::ffff:7f00:1) form
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+    const ipv4 = `${g6 >> 8}.${g6 & 0xff}.${g7 >> 8}.${g7 & 0xff}`;
+    return isPrivateIpv4(ipv4);
+  }
+
+  // IPv4-translated (::ffff:0:0:0/96)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return true;
+
+  // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+  if (g0 === 0x0064 && g1 === 0xff9b) return true;
+
+  // Discard-only (100::/64)
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+
+  // 6to4 (2002::/16)
+  if (g0 === 0x2002) return true;
+
+  // Teredo (2001:0::/32, including 2001::...) and documentation (2001:db8::/32)
+  if (g0 === 0x2001 && (g1 === 0x0000 || g1 === 0x0db8)) return true;
+
+  // ULA (fc00::/7)
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+
+  // Link-local (fe80::/10) and deprecated site-local (fec0::/10)
+  if ((g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0) return true;
+
+  // Multicast (ff00::/8)
+  if ((g0 & 0xff00) === 0xff00) return true;
+
   return false;
 }
 
@@ -97,7 +167,19 @@ function isPrivateIp(ip: string): boolean {
   return true;
 }
 
-export async function assertSafePublicUrl(raw: string): Promise<URL> {
+interface ResolvedAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+interface ResolvedPublicUrl {
+  url: URL;
+  host: string;
+  literal: boolean;
+  addresses: ResolvedAddress[];
+}
+
+async function resolveSafePublicUrl(raw: string): Promise<ResolvedPublicUrl> {
   if (typeof raw !== "string" || !raw.trim() || raw.length > 2048) {
     throw new AgentHttpError(400, "invalid URL");
   }
@@ -120,10 +202,16 @@ export async function assertSafePublicUrl(raw: string): Promise<URL> {
   if (!host || BLOCKED_HOSTNAMES.has(host) || /\.(local|localhost|internal|home\.arpa|lan)$/i.test(host)) {
     throw new AgentHttpError(403, "private or local hostnames are blocked");
   }
-  const ipKind = isIP(host.replace(/^\[|\]$/g, ""));
+  const bareHost = host.replace(/^\[|\]$/g, "");
+  const ipKind = isIP(bareHost);
   if (ipKind !== 0) {
-    if (isPrivateIp(host)) throw new AgentHttpError(403, "private IP addresses are blocked");
-    return url;
+    if (isPrivateIp(bareHost)) throw new AgentHttpError(403, "private IP addresses are blocked");
+    return {
+      url,
+      host: bareHost,
+      literal: true,
+      addresses: [{ address: bareHost, family: ipKind === 6 ? 6 : 4 }],
+    };
   }
   if (!host.includes(".")) {
     throw new AgentHttpError(403, "single-label hostnames are blocked");
@@ -131,16 +219,22 @@ export async function assertSafePublicUrl(raw: string): Promise<URL> {
   try {
     const records = await lookup(host, { all: true, verbatim: true });
     if (!records.length) throw new AgentHttpError(502, `host ${host} did not resolve`);
+    const addresses: ResolvedAddress[] = [];
     for (const rec of records) {
       if (isPrivateIp(rec.address)) {
         throw new AgentHttpError(403, `host ${host} resolved to a private address`);
       }
+      addresses.push({ address: rec.address, family: rec.family === 6 ? 6 : 4 });
     }
+    return { url, host, literal: false, addresses };
   } catch (e) {
     if (e instanceof AgentHttpError) throw e;
     throw new AgentHttpError(502, `could not resolve host ${host}`);
   }
-  return url;
+}
+
+export async function assertSafePublicUrl(raw: string): Promise<URL> {
+  return (await resolveSafePublicUrl(raw)).url;
 }
 
 async function readStreamCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
@@ -170,16 +264,224 @@ async function readStreamCapped(res: Response, maxBytes: number): Promise<Uint8A
   return Buffer.concat(chunks);
 }
 
+const NATIVE_FETCH = globalThis.fetch;
+
+function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
+  return (_hostname, options, cb) => {
+    const safe = addresses.filter((a) => !isPrivateIp(a.address));
+    const wantAll = typeof options === "object" && options !== null && "all" in options && Boolean(options.all);
+    if (!safe.length) {
+      const err = new AgentHttpError(403, "resolved address is private") as NodeJS.ErrnoException;
+      if (wantAll) {
+        (cb as (err: NodeJS.ErrnoException | null, addresses: ResolvedAddress[]) => void)(err, []);
+      } else {
+        cb(err, "", 4);
+      }
+      return;
+    }
+    const wantFamily = typeof options === "number"
+      ? options
+      : typeof options === "object" && options !== null && "family" in options && (options.family === 4 || options.family === 6)
+        ? options.family
+        : undefined;
+    const filtered = wantFamily ? safe.filter((a) => a.family === wantFamily) : safe;
+    const chosen = filtered.length ? filtered : safe;
+
+    if (wantAll) {
+      (cb as (err: NodeJS.ErrnoException | null, addresses: ResolvedAddress[]) => void)(null, chosen);
+      return;
+    }
+    const first = chosen[0]!;
+    cb(null, first.address, first.family);
+  };
+}
+
+interface SafeHttpResult {
+  status: number;
+  location: string | null;
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+async function pinnedHttpsRequest(
+  target: ResolvedPublicUrl,
+  opts: { accept: string; timeoutMs: number; maxBytes: number },
+): Promise<SafeHttpResult> {
+  const agent = new https.Agent({ keepAlive: false });
+  const signal = AbortSignal.timeout(opts.timeoutMs);
+  const pinnedLookup = createPinnedLookup(target.addresses);
+
+  try {
+    return await new Promise<SafeHttpResult>((resolve, reject) => {
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        fn();
+      };
+
+      const req = https.request(
+        {
+          method: "GET",
+          hostname: target.literal ? target.addresses[0]!.address : target.host,
+          port: Number(target.url.port || 443),
+          path: `${target.url.pathname}${target.url.search}`,
+          headers: {
+            host: target.url.host,
+            "user-agent": USER_AGENT,
+            accept: opts.accept,
+            "accept-encoding": "identity",
+          },
+          agent,
+          lookup: pinnedLookup,
+          ...(target.literal ? { family: target.addresses[0]!.family } : {}),
+          servername: target.literal ? undefined : target.host,
+          rejectUnauthorized: true,
+          signal,
+        },
+        (res) => {
+          const remoteAddr = res.socket?.remoteAddress;
+          if (remoteAddr && isPrivateIp(remoteAddr)) {
+            res.destroy();
+            req.destroy();
+            done(() => reject(new AgentHttpError(403, `host ${target.host} resolved to a private address`)));
+            return;
+          }
+
+          const status = res.statusCode ?? 0;
+          if (status >= 300 && status < 400) {
+            const loc = typeof res.headers.location === "string" ? res.headers.location : null;
+            res.destroy();
+            done(() => resolve({ status, location: loc, contentType: "", bytes: new Uint8Array() }));
+            return;
+          }
+
+          if (status < 200 || status >= 300) {
+            res.destroy();
+            done(() => reject(new AgentHttpError(502, `remote host returned HTTP ${status}`)));
+            return;
+          }
+
+          const contentLength = Number(res.headers["content-length"]);
+          if (Number.isFinite(contentLength) && contentLength > opts.maxBytes) {
+            res.destroy();
+            req.destroy();
+            done(() =>
+              reject(new AgentHttpError(413, `remote response exceeds ${Math.round(opts.maxBytes / (1024 * 1024))} MB limit`)),
+            );
+            return;
+          }
+
+          const contentType = (typeof res.headers["content-type"] === "string" ? res.headers["content-type"] : "")
+            .split(";")[0]!
+            .trim()
+            .toLowerCase();
+
+          const encoding = (typeof res.headers["content-encoding"] === "string" ? res.headers["content-encoding"] : "")
+            .trim()
+            .toLowerCase();
+
+          let stream: NodeJS.ReadableStream = res;
+          if (encoding === "gzip" || encoding === "x-gzip") {
+            stream = res.pipe(createGunzip());
+          } else if (encoding === "deflate") {
+            stream = res.pipe(createInflate());
+          } else if (encoding === "br") {
+            stream = res.pipe(createBrotliDecompress());
+          } else if (encoding && encoding !== "identity") {
+            res.destroy();
+            req.destroy();
+            done(() => reject(new AgentHttpError(502, `unsupported content-encoding: ${encoding}`)));
+            return;
+          }
+
+          const chunks: Buffer[] = [];
+          let total = 0;
+
+          stream.on("data", (chunk: Buffer | Uint8Array) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += buf.byteLength;
+            if (total > opts.maxBytes) {
+              if (stream !== res && "destroy" in stream && typeof stream.destroy === "function") {
+                stream.destroy();
+              }
+              res.destroy();
+              req.destroy();
+              done(() =>
+                reject(new AgentHttpError(413, `remote response exceeds ${Math.round(opts.maxBytes / (1024 * 1024))} MB limit`)),
+              );
+              return;
+            }
+            chunks.push(buf);
+          });
+
+          stream.on("end", () => {
+            done(() => resolve({ status, location: null, contentType, bytes: Buffer.concat(chunks, total) }));
+          });
+
+          const onStreamError = (e: unknown) => {
+            if (stream !== res && "destroy" in stream && typeof stream.destroy === "function") {
+              stream.destroy();
+            }
+            res.destroy();
+            req.destroy();
+            done(() => {
+              if (e instanceof AgentHttpError) reject(e);
+              else reject(new AgentHttpError(502, `could not fetch remote URL (${e instanceof Error ? e.name : "error"})`));
+            });
+          };
+
+          stream.on("error", onStreamError);
+          if (stream !== res) res.on("error", onStreamError);
+        },
+      );
+
+      req.on("error", (e) => {
+        done(() => {
+          if (e instanceof AgentHttpError) reject(e);
+          else reject(new AgentHttpError(502, `could not fetch remote URL (${e instanceof Error ? e.name : "error"})`));
+        });
+      });
+
+      req.end();
+    });
+  } finally {
+    agent.destroy();
+  }
+}
+
 async function safeFetch(
   rawUrl: string,
   opts: { accept: string; timeoutMs: number; maxBytes: number; fetchFn?: typeof fetch },
 ): Promise<{ finalUrl: string; contentType: string; bytes: Uint8Array }> {
-  const doFetch = opts.fetchFn ?? fetch;
-  let current = await assertSafePublicUrl(rawUrl);
+  const customFetch = opts.fetchFn ?? (
+    (globalThis.fetch !== NATIVE_FETCH && !("__nextPatched" in globalThis.fetch)) || "mock" in globalThis.fetch
+      ? globalThis.fetch
+      : null
+  );
+  let current = await resolveSafePublicUrl(rawUrl);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!customFetch) {
+      const res = await pinnedHttpsRequest(current, opts);
+      if (res.status >= 300 && res.status < 400) {
+        if (!res.location || hop === MAX_REDIRECTS) {
+          throw new AgentHttpError(502, "too many or invalid redirects");
+        }
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(res.location, current.url).toString();
+        } catch {
+          throw new AgentHttpError(502, "too many or invalid redirects");
+        }
+        current = await resolveSafePublicUrl(nextUrl);
+        continue;
+      }
+      return { finalUrl: current.url.toString(), contentType: res.contentType, bytes: res.bytes };
+    }
+
     let res: Response;
     try {
-      res = await doFetch(current.toString(), {
+      res = await customFetch(current.url.toString(), {
         headers: { "user-agent": USER_AGENT, accept: opts.accept },
         redirect: "manual",
         signal: AbortSignal.timeout(opts.timeoutMs),
@@ -193,7 +495,13 @@ async function safeFetch(
       if (!loc || hop === MAX_REDIRECTS) {
         throw new AgentHttpError(502, "too many or invalid redirects");
       }
-      current = await assertSafePublicUrl(new URL(loc, current).toString());
+      let nextUrl: string;
+      try {
+        nextUrl = new URL(loc, current.url).toString();
+      } catch {
+        throw new AgentHttpError(502, "too many or invalid redirects");
+      }
+      current = await resolveSafePublicUrl(nextUrl);
       continue;
     }
     if (!res.ok) {
@@ -202,7 +510,7 @@ async function safeFetch(
     }
     const contentType = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
     const bytes = await readStreamCapped(res, opts.maxBytes);
-    return { finalUrl: current.toString(), contentType, bytes };
+    return { finalUrl: current.url.toString(), contentType, bytes };
   }
   throw new AgentHttpError(502, "too many redirects");
 }
@@ -346,10 +654,101 @@ async function searchDuckDuckGoInstant(query: string, limit: number): Promise<Re
   return out;
 }
 
+function rankAndMergeResults(
+  buckets: {
+    url: ResearchWebResultItem[];
+    web: ResearchWebResultItem[];
+    awwwards: ResearchWebResultItem[];
+    twentyfirst: ResearchWebResultItem[];
+    inspo: ResearchWebResultItem[];
+  },
+  mode: ResearchWebMode,
+  limit: number,
+  hasTextQuery: boolean,
+): ResearchWebResultItem[] {
+  const ordered: ResearchWebResultItem[] = [];
+  const seenUrls = new Set<string>();
+  const pushUnique = (item: ResearchWebResultItem): boolean => {
+    const key = item.url.trim().toLowerCase();
+    if (!key || seenUrls.has(key)) return false;
+    seenUrls.add(key);
+    ordered.push(item);
+    return true;
+  };
+
+  // In fetch mode or URL-only mode, preserve URL inspection order directly
+  if (mode === "fetch" || !hasTextQuery) {
+    const urlPool = mode === "images"
+      ? [...buckets.url.filter((r) => Boolean(r.imageUrl)), ...buckets.url.filter((r) => !r.imageUrl)]
+      : buckets.url;
+    for (const r of urlPool) {
+      if (ordered.length >= limit) break;
+      pushUnique(r);
+    }
+    return ordered;
+  }
+
+  // If both url and query were given, reserve up to half the slots for direct URL hits
+  if (buckets.url.length) {
+    const urlBudget = Math.max(1, Math.min(buckets.url.length, Math.ceil(limit / 2)));
+    const urlPool = mode === "images"
+      ? [...buckets.url.filter((r) => Boolean(r.imageUrl)), ...buckets.url.filter((r) => !r.imageUrl)]
+      : buckets.url;
+    let added = 0;
+    for (const r of urlPool) {
+      if (added >= urlBudget || ordered.length >= limit) break;
+      if (pushUnique(r)) added++;
+    }
+  }
+
+  // Round-robin interleave external sources ahead of local inspo so local inspo never crowds out general web results
+  const externalBuckets = [buckets.web, buckets.awwwards, buckets.twentyfirst].filter((b) => b.length > 0);
+  const hasExternal = externalBuckets.length > 0;
+  const inspoPrimaryCap = hasExternal ? Math.max(1, Math.floor((limit - ordered.length) / 2)) : limit;
+  const inspoPrimary = buckets.inspo.slice(0, inspoPrimaryCap);
+  const inspoOverflow = buckets.inspo.slice(inspoPrimaryCap);
+
+  const primaryQueues = [...externalBuckets, ...(inspoPrimary.length ? [inspoPrimary] : [])];
+  const cursors = primaryQueues.map(() => 0);
+
+  let progressed = true;
+  while (ordered.length < limit && progressed) {
+    progressed = false;
+    for (let i = 0; i < primaryQueues.length && ordered.length < limit; i++) {
+      const q = primaryQueues[i]!;
+      while (cursors[i]! < q.length) {
+        const candidate = q[cursors[i]!]!;
+        cursors[i] = cursors[i]! + 1;
+        if (pushUnique(candidate)) {
+          progressed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Fill any remaining slots with overflow local inspo hits
+  for (const r of inspoOverflow) {
+    if (ordered.length >= limit) break;
+    pushUnique(r);
+  }
+
+  // In images mode, stably prioritize results with visual/image URLs
+  if (mode === "images") {
+    const withImage = ordered.filter((r) => Boolean(r.imageUrl));
+    const withoutImage = ordered.filter((r) => !r.imageUrl);
+    return [...withImage, ...withoutImage].slice(0, limit);
+  }
+
+  return ordered.slice(0, limit);
+}
+
 export async function researchWeb(scope: StoreScope, input: ResearchWebInput): Promise<ResearchWebOutput> {
   const limit = Math.min(Math.max(1, Math.floor(input.limit ?? 10)), 25);
   const query = input.query?.trim() ?? "";
   const directUrl = input.url?.trim() || (/^https:\/\//i.test(query) ? query : undefined);
+  const textQuery = query && query !== directUrl ? query : "";
+  const mode: ResearchWebMode = input.mode ?? (directUrl && !textQuery ? "fetch" : "search");
   const explicitSources = input.sources?.length
     ? new Set(input.sources.map((s) => s.trim().toLowerCase()).filter(Boolean))
     : null;
@@ -359,11 +758,22 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
     return explicitSources.has(name) || aliases.some((a) => explicitSources.has(a));
   };
 
-  const results: ResearchWebResultItem[] = [];
+  const buckets = {
+    url: [] as ResearchWebResultItem[],
+    web: [] as ResearchWebResultItem[],
+    awwwards: [] as ResearchWebResultItem[],
+    twentyfirst: [] as ResearchWebResultItem[],
+    inspo: [] as ResearchWebResultItem[],
+  };
   const warnings: string[] = [];
 
+  if (mode === "fetch" && !directUrl) {
+    warnings.push("fetch mode requires a public https:// url");
+    return { results: [], warnings };
+  }
+
   // 1. Direct URL inspection
-  if (directUrl && want("url", ["web", "page", "fetch"])) {
+  if (directUrl && (mode === "fetch" || want("url", ["web", "page", "fetch"]))) {
     try {
       const fetched = await safeFetch(directUrl, {
         accept: "text/html,application/xhtml+xml,image/*,video/*;q=0.9,*/*;q=0.5",
@@ -373,29 +783,36 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
       if (fetched.contentType.includes("html") || fetched.contentType === "application/xhtml+xml") {
         const html = new TextDecoder("utf-8", { fatal: false }).decode(fetched.bytes);
         const meta = parseHtmlPage(html, fetched.finalUrl);
-        results.push({
+        const mediaItems = (mode === "images"
+          ? [...meta.mediaUrls.filter((m) => m.kind === "image"), ...meta.mediaUrls.filter((m) => m.kind !== "image")]
+          : meta.mediaUrls
+        ).map<ResearchWebResultItem>((m) => ({
+          title: m.alt || `${meta.title} (${m.kind})`,
+          url: m.url,
+          source: "url",
+          snippet: `${m.kind} extracted from ${new URL(fetched.finalUrl).hostname}`,
+          ...(m.kind === "image" ? { imageUrl: m.url } : {}),
+          tags: [m.kind, ...meta.tags.slice(0, 4)],
+        }));
+
+        const pageEntry: ResearchWebResultItem = {
           title: meta.title,
           url: fetched.finalUrl,
           source: "url",
           ...(meta.description ? { snippet: meta.description } : {}),
           ...(meta.ogImage ? { imageUrl: meta.ogImage } : {}),
           ...(meta.tags.length ? { tags: meta.tags } : {}),
-        });
-        for (const m of meta.mediaUrls) {
-          if (results.length >= limit) break;
-          results.push({
-            title: m.alt || `${meta.title} (${m.kind})`,
-            url: m.url,
-            source: "url",
-            snippet: `${m.kind} extracted from ${new URL(fetched.finalUrl).hostname}`,
-            ...(m.kind === "image" ? { imageUrl: m.url } : {}),
-            tags: [m.kind, ...meta.tags.slice(0, 4)],
-          });
+        };
+
+        if (mode === "images") {
+          buckets.url.push(...mediaItems, pageEntry);
+        } else {
+          buckets.url.push(pageEntry, ...mediaItems);
         }
       } else {
         const sniffed = sniffUpload(fetched.bytes);
         const host = new URL(fetched.finalUrl).hostname;
-        results.push({
+        buckets.url.push({
           title: decodeURIComponent(new URL(fetched.finalUrl).pathname.split("/").pop() || host).slice(0, 160),
           url: fetched.finalUrl,
           source: "url",
@@ -409,15 +826,14 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
     }
   }
 
-  // 2. Query-based adapters (only when a non-URL text query is present)
-  const textQuery = query && query !== directUrl ? query : "";
-  if (textQuery) {
+  // 2. Query-based adapters (skipped in fetch mode or when no non-URL text query is present)
+  if (mode !== "fetch" && textQuery) {
     // 2a. Local inspo catalog (offline, fast, deterministic)
     if (want("inspo", ["catalog", "local"])) {
       try {
         const inspo = searchInspo({ words: inspoWords(textQuery), tags: [] }, Math.min(limit, 8));
         for (const hit of inspo.hits) {
-          results.push({
+          buckets.inspo.push({
             title: hit.title,
             url: hit.liveUrl ?? hit.pageUrl,
             source: "inspo",
@@ -430,76 +846,86 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
       }
     }
 
+    const tasks: Promise<void>[] = [];
+
     // 2b. Awwwards web references
     if (want("awwwards")) {
-      try {
-        const set = await searchWebReferences(
-          { q: textQuery, source: "awwwards", limit: Math.min(limit, 6) },
-          scope,
-        );
-        for (const r of set.results) {
-          results.push({
-            title: r.title,
-            url: r.liveUrl ?? r.pageUrl,
-            source: "awwwards",
-            snippet: [r.studio, ...r.awards].filter(Boolean).join(" · ") || "Awwwards web reference",
-            tags: r.tags,
-          });
-        }
-      } catch (e) {
-        warnings.push(`Awwwards unavailable: ${e instanceof Error ? e.message : "network error"}`);
-      }
+      tasks.push(
+        (async () => {
+          try {
+            const set = await searchWebReferences(
+              { q: textQuery, source: "awwwards", limit: Math.min(limit, 6) },
+              scope,
+            );
+            for (const r of set.results) {
+              buckets.awwwards.push({
+                title: r.title,
+                url: r.liveUrl ?? r.pageUrl,
+                source: "awwwards",
+                snippet: [r.studio, ...r.awards].filter(Boolean).join(" · ") || "Awwwards web reference",
+                tags: r.tags,
+              });
+            }
+          } catch (e) {
+            warnings.push(`Awwwards unavailable: ${e instanceof Error ? e.message : "network error"}`);
+          }
+        })(),
+      );
     }
 
     // 2c. 21st.dev components (when TWENTYFIRST_API_KEY is configured or explicitly requested)
-    if (want("21st", ["21st.dev", "twentyfirst"]) && (process.env.TWENTYFIRST_API_KEY?.trim() || explicitSources?.has("21st") || explicitSources?.has("21st.dev") || explicitSources?.has("twentyfirst"))) {
-      try {
-        const found = await searchComponents(textQuery);
-        if (found.mode === "results") {
-          for (const c of found.results) {
-            results.push({
-              title: c.name,
-              url: c.url,
-              source: "21st.dev",
-              snippet: [c.from, c.used, c.motion ? "animated" : null].filter(Boolean).join(" · ") || "21st.dev component",
-              tags: c.motion ? ["component", "motion"] : ["component"],
-            });
+    if (
+      mode !== "images"
+      && want("21st", ["21st.dev", "twentyfirst"])
+      && (process.env.TWENTYFIRST_API_KEY?.trim() || explicitSources?.has("21st") || explicitSources?.has("21st.dev") || explicitSources?.has("twentyfirst"))
+    ) {
+      tasks.push(
+        (async () => {
+          try {
+            const found = await searchComponents(textQuery);
+            if (found.mode === "results") {
+              for (const c of found.results) {
+                buckets.twentyfirst.push({
+                  title: c.name,
+                  url: c.url,
+                  source: "21st.dev",
+                  snippet: [c.from, c.used, c.motion ? "animated" : null].filter(Boolean).join(" · ") || "21st.dev component",
+                  tags: c.motion ? ["component", "motion"] : ["component"],
+                });
+              }
+            } else if (explicitSources) {
+              warnings.push(`21st.dev search returned links only (${found.reason})`);
+            }
+          } catch (e) {
+            warnings.push(`21st.dev search failed: ${e instanceof Error ? e.message : "unknown error"}`);
           }
-        } else if (explicitSources) {
-          warnings.push(`21st.dev search returned links only (${found.reason})`);
-        }
-      } catch (e) {
-        warnings.push(`21st.dev search failed: ${e instanceof Error ? e.message : "unknown error"}`);
-      }
+        })(),
+      );
     }
 
     // 2d. General web search adapter
-    if (want("web", ["search"])) {
-      try {
-        const webHits = await searchDuckDuckGoInstant(textQuery, Math.min(limit, 6));
-        results.push(...webHits);
-      } catch (e) {
-        warnings.push(`web search unavailable: ${e instanceof Error ? e.message : "network error"}`);
-      }
+    if (want("web", ["search", "images"])) {
+      tasks.push(
+        (async () => {
+          try {
+            const webHits = await searchDuckDuckGoInstant(textQuery, Math.min(limit, 8));
+            buckets.web.push(...webHits);
+          } catch (e) {
+            warnings.push(`web search unavailable: ${e instanceof Error ? e.message : "network error"}`);
+          }
+        })(),
+      );
     }
+
+    await Promise.all(tasks);
   }
 
   if (!textQuery && !directUrl) {
     warnings.push("provide a search query or a public https:// url");
   }
 
-  // Deduplicate by URL preserving priority order
-  const deduped: ResearchWebResultItem[] = [];
-  const seenUrls = new Set<string>();
-  for (const r of results) {
-    const key = r.url.trim().toLowerCase();
-    if (!key || seenUrls.has(key)) continue;
-    seenUrls.add(key);
-    deduped.push(r);
-    if (deduped.length >= limit) break;
-  }
-
-  return { results: deduped, warnings };
+  const results = rankAndMergeResults(buckets, mode, limit, Boolean(textQuery));
+  return { results, warnings };
 }
 
 function defaultRights(sourceUrl: string, title: string, nowIso: string): Rights {
@@ -545,10 +971,19 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
   const existingItems = store.listItems();
 
   const saveToBoardIfRequested = (item: StashItem, deduplicated: boolean): SaveWebAssetOutput => {
-    if (input.boardId) {
-      store.addSaves(input.boardId, [item.id]);
+    if (!input.boardId) {
+      return { item, deduplicated };
     }
-    return { item, ...(input.boardId ? { boardId: input.boardId } : {}), deduplicated };
+    try {
+      store.addSaves(input.boardId, [item.id]);
+      return { item, boardId: input.boardId, deduplicated };
+    } catch (e) {
+      return {
+        item,
+        deduplicated,
+        boardWarning: `item saved to library, but adding to board ${input.boardId} failed: ${e instanceof Error ? e.message : "unknown error"}`,
+      };
+    }
   };
 
   // Case 1: Direct binary image or video supported by saveUpload
@@ -559,6 +994,7 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
     if (duplicate) return saveToBoardIfRequested(duplicate, true);
 
     const saved = saveUpload(fetched.bytes, store);
+    let item: StashItem;
     try {
       const fallbackTitle = decodeURIComponent(new URL(fetched.finalUrl).pathname.split("/").pop() || new URL(fetched.finalUrl).hostname);
       const title = cleanText(input.title || fallbackTitle, 200) || "Web asset";
@@ -576,7 +1012,6 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
         },
       };
 
-      let item: StashItem;
       if (saved.kind === "image") {
         const info = inspectImage(fetched.bytes);
         item = buildUserItem(
@@ -613,11 +1048,11 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
         );
       }
       store.putItem(item);
-      return saveToBoardIfRequested(item, false);
     } catch (e) {
       deleteUploads([saved.path], store);
       throw e;
     }
+    return saveToBoardIfRequested(item, false);
   }
 
   // Case 2: HTML page (optionally ingesting its og:image cover) or SVG / generic link
@@ -631,6 +1066,7 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
 
   // If the page exposes an og:image and caller wants an image or site-template, try downloading the preview image safely
   if (meta?.ogImage && input.kind !== "link") {
+    let createdFromOg: { item: StashItem; deduplicated: boolean } | null = null;
     try {
       const imgRes = await safeFetch(meta.ogImage, {
         accept: "image/*",
@@ -641,59 +1077,64 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
       if (imgSniff && imgSniff.kind === "image") {
         const sha256 = createHash("sha256").update(imgRes.bytes).digest("hex");
         const duplicate = findExistingByHashOrUrl(existingItems, sha256, fetched.finalUrl);
-        if (duplicate) return saveToBoardIfRequested(duplicate, true);
-
-        const saved = saveUpload(imgRes.bytes, store);
-        try {
-          const info = inspectImage(imgRes.bytes);
-          const rights = defaultRights(fetched.finalUrl, title, now);
-          const item = buildUserItem(
-            CreateItemInputSchema.parse({
-              kind: "site-template",
-              title,
-              summary: notes ?? meta.description ?? null,
-              tags: mergedTags,
-              payload: {
-                demoUrl: fetched.finalUrl,
-                pages: [
-                  {
-                    name: "Home",
-                    url: fetched.finalUrl,
-                    media: {
-                      media: { root: "store", path: saved.path },
-                      width: info?.width ?? null,
-                      height: info?.height ?? null,
+        if (duplicate) {
+          createdFromOg = { item: duplicate, deduplicated: true };
+        } else {
+          const saved = saveUpload(imgRes.bytes, store);
+          try {
+            const info = inspectImage(imgRes.bytes);
+            const rights = defaultRights(fetched.finalUrl, title, now);
+            const item = buildUserItem(
+              CreateItemInputSchema.parse({
+                kind: "site-template",
+                title,
+                summary: notes ?? meta.description ?? null,
+                tags: mergedTags,
+                payload: {
+                  demoUrl: fetched.finalUrl,
+                  pages: [
+                    {
+                      name: "Home",
+                      url: fetched.finalUrl,
+                      media: {
+                        media: { root: "store", path: saved.path },
+                        width: info?.width ?? null,
+                        height: info?.height ?? null,
+                      },
                     },
+                  ],
+                  tech: [],
+                  palette: [],
+                },
+              }),
+              {
+                now,
+                origin: {
+                  source: "web-research",
+                  sourceUrl: fetched.finalUrl,
+                  rights,
+                  sourceMeta: {
+                    sha256,
+                    originalUrl: input.url,
+                    ogImage: meta.ogImage,
+                    ...(notes ? { notes } : {}),
                   },
-                ],
-                tech: [],
-                palette: [],
-              },
-            }),
-            {
-              now,
-              origin: {
-                source: "web-research",
-                sourceUrl: fetched.finalUrl,
-                rights,
-                sourceMeta: {
-                  sha256,
-                  originalUrl: input.url,
-                  ogImage: meta.ogImage,
-                  ...(notes ? { notes } : {}),
                 },
               },
-            },
-          );
-          store.putItem(item);
-          return saveToBoardIfRequested(item, false);
-        } catch (e) {
-          deleteUploads([saved.path], store);
-          throw e;
+            );
+            store.putItem(item);
+            createdFromOg = { item, deduplicated: false };
+          } catch (e) {
+            deleteUploads([saved.path], store);
+            throw e;
+          }
         }
       }
     } catch {
       // Fall through cleanly to saving as a link reference
+    }
+    if (createdFromOg) {
+      return saveToBoardIfRequested(createdFromOg.item, createdFromOg.deduplicated);
     }
   }
 

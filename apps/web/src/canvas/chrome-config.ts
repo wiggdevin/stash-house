@@ -1,5 +1,16 @@
 "use client";
-import { appPath, CanvasChromeConfigSchema, type CanvasChromeConfig, type CanvasToolDef, type ClientCommand } from "@stash/schema";
+import {
+  appPath,
+  CanvasChromeConfigSchema,
+  DEFAULT_CANVAS_TOOLS,
+  DEFAULT_CHROME_CONFIG,
+  isBuiltInToolDef,
+  normalizeBuiltInRef,
+  resolveChromeConfig,
+  type CanvasChromeConfig,
+  type CanvasToolDef,
+  type ClientCommand,
+} from "@stash/schema";
 import {
   Activity, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Blocks, Bookmark, Bot, Box, Brush, Check, Circle,
   Clipboard, Code, Code2, Command, Compass, Copy, Crop, Download, Eye, File, Film, Filter, Folder, Frame, Gauge,
@@ -26,106 +37,13 @@ export interface ClientCommandEventDetail {
   respond: (res: ClientCommandResponse) => void;
 }
 
-export const DEFAULT_CANVAS_TOOLS: readonly CanvasToolDef[] = [
-  { id: "zoom-out", name: "Zoom out", icon: "minus", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom-out" } },
-  { id: "zoom", name: "Zoom", icon: "percent", placement: "rail", order: 1, builtIn: true, action: { kind: "builtin", ref: "zoom" } },
-  { id: "zoom-in", name: "Zoom in", icon: "plus", placement: "rail", order: 2, builtIn: true, action: { kind: "builtin", ref: "zoom-in" } },
-  { id: "fit", name: "Fit to content", icon: "maximize-2", placement: "rail", order: 3, builtIn: true, action: { kind: "builtin", ref: "fit" } },
-  { id: "snap", name: "Snap", icon: "magnet", placement: "rail", order: 4, shortcut: "S", builtIn: true, action: { kind: "builtin", ref: "snap" } },
-  { id: "new-frame", name: "New frame", icon: "plus-square", placement: "rail", order: 5, builtIn: true, action: { kind: "builtin", ref: "new-frame" } },
-  { id: "recipe", name: "Recipes", icon: "sparkles", placement: "rail", order: 6, builtIn: true, action: { kind: "builtin", ref: "recipe" } },
-  { id: "delete", name: "Delete selection", icon: "trash-2", placement: "rail", order: 7, shortcut: "Delete", builtIn: true, action: { kind: "builtin", ref: "delete" } },
-  { id: "tray", name: "Library", icon: "library", placement: "more", order: 8, builtIn: true, action: { kind: "builtin", ref: "tray" } },
-  { id: "display", name: "Display", icon: "layers", placement: "more", order: 9, builtIn: true, action: { kind: "builtin", ref: "display" } },
-  { id: "explode", name: "Explode into parts", icon: "scissors", placement: "more", order: 10, builtIn: true, action: { kind: "builtin", ref: "explode" } },
-  { id: "detach", name: "Detach part", icon: "unlink", placement: "more", order: 11, builtIn: true, action: { kind: "builtin", ref: "detach" } },
-  { id: "motion", name: "Make motion", icon: "film", placement: "more", order: 12, builtIn: true, action: { kind: "builtin", ref: "motion" } },
-  { id: "lock", name: "Lock in place", icon: "lock", placement: "more", order: 13, shortcut: "⇧⌘L", builtIn: true, action: { kind: "builtin", ref: "lock" } },
-  { id: "front", name: "Bring to front", icon: "arrow-up-to-line", placement: "more", order: 14, shortcut: "⌘]", builtIn: true, action: { kind: "builtin", ref: "front" } },
-  { id: "forward", name: "Bring forward", icon: "arrow-up", placement: "more", order: 15, shortcut: "]", builtIn: true, action: { kind: "builtin", ref: "forward" } },
-  { id: "backward", name: "Send backward", icon: "arrow-down", placement: "more", order: 16, shortcut: "[", builtIn: true, action: { kind: "builtin", ref: "backward" } },
-  { id: "back", name: "Send to back", icon: "arrow-down-to-line", placement: "more", order: 17, shortcut: "⌘[", builtIn: true, action: { kind: "builtin", ref: "back" } },
-];
-
-export const DEFAULT_CHROME_CONFIG: CanvasChromeConfig = {
-  version: 1,
-  tools: [...DEFAULT_CANVAS_TOOLS],
+export {
+  DEFAULT_CANVAS_TOOLS,
+  DEFAULT_CHROME_CONFIG,
+  isBuiltInToolDef,
+  normalizeBuiltInRef,
+  resolveChromeConfig,
 };
-
-const DEFAULT_TOOL_IDS = new Set(DEFAULT_CANVAS_TOOLS.map((t) => t.id));
-
-export function normalizeBuiltInRef(ref: string): string {
-  const key = ref.trim().toLowerCase().replace(/_/g, "-");
-  switch (key) {
-    case "arrange-front":
-    case "bring-to-front":
-      return "front";
-    case "arrange-forward":
-    case "bring-forward":
-      return "forward";
-    case "arrange-backward":
-    case "send-backward":
-      return "backward";
-    case "arrange-back":
-    case "send-to-back":
-      return "back";
-    case "open-tray":
-    case "toggle-tray":
-    case "library":
-      return "tray";
-    case "create-frame":
-      return "new-frame";
-    case "delete-selection":
-      return "delete";
-    case "toggle-snap":
-      return "snap";
-    case "toggle-lock":
-      return "lock";
-    case "fit-to-content":
-      return "fit";
-    case "make-motion":
-      return "motion";
-    case "toggle-display":
-      return "display";
-    default:
-      return key;
-  }
-}
-
-export function isBuiltInToolDef(tool: CanvasToolDef): boolean {
-  return tool.action.kind === "builtin" || tool.builtIn === true || DEFAULT_TOOL_IDS.has(normalizeBuiltInRef(tool.id));
-}
-
-function sortTools(tools: readonly CanvasToolDef[]): CanvasToolDef[] {
-  return tools
-    .map((tool, index) => ({ tool, index }))
-    .sort((a, b) => a.tool.order - b.tool.order || a.index - b.index)
-    .map((entry) => entry.tool);
-}
-
-/**
- * Resolves a persisted CanvasChromeConfig against DEFAULT_CANVAS_TOOLS:
- * - null -> default tools
- * - custom-only partial config (no built-in entries) -> keeps default tools + appends custom tools sorted by order
- * - hidden-only override entries -> applies overrides onto defaults without wiping visible tools
- * - full/authoritative config -> respects exact order, hidden flags, removals, and custom tools
- */
-export function resolveChromeConfig(persisted: CanvasChromeConfig | null): CanvasChromeConfig {
-  if (!persisted) return DEFAULT_CHROME_CONFIG;
-  const hasBuiltIn = persisted.tools.some((t) => isBuiltInToolDef(t));
-  if (persisted.tools.length > 0 && !hasBuiltIn) {
-    return { ...persisted, tools: sortTools([...DEFAULT_CANVAS_TOOLS, ...persisted.tools]) };
-  }
-  if (persisted.tools.length > 0 && persisted.tools.every((t) => t.hidden === true)) {
-    const byId = new Map(persisted.tools.map((t) => [normalizeBuiltInRef(t.id), t]));
-    const merged = DEFAULT_CANVAS_TOOLS.map((t) => byId.get(t.id) ?? t);
-    for (const t of persisted.tools) {
-      if (!DEFAULT_TOOL_IDS.has(normalizeBuiltInRef(t.id))) merged.push(t);
-    }
-    return { ...persisted, tools: sortTools(merged) };
-  }
-  return { ...persisted, tools: sortTools(persisted.tools) };
-}
 
 const ICON_MAP: Record<string, LucideIcon> = {
   activity: Activity,
@@ -240,14 +158,78 @@ async function fetchChromeScope(url: string, signal?: AbortSignal): Promise<{ ok
   }
 }
 
+export function matchesToolShortcut(
+  shortcut: string | undefined,
+  e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+): boolean {
+  if (!shortcut) return false;
+  const raw = shortcut.trim();
+  if (!raw) return false;
+
+  let wantMetaOrCtrl = false;
+  let wantAlt = false;
+  let wantShift = false;
+  let keyToken = "";
+
+  if (raw.includes("+") && raw !== "+") {
+    const parts = raw.split("+").map((p) => p.trim()).filter(Boolean);
+    for (let i = 0; i < parts.length - 1; i++) {
+      const mod = parts[i]!.toLowerCase();
+      if (mod === "cmd" || mod === "command" || mod === "meta" || mod === "ctrl" || mod === "control" || mod === "mod" || mod === "⌘" || mod === "⌃") {
+        wantMetaOrCtrl = true;
+      } else if (mod === "alt" || mod === "opt" || mod === "option" || mod === "⌥") {
+        wantAlt = true;
+      } else if (mod === "shift" || mod === "⇧") {
+        wantShift = true;
+      }
+    }
+    keyToken = parts[parts.length - 1] ?? "";
+  } else {
+    let rest = raw;
+    while (rest.length > 1) {
+      const ch = rest[0]!;
+      if (ch === "⌘" || ch === "⌃") {
+        wantMetaOrCtrl = true;
+        rest = rest.slice(1);
+      } else if (ch === "⌥") {
+        wantAlt = true;
+        rest = rest.slice(1);
+      } else if (ch === "⇧") {
+        wantShift = true;
+        rest = rest.slice(1);
+      } else {
+        break;
+      }
+    }
+    keyToken = rest.trim();
+  }
+
+  if (!keyToken) return false;
+  const normalizedToken = keyToken.toLowerCase() === "space" ? " " : keyToken.toLowerCase();
+  if (e.key.toLowerCase() !== normalizedToken) return false;
+
+  const hasMetaOrCtrl = e.metaKey || e.ctrlKey;
+  if (hasMetaOrCtrl !== wantMetaOrCtrl) return false;
+  if (e.altKey !== wantAlt) return false;
+  const isLetter = normalizedToken.length === 1 && normalizedToken >= "a" && normalizedToken <= "z";
+  if (wantShift) {
+    if (!e.shiftKey) return false;
+  } else if (e.shiftKey && isLetter) {
+    return false;
+  }
+  return true;
+}
+
 export interface UseCanvasChromeResult {
   config: CanvasChromeConfig;
   tools: readonly CanvasToolDef[];
   railTools: readonly CanvasToolDef[];
   moreTools: readonly CanvasToolDef[];
+  trayTools: readonly CanvasToolDef[];
+  sidebarTools: readonly CanvasToolDef[];
   isCustomized: boolean;
-  resetChrome: () => Promise<void>;
-  refresh: () => void;
+  resetChrome: (scope?: "canvas" | "default") => Promise<void>;
+  refresh: () => Promise<void>;
 }
 
 export function useCanvasChrome(canvasId: string): UseCanvasChromeResult {
@@ -255,20 +237,26 @@ export function useCanvasChrome(canvasId: string): UseCanvasChromeResult {
     config: DEFAULT_CHROME_CONFIG,
     customized: false,
   }));
-  const loadedScopeRef = useRef<"none" | "canvas" | "default">("none");
+  const mountedRef = useRef(true);
+  const ctlRef = useRef<AbortController | null>(null);
   const serialRef = useRef<string>(JSON.stringify(DEFAULT_CHROME_CONFIG.tools));
-  const [nonce, setNonce] = useState(0);
-
-  const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
   useEffect(() => {
-    if (typeof fetch !== "function") return;
-    const ctl = new AbortController();
-    let alive = true;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      ctlRef.current?.abort();
+    };
+  }, []);
 
-    const apply = (next: CanvasChromeConfig, customized: boolean, scope: "none" | "canvas" | "default") => {
-      if (!alive || ctl.signal.aborted) return;
-      loadedScopeRef.current = scope;
+  const refresh = useCallback(async () => {
+    if (typeof fetch !== "function") return;
+    ctlRef.current?.abort();
+    const ctl = new AbortController();
+    ctlRef.current = ctl;
+
+    const apply = (next: CanvasChromeConfig, customized: boolean) => {
+      if (!mountedRef.current || ctl.signal.aborted) return;
       const serial = JSON.stringify(next.tools);
       if (serial === serialRef.current) {
         setState((prev) => (prev.customized === customized ? prev : { config: next, customized }));
@@ -278,50 +266,49 @@ export function useCanvasChrome(canvasId: string): UseCanvasChromeResult {
       setState({ config: next, customized });
     };
 
-    void (async () => {
+    if (canvasId && canvasId !== "default") {
       const canvasResult = await fetchChromeScope(appPath(`/api/chrome?scope=canvas:${encodeURIComponent(canvasId)}`), ctl.signal);
-      if (!alive || ctl.signal.aborted) return;
+      if (!mountedRef.current || ctl.signal.aborted) return;
       if (canvasResult.config) {
-        apply(resolveChromeConfig(canvasResult.config), true, "canvas");
+        apply(resolveChromeConfig(canvasResult.config), true);
         return;
       }
-      const defaultResult = await fetchChromeScope(appPath("/api/chrome?scope=default"), ctl.signal);
-      if (!alive || ctl.signal.aborted) return;
-      if (defaultResult.config) {
-        apply(resolveChromeConfig(defaultResult.config), true, "default");
-        return;
-      }
-      apply(DEFAULT_CHROME_CONFIG, false, "none");
-    })();
+    }
+    const defaultResult = await fetchChromeScope(appPath("/api/chrome?scope=default"), ctl.signal);
+    if (!mountedRef.current || ctl.signal.aborted) return;
+    if (defaultResult.config) {
+      apply(resolveChromeConfig(defaultResult.config), true);
+      return;
+    }
+    apply(DEFAULT_CHROME_CONFIG, false);
+  }, [canvasId]);
 
-    return () => {
-      alive = false;
-      ctl.abort();
-    };
-  }, [canvasId, nonce]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onUpdated = () => setNonce((n) => n + 1);
+    const onUpdated = () => { void refresh(); };
     window.addEventListener(CHROME_UPDATED_EVENT, onUpdated);
     return () => window.removeEventListener(CHROME_UPDATED_EVENT, onUpdated);
-  }, []);
+  }, [refresh]);
 
-  const resetChrome = useCallback(async () => {
-    const previousScope = loadedScopeRef.current;
-    loadedScopeRef.current = "none";
-    serialRef.current = JSON.stringify(DEFAULT_CHROME_CONFIG.tools);
-    setState({ config: DEFAULT_CHROME_CONFIG, customized: false });
-    if (typeof fetch !== "function") return;
-    try {
-      await fetch(appPath(`/api/chrome?scope=canvas:${encodeURIComponent(canvasId)}`), { method: "DELETE" });
-      if (previousScope === "default") {
-        await fetch(appPath("/api/chrome?scope=default"), { method: "DELETE" });
-      }
-    } catch {
-      // Keep local reset even if offline or route unavailable.
+  const resetChrome = useCallback(async (scope?: "canvas" | "default") => {
+    const deleteDefault = scope === "default" || !canvasId || canvasId === "default";
+    if (typeof fetch !== "function") {
+      serialRef.current = JSON.stringify(DEFAULT_CHROME_CONFIG.tools);
+      setState({ config: DEFAULT_CHROME_CONFIG, customized: false });
+      return;
     }
-  }, [canvasId]);
+    const res = deleteDefault
+      ? await fetch(appPath("/api/chrome?scope=default"), { method: "DELETE" })
+      : await fetch(appPath(`/api/chrome?scope=canvas:${encodeURIComponent(canvasId)}`), { method: "DELETE" });
+    if (!res.ok) {
+      throw new Error(`Failed to reset canvas chrome (${res.status})`);
+    }
+    await refresh();
+  }, [canvasId, refresh]);
 
   const railTools = useMemo(
     () => state.config.tools.filter((t) => !t.hidden && t.placement === "rail"),
@@ -331,12 +318,22 @@ export function useCanvasChrome(canvasId: string): UseCanvasChromeResult {
     () => state.config.tools.filter((t) => !t.hidden && t.placement === "more"),
     [state.config.tools],
   );
+  const trayTools = useMemo(
+    () => state.config.tools.filter((t) => !t.hidden && t.placement === "tray"),
+    [state.config.tools],
+  );
+  const sidebarTools = useMemo(
+    () => state.config.tools.filter((t) => !t.hidden && t.placement === "sidebar"),
+    [state.config.tools],
+  );
 
   return {
     config: state.config,
     tools: state.config.tools,
     railTools,
     moreTools,
+    trayTools,
+    sidebarTools,
     isCustomized: state.customized,
     resetChrome,
     refresh,
