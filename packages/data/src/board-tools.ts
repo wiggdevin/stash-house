@@ -1,5 +1,6 @@
 import { generateKeyBetween } from "fractional-indexing";
 import { DuplicateBoardInputSchema, MergeBoardsInputSchema, type DuplicateBoardInput, type DuplicateImpact, type MergeBoardsInput, type MergeImpact, type Save } from "@stash/schema";
+import { noteArrivals } from "./order-history";
 import type { Store } from "./store";
 import { nowIso, uid } from "./util";
 
@@ -10,7 +11,9 @@ const userBoard = (store: Store, id: string, role: string) => { const b = store.
 function appendSaves(store: Store, boardId: string, saves: readonly Save[], now: string): void {
   let prev = (store.prepare("SELECT ord FROM saves WHERE workspace_id=:workspace AND board_id=? ORDER BY ord DESC LIMIT 1").get(boardId) as { ord: string } | undefined)?.ord ?? null;
   const insert = store.prepare("INSERT INTO saves (workspace_id,created_by,id,board_id,item_id,part,ord,note,saved_at) VALUES (:workspace,:actor,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
-  for (const s of saves) { const ord = generateKeyBetween(prev, null); if (Number(insert.run(uid("s"), boardId, s.itemId, s.part, ord, s.note, now).changes) > 0) prev = ord; }
+  const arrived: string[] = [];
+  for (const s of saves) { const ord = generateKeyBetween(prev, null), id = uid("s"); if (Number(insert.run(id, boardId, s.itemId, s.part, ord, s.note, now).changes) > 0) { prev = ord; arrived.push(id); } }
+  noteArrivals(store, "save", arrived);
 }
 
 export function mergeBoards(store: Store, targetId: string, rawInput: MergeBoardsInput, opts: { preview: boolean }): MergeImpact {

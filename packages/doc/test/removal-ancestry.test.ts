@@ -138,10 +138,10 @@ describe("re-review: every live ancestor of a removed node is recorded and check
       const inv = stored(removeNodesAutonomously(t.doc, [t.wide], A, own).inverse);
       if (change === "ungroup") setGroup(t.doc, [t.frame], null, U);
       else setBounds(t.doc, t.frame, change === "move" ? { left: (art(t.doc, t.frame)!.left as number) + 30 } : { width: 1234 }, U);
-      const want = [`parent-changed:${t.wide}`];
-      // A frame moved or resized inside an auto-fit group refits the group too.
-      if (secs(t.doc).get(t.g)!.toJSON().width !== inv.containers[1]!.box!.width || secs(t.doc).get(t.g)!.toJSON().left !== inv.containers[1]!.box!.left) want.push(`group-changed:${t.g}`);
-      refusedBoth(t.doc, inv, want);
+      // The removal refit the group, so its old box goes back only while its members (the frame and its
+      // layers) take the space they took after the removal. Moving, resizing or taking out the frame
+      // changes that, and also refits the group's box when the frame stays in it.
+      refusedBoth(t.doc, inv, [`parent-changed:${t.wide}`, `group-changed:${t.g}`]);
     }
   });
 

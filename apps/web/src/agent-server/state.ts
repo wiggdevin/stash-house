@@ -14,7 +14,9 @@ export interface LiveRun {
    * Each held change's journal line number and whether it added a label, in step with `changes`. Kept on the run (which
    * lives on globalThis), not in module state, so a second copy of this module sees it too.
    */
-  changeMeta?: Array<{ change: Record<string, unknown>; n: number; labelled: boolean }>;
+  changeMeta?: Array<{ change: Record<string, unknown>; n: number; labelled: boolean; pending?: true; keep?: true }>;
+  /** The last change number given out on a run without a journal (a journal numbers its own lines). */
+  changeSeq?: number;
   /**
    * On-disk progress of this run (./recovery), so its receipt and reply survive a server crash. The runner sets it on
    * every run it starts: null when the journal could not be opened. Runs made without it (tests) record in memory.
@@ -95,26 +97,91 @@ export function runChangeRefusal(runId: string | null | undefined): RunChangeRef
  * journal then refuses every later change of the run) or the mark could not be written.
  */
 export function recordRunChange(runId: string | null | undefined, change: Record<string, unknown>, label?: string): boolean {
-  if (runChangeRefusal(runId) !== null) return false;
+  return keepChange(runId, change, label, true) !== null;
+}
+
+/**
+ * Two steps, for a write that does not commit in a store transaction (a canvas change goes through the sync server):
+ * the change is recorded before the write and counts only once there is proof that this run's write happened.
+ *
+ * prepareRunChange records the change before the write: its journal line is on disk (so what undo needs, and the media
+ * it names, survive a crash), but it has no commit mark, so no receipt holds it, live or recovered, until
+ * confirmRunChange. Returns the change's number for confirmRunChange and cancelRunChange, or null when nothing was kept
+ * (runChangeRefusal says why, as for recordRunChange). A write that does not happen after all (refused, nothing left to
+ * change, a lost answer, a crash) leaves a prepared change that is never counted.
+ *
+ * With `keepUnconfirmed`, a change the run ends without confirming (and without cancelling) still goes on the receipt,
+ * live or recovered, exactly as prepared: for a change that carries its own proof (a canvas removal names the Yjs
+ * clocks only its own write reaches), which the receipt's reader checks before it acts on it. Nothing here decides
+ * whether such a write happened.
+ */
+export function prepareRunChange(runId: string | null | undefined, change: Record<string, unknown>, label?: string, opts: { keepUnconfirmed?: boolean } = {}): number | null {
+  return keepChange(runId, change, label, false, opts.keepUnconfirmed === true);
+}
+
+/**
+ * Counts prepared change `n` on the run's receipt: writes its commit mark. Call it only with proof that this run's own
+ * write happened (it changed exactly what the change records). True when the change counts now, or already did (a
+ * repeated confirm, after a lost answer, changes nothing). False when the run is no longer live, holds no change `n`,
+ * or the mark could not be written: the change then stays off every receipt.
+ */
+export function confirmRunChange(runId: string | null | undefined, n: number): boolean {
+  const run = liveRun(runId ?? undefined), entry = run?.changeMeta?.find((e) => e.n === n);
+  if (!run || !entry) return false;
+  if (!entry.pending) return true;
+  if (run.journal) {
+    try { markAgentChange(getStore(run.storeScope), run.runId, n); } catch { return false; }
+  }
+  delete entry.pending;
+  return true;
+}
+
+/** Prepared change `n` of the live run while it waits for confirmRunChange (the very object recorded), else null. */
+export function preparedRunChange(runId: string | null | undefined, n: number): Record<string, unknown> | null {
+  return liveRun(runId ?? undefined)?.changeMeta?.find((e) => e.n === n && e.pending)?.change ?? null;
+}
+
+/**
+ * Takes back prepared change `n` that was not confirmed (its write did not happen). True once it is taken back for
+ * good, here and for recovery. False when the run is no longer live, holds no unconfirmed change `n`, or the take-back
+ * could not be made durable: a kept change (keepUnconfirmed) counts on a recovered receipt unless its retract is on disk
+ * or its journal line is gone, so if neither can be done it stays kept here too, and both receipts agree.
+ */
+export function cancelRunChange(runId: string | null | undefined, n: number): boolean {
+  const run = liveRun(runId ?? undefined), meta = run?.changeMeta;
+  const m = meta ? meta.findIndex((e) => e.n === n && e.pending) : -1;
+  if (!run || !meta || m < 0) return false;
+  if (run.journal && !run.journal.retract(n, meta[m]!.keep === true || markedNow(run, n))) return false;
+  const [entry] = meta.splice(m, 1);
+  // meta, changes and labels are kept in step, so the change sits at the same place in `changes`.
+  run.changes?.splice(m, 1);
+  if (entry!.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
+  return true;
+}
+
+function keepChange(runId: string | null | undefined, change: Record<string, unknown>, label: string | undefined, commit: boolean, keep = false): number | null {
+  if (runChangeRefusal(runId) !== null) return null;
   const run = liveRun(runId ?? undefined)!;
   const trimmed = label?.trim() || undefined;
   const meta = run.changeMeta ?? [];
   let n: number;
   if (run.journal) {
-    const wrote = run.journal.change(change, trimmed);
-    if (typeof wrote !== "number") return false;
+    const wrote = run.journal.change(change, trimmed, keep);
+    if (typeof wrote !== "number") return null;
     n = wrote;
-    try { markAgentChange(getStore(run.storeScope), run.runId, n); }
-    catch { run.journal.retract(n, markedNow(run, n)); return false; }
+    if (commit) {
+      try { markAgentChange(getStore(run.storeScope), run.runId, n); }
+      catch { run.journal.retract(n, markedNow(run, n)); return null; }
+    }
   } else {
-    if (!isJson(change)) return false;
-    n = (meta.at(-1)?.n ?? 0) + 1;
+    if (!isJson(change)) return null;
+    n = run.changeSeq = (run.changeSeq ?? meta.at(-1)?.n ?? 0) + 1;
   }
   (run.changes ??= []).push(change);
   if (trimmed) (run.changeLabels ??= []).push(trimmed);
-  meta.push({ change, n, labelled: !!trimmed });
+  meta.push({ change, n, labelled: !!trimmed, ...(commit ? {} : { pending: true as const }), ...(keep ? { keep: true as const } : {}) });
   run.changeMeta = meta;
-  return true;
+  return n;
 }
 
 /**
@@ -131,7 +198,7 @@ export function retractRunChange(runId: string | null | undefined, change: Recor
   const [entry] = meta.splice(m, 1);
   run.changes.splice(i, 1);
   if (entry!.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
-  if (run.journal) run.journal.retract(entry!.n, markedNow(run, entry!.n));
+  if (run.journal) run.journal.retract(entry!.n, entry!.keep === true || markedNow(run, entry!.n));
   return true;
 }
 
@@ -153,7 +220,12 @@ export function takeRunChanges(run: LiveRun, committed?: (n: number) => boolean)
   const labels = run.changeLabels ? run.changeLabels.splice(0) : [];
   const meta = run.changeMeta ?? [];
   delete run.changeMeta;
-  if (!committed) return { changes, labels };
+  // With a journal the commit marks decide (as recovery does); without one, a prepared change that was not confirmed
+  // is left out. A change prepared with keepUnconfirmed counts either way (prepareRunChange).
+  const pending = new Set(meta.filter((m) => m.pending).map((m) => m.n)), kept = new Set(meta.filter((m) => m.keep).map((m) => m.n));
+  if (!committed && !pending.size) return { changes, labels };
+  const marked = committed ?? ((n: number) => !pending.has(n));
+  committed = (n) => kept.has(n) || marked(n);
   // meta, changes and labels are kept in step by recordRunChange and retractRunChange.
   const out = { changes: [] as Array<Record<string, unknown>>, labels: [] as string[] };
   let label = 0;

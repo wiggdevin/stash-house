@@ -7,16 +7,18 @@
 // every answer carries. The sync server is replaced by an in-memory peer that reloads each document from its encoded
 // state on every open, the way a fresh peer would, and merges only the updates a connection delivered, so a person's
 // concurrent edits survive.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { ReceiptStore, addSavesWithChange, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
+import { ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
-import { parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
+import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
+import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
+import { breakJournal, canBreakJournal, crashAndRestart } from "../agent-server/run-restart-helpers";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
 
@@ -121,15 +123,40 @@ const leftOf = (id: string) => (nodes().artboards[id] as { left: number }).left;
 function putImage(id: string): StashItem {
   return store().putItem({ ...FIXTURES.image, id, title: `Undo canvas ${id}` } as StashItem);
 }
+/** The clocks of each removal removeAsAgent made: where its own canvas update ends, under the doc's fresh client id. */
+const clocksOf = new WeakMap<object, Record<string, number>>();
+const clockOf = (d: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(d)).get(d.clientID) ?? 0;
+/** The agent removes nodes on the canvas, under a client id used for nothing else (each editDoc makes a fresh one). */
 function removeAsAgent(ids: string[]): NodeRemovalInverse {
   return editDoc((d) => {
     const out = removeNodesAutonomously(d, ids, AGENT, { ownerAutonomy: true });
     expect(out.refused).toEqual([]);
+    clocksOf.set(out.inverse, { [String(d.clientID)]: clockOf(d) });
     return out.inverse;
   });
 }
-async function record(runId: string, inverse: unknown, opts: { canvasId?: string; label?: string; headers?: Record<string, string> } = {}) {
-  const res = await undoRoute.POST(req("/api/agent/undo", { record: { action: "remove_nodes", canvasId: opts.canvasId ?? CANVAS, inverse, ...(opts.label ? { label: opts.label } : {}) } }, opts.headers ?? runHeader(runId)));
+type RecordOpts = { canvasId?: string; label?: string; headers?: Record<string, string>; clocks?: Record<string, number> | false; confirm?: boolean };
+/**
+ * The run records a removal as the agent's remove_nodes does: with the clocks of its own canvas write. An inverse
+ * without known clocks (or clocks: false) is recorded without them and then confirmed, unless confirm is false.
+ */
+async function record(runId: string, inverse: unknown, opts: RecordOpts = {}) {
+  const clocks = opts.clocks === false ? undefined : opts.clocks ?? (inverse && typeof inverse === "object" ? clocksOf.get(inverse) : undefined);
+  const canvasId = opts.canvasId ?? CANVAS, headers = opts.headers ?? runHeader(runId);
+  const res = await undoRoute.POST(req("/api/agent/undo", { record: { action: "remove_nodes", canvasId, inverse, ...(clocks ? { clocks } : {}), ...(opts.label ? { label: opts.label } : {}) } }, headers));
+  const out = { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  if (out.status === 200 && !clocks && opts.confirm !== false) {
+    const removed = (inverse as NodeRemovalInverse).removed;
+    expect((await confirm(runId, { canvasId, changeId: out.body.changeId, removed }, headers)).status).toBe(200);
+  }
+  return out;
+}
+async function confirm(runId: string, body: Record<string, unknown>, headers: Record<string, string> = runHeader(runId)) {
+  const res = await undoRoute.POST(req("/api/agent/undo", { confirm: body }, headers));
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+async function cancel(runId: string, body: Record<string, unknown>) {
+  const res = await undoRoute.POST(req("/api/agent/undo", { cancel: body }, runHeader(runId)));
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 async function undo(body: Record<string, unknown>, query = "") {
@@ -206,9 +233,10 @@ describe("recording a canvas removal on the live run", () => {
     expect(run.changes ?? []).toEqual([]);
 
     const ok = await record(runId, inverse, { label: "Removed the third image" });
-    expect(ok).toEqual({ status: 200, body: { ok: true, recorded: true, runId, canvasId: CANVAS, pending: 1 } });
+    expect(ok).toEqual({ status: 200, body: { ok: true, recorded: true, runId, canvasId: CANVAS, changeId: 1, pending: 1 } });
     const stored = JSON.parse(JSON.stringify(run.changes![0]));
-    expect(parseAgentChange(stored)).toMatchObject({ version: 2, change: { v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [c], inverse } });
+    // The removal carries the clocks of the agent's own canvas write, and the shared parser reads the very record.
+    expect(parseAgentChange(stored)).toEqual({ version: 2, change: { v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [c], inverse, clocks: clocksOf.get(inverse) } });
     expect(run.changeLabels).toEqual(["Removed the third image"]);
   });
 
@@ -330,7 +358,7 @@ describe("undoing a canvas removal", () => {
     const runId = nextRunId(), run = liveRunFor(runId);
     const { saveId } = runRemovesSave(runId);
     expect((await record(runId, removeAsAgent([ids.c]))).status).toBe(200);
-    run.changes!.push({ action: "create_board", boardId: "b_never_existed" });
+    expect(recordRunChange(runId, { action: "create_board", boardId: "b_never_existed" })).toBe(true);
     const receipt = flush(run);
     const state = stateOf();
     const res = await undo({ receiptId: receipt.id });
@@ -518,7 +546,7 @@ describe("undoing a canvas removal", () => {
     const { c } = seed();
     const board = store().createBoard({ title: uniq("Made by the run") });
     const runId = nextRunId(), run = liveRunFor(runId);
-    run.changes = [{ action: "create_board", boardId: board.id }];
+    expect(recordRunChange(runId, { action: "create_board", boardId: board.id })).toBe(true);
     expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
     const receipt = flush(run);
     peer.script = ["drop", "down"];
@@ -541,7 +569,7 @@ describe("undoing a canvas removal", () => {
     const { c } = seed();
     const board = store().createBoard({ title: uniq("Made by the run") });
     const runId = nextRunId(), run = liveRunFor(runId);
-    run.changes = [{ action: "create_board", boardId: board.id }];
+    expect(recordRunChange(runId, { action: "create_board", boardId: board.id })).toBe(true);
     expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
     const receipt = flush(run);
     peer.script = ["drop", "down"];
@@ -758,6 +786,274 @@ describe("@stash/doc restore conflicts on the shared undo codes", () => {
     const res = await undo({ receiptId: receipt.id });
     expect(res.status).toBe(409);
     expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "canvas_node", id: ids.b, code: "changed", message: expect.stringMatching(/^member-changed: /) }));
+    expect(stateOf()).toBe(state);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+  });
+});
+
+/**
+ * The agent's remove_nodes, as it runs now: it rehearses the removal on a copy of the canvas under a client id used
+ * for nothing else, records the inverse with the clocks that rehearsal wrote, re-checks the canvas in the same turn and
+ * only then applies the rehearsal to the live canvas. A recorded removal is restored by undo only when the canvas
+ * holds its clocks, so a removal the run never carried out (a person removed the node first, the record's answer was
+ * lost, the run crashed before its write) is never "restored" over a person's later work.
+ */
+function rehearse(ids: string[]): { inverse: NodeRemovalInverse; update: Uint8Array; clocks: Record<string, number> } {
+  const d = loadDoc();
+  try {
+    const before = Y.encodeStateVector(d);
+    const out = removeNodesAutonomously(d, ids, AGENT, { ownerAutonomy: true });
+    expect(out.refused).toEqual([]);
+    const clocks = { [String(d.clientID)]: clockOf(d) };
+    expect(Object.values(clocks)[0]).toBeGreaterThan(0);
+    return { inverse: out.inverse, update: Y.encodeStateAsUpdate(d, before), clocks };
+  } finally { d.destroy(); }
+}
+/** The rehearsed removal reaches the sync server. */
+const applyRemoval = (update: Uint8Array) => editDoc((d) => Y.applyUpdate(d, update, AGENT));
+/** A person removes nodes on the canvas (their own client, local origin). */
+const removeAsPerson = (ids: string[]) => editDoc((d) => void removeNodesAutonomously(d, ids, "local-user", { ownerAutonomy: true }));
+const artboardIds = () => Object.keys(nodes().artboards).sort();
+
+/** A live run with a real on-disk journal, as the runner opens it. */
+function journaledRunFor(runId: string): LiveRun {
+  const run = liveRunFor(runId);
+  run.journal = openJournalFor({
+    runId, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 10 * 60_000,
+    workspaceId: run.storeScope.workspaceId, userId: run.storeScope.userId, scope: run.scope,
+    conversationId: run.conversationId, userMessageId: "m_" + "3".repeat(32),
+  });
+  expect(run.journal).not.toBeNull();
+  return run;
+}
+/**
+ * The runner's flushReceipt at run end: the receipt holds what takeRunChanges hands over for the commit marks on the
+ * store, stored under the run's own receipt id, and the marks and the journal go.
+ */
+function flushAsRunner(run: LiveRun): AgentReceipt | null {
+  const s = store();
+  const receipt = s.transaction(() => {
+    const marked = agentChangeMarks(s, run.runId);
+    const { changes, labels } = takeRunChanges(run, (n) => marked.has(n));
+    clearAgentChangeMarks(s, run.runId);
+    if (!changes.length) return null;
+    return receipts().record({ id: receiptIdFor(run.runId), runId: run.runId, scope: run.scope, summary: receiptSummary(labels, changes.length), changes });
+  });
+  agentGlobals().runs.delete(run.runId);
+  run.journal?.discard();
+  return receipt;
+}
+
+describe("a recorded removal the run never carried out is never restored (no phantom undo)", () => {
+  it("a person removes the node between the record and the agent's write: the receipt's undo leaves their deletion alone", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = journaledRunFor(runId);
+    const r = rehearse([ids.c]);
+    const rec = await record(runId, r.inverse, { clocks: r.clocks });
+    expect(rec).toMatchObject({ status: 200, body: { ok: true, recorded: true, changeId: expect.any(Number) } });
+    // Before the agent's re-check: a person deletes the node. The tool finds it gone, writes nothing, and its
+    // best-effort cancel is lost too.
+    removeAsPerson([ids.c]);
+    expect(artboardIds()).toEqual([ids.a, ids.b].sort());
+
+    const receipt = flushAsRunner(run)!;
+    expect(receipt.changes).toHaveLength(1);
+    const state = stateOf();
+    const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+    expect(preview.body).toMatchObject({ preview: true, undoable: true, canvas: { restored: [], notApplied: [ids.c] } });
+
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ outcome: "undone", ok: true, undone: true, canvas: { canvasId: CANVAS, restored: [], reparented: [], notApplied: [ids.c] } });
+    expect(artboardIds()).toEqual([ids.a, ids.b].sort());
+    expect(stateOf()).toBe(state);
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+  });
+
+  it("a mixed receipt undoes its genuine store change and removal, and not the removal that never reached the canvas", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = journaledRunFor(runId);
+    const { saveId } = runRemovesSave(runId);
+    // A genuine removal: recorded, re-checked and written to the canvas.
+    const real = rehearse([ids.a]);
+    expect((await record(runId, real.inverse, { clocks: real.clocks })).status).toBe(200);
+    applyRemoval(real.update);
+    // A phantom: recorded, then the person deleted the node before the agent's write.
+    const phantom = rehearse([ids.c]);
+    expect((await record(runId, phantom.inverse, { clocks: phantom.clocks })).status).toBe(200);
+    removeAsPerson([ids.c]);
+    expect(artboardIds()).toEqual([ids.b]);
+
+    const receipt = flushAsRunner(run)!;
+    expect(receipt.changes).toHaveLength(3);
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ outcome: "undone", undone: true, canvas: { restored: [ids.a], notApplied: [ids.c] } });
+    expect(artboardIds()).toEqual([ids.a, ids.b].sort());
+    expect(store().getSave(saveId)).not.toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+  });
+
+  it("a record whose answer was lost (the agent wrote nothing) is not undone, and a removal recorded without clocks needs a confirm", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = journaledRunFor(runId);
+    const lost = rehearse([ids.a]);
+    expect((await record(runId, lost.inverse, { clocks: lost.clocks })).status).toBe(200);
+    // Recorded without clocks and never confirmed: kept off the receipt whatever happens on the canvas.
+    const unconfirmed = removeAsAgent([ids.c]);
+    expect((await record(runId, unconfirmed, { clocks: false, confirm: false })).status).toBe(200);
+
+    const receipt = flushAsRunner(run)!;
+    expect(receipt.changes).toEqual([expect.objectContaining({ kind: "canvas", nodeIds: [ids.a], clocks: lost.clocks })]);
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.body).toMatchObject({ outcome: "undone", canvas: { restored: [], notApplied: [ids.a] } });
+    expect(artboardIds()).toEqual([ids.a, ids.b].sort());
+  });
+
+  it("crash replay: recovery stores the run's receipt from its journal, and undo restores the removal that reached the canvas and only that", async () => {
+    const ids = seed();
+    const runId = nextRunId();
+    journaledRunFor(runId);
+    const { saveId } = runRemovesSave(runId);
+    const done = rehearse([ids.c]);
+    expect((await record(runId, done.inverse, { clocks: done.clocks })).status).toBe(200);
+    applyRemoval(done.update);
+    // The next removal is recorded and the server process dies before the agent's write reaches the canvas.
+    const cut = rehearse([ids.a]);
+    expect((await record(runId, cut.inverse, { clocks: cut.clocks })).status).toBe(200);
+    expect(artboardIds()).toEqual([ids.a, ids.b].sort());
+
+    const restarted = crashAndRestart(dir);
+    try {
+      expect(recoverInterruptedRuns().recovered).toContain(runId);
+      const receipt = receipts().get(receiptIdFor(runId))!;
+      expect(receipt.changes.map((c) => c.kind ?? c.action)).toEqual(["store", "canvas", "canvas"]);
+      // The receipt recovery stored from the journal reads with the shared parser, clocks and all.
+      const removal = (r: ReturnType<typeof rehearse>, id: string) => ({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [id], inverse: JSON.parse(JSON.stringify(r.inverse)), clocks: r.clocks });
+      expect(receipt.changes.slice(1).map((ch) => parseAgentChange(ch))).toEqual([{ version: 2, change: removal(done, ids.c) }, { version: 2, change: removal(cut, ids.a) }]);
+      removeAsPerson([ids.a]);
+      const res = await undo({ receiptId: receipt.id });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ outcome: "undone", undone: true, canvas: { restored: [ids.c], notApplied: [ids.a] } });
+      expect(artboardIds()).toEqual([ids.b, ids.c].sort());
+      expect(store().getSave(saveId)).not.toBeNull();
+    } finally {
+      restarted.restore();
+    }
+  });
+
+  it("refuses a record whose clocks could not prove anything (a clock of 0, a bad client id)", async () => {
+    const { c } = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const r = rehearse([c]);
+    const [client] = Object.keys(r.clocks);
+    const bad: Record<string, number>[] = [{ [client!]: 0 }, { "-1": 3 }, { "01": 3 }, { abc: 3 }, {}];
+    for (const clocks of bad) {
+      const res = await record(runId, r.inverse, { clocks, confirm: false });
+      expect(res.status, JSON.stringify(clocks)).toBe(400);
+    }
+    expect(flush(run).changes).toEqual([]);
+  });
+});
+
+describe("confirming and cancelling a prepared removal", () => {
+  it("confirms only the exact removed nodes, answers a repeat again, and refuses unknown changes", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = journaledRunFor(runId);
+    const inverse = removeAsAgent([ids.c]);
+    const rec = await record(runId, inverse, { clocks: false, confirm: false });
+    const changeId = rec.body.changeId as number;
+    expect((await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.c, ids.a] })).status).toBe(409);
+    expect((await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.a] })).status).toBe(409);
+    expect((await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.c, ids.c] })).status).toBe(409);
+    expect((await confirm(runId, { canvasId: CANVAS, changeId: changeId + 1000, removed: [ids.c] })).status).toBe(404);
+    expect((await confirm(runId, { canvasId: "cv_elsewhere", changeId, removed: [ids.c] })).status).toBe(403);
+    expect((await confirm(nextRunId(), { canvasId: CANVAS, changeId, removed: [ids.c] })).status).toBe(404);
+
+    const ok = await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.c] });
+    expect(ok).toEqual({ status: 200, body: { ok: true, confirmed: true, runId, canvasId: CANVAS, changeId } });
+    expect(await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.c] })).toEqual(ok);
+    expect((await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.a] })).status).toBe(409);
+    expect((await cancel(runId, { canvasId: CANVAS, changeId })).status).toBe(409);
+
+    const receipt = flushAsRunner(run)!;
+    expect(receipt.changes).toEqual([expect.objectContaining({ kind: "canvas", nodeIds: [ids.c] })]);
+    // A removal recorded without clocks stays readable to the shared parser, exactly as stored on the receipt.
+    expect(parseAgentChange(receipts().get(receipt.id)!.changes[0]!)).toEqual({ version: 2, change: { v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [ids.c], inverse: JSON.parse(JSON.stringify(inverse)) } });
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "undone", canvas: { restored: [ids.c], notApplied: [] } });
+  });
+
+  it("cancels a prepared removal the run did not carry out, once", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = journaledRunFor(runId);
+    const r = rehearse([ids.c]);
+    const changeId = (await record(runId, r.inverse, { clocks: r.clocks })).body.changeId as number;
+    expect((await cancel(runId, { canvasId: CANVAS, changeId: changeId + 1000 })).status).toBe(404);
+    expect(await cancel(runId, { canvasId: CANVAS, changeId })).toEqual({ status: 200, body: { ok: true, cancelled: true, runId, canvasId: CANVAS, changeId } });
+    expect((await cancel(runId, { canvasId: CANVAS, changeId })).status).toBe(404);
+    expect((await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.c] })).status).toBe(404);
+    expect(flushAsRunner(run)).toBeNull();
+  });
+
+  it.skipIf(!canBreakJournal)("a cancel that cannot be made durable answers 503 kept, and undo settles the kept removal against the canvas", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = journaledRunFor(runId);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const r = rehearse([ids.c]);
+    const changeId = (await record(runId, r.inverse, { clocks: r.clocks })).body.changeId as number;
+    // A person deletes the node first, so the agent writes nothing and cancels. The journal can be neither written,
+    // cut back, moved aside nor deleted: where it was and where it would go are both folders that are not empty.
+    removeAsPerson([ids.c]);
+    const path = run.journal!.path, moved = `${path}.moved`;
+    renameSync(path, moved);
+    for (const d of [path, `${path}.failed`]) { mkdirSync(d); writeFileSync(join(d, "x"), ""); }
+    breakJournal(moved);
+    try {
+      expect(await cancel(runId, { canvasId: CANVAS, changeId })).toEqual({
+        status: 503, body: { ok: false, cancelled: false, kept: true, retryable: true, error: expect.stringContaining("stays on the run's receipt") },
+      });
+    } finally {
+      for (const d of [path, `${path}.failed`]) rmSync(d, { recursive: true });
+      renameSync(moved, path);
+      warn.mockRestore();
+    }
+    // The change stays on the receipt, as recovery would read it from the journal, and undo restores nothing for it.
+    const receipt = flushAsRunner(run)!;
+    expect(receipt.changes).toEqual([expect.objectContaining({ kind: "canvas", nodeIds: [ids.c], clocks: r.clocks })]);
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ outcome: "undone", canvas: { restored: [], notApplied: [ids.c] } });
+    expect(artboardIds()).toEqual([ids.a, ids.b].sort());
+    expect(stateOf()).toBe(state);
+  });
+});
+
+describe("the restore passes the sync server's own gate", () => {
+  /** An image node whose cached cover is `cover`, as a person's tab placed it, removed by the run and on its receipt. */
+  async function coverReceipt(cover: (media: { root: string; path: string }) => string) {
+    const media = { root: "store" as const, path: "u/card.png" };
+    store().putItem({ ...FIXTURES.image, id: "fx-undo-cover", title: "Undo canvas cover", cover: { media, width: 4, height: 5 } } as StashItem);
+    const node = editDoc((d) => placeItem(d, { itemId: "fx-undo-cover", itemKind: "image", x: 0, y: 0, cache: { cover: cover(media) } }, "local-user"));
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect((await record(runId, removeAsAgent([node]))).status).toBe(200);
+    return { node, receipt: flush(run) };
+  }
+
+  it("open mode: restores an item node whose cover is the open media path", async () => {
+    const { node, receipt } = await coverReceipt((m) => mediaUrl(m as never, { workspaceId: "personal" }, "open"));
+    expect(nodes().artboards[node]).toBeUndefined();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.body).toMatchObject({ outcome: "undone", canvas: { restored: [node] } });
+    expect((nodes().artboards[node] as { cache: { cover: string } }).cache.cover).toMatch(/^\/media\//);
+  });
+
+  it("open mode: refuses a cover under a workspace path, as the sync server does, writing nothing", async () => {
+    const { node, receipt } = await coverReceipt((m) => mediaUrl(m as never, { workspaceId: "personal" }, "google"));
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "canvas_node", id: node, code: "unsupported", message: expect.stringMatching(/cover does not belong to item/) })]);
     expect(stateOf()).toBe(state);
     expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
   });

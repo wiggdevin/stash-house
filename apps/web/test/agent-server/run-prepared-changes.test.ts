@@ -1,0 +1,215 @@
+// @vitest-environment node
+// A change recorded before a write that does not commit in a store transaction (a canvas removal goes through the
+// sync server) counts only once its write is confirmed: a record whose write never happened (a person changed the
+// canvas first, a lost answer, a crash) never reaches a receipt, live or recovered, so undo cannot act on it.
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentContext } from "@stash/schema";
+import type { LiveRun } from "@/agent-server/state";
+import { fixtureScope } from "../fixture-store";
+import { post, tempStore } from "../agent/server/helpers";
+import { breakJournal, canBreakJournal } from "./run-restart-helpers";
+
+const dir = tempStore("run-prepared-changes");
+const {
+  agentGlobals, agentStore, cancelRunChange, closeRun, confirmRunChange, MAX_RUN_CHANGES, preparedRunChange, prepareRunChange,
+  recordRunChange, runChangeRefusal, settleJobs, takeRunChanges,
+} = await import("@/agent-server/state");
+const recovery = await import("@/agent-server/recovery");
+const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { agentChangeMarks, getStore, ReceiptStore } = await import("@stash/data");
+const boards = await import("@/app/api/boards/route");
+const undo = await import("@/app/api/agent/undo/route");
+
+const RUN_HEADER = "x-stash-agent-run";
+const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
+const made: string[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const id of made.splice(0)) {
+    const run = agentGlobals().runs.get(id);
+    if (run) { if (typeof run.journal?.discard === "function") run.journal.discard(); closeRun(run); agentGlobals().runs.delete(id); }
+  }
+});
+afterAll(async () => { await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
+
+/** A live library run as the routes see it, with a real journal (or none), in a real conversation. */
+function liveRun(journal: "real" | "none" = "real"): LiveRun {
+  const runId = `r_${randomBytes(16).toString("hex")}`, storeScope = fixtureScope(), agent = agentStore(storeScope);
+  const c = agent.createConversation("library", "Prepared");
+  const user = agent.appendMessage({ conversationId: c.id, role: "user", text: "tidy up", context: CTX });
+  const run: LiveRun = {
+    runId, scope: "library", agentName: "chat", conversationId: c.id, storeScope,
+    allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), push: () => undefined,
+  };
+  if (journal === "real") run.journal = openRunJournal(recovery.journalRoot(), {
+    runId, boot: randomBytes(16).toString("hex"), pid: process.pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
+    workspaceId: storeScope.workspaceId, userId: storeScope.userId, scope: "library", conversationId: c.id, userMessageId: user.id,
+    store: recovery.storeName(),
+  });
+  agentGlobals().runs.set(runId, run);
+  made.push(runId);
+  return run;
+}
+const marks = (run: LiveRun) => [...agentChangeMarks(getStore(run.storeScope), run.runId)].sort();
+/** The server stops: the run is gone from memory, its journal stays as it is on disk. */
+const crash = (run: LiveRun) => { agentGlobals().runs.delete(run.runId); made.splice(made.indexOf(run.runId), 1); };
+const removal = (id: string) => ({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv_1", nodeIds: [id] });
+
+describe("prepared changes count only once confirmed", () => {
+  it("a prepared change is on disk at once but holds no mark and is on no receipt until confirmed", () => {
+    const run = liveRun(), a = removal("n_a"), b = removal("n_b"), c = { action: "create_board", boardId: "b_c" };
+    expect(prepareRunChange(run.runId, a, "Removed a")).toBe(1);
+    expect(recordRunChange(run.runId, c, "Created c")).toBe(true);
+    expect(prepareRunChange(run.runId, b, "Removed b")).toBe(3);
+    // Record before write: every line is in the file already; only the recorded store change has its mark.
+    expect(readRunJournal(run.journal!.path)!.changes.map((x) => [x.n, x.change])).toEqual([[1, a], [2, c], [3, b]]);
+    expect(marks(run)).toEqual([2]);
+    expect([preparedRunChange(run.runId, 1), preparedRunChange(run.runId, 2), preparedRunChange(run.runId, 9)]).toEqual([a, null, null]);
+    expect(preparedRunChange(run.runId, 1)).toBe(a);
+
+    // Confirmed with proof of the write: marked, and a repeated confirm (a lost answer) changes nothing.
+    expect([confirmRunChange(run.runId, 1), confirmRunChange(run.runId, 1)]).toEqual([true, true]);
+    expect([marks(run), preparedRunChange(run.runId, 1), cancelRunChange(run.runId, 1)]).toEqual([[1, 2], null, false]);
+    // b's write never happened: taken back, and it cannot be confirmed afterwards.
+    expect([cancelRunChange(run.runId, 3), cancelRunChange(run.runId, 3), confirmRunChange(run.runId, 3)]).toEqual([true, false, false]);
+    expect(readRunJournal(run.journal!.path)!.retracted).toEqual([3]);
+    // d is prepared and then simply never confirmed (the answer was lost, or the write did not happen).
+    expect(prepareRunChange(run.runId, removal("n_d"), "Removed d")).toBe(4);
+    expect(confirmRunChange(run.runId, 99)).toBe(false);
+
+    // What the live flush puts on the receipt: the marked changes only, with their labels.
+    const marked = new Set(marks(run));
+    expect(takeRunChanges(run, (n) => marked.has(n))).toEqual({ changes: [a, c], labels: ["Removed a", "Created c"] });
+  });
+
+  it("refuses a prepare exactly where a record is refused, and a closed run takes no confirm", () => {
+    const change = removal("n_x");
+    expect([prepareRunChange(undefined, change), prepareRunChange(`r_${"9".repeat(32)}`, change)]).toEqual([null, null]);
+    const full = liveRun();
+    full.changes = Array.from({ length: MAX_RUN_CHANGES }, () => ({}));
+    expect([runChangeRefusal(full.runId), prepareRunChange(full.runId, change)]).toEqual(["full", null]);
+    const broken = liveRun();
+    broken.journal!.discard();
+    broken.journal = { failed: true } as NonNullable<LiveRun["journal"]>;
+    expect([runChangeRefusal(broken.runId), prepareRunChange(broken.runId, change)]).toEqual(["journal-unavailable", null]);
+    const unopened = liveRun();
+    unopened.journal!.discard(); unopened.journal = null;
+    expect([runChangeRefusal(unopened.runId), prepareRunChange(unopened.runId, change)]).toEqual(["journal-unavailable", null]);
+    expect(prepareRunChange(liveRun().runId, { bad: 1n } as unknown as Record<string, unknown>)).toBeNull();
+
+    const closing = liveRun(), n = prepareRunChange(closing.runId, change)!;
+    closeRun(closing);
+    expect([confirmRunChange(closing.runId, n), cancelRunChange(closing.runId, n), preparedRunChange(closing.runId, n)]).toEqual([false, false, null]);
+    expect(marks(closing)).toEqual([]);
+  });
+
+  it("without a journal, an unconfirmed change and its label are left out, and numbers are never given out twice", () => {
+    const run = liveRun("none"), a = removal("n_a"), b = removal("n_b"), c = { action: "create_board", boardId: "b_c" };
+    expect(prepareRunChange(run.runId, a, "Removed a")).toBe(1);
+    expect(cancelRunChange(run.runId, 1)).toBe(true);
+    // The cancelled number is not reused, so a late confirm for it cannot count another change.
+    expect(prepareRunChange(run.runId, b, "Removed b")).toBe(2);
+    expect(confirmRunChange(run.runId, 1)).toBe(false);
+    expect(recordRunChange(run.runId, c, "Created c")).toBe(true);
+    expect(prepareRunChange(run.runId, removal("n_d"), "Removed d")).toBe(4);
+    expect(confirmRunChange(run.runId, 2)).toBe(true);
+    expect(takeRunChanges(run)).toEqual({ changes: [b, c], labels: ["Removed b", "Created c"] });
+  });
+
+  it("after a crash, recovery puts only confirmed and recorded changes on the receipt, and clears every mark", () => {
+    const run = liveRun(), done = removal("n_done"), lost = removal("n_lost"), made = { action: "create_board", boardId: "b_made" };
+    expect(prepareRunChange(run.runId, done, "Removed done")).toBe(1);
+    expect(confirmRunChange(run.runId, 1)).toBe(true);
+    expect(recordRunChange(run.runId, made, "Created board")).toBe(true);
+    // The record of this removal committed, then the server stopped before any proof of the write arrived.
+    expect(prepareRunChange(run.runId, lost, "Removed lost")).toBe(3);
+    crash(run);
+
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+    const receipt = new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))!;
+    expect([receipt.changes, receipt.summary]).toEqual([[done, made], "Removed done, Created board"]);
+    expect(marks(run)).toEqual([]);
+  });
+
+  it("a kept prepared change goes on the receipt unconfirmed (live and after a crash) for its reader to settle; a cancelled one does not", () => {
+    const live = liveRun(), kept = { ...removal("n_kept"), clocks: { "4242": 3 } }, gone = { ...removal("n_gone"), clocks: { "4343": 1 } };
+    expect(prepareRunChange(live.runId, kept, "Removed kept", { keepUnconfirmed: true })).toBe(1);
+    expect(prepareRunChange(live.runId, gone, "Removed gone", { keepUnconfirmed: true })).toBe(2);
+    expect(prepareRunChange(live.runId, removal("n_plain"), "Removed plain")).toBe(3);
+    expect(cancelRunChange(live.runId, 2)).toBe(true);
+    expect(readRunJournal(live.journal!.path)!.changes.map((c) => [c.n, c.keep])).toEqual([[1, true], [3, undefined]]);
+    const marked = new Set(marks(live));
+    expect(takeRunChanges(live, (n) => marked.has(n))).toEqual({ changes: [kept], labels: ["Removed kept"] });
+
+    const crashed = liveRun();
+    expect(prepareRunChange(crashed.runId, kept, "Removed kept", { keepUnconfirmed: true })).toBe(1);
+    expect(prepareRunChange(crashed.runId, removal("n_plain"), "Removed plain")).toBe(2);
+    crash(crashed);
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([crashed.runId]);
+    expect(new ReceiptStore(getStore(crashed.storeScope)).get(recovery.receiptIdFor(crashed.runId))!.changes).toEqual([kept]);
+  });
+
+  it.skipIf(!canBreakJournal)("a cancel whose retract cannot be written still takes a kept change off for good: its journal is set aside", () => {
+    const run = liveRun(), k = { ...removal("n_cancel"), clocks: { "4545": 2 } }, warn = vi.fn();
+    vi.spyOn(console, "warn").mockImplementation(warn);
+    expect(prepareRunChange(run.runId, k, "Removed n_cancel", { keepUnconfirmed: true })).toBe(1);
+    const path = run.journal!.path;
+    breakJournal(path); // the retract write fails, and so does cutting the line back off
+    expect(cancelRunChange(run.runId, 1)).toBe(true);
+    expect([run.journal!.path, existsSync(path), preparedRunChange(run.runId, 1)]).toEqual([`${path}.failed`, false, null]);
+    expect(takeRunChanges(run, () => false)).toEqual({ changes: [], labels: [] });
+    // The server stops: the set-aside journal is never replayed, so no receipt brings the cancelled removal back.
+    crash(run);
+    expect(recovery.recoverInterruptedRuns().recovered).not.toContain(run.runId);
+    expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))).toBeNull();
+    rmSync(`${path}.failed`);
+  });
+
+  it.skipIf(!canBreakJournal)("a cancel that can be made durable no way at all is refused, and the kept change stays kept here as after a restart", () => {
+    const run = liveRun(), k = { ...removal("n_stuck"), clocks: { "4646": 1 } };
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(prepareRunChange(run.runId, k, "Removed n_stuck", { keepUnconfirmed: true })).toBe(1);
+    // The file can be neither written, cut back, moved aside nor deleted: where it was and where it would go are both
+    // folders that are not empty, and the journal's descriptor now writes nowhere.
+    const path = run.journal!.path, moved = `${path}.moved`;
+    renameSync(path, moved);
+    for (const d of [path, `${path}.failed`]) { mkdirSync(d); writeFileSync(join(d, "x"), ""); }
+    breakJournal(moved);
+    expect(cancelRunChange(run.runId, 1)).toBe(false);
+    expect(preparedRunChange(run.runId, 1)).toBe(k);
+    expect(takeRunChanges(run, () => false)).toEqual({ changes: [k], labels: ["Removed n_stuck"] });
+    for (const d of [path, `${path}.failed`]) rmSync(d, { recursive: true });
+    // What a restart would read from that file: the kept change, as the live receipt has it.
+    renameSync(moved, path);
+    expect(readRunJournal(path)!.changes).toEqual([{ n: 1, change: k, label: "Removed n_stuck", keep: true }]);
+  });
+
+  it("a mixed receipt replayed after a crash undoes the run's real changes and never one whose write did not happen", async () => {
+    const run = liveRun(), store = getStore(run.storeScope);
+    // A board a person made. The run prepared a change saying it made this board (undo would delete it), but that write
+    // never happened, so the change was never confirmed.
+    const theirs = store.createBoard({ title: "Their board" });
+    expect(prepareRunChange(run.runId, { action: "create_board", boardId: theirs.id }, "Created board")).toBe(1);
+    // Two real changes: one through the boards route, one prepared and then confirmed with proof of its write.
+    const res = await boards.POST(post("/api/boards", { title: "Agent board" }, { [RUN_HEADER]: run.runId }));
+    expect(res.status).toBe(201);
+    const mine = ((await res.json()) as { board: { id: string } }).board;
+    const confirmed = store.createBoard({ title: "Confirmed board" });
+    expect(prepareRunChange(run.runId, { action: "create_board", boardId: confirmed.id }, "Created confirmed")).toBe(3);
+    expect(confirmRunChange(run.runId, 3)).toBe(true);
+    crash(run);
+
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+    const receiptId = recovery.receiptIdFor(run.runId);
+    expect(new ReceiptStore(store).get(receiptId)!.changes).toEqual([
+      { action: "create_board", boardId: mine.id }, { action: "create_board", boardId: confirmed.id },
+    ]);
+    const undone = await undo.POST(post("/api/agent/undo", { receiptId }));
+    expect([undone.status, ((await undone.json()) as { undone: boolean }).undone]).toEqual([200, true]);
+    const ids = store.listBoards().map((b) => b.id);
+    expect([ids.includes(mine.id), ids.includes(confirmed.id), ids.includes(theirs.id)]).toEqual([false, false, true]);
+  });
+});

@@ -10,7 +10,7 @@ import { ReceiptStore, endAgentRun, getIdentityStore, getStore, startAgentRun } 
 import { createCanvasDoc, placeItem, removeNodesAutonomously, type NodeRemovalInverse } from "@stash/doc";
 import { canvasDocName } from "@stash/doc/names";
 import { FIXTURES } from "@stash/schema/fixtures";
-import type { AgentReceipt, StashItem } from "@stash/schema";
+import { mediaUrl, type AgentReceipt, type StashItem } from "@stash/schema";
 import { proxy } from "@/proxy";
 import { agentGlobals, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { googleReq, setupGoogleWorkspace } from "../auth/harness";
@@ -70,11 +70,15 @@ const laneReq = (runId: string, token: string, body: unknown, edit: (h: Headers)
   edit(headers);
   return new NextRequest("http://127.0.0.1:5540/api/agent/undo", { method: "POST", headers, body: JSON.stringify(body) });
 };
-const recordBody = (inverse: NodeRemovalInverse, canvasId = "one") => ({ record: { action: "remove_nodes", canvasId, inverse } });
+/** Where each removal's own canvas write ends, under the fresh client id editDoc gives every edit. */
+const clocksOf = new WeakMap<object, Record<string, number>>();
+/** The record body the agent's remove_nodes sends: the inverse and the clocks of its own write. */
+const recordBody = (inverse: NodeRemovalInverse, canvasId = "one") => ({ record: { action: "remove_nodes", canvasId, inverse, clocks: clocksOf.get(inverse) } });
 function removeAsAgent(ids: string[], name = docName()): NodeRemovalInverse {
   return editDoc((d) => {
     const out = removeNodesAutonomously(d, ids, AGENT, { ownerAutonomy: true });
     expect(out.refused).toEqual([]);
+    clocksOf.set(out.inverse, { [String(d.clientID)]: Y.decodeStateVector(Y.encodeStateVector(d)).get(d.clientID)! });
     return out.inverse;
   }, name);
 }
@@ -107,8 +111,35 @@ describe("recording a canvas removal in Google mode", () => {
     const r = laneReq(runId, token, recordBody(removeAsAgent([placed[1]!])));
     expect(proxy(r).headers.get("x-middleware-next")).toBe("1");
     const res = await json(await undoRoute.POST(r));
-    expect(res).toMatchObject({ status: 200, body: { ok: true, recorded: true, runId, canvasId: "one", pending: 1 } });
-    expect(run.changes).toHaveLength(1);
+    expect(res).toMatchObject({ status: 200, body: { ok: true, recorded: true, runId, canvasId: "one", changeId: 1, pending: 1 } });
+    expect(run.changes).toEqual([expect.objectContaining({ kind: "canvas", clocks: expect.any(Object) })]);
+  });
+
+  it("admits the run's own credential to confirm and cancel its prepared removals, and nobody else", async () => {
+    const { runId, token, run } = startRun();
+    const inverse = removeAsAgent([placed[1]!]);
+    const noClocks = { record: { action: "remove_nodes", canvasId: "one", inverse } };
+    const changeId = (await json(await undoRoute.POST(laneReq(runId, token, noClocks)))).body.changeId as number;
+    const confirm = { confirm: { canvasId: "one", changeId, removed: [placed[1]!] } };
+    const other = startRun();
+    // Another run's credential, the person's session and a run on another canvas are refused before anything counts.
+    expect((await undoRoute.POST(laneReq(runId, other.token, confirm))).status).toBe(403);
+    expect((await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", confirm))).status).toBe(403);
+    const elsewhere = startRun({ canvasId: "two" });
+    expect((await undoRoute.POST(laneReq(elsewhere.runId, elsewhere.token, confirm))).status).toBe(403);
+    expect(takeRunChanges({ ...run, changes: [...run.changes!], changeMeta: [...run.changeMeta!] }).changes).toEqual([]);
+    const ok = laneReq(runId, token, confirm);
+    expect(proxy(ok).headers.get("x-middleware-next")).toBe("1");
+    expect(await json(await undoRoute.POST(ok))).toMatchObject({ status: 200, body: { ok: true, confirmed: true, changeId } });
+
+    const second = removeAsAgent([placed[0]!]);
+    const id2 = (await json(await undoRoute.POST(laneReq(runId, token, recordBody(second))))).body.changeId as number;
+    const cancel = { cancel: { canvasId: "one", changeId: id2 } };
+    expect((await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", cancel))).status).toBe(403);
+    expect((await undoRoute.POST(laneReq(runId, other.token, cancel))).status).toBe(403);
+    expect(await json(await undoRoute.POST(laneReq(runId, token, cancel)))).toMatchObject({ status: 200, body: { ok: true, cancelled: true, changeId: id2 } });
+    endAgentRun(getIdentityStore(), runId);
+    expect(flush(run).changes).toEqual([expect.objectContaining({ kind: "canvas", nodeIds: [placed[1]] })]);
   });
 
   it("refuses a run without remove_nodes, another canvas, a run that is not live here, an ended run and a session", async () => {
@@ -195,5 +226,59 @@ describe("undoing a canvas receipt in Google mode", () => {
     expect(Buffer.from(docs.get(docName())!).toString("base64")).toBe(state);
     expect(grants().filter((g) => g.purpose === "browser")).toEqual([]);
     expect(new ReceiptStore(ownStore()).get(receipt.id)?.undoneAt).toBeNull();
+  });
+});
+
+describe("the operator's undo in Google mode passes the sync server's own gate", () => {
+  /** An image node whose cached cover is `cover` (as the person's tab in that workspace placed it), removed by a run. */
+  async function coverReceipt(cover: string): Promise<{ node: string; receipt: AgentReceipt }> {
+    ownStore().putItem({ ...FIXTURES.image, id: "fx-google-cover", title: "Google undo cover", cover: { media: coverMedia(), width: 4, height: 5 } } as StashItem);
+    const node = editDoc((d) => placeItem(d, { itemId: "fx-google-cover", itemKind: "image", x: 1200, y: 0, cache: { cover } }, "local-user"));
+    const { runId, token, run } = startRun();
+    expect((await undoRoute.POST(laneReq(runId, token, recordBody(removeAsAgent([node]))))).status).toBe(200);
+    endAgentRun(getIdentityStore(), runId);
+    return { node, receipt: flush(run) };
+  }
+  const coverMedia = () => ({ root: "store" as const, path: "u/card.png" });
+
+  it("restores an item node whose cover is this workspace's media path (/w/<workspace>/media/...)", async () => {
+    const cover = mediaUrl(coverMedia(), { workspaceId: "personal" }, "google");
+    expect(cover).toBe("/w/personal/media/store/u/card.png");
+    const { node, receipt } = await coverReceipt(cover);
+    expect(nodeIds()).not.toContain(node);
+    const res = await json(await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", { receiptId: receipt.id })));
+    expect(res).toMatchObject({ status: 200, body: { outcome: "undone", canvas: { restored: [node] } } });
+    expect(nodeIds()).toContain(node);
+  });
+
+  it("restores a legacy body only while its subdocument is registered for this canvas, as the sync server checks", async () => {
+    getIdentityStore().db.prepare("INSERT INTO canvas_subdocs (workspace_id, canvas_id, guid) VALUES (?,?,?)").run("personal", "one", "g-legacy-registered");
+    for (const [guid, ok] of [["g-legacy-registered", true], ["g-legacy-unknown", false]] as const) {
+      const node = editDoc((d) => {
+        const id = placeItem(d, { itemId: "fx-google-b", itemKind: "image", x: 1800, y: 0 }, "local-user");
+        (d.getMap("artboards").get(id) as Y.Map<unknown>).set("subdocGuid", guid);
+        return id;
+      });
+      const { runId, token, run } = startRun();
+      expect((await undoRoute.POST(laneReq(runId, token, recordBody(removeAsAgent([node]))))).status).toBe(200);
+      endAgentRun(getIdentityStore(), runId);
+      const receipt = flush(run);
+      const res = await json(await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", { receiptId: receipt.id })));
+      if (ok) expect(res, guid).toMatchObject({ status: 200, body: { outcome: "undone", canvas: { restored: [node] } } });
+      else expect(res.body.conflicts, guid).toEqual([expect.objectContaining({ id: node, code: "unsupported", message: expect.stringMatching(/subdocument not registered/) })]);
+      expect(nodeIds().includes(node), guid).toBe(ok);
+    }
+  });
+
+  it("keeps workspaces apart: a cover under the open path or another workspace's path is refused, writing nothing", async () => {
+    for (const cover of [mediaUrl(coverMedia(), { workspaceId: "personal" }, "open"), mediaUrl(coverMedia(), { workspaceId: "other" }, "google")]) {
+      const { node, receipt } = await coverReceipt(cover);
+      const state = Buffer.from(docs.get(docName())!).toString("base64");
+      const res = await json(await undoRoute.POST(googleReq("/api/agent/undo", owner, "POST", { receiptId: receipt.id })));
+      expect(res.status, cover).toBe(409);
+      expect(res.body.conflicts, cover).toEqual([expect.objectContaining({ id: node, code: "unsupported", message: expect.stringMatching(/cover does not belong to item/) })]);
+      expect(Buffer.from(docs.get(docName())!).toString("base64")).toBe(state);
+      expect(new ReceiptStore(ownStore()).get(receipt.id)?.undoneAt).toBeNull();
+    }
   });
 });

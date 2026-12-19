@@ -8,8 +8,9 @@ import { readAuthConfig } from "@/lib/auth/config";
 import { requestContext, RequestScopeError } from "@/lib/auth/context";
 import { readJson } from "@/library/server/http";
 import {
-  CanvasUnavailableError, canvasItemResolver, isCanvasChange, parseCanvasChanges, planCanvasRestore, RECORD_BODY_MAX, RecordBodySchema,
-  receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas, type CanvasGrant, type CanvasPlan, type ParsedCanvasChange,
+  cancelCanvasRemoval, CancelBodySchema, CanvasUnavailableError, canvasRestoreGate, confirmCanvasRemoval, ConfirmBodySchema, isCanvasChange,
+  parseCanvasChanges, planCanvasRestore, RECORD_BODY_MAX, RecordBodySchema, receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas,
+  type CanvasGrant, type CanvasPlan, type ParsedCanvasChange,
 } from "./canvas";
 import { restoreTrashEntry, undoLegacyChange } from "./legacy";
 import { beginUndoPending, holdsUpdate, pendingOf, readUndoPending, samePending, type UndoPending } from "./pending";
@@ -229,7 +230,7 @@ interface CanvasUndo {
 /** A fresh canvas undo whose store transaction committed: what it reverted, its plan, and its pending record. */
 interface Committed { data: DataOutcome; plan: CanvasPlan & { ok: true }; pending: UndoPending | null }
 const planSummary = (canvasId: string, plan: CanvasPlan & { ok: true }) =>
-  ({ canvasId, restored: plan.restored, reparented: plan.reparented, alreadyRestored: plan.alreadyRestored });
+  ({ canvasId, restored: plan.restored, reparented: plan.reparented, alreadyRestored: plan.alreadyRestored, notApplied: plan.notApplied.slice(0, 2000) });
 const pendingSummary = (p: UndoPending, canvasId: string) => ({ canvasId, restored: p.restored, reparented: p.reparented, alreadyRestored: 0 });
 const undoneAnswer = (u: CanvasUndo, restored: unknown[], canvas: Record<string, unknown>) =>
   answer(200, "undone", { ok: true, undone: true, summary: `Undid: ${u.receipt.summary}`, restored, canvas });
@@ -295,7 +296,7 @@ async function freshUndo(u: CanvasUndo): Promise<Response> {
         if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
         if (readUndoPending(receipts, receipt.id)) throw new Busy();
         const data = undoDataChanges(store, receipts, u.dataChanges, u.trashId);
-        const plan = planCanvasRestore(doc, u.changes, canvasItemResolver(store));
+        const plan = planCanvasRestore(doc, u.changes, canvasRestoreGate(store, u.canvasId));
         if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
         if (u.preview) throw new DryRun(data.restored, planSummary(u.canvasId, plan));
         const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.exact) : null;
@@ -360,7 +361,7 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
           receipts.markUndone(receipt.id);
           return { kind: "delivered" };
         }
-        const plan = planCanvasRestore(doc, u.changes, canvasItemResolver(store));
+        const plan = planCanvasRestore(doc, u.changes, canvasRestoreGate(store, u.canvasId));
         if (u.preview) throw plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
         if (plan.ok) {
           if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }
@@ -440,11 +441,21 @@ export const POST = apiRoute(path, "POST", async (req) => {
     return Response.json({ ok: false, error: `the body is over ${RECORD_BODY_MAX} bytes` }, { status: 413, headers: noStore });
   }
   const raw = await readJson(req, RECORD_BODY_MAX);
-  if (raw && typeof raw === "object" && !Array.isArray(raw) && "record" in raw) {
-    const record = RecordBodySchema.safeParse(raw);
-    return record.success ? recordCanvasRemoval(req, record.data.record) : badInput(record.error.issues);
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    if ("record" in raw) {
+      const record = RecordBodySchema.safeParse(raw);
+      return record.success ? recordCanvasRemoval(req, record.data.record) : badInput(record.error.issues);
+    }
+    if ("confirm" in raw) {
+      const confirm = ConfirmBodySchema.safeParse(raw);
+      return confirm.success ? confirmCanvasRemoval(req, confirm.data.confirm) : badInput(confirm.error.issues);
+    }
+    if ("cancel" in raw) {
+      const cancel = CancelBodySchema.safeParse(raw);
+      return cancel.success ? cancelCanvasRemoval(req, cancel.data.cancel) : badInput(cancel.error.issues);
+    }
   }
-  // A run's own credential is admitted here only to record its removals; undo stays with the person.
+  // A run's own credential is admitted here only to record, confirm or cancel its removals; undo stays with the person.
   if (readAuthConfig().mode === "google" && requestContext(req).credentialKind === "run") throw new RequestScopeError(403);
   const parsed = UndoBodySchema.safeParse(raw);
   if (!parsed.success) return badInput(parsed.error.issues);

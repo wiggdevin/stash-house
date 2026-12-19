@@ -157,6 +157,12 @@ function itemNode(doc: Y.Doc, id: string): ItemNode {
 }
 export const partsOf = (doc: Y.Doc, id: string): ItemNode[] =>
   values<ItemNode>(doc, "artboards").filter((n) => n.type === "item" && n.parentId === id && n.part != null && !n.detachedFrom).sort(byOrder);
+/** Every part attached to an item and, level by level, the parts attached to those parts (a part can hold parts of its own item). */
+export function attachedPartIds(doc: Y.Doc, id: string): string[] {
+  const out: string[] = [], seen = new Set([id]), queue = [id];
+  while (queue.length) for (const p of partsOf(doc, queue.shift()!)) if (!seen.has(p.id)) { seen.add(p.id); out.push(p.id); queue.push(p.id); }
+  return out;
+}
 export const FRAME_DUPLICATE_GAP = 80;
 const isNative = (n: Record<string, unknown> | undefined) => !!n && isNativeNodeType(n.type);
 export const isSitePageView = (frame: { readonly makeType?: unknown; readonly sitePage?: unknown; readonly [k: string]: unknown } | null | undefined): boolean =>
@@ -366,23 +372,33 @@ const patchFlag = (doc: Y.Doc, ids: string[], fields: Record<string, boolean>, o
   tx(doc, origin, () => { for (const id of ids) patch(doc, nodeMap(doc, id), id, fields); touch(doc); });
 export const setVisible = (doc: Y.Doc, ids: string[], visible: boolean, origin: OpOrigin): void => patchFlag(doc, ids, { visible }, origin);
 export const setLocked = (doc: Y.Doc, ids: string[], locked: boolean, origin: OpOrigin): void => patchFlag(doc, ids, { locked }, origin);
-export const lockedPartOf = (doc: Y.Doc, id: string): ItemNode | null =>
-  get<ItemNode>(doc, "artboards", id)?.type === "item" ? (partsOf(doc, id).find((p) => p.locked) ?? null) : null;
+/** The first locked part attached to an item, at any depth (see attachedPartIds), or null. */
+export const lockedPartOf = (doc: Y.Doc, id: string): ItemNode | null => {
+  if (get<ItemNode>(doc, "artboards", id)?.type !== "item") return null;
+  for (const p of attachedPartIds(doc, id)) { const n = get<ItemNode>(doc, "artboards", p); if (n?.locked) return n; }
+  return null;
+};
+/** What remove() deletes along with a node: an item's attached parts at any depth and a frame's layers. A group only lets its members go. */
+export const removalCascade = (doc: Y.Doc, id: string): string[] =>
+  secs(doc).has(id) || !arts(doc).has(id) ? [] : [...attachedPartIds(doc, id), ...(isMakerParent(doc, id) ? frameChildIds(doc, id) : [])];
 export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
   tx(doc, origin, () => {
     const left = new Set(ids.map((id) => groupAbove(doc, id)).filter((g): g is string => g !== null));
+    // Every decision is made on the canvas as it was before this call, so the order of `ids` never changes what
+    // goes: a listed part whose item comes first in the list still takes the parts attached to it.
+    const groups = new Set<string>(), drop = new Set<string>();
     for (const id of ids) {
       if (get<Json>(doc, "artboards", id)?.locked === true || get<Json>(doc, "sections", id)?.locked === true || lockedPartOf(doc, id)) continue;
-      if (secs(doc).has(id)) {
-        secs(doc).delete(id);
-        for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) writeMembership(doc, a.id, null);
-        continue;
-      }
+      if (secs(doc).has(id)) { groups.add(id); continue; }
       if (!arts(doc).has(id)) continue;
-      for (const p of partsOf(doc, id)) arts(doc).delete(p.id);
-      if (isMakerParent(doc, id)) for (const c of frameChildIds(doc, id)) arts(doc).delete(c);
-      arts(doc).delete(id);
+      for (const c of removalCascade(doc, id)) drop.add(c);
+      drop.add(id);
     }
+    for (const g of groups) {
+      secs(doc).delete(g);
+      for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === g && !drop.has(a.id))) writeMembership(doc, a.id, null);
+    }
+    for (const id of drop) arts(doc).delete(id);
     refitAutoInPlace(doc, [...left].filter((g) => secs(doc).has(g)));
     touch(doc);
   });

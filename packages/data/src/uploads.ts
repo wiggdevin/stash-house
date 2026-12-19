@@ -257,6 +257,9 @@ function references(workspaceId: string, query: (sql: string) => Record<string, 
     if (r.undone_at == null) collectChange(JSON.parse(String(r.changes_json)), used);
   if (has("media_holds")) for (const r of query("SELECT path, created_at FROM media_holds"))
     if (holdLive(r.created_at, now)) used.add(String(r.path));
+  // An undo under way keeps what its rollback state names until the receipt is marked undone or the undo is given up.
+  if (has("agent_receipt_undo")) for (const r of query("SELECT pending_json FROM agent_receipt_undo"))
+    collectUploads(JSON.parse(String(r.pending_json)), used, false, true, true);
   const pending = pendingAgentChanges();
   if (pending) {
     // Reading what the source returns counts too: a change that cannot be read keeps every upload, like a source that throws.

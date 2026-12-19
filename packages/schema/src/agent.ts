@@ -279,9 +279,14 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     items: z.array(ToolResultItemSchema).max(TOOL_RESULT_ITEMS_MAX).optional(), motionRender: MotionRenderRefSchema.optional(),
     /**
      * Structured results of a successful research_web call (writers: ResearchToolPayloadSchema). Tolerant on read: a
-     * malformed payload parses as absent; readers use it only on an ok research_web result and check each row.
+     * malformed payload parses as absent, and so does one on any other result (a failed call, another tool), live
+     * exactly as on replay (readStoredEvents).
      */
     research: ResearchEventPayloadSchema,
+  }).transform((e) => {
+    if (e.research === undefined || (e.name === "research_web" && e.ok)) return e;
+    const { research: _dropped, ...rest } = e;
+    return rest as typeof e;
   }),
   z.object({ type: z.literal("estimate"), callId: z.string(), estimate: GenEstimateSchema, request: GenEstimateRequestSchema.optional(), frameRequest: GenEstimateRequestSchema.optional() }),
   z.object({ type: z.literal("generation"), job: GenJobSchema }),

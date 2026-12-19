@@ -244,7 +244,7 @@ describe("restoreRemovedNodes", () => {
       [{ ...inv, removed: [...inv.removed, inv.removed[0]] }, /repeat an id/],
       [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: { left: 0, top: 0, width: 1, height: 1, scaleX: 1, scaleY: 1, angle: 0 }, reach: { x0: 0, y0: 0, x1: 1, y1: 1 } }] }, /not a removed group/],
       [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false }] }, /ref, sum or key is missing/],
-      [{ ...inv, containers: [{ id: c.kit, map: "artboards", parentId: null, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: null, before: null }] }, /listed twice/],
+      [{ ...inv, containers: [{ id: c.kit, map: "artboards", parentId: null, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: null, before: null, reach: null, reachBefore: null }] }, /listed twice/],
       [{ ...inv, containers: [{ id: c.kit, map: "artboards", locked: false }] }, /container entry is not/],
       [JSON.parse(`{"kind":"canvas-node-removal","version":1,"removed":["a"],"cascaded":[],"nodes":[{"id":"a","map":"artboards","data":{"id":"a","__proto__":{}}}],"unparented":[],"containers":[],"groups":[],"sum":"00000000000000"}`), /__proto__/],
     ];
