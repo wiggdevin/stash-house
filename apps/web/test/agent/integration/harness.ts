@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { repoRoot } from "@stash/data/config";
 import type { ChatEvent } from "@stash/schema";
-import { isPid, recordOf, startOf, startSource, statFields, SYSTEM, type IdentitySystem } from "./fake-cli/lane8-identity.mjs";
+import { isPid, recordOf, startOf, startSource, startValue, statFields, SYSTEM, type IdentitySystem } from "./fake-cli/lane8-identity.mjs";
 
 export { recordOf, startOf, SYSTEM, type IdentitySystem };
 
@@ -166,8 +166,9 @@ export const agentIdentity = (dir: string) => (run: { runId?: string; files?: Sc
  * - unknown: the pid runs but the record holds no start time this module wrote (omitted, null, empty, not a string,
  *   or in no known format), or the start time, arguments or parent cannot be read now, or the start time now comes
  *   from another source than the recorded one, or the start time matches while a check of the identity does not.
- * - gone: the pid runs with another start time from the same source: the recorded process ended and the OS gave its
- *   pid to a new one, whatever that one runs and whatever its arguments say.
+ * - gone: the pid runs with another start time from the same source, one that the recorded start precedes and that
+ *   this test process's own start does not follow (see reusedSince): the recorded process ended and the OS gave its
+ *   pid to a new one, whatever that one runs and whatever its arguments say. Any other differing start is unknown.
  * - ours: the pid runs with the recorded start time and matches every check of its role's identity.
  * Unknown is never signalled and never counted as gone, so teardown fails closed.
  */
@@ -182,11 +183,24 @@ function ownershipOf(rec: unknown, id: RoleIdentity, cli: RecordedProcess | unde
   const start = startOf(pid, sys), argv = argvOf(pid, sys), parent = parentOf(pid, sys);
   if (start === null || argv === null || parent === null) return running(pid, sys) ? "unknown" : "gone";
   if (startSource(start) !== source) return "unknown";
-  if (start !== recorded) return "gone";
+  if (start !== recorded) return reusedSince(recorded as string, start, source, sys) ? "gone" : "unknown";
   if (!argv.includes(id.file)) return "unknown";
   if (id.marker !== undefined && (id.marker === null || !argv.some((a) => a.includes(id.marker!)))) return "unknown";
   if (id.parent === "cli" ? !(cli?.state === "ours" && parent === cli.pid) : id.parent !== undefined && parent !== id.parent) return "unknown";
   return "ours";
+}
+/**
+ * Whether a recorded start that differs from the live one proves the pid was reused. Every process a test records was
+ * started, directly or not, by this test process, after it began; and a pid is reused only after its earlier process
+ * ended, so by a later one. So the recorded start must be no earlier than this test process's own start and earlier
+ * than the start of the process that holds the pid now, all three valid starts of one source. Any other differing
+ * start (from the future, from before this test, or with this test's own start unreadable) proves nothing.
+ */
+function reusedSince(recorded: string, now: string, source: "linux" | "ps", sys: IdentitySystem): boolean {
+  const own = startOf(sys.self, sys);
+  if (own === null || startSource(own) !== source) return false;
+  const [first, was, is] = [startValue(own), startValue(recorded), startValue(now)];
+  return first !== null && was !== null && is !== null && first <= was && was < is;
 }
 /**
  * One entry of a records file and what it is now. `pid` is the recorded pid when it is a valid one, else null; `role`

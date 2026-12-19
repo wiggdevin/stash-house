@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
-  isPid, PS_MAX_BUFFER, PS_TIMEOUT_MS, psOptions, psWith, recordOf, startOf, startSource, type IdentitySystem, type PsOptions,
+  isPid, PS_MAX_BUFFER, PS_TIMEOUT_MS, psOptions, psWith, recordOf, startOf, startSource, startValue, type IdentitySystem, type PsOptions,
 } from "./fake-cli/lane8-identity.mjs";
 import {
   agentIdentity, argvOf, killRecorded, notGone, parentOf, recordedProcesses, runGuard, runMarker, running, scriptedCli, writeScript,
@@ -28,7 +28,8 @@ afterEach(() => {
   kill.mockRestore();
 });
 
-// The synthetic machine: this test process is TEST, the CLI it started is CLI, and the CLI's MCP server is MCP.
+// The synthetic machine: this test process is TEST (started at 1000 ticks), the CLI it started is CLI (at 5000), and
+// the CLI's MCP server is MCP (at 5007).
 const TEST = 4242, CLI = 42, MCP = 43, BYSTANDER = 44;
 const CLI_FILE = "/synthetic/lane8-claude.mjs", MCP_FILE = "/synthetic/packages/agent/bin/stash-mcp.mjs", RUN = "run-synthetic-1";
 const ID: ProcessIdentity = { cli: { file: CLI_FILE, marker: runMarker(RUN), parent: TEST }, mcp: { file: MCP_FILE, parent: "cli" } };
@@ -60,6 +61,7 @@ function fakeSystem(platform: Platform, procs: Map<number, FakeProc>, opts: { ps
   };
   const sys: IdentitySystem = {
     platform,
+    self: TEST,
     readProc(pid, file) {
       const p = platform === "linux" ? procs.get(pid) : undefined;
       if (!p) return null;
@@ -78,6 +80,7 @@ function fakeSystem(platform: Platform, procs: Map<number, FakeProc>, opts: { ps
 }
 /** CLI and MCP exactly as an agent run starts them, plus one bystander running the very same files under another run. */
 const machine = () => new Map<number, FakeProc>([
+  [TEST, { ppid: 1, ticks: 1000, argv: ["node", "vitest"] }],
   [CLI, { ppid: TEST, ticks: 5000, argv: ["node", CLI_FILE, "--mcp-config", `{"mcpServers":{"stash":{"env":{"STASH_AGENT_RUN":"${RUN}"}}}}`] }],
   [MCP, { ppid: CLI, ticks: 5007, argv: ["node", MCP_FILE] }],
   [BYSTANDER, { ppid: TEST, ticks: 5010, argv: ["node", CLI_FILE, "--mcp-config", `{"mcpServers":{"stash":{"env":{"STASH_AGENT_RUN":"run-other"}}}}`] }],
@@ -141,8 +144,13 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
     expect(kills).toEqual([]);
   });
 
-  // The live CLI keeps its real start (5000 ticks); only the record is corrupt, in the source this system reads.
-  it.each(platform === "darwin" ? ["ps:broken", "ps:Sat Dec 019 23:23:20 2026"] : ["linux:0005000", "linux:05000"])(
+  // The live CLI keeps its real start (5000 ticks); only the record is wrong, in the source this system reads:
+  // malformed, impossible (Feb 31, a weekday the date was not, ticks past the 64-bit counter) or outside the only
+  // window a reused pid's earlier process can have started in (after this test began, before the live process).
+  it.each(platform === "darwin"
+    ? ["ps:broken", "ps:Sat Dec 019 23:23:20 2026", "ps:Sat Feb 31 23:23:20 2026", "ps:Sun Feb 29 23:23:20 2026", "ps:Mon Dec 19 23:23:20 2026",
+      "ps:Sat Dec 19 23:59:59 2026", "ps:Thu Jan  1 00:00:00 1970", `ps:${LSTART(999)}`]
+    : ["linux:0005000", "linux:05000", "linux:18446744073709551616", "linux:99999999999999999999", "linux:18446744073709551615", "linux:9000", "linux:999"])(
     "a record whose start is %s, in this system's own source, stops teardown closed: never gone, never signalled",
     async (start) => {
       const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
@@ -207,6 +215,19 @@ describe.each(["linux", "darwin"] as const)("records are checked before anything
     procs.set(MCP, { ...procs.get(MCP)!, ticks: 9001 });
     expect(states(files, sys)).toEqual([["cli", "gone"], ["mcp", "gone"]]);
     expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [] });
+    expect(kills).toEqual([]);
+    // From the very tick this test process started, an earlier process can be the one a record names.
+    const atTestStart = recordsFile({ cli: { ...valid(machine()).cli, start: startText(platform, procs.get(TEST)!) } });
+    expect(states(atTestStart, sys)).toEqual([["cli", "gone"]]);
+  });
+
+  it("a differing start proves nothing while this test process's own start cannot be read", () => {
+    const procs = machine(), { sys, kills } = fakeSystem(platform, procs);
+    const files = recordsFile(valid(procs));
+    procs.set(CLI, { ...procs.get(CLI)!, ticks: 9000 });
+    procs.delete(TEST);
+    expect(states(files, sys)).toEqual([["cli", "unknown"], ["mcp", "unknown"]]);
+    expect(killRecorded(files, ID, sys)).toEqual({ killed: [], unproven: [MCP, CLI] });
     expect(kills).toEqual([]);
   });
 
@@ -308,12 +329,18 @@ describe("ps is bounded", () => {
     expect(startOf(CLI, fakeSystem("linux", new Map()).sys)).toBeNull();
     expect([startSource(`ps:${LSTART(1)}`), startSource("linux:12"), startSource(null), startSource(undefined)]).toEqual(["ps", "linux", null, null]);
     // The exact forms: ticks as the kernel writes them, and lstart's C-locale text with a space-padded day.
-    expect(["linux:0", "linux:5000", "ps:Fri Dec  5 09:01:02 2026", "ps:Wed Dec 31 23:59:59 2026"].map(startSource)).toEqual(["linux", "linux", "ps", "ps"]);
+    expect(["linux:0", "linux:5000", "ps:Sat Dec  5 09:01:02 2026", "ps:Thu Dec 31 23:59:59 2026"].map(startSource)).toEqual(["linux", "linux", "ps", "ps"]);
+    // And only times that can be: the 64-bit tick counter's last value but not one past it; a leap day only in a leap
+    // year; no 31st of a 30-day month; the weekday that date fell on; no year before 1970.
+    expect(["linux:18446744073709551615", "linux:18446744073709551616", "ps:Thu Feb 29 12:00:00 2024", "ps:Sun Mar  1 12:00:00 2026",
+      "ps:Sun Feb 29 12:00:00 2026", "ps:Thu Apr 31 12:00:00 2026", "ps:Fri Dec 19 23:23:20 2026", "ps:Thu Jan  1 00:00:00 1970", "ps:Wed Dec 31 23:59:59 1969",
+    ].map(startSource)).toEqual(["linux", null, "ps", "ps", null, null, null, "ps", null]);
+    expect([startValue("linux:5000"), startValue("ps:Thu Jan  1 00:00:01 1970"), startValue("linux:5e3")]).toEqual([BigInt(5000), BigInt(1), null]);
   });
 
   it("a start the system itself reads in no exact form is null, so a valid record of it proves nothing", () => {
     const procs = machine(), files = recordsFile({ cli: recordOf(CLI, fakeSystem("darwin", procs).sys) });
-    for (const text of ["broken", "Fri Dec 05 09:01:02 2026", "Fri Dec 5 09:01:02 2026"]) {
+    for (const text of ["broken", "Sat Dec 05 09:01:02 2026", "Sat Dec 5 09:01:02 2026", "Sat Feb 31 23:23:20 2026", "Fri Dec 19 23:23:20 2026"]) {
       const { sys, kills } = fakeSystem("darwin", procs, { psFail: { lstart: () => `${text}\n` } });
       expect(startOf(CLI, sys)).toBeNull();
       expect(states(files, sys)).toEqual([["cli", "unknown"]]);
@@ -329,7 +356,8 @@ describe("ps is bounded", () => {
   it("no lane 8 helper calls a child process except through the bounded ps runner", () => {
     const here = (f: string) => readFileSync(fileURLToPath(new URL(f, import.meta.url)), "utf8");
     const identity = here("./fake-cli/lane8-identity.mjs"), harness = here("./harness.ts");
-    expect(identity.match(/\b(?:execFileSync|execSync|spawnSync|spawn|exec|execFile)\s*\(/g)).toEqual(["exec("]);
+    // Calls of a child-process function (not methods such as a RegExp's exec): only psWith's call of its own runner.
+    expect(identity.match(/(?<![.\w])(?:execFileSync|execSync|spawnSync|spawn|exec|execFile)\s*\(/g)).toEqual(["exec("]);
     expect(identity).toContain("ps: psWith(execFileSync)");
     expect(harness).not.toMatch(/node:child_process|\bexecFileSync\b|\bspawnSync\b/);
   });

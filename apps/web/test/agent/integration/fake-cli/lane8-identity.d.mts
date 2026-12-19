@@ -1,6 +1,8 @@
 /** Every read of the OS that process identity makes: this machine (SYSTEM) or a test's synthetic stand-in. */
 export interface IdentitySystem {
   readonly platform: NodeJS.Platform;
+  /** The pid of the process reading: the test process, which starts (directly or not) every process it records. */
+  readonly self: number;
   /** /proc/<pid>/<file> as text, or null when it cannot be read (not Linux, gone, or not allowed). */
   readProc(pid: number, file: "stat" | "cmdline"): string | null;
   /** One bounded ps call: its trimmed output, or null on any failure, timeout, overflow or empty answer. */
@@ -29,7 +31,9 @@ export function psWith(exec: (file: string, args: string[], options: PsOptions) 
 export function isPid(pid: unknown): pid is number;
 /** The fields of a /proc/<pid>/stat line after the command name (state first, then ppid, ...), or null. */
 export function statFields(stat: string): string[] | null;
-/** Where a start time came from, or null when it is not in that source's exact form (linux ticks, or C-locale lstart). */
+/** A start time as a number that orders the starts of one source, or null when it is malformed or impossible. */
+export function startValue(start: unknown): bigint | null;
+/** Where a start time came from, or null when it is not in that source's exact form or names a time that cannot be. */
 export function startSource(start: unknown): "linux" | "ps" | null;
 /** This machine. */
 export const SYSTEM: IdentitySystem;

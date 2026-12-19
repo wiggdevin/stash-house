@@ -47,27 +47,52 @@ export function statFields(stat) {
 /**
  * The exact forms a start time takes, as this module writes them and in no other spelling, so that two different
  * strings of one source always name two different times:
- * - linux: the clock ticks of /proc/<pid>/stat field 22 as the kernel writes them: decimal, no sign, no leading zero;
- * - ps: `ps -o lstart=` in the C locale, which is strftime "%a %b %e %H:%M:%S %Y" (the day of the month padded with a
- *   space, never a zero), as macOS ps and Linux procps both print it.
+ * - linux: the clock ticks of /proc/<pid>/stat field 22 as the kernel writes them: decimal, no sign, no leading zero,
+ *   and no more than the kernel's unsigned 64-bit counter holds;
+ * - ps: `ps -o lstart=` in the C locale and UTC, which is strftime "%a %b %e %H:%M:%S %Y" (the day of the month padded
+ *   with a space, never a zero), as macOS ps and Linux procps both print it: a real date from 1970 on, whose weekday
+ *   is the one that date fell on.
  */
-const LINUX_START = /^linux:(?:0|[1-9]\d{0,19})$/;
-const PS_START = /^ps:(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: [1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d \d{4}$/;
+const LINUX_START = /^linux:(0|[1-9]\d{0,19})$/;
+const PS_START = /^ps:(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( [1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):([0-5]\d):([0-5]\d) (\d{4})$/;
+const UINT64_MAX = 18446744073709551615n;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 /**
- * Where a start time came from ("linux" or "ps"), or null when it is not in the exact form that source gives: a
- * corrupt or ambiguous start (malformed ps text, ticks with a leading zero or sign) is no start at all, so it can never
+ * A start time as a number that orders the starts of one source (clock ticks for linux, seconds since 1970 for ps), or
+ * null when it is not in its source's exact form or names a time that cannot be: ticks past the 64-bit counter, a date
+ * that does not exist (Feb 31), a year before 1970, or a weekday the date did not fall on.
+ */
+export function startValue(start) {
+  if (typeof start !== "string") return null;
+  const linux = LINUX_START.exec(start);
+  if (linux) { const ticks = BigInt(linux[1]); return ticks <= UINT64_MAX ? ticks : null; }
+  const ps = PS_START.exec(start);
+  if (!ps) return null;
+  const [, weekday, mon, day, hh, mm, ss, yyyy] = ps;
+  const year = Number(yyyy), month = MONTHS.indexOf(mon), date = Number(day);
+  if (year < 1970) return null;
+  const ms = Date.UTC(year, month, date, Number(hh), Number(mm), Number(ss)), at = new Date(ms);
+  if (at.getUTCFullYear() !== year || at.getUTCMonth() !== month || at.getUTCDate() !== date) return null;
+  if (WEEKDAYS[at.getUTCDay()] !== weekday) return null;
+  return BigInt(ms / 1000);
+}
+
+/**
+ * Where a start time came from ("linux" or "ps"), or null when it is not in the exact form that source gives or names
+ * a time that cannot be (see startValue): a corrupt, ambiguous or impossible start is no start at all, so it can never
  * be read as a different time from the same source, which would make a live process look gone.
  */
 export function startSource(start) {
-  if (typeof start !== "string") return null;
-  if (LINUX_START.test(start)) return "linux";
-  if (PS_START.test(start)) return "ps";
-  return null;
+  if (startValue(start) === null) return null;
+  return start.startsWith("linux:") ? "linux" : "ps";
 }
 
 /** This machine. */
 export const SYSTEM = Object.freeze({
   platform: process.platform,
+  self: process.pid,
   readProc(pid, file) {
     try { return readFileSync(`/proc/${pid}/${file}`, "utf8"); } catch { return null; }
   },
