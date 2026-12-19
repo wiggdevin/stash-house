@@ -3,6 +3,7 @@ import { useEffect, type RefObject } from "react";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const traps: HTMLElement[] = [];
+const pendingOpeners = new WeakMap<HTMLElement, HTMLElement>();
 export const hasOpenTrap = () => traps.length > 0;
 
 function canFocus(el: HTMLElement, root: HTMLElement): boolean {
@@ -19,7 +20,8 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
     const root = ref.current;
     if (!active || !root) return;
     traps.push(root);
-    const seen = openerRef?.current ?? document.activeElement;
+    const seen = openerRef?.current ?? pendingOpeners.get(root) ?? document.activeElement;
+    pendingOpeners.delete(root);
     const opener = seen instanceof HTMLElement && !root.contains(seen) ? seen : null;
     if (!root.contains(document.activeElement)) (root.querySelector<HTMLElement>("[data-autofocus]") ?? root).focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
@@ -35,7 +37,16 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
       document.removeEventListener("keydown", onKey);
       const i = traps.lastIndexOf(root);
       if (i >= 0) traps.splice(i, 1);
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      if (!opener?.isConnected) return;
+      // A replacement dialog can take focus before the old effect cleans up.
+      // Pass it the return target without stealing focus. A parent trap already
+      // on the stack should still get the normal return to its opener control.
+      const next = document.activeElement?.closest<HTMLElement>('[role="dialog"]');
+      if (next && next !== root && !traps.includes(next) && !next.contains(opener)) {
+        pendingOpeners.set(next, opener);
+      } else {
+        opener.focus({ preventScroll: true });
+      }
     };
   }, [ref, active, openerRef]);
 }

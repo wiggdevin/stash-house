@@ -41,10 +41,23 @@ afterAll(() => { vi.unstubAllGlobals(); getStore(fixtureScope()).close(); rmSync
 function Trap({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
-  return <div ref={ref} tabIndex={-1} data-testid="trap">{children}</div>;
+  return <div ref={ref} role="dialog" tabIndex={-1} data-testid="trap">{children}</div>;
 }
 
 describe("focus trap & nav search keys", () => {
+  it("keeps focus inside a replacement dialog when the previous trap unmounts", () => {
+    const view = render(<button>Review</button>);
+    screen.getByText("Review").focus();
+    view.rerender(<><button>Review</button><Trap key="preview"><button data-autofocus>Cancel</button></Trap></>);
+    expect(document.activeElement).toBe(screen.getByText("Cancel"));
+
+    view.rerender(<><button>Review</button><Trap key="compare"><button data-autofocus>Close</button><button autoFocus>Ben</button></Trap></>);
+    expect(document.activeElement).toBe(screen.getByText("Ben"));
+
+    view.rerender(<button>Review</button>);
+    expect(document.activeElement).toBe(screen.getByText("Review"));
+  });
+
   it("wraps Tab past inert/hidden controls, gates Cmd+K under a dialog, and keeps Escape in search", () => {
     render(<Trap><button data-testid="first">first</button><button data-testid="last">last</button><div inert><button>inert</button></div><div style={{ display: "none" }}><button>gone</button></div><div style={{ visibility: "hidden" }}><button>hidden</button></div></Trap>);
     screen.getByTestId("last").focus();
