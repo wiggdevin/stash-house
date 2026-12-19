@@ -31,19 +31,35 @@ export function parentIndex(doc: Y.Doc): Map<string, string[]> {
 }
 export const groupMemberIds = (doc: Y.Doc, sectionId: string, index = parentIndex(doc)): string[] =>
   [...(index.get(sectionId) ?? [])];
-export function groupExtent(doc: Y.Doc, sectionId: string, index: Map<string, string[]>): Extent | null {
-  let e: Extent | null = null;
+/** Each member of a group with the space it takes in the group's fit: its box grown by a frame's layers or an item's attached items. */
+export function memberExtents(doc: Y.Doc, sectionId: string, index: Map<string, string[]>): [string, Extent][] {
+  const out: [string, Extent][] = [];
   for (const id of index.get(sectionId) ?? []) {
     const m = arts(doc).get(id);
     if (!(m instanceof Y.Map)) continue;
-    e = grow(e, extentOf(m));
+    let e = extentOf(m);
     const t = m.get("type");
     for (const c of index.get(id) ?? []) {
       const cm = arts(doc).get(c);
       if (cm instanceof Y.Map && ((t === "item" && cm.get("type") === "item" && !cm.get("detachedFrom")) || (t === "frame" && isNativeNodeType(cm.get("type"))))) e = grow(e, extentOf(cm));
     }
+    out.push([id, e]);
   }
+  return out;
+}
+export function groupExtent(doc: Y.Doc, sectionId: string, index: Map<string, string[]>): Extent | null {
+  let e: Extent | null = null;
+  for (const [, x] of memberExtents(doc, sectionId, index)) e = grow(e, x);
   return e;
+}
+const EDGE = 1e-6;
+/** Whether a group's box already holds the box a refit would give it (true when it has no members to fit). */
+export function groupHoldsMembers(doc: Y.Doc, sectionId: string, index = parentIndex(doc)): boolean {
+  const s = secs(doc).get(sectionId), e = groupExtent(doc, sectionId, index);
+  if (!(s instanceof Y.Map) || !e) return true;
+  const f = fitBox(e), w = num(s.get("width")) * num(s.get("scaleX"), 1), h = num(s.get("height")) * num(s.get("scaleY"), 1), x = num(s.get("left")), y = num(s.get("top"));
+  return x - w / 2 <= f.left - f.width / 2 + EDGE && x + w / 2 >= f.left + f.width / 2 - EDGE
+    && y - h / 2 <= f.top - f.height / 2 + EDGE && y + h / 2 >= f.top + f.height / 2 - EDGE;
 }
 export function fitBox(e: Extent): { left: number; top: number; width: number; height: number } {
   const x0 = e.x0 - GROUP_PAD, x1 = e.x1 + GROUP_PAD, y0 = e.y0 - GROUP_PAD, y1 = e.y1 + GROUP_PAD;

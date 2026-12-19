@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { FRAME_CHILDREN_MAX, isNativeNodeType } from "@stash/schema";
+import { CanvasItemNodeSchema, CanvasSectionSchema, FRAME_CHILDREN_MAX, isNativeNodeType } from "@stash/schema";
 import { assertOrigin, docInternals, getNodeSnapshots, type NodeSnapshot, type OpOrigin } from "./ops.ts";
 import { arts, groupAbove, groupExtent, parentIndex, secs } from "./group-bounds.ts";
 import { entityProblem, updateProblem, type UpdateCheckOptions } from "./validate.ts";
@@ -31,14 +31,17 @@ export interface RemovalUnparented { id: string; sectionId: string; locked: bool
  * own parentId, lock, identity and box right after the removal. A group also keeps `before`, its box
  * before the removal (equal to `box` when the removal did not refit it); the restore writes it back.
  * A group also keeps `reach`, the space its remaining members took right after the removal (null when
- * none remained): `before` is written back only while they still take exactly that space.
+ * none remained): `before` is written back only while they still take exactly that space. And it keeps
+ * `reachBefore`, the space its members took before the removal, which is the space they take once this
+ * record is restored: a repeat counts as already restored only while they still take it (a peer that
+ * moved or added a member while the first restore ran leaves `before` on a group that no longer fits).
  * `map: null` records a parent that was already gone when the removal ran; the restore keeps that
  * dangling reference only while nothing lives there.
  */
 export interface RemovalContainer {
   id: string; map: MapName | null; parentId: string | null; locked: boolean;
   ref: string | null; sum: string | null; key: string | null;
-  box: RemovalMemberBox | null; before: RemovalBox | null; reach: RemovalExtent | null;
+  box: RemovalMemberBox | null; before: RemovalBox | null; reach: RemovalExtent | null; reachBefore: RemovalExtent | null;
 }
 /**
  * The member list of a removed group, kept apart from `unparented` as independent evidence of it: `members`
@@ -143,11 +146,11 @@ export function beginNodeRemoval(doc: Y.Doc, removed: readonly string[], cascade
   const before = getNodeSnapshots(doc, [...removed, ...cascaded]), taken = new Set(before.map((s) => s.id));
   const members = new Map<string, string>();
   for (const s of before) if (s.map === "sections") for (const [id, m] of arts(doc)) if (m instanceof Y.Map && m.get("parentId") === s.id) members.set(id, s.id);
-  const groupsBefore = new Map<string, RemovalBox>();
+  const groupsBefore = new Map<string, RemovalBox>(), extentsBefore = new Map<string, RemovalExtent | null>(), indexBefore = parentIndex(doc);
   for (const s of before) {
     const g = s.map === "artboards" ? groupAbove(doc, s.id) : null;
     const m = g && !taken.has(g) ? live(doc, "sections", g) : undefined;
-    if (g && m && !groupsBefore.has(g)) groupsBefore.set(g, boxOf(m));
+    if (g && m && !groupsBefore.has(g)) { groupsBefore.set(g, boxOf(m)); extentsBefore.set(g, groupExtent(doc, g, indexBefore)); }
   }
   return {
     finish(): NodeRemovalInverse {
@@ -163,12 +166,13 @@ export function beginNodeRemoval(doc: Y.Doc, removed: readonly string[], cascade
       /** Records a live parent or ancestor (or a dangling parent) and returns the next id up. */
       const record = (id: string): unknown => {
         const map = mapOf(doc, id), m = map ? live(doc, map, id) : undefined;
-        if (!map || !m) { containers.set(id, { id, map: null, parentId: null, locked: false, ref: null, sum: null, key: null, box: null, before: null, reach: null }); return null; }
+        if (!map || !m) { containers.set(id, { id, map: null, parentId: null, locked: false, ref: null, sum: null, key: null, box: null, before: null, reach: null, reachBefore: null }); return null; }
         const pid = m.get("parentId"), parentId = typeof pid === "string" ? pid : null;
         containers.set(id, {
           id, map, parentId, locked: m.get("locked") === true, ref: refOf(m), sum: digest(m.toJSON()), key: keyOf(m), box: memberBoxOf(m),
           before: map === "sections" ? (groupsBefore.get(id) ?? boxOf(m)) : null,
           reach: map === "sections" ? groupExtent(doc, id, index) : null,
+          reachBefore: map === "sections" ? (extentsBefore.has(id) ? extentsBefore.get(id)! : groupExtent(doc, id, index)) : null,
         });
         return parentId;
       };
@@ -187,11 +191,12 @@ export function beginNodeRemoval(doc: Y.Doc, removed: readonly string[], cascade
   };
 }
 
-const goodId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 200;
+/** Any id the canvas takes for a node or a group (the schemas ask only for a non-empty string), so every removal can be recorded. */
+const goodId = (v: unknown): v is string => CanvasItemNodeSchema.shape.id.safeParse(v).success || CanvasSectionSchema.shape.id.safeParse(v).success;
 const REF = /^\d{1,16}:\d{1,16}$/, SUM = /^[0-9a-f]{14}$/;
 const isRef = (v: unknown): v is string => typeof v === "string" && REF.test(v);
 const isSum = (v: unknown): v is string => typeof v === "string" && SUM.test(v);
-const CONTAINER_KEYS = ["parentId", "ref", "sum", "key", "box", "before", "reach"] as const;
+const CONTAINER_KEYS = ["parentId", "ref", "sum", "key", "box", "before", "reach", "reachBefore"] as const;
 function jsonProblem(v: unknown, path: string): string | null {
   if (v === null || typeof v === "string" || typeof v === "boolean") return null;
   if (typeof v === "number") return Number.isFinite(v) ? null : `${path} is not a finite number`;
@@ -254,21 +259,23 @@ export function nodeRemovalInverseProblem(value: unknown): string | null {
   const containers = new Map<string, string | null>();
   for (const c of value.containers as unknown[]) {
     if (!isObj(c) || !goodId(c.id) || (c.map !== "artboards" && c.map !== "sections" && c.map !== null) || typeof c.locked !== "boolean" || !CONTAINER_KEYS.every((k) => k in c))
-      return "a container entry is not {id, map, parentId, locked, ref, sum, key, box, before, reach}";
+      return "a container entry is not {id, map, parentId, locked, ref, sum, key, box, before, reach, reachBefore}";
     if (nodes.has(c.id) || containers.has(c.id)) return `container ${c.id} is listed twice`;
     if (c.map === null) {
-      if (CONTAINER_KEYS.some((k) => c[k] !== null) || c.locked !== false) return `container ${c.id}: a parent that was gone has no parentId, ref, sum, key, lock, box, before or reach`;
+      if (CONTAINER_KEYS.some((k) => c[k] !== null) || c.locked !== false) return `container ${c.id}: a parent that was gone has no parentId, ref, sum, key, lock, box, before, reach or reachBefore`;
     } else {
       if (c.parentId !== null && !goodId(c.parentId)) return `container ${c.id}: parentId is not a node id`;
       if (!isRef(c.ref) || !isSum(c.sum) || !isSum(c.key)) return `container ${c.id}: ref, sum or key is missing`;
       const b = boxProblem(c.box, MEMBER_BOX_KEYS, `container ${c.id}: box`);
       if (b) return b;
-      if (c.map === "artboards" && (c.before !== null || c.reach !== null)) return `container ${c.id}: only a group keeps a box from before the removal and its members' reach`;
+      if (c.map === "artboards" && (c.before !== null || c.reach !== null || c.reachBefore !== null)) return `container ${c.id}: only a group keeps a box from before the removal and its members' reach`;
       if (c.map === "sections") {
-        const p = boxProblem(c.before, BOX_KEYS, `container ${c.id}: before`) ?? (c.reach === null ? null : boxProblem(c.reach, EXTENT_KEYS, `container ${c.id}: reach`));
+        const p = boxProblem(c.before, BOX_KEYS, `container ${c.id}: before`) ?? (c.reach === null ? null : boxProblem(c.reach, EXTENT_KEYS, `container ${c.id}: reach`))
+          ?? (c.reachBefore === null ? null : boxProblem(c.reachBefore, EXTENT_KEYS, `container ${c.id}: reachBefore`));
         if (p) return p;
         if (c.locked && !sameBox(c.before, c.box, BOX_KEYS)) return `container ${c.id}: a locked group is never refit`;
         if (c.reach === null && !sameBox(c.before, c.box, BOX_KEYS)) return `container ${c.id}: a group the removal refit has no reach for its members`;
+        if (c.reachBefore === null && !sameBox(c.before, c.box, BOX_KEYS)) return `container ${c.id}: a group the removal refit has no reach from before the removal`;
       }
     }
     containers.set(c.id, c.parentId as string | null);
@@ -291,12 +298,18 @@ const sameAsSnapshot = (m: Y.Map<unknown>, s: NodeSnapshot): boolean => canon(m.
 /** The member as this record's restore leaves it: the same node (its map, or its data with the membership the restore wrote undone). */
 const restoredMember = (m: Y.Map<unknown>, u: RemovalUnparented): boolean =>
   keyOf(m) === u.key && (refOf(m) === u.ref || digest({ ...m.toJSON(), parentId: null }) === u.sum);
-/** The parent as this record's restore leaves it: the same node (its map, or its data with the box a refit restored undone). */
-const restoredContainer = (m: Y.Map<unknown>, c: RemovalContainer): boolean => {
+/**
+ * The parent as this record's restore leaves it: the same node (its map, or its data with what the restore wrote
+ * on it undone: the box a refit restored, or the membership of a parent that is also a member the record let go).
+ */
+const restoredContainer = (m: Y.Map<unknown>, c: RemovalContainer, member: boolean): boolean => {
   if (sameNode(m, c.ref, c.sum, c.key)) return true;
-  if (c.map !== "sections" || !c.box || keyOf(m) !== c.key) return false;
+  if (c.key === null || keyOf(m) !== c.key) return false;
+  if (member && digest({ ...m.toJSON(), parentId: null }) === c.sum) return true;
+  if (c.map !== "sections" || !c.box) return false;
   return digest({ ...m.toJSON(), ...Object.fromEntries(BOX_KEYS.map((k) => [k, c.box![k]])) }) === c.sum;
 };
+const OTHER_MAP = { artboards: "sections", sections: "artboards" } as const;
 const sectionsFirst = (s: NodeSnapshot): number => (s.map === "sections" ? 0 : !isNativeNodeType(s.data.type) && s.data.part == null ? 1 : 2);
 type Plan = { conflicts: NodeRestoreConflict[]; already: boolean; nodes: NodeSnapshot[]; reparent: RemovalUnparented[]; refit: RemovalContainer[] };
 const refuse = (conflicts: NodeRestoreConflict[]): Plan => ({ conflicts, already: false, nodes: [], reparent: [], refit: [] });
@@ -312,6 +325,7 @@ function containerConflicts(doc: Y.Doc, inv: NodeRemovalInverse, users: Map<stri
     }
     const m = live(doc, c.map, c.id);
     if (!m) { say("parent-missing", `${who.join(", ")} sat in ${c.id}, which is gone`); continue; }
+    if (live(doc, OTHER_MAP[c.map], c.id)) { say("parent-replaced", `something else now lives at ${c.id} as well, so which node ${who.join(", ")} sat in is unclear`); continue; }
     if (!sameNode(m, c.ref, c.sum, c.key)) { say("parent-replaced", `${c.id} is a different node from the one ${who.join(", ")} sat in`); continue; }
     if (m.get("locked") === true && !c.locked) { say("parent-locked", `${c.id} was locked after the removal`); continue; }
     const moved = (m.get("parentId") ?? null) !== c.parentId, reshaped = !sameBox(memberBoxOf(m) as never, c.box as never, MEMBER_BOX_KEYS);
@@ -360,14 +374,23 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
       else if (!restoredMember(m, u)) conflicts.push({ code: "member-replaced", id: u.id, detail: `${u.id} is a different node from the member group ${u.sectionId} let go of` });
       else if (m.get("parentId") !== u.sectionId) conflicts.push({ code: "member-moved", id: u.id, detail: `member ${u.id} is no longer in group ${u.sectionId}` });
     }
+    const members = new Set(inv.unparented.map((u) => u.id)), index = parentIndex(doc);
     for (const c of inv.containers) {
-      if (c.map === null) continue;
       const who = users.get(c.id) ?? [c.id], say = (code: NodeRestoreConflictCode, detail: string) => { for (const id of who) conflicts.push({ code, id, detail }); };
+      if (c.map === null) {
+        if (liveAny(doc, c.id)) say("parent-replaced", `${c.id} was gone when ${who.join(", ")} was removed, and something lives at that id now`);
+        continue;
+      }
       const m = live(doc, c.map, c.id);
       if (!m) { say("parent-missing", `${who.join(", ")} sat in ${c.id}, which is gone`); continue; }
-      if (!restoredContainer(m, c)) { say("parent-replaced", `${c.id} is a different node from the one ${who.join(", ")} sat in`); continue; }
-      if (c.map === "sections" && !sameBox(c.before as never, c.box as never, BOX_KEYS) && !sameBox(boxOf(m) as never, c.before as never, BOX_KEYS))
-        conflicts.push({ code: "group-changed", id: c.id, detail: `group ${c.id} changed after it was restored` });
+      if (live(doc, OTHER_MAP[c.map], c.id)) { say("parent-replaced", `something else now lives at ${c.id} as well, so which node ${who.join(", ")} sat in is unclear`); continue; }
+      if (!restoredContainer(m, c, members.has(c.id))) { say("parent-replaced", `${c.id} is a different node from the one ${who.join(", ")} sat in`); continue; }
+      if (c.map !== "sections" || sameBox(c.before as never, c.box as never, BOX_KEYS)) continue;
+      if (!sameBox(boxOf(m) as never, c.before as never, BOX_KEYS)) conflicts.push({ code: "group-changed", id: c.id, detail: `group ${c.id} changed after it was restored` });
+      // The restore wrote the group's old box back for the members it had before the removal: a peer that moved,
+      // added or took out a member while that restore ran leaves the old box on members it no longer fits.
+      else if (!sameReach(groupExtent(doc, c.id, index), c.reachBefore))
+        conflicts.push({ code: "group-changed", id: c.id, detail: `the members of group ${c.id} take other space than this restore left them in, so its box no longer fits them` });
     }
     return conflicts.length ? refuse(conflicts) : ALREADY;
   }
@@ -419,6 +442,16 @@ function write(doc: Y.Doc, plan: Plan): void {
   }
   touch(doc);
 }
+/**
+ * The node a gate refusal names (`${map}/${id}: why`). An id can hold ":" and even ": ", so the longest id of this
+ * record that the refusal starts with wins; another id falls back to the text up to the first ": ".
+ */
+function rejectedId(problem: string, inv: NodeRemovalInverse): string {
+  let best: string | null = null;
+  for (const id of [...inv.nodes.map((s) => s.id), ...inv.unparented.map((u) => u.id), ...inv.containers.map((c) => c.id)])
+    if ((problem.startsWith(`artboards/${id}: `) || problem.startsWith(`sections/${id}: `)) && (best === null || id.length > best.length)) best = id;
+  return best ?? /^(?:artboards|sections)\/(.+?): /.exec(problem)?.[1] ?? "";
+}
 function gated(doc: Y.Doc, inv: NodeRemovalInverse, opts: RestoreRemovedNodesOptions): Plan {
   const plan = planRestore(doc, inv);
   if (plan.conflicts.length || plan.already) return plan;
@@ -427,7 +460,7 @@ function gated(doc: Y.Doc, inv: NodeRemovalInverse, opts: RestoreRemovedNodesOpt
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
     scratch.transact(() => write(scratch, plan));
     const problem = updateProblem(doc, Y.encodeStateAsUpdate(scratch, Y.encodeStateVector(doc)), opts.gate ?? {});
-    if (problem) return refuse([{ code: "rejected", id: /^(?:artboards|sections)\/([^:]+):/.exec(problem)?.[1] ?? "", detail: problem }]);
+    if (problem) return refuse([{ code: "rejected", id: rejectedId(problem, inv), detail: problem }]);
     return plan;
   } finally { scratch.destroy(); }
 }
