@@ -133,6 +133,13 @@ describe("research results on chat turns", () => {
     expect("research" in toolPart(live([call(), result({ results: [], warnings: [] })]))).toBe(false);
   });
 
+  it("salvages an over-long payload or bad warnings the same way live and on replay", () => {
+    const long = { results: Array.from({ length: RESEARCH_TOOL_RESULTS_MAX + 1 }, (_, i) => row(i)), warnings: "not a list" };
+    const [livePart, replayPart] = [live([call(), result(long)]), replay([call(), result(long)])].map(toolPart);
+    expect(livePart!.research?.results).toHaveLength(RESEARCH_TOOL_RESULTS_MAX);
+    expect(livePart!.research).toEqual(replayPart!.research);
+  });
+
   it("caps rows at the shared maximum when read directly", () => {
     const many = { results: Array.from({ length: RESEARCH_TOOL_RESULTS_MAX + 10 }, (_, i) => row(i)), warnings: [] };
     expect(researchPartOf(many)?.results).toHaveLength(RESEARCH_TOOL_RESULTS_MAX);
