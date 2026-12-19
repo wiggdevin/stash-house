@@ -239,6 +239,32 @@ describe("an agent run's research save", () => {
     expect(other.body.item.id).not.toBe(first.body.item.id);
   });
 
+  it("saves one page with a preview image once although its redirect moved between two saves (Astra review of 9ae94d5)", async () => {
+    const board = store().createBoard({ title: "Journal moving preview" });
+    const url = "https://moving-preview.example/page", og = "https://cdn.moving-preview.example/og.png";
+    const page = () => new Response(`<html><head><title>Moving preview</title><meta property="og:image" content="${og}"></head><body></body></html>`, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    let hops = 0;
+    routeFetch({
+      [url]: offline(() => new Response(null, { status: 302, headers: { location: `/page?request=${++hops}` } })),
+      [`${url}?request=1`]: offline(page), [`${url}?request=2`]: offline(page),
+      [og]: offline(() => png(19)),
+    });
+    const run = liveRun();
+    const first = await json(await save({ url, boardId: board.id }, run.runId));
+    expect(first.status).toBe(201);
+    expect(first.body.item.kind).toBe("site-template");
+    const filesAfterFirst = mediaFiles().length;
+
+    const second = await json(await save({ url, boardId: board.id }, run.runId));
+    expect(hops).toBe(2);
+    expect(second).toMatchObject({ status: 200, body: { deduplicated: true, matchedBy: "url", item: { id: first.body.item.id } } });
+    // One item, one board save, one creation record, and the second preview's bytes are not kept.
+    expect(store().listItems().filter((i) => i.kind === "site-template" && i.title === "Moving preview")).toHaveLength(1);
+    expect(store().listSaves(board.id).map((s) => s.itemId)).toEqual([first.body.item.id]);
+    expect(run.changes).toEqual([createdWith(first.body.item.id, first.body.saveIds)]);
+    expect(mediaFiles().length).toBe(filesAfterFirst);
+  });
+
   it("stops matching an agent's item by the URL it was requested with once a person repoints it", async () => {
     const url = "https://repointed.example/page", landing = "https://repointed.example/landing", elsewhere = "https://elsewhere.example/other";
     const page = () => new Response("<html><head><title>Repointed</title></head><body></body></html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
