@@ -162,11 +162,22 @@ export function recoverInterruptedRuns(now = Date.now(), read: (path: string) =>
       report.failed.push(h.runId);
       try {
         if (state.attempts + 1 >= MAX_RECOVERY_ATTEMPTS) { setJournalAside(path); warn("run recovery failed; journal set aside"); }
-        else { noteRecoveryAttempt(path); warn("run recovery failed; retried on the next start"); }
+        else if (countAttempt(path)) warn("run recovery failed; retried on the next start");
+        else { setJournalAside(path); warn("run recovery failed; journal with a cut-off last line set aside as it is"); }
       } catch { warn("run recovery failed"); }
     }
   }
   return report;
+}
+
+/**
+ * Counts a failed attempt in the journal. False when that cannot be done without changing the bytes already there (the
+ * last line is cut off): the file is then set aside byte for byte, with its commit marks kept on the store, for a
+ * person to look at. The upload sweep still reads it, so the media its lines name stays held, and nothing in it is
+ * replayed.
+ */
+function countAttempt(path: string): boolean {
+  try { noteRecoveryAttempt(path); return true; } catch { return false; }
 }
 
 /** Written by an earlier process that is gone, or by any process past the run's hard deadline. */

@@ -72,21 +72,25 @@ describe("run journal", () => {
     journal.change({ action: "create_board", boardId: "b_2" });
     appendFileSync(journal.path, '{"t":"change","n":3,"change":{"action":"create_bo');
     expect(readRunJournal(journal.path)).toMatchObject({ torn: true, changes: [{ change: { boardId: "b_1" } }, { change: { boardId: "b_2" } }] });
-    // Counting an attempt cuts the tail off first, so the count line cannot complete it.
+    // An attempt cannot be counted after a cut-off line without completing it or cutting its bytes away: it is refused,
+    // and the file is left byte for byte.
+    const before = readFileSync(journal.path);
+    expect(() => noteRecoveryAttempt(journal.path)).toThrow("cut-off");
+    expect(readFileSync(journal.path).equals(before)).toBe(true);
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, attempts: 0, changes: [{}, {}] });
+    // After a whole last line it is counted.
+    appendFileSync(journal.path, "\n");
     noteRecoveryAttempt(journal.path); noteRecoveryAttempt(journal.path);
-    expect(readRunJournal(journal.path)).toMatchObject({ torn: false, attempts: 2, changes: [{}, {}] });
-    expect(readFileSync(journal.path, "utf8")).not.toContain("create_bo\n");
+    expect(readRunJournal(journal.path)).toMatchObject({ attempts: 2, changes: [{}, {}] });
 
     // A last line without its newline was cut off mid-write, so its change was never confirmed: it is left out even
-    // though it parses, and an attempt mark does not bring it back. A gap in the sequence ends the read.
+    // though it parses. A gap in the sequence ends the read.
     const other = openRunJournal(dir, header());
     other.change({ action: "a" });
     appendFileSync(other.path, '{"t":"change","n":2,"change":{"action":"b"}}');
     expect(readRunJournal(other.path)).toMatchObject({ torn: true, changes: [{ change: { action: "a" } }] });
-    noteRecoveryAttempt(other.path);
-    expect(readRunJournal(other.path)).toMatchObject({ torn: false, attempts: 1, changes: [{ change: { action: "a" } }] });
-    appendFileSync(other.path, '{"t":"change","n":9,"change":{"action":"skipped"}}\n{"t":"change","n":2,"change":{"action":"after gap"}}\n');
-    expect(readRunJournal(other.path)).toMatchObject({ torn: true, changes: [{ change: { action: "a" } }] });
+    appendFileSync(other.path, '\n{"t":"change","n":9,"change":{"action":"skipped"}}\n{"t":"change","n":3,"change":{"action":"after gap"}}\n');
+    expect(readRunJournal(other.path)).toMatchObject({ torn: true, changes: [{ change: { action: "a" } }, { change: { action: "b" } }] });
 
     expect(listRunJournals(dir).sort()).toEqual([journal.path, other.path].sort());
     const aside = setJournalAside(journal.path);

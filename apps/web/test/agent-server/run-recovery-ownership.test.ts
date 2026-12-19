@@ -3,7 +3,7 @@
 // journals and its own orphaned processes. Anything uncertain is kept for later or left alone.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContext, ChatEvent } from "@stash/schema";
@@ -101,6 +101,33 @@ describe("recovery finishes only what is certainly the run's own", () => {
     expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
     expect([existsSync(journal.path), [...agentChangeMarks(store, runId)], receiptOf(c, runId)]).toEqual([true, [1], null]);
     rmSync(journal.path);
+  });
+
+  it("a committed last change cut off before its newline is set aside byte for byte, its mark and media hold kept, never replayed", () => {
+    const c = conversation("Cut off"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const change = { action: "create_board", boardId: "b_committed_last" };
+    expect(journal.change(change, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    // The file as an interrupted write leaves it: the change line whole but without its newline, nothing after it.
+    const full = readFileSync(journal.path, "utf8"), cut = full.slice(0, full.lastIndexOf('\n{"t":"end"}'));
+    writeFileSync(journal.path, cut);
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, changes: [], attempts: 0 });
+    expect([...agentChangeMarks(store, runId)]).toEqual([1]);
+
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+    // Nothing replayed or cleared, and not one byte lost: the file is set aside exactly as it was.
+    expect([existsSync(journal.path), receiptOf(c, runId), [...agentChangeMarks(store, runId)]]).toEqual([false, null, [1]]);
+    expect(readFileSync(`${journal.path}.failed`, "utf8")).toBe(cut);
+    expect(cut).toContain("b_committed_last");
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; journal with a cut-off last line set aside as it is"]);
+    // What the cut-off line names stays held for the upload sweep, and a later pass leaves the file alone.
+    expect(recovery.pendingRunChanges(c.scope.workspaceId)).toContainEqual(change);
+    const again = recovery.recoverInterruptedRuns();
+    expect([again.recovered, again.failed].flat()).not.toContain(runId);
+    expect(readFileSync(`${journal.path}.failed`, "utf8")).toBe(cut);
+    rmSync(`${journal.path}.failed`);
   });
 
   it("a journal that cannot be read just now is retried later, never set aside or counted as an attempt", () => {

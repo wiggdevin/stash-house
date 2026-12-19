@@ -309,17 +309,17 @@ export function scanJournalChanges(dir: string, workspaceId?: string, store?: st
   return out;
 }
 
-/** Counts one failed recovery attempt on a journal nobody writes any more. */
+/**
+ * Counts one failed recovery attempt on a journal nobody writes any more. Only after a whole last line: a line added
+ * after a cut-off one would complete it into a line that reads, and cutting it off would lose the only copy of its
+ * bytes (a committed change can be among them). So on such a file it throws and changes nothing; the caller sets the
+ * file aside as it is.
+ */
 export function noteRecoveryAttempt(path: string): void {
   const fd = openSync(path, constants.O_RDWR | constants.O_APPEND);
   try {
-    // A cut-off last line is dropped first: appending after it must not complete it into a line that reads.
-    const size = fstatSync(fd).size;
-    if (size > 0 && size <= MAX_JOURNAL_BYTES) {
-      const all = Buffer.alloc(size);
-      for (let off = 0; off < size;) { const got = readSync(fd, all, off, size - off, off); if (!got) break; off += got; }
-      if (all[size - 1] !== 0x0a) ftruncateSync(fd, all.lastIndexOf(0x0a) + 1);
-    }
+    const size = fstatSync(fd).size, last = Buffer.alloc(1);
+    if (size === 0 || readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== 0x0a) throw new Error("run journal ends in a cut-off line");
     writeAll(fd, `${JSON.stringify({ t: "attempt" })}\n`);
   } finally { closeSync(fd); }
 }
