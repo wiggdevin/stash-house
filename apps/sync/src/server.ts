@@ -60,41 +60,77 @@ function checked(rt: Runtime, ctx: Context | undefined, name: string): Context {
 /**
  * Why an update from a writer that asked for exact removals (EXACT_PARAM) removes a canvas entry this server no longer
  * holds as that writer saw it, or null. An entry of artboards or sections that the update deletes must still be live
- * here (a person did not remove it first), and every live value under it must be deleted by the same update (nothing
- * under it changed that the writer had not seen, such as a person's move). A redundant or stale removal would still
- * carry the writer's clock, which is the evidence an undo record relies on; refusing it keeps the peer's edit and
- * leaves the writer's clock unseen. Checked for Update messages only: a sync step 2 carries the writer's whole delete
- * set, old removals included, and the agent never lets an unconfirmed exact removal leave that way.
+ * here (a person did not remove it first). Under it, at any depth, every live value must be deleted whole by the same
+ * update (nothing under it changed that the writer had not seen, such as a person's move or content appended to a
+ * struct the writer holds). And nothing in artboards or sections that the update deletes may be deleted here already:
+ * not under a removed entry (a person removed a checklist row, or a value of a nested map or list, first), and not in
+ * the removal's other writes, which replace values the writer holds (a member's group, a surviving group's box) and
+ * would otherwise overwrite a person's newer value. A map key is walked through its older values, because a person who
+ * replaces or deletes a value leaves the writer's value one step left. A redundant or stale removal would still carry
+ * the writer's clock, which is the evidence an undo record relies on; refusing it keeps the peer's edit and leaves the
+ * writer's clock unseen. Updates that remove no entry are not checked. Checked for Update messages only: a sync step 2
+ * carries the writer's whole delete set, old removals included, and the agent never lets an unconfirmed exact removal
+ * leave that way.
  */
 export function staleRemovalProblem(doc: Y.Doc, update: Uint8Array): string | null {
   let ds: ReturnType<typeof Y.decodeUpdate>["ds"];
   try { ds = Y.decodeUpdate(update).ds; } catch { return null; } // updateProblem refuses an update that does not decode
   if (ds.clients.size === 0) return null;
-  const changedUnder = (item: Y.Item): string | null => {
+  const ranges = new Map([...ds.clients].map(([client, items]) => [client, [...items].sort((a, b) => a.clock - b.clock)]));
+  // Merged structs can be longer than what the writer held, so a struct counts by every clock it spans.
+  const touched = (item: Y.Item) =>
+    (ranges.get(item.id.client) ?? []).some((r) => r.clock < item.id.clock + item.length && item.id.clock < r.clock + r.len);
+  const whole = (item: Y.Item) => {
+    const end = item.id.clock + item.length;
+    let at = item.id.clock;
+    for (const r of ranges.get(item.id.client) ?? []) {
+      if (r.clock > at) break;
+      at = Math.max(at, r.clock + r.len);
+      if (at >= end) return true;
+    }
+    return false;
+  };
+  /** The first value under `item` the update deletes that is deleted here already, or, when `removed`, that it leaves live. */
+  const changedUnder = (item: Y.Item, removed: boolean): string | null => {
     if (!(item.content instanceof Y.ContentType)) return null;
     const type = item.content.type;
-    for (const [key, child] of type._map) {
-      if (child.deleted) continue;
-      if (!Y.isDeleted(ds, child.id)) return key;
-      const deeper = changedUnder(child);
-      if (deeper) return `${key}.${deeper}`;
+    const visit = (child: Y.Item, at: string): string | null => {
+      if (child.deleted) return touched(child) ? `${at} (already removed or replaced here)` : null;
+      if (removed && !whole(child)) return at;
+      const deeper = changedUnder(child, removed);
+      return deeper ? `${at}.${deeper}` : null;
+    };
+    for (const [key, last] of type._map) {
+      for (let child: Y.Item | null = last; child !== null; child = child.left instanceof Y.Item ? child.left : null) {
+        const problem = visit(child, key);
+        if (problem) return problem;
+      }
     }
     for (let child = type._start, i = 0; child !== null; child = child.right, i++) {
-      if (child.deleted) continue;
-      if (!Y.isDeleted(ds, child.id)) return String(i);
-      const deeper = changedUnder(child);
-      if (deeper) return `${i}.${deeper}`;
+      const problem = visit(child, String(i));
+      if (problem) return problem;
     }
     return null;
   };
-  for (const name of ["artboards", "sections"] as const) {
+  const names = ["artboards", "sections"] as const;
+  let removes = false;
+  for (const name of names) {
     for (const [key, last] of doc.getMap(name)._map) {
       for (let item: Y.Item | null = last; item !== null; item = item.left instanceof Y.Item ? item.left : null) {
-        if (!Y.isDeleted(ds, item.id)) continue;
+        if (!touched(item)) continue;
         if (item.deleted) return `${name}/${key} was already removed`;
-        const changed = changedUnder(item);
+        removes = true;
+        const changed = changedUnder(item, true);
         if (changed) return `${name}/${key} changed at ${changed}`;
       }
+    }
+  }
+  if (!removes) return null;
+  for (const name of names) {
+    for (const [key, last] of doc.getMap(name)._map) {
+      if (last.deleted || touched(last)) continue;
+      const changed = changedUnder(last, false);
+      if (changed) return `${name}/${key} changed at ${changed}`;
     }
   }
   return null;
