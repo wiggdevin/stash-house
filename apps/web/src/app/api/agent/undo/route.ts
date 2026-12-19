@@ -9,9 +9,10 @@ import { requestContext, RequestScopeError } from "@/lib/auth/context";
 import { readJson } from "@/library/server/http";
 import {
   CanvasUnavailableError, canvasItemResolver, isCanvasChange, parseCanvasChanges, planCanvasRestore, RECORD_BODY_MAX, RecordBodySchema,
-  receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas, type CanvasGrant, type CanvasPlan,
+  receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas, type CanvasGrant, type CanvasPlan, type ParsedCanvasChange,
 } from "./canvas";
 import { restoreTrashEntry, undoLegacyChange } from "./legacy";
+import { beginUndoPending, holdsUpdate, pendingOf, readUndoPending, samePending, type UndoPending } from "./pending";
 
 export const dynamic = "force-dynamic";
 const path = "/api/agent/undo";
@@ -42,12 +43,36 @@ class UndoAbortedError extends Error {
 class AlreadyUndone extends Error {
   constructor() { super("already undone"); this.name = "AlreadyUndone"; }
 }
-const alreadyUndone = (receiptId: string, extra: Record<string, unknown> = {}) =>
-  Response.json({ ok: false, undone: false, alreadyUndone: true, summary: `Receipt ${receiptId} was already undone`, restored: [], ...extra }, { headers: noStore });
+/** Another undo of the same receipt holds it (in this process, or it began or moved the receipt's pending record). */
+class Busy extends Error {
+  constructor() { super("this receipt is being undone already"); this.name = "Busy"; }
+}
 /** Thrown at the end of a dry run so the store transaction rolls back after every inverse has run. */
 class DryRun extends Error {
-  constructor(readonly restored: unknown[], readonly plan: (CanvasPlan & { ok: true }) | null = null) { super("dry run"); this.name = "DryRun"; }
+  constructor(readonly restored: unknown[], readonly canvas: Record<string, unknown> | null = null) { super("dry run"); this.name = "DryRun"; }
 }
+
+/**
+ * What an undo answer says happened; every undo answer carries one (a preview says preview: true instead).
+ * - undone: both halves are done and the receipt is marked undone.
+ * - already-undone: the receipt was undone before; nothing changed.
+ * - refused: a typed conflict refused the undo; nothing changed and the receipt is whole.
+ * - refused-pending: the store half stays undone, but the canvas changed before its restore arrived and refused it.
+ *   pending: true. Fix the canvas (or undo the conflicting edit) and undo again to finish.
+ * - busy: the same receipt is being undone right now; retryable.
+ * - failed: an inverse failed; nothing changed.
+ * - unavailable: the canvas could not be reached before anything changed; retryable, pending: false.
+ * - pending: the store half is undone and the canvas restore was sent, but not confirmed. retryable, pending: true;
+ *   undoing again resumes it without redoing the store half.
+ * Only undone and already-undone leave the receipt marked undone.
+ */
+type Outcome = "undone" | "already-undone" | "refused" | "refused-pending" | "busy" | "failed" | "unavailable" | "pending";
+const answer = (status: number, outcome: Outcome, body: Record<string, unknown>) => Response.json({ outcome, ...body }, { status, headers: noStore });
+
+const alreadyUndone = (receiptId: string, extra: Record<string, unknown> = {}) =>
+  answer(200, "already-undone", { ok: false, undone: false, alreadyUndone: true, summary: `Receipt ${receiptId} was already undone`, restored: [], ...extra });
+const busy = (summary: string) =>
+  answer(409, "busy", { ok: false, undone: false, retryable: true, error: "this receipt is being undone already", errors: ["this receipt is being undone already"], conflicts: [], summary, restored: [] });
 
 /** Receipts whose canvas undo is between its store commit and the canvas's confirmation, in this process. */
 const UNDOING = Symbol.for("stash.agent-undo.in-flight");
@@ -56,18 +81,17 @@ const undoing = (): Set<string> => ((globalThis as typeof globalThis & { [UNDOIN
 const labelOf = (change: Record<string, unknown>) =>
   typeof change.action === "string" ? change.action : typeof change.trashId === "string" ? `trash:${change.trashId}` : "unknown";
 
-/** What the store half of an undo did: the restored rows, and the typed changes it reverted (for put-back). */
-interface DataOutcome { restored: unknown[]; reverted: StoreAgentChange[]; exact: boolean }
+/** What the store half of an undo did: the restored rows, and whether it can be put back exactly. */
+interface DataOutcome { restored: unknown[]; exact: boolean }
 
 /**
  * Applies the store (non-canvas) inverses of a receipt, newest first. Call inside a store transaction: typed (v2)
  * changes revert exactly through @stash/data and refuse with typed conflicts, legacy (v1) changes keep their old
- * path, and any refusal or failure throws so the caller's transaction rolls the whole receipt back.
- * With `tolerateUndone`, a typed change whose rows are already back exactly (lane 3's crash window: the store half
- * committed, the receipt was never marked) counts as done instead of refusing the receipt.
+ * path, and any refusal or failure throws so the caller's transaction rolls the whole receipt back. A store half
+ * that is already reverted is never reverted again here: a canvas undo records that it reverted it (pending.ts).
  */
-function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly Record<string, unknown>[], trashId?: string, opts: { tolerateUndone?: boolean } = {}): DataOutcome {
-  const out: unknown[] = [], reverted: StoreAgentChange[] = [], errors: string[] = [], conflicts: UndoConflict[] = [];
+function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly Record<string, unknown>[], trashId?: string): DataOutcome {
+  const out: unknown[] = [], errors: string[] = [], conflicts: UndoConflict[] = [];
   let exact = true;
   if (trashId) {
     exact = false;
@@ -90,12 +114,9 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
       if (parsed.change.kind !== "store") continue;
       try {
         out.push({ action: parsed.change.action, restored: revertAgentChange(store, parsed.change) });
-        reverted.push(parsed.change);
       } catch (e) {
-        if (isUndoConflictError(e)) {
-          if (opts.tolerateUndone && e.conflicts.length === 1 && e.conflicts[0]!.code === "already_undone") out.push({ action: parsed.change.action, alreadyUndone: true });
-          else conflicts.push(...e.conflicts);
-        } else if (isStoreAccessError(e)) throw e;
+        if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
+        else if (isStoreAccessError(e)) throw e;
         else errors.push(e instanceof Error ? e.message : `failed to undo ${parsed.change.action}`);
       }
       continue;
@@ -112,7 +133,7 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
     }
   }
   if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));
-  return { restored: out, reverted, exact };
+  return { restored: out, exact };
 }
 
 /** The change that puts back what reverting `change` restored: each row's before and after swapped. */
@@ -122,16 +143,20 @@ function forwardOf(change: StoreAgentChange): StoreAgentChange {
 }
 
 /**
- * Puts the store half of an unconfirmed canvas undo back, in one transaction, so the receipt stays whole and
- * undoable. Only an all-typed store half can be put back exactly, and only while its rows still hold what the undo
- * wrote (or already hold what the run left): a person's other edit since then wins, and the store half then stays
- * undone. Returns whether it was put back.
+ * Puts a reverted all-typed store half back, oldest change first, in one savepoint of the caller's transaction, so
+ * the receipt is whole and undoable again. Only while its rows still hold what the undo wrote (or already hold what
+ * the run left): a person's edit since then wins, nothing is put back and this returns false.
  */
-function putDataBack(store: Store, data: DataOutcome): boolean {
-  if (!data.exact) return false;
+function putStoreHalfBack(store: Store, dataChanges: readonly Record<string, unknown>[]): boolean {
+  const typed: StoreAgentChange[] = [];
+  for (const change of dataChanges) {
+    const parsed = parseAgentChange(change);
+    if (parsed.version !== 2) return false;
+    if (parsed.change.kind === "store") typed.push(parsed.change);
+  }
   try {
     store.transaction(() => {
-      for (const change of [...data.reverted].reverse()) {
+      for (const change of typed) {
         try { revertAgentChange(store, forwardOf(change)); } catch (e) {
           if (!(isUndoConflictError(e) && e.conflicts.every((c) => c.code === "already_undone"))) throw e;
         }
@@ -145,10 +170,8 @@ function putDataBack(store: Store, data: DataOutcome): boolean {
 }
 
 function refusal(e: UndoAbortedError, summary: string, extra: Record<string, unknown> = {}): Response {
-  return Response.json(
-    { ok: false, undone: false, error: e.message, errors: e.errors, conflicts: e.conflicts, summary, restored: [], ...extra },
-    { status: e.conflicts.length > 0 ? 409 : 422, headers: noStore },
-  );
+  const refused = e.conflicts.length > 0;
+  return answer(refused ? 409 : 422, refused ? "refused" : "failed", { ok: false, undone: false, error: e.message, errors: e.errors, conflicts: e.conflicts, summary, restored: [], ...extra });
 }
 const previewOf = (summary: string, changeCount: number, e: UndoAbortedError | null, extra: Record<string, unknown> = {}) =>
   Response.json(
@@ -165,15 +188,15 @@ function restoreTrashOnly(store: Store, receipts: ReceiptStore, trashId: string,
     });
     if (!result) return notFound("unknown trash entry");
     if (result.alreadyRestored) {
-      return Response.json({ ok: false, undone: false, alreadyRestored: true, summary: `Trash entry ${result.trashId} was already restored`, restored: result });
+      return answer(200, "already-undone", { ok: false, undone: false, alreadyRestored: true, summary: `Trash entry ${result.trashId} was already restored`, restored: result });
     }
-    return Response.json({ ok: true, undone: true, summary: `Restored ${result.entityType} ${result.entityId}`, restored: result.restored ?? result });
+    return answer(200, "undone", { ok: true, undone: true, summary: `Restored ${result.entityType} ${result.entityId}`, restored: result.restored ?? result });
   } catch (e) {
     if (e instanceof DryRun) return previewOf(`Restore trash entry ${trashId}`, 1, null);
     if (isStoreAccessError(e)) throw e;
     const message = e instanceof Error ? e.message : `failed to restore trash ${trashId}`;
     if (preview) return previewOf(`Restore trash entry ${trashId}`, 1, new UndoAbortedError([message]));
-    return Response.json({ ok: false, undone: false, error: message, errors: [message], conflicts: [], restored: null }, { status: 422, headers: noStore });
+    return answer(422, "failed", { ok: false, undone: false, error: message, errors: [message], conflicts: [], restored: null });
   }
 }
 
@@ -189,7 +212,7 @@ async function undoReceipt(req: Request, store: Store, receipts: ReceiptStore, r
       receipts.markUndone(receipt.id);
       return out;
     });
-    return Response.json({ ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored }, { headers: noStore });
+    return answer(200, "undone", { ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored });
   } catch (e) {
     if (e instanceof DryRun) return previewOf(`Undo: ${receipt.summary}`, receipt.changes.length, null);
     if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
@@ -198,111 +221,205 @@ async function undoReceipt(req: Request, store: Store, receipts: ReceiptStore, r
   }
 }
 
-/** A canvas undo whose store half committed: what it reverted and the canvas update it sent. */
-interface Committed { data: DataOutcome; plan: CanvasPlan & { ok: true } }
-const canvasSummary = (canvasId: string, plan: CanvasPlan & { ok: true }) =>
+/** One canvas undo: the receipt, its two halves, and how to reach its canvas. */
+interface CanvasUndo {
+  store: Store; receipts: ReceiptStore; receipt: AgentReceipt; trashId: string | undefined; preview: boolean;
+  canvasId: string; changes: ParsedCanvasChange[]; dataChanges: Record<string, unknown>[]; grant: () => CanvasGrant; couldNot: string;
+}
+/** A fresh canvas undo whose store transaction committed: what it reverted, its plan, and its pending record. */
+interface Committed { data: DataOutcome; plan: CanvasPlan & { ok: true }; pending: UndoPending | null }
+const planSummary = (canvasId: string, plan: CanvasPlan & { ok: true }) =>
   ({ canvasId, restored: plan.restored, reparented: plan.reparented, alreadyRestored: plan.alreadyRestored });
+const pendingSummary = (p: UndoPending, canvasId: string) => ({ canvasId, restored: p.restored, reparented: p.reparented, alreadyRestored: 0 });
+const undoneAnswer = (u: CanvasUndo, restored: unknown[], canvas: Record<string, unknown>) =>
+  answer(200, "undone", { ok: true, undone: true, summary: `Undid: ${u.receipt.summary}`, restored, canvas });
 
 /**
- * A receipt with canvas changes. Everything that can refuse runs in one synchronous turn on the synced canvas, inside
- * one store transaction: the store half is reverted first (so items the run deleted are back for the nodes that show
- * them), then the canvas half is planned on a scratch copy against that store. A conflict on either side rolls the
- * transaction back with nothing written anywhere. Otherwise the transaction commits and the one canvas update is
- * applied in the same turn, so no store edit can land between the two. The receipt is marked undone once the sync
- * server confirms the update. A lost confirmation is retried once on a fresh connection (Yjs drops what the server
- * already holds); if the canvas still cannot confirm, the store half is put back so the receipt stays undoable.
+ * A receipt with canvas changes. Its undo either finishes whole or stays resumable; it is never marked undone half
+ * way. A receipt with a pending record (pending.ts) resumes; any other undo starts fresh (see freshUndo).
  */
 async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptStore, receipt: AgentReceipt, trashId: string | undefined, preview: boolean): Promise<Response> {
   const couldNot = `Could not undo: ${receipt.summary}`, count = receipt.changes.length;
-  const refuse = (e: UndoAbortedError, extra: Record<string, unknown> = {}) => (preview ? previewOf(couldNot, count, e, extra) : refusal(e, couldNot, extra));
   const parsed = parseCanvasChanges(receipt.changes.filter(isCanvasChange));
-  if (!parsed.ok) return refuse(new UndoAbortedError([], parsed.conflicts));
-  const { canvasId, changes } = parsed, dataChanges = receipt.changes.filter((c) => !isCanvasChange(c));
-  const unavailable = (e: CanvasUnavailableError, extra: Record<string, unknown> = {}) => {
-    const err = new UndoAbortedError([e.message], [{ entity: "change", id: canvasId, code: "unsupported", message: `${e.code}: ${e.message}`.slice(0, 500) }]);
-    if (preview) return previewOf(couldNot, count, err);
-    return Response.json(
-      { ok: false, undone: false, error: e.message, errors: err.errors, conflicts: err.conflicts, summary: couldNot, restored: [], canvasRestoreSent: false, ...extra },
-      { status: e.code === "canvas-unreachable" ? 503 : 409, headers: noStore },
-    );
-  };
-  let grant: () => CanvasGrant;
-  try { grant = receiptCanvasGrant(req, canvasId); } catch (e) { if (e instanceof CanvasUnavailableError) return unavailable(e); throw e; }
-
-  const inFlight = undoing();
-  if (!preview && inFlight.has(receipt.id)) {
-    return Response.json({ ok: false, undone: false, error: "this receipt is being undone already", summary: couldNot, restored: [] }, { status: 409, headers: noStore });
+  if (!parsed.ok) {
+    const e = new UndoAbortedError([], parsed.conflicts);
+    return preview ? previewOf(couldNot, count, e) : refusal(e, couldNot);
   }
+  let grant: () => CanvasGrant;
+  try { grant = receiptCanvasGrant(req, parsed.canvasId); } catch (e) {
+    if (e instanceof CanvasUnavailableError) return unavailable(preview, couldNot, count, parsed.canvasId, e);
+    throw e;
+  }
+  const u: CanvasUndo = {
+    store, receipts, receipt, trashId, preview, couldNot, grant,
+    canvasId: parsed.canvasId, changes: parsed.changes, dataChanges: receipt.changes.filter((c) => !isCanvasChange(c)),
+  };
+  const inFlight = undoing();
+  if (!preview && inFlight.has(receipt.id)) return busy(couldNot);
   if (!preview) inFlight.add(receipt.id);
-  // Assigned inside the canvas callback, so kept on an object the type checker does not narrow.
-  const at: { done: Committed | null; sent: boolean } = { done: null, sent: false };
   try {
-    try {
-      await withGrantedCanvas(grant, (doc) => {
-        const done = at.done = store.transaction((): Committed => {
-          if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
-          const data = undoDataChanges(store, receipts, dataChanges, trashId, { tolerateUndone: true });
-          const plan = planCanvasRestore(doc, changes, canvasItemResolver(store));
-          if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
-          if (preview) throw new DryRun(data.restored, plan);
-          if (!plan.update) receipts.markUndone(receipt.id);
-          return { data, plan };
-        });
-        const update = done.plan.update;
-        if (update) { Y.applyUpdate(doc, update, SERVER); at.sent = true; }
-      });
-    } catch (e) {
-      if (e instanceof DryRun) return previewOf(`Undo: ${receipt.summary}`, count, null, { canvas: canvasSummary(canvasId, e.plan!) });
-      if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
-      if (e instanceof UndoAbortedError) return refuse(e);
-      if (!at.done) { if (e instanceof CanvasUnavailableError) return unavailable(e); throw e; }
-      return await unconfirmed(store, receipts, receipt, grant, canvasId, at.done, at.sent, couldNot);
-    }
-    const finished = at.done;
-    if (!finished) throw new Error("canvas undo did not run");
-    if (finished.plan.update) receipts.markUndone(receipt.id);
-    return Response.json({ ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored: finished.data.restored, canvas: canvasSummary(canvasId, finished.plan) }, { headers: noStore });
+    const pending = readUndoPending(receipts, receipt.id);
+    return pending ? await resumeUndo(u, pending, null) : await freshUndo(u);
   } finally {
     if (!preview) inFlight.delete(receipt.id);
   }
 }
 
+/** The canvas could not be reached (or no grant exists) before anything changed. */
+function unavailable(preview: boolean, couldNot: string, count: number, canvasId: string, e: CanvasUnavailableError): Response {
+  const err = new UndoAbortedError([e.message], [{ entity: "change", id: canvasId, code: "unsupported", message: `${e.code}: ${e.message}`.slice(0, 500) }]);
+  if (preview) return previewOf(couldNot, count, err);
+  if (e.code === "canvas-grant-unavailable") return refusal(err, couldNot, { canvasRestoreSent: false });
+  return answer(503, "unavailable", {
+    ok: false, undone: false, retryable: true, pending: false, canvasRestoreSent: false,
+    error: e.message, errors: err.errors, conflicts: [], summary: couldNot, restored: [],
+  });
+}
+
 /**
- * The store half committed but the canvas did not confirm its update. Deliver the same update once more; when that
- * cannot be confirmed either, put the store half back (receipt unmarked, retry finishes it), or, when it cannot be
- * put back exactly, keep it, mark the receipt undone and say which nodes the canvas may still lack.
+ * A first undo. Everything that can refuse runs in one synchronous turn on the synced canvas, inside one store
+ * transaction: the store half is reverted first (so items the run deleted are back for the nodes that show them),
+ * then the canvas half is planned on a scratch copy against that store. A conflict on either side rolls the
+ * transaction back with nothing written anywhere. Otherwise the same transaction records the pending undo with the
+ * clocks of the one canvas update, commits, and the update is applied in the same turn, so no store edit can land
+ * between the two. The receipt is marked undone once the sync server confirms the update; when it does not, the
+ * undo resumes once on a fresh connection.
  */
-async function unconfirmed(
-  store: Store, receipts: ReceiptStore, receipt: AgentReceipt, grant: () => CanvasGrant, canvasId: string,
-  done: Committed, sent: boolean, couldNot: string,
-): Promise<Response> {
-  const canvas = canvasSummary(canvasId, done.plan), update = done.plan.update;
-  let reason = "the canvas did not confirm the restore";
-  if (update) {
-    try {
-      await withGrantedCanvas(grant, (doc) => { Y.applyUpdate(doc, update, SERVER); });
+async function freshUndo(u: CanvasUndo): Promise<Response> {
+  const { store, receipts, receipt } = u, count = receipt.changes.length;
+  // Assigned inside the canvas callback, so kept on an object the type checker does not narrow.
+  const at: { done: Committed | null } = { done: null };
+  try {
+    await withGrantedCanvas(u.grant, (doc) => {
+      const done = at.done = store.transaction((): Committed => {
+        if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
+        if (readUndoPending(receipts, receipt.id)) throw new Busy();
+        const data = undoDataChanges(store, receipts, u.dataChanges, u.trashId);
+        const plan = planCanvasRestore(doc, u.changes, canvasItemResolver(store));
+        if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
+        if (u.preview) throw new DryRun(data.restored, planSummary(u.canvasId, plan));
+        const pending = plan.update ? pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, data.exact) : null;
+        if (pending) beginUndoPending(receipts, receipt.id, pending);
+        else receipts.markUndone(receipt.id);
+        return { data, plan, pending };
+      });
+      if (done.plan.update) Y.applyUpdate(doc, done.plan.update, SERVER);
+    });
+  } catch (e) {
+    if (e instanceof DryRun) return previewOf(`Undo: ${receipt.summary}`, count, null, { canvas: e.canvas });
+    if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
+    if (e instanceof Busy) return busy(u.couldNot);
+    if (e instanceof UndoAbortedError) return u.preview ? previewOf(u.couldNot, count, e) : refusal(e, u.couldNot);
+    const done = at.done;
+    if (!done) { if (e instanceof CanvasUnavailableError) return unavailable(u.preview, u.couldNot, count, u.canvasId, e); throw e; }
+    // Nothing was sent: the receipt was marked in the transaction that committed.
+    if (!done.pending) return undoneAnswer(u, done.data.restored, planSummary(u.canvasId, done.plan));
+    // The store half and its pending record committed; the update may or may not have reached the server. Anything
+    // but a lost connection keeps the pending record for a later undo to resume.
+    if (!(e instanceof CanvasUnavailableError)) throw e;
+    return resumeUndo(u, done.pending, done);
+  }
+  const done = at.done;
+  if (!done) throw new Error("canvas undo did not run");
+  if (done.pending) receipts.markUndone(receipt.id);
+  return undoneAnswer(u, done.data.restored, planSummary(u.canvasId, done.plan));
+}
+
+/** What a resumed undo did, decided in one transaction on a freshly synced canvas. */
+type ResumeStep =
+  | { kind: "delivered" }
+  | { kind: "nothing"; plan: CanvasPlan & { ok: true } }
+  | { kind: "apply"; plan: CanvasPlan & { ok: true; update: Uint8Array }; pending: UndoPending }
+  | { kind: "put-back"; conflicts: UndoConflict[] }
+  | { kind: "refused-pending"; conflicts: UndoConflict[] };
+
+/**
+ * Resumes an undo whose store half is reverted (its pending record says so) and whose canvas restore was never
+ * confirmed. It opens a fresh connection, so the document is what the sync server holds:
+ * - When it holds the recorded update (every clock of it), the restore was delivered: the receipt is marked undone
+ *   and whatever people did to those nodes since stays as it is.
+ * - Otherwise the restore certainly never arrived. It is planned again on this document against the current store,
+ *   so a canvas edit made meanwhile is checked, never overwritten by the old update. A clean plan is sent (its
+ *   clocks replace the record's). A refusal puts an exact (all typed) store half back, so the receipt is whole and
+ *   refused; a store half that cannot be put back stays undone and pending (refused-pending).
+ * - When the canvas cannot be reached or does not confirm, nothing more changes and the answer is pending.
+ * `first` is the fresh attempt this resumes in the same request, if any.
+ */
+async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed | null): Promise<Response> {
+  const { store, receipts, receipt } = u, count = receipt.changes.length;
+  const st: { step: ResumeStep | null } = { step: null };
+  try {
+    await withGrantedCanvas(u.grant, (doc) => {
+      const delivered = holdsUpdate(doc, pending.update);
+      const step = st.step = store.transaction((): ResumeStep => {
+        if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
+        const now = readUndoPending(receipts, receipt.id);
+        if (!now || !samePending(now, pending)) throw new Busy();
+        if (delivered) {
+          if (u.preview) throw new DryRun([], { ...pendingSummary(pending, u.canvasId), delivered: true });
+          receipts.markUndone(receipt.id);
+          return { kind: "delivered" };
+        }
+        const plan = planCanvasRestore(doc, u.changes, canvasItemResolver(store));
+        if (u.preview) throw plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
+        if (plan.ok) {
+          if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }
+          const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, pending.exact);
+          beginUndoPending(receipts, receipt.id, next);
+          return { kind: "apply", plan: { ...plan, update: plan.update }, pending: next };
+        }
+        if (pending.exact && putStoreHalfBack(store, u.dataChanges)) {
+          receipts.clearUndo(receipt.id);
+          return { kind: "put-back", conflicts: plan.conflicts };
+        }
+        return { kind: "refused-pending", conflicts: plan.conflicts };
+      });
+      if (step.kind === "apply") Y.applyUpdate(doc, step.plan.update, SERVER);
+    });
+  } catch (e) {
+    const resuming = { pending: true };
+    if (e instanceof DryRun) return previewOf(`Finish undo: ${receipt.summary}`, count, null, { ...resuming, canvas: e.canvas });
+    if (e instanceof UndoAbortedError && u.preview) return previewOf(u.couldNot, count, e, resuming);
+    if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
+    if (e instanceof Busy) return busy(u.couldNot);
+    if (!(e instanceof CanvasUnavailableError)) throw e;
+    const step = st.step;
+    // Only an applied update waits for the server; every other step committed whole before the connection failed.
+    if (!step || step.kind === "apply") return pendingAnswer(u, step?.kind === "apply" ? step.pending : pending, first, e);
+  }
+  const step = st.step;
+  if (!step) throw new Error("canvas undo did not resume");
+  const restored = first?.data.restored ?? [];
+  switch (step.kind) {
+    case "delivered":
+      return undoneAnswer(u, restored, { ...(first ? planSummary(u.canvasId, first.plan) : pendingSummary(pending, u.canvasId)), resumed: true, redelivered: false });
+    case "nothing":
+      return undoneAnswer(u, restored, { ...planSummary(u.canvasId, step.plan), resumed: true, redelivered: false });
+    case "apply":
       receipts.markUndone(receipt.id);
-      return Response.json({ ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored: done.data.restored, canvas: { ...canvas, redelivered: true } }, { headers: noStore });
-    } catch (e) {
-      if (!(e instanceof CanvasUnavailableError)) throw e;
-      reason = e.message;
-    }
+      return undoneAnswer(u, restored, { ...planSummary(u.canvasId, step.plan), resumed: true, redelivered: true });
+    case "put-back":
+      return answer(409, "refused", {
+        ok: false, undone: false, pending: false, summary: u.couldNot, restored: [], conflicts: step.conflicts, errors: [],
+        error: "The canvas changed before the restore reached it, so the data changes were put back; nothing is undone.",
+      });
+    case "refused-pending":
+      return answer(409, "refused-pending", {
+        ok: false, undone: false, pending: true, retryable: false, summary: u.couldNot, restored, conflicts: step.conflicts, errors: [],
+        unconfirmedNodeIds: [...pending.restored, ...pending.reparented], canvas: pendingSummary(pending, u.canvasId),
+        error: "The data changes are undone, but the canvas changed before its restore arrived and they cannot be put back exactly. Fix the canvas and undo again to finish.",
+      });
   }
-  const conflicts: UndoConflict[] = [{ entity: "change", id: canvasId, code: "unsupported", message: `canvas-unconfirmed: ${reason}`.slice(0, 500) }];
-  if (putDataBack(store, done.data)) {
-    return Response.json({
-      ok: false, undone: false, retryable: true, canvasRestoreSent: sent, canvasConfirmed: false, canvas, summary: couldNot, restored: [],
-      error: "The canvas did not confirm the restore, so the data changes were put back. The canvas may already show the nodes; undo again to finish.",
-      errors: [reason], conflicts,
-    }, { status: 503, headers: noStore });
-  }
-  receipts.markUndone(receipt.id);
-  return Response.json({
-    ok: false, undone: true, partial: true, canvasRestoreSent: sent, canvasConfirmed: false, canvas, unconfirmedNodeIds: [...done.plan.restored, ...done.plan.reparented],
-    summary: `Undid the data changes of: ${receipt.summary}`, restored: done.data.restored,
-    error: "The data changes were undone, but the canvas did not confirm the restore of its nodes and the data changes could not be put back exactly.",
-    errors: [reason], conflicts,
-  }, { status: 503, headers: noStore });
+}
+
+/** The store half is undone, the canvas restore was sent or is about to be, and nothing confirmed it yet. */
+function pendingAnswer(u: CanvasUndo, pending: UndoPending, first: Committed | null, e: CanvasUnavailableError): Response {
+  return answer(503, "pending", {
+    ok: false, undone: false, pending: true, retryable: true, canvasConfirmed: false, summary: `Undo not finished: ${u.receipt.summary}`,
+    restored: first?.data.restored ?? [], canvas: pendingSummary(pending, u.canvasId), unconfirmedNodeIds: [...pending.restored, ...pending.reparented],
+    error: "The data changes are undone and the canvas restore was sent, but the canvas did not confirm it. Undo again to finish; the data changes are not undone twice.",
+    errors: [e.message], conflicts: [],
+  });
 }
 
 export const GET = apiRoute(path, "GET", (req) => {

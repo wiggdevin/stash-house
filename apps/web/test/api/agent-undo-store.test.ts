@@ -25,12 +25,14 @@ afterAll(() => {
   rmSync(libDir, { recursive: true, force: true });
 });
 
-const [undoRoute, mergeRoute, savesRoute, saveByIdRoute, batchRoute] = await Promise.all([
+const [undoRoute, mergeRoute, savesRoute, saveByIdRoute, batchRoute, itemByIdRoute, boardByIdRoute] = await Promise.all([
   import("@/app/api/agent/undo/route"),
   import("@/app/api/boards/[id]/merge/route"),
   import("@/app/api/saves/route"),
   import("@/app/api/saves/[id]/route"),
   import("@/app/api/saves/batch/route"),
+  import("@/app/api/items/[id]/route"),
+  import("@/app/api/boards/[id]/route"),
 ]);
 
 const store = () => getStore(fixtureScope());
@@ -262,5 +264,57 @@ describe("save receipts", () => {
     expect(res.status).toBe(409);
     expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "change", code: "unsupported" })]);
     expect(undoneAt(receipt.id)).toBeNull();
+  });
+
+  it("keeps save ids when a run's item delete is undone, so an earlier run's typed add_saves still undoes (review item 5)", async () => {
+    const [x] = items(1);
+    const target = board("Identity item");
+    const first = liveRunFor(nextRunId());
+    const added = await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: target, itemIds: [x!] }, { "x-stash-agent-run": first.runId })));
+    expect(added.status).toBe(201);
+    const addReceipt = flush(first);
+    const saveRows = readBoardSaveRows(store(), target);
+    expect(saveRows).toHaveLength(1);
+    const before = state([target], [x!]);
+
+    const second = liveRunFor(nextRunId());
+    const del = await json(await itemByIdRoute.DELETE(req(`/api/items/${x}`, "DELETE", undefined, { "x-stash-agent-run": second.runId }), idCtx(x!)));
+    expect(del).toMatchObject({ status: 200, body: { deleted: x, removedSaves: 1 } });
+    const delReceipt = flush(second);
+    expect(delReceipt.changes.map((c) => parseAgentChange(c))).toEqual([expect.objectContaining({ version: 2, change: expect.objectContaining({ kind: "store", action: "delete_item" }) })]);
+    expect(store().getItem(x!)).toBeNull();
+
+    expect((await undo({ receiptId: delReceipt.id })).body).toMatchObject({ outcome: "undone", ok: true });
+    expect(state([target], [x!])).toEqual(before);
+    expect(readBoardSaveRows(store(), target).map((r) => r.id)).toEqual(saveRows.map((r) => r.id));
+    const res = await undo({ receiptId: addReceipt.id });
+    expect(res).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
+    expect(readBoardSaveRows(store(), target)).toEqual([]);
+  });
+
+  it("keeps save ids when a run's board delete is undone, so an earlier run's typed add_saves still undoes (review item 5)", async () => {
+    const [x, y] = items(2);
+    const parent = board("Identity board");
+    const child = store().createBoard({ title: uniq("Identity child"), parentId: parent }).id;
+    const first = liveRunFor(nextRunId());
+    expect((await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: parent, itemIds: [x!] }, { "x-stash-agent-run": first.runId })))).status).toBe(201);
+    expect((await json(await savesRoute.POST(req("/api/saves", "POST", { boardId: child, itemIds: [y!] }, { "x-stash-agent-run": first.runId })))).status).toBe(201);
+    const addReceipt = flush(first);
+    const before = state([parent, child], [x!, y!]);
+
+    const second = liveRunFor(nextRunId());
+    const del = await json(await boardByIdRoute.DELETE(req(`/api/boards/${parent}`, "DELETE", undefined, { "x-stash-agent-run": second.runId }), idCtx(parent)));
+    expect(del).toMatchObject({ status: 200, body: { deleted: parent, boardIds: [parent, child] } });
+    const delReceipt = flush(second);
+    expect(parseAgentChange(delReceipt.changes[0]!)).toMatchObject({ version: 2, change: { kind: "store", action: "delete_board" } });
+    expect(store().getBoard(parent)).toBeNull();
+    expect(store().getBoard(child)).toBeNull();
+
+    expect((await undo({ receiptId: delReceipt.id })).body).toMatchObject({ outcome: "undone", ok: true });
+    expect(state([parent, child], [x!, y!])).toEqual(before);
+    const res = await undo({ receiptId: addReceipt.id });
+    expect(res).toMatchObject({ status: 200, body: { outcome: "undone", ok: true } });
+    expect(readBoardSaveRows(store(), parent)).toEqual([]);
+    expect(readBoardSaveRows(store(), child)).toEqual([]);
   });
 });

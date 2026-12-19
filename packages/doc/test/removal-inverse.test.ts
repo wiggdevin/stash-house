@@ -77,7 +77,7 @@ describe("removeNodesAutonomously inverse", () => {
     const c = richCanvas();
     const out = removeNodesAutonomously(c.doc, [c.locked, c.bystander, "missing"], A);
     expect(out.removed).toEqual([]);
-    expect(out.inverse).toEqual({ kind: "canvas-node-removal", version: 1, removed: [], cascaded: [], nodes: [], unparented: [], containers: [] });
+    expect(out.inverse).toEqual({ kind: "canvas-node-removal", version: 1, removed: [], cascaded: [], nodes: [], unparented: [], containers: [], groups: [], sum: expect.stringMatching(/^[0-9a-f]{14}$/) });
     const n = updates(c.doc);
     expect(restoreRemovedNodes(c.doc, out.inverse, S)).toEqual({ status: "already-restored", restored: [], reparented: [] });
     expect(n()).toBe(0);
@@ -246,7 +246,7 @@ describe("restoreRemovedNodes", () => {
       [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false }] }, /ref, sum or key is missing/],
       [{ ...inv, containers: [{ id: c.kit, map: "artboards", parentId: null, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: null, before: null }] }, /listed twice/],
       [{ ...inv, containers: [{ id: c.kit, map: "artboards", locked: false }] }, /container entry is not/],
-      [JSON.parse(`{"kind":"canvas-node-removal","version":1,"removed":["a"],"cascaded":[],"nodes":[{"id":"a","map":"artboards","data":{"id":"a","__proto__":{}}}],"unparented":[],"containers":[]}`), /__proto__/],
+      [JSON.parse(`{"kind":"canvas-node-removal","version":1,"removed":["a"],"cascaded":[],"nodes":[{"id":"a","map":"artboards","data":{"id":"a","__proto__":{}}}],"unparented":[],"containers":[],"groups":[],"sum":"00000000000000"}`), /__proto__/],
     ];
     for (const [value, why] of bad) {
       expect(nodeRemovalInverseProblem(value)).toMatch(why);
@@ -254,9 +254,17 @@ describe("restoreRemovedNodes", () => {
       const res = restoreRemovedNodes(c.doc, value as NodeRemovalInverse, S);
       expect(res).toMatchObject({ status: "refused", conflicts: [{ code: "invalid" }] });
     }
-    const broken = { ...inv, nodes: inv.nodes.map((s) => (s.id === c.kit ? { ...s, data: { ...s.data, width: -5 } } : s)) };
-    expect(restoreRemovedNodes(c.doc, broken, S)).toMatchObject({ status: "refused", conflicts: [{ code: "invalid", id: c.kit }] });
+    // An edited node no longer matches the record's digest; a record that holds an invalid node as it was
+    // on the canvas (written there without the ops) matches it, and the node itself is refused.
+    const edited = { ...inv, nodes: inv.nodes.map((s) => (s.id === c.kit ? { ...s, data: { ...s.data, width: -5 } } : s)) };
+    expect(restoreRemovedNodes(c.doc, edited, S)).toMatchObject({ status: "refused", conflicts: [{ code: "invalid", detail: expect.stringMatching(/does not match its digest/) }] });
+    const d = richCanvas();
+    arts(d.doc).get(d.kit)!.set("width", -5);
+    const broken = removeNodesAutonomously(d.doc, [d.kit], A, own).inverse;
+    expect(nodeRemovalInverseProblem(broken)).toBeNull();
+    expect(restoreRemovedNodes(d.doc, broken, S)).toMatchObject({ status: "refused", conflicts: [{ code: "invalid", id: d.kit }] });
     expect(art(c.doc, c.kit)).toBeUndefined();
+    expect(art(d.doc, d.kit)).toBeUndefined();
     expect(() => restoreRemovedNodes(c.doc, inv, "nobody" as never)).toThrow(/invalid origin/);
   });
 

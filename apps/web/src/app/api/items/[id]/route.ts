@@ -1,5 +1,5 @@
-import { UpdateItemInputSchema } from "@stash/schema";
-import { PatchError, ReceiptStore, applyItemPatch, deleteUploads, getLibrary, uploadExists, uploadPathsOf, type Store } from "@stash/data";
+import { UpdateItemInputSchema, type StoreAgentChange } from "@stash/schema";
+import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, uploadExists, uploadPathsOf, type Store } from "@stash/data";
 import { errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -52,24 +52,16 @@ export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
   const id = safeDecode((await ctx.params).id), store = storeOf(req), existing = store.getItem(id);
   if (!existing) return missingOrRo(id);
   const runId = agentRunIdOf(req);
-  const remove = () => store.transaction(() => {
-    const itemSaves = runId
-      ? store.boardsOfItem(id).flatMap((boardId) =>
-          store.listSaves(boardId).filter((s) => s.itemId === id).map((s) => ({ boardId: s.boardId, part: s.part })),
-        )
-      : [];
-    const memberships = runId ? store.listMembershipsOfItem(id) : [];
-    const deleted = store.deleteItem(id);
-    if (!deleted) return { res: null, trash: null };
-    const trashEntry = runId
-      ? new ReceiptStore(store).trashEntity("item", id, { item: existing, saves: itemSaves, memberships })
-      : null;
-    return { res: deleted, trash: trashEntry };
-  });
+  // With a run header the delete records every row it removes (the item, each save under its own id, memberships,
+  // picks and covers) as one typed change, so its undo brings the same saves back; without one it is the plain delete.
+  const remove = (): { res: { removedSaves: number } | null; change: StoreAgentChange | null } => {
+    if (!runId) return { res: store.deleteItem(id), change: null };
+    const typed = deleteItemWithChange(store, id);
+    return typed ? { res: { removedSaves: typed.removedSaves }, change: typed.change } : { res: null, change: null };
+  };
   let out: ReturnType<typeof remove>;
   try {
-    out = agentWrite(req, store, remove, ({ trash }) =>
-      (trash ? { change: { action: "delete_item", trashId: trash.id, itemId: id }, label: `Deleted item "${existing.title}"` } : null));
+    out = agentWrite(req, store, remove, ({ change }) => (change ? { change, label: `Deleted item "${existing.title}"` } : null));
   } catch (e) {
     if (isAgentChangeRefused(e)) return e.response();
     throw e;

@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS media_holds (
 );
 CREATE INDEX IF NOT EXISTS media_holds_path ON media_holds(workspace_id, path);
 
+-- An undo whose store half committed and whose other half (the canvas) has not finished yet: one row per receipt,
+-- written in the store half's transaction and removed when the receipt is marked undone (see receipts-store.ts).
+CREATE TABLE IF NOT EXISTS agent_receipt_undo (
+  workspace_id TEXT NOT NULL,
+  receipt_id TEXT NOT NULL,
+  pending_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, receipt_id)
+) WITHOUT ROWID;
+
 -- Commit evidence for journaled agent changes: change n of a run is marked in the same transaction as its write,
 -- so recovery keeps only changes whose write committed (see agent-change-marks.ts).
 CREATE TABLE IF NOT EXISTS agent_change_marks (
