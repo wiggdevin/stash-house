@@ -18,7 +18,7 @@ export const siteRevDir = (makeId: string, rev: number) => makePath(makeId, `sit
 export const siteStageDir = (makeId: string) => makePath(makeId, `site/stage-${crypto.randomUUID()}`).abs;
 export const siteExportDir = (makeId: string, rev: number) => makePath(makeId, `export/site-r${rev}`).abs;
 export const lastExportFile = (makeId: string) => makePath(makeId, "site/last-export.json").abs;
-/** The sections list, references, palette and fonts Devin set up in the panel (SitePlanSchema). */
+/** The sections list, references, palette and fonts the user set up in the panel (SitePlanSchema). */
 export const siteScrubCacheDir = (makeId: string) => makePath(makeId, "site/scrub-cache").abs;
 export const sitePlanFile = (makeId: string) => makePath(makeId, "site/plan.json").abs;
 /** Scroll acts of the plan's sections ({key: role}), kept beside plan.json so plan.json keeps the shape an older build parses. */

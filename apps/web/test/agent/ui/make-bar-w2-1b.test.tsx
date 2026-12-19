@@ -173,6 +173,28 @@ async function openBar(props: Parameters<typeof renderLayer>[0] = {}) {
 }
 
 describe("make bar: catalog", () => {
+  it("uses the supplied marks for model options and the selected name, with a text-only fallback", async () => {
+    const models = [
+      ...CATALOG.models,
+      ...[["nano_banana_2", "Nano Banana Pro"], ["gpt_image_2", "GPT Image 2"], ["text2image_soul_v2", "Higgsfield Soul 2.0"]]
+        .map(([id, label]) => ({ ...CATALOG.models[0]!, id, label })),
+    ];
+    mockFetch({ "GET /api/generate/options": () => json({ options: { ...CATALOG, models } }) });
+    await openBar();
+    const select = screen.getByRole("combobox", { name: "Image model" });
+    const selectedLogo = () => select.parentElement!.querySelector(":scope > img");
+    expect(selectedLogo()).toBeNull();
+    for (const [model, file] of [["nano_banana_2", "google-gemini.png"], ["gpt_image_2", "openai.svg"], ["text2image_soul_v2", "higgsfield.png"]] as const) {
+      const src = `/brand/models/${file}`;
+      expect(select.querySelector(`option[value="${model}"] img`)?.getAttribute("src")).toBe(src);
+      pickModel(model);
+      expect(selectedLogo()?.getAttribute("src")).toBe(src);
+      expect(selectedLogo()?.getAttribute("alt")).toBe("");
+    }
+    pickModel("beta");
+    expect(selectedLogo()).toBeNull();
+  });
+
   it("the picker, the limits and the chip come from the catalog; a model switch drops the setting the new model lacks", async () => {
     const f = server();
     await openBar();

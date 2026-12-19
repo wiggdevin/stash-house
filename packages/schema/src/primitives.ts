@@ -63,7 +63,7 @@ export type Asset = z.infer<typeof AssetSchema>;
 /**
  * Rights block. Same keys as stash-library-data (tools/stamp_rights.py, 2026-12-01).
  * An owner stamp, not legal clearance. Read `commercialUse`; never guess.
- * `owned` is a Stash House addition for Devin's own items (recipes, tactics, prompts he wrote).
+ * `owned` is a Stash House addition for the user's own items (recipes, tactics, prompts he wrote).
  */
 export const RightsSchema = z.object({
   use: z.enum(["educational", "open-licence", "owned"]),

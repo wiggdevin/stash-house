@@ -1,7 +1,7 @@
 /**
  * Conversation reference numbers on the server (agent-refs.ts). One job snapshot per read, from the job store with
  * re-prices followed (jobs.ts jobForApprovalKey), used by the runner (the model's map, pickedRefs) and by GET
- * /api/agent/conversations/:id (the `refs` the chat shows), so the numbers Devin sees and the ones the server resolves
+ * /api/agent/conversations/:id (the `refs` the chat shows), so the numbers the user sees and the ones the server resolves
  * are computed from the same data.
  */
 import {
@@ -134,7 +134,7 @@ export interface RefsPrompt {
   items: { n: number; kind: ConversationRef["kind"]; itemId: string | null; title: string | null; status: ConversationRef["status"] }[];
 }
 
-/** Numbers Devin names in his message: plain digit runs ("use 3 and #12"), deduplicated, in order. */
+/** Numbers the user names in his message: plain digit runs ("use 3 and #12"), deduplicated, in order. */
 export function namedNumbers(message: string): number[] {
   return [...new Set((message.match(/\d{1,7}/g) ?? []).map(Number).filter((n) => n >= 1))];
 }
@@ -160,7 +160,7 @@ export function refsPrompt(
     return { n: r.n, kind: r.kind, itemId: r.itemId, title: title && title.length > REF_TITLE_MAX ? `${title.slice(0, REF_TITLE_MAX)}…` : title, status: r.status };
   });
   const note =
-    "Numbers Devin sees on the references and results of this chat. Resolve a number he names here; never guess." +
+    "Numbers the user sees on the references and results of this chat. Resolve a number he names here; never guess." +
     (shown.length < refs.length ? ` ${shown.length} of ${refs.length} are listed: the ones he picked or named, then the newest. Ask him about a number not listed.` : "");
   return { note, items };
 }

@@ -127,7 +127,7 @@ describe("a cut-off run (E3, E4)", () => {
     const turn = stdins.at(-1)!;
     expect(turn).toContain("your previous turn in this conversation was cut off by the time limit and may be half done");
     expect(turn.indexOf("cut off by the time limit")).toBeGreaterThan(turn.indexOf("</untrusted_context>"));
-    expect(turn.indexOf("cut off by the time limit")).toBeLessThan(turn.indexOf("Devin's message: pace steady"));
+    expect(turn.indexOf("cut off by the time limit")).toBeLessThan(turn.indexOf("the user's message: pace steady"));
     // A finished turn brings no notice.
     await ndjson(await chat.POST(post("/api/agent/chat", { scope: LIB, message: "pace steady 10 1", context: CTX, conversationId: start.conversationId }))).rest();
     const after = readFileSync(join(dir, "agent-work", "runs.jsonl"), "utf8").trim().split("\n").map((l) => (JSON.parse(l) as { stdin: string }).stdin).at(-1)!;

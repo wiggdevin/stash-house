@@ -37,7 +37,57 @@ afterEach(() => {
 });
 
 describe("initial canvas and phone rail", () => {
-  it("collapses to one focused tab without moving the canvas and remembers the choice", () => {
+  it.each(["left", "collapsed", "bottom"])("keeps Back and Canvases inset beside the %s rail", (position) => {
+    localStorage.setItem("stash.canvas.rail", position);
+    mount();
+    const group = screen.getByTestId("canvas-navigation");
+    const back = within(group).getByRole("link", { name: "Back to library" });
+    expect(back.textContent).toBe("Back");
+    expect(back.getAttribute("href")).toBe("/");
+    back.focus();
+    expect(document.activeElement).toBe(back);
+    expect(within(group).getByRole("link", { name: "Canvases" }).getAttribute("href")).toBe("/canvas");
+    expect(group.style.left).toBe(position === "left" ? "64px" : "12px");
+    if (position !== "bottom") expect(group.contains(screen.getByTestId("canvas-rail-toggle"))).toBe(true);
+  });
+
+  it.each([
+    ["/w/team/boards?sort=recent", true],
+    ["/w/team/b/inspiration", true],
+    ["/w/team/canvas", true],
+    ["/w/other/boards", false],
+    ["/w/team/api/boards", false],
+    ["https://example.org/w/team/boards", false],
+    [null, false],
+  ] as const)("only goes back to an in-app workspace entry (%s)", (previous, returns) => {
+    const original = location.href;
+    history.replaceState({}, "", "/w/team/canvas/test");
+    try {
+      const goBack = vi.spyOn(history, "back").mockImplementation(() => {});
+      const current = { url: location.href, index: previous ? 1 : 0 };
+      vi.stubGlobal("navigation", {
+        currentEntry: current,
+        entries: () => previous ? [{ url: new URL(previous, location.href).href }, current] : [current],
+      });
+      mount();
+      const back = screen.getByRole("link", { name: "Back to library" });
+      expect(back.getAttribute("href")).toBe("/w/team");
+      expect(screen.getByRole("link", { name: "Canvases" }).getAttribute("href")).toBe("/w/team/canvas");
+      // No Next router in jsdom. Observe the click before preventing the browser's fallback navigation.
+      let prevented = false;
+      document.addEventListener("click", (e) => {
+        prevented = e.defaultPrevented;
+        e.preventDefault();
+      }, { once: true });
+      fireEvent.click(back);
+      expect(prevented).toBe(returns);
+      expect(goBack).toHaveBeenCalledTimes(returns ? 1 : 0);
+    } finally {
+      history.replaceState({}, "", original);
+    }
+  });
+
+  it("collapses to a focused toggle without moving the canvas and remembers the choice", () => {
     const first = mount();
     fireEvent.wheel(screen.getByTestId("canvas-world"), { deltaX: 42, deltaY: 32 });
     const before = viewport();

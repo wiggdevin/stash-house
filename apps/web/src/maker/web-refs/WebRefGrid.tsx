@@ -2,7 +2,7 @@
 import { ScopedAnchor, ScopedImg } from "@/lib/auth/scoped-tags";
 /**
  * The search_web_references result grid in the chat (Part of ChatPanel). Screenshots come through the server's thumb
- * route; titles and tags are scraped text shown as plain text. Nothing is saved until Devin clicks "Save to library"
+ * route; titles and tags are scraped text shown as plain text. Nothing is saved until the user clicks "Save to library"
  * on a pick or "Save all" (one save after another). Saved picks link to their new item.
  */
 import type { WebRefResult, WebRefSet } from "@stash/schema";

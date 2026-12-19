@@ -12,7 +12,7 @@ export const GEN_MODES = ["generate", "remix"] as const;
 export const GenModeSchema = z.enum(GEN_MODES);
 export type GenMode = z.infer<typeof GenModeSchema>;
 
-/** `mock` for tests (spends nothing), `higgsfield` (CLI on Devin's subscription, the default), `kie` (fallback). */
+/** `mock` for tests (spends nothing), `higgsfield` (CLI on the user's subscription, the default), `kie` (fallback). */
 export const GEN_PROVIDERS = ["mock", "higgsfield", "kie"] as const;
 export const GenProviderSchema = z.enum(GEN_PROVIDERS);
 export type GenProvider = z.infer<typeof GenProviderSchema>;

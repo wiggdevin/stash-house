@@ -18,7 +18,7 @@ import { Hex6Schema } from "../primitives";
 /**
  * search_web_references (2026-12-10): one Awwwards listing search through the web server (a port of the MIT
  * awwwards-mcp search and detail parsers, apps/web/src/maker/web-refs). The model gets titles, tags and a set id;
- * Devin saves picks from the chat grid. The agent cannot save, fetch a page or name a URL.
+ * the user saves picks from the chat grid. The agent cannot save, fetch a page or name a URL.
  */
 export const WEB_REFERENCE_TOOL_INPUTS = {
   search_web_references: z.strictObject({

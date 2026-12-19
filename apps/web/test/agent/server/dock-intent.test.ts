@@ -223,7 +223,7 @@ describe("run instructions (decisions 3, 5, 6, 7)", () => {
     system = systemOf(runs().at(-1)!);
   });
 
-  it("the agent never starts an image: it estimates, and Devin clicks Run on the card", () => {
+  it("the agent never starts an image: it estimates, and the user clicks Run on the card", () => {
     expect(system).toMatch(/never start an image generation yourself/);
     expect(system).toMatch(/Run button/);
     expect(system).not.toMatch(/allow generation for the next message|Image generation is allowed/);

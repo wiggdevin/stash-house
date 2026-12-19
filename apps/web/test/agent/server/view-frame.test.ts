@@ -136,7 +136,7 @@ describe("viewFrames (server)", () => {
     expect(rendered).toHaveLength(1);
     expect(out.images.map((i) => i.frameId)).toEqual(["source"]);
     expect(out.images[0]).toMatchObject({ width: 80, height: 100 });
-    const tail = /you did not see it\. read_site gives text, not a picture, only if Devin selected the site frame or you built it; else ask him to select it$/;
+    const tail = /you did not see it\. read_site gives text, not a picture, only if user selected the site frame or you built it; else ask him to select it$/;
     expect(out.skipped).toEqual([
       { frameId: "page", reason: expect.stringMatching(/^a site page view: /) },
       { frameId: "built", reason: expect.stringMatching(/^a built site: /) },
@@ -327,7 +327,7 @@ describe("agent sight rules", () => {
   it("vague requests get exactly one question, and opinions are given when asked", () => {
     const rules = systemRules(req("canvas"), false, true);
     expect(rules).toMatch(/ask exactly ONE short question/);
-    expect(rules).toMatch(/When Devin asks for your opinion/);
+    expect(rules).toMatch(/When the user asks for your opinion/);
     expect(rules).toMatch(/your own suggestions or offers do not count until he picks one/);
     expect(rules).toMatch(/A specific request \("fix the headline spacing"\) is not vague: do it/);
   });
@@ -338,7 +338,7 @@ describe("agent sight rules", () => {
     try {
       const canvasRules = systemRules(req("canvas"), false, true);
       expect(canvasRules).toMatch(/ask exactly ONE short question/);
-      expect(canvasRules).toMatch(/When Devin asks for your opinion/);
+      expect(canvasRules).toMatch(/When the user asks for your opinion/);
       expect(canvasRules).toMatch(/You cannot see rendered frames in this mode/);
       expect(allowedTools(req("canvas"), true)).not.toContain("view_frame");
       const library = systemRules(req("library"), false, true);

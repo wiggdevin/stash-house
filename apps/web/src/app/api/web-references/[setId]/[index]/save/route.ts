@@ -1,7 +1,7 @@
 import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 import { requestStoreScope } from "@/lib/auth/context";
 /**
- * POST /api/web-references/:setId/:index/save: Devin's "Save to library" click. Saves one result as a site-template
+ * POST /api/web-references/:setId/:index/save: the user's "Save to library" click. Saves one result as a site-template
  * item (screenshot cover, palette, technologies, reference-only rights). An agent run may never call it (403): the
  * model can search, only a person saves. Idempotent: 200 with the existing item when the result was saved before.
  */

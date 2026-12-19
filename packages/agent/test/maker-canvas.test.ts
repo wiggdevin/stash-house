@@ -34,7 +34,7 @@ function makeCtx(opts: { selected?: string[]; canvas?: Y.Doc | null } = {}) {
       calls.push(path);
       if (!path.endsWith("?use=make")) return new Response("{}", { status: 400 });
       const id = decodeURIComponent(path.replace(/^\/items\//, "").replace(/\?use=make$/, ""));
-      if (id === "outside") return new Response(JSON.stringify({ error: "the agent may use only items Devin selected" }), { status: 403 });
+      if (id === "outside") return new Response(JSON.stringify({ error: "the agent may use only items the user selected" }), { status: 403 });
       const item = items[id];
       return new Response(JSON.stringify(item ? { item } : { error: "not found" }), { status: item ? 200 : 404 });
     },

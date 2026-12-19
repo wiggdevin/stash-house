@@ -1,7 +1,6 @@
 {
   "name": "@stash/agent",
   "version": "0.0.0",
-  "private": true,
   "type": "module",
   "description": "MCP stdio server the chat agent (claude -p) uses: library reads over the loopback API, canvas writes as a Hocuspocus peer. Spawned by path for local chat; scoped HTTP transport is used by the V2 connector.",
   "bin": {

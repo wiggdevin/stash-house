@@ -216,7 +216,7 @@ export function useGeneration(opts: {
     void watch(job, fresh());
   }, [opts.pollMs, storageKey]);
 
-  /** Runs the estimate Devin approved; `maxCredits` is that estimate's credits. One start at a time. */
+  /** Runs the estimate the user approved; `maxCredits` is that estimate's credits. One start at a time. */
   const start = useCallback(async (req: GenEstimateRequest, estimate: GenEstimate, retry = false) => {
     const key = estimate.approvalKey;
     const saved = storageKey && key ? { storageKey, key } : null;

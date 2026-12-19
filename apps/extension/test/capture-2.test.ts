@@ -683,7 +683,6 @@ test("typeface: the hover bundle has no @font-face and no font URL; the words ar
   const hover = src("src/hover.ts");
   assert.match(hover, /fill="currentColor"|fill: currentColor/);
   assert.match(hover, /aria-label/);
-  assert.match(src("fonts/OFL-FamiljenGrotesk.txt"), /SIL Open Font License/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

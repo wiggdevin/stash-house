@@ -126,7 +126,7 @@ describe("numbers for fixes made from a result card", () => {
     expect(map(id).some((r) => r[1] === failed.itemId)).toBe(false);
   });
 
-  it("a remix the chat priced and Devin ran keeps its estimate's number", async () => {
+  it("a remix the chat priced and the user ran keeps its estimate's number", async () => {
     const { id, parent } = await withResult();
     const key = `a_${hex(800 + ++seq)}`;
     await turn(id, estimate(key));
@@ -210,7 +210,7 @@ describe("numbers for fixes made from a result card", () => {
     store().appendMessage({ conversationId: b.id, role: "user", text: "remix it" });
     const keyB = `a_${hex(700 + ++seq)}`;
     store().appendMessage({ conversationId: b.id, role: "assistant", text: "", events: [estimate(keyB)] });
-    await made({ sources: [parent.itemId], approvalKey: keyB }); // chat B priced it; Devin ran it there
+    await made({ sources: [parent.itemId], approvalKey: keyB }); // chat B priced it; the user ran it there
     await made({ sources: [parent.itemId, "syn-ref-1"] }); // a remix of two sources is not a card's fix
     const fix = await made({ sources: [parent.itemId] });
     expect(map(id).map((r) => r[1])).toEqual([parent.itemId, fix.itemId]);

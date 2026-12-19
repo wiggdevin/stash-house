@@ -6,6 +6,6 @@ import { CanvasList } from "@/canvas/CanvasList";
 export default async function CanvasListPage(){
   const scope=await pageStoreScope("shared"), mode=readAuthConfig().mode;
   requireCanvasPhase(getIdentityStore());
-  const canvases=getStore(scope).listCanvases().map(row=>({id:String(row.id),title:String(row.title)}));
+  const canvases=getStore(scope).listCanvasSummaries();
   return <CanvasList initial={canvases} authority={{...scope,mode}}/>;
 }

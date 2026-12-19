@@ -46,7 +46,7 @@ export function promptLimitText(text: string, limit: number, count = codePointLe
 }
 
 const round =
-  "grid size-9 shrink-0 place-items-center rounded-full transition-colors duration-over focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(255_255_255/.32)] active:scale-[.97] max-sm:size-11";
+  "grid size-9 shrink-0 place-items-center rounded-full transition-colors duration-over focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(255_255_255/.32)] active:scale-[.97] max-sm:size-11 pointer-coarse:size-11";
 
 export function Composer({
   value,
@@ -117,6 +117,7 @@ export function Composer({
           ref={inputRef}
           id={`${id}-input`}
           data-testid="agent-composer"
+          data-pill-ring
           data-state={sending ? "sending" : busy ? "running" : "idle"}
           aria-invalid={limit.over || undefined}
           aria-describedby={limit.text ? `${id}-limit` : undefined}
@@ -126,7 +127,7 @@ export function Composer({
           placeholder={placeholder}
           onChange={(e) => set(e.target.value)}
           onKeyDown={onKeyDown}
-          className="max-h-36 min-h-[42px] min-w-0 flex-1 resize-none bg-transparent py-[11px] max-sm:min-h-11 max-sm:py-3 text-sm leading-5 text-white outline-none placeholder:text-gray-400"
+          className="max-h-36 min-h-[42px] min-w-0 flex-1 resize-none bg-transparent py-[11px] max-sm:min-h-11 pointer-coarse:min-h-11 max-sm:py-3 text-sm leading-5 text-white outline-none placeholder:text-gray-400"
         />
         {/* Scale-corrected while the pill shell tweens its width, so Send and Stop stay round (§12 item 10). */}
         <motion.div layout={reduced ? false : "position"} className="flex shrink-0 items-end gap-2">
@@ -145,7 +146,7 @@ export function Composer({
             aria-label={loop ? "Run" : "Send"}
             title={loop ? "Run (Enter)" : "Send (Enter)"}
             disabled={blocked || limit.over || !value.trim()}
-            className={cn(round, "bg-white text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-gray-400")}
+            className={cn(round, "bg-white text-black hover:bg-gray-200 disabled:bg-gray-800 disabled:text-gray-400", loop && "w-auto px-4")}
           >
             <motion.span key="send" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={swap} className="grid place-items-center">
               {loop ? <span className="text-xs font-medium">Run</span> : <ArrowUp className="size-4" aria-hidden />}

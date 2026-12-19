@@ -74,7 +74,7 @@ export function panelTools(kind: PanelKind): ("search_library" | "get_item" | "g
 const RULE: Record<PanelKind, string> = {
   Palette: 'Use exactly root = Palette("Short palette name", ["#112233", "#AABBCC"]). Choose 2–8 six-digit hex colours for this request. The person applies them.',
   CampaignBrief:
-    'First call compose_ad once per format Devin asked for (ad-square, ad-portrait, ad-story, ad-link, ad-wide; ad-square and ad-story when he names none), each with the same headline, subline and cta. Then reply with exactly root = CampaignBrief("Campaign name", ["frameId", ...], "Headline", "Subline", "CTA"), listing the frameId each compose_ad returned, in call order. Never invent a frame id.',
+    'First call compose_ad once per format the user asked for (ad-square, ad-portrait, ad-story, ad-link, ad-wide; ad-square and ad-story when he names none), each with the same headline, subline and cta. Then reply with exactly root = CampaignBrief("Campaign name", ["frameId", ...], "Headline", "Subline", "CTA"), listing the frameId each compose_ad returned, in call order. Never invent a frame id.',
   CampaignBriefForm: 'Use exactly root = CampaignBriefForm("Short campaign title"). The person fills in the objective and audience.',
   ItemGrid: 'Use exactly root = ItemGrid(["itemId", ...]) with 1–24 item ids you found with search_library or get_item. Never invent an id.',
   AdContactSheet: 'Use exactly root = AdContactSheet("Short headline", ["overlay", "split", "poster"]). Pick three different layouts from "overlay", "split", "poster" and "inset". The person picks one for the selected ad frame.',

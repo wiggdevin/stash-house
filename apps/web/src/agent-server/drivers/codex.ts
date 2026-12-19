@@ -1,5 +1,5 @@
 /**
- * GPT-6.2 Sol through `codex exec --json` on Devin's ChatGPT/Codex login, priority ("Fast") tier. Never
+ * GPT-6.2 Sol through `codex exec --json` on the user's ChatGPT/Codex login, priority ("Fast") tier. Never
  * api.openai.com. Port of morphic-studio-clone copilot.ts (codexPlan, lockedCatalog, codexConfigToml, inventory).
  *
  * The :11456 proxy cannot run a tool loop (proved 2026-12-07: a tool turn came back as end_turn with no text), so this
@@ -87,7 +87,7 @@ export function codexConfigToml(o: { model: string; catalogPath: string; mcp: Mc
   return [
     `model = ${q(o.model)}`,
     'model_reasoning_effort = "medium"',
-    // Devin's rule: GPT always runs on the priority ("Fast") tier.
+    // the user's rule: GPT always runs on the priority ("Fast") tier.
     'service_tier = "priority"',
     `model_catalog_json = ${q(o.catalogPath)}`,
     'approval_policy = "never"',

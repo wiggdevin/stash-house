@@ -335,6 +335,27 @@ export class Store {
     return this.prepare("SELECT id,title FROM canvases WHERE workspace_id=:workspace AND deleted_at IS NULL ORDER BY id").all();
   }
 
+  /** Live canvases for the canvases page, newest first, with how many makes each holds. */
+  listCanvasSummaries(): { id: string; title: string; createdAt: string; makes: number }[] {
+    this.requireCanvasPhase();
+    return (this.prepare(`SELECT c.id,c.title,c.created_at,
+        (SELECT COUNT(*) FROM makes m WHERE m.workspace_id=c.workspace_id AND m.canvas_id=c.id) AS makes
+      FROM canvases c WHERE c.workspace_id=:workspace AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.id`).all() as
+      { id: string; title: string; created_at: string; makes: number }[])
+      .map(row => ({ id: String(row.id), title: String(row.title), createdAt: String(row.created_at), makes: Number(row.makes) }));
+  }
+
+  /**
+   * Soft-deletes a canvas: it leaves every list and its id answers 404. The triggers on `deleted_at` end its agent
+   * runs and revoke its sync grants. The canvas document, its makes and its saved files stay on disk.
+   */
+  deleteCanvas(id: string): boolean {
+    this.requireCanvasPhase();
+    if (strictWorkspace()) this.assertOwner();
+    return Number(this.prepare("UPDATE canvases SET deleted_at=? WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL")
+      .run(new Date().toISOString(), id).changes) > 0;
+  }
+
   saveBoardPairs(): { item_id: string; board_id: string }[] {
     return this.prepare("SELECT DISTINCT item_id, board_id FROM saves WHERE workspace_id=:workspace").all() as { item_id: string; board_id: string }[];
   }

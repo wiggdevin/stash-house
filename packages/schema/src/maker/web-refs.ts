@@ -34,7 +34,7 @@ export const WebRefResultSchema = z.object({
   /** https://www.awwwards.com/sites/<slug> */
   pageUrl: z.string().max(300),
   liveUrl: z.string().max(2048).nullable(),
-  /** Set once Devin saved it: the new library item. */
+  /** Set once the user saved it: the new library item. */
   savedItemId: z.string().max(100).nullable(),
   /** Absent on sets stored before Inspo: a site. */
   kind: WebRefKindSchema.optional(),

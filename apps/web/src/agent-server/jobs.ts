@@ -19,7 +19,7 @@ import type { StoreScope } from "@stash/schema";
  * storyboard shot or a frame with no make; anything else is refused before any spend). The frame sets the aspect and can
  * raise the default level. Each estimate stores one quote under its approval key (fix batch 1, M1); a keyed Run must
  * match that quote exactly before anything is reserved. One key starts at most one job (a repeat returns that job), and
- * one frame has at most one open job. An agent run may target only a frame on its own canvas that it made or Devin
+ * one frame has at most one open job. An agent run may target only a frame on its own canvas that it made or the user
  * selected (B-02). A frame job places no placeholder: once the item is saved, it lands as a layer in the frame only
  * when the frame and its still are exactly as at the estimate; otherwise the job ends "made, not placed" with the
  * reason and the item stays in the library. The quotes live in this process's memory: one web process.
@@ -101,8 +101,8 @@ export function runForGeneration(runId: string | undefined): LiveRun | null {
 const outsideOf = (run: LiveRun, sources: readonly { itemId: string }[]) => sources.filter((s) => !run.sourceItemIds.has(s.itemId)).map((s) => s.itemId);
 
 /**
- * An agent run may send only media in its allowed set: Devin's selection, the items on the scoped canvas, the items on
- * the context board, and results this run made (inspiration.ts). A miss re-reads the canvas once (an item Devin added
+ * An agent run may send only media in its allowed set: the user's selection, the items on the scoped canvas, the items on
+ * the context board, and results this run made (inspiration.ts). A miss re-reads the canvas once (an item the user added
  * mid-run counts; one this conversation's agent placed does not).
  */
 export async function checkRunSources(run: LiveRun, sources: readonly { itemId: string }[]): Promise<void> {
@@ -119,7 +119,7 @@ export async function checkRunSources(run: LiveRun, sources: readonly { itemId: 
   if (outside.length) {
     throw new AgentHttpError(
       403,
-      `the agent may use only items Devin selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 4).join(", ")}`,
+      `the agent may use only items the user selected, items on this canvas, or items on the board in context; not allowed: ${outside.slice(0, 4).join(", ")}`,
       "source_not_found",
     );
   }
@@ -282,7 +282,7 @@ const runCanvas = (run: LiveRun) => (run.scope.startsWith("canvas:") ? run.scope
 
 /**
  * The frame as it is now, through a server peer. No canvas, no frame job: it never falls back to the root. With an
- * agent, the same read applies the agent edit rule (B-02): the frame must be one this agent made or one Devin selected
+ * agent, the same read applies the agent edit rule (B-02): the frame must be one this agent made or one the user selected
  * for the turn; frame grants do not count here.
  */
 async function readTarget(
@@ -303,7 +303,7 @@ async function readTarget(
     throw new AgentHttpError(503, "the canvas sync server is not reachable, so the frame cannot be read; nothing was spent", "internal");
   }
   if (!t.ok) throw new AgentHttpError(422, t.reason);
-  if (refusal) throw new AgentHttpError(403, `${refusal}; the agent may target only a frame it made or one Devin selected`);
+  if (refusal) throw new AgentHttpError(403, `${refusal}; the agent may target only a frame it made or one the user selected`);
   const f = t.frame;
   const name = f.name.trim() || (t.kind === "shot" ? `Shot ${f.page + 1}` : "the frame");
   return { frame: { id: f.id, width: f.width, height: f.height, name, fit: t.fit }, state: t.state };

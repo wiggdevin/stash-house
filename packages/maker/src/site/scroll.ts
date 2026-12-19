@@ -17,8 +17,8 @@ export class ScrollRuntimeError extends Error {}
 
 /** Folder of the runtime inside a built rev and an export. */
 export const SCROLL_RUNTIME_FOLDER = "runtime";
-/** Files copied into a scroll site (the licence ships with every copy). */
-export const SCROLL_SITE_FILES = ["scrollcraft.js", "scrollcraft.css", "boot.js", "LICENSE"] as const;
+/** Files copied into a scroll site. */
+export const SCROLL_SITE_FILES = ["scrollcraft.js", "scrollcraft.css", "boot.js"] as const;
 const SCRIPTS = ["scrollcraft.js", "boot.js"] as const;
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest();
@@ -30,8 +30,8 @@ type SiteFile = (typeof SCROLL_SITE_FILES)[number];
 function readRuntime(dir: string, source: (f: ScrollRuntimeFile) => string, pin: Readonly<Record<ScrollRuntimeFile, string>>): Map<SiteFile, Buffer> {
   const out = new Map<SiteFile, Buffer>();
   for (const f of SCROLL_SITE_FILES) {
-    const bytes = readFileSync(join(/*turbopackIgnore: true*/ dir, f === "LICENSE" ? f : source(f)));
-    if (f !== "LICENSE" && hex(bytes) !== pin[f]) throw new ScrollRuntimeError(`the scroll runtime file ${f} does not match its pinned hash`);
+    const bytes = readFileSync(join(/*turbopackIgnore: true*/ dir, source(f)));
+    if (hex(bytes) !== pin[f]) throw new ScrollRuntimeError(`the scroll runtime file ${f} does not match its pinned hash`);
     out.set(f, bytes);
   }
   return out;
@@ -88,7 +88,7 @@ export function scrollRuntimeProblems(siteDir: string): string[] {
       out.push(`runtime/${f} is missing`);
       continue;
     }
-    if (f !== "LICENSE" && hex(readFileSync(p)) !== SCROLL_RUNTIME_STORED_HASHES[f]) out.push(`runtime/${f} was changed (sha256 does not match the pinned runtime)`);
+    if (hex(readFileSync(p)) !== SCROLL_RUNTIME_STORED_HASHES[f]) out.push(`runtime/${f} was changed (sha256 does not match the pinned runtime)`);
   }
   return out;
 }

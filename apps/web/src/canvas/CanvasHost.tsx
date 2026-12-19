@@ -623,6 +623,16 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const slide = { duration: reduceMotion ? 0 : 0.35, ease: [0.16, 1, 0.3, 1] as const };
   /** Under 640px the open inspector is the one bottom sheet: the prompt bar steps aside; the rail ends above it. */
   const sheetOpen = narrow && !!panelFrame && inspectorOpen;
+  // The navigation and sync pills share the band between the open columns. Keep Inspect
+  // at the right on phones and drop sync below it when all three cannot fit in a row.
+  const phoneInspect = narrow && !!panelFrame && !inspectorOpen;
+  const topRoom = size.width - leftW - statusRight - DOCK_GAP;
+  // Budget for three coarse targets (including the Back label), plus the gap before sync.
+  // A pinned chat and a yielded Inspector can leave less than even the compact group.
+  const navLayout = topRoom < 168 ? "below" : topRoom < 460 ? "compact" : "full";
+  const stackStatus = phoneInspect || (navLayout === "compact" && topRoom < 272);
+  const statusWidth = stackStatus || navLayout === "below" ? Math.max(0, topRoom) : topRoom - (navLayout === "compact" ? 168 : 220);
+  const syncLabel = statusLabel(status, nodes.length + cards.length, maker.frames.length);
   // Phones: the rail ends 8px above the chat box (16px offset + 52px capsule at rest) and follows it as a draft grows;
   // above the Inspector sheet (8px off the bottom, at most 46dvh) while that shows. It keeps room for its switches.
   const railBottom = sheetOpen
@@ -2576,6 +2586,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
         horizontal={horizontal}
         collapsed={collapsed}
         columnWidth={sideFit.reserve}
+        navLayout={navLayout}
         onToggleRail={() => moveRail(collapsed ? "left" : "collapsed")}
         room={narrow && !horizontal ? railRoom : Infinity}
         settings={
@@ -2993,7 +3004,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           selectedIds={panelSel}
           fonts={fonts}
           narrow={narrow}
-          phoneLeft={phoneLeft}
+          phoneLeft={size.width - DOCK_GAP - INSPECT_CHIP_WIDTH}
           railHeight={railH}
           insertions={activeFrame && !activeFrame.locked && activeFrame.id === panelFrame.id ? (
             <div role="group" aria-label="Add to frame" className="flex flex-wrap items-center justify-between border-b border-white/[.06] px-3 py-1">
@@ -3049,7 +3060,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
 
       {/* Above an open full-width sheet (z-[45]) so a refused Add says why while the sheet stays (B02 review). */}
       <motion.div
-        className={`pointer-events-none absolute top-3 flex flex-col items-end gap-2 ${sidebarSheet && sidebar.open ? "z-[46]" : "z-30"}`}
+        className={`pointer-events-none absolute ${stackStatus ? "top-16" : "top-3"} flex flex-col items-end gap-2 ${sidebarSheet && sidebar.open ? "z-[46]" : "z-30"}`}
         initial={false}
         animate={{ right: statusRight }}
         transition={slide}
@@ -3062,9 +3073,11 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           // A ring and shadow lift the pill off a pinned panel under it (same gray-900 fill as the panels).
           // Over the full-width sheet the sync pill would cover the sheet's tabs and close button: it steps aside there
           // (notices and alerts below it still show over the sheet).
-          className={`rounded-full bg-gray-900 px-3 py-1 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800 ${sidebarSheet && sidebar.open ? "hidden" : ""}`}
+          style={{ maxWidth: statusWidth }}
+          title={syncLabel}
+          className={`truncate rounded-full bg-gray-900 px-3 py-1.5 text-xs text-muted-foreground shadow-lg ring-1 ring-gray-800 max-sm:py-3 pointer-coarse:py-3 ${sidebarSheet && sidebar.open ? "hidden" : ""}`}
         >
-          {statusLabel(status, nodes.length + cards.length, maker.frames.length)}
+          {syncLabel}
         </span>
         {refusal?.stopped ? (
           <span data-testid="canvas-sync-stopped" role="alert" className="max-w-80 rounded-grid bg-gray-900 px-3 py-2 text-xs text-[rgb(var(--destructive))]">

@@ -119,6 +119,7 @@ export const remoteRouteDecisions: Record<string, string> = {
   "/media/store/[...path]": "GET HEAD",
   "/api/auth/memberships/remove": "!POST",
   "/api/canvases/[canvasId]/sync-grant": "POST",
+  "/api/canvases/[canvasId]": "DELETE",
   "/api/canvases": "POST GET",
   // Telemetry ingest: a remote teammate's browser can reach PostHog only through this route. The proxy still
   // requires the remote host and, on POST, the remote Origin.

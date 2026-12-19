@@ -1,4 +1,4 @@
-/* Familjen Grotesk 700 (SIL OFL 1.1, fonts/OFL-FamiljenGrotesk.txt): the primary Stash action label only (capture 2). */
+/* Familjen Grotesk 700: the primary Stash action label only (capture 2). */
 @font-face { font-family: "Familjen Grotesk"; src: url("familjen-grotesk-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: block; }
 /* Saver panel: the dock's dark slab look (DOCK-SPEC section 2), plain CSS. */
 :root { color-scheme: dark; --bg: #0e0e0e; --slab: #151515; --line: #2f2f2f; --muted: #a3a3a3; --text: #fdfdfd; --brand: #3e46ff; --bad: #f43f5e; }

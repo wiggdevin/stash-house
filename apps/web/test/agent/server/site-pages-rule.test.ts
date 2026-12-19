@@ -13,7 +13,7 @@ describe("site pages rule", () => {
   it("a canvas chat gets one rule with the page count, home path, keys, shared header and footer, and anchors", () => {
     const rule = intentRules(canvas).find((l) => l.startsWith("Site pages:"));
     expect(rule).toBeDefined();
-    expect(rule).toMatch(/one page unless Devin asks for more or names pages/);
+    expect(rule).toMatch(/one page unless the user asks for more or names pages/);
     expect(rule).toMatch(/at most six/);
     expect(rule).toMatch(/"index"/);
     expect(rule).toMatch(/short lower-case/);

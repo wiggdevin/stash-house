@@ -122,7 +122,7 @@ describe("scroll build service", () => {
     await expect(exportSiteRev(makeId, 1, sharedFixtureStore())).rejects.toThrow(/runtime\/boot\.js was changed/);
     const current = new MakeStore(getStore(fixtureScope("c_scroll"))).get(makeId)!.rev;
     const ok = await exportSiteRev(makeId, current, sharedFixtureStore());
-    expect(ok.files).toEqual(expect.arrayContaining(["runtime/scrollcraft.js", "runtime/boot.js", "runtime/scrollcraft.css", "runtime/LICENSE"]));
+    expect(ok.files).toEqual(expect.arrayContaining(["runtime/scrollcraft.js", "runtime/boot.js", "runtime/scrollcraft.css"]));
   });
 });
 
@@ -188,10 +188,9 @@ describe("scroll preview", () => {
     expect(js.headers.get("content-length")).toBe(String(served.byteLength));
   });
 
-  it("404s a changed runtime file, the licence, other scripts, and runtime paths of a static rev", async () => {
+  it("404s a changed runtime file, other scripts, and runtime paths of a static rev", async () => {
     expect((await get(makeId, "1", ["runtime", "boot.js"])).status).toBe(404); // changed above
     expect((await get(makeId, "1", ["runtime", "scrollcraft.js"])).status).toBe(404); // whole runtime refused
-    expect((await get(makeId, "2", ["runtime", "LICENSE"])).status).toBe(404);
     expect((await get(makeId, "2", ["runtime", "evil.js"])).status).toBe(404);
     expect((await get(makeId, "2", ["index.js"])).status).toBe(404);
     const plainRev = String(new MakeStore(getStore(fixtureScope("c_scroll"))).get(makeId)!.rev - 1);

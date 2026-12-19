@@ -1,5 +1,5 @@
 /**
- * Higgsfield provider (owner: Agent-A), the default. Uses the `higgsfield` CLI, which already holds Devin's session.
+ * Higgsfield provider (owner: Agent-A), the default. Uses the `higgsfield` CLI, which already holds the user's session.
  * One pure builder (higgsfieldCommand) makes the whole argv of both calls from the catalog entry and the normalized
  * choice (W2-1a), so the two differ only in media files and wait/output flags (amendment G-A1):
  *   estimate: `higgsfield generate cost <model> --prompt=<p> --aspect_ratio=<r> [--resolution=] [--quality=] [pinned] --json`

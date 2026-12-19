@@ -122,7 +122,7 @@ describe("focusNote", () => {
   it("a selected frame: about it and its layers, which layers are in the edit scope, never 'Nothing is selected'", () => {
     const n = focusNote(one, o);
     expect(n).toBe(
-      "Devin selected the frame in `frames`: this message is about it and its layers. Unlocked layers of a frame with layersEditable are in the edit scope of move_nodes, resize_node and set_style. get_selection lists the layers; view_frame shows a frame. The frame holds no library items; get_canvas lists the rest of the canvas.",
+      "the user selected the frame in `frames`: this message is about it and its layers. Unlocked layers of a frame with layersEditable are in the edit scope of move_nodes, resize_node and set_style. get_selection lists the layers; view_frame shows a frame. The frame holds no library items; get_canvas lists the rest of the canvas.",
     );
     // The untrusted name stays in the data, out of the prose; no promise about deletes, links or locks.
     expect(n).not.toContain("Spring ad");
@@ -144,19 +144,19 @@ describe("focusNote", () => {
   });
 
   it("several frames, a frame plus cards, a child with a card, a panel, no frame", () => {
-    expect(focusNote({ ...one, frameCount: 3 }, { ...o, items: 2 })).toMatch(/^Devin selected 3 frames in `frames`: this message is about them and their layers\..*The items in `items` are the references\.$/);
+    expect(focusNote({ ...one, frameCount: 3 }, { ...o, items: 2 })).toMatch(/^the user selected 3 frames in `frames`: this message is about them and their layers\..*The items in `items` are the references\.$/);
     expect(focusNote({ ...one, others: 2 }, o)).toContain("2 other selected nodes are in focus too.");
     // The context frame is named by id; a card beside the layer is not "inside" (WARN 4); the own-node rule is not restated.
     expect(focusNote({ ...one, via: "child", others: 1, inside: 1 }, o)).toBe(
-      'Devin selected 1 layer of frame F and 1 other node: that frame is the context for this message. Its other layers are not selected. view_frame with frameIds ["F"] shows it. The frame holds no library items; get_canvas lists the rest of the canvas.',
+      'the user selected 1 layer of frame F and 1 other node: that frame is the context for this message. Its other layers are not selected. view_frame with frameIds ["F"] shows it. The frame holds no library items; get_canvas lists the rest of the canvas.',
     );
     expect(focusNote({ ...one, via: "panel", others: 1 }, { ...o, viewFrame: false })).toBe(
-      "Devin selected a panel pinned to frame F: that frame is the context for this message. Its other layers are not selected. The frame holds no library items; get_canvas lists the rest of the canvas.",
+      "the user selected a panel pinned to frame F: that frame is the context for this message. Its other layers are not selected. The frame holds no library items; get_canvas lists the rest of the canvas.",
     );
     // An id that is not plain is not put in the prose.
     expect(focusNote({ ...one, frames: [{ ...one.frames[0]!, id: "a b" }], via: "child", others: 0, inside: 1 }, o)).toContain("1 layer of the frame in `frames`:");
     const none = focusNote({ frames: [], frameCount: 0, via: null, others: 2 }, { ...o, canvasItems: 5 });
-    expect(none).toBe("Devin selected 2 nodes. The selection holds no library items, so every item on this canvas is a reference. get_canvas has positions; view_items shows the images.");
+    expect(none).toBe("the user selected 2 nodes. The selection holds no library items, so every item on this canvas is a reference. get_canvas has positions; view_items shows the images.");
     // The runner's non-vision rewrite still finds its phrase.
     expect(none.replace("; view_items shows the images.", ".")).toMatch(/get_canvas has positions\.$/);
   });

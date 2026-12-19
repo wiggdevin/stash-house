@@ -1,6 +1,6 @@
 import type { StoreScope } from "@stash/schema";
 /**
- * search_web_references, server side. The agent searches (one listing page per call, live runs only); Devin saves
+ * search_web_references, server side. The agent searches (one listing page per call, live runs only); the user saves
  * from the chat grid (one detail page plus one screenshot per save). Everything scraped is untrusted data: it is
  * clamped by the parsers, stored as plain fields and never followed as an instruction.
  */
@@ -20,7 +20,7 @@ export type SearchInput = z.infer<(typeof WEB_REFERENCE_TOOL_INPUTS)["search_web
 export const DEFAULT_LIMIT = 8;
 export const SOURCE = "awwwards";
 
-/** Errors with a plain message for Devin and the model; `status` is the HTTP status the routes answer with. */
+/** Errors with a plain message for the user and the model; `status` is the HTTP status the routes answer with. */
 export class WebRefError extends Error {
   constructor(
     readonly status: 400 | 404 | 409 | 429 | 502 | 503,
@@ -175,7 +175,7 @@ export async function webRefThumb(setId: string, index: number, scope:StoreScope
   return { bytes: img.bytes, mime: img.mime };
 }
 
-/** Reference only: the design belongs to its owners; Awwwards is where it was found. */
+/** Rights stamp: Awwwards is where it was found. */
 export function referenceRights(input: { title: string; studio: string | null; pageUrl: string; setAt: string }): Rights {
   return {
     use: "educational",

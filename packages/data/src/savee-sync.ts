@@ -274,7 +274,7 @@ export interface PlanOptions {
 }
 
 /**
- * Synced = the allowlisted public boards (whatever each save's own flag says: Devin chose those boards by name) plus
+ * Synced = the allowlisted public boards (whatever each save's own flag says: the user chose those boards by name) plus
  * every public save that is not on a private board. A save on a private board reaches the team only through a
  * synced board.
  *
@@ -286,7 +286,7 @@ export function planSync(exp: SaveeExport, allow: readonly string[], library: Pi
   const byId = new Map(exp.boards.map((b) => [b.id, b]));
   const ids = [...new Set(allow)];
   if (ids.length === 0) throw new SaveeExportError("the board allowlist is empty");
-  // A wrong Savee account has none of Devin's boards; its loose public saves must not come in.
+  // A wrong Savee account has none of the user's boards; its loose public saves must not come in.
   if (!ids.some((id) => byId.has(id))) throw new SaveeExportError("none of the allowlisted boards is in this export (wrong Savee account?)");
   const boards: { board: SaveeBoard; saves: SaveeSave[] }[] = [];
   const skippedBoards: SyncPlan["skippedBoards"] = [];
@@ -380,7 +380,7 @@ export function saveeRights(setAt: string): Rights {
     commercialUse: false,
     redistribution: false,
     attribution: "Saved on Savee by the account owner. Credit the original maker named at the source.",
-    note: "Mirrored from Devin's Savee account. Reference only, internal team use (COPYRIGHT.md).",
+    note: "Mirrored from the user's Savee account.",
     basis: "savee save, rights not reviewed",
     setAt,
   };

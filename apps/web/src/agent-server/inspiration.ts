@@ -1,10 +1,10 @@
 import { REFERENCE_DIGEST_LINE, type StoreScope } from "@stash/schema";
 import { getStore as scopedStore } from "@stash/data";
 /**
- * What the agent takes as inspiration for one message (owner: Agent-A). Devin's complaint (2026-12-07): items he put on
+ * What the agent takes as inspiration for one message (owner: Agent-A). the user's complaint (2026-12-07): items he put on
  * the board were not used when he asked the chat. The server now builds the focus itself:
  *   canvas scope: the items behind the selected nodes, else every item node on the canvas (read from the sync server)
- *   library scope: the selected items, else the board Devin is looking at (context.boardId)
+ *   library scope: the selected items, else the board the user is looking at (context.boardId)
  * and sends a capped digest (id, kind, title, colours, typefaces, tags) inside the untrusted context block.
  * The same pass builds the set of items the run may send to an image provider: the selection, every item on this
  * canvas, every item on the context board, plus results the run makes (jobs.ts adds those). A source outside it is
@@ -353,7 +353,7 @@ export function focusNote(
       : "";
     const more = scope.others ? ` ${scope.others} other selected ${plural(scope.others, "node is", "nodes are")} in focus too.` : "";
     const sight = o.viewFrame ? "; view_frame shows a frame" : "";
-    return `Devin selected ${plural(n, "the frame", `${n} frames`)} in \`frames\`: this message is about ${them} and ${its} layers.${omitted}${edits}${more} get_selection lists the layers${sight}.${refs}`;
+    return `the user selected ${plural(n, "the frame", `${n} frames`)} in \`frames\`: this message is about ${them} and ${its} layers.${omitted}${edits}${more} get_selection lists the layers${sight}.${refs}`;
   }
   if (scope.via) {
     const id = scope.frames[0]?.id ?? "";
@@ -365,16 +365,16 @@ export function focusNote(
         ? `${inside} ${plural(inside, "layer", "layers")} of ${named}${outside ? ` and ${outside} other ${plural(outside, "node", "nodes")}` : ""}`
         : `a panel pinned to ${named}`;
     const sight = o.viewFrame && SAFE_ID.test(id) ? ` view_frame with frameIds ["${id}"] shows it.` : "";
-    return `Devin selected ${how}: that frame is the context for this message. Its other layers are not selected.${sight}${refs}`;
+    return `the user selected ${how}: that frame is the context for this message. Its other layers are not selected.${sight}${refs}`;
   }
-  return `Devin selected ${scope.others} ${plural(scope.others, "node", "nodes")}.${refs}`;
+  return `the user selected ${scope.others} ${plural(scope.others, "node", "nodes")}.${refs}`;
 }
 
 const NOTES: Record<AgentInspiration["source"], string> = {
-  selection: "The items Devin selected: the references for this message.",
+  selection: "The items the user selected: the references for this message.",
   canvas: "Nothing is selected, so every item on this canvas is a reference for this message. get_canvas has positions; view_items shows the images.",
-  board: "Devin is on this board; its items are the references for this message. get_board pages through the rest; view_items shows the images.",
-  items: "The items Devin selected in the library: the references for this message.",
+  board: "the user is on this board; its items are the references for this message. get_board pages through the rest; view_items shows the images.",
+  items: "The items the user selected in the library: the references for this message.",
   none: "",
 };
 

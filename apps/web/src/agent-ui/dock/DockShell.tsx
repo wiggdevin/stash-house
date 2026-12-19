@@ -789,8 +789,21 @@ export function DockShell(props: DockShellProps) {
       />
     </motion.div>
   ) : null;
+  const scrollTray = loop.open || imageOpen;
   const tray = (
-    <motion.div ref={trayRef} layout={!reduced} layoutDependency={layoutKey} transition={panelLayout} data-testid="agent-tray" style={loop.open ? { maxHeight: Math.max(120, box.height - kb - 240) } : undefined} className={cn("flex shrink-0 flex-col gap-1.5 px-2.5 py-2", loop.open && "overflow-y-auto", panelTall && "border-t border-gray-800")}>
+    <motion.div
+      ref={trayRef}
+      layout={!reduced}
+      layoutDependency={layoutKey}
+      transition={panelLayout}
+      data-testid="agent-tray"
+      style={scrollTray ? { maxHeight: Math.max(120, box.height - kb - 240) } : undefined}
+      className={cn(
+        "flex shrink-0 flex-col gap-1.5 px-2.5 py-2",
+        scrollTray && "overflow-y-auto overscroll-contain",
+        panelTall && "border-t border-gray-800",
+      )}
+    >
       {loop.open && (
         <DesignLoop loop={loop} focusComposer={() => apply("composer")} jump={id => {
           if (!props.loopTargetExists?.(id)) return false;
@@ -856,7 +869,10 @@ export function DockShell(props: DockShellProps) {
         </p>
       ) : null}
       {make && imageOpen ? <ImageForm make={make} autoFocus /> : null}
-      <div className="flex min-w-0 items-center gap-0.5">
+      <div className={cn(
+        "flex min-w-0 items-center gap-0.5 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11 pointer-coarse:[&_select]:min-h-11",
+        imageOpen && "border-t border-white/[.06] pt-1",
+      )}>
         {make ? (
           <button
             type="button"

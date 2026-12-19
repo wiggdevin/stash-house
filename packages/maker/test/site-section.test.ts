@@ -50,7 +50,7 @@ describe("keyed sections", () => {
   it("rebuilds one section: text edits elsewhere survive byte for byte, new ids do not collide, CSS has the new classes", async () => {
     const root = tmp();
     const { html: v1 } = await buildInto(root, spec());
-    // Devin edits the About paragraph (a text edit in another section).
+    // the user edits the About paragraph (a text edit in another section).
     const para = /<p data-stash-id="(s0[0-9a-z]+)"[^>]*>We make things\.<\/p>/.exec(v1)![1]!;
     const v2 = applySiteEdit(v1, { op: "text", page: "index", stashId: para, text: "We make websites." }, new Set(["index"]));
     const next = spec(`<section class="py-24 bg-p1"><h1 class="text-7xl tracking-tight">New hero</h1><p class="text-xl">Sub</p></section>`);

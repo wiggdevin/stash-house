@@ -1,8 +1,9 @@
 import { LOOP_ROUNDS_MAX, LOOP_SEATS_MAX, LoopRequestSchema, type AgentModel, type AgentModelInfo, type LoopStatus } from "@stash/schema";
 import { ArrowUpRight, ChevronLeft, Minus, Plus } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AgentHttpError, stopLoop, streamLoop, type LoopUpdate } from "../client";
 import { TOOL_LABELS } from "../thread";
+import { ModelLogo, ModelSelect } from "./ModelSelect";
 
 type Run = { controller: AbortController; id?: string; stopping?: boolean };
 type Seat = { model: AgentModel; round: number; activity: string; frames: string[] };
@@ -156,9 +157,7 @@ export function useDesignLoop(canvasId: string | undefined, models: AgentModelIn
 }
 
 const control =
-  "inline-flex h-8 min-w-0 items-center justify-center gap-1 rounded-full px-2.5 text-xs text-gray-300 hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:outline-white/30 disabled:opacity-50 max-sm:h-11 max-sm:min-w-11";
-const select =
-  "h-8 min-w-0 cursor-pointer rounded-full bg-gray-800 px-2.5 text-xs text-white focus-visible:outline-2 focus-visible:outline-white/30 max-sm:h-11";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs text-gray-300 hover:bg-white/[.06] hover:text-white focus-visible:outline-2 focus-visible:outline-gray-300 disabled:opacity-50 max-sm:h-11 max-sm:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11";
 
 export function DesignLoop({
   loop,
@@ -169,43 +168,57 @@ export function DesignLoop({
   jump: (id: string) => boolean;
   focusComposer: () => void;
 }) {
+  const roundsId = useId();
   const [missing, setMissing] = useState<string | null>(null);
   function visit(id: string) {
     setMissing(jump(id) ? null : id === loop.progress.notes ? "That notes card was removed" : "That site was removed");
   }
   const { picks, models, progress, busy, setPicks } = loop;
+  const modelLabel = (id: AgentModel) => models.find((m) => m.id === id)?.label ?? id;
   const next = loop.available.find((m) => !picks.includes(m.id));
+  // Adding the final seat or removing a seat can unmount the focused button.
+  const lastSeat = useRef<HTMLSelectElement>(null);
+  const addSeat = useRef<HTMLButtonElement>(null);
+  const previousCount = useRef(picks.length);
+  useEffect(() => {
+    if (picks.length > previousCount.current) lastSeat.current?.focus();
+    if (picks.length < previousCount.current) addSeat.current?.focus();
+    previousCount.current = picks.length;
+  }, [picks.length]);
   return (
-    <section aria-label="Design loop" className="flex shrink-0 flex-col gap-1 text-[13px]">
-      <div className="flex items-center gap-2">
+    <section aria-label="Design loop" className="flex shrink-0 flex-col gap-1.5 text-xs">
+      <div className={progress.seats.length ? "flex flex-wrap items-center gap-x-2" : "grid grid-cols-[1fr_auto_1fr] items-center"}>
         {!busy && (
           <button
             type="button"
-            className={control}
+            className={control + " justify-self-start"}
             data-testid="agent-loop-chat"
             onClick={() => {
               loop.setOpen(false);
               focusComposer();
             }}
           >
-            <ChevronLeft className="size-4" />
+            <ChevronLeft className="size-4" aria-hidden />
             Chat
           </button>
         )}
-        <strong className="flex-1 px-1 font-medium">Design loop</strong>
+        <h2 className="flex-1 whitespace-nowrap px-1 text-center text-sm font-semibold text-white">Design loop</h2>
         {progress.seats.length ? (
           <span role="status" className="pr-2 text-xs text-gray-300">
             {loop.label} · {loop.counter}
           </span>
-        ) : (
-          <label className="flex items-center gap-2 text-xs text-gray-400">
-            Rounds
-            <select className={select} data-testid="agent-loop-rounds" value={loop.rounds} onChange={(e) => loop.setRounds(Number(e.target.value))}>
-              {Array.from({ length: LOOP_ROUNDS_MAX }, (_, i) => (
-                <option key={i}>{i + 1}</option>
-              ))}
-            </select>
-          </label>
+        ) : picks.length < LOOP_SEATS_MAX && (
+          <button
+            type="button"
+            ref={addSeat}
+            data-testid="agent-loop-add"
+            className={control + " justify-self-end"}
+            disabled={!next}
+            onClick={() => next && setPicks([...picks, next.id])}
+          >
+            <Plus className="size-4" aria-hidden />
+            Add seat
+          </button>
         )}
       </div>
       {missing && (
@@ -228,8 +241,9 @@ export function DesignLoop({
           <div>
             {progress.seats.map((s, i) => (
               <div key={i} className="flex items-center gap-2 border-t border-gray-800 px-2 py-2">
+                <ModelLogo id={s.model} label={modelLabel(s.model)} />
                 <div className="min-w-0 flex-1">
-                  <p>{models.find((m) => m.id === s.model)?.label ?? s.model}</p>
+                  <p>{modelLabel(s.model)}</p>
                   <p className="truncate text-xs text-gray-400" title={s.activity}>
                     Round {s.round} · {s.activity}
                   </p>
@@ -279,53 +293,60 @@ export function DesignLoop({
         </>
       ) : (
         <>
-          <p className="px-2 pb-1 text-xs text-gray-400">Each model builds a site, then reads the others’ work before revising its own.</p>
-          {picks.map((pick, i) => (
-            <div key={i} className="flex items-center gap-2 pl-2">
-              <label className="flex flex-1 items-center gap-2 text-xs text-gray-400">
-                <span className="w-10 shrink-0 whitespace-nowrap tabular-nums">Seat {i + 1}</span>
-                <select
-                  className={select + " w-0 flex-1"}
+          <div className="divide-y divide-white/[.06] rounded-xl bg-gray-900 px-1 ring-1 ring-white/[.06]">
+            {picks.map((pick, i) => (
+              <div key={i} className="flex items-center gap-1 py-1">
+                <span className="w-14 shrink-0 pl-2 text-gray-400 tabular-nums">Seat {i + 1}</span>
+                <ModelSelect
+                  ref={i === picks.length - 1 ? lastSeat : undefined}
+                  className="flex-1"
+                  aria-label={`Seat ${i + 1}`}
                   data-testid={`agent-loop-seat-${i + 1}`}
                   value={loop.available.some((m) => m.id === pick) ? pick : ""}
                   onChange={(e) => setPicks(picks.map((id, j) => (i === j ? (e.target.value as AgentModel) : id)))}
-                >
-                  <option disabled value="">
-                    Choose a model
-                  </option>
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id} disabled={!m.available || (pick !== m.id && picks.includes(m.id))}>
-                      {m.label}
-                      {!m.available && " (unavailable)"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {picks.length > 2 && (
-                <button
-                  type="button"
-                  data-testid={`agent-loop-remove-${i + 1}`}
-                  className={control}
-                  aria-label={`Remove seat ${i + 1}`}
-                  onClick={() => setPicks(picks.filter((_, j) => i !== j))}
-                >
-                  <Minus className="size-4" />
-                </button>
-              )}
+                  models={models.map((m) => ({
+                    ...m,
+                    disabled: !m.available || (pick !== m.id && picks.includes(m.id)),
+                    suffix: !m.available ? " (unavailable)" : undefined,
+                  }))}
+                />
+                {picks.length > 2 && (
+                  <button
+                    type="button"
+                    data-testid={`agent-loop-remove-${i + 1}`}
+                    className={control}
+                    aria-label={`Remove seat ${i + 1}`}
+                    onClick={() => setPicks(picks.filter((_, j) => i !== j))}
+                  >
+                    <Minus className="size-4" aria-hidden />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
+            <div role="radiogroup" aria-label="Rounds" data-testid="agent-loop-rounds" className="flex items-center gap-2">
+              <span className="pl-1 text-gray-300">Rounds</span>
+              <div className="flex rounded-lg bg-gray-900 p-0.5 ring-1 ring-white/[.06]">
+                {Array.from({ length: LOOP_ROUNDS_MAX }, (_, i) => i + 1).map((round) => (
+                  <label key={round} className="relative grid size-8 cursor-pointer place-items-center rounded-md text-gray-400 tabular-nums hover:text-white has-checked:bg-gray-700 has-checked:text-white has-focus-visible:ring-2 has-focus-visible:ring-gray-300 max-sm:size-11 pointer-coarse:size-11">
+                    <input
+                      className="absolute inset-0 size-full cursor-pointer opacity-0"
+                      type="radio"
+                      name={roundsId}
+                      value={round}
+                      checked={loop.rounds === round}
+                      onChange={() => loop.setRounds(round)}
+                    />
+                    {round}
+                  </label>
+                ))}
+              </div>
             </div>
-          ))}
-          {picks.length < LOOP_SEATS_MAX && (
-            <button
-              type="button"
-              data-testid="agent-loop-add"
-              className={control + " self-start"}
-              disabled={!next}
-              onClick={() => next && setPicks([...picks, next.id])}
-            >
-              <Plus className="size-4" />
-              Add seat
-            </button>
-          )}
+            <p className="min-w-36 flex-1 text-[12px] leading-4 text-gray-400">
+              {loop.rounds === 1 ? "Each model builds one site." : "Each model builds a site and reviews the others between rounds."}
+            </p>
+          </div>
         </>
       )}
     </section>

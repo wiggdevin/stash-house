@@ -18,12 +18,12 @@ import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, Gen
 
 /**
  * Agent layer: chat API, events, tool inputs and conversations (contract: docs/CONTRACT.md "Agent layer").
- * The LLM is Claude through Devin's subscription only (`claude -p`, as morphic-studio-clone copilot.ts does).
+ * The LLM is Claude through the user's subscription only (`claude -p`, as morphic-studio-clone copilot.ts does).
  * Everything the agent reads from the library or the canvas is untrusted data, never instructions.
  */
 
 /**
- * Chat models Devin can pick, all on his subscriptions (no billed API keys, contract "Agent layer: models"):
+ * Chat models the user can pick, all on his subscriptions (no billed API keys, contract "Agent layer: models"):
  *   claude  -> `claude -p` (Claude Max login)
  *   gpt     -> `codex exec --json` (ChatGPT/Codex login, priority tier), tools from the stash MCP server only
  *   gemini  -> `agy` stream-json (Antigravity/Ultra login), tools from the stash MCP server only
@@ -131,7 +131,7 @@ export const AgentContextSchema = z.strictObject({
   boardId: z.string().min(1).max(200).nullable().optional(),
   /** Tray v2 picks with their role (background or component); the server checks each item id like itemIds. */
   picks: z.array(PickSchema).max(PICKS_MAX).optional(),
-  /** The site element Devin clicked in a site preview: what edit_site needs to change it. Its text is page data. */
+  /** The site element the user clicked in a site preview: what edit_site needs to change it. Its text is page data. */
   siteSelection: z
     .strictObject({
       makeId: MakeIdSchema,
@@ -178,7 +178,7 @@ export const ChatRequestSchema = z.strictObject({
   /** Lets this run start paid generations (at most AGENT_MAX_GENERATIONS_PER_RUN, inside the daily cap). Off by default. */
   allowGeneration: z.boolean().optional(),
   /**
-   * Conversation reference numbers Devin ticked (agent-refs.ts). The server resolves each against this conversation's
+   * Conversation reference numbers the user ticked (agent-refs.ts). The server resolves each against this conversation's
    * map and refuses the request when one is unknown, pending or failed; the items then count as selected items.
    */
   pickedRefs: PickedRefsSchema.optional(),

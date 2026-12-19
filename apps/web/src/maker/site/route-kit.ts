@@ -42,7 +42,7 @@ export function siteRoute(handler: (req: Request, makeId: string) => Promise<Res
 }
 
 /**
- * An agent run (x-stash-agent-run) may put only items from its allowed set into a site: Devin's selection, the
+ * An agent run (x-stash-agent-run) may put only items from its allowed set into a site: the user's selection, the
  * canvas, the context board, its own results, and library items it found with search_library. A header naming a run that is not live is refused.
  */
 export async function checkSiteRunItems(req: Request, itemIds: readonly string[]): Promise<void> {

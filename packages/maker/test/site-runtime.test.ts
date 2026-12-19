@@ -18,8 +18,7 @@ describe("vendored scroll runtime", () => {
     }
   });
 
-  it("ships the upstream licence and nothing unexpected", () => {
-    expect(readFileSync(join(SCROLL_RUNTIME_DIR, "LICENSE"), "utf8")).toContain("MIT License");
-    expect(readdirSync(SCROLL_RUNTIME_DIR).sort()).toEqual(["LICENSE", "README.md", "boot.js", "hashes.ts", "scrollcraft-0.3.1.js", "scrollcraft.css", "scrollcraft.js"]);
+  it("ships nothing unexpected", () => {
+    expect(readdirSync(SCROLL_RUNTIME_DIR).sort()).toEqual(["README.md", "boot.js", "hashes.ts", "scrollcraft-0.3.1.js", "scrollcraft.css", "scrollcraft.js"]);
   });
 });

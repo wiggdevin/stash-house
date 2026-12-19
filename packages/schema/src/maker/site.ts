@@ -681,7 +681,7 @@ export const SiteSectionRebuildInputSchema = z.strictObject({
 export type SiteSectionRebuildInput = z.infer<typeof SiteSectionRebuildInputSchema>;
 
 // ---------------------------------------------------------------------------
-// Site plan (Maker-D): the sections list Devin builds in the panel, the references per section, palette and fonts.
+// Site plan (Maker-D): the sections list the user builds in the panel, the references per section, palette and fonts.
 // Stored beside the make (plan.json); the Build button turns it into one chat message for the agent.
 // ---------------------------------------------------------------------------
 
@@ -703,7 +703,7 @@ export const SitePlanSectionSchema = z.strictObject({
   key: SiteSectionKeySchema,
   type: SiteSectionTypeSchema,
   name: z.string().trim().min(1).max(80),
-  /** Devin's own words for this section (optional). */
+  /** the user's own words for this section (optional). */
   brief: z.string().max(SITE_PLAN_BRIEF_MAX).default(""),
   /** Library items to look at for this section, each with its pick role. */
   refs: z.array(PickSchema).max(SITE_PLAN_REFS_MAX).default([]),

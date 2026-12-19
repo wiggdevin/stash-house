@@ -1,5 +1,5 @@
 import { AGENT_MODEL_REGISTRY, LOOP_ROUNDS_MAX, LOOP_SEATS_MAX } from "@stash/schema";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { __resetAgentStores } from "@/agent-ui/store";
 import { addCard, createCanvasDoc, createFrame, LOCAL, remove } from "@stash/doc";
@@ -71,22 +71,36 @@ async function setup(
 it("shares the draft, bounds seats and rounds, and disables unavailable models", async () => {
   await setup();
   expect(seats().map((s) => s.value)).toEqual(["claude-opus-5-5", "gpt-6.3-astra"]);
-  const rounds = screen.getByLabelText("Rounds") as HTMLSelectElement;
-  expect(rounds.value).toBe("2");
-  expect(rounds.options.length).toBe(LOOP_ROUNDS_MAX);
+  const rounds = within(screen.getByRole("radiogroup", { name: "Rounds" }));
+  expect(rounds.getAllByRole("radio")).toHaveLength(LOOP_ROUNDS_MAX);
+  expect(rounds.getByRole("radio", { checked: true })).toHaveProperty("value", "2");
+  fireEvent.click(rounds.getByRole("radio", { name: "3" }));
+  expect(rounds.getByRole("radio", { checked: true })).toHaveProperty("value", "3");
   expect(Array.from(seats()[0]!.options).find((o) => o.text.includes("unavailable"))?.disabled).toBe(true);
   expect(screen.queryByLabelText(/Remove seat/)).toBeNull();
   for (let i = 2; i < LOOP_SEATS_MAX; i++) click("Add seat");
   expect(seats()).toHaveLength(LOOP_SEATS_MAX);
   expect(screen.queryByText("Add seat")).toBeNull();
   expect(seats()[2]!.value).toBe("claude-sonnet-5-5");
+  expect(document.activeElement).toBe(seats()[2]);
   click("Remove seat 2");
+  expect(document.activeElement).toBe(button("Add seat"));
   expect(seats().map((s) => s.value)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
   button("Chat").focus();
   click("Chat");
   expect(document.activeElement).toBe(screen.getByTestId("agent-composer"));
   expect((screen.getByTestId("agent-composer") as HTMLTextAreaElement).value).toBe("Build a gallery");
   expect(button("Send")).toBeTruthy();
+});
+
+it("shows decorative seat marks and sends the selected number of rounds", async () => {
+  const { run, http } = await setup();
+  const logos = () => seats().map((select) => select.parentElement!.querySelector(":scope > img"));
+  expect(logos().map((img) => img?.getAttribute("src"))).toEqual(["/brand/models/anthropic-claude.svg", "/brand/models/openai.svg"]);
+  expect(logos().every((img) => img?.getAttribute("alt") === "")).toBe(true);
+  fireEvent.click(within(screen.getByTestId("agent-loop-rounds")).getByRole("radio", { name: "1" }));
+  run();
+  expect(http.find("POST", path)[0]?.body).toMatchObject({ rounds: 1 });
 });
 
 it("requires an available replacement for an unavailable default", async () => {

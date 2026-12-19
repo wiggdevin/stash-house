@@ -84,7 +84,7 @@ describe("make_brand_kit", () => {
     expect(listFrames(ctx.canvas!)).toEqual([]);
   });
   it("passes the server's 403 for items outside the run", async () => {
-    const { ctx } = makeCtx({ "POST /makes": make, [`POST /makes/${MAKE}/brand-kit`]: () => [403, { error: "the agent may use only items Devin selected", code: "source_not_found" }] });
+    const { ctx } = makeCtx({ "POST /makes": make, [`POST /makes/${MAKE}/brand-kit`]: () => [403, { error: "the agent may use only items the user selected", code: "source_not_found" }] });
     await expect(H.make_brand_kit(ctx, { name: "X", sourceItemIds: ["far-away"] })).rejects.toThrow(/may use only/);
     expect(listFrames(ctx.canvas!)).toEqual([]);
   });

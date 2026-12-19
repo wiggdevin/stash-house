@@ -1,5 +1,5 @@
 /**
- * Claude through `claude -p` on Devin's Max login (never api.anthropic.com). Port of morphic copilot.ts claudePlan.
+ * Claude through `claude -p` on the user's Max login (never api.anthropic.com). Port of morphic copilot.ts claudePlan.
  *   argv: -p --output-format stream-json --verbose --include-partial-messages --restricted --tools ""
  *         --strict-mcp-config --mcp-config <json> --permission-mode dontAsk --allowedTools mcp__stash__*
  *         --append-system-prompt <rules> --model <id> [--resume <session id>]

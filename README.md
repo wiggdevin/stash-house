@@ -4,12 +4,10 @@ A library and canvas for visual references, holding far more than images: fonts,
 editing tactics, prompts, palettes, brand guidelines and site templates. Items live in a library and on boards,
 and can be placed and worked with on an infinite canvas.
 
-Rights for library content are in `COPYRIGHT.md`.
-
 ## V2 development checkout
 
-This is the independent development line, based on the tested team release. The team service stays on ports
-5330/5331 and is not deployed from this checkout. Use the root `pnpm dev` command below: it isolates this
+This is the independent development line, based on the tested team release. The team service runs on ports
+5330/5331. Use the root `pnpm dev` command below: it isolates this
 checkout's SQLite databases, uploads, and canvas sync on ports 5340/5341. The reference library is read-only
 and shared. Generation defaults to mock mode to avoid accidental charges while developing.
 
@@ -95,7 +93,7 @@ are in memory in this preview; a web restart resets them.
   credentials are transferred. Ctrl-C stops the companion. Linux/Windows have not been verified. The Antigravity companion remains experimental: its vendor CLI retains built-ins, so the existing denial grants, PreToolUse check and stream monitoring restrict the run. The default executable is `~/.local/bin/agy` (`STASH_AGY_BIN` can override it locally).
 - Developers can run `pnpm companion` from this checkout; `pnpm companion:package` builds the downloadable zip (also built at dev startup). The download response includes an `X-Checksum-SHA256` header.
 
-This is a **private V2 preview**, enabled by `STASH_ENABLE_BYOA=1` and `NEXT_PUBLIC_STASH_ENABLE_BYOA=1`. The development endpoint is loopback-only (including the existing MacBook tunnel). Production team access is not enabled:
+This is a **V2 preview**, enabled by `STASH_ENABLE_BYOA=1` and `NEXT_PUBLIC_STASH_ENABLE_BYOA=1`. The development endpoint is loopback-only (including the existing MacBook tunnel). Production team access is not enabled:
 the app currently uses a local browser session for connection management rather than a multi-user account system.
 Before enabling these routes for the team, add authenticated user/workspace membership and authorization checks;
 do not expose the loopback APIs or sync port directly. Use HTTPS for a deployed MCP endpoint.

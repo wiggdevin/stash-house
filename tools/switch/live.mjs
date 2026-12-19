@@ -16,8 +16,8 @@ const LIVE = /* LIVE-JSON-BEGIN */ {
   "syncPlist": "/Users/owner/Library/LaunchAgents/com.zs.stash-house-v2.sync.plist",
   "webPort": 5340,
   "syncPort": 5341,
-  "oldRelease": "/Users/owner/.local/share/stash-house-v2/releases/3694d63f",
-  "newRelease": "/Users/owner/.local/share/stash-house-v2/releases/7ec1c8ae"
+  "oldRelease": "/Users/owner/.local/share/stash-house-v2/releases/7ec1c8ae",
+  "newRelease": "/Users/owner/.local/share/stash-house-v2/releases/0e2e2095"
 } /* LIVE-JSON-END */;
 
 process.exitCode = await main(LIVE, process.argv.slice(2));

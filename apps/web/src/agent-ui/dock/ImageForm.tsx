@@ -17,6 +17,7 @@ import { cn } from "@/lib/cn";
 import { Stops } from "../GenOptionsControls";
 import { choiceFields, findModel, resolveChoice, storeChoice, useGenOptions, useStoredChoice, type GenChoice } from "../genOptions";
 import { chipText, credits, kindsOf, limitsText, MAKE_COUNT_MAX, settingsOf, useLivePrice, WIRED_KINDS } from "../makeBar";
+import { ModelSelect } from "./ModelSelect";
 import { promptLimitText, rowsOf } from "./Composer";
 
 export interface MakeConfig {
@@ -74,11 +75,10 @@ export interface MakeRecipe {
   onClear: () => void;
 }
 
-const action =
-  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(255_255_255/.32)] disabled:bg-gray-800 disabled:text-gray-400 max-sm:h-11";
-const ring = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(255_255_255/.32)]";
-const selectCls =
-  "h-8 cursor-pointer appearance-none truncate rounded-full bg-transparent pr-5 text-xs text-gray-300 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-[rgb(255_255_255/.32)] disabled:cursor-not-allowed max-sm:h-11";
+const ring = "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-gray-300";
+const action = cn(ring,
+  "inline-flex min-h-8 min-w-11 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-gray-400 max-sm:min-h-11 pointer-coarse:min-h-11");
+const primary = "bg-brand text-[rgb(var(--base-white))] enabled:hover:brightness-110";
 
 export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: boolean }) {
   const id = useId();
@@ -152,37 +152,56 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
         e.preventDefault();
         submit();
       }}
-      className="flex min-w-0 flex-col gap-1 rounded-2xl bg-gray-800/60 py-1 pr-1 pl-3"
+      className="flex min-w-0 shrink-0 flex-col gap-1.5 text-xs"
     >
-      {kinds.length ? (
-        <div role="radiogroup" aria-label="What to make" data-testid="make-kinds" className="flex items-center gap-1 pt-1">
-          {kinds.map((k) => {
-            const on = k.kind === "image";
-            const label = k.kind === "image" ? "Image" : "Video";
-            return (
-              <button
-                key={k.kind}
-                type="button"
-                role="radio"
-                data-testid={`make-kind-${k.kind}`}
-                aria-checked={on}
-                aria-disabled={!k.enabled || undefined}
-                title={k.enabled ? label : `${label}: not yet`}
-                onClick={(e) => (!k.enabled ? e.preventDefault() : undefined)}
-                className={cn(
-                  "inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium max-sm:h-11 max-sm:px-3",
-                  ring,
-                  on ? "bg-gray-700 text-white" : "text-gray-400",
-                  !k.enabled && "cursor-not-allowed opacity-60",
-                )}
-              >
-                {label}
-                {!k.enabled ? <span className="font-normal">· not yet</span> : null}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+        {kinds.length ? (
+          <div role="radiogroup" aria-label="What to make" data-testid="make-kinds" className="flex shrink-0 items-center rounded-lg bg-gray-900 p-0.5 ring-1 ring-white/[.06]">
+            {kinds.map((k) => {
+              const on = k.kind === "image";
+              const label = k.kind === "image" ? "Image" : "Video";
+              return (
+                <button
+                  key={k.kind}
+                  type="button"
+                  role="radio"
+                  data-testid={`make-kind-${k.kind}`}
+                  aria-checked={on}
+                  aria-disabled={!k.enabled || undefined}
+                  title={k.enabled ? label : `${label}: not yet`}
+                  onClick={(e) => (!k.enabled ? e.preventDefault() : undefined)}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium max-sm:h-11 pointer-coarse:h-11",
+                    ring,
+                    on ? "bg-brand/25 text-white ring-1 ring-inset ring-brand/50" : "text-gray-400",
+                    !k.enabled && "cursor-not-allowed",
+                  )}
+                >
+                  {label}
+                  {!k.enabled ? <span className="font-normal">· not yet</span> : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        {options && choice && (
+          <ModelSelect
+            className="ml-auto min-w-36 max-w-full flex-1 basis-36 bg-gray-900 sm:max-w-52"
+            data-testid="gen-model"
+            aria-label="Image model"
+            aria-describedby={`${id}-limits`}
+            title={model && `${model.label} · ${limitsText(model)}`}
+            value={model?.id ?? choice.model}
+            disabled={!!make.busyMode}
+            onChange={(e) => pick(resolveChoice(options, mode, { model: e.target.value }))}
+            models={models.map((m) => ({
+              ...m,
+              title: limitsText(m),
+              suffix: m.id === options.defaults[mode] ? " (default)" : undefined,
+            }))}
+          />
+        )}
+      </div>
       <div className="flex min-w-0 items-end gap-1.5">
         <label htmlFor={`${id}-image`} className="sr-only">
           Describe an image
@@ -199,7 +218,7 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
           placeholder={recipe?.fields.mode === "remix" ? "Image prompt: a remix of the source…" : canRemix ? "Image prompt: a remix of the selection…" : "Image prompt…"}
           onChange={(e) => make.setValue(e.target.value)}
           onKeyDown={onKeyDown}
-          className="max-h-20 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-xs leading-5 text-white outline-none placeholder:text-gray-400 max-sm:min-h-11 max-sm:py-3"
+          className="max-h-20 min-h-9 min-w-0 flex-1 resize-none rounded-lg bg-gray-800/60 px-3 py-2 text-sm leading-5 text-white outline-none placeholder:text-gray-400 focus-visible:ring-1 focus-visible:ring-gray-400 max-sm:min-h-11 pointer-coarse:min-h-11"
         />
       </div>
       {limit.text ? (
@@ -223,7 +242,7 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
             aria-label="Clear the recipe"
             title="Clear the recipe"
             onClick={recipe.onClear}
-            className={cn("grid size-7 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-white max-sm:size-11", ring)}
+            className={cn("grid size-7 shrink-0 place-items-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-white max-sm:size-11 pointer-coarse:size-11", ring)}
           >
             <X className="size-3.5" aria-hidden />
           </button>
@@ -237,25 +256,6 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {options && choice ? (
           <>
-            <label className="relative inline-flex min-w-0 items-center">
-              <span className="sr-only">Image model</span>
-              <select
-                data-testid="gen-model"
-                aria-label="Image model"
-                aria-describedby={`${id}-limits`}
-                value={model?.id ?? choice.model}
-                disabled={!!make.busyMode}
-                onChange={(e) => pick(resolveChoice(options, mode, { model: e.target.value }))}
-                className={cn(selectCls, "max-w-44")}
-              >
-                {models.map((m) => (
-                  <option key={m.id} value={m.id} title={limitsText(m)}>
-                    {m.id === options.defaults[mode] ? `${m.label} (default)` : m.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-0 size-3.5 text-gray-400" aria-hidden />
-            </label>
             <button
               ref={chipRef}
               type="button"
@@ -272,9 +272,10 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
                 e.stopPropagation();
                 setPanelOpen(false);
               }}
-              className={cn("inline-flex h-8 shrink-0 items-center rounded-full bg-gray-700/60 px-3 text-xs text-gray-200 tabular-nums hover:text-white disabled:cursor-not-allowed disabled:text-gray-400 max-sm:h-11", ring)}
+              className={cn("inline-flex min-h-8 min-w-11 items-center justify-center gap-1 rounded-lg bg-gray-800 px-2 text-xs text-gray-200 tabular-nums hover:text-white aria-expanded:bg-gray-700 disabled:cursor-not-allowed disabled:text-gray-400 max-sm:min-h-11 pointer-coarse:min-h-11", ring)}
             >
               {chipText(model, choice, aspect)}
+              {!!settings.length && <ChevronDown className={cn("size-3.5 text-gray-400", panelOpen && "rotate-180")} aria-hidden />}
             </button>
             <label className="relative inline-flex shrink-0 items-center">
               <span className="sr-only">How many images</span>
@@ -289,7 +290,7 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
                   setCount(n);
                   make.onCount?.(n);
                 }}
-                className={selectCls}
+                className={cn(ring, "h-8 cursor-pointer appearance-none rounded-lg bg-gray-800 pr-7 pl-2 text-xs text-gray-200 tabular-nums hover:text-white disabled:cursor-not-allowed max-sm:h-11 pointer-coarse:h-11")}
               >
                 {Array.from({ length: maxCount }, (_, i) => i + 1).map((n) => (
                   <option key={n} value={n}>
@@ -297,40 +298,41 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
                   </option>
                 ))}
               </select>
-              <ChevronDown className="pointer-events-none absolute right-0 size-3.5 text-gray-400" aria-hidden />
+              <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-gray-400" aria-hidden />
             </label>
           </>
         ) : null}
-        <span className="flex-1" />
-        {canRemix ? (
+        <div className="ml-auto flex max-w-full flex-wrap justify-end gap-1.5">
+          {canRemix ? (
+            <button
+              type="button"
+              data-testid="remix-button"
+              aria-label={`Remix ${make.remixCount} selected ${make.remixCount === 1 ? "image" : "images"}`}
+              title="Remix the selected images with this prompt"
+              disabled={off || empty || limit.over}
+              onClick={make.onRemix}
+              className={cn(action, primary)}
+            >
+              {make.busyMode === "remix" ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : <Shuffle className="size-3.5" aria-hidden />}
+              <span className="max-sm:sr-only">Remix</span>
+              {make.remixCount > 1 ? <span className="tabular-nums">{make.remixCount}</span> : null}
+            </button>
+          ) : null}
           <button
             type="button"
-            data-testid="remix-button"
-            aria-label={`Remix ${make.remixCount} selected ${make.remixCount === 1 ? "image" : "images"}`}
-            title="Remix the selected images with this prompt"
+            data-testid="prompt-generate"
+            data-price={price.status}
+            aria-label={`${recipe?.fields.mode === "remix" ? "Remix" : "Generate"} ${count === 1 ? "image" : `${count} images`}${priceWords ? `, ${priceWords === "…" ? "checking the price" : priceWords}` : ""}`}
+            title="Generate new images from this prompt"
             disabled={off || empty || limit.over}
-            onClick={make.onRemix}
-            className={cn(action, "bg-white text-black hover:bg-gray-200")}
+            onClick={() => make.onGenerate(Math.min(count, maxCount))}
+            className={cn(action, "tabular-nums", canRemix ? "bg-gray-700 text-white enabled:hover:bg-gray-600" : primary)}
           >
-            {make.busyMode === "remix" ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : <Shuffle className="size-3.5" aria-hidden />}
-            <span className="max-sm:sr-only">Remix</span>
-            {make.remixCount > 1 ? <span className="tabular-nums">{make.remixCount}</span> : null}
+            {make.busyMode && (recipe || make.busyMode === "generate") ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : null}
+            {recipe?.fields.mode === "remix" ? "Remix" : "Generate"}
+            {priceWords ? <span data-testid="make-price">· {priceWords}</span> : null}
           </button>
-        ) : null}
-        <button
-          type="button"
-          data-testid="prompt-generate"
-          data-price={price.status}
-          aria-label={`${recipe?.fields.mode === "remix" ? "Remix" : "Generate"} ${count === 1 ? "image" : `${count} images`}${priceWords ? `, ${priceWords === "…" ? "checking the price" : priceWords}` : ""}`}
-          title="Generate new images from this prompt"
-          disabled={off || empty || limit.over}
-          onClick={() => make.onGenerate(Math.min(count, maxCount))}
-          className={cn(action, "tabular-nums", canRemix ? "bg-gray-700 text-white hover:bg-gray-600" : "bg-white text-black hover:bg-gray-200")}
-        >
-          {make.busyMode && (recipe || make.busyMode === "generate") ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : null}
-          {recipe?.fields.mode === "remix" ? "Remix" : "Generate"}
-          {priceWords ? <span data-testid="make-price">· {priceWords}</span> : null}
-        </button>
+        </div>
       </div>
       {remixModel && model ? (
         <p data-testid="make-remix-model" className="truncate pr-2 text-[11px] text-amber-200">
@@ -338,7 +340,7 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
         </p>
       ) : null}
       {model ? (
-        <p id={`${id}-limits`} data-testid="make-limits" title={limitsText(model)} className="truncate pr-2 text-[11px] text-gray-400">
+        <p id={`${id}-limits`} data-testid="make-limits" title={limitsText(model)} className={panelOpen ? "px-1 text-[11px] text-gray-400" : "sr-only"}>
           {limitsText(model)}
         </p>
       ) : null}
@@ -355,7 +357,7 @@ export function ImageForm({ make, autoFocus }: { make: MakeConfig; autoFocus?: b
             setPanelOpen(false);
             chipRef.current?.focus();
           }}
-          className="flex min-w-0 flex-col gap-2 pr-2 pb-1"
+          className="flex min-w-0 flex-col gap-2 px-1 pb-1 pointer-coarse:[&_input]:min-h-11 [&_input:focus-visible]:outline-2 [&_input:focus-visible]:outline-gray-300"
         >
           {settings.map((s) => (
             <Stops

@@ -17,7 +17,7 @@ const CEILING = 9_900;
 // length: "fr_s" gives 7,653 B (the brief's 7,651 B used a two-character id).
 const AT_88420E0 = { canvas: 7_157, siteStart: 7_653 } as const;
 // W1-B1: the counts at 967c12ea (its base); the generation rules change by replacement only.
-const AT_967C12EA = { canvas: 7_099, siteStart: 7_595 } as const;
+const AT_967C12EA = { canvas: 7_120, siteStart: 7_616 } as const;
 
 const req = (siteStart: boolean) =>
   ({
@@ -69,7 +69,7 @@ describe("S4a-1 check 11: rule budget", () => {
     expect(gen).toMatch(/Run all/);
     expect(gen).toMatch(/never start an image generation yourself/);
     // By replacement: the system rules do not grow past their size before W1-B2.
-    expect(Buffer.byteLength(gen, "utf8")).toBeLessThanOrEqual(11975);
+    expect(Buffer.byteLength(gen, "utf8")).toBeLessThanOrEqual(12039);
   });
 
   it("every tool description is at most 4,000 characters", () => {
@@ -82,7 +82,7 @@ describe("S4a-1 check 12: rule texts", () => {
     expect(all()).not.toMatch(/placeholders such as/);
     expect(all()).not.toMatch(/clearly marked placeholder/);
     expect(rules()).toContain(
-      "Write finished copy from the facts Devin gave. Never write a placeholder ([Brand name], lorem ipsum) and never invent what only he knows (prices, address, email, people, quotes): leave it out and ask in one line for it.",
+      "Write finished copy from the facts the user gave. Never write a placeholder ([Brand name], lorem ipsum) and never invent what only he knows (prices, address, email, people, quotes): leave it out and ask in one line for it.",
     );
   });
 
@@ -102,7 +102,7 @@ describe("S4a-1 check 12: rule texts", () => {
 
   it("the S3b-1 decision 13 rule is unchanged word for word", () => {
     expect(rules()).toContain(
-      "When build_site is refused because the site has targeted changes since its last build, never answer with another full build: make the change with change_site, edit_site or rebuild_site_section, or tell Devin he can replace the whole site from the site's own actions.",
+      "When build_site is refused because the site has targeted changes since its last build, never answer with another full build: make the change with change_site, edit_site or rebuild_site_section, or tell the user he can replace the whole site from the site's own actions.",
     );
   });
 

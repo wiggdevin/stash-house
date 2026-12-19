@@ -23,7 +23,7 @@ describe("level and aspect from the frame", () => {
     expect(frameFit(MOCK_TABLE, c, FRAME)).toEqual({ crop: false, smaller: false });
   });
 
-  it("keeps a default that already covers the frame, and a level Devin named even when it is smaller", () => {
+  it("keeps a default that already covers the frame, and a level the user named even when it is smaller", () => {
     expect(normalizeChoice(HIGGSFIELD_TABLE, "generate", { frame: FRAME, sourceCount: 0 })).toMatchObject({ model: "nano_banana_2", resolution: "2k" });
     expect(normalizeChoice(HIGGSFIELD_TABLE, "generate", { model: "nano_banana_3", frame: FRAME, sourceCount: 0 })).toMatchObject({ resolution: "2k" });
     expect(normalizeChoice(HIGGSFIELD_TABLE, "generate", { model: "text2image_soul_v2", frame: FRAME, sourceCount: 0 })).toMatchObject({ quality: "2k", aspect: "16:9" });
@@ -53,7 +53,7 @@ describe("rules by replacement", () => {
   it("the generation rule names the default model and level, not the lowest level", () => {
     const rule = generationOptionsRule();
     expect(rule).not.toMatch(/lowest level/);
-    expect(rule).toMatch(/default model and level unless Devin names one/);
+    expect(rule).toMatch(/default model and level unless the user names one/);
   });
 
   it("estimate_generation tells the model to estimate each shot with its frameId, and returns no generations-left number", async () => {

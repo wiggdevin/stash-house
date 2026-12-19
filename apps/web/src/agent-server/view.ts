@@ -347,7 +347,7 @@ export const VIEW_FRAME_LIMITS = { ...EXPORT_LIMITS, timeoutMs: 20_000, loadTime
 const NOT_SEEN = "you did not see it";
 /** Site reasons stay within the 200 characters view_frame passes on (SKIP_REASON_MAX). */
 const SITE_PREVIEW = `a live preview this renderer cannot draw, so ${NOT_SEEN}.`;
-const SITE_READ = "only if Devin selected the site frame or you built it; else ask him to select it";
+const SITE_READ = "only if user selected the site frame or you built it; else ask him to select it";
 
 /** Sum the sizes of the distinct local files the frame page loads for its layers (frame-html.ts: a video with a poster shows the poster). */
 export function frameMediaBytes(run: LiveRun, snap: FrameSnapshot, posterOf = posterLookup(run.storeScope)): number {

@@ -265,7 +265,7 @@ function fitSelection(out: Json, items: Json[], offset: number, total: number): 
   // Checked once more after every fallback: the not-viewed ids go next (the count stays), and a page that still does
   // not fit is refused rather than sent over the runner's line limit.
   if (!fits(out)) omitUnseenIds(out);
-  if (!fits(out)) throw new ToolError("this selection page is too large to return; ask Devin to select fewer items");
+  if (!fits(out)) throw new ToolError("this selection page is too large to return; ask the user to select fewer items");
   return out;
 }
 function omitUnseenIds(out: Json) {
@@ -464,7 +464,7 @@ export function frameNote(shown: number, skipped: number, more: number, timed = 
       ? "One image block follows with stills in frameTimesMs order, left to right then down. Video layers are static. Only the sampled times are shown."
       : shown
       ? "One image block follows per entry of `shown`, in this order: a still render of each frame (downscaled; videos show a poster, motion its rest pose). Judge those frames from the images."
-      : "No image came back: you have NOT seen any frame in this call. Tell Devin plainly that you could not see it and why (see `skipped`), then answer only from the layout (get_canvas), saying it is layout only.",
+      : "No image came back: you have NOT seen any frame in this call. Tell the user plainly that you could not see it and why (see `skipped`), then answer only from the layout (get_canvas), saying it is layout only.",
   ];
   if (shown && skipped) parts.push("You did NOT see the frames in `skipped`: say so and why, and treat anything you say about them as layout only.");
   if (more) parts.push(`${more} more frame(s) are in view but were not rendered; pass their frameIds to see them.`);
@@ -610,7 +610,7 @@ function outsideMoveTargets(doc: Doc, ids: readonly string[], withParents = true
 }
 
 /**
- * Where an estimated picture goes (W1-B1): into `frameId`, a frame this agent made or Devin selected (no frame grants);
+ * Where an estimated picture goes (W1-B1): into `frameId`, a frame this agent made or the user selected (no frame grants);
  * else beside the selection (left edge past its right side, at its middle); else the middle of the visible band.
  */
 function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json | undefined {
@@ -622,7 +622,7 @@ function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json |
   if (frameId) {
     // No canvas, no check: a frameId needs the strict own-or-selected check, so it fails closed (needCanvas).
     const why = agentEditRefusal(needCanvas(ctx), frameId, origin(ctx), ctx.config.context.selectedNodeIds);
-    if (why) throw new ToolError(`${why}. Use only a frame you made or Devin selected.`);
+    if (why) throw new ToolError(`${why}. Use only a frame you made or the user selected.`);
     return { canvasId, frameId };
   }
   if (!ctx.canvas) return { canvasId };
@@ -647,8 +647,8 @@ function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json |
 const MAX_LANDING_FRAMES = 24;
 
 /**
- * Frames an estimate with no frameId could have named: storyboard shots this agent made or Devin selected, and
- * eligible ad, motion or unbound frames that Devin selected. Only frames the server takes (generationTarget) and this agent may write
+ * Frames an estimate with no frameId could have named: storyboard shots this agent made or the user selected, and
+ * eligible ad, motion or unbound frames that the user selected. Only frames the server takes (generationTarget) and this agent may write
  * (agentEditRefusal) count, so a retry with a listed id is never refused for the frame. A thread resumed from before
  * frameId existed repeats its old calls and ignores the prompt rule, so the tool refuses and lists these ids
  * (finding 2026-12-11).
@@ -666,7 +666,7 @@ function landingFrames(ctx: ToolContext): { id: string; name: string }[] {
 }
 
 async function startGeneration(ctx: ToolContext, mode: "generate" | "remix", input: AgentToolInput<"generate_image">) {
-  if (!ctx.config.allowGeneration) throw new ToolError("the agent cannot start a generation: call estimate_generation, and Devin clicks Run on the estimate card in the chat to make the image");
+  if (!ctx.config.allowGeneration) throw new ToolError("the agent cannot start a generation: call estimate_generation, and the user clicks Run on the estimate card in the chat to make the image");
   if (ctx.budget.generations >= ctx.config.maxGenerations) throw new ToolError(`this run may start at most ${ctx.config.maxGenerations} generations`);
   // Count the slot before the first await: two parallel calls must not both pass the check above (audit 2026-12-08).
   ctx.budget.generations++;
@@ -693,7 +693,7 @@ async function submitGeneration(ctx: ToolContext, mode: "generate" | "remix", in
   if (!estimate.allowed) throw new ToolError(estimate.reason ?? "the daily cap is reached");
   if (estimate.provider !== "mock") {
     const price = `${estimate.credits} ${estimate.credits === 1 ? "credit" : "credits"}`;
-    throw new ToolError(`A paid run needs Devin's approval (${price}). Ask Devin to press Run on the estimate card in the chat.`);
+    throw new ToolError(`A paid run needs the user's approval (${price}). Ask the user to press Run on the estimate card in the chat.`);
   }
   const place = input.place !== false && ctx.config.scope.type === "canvas";
   const canvas = place && ctx.config.scope.type === "canvas" ? { canvasId: ctx.config.scope.canvasId, ...(input.x !== undefined ? { x: input.x } : {}), ...(input.y !== undefined ? { y: input.y } : {}) } : null;
@@ -714,7 +714,7 @@ async function submitGeneration(ctx: ToolContext, mode: "generate" | "remix", in
 }
 
 /**
- * The mock provider draws a flat colour (dock intent decision 2): the result says so, so the agent tells Devin it is a
+ * The mock provider draws a flat colour (dock intent decision 2): the result says so, so the agent tells the user it is a
  * placeholder and never presents it, or uses it, as a real image.
  */
 const placeholderNote = (j: GenJob) =>
@@ -1261,7 +1261,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       const open = landingFrames(ctx);
       if (open.length)
         throw new ToolError(
-          `no frameId: ${open.length} frame(s) here can take this picture. Call again with the frameId of the frame this picture is for (one estimate per frame). Only when Devin asked for a loose picture outside every frame, pass loose: true. The frames: ${untrusted(open.slice(0, MAX_LANDING_FRAMES).map((f) => ({ frameId: f.id, name: clip(f.name, 60) })))}`,
+          `no frameId: ${open.length} frame(s) here can take this picture. Call again with the frameId of the frame this picture is for (one estimate per frame). Only when the user asked for a loose picture outside every frame, pass loose: true. The frames: ${untrusted(open.slice(0, MAX_LANDING_FRAMES).map((f) => ({ frameId: f.id, name: clip(f.name, 60) })))}`,
         );
     }
     const canvas = generationCanvas(ctx, input.frameId);
@@ -1355,7 +1355,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const inView = input.frameIds ? null : framesInView(doc, ctx.config.context);
     const frameIds = input.frameIds ?? inView!.ids;
     if (!frameIds.length)
-      throw new ToolError("no frame is selected or in Devin's view, so you have seen nothing; pass frameIds (get_canvas lists the frames) or say you cannot see one");
+      throw new ToolError("no frame is selected or in the user's view, so you have seen nothing; pass frameIds (get_canvas lists the frames) or say you cannot see one");
     const used = ctx.budget.views ?? 0;
     if (used >= MAX_VIEW_CALLS) {
       const id = frameIds[0]!;
@@ -1451,15 +1451,15 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   generate_image:
     "Generate an image from a prompt; saves it as a user item and (on a canvas) places it. Optional sources (0-4 items from the selection, this canvas or the context board) are passed as reference images when the image provider takes them; otherwise the call is refused with a plain message and nothing is spent.",
   remix_image:
-    "Image-to-image from 1-4 items or parts plus a prompt; saves and places like generate_image. Sources may be any item in Devin's selection, on this canvas, or on the board in context, plus results this run made; anything else is refused.",
+    "Image-to-image from 1-4 items or parts plus a prompt; saves and places like generate_image. Sources may be any item in the user's selection, on this canvas, or on the board in context, plus results this run made; anything else is refused.",
   view_items:
     "Look at up to 6 items (their cover, or a named part such as assets[2]): returns the real images, downscaled. Use it before design, generation or remix requests, and name the references you looked at in your reply. No items: the next 6 selected items you have not viewed yet. Local media only. Motion returns an ordered grid, left to right then down, with frameTimesMs and largestChangesMs. Pass motion {startMs,endMs} on that item to inspect a shorter interval or continue partial coverage at resumeAtMs. Report gaps and stills. Never claim continuous playback.",
   view_frame:
-    "Look at up to 3 frames on this canvas as a still render (layers, text, shapes and images together; videos as a poster), downscaled to about 1024 px. For a site you built, changed or rebuilt this run, pass frameIds with only its owner frame id to see the first screen. Optional site:{width:1440|390,act:0,progress:0.5} samples a zero-based index act at raw progress 0..1. Omit act and progress together for the top. Check progress, travel (CSS px), note (why progress differs), counts, overflow, viewsLeft and siteViewsLeft. For one motion frame, pass frameIds with just its id and timesMs (1 to 9 timestamps in whole milliseconds, from zero up to but excluding the end) to see those poses in one labelled grid. Without timesMs, motion is at rest. No frameIds: the frames Devin selected, else the frames most in his view. Use it before you describe, judge or change a frame. You did not see frames in `skipped` (reasons included).",
+    "Look at up to 3 frames on this canvas as a still render (layers, text, shapes and images together; videos as a poster), downscaled to about 1024 px. For a site you built, changed or rebuilt this run, pass frameIds with only its owner frame id to see the first screen. Optional site:{width:1440|390,act:0,progress:0.5} samples a zero-based index act at raw progress 0..1. Omit act and progress together for the top. Check progress, travel (CSS px), note (why progress differs), counts, overflow, viewsLeft and siteViewsLeft. For one motion frame, pass frameIds with just its id and timesMs (1 to 9 timestamps in whole milliseconds, from zero up to but excluding the end) to see those poses in one labelled grid. Without timesMs, motion is at rest. No frameIds: the frames the user selected, else the frames most in his view. Use it before you describe, judge or change a frame. You did not see frames in `skipped` (reasons included).",
   get_board: "Read one board's items (summaries with colours and typefaces), paged with cursor; limit up to 50.",
   get_generation: "State of a generation job this run started.",
   add_card:
-    "Add a note card (title, body) or a checklist card (title, rows of {text, done}) to this canvas. Without x/y it goes to a free spot in Devin's view. Returns the card with its row ids.",
+    "Add a note card (title, body) or a checklist card (title, rows of {text, done}) to this canvas. Without x/y it goes to a free spot in the user's view. Returns the card with its row ids.",
   update_card: "Change a card's title, or a note's body. Only a card you made or the user selected; locked cards are refused.",
   set_card_row: "Tick or untick one checklist row (done), or change its text. Row ids come from get_card, get_canvas, get_selection or add_card. Only a card you made or the user selected.",
   add_card_row: "Add a row at the end of a checklist card. Only a card you made or the user selected.",

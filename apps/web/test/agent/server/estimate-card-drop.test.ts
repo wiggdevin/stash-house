@@ -110,7 +110,7 @@ emit({ type: "result", subtype: "success", result: "Click Run on both cards." })
     expect(before).toHaveLength(2);
     expect(new Set(before.map((r) => r.n)).size).toBe(2);
 
-    // Devin clicks Run on both cards: each made item keeps its own number.
+    // the user clicks Run on both cards: each made item keeps its own number.
     for (const e of estimates) {
       const res = await generatePost(new Request(`${apiBase}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(runBody(e.request!, e.estimate)) }));
       expect(res.status).toBe(202);

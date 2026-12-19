@@ -122,7 +122,7 @@ describe("chat -> MCP server -> sync and generate", () => {
     // Each conversation is its own agent (audit 2026-12-08), so one chat cannot remove another chat's nodes.
     const me = `agent:chat.${(events[0] as { conversationId: string }).conversationId}`;
 
-    // Devin clicks Run on the card: the app's own body (the request as estimated, maxCredits = the estimate, the
+    // the user clicks Run on the card: the app's own body (the request as estimated, maxCredits = the estimate, the
     // approved tuple), no run header.
     const run = await generate.POST(new Request(`${origin}/api/generate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(runBody(request, ests[0]!.estimate)) }));
     expect(run.status).toBe(202);

@@ -1,5 +1,5 @@
 /**
- * Gemini 4 Neon through the Antigravity CLI (`agy`) on Devin's Ultra subscription. The :11458 proxy answers "tool
+ * Gemini 4 Neon through the Antigravity CLI (`agy`) on the user's Ultra subscription. The :11458 proxy answers "tool
  * execution disabled" (proved 2026-12-07), so this runs the CLI with an isolated HOME per conversation:
  *   <work>/agy/<conversationId>/
  *     .gemini/config/config.json     review-every-step preset, terminal auto-run off, sandbox on, files outside the

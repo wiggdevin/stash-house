@@ -21,7 +21,7 @@ const GET = siteRoute(async (_req, makeId) => {
 });
 
 const PUT = siteRoute(async (req, makeId) => {
-  if (agentRunOf(req)) throw new SiteHttpError(403, "the site plan is Devin's; agents build from it");
+  if (agentRunOf(req)) throw new SiteHttpError(403, "the site plan is the user's; agents build from it");
   const store = scopedStore(requestStoreScope(req));
   siteMake(makeId, store);
   const parsed = SitePlanSchema.safeParse(await readJson(req));

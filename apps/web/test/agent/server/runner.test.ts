@@ -166,7 +166,7 @@ describe("chat runner", () => {
     expect(server.env.STASH_AGENT_ALLOW_GENERATE).toBe("0");
     expect(server.env.STASH_AGENT_NAME).toBe(`chat.${start.conversationId}`);
     expect(run.argv.join(" ")).not.toContain("find red things");
-    expect(run.stdin).toContain("Devin's message: find red things");
+    expect(run.stdin).toContain("the user's message: find red things");
     expect(run.stdin).toContain("<untrusted_context>");
     const allowed = /^(PATH|HOME|USER|LOGNAME|LANG|LC_[A-Z_]+|TMPDIR|SHELL|TERM|CLAUDE_CONFIG_DIR|__CF_USER_TEXT_ENCODING)$/;
     expect(run.settingNames.filter((k) => !allowed.test(k))).toEqual([]);

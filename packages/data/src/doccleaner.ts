@@ -3,7 +3,7 @@
  * "Get it for FREE", builder promo links, price and PageSpeed lines); only what describes the thing stays: what it
  * is, its design features, palette, type, facts, and every prompt. Pure functions; the files on disk never change.
  *
- * Ported from stash-library `mock-server/lib/doccleaner.mjs` (branch feat/excalidraw-canvas, Devin's own repo) to
+ * Ported from stash-library `mock-server/lib/doccleaner.mjs` (branch feat/excalidraw-canvas, the user's own repo) to
  * TypeScript with the same rules. Owner: Maker-B.
  */
 

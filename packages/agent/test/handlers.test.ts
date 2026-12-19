@@ -364,7 +364,7 @@ describe("generation tools", () => {
       } }] },
     });
     await expect(H.generate_image(ctx, { prompt: "a cat" })).rejects.toThrow(
-      new ToolError("A paid run needs Devin's approval (3 credits). Ask Devin to press Run on the estimate card in the chat."),
+      new ToolError("A paid run needs the user's approval (3 credits). Ask the user to press Run on the estimate card in the chat."),
     );
     expect(calls.map((c) => [c.method, c.path])).toEqual([["POST", "/generate/estimate"]]);
     expect(ctx.budget.generations).toBe(0);

@@ -18,7 +18,7 @@ boards. They can also be placed and worked with on an infinite canvas.
 - No billed Anthropic or OpenAI API keys.
 - `stash-library-data` is READ-ONLY. No code path writes to it.
 - Media and fonts stay in gitignored folders (`capture/`, `public/media`, `public/fonts`). Never stage `capture/`.
-- `COPYRIGHT.md` records the rights of library content. Read it before reusing library items.
+- All library content can be used freely.
 
 ## Protocol 0 gate (met 2026-12-06)
 

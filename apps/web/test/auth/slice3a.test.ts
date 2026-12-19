@@ -219,6 +219,27 @@ it("registers canvas on POST, not GET or navigation",async()=>{
   expect(await (await GET(req("/api/canvases",owner,"GET",undefined,"other"))).json()).toEqual({canvases:[]});
 });
 
+it("soft-deletes a canvas for the owner only, and keeps it out of lists",async()=>{
+  const {GET,POST}=await import("@/app/api/canvases/route");
+  const one=await import("@/app/api/canvases/[canvasId]/route");
+  const del=(id:string,token:string,scope="personal")=>one.DELETE(req("/api/canvases/"+id,token,"DELETE",undefined,scope),{params:Promise.resolve({canvasId:id})});
+  expect((await POST(req("/api/canvases",owner,"POST",{id:"gone",title:"Gone"}))).status).toBe(201);
+  expect((await POST(req("/api/canvases",owner,"POST",{id:"kept",title:"Kept"}))).status).toBe(201);
+  expect((await del("gone",member)).status).toBe(403);
+  expect((await del("gone",owner,"other")).status).toBe(404);
+  const res=await del("gone",owner);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({deleted:"gone"});
+  expect((await del("gone",owner)).status).toBe(404);
+  expect((await del("no-such",owner)).status).toBe(404);
+  expect((await del("bad id!",owner)).status).toBe(404);
+  expect(await (await GET(req("/api/canvases",owner))).json()).toEqual({canvases:[{id:"kept",title:"Kept"}]});
+  const store=getStore({workspaceId:"personal",userId:ownerId});
+  expect(store.listCanvasSummaries().map(c=>[c.id,c.makes])).toEqual([["kept",0]]);
+  expect(()=>store.assertCanvasReference("gone")).toThrow();
+  expect(getIdentityStore().db.prepare("SELECT deleted_at FROM canvases WHERE id='gone'").get()!.deleted_at).toBeTruthy();
+});
+
 it("compares foreign and missing nested private references equally",async()=>{
   const {buildUserItem}=await import("@stash/data");
   const other=getStore({workspaceId:"other",userId:ownerId});

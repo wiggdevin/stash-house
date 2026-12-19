@@ -32,7 +32,7 @@ export interface LiveRun {
   fenceFrameId?: string;
   /** The CLI session this run resumes, as `<provider>|<session id>` (fence.ts resumeRefusal); absent on a fresh one. */
   resumeSession?: string;
-  /** Nodes Devin selected for this turn: with the agent's own nodes, the only frames its estimates may target (B-02). */
+  /** Nodes the user selected for this turn: with the agent's own nodes, the only frames its estimates may target (B-02). */
   selectedNodeIds?: readonly string[];
   /**
    * Library items this conversation found with search_library, in this run or an earlier turn (placeholders skipped). Allowed in a site only (dock intent

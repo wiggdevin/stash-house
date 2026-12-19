@@ -5,7 +5,7 @@
  * search_web_references: spends one webSearches unit, then posts the input ({ q, limit, source, award, tags, color,
  * technology, kind }) to the loopback search route. source awwwards (default) reads one Awwwards listing page (port of
  * the MIT awwwards-mcp parsers, apps/web/src/maker/web-refs); source inspo searches a local catalogue with no network. The answer is
- * untrusted scraped text plus a set id; the chat shows the set as a grid where Devin saves picks. This tool cannot
+ * untrusted scraped text plus a set id; the chat shows the set as a grid where the user saves picks. This tool cannot
  * save, fetch a page or name a URL.
  */
 import { WebRefSetSchema } from "@stash/schema";
@@ -36,12 +36,12 @@ export const handlers: Pick<ToolHandlers, Names> = {
       source: set.data.source,
       coverage: set.data.coverage ?? "exact",
       results: set.data.results.map((r) => ({ index: r.index, title: r.title, studio: r.studio, tags: r.tags, awards: r.awards, liveUrl: r.liveUrl, kind: r.kind ?? "site" })),
-      note: "Shown to Devin as a grid in the chat; he saves the ones he wants. You cannot save them. Describe what you found in a line or two. coverage: exact = every filter applied, approximate = the used field says what was not applied, none = nothing matched (try fewer filters).",
+      note: "Shown to the user as a grid in the chat; he saves the ones he wants. You cannot save them. Describe what you found in a line or two. coverage: exact = every filter applied, approximate = the used field says what was not applied, none = nothing matched (try fewer filters).",
     });
   },
 };
 
 export const descriptions: Record<Names, string> = {
   search_web_references:
-    "Search website design references (one call reads one Awwwards listing page or the local Inspo catalogue; at most 3 calls per run). q: plain words such as a style, industry or technology (\"portfolio\", \"ecommerce\", \"webgl\"). Optional filters: award (sotd, sotm, soty, nominees, developer, honorable, ecommerce, portfolio, typography), tags (up to 5), technology (\"three.js\"), color (#RRGGBB, Awwwards only). source \"awwwards\" (default) or \"inspo\" (a local catalogue of sites and component patterns: no network, so no screenshots; kind \"site\" or \"component\"). Answers titles, studios, tags, awards, kind and a coverage field (exact, approximate or none); Devin sees the cards in the chat and saves the ones he wants.",
+    "Search website design references (one call reads one Awwwards listing page or the local Inspo catalogue; at most 3 calls per run). q: plain words such as a style, industry or technology (\"portfolio\", \"ecommerce\", \"webgl\"). Optional filters: award (sotd, sotm, soty, nominees, developer, honorable, ecommerce, portfolio, typography), tags (up to 5), technology (\"three.js\"), color (#RRGGBB, Awwwards only). source \"awwwards\" (default) or \"inspo\" (a local catalogue of sites and component patterns: no network, so no screenshots; kind \"site\" or \"component\"). Answers titles, studios, tags, awards, kind and a coverage field (exact, approximate or none); the user sees the cards in the chat and saves the ones he wants.",
 };

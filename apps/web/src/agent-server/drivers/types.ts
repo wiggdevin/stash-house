@@ -50,7 +50,7 @@ export interface DriverInput {
   resume: string | null;
   /** Fixed rules: a system prompt (Claude), developer instructions (Codex) or GEMINI.md (agy). Never in the user turn. */
   system: string;
-  /** The user turn: untrusted context block, then Devin's message. */
+  /** The user turn: untrusted context block, then the user's message. */
   prompt: string;
   /** The stash MCP server, as the Claude path starts it. */
   mcp: McpLaunch;

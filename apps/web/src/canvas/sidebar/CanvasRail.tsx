@@ -1,6 +1,9 @@
 "use client";
 /** The viewer's rail. Only the tool strip scrolls. */
-import { ChevronLeft, ChevronRight, Images, ListTree, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { appPath, unscopedPath } from "@stash/schema";
+import Link from "@/lib/auth/scoped-link";
+import { matchingPage } from "@/lib/auth/route-policy";
+import { ArrowLeft, ChevronLeft, ChevronRight, Images, LayoutGrid, ListTree, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useCallback, useId, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { BOTTOM_RAIL_HEIGHT, DOCK_GAP, railWidth } from "../layout";
@@ -36,9 +39,29 @@ export function railMenuPlace(button: HTMLElement | null, side: number, height: 
   return { left, top, maxHeight: Math.max(44, floor - top - 8) };
 }
 
+// Next client transitions do not update document.referrer. The Navigation API exposes the
+// actual adjacent entry, including after Forward. Never send Back out of this workspace.
+function canReturnInApp() {
+  const { navigation } = window as Window & {
+    navigation?: { currentEntry: { index: number } | null; entries(): { url: string | null }[] };
+  };
+  const previous = navigation
+    ? navigation.entries()[(navigation.currentEntry?.index ?? 0) - 1]?.url
+    : window.history.length > 1 && document.referrer;
+  if (!previous) return false;
+  const url = new URL(previous);
+  const path = unscopedPath(url.pathname);
+  return url.origin === window.location.origin && url.pathname !== window.location.pathname
+    && !!matchingPage(path) && appPath(path) === url.pathname;
+}
+
+const navControl =
+  "inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-full text-xs font-medium text-gray-300 transition-colors hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gray-300 max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+
 interface RailProps {
   collapsed: boolean;
   columnWidth: number;
+  navLayout: "full" | "compact" | "below";
   onToggleRail: () => void;
   model: CanvasSidebar;
   narrow: boolean;
@@ -51,7 +74,8 @@ interface RailProps {
   children: ReactNode;
 }
 
-export function CanvasRail({ model, narrow, bottom, horizontal, collapsed, columnWidth, onToggleRail, room, settings, children }: RailProps) {
+export function CanvasRail({ model, narrow, bottom, horizontal, collapsed, columnWidth, navLayout, onToggleRail, room, settings, children }: RailProps) {
+  const compactNav = navLayout !== "full";
   const label = collapsed ? "Expand toolbar" : "Collapse toolbar";
   const toolbarId = useId();
   const expandedStyle = horizontal ? { height: BOTTOM_RAIL_HEIGHT } : { width: railWidth(narrow), bottom: narrow ? bottom : 0 };
@@ -62,29 +86,51 @@ export function CanvasRail({ model, narrow, bottom, horizontal, collapsed, colum
       data-expanded={model.open || undefined}
       aria-label="Canvas rail"
       onPointerDown={(e) => e.stopPropagation()}
-      style={collapsed ? { left: columnWidth, top: columnWidth ? 20 : 8 } : expandedStyle}
-      className={collapsed ? "absolute z-[29] rounded-r-2xl border border-l-0 border-white/[.08] bg-[#151515] shadow-md" : cn(
+      style={collapsed ? { left: columnWidth, top: 0 } : expandedStyle}
+      className={collapsed ? "absolute z-[29]" : cn(
         "absolute left-0 z-[29] flex items-center border-white/[.06] bg-[#151515]",
         horizontal ? "inset-x-0 bottom-0 justify-center border-t px-2 max-[388px]:px-1" : "top-0 flex-col border-r py-2",
         room < 438 && "py-px",
         !horizontal && narrow && "rounded-br-[20px] border-b",
       )}
     >
-      {!horizontal && (
-        <button
-          ref={collapsed ? model.toggleRef : undefined}
-          type="button"
-          data-testid="canvas-rail-toggle"
-          aria-label={label}
-          title={label}
-          aria-expanded={!collapsed}
-          aria-controls={collapsed ? undefined : toolbarId}
-          onClick={onToggleRail}
-          className={cn(RAIL_BUTTON, "aria-expanded:bg-transparent aria-expanded:hover:bg-[#2f2f2f]", collapsed && "sm:size-11")}
+      <div
+        data-testid="canvas-navigation"
+        className={cn("fixed flex items-center rounded-full bg-gray-900 shadow-lg ring-1 ring-gray-800", navLayout === "below" ? "top-16" : "top-3")}
+        style={{ left: columnWidth + (horizontal || collapsed ? 0 : railWidth(narrow)) + DOCK_GAP }}
+      >
+        <Link
+          href="/"
+          aria-label="Back to library"
+          className={cn(navControl, "px-2 text-white")}
+          onClick={(e) => {
+            if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !canReturnInApp()) return;
+            e.preventDefault();
+            window.history.back();
+          }}
         >
-          {collapsed ? <ChevronRight aria-hidden /> : <ChevronLeft aria-hidden />}
-        </button>
-      )}
+          <ArrowLeft aria-hidden className="size-4 max-[360px]:hidden" />
+          Back
+        </Link>
+        <Link href="/canvas" aria-label="Canvases" title="Canvases" className={cn(navControl, !compactNav && "px-2.5")}>
+          {compactNav ? <LayoutGrid aria-hidden className="size-4" /> : "Canvases"}
+        </Link>
+        {!horizontal && (
+          <button
+            ref={collapsed ? model.toggleRef : undefined}
+            type="button"
+            data-testid="canvas-rail-toggle"
+            aria-label={label}
+            title={label}
+            aria-expanded={!collapsed}
+            aria-controls={collapsed ? undefined : toolbarId}
+            onClick={onToggleRail}
+            className={navControl}
+          >
+            {collapsed ? <ChevronRight className="size-4" aria-hidden /> : <ChevronLeft className="size-4" aria-hidden />}
+          </button>
+        )}
+      </div>
       {!collapsed && (
         <RailContents toolbarId={toolbarId} model={model} horizontal={horizontal} narrow={narrow} room={room} settings={settings}>
           {children}
