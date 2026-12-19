@@ -6,6 +6,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { AgentContext, ChatEvent } from "@stash/schema";
 import type { LiveRun } from "@/agent-server/state";
 import { fixtureScope } from "../fixture-store";
+import { PNG_1X1 } from "../library/_helpers";
 import { ndjson, post, tempStore } from "../agent/server/helpers";
 import { breakJournal, canBreakJournal, scripted, writeScriptedCli } from "./run-restart-helpers";
 
@@ -15,7 +16,8 @@ const {
   agentGlobals, closeRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal, settleJobs, takeRunChanges,
 } = await import("@/agent-server/state");
 const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
-const { pendingRunChanges } = await import("@/agent-server/recovery");
+const { ensureRunsRecovered, pendingRunChanges } = await import("@/agent-server/recovery");
+const { deleteUploads, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 
 const cli = writeScriptedCli(dir);
 const LIB = { type: "library" } as const;
@@ -174,6 +176,34 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     // A journal folder that is not private makes it throw, so the sweep skips instead of deleting.
     chmodSync(journalDir(), 0o755);
     try { expect(() => pendingRunChanges()).toThrow(/unsafe/); } finally { chmodSync(journalDir(), 0o700); }
+  });
+});
+
+describe("uploads that recorded changes still name", () => {
+  it("after ensureRunsRecovered, an upload a live run's change or a crashed run's journal names is not deleted", () => {
+    setPendingAgentChanges(null);
+    const store = getStore(fixtureScope());
+    const upload = () => saveUpload(PNG_1X1, store).path;
+    const [live, crashed, loose] = [upload(), upload(), upload()];
+    ensureRunsRecovered();
+
+    const run = liveRun();
+    expect(recordRunChange(run.runId, { action: "delete_item", item: { media: { root: "store", path: live } } }, "Deleted")).toBe(true);
+    const gone = openRunJournal(journalDir(), {
+      runId: newRunId(), boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 7, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+      workspaceId: store.scope.workspaceId, userId: store.scope.userId, scope: "library", conversationId: `c_${"d".repeat(32)}`, userMessageId: `m_${"e".repeat(32)}`,
+    });
+    gone.change({ action: "delete_item", item: { media: { root: "store", path: crashed } } });
+    gone.keep();
+
+    expect(deleteUploads([live, crashed, loose], store)).toBe(1);
+    expect([uploadExists(live, store), uploadExists(crashed, store), uploadExists(loose, store)]).toEqual([true, true, false]);
+
+    // Once the run's receipt is stored and its journal gone (or retracted and discarded), the upload is free again.
+    takeRunChanges(run); run.journal!.discard();
+    expect(deleteUploads([live], store)).toBe(1);
+    rmSync(gone.path);
+    expect(deleteUploads([crashed], store)).toBe(1);
   });
 });
 

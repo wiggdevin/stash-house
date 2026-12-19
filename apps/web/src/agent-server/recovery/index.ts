@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AgentStore, assertOutsideDataHome, defaultStorePath, getStore, ReceiptStore } from "@stash/data";
+import { AgentStore, assertOutsideDataHome, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
 import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
@@ -78,6 +78,14 @@ export function pendingRunChanges(workspaceId?: string): Array<Record<string, un
   return [...live, ...scanJournalChanges(journalRoot(), workspaceId)];
 }
 
+/**
+ * Tells the upload sweep and upload deletes about pendingRunChanges, so media that a recorded but not yet stored change
+ * names is kept. ensureRunsRecovered calls it; call it (or ensureRunsRecovered) at server start, before serving.
+ */
+export function registerPendingRunChanges(): void {
+  setPendingAgentChanges((workspaceId) => pendingRunChanges(workspaceId));
+}
+
 /** A reply that ended while its run was cut off: the run stopped before it could finish the reply. */
 export const wasCutOff = (m: Pick<ChatMessage, "role" | "events">): boolean =>
   m.role === "assistant" && m.events.some((e) => isErrorWith(e, INTERRUPTED_MESSAGE) || isErrorWith(e, RESTART_MESSAGE));
@@ -86,6 +94,7 @@ export interface RecoveryReport { recovered: string[]; skipped: string[]; failed
 
 /** Runs recovery once per server process. Never throws: a failure leaves the journals for the next start. */
 export function ensureRunsRecovered(): void {
+  registerPendingRunChanges();
   const g = agentGlobals();
   if (g.runsRecovered) return;
   g.runsRecovered = true;
