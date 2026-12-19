@@ -11,6 +11,7 @@ import { copyOrMoveSaves, deleteSavedItems, removeBoardSaves } from "./batch-sav
 import { ChromeStore } from "./chrome-store";
 import { mergeBoards } from "./board-tools";
 import { StoreAccessError, type Store } from "./store";
+import { holdMedia, uploadPathsOfChange } from "./uploads";
 import { nowIso, strictWorkspace } from "./util";
 
 /**
@@ -124,11 +125,17 @@ export class AgentChangeTooLargeError extends Error {
 }
 export const isAgentChangeTooLargeError = (e: unknown): e is AgentChangeTooLargeError => e instanceof AgentChangeTooLargeError;
 
-function storeChange(action: StoreChangeAction, rows: Partial<RowDiffSet>, merge?: StoreAgentChange["merge"]): StoreAgentChange {
+/**
+ * Builds the change and, when its rows reference uploads, takes a media hold on them in the caller's transaction:
+ * the bytes an undo needs stay on disk until the change is recorded on a receipt (ReceiptStore.record releases it).
+ */
+function storeChange(store: Store, action: StoreChangeAction, rows: Partial<RowDiffSet>, merge?: StoreAgentChange["merge"]): StoreAgentChange {
   const full = { ...emptyRowDiffSet(), ...rows };
   const largest = Math.max(...Object.values(full).map((d) => d.length), merge?.copies.length ?? 0, merge?.duplicates.length ?? 0);
   if (largest > AGENT_CHANGE_ROWS_MAX) throw new AgentChangeTooLargeError(action, largest);
-  return StoreAgentChangeSchema.parse({ v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}) });
+  const change = StoreAgentChangeSchema.parse({ v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}) });
+  const hold = holdMedia(store, uploadPathsOfChange(change));
+  return hold ? { ...change, mediaHoldId: hold } : change;
 }
 export const isStoreChangeEmpty = (c: StoreAgentChange): boolean => Object.values(c.rows).every((d) => d.length === 0);
 const slot = (s: Pick<Save, "itemId" | "part">) => `${s.itemId}\u0000${s.part ?? ""}`;
@@ -155,7 +162,7 @@ export function mergeBoardsWithChange(store: Store, targetId: string, rawInput: 
       else duplicates.push({ sourceBoardId: board.id, sourceSaveId: s.id, targetSaveId: t.id, itemId: s.itemId, part: s.part });
     }
     const gone = input.deleteSources ? sources.filter((s) => s.board && !readBoardRow(store, s.board.id)) : [];
-    const change = storeChange("merge_boards", {
+    const change = storeChange(store, "merge_boards", {
       boards: gone.map((s) => ({ before: s.board!, after: null })),
       saves: [...added.map((s) => ({ before: null, after: s })), ...gone.flatMap((s) => s.saves.map((x) => ({ before: x, after: null })))],
     }, { targetId, sourceIds, deleteSources: input.deleteSources, copies, duplicates });
@@ -169,7 +176,7 @@ export function addSavesWithChange(store: Store, boardId: string, itemIds: strin
     const before = readBoardSaveRows(store, boardId);
     const saves = store.addSaves(boardId, itemIds, part);
     const held = new Set(before.map((s) => s.id)), added = readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
-    return { saves, created: added.length > 0, change: storeChange("add_saves", { saves: added.map((s) => ({ before: null, after: s })) }) };
+    return { saves, created: added.length > 0, change: storeChange(store, "add_saves", { saves: added.map((s) => ({ before: null, after: s })) }) };
   });
 }
 
@@ -179,7 +186,7 @@ export function removeSavesWithChange(store: Store, saveIds: string[]): { remove
     const rows = dedupe(saveIds.map((id) => readSaveRow(store, id)).filter((r): r is SaveRowSnapshot => r !== null), saveRowKey);
     const removed = store.removeSaves(saveIds);
     const gone = rows.filter((r) => readSaveRow(store, r.id) === null);
-    return { removed, change: storeChange("remove_saves", { saves: gone.map((s) => ({ before: s, after: null })) }) };
+    return { removed, change: storeChange(store, "remove_saves", { saves: gone.map((s) => ({ before: s, after: null })) }) };
   });
 }
 
@@ -189,7 +196,7 @@ export function removeBoardSavesWithChange(store: Store, input: { boardId: strin
     const rows = dedupe(input.saveIds.map((id) => readSaveRow(store, id)).filter((r): r is SaveRowSnapshot => r !== null), saveRowKey);
     const res = removeBoardSaves(store, input);
     const gone = rows.filter((r) => readSaveRow(store, r.id) === null);
-    return { ...res, change: storeChange("remove_saves", { saves: gone.map((s) => ({ before: s, after: null })) }) };
+    return { ...res, change: storeChange(store, "remove_saves", { saves: gone.map((s) => ({ before: s, after: null })) }) };
   });
 }
 
@@ -205,7 +212,7 @@ export function copyOrMoveSavesWithChange(
     const gone = input.move ? sources.filter((r) => readSaveRow(store, r.id) === null) : [];
     return {
       ...res,
-      change: storeChange(input.move ? "move_saves" : "copy_saves", {
+      change: storeChange(store, input.move ? "move_saves" : "copy_saves", {
         saves: [...added.map((s) => ({ before: null, after: s })), ...gone.map((s) => ({ before: s, after: null }))],
       }),
     };
@@ -219,7 +226,7 @@ export function moveSaveWithChange(store: Store, saveId: string, before: string 
     const rowsBefore = boardId ? readBoardSaveRows(store, boardId) : [];
     const order = store.moveSave(saveId, before, after);
     const rowsAfter = boardId ? readBoardSaveRows(store, boardId) : [];
-    return { order, change: storeChange("reorder_save", { saves: diffs(rowsBefore, rowsAfter, saveRowKey) }) };
+    return { order, change: storeChange(store, "reorder_save", { saves: diffs(rowsBefore, rowsAfter, saveRowKey) }) };
   });
 }
 
@@ -239,7 +246,7 @@ export function deleteSavedItemsWithChange(
     const res = deleteSavedItems(store, input), deleted = new Set(res.items.map((i) => i.id));
     const hit = snaps.filter((s) => s.item && deleted.has(s.item.id));
     const covers = dedupe(hit.flatMap((s) => s.covers), boardRowKey);
-    const change = storeChange("delete_items", {
+    const change = storeChange(store, "delete_items", {
       items: hit.map((s) => ({ before: s.item!, after: null })),
       saves: dedupe(hit.flatMap((s) => s.saves), saveRowKey).map((s) => ({ before: s, after: null })),
       memberships: dedupe(hit.flatMap((s) => s.memberships), membershipRowKey).map((m) => ({ before: m, after: null })),
@@ -255,7 +262,7 @@ export function setChromeWithChange(store: Store, config: CanvasChromeConfig, sc
   return store.transaction(() => {
     const before = readChromeRow(store, scopeKey);
     const saved = new ChromeStore(store).set(CanvasChromeConfigSchema.parse(config), scopeKey);
-    return { config: saved, change: storeChange("update_chrome", { chromes: diffs(before ? [before] : [], [readChromeRow(store, scopeKey)!], chromeRowKey) }) };
+    return { config: saved, change: storeChange(store, "update_chrome", { chromes: diffs(before ? [before] : [], [readChromeRow(store, scopeKey)!], chromeRowKey) }) };
   });
 }
 
@@ -264,7 +271,7 @@ export function resetChromeWithChange(store: Store, scopeKey = "default"): { res
   return store.transaction(() => {
     const before = readChromeRow(store, scopeKey);
     const reset = new ChromeStore(store).reset(scopeKey);
-    return { reset, change: storeChange("reset_chrome", { chromes: before ? [{ before, after: null }] : [] }) };
+    return { reset, change: storeChange(store, "reset_chrome", { chromes: before ? [{ before, after: null }] : [] }) };
   });
 }
 

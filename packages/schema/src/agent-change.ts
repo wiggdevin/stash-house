@@ -140,13 +140,23 @@ export const STORE_CHANGE_ACTIONS = [
 export const StoreChangeActionSchema = z.enum(STORE_CHANGE_ACTIONS);
 export type StoreChangeAction = z.infer<typeof StoreChangeActionSchema>;
 
-/** A change to user-store rows (boards, items, saves, memberships, picks, toolbar chrome). */
+/** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
+export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
+
+/**
+ * A change to user-store rows (boards, items, saves, memberships, picks, toolbar chrome).
+ *
+ * `mediaHoldId` names the media hold written in the same transaction as the change, when its rows reference
+ * uploads. The hold keeps those bytes until the change is recorded on a receipt (which releases it), so media an
+ * undo needs is never swept while the change is only in a run's memory or journal.
+ */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
   kind: z.literal("store"),
   action: StoreChangeActionSchema,
   rows: RowDiffSetSchema,
   merge: MergeDetailsSchema.optional(),
+  mediaHoldId: MediaHoldIdSchema.optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
