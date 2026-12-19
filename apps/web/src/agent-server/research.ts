@@ -1364,17 +1364,34 @@ function defaultRights(sourceUrl: string, title: string, nowIso: string, researc
   };
 }
 
+/** provenance.source of every item a research save creates. */
+const RESEARCH_ITEM_SOURCE = "web-research";
+
 type Duplicate = { item: StashItem; matchedBy: "url" | "content" };
 
 /**
- * The item a save would duplicate. Any item matches by URL identity. Only image and video bytes match by content:
- * a link or a page preview never does, because unrelated pages can share identical HTML or a site-wide preview
- * image, and matching them would hand back another link's item and provenance.
+ * The URLs an item stands for: the final URL it was stored under and, for an item a research save made, the URL that
+ * save was asked for (sourceMeta.originalUrl). Only research saves record originalUrl, so no other item's metadata is
+ * read as a link it was saved from.
+ */
+function itemUrls(item: StashItem): string[] {
+  const urls = item.provenance.sourceUrl ? [item.provenance.sourceUrl] : [];
+  const original = (item.provenance.sourceMeta as Record<string, unknown> | undefined)?.originalUrl;
+  if (item.provenance.source === RESEARCH_ITEM_SOURCE && typeof original === "string" && original.trim()) urls.push(original);
+  return urls;
+}
+
+/**
+ * The item a save would duplicate. Any item matches by URL identity: the save's requested and final URLs against an
+ * item's final URL and, for a research save's item, the URL it was requested with. So the same result saved again
+ * after its redirect moved (another final URL, the same requested one) finds the first item. Only image and video
+ * bytes match by content: a link or a page preview never does, because unrelated pages can share identical HTML or a
+ * site-wide preview image, and matching them would hand back another link's item and provenance.
  */
 function findDuplicate(items: readonly StashItem[], urls: readonly string[], mediaSha256: string | null): Duplicate | null {
   const wanted = new Set(urls.map(researchUrlIdentity));
   for (const item of items) {
-    if (item.provenance.sourceUrl && wanted.has(researchUrlIdentity(item.provenance.sourceUrl))) return { item, matchedBy: "url" };
+    if (itemUrls(item).some((u) => wanted.has(researchUrlIdentity(u)))) return { item, matchedBy: "url" };
   }
   if (!mediaSha256) return null;
   for (const item of items) {
@@ -1554,7 +1571,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
       const title = cleanText(input.title || fallbackTitle, 200) || "Web asset";
       const rights = defaultRights(fetched.finalUrl, title, now, research);
       const origin = {
-        source: "web-research",
+        source: RESEARCH_ITEM_SOURCE,
         sourceUrl: fetched.finalUrl,
         rights,
         sourceMeta: {
@@ -1665,7 +1682,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
               {
                 now,
                 origin: {
-                  source: "web-research",
+                  source: RESEARCH_ITEM_SOURCE,
                   sourceUrl: fetched.finalUrl,
                   rights,
                   sourceMeta: {
@@ -1712,7 +1729,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
     {
       now,
       origin: {
-        source: "web-research",
+        source: RESEARCH_ITEM_SOURCE,
         sourceUrl: fetched.finalUrl,
         rights: defaultRights(fetched.finalUrl, title, now, research),
         sourceMeta: {

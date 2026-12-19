@@ -9,8 +9,8 @@
 // records are covered with real live runs in research-journal.test.ts.
 import { rmSync } from "node:fs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getStore } from "@stash/data";
-import { ResearchResultItemSchema, type ResearchSaveProvenance, type StashItem, type StoreScope } from "@stash/schema";
+import { buildUserItem, getStore } from "@stash/data";
+import { CreateItemInputSchema, ResearchResultItemSchema, type ResearchSaveProvenance, type StashItem, type StoreScope } from "@stash/schema";
 import { solidPng } from "@/agent-server/providers/mock";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
@@ -490,6 +490,31 @@ describe("review regressions (Studio review of 53a22ba)", () => {
     expect((ib.item as StashItem).id).toBe((ia.item as StashItem).id);
     expect(ib.provenance).toBeNull(); // the existing item's own provenance, not this request's claim
     expect(await saveWebAsset(scope, { url: "https://parked-a.example" })).toMatchObject({ deduplicated: true, matchedBy: "url" });
+  });
+
+  it("matches a research save's requested URL after its redirect moves, and reads that URL only from research saves (Astra review of 9ae94d5)", async () => {
+    let hops = 0;
+    const page = () => html("<p>Moved</p>", "<title>Moved</title>");
+    routeFetch({
+      "https://hop.example/r": () => new Response(null, { status: 302, headers: { location: `/landing?n=${++hops}` } }),
+      "https://hop.example/landing?n=1": page, "https://hop.example/landing?n=2": page,
+      "https://claimed.example/page": page,
+    });
+    const first = await saveWebAsset(scope, { url: "https://hop.example/r" });
+    expect(first).toMatchObject({ deduplicated: false });
+    expect((first.item as StashItem).provenance).toMatchObject({ source: "web-research", sourceUrl: "https://hop.example/landing?n=1", sourceMeta: { originalUrl: "https://hop.example/r" } });
+    const again = await saveWebAsset(scope, { url: "https://hop.example/r" });
+    expect(hops).toBe(2);
+    expect(again).toMatchObject({ deduplicated: true, matchedBy: "url" });
+    expect((again.item as StashItem).id).toBe((first.item as StashItem).id);
+
+    // An item from elsewhere whose metadata happens to name a URL is not a research save of it.
+    const elsewhere = getStore(scope).putItem(buildUserItem(CreateItemInputSchema.parse({
+      kind: "link", title: "Imported elsewhere", tags: [], payload: { url: "https://import.example/item", description: null },
+    }), { origin: { source: "import", sourceUrl: "https://import.example/item", rights: (first.item as StashItem).rights, sourceMeta: { originalUrl: "https://claimed.example/page" } } }));
+    const claimed = await saveWebAsset(scope, { url: "https://claimed.example/page" });
+    expect(claimed.deduplicated).toBe(false);
+    expect((claimed.item as StashItem).id).not.toBe(elsewhere.id);
   });
 
   it("reports which failed sources may be retried", async () => {

@@ -194,6 +194,51 @@ describe("an agent run's research save", () => {
     expect(itemsAt(url)).toEqual([]);
   });
 
+  it("saves one result once although its redirect moved between two saves, and keeps unrelated links with identical HTML apart (Astra review of 9ae94d5)", async () => {
+    const board = store().createBoard({ title: "Journal moving redirect" });
+    const url = "https://moving.example/page", unrelated = "https://unrelated.example/page";
+    const ddg = `https://api.duckduckgo.com/?q=${encodeURIComponent("moving page")}&format=json&no_html=1&skip_disambig=1`;
+    const page = () => new Response("<html><head><title>Moving page</title></head><body><p>Same body</p></body></html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    let hops = 0;
+    routeFetch({
+      [ddg]: () => Response.json({ Heading: "Moving page", AbstractURL: url, AbstractText: "A page that moves" }),
+      // Each request for the result URL redirects somewhere new: /page?request=1, then /page?request=2, ...
+      [url]: offline(() => new Response(null, { status: 302, headers: { location: `/page?request=${++hops}` } })),
+      ...Object.fromEntries([1, 2, 3, 4].map((n) => [`${url}?request=${n}`, offline(page)])),
+      [unrelated]: offline(page),
+    });
+    const found = await json(await route.POST(new Request(`${BASE}/api/agent/research`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: "moving page", sources: ["web"] }),
+    })));
+    expect(found.status).toBe(200);
+    const result = (found.body.results as Array<Record<string, any>>).find((r) => r.url === url)!;
+    const run = liveRun();
+    const body = { url, resultId: result.id, provenance: result.provenance, boardId: board.id };
+
+    const first = await json(await save(body, run.runId));
+    expect(first.status).toBe(201);
+    expect(first.body.provenance).toMatchObject({ resultId: result.id, verified: true, evidence: "matched" });
+    expect(first.body.item.provenance.sourceUrl).toBe(`${url}?request=1`);
+    // The same result, the same verified provenance and board: its redirect now ends at /page?request=2.
+    const second = await json(await save(body, run.runId));
+    expect(hops).toBe(2);
+    expect(second).toMatchObject({ status: 200, body: { deduplicated: true, matchedBy: "url", item: { id: first.body.item.id } } });
+    expect(second.body.saveIds ?? []).toEqual([]);
+    // One item, one board save and one creation record.
+    expect(store().listItems().filter((i) => [`${url}?request=1`, `${url}?request=2`].includes(i.provenance.sourceUrl ?? ""))).toHaveLength(1);
+    expect(store().listSaves(board.id).map((s) => s.itemId)).toEqual([first.body.item.id]);
+    expect(run.changes).toEqual([createdWith(first.body.item.id, first.body.saveIds)]);
+
+    // The requested URL matches by URL identity, so another spelling of it finds the item too.
+    expect(await json(await save({ url: "https://Moving.Example/page" }))).toMatchObject({ status: 200, body: { deduplicated: true, matchedBy: "url", item: { id: first.body.item.id } } });
+    // A link saved by its final URL alone still de-duplicates as before.
+    expect(await json(await save({ url: `${url}?request=1` }))).toMatchObject({ status: 200, body: { deduplicated: true, matchedBy: "url", item: { id: first.body.item.id } } });
+    // An unrelated link with identical HTML is its own item.
+    const other = await json(await save({ url: unrelated }));
+    expect(other).toMatchObject({ status: 201, body: { deduplicated: false } });
+    expect(other.body.item.id).not.toBe(first.body.item.id);
+  });
+
   it("undoes an agent's new item exactly, and refuses whole while a person's later save or edit depends on it", async () => {
     const boardA = store().createBoard({ title: "Undo A" }), boardB = store().createBoard({ title: "Undo B" });
     const url = "https://journal.example/undo-guard.png";
