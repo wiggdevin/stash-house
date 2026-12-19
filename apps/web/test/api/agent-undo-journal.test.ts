@@ -8,8 +8,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChromeStore, PickStore, getStore, readBoardRow, readBoardSaveRows, readItemRow } from "@stash/data";
-import { FIXTURES } from "@stash/schema/fixtures";
+import { ChromeStore, ComponentStore, PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows, readItemRow } from "@stash/data";
+import { CREATE_INPUTS, FIXTURES } from "@stash/schema/fixtures";
 import type { CanvasChromeConfig, StashItem } from "@stash/schema";
 import { agentGlobals, MAX_RUN_CHANGES, type LiveRun } from "@/agent-server/state";
 import { openRunJournal } from "@/agent-server/recovery/journal";
@@ -34,14 +34,27 @@ const [mergeRoute, savesRoute, saveByIdRoute, batchRoute, chromeRoute, undoRoute
   import("@/app/api/chrome/route"),
   import("@/app/api/agent/undo/route"),
 ]);
+const [boardsRoute, boardByIdRoute, reorderRoute, itemsRoute, itemByIdRoute, componentsRoute, componentByIdRoute, picksRoute, canvasRoute, videoRoute, v2c] = await Promise.all([
+  import("@/app/api/boards/route"),
+  import("@/app/api/boards/[id]/route"),
+  import("@/app/api/boards/reorder/route"),
+  import("@/app/api/items/route"),
+  import("@/app/api/items/[id]/route"),
+  import("@/app/api/components/route"),
+  import("@/app/api/components/[id]/route"),
+  import("@/app/api/picks/route"),
+  import("@/app/api/canvases/[canvasId]/route"),
+  import("@/app/api/agent/video-to-component/route"),
+  import("@/agent-server/video-to-component"),
+]);
 
 const store = () => getStore(fixtureScope());
 let seq = 0;
 const uniq = (p: string) => `${p}-${++seq}`;
 const newRunId = () => `r_${randomBytes(16).toString("hex")}`;
 const json = async (res: Response) => ({ status: res.status, body: (await res.json()) as Record<string, any> });
-const req = (path: string, method: string, body: unknown, runId: string) =>
-  new Request(`${BASE}${path}`, { method, headers: { "content-type": "application/json", "x-stash-agent-run": runId }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+const req = (path: string, method: string, body: unknown, runId: string | undefined) =>
+  new Request(`${BASE}${path}`, { method, headers: { "content-type": "application/json", ...(runId ? { "x-stash-agent-run": runId } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 const idCtx = (id: string) => ({ params: Promise.resolve({ id }) });
 const board = (title: string) => store().createBoard({ title: uniq(title) }).id;
 const items = (n: number, prefix = uniq("jr")) =>
@@ -107,6 +120,56 @@ function writes() {
   return { state, calls };
 }
 
+/**
+ * The agent writes that recorded their (legacy) change after committing until this round: boards, items,
+ * components, picks, canvases and video-to-component. Each now records inside its write.
+ */
+function otherWrites() {
+  const [x, y] = items(2);
+  const b1 = board("One"), b2 = board("Two"), canvasId = `cv-${uniq("journal").replace(/\W/g, "")}`;
+  store().addSaves(b2, [y!]);
+  store().registerCanvas(canvasId, "Journal canvas");
+  const picks = new PickStore(store());
+  picks.add(canvasId, { itemId: x!, part: null });
+  picks.add(canvasId, { itemId: y!, part: null });
+  const components = new ComponentStore(store());
+  const comp = components.create({ title: uniq("Component"), runtime: "html", code: "<div>a</div>" });
+  const count = (table: string) => (store().prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace_id=:workspace`).get() as { n: number }).n;
+  const state = () => JSON.stringify({
+    boards: store().listBoards(),
+    saves: [b1, b2].map((id) => readBoardSaveRows(store(), id)),
+    items: [x, y].map((id) => readItemRow(store(), id!)), itemCount: count("items"),
+    components: components.list(200),
+    picks: picks.list(canvasId),
+    canvases: store().listCanvasSummaries(),
+    trash: new ReceiptStore(store()).listTrash(undefined, 200),
+  });
+  const video = vi.spyOn(v2c, "videoToComponent").mockImplementation(async (_scope, _input, commit = (w) => w()) => ({
+    artifact: commit(() => new ComponentStore(store()).create({ title: "From video", runtime: "html", code: "<div>v</div>" })),
+    interactionModel: null, keyframes: 0, observed: null, coverage: null, warnings: [],
+  }) as never);
+  const calls: Array<[string, (runId: string) => Promise<Response>]> = [
+    ["create board", (r) => boardsRoute.POST(req("/api/boards", "POST", { title: uniq("Made") }, r))],
+    ["update board", (r) => boardByIdRoute.PATCH(req(`/api/boards/${b1}`, "PATCH", { title: uniq("Renamed") }, r), idCtx(b1))],
+    ["reorder boards", (r) => reorderRoute.POST(req("/api/boards/reorder", "POST", { boardIds: [b2, b1] }, r))],
+    ["delete board", (r) => boardByIdRoute.DELETE(req(`/api/boards/${b2}`, "DELETE", undefined, r), idCtx(b2))],
+    ["create item", (r) => itemsRoute.POST(req("/api/items", "POST", { ...CREATE_INPUTS.link, title: uniq("Made item"), boardId: b1 }, r))],
+    ["update item", (r) => itemByIdRoute.PATCH(req(`/api/items/${x}`, "PATCH", { title: uniq("Retitled") }, r), idCtx(x!))],
+    ["delete item", (r) => itemByIdRoute.DELETE(req(`/api/items/${y}`, "DELETE", undefined, r), idCtx(y!))],
+    ["create component", (r) => componentsRoute.POST(req("/api/components", "POST", { title: uniq("New component"), code: "<p>c</p>" }, r))],
+    ["update component", (r) => componentByIdRoute.PATCH(req(`/api/components/${comp.id}`, "PATCH", { title: uniq("Retitled component") }, r), idCtx(comp.id))],
+    ["delete component", (r) => componentByIdRoute.DELETE(req(`/api/components/${comp.id}`, "DELETE", undefined, r), idCtx(comp.id))],
+    ["add pick", (r) => picksRoute.POST(req("/api/picks", "POST", { canvasId, itemId: x, role: "component" }, r))],
+    ["reorder picks", (r) => picksRoute.PATCH(req("/api/picks", "PATCH", { canvasId, items: [{ itemId: y }, { itemId: x }] }, r))],
+    ["pick role", (r) => picksRoute.PATCH(req("/api/picks", "PATCH", { canvasId, itemId: x, role: "background" }, r))],
+    ["remove pick", (r) => picksRoute.DELETE(req("/api/picks", "DELETE", { canvasId, itemId: y }, r))],
+    ["rename canvas", (r) => canvasRoute.PATCH(req(`/api/canvases/${canvasId}`, "PATCH", { title: uniq("Renamed canvas") }, r), { params: Promise.resolve({ canvasId }) })],
+    ["delete canvas", (r) => canvasRoute.DELETE(req(`/api/canvases/${canvasId}`, "DELETE", undefined, r), { params: Promise.resolve({ canvasId }) })],
+    ["video to component", (r) => videoRoute.POST(req("/api/agent/video-to-component", "POST", { itemId: x }, r))],
+  ];
+  return { state, calls, video };
+}
+
 describe("an agent write commits only with its recorded change", () => {
   it(`refuses change ${MAX_RUN_CHANGES + 1} on every route with 409 and commits nothing`, async () => {
     const { state, calls } = writes();
@@ -169,6 +232,59 @@ describe("an agent write commits only with its recorded change", () => {
     expect(state()).toBe(before);
     expect(run.changes ?? []).toEqual([]);
     expect(run.changeLabels ?? []).toEqual([]);
+  });
+
+  it("refuses the board, item, component, pick, canvas and video writes too, whole, when the run is full or has no journal", async () => {
+    for (const journal of ["full", "null"] as const) {
+      const { state, calls, video } = otherWrites();
+      const run = liveRun(journal === "null" ? "null" : "none");
+      if (journal === "full") run.changes = Array.from({ length: MAX_RUN_CHANGES }, (_, i) => ({ action: "noop", i }));
+      const before = state();
+      for (const [name, call] of calls) {
+        const res = await json(await call(run.runId));
+        expect([journal, name, res.status, res.body.reason, res.body.changed]).toEqual(
+          journal === "full" ? [journal, name, 409, "full", false] : [journal, name, 503, "journal-unavailable", false]);
+      }
+      expect(state()).toBe(before);
+      expect(run.changes ?? []).toHaveLength(journal === "full" ? MAX_RUN_CHANGES : 0);
+      // The video route refuses before the frame work starts.
+      expect(video).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("records each of those writes inside its commit when the run can take it, and leaves plain requests alone", async () => {
+    const { calls } = otherWrites();
+    const run = liveRun("real");
+    const actions: string[] = [];
+    for (const [name, call] of calls) {
+      const res = await call(run.runId);
+      expect([name, res.status < 300]).toEqual([name, true]);
+      actions.push(String((run.changes!.at(-1) as { action?: unknown }).action));
+    }
+    expect(actions).toEqual([
+      "create_board", "update_board", "reorder_boards", "delete_board", "create_item", "update_item", "delete_item",
+      "create_component", "update_component", "delete_component", "update_picks", "update_picks", "update_picks", "update_picks",
+      "rename_canvas", "delete_canvas", "create_component",
+    ]);
+    expect(run.changes).toHaveLength(calls.length);
+    // The same writes without a run header record nothing and are not refused.
+    const plain = otherWrites();
+    for (const [name, call] of plain.calls) {
+      const res = await call(undefined as never);
+      expect([name, res.status < 300]).toEqual([name, true]);
+    }
+  });
+
+  it("rolls a board delete back with its recorded change when the commit fails", async () => {
+    const { state, calls } = otherWrites();
+    const run = liveRun("real");
+    const before = state(), s = store(), real = s.transaction.bind(s);
+    vi.spyOn(s, "transaction").mockImplementationOnce(((fn: () => unknown) => real(() => { fn(); throw new Error("SQLITE_FULL: database or disk is full"); })) as typeof s.transaction);
+    const res = await calls.find(([n]) => n === "delete board")![1](run.runId);
+    expect(res.status).toBe(500);
+    expect(state()).toBe(before);
+    expect(run.changes ?? []).toEqual([]);
   });
 
   it("refuses to record a canvas removal for a run whose journal is unusable", async () => {

@@ -6,7 +6,7 @@ import { agentSearch, findBoard, listItems, pillFilter, similarItems, suggestion
 import { uploadDimensions } from "@/library/server/crop";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
 import { firstParams, unavailableBoard } from "@/library/server/http";
-import { recordAgentChange } from "../_agent-receipt";
+import { agentWrite, isAgentChangeRefused } from "../_agent-receipt";
 
 const path = "/api/items";
 const SIMILAR_KEYS = new Set(["similarTo", "limit"]);
@@ -61,11 +61,19 @@ export const POST = jsonRoute(path, "POST", CreateItemInputSchema, async (input,
     if (boardId && !store.getBoard(boardId)) return unavailableBoard(boardId);
   }
   const item = buildUserItem(input);
-  const missing = uploadPathsOf(item).filter((p) => !uploadExists(p, store));
-  if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
-  store.putItem(item);
-  const saves = boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];
-  recordAgentChange(req, { action: "create_item", itemId: item.id }, `Created item "${item.title}"`);
-  return Response.json({ item, saves }, { status: 201 });
+  try {
+    // The checks run again inside the write, after the await above; an agent's write commits only with its change.
+    return agentWrite(req, store, (): { res: Response; created: boolean } => {
+      if (boardId && !store.getBoard(boardId)) return { res: unavailableBoard(boardId), created: false };
+      const missing = uploadPathsOf(item).filter((p) => !uploadExists(p, store));
+      if (missing.length) return { res: readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`), created: false };
+      store.putItem(item);
+      const saves = boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];
+      return { res: Response.json({ item, saves }, { status: 201 }), created: true };
+    }, ({ created }) => (created ? { change: { action: "create_item", itemId: item.id }, label: `Created item "${item.title}"` } : null)).res;
+  } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
+    throw e;
+  }
 });
 export const OPTIONS = scopedOptions(path);

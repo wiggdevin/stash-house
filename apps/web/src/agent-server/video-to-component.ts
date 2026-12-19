@@ -603,7 +603,14 @@ function generateDeclarativeCode(
   );
 }
 
-export async function videoToComponent(scope: StoreScope, input: VideoToComponentInput): Promise<VideoToComponentOutput> {
+/**
+ * `commit`, when given, wraps the one store write (the component's create), so a caller can make it commit only
+ * together with something else in the same transaction (an agent run's recorded change). Without it the create runs
+ * as before.
+ */
+export async function videoToComponent(
+  scope: StoreScope, input: VideoToComponentInput, commit: <T>(write: () => T) => T = (write) => write(),
+): Promise<VideoToComponentOutput> {
   if (input.startMs !== undefined && (!Number.isInteger(input.startMs) || input.startMs < 0)) {
     throw new AgentHttpError(400, "startMs must be a non-negative integer");
   }
@@ -813,7 +820,7 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
         : generateHtmlCode(title, subtitle, states, defaultProps, spanDurationMs);
 
   // Stage 4 & 5: Save versioned ComponentArtifact via ComponentStore
-  const artifact = new ComponentStore(store).create({
+  const artifact = commit(() => new ComponentStore(store).create({
     title,
     runtime,
     code,
@@ -822,7 +829,7 @@ export async function videoToComponent(scope: StoreScope, input: VideoToComponen
     defaultProps,
     sourceItemId: item.id,
     interactionModel,
-  });
+  }));
 
   return {
     artifact,

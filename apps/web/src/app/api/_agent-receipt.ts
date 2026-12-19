@@ -1,4 +1,4 @@
-import { isAgentChangeTooLargeError, type Store } from "@stash/data";
+import { holdChangeMedia, isAgentChangeTooLargeError, type Store } from "@stash/data";
 import { AGENT_RUN_HEADER } from "@/agent-server/errors";
 import { liveRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal } from "@/agent-server/state";
 import { requestStoreScope } from "@/lib/api-kit";
@@ -57,10 +57,13 @@ export function commitAgentChange<T>(
     return store.transaction(() => {
       const result = write(), d = describe(result);
       if (d) {
-        if (!recordRunChange(runId, d.change, d.label)) {
+        // Uploads the change references are held in this transaction (typed changes carry their hold already), and the
+        // run's journal marks the change in it too, so the hold, the mark and the write commit or roll back together.
+        const change = holdChangeMedia(store, d.change);
+        if (!recordRunChange(runId, change, d.label)) {
           throw agentChangeRefusal(req) ?? new AgentChangeRefusedError(503, "the change could not be recorded for undo; nothing was changed", "journal-unavailable");
         }
-        held.change = d.change;
+        held.change = change;
       }
       return result;
     });
