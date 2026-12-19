@@ -1,0 +1,233 @@
+import { z } from "zod";
+
+/**
+ * Typed agent changes (receipt entries) and the exact snapshots their inverses restore.
+ *
+ * A receipt stores `changes` as plain records, so every change below is also a valid legacy record. Version 2
+ * changes carry `v: 2`; anything else is a legacy (version 1) change and keeps its old, untyped undo path.
+ *
+ * Every v2 change is a set of exact before/after states. Undo reads the current state, refuses with typed conflicts
+ * when it no longer equals `after`, and otherwise writes `before` back in one transaction: the same IDs, order keys,
+ * parts, notes, timestamps and authors. A state of `null` means "absent".
+ */
+
+export const AGENT_CHANGE_VERSION = 2 as const;
+
+const rowId = z.string().min(1).max(200);
+const nullableText = z.string().nullable();
+const orderKey = z.string().min(1).max(200);
+const stamp = z.string().max(64);
+const canvasIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+/** Upper bound on rows in one change; a merge of 20 boards of 500 saves stays well inside it. */
+export const AGENT_CHANGE_ROWS_MAX = 20_000;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Exact row snapshots (one per table row, as stored)
+// ---------------------------------------------------------------------------------------------------------------
+
+export const BoardRowSnapshotSchema = z.strictObject({
+  id: rowId, slug: z.string().min(1).max(300), title: z.string().max(200), description: nullableText, cover: nullableText,
+  parentId: nullableText, isPrivate: z.boolean(), ord: z.number().int().nonnegative(),
+  createdBy: rowId, createdAt: stamp, updatedAt: stamp,
+});
+export type BoardRowSnapshot = z.infer<typeof BoardRowSnapshotSchema>;
+
+export const SaveRowSnapshotSchema = z.strictObject({
+  id: rowId, boardId: rowId, itemId: rowId, part: nullableText, order: orderKey, note: nullableText,
+  savedAt: stamp, createdBy: rowId,
+});
+export type SaveRowSnapshot = z.infer<typeof SaveRowSnapshotSchema>;
+
+export const MembershipRowSnapshotSchema = z.strictObject({
+  kitId: rowId, itemId: rowId, part: nullableText, role: z.string().min(1).max(100), order: orderKey, createdBy: rowId,
+});
+export type MembershipRowSnapshot = z.infer<typeof MembershipRowSnapshotSchema>;
+
+export const PickRowSnapshotSchema = z.strictObject({
+  canvasId: rowId, itemId: rowId, part: nullableText, role: nullableText, ord: z.number().int(), createdAt: stamp,
+});
+export type PickRowSnapshot = z.infer<typeof PickRowSnapshotSchema>;
+
+/** A user item row; `json` is the stored StashItem text, kept verbatim so a restore is byte-exact. */
+export const ItemRowSnapshotSchema = z.strictObject({
+  id: rowId, kind: z.string().min(1).max(60), json: z.string().min(2), createdBy: rowId, createdAt: stamp, updatedAt: stamp,
+});
+export type ItemRowSnapshot = z.infer<typeof ItemRowSnapshotSchema>;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Row diffs: exact before/after per row; undo restores `before` when the row still equals `after`
+// ---------------------------------------------------------------------------------------------------------------
+
+export const ROW_ENTITIES = ["board", "item", "save", "membership", "pick"] as const;
+export type RowEntity = (typeof ROW_ENTITIES)[number];
+
+export const boardRowKey = (r: Pick<BoardRowSnapshot, "id">): string => r.id;
+export const saveRowKey = (r: Pick<SaveRowSnapshot, "id">): string => r.id;
+export const itemRowKey = (r: Pick<ItemRowSnapshot, "id">): string => r.id;
+export const membershipRowKey = (r: Pick<MembershipRowSnapshot, "kitId" | "itemId" | "part">): string => `${r.kitId}\u0000${r.itemId}\u0000${r.part ?? ""}`;
+export const pickRowKey = (r: Pick<PickRowSnapshot, "canvasId" | "itemId" | "part">): string => `${r.canvasId}\u0000${r.itemId}\u0000${r.part ?? ""}`;
+
+function rowDiff<T extends z.ZodType>(row: T, key: (r: z.infer<T>) => string) {
+  return z.strictObject({ before: row.nullable(), after: row.nullable() }).superRefine((d, ctx) => {
+    const { before: b, after: a } = d as { before: z.infer<T> | null; after: z.infer<T> | null };
+    if (b === null && a === null) ctx.addIssue({ code: "custom", message: "a row diff needs before or after" });
+    else if (b !== null && a !== null && key(b) !== key(a)) ctx.addIssue({ code: "custom", message: "before and after must be the same row" });
+  });
+}
+export const BoardRowDiffSchema = rowDiff(BoardRowSnapshotSchema, boardRowKey);
+export const SaveRowDiffSchema = rowDiff(SaveRowSnapshotSchema, saveRowKey);
+export const ItemRowDiffSchema = rowDiff(ItemRowSnapshotSchema, itemRowKey);
+export const MembershipRowDiffSchema = rowDiff(MembershipRowSnapshotSchema, membershipRowKey);
+export const PickRowDiffSchema = rowDiff(PickRowSnapshotSchema, pickRowKey);
+export type RowDiff<T> = { before: T | null; after: T | null };
+
+export const RowDiffSetSchema = z.strictObject({
+  boards: z.array(BoardRowDiffSchema).max(AGENT_CHANGE_ROWS_MAX).default([]),
+  items: z.array(ItemRowDiffSchema).max(AGENT_CHANGE_ROWS_MAX).default([]),
+  saves: z.array(SaveRowDiffSchema).max(AGENT_CHANGE_ROWS_MAX).default([]),
+  memberships: z.array(MembershipRowDiffSchema).max(AGENT_CHANGE_ROWS_MAX).default([]),
+  picks: z.array(PickRowDiffSchema).max(AGENT_CHANGE_ROWS_MAX).default([]),
+});
+export type RowDiffSet = z.infer<typeof RowDiffSetSchema>;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Merge details (what a merge preview and its receipt report)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** A source save whose item and part the target already held: it is not copied, and the target save stays. */
+export const MergeDuplicateSchema = z.strictObject({
+  sourceBoardId: rowId, sourceSaveId: rowId, targetSaveId: rowId, itemId: rowId, part: nullableText,
+});
+export type MergeDuplicate = z.infer<typeof MergeDuplicateSchema>;
+
+/** Source save -> the new target save made from it, in target order. */
+export const MergeCopySchema = z.strictObject({ sourceBoardId: rowId, sourceSaveId: rowId, targetSaveId: rowId });
+export type MergeCopy = z.infer<typeof MergeCopySchema>;
+
+export const MergeDetailsSchema = z.strictObject({
+  targetId: rowId,
+  sourceIds: z.array(rowId).min(1).max(20),
+  deleteSources: z.boolean(),
+  copies: z.array(MergeCopySchema).max(AGENT_CHANGE_ROWS_MAX),
+  duplicates: z.array(MergeDuplicateSchema).max(AGENT_CHANGE_ROWS_MAX),
+});
+export type MergeDetails = z.infer<typeof MergeDetailsSchema>;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Version 2 changes
+// ---------------------------------------------------------------------------------------------------------------
+
+export const STORE_CHANGE_ACTIONS = [
+  "create_board", "update_board", "delete_board", "reorder_boards", "merge_boards", "duplicate_board",
+  "add_saves", "remove_saves", "move_saves", "copy_saves", "reorder_save",
+  "create_item", "update_item", "delete_item", "delete_items", "update_picks",
+] as const;
+export const StoreChangeActionSchema = z.enum(STORE_CHANGE_ACTIONS);
+export type StoreChangeAction = z.infer<typeof StoreChangeActionSchema>;
+
+/** A change to user-store rows (boards, items, saves, memberships, picks). */
+export const StoreAgentChangeSchema = z.strictObject({
+  v: z.literal(AGENT_CHANGE_VERSION),
+  kind: z.literal("store"),
+  action: StoreChangeActionSchema,
+  rows: RowDiffSetSchema,
+  merge: MergeDetailsSchema.optional(),
+});
+export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
+
+export const CANVAS_CHANGE_ACTIONS = ["remove_nodes"] as const;
+export const CanvasChangeActionSchema = z.enum(CANVAS_CHANGE_ACTIONS);
+export type CanvasChangeAction = z.infer<typeof CanvasChangeActionSchema>;
+
+/**
+ * The inverse of a canvas change, owned by @stash/doc (for remove_nodes: `NodeRemovalInverse`,
+ * kind "canvas-node-removal", version 1). @stash/schema keeps it opaque but JSON-safe and tagged, and @stash/doc
+ * validates it (`parseNodeRemovalInverse`) before restoring on a freshly loaded Y.Doc.
+ */
+export const CanvasInverseSchema = z.looseObject({
+  kind: z.string().regex(/^[a-z][a-z0-9-]{0,59}$/),
+  version: z.number().int().positive(),
+});
+export type CanvasInverse = z.infer<typeof CanvasInverseSchema>;
+
+/** A change to one canvas document, undone by @stash/doc from its own inverse payload. */
+export const CanvasAgentChangeSchema = z.strictObject({
+  v: z.literal(AGENT_CHANGE_VERSION),
+  kind: z.literal("canvas"),
+  action: CanvasChangeActionSchema,
+  canvasId: canvasIdSchema,
+  nodeIds: z.array(z.string().min(1).max(100)).min(1).max(500),
+  inverse: CanvasInverseSchema,
+});
+export type CanvasAgentChange = z.infer<typeof CanvasAgentChangeSchema>;
+
+export const AgentChangeV2Schema = z.discriminatedUnion("kind", [StoreAgentChangeSchema, CanvasAgentChangeSchema]);
+export type AgentChangeV2 = z.infer<typeof AgentChangeV2Schema>;
+
+/** A version 1 change as routes have recorded it so far (`{ action, ... }` or `{ trashId, ... }`). */
+export type LegacyAgentChange = Record<string, unknown>;
+
+export type ParsedAgentChange =
+  | { version: 2; change: AgentChangeV2 }
+  | { version: 1; change: LegacyAgentChange }
+  | { version: "invalid"; change: Record<string, unknown>; error: string };
+
+export const isAgentChangeV2 = (raw: unknown): boolean =>
+  typeof raw === "object" && raw !== null && (raw as { v?: unknown }).v === AGENT_CHANGE_VERSION;
+
+/**
+ * Reads one stored receipt change. A record with `v: 2` must parse as a typed change (a corrupt one is "invalid",
+ * never treated as legacy); every other record is a legacy change and stays on its existing undo path.
+ */
+export function parseAgentChange(raw: Record<string, unknown>): ParsedAgentChange {
+  if (!isAgentChangeV2(raw)) return { version: 1, change: raw };
+  const parsed = AgentChangeV2Schema.safeParse(raw);
+  return parsed.success
+    ? { version: 2, change: parsed.data }
+    : { version: "invalid", change: raw, error: parsed.error.issues[0]?.message ?? "invalid change" };
+}
+
+export const emptyRowDiffSet = (): RowDiffSet => ({ boards: [], items: [], saves: [], memberships: [], picks: [] });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Undo outcome
+// ---------------------------------------------------------------------------------------------------------------
+
+export const UNDO_CONFLICT_CODES = [
+  /** a row or node the change made (or changed) is gone */
+  "missing",
+  /** a row or node the change made (or changed) was edited since */
+  "changed",
+  /** the id or unique slot the restore needs is taken by something else */
+  "occupied",
+  /** a parent board, board or item the restore needs is gone */
+  "dependency_missing",
+  /** removing what the change made would also remove rows added since (e.g. new saves on a merged board) */
+  "dependents_added",
+  /** the receipt was undone already */
+  "already_undone",
+  /** the change cannot be undone by this server (unknown action, corrupt record) */
+  "unsupported",
+] as const;
+export const UndoConflictCodeSchema = z.enum(UNDO_CONFLICT_CODES);
+export type UndoConflictCode = z.infer<typeof UndoConflictCodeSchema>;
+
+export const UndoConflictSchema = z.strictObject({
+  entity: z.enum([...ROW_ENTITIES, "canvas_node", "receipt", "change"]),
+  id: z.string().max(400),
+  code: UndoConflictCodeSchema,
+  message: z.string().max(500),
+});
+export type UndoConflict = z.infer<typeof UndoConflictSchema>;
+
+export const UndoCountsSchema = z.strictObject({
+  boards: z.number().int().nonnegative(), items: z.number().int().nonnegative(), saves: z.number().int().nonnegative(),
+  memberships: z.number().int().nonnegative(), picks: z.number().int().nonnegative(), nodes: z.number().int().nonnegative(),
+});
+export type UndoCounts = z.infer<typeof UndoCountsSchema>;
+
+export const UndoOutcomeSchema = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), restored: UndoCountsSchema }),
+  z.strictObject({ ok: z.literal(false), conflicts: z.array(UndoConflictSchema).min(1).max(200) }),
+]);
+export type UndoOutcome = z.infer<typeof UndoOutcomeSchema>;
