@@ -465,11 +465,16 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
     const extra = readBoardSaveRows(store, id).filter((s) => !savesTouched.has(s.id));
     if (extra.length) add({ entity: "board", id, code: "dependents_added", message: `board ${id} has ${extra.length} save${extra.length === 1 ? "" : "s"} added after this change` });
   }
+  // Boards whose cover the undo itself settles: it deletes them, or writes their cover back.
+  const coversSettled = new Set([...boardsGone, ...boards.filter((d) => d.before && d.after && writesAny(writes(d), "cover")).map((d) => d.before!.id)]);
   for (const id of itemsGone) {
     const extraSaves = readItemSaveRows(store, id).filter((s) => !savesTouched.has(s.id));
     const extraMembers = readItemMembershipRows(store, id).filter((m) => !membershipsTouched.has(membershipRowKey(m)));
     const extraPicks = readItemPickRows(store, id).filter((p) => !picksTouched.has(pickRowKey(p)));
     if (extraSaves.length || extraMembers.length || extraPicks.length) add({ entity: "item", id, code: "dependents_added", message: `item ${id} was saved, picked or added to a kit after this change` });
+    // A board made the item its cover after this change: deleting the item would leave that cover pointing at nothing.
+    const covers = readCoverBoardRows(store, id).map((b) => b.id).filter((b) => !coversSettled.has(b));
+    if (covers.length) add({ entity: "item", id, code: "dependents_added", message: `item ${id} became the cover of board${covers.length === 1 ? "" : "s"} ${covers.slice(0, 3).join(", ")} after this change` });
   }
   for (const d of items) if (d.before && d.after === null) author("item", d.before.id, d.before.createdBy);
 
