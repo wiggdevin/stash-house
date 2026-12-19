@@ -489,11 +489,11 @@ describe("undoing a canvas removal", () => {
 });
 
 describe("@stash/doc restore conflicts on the shared undo codes", () => {
-  it("maps every doc code, the four added in eebe2fc included, and none falls through to unsupported", () => {
+  it("maps every doc code (the four added in eebe2fc and parent-changed included), and none falls through to unsupported", () => {
     const expected: Record<NodeRestoreConflictCode, string> = {
       "node-exists": "occupied", "frame-full": "occupied", "parent-replaced": "occupied", "member-replaced": "occupied",
       "parent-missing": "dependency_missing", "member-missing": "missing",
-      "parent-locked": "changed", "member-moved": "changed", "member-locked": "changed", "member-changed": "changed", "group-changed": "changed",
+      "parent-locked": "changed", "parent-changed": "changed", "member-moved": "changed", "member-locked": "changed", "member-changed": "changed", "group-changed": "changed",
       invalid: "unsupported", rejected: "unsupported",
     };
     for (const [code, shared] of Object.entries(expected)) {

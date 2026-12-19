@@ -71,7 +71,7 @@ export function parseCanvasChanges(raw: readonly Record<string, unknown>[]): { o
 const DOC_CONFLICT_CODES: Record<NodeRestoreConflictCode, UndoConflictCode> = {
   "node-exists": "occupied", "frame-full": "occupied", "parent-replaced": "occupied", "member-replaced": "occupied",
   "parent-missing": "dependency_missing", "member-missing": "missing",
-  "parent-locked": "changed", "member-moved": "changed", "member-locked": "changed", "member-changed": "changed", "group-changed": "changed",
+  "parent-locked": "changed", "parent-changed": "changed", "member-moved": "changed", "member-locked": "changed", "member-changed": "changed", "group-changed": "changed",
   invalid: "unsupported", rejected: "unsupported",
 };
 export const canvasConflict = (code: string, id: string, detail: string): UndoConflict => ({
