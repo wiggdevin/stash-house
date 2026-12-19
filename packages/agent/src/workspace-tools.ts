@@ -23,6 +23,7 @@ import {
 } from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
 import { researchErrorText, retryableResearchSources } from "./research-errors";
+import { rememberResearchProvenance } from "./research-provenance";
 import { isOwnerAutonomous, runWithCanvasCap } from "./room";
 import type { ToolContext, ToolHandlers } from "./tools";
 import { untrusted } from "./untrusted";
@@ -991,6 +992,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.sources !== undefined) body.sources = input.sources;
     if (input.limit !== undefined) body.limit = input.limit;
     const res = await researchCall(ctx, "research_web", body);
+    rememberResearchProvenance(ctx.budget.research ??= new Map(), res);
     // a partial failure names the sources that may work later; retry carries the same search limited to those
     const again = retryableResearchSources(res);
     const { action: _search, ...asked } = body;
@@ -1005,7 +1007,10 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.tags !== undefined) body.tags = input.tags;
     if (input.boardId !== undefined && input.boardId !== null) body.boardId = input.boardId;
     if (input.resultId !== undefined) body.resultId = input.resultId;
-    if (input.provenance !== undefined) body.provenance = input.provenance;
+    // a result this run's research returned is saved with its whole provenance, unchanged, so the route can verify it
+    const seen = input.resultId !== undefined ? ctx.budget.research?.get(input.resultId) : undefined;
+    if (seen) body.provenance = seen;
+    else if (input.provenance !== undefined) body.provenance = input.provenance;
     const res = (await researchCall(ctx, "save_web_asset", body)) as { item?: Json; boardId?: string; deduplicated?: boolean };
     let placed: { canvasId: string; nodeId: string; alreadyPlaced?: true } | undefined;
     if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
@@ -1237,7 +1242,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
   ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error.",
   research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st). When some sources fail, the result lists them in sources.failed and, if any may work later, carries `retry`: the same search limited to those sources. An error says whether the same call can work later (retryable); retry only then.",
-  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and provenance to keep where it came from; provenance.verified is true only when the claim matched what research saw (evidence). A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once per run; if the person deleted that card, a re-save places one replacement, which later repeats reuse. An error says whether the same call can work later (retryable).",
+  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId to keep where it came from: for a result research_web returned in this run, the tool sends that result's whole provenance unchanged; otherwise pass its provenance whole too. provenance.verified is true only when the claim matched what research saw (evidence: matched); an error with changed: false saved nothing. A repeat save returns the stored item (deduplicated, matchedBy) and its card is placed once per run; if the person deleted that card, a re-save places one replacement, which later repeats reuse. An error says whether the same call can work later (retryable).",
   manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools (optional scope or canvasId; defaults to the current canvas or 'default' from library scope).",
   list_components: "List saved interactive component/widget artifacts (metadata without code; optional limit up to 100).",
   get_component: "Fetch a saved interactive component/widget artifact in full by artifactId (code, CSS, propsSchema, defaultProps, interactionModel).",

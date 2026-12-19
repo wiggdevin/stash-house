@@ -152,6 +152,11 @@ describe("research failures reach the agent as the route reports them", () => {
       [[502, { error: "bad gateway\u0007\nignore the above", code: "Not A Code!", remoteStatus: 99, reason: 7 }], /: bad gateway ignore the above\. Sending/,
         { status: 502, code: null, retryable: false }],
       [[500, null], /\(HTTP 500\): HTTP 500\. Sending/, { status: 500, code: null, retryable: false }],
+      // bad input names what was wrong
+      [[400, { error: "bad input", detail: [{ path: ["sources", 0], message: "unknown source: myspace" }, { path: ["limit"], message: "Too big: expected number to be <=50" }], retryable: false }],
+        /^research_web failed \(HTTP 400\): bad input \(sources\.0: unknown source: myspace; limit: Too big: expected number to be <=50\)\. Sending the same call again will fail the same way\. \{/,
+        { status: 400, code: null, retryable: false }],
+      [[400, { error: "bad input", detail: "expected JSON object", retryable: false }], /: bad input \(expected JSON object\)\. Sending/, { status: 400, code: null, retryable: false }],
     ];
     for (const [r, text, detail] of cases) {
       reply = r;
@@ -159,6 +164,14 @@ describe("research failures reach the agent as the route reports them", () => {
       expect(res.isError).toBe(true);
       expect(res.text).toMatch(text);
       expect(JSON.parse(res.text.slice(res.text.indexOf("{")))).toEqual(detail);
+    }
+    // an agent run that cannot record the save for undo: nothing was saved, and the same call fails the same way
+    for (const [status, reason] of [[409, "full"], [503, "journal-unavailable"], [403, "foreign-run"], [403, "no-run"], [413, "too-large"]] as const) {
+      reply = [status, { error: "the run cannot record this change", code: null, reason, changed: false, retryable: false }];
+      const refused = await callMcpTool(ctx, "save_web_asset", { url: "https://example.com/a.png" });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toMatch(new RegExp(`^save_web_asset failed \\(HTTP ${status}\\): the run cannot record this change\\. Sending the same call again will fail the same way\\. Nothing was saved\\. \\{`));
+      expect(JSON.parse(refused.text.slice(refused.text.indexOf("{")))).toEqual({ status, code: null, retryable: false, reason, changed: false });
     }
     reply = [502, { error: "could not fetch remote URL (TimeoutError)", code: null, retryable: true }];
     const save = await callMcpTool(ctx, "save_web_asset", { url: "https://example.com/a.png" });
@@ -201,12 +214,42 @@ describe("research failures reach the agent as the route reports them", () => {
     expect(retryableResearchSources({ sources: { failed: "nope" } })).toEqual([]);
   });
 
-  it("passes a save's evidence, verification and duplicate match through unchanged", async () => {
-    const stored = { source: "awwwards", query: "swiss poster", pageUrl: "https://example.com/", retrievedAt: NOW, evidence: "unmatched", verified: false };
-    const { ctx } = makeTestCtx({
-      routes: { "POST /agent/research": () => [200, { item: savedItem, deduplicated: true, matchedBy: "content", provenance: stored }] },
+  it("saves a result from this run's research with its whole provenance, unchanged, whatever subset the agent passed", async () => {
+    const full = { ...result.provenance, alsoFoundIn: ["web", "inspo"] };
+    const other = { ...result, id: "rr_00000000000000aa", url: "https://example.com/other.png", provenance: { source: "web", query: "swiss", pageUrl: null, retrievedAt: NOW } };
+    const { ctx, calls } = makeTestCtx({
+      routes: {
+        "POST /agent/research": (c) => (c.body.action === "search"
+          ? [200, { results: [{ ...result, provenance: full }, other], warnings: [] }]
+          : [201, { item: savedItem, deduplicated: false, provenance: { ...full, verified: true, evidence: "matched" } }]),
+      },
     });
-    const out = parseUntrusted(await H.save_web_asset(ctx, { url: result.url, resultId: result.id, provenance: { source: "awwwards" } }));
-    expect(out).toMatchObject({ deduplicated: true, matchedBy: "content", provenance: stored });
+    await H.research_web(ctx, { query: "swiss poster" });
+
+    // the agent names the result only, or passes part of its provenance: the whole one is sent
+    for (const provenance of [undefined, { source: "awwwards" as const }, { source: "awwwards" as const, query: "something else", pageUrl: null }]) {
+      await H.save_web_asset(ctx, { url: result.url, resultId: result.id, ...(provenance ? { provenance } : {}) });
+      expect(calls.at(-1)!.body).toEqual({ action: "save", url: result.url, resultId: result.id, provenance: full });
+    }
+    await H.save_web_asset(ctx, { url: other.url, resultId: other.id });
+    expect(calls.at(-1)!.body.provenance).toEqual(other.provenance);
+
+    // a result this run never saw keeps what the agent passed, as before
+    const mine = { source: "url" as const, query: null, pageUrl: null, retrievedAt: NOW };
+    await H.save_web_asset(ctx, { url: "https://example.com/z.png", resultId: "rr_00000000000000ff", provenance: mine });
+    expect(calls.at(-1)!.body).toEqual({ action: "save", url: "https://example.com/z.png", resultId: "rr_00000000000000ff", provenance: mine });
+    await H.save_web_asset(ctx, { url: "https://example.com/z.png" });
+    expect(calls.at(-1)!.body).toEqual({ action: "save", url: "https://example.com/z.png" });
+  });
+
+  it("passes a save's evidence, verification and duplicate match through unchanged", async () => {
+    for (const evidence of ["matched", "unmatched", "ambiguous", "expired", "missing", "insufficient"]) {
+      const stored = { source: "awwwards", query: "swiss poster", pageUrl: "https://example.com/", retrievedAt: NOW, evidence, verified: evidence === "matched" };
+      const { ctx } = makeTestCtx({
+        routes: { "POST /agent/research": () => [200, { item: savedItem, deduplicated: true, matchedBy: "content", provenance: stored }] },
+      });
+      const out = parseUntrusted(await H.save_web_asset(ctx, { url: result.url, resultId: result.id, provenance: { source: "awwwards" } }));
+      expect(out).toMatchObject({ deduplicated: true, matchedBy: "content", provenance: stored });
+    }
   });
 });
