@@ -451,7 +451,9 @@ describe("dock intent, image control, and placeholder labels", () => {
     const generate = screen.getByTestId("prompt-generate");
     generate.focus();
     fireEvent.click(generate);
-    wrap(await screen.findByTestId("estimate-confirm"));
+    const confirm = await screen.findByTestId("estimate-confirm");
+    await waitFor(() => expect(confirm.contains(document.activeElement)).toBe(true));
+    wrap(confirm);
     fireEvent.click(screen.getByTestId("estimate-cancel"));
     expect(document.activeElement).toBe(generate);
     fireEvent.keyDown(generate, { key: "Escape" });

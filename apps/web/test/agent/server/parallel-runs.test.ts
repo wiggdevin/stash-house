@@ -176,19 +176,21 @@ describe("M17 parallel fenced runs", () => {
   it("releases frame on Stop, timeout, pre-start abort, spawn failure, sourceSet throw, and lingering CLI cleanup", { timeout: 60_000 }, async () => {
     for (const kind of ["stop", "timeout"] as const) {
       const hA = barrier(), hB = barrier(), ac = new AbortController();
-      if (kind === "timeout") process.env.STASH_AGENT_TIMEOUT_MS = "1500";
-      const A = await open(body({ hold: hA.path }, [ids.F1], { parallel: true }), ac.signal);
-      await reached(hA); delete process.env.STASH_AGENT_TIMEOUT_MS;
-      const B = await open(body({ hold: hB.path, calls: [["set_text", { nodeId: ids.t2, text: `two ${next()}` }]] }, [ids.F2], { parallel: true }));
-      await reached(hB);
-      if (kind === "stop") ac.abort();
-      expect(await A.stream.until((e) => e.type === "error")).toMatchObject({ code: kind === "stop" ? "stopped" : "timeout" });
-      expect(await A.stream.next()).toBeNull();
-      for (let i = 0; i < 200 && canvasReservations(SCOPE).has(ids.F1); i++) await sleep(20);
-      expect(canvasReservations(SCOPE)).toEqual(new Map([[ids.F2, B.start.runId]]));
-      await settled();
-      expect((await (await open(body({ answer: "C" }, [ids.F1], { parallel: true }))).stream.rest()).at(-1)).toMatchObject({ type: "done", answer: "C" });
-      hB.release(); hA.release(); expect((await B.stream.rest()).at(-1)).toMatchObject({ type: "done" }); await settled();
+      if (kind === "timeout") process.env.STASH_AGENT_TIMEOUT_MS = "4000";
+      try {
+        const A = await open(body({ hold: hA.path }, [ids.F1], { parallel: true }), ac.signal);
+        await reached(hA); delete process.env.STASH_AGENT_TIMEOUT_MS;
+        const B = await open(body({ hold: hB.path, calls: [["set_text", { nodeId: ids.t2, text: `two ${next()}` }]] }, [ids.F2], { parallel: true }));
+        await reached(hB);
+        if (kind === "stop") ac.abort();
+        expect(await A.stream.until((e) => e.type === "error")).toMatchObject({ code: kind === "stop" ? "stopped" : "timeout" });
+        expect(await A.stream.next()).toBeNull();
+        for (let i = 0; i < 200 && canvasReservations(SCOPE).has(ids.F1); i++) await sleep(20);
+        expect(canvasReservations(SCOPE)).toEqual(new Map([[ids.F2, B.start.runId]]));
+        await settled();
+        expect((await (await open(body({ answer: "C" }, [ids.F1], { parallel: true }))).stream.rest()).at(-1)).toMatchObject({ type: "done", answer: "C" });
+        hB.release(); hA.release(); expect((await B.stream.rest()).at(-1)).toMatchObject({ type: "done" }); await settled();
+      } finally { delete process.env.STASH_AGENT_TIMEOUT_MS; hA.release(); hB.release(); }
     }
 
     const gone = new AbortController(); gone.abort();

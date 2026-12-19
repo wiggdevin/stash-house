@@ -134,7 +134,7 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
   const db = openCanvasDb(opts.dbPath), origins = opts.allowedOrigins ?? allowedOrigins();
   const rt: Runtime = {
     identity, mode, db, gate: new DocumentGate(),
-    resolveItem: opts.resolveItem ?? ((id, scope) => (getLibrary().item(id) ?? new Store(scope, identity.db).getItem(id)) as LayerSourceItem | null),
+    resolveItem: opts.resolveItem ?? ((id, scope) => (new Store(scope, identity.db).getItem(id) ?? getLibrary().item(id)) as LayerSourceItem | null),
   };
   const docIdentities = new WeakMap<Document, DocumentIdentity>(), releases = new WeakMap<Connection, () => void>();
   const server: Server<Context> = new Server<Context>({

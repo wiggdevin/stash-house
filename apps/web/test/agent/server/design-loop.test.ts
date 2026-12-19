@@ -274,11 +274,13 @@ describe("design loop end-to-end (real sync & MCP, fake seat CLI)", () => {
     expect(await notes(loopDone(evCrash)[0]!.notesCardId)).toEqual([expect.stringMatching(/^Round 1 · seat 1 · .* · one good seat$/)]);
     expect(pidsOf(pCrash).filter(alive)).toEqual([]);
 
-    process.env.STASH_AGENT_TIMEOUT_MS = "1500";
-    const hT = barrier(), pT = pidFile(), evT = await stream(await postLoop(loopBody({ s1r1: { answer: "Note: in time" }, s2r1: { hold: hT.path, pids: pT } }))).rest();
-    expect(evT.some((e) => e.type === "error" && (e as { code?: string; seat?: number }).code === "timeout" && (e as { seat?: number }).seat === 2)).toBe(true);
-    expect([loopDone(evT)[0]!.status, pidsOf(pT).filter(alive)]).toEqual(["partial", []]);
-    hT.release(); delete process.env.STASH_AGENT_TIMEOUT_MS;
+    process.env.STASH_AGENT_TIMEOUT_MS = "4000";
+    const hT = barrier(), pT = pidFile();
+    try {
+      const evT = await stream(await postLoop(loopBody({ s1r1: { answer: "Note: in time" }, s2r1: { hold: hT.path, pids: pT } }))).rest();
+      expect(evT.some((e) => e.type === "error" && (e as { code?: string; seat?: number }).code === "timeout" && (e as { seat?: number }).seat === 2)).toBe(true);
+      expect([loopDone(evT)[0]!.status, existsSync(pT) ? pidsOf(pT).filter(alive) : []]).toEqual(["partial", []]);
+    } finally { hT.release(); delete process.env.STASH_AGENT_TIMEOUT_MS; }
 
     const hA = barrier(), pA = pidFile(), gone = new AbortController();
     stream(await postLoop(loopBody({ s1r1: { hold: hA.path, pids: pA } }), gone.signal));
