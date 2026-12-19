@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
-  AGENT_TOOL_INPUTS, AgentChangeV2Schema, CLIENT_ACK_REASONS, ChatEventSchema, RESEARCH_TOOL_RESULTS_MAX, RESEARCH_TOOL_WARNING_CHARS,
+  AGENT_TOOL_INPUTS, AgentChangeV2Schema, CLIENT_ACK_REASONS, CanvasRemovalClocksSchema, ChatEventSchema, RESEARCH_TOOL_RESULTS_MAX, RESEARCH_TOOL_WARNING_CHARS,
   ChatMessageSchema, ResearchToolPayloadSchema, readStoredEvents, sanitizeResearchPayload, ClientAckReasonSchema, clientAckStatusFor, AgentReceiptSchema, ClientCommandAckBodySchema, ClientCommandOutcomeSchema,
   PlaceAssetsInputSchema, PlaceAssetsResultSchema, ResearchProvenanceSchema, ResearchResultItemSchema, ResearchSaveProvenanceSchema,
   ResearchSourceIdsInputSchema, ResearchSourceSelectionSchema, RowDiffSetSchema, UndoOutcomeSchema, countPlacements,
@@ -42,6 +42,57 @@ describe("AgentChange v2 contract", () => {
     const change = AgentChangeV2Schema.parse({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "c1", nodeIds: ["n1"], inverse });
     expect(change.kind === "canvas" && change.inverse).toEqual(inverse);
     expect(AgentChangeV2Schema.safeParse({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "c1", nodeIds: ["n1"], inverse: { version: 1 } }).success).toBe(false);
+  });
+
+  it("reads canvas removals with and without the clocks of their own write, and refuses bad clocks", () => {
+    const inverse = { kind: "canvas-node-removal", version: 1, removed: ["n1"], cascaded: [], nodes: [{ id: "n1", map: "artboards", data: { x: 1 } }], unparented: [], containers: [] };
+    const clockless = { v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv_1", nodeIds: ["n1"], inverse };
+    expect(parseAgentChange(clockless)).toEqual({ version: 2, change: clockless });
+    const clocked = { ...clockless, clocks: { "1789345621": 4, "0": 1 } };
+    expect(parseAgentChange(clocked)).toEqual({ version: 2, change: clocked });
+    expect(CanvasRemovalClocksSchema.parse(clocked.clocks)).toEqual(clocked.clocks);
+    const sixteen = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [String(i + 1), 1]));
+    expect(parseAgentChange({ ...clockless, clocks: sixteen }).version).toBe(2);
+    for (const clocks of [{ "17": 0 }, { "01": 1 }, { "-1": 1 }, { abc: 1 }, {}, { ...sixteen, "17": 1 }, { "12345678901": 1 }, { "5": 1.5 }, []]) {
+      expect(parseAgentChange({ ...clockless, clocks }).version).toBe("invalid");
+      expect(CanvasRemovalClocksSchema.safeParse(clocks).success).toBe(false);
+    }
+    // A media hold taken on the uploads the inverse names rides on the change too.
+    const held = { ...clocked, mediaHoldId: `mh_${"a".repeat(32)}` };
+    expect(parseAgentChange(held)).toEqual({ version: 2, change: held });
+    expect(parseAgentChange({ ...clockless, mediaHoldId: "mh_x" }).version).toBe("invalid");
+  });
+
+  it("reads the canvas removal record the undo route stores, clocked and clockless, exactly as stored", () => {
+    // What the agent undo route (apps/web api/agent/undo) stores for an agent's removal of one image node: the change
+    // with @stash/doc's inverse and the clocks of the agent's own canvas write, after a JSON round trip.
+    const id = "01a29091-cc98-7be6-a365-bcee1531a391";
+    const node = {
+      id, name: "fx-undo-c", orderIndex: "a2", parentId: null, left: 1000, top: 0, width: 256, height: 320, scaleX: 1, scaleY: 1, angle: 0,
+      visible: true, locked: false, type: "item", itemId: "fx-undo-c", itemKind: "image", part: null, display: "card",
+      cache: { title: "fx-undo-c", cover: null, width: 256, height: 320 }, subdocGuid: null, embedded: null, detachedFrom: null, parts: [],
+    };
+    const stored = {
+      v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv_undo_canvas", nodeIds: [id],
+      inverse: {
+        kind: "canvas-node-removal", version: 1, removed: [id], cascaded: [], nodes: [{ id, map: "artboards", data: node }],
+        unparented: [], containers: [], groups: [], sum: "10f402d776a911",
+      },
+      clocks: { "3573515997": 2 },
+    };
+    for (const record of [stored, (({ clocks: _c, ...rest }) => rest)(stored)]) {
+      expect(parseAgentChange(record)).toEqual({ version: 2, change: record });
+      expect(AgentChangeV2Schema.parse(record)).toEqual(record);
+    }
+  });
+
+  it("refuses an item row whose JSON is not that item", () => {
+    const at = "2026-12-19T00:00:00.000Z", id = `u_${"1".repeat(32)}`;
+    const row = (json: string) => ({ v: 2, kind: "store", action: "delete_item", rows: { items: [{ before: { id, kind: "link", json, createdBy: "u_1", createdAt: at, updatedAt: at }, after: null }] } });
+    expect(parseAgentChange(row(JSON.stringify({ id, kind: "link", title: "x" }))).version).toBe(2);
+    for (const json of ["{bad", "[1]", "null", JSON.stringify({ id: `u_${"2".repeat(32)}`, kind: "link" }), JSON.stringify({ id, kind: "image" }), JSON.stringify({ kind: "link" })]) {
+      expect(parseAgentChange(row(json)).version).toBe("invalid");
+    }
   });
 
   it("keys memberships and picks by their unique slot", () => {

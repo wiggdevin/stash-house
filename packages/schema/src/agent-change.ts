@@ -53,9 +53,18 @@ export const PickRowSnapshotSchema = z.strictObject({
 });
 export type PickRowSnapshot = z.infer<typeof PickRowSnapshotSchema>;
 
-/** A user item row; `json` is the stored StashItem text, kept verbatim so a restore is byte-exact. */
+/**
+ * A user item row; `json` is the stored StashItem text, kept verbatim so a restore is byte-exact. It must read as a
+ * JSON object naming this row's id and kind: a snapshot that is not this item is a corrupt change, never restored.
+ * (@stash/data checks the whole item against StashItemSchema before an undo writes it.)
+ */
 export const ItemRowSnapshotSchema = z.strictObject({
   id: rowId, kind: z.string().min(1).max(60), json: z.string().min(2), createdBy: rowId, createdAt: stamp, updatedAt: stamp,
+}).superRefine((row, ctx) => {
+  let item: unknown;
+  try { item = JSON.parse(row.json); } catch { ctx.addIssue({ code: "custom", path: ["json"], message: "item JSON cannot be read" }); return; }
+  const o = item && typeof item === "object" && !Array.isArray(item) ? (item as { id?: unknown; kind?: unknown }) : null;
+  if (!o || o.id !== row.id || o.kind !== row.kind) ctx.addIssue({ code: "custom", path: ["json"], message: "item JSON is not this row's item" });
 });
 export type ItemRowSnapshot = z.infer<typeof ItemRowSnapshotSchema>;
 
@@ -197,7 +206,21 @@ export const CanvasInverseSchema = z.looseObject({
 });
 export type CanvasInverse = z.infer<typeof CanvasInverseSchema>;
 
-/** A change to one canvas document, undone by @stash/doc from its own inverse payload. */
+/**
+ * Where a canvas removal's own write ends: Yjs client id (decimal) -> the clock that write reaches. The canvas holds
+ * the removal exactly when its state vector reaches every clock. A clock of 0 would always look held, so each is at
+ * least 1.
+ */
+export const CanvasRemovalClocksSchema = z.record(z.string().regex(/^(0|[1-9]\d{0,9})$/), z.number().int().min(1).max(Number.MAX_SAFE_INTEGER))
+  .refine((c) => { const n = Object.keys(c).length; return n >= 1 && n <= 16; }, "clocks names 1 to 16 client ids");
+export type CanvasRemovalClocks = z.infer<typeof CanvasRemovalClocksSchema>;
+
+/**
+ * A change to one canvas document, undone by @stash/doc from its own inverse payload.
+ *
+ * `clocks` (optional: changes recorded without them stay readable) are where the run's own canvas write ends.
+ * `mediaHoldId` names the media hold taken on the uploads the inverse references, as for store changes.
+ */
 export const CanvasAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
   kind: z.literal("canvas"),
@@ -205,6 +228,8 @@ export const CanvasAgentChangeSchema = z.strictObject({
   canvasId: canvasIdSchema,
   nodeIds: z.array(z.string().min(1).max(100)).min(1).max(500),
   inverse: CanvasInverseSchema,
+  clocks: CanvasRemovalClocksSchema.optional(),
+  mediaHoldId: MediaHoldIdSchema.optional(),
 });
 export type CanvasAgentChange = z.infer<typeof CanvasAgentChangeSchema>;
 
