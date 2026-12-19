@@ -230,6 +230,24 @@ export function moveSaveWithChange(store: Store, saveId: string, before: string 
   });
 }
 
+/** Everything deleting an item removes or edits: its row, its saves on any board, memberships, picks, cover boards. */
+interface ItemSnapshot { item: ItemRowSnapshot | null; saves: SaveRowSnapshot[]; memberships: MembershipRowSnapshot[]; picks: PickRowSnapshot[]; covers: BoardRowSnapshot[] }
+const snapshotItem = (store: Store, id: string): ItemSnapshot => ({
+  item: readItemRow(store, id), saves: readItemSaveRows(store, id), memberships: readItemMembershipRows(store, id),
+  picks: readItemPickRows(store, id), covers: readCoverBoardRows(store, id),
+});
+/** The rows of deleted items' snapshots, read after the delete (a cover board records the cover it lost). */
+function itemDeletionRows(store: Store, hit: readonly ItemSnapshot[]): Partial<RowDiffSet> {
+  const covers = dedupe(hit.flatMap((s) => s.covers), boardRowKey);
+  return {
+    items: hit.map((s) => ({ before: s.item!, after: null })),
+    saves: dedupe(hit.flatMap((s) => s.saves), saveRowKey).map((s) => ({ before: s, after: null })),
+    memberships: dedupe(hit.flatMap((s) => s.memberships), membershipRowKey).map((m) => ({ before: m, after: null })),
+    picks: dedupe(hit.flatMap((s) => s.picks), pickRowKey).map((p) => ({ before: p, after: null })),
+    boards: covers.map((b) => ({ before: b, after: readBoardRow(store, b.id) })).filter((d) => !same(d.before, d.after)),
+  };
+}
+
 /**
  * deleteSavedItems plus the change for every item it deleted: the item row, every save of it on any board, its
  * memberships (as kit or member), its canvas picks, and the boards whose cover it was.
@@ -239,21 +257,48 @@ export function deleteSavedItemsWithChange(
 ): ReturnType<typeof deleteSavedItems> & { change: StoreAgentChange } {
   return store.transaction(() => {
     const candidates = [...new Set(input.saveIds.map((id) => readSaveRow(store, id)).filter((s): s is SaveRowSnapshot => s !== null && s.part === null).map((s) => s.itemId))];
-    const snaps = candidates.map((id) => ({
-      item: readItemRow(store, id), saves: readItemSaveRows(store, id), memberships: readItemMembershipRows(store, id),
-      picks: readItemPickRows(store, id), covers: readCoverBoardRows(store, id),
-    }));
+    const snaps = candidates.map((id) => snapshotItem(store, id));
     const res = deleteSavedItems(store, input), deleted = new Set(res.items.map((i) => i.id));
     const hit = snaps.filter((s) => s.item && deleted.has(s.item.id));
-    const covers = dedupe(hit.flatMap((s) => s.covers), boardRowKey);
-    const change = storeChange(store, "delete_items", {
-      items: hit.map((s) => ({ before: s.item!, after: null })),
-      saves: dedupe(hit.flatMap((s) => s.saves), saveRowKey).map((s) => ({ before: s, after: null })),
-      memberships: dedupe(hit.flatMap((s) => s.memberships), membershipRowKey).map((m) => ({ before: m, after: null })),
-      picks: dedupe(hit.flatMap((s) => s.picks), pickRowKey).map((p) => ({ before: p, after: null })),
-      boards: covers.map((b) => ({ before: b, after: readBoardRow(store, b.id) })).filter((d) => !same(d.before, d.after)),
-    });
-    return { ...res, change };
+    return { ...res, change: storeChange(store, "delete_items", itemDeletionRows(store, hit)) };
+  });
+}
+
+/**
+ * store.deleteItem plus the same exact rows deleteSavedItemsWithChange records for one item, so its undo brings
+ * every save back under its own id. Null (nothing written) when the store holds no such item.
+ */
+export function deleteItemWithChange(store: Store, id: string): { removedSaves: number; change: StoreAgentChange } | null {
+  return store.transaction(() => {
+    const snap = snapshotItem(store, id);
+    if (!snap.item) return null;
+    const res = store.deleteItem(id);
+    if (!res) return null;
+    return { removedSaves: res.removedSaves, change: storeChange(store, "delete_item", itemDeletionRows(store, [snap])) };
+  });
+}
+
+/**
+ * store.deleteBoard plus the exact rows it removes: the board, every board below it, and every save on them (the
+ * delete cascades to all of these). Null (nothing written) when there is no such board. The ids come back parents
+ * first.
+ */
+export function deleteBoardWithChange(store: Store, id: string): { boardIds: string[]; removedSaves: number; change: StoreAgentChange } | null {
+  return store.transaction(() => {
+    const root = readBoardRow(store, id);
+    if (!root) return null;
+    const all = (store.prepare("SELECT * FROM boards WHERE workspace_id=:workspace").all() as Row[]).map(toBoardRow);
+    const byParent = new Map<string, BoardRowSnapshot[]>();
+    for (const b of all) if (b.parentId) byParent.set(b.parentId, [...(byParent.get(b.parentId) ?? []), b]);
+    const tree = [root], seen = new Set([root.id]);
+    for (let i = 0; i < tree.length; i++) for (const child of byParent.get(tree[i]!.id) ?? []) if (!seen.has(child.id)) { seen.add(child.id); tree.push(child); }
+    const saves = tree.flatMap((b) => readBoardSaveRows(store, b.id));
+    if (!store.deleteBoard(id)) return null;
+    const boards = tree.filter((b) => !readBoardRow(store, b.id)), gone = saves.filter((s) => !readSaveRow(store, s.id));
+    return {
+      boardIds: boards.map((b) => b.id), removedSaves: gone.length,
+      change: storeChange(store, "delete_board", { boards: boards.map((b) => ({ before: b, after: null })), saves: gone.map((s) => ({ before: s, after: null })) }),
+    };
   });
 }
 
