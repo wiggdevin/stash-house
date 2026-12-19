@@ -1,0 +1,49 @@
+import type { Store } from "./store";
+
+/**
+ * What undo knows about the order of saves and kit members beyond their keys (agent-changes.ts):
+ * - `agent_undo_key_moves`: order keys an undo moved a row to, off the key it wrote back.
+ * - `agent_row_arrivals`: when a row arrived on its board or kit, as the workspace's latest change number then.
+ *
+ * Store writes call these. A person's reorder (store.moveSave, which also re-keys every save on a board whose keys
+ * tie) ends the key-move history of each row it rewrites; an agent's own forward write keeps it, because undoing that
+ * write puts the row back on the key the history ends at.
+ */
+export type OrderEntity = "save" | "membership";
+
+const keeping = new WeakMap<Store, number>();
+
+/** Runs an agent change's forward write without ending the key-move history of the rows it reorders. */
+export function keepingOrderHistory<T>(store: Store, fn: () => T): T {
+  keeping.set(store, (keeping.get(store) ?? 0) + 1);
+  try { return fn(); } finally {
+    const n = (keeping.get(store) ?? 1) - 1;
+    if (n > 0) keeping.set(store, n); else keeping.delete(store);
+  }
+}
+
+function dropKeyMoves(store: Store, entity: OrderEntity, rowKeys: readonly string[]): void {
+  store.ensureAgentFirstTables();
+  const del = store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=?");
+  for (const k of new Set(rowKeys)) del.run(entity, k);
+}
+
+/** These rows' order keys were rewritten by something other than an agent change or its undo: undo no longer reads them through earlier moves. */
+export function forgetOrderHistory(store: Store, entity: OrderEntity, rowKeys: readonly string[]): void {
+  if (rowKeys.length && !keeping.has(store)) dropKeyMoves(store, entity, rowKeys);
+}
+
+/**
+ * Rows just inserted on their board or kit (not put back by an undo): numbered with the workspace's latest change, so
+ * undo of an earlier change places its restored rows before them. A key used again starts with no key-move history.
+ */
+export function noteArrivals(store: Store, entity: OrderEntity, rowKeys: readonly string[]): void {
+  if (!rowKeys.length) return;
+  store.ensureAgentFirstTables();
+  const put = store.prepare(
+    "INSERT INTO agent_row_arrivals (workspace_id, entity, row_key, after_seq) VALUES (:workspace, ?, ?, COALESCE((SELECT n FROM agent_change_seq WHERE workspace_id=:workspace), 0)) " +
+    "ON CONFLICT(workspace_id, entity, row_key) DO UPDATE SET after_seq=excluded.after_seq",
+  );
+  for (const k of new Set(rowKeys)) put.run(entity, k);
+  dropKeyMoves(store, entity, rowKeys);
+}

@@ -2,6 +2,7 @@ import { generateKeyBetween } from "fractional-indexing";
 import { z } from "zod";
 import { CreateBoardInputSchema } from "@stash/schema";
 import { isStoreAccessError, type Store } from "./store";
+import { noteArrivals } from "./order-history";
 import { nowIso, sha256, uid } from "./util";
 
 export class WorkspaceSetupError extends Error { constructor(readonly status: 400 | 403 | 409 | 410, message: string) { super(message); } }
@@ -43,11 +44,13 @@ export function commitWorkspaceSetup(store: Store, rawInput: { requestId: string
     for (const pick of input.picks) store.assertItemReference(pick.itemId);
     const insert = store.prepare("INSERT INTO saves (workspace_id,created_by,id,board_id,item_id,part,ord,note,saved_at) VALUES (:workspace,:actor,?,?,?,?,?,NULL,?)"), now = nowIso();
     let prev: string | null = null;
+    const arrived: string[] = [];
     for (const pick of input.picks) {
-      const ord = generateKeyBetween(prev, null);
-      if (Number(insert.run(uid("s"), board.id, pick.itemId, pick.part, ord, now).changes) !== 1) throw new WorkspaceSetupError(409, "a pick could not be saved");
-      prev = ord;
+      const ord = generateKeyBetween(prev, null), id = uid("s");
+      if (Number(insert.run(id, board.id, pick.itemId, pick.part, ord, now).changes) !== 1) throw new WorkspaceSetupError(409, "a pick could not be saved");
+      prev = ord; arrived.push(id);
     }
+    noteArrivals(store, "save", arrived);
     const saved = store.listSaves(board.id);
     if (saved.length !== input.picks.length || saved.some((row, i) => row.itemId !== input.picks[i]!.itemId || row.part !== input.picks[i]!.part))
       throw new WorkspaceSetupError(409, "the board does not match the approved picks");
