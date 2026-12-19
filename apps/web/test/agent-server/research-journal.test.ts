@@ -8,11 +8,12 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getStore, revertAgentChange } from "@stash/data";
+import { getIdentityStore, getStore, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
 import type { StashItem, StoreAgentChange } from "@stash/schema";
 import { solidPng } from "@/agent-server/providers/mock";
 import { openRunJournal } from "@/agent-server/recovery/journal";
 import { agentGlobals, MAX_RUN_CHANGES, type LiveRun } from "@/agent-server/state";
+import { undoLegacyChange } from "@/app/api/agent/undo/legacy";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
 import { breakJournal, canBreakJournal } from "./run-restart-helpers";
@@ -21,6 +22,8 @@ const dir = tempStore("research-journal");
 const mocks = vi.hoisted(() => ({ lookup: vi.fn() }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
 const route = await import("@/app/api/agent/research/route");
+const { saveWebAsset } = await import("@/agent-server/research");
+type SaveCommit = import("@/agent-server/research").SaveCommit;
 
 const scope = fixtureScope();
 const store = () => getStore(scope);
@@ -32,6 +35,12 @@ const save = (body: Record<string, unknown>, runId?: string) => route.POST(new R
 }));
 const json = async (res: Response) => ({ status: res.status, body: (await res.json()) as Record<string, any> });
 const itemsAt = (url: string) => store().listItems().filter((i) => i.provenance.sourceUrl === url);
+/** A fixture answer that also checks no store transaction is open while the asset is on the network. */
+const offline = (answer: () => Response) => () => {
+  expect(getIdentityStore().db.isTransaction).toBe(false);
+  return answer();
+};
+const undo = (change: Record<string, unknown>) => undoLegacyChange(store(), new ReceiptStore(store()), change);
 /** Every file under the media store, to see that a refused save leaves no uploaded bytes behind. */
 function mediaFiles(root = process.env.STASH_STORE_MEDIA!): string[] {
   if (!existsSync(root)) return [];
@@ -89,7 +98,7 @@ describe("an agent run's research save", () => {
   it("records one change in the save's commit: create_item for a new item, the added board save for an existing one", async () => {
     const boardA = store().createBoard({ title: "Journal A" }), boardB = store().createBoard({ title: "Journal B" });
     const url = "https://journal.example/a.png";
-    routeFetch({ [url]: () => png(1) });
+    routeFetch({ [url]: offline(() => png(1)) });
     const run = liveRun();
 
     const created = await json(await save({ url, boardId: boardA.id }, run.runId));
@@ -113,6 +122,34 @@ describe("an agent run's research save", () => {
     expect(store().listSaves(boardB.id)).toEqual([]);
     expect(store().listSaves(boardA.id)).toHaveLength(1);
     expect(itemsAt(url)).toHaveLength(1);
+    // Undoing the first change removes the item and the board save it was made with: one record covers both writes.
+    undo(run.changes![0]!);
+    expect(itemsAt(url)).toEqual([]);
+    expect(store().listSaves(boardA.id)).toEqual([]);
+  });
+
+  it("fits a new item and its board save in the run's last slot as one record that undoes both", async () => {
+    const board = store().createBoard({ title: "Journal last slot" });
+    const url = "https://journal.example/last-slot.png";
+    routeFetch({ [url]: offline(() => png(9)) });
+    const run = liveRun("real");
+    run.changes = Array.from({ length: MAX_RUN_CHANGES - 1 }, (_, i) => ({ action: "noop", i }));
+
+    const res = await json(await save({ url, boardId: board.id }, run.runId));
+    expect(res.status).toBe(201);
+    expect(run.changes).toHaveLength(MAX_RUN_CHANGES);
+    const last = run.changes!.at(-1)!;
+    expect(last).toMatchObject({ action: "create_item", itemId: res.body.item.id });
+    expect(store().listSaves(board.id).map((s) => s.itemId)).toEqual([res.body.item.id]);
+    // The run is full now: the next save is refused whole.
+    const next = "https://journal.example/after-last-slot.png";
+    routeFetch({ [next]: () => png(10) });
+    expect(await json(await save({ url: next, boardId: board.id }, run.runId))).toMatchObject({ status: 409, body: { reason: "full", changed: false } });
+    expect(itemsAt(next)).toEqual([]);
+
+    undo(last);
+    expect(itemsAt(url)).toEqual([]);
+    expect(store().listSaves(board.id)).toEqual([]);
   });
 
   it(`refuses change ${MAX_RUN_CHANGES + 1} with 409 before fetching anything, and saves nothing`, async () => {
@@ -131,14 +168,16 @@ describe("an agent run's research save", () => {
   });
 
   it("refuses with 503 when the run's journal could not be opened, and saves nothing", async () => {
+    const board = store().createBoard({ title: "Journal unavailable" });
     const url = "https://journal.example/no-journal.png";
     const fetchFn = routeFetch({ [url]: () => png(3) });
     const run = liveRun("null");
 
-    const res = await json(await save({ url }, run.runId));
+    const res = await json(await save({ url, boardId: board.id }, run.runId));
     expect(res).toEqual({ status: 503, body: expect.objectContaining({ reason: "journal-unavailable", changed: false, retryable: false }) });
     expect(fetchFn).not.toHaveBeenCalled();
     expect(itemsAt(url)).toEqual([]);
+    expect(store().listSaves(board.id)).toEqual([]);
     expect(run.changes ?? []).toEqual([]);
   });
 
@@ -184,14 +223,59 @@ describe("an agent run's research save", () => {
     expect(itemsAt(url)).toEqual([]);
   });
 
-  it("saves without a run header as before and records nothing", async () => {
+  it("records only the board save when a run's asset is already in the library, and keeps no second copy", async () => {
+    const board = store().createBoard({ title: "Journal duplicate" });
+    const original = "https://journal.example/original.png", copy = "https://journal.example/copy.png";
+    routeFetch({ [original]: () => png(11), [copy]: offline(() => png(11)) });
+    const kept = await json(await save({ url: original }));
+    expect(kept.status).toBe(201);
+    const filesBefore = mediaFiles();
+    const run = liveRun();
+
+    // The same bytes at another URL: the existing item goes on the board, and that save is the run's one record.
+    const dup = await json(await save({ url: copy, boardId: board.id }, run.runId));
+    expect(dup).toMatchObject({ status: 200, body: { deduplicated: true, matchedBy: "content", item: { id: kept.body.item.id } } });
+    expect(run.changes).toHaveLength(1);
+    expect(run.changes![0]).toMatchObject({ v: 2, kind: "store", action: "add_saves" });
+    expect(mediaFiles()).toEqual(filesBefore);
+    // Nothing new to put on the board: nothing is recorded.
+    expect((await save({ url: copy, boardId: board.id }, run.runId)).status).toBe(200);
+    expect(run.changes).toHaveLength(1);
+
+    // The same duplicate in a full run is refused before anything is written.
+    const other = store().createBoard({ title: "Journal duplicate, full" });
+    const full = liveRun();
+    full.changes = Array.from({ length: MAX_RUN_CHANGES }, (_, i) => ({ action: "noop", i }));
+    expect(await json(await save({ url: original, boardId: other.id }, full.runId))).toMatchObject({ status: 409, body: { reason: "full", changed: false } });
+    expect(store().listSaves(other.id)).toEqual([]);
+    expect(itemsAt(original)).toHaveLength(1);
+  });
+
+  it("reuses an equal item that lands just before the commit, and removes the bytes it had uploaded", async () => {
+    const first = "https://journal.example/race-a.png", second = "https://journal.example/race-b.png";
+    routeFetch({ [first]: () => png(12), [second]: () => png(12) });
+    const kept = (await json(await save({ url: first }))).body.item as StashItem;
+    store().deleteItem(kept.id);
+    const filesBefore = mediaFiles();
+    // Another writer (another process on the same store) puts the equal item back between the check and the commit.
+    const racing = (<T,>(s: Store, write: () => T) => { s.putItem(kept); return s.transaction(write); }) as SaveCommit;
+
+    const out = await saveWebAsset(scope, { url: second }, { commit: racing });
+    expect(out).toMatchObject({ deduplicated: true, matchedBy: "content", item: { id: kept.id } });
+    expect(itemsAt(second)).toEqual([]);
+    expect(mediaFiles()).toEqual(filesBefore);
+  });
+
+  it("saves without a run header as before, board included, and records nothing", async () => {
+    const board = store().createBoard({ title: "Journal person" });
     const url = "https://journal.example/person.png";
     routeFetch({ [url]: () => png(8) });
     const run = liveRun();
 
-    const res = await json(await save({ url }));
+    const res = await json(await save({ url, boardId: board.id }));
     expect(res.status).toBe(201);
     expect((res.body.item as StashItem).provenance.sourceUrl).toBe(url);
+    expect(store().listSaves(board.id).map((s) => s.itemId)).toEqual([res.body.item.id]);
     expect(run.changes ?? []).toEqual([]);
   });
 });
