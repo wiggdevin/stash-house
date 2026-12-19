@@ -508,13 +508,57 @@ describe("review regressions (Studio review of 53a22ba)", () => {
     expect(again).toMatchObject({ deduplicated: true, matchedBy: "url" });
     expect((again.item as StashItem).id).toBe((first.item as StashItem).id);
 
-    // An item from elsewhere whose metadata happens to name a URL is not a research save of it.
+    // An item from elsewhere whose metadata happens to name a URL (even in the same keys) is not a research save of it.
     const elsewhere = getStore(scope).putItem(buildUserItem(CreateItemInputSchema.parse({
       kind: "link", title: "Imported elsewhere", tags: [], payload: { url: "https://import.example/item", description: null },
-    }), { origin: { source: "import", sourceUrl: "https://import.example/item", rights: (first.item as StashItem).rights, sourceMeta: { originalUrl: "https://claimed.example/page" } } }));
+    }), { origin: { source: "import", sourceUrl: "https://import.example/item", rights: (first.item as StashItem).rights, sourceMeta: { originalUrl: "https://claimed.example/page", finalUrl: "https://import.example/item" } } }));
     const claimed = await saveWebAsset(scope, { url: "https://claimed.example/page" });
     expect(claimed.deduplicated).toBe(false);
     expect((claimed.item as StashItem).id).not.toBe(elsewhere.id);
+    // Nor is a research item saved before the final URL was recorded: it keeps matching by its final URL only.
+    const legacy = getStore(scope).putItem(buildUserItem(CreateItemInputSchema.parse({
+      kind: "link", title: "Older research save", tags: [], payload: { url: "https://legacy.example/landing", description: null },
+    }), { origin: { source: "web-research", sourceUrl: "https://legacy.example/landing", rights: (first.item as StashItem).rights, sourceMeta: { originalUrl: "https://legacy.example/start" } } }));
+    routeFetch({ "https://legacy.example/start": () => new Response(null, { status: 302, headers: { location: "/moved" } }), "https://legacy.example/moved": page });
+    const fresh = await saveWebAsset(scope, { url: "https://legacy.example/start" });
+    expect(fresh.deduplicated).toBe(false);
+    expect((fresh.item as StashItem).id).not.toBe(legacy.id);
+  });
+
+  it("prefers an item stored under the save's final URL to one matched by the URL it was requested with", async () => {
+    let hop = 0;
+    const page = (title: string) => () => html("", `<title>${title}</title>`);
+    routeFetch({
+      "https://brand.example/us/": page("US"), "https://brand.example/en/": page("EN"),
+      "https://brand.example/": () => new Response(null, { status: 302, headers: { location: ++hop === 1 ? "/en/" : "/us/" } }),
+    });
+    const us = await saveWebAsset(scope, { url: "https://brand.example/us/" });
+    const en = await saveWebAsset(scope, { url: "https://brand.example/" });
+    expect((en.item as StashItem).provenance.sourceUrl).toBe("https://brand.example/en/");
+    expect((en.item as StashItem).id).not.toBe((us.item as StashItem).id);
+    // Now the redirect lands on /us/: the item stored under /us/ is the match, though the newer /en/ item was requested
+    // with the same URL.
+    const again = await saveWebAsset(scope, { url: "https://brand.example/" });
+    expect(hop).toBe(2);
+    expect(again).toMatchObject({ deduplicated: true, matchedBy: "url" });
+    expect((again.item as StashItem).id).toBe((us.item as StashItem).id);
+  });
+
+  it("tells images apart by their bytes when a requested URL redirects to a new image each time", async () => {
+    let hop = 0;
+    routeFetch({
+      "https://pics.example/latest": () => new Response(null, { status: 302, headers: { location: `/img/${++hop}.png` } }),
+      "https://pics.example/img/1.png": () => png(250), "https://pics.example/img/2.png": () => png(251), "https://pics.example/img/3.png": () => png(250),
+    });
+    const a = await saveWebAsset(scope, { url: "https://pics.example/latest" });
+    const b = await saveWebAsset(scope, { url: "https://pics.example/latest" });
+    expect((a.item as StashItem).kind).toBe("image");
+    expect(b.deduplicated).toBe(false);
+    expect((b.item as StashItem).id).not.toBe((a.item as StashItem).id);
+    // The first image again, from a third final URL: the same bytes are the same item.
+    const c = await saveWebAsset(scope, { url: "https://pics.example/latest" });
+    expect(c).toMatchObject({ deduplicated: true, matchedBy: "content" });
+    expect((c.item as StashItem).id).toBe((a.item as StashItem).id);
   });
 
   it("reports which failed sources may be retried", async () => {

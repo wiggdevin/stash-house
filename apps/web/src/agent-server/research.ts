@@ -1370,28 +1370,36 @@ const RESEARCH_ITEM_SOURCE = "web-research";
 type Duplicate = { item: StashItem; matchedBy: "url" | "content" };
 
 /**
- * The URLs an item stands for: the final URL it was stored under and, for an item a research save made, the URL that
- * save was asked for (sourceMeta.originalUrl). Only research saves record originalUrl, so no other item's metadata is
- * read as a link it was saved from.
+ * The URL a research save of this item was requested with (sourceMeta.originalUrl), while the item still stands for
+ * the final URL that save stored (sourceMeta.finalUrl equal to its sourceUrl). An item someone repointed since, or one
+ * saved before finalUrl was recorded, gives none, and only research saves record these keys, so no other item's
+ * metadata is read as a link it was saved from.
  */
-function itemUrls(item: StashItem): string[] {
-  const urls = item.provenance.sourceUrl ? [item.provenance.sourceUrl] : [];
-  const original = (item.provenance.sourceMeta as Record<string, unknown> | undefined)?.originalUrl;
-  if (item.provenance.source === RESEARCH_ITEM_SOURCE && typeof original === "string" && original.trim()) urls.push(original);
-  return urls;
+function requestedUrlOf(item: StashItem): string | null {
+  const meta = item.provenance.sourceMeta as Record<string, unknown> | undefined;
+  const { originalUrl, finalUrl } = meta ?? {};
+  if (item.provenance.source !== RESEARCH_ITEM_SOURCE || !item.provenance.sourceUrl) return null;
+  if (typeof originalUrl !== "string" || !originalUrl.trim() || typeof finalUrl !== "string") return null;
+  return researchUrlIdentity(finalUrl) === researchUrlIdentity(item.provenance.sourceUrl) ? originalUrl : null;
 }
 
 /**
- * The item a save would duplicate. Any item matches by URL identity: the save's requested and final URLs against an
- * item's final URL and, for a research save's item, the URL it was requested with. So the same result saved again
- * after its redirect moved (another final URL, the same requested one) finds the first item. Only image and video
- * bytes match by content: a link or a page preview never does, because unrelated pages can share identical HTML or a
- * site-wide preview image, and matching them would hand back another link's item and provenance.
+ * The item a save would duplicate, by URL identity first: an item stored under the save's requested or final URL,
+ * then, for a save without media bytes, an item a research save made from the same requested URL, so the same result
+ * saved again after its redirect moved finds the first item. Media is identified by its bytes instead: image and
+ * video bytes match by content, and a link or a page preview never does, because unrelated pages can share identical
+ * HTML or a site-wide preview image, and matching them would hand back another link's item and provenance.
  */
 function findDuplicate(items: readonly StashItem[], urls: readonly string[], mediaSha256: string | null): Duplicate | null {
   const wanted = new Set(urls.map(researchUrlIdentity));
   for (const item of items) {
-    if (itemUrls(item).some((u) => wanted.has(researchUrlIdentity(u)))) return { item, matchedBy: "url" };
+    if (item.provenance.sourceUrl && wanted.has(researchUrlIdentity(item.provenance.sourceUrl))) return { item, matchedBy: "url" };
+  }
+  if (!mediaSha256) {
+    for (const item of items) {
+      const requested = requestedUrlOf(item);
+      if (requested && wanted.has(researchUrlIdentity(requested))) return { item, matchedBy: "url" };
+    }
   }
   if (!mediaSha256) return null;
   for (const item of items) {
@@ -1577,6 +1585,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
         sourceMeta: {
           sha256,
           originalUrl: input.url,
+          finalUrl: fetched.finalUrl,
           mime: saved.mime,
           bytes: saved.bytes,
           ...(notes ? { notes } : {}),
@@ -1688,6 +1697,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
                   sourceMeta: {
                     sha256,
                     originalUrl: input.url,
+                    finalUrl: fetched.finalUrl,
                     ogImage: meta.ogImage,
                     ...(notes ? { notes } : {}),
                     ...researchMeta,
@@ -1735,6 +1745,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
         sourceMeta: {
           sha256,
           originalUrl: input.url,
+          finalUrl: fetched.finalUrl,
           contentType: fetched.contentType || "unknown",
           ...(notes ? { notes } : {}),
           ...researchMeta,

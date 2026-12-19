@@ -239,6 +239,24 @@ describe("an agent run's research save", () => {
     expect(other.body.item.id).not.toBe(first.body.item.id);
   });
 
+  it("stops matching an agent's item by the URL it was requested with once a person repoints it", async () => {
+    const url = "https://repointed.example/page", elsewhere = "https://elsewhere.example/other";
+    const page = () => new Response("<html><head><title>Repointed</title></head><body></body></html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    routeFetch({ [url]: offline(page) });
+    const first = await json(await save({ url }, liveRun().runId));
+    expect(first.status).toBe(201);
+    const itemId = first.body.item.id as string;
+    // A person points the link somewhere else: the item no longer stands for the URL it was saved from.
+    const patched = await itemRoute.PATCH(person(`/api/items/${itemId}`, "PATCH", { payload: { url: elsewhere } }), { params: Promise.resolve({ id: itemId }) });
+    expect(patched.status).toBeLessThan(300);
+    expect(readItemRow(store(), itemId)).toBeTruthy();
+    expect(store().getItem(itemId)?.provenance.sourceUrl).toBe(elsewhere);
+
+    const again = await json(await save({ url }, liveRun().runId));
+    expect(again).toMatchObject({ status: 201, body: { deduplicated: false } });
+    expect(again.body.item.id).not.toBe(itemId);
+  });
+
   it("undoes an agent's new item exactly, and refuses whole while a person's later save or edit depends on it", async () => {
     const boardA = store().createBoard({ title: "Undo A" }), boardB = store().createBoard({ title: "Undo B" });
     const url = "https://journal.example/undo-guard.png";
