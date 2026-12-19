@@ -1,4 +1,4 @@
-import { agentCreateSection, agentPlaceItem, createCanvasDoc, createFrame, createSection, get, groupMemberIds, listGroups, listItemNodes, LOCAL, remove, setLocked, updateProblem } from "@stash/doc";
+import { agentCreateSection, agentPlaceItem, createCanvasDoc, createFrame, createSection, get, groupMemberIds, listGroups, listItemNodes, LOCAL, remove, setGroup, setLocked, updateProblem } from "@stash/doc";
 import { PlaceAssetsInputSchema, PlaceAssetsResultSchema, type PlaceAssetsInput, type PlaceAssetsResult } from "@stash/schema";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -71,11 +71,12 @@ describe("place_assets per-item outcomes", () => {
     expect(res.sectionId).toBeTruthy();
     expect(groupMemberIds(doc, res.sectionId!).sort()).toEqual([...res.nodeIds].sort());
 
-    // the retry input carries only the retryable failure, on the same slot, joining the section by parentId
+    // the retry input carries only the retryable failure, on the same slot, and the operation's sectionName, which
+    // maps to the same group
     const retry = PlaceAssetsInputSchema.parse(res.retry);
     expect(retry.operationId).toBe("op-place-0001");
-    expect(retry.sectionName).toBeUndefined();
-    expect(retry.items).toEqual([{ itemId: "flaky", key: expect.stringMatching(/^d[0-9a-f]{32}$/), parentId: res.sectionId }]);
+    expect(retry.sectionName).toBe("Moodboard");
+    expect(retry.items).toEqual([{ itemId: "flaky", key: expect.stringMatching(/^d[0-9a-f]{32}$/) }]);
   });
 
   it("retrying the failed subset places only what was missing, into the same section, and a full repeat writes nothing", async () => {
@@ -99,7 +100,7 @@ describe("place_assets per-item outcomes", () => {
     expect(viaMcp.isError).toBe(false);
     const second = PlaceAssetsResultSchema.parse(JSON.parse(viaMcp.text));
     expect(second.outcomes).toEqual([expect.objectContaining({ status: "placed", itemId: "flaky" })]);
-    expect(second.sectionId).toBeUndefined(); // it joined by parentId; sectionId reports a sectionName grouping
+    expect(second.sectionId).toBe(sectionId); // the retry's sectionName maps to the same group
     expect(listItemNodes(doc)).toHaveLength(3);
     expect(listGroups(doc)).toHaveLength(1);
     expect(groupMemberIds(doc, sectionId)).toHaveLength(3);
@@ -236,6 +237,53 @@ describe("place_assets per-item outcomes", () => {
       const retry = await place(makeTestCtx({ canvas: a, routes: itemRoutes("i1", "i2", "i3") }).ctx, input);
       expect(retry.outcomes.map((o) => o.status)).toEqual(["already_placed", "already_placed", "already_placed"]);
       expect(retry.sectionId).toBe(sid);
+    }
+  });
+
+  it("a repeat refits a group whose bounds came from one peer's half of the operation, and keeps the person's changes", async () => {
+    const down: RouteFn = () => [503, { error: "busy" }];
+    const routesA = { ...itemRoutes("i1", "i2"), "GET /items/i3": down };
+    const routesB = { ...itemRoutes("i2", "i3"), "GET /items/i1": down };
+    const all = itemRoutes("i1", "i2", "i3");
+    const input: PlaceAssetsInput = {
+      operationId: "op-wide-0001", sectionName: "Spread", layout: "free",
+      items: [{ itemId: "i1", x: 0, y: 0 }, { itemId: "i2", x: 1500, y: 0 }, { itemId: "i3", x: 3000, y: 0 }],
+    };
+    const encloses = (d: Y.Doc, sid: string, ids: readonly string[]) => ids.every((id) => inside(d, id, sid));
+    for (const order of ["A then B", "B then A"]) {
+      const a = createCanvasDoc(), b = createCanvasDoc(), server = createCanvasDoc();
+      const ra = await place(makeTestCtx({ canvas: a, routes: routesA }).ctx, input);
+      const rb = await place(makeTestCtx({ canvas: b, routes: routesB }).ctx, input);
+      const sid = ra.sectionId!, ids = [ra.nodeIds[0]!, ra.nodeIds[1]!, rb.nodeIds[1]!];
+      expect(rb.sectionId).toBe(sid);
+      const sync = (...docs: Y.Doc[]) => { for (const d of docs) Y.applyUpdate(server, Y.encodeStateAsUpdate(d)); for (const d of docs) Y.applyUpdate(d, Y.encodeStateAsUpdate(server)); };
+      sync(...(order === "A then B" ? [a, b] : [b, a]));
+      for (const d of [a, b, server]) {
+        expect(listGroups(d).map((g) => g.id)).toEqual([sid]);
+        expect(groupMemberIds(d, sid).sort()).toEqual([...ids].sort());
+      }
+
+      // A sends its retry: i3 is already there from B, and the group is refitted around all three
+      const retry = await place(makeTestCtx({ canvas: a, routes: all }).ctx, ra.retry!);
+      expect(retry.outcomes.map((o) => o.status)).toEqual(["already_placed"]);
+      expect(retry.sectionId).toBe(sid);
+      expect(encloses(a, sid, ids)).toBe(true);
+      sync(a, b);
+      for (const d of [a, b, server]) expect(encloses(d, sid, ids)).toBe(true);
+
+      // once the group fits, a full repeat writes nothing
+      const before = Y.encodeStateVector(a);
+      const again = await place(makeTestCtx({ canvas: a, routes: all }).ctx, input);
+      expect(again.counts).toEqual({ requested: 3, placed: 0, alreadyPlaced: 3, failed: 0 });
+      expect(Y.encodeStateVector(a)).toEqual(before);
+
+      // the person takes i1 out of the group: a repeat does not pull it back, and the group fits what is left
+      setGroup(a, [ids[0]!], null, LOCAL);
+      const kept = await place(makeTestCtx({ canvas: a, routes: all }).ctx, input);
+      expect(kept.counts.alreadyPlaced).toBe(3);
+      expect(groupMemberIds(a, sid).sort()).toEqual([ids[1]!, ids[2]!].sort());
+      expect(get<{ parentId: unknown }>(a, "artboards", ids[0]!)!.parentId ?? null).toBeNull();
+      expect(encloses(a, sid, [ids[1]!, ids[2]!])).toBe(true);
     }
   });
 

@@ -120,8 +120,8 @@ export function placementResult(o: {
     if (out.status !== "failed") { nodeIds.push(out.nodeId); continue; }
     if (!out.retryable) continue;
     const entry = o.input.items[out.index]!;
-    // same slot on retry; an item that was to join the new section joins it by parentId
-    retryItems.push({ ...entry, key: o.slots[out.index]!.key, ...(o.sectionId && !entry.parentId ? { parentId: o.sectionId } : {}) });
+    // same slot on retry; the sectionName below brings it into the same group, which also refits that group
+    retryItems.push({ ...entry, key: o.slots[out.index]!.key });
   }
   const retry: PlaceAssetsInput | undefined = retryItems.length
     ? {
@@ -130,7 +130,7 @@ export function placementResult(o: {
         items: retryItems,
         ...(o.input.layout !== undefined ? { layout: o.input.layout } : {}),
         ...(o.input.gap !== undefined ? { gap: o.input.gap } : {}),
-        ...(o.input.sectionName !== undefined && !o.sectionId ? { sectionName: o.input.sectionName } : {}),
+        ...(o.input.sectionName !== undefined ? { sectionName: o.input.sectionName } : {}),
       }
     : undefined;
   return {

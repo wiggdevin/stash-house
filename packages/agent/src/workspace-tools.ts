@@ -573,7 +573,10 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         : [];
 
       const empty = { nodes: new Map<number, PlacedNodeSummary>(), writeFailures: new Map<number, PlaceAssetFailure>(), sectionId: undefined as string | undefined };
-      const written = toPlace.length
+      // An existing group of this operation is ensured even when nothing new joins it, so a repeat refits a group whose
+      // bounds came from another peer's half of the operation. Nodes already placed are never pulled back into it.
+      const sectionLive = !!sectionSlot && !sectionBlock && isSection(doc, sectionSlot);
+      const written = toPlace.length || sectionLive
         ? safeDocOp(
             () =>
               runWithCanvasCap(ctx, doc, (t) =>
@@ -610,7 +613,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                     }
                   });
                   for (const [sid, ids] of intoSection) setGroup(t, ids, sid, o);
-                  const sectionId = sectionSlot && loose.length
+                  const sectionId = sectionSlot && !sectionBlock && (loose.length || isSection(t, sectionSlot))
                     ? agentEnsureSectionOnce(t, sectionSlot, { name: input.sectionName!, nodeIds: loose }, o).id
                     : undefined;
                   return { nodes, writeFailures, sectionId };
@@ -629,7 +632,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         if (had) return { ...base, status: "already_placed", nodeId: had.nodeId, x: had.x, y: had.y };
         return { ...base, status: "failed", ...(failed.get(index) ?? failure("invalid_item", "the item was not placed")) };
       });
-      const sectionId = written.sectionId ?? (sectionSlot && !sectionBlock && isSection(doc, sectionSlot) ? sectionSlot : undefined);
+      const sectionId = written.sectionId;
       const result = placementResult({
         input,
         canvasId,
