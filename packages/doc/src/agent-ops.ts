@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { isNativeNodeType, type CanvasItemNode, type GenErrorCode, type GenJobStatus } from "@stash/schema";
 import {
   createSection, docInternals, findFreeCentre, frameChildIds, getNodeSnapshots, groupName, hasNode, listItemNodes,
-  lockedPartOf, obstacles, partsOf, PLACE_ONCE_ID, placeItem, placedSize, PLACEMENT_GAP, remove, setLocked,
+  lockedPartOf, obstacles, PLACE_ONCE_ID, placeItem, placedSize, PLACEMENT_GAP, remove, removalCascade, setLocked,
   type NodeSnapshot, type OpOrigin, type PlaceItemInput,
 } from "./ops.ts";
 import { beginNodeRemoval, type NodeRemovalInverse } from "./removal-inverse.ts";
@@ -125,15 +125,29 @@ export function agentEnsureSectionOnce(doc: Y.Doc, id: string, input: EnsureSect
 }
 export const createdByOrigin = (node: Pick<CanvasItemNode, "createdBy"> | { createdBy?: unknown }, origin: OpOrigin): boolean =>
   typeof node?.createdBy === "string" && node.createdBy === origin;
-/** What remove() deletes along with a node: an item's attached parts and a frame's layers. A group only lets its members go. */
-const removalCascade = (doc: Y.Doc, id: string): string[] =>
-  secs(doc).has(id) ? [] : [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])];
+const inBothMaps = (doc: Y.Doc, id: string) => arts(doc).has(id) && secs(doc).has(id);
+const parentOf = (doc: Y.Doc, id: string): unknown => (arts(doc).get(id) ?? secs(doc).get(id))?.get("parentId");
 /**
- * The live nodes that removing `ids` the way remove() does (each node with its attached parts or frame layers)
- * would leave pointing at a deleted node, listed by the requested id that strands them. A removed group's members
- * are let go, so they are never stranded. A whole item whose parent is a removed item, or a node attached to a
- * removed part, is: remove() does not delete it, and the sync gate refuses a node whose parent is gone. Listing
- * the stranded node in the same removal takes it, and what is attached to it, along. Read only.
+ * True when removing `id` would act on or record an id that is both a canvas node and a group, as when two peers
+ * filled one chosen id at once (agentPlaceItemOnce and agentEnsureSectionOnce): the id itself, a node that goes
+ * with it, or a node it sits in. Which of the two the removal and its undo mean is unknown, so it is refused
+ * before any write.
+ */
+function ambiguousRemoval(doc: Y.Doc, id: string): boolean {
+  if ([id, ...removalCascade(doc, id)].some((n) => inBothMaps(doc, n))) return true;
+  const seen = new Set<string>([id]);
+  for (let pid = parentOf(doc, id); typeof pid === "string" && !seen.has(pid); pid = parentOf(doc, pid)) {
+    if (inBothMaps(doc, pid)) return true;
+    seen.add(pid);
+  }
+  return false;
+}
+/**
+ * The live nodes that removing `ids` the way remove() does (each node with its attached parts at any depth or its
+ * frame layers) would leave pointing at a deleted node, listed by the requested id that strands them. A removed
+ * group's members are let go, so they are never stranded. A whole item whose parent is a removed item or a removed
+ * part is: remove() does not delete it, and the sync gate refuses a node whose parent is gone. Listing the stranded
+ * node in the same removal takes it, and what is attached to it, along. Read only.
  */
 export function strandedByRemoval(doc: Y.Doc, ids: readonly string[]): { id: string; stranded: string[] }[] {
   const by = new Map<string, string>();
@@ -162,7 +176,7 @@ export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { r
     for (const id of [...new Set(ids)]) {
       const n = get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
       const kids = n?.type === "frame" ? frameChildIds(doc, id).map((c) => get<Json>(doc, "artboards", c)) : [];
-      if (n && createdByOrigin(n, origin) && n.locked !== true && kids.every((k) => k && createdByOrigin(k, origin) && k.locked !== true) && !lockedPartOf(doc, id)) removed.push(id);
+      if (n && !ambiguousRemoval(doc, id) && createdByOrigin(n, origin) && n.locked !== true && kids.every((k) => k && createdByOrigin(k, origin) && k.locked !== true) && !lockedPartOf(doc, id)) removed.push(id);
       else refused.push(id);
     }
     refuseStranding(doc, removed, refused);
@@ -186,7 +200,7 @@ export function removeNodesAutonomously(
     const removed: string[] = [], refused: string[] = [];
     for (const id of [...new Set(ids)]) {
       const n = get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
-      if (!n) { refused.push(id); continue; }
+      if (!n || ambiguousRemoval(doc, id)) { refused.push(id); continue; }
       const kids = n.type === "frame" ? frameChildIds(doc, id).map((c) => get<Json>(doc, "artboards", c)) : [];
       const owned = ownerAutonomy || (createdByOrigin(n, origin) && kids.every((k) => k && createdByOrigin(k, origin)));
       const parentFrame = isNativeNodeType(n.type) && typeof n.parentId === "string" ? get<Json>(doc, "artboards", n.parentId) : undefined;
