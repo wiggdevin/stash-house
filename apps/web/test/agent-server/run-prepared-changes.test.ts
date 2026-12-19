@@ -204,9 +204,17 @@ describe("prepared changes count only once confirmed", () => {
 
     expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
     const receiptId = recovery.receiptIdFor(run.runId);
-    expect(new ReceiptStore(store).get(receiptId)!.changes).toEqual([
-      { action: "create_board", boardId: mine.id }, { action: "create_board", boardId: confirmed.id },
-    ]);
+    const changes = new ReceiptStore(store).get(receiptId)!.changes;
+    expect(changes).toHaveLength(2);
+    // The boards route records its own change: {action, boardId} here, the typed store change (v2, the made row in
+    // rows.boards[0].after) with lane 4's route. Either way it names the run's own board and nothing of the person's.
+    const routed = changes[0] as { action?: unknown; boardId?: unknown; rows?: { boards?: Array<{ before?: unknown; after?: { id?: unknown } | null }> } };
+    expect(routed.action).toBe("create_board");
+    expect(routed.boardId ?? routed.rows?.boards?.[0]?.after?.id).toBe(mine.id);
+    if (routed.rows) expect([routed.rows.boards?.length, routed.rows.boards?.[0]?.before]).toEqual([1, null]);
+    expect(JSON.stringify(changes)).not.toContain(theirs.id);
+    // The confirmed change is the legacy shape, exactly as prepared.
+    expect(changes[1]).toEqual({ action: "create_board", boardId: confirmed.id });
     const undone = await undo.POST(post("/api/agent/undo", { receiptId }));
     expect([undone.status, ((await undone.json()) as { undone: boolean }).undone]).toEqual([200, true]);
     const ids = store.listBoards().map((b) => b.id);
