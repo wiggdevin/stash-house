@@ -2,7 +2,7 @@ import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
 /**
  * GET/HEAD a built site file for the sandboxed preview iframe (Maker-D). Read-only; Host must be loopback or the configured remote open host
  * (rejectForeignHost: the opaque-origin iframe sends Sec-Fetch-Site cross-site, so rejectForeignCaller does not fit).
- * Answers with the strict CSP from docs/CONTRACT.md "Site rules", `X-Content-Type-Options: nosniff`, and
+ * Answers with the strict CSP from maker/site/preview-serve.ts, `X-Content-Type-Options: nosniff`, and
  * `Access-Control-Allow-Origin: *` on GET of the fonts, runtime scripts and scrub videos this rev names (the iframe's
  * requests carry Origin: null). Exact scope: allowAnyOrigin in maker/site/preview-serve.ts (review 2z W1).
  */

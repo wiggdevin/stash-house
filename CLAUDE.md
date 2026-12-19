@@ -59,12 +59,14 @@ Keep library, canvas and agent UI changes in their respective folders and test t
 
 ## Model routing (project rule, owner 2026-12-11; Astra replaces Sol the same day)
 
-This project is exempt from the machine's standard subagent routing. The table below is the routing for all
-work here. It overrides "Model lanes" and "Subagent routing" in `~/AGENTS.md` for this repo.
+Use this project-specific table for task assignments. The Studio is the operator’s Mac that
+hosts the live application and the read-only library. Cloud threads work only in the public
+checkout. They open PRs and hand off verification that requires the Studio. Only the authorized
+local lead handles merges and approved release operations.
 
 | Job | Model | How |
 |---|---|---|
-| Lead: plans, briefs, merges, live switches, handoffs | Fable 5.2 `claude-fable-5-2` | the session itself |
+| Coordinator for plans, briefs and handoffs | Fable 5.2 `claude-fable-5-2` | the session itself |
 | Planning help: a second plan or a critique of the lead's plan before a non-trivial build | GPT Astra 6.3, effort high | `codex` |
 | Design: look, layout, motion, UI rounds, and the UI code for them | GPT Astra 6.3 `gpt-6.3-astra`, effort high | `codex` |
 | Builders: features, fix batches, kits, previews | Opus 5.5 `claude-opus-5-5` | `claudeAgent` |
@@ -74,13 +76,11 @@ work here. It overrides "Model lanes" and "Subagent routing" in `~/AGENTS.md` fo
 | Mechanical edits, glue, log reading | Sonnet 5.5 `claude-sonnet-5-5` | `claudeAgent` |
 
 Rules:
-- Every delegation names its model and carries `[pin]` in its title or description. The machine router
-  (`~/.claude/hooks/route-subagent-model.py`) holds a pinned model. Without `[pin]` it sends design work to Opus.
+- Every delegation names its model and carries `[pin]` in its title or description. Keep local routing enabled.
 - GPT Astra 6.3 replaces GPT-6.2 Sol and any GPT 6.2 model in this repo (owner, 2026-12-11). Do not start Sol here.
 - GPT models run on the priority tier. No `effort` value other than the ones in the table unless the owner names one.
 - A model that is not available: say so and stop. Never switch model unasked.
-- One builder per spec. Review findings go back to that builder. One review per diff (`~/AGENTS.md` "Review by risk").
-- The router is not switched off for this repo (that needs a settings edit the owner has not approved).
+- One builder per spec. Review findings go back to that builder. One review per diff.
 
 ## Library-dependent tests
 

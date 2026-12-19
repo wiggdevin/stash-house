@@ -1,7 +1,7 @@
 packages:
   - packages/*
   - apps/*
-# One copy of yjs only: @stash/doc uses instanceof checks on Y types (see docs/research/CANVAS-MODEL.md 3.1).
+# One copy of yjs only: @stash/doc uses instanceof checks on Y types (see architecture/canvas-ops.md).
 overrides:
   yjs: 13.6.33
 allowBuilds:
