@@ -1,0 +1,537 @@
+// @vitest-environment node
+// Canvas node removals in agent receipts: recording on the live run, exact restore on a reloaded document, typed
+// conflict refusal, one commit for the store and canvas halves, a lost acknowledgement (redelivered, else the store
+// half is put back), edits made while the canvas confirms, repeat undo and preview. The sync server is replaced by an
+// in-memory peer that reloads each document from its encoded state on every open, the way a fresh peer would, and
+// merges only the updates a connection delivered, so a person's concurrent edits survive.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { ReceiptStore, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
+import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
+import { FIXTURES } from "@stash/schema/fixtures";
+import { parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
+import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
+import { fixtureScope } from "../fixture-store";
+import { BASE, tempStore } from "../agent/server/helpers";
+
+type PeerStep = "ok" | "down" | "drop" | "lost-ack";
+const { docs, peer } = vi.hoisted(() => ({
+  docs: new Map<string, Uint8Array>(),
+  peer: { grant: true, script: [] as PeerStep[], opens: 0, duringAck: null as null | (() => unknown) },
+}));
+vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/agent-server/canvas-peer")>();
+  const { createCanvasDoc: fresh } = await import("@stash/doc");
+  const Yjs = await import("yjs");
+  const grant = (canvasId: string) => {
+    if (!peer.grant) throw new real.CanvasPeerError("canvas grant refused");
+    return { documentName: `test:${canvasId}`, token: "test-token" };
+  };
+  return {
+    ...real,
+    openCanvasPeerGrant: grant,
+    runCanvasPeerGrant: (_runId: string, canvasId: string) => grant(canvasId),
+    sessionCanvasPeerGrant: (_scope: unknown, canvasId: string) => grant(canvasId),
+    // One connection: "down" never syncs; "drop" closes before the update leaves; "lost-ack" delivers the update
+    // and closes before the server's confirmation arrives; "ok" delivers and confirms. duringAck runs once, after
+    // delivery and before the confirmation, so tests can edit the store or the canvas in that window.
+    withCanvasPeer: async <T,>(name: string, fn: (doc: Y.Doc) => T): Promise<T> => {
+      peer.opens++;
+      const step = peer.script.shift() ?? "ok";
+      await Promise.resolve();
+      if (step === "down") throw new real.CanvasPeerError("the sync server did not answer");
+      const doc = fresh(), state = docs.get(name), sent: Uint8Array[] = [];
+      if (state) Yjs.applyUpdate(doc, state);
+      doc.on("update", (u: Uint8Array) => sent.push(u));
+      try {
+        const out = fn(doc);
+        if (step === "drop") throw new real.CanvasPeerError("canvas connection closed before acknowledgement");
+        if (sent.length) { const now = docs.get(name); docs.set(name, Yjs.mergeUpdates(now ? [now, ...sent] : sent)); }
+        const hook = peer.duringAck;
+        peer.duringAck = null;
+        await hook?.();
+        if (step === "lost-ack") throw new real.CanvasPeerError("canvas connection closed before acknowledgement");
+        return out;
+      } finally { doc.destroy(); }
+    },
+  };
+});
+
+const dir = tempStore("undo-canvas");
+const libDir = mkdtempSync(join(tmpdir(), "stash-undo-canvas-lib-"));
+writeFileSync(join(libDir, "library.json"), JSON.stringify({ version: 1, generated: new Date().toISOString(), boards: [], items: [] }));
+process.env.STASH_DATA_HOME = libDir;
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+  rmSync(libDir, { recursive: true, force: true });
+});
+
+const undoRoute = await import("@/app/api/agent/undo/route");
+const batchRoute = await import("@/app/api/saves/batch/route");
+const { canvasConflict } = await import("@/app/api/agent/undo/canvas");
+const store = () => getStore(fixtureScope());
+const receipts = () => new ReceiptStore(store());
+const AGENT = "agent:test" as const;
+const CANVAS = "cv_undo_canvas";
+const DOC = `test:${CANVAS}`;
+let runSeq = 0, seq = 0;
+const nextRunId = () => `r_${(++runSeq).toString(16).padStart(32, "0")}`;
+const uniq = (p: string) => `${p} ${++seq}`;
+
+const req = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+  new Request(`${BASE}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+const runHeader = (runId: string) => ({ "x-stash-agent-run": runId });
+
+function liveRunFor(runId: string, opts: { scope?: string; workspaceId?: string; userId?: string } = {}): LiveRun {
+  const base = fixtureScope();
+  const run: LiveRun = {
+    runId, scope: opts.scope ?? `canvas:${CANVAS}`, agentName: "test-agent", conversationId: "c_" + "2".repeat(32),
+    storeScope: { workspaceId: opts.workspaceId ?? base.workspaceId, userId: opts.userId ?? base.userId },
+    allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), ended: new AbortController(), push: () => {},
+  };
+  agentGlobals().runs.set(runId, run);
+  return run;
+}
+/** What the runner does at run end: the run's changes become one receipt. */
+function flush(run: LiveRun): AgentReceipt {
+  const { changes, labels } = takeRunChanges(run);
+  agentGlobals().runs.delete(run.runId);
+  return receipts().record({ runId: run.runId, scope: run.scope, summary: labels.join(", ") || "changes", changes });
+}
+
+const loadDoc = (name = DOC): Y.Doc => { const d = createCanvasDoc(), s = docs.get(name); if (s) Y.applyUpdate(d, s); return d; };
+function editDoc<T>(fn: (doc: Y.Doc) => T, name = DOC): T {
+  const d = loadDoc(name);
+  try { const out = fn(d); docs.set(name, Y.encodeStateAsUpdate(d)); return out; } finally { d.destroy(); }
+}
+const nodes = (name = DOC) => { const d = loadDoc(name); try { return { artboards: d.getMap("artboards").toJSON(), sections: d.getMap("sections").toJSON() }; } finally { d.destroy(); } };
+const stateOf = (name = DOC) => Buffer.from(docs.get(name) ?? new Uint8Array()).toString("base64");
+const leftOf = (id: string) => (nodes().artboards[id] as { left: number }).left;
+
+function putImage(id: string): StashItem {
+  return store().putItem({ ...FIXTURES.image, id, title: `Undo canvas ${id}` } as StashItem);
+}
+function removeAsAgent(ids: string[]): NodeRemovalInverse {
+  return editDoc((d) => {
+    const out = removeNodesAutonomously(d, ids, AGENT, { ownerAutonomy: true });
+    expect(out.refused).toEqual([]);
+    return out.inverse;
+  });
+}
+async function record(runId: string, inverse: unknown, opts: { canvasId?: string; label?: string; headers?: Record<string, string> } = {}) {
+  const res = await undoRoute.POST(req("/api/agent/undo", { record: { action: "remove_nodes", canvasId: opts.canvasId ?? CANVAS, inverse, ...(opts.label ? { label: opts.label } : {}) } }, opts.headers ?? runHeader(runId)));
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+async function undo(body: Record<string, unknown>, query = "") {
+  const res = await undoRoute.POST(req(`/api/agent/undo${query}`, body));
+  return { status: res.status, body: (await res.json()) as Record<string, any> };
+}
+/** Places three image nodes, two of them grouped, and returns their ids. */
+function seed(): { a: string; b: string; c: string; group: string } {
+  for (const id of ["fx-undo-a", "fx-undo-b", "fx-undo-c"]) putImage(id);
+  return editDoc((d) => {
+    const a = placeItem(d, { itemId: "fx-undo-a", itemKind: "image", x: 0, y: 0 }, "local-user");
+    const b = placeItem(d, { itemId: "fx-undo-b", itemKind: "image", x: 500, y: 0 }, "local-user");
+    const c = placeItem(d, { itemId: "fx-undo-c", itemKind: "image", x: 1000, y: 0 }, "local-user");
+    const group = groupNodes(d, [a, b], "Pair", "local-user");
+    return { a, b, c, group };
+  });
+}
+/** The run removes a save of image a (a typed store change on its receipt). */
+function runRemovesSave(runId: string): { saveId: string; change: StoreAgentChange } {
+  const boardId = store().createBoard({ title: uniq("Undo canvas board") }).id;
+  const [save] = store().addSaves(boardId, ["fx-undo-a"]);
+  const { change } = removeSavesWithChange(store(), [save!.id]);
+  expect(recordRunChange(runId, change, "Removed a save")).toBe(true);
+  expect(store().getSave(save!.id)).toBeNull();
+  return { saveId: save!.id, change };
+}
+/** A receipt whose run removed a save of image a and then node c. */
+async function saveAndNodeReceipt() {
+  const ids = seed();
+  const runId = nextRunId(), run = liveRunFor(runId);
+  const { saveId, change } = runRemovesSave(runId);
+  expect((await record(runId, removeAsAgent([ids.c]))).status).toBe(200);
+  return { ids, saveId, change, receipt: flush(run) };
+}
+
+beforeEach(() => {
+  agentGlobals().runs.clear();
+  docs.clear();
+  peer.grant = true; peer.script = []; peer.opens = 0; peer.duringAck = null;
+});
+
+describe("recording a canvas removal on the live run", () => {
+  it("records a typed remove_nodes change only for the run's own workspace, user and canvas", async () => {
+    const { c } = seed();
+    const inverse = removeAsAgent([c]);
+    const runId = nextRunId();
+
+    expect((await record(runId, inverse, { headers: {} })).status).toBe(403);
+    expect((await record(runId, inverse, { headers: { "x-stash-agent-run": "not-a-run" } })).status).toBe(403);
+    expect((await record(runId, inverse)).status).toBe(404);
+
+    liveRunFor(runId, { workspaceId: "ws_other" });
+    expect((await record(runId, inverse)).status).toBe(403);
+    liveRunFor(runId, { userId: "u_other" });
+    expect((await record(runId, inverse)).status).toBe(403);
+    liveRunFor(runId, { scope: "library" });
+    expect((await record(runId, inverse)).status).toBe(403);
+    liveRunFor(runId, { scope: "canvas:cv_elsewhere" });
+    expect((await record(runId, inverse)).status).toBe(403);
+
+    const run = liveRunFor(runId);
+    expect((await record(runId, { ...inverse, kind: "something-else" })).status).toBe(400);
+    expect((await record(runId, { ...inverse, removed: [], cascaded: [], nodes: [], unparented: [], containers: [] })).status).toBe(400);
+    expect(run.changes ?? []).toEqual([]);
+
+    const ok = await record(runId, inverse, { label: "Removed the third image" });
+    expect(ok).toEqual({ status: 200, body: { ok: true, recorded: true, runId, canvasId: CANVAS, pending: 1 } });
+    const stored = JSON.parse(JSON.stringify(run.changes![0]));
+    expect(parseAgentChange(stored)).toMatchObject({ version: 2, change: { v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [c], inverse } });
+    expect(run.changeLabels).toEqual(["Removed the third image"]);
+  });
+
+  it("refuses a body over 1 MiB and a run that is at its change limit", async () => {
+    const { c } = seed();
+    const inverse = removeAsAgent([c]);
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const big = await undoRoute.POST(new Request(`${BASE}/api/agent/undo`, {
+      method: "POST", headers: { "content-type": "application/json", "content-length": String(1024 * 1024 + 1), ...runHeader(runId) }, body: "{}",
+    }));
+    expect(big.status).toBe(413);
+    run.changes = Array.from({ length: 500 }, (_, i) => ({ action: "noop", i }));
+    const full = await record(runId, inverse);
+    expect(full.status).toBe(409);
+    expect(full.body.recorded).toBe(false);
+    expect(run.changes).toHaveLength(500);
+  });
+});
+
+describe("undoing a canvas removal", () => {
+  it("restores exactly on a reloaded document, then refuses a repeat without writing", async () => {
+    const ids = seed();
+    const before = nodes();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    // The agent removes a single node, then the group (its other member is let go), in two calls of one run.
+    expect((await record(runId, removeAsAgent([ids.a]))).status).toBe(200);
+    expect((await record(runId, removeAsAgent([ids.group]))).status).toBe(200);
+    const receipt = flush(run);
+    expect(Object.keys(nodes().artboards).sort()).toEqual([ids.b, ids.c].sort());
+    expect(nodes().sections).toEqual({});
+
+    const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+    expect(preview.status).toBe(200);
+    expect(preview.body).toMatchObject({ preview: true, ok: true, undoable: true, conflicts: [], canvas: { canvasId: CANVAS } });
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect(Object.keys(nodes().artboards).sort()).toEqual([ids.b, ids.c].sort());
+
+    const first = await undo({ receiptId: receipt.id });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ ok: true, undone: true });
+    expect(first.body.canvas.restored.sort()).toEqual([ids.a, ids.group].sort());
+    expect(first.body.canvas.reparented).toEqual([ids.b]);
+    expect(nodes()).toEqual(before);
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+
+    const state = stateOf(), opens = peer.opens;
+    const again = await undo({ receiptId: receipt.id });
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ ok: false, undone: false, alreadyUndone: true });
+    expect(stateOf()).toBe(state);
+    expect(peer.opens).toBe(opens);
+  });
+
+  it("refuses typed conflicts without writing the canvas or the store, or marking the receipt", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const { saveId } = runRemovesSave(runId);
+    expect((await record(runId, removeAsAgent([ids.a]))).status).toBe(200);
+    const receipt = flush(run);
+    // The person deletes the group the node sat in after the run ended.
+    editDoc((d) => void removeNodesAutonomously(d, [ids.group], "local-user", { ownerAutonomy: true }));
+    const state = stateOf();
+
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ ok: false, undone: false, restored: [] });
+    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "canvas_node", id: ids.a, code: "dependency_missing" })]);
+    expect(res.body.conflicts[0].message).toMatch(/^parent-missing: /);
+    expect(stateOf()).toBe(state);
+    // The store half ran first in the same transaction and rolled back with the refusal.
+    expect(store().getSave(saveId)).toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+
+    const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+    expect(preview.body).toMatchObject({ preview: true, undoable: false });
+    expect(preview.body.conflicts[0]).toMatchObject({ code: "dependency_missing" });
+    expect(store().getSave(saveId)).toBeNull();
+  });
+
+  it("refuses a restore the sync gate would reject (the node's item is gone)", async () => {
+    const { c } = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
+    const receipt = flush(run);
+    expect(store().deleteItem("fx-undo-c")).not.toBeNull();
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body.conflicts[0]).toMatchObject({ entity: "canvas_node", code: "unsupported" });
+    expect(res.body.conflicts[0].message).toMatch(/^rejected: /);
+    expect(stateOf()).toBe(state);
+  });
+
+  it("restores a removed node together with the item the run deleted, in one undo", async () => {
+    const { c } = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const boardId = store().createBoard({ title: uniq("Undo canvas delete") }).id;
+    const [save] = store().addSaves(boardId, ["fx-undo-c"]);
+    const preview = await batchRoute.POST(req("/api/saves/batch", { action: "previewDelete", boardId, saveIds: [save!.id] }));
+    const { confirmation } = (await preview.json()) as { confirmation: string };
+    const del = await batchRoute.POST(req("/api/saves/batch", { action: "delete", boardId, saveIds: [save!.id], confirmation }, runHeader(runId)));
+    expect(del.status).toBe(200);
+    expect(store().getItem("fx-undo-c")).toBeNull();
+    expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
+    const receipt = flush(run);
+    expect(receipt.changes).toHaveLength(2);
+
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, undone: true, canvas: { restored: [c] } });
+    expect(store().getItem("fx-undo-c")).not.toBeNull();
+    expect(store().getSave(save!.id)).not.toBeNull();
+    expect(Object.keys(nodes().artboards)).toContain(c);
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+  });
+
+  it("rolls back the whole receipt when its store half fails, and writes nothing to the canvas", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const { saveId } = runRemovesSave(runId);
+    expect((await record(runId, removeAsAgent([ids.c]))).status).toBe(200);
+    run.changes!.push({ action: "create_board", boardId: "b_never_existed" });
+    const receipt = flush(run);
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(422);
+    expect(res.body).toMatchObject({ ok: false, undone: false, errors: ["could not undo create_board"] });
+    expect(stateOf()).toBe(state);
+    expect(store().getSave(saveId)).toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+  });
+
+  it("delivers an accepted update whose acknowledgement was lost once more, and finishes", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    peer.script = ["lost-ack", "ok"];
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, undone: true, canvas: { restored: [ids.c], redelivered: true } });
+    expect(peer.opens).toBe(2);
+    expect(Object.keys(nodes().artboards).sort()).toEqual([ids.a, ids.b, ids.c].sort());
+    expect(store().getSave(saveId)).not.toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+  });
+
+  it("puts the store half back when the canvas cannot confirm, so the receipt stays whole and a retry finishes", async () => {
+    // The update was accepted but neither delivery was confirmed: the canvas shows the node, the store is put back.
+    const accepted = await saveAndNodeReceipt();
+    peer.script = ["lost-ack", "down"];
+    const res = await undo({ receiptId: accepted.receipt.id });
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ ok: false, undone: false, retryable: true, canvasConfirmed: false, canvas: { restored: [accepted.ids.c] } });
+    expect(res.body.conflicts[0].message).toMatch(/^canvas-unconfirmed: /);
+    expect(store().getSave(accepted.saveId)).toBeNull();
+    expect(receipts().get(accepted.receipt.id)?.undoneAt).toBeNull();
+    expect(Object.keys(nodes().artboards)).toContain(accepted.ids.c);
+
+    const retry = await undo({ receiptId: accepted.receipt.id });
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({ ok: true, undone: true, canvas: { restored: [], alreadyRestored: 1 } });
+    expect(store().getSave(accepted.saveId)).not.toBeNull();
+    expect(receipts().get(accepted.receipt.id)?.undoneAt).not.toBeNull();
+  });
+
+  it("puts the store half back when the update never left, leaving the canvas untouched", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    const state = stateOf();
+    peer.script = ["drop", "down"];
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ ok: false, undone: false, retryable: true });
+    expect(stateOf()).toBe(state);
+    expect(store().getSave(saveId)).toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+
+    const retry = await undo({ receiptId: receipt.id });
+    expect(retry.status).toBe(200);
+    expect(retry.body.canvas.restored).toEqual([ids.c]);
+    expect(store().getSave(saveId)).not.toBeNull();
+  });
+
+  it("keeps a legacy store half it cannot put back exactly, marks the receipt and names the unconfirmed nodes", async () => {
+    const { c } = seed();
+    const board = store().createBoard({ title: uniq("Made by the run") });
+    const runId = nextRunId(), run = liveRunFor(runId);
+    run.changes = [{ action: "create_board", boardId: board.id }];
+    expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
+    const receipt = flush(run);
+    peer.script = ["drop", "down"];
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ ok: false, undone: true, partial: true, canvasConfirmed: false, unconfirmedNodeIds: [c] });
+    expect(store().getBoard(board.id)).toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ alreadyUndone: true });
+  });
+
+  it("keeps a person's store and canvas edits made while the canvas confirms", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    const left = leftOf(ids.a);
+    peer.duringAck = () => {
+      // The undo's store half is committed and its update delivered: the person removes the save again and a peer
+      // moves another node before the server's confirmation reaches this undo.
+      expect(store().getSave(saveId)).not.toBeNull();
+      expect(store().removeSaves([saveId])).toBe(1);
+      editDoc((d) => moveBy(d, [ids.a], 40, 0, "local-user"));
+    };
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, undone: true, canvas: { restored: [ids.c] } });
+    expect(store().getSave(saveId)).toBeNull();
+    expect(leftOf(ids.a)).toBe(left + 40);
+    expect(Object.keys(nodes().artboards)).toContain(ids.c);
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+  });
+
+  it("refuses a second undo of the same receipt while the first waits for the canvas", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    let second: Awaited<ReturnType<typeof undo>> | null = null;
+    peer.duringAck = async () => { second = await undo({ receiptId: receipt.id }); };
+    const first = await undo({ receiptId: receipt.id });
+    expect(first.status).toBe(200);
+    expect(second).toMatchObject({ status: 409, body: { ok: false, undone: false, error: "this receipt is being undone already" } });
+    expect(peer.opens).toBe(1);
+    expect(store().getSave(saveId)).not.toBeNull();
+    expect(Object.keys(nodes().artboards)).toContain(ids.c);
+  });
+
+  it("finishes a receipt whose store half was reverted before a crash left it unmarked", async () => {
+    const { ids, saveId, change, receipt } = await saveAndNodeReceipt();
+    revertAgentChange(store(), change);
+    expect(store().getSave(saveId)).not.toBeNull();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, undone: true, canvas: { restored: [ids.c] } });
+    expect(res.body.restored).toEqual([expect.objectContaining({ alreadyUndone: true })]);
+    expect(receipts().get(receipt.id)?.undoneAt).not.toBeNull();
+  });
+
+  it("refuses the canvas half whole when no canvas grant exists or the sync server is down", async () => {
+    const { ids, saveId, receipt } = await saveAndNodeReceipt();
+    const state = stateOf();
+
+    peer.grant = false;
+    const noGrant = await undo({ receiptId: receipt.id });
+    expect(noGrant.status).toBe(409);
+    expect(noGrant.body.conflicts[0]).toMatchObject({ entity: "change", code: "unsupported" });
+    expect(noGrant.body.conflicts[0].message).toMatch(/^canvas-grant-unavailable: /);
+
+    peer.grant = true;
+    peer.script = ["down"];
+    const down = await undo({ receiptId: receipt.id });
+    expect(down.status).toBe(503);
+    expect(down.body).toMatchObject({ ok: false, undone: false, canvasRestoreSent: false });
+
+    expect(stateOf()).toBe(state);
+    expect(store().getSave(saveId)).toBeNull();
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+    expect((await undo({ receiptId: receipt.id })).status).toBe(200);
+    expect(Object.keys(nodes().artboards)).toContain(ids.c);
+  });
+
+  it("refuses a malformed typed canvas record before planning or writing anything", async () => {
+    const { c } = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    const { saveId, change: storeChange } = runRemovesSave(runId);
+    expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
+    const valid = JSON.parse(JSON.stringify(run.changes![1])) as Record<string, unknown>;
+    agentGlobals().runs.delete(runId);
+    const { v: _v, ...noVersion } = valid;
+    const variants: Record<string, Record<string, unknown>[]> = {
+      "no version": [noVersion],
+      "wrong version": [{ ...valid, v: 3 }],
+      "unknown action": [{ ...valid, action: "place_nodes" }],
+      "extra field": [{ ...valid, extra: true }],
+      "nodeIds that are not the removed nodes": [{ ...valid, nodeIds: ["someone-else"] }],
+      "nodeIds in another order": [{ ...valid, nodeIds: [...(valid.nodeIds as string[]), c] }],
+      "a broken inverse": [{ ...valid, inverse: { kind: "canvas-node-removal", version: 1 } }],
+      "an inverse with a bad snapshot": [{ ...valid, inverse: { ...(valid.inverse as object), nodes: [{ map: "artboards", id: c, data: {} }] } }],
+      "two canvases": [valid, { ...valid, canvasId: "cv_elsewhere" }],
+    };
+    const state = stateOf();
+    for (const [name, canvasChanges] of Object.entries(variants)) {
+      const receipt = receipts().record({ runId: nextRunId(), scope: `canvas:${CANVAS}`, summary: name, changes: [storeChange, ...canvasChanges] });
+      const res = await undo({ receiptId: receipt.id });
+      expect(res.status, name).toBe(409);
+      expect(res.body.conflicts[0], name).toMatchObject({ entity: "change", code: "unsupported" });
+      const preview = await undo({ receiptId: receipt.id }, "?preview=1");
+      expect(preview.body, name).toMatchObject({ preview: true, undoable: false });
+      expect(receipts().get(receipt.id)?.undoneAt, name).toBeNull();
+    }
+    expect(peer.opens).toBe(0);
+    expect(stateOf()).toBe(state);
+    expect(store().getSave(saveId)).toBeNull();
+  });
+});
+
+describe("@stash/doc restore conflicts on the shared undo codes", () => {
+  it("maps every doc code (the four added in eebe2fc and parent-changed included), and none falls through to unsupported", () => {
+    const expected: Record<NodeRestoreConflictCode, string> = {
+      "node-exists": "occupied", "frame-full": "occupied", "parent-replaced": "occupied", "member-replaced": "occupied",
+      "parent-missing": "dependency_missing", "member-missing": "missing",
+      "parent-locked": "changed", "parent-changed": "changed", "member-moved": "changed", "member-locked": "changed", "member-changed": "changed", "group-changed": "changed",
+      invalid: "unsupported", rejected: "unsupported",
+    };
+    for (const [code, shared] of Object.entries(expected)) {
+      expect(canvasConflict(code, "n1", "detail"), code).toEqual({ entity: "canvas_node", id: "n1", code: shared, message: `${code}: detail` });
+    }
+    expect(canvasConflict("some-new-code", "n1", "detail").code).toBe("unsupported");
+  });
+
+  it("refuses with changed when the frame a removed layer sat in was moved afterwards (parent-changed)", async () => {
+    putImage("fx-undo-a");
+    const { frame, layer } = editDoc((d) => {
+      const f = createFrame(d, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, "local-user");
+      const l = addLayer(d, { frameId: f, itemId: "fx-undo-a", itemKind: "image", media: { root: "store", path: "u/a.png" }, mediaKind: "image", x: 10, y: 10, width: 100, height: 100 }, "local-user");
+      return { frame: f, layer: l };
+    });
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body.conflicts).toEqual([expect.objectContaining({ entity: "canvas_node", id: layer, code: "changed", message: expect.stringMatching(/^parent-changed: /) })]);
+    expect(stateOf()).toBe(state);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+  });
+
+  it("refuses with changed when a member the removed group let go was moved afterwards", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect((await record(runId, removeAsAgent([ids.group]))).status).toBe(200);
+    const receipt = flush(run);
+    editDoc((d) => moveBy(d, [ids.b], 25, 0, "local-user"));
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "canvas_node", id: ids.b, code: "changed", message: expect.stringMatching(/^member-changed: /) }));
+    expect(stateOf()).toBe(state);
+    expect(receipts().get(receipt.id)?.undoneAt).toBeNull();
+  });
+});

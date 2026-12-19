@@ -1,10 +1,21 @@
-import { ChromeStore, ComponentStore, PickStore, ReceiptStore, isStoreAccessError, type Store, type TrashEntry } from "@stash/data";
-import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema } from "@stash/schema";
+import { isStoreAccessError, isUndoConflictError, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
+import { SERVER } from "@stash/doc";
+import { parseAgentChange, type AgentReceipt, type RowDiff, type StoreAgentChange, type UndoConflict } from "@stash/schema";
+import * as Y from "yjs";
 import { z } from "zod";
-import { apiRoute, jsonRoute, notFound, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
+import { apiRoute, badInput, notFound, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
+import { readAuthConfig } from "@/lib/auth/config";
+import { requestContext, RequestScopeError } from "@/lib/auth/context";
+import { readJson } from "@/library/server/http";
+import {
+  CanvasUnavailableError, canvasItemResolver, isCanvasChange, parseCanvasChanges, planCanvasRestore, RECORD_BODY_MAX, RecordBodySchema,
+  receiptCanvasGrant, recordCanvasRemoval, withGrantedCanvas, type CanvasGrant, type CanvasPlan,
+} from "./canvas";
+import { restoreTrashEntry, undoLegacyChange } from "./legacy";
 
 export const dynamic = "force-dynamic";
 const path = "/api/agent/undo";
+const noStore = { "cache-control": "no-store" };
 
 const ListQuerySchema = z.object({
   scope: z.string().trim().min(1).max(120).optional(),
@@ -19,354 +30,279 @@ const UndoBodySchema = z.strictObject({
 }).refine((v) => v.receiptId !== undefined || v.trashId !== undefined || v.runId !== undefined, {
   message: "give receiptId, trashId, or runId",
 });
+type UndoBody = z.infer<typeof UndoBodySchema>;
 
-type RestoredResult = {
-  trashId: string;
-  entityType: string;
-  entityId: string;
-  restored?: unknown;
-  alreadyRestored?: boolean;
-};
-
+/** Every inverse refused or failed: the whole undo rolls back. Conflicts are typed refusals, errors are the rest. */
 class UndoAbortedError extends Error {
-  constructor(readonly errors: string[]) {
-    super(errors[0] ?? "No changes could be rolled back");
+  constructor(readonly errors: string[], readonly conflicts: UndoConflict[] = []) {
+    super(errors[0] ?? conflicts[0]?.message ?? "No changes could be rolled back");
     this.name = "UndoAbortedError";
   }
 }
-
-function restoreTrashEntry(store: Store, receipts: ReceiptStore, trashId: string): RestoredResult | null {
-  const entry = receipts.getTrash(trashId);
-  if (!entry) return null;
-  if (entry.restoredAt !== null) {
-    return { trashId: entry.id, entityType: entry.entityType, entityId: entry.entityId, alreadyRestored: true };
-  }
-  const restored = restorePayload(store, entry);
-  if (!receipts.restoreTrash(trashId)) {
-    throw new Error("trash entry already restored");
-  }
-  return { trashId: entry.id, entityType: entry.entityType, entityId: entry.entityId, restored };
+class AlreadyUndone extends Error {
+  constructor() { super("already undone"); this.name = "AlreadyUndone"; }
+}
+const alreadyUndone = (receiptId: string, extra: Record<string, unknown> = {}) =>
+  Response.json({ ok: false, undone: false, alreadyUndone: true, summary: `Receipt ${receiptId} was already undone`, restored: [], ...extra }, { headers: noStore });
+/** Thrown at the end of a dry run so the store transaction rolls back after every inverse has run. */
+class DryRun extends Error {
+  constructor(readonly restored: unknown[], readonly plan: (CanvasPlan & { ok: true }) | null = null) { super("dry run"); this.name = "DryRun"; }
 }
 
-function restoreCanvasMetadata(store: Store, canvasId: string, rawTitle: unknown): { id: string; title: string; previousId?: string } {
-  const title = typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim().slice(0, 200) : "Restored canvas";
-  const maybeRestore = (store as { restoreCanvas?: (id: string, title?: string) => boolean }).restoreCanvas;
-  if (typeof maybeRestore === "function" && maybeRestore.call(store, canvasId, title)) {
-    return { id: canvasId, title };
+/** Receipts whose canvas undo is between its store commit and the canvas's confirmation, in this process. */
+const UNDOING = Symbol.for("stash.agent-undo.in-flight");
+const undoing = (): Set<string> => ((globalThis as typeof globalThis & { [UNDOING]?: Set<string> })[UNDOING] ??= new Set());
+
+const labelOf = (change: Record<string, unknown>) =>
+  typeof change.action === "string" ? change.action : typeof change.trashId === "string" ? `trash:${change.trashId}` : "unknown";
+
+/** What the store half of an undo did: the restored rows, and the typed changes it reverted (for put-back). */
+interface DataOutcome { restored: unknown[]; reverted: StoreAgentChange[]; exact: boolean }
+
+/**
+ * Applies the store (non-canvas) inverses of a receipt, newest first. Call inside a store transaction: typed (v2)
+ * changes revert exactly through @stash/data and refuse with typed conflicts, legacy (v1) changes keep their old
+ * path, and any refusal or failure throws so the caller's transaction rolls the whole receipt back.
+ * With `tolerateUndone`, a typed change whose rows are already back exactly (lane 3's crash window: the store half
+ * committed, the receipt was never marked) counts as done instead of refusing the receipt.
+ */
+function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly Record<string, unknown>[], trashId?: string, opts: { tolerateUndone?: boolean } = {}): DataOutcome {
+  const out: unknown[] = [], reverted: StoreAgentChange[] = [], errors: string[] = [], conflicts: UndoConflict[] = [];
+  let exact = true;
+  if (trashId) {
+    exact = false;
+    try {
+      const r = restoreTrashEntry(store, receipts, trashId);
+      if (r) out.push(r);
+      else errors.push(`trash entry ${trashId} not found`);
+    } catch (e) {
+      if (isStoreAccessError(e)) throw e;
+      errors.push(e instanceof Error ? e.message : `failed to restore trash ${trashId}`);
+    }
   }
+  for (const change of [...changes].reverse()) {
+    const parsed = parseAgentChange(change);
+    if (parsed.version === "invalid") {
+      conflicts.push({ entity: "change", id: labelOf(change).slice(0, 400), code: "unsupported", message: `corrupt change: ${parsed.error}`.slice(0, 500) });
+      continue;
+    }
+    if (parsed.version === 2) {
+      if (parsed.change.kind !== "store") continue;
+      try {
+        out.push({ action: parsed.change.action, restored: revertAgentChange(store, parsed.change) });
+        reverted.push(parsed.change);
+      } catch (e) {
+        if (isUndoConflictError(e)) {
+          if (opts.tolerateUndone && e.conflicts.length === 1 && e.conflicts[0]!.code === "already_undone") out.push({ action: parsed.change.action, alreadyUndone: true });
+          else conflicts.push(...e.conflicts);
+        } else if (isStoreAccessError(e)) throw e;
+        else errors.push(e instanceof Error ? e.message : `failed to undo ${parsed.change.action}`);
+      }
+      continue;
+    }
+    exact = false;
+    try {
+      const r = undoLegacyChange(store, receipts, change);
+      if (r !== null && r !== undefined) out.push(r);
+      else errors.push(`could not undo ${labelOf(change)}`);
+    } catch (e) {
+      if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
+      else if (isStoreAccessError(e)) throw e;
+      else errors.push(e instanceof Error ? e.message : `failed to undo ${labelOf(change)}`);
+    }
+  }
+  if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));
+  return { restored: out, reverted, exact };
+}
+
+/** The change that puts back what reverting `change` restored: each row's before and after swapped. */
+function forwardOf(change: StoreAgentChange): StoreAgentChange {
+  const rows = Object.fromEntries(Object.entries(change.rows).map(([k, ds]) => [k, (ds as RowDiff<unknown>[]).map((d) => ({ before: d.after, after: d.before }))]));
+  return { ...change, rows: rows as StoreAgentChange["rows"] };
+}
+
+/**
+ * Puts the store half of an unconfirmed canvas undo back, in one transaction, so the receipt stays whole and
+ * undoable. Only an all-typed store half can be put back exactly, and only while its rows still hold what the undo
+ * wrote (or already hold what the run left): a person's other edit since then wins, and the store half then stays
+ * undone. Returns whether it was put back.
+ */
+function putDataBack(store: Store, data: DataOutcome): boolean {
+  if (!data.exact) return false;
   try {
-    store.registerCanvas(canvasId, title);
-    return { id: canvasId, title };
-  } catch {
-    const id = crypto.randomUUID();
-    store.registerCanvas(id, title);
-    return { id, previousId: canvasId, title };
+    store.transaction(() => {
+      for (const change of [...data.reverted].reverse()) {
+        try { revertAgentChange(store, forwardOf(change)); } catch (e) {
+          if (!(isUndoConflictError(e) && e.conflicts.every((c) => c.code === "already_undone"))) throw e;
+        }
+      }
+    });
+    return true;
+  } catch (e) {
+    if (isUndoConflictError(e)) return false;
+    throw e;
   }
 }
 
-function restorePayload(store: Store, entry: TrashEntry): unknown {
-  const payload = entry.payload as Record<string, unknown> | null;
-  if (entry.entityType === "item" || entry.entityType === "stash_item") {
-    const direct = StashItemSchema.safeParse(payload);
-    const wrapped = !direct.success && payload && typeof payload === "object" && "item" in payload
-      ? StashItemSchema.safeParse(payload.item)
-      : null;
-    const item = direct.success ? direct.data : wrapped?.success ? wrapped.data : null;
-    if (!item) throw new Error(`cannot restore ${entry.entityType} ${entry.entityId}: invalid payload`);
-    const put = store.putItem(item);
-    const saves = payload && typeof payload === "object" && Array.isArray(payload.saves) ? payload.saves : [];
-    for (const s of saves) {
-      if (s && typeof s === "object" && typeof (s as Record<string, unknown>).boardId === "string") {
-        const boardId = String((s as Record<string, unknown>).boardId);
-        const part = typeof (s as Record<string, unknown>).part === "string" ? String((s as Record<string, unknown>).part) : null;
-        if (store.getBoard(boardId)) store.addSaves(boardId, [put.id], part);
-      }
+function refusal(e: UndoAbortedError, summary: string, extra: Record<string, unknown> = {}): Response {
+  return Response.json(
+    { ok: false, undone: false, error: e.message, errors: e.errors, conflicts: e.conflicts, summary, restored: [], ...extra },
+    { status: e.conflicts.length > 0 ? 409 : 422, headers: noStore },
+  );
+}
+const previewOf = (summary: string, changeCount: number, e: UndoAbortedError | null, extra: Record<string, unknown> = {}) =>
+  Response.json(
+    { preview: true, ok: e === null, undoable: e === null, summary, changeCount, errors: e?.errors ?? [], conflicts: e?.conflicts ?? [], ...extra },
+    { headers: noStore },
+  );
+
+function restoreTrashOnly(store: Store, receipts: ReceiptStore, trashId: string, preview: boolean): Response {
+  try {
+    const result = store.transaction(() => {
+      const r = restoreTrashEntry(store, receipts, trashId);
+      if (preview && r && !r.alreadyRestored) throw new DryRun([r]);
+      return r;
+    });
+    if (!result) return notFound("unknown trash entry");
+    if (result.alreadyRestored) {
+      return Response.json({ ok: false, undone: false, alreadyRestored: true, summary: `Trash entry ${result.trashId} was already restored`, restored: result });
     }
-    const memberships = payload && typeof payload === "object" && Array.isArray(payload.memberships) ? payload.memberships : [];
-    for (const m of memberships) {
-      if (!m || typeof m !== "object") continue;
-      const rec = m as Record<string, unknown>;
-      if (typeof rec.kitId !== "string" || typeof rec.itemId !== "string" || typeof rec.role !== "string") continue;
-      const part = typeof rec.part === "string" ? rec.part : null;
-      try {
-        store.addMembership({ kitId: rec.kitId, itemId: rec.itemId, part, role: rec.role });
-      } catch {
-        // Ignore if the companion kit or member item was also deleted.
-      }
-    }
-    return put;
+    return Response.json({ ok: true, undone: true, summary: `Restored ${result.entityType} ${result.entityId}`, restored: result.restored ?? result });
+  } catch (e) {
+    if (e instanceof DryRun) return previewOf(`Restore trash entry ${trashId}`, 1, null);
+    if (isStoreAccessError(e)) throw e;
+    const message = e instanceof Error ? e.message : `failed to restore trash ${trashId}`;
+    if (preview) return previewOf(`Restore trash entry ${trashId}`, 1, new UndoAbortedError([message]));
+    return Response.json({ ok: false, undone: false, error: message, errors: [message], conflicts: [], restored: null }, { status: 422, headers: noStore });
   }
-
-  if (entry.entityType === "board" && payload && typeof payload === "object") {
-    const restoreSingleBoard = (src: Record<string, unknown>, saves: unknown[], fallbackId?: string) => {
-      const boardId = typeof src.id === "string" && src.id.trim() ? src.id : fallbackId;
-      const title = typeof src.title === "string" && src.title.trim() ? src.title.trim() : null;
-      if (!title) throw new Error(`cannot restore ${entry.entityType} ${entry.entityId}: invalid payload`);
-      const existing = boardId ? store.getBoard(boardId) : null;
-      const parentId = typeof src.parentId === "string" && store.getBoard(src.parentId) ? src.parentId : null;
-      const cover = typeof src.cover === "string" ? src.cover : null;
-      const ord = typeof src.ord === "number" && Number.isInteger(src.ord) && src.ord >= 0 ? src.ord : undefined;
-      const board = existing ?? store.createBoard({
-        ...(boardId ? { id: boardId } : {}),
-        title,
-        description: typeof src.description === "string" ? src.description : null,
-        parentId,
-        isPrivate: Boolean(src.isPrivate),
-        cover,
-        ...(ord !== undefined ? { ord } : {}),
-      });
-      for (const s of saves) {
-        if (s && typeof s === "object" && typeof (s as Record<string, unknown>).itemId === "string") {
-          const itemId = String((s as Record<string, unknown>).itemId);
-          const part = typeof (s as Record<string, unknown>).part === "string" ? String((s as Record<string, unknown>).part) : null;
-          try { store.addSaves(board.id, [itemId], part); } catch {}
-        }
-      }
-      return board;
-    };
-
-    if (Array.isArray(payload.tree) && payload.tree.length > 0) {
-      const restoredBoards = [];
-      for (const node of payload.tree) {
-        if (!node || typeof node !== "object") {
-          throw new Error(`cannot restore ${entry.entityType} ${entry.entityId}: invalid payload`);
-        }
-        const rec = node as Record<string, unknown>;
-        const b = rec.board && typeof rec.board === "object" ? (rec.board as Record<string, unknown>) : null;
-        if (!b) throw new Error(`cannot restore ${entry.entityType} ${entry.entityId}: invalid payload`);
-        const saves = Array.isArray(rec.saves) ? rec.saves : [];
-        restoredBoards.push(restoreSingleBoard(b, saves));
-      }
-      return restoredBoards[0];
-    }
-
-    const src = ("board" in payload && payload.board && typeof payload.board === "object" ? payload.board : payload) as Record<string, unknown>;
-    const saves = Array.isArray(payload.saves) ? payload.saves : [];
-    return restoreSingleBoard(src, saves, entry.entityId);
-  }
-
-  if (entry.entityType === "canvas" && payload && typeof payload === "object" && typeof payload.title === "string") {
-    return restoreCanvasMetadata(store, entry.entityId, payload.title);
-  }
-
-  if (entry.entityType === "component" && payload && typeof payload === "object") {
-    const runtime = ComponentRuntimeSchema.safeParse(payload.runtime);
-    if (typeof payload.title === "string" && typeof payload.code === "string" && runtime.success) {
-      const components = new ComponentStore(store);
-      const existing = components.get(entry.entityId);
-      if (existing) return existing;
-      return components.create({
-        id: entry.entityId,
-        title: payload.title,
-        runtime: runtime.data,
-        code: payload.code,
-        css: typeof payload.css === "string" ? payload.css : undefined,
-        propsSchema: payload.propsSchema && typeof payload.propsSchema === "object" ? (payload.propsSchema as Record<string, unknown>) : undefined,
-        defaultProps: payload.defaultProps && typeof payload.defaultProps === "object" ? (payload.defaultProps as Record<string, unknown>) : undefined,
-        sourceItemId: typeof payload.sourceItemId === "string" ? payload.sourceItemId : null,
-        interactionModel: payload.interactionModel && typeof payload.interactionModel === "object" ? (payload.interactionModel as Record<string, unknown>) : null,
-      });
-    }
-  }
-
-  if (entry.entityType === "chrome" && payload && typeof payload === "object") {
-    const scopeKey = typeof payload.scope === "string" ? payload.scope : "default";
-    const parsed = CanvasChromeConfigSchema.safeParse("config" in payload ? payload.config : payload);
-    if (parsed.success) return new ChromeStore(store).set(parsed.data, scopeKey);
-  }
-
-  if (entry.entityType === "pick" && payload && typeof payload === "object") {
-    if (typeof payload.canvasId === "string" && typeof payload.itemId === "string") {
-      return new PickStore(store).add(payload.canvasId, {
-        itemId: payload.itemId,
-        part: typeof payload.part === "string" ? payload.part : null,
-        role: typeof payload.role === "string" ? payload.role : null,
-      });
-    }
-  }
-
-  throw new Error(`cannot restore ${entry.entityType} ${entry.entityId}: invalid payload`);
 }
 
-function undoChange(store: Store, receipts: ReceiptStore, change: Record<string, unknown>): unknown {
-  if (typeof change.trashId === "string") {
-    return restoreTrashEntry(store, receipts, change.trashId);
-  }
-  const action = typeof change.action === "string" ? change.action : "";
-  if (action === "create_board" && typeof change.boardId === "string") {
-    return store.deleteBoard(change.boardId) ? { deletedBoard: change.boardId } : null;
-  }
-  if (action === "update_board" && typeof change.boardId === "string" && change.before && typeof change.before === "object") {
-    const before = change.before as Record<string, unknown>;
-    return store.updateBoard(change.boardId, {
-      ...(typeof before.title === "string" ? { title: before.title } : {}),
-      ...(before.description === null || typeof before.description === "string" ? { description: before.description } : {}),
-      ...(typeof before.isPrivate === "boolean" ? { isPrivate: before.isPrivate } : {}),
-      ...(before.cover === null || typeof before.cover === "string" ? { cover: before.cover } : {}),
-      ...(before.parentId === null || typeof before.parentId === "string" ? { parentId: before.parentId } : {}),
-      ...(typeof before.ord === "number" ? { ord: before.ord } : {}),
+async function undoReceipt(req: Request, store: Store, receipts: ReceiptStore, receipt: AgentReceipt, trashId: string | undefined, preview: boolean): Promise<Response> {
+  const couldNot = `Could not undo: ${receipt.summary}`;
+  if (receipt.changes.some(isCanvasChange)) return undoCanvasReceipt(req, store, receipts, receipt, trashId, preview);
+  try {
+    const restored = store.transaction(() => {
+      // Re-read inside the transaction, so a receipt is never undone twice.
+      if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
+      const out = undoDataChanges(store, receipts, receipt.changes, trashId).restored;
+      if (preview) throw new DryRun(out);
+      receipts.markUndone(receipt.id);
+      return out;
     });
+    return Response.json({ ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored }, { headers: noStore });
+  } catch (e) {
+    if (e instanceof DryRun) return previewOf(`Undo: ${receipt.summary}`, receipt.changes.length, null);
+    if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
+    if (!(e instanceof UndoAbortedError)) throw e;
+    return preview ? previewOf(couldNot, receipt.changes.length, e) : refusal(e, couldNot);
   }
-  if (action === "reorder_boards") {
-    if (Array.isArray(change.before)) {
-      const entries = change.before.filter(
-        (e): e is Record<string, unknown> => e !== null && typeof e === "object" && typeof (e as Record<string, unknown>).id === "string",
-      );
-      if (entries.length > 0) {
-        const existing = entries.filter((e) => store.getBoard(String(e.id)) !== null);
-        // Restore root boards (parentId === null) first to avoid transient parent cycles.
-        const ordered = [
-          ...existing.filter((e) => e.parentId === null || e.parentId === undefined),
-          ...existing.filter((e) => typeof e.parentId === "string"),
-        ];
-        let restoredCount = 0;
-        for (const e of ordered) {
-          const id = String(e.id);
-          const parentId = typeof e.parentId === "string"
-            ? (store.getBoard(e.parentId) ? e.parentId : null)
-            : e.parentId === null
-              ? null
-              : undefined;
-          const ord = typeof e.ord === "number" && Number.isInteger(e.ord) && e.ord >= 0 ? e.ord : undefined;
-          if (parentId === undefined && ord === undefined) continue;
-          const updated = store.updateBoard(id, {
-            ...(parentId !== undefined ? { parentId } : {}),
-            ...(ord !== undefined ? { ord } : {}),
-          });
-          if (updated) restoredCount += 1;
-        }
-        return restoredCount > 0 ? { restoredBoards: restoredCount } : null;
-      }
-      const ids = change.before.filter((x): x is string => typeof x === "string" && store.getBoard(x) !== null);
-      if (ids.length > 0) {
-        const parentId = change.parentId === null || typeof change.parentId === "string" ? change.parentId : undefined;
-        store.reorderBoards(ids, parentId);
-        return { restoredBoards: ids.length };
-      }
-    }
-    if (Array.isArray(change.boardIds)) {
-      const ids = change.boardIds.filter((x): x is string => typeof x === "string" && store.getBoard(x) !== null);
-      if (ids.length > 0) {
-        const parentId = change.parentId === null || typeof change.parentId === "string" ? change.parentId : undefined;
-        store.reorderBoards(ids, parentId);
-        return { restoredBoards: ids.length };
-      }
-    }
-    return null;
+}
+
+/** A canvas undo whose store half committed: what it reverted and the canvas update it sent. */
+interface Committed { data: DataOutcome; plan: CanvasPlan & { ok: true } }
+const canvasSummary = (canvasId: string, plan: CanvasPlan & { ok: true }) =>
+  ({ canvasId, restored: plan.restored, reparented: plan.reparented, alreadyRestored: plan.alreadyRestored });
+
+/**
+ * A receipt with canvas changes. Everything that can refuse runs in one synchronous turn on the synced canvas, inside
+ * one store transaction: the store half is reverted first (so items the run deleted are back for the nodes that show
+ * them), then the canvas half is planned on a scratch copy against that store. A conflict on either side rolls the
+ * transaction back with nothing written anywhere. Otherwise the transaction commits and the one canvas update is
+ * applied in the same turn, so no store edit can land between the two. The receipt is marked undone once the sync
+ * server confirms the update. A lost confirmation is retried once on a fresh connection (Yjs drops what the server
+ * already holds); if the canvas still cannot confirm, the store half is put back so the receipt stays undoable.
+ */
+async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptStore, receipt: AgentReceipt, trashId: string | undefined, preview: boolean): Promise<Response> {
+  const couldNot = `Could not undo: ${receipt.summary}`, count = receipt.changes.length;
+  const refuse = (e: UndoAbortedError, extra: Record<string, unknown> = {}) => (preview ? previewOf(couldNot, count, e, extra) : refusal(e, couldNot, extra));
+  const parsed = parseCanvasChanges(receipt.changes.filter(isCanvasChange));
+  if (!parsed.ok) return refuse(new UndoAbortedError([], parsed.conflicts));
+  const { canvasId, changes } = parsed, dataChanges = receipt.changes.filter((c) => !isCanvasChange(c));
+  const unavailable = (e: CanvasUnavailableError, extra: Record<string, unknown> = {}) => {
+    const err = new UndoAbortedError([e.message], [{ entity: "change", id: canvasId, code: "unsupported", message: `${e.code}: ${e.message}`.slice(0, 500) }]);
+    if (preview) return previewOf(couldNot, count, err);
+    return Response.json(
+      { ok: false, undone: false, error: e.message, errors: err.errors, conflicts: err.conflicts, summary: couldNot, restored: [], canvasRestoreSent: false, ...extra },
+      { status: e.code === "canvas-unreachable" ? 503 : 409, headers: noStore },
+    );
+  };
+  let grant: () => CanvasGrant;
+  try { grant = receiptCanvasGrant(req, canvasId); } catch (e) { if (e instanceof CanvasUnavailableError) return unavailable(e); throw e; }
+
+  const inFlight = undoing();
+  if (!preview && inFlight.has(receipt.id)) {
+    return Response.json({ ok: false, undone: false, error: "this receipt is being undone already", summary: couldNot, restored: [] }, { status: 409, headers: noStore });
   }
-  if (action === "add_saves") {
-    if (Array.isArray(change.saveIds)) {
-      const existingIds = change.saveIds.filter((x): x is string => typeof x === "string" && store.getSave(x) !== null);
-      if (existingIds.length === 0) return null;
-      const removed = store.removeSaves(existingIds);
-      return removed > 0 ? { removedSaves: removed, saveIds: existingIds } : null;
-    }
-    if (typeof change.boardId === "string" && Array.isArray(change.itemIds) && store.getBoard(change.boardId)) {
-      const wanted = new Set(change.itemIds.filter((x): x is string => typeof x === "string"));
-      const part = change.part === null || typeof change.part === "string" ? change.part : undefined;
-      const matched = store
-        .listSaves(change.boardId)
-        .filter((s) => wanted.has(s.itemId) && (part === undefined || s.part === part))
-        .map((s) => s.id);
-      if (matched.length === 0) return null;
-      const removed = store.removeSaves(matched);
-      return removed > 0 ? { removedSaves: removed, saveIds: matched } : null;
-    }
-    return null;
-  }
-  if (action === "remove_saves" && Array.isArray(change.saves)) {
-    const restoredSaves: unknown[] = [];
-    for (const raw of change.saves) {
-      if (!raw || typeof raw !== "object") continue;
-      const s = raw as Record<string, unknown>;
-      if (typeof s.boardId !== "string" || typeof s.itemId !== "string") continue;
-      if (!store.getBoard(s.boardId)) continue;
-      const part = typeof s.part === "string" ? s.part : null;
-      try {
-        const added = store.addSaves(s.boardId, [s.itemId], part);
-        restoredSaves.push(...added);
-      } catch {}
-    }
-    return restoredSaves.length > 0 ? { restoredSaves: restoredSaves.length, saves: restoredSaves } : null;
-  }
-  if (action === "create_item" && typeof change.itemId === "string") {
-    return store.deleteItem(change.itemId) !== null ? { deletedItem: change.itemId } : null;
-  }
-  if (action === "update_item" && change.before) {
-    const parsed = StashItemSchema.safeParse(change.before);
-    if (parsed.success) return store.putItem(parsed.data);
-  }
-  if (action === "rename_canvas" && typeof change.canvasId === "string" && typeof change.previousTitle === "string") {
-    return store.renameCanvas(change.canvasId, change.previousTitle) ? { renamedCanvas: change.canvasId } : null;
-  }
-  if (action === "delete_canvas" && typeof change.canvasId === "string") {
-    const beforeTitle =
-      typeof change.title === "string"
-        ? change.title
-        : change.before && typeof change.before === "object"
-          ? (change.before as Record<string, unknown>).title
-          : undefined;
-    return restoreCanvasMetadata(store, change.canvasId, beforeTitle);
-  }
-  if (action === "update_chrome" && typeof change.scope === "string") {
-    const chrome = new ChromeStore(store);
-    if (change.before === null) return { resetChrome: chrome.reset(change.scope) };
-    const parsed = CanvasChromeConfigSchema.safeParse(change.before);
-    if (parsed.success) return chrome.set(parsed.data, change.scope);
-  }
-  if (action === "create_component" && typeof change.artifactId === "string") {
-    return new ComponentStore(store).delete(change.artifactId) ? { deletedComponent: change.artifactId } : null;
-  }
-  if (action === "update_component" && typeof change.artifactId === "string" && change.before && typeof change.before === "object") {
-    const components = new ComponentStore(store);
-    const full = ComponentArtifactSchema.safeParse(change.before);
-    if (full.success) {
-      const prev = full.data;
-      return components.update(change.artifactId, {
-        title: prev.title,
-        runtime: prev.runtime,
-        code: prev.code,
-        css: prev.css ?? "",
-        ...(prev.propsSchema !== undefined ? { propsSchema: prev.propsSchema } : {}),
-        ...(prev.defaultProps !== undefined ? { defaultProps: prev.defaultProps } : {}),
-        sourceItemId: prev.sourceItemId ?? null,
-        interactionModel: prev.interactionModel ?? null,
+  if (!preview) inFlight.add(receipt.id);
+  // Assigned inside the canvas callback, so kept on an object the type checker does not narrow.
+  const at: { done: Committed | null; sent: boolean } = { done: null, sent: false };
+  try {
+    try {
+      await withGrantedCanvas(grant, (doc) => {
+        const done = at.done = store.transaction((): Committed => {
+          if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
+          const data = undoDataChanges(store, receipts, dataChanges, trashId, { tolerateUndone: true });
+          const plan = planCanvasRestore(doc, changes, canvasItemResolver(store));
+          if (!plan.ok) throw new UndoAbortedError([], plan.conflicts);
+          if (preview) throw new DryRun(data.restored, plan);
+          if (!plan.update) receipts.markUndone(receipt.id);
+          return { data, plan };
+        });
+        const update = done.plan.update;
+        if (update) { Y.applyUpdate(doc, update, SERVER); at.sent = true; }
       });
+    } catch (e) {
+      if (e instanceof DryRun) return previewOf(`Undo: ${receipt.summary}`, count, null, { canvas: canvasSummary(canvasId, e.plan!) });
+      if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
+      if (e instanceof UndoAbortedError) return refuse(e);
+      if (!at.done) { if (e instanceof CanvasUnavailableError) return unavailable(e); throw e; }
+      return await unconfirmed(store, receipts, receipt, grant, canvasId, at.done, at.sent, couldNot);
     }
-    const before = change.before as Record<string, unknown>;
-    const runtime = before.runtime !== undefined ? ComponentRuntimeSchema.safeParse(before.runtime) : null;
-    return components.update(change.artifactId, {
-      ...(typeof before.title === "string" ? { title: before.title } : {}),
-      ...(runtime?.success ? { runtime: runtime.data } : {}),
-      ...(typeof before.code === "string" ? { code: before.code } : {}),
-      ...(typeof before.css === "string" ? { css: before.css } : {}),
-      ...(before.propsSchema && typeof before.propsSchema === "object" ? { propsSchema: before.propsSchema as Record<string, unknown> } : {}),
-      ...(before.defaultProps && typeof before.defaultProps === "object" ? { defaultProps: before.defaultProps as Record<string, unknown> } : {}),
-      ...(before.sourceItemId === null || typeof before.sourceItemId === "string" ? { sourceItemId: before.sourceItemId } : {}),
-      ...(before.interactionModel === null || (before.interactionModel && typeof before.interactionModel === "object")
-        ? { interactionModel: before.interactionModel as Record<string, unknown> | null }
-        : {}),
-    });
+    const finished = at.done;
+    if (!finished) throw new Error("canvas undo did not run");
+    if (finished.plan.update) receipts.markUndone(receipt.id);
+    return Response.json({ ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored: finished.data.restored, canvas: canvasSummary(canvasId, finished.plan) }, { headers: noStore });
+  } finally {
+    if (!preview) inFlight.delete(receipt.id);
   }
-  if (action === "update_picks" && typeof change.canvasId === "string" && Array.isArray(change.before)) {
-    const picks = new PickStore(store);
-    picks.clear(change.canvasId);
-    const restoredPicks: unknown[] = [];
-    for (const raw of change.before) {
-      if (!raw || typeof raw !== "object") continue;
-      const p = raw as Record<string, unknown>;
-      if (typeof p.itemId !== "string") continue;
-      restoredPicks.push(
-        picks.add(change.canvasId, {
-          itemId: p.itemId,
-          part: typeof p.part === "string" ? p.part : null,
-          role: typeof p.role === "string" ? p.role : null,
-        }),
-      );
+}
+
+/**
+ * The store half committed but the canvas did not confirm its update. Deliver the same update once more; when that
+ * cannot be confirmed either, put the store half back (receipt unmarked, retry finishes it), or, when it cannot be
+ * put back exactly, keep it, mark the receipt undone and say which nodes the canvas may still lack.
+ */
+async function unconfirmed(
+  store: Store, receipts: ReceiptStore, receipt: AgentReceipt, grant: () => CanvasGrant, canvasId: string,
+  done: Committed, sent: boolean, couldNot: string,
+): Promise<Response> {
+  const canvas = canvasSummary(canvasId, done.plan), update = done.plan.update;
+  let reason = "the canvas did not confirm the restore";
+  if (update) {
+    try {
+      await withGrantedCanvas(grant, (doc) => { Y.applyUpdate(doc, update, SERVER); });
+      receipts.markUndone(receipt.id);
+      return Response.json({ ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored: done.data.restored, canvas: { ...canvas, redelivered: true } }, { headers: noStore });
+    } catch (e) {
+      if (!(e instanceof CanvasUnavailableError)) throw e;
+      reason = e.message;
     }
-    return { canvasId: change.canvasId, picks: restoredPicks };
   }
-  return null;
+  const conflicts: UndoConflict[] = [{ entity: "change", id: canvasId, code: "unsupported", message: `canvas-unconfirmed: ${reason}`.slice(0, 500) }];
+  if (putDataBack(store, done.data)) {
+    return Response.json({
+      ok: false, undone: false, retryable: true, canvasRestoreSent: sent, canvasConfirmed: false, canvas, summary: couldNot, restored: [],
+      error: "The canvas did not confirm the restore, so the data changes were put back. The canvas may already show the nodes; undo again to finish.",
+      errors: [reason], conflicts,
+    }, { status: 503, headers: noStore });
+  }
+  receipts.markUndone(receipt.id);
+  return Response.json({
+    ok: false, undone: true, partial: true, canvasRestoreSent: sent, canvasConfirmed: false, canvas, unconfirmedNodeIds: [...done.plan.restored, ...done.plan.reparented],
+    summary: `Undid the data changes of: ${receipt.summary}`, restored: done.data.restored,
+    error: "The data changes were undone, but the canvas did not confirm the restore of its nodes and the data changes could not be put back exactly.",
+    errors: [reason], conflicts,
+  }, { status: 503, headers: noStore });
 }
 
 export const GET = apiRoute(path, "GET", (req) => {
@@ -379,30 +315,28 @@ export const GET = apiRoute(path, "GET", (req) => {
     if (query.data.scope !== undefined) list = list.filter((r) => r.scope === query.data.scope);
     list = list.slice(0, limit);
   }
-  return Response.json({ receipts: list }, { headers: { "cache-control": "no-store" } });
+  return Response.json({ receipts: list }, { headers: noStore });
 });
 
-export const POST = jsonRoute(path, "POST", UndoBodySchema, (data, req) => {
-  const store = storeOf(req);
-  const receipts = new ReceiptStore(store);
-
-  if (data.trashId && !data.receiptId && !data.runId) {
-    try {
-      const result = store.transaction(() => restoreTrashEntry(store, receipts, data.trashId!));
-      if (!result) return notFound("unknown trash entry");
-      if (result.alreadyRestored) {
-        return Response.json({ ok: false, undone: false, summary: `Trash entry ${result.trashId} was already restored`, restored: result });
-      }
-      return Response.json({ ok: true, undone: true, summary: `Restored ${result.entityType} ${result.entityId}`, restored: result.restored ?? result });
-    } catch (e) {
-      if (isStoreAccessError(e)) throw e;
-      const message = e instanceof Error ? e.message : `failed to restore trash ${data.trashId}`;
-      return Response.json(
-        { ok: false, undone: false, error: message, errors: [message], restored: null },
-        { status: 422, headers: { "cache-control": "no-store" } },
-      );
-    }
+export const POST = apiRoute(path, "POST", async (req) => {
+  if (Number(req.headers.get("content-length") ?? 0) > RECORD_BODY_MAX) {
+    return Response.json({ ok: false, error: `the body is over ${RECORD_BODY_MAX} bytes` }, { status: 413, headers: noStore });
   }
+  const raw = await readJson(req, RECORD_BODY_MAX);
+  if (raw && typeof raw === "object" && !Array.isArray(raw) && "record" in raw) {
+    const record = RecordBodySchema.safeParse(raw);
+    return record.success ? recordCanvasRemoval(req, record.data.record) : badInput(record.error.issues);
+  }
+  // A run's own credential is admitted here only to record its removals; undo stays with the person.
+  if (readAuthConfig().mode === "google" && requestContext(req).credentialKind === "run") throw new RequestScopeError(403);
+  const parsed = UndoBodySchema.safeParse(raw);
+  if (!parsed.success) return badInput(parsed.error.issues);
+  return undo(req, parsed.data);
+});
+
+async function undo(req: Request, data: UndoBody): Promise<Response> {
+  const store = storeOf(req), receipts = new ReceiptStore(store), preview = new URL(req.url).searchParams.get("preview") === "1";
+  if (data.trashId && !data.receiptId && !data.runId) return restoreTrashOnly(store, receipts, data.trashId, preview);
 
   const receipt = data.receiptId
     ? receipts.get(data.receiptId)
@@ -411,67 +345,11 @@ export const POST = jsonRoute(path, "POST", UndoBodySchema, (data, req) => {
       : null;
   if (!receipt) return notFound("unknown receipt");
   if (receipt.undoneAt !== null) {
-    return Response.json({ ok: false, undone: false, summary: `Receipt ${receipt.id} was already undone`, restored: [] });
+    const summary = `Receipt ${receipt.id} was already undone`;
+    if (preview) return previewOf(summary, receipt.changes.length, new UndoAbortedError([summary]), { alreadyUndone: true });
+    return alreadyUndone(receipt.id);
   }
-
-  let restored: unknown[];
-  try {
-    restored = store.transaction(() => {
-      const out: unknown[] = [];
-      const errors: string[] = [];
-      if (data.trashId) {
-        try {
-          const r = restoreTrashEntry(store, receipts, data.trashId);
-          if (r) out.push(r);
-          else errors.push(`trash entry ${data.trashId} not found`);
-        } catch (e) {
-          if (isStoreAccessError(e)) throw e;
-          errors.push(e instanceof Error ? e.message : `failed to restore trash ${data.trashId}`);
-        }
-      }
-      for (const change of [...receipt.changes].reverse()) {
-        const label = typeof change.action === "string" ? change.action : typeof change.trashId === "string" ? `trash:${change.trashId}` : "unknown";
-        try {
-          const r = undoChange(store, receipts, change);
-          if (r !== null && r !== undefined) out.push(r);
-          else errors.push(`could not undo ${label}`);
-        } catch (e) {
-          if (isStoreAccessError(e)) throw e;
-          errors.push(e instanceof Error ? e.message : `failed to undo ${label}`);
-        }
-      }
-      if (errors.length > 0) {
-        throw new UndoAbortedError(errors);
-      }
-      receipts.markUndone(receipt.id);
-      return out;
-    });
-  } catch (e) {
-    if (e instanceof UndoAbortedError) {
-      return Response.json(
-        {
-          ok: false,
-          undone: false,
-          error: e.errors[0] ?? "No changes could be rolled back",
-          errors: e.errors,
-          summary: `Could not undo: ${receipt.summary}`,
-          restored: [],
-        },
-        { status: 422, headers: { "cache-control": "no-store" } },
-      );
-    }
-    throw e;
-  }
-
-  return Response.json(
-    {
-      ok: true,
-      undone: true,
-      summary: `Undid: ${receipt.summary}`,
-      restored,
-    },
-    { headers: { "cache-control": "no-store" } },
-  );
-});
+  return undoReceipt(req, store, receipts, receipt, data.trashId, preview);
+}
 
 export const OPTIONS = scopedOptions(path);

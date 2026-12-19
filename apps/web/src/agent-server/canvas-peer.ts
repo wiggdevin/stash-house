@@ -34,6 +34,15 @@ export function runCanvasPeerGrant(runId: string, canvasId: string) {
   if (!actor || actor.canvasId !== canvasId) throw new CanvasPeerError("canvas grant refused");
   return peerGrant(actor, canvasId, "run", "google", null, "canvas grant refused");
 }
+/**
+ * A browser grant for a signed-in person's own live session, the same authority /api/canvases/[canvasId]/sync-grant
+ * gives their tab: mintSyncGrant checks the session, the active membership and the canvas. Used by agent undo after
+ * the run has ended; it never carries a run's authority.
+ */
+export function sessionCanvasPeerGrant(scope: { workspaceId: string; userId: string; sessionId: string }, canvasId: string) {
+  if (process.env.STASH_AUTH_MODE !== "google") throw new CanvasPeerError("session canvas grants are for Google mode");
+  return peerGrant(scope, canvasId, "browser", "google", null, "canvas grant refused");
+}
 export function openJobCanvasPeerGrant(scope: StoreScope, canvasId: string, jobId: string) {
   if (process.env.STASH_AUTH_MODE !== "open") throw new CanvasPeerError("generation canvas peer is fenced");
   return peerGrant({ ...scope, sessionId: null }, canvasId, "job", "open", jobId, "canvas job grant refused");

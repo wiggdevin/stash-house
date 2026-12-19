@@ -17,6 +17,7 @@ import { ConversationRefSchema, PickedRefsSchema } from "./agent-refs";
 import { CARD_KINDS, CARD_LIMITS, CARD_ROWS_STORED_MAX, CardRowIdSchema } from "./canvas-card";
 import { GROUP_NAME_MAX, ReferenceNoteSchema, ReferenceRoleSchema } from "./reference";
 import { ResearchEventPayloadSchema, sanitizeResearchPayload } from "./agent-research";
+import { ClientCommandOriginSchema } from "./agent-bridge";
 import { GenCanvasTargetSchema, GenEstimateRequestSchema, GenEstimateSchema, GenJobSchema, GenSourceSchema, GEN_OPTION_MAX, GEN_PROMPT_MAX, GEN_SIDE_MAX, GEN_SIDE_MIN } from "./generation";
 
 const AgentProviderSchema = z.enum(["claude", "gpt", "gemini"]);
@@ -293,7 +294,12 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     reason: z.enum(["idle", "ceiling"]).optional(),
   }),
   z.object({ type: z.literal("tool_other"), callId: z.string(), name: z.string().min(1).max(64), phase: z.enum(["call", "result"]), ok: z.boolean().optional(), summary: str(200).optional() }),
-  z.strictObject({ type: z.literal("client_command"), commandId: z.string(), command: ClientCommandSchema }),
+  // origin, issuedAt and expiresInMs are optional so events stored before them still parse; a tab refuses a command
+  // past issuedAt + expiresInMs, or one whose origin is not the workspace (and canvas) it shows.
+  z.strictObject({
+    type: z.literal("client_command"), commandId: z.string(), command: ClientCommandSchema,
+    origin: ClientCommandOriginSchema.optional(), expiresInMs: z.number().int().min(1).max(120_000).optional(), issuedAt: z.iso.datetime().optional(),
+  }),
   z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative() }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEventSchema>;
