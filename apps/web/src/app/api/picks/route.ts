@@ -4,6 +4,11 @@ import { z } from "zod";
 import { apiRoute, badInput, jsonRoute, notFound, parseOptionalJson, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
 import { itemExists } from "@/library/server/catalog";
 import { agentRunIdOf, agentWrite, isAgentChangeRefused } from "../_agent-receipt";
+import { updatePicksWithChange } from "../_store-change-shim";
+
+/** A run's pick write records the exact pick rows it changed (typed update_picks); a person's writes record nothing. */
+const pickWrite = <T,>(req: Request, store: Parameters<typeof updatePicksWithChange>[0], canvasId: string, write: () => T) =>
+  agentRunIdOf(req) !== null ? updatePicksWithChange(store, canvasId, write) : { result: write(), change: null };
 
 const path = "/api/picks";
 const CanvasIdSchema = z.string().regex(CANVAS_ID_PATTERN);
@@ -58,14 +63,11 @@ export const GET = apiRoute(path, "GET", (req) => {
 export const POST = jsonRoute(path, "POST", AddPickBodySchema, (data, req) => {
   const store = storeOf(req);
   if (!itemExists(data.itemId, store)) return notFound("unknown item");
-  const picks = new PickStore(store), agent = agentRunIdOf(req) !== null;
+  const picks = new PickStore(store);
   const role = normalizeRole(data.role);
   try {
-    agentWrite(req, store, () => {
-      const before = agent ? picks.list(data.canvasId) : null;
-      picks.add(data.canvasId, { itemId: data.itemId, part: data.part ?? null, ...(role !== undefined ? { role } : {}) });
-      return before;
-    }, (before) => (before ? { change: { action: "update_picks", canvasId: data.canvasId, before }, label: "Added canvas pick" } : null));
+    agentWrite(req, store, () => pickWrite(req, store, data.canvasId, () => picks.add(data.canvasId, { itemId: data.itemId, part: data.part ?? null, ...(role !== undefined ? { role } : {}) })),
+      ({ change }) => (change ? { change, label: "Added canvas pick" } : null));
   } catch (e) {
     if (isAgentChangeRefused(e)) return e.response();
     throw e;
@@ -74,19 +76,15 @@ export const POST = jsonRoute(path, "POST", AddPickBodySchema, (data, req) => {
 });
 
 export const PATCH = jsonRoute(path, "PATCH", PatchPickBodySchema, (data, req) => {
-  const store = storeOf(req), picks = new PickStore(store), agent = agentRunIdOf(req) !== null;
+  const store = storeOf(req), picks = new PickStore(store);
   try {
     if ("items" in data) {
-      const { next } = agentWrite(req, store, () => {
-        const before = agent ? picks.list(data.canvasId) : null;
-        return { before, next: picks.reorder(data.canvasId, data.items) };
-      }, ({ before }) => (before ? { change: { action: "update_picks", canvasId: data.canvasId, before }, label: "Reordered canvas picks" } : null));
+      const { result: next } = agentWrite(req, store, () => pickWrite(req, store, data.canvasId, () => picks.reorder(data.canvasId, data.items)),
+        ({ change }) => (change ? { change, label: "Reordered canvas picks" } : null));
       return Response.json({ picks: next });
     }
-    const { updated } = agentWrite(req, store, () => {
-      const before = agent ? picks.list(data.canvasId) : null;
-      return { before, updated: picks.setRole(data.canvasId, data.itemId, normalizeRole(data.role) ?? null, data.part ?? null) };
-    }, ({ before, updated }) => (before && updated ? { change: { action: "update_picks", canvasId: data.canvasId, before }, label: "Updated canvas pick role" } : null));
+    const { result: updated } = agentWrite(req, store, () => pickWrite(req, store, data.canvasId, () => picks.setRole(data.canvasId, data.itemId, normalizeRole(data.role) ?? null, data.part ?? null)),
+      ({ result, change }) => (result && change ? { change, label: "Updated canvas pick role" } : null));
     if (!updated) return notFound("pick not found");
     return Response.json({ picks: picks.list(data.canvasId) });
   } catch (e) {
@@ -107,14 +105,10 @@ export const DELETE = apiRoute(path, "DELETE", async (req) => {
   const itemId = body.data.itemId ?? url.get("itemId") ?? undefined;
   const part = body.data.part !== undefined ? body.data.part : (url.get("part") ?? null);
   if (!clear && !itemId) return badInput("give itemId or clear: true");
-  const store = storeOf(req), picks = new PickStore(store), agent = agentRunIdOf(req) !== null;
+  const store = storeOf(req), picks = new PickStore(store);
   try {
-    agentWrite(req, store, () => {
-      const before = agent ? picks.list(canvasId) : null;
-      if (clear) picks.clear(canvasId);
-      else picks.remove(canvasId, itemId!, part);
-      return before;
-    }, (before) => (before ? { change: { action: "update_picks", canvasId, before }, label: clear ? "Cleared canvas picks" : "Removed canvas pick" } : null));
+    agentWrite(req, store, () => pickWrite(req, store, canvasId, () => { if (clear) picks.clear(canvasId); else picks.remove(canvasId, itemId!, part); }),
+      ({ change }) => (change ? { change, label: clear ? "Cleared canvas picks" : "Removed canvas pick" } : null));
   } catch (e) {
     if (isAgentChangeRefused(e)) return e.response();
     throw e;

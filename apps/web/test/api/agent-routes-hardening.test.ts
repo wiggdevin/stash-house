@@ -389,7 +389,8 @@ describe("API route hardening, receipt recording, and undo", () => {
       expect(undoCompRes.status).toBe(200);
       expect(new ComponentStore(store).get(compId)?.title).toBe("Widget A");
 
-      // b) Undo update_picks clears the added pick
+      // b) The run's later item delete already took the pick it added away, so undoing the add on its own is
+      //    refused as missing and changes nothing. (Once the item's restore brings the pick back, below, it goes through.)
       const pickRec = receipts.record({
         runId: "r_" + "e".repeat(32),
         scope: "canvas:c1",
@@ -397,7 +398,9 @@ describe("API route hardening, receipt recording, and undo", () => {
         changes: changes.filter((c) => c.action === "update_picks"),
       });
       const undoPickRes = await undoRoute.POST(jsonReq("/api/agent/undo", "POST", { receiptId: pickRec.id }));
-      expect(undoPickRes.status).toBe(200);
+      expect(undoPickRes.status).toBe(409);
+      expect(await undoPickRes.json()).toMatchObject({ outcome: "refused", undone: false, conflicts: [{ entity: "pick", code: "missing" }] });
+      expect(receipts.get(pickRec.id)?.undoneAt).toBeNull();
       expect(new PickStore(store).list("c1")).toEqual([]);
 
       // c) Undo update_chrome resets chrome back to null
@@ -472,6 +475,10 @@ describe("API route hardening, receipt recording, and undo", () => {
       });
       expect((await undoRoute.POST(jsonReq("/api/agent/undo", "POST", { receiptId: restoreItemRec.id }))).status).toBe(200);
       expect(store.getItem(createdItem.id)?.title).toBe("P1 edited");
+      // The item's restore put its pick back exactly, so the pick's own undo now removes exactly that pick.
+      expect(new PickStore(store).list("c1").map((p) => [p.itemId, p.role])).toEqual([[createdItem.id, "component"]]);
+      expect((await undoRoute.POST(jsonReq("/api/agent/undo", "POST", { receiptId: pickRec.id }))).status).toBe(200);
+      expect(new PickStore(store).list("c1")).toEqual([]);
 
       const restoreBoardRec = receipts.record({
         runId: "r_" + "4".repeat(32),

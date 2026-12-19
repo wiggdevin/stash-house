@@ -32,7 +32,8 @@ export const PATCH = jsonRoute(path, "PATCH", UpdateComponentBodySchema, async (
       const before = agent ? components.get(id) : null;
       return { before, artifact: components.update(id, data) };
     }, ({ before, artifact }) => (before && artifact
-      ? { change: { action: "update_component", artifactId: id, before }, label: `Updated component "${artifact.title}"` }
+      // `after`: the component as this edit left it, so its undo refuses once anyone edited it since.
+      ? { change: { action: "update_component", artifactId: id, before, after: artifact }, label: `Updated component "${artifact.title}"` }
       : null));
     if (!artifact) return notFound("unknown component");
     return Response.json({ artifact });

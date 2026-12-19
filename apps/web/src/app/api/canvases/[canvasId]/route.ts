@@ -13,11 +13,13 @@ export const PATCH = jsonRoute(path, "PATCH", RenameCanvasInputSchema, async (da
   const store = storeOf(req);
   const agent = agentRunIdOf(req) !== null;
   try {
+    const summary = () => store.listCanvasSummaries().find((c) => c.id === id) ?? null;
+    // `title`: the title this rename stored, so its undo refuses once anyone renamed the canvas again.
     const renamed = agentWrite(req, store, () => {
-      const before = agent ? store.listCanvasSummaries().find((c) => c.id === id) ?? null : null;
-      return { before, ok: store.renameCanvas(id, data.title) };
-    }, ({ before, ok }) => (ok && before
-      ? { change: { action: "rename_canvas", canvasId: id, previousTitle: before.title }, label: `Renamed canvas to "${data.title}"` }
+      const before = agent ? summary() : null, ok = store.renameCanvas(id, data.title);
+      return { before, ok, after: agent && ok ? summary() : null };
+    }, ({ before, ok, after }) => (ok && before && after
+      ? { change: { action: "rename_canvas", canvasId: id, previousTitle: before.title, title: after.title }, label: `Renamed canvas to "${after.title}"` }
       : null));
     if (!renamed.ok) return notFound("unknown canvas");
   } catch (e) {

@@ -34,7 +34,7 @@ export const POST = apiRoute(path, "POST", async (req) => {
     const store = storeOf(req);
     const commit = <T,>(write: () => T): T => agentWrite(req, store, write, (a) => {
       const artifact = a as { id: string; title: string };
-      return { change: { action: "create_component", artifactId: artifact.id }, label: `Created component "${artifact.title}"` };
+      return { change: { action: "create_component", artifactId: artifact.id, after: a as Record<string, unknown> }, label: `Created component "${artifact.title}"` };
     });
     const input = {
       itemId,

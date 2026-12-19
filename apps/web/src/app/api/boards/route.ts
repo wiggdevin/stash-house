@@ -2,7 +2,8 @@ import { CreateBoardInputSchema } from "@stash/schema";
 import { apiRoute, badInput, jsonRoute, scopedOptions, storeOf } from "@/lib/api-kit";
 import { allBoards } from "@/library/server/catalog";
 import { unavailableBoard } from "@/library/server/http";
-import { agentWrite, isAgentChangeRefused } from "../_agent-receipt";
+import { agentRunIdOf, agentWrite, isAgentChangeRefused } from "../_agent-receipt";
+import { createBoardWithChange } from "../_store-change-shim";
 
 const path = "/api/boards";
 export const GET = apiRoute(path, "GET", (req) => Response.json({ boards: allBoards(storeOf(req)).map((b) => ({ ...b, writable: b.origin === "user" })) }));
@@ -14,9 +15,11 @@ export const POST = jsonRoute(path, "POST", CreateBoardInputSchema, (data, req) 
     if (parent.parentId) return badInput("sub-boards nest one level only");
   }
   try {
-    const board = agentWrite(req, store, () => store.createBoard({ ...data, parentId }), (b) => ({
-      change: { action: "create_board", boardId: b.id }, label: `Created board "${b.title}"`,
-    }));
+    // A run's create records the exact board row (typed create_board): its undo refuses once the board was edited or
+    // gained a sub-board or a save, and otherwise removes exactly that row.
+    const input = { ...data, parentId };
+    const { board } = agentWrite(req, store, () => (agentRunIdOf(req) !== null ? createBoardWithChange(store, input) : { board: store.createBoard(input), change: null }),
+      ({ board: b, change }) => (change ? { change, label: `Created board "${b.title}"` } : null));
     return Response.json({ board }, { status: 201 });
   } catch (e) {
     if (isAgentChangeRefused(e)) return e.response();

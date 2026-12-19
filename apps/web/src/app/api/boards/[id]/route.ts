@@ -5,6 +5,7 @@ import { apiRoute, badInput, jsonRoute, notFound, safeDecode, scopedOptions, sto
 import { childBoards, findBoard, itemExists } from "@/library/server/catalog";
 import { unavailableBoard } from "@/library/server/http";
 import { agentRunIdOf, agentWrite, commitAgentChange, isAgentChangeRefused } from "../../_agent-receipt";
+import { updateBoardWithChange } from "../../_store-change-shim";
 
 const path = "/api/boards/[id]";
 type Ctx = { params: Promise<{ id: string }> };
@@ -22,10 +23,11 @@ export const PATCH = jsonRoute(path, "PATCH", UpdateBoardInputSchema, async (dat
   }
   const agent = agentRunIdOf(req) !== null;
   try {
-    const { board } = agentWrite(req, store, () => {
-      const before = agent ? store.getBoard(id) : null;
-      return { before, board: store.updateBoard(id, data) };
-    }, ({ before, board }) => (before && board ? { change: { action: "update_board", boardId: id, before }, label: `Updated board "${board.title}"` } : null));
+    // A run's edit records every board row it changed, before and after (typed update_board): its undo refuses once a
+    // person edited them since, and otherwise puts exactly the rows before back.
+    const out = agentWrite(req, store, () => (agent ? updateBoardWithChange(store, id, data) : { board: store.updateBoard(id, data), change: null }),
+      (r) => (r?.board && r.change ? { change: r.change, label: `Updated board "${r.board.title}"` } : null));
+    const board = out?.board ?? null;
     if (!board) return unavailableBoard(id);
     return Response.json({ board });
   } catch (e) {

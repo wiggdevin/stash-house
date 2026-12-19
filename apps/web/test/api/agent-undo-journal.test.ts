@@ -125,20 +125,22 @@ function writes() {
  * components, picks, canvases and video-to-component. Each now records inside its write.
  */
 function otherWrites() {
-  const [x, y] = items(2);
+  const [x, y, z] = items(3);
   const b1 = board("One"), b2 = board("Two"), canvasId = `cv-${uniq("journal").replace(/\W/g, "")}`;
   store().addSaves(b2, [y!]);
   store().registerCanvas(canvasId, "Journal canvas");
   const picks = new PickStore(store());
   picks.add(canvasId, { itemId: x!, part: null });
   picks.add(canvasId, { itemId: y!, part: null });
+  // z stays picked and in the library, so the reorder and the removal below change a row (deleting y removes its pick).
+  picks.add(canvasId, { itemId: z!, part: null });
   const components = new ComponentStore(store());
   const comp = components.create({ title: uniq("Component"), runtime: "html", code: "<div>a</div>" });
   const count = (table: string) => (store().prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace_id=:workspace`).get() as { n: number }).n;
   const state = () => JSON.stringify({
     boards: store().listBoards(),
     saves: [b1, b2].map((id) => readBoardSaveRows(store(), id)),
-    items: [x, y].map((id) => readItemRow(store(), id!)), itemCount: count("items"),
+    items: [x, y, z].map((id) => readItemRow(store(), id!)), itemCount: count("items"),
     components: components.list(200),
     picks: picks.list(canvasId),
     canvases: store().listCanvasSummaries(),
@@ -160,9 +162,9 @@ function otherWrites() {
     ["update component", (r) => componentByIdRoute.PATCH(req(`/api/components/${comp.id}`, "PATCH", { title: uniq("Retitled component") }, r), idCtx(comp.id))],
     ["delete component", (r) => componentByIdRoute.DELETE(req(`/api/components/${comp.id}`, "DELETE", undefined, r), idCtx(comp.id))],
     ["add pick", (r) => picksRoute.POST(req("/api/picks", "POST", { canvasId, itemId: x, role: "component" }, r))],
-    ["reorder picks", (r) => picksRoute.PATCH(req("/api/picks", "PATCH", { canvasId, items: [{ itemId: y }, { itemId: x }] }, r))],
+    ["reorder picks", (r) => picksRoute.PATCH(req("/api/picks", "PATCH", { canvasId, items: [{ itemId: z }, { itemId: x }] }, r))],
     ["pick role", (r) => picksRoute.PATCH(req("/api/picks", "PATCH", { canvasId, itemId: x, role: "background" }, r))],
-    ["remove pick", (r) => picksRoute.DELETE(req("/api/picks", "DELETE", { canvasId, itemId: y }, r))],
+    ["remove pick", (r) => picksRoute.DELETE(req("/api/picks", "DELETE", { canvasId, itemId: z }, r))],
     ["rename canvas", (r) => canvasRoute.PATCH(req(`/api/canvases/${canvasId}`, "PATCH", { title: uniq("Renamed canvas") }, r), { params: Promise.resolve({ canvasId }) })],
     ["delete canvas", (r) => canvasRoute.DELETE(req(`/api/canvases/${canvasId}`, "DELETE", undefined, r), { params: Promise.resolve({ canvasId }) })],
     ["video to component", (r) => videoRoute.POST(req("/api/agent/video-to-component", "POST", { itemId: x }, r))],
@@ -258,8 +260,10 @@ describe("an agent write commits only with its recorded change", () => {
     const run = liveRun("real");
     const actions: string[] = [];
     for (const [name, call] of calls) {
+      const n = run.changes?.length ?? 0;
       const res = await call(run.runId);
-      expect([name, res.status < 300]).toEqual([name, true]);
+      // Each write records exactly one change of its own.
+      expect([name, res.status < 300, run.changes!.length]).toEqual([name, true, n + 1]);
       actions.push(String((run.changes!.at(-1) as { action?: unknown }).action));
     }
     expect(actions).toEqual([
@@ -274,6 +278,17 @@ describe("an agent write commits only with its recorded change", () => {
       const res = await call(undefined as never);
       expect([name, res.status < 300]).toEqual([name, true]);
     }
+  });
+
+  it("records nothing for a board or pick write that changed no row, and still answers it", async () => {
+    const { calls } = otherWrites();
+    const run = liveRun("real");
+    const reorderPicks = calls.find(([n]) => n === "reorder picks")![1];
+    expect((await reorderPicks(run.runId)).status).toBe(200);
+    expect(run.changes).toHaveLength(1);
+    // The same order again changes nothing, so there is nothing for an undo to take back.
+    expect((await reorderPicks(run.runId)).status).toBe(200);
+    expect(run.changes).toHaveLength(1);
   });
 
   it("rolls a board delete back with its recorded change when the commit fails", async () => {

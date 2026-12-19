@@ -32,7 +32,8 @@ export const POST = jsonRoute(path, "POST", CreateComponentBodySchema, (data, re
   const store = storeOf(req);
   try {
     const artifact = agentWrite(req, store, () => new ComponentStore(store).create(data), (a) => ({
-      change: { action: "create_component", artifactId: a.id }, label: `Created component "${a.title}"`,
+      // `after`: the component as created, so its undo refuses once anyone edited it since.
+      change: { action: "create_component", artifactId: a.id, after: a }, label: `Created component "${a.title}"`,
     }));
     return Response.json({ artifact }, { status: 201 });
   } catch (e) {
