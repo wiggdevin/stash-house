@@ -34,6 +34,18 @@ export function forgetOrderHistory(store: Store, entity: OrderEntity, rowKeys: r
 }
 
 /**
+ * An undo of change `seq` wrote these rows' order keys back: the moves later undos recorded for them (numbered past
+ * `seq`) described keys that are gone now, so they would break the history an earlier change follows back. A change
+ * without a number predates every move, so all of the rows' moves go.
+ */
+export function forgetMovesSince(store: Store, entity: OrderEntity, rowKeys: readonly string[], seq: number | undefined): void {
+  if (!rowKeys.length) return;
+  store.ensureAgentFirstTables();
+  const del = store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=? AND seq>?");
+  for (const k of new Set(rowKeys)) del.run(entity, k, seq ?? -1);
+}
+
+/**
  * Rows just inserted on their board or kit (not put back by an undo): numbered with the workspace's latest change, so
  * undo of an earlier change places its restored rows before them. A key used again starts with no key-move history.
  */

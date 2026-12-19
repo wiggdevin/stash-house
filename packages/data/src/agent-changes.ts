@@ -10,7 +10,7 @@ import { MergeBoardsInputSchema } from "@stash/schema";
 import { copyOrMoveSaves, deleteSavedItems, removeBoardSaves } from "./batch-saves";
 import { ChromeStore } from "./chrome-store";
 import { mergeBoards } from "./board-tools";
-import { keepingOrderHistory } from "./order-history";
+import { forgetMovesSince, keepingOrderHistory } from "./order-history";
 import { StoreAccessError, itemRefs, type Store } from "./store";
 import { holdMedia, uploadPathsOfChange } from "./uploads";
 import { nowIso, strictWorkspace } from "./util";
@@ -463,8 +463,9 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
    * A save's or member's current key read as `target`'s when undos made after this change only re-keyed it there
    * from that key (placeRestored). The walk starts at the row's newest key move and takes every move after this change
    * newest first, each one off the key the next newer one started from: a move whose key the row had already left
-   * (a reorder since, the agent's or a person's) breaks the chain. A person's reorder also deletes the row's moves
-   * (order-history.ts). A move made before this change, or a change without a number, is never followed.
+   * (a reorder since, the agent's or a person's) breaks the chain. A person's reorder also deletes the row's moves,
+   * and an undo that writes a row's key back deletes its moves numbered after that undo's change (order-history.ts).
+   * A move made before this change, or a change without a number, is never followed.
    */
   const movesAfter = store.prepare(`SELECT from_key, to_key FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=? AND seq>? ORDER BY seq DESC LIMIT ${REKEY_CHAIN_MAX}`);
   const asRekeyed = <T extends { order: string }>(entity: "save" | "membership", rowKey: (r: T) => string) => (current: T, target: T): T => {
@@ -802,6 +803,8 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
       if (fields.includes("order") || fields.includes("boardId")) placedSaves.set(s.id, s.boardId);
     } else { insSave.run(s.createdBy, s.id, s.boardId, s.itemId, s.part, s.order, s.note, s.savedAt); placedSaves.set(s.id, s.boardId); }
   }
+  // Moves later undos recorded for these rows lead off keys the undo has just replaced; the placement records its own.
+  forgetMovesSince(store, "save", [...placedSaves.keys()], change.seq);
   const recordMove = keyMoveRecorder(store);
   placeRestoredSaves(store, placedSaves, change, recordMove);
   const insMember = store.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, ?,?,?,?,?,?)");
@@ -812,6 +815,7 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     else insMember.run(m.createdBy, m.kitId, m.itemId, m.part, m.role, m.order);
     if (!fields || fields.includes("order")) placedMembers.set(`${m.kitId}\u0000${m.itemId}\u0000${m.part ?? ""}`, m.kitId);
   }
+  forgetMovesSince(store, "membership", [...placedMembers.keys()], change.seq);
   placeRestoredMembers(store, placedMembers, change, recordMove);
   const insPick = store.prepare("INSERT INTO canvas_picks (workspace_id, canvas_id, item_id, part, role, ord, created_at) VALUES (:workspace, ?,?,?,?,?,?)");
   for (const d of picks) if (d.before) {

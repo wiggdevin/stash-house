@@ -81,6 +81,32 @@ describe("an earlier undo's re-key is followed only through an unbroken history"
     expect(board(s, b.id)).toEqual(frozen);
   });
 
+  it("follows the history again once every later agent move is undone, one of those undos having re-keyed", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" });
+    const [a, x, c, d, e] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03", "lib_04"]);
+    const c1 = moveSaveWithChange(s, x!.id, e!.id, null).change; // the agent moves x to the end: a c d e x
+    const k1 = keyOf(s, x!.id);
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change; // then to the front: x a c d e
+    s.moveSave(a!.id, e!.id, null); // a person moves a to the end, onto x's key after c1
+    expect(keyOf(s, a!.id)).toBe(k1);
+    revertAgentChange(s, c2); // x back on k1, re-keyed beside a
+    const k1r = keyOf(s, x!.id);
+    expect(k1r).not.toBe(k1);
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
+    const c4 = moveSaveWithChange(s, x!.id, null, c!.id).change; // x c d e a
+    const k4 = keyOf(s, x!.id);
+    const c5 = moveSaveWithChange(s, x!.id, d!.id, e!.id).change; // c d x e a
+    s.moveSave(a!.id, null, c!.id); // the person moves a to the front, onto x's key after c4
+    expect(keyOf(s, a!.id)).toBe(k4);
+    revertAgentChange(s, c5); // x back on k4, re-keyed beside a: a newer move
+    revertAgentChange(s, c4); // x back on k1r, where c4 took it from
+    expect(keyOf(s, x!.id)).toBe(k1r);
+    // Every agent move after c1 is undone and x sits where the undo of c2 left it: c1 still undoes.
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
+    revertAgentChange(s, c1);
+    expect(board(s, b.id)).toMatchObject({ ids: [x!.id, a!.id, c!.id, d!.id, e!.id], distinct: true });
+  });
+
   it("still follows the history through an agent move that was undone in between", () => {
     const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c, d] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03"]);
     const c1 = moveSaveWithChange(s, x!.id, d!.id, null).change; // x to the end
