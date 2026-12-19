@@ -37,6 +37,11 @@ class UndoAbortedError extends Error {
     this.name = "UndoAbortedError";
   }
 }
+class AlreadyUndone extends Error {
+  constructor() { super("already undone"); this.name = "AlreadyUndone"; }
+}
+const alreadyUndone = (receiptId: string, extra: Record<string, unknown> = {}) =>
+  Response.json({ ok: false, undone: false, alreadyUndone: true, summary: `Receipt ${receiptId} was already undone`, restored: [], ...extra }, { headers: noStore });
 /** Thrown at the end of a dry run so the store transaction rolls back after every inverse has run. */
 class DryRun extends Error {
   constructor(readonly restored: unknown[]) { super("dry run"); this.name = "DryRun"; }
@@ -131,6 +136,9 @@ async function undoReceipt(store: Store, receipts: ReceiptStore, receipt: AgentR
   const runData = (commit: boolean): unknown[] => {
     try {
       return store.transaction(() => {
+        // Re-read inside the transaction: a concurrent undo of the same receipt may have finished during the
+        // canvas round trip, and the second one must not apply the inverses again.
+        if (receipts.get(receipt.id)?.undoneAt != null) throw new AlreadyUndone();
         const out = undoDataChanges(store, receipts, dataChanges, trashId);
         if (!commit) throw new DryRun(out);
         receipts.markUndone(receipt.id);
@@ -146,6 +154,7 @@ async function undoReceipt(store: Store, receipts: ReceiptStore, receipt: AgentR
       const restored = runData(true);
       return Response.json({ ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored }, { headers: noStore });
     } catch (e) {
+      if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
       if (!(e instanceof UndoAbortedError)) throw e;
       return preview ? previewOf(couldNot, receipt.changes.length, e) : refusal(e, couldNot);
     }
@@ -177,6 +186,7 @@ async function undoReceipt(store: Store, receipts: ReceiptStore, receipt: AgentR
         { status: e.code === "canvas-unreachable" ? 503 : 409, headers: noStore },
       );
     }
+    if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id);
     if (e instanceof UndoAbortedError) return preview ? previewOf(couldNot, receipt.changes.length, e) : refusal(e, couldNot);
     throw e;
   }
@@ -192,6 +202,7 @@ async function undoReceipt(store: Store, receipts: ReceiptStore, receipt: AgentR
     const restored = runData(true);
     return Response.json({ ok: true, undone: true, summary: `Undid: ${receipt.summary}`, restored, canvas }, { headers: noStore });
   } catch (e) {
+    if (e instanceof AlreadyUndone) return alreadyUndone(receipt.id, { canvas });
     if (!(e instanceof UndoAbortedError)) throw e;
     // The canvas is restored and confirmed, but the store changed after the dry run. The receipt stays undoable:
     // a retry finds the canvas already restored and only redoes the data half.
@@ -239,7 +250,7 @@ async function undo(req: Request, data: UndoBody): Promise<Response> {
   if (receipt.undoneAt !== null) {
     const summary = `Receipt ${receipt.id} was already undone`;
     if (preview) return previewOf(summary, receipt.changes.length, new UndoAbortedError([summary]), { alreadyUndone: true });
-    return Response.json({ ok: false, undone: false, alreadyUndone: true, summary, restored: [] }, { headers: noStore });
+    return alreadyUndone(receipt.id);
   }
   return undoReceipt(store, receipts, receipt, data.trashId, preview);
 }

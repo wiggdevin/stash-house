@@ -282,6 +282,21 @@ describe("undoing a canvas removal", () => {
     expect(store().getBoard(board.id)).toBeNull();
   });
 
+  it("does not apply the store half twice when another undo of the same receipt finishes during the canvas write", async () => {
+    const { c } = seed();
+    const board = store().createBoard({ title: "Made by the run" });
+    const runId = nextRunId(), run = liveRunFor(runId);
+    run.changes = [{ action: "create_board", boardId: board.id }];
+    expect((await record(runId, removeAsAgent([c]))).status).toBe(200);
+    const receipt = flush(run);
+    // A second undo of this receipt commits while this one waits for the canvas acknowledgement.
+    peer.afterWrite = () => { peer.afterWrite = null; new ReceiptStore(store()).markUndone(receipt.id); };
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, undone: false, alreadyUndone: true, canvas: { restored: [c] } });
+    expect(store().getBoard(board.id)).not.toBeNull();
+  });
+
   it("refuses the canvas half whole when no canvas grant exists or the sync server is down", async () => {
     const { c } = seed();
     const runId = nextRunId(), run = liveRunFor(runId);
