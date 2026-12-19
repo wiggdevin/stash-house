@@ -1,0 +1,272 @@
+// @vitest-environment node
+// Recovery only finishes what is certainly its own: the run's own reply, every committed change, its own database's
+// journals and its own orphaned processes. Anything uncertain is kept for later or left alone.
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentContext, ChatEvent } from "@stash/schema";
+import type { JournalHeaderInput } from "@/agent-server/recovery/journal";
+import { fixtureScope } from "../fixture-store";
+import { alive, tempStore } from "../agent/server/helpers";
+
+const dir = tempStore("run-recovery-ownership");
+const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
+const recovery = await import("@/agent-server/recovery");
+const journalModule = await import("@/agent-server/recovery/journal");
+const { openRunJournal, readRunJournal } = journalModule;
+const { agentChangeMarks, getIdentityStore, getStore, markAgentChange, ReceiptStore } = await import("@stash/data");
+
+const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
+const OS_BOOT = Symbol.for("stash.os-boot");
+const restartError = { type: "error", code: "agent_error", message: recovery.RESTART_MESSAGE } as const;
+const interrupted = { type: "error", code: "agent_error", message: recovery.INTERRUPTED_MESSAGE } as const;
+const sleepers: ChildProcess[] = [];
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); Reflect.deleteProperty(globalThis, OS_BOOT); });
+afterAll(async () => { for (const p of sleepers) p.kill("SIGKILL"); await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
+
+function conversation(title: string) {
+  const scope = fixtureScope(), agent = agentStore(scope), c = agent.createConversation("library", title);
+  const user = agent.appendMessage({ conversationId: c.id, role: "user", text: "do it", context: CTX });
+  return { scope, agent, id: c.id, user };
+}
+/** A journal an earlier server left: another boot id, a writer that is gone. */
+function leftJournal(c: ReturnType<typeof conversation>, over: Partial<JournalHeaderInput> = {}) {
+  const runId = `r_${randomBytes(16).toString("hex")}`;
+  const journal = openRunJournal(recovery.journalRoot(), {
+    runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 21, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
+    workspaceId: c.scope.workspaceId, userId: c.scope.userId, scope: "library", conversationId: c.id, userMessageId: c.user.id,
+    store: recovery.storeName(), ...over,
+  });
+  return { runId, journal };
+}
+const receiptOf = (c: ReturnType<typeof conversation>, runId: string) => new ReceiptStore(getStore(c.scope)).get(recovery.receiptIdFor(runId));
+const sleeper = () => { const p = spawn("sleep", ["30"], { detached: true, stdio: "ignore" }); sleepers.push(p); return p; };
+
+describe("recovery finishes only what is certainly the run's own", () => {
+  it("a reply saved before its id reached the journal is found by its run and settled once; no second reply appears", () => {
+    const c = conversation("Saved first"), { runId, journal } = leftJournal(c);
+    // The run's first save committed (its start, a tool call, the live placeholder); the server stopped before the
+    // journal got the reply's id. The person then went on in the same conversation.
+    const start: ChatEvent = { type: "start", conversationId: c.id, runId, model: "claude-opus-5-5" };
+    const call: ChatEvent = { type: "tool_call", callId: "t1", name: "create_board", input: {} };
+    const saved = c.agent.appendMessage({ conversationId: c.id, role: "assistant", text: "Making it", events: [start, call, interrupted], context: null });
+    c.agent.appendMessage({ conversationId: c.id, role: "user", text: "and then?", context: CTX });
+    expect(journal.change({ action: "create_board", boardId: "b_saved" }, "Created board")).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    // No end line: the server stopped here.
+    const before = c.agent.listMessages(c.id);
+
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [runId], failed: [] });
+    const receipt = receiptOf(c, runId)!;
+    const after = c.agent.listMessages(c.id);
+    expect(after.map((m) => m.id)).toEqual(before.map((m) => m.id));
+    expect(after.find((m) => m.id === saved.id)!.events).toEqual([
+      start, call, { type: "receipt", receiptId: receipt.id, summary: "Created board", undoable: true, changeCount: 1 }, restartError,
+    ]);
+    // Only that reply changed, and a second pass changes nothing.
+    expect(after.filter((m) => m.id !== saved.id)).toEqual(before.filter((m) => m.id !== saved.id));
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([]);
+    expect(c.agent.listMessages(c.id)).toEqual(after);
+  });
+
+  it("keeps the journal and its marks when a line before a committed change cannot be read", () => {
+    const c = conversation("Damaged"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(journal.change({ action: "create_board", boardId: "b_one" }, "One")).toBe(1);
+    markAgentChange(store, runId, 1);
+    appendFileSync(journal.path, "{\"t\":\"change\",\"n\":2,\"change\":{\"act\n"); // damaged on disk
+    expect(journal.change({ action: "create_board", boardId: "b_two" }, "Two")).toBe(2);
+    markAgentChange(store, runId, 2);
+    journal.keep();
+    expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, changes: [{ n: 1 }] });
+
+    // Change 2 committed but the journal no longer shows it: nothing is stored, nothing is cleared, nothing is deleted.
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+    expect([existsSync(journal.path), [...agentChangeMarks(store, runId)], receiptOf(c, runId)]).toEqual([true, [1, 2], null]);
+    // After the last attempt it is set aside for a person to look at, still with both marks.
+    recovery.recoverInterruptedRuns(); recovery.recoverInterruptedRuns();
+    expect([existsSync(`${journal.path}.failed`), [...agentChangeMarks(store, runId)], receiptOf(c, runId)]).toEqual([true, [1, 2], null]);
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; journal set aside"]);
+  });
+
+  it("keeps a damaged journal even when every committed change was read: lines after the damage may take one back", () => {
+    const c = conversation("Damaged tail"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(journal.change({ action: "create_board", boardId: "b_kept" }, "Kept")).toBe(1);
+    markAgentChange(store, runId, 1);
+    appendFileSync(journal.path, "not a line\n");
+    journal.keep();
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+    expect([existsSync(journal.path), [...agentChangeMarks(store, runId)], receiptOf(c, runId)]).toEqual([true, [1], null]);
+    rmSync(journal.path);
+  });
+
+  it("a committed last change cut off before its newline is set aside byte for byte, its mark and media hold kept, never replayed", () => {
+    const c = conversation("Cut off"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const change = { action: "create_board", boardId: "b_committed_last" };
+    expect(journal.change(change, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    // The file as an interrupted write leaves it: the change line whole but without its newline, nothing after it.
+    const full = readFileSync(journal.path, "utf8"), cut = full.slice(0, full.lastIndexOf('\n{"t":"end"}'));
+    writeFileSync(journal.path, cut);
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, changes: [], attempts: 0 });
+    expect([...agentChangeMarks(store, runId)]).toEqual([1]);
+
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+    // Nothing replayed or cleared, and not one byte lost: the file is set aside exactly as it was.
+    expect([existsSync(journal.path), receiptOf(c, runId), [...agentChangeMarks(store, runId)]]).toEqual([false, null, [1]]);
+    expect(readFileSync(`${journal.path}.failed`, "utf8")).toBe(cut);
+    expect(cut).toContain("b_committed_last");
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; journal with a cut-off last line set aside as it is"]);
+    // What the cut-off line names stays held for the upload sweep, and a later pass leaves the file alone.
+    expect(recovery.pendingRunChanges(c.scope.workspaceId)).toContainEqual(change);
+    const again = recovery.recoverInterruptedRuns();
+    expect([again.recovered, again.failed].flat()).not.toContain(runId);
+    expect(readFileSync(`${journal.path}.failed`, "utf8")).toBe(cut);
+    rmSync(`${journal.path}.failed`);
+  });
+
+  it("a whole journal whose attempt cannot be written on a full disk stays where it is, uncounted, and is recovered on a retry", () => {
+    const c = conversation("Full disk"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(journal.change({ action: "create_board", boardId: "b_full_disk" }, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: false, damaged: false, attempts: 0 });
+    const bytes = readFileSync(journal.path, "utf8");
+    const full = (code: string) => Object.assign(new Error(`${code}: no space left`), { code });
+    vi.spyOn(ReceiptStore.prototype, "record").mockImplementationOnce(() => { throw full("SQLITE_FULL"); });
+    vi.spyOn(journalModule, "noteRecoveryAttempt").mockImplementationOnce(() => { throw full("ENOSPC"); });
+
+    const report = recovery.recoverInterruptedRuns();
+    expect([report.failed, report.waiting, report.recovered]).toEqual([[runId], [runId], []]);
+    // Not taken for a cut-off line: kept where recovery reads it, byte for byte, with no attempt counted.
+    expect([existsSync(journal.path), existsSync(`${journal.path}.failed`), readFileSync(journal.path, "utf8")]).toEqual([true, false, bytes]);
+    expect([readRunJournal(journal.path)!.attempts, [...agentChangeMarks(store, runId)], receiptOf(c, runId)]).toEqual([0, [1], null]);
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; attempt not counted; retried later"]);
+
+    vi.restoreAllMocks();
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect([receiptOf(c, runId)?.summary, [...agentChangeMarks(store, runId)], existsSync(journal.path)]).toEqual(["Created board", [], false]);
+  });
+
+  it("a store that is full once counts one attempt and recovers on the retry", () => {
+    const c = conversation("Store full"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(journal.change({ action: "create_board", boardId: "b_store_full" }, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    vi.spyOn(ReceiptStore.prototype, "record").mockImplementationOnce(() => { throw Object.assign(new Error("SQLITE_FULL"), { code: "SQLITE_FULL" }); });
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ failed: [runId], waiting: [], recovered: [] });
+    expect([readRunJournal(journal.path)!.attempts, [...agentChangeMarks(store, runId)]]).toEqual([1, [1]]);
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; retried on the next start"]);
+    vi.restoreAllMocks();
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect([receiptOf(c, runId)?.summary, [...agentChangeMarks(store, runId)]]).toEqual(["Created board", []]);
+  });
+
+  it("a journal that cannot be read just now is retried later, never set aside or counted as an attempt", () => {
+    const c = conversation("Transient"), { runId, journal } = leftJournal(c);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(journal.change({ action: "create_board", boardId: "b_later" }, "Later")).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    journal.keep();
+    const eio = () => { throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" }); };
+    expect(recovery.recoverInterruptedRuns(Date.now(), eio)).toEqual({ recovered: [], skipped: [runId], waiting: [runId], failed: [], stopped: 0 });
+    expect([existsSync(journal.path), existsSync(`${journal.path}.failed`), readRunJournal(journal.path)!.attempts]).toEqual([true, false, 0]);
+    expect(warn.mock.calls.map((x) => x.join(" "))).toEqual(["[agent] run journal could not be read; retried later"]);
+    // Through ensureRunsRecovered the pass is not finished, so a chat a minute later reads it again and recovers it.
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect(receiptOf(c, runId)?.summary).toBe("Later");
+  });
+
+  it("a journal still getting its header waits; one past the grace, or with a whole header that is not valid, is set aside", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const root = recovery.journalRoot(), path = (id: string) => join(root, `${id}.jsonl`), id = () => `r_${randomBytes(16).toString("hex")}`;
+    const fresh = id(), stale = id(), invalid = id(), t = Date.now();
+    writeFileSync(path(fresh), "{\"v\":1,\"t\":\"run\",\"runId\":\"r_", { mode: 0o600 });
+    writeFileSync(path(stale), "", { mode: 0o600 });
+    utimesSync(path(stale), new Date(t - recovery.HEADER_GRACE_MS - 1000), new Date(t - recovery.HEADER_GRACE_MS - 1000));
+    writeFileSync(path(invalid), "{\"v\":1,\"t\":\"run\"}\n", { mode: 0o600 });
+    const report = recovery.recoverInterruptedRuns(t);
+    expect(report.waiting).toEqual([fresh]);
+    expect([existsSync(path(fresh)), existsSync(`${path(stale)}.failed`), existsSync(`${path(invalid)}.failed`)]).toEqual([true, true, true]);
+    // Once it is past the grace too, it goes the same way.
+    expect(recovery.recoverInterruptedRuns(t + recovery.HEADER_GRACE_MS + 1000).waiting).toEqual([]);
+    expect(existsSync(`${path(fresh)}.failed`)).toBe(true);
+    for (const p of [fresh, stale, invalid]) rmSync(`${path(p)}.failed`);
+  });
+
+  it("a server on another database in the same folder, with the same actor, leaves the journal, its orphan and its media alone", async () => {
+    const c = conversation("Database A"), { runId, journal } = leftJournal(c), change = { action: "delete_item", media: { root: "store", path: "uploads/only-a.png" } };
+    expect(journal.change(change, "Deleted")).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    const own = sleeper();
+    journal.child(own.pid!, recovery.processStartTime(own.pid!));
+    journal.keep();
+
+    // Database B: another file in the same folder, whose personal workspace has the very same owner.
+    vi.stubEnv("STASH_DB", join(dirname(process.env.STASH_DB!), "other.db"));
+    vi.stubEnv("STASH_CANVAS_DB", join(dirname(process.env.STASH_DB!), "other-canvas.db"));
+    vi.stubEnv("STASH_STORE_MEDIA", join(dirname(process.env.STASH_DB!), "other-media"));
+    expect([recovery.storeName(), recovery.journalRoot()]).toEqual(["other.db", dirname(journal.path)]);
+    const b = getIdentityStore().db;
+    b.prepare("INSERT INTO users(id,created_at) VALUES (?,0)").run(c.scope.userId);
+    b.prepare("INSERT INTO workspaces(id,name,created_at) VALUES (?,'Personal',0)").run(c.scope.workspaceId);
+    b.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES (?,?,'owner',0,0)").run(c.scope.workspaceId, c.scope.userId);
+    expect(fixtureScope()).toEqual(c.scope);
+    const report = recovery.recoverInterruptedRuns();
+    expect(report).toMatchObject({ recovered: [], waiting: [], failed: [], stopped: 0 });
+    expect(report.skipped).toContain(runId);
+    expect([existsSync(journal.path), alive(own.pid!), receiptOf(c, runId)]).toEqual([true, true, null]);
+    expect(recovery.pendingRunChanges(c.scope.workspaceId)).not.toContainEqual(change);
+
+    // Back on database A, its own server recovers it, orphan included.
+    vi.unstubAllEnvs();
+    expect(recovery.pendingRunChanges(c.scope.workspaceId)).toContainEqual(change);
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [runId], stopped: 1 });
+    await vi.waitFor(() => expect(alive(own.pid!)).toBe(false), { timeout: 5000 });
+    expect(receiptOf(c, runId)?.changes).toEqual([change]);
+  });
+
+  it("a journal that names no database is never recovered, but its media stays protected", () => {
+    const c = conversation("No database"), { runId, journal } = leftJournal(c, { store: undefined }), change = { action: "delete_item", media: { root: "store", path: "uploads/unknown.png" } };
+    expect(journal.change(change)).toBe(1);
+    markAgentChange(getStore(c.scope), runId, 1);
+    journal.keep();
+    const report = recovery.recoverInterruptedRuns();
+    expect(report.skipped).toContain(runId);
+    expect([report.recovered, report.waiting, report.failed].flat()).not.toContain(runId);
+    expect([existsSync(journal.path), receiptOf(c, runId)]).toEqual([true, null]);
+    expect(recovery.pendingRunChanges(c.scope.workspaceId)).toContainEqual(change);
+    rmSync(journal.path);
+  });
+
+  it.skipIf(process.platform !== "linux")("stops an orphaned agent only when OS boot, pid and start time all match; anything uncertain is left running", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const noStart = sleeper(), otherBoot = sleeper(), otherStart = sleeper(), unreadable = sleeper(), own = sleeper();
+    const boot = recovery.osBootId()!, id = (p: ChildProcess) => recovery.processStartTime(p.pid!)!;
+    expect(id(own)).toMatch(new RegExp(`^proc:${boot}:\\d+$`));
+    // Synthetic mismatches: the same process recorded under another OS boot, or with another start tick.
+    const children = [
+      { pid: noStart.pid!, start: null },
+      { pid: otherBoot.pid!, start: id(otherBoot).replace(boot, "00000000-0000-4000-8000-000000000000") },
+      { pid: otherStart.pid!, start: id(otherStart).replace(/:(\d+)$/, (_, t: string) => `:${Number(t) + 1}`) },
+    ];
+    expect(recovery.stopOrphanedAgent(`r_${"0".repeat(32)}`, children)).toBe(0);
+    // The live identity cannot be read (this OS boot unknown): not confirmed either.
+    const recorded = { pid: unreadable.pid!, start: id(unreadable) };
+    (globalThis as Record<symbol, unknown>)[OS_BOOT] = null;
+    expect([recovery.processStartTime(unreadable.pid!), recovery.stopOrphanedAgent(`r_${"1".repeat(32)}`, [recorded])]).toEqual([null, 0]);
+    Reflect.deleteProperty(globalThis, OS_BOOT);
+    // Only the exact identity is stopped.
+    expect(recovery.stopOrphanedAgent(`r_${"2".repeat(32)}`, [{ pid: own.pid!, start: id(own) }])).toBe(1);
+    await vi.waitFor(() => expect(alive(own.pid!)).toBe(false), { timeout: 5000 });
+    expect([noStart, otherBoot, otherStart, unreadable].map((p) => alive(p.pid!))).toEqual([true, true, true, true]);
+  });
+});
