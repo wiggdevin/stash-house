@@ -199,6 +199,36 @@ describe("undo after an earlier undo re-keyed a row", () => {
     expect(keyOf(s, x!.id)).toBe(x!.order);
   });
 
+  it("does not follow a key move made before a later change, even when a person puts the save back on that key", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
+    s.moveSave(a!.id, c!.id, null);
+    revertAgentChange(s, c2); // x re-keyed off a: the move is recorded from c1's key to x's new key
+    const moved = keyOf(s, x!.id), old = c1.rows.saves[0]!.after!.order;
+    s.moveSave(x!.id, null, c!.id); s.moveSave(a!.id, x!.id, c!.id);
+    const c3 = moveSaveWithChange(s, x!.id, c!.id, null).change; // a new agent move, onto that old key
+    expect([keyOf(s, x!.id), c3.seq! > c2.seq!]).toEqual([old, true]);
+    s.moveSave(x!.id, null, a!.id); s.moveSave(a!.id, c!.id, null); s.moveSave(x!.id, c!.id, a!.id); // c, x, a by hand
+    expect([board(s, b.id).ids, keyOf(s, x!.id)]).toEqual([[c!.id, x!.id, a!.id], moved]);
+    const frozen = board(s, b.id);
+    expect(conflictsOf(() => revertAgentChange(s, c3)).map((k) => k.code)).toEqual(["changed"]);
+    expect(board(s, b.id)).toEqual(frozen);
+  });
+
+  it("numbers changes in order even within one millisecond, and a change without a number follows no key move", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
+    const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;
+    const c2 = moveSaveWithChange(s, x!.id, null, a!.id).change;
+    expect(c2.seq).toBe(c1.seq! + 1);
+    s.moveSave(a!.id, c!.id, null);
+    revertAgentChange(s, c2);
+    const { seq: _seq, ...unnumbered } = c1;
+    expect(conflictsOf(() => revertAgentChange(s, unnumbered)).map((k) => k.code)).toEqual(["changed"]);
+    revertAgentChange(s, c1);
+    expect(board(s, b.id).ids).toEqual([x!.id, c!.id, a!.id]);
+  });
+
   it("does not read a save a person moved after the re-key as untouched", () => {
     const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02"]);
     const c1 = moveSaveWithChange(s, x!.id, c!.id, null).change;

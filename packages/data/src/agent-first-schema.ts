@@ -85,16 +85,24 @@ CREATE TABLE IF NOT EXISTS agent_change_marks (
   PRIMARY KEY (workspace_id, run_id, n)
 ) WITHOUT ROWID;
 
--- Order keys an undo moved a save or kit member to, off the key it wrote back (placeRestored in agent-changes.ts).
--- A later undo reads the row at to_key as still at from_key, so a row restored into a tie is not mistaken for one
--- changed since. Written in the undo's transaction.
-CREATE TABLE IF NOT EXISTS agent_undo_rekeys (
+-- A workspace's counter that orders its store changes and the undos that re-key rows (agent-changes.ts).
+CREATE TABLE IF NOT EXISTS agent_change_seq (
+  workspace_id TEXT NOT NULL PRIMARY KEY,
+  n INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- Order keys an undo moved a save or kit member to, off the key it wrote back (placeRestored in agent-changes.ts),
+-- numbered from agent_change_seq. Undoing a change numbered below seq reads the row at to_key as still at from_key,
+-- so a row restored into a tie is not mistaken for one changed since; a change made after the move never does.
+-- Written in the undo's transaction.
+CREATE TABLE IF NOT EXISTS agent_undo_key_moves (
   workspace_id TEXT NOT NULL,
   entity TEXT NOT NULL,
   row_key TEXT NOT NULL,
+  seq INTEGER NOT NULL,
   to_key TEXT NOT NULL,
   from_key TEXT NOT NULL,
-  PRIMARY KEY (workspace_id, entity, row_key, to_key)
+  PRIMARY KEY (workspace_id, entity, row_key, seq)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS component_artifacts (

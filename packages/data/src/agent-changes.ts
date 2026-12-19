@@ -136,7 +136,7 @@ function storeChange(store: Store, action: StoreChangeAction, rows: Partial<RowD
   const missing = missingItemsOf(store, full), tails = kitTailsOf(store, full);
   const change = StoreAgentChangeSchema.parse({
     v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso(),
-    ...(missing.length ? { missingItems: missing } : {}), ...(tails.length ? { kitTails: tails } : {}),
+    ...(missing.length ? { missingItems: missing } : {}), ...(tails.length ? { kitTails: tails } : {}), seq: nextChangeSeq(store),
   });
   const hold = holdMedia(store, uploadPathsOfChange(change));
   return hold ? { ...change, mediaHoldId: hold } : change;
@@ -152,6 +152,12 @@ function missingItemsOf(store: Store, rows: RowDiffSet): string[] {
   for (const d of rows.picks) if (d.before) refs.add(d.before.itemId);
   for (const d of rows.boards) if (d.before?.cover) refs.add(d.before.cover);
   return [...refs].filter((id) => USER_ITEM_ID.test(id) && !back.has(id) && !readItemRow(store, id)).sort();
+}
+/** The workspace's next change number (agent_change_seq), taken in the caller's transaction. */
+function nextChangeSeq(store: Store): number {
+  store.ensureAgentFirstTables();
+  const r = store.prepare("INSERT INTO agent_change_seq (workspace_id, n) VALUES (:workspace, 1) ON CONFLICT(workspace_id) DO UPDATE SET n = n + 1 RETURNING n").get() as Row;
+  return Number(r.n);
 }
 /** Each kit whose members undo would write back, with its highest member key right after the forward write. */
 function kitTailsOf(store: Store, rows: RowDiffSet): KitTail[] {
@@ -426,14 +432,19 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
       if (!same(whole(seenBy(d.after)), whole(d.after))) add(stateConflict(entity, key(ref), current, d.after));
     }
   };
-  /** A save's or member's current key read as `target`'s when undos only re-keyed it there from that key (placeRestored). */
-  const rekeyedFrom = store.prepare("SELECT from_key FROM agent_undo_rekeys WHERE workspace_id=:workspace AND entity=? AND row_key=? AND to_key=?");
+  /**
+   * A save's or member's current key read as `target`'s when undos made after this change only re-keyed it there
+   * from that key (placeRestored). Each step goes back to an earlier move; a move made before this change, or a
+   * change without a number, is never followed, so a later reorder that lands on an old key is still a change.
+   */
+  const movedFrom = store.prepare("SELECT from_key, seq FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key=? AND to_key=? AND seq>? AND seq<? ORDER BY seq DESC LIMIT 1");
   const asRekeyed = <T extends { order: string }>(entity: "save" | "membership", rowKey: (r: T) => string) => (current: T, target: T): T => {
-    let k = current.order;
+    if (change.seq === undefined) return current;
+    let k = current.order, below = Number.MAX_SAFE_INTEGER;
     for (let step = 0; k !== target.order && step < REKEY_CHAIN_MAX; step++) {
-      const r = rekeyedFrom.get(entity, rowKey(current), k) as Row | undefined;
+      const r = movedFrom.get(entity, rowKey(current), k, change.seq, below) as Row | undefined;
       if (!r) return current;
-      k = str(r.from_key);
+      k = str(r.from_key); below = Number(r.seq);
     }
     return k === target.order ? { ...current, order: target.order } : current;
   };
@@ -621,20 +632,22 @@ function placeRestored(rows: readonly OrderRow[], isNewer: (r: OrderRow) => bool
   return keys;
 }
 
-/** Records that an undo moved a row off the key it wrote back (see agent_undo_rekeys). */
-function recordRekey(store: Store, entity: "save" | "membership", rowKey: string, from: string, to: string): void {
-  store.prepare("INSERT INTO agent_undo_rekeys (workspace_id, entity, row_key, to_key, from_key) VALUES (:workspace, ?,?,?,?) ON CONFLICT DO UPDATE SET from_key=excluded.from_key")
-    .run(entity, rowKey, to, from);
+/** Records that an undo moved a row off the key it wrote back (agent_undo_key_moves), numbered once per undo. */
+type RecordMove = (entity: "save" | "membership", rowKey: string, from: string, to: string) => void;
+function keyMoveRecorder(store: Store): RecordMove {
+  let seq: number | undefined;
+  const ins = store.prepare("INSERT INTO agent_undo_key_moves (workspace_id, entity, row_key, seq, to_key, from_key) VALUES (:workspace, ?,?,?,?,?)");
+  return (entity, rowKey, from, to) => { seq ??= nextChangeSeq(store); ins.run(entity, rowKey, seq, to, from); };
 }
 
 /** Places the saves an undo wrote back on each board they landed on: a save saved after `at` is newer (placeRestored). */
-function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>, at: string | undefined): void {
+function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>, at: string | undefined, recordMove: RecordMove): void {
   const setOrder = store.prepare("UPDATE saves SET ord=? WHERE workspace_id=:workspace AND id=?");
   for (const boardId of new Set(restored.values())) {
     const rows = (store.prepare("SELECT id, ord, saved_at FROM saves WHERE workspace_id=:workspace AND board_id=?").all(boardId) as Row[])
       .map((r) => ({ id: str(r.id), key: str(r.ord), time: optStr(r.saved_at), restored: restored.has(str(r.id)) }));
     const keyOf = new Map(rows.map((r) => [r.id, r.key]));
-    for (const [id, key] of placeRestored(rows, (r) => at !== undefined && r.time !== null && r.time > at)) { setOrder.run(key, id); recordRekey(store, "save", id, keyOf.get(id)!, key); }
+    for (const [id, key] of placeRestored(rows, (r) => at !== undefined && r.time !== null && r.time > at)) { setOrder.run(key, id); recordMove("save", id, keyOf.get(id)!, key); }
   }
 }
 
@@ -643,7 +656,7 @@ function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>,
  * the kit's tail when the change committed (`kitTails`) is newer; for a change without it, one holding a restored
  * member's key is.
  */
-function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string>, tails: ReadonlyMap<string, string | null>): void {
+function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string>, tails: ReadonlyMap<string, string | null>, recordMove: RecordMove): void {
   const setOrder = store.prepare("UPDATE memberships SET ord=? WHERE workspace_id=:workspace AND kit_id=? AND item_id=? AND ifnull(part,'')=?");
   const id = (itemId: string, part: string) => `${itemId}\u0000${part}`;
   for (const kitId of new Set(restored.values())) {
@@ -655,7 +668,7 @@ function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string
     for (const [rowId, key] of placeRestored(rows, isNewer)) {
       const r = byId.get(rowId)!;
       setOrder.run(key, kitId, r.itemId, r.part);
-      recordRekey(store, "membership", `${kitId}\u0000${rowId}`, r.key, key);
+      recordMove("membership", `${kitId}\u0000${rowId}`, r.key, key);
     }
   }
 }
@@ -712,7 +725,8 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
       if (fields.includes("order") || fields.includes("boardId")) placedSaves.set(s.id, s.boardId);
     } else { insSave.run(s.createdBy, s.id, s.boardId, s.itemId, s.part, s.order, s.note, s.savedAt); placedSaves.set(s.id, s.boardId); }
   }
-  placeRestoredSaves(store, placedSaves, change.at);
+  const recordMove = keyMoveRecorder(store);
+  placeRestoredSaves(store, placedSaves, change.at, recordMove);
   const insMember = store.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, ?,?,?,?,?,?)");
   const placedMembers = new Map<string, string>();
   for (const d of memberships) if (d.before) {
@@ -721,7 +735,7 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     else insMember.run(m.createdBy, m.kitId, m.itemId, m.part, m.role, m.order);
     if (!fields || fields.includes("order")) placedMembers.set(`${m.kitId}\u0000${m.itemId}\u0000${m.part ?? ""}`, m.kitId);
   }
-  placeRestoredMembers(store, placedMembers, new Map((change.kitTails ?? []).map((t) => [t.kitId, t.tail])));
+  placeRestoredMembers(store, placedMembers, new Map((change.kitTails ?? []).map((t) => [t.kitId, t.tail])), recordMove);
   const insPick = store.prepare("INSERT INTO canvas_picks (workspace_id, canvas_id, item_id, part, role, ord, created_at) VALUES (:workspace, ?,?,?,?,?,?)");
   for (const d of picks) if (d.before) {
     const p = d.before;
