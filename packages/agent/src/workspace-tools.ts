@@ -2,7 +2,7 @@ import {
   agentCreateSection, agentPlaceItem, createdByOrigin, detach, duplicateNodes, findFreeCentre,
   frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
-  rename, reorder, resizeFrame, root, setBounds, setDisplay, setLivePanelState, setLocked,
+  rename, reorder, resizeFrame, setBounds, setDisplay, setLivePanelState, setLocked,
   setNodeTransform, setParent, setShot, setView, setVisible, updateLivePanel, type OpOrigin,
 } from "@stash/doc";
 import {
@@ -11,12 +11,17 @@ import {
 } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "./errors";
+import { clientAckErrorText, clientAckProblem } from "./client-ack";
 import { cardDrawOf } from "./maker/canvas";
 import {
-  allowNonGrow, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
+  allowNonGrow, apiFetch, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
 } from "./maker/http";
+import {
+  clipError, failure, fetchPlaceableItem, parentProblem, placementResult, type FetchedItem, type PlaceAssetEntry,
+  type PlaceAssetFailure, type PlaceAssetOutcome, type PlacedNodeSummary,
+} from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
-import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
+import { isOwnerAutonomous, runWithCanvasCap } from "./room";
 import type { ToolContext, ToolHandlers } from "./tools";
 import { untrusted } from "./untrusted";
 
@@ -216,18 +221,23 @@ async function readEffectiveChrome(ctx: ToolContext, scope: string): Promise<{ c
   return fallback.config !== null ? { config: fallback.config, inheritedFrom: "default" } : { config: null };
 }
 
-async function notifyChromeRefresh(ctx: ToolContext, scope: string): Promise<void> {
+/** Best effort: no open tab is fine. Returns a warning only when a tab answered and refused the refresh. */
+async function notifyChromeRefresh(ctx: ToolContext, scope: string): Promise<string | null> {
   try {
     const signal = typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(1500) : undefined;
-    await ctx.api("/agent/client-command", {
+    const res = await ctx.api("/agent/client-command", {
       ...post({
         runId: ctx.config.runId,
         command: { type: "activate_action", actionId: "chrome:refresh", payload: { scope } },
       }),
       ...(signal ? { signal } : {}),
     });
+    const problem = clientAckProblem(res.status, await res.json().catch(() => null));
+    return problem?.status === "failed"
+      ? `the open tab did not refresh its toolbar (${problem.reason ?? "failed"}); reload the page to see the change`
+      : null;
   } catch {
-    // Best-effort notification when no browser tab is attached
+    return null; // no browser tab attached, or it did not answer within the short wait
   }
 }
 
@@ -462,20 +472,12 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
   },
 
   async place_assets(ctx, input) {
+    // Per-item outcomes: a missing item, part or parent fails only its own entry. Whole-call refusals (the canvas
+    // cannot open, the outside-agent size cap) still throw before anything is written.
     const uniqueIds = [...new Set(input.items.map((i) => i.itemId))];
-    const fetched = await Promise.all(
-      uniqueIds.map(async (id) => {
-        const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(id)}`);
-        return [id, item] as const;
-      }),
+    const fetched = new Map<string, FetchedItem>(
+      await Promise.all(uniqueIds.map(async (id) => [id, await fetchPlaceableItem(ctx, id)] as const)),
     );
-    const itemMap = new Map<string, Json>(fetched);
-    for (const entry of input.items) {
-      const item = itemMap.get(entry.itemId)!;
-      if (entry.part && !(item.canvas?.parts ?? []).includes(entry.part)) {
-        throw new ToolError(`item ${entry.itemId} has no part ${entry.part}`);
-      }
-    }
 
     const layout = input.layout ?? (input.items.some((i) => i.x !== undefined || i.y !== undefined) ? "free" : "grid");
     const gap = input.gap ?? PLACEMENT_GAP;
@@ -483,70 +485,107 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
 
     return withTargetCanvas(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush }) => {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
-      const prepared = input.items.map((entry) => {
-        const item = itemMap.get(entry.itemId)!;
-        const cache = cardDrawOf(ctxForDraw, item);
-        const size = placedSize({ cache, display: entry.display });
-        return { entry, item, cache, size };
+      const failed = new Map<number, PlaceAssetFailure>();
+      const prepared: Array<{ index: number; entry: PlaceAssetEntry; item: Json; cache: ReturnType<typeof cardDrawOf>; size: { width: number; height: number } }> = [];
+      input.items.forEach((entry, index) => {
+        const got = fetched.get(entry.itemId)!;
+        if (!("item" in got)) { failed.set(index, got); return; }
+        const item = got.item;
+        if (entry.part && !(item.canvas?.parts ?? []).includes(entry.part)) {
+          failed.set(index, failure("part_not_found", `item ${entry.itemId} has no part ${entry.part}`));
+          return;
+        }
+        if (entry.parentId) {
+          const problem = parentProblem(ctx, doc, entry.parentId);
+          if (problem) { failed.set(index, problem); return; }
+        }
+        try {
+          const cache = cardDrawOf(ctxForDraw, item);
+          prepared.push({ index, entry, item, cache, size: placedSize({ cache, display: entry.display }) });
+        } catch (e) {
+          failed.set(index, failure("invalid_item", e instanceof Error ? e.message : `item ${entry.itemId} cannot be drawn`));
+        }
       });
 
-      for (const { entry } of prepared) {
-        if (entry.parentId) {
-          if (!hasNode(doc, entry.parentId)) throw new ToolError(`parent ${entry.parentId} not found`);
-          if (isOutsideAgent(ctx)) {
-            if (!root(doc, "sections").has(entry.parentId)) throw new ToolError(`section ${entry.parentId} not found`);
-            assertEditableIds(ctx, doc, [entry.parentId], "Edit only sections you placed or the user selected.");
-          }
-        }
-      }
+      const positions = prepared.length
+        ? layoutPositions(
+            ctx,
+            doc,
+            canvasId,
+            prepared.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
+            layout,
+            gap,
+          )
+        : [];
 
-      const positions = layoutPositions(
-        ctx,
-        doc,
+      const written = prepared.length
+        ? safeDocOp(
+            () =>
+              runWithCanvasCap(ctx, doc, (t) =>
+                t.transact(() => {
+                  const nodes = new Map<number, PlacedNodeSummary>();
+                  const writeFailures = new Map<number, PlaceAssetFailure>();
+                  prepared.forEach((p, idx) => {
+                    const at = layout === "free"
+                      ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
+                      : positions[idx]!;
+                    try {
+                      const nid = agentPlaceItem(t, {
+                        itemId: p.item.id,
+                        itemKind: p.item.kind,
+                        part: p.entry.part ?? null,
+                        display: p.entry.display,
+                        parentId: p.entry.parentId ?? null,
+                        x: at.x,
+                        y: at.y,
+                        name: p.item.title,
+                        cache: p.cache,
+                        parts: p.item.canvas?.parts ?? [],
+                      }, o);
+                      nodes.set(p.index, { nodeId: nid, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
+                    } catch (e) {
+                      // placeItem validates before it writes, so a refusal leaves nothing behind for this entry
+                      writeFailures.set(p.index, failure("invalid_item", e instanceof Error ? e.message : "the item could not be placed"));
+                    }
+                  });
+                  let sectionId: string | undefined;
+                  const warnings: string[] = [];
+                  if (input.sectionName && nodes.size) {
+                    try {
+                      sectionId = agentCreateSection(t, { name: input.sectionName, nodeIds: [...nodes.values()].map((n) => n.nodeId) }, o);
+                    } catch (e) {
+                      warnings.push(`the placed items were not grouped into a section: ${clipError(e instanceof Error ? e.message : "")}`);
+                    }
+                  }
+                  return { nodes, writeFailures, sectionId, warnings };
+                }, o),
+              ),
+            "could not place assets onto canvas",
+          )
+        : { nodes: new Map<number, PlacedNodeSummary>(), writeFailures: new Map<number, PlaceAssetFailure>(), sectionId: undefined, warnings: [] as string[] };
+
+      for (const [index, f] of written.writeFailures) failed.set(index, f);
+      const outcomes: PlaceAssetOutcome[] = input.items.map((entry, index) => {
+        const base = { index, itemId: entry.itemId, part: entry.part ?? null };
+        const node = written.nodes.get(index);
+        if (node) return { ...base, status: "placed", nodeId: node.nodeId, x: node.x, y: node.y };
+        const f = failed.get(index) ?? failure("invalid_item", "the item was not placed");
+        return { ...base, status: "failed", ...f };
+      });
+      const result = placementResult({
+        input,
         canvasId,
-        prepared.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
         layout,
-        gap,
-      );
-
-      const { nodeIds, sectionId, placed } = safeDocOp(
-        () =>
-          runWithCanvasCap(ctx, doc, (t) =>
-            t.transact(() => {
-              const ids: string[] = [];
-              const summary: Array<{ nodeId: string; itemId: string; part: string | null; x: number; y: number }> = [];
-              prepared.forEach((p, idx) => {
-                const pos = positions[idx]!;
-                const at = layout === "free"
-                  ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
-                  : pos;
-                const nid = agentPlaceItem(t, {
-                  itemId: p.item.id,
-                  itemKind: p.item.kind,
-                  part: p.entry.part ?? null,
-                  display: p.entry.display,
-                  parentId: p.entry.parentId ?? null,
-                  x: at.x,
-                  y: at.y,
-                  name: p.item.title,
-                  cache: p.cache,
-                  parts: p.item.canvas?.parts ?? [],
-                }, o);
-                ids.push(nid);
-                summary.push({ nodeId: nid, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
-              });
-              let sid: string | undefined;
-              if (input.sectionName && ids.length) {
-                sid = agentCreateSection(t, { name: input.sectionName, nodeIds: ids }, o);
-              }
-              return { nodeIds: ids, sectionId: sid, placed: summary };
-            }, o),
-          ),
-        "could not place assets onto canvas",
-      );
-
-      await flush();
-      return { canvasId, layout, nodeIds, ...(sectionId ? { sectionId } : {}), placed };
+        outcomes,
+        placed: input.items.flatMap((_, index) => written.nodes.get(index) ?? []),
+        ...(written.sectionId ? { sectionId: written.sectionId } : {}),
+        warnings: written.warnings,
+      });
+      if (written.nodes.size) await flush();
+      if (!result.nodeIds.length) {
+        throw new ToolError(`place_assets placed nothing on canvas ${canvasId}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
+      }
+      return result;
     });
   },
 
@@ -804,11 +843,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
 
   // === Client UI Bridge ===
   async ui_command(ctx, input) {
-    const res = await call<Json>(ctx, "/agent/client-command", post({
+    const res = await apiFetch(ctx, "/agent/client-command", post({
       runId: ctx.config.runId,
       command: input.command,
     }));
-    return untrusted(res);
+    const body: unknown = await res.json().catch(() => null);
+    const problem = clientAckProblem(res.status, body);
+    if (problem) throw new ToolError(clientAckErrorText(input.command.type, problem));
+    return untrusted(body);
   },
 
   // === Web Research & Ingestion ===
@@ -874,8 +916,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     }
     if (input.action === "reset") {
       const res = await call<Json>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`, { method: "DELETE" });
-      await notifyChromeRefresh(ctx, scope);
-      return { scope, effective: true, reset: true, ...res };
+      const warning = await notifyChromeRefresh(ctx, scope);
+      return { scope, effective: true, reset: true, ...res, ...(warning ? { warnings: [warning] } : {}) };
     }
 
     const { config: currentConfig } = await readEffectiveChrome(ctx, scope);
@@ -912,8 +954,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       updatedAt: new Date().toISOString(),
     };
     const saved = await call<{ config: CanvasChromeConfig }>(ctx, "/chrome", jsonInit("PUT", { scope, config: nextConfig }));
-    await notifyChromeRefresh(ctx, scope);
-    return untrusted({ scope, effective: true, config: saved.config });
+    const warning = await notifyChromeRefresh(ctx, scope);
+    return untrusted({ scope, effective: true, config: saved.config, ...(warning ? { warnings: [warning] } : {}) });
   },
 
   // === Interactive Widgets, Components & MP4->Component ===
