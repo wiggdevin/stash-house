@@ -287,6 +287,35 @@ describe("place_assets per-item outcomes", () => {
     }
   });
 
+  it("a repeat does not place again an item the person deleted, and its group fits the members that are left", async () => {
+    const doc = createCanvasDoc();
+    const { ctx } = makeTestCtx({ canvas: doc, routes: itemRoutes("i1", "i2", "i3") });
+    const input: PlaceAssetsInput = {
+      operationId: "op-deleted-2", sectionName: "Row", layout: "free",
+      items: [{ itemId: "i1", x: 0, y: 0 }, { itemId: "i2", x: 1500, y: 0 }, { itemId: "i3", x: 3000, y: 0 }],
+    };
+    const first = await place(ctx, input);
+    const sid = first.sectionId!, [n1, n2, n3] = first.nodeIds as [string, string, string];
+    remove(doc, [n2], LOCAL); // the person deletes the middle card
+    expect(listItemNodes(doc).map((n) => n.id).sort()).toEqual([n1, n3].sort());
+
+    const before = Y.encodeStateVector(doc);
+    const again = await place(ctx, input);
+    expect(again.outcomes.map((o) => (o.status === "failed" ? o.code : o.status))).toEqual(["already_placed", "slot_conflict", "already_placed"]);
+    expect(again.outcomes[1]).toMatchObject({ retryable: false, error: expect.stringMatching(/was deleted from the canvas, so it is not placed again/) });
+    expect(again.retry).toBeUndefined();
+    expect(again.sectionId).toBe(sid);
+    expect(listItemNodes(doc).map((n) => n.id).sort()).toEqual([n1, n3].sort());
+    expect(groupMemberIds(doc, sid).sort()).toEqual([n1, n3].sort());
+    expect(inside(doc, n1, sid) && inside(doc, n3, sid)).toBe(true);
+    expect(Y.encodeStateVector(doc)).toEqual(before); // the group already fits: nothing to write
+
+    // a new operation is a new request and places a fresh copy
+    const fresh = await place(ctx, { ...input, operationId: "op-deleted-3", items: [{ itemId: "i2", x: 1500, y: 600 }] });
+    expect(fresh.counts.placed).toBe(1);
+    expect(fresh.nodeIds[0]).not.toBe(n2);
+  });
+
   it("does not refill a group the person deleted, and still places entries that name their own parent", async () => {
     const doc = createCanvasDoc();
     let busy = true;

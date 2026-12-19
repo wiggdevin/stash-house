@@ -1,5 +1,5 @@
 import {
-  agentEnsureSectionOnce, agentPlaceItem, agentPlaceItemOnce, createdByOrigin, detach, duplicateNodes, findFreeCentre,
+  agentEnsureSectionOnce, agentPlaceItem, agentPlaceItemOnce, createdByOrigin, deletedNode, detach, duplicateNodes, findFreeCentre,
   frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
   obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
   rename, reorder, resizeFrame, setBounds, setDisplay, setGroup, setLivePanelState, setLocked,
@@ -529,6 +529,8 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       input.items.forEach((entry, index) => {
         const slot = slots[index]!, got = fetched.get(entry.itemId)!;
         if (slot.duplicate) { failed.set(index, failure("slot_conflict", `key ${slot.key} is used by more than one item in this call`)); return; }
+        // a slot whose node was deleted stays empty: a repeat must not bring back what the person removed
+        if (deletedNode(doc, slot.nodeId)) { failed.set(index, failure("slot_conflict", `the node for key ${slot.key} was deleted from the canvas, so it is not placed again; use a new operationId for a new copy`)); return; }
         if (hasNode(doc, slot.nodeId)) {
           const n = get<Json>(doc, "artboards", slot.nodeId);
           const same = n?.type === "item" && createdByOrigin(n, o) && (n.part ?? null) === (entry.part ?? null)
@@ -979,8 +981,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
                 cache,
                 parts: savedItem.canvas?.parts ?? [],
               };
-              // an id held by something else (never expected) falls back to a fresh id rather than refusing
-              return hasNode(t, stableId) ? agentPlaceItem(t, spec, o) : agentPlaceItemOnce(t, stableId, spec, o).id;
+              // an id held by something else (never expected), or whose card was deleted, gets a fresh id: this is a new
+              // request to place the item, and a deleted id is never brought back
+              return hasNode(t, stableId) || deletedNode(t, stableId) ? agentPlaceItem(t, spec, o) : agentPlaceItemOnce(t, stableId, spec, o).id;
             }),
           "could not place saved web asset on canvas",
         );
