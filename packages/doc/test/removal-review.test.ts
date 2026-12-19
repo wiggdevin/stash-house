@@ -107,7 +107,7 @@ describe("review: group boxes come back exactly", () => {
     const t = build(), was = nodesOf(t.doc), before = box(t.doc, t.g);
     const out = removeNodesAutonomously(t.doc, [t.b], A, own);
     expect(box(t.doc, t.g).width).toBeLessThan(before.width);
-    expect(out.inverse.containers).toMatchObject([{ id: t.g, fit: { before: { width: 1600, height: 900 } } }]);
+    expect(out.inverse.containers).toMatchObject([{ id: t.g, before: { width: 1600, height: 900 } }]);
     expect(restoreRemovedNodes(reload(t.doc), stored(out.inverse), S).status).toBe("restored");
     expect(restoreRemovedNodes(t.doc, stored(out.inverse), S).status).toBe("restored");
     expect(nodesOf(t.doc)).toBe(was);
@@ -200,14 +200,20 @@ describe("review: incomplete records are refused without writes", () => {
     const inv = removeNodesAutonomously(doc, [m2, l1], A, own).inverse;
     expect(nodeRemovalInverseProblem(inv)).toBeNull();
     const c0 = inv.containers.find((c) => c.id === stay)!, cf = inv.containers.find((c) => c.id === frame)!;
+    const z = "0".repeat(14), { key: _k, ...noKey } = c0;
     const broken: [unknown, RegExp][] = [
       [{ ...inv, containers: inv.containers.filter((c) => c.id !== frame) }, new RegExp(`parent ${frame} of a removed node has no container record`)],
-      [{ ...inv, containers: [{ ...c0, ref: undefined }, cf] }, /ref or sum is missing/],
-      [{ ...inv, containers: [{ ...c0, sum: "nope" }, cf] }, /ref or sum is missing/],
-      [{ ...inv, containers: [c0, { ...cf, fit: c0.fit }] }, /only a group has a fit/],
-      [{ ...inv, containers: [c0, { ...cf, map: null }] }, /was gone has no ref/],
-      [{ ...inv, containers: [{ ...c0, fit: { before: c0.fit!.before, after: { left: 0 } } }, cf] }, /fit.after is not a box/],
-      [{ ...inv, containers: [...inv.containers, { id: "loose", map: "sections", locked: false, ref: "1:1", sum: "0".repeat(14), fit: null }] }, /not a parent of a removed node/],
+      [{ ...inv, containers: [{ ...c0, ref: undefined }, cf] }, /ref, sum or key is missing/],
+      [{ ...inv, containers: [{ ...c0, sum: "nope" }, cf] }, /ref, sum or key is missing/],
+      [{ ...inv, containers: [{ ...c0, key: null }, cf] }, /ref, sum or key is missing/],
+      [{ ...inv, containers: [noKey, cf] }, /container entry is not/],
+      [{ ...inv, containers: [c0, { ...cf, before: c0.before }] }, /only a group keeps a box from before/],
+      [{ ...inv, containers: [c0, { ...cf, map: null }] }, /was gone has no parentId/],
+      [{ ...inv, containers: [{ ...c0, before: { left: 0 } }, cf] }, /before is not a box/],
+      [{ ...inv, containers: [{ ...c0, before: null }, cf] }, /before is not a box/],
+      [{ ...inv, containers: [c0, { ...cf, box: null }] }, /box is not a box/],
+      [{ ...inv, containers: [{ ...c0, locked: true }, cf] }, /a locked group is never refit/],
+      [{ ...inv, containers: [...inv.containers, { id: "loose", map: "sections", parentId: null, locked: false, ref: "1:1", sum: z, key: z, box: c0.box, before: c0.before }] }, /not a parent or an ancestor/],
       [{ ...inv, nodes: inv.nodes.map((s) => (s.id === m2 ? { ...s, data: { ...s.data, parentId: 7 } } : s)) }, /parentId is not a node id/],
     ];
     const n = updates(doc);
@@ -233,7 +239,7 @@ describe("review: incomplete records are refused without writes", () => {
     expect(art(doc, x)?.parentId).toBe(sec);
     expect(secs(doc).has(sec)).toBe(false);
     const out = removeNodesAutonomously(doc, [x], A, own);
-    expect(out.inverse.containers).toEqual([{ id: sec, map: null, locked: false, ref: null, sum: null, fit: null }]);
+    expect(out.inverse.containers).toEqual([{ id: sec, map: null, parentId: null, locked: false, ref: null, sum: null, key: null, box: null, before: null }]);
     const clean = reload(doc);
     expect(restoreRemovedNodes(clean, stored(out.inverse), S).status).toBe("restored");
     expect(art(clean, x)?.parentId).toBe(sec);
