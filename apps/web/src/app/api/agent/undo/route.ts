@@ -84,8 +84,9 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
       if (r !== null && r !== undefined) out.push(r);
       else errors.push(`could not undo ${labelOf(change)}`);
     } catch (e) {
-      if (isStoreAccessError(e)) throw e;
-      errors.push(e instanceof Error ? e.message : `failed to undo ${labelOf(change)}`);
+      if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
+      else if (isStoreAccessError(e)) throw e;
+      else errors.push(e instanceof Error ? e.message : `failed to undo ${labelOf(change)}`);
     }
   }
   if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));

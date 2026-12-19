@@ -1,8 +1,16 @@
 // Undo for receipt changes recorded before typed changes existed (untyped `action` rows and trash entries).
 // Moved unchanged from route.ts so stored receipts keep undoing exactly as they did; new change kinds go through
 // typed inverses instead.
-import { ChromeStore, ComponentStore, PickStore, type ReceiptStore, type Store, type TrashEntry } from "@stash/data";
+import { ChromeStore, ComponentStore, PickStore, UndoConflictError, type ReceiptStore, type Store, type TrashEntry } from "@stash/data";
 import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema } from "@stash/schema";
+
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+/** JSON with object keys sorted, so two equal configs compare equal whatever their key order. */
+const canonical = (v: unknown): string =>
+  JSON.stringify(v, (_k, x: unknown) => (isRecord(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+
+/** A toolbar config for comparison: every write stamps a new updatedAt, so it is left out. */
+const toolbarOf = (config: unknown): string => canonical(isRecord(config) ? { ...config, updatedAt: undefined } : config);
 
 export type RestoredResult = {
   trashId: string;
@@ -287,6 +295,11 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
   }
   if (action === "update_chrome" && typeof change.scope === "string") {
     const chrome = new ChromeStore(store);
+    // A change that also recorded `after` is guarded: a toolbar edited since the run is refused, never overwritten.
+    // Older receipts without `after` keep the unguarded restore they always had.
+    if ("after" in change && toolbarOf(chrome.get(change.scope)) !== toolbarOf(change.after ?? null)) {
+      throw new UndoConflictError([{ entity: "change", id: `chrome:${change.scope}`.slice(0, 400), code: "changed", message: `the toolbar (${change.scope}) was edited after the run`.slice(0, 500) }]);
+    }
     if (change.before === null) return { resetChrome: chrome.reset(change.scope) };
     const parsed = CanvasChromeConfigSchema.safeParse(change.before);
     if (parsed.success) return chrome.set(parsed.data, change.scope);
