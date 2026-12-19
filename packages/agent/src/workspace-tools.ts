@@ -254,7 +254,15 @@ const UNDO_OUTCOME_HINTS: Record<string, { lead: string; hint: string }> = {
   unavailable: { lead: "did not undo", hint: "Nothing was changed: the canvas could not be reached. Try again later." },
   pending: { lead: "only partly undid", hint: "The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; undo the same receipt again to finish (the data is not undone twice)." },
 };
-const UNDO_NODE_ID = /^[A-Za-z0-9_:-]{1,100}$/;
+/** A canvas node id as the change schema bounds it: any text of 1 to 100 UTF-16 units. */
+const isUndoNodeId = (id: unknown): id is string => typeof id === "string" && id.length >= 1 && id.length <= 100;
+/**
+ * JSON for an error detail the model reads: JSON.stringify already escapes quotes, control characters and lone
+ * surrogates; this also escapes C1 controls, line and paragraph separators and bidi marks, so an id stays the same
+ * value when parsed back but cannot break or reorder the text around it.
+ */
+const safeJson = (v: unknown): string =>
+  JSON.stringify(v).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 /** A parentId the call supplied, whatever its value: null alone means no parent. */
 const hasParent = (entry: { parentId?: string | null }): entry is { parentId: string } => entry.parentId !== undefined && entry.parentId !== null;
 
@@ -286,7 +294,8 @@ async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
   const hint = known?.hint ?? (partly
     ? `The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; ${retryable ? "undo the same receipt again to finish." : "check the canvas for them, since undoing this receipt again will not restore them."}`
     : "Undo the same receipt again later.");
-  const ids: string[] = Array.isArray(body?.unconfirmedNodeIds) ? body.unconfirmedNodeIds.filter((id: unknown): id is string => typeof id === "string" && UNDO_NODE_ID.test(id)) : [];
+  // every id the change schema allows is kept, whatever characters it holds; safeJson encodes it below
+  const ids: string[] = Array.isArray(body?.unconfirmedNodeIds) ? body.unconfirmedNodeIds.filter(isUndoNodeId) : [];
   const detail = {
     receiptId,
     outcome,
@@ -296,7 +305,7 @@ async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
     dataUndone: partly,
     ...(ids.length ? { unconfirmedNodeIds: ids.slice(0, 50), ...(ids.length > 50 ? { moreUnconfirmed: ids.length - 50 } : {}) } : {}),
   };
-  throw new ToolError(`undo_run ${partly ? "only partly undid" : "did not undo"} receipt ${receiptId}: ${why.replace(/[.\s]+$/, "")}${listed}. ${hint} ${JSON.stringify(detail)}`);
+  throw new ToolError(`undo_run ${partly ? "only partly undid" : "did not undo"} receipt ${receiptId}: ${why.replace(/[.\s]+$/, "")}${listed}. ${hint} ${safeJson(detail)}`);
 }
 
 const CHROME_REFRESH_WAIT_MS = 1500;

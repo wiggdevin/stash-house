@@ -499,9 +499,9 @@ describe("undo_run refusals", () => {
       [[503, { ok: false, undone: false, outcome: "unavailable", retryable: true, pending: false, error: "the canvas is unreachable" }],
         /: the canvas is unreachable\. Nothing was changed: the canvas could not be reached\. Try again later\./,
         { outcome: "unavailable", status: 503, retryable: true, pending: false, dataUndone: false }],
-      [[503, { ok: false, undone: false, outcome: "pending", retryable: true, pending: true, error: "the canvas did not confirm the restore", unconfirmedNodeIds: ["n1", "bad id!", 7, "n3"] }],
+      [[503, { ok: false, undone: false, outcome: "pending", retryable: true, pending: true, error: "the canvas did not confirm the restore", unconfirmedNodeIds: ["n1", "bad id!", 7, "", "n3"] }],
         /^undo_run only partly undid receipt rec_2: the canvas did not confirm the restore\. The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; undo the same receipt again to finish/,
-        { outcome: "pending", status: 503, retryable: true, pending: true, dataUndone: true, unconfirmedNodeIds: ["n1", "n3"] }],
+        { outcome: "pending", status: 503, retryable: true, pending: true, dataUndone: true, unconfirmedNodeIds: ["n1", "bad id!", "n3"] }],
       // the route before outcome: a failure that says undone: true undid the data (PR 5's 503 partial), so it is named so
       [[503, { ok: false, undone: true, partial: true, canvasConfirmed: false, error: "The data changes were undone, but the canvas did not confirm the restore of its nodes.", conflicts: [{ entity: "change", id: "main", code: "unsupported", message: "canvas-unconfirmed: gone" }], unconfirmedNodeIds: ["n1", "n2"] }],
         /^undo_run only partly undid receipt rec_2: The data changes were undone, but the canvas did not confirm the restore of its nodes; conflicts: unsupported change main\. The data changes were undone, but the canvas has not confirmed the restore of the nodes listed; check the canvas for them, since undoing this receipt again will not restore them\. \{/,
