@@ -1,0 +1,256 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { CreateItemInputSchema, type ComponentArtifact, type StoreAgentChange } from "@stash/schema";
+import { CREATE_INPUTS } from "@stash/schema/fixtures";
+import {
+  ComponentStore, PickStore, Store, StoreAccessError, UndoConflictError, buildUserItem, checkAgentChangeRevert, createBoardWithChange,
+  duplicateBoardWithChange, readBoardRow, readCanvasPickRows, readChangeRows, reorderBoardsWithChange, revertAgentChange, updateBoardWithChange,
+  updatePicksWithChange,
+} from "../src/index";
+import { fixtureMember, fixtureStore, type FixtureStore } from "./fixture-store";
+
+const mode = process.env.STASH_AUTH_MODE;
+afterEach(() => { if (mode === undefined) delete process.env.STASH_AUTH_MODE; else process.env.STASH_AUTH_MODE = mode; });
+
+/** Every row of every table these undos can touch, exactly as stored. */
+function tables(s: FixtureStore) {
+  s.ensureAgentFirstTables();
+  const all = (sql: string) => s.db.prepare(sql).all().map((r) => ({ ...r }));
+  return {
+    boards: all("SELECT * FROM boards ORDER BY id"), saves: all("SELECT * FROM saves ORDER BY id"), items: all("SELECT * FROM items ORDER BY id"),
+    picks: all("SELECT * FROM canvas_picks ORDER BY canvas_id, item_id, part"),
+  };
+}
+/** The tables without the boards' edit stamps, which an undo of an edit sets to now. */
+const content = (s: FixtureStore) => { const t = tables(s); return { ...t, boards: t.boards.map((b) => ({ ...b, updated_at: "*" })) }; };
+const userItem = (s: FixtureStore, title: string) => s.putItem(buildUserItem(CreateItemInputSchema.parse({ ...CREATE_INPUTS.link, title }))).id;
+const conflictsOf = (fn: () => unknown) => {
+  try { fn(); } catch (e) { if (e instanceof UndoConflictError) return e.conflicts; throw e; }
+  throw new Error("expected an undo conflict");
+};
+const codes = (cs: readonly { entity: string; id: string; code: string }[]) => cs.map((c) => [c.entity, c.id, c.code]);
+/** Undo is refused with exactly these conflicts, by the dry run too, and writes nothing. */
+function refused(s: FixtureStore, change: StoreAgentChange, expected: string[][]) {
+  const frozen = tables(s);
+  expect(codes(checkAgentChangeRevert(s, change))).toEqual(expected);
+  expect(codes(conflictsOf(() => revertAgentChange(s, change)))).toEqual(expected);
+  expect(tables(s)).toEqual(frozen);
+}
+
+describe("createBoardWithChange", () => {
+  it("records the new board, and undo deletes it while nothing depends on it", () => {
+    const s = fixtureStore(), before = tables(s);
+    const { board, change } = createBoardWithChange(s, { title: "Agent board", description: "d" });
+    expect(change).toMatchObject({ v: 2, kind: "store", action: "create_board" });
+    expect(change.rows.boards).toEqual([{ before: null, after: readBoardRow(s, board.id) }]);
+    revertAgentChange(s, change);
+    expect(tables(s)).toEqual(before);
+  });
+
+  it("refuses, writing nothing, when a sub-board, a save or an item's board list came to depend on it since", () => {
+    const s = fixtureStore(), { board, change } = createBoardWithChange(s, { title: "Agent board" });
+    const child = s.createBoard({ title: "Child", parentId: board.id });
+    refused(s, change, [["board", board.id, "dependents_added"]]);
+    s.deleteBoard(child.id);
+    const [save] = s.addSaves(board.id, ["lib_00"]);
+    refused(s, change, [["board", board.id, "dependents_added"]]);
+    s.removeSaves([save!.id]);
+    const item = s.getItem(userItem(s, "Lists it"))!;
+    s.putItem({ ...item, boards: [board.id] });
+    refused(s, change, [["board", board.id, "dependents_added"]]);
+    expect(conflictsOf(() => revertAgentChange(s, change)).map((c) => c.message)).toEqual([`board ${board.id} is listed by item ${item.id}`]);
+    s.putItem({ ...item, boards: [] });
+    revertAgentChange(s, change);
+    expect(readBoardRow(s, board.id)).toBeNull();
+  });
+
+  it("refuses when the board was edited since", () => {
+    const s = fixtureStore(), { board, change } = createBoardWithChange(s, { title: "Agent board" });
+    s.updateBoard(board.id, { title: "Renamed by a person" });
+    refused(s, change, [["board", board.id, "changed"]]);
+  });
+});
+
+describe("updateBoardWithChange", () => {
+  it("records the board before and after, and undo writes back only what it changed", () => {
+    const s = fixtureStore(), cover = userItem(s, "Cover"), b = s.createBoard({ title: "Before", description: "kept" });
+    const { board, change } = updateBoardWithChange(s, b.id, { title: "After", cover })!;
+    expect(board.title).toBe("After");
+    expect(change.rows.boards).toHaveLength(1);
+    expect(change.rows.boards[0]!.before).toMatchObject({ title: "Before", cover: null });
+    s.updateBoard(b.id, { description: "a person's later description" });
+    revertAgentChange(s, change);
+    expect(readBoardRow(s, b.id)).toMatchObject({ title: "Before", cover: null, description: "a person's later description" });
+  });
+
+  it("refuses when a field it changed was changed again since", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "Before" });
+    const { change } = updateBoardWithChange(s, b.id, { title: "After" })!;
+    s.updateBoard(b.id, { title: "A person's title" });
+    refused(s, change, [["board", b.id, "changed"]]);
+  });
+
+  it("returns null and writes nothing for a board that is not there", () => {
+    const s = fixtureStore(), before = tables(s);
+    expect(updateBoardWithChange(s, "b_missing", { title: "x" })).toBeNull();
+    expect(tables(s)).toEqual(before);
+  });
+});
+
+describe("reorderBoardsWithChange", () => {
+  it("records every board it rewrote, and undo puts back their order and parent", () => {
+    const s = fixtureStore(), a = s.createBoard({ title: "A" }), b = s.createBoard({ title: "B" }), c = s.createBoard({ title: "C" });
+    const before = content(s);
+    const { boards, change } = reorderBoardsWithChange(s, [c.id, a.id], b.id);
+    expect(boards.find((x) => x.id === c.id)!.parentId).toBe(b.id);
+    expect(change.rows.boards.map((d) => d.before!.id).sort()).toEqual([a.id, c.id].sort());
+    revertAgentChange(s, change);
+    expect(content(s)).toEqual(before);
+  });
+
+  it("refuses when a person reordered one of the boards since, or the undo would loop a board", () => {
+    const s = fixtureStore(), a = s.createBoard({ title: "A" }), b = s.createBoard({ title: "B" });
+    const { change } = reorderBoardsWithChange(s, [b.id, a.id]);
+    s.updateBoard(a.id, { ord: 7 });
+    refused(s, change, [["board", a.id, "changed"]]);
+
+    const p = s.createBoard({ title: "P" }), q = s.createBoard({ title: "Q", parentId: p.id });
+    const { change: toRoot } = reorderBoardsWithChange(s, [q.id], null); // the agent moves Q to the root
+    s.updateBoard(p.id, { parentId: q.id }); // a person puts P inside Q
+    refused(s, toRoot, [["board", q.id, "dependents_added"]]);
+  });
+});
+
+describe("duplicateBoardWithChange", () => {
+  it("records the copy and its saves, and undo removes exactly those", () => {
+    const s = fixtureStore(), src = s.createBoard({ title: "Source" });
+    s.addSaves(src.id, ["lib_00", "lib_01"]);
+    const before = tables(s);
+    const { impact, boardId, change } = duplicateBoardWithChange(s, src.id, {});
+    expect(impact).toEqual({ sourceId: src.id, title: "Source copy", items: 2 });
+    expect(change.action).toBe("duplicate_board");
+    expect(change.rows.boards).toEqual([{ before: null, after: readBoardRow(s, boardId) }]);
+    expect(change.rows.saves.map((d) => d.after!.boardId)).toEqual([boardId, boardId]);
+    revertAgentChange(s, change);
+    expect(tables(s)).toEqual(before);
+  });
+
+  it("refuses when the copy got a save or a sub-board since", () => {
+    const s = fixtureStore(), src = s.createBoard({ title: "Source" });
+    s.addSaves(src.id, ["lib_00"]);
+    const { boardId, change } = duplicateBoardWithChange(s, src.id, {});
+    s.addSaves(boardId, ["lib_02"]);
+    refused(s, change, [["board", boardId, "dependents_added"]]);
+  });
+});
+
+describe("updatePicksWithChange", () => {
+  function canvas() {
+    const s = fixtureStore(), a = userItem(s, "A"), b = userItem(s, "B"), c = userItem(s, "C");
+    s.registerCanvas("cv1", "Canvas");
+    s.registerCanvas("cv2", "Other");
+    new PickStore(s).add("cv1", { itemId: a, role: "hero" });
+    new PickStore(s).add("cv2", { itemId: a, role: "hero" });
+    return { s, a, b, c };
+  }
+
+  it("records the canvas's pick rows around the write, and undo restores them exactly, absence included", () => {
+    const { s, a, b } = canvas(), before = tables(s);
+    const { result, change } = updatePicksWithChange(s, "cv1", (picks) => {
+      expect(picks.canvasId).toBe("cv1");
+      picks.add({ itemId: b, role: "detail" });
+      picks.setRole(a, "detail");
+      return picks.list().length;
+    });
+    expect(result).toBe(2);
+    expect(change.action).toBe("update_picks");
+    expect(change.rows.picks.map((d) => [d.before?.itemId ?? null, d.after?.itemId ?? null])).toEqual(expect.arrayContaining([[a, a], [null, b]]));
+    expect(change.rows.picks.every((d) => (d.before ?? d.after)!.canvasId === "cv1")).toBe(true);
+    revertAgentChange(s, change);
+    expect(tables(s)).toEqual(before);
+  });
+
+  it("undoes a clear without touching a pick a person added since", () => {
+    const { s, a, b, c } = canvas();
+    new PickStore(s).add("cv1", { itemId: b });
+    const { change } = updatePicksWithChange(s, "cv1", (picks) => picks.clear());
+    expect(readCanvasPickRows(s, "cv1")).toEqual([]);
+    new PickStore(s).add("cv1", { itemId: c, role: "later" });
+    revertAgentChange(s, change);
+    expect(readCanvasPickRows(s, "cv1").map((p) => [p.itemId, p.role])).toEqual(expect.arrayContaining([[a, "hero"], [b, null], [c, "later"]]));
+    expect(readCanvasPickRows(s, "cv1")).toHaveLength(3);
+  });
+
+  it("refuses when a pick it wrote was changed since", () => {
+    const { s, b } = canvas();
+    const { change } = updatePicksWithChange(s, "cv1", (picks) => picks.add({ itemId: b, role: "detail" }));
+    new PickStore(s).setRole("cv1", b, "a person's role");
+    refused(s, change, [["pick", `cv1\u0000${b}\u0000`, "changed"]]); // state conflicts name a pick by its row key
+  });
+
+  it("writes nothing when the write throws", () => {
+    const { s, b } = canvas(), before = tables(s);
+    expect(() => updatePicksWithChange(s, "cv1", (picks) => { picks.add({ itemId: b }); throw new Error("boom"); })).toThrow("boom");
+    expect(tables(s)).toEqual(before);
+  });
+});
+
+describe("readChangeRows", () => {
+  it("reads each row of a change as it is now, in the change's order, null where it is gone", () => {
+    const s = fixtureStore(), src = s.createBoard({ title: "Source" });
+    s.addSaves(src.id, ["lib_00", "lib_01"]);
+    const { boardId, change } = duplicateBoardWithChange(s, src.id, {});
+    const [first, second] = change.rows.saves.map((d) => d.after!);
+    s.removeSaves([first!.id]);
+    s.updateBoard(boardId, { title: "Renamed" });
+    const now = readChangeRows(s, change);
+    expect(now.boards).toEqual([readBoardRow(s, boardId)]);
+    expect(now.boards[0]!.title).toBe("Renamed");
+    expect(now.saves).toEqual([null, second]);
+    expect([now.items, now.memberships, now.picks, now.chromes]).toEqual([[], [], [], []]);
+  });
+});
+
+describe("ComponentStore.put", () => {
+  const draft = { title: "Card", runtime: "react" as const, code: "export default () => null", defaultProps: { tone: "warm" } };
+
+  it("writes a component back exactly: version, stamps, and fields it did not have absent again", () => {
+    const s = fixtureStore(), components = new ComponentStore(s);
+    const before = components.create(draft);
+    const row = () => ({ ...s.db.prepare("SELECT * FROM component_artifacts WHERE id=?").get(before.id) });
+    const stored = row();
+    components.update(before.id, { propsSchema: { type: "object" }, defaultProps: { tone: "cold", size: 2 }, code: "export default () => 1" });
+    expect(components.get(before.id)).toMatchObject({ version: 2, propsSchema: { type: "object" } });
+    components.put(before);
+    expect(components.get(before.id)).toEqual(before);
+    expect(row()).toEqual(stored);
+    expect(row().props_schema_json).toBeNull();
+  });
+
+  it("puts a deleted component back as it was, and refuses an id another workspace holds, writing nothing", () => {
+    const s = fixtureStore(), components = new ComponentStore(s), before = components.create(draft);
+    expect(components.delete(before.id)).toBe(true);
+    components.put(before);
+    expect(components.get(before.id)).toEqual(before);
+
+    s.db.prepare("INSERT INTO workspaces VALUES ('other','Other',0)").run();
+    s.db.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES ('other',?,'owner',0,0)").run(s.scope.userId);
+    const theirs = new ComponentStore(new Store({ workspaceId: "other", userId: s.scope.userId }, s.db)).create({ ...draft, id: "cmp_theirs" });
+    const all = () => s.db.prepare("SELECT * FROM component_artifacts ORDER BY id").all().map((r) => ({ ...r }));
+    const frozen = all();
+    expect(() => components.put({ ...theirs, title: "Taken over" } as ComponentArtifact)).toThrow(StoreAccessError);
+    expect(() => components.put({ ...before, version: 0 })).toThrow();
+    expect(all()).toEqual(frozen);
+  });
+});
+
+describe("authorization", () => {
+  it("keeps undo of a created board owner work in a shared workspace, as deleting a board is", () => {
+    const s = fixtureStore(), member = fixtureMember(s, "member-1");
+    const { board, change } = createBoardWithChange(member, { title: "Member's agent board" });
+    process.env.STASH_AUTH_MODE = "google";
+    expect(() => revertAgentChange(member, change)).toThrow(StoreAccessError);
+    expect(readBoardRow(s, board.id)).not.toBeNull();
+    revertAgentChange(s, change);
+    expect(readBoardRow(s, board.id)).toBeNull();
+  });
+});
