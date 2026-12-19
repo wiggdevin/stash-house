@@ -1082,6 +1082,64 @@ describe("open_item and close_modal are verified", () => {
     expect(router.restores).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["navigate", "/search?q=cold", { type: "navigate", href: "/search?q=warm" }],
+    ["apply_filters", "/search?q=cold", { type: "apply_filters", query: { q: "warm" } }],
+    ["navigate", "/b/board-1", { type: "navigate", href: "/search?q=warm" }],
+  ] as const)("a failed %s from %s is discarded even when only its query differs, so it cannot land after the negative ack", async (_, start, command) => {
+    ackOk();
+    window.history.replaceState({}, "", start);
+    mountSearchPage();
+    const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
+    const ack = await run(command, { router, navigationWaitMs: 100 });
+    expect(ack).toMatchObject({ ok: false });
+    expect(ack.result).not.toHaveProperty("mayStillLand");
+    expect(router.restores).toHaveBeenCalledTimes(1);
+    await sleep(400);
+    expect(here()).toBe(start);
+  });
+
+  it.each([
+    ["navigate", { type: "navigate", href: "/search?q=warm" }],
+    ["apply_filters", { type: "apply_filters", query: { q: "warm" } }],
+  ] as const)("a failed query-only %s is left alone after the person's input, and says it may still land", async (_, command) => {
+    ackOk();
+    window.history.replaceState({}, "", "/search?q=cold");
+    mountSearchPage();
+    const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
+    const pending = run(command, { router, navigationWaitMs: 100 });
+    await sleep(30);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    const ack = await pending;
+    expect(ack).toMatchObject({ ok: false, result: { mayStillLand: true } });
+    expect(router.restores).not.toHaveBeenCalled();
+    await sleep(400);
+    expect(here()).toBe("/search?q=warm");
+  });
+
+  it("a query-only push the person's own search replaced stays gone when they search the first query again", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/search?q=cold");
+    mountSearchPage();
+    const field = document.createElement("input");
+    document.body.appendChild(field);
+    const router = nextLikeRouter({ delayMs: 60, onLand: mountSearchPage });
+    const nav = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 300 });
+    await sleep(20);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    router.push("/search?q=mine");
+    await vi.waitFor(() => expect(here()).toBe("/search?q=mine"));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    router.push("/search?q=cold");
+    await vi.waitFor(() => expect(here()).toBe("/search?q=cold"));
+    const ack = await nav;
+    expect(ack).toMatchObject({ ok: false });
+    expect(ack.result).not.toHaveProperty("mayStillLand");
+    expect(router.restores).not.toHaveBeenCalled();
+    await sleep(100);
+    expect(here()).toBe("/search?q=cold");
+  });
+
   it("navigating to a missing item's address from its not-found page is confirmed by the address", async () => {
     ackOk();
     window.history.replaceState({}, "", "/i/gone");

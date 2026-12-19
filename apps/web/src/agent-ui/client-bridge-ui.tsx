@@ -599,20 +599,35 @@ function pendingNavigation(here: URL | null): InFlightNavigation | null {
 }
 
 /**
- * Whether Next may still have `nav` pending. It has landed once its address (and for an item open, its modal) shows.
- * Once the page has committed any other address after the push, Next has dropped it: Next keeps only the newest
- * navigation and commits nothing older. Either one marks the push gone for good, so the person going elsewhere and
- * coming back to `from` does not make it pending again.
+ * Whether Next may still have `nav` pending. Once the page has committed any address after the push, its own or
+ * another, Next has dropped or landed it: Next keeps only the newest navigation and commits nothing older. Either one
+ * marks the push gone for good, so the person going elsewhere and coming back to `from` does not make it pending again.
  */
 function stillPending(nav: InFlightNavigation, here: URL): boolean {
   if (nav.gone) return false;
-  const landed = samePath(here, nav.target) && (nav.itemId === null || mountedItemView(nav.itemId) === "modal");
-  if (landed || !(nav.from === null || sameAddress(here, nav.from) || samePath(here, nav.target))) {
+  if (!pendingAt(nav, here)) {
     nav.gone = true;
     return false;
   }
   return true;
 }
+
+/**
+ * The address check behind stillPending. An item open has landed once its item shows in the modal; until then the
+ * address may already be its own (it is, on that item's full page). Any other push has landed only once its whole
+ * address shows, query included: from /search?q=cold, a push to /search?q=warm is on the same route but has not landed.
+ */
+function pendingAt(nav: InFlightNavigation, here: URL): boolean {
+  if (nav.itemId !== null) {
+    if (samePath(here, nav.target) && mountedItemView(nav.itemId) === "modal") return false;
+    return nav.from === null || sameAddress(here, nav.from) || samePath(here, nav.target);
+  }
+  if (samePath(here, nav.target) && sameQuery(here, nav.target)) return false;
+  return nav.from === null || sameAddress(here, nav.from);
+}
+
+/** The same query parameters with the same values, in any order. */
+const sameQuery = (a: URL, b: URL) => paramsInclude(a.searchParams, b.searchParams) && paramsInclude(b.searchParams, a.searchParams);
 
 /**
  * Checks the tracked push against the address the page shows now, so that an address shown only for a moment still
