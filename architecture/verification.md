@@ -1,18 +1,58 @@
-# SOP: verification
+# Verification and release boundaries
 
-Before every commit:
+## Public development
+
+Work from `wiggdevin/stash-house` on a feature branch based on `origin/main`.
+Keep public PRs free of customer data, screenshots of private work, credentials and machine-specific paths.
+Before opening a PR, review the complete diff and get the required independent review.
+
+Use Node 24 and pnpm 12.21.0. On Claude cloud machines put
+`export PATH="/opt/node24/bin:$PATH"` first in each shell if the default Node is older.
+Run from the repository root.
+
 ```sh
-pnpm -r typecheck
-pnpm -r test
+pnpm install --frozen-lockfile
+bash tools/check-public.sh
 ```
-Before a hand-off or merge:
+
+The public check creates disposable databases and media storage. It runs type checks,
+tests and the secret scan when gitleaks is installed. It excludes the private library
+tests. Linux also excludes Mac-specific cases. Report exclusions and unavailable tools.
+On a Mac with ffmpeg installed, set `STASH_CHROMIUM_PATH` to a compatible headless
+Chromium executable for render tests if the expected Playwright revision is absent.
+Run one suite per host at a time because the sync tests reserve fixed ports.
+
+For a separate full-library check on a workstation with a read-only reference library,
+unset `STASH_CI_NO_LIBRARY`. Use a fresh temporary directory for every run.
+
 ```sh
-pnpm why yjs                        # only yjs@13.6.33
-STASH_AUTH_MODE=open pnpm --filter @stash/web build  # zero warnings
-STASH_AUTH_MODE=open pnpm dev                        # then:
-curl -s localhost:5330/ | grep 'name="design-source"'
-agent-browser                       # screenshots at 1440 and 390 vs capture/screens/*
+d=$(mktemp -d) || exit 1
+mkdir -p "$d/store" || exit 1
+STASH_AUTH_MODE=open STASH_GEN_PROVIDER=mock STASH_DB="$d/stash.db" \
+  STASH_CANVAS_DB="$d/canvas.db" STASH_STORE_MEDIA="$d/store" pnpm check
 ```
-- Tests fail loudly. Never skip on missing data; throw with the reason.
-- A non-trivial diff gets a second-model review before merge (machine rule).
-- Never stage `capture/`, `data/*.db*` or media. Never push.
+
+For UI work, validate the relevant desktop and mobile flows in a separate preview.
+Do not run a development server on the operator's live ports.
+
+## Operator checks
+
+The application runs separately from the development clone. The database, canvas
+database and uploads stay together under the operator's existing service data directory.
+The check and switch share `tools/switch/live-values.mjs`. It expands home-relative
+paths on the machine running the command. Keep actual home paths out of Git.
+
+Rehearse on macOS using the disposable switch suite. It exercises a real temporary
+SQLite backup, schema changes, local probes and rollback with simulated launch jobs.
+This does not test a deployed build, actual launch agents or production traffic.
+
+```sh
+pnpm --filter @stash/data exec vitest run test/check-guard.test.ts test/switch-small.test.ts
+```
+
+A live switch is a separate operator action. It requires explicit release approval,
+an idle service, a verified backup and two verified release builds. Only on the operator
+machine, keep the pair in `~/.config/stash-house/releases.json` with fields
+`oldRelease` and `newRelease` containing distinct lowercase Git IDs (7–40 hex digits).
+They name directories under `~/.local/share/stash-house-v2/releases`. Never reuse a
+previous pair for a new rollout. No live command should be run from a cloud thread.

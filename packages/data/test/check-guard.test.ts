@@ -79,6 +79,41 @@ describe("tools/check.sh live data guard", () => {
     refused(run(join(T, "wt/tools/check.sh"), { ...safe(), db: join(main, "data/stash.db") }), /live data\/ folder \(.*\/main\/data\)/);
   });
 
+  it("protects the separate service checkout from the public clone, including links", () => {
+    const dir = fakeRepo(join(T, "public"), null);
+    copyFileSync(join(repoRoot, "tools/switch/live.mjs"), join(dir, "tools/switch/live.mjs"));
+    const script = join(dir, "tools/check.sh"), live = join(T, "projects/stash-house-v2/data");
+    mkdirSync(live, { recursive: true });
+    symlinkSync(live, join(T, "via-link"));
+    expect(run(script, safe()).passed).toBe(true);
+    refused(run(script, { ...safe(), db: join(live, "stash.db") }), /STASH_DB points into/);
+    refused(run(script, { ...safe(), canvas: join(T, "via-link/canvas.db") }), /STASH_CANVAS_DB points into/);
+    refused(run(script, { ...safe(), store: join(live, "store") }), /STASH_STORE_MEDIA points into/);
+  });
+
+  it("requires a valid local release pair for operations and keeps the service paths fixed", () => {
+    const home = join(T, "operator"), dir = join(home, ".config/stash-house");
+    mkdirSync(dir, { recursive: true });
+    const load = () => spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { liveValues } from "./tools/switch/live-values.mjs";
+      console.log(JSON.stringify(liveValues(undefined, true)));
+    `], { cwd: repoRoot, env: { HOME: home }, encoding: "utf8" });
+    expect(load().status).toBe(1);
+    const set = (id: string) => writeFileSync(join(dir, "releases.json"), JSON.stringify({
+      oldRelease: "123abcd", newRelease: id, db: "/unrelated/example.db",
+    }));
+    for (const invalid of ["../456def0", "123abcd", ""]) {
+      set(invalid);
+      expect(load().status).toBe(1);
+    }
+    set("456def0");
+    expect(JSON.parse(load().stdout)).toMatchObject({
+      db: join(home, "projects/stash-house-v2/data/stash.db"),
+      oldRelease: join(home, ".local/share/stash-house-v2/releases/123abcd"),
+      newRelease: join(home, ".local/share/stash-house-v2/releases/456def0"),
+    });
+  });
+
   it.each([
     ["missing", null],
     ["without block", 'export const LIVE = { "db": "/x/data/stash.db" };\n'],

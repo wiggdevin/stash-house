@@ -16,5 +16,22 @@
       "Bash(git add capture:*)",
       "Bash(git add -A:*)"
     ]
+  },
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ \"$CLAUDE_CODE_REMOTE\" = true ] && [ -n \"$CLAUDE_ENV_FILE\" ] && [ -x /opt/node24/bin/node ]; then echo 'export PATH=\"/opt/node24/bin:$PATH\"' >> \"$CLAUDE_ENV_FILE\"; fi"
+          }
+        ]
+      }
+    ]
   }
 }

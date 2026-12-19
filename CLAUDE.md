@@ -1,7 +1,12 @@
 # Stash House: project constitution
 
-Inherits `~/.claude/AGENTS.md` (machine rules) without redeclaring them. `AGENTS.md` in this repo is a symlink
-to this file. Build contract: `docs/CONTRACT.md`. Design: `docs/design/DESIGN.md`.
+Use **wiggdevin/stash-house** as the sole development repository. Start from the latest
+`origin/main` on a separate feature branch. Verify the repository, base commit and branch
+before editing. Do not log raw remote URLs. Older exports and deployment checkouts are
+off limits for development. This file also provides the instructions for `AGENTS.md`.
+
+Read [verification](architecture/verification.md) and the relevant [architecture notes](architecture/README.md).
+For UI changes use [design tokens](architecture/design-tokens.md) and the existing components.
 
 ## What this is
 
@@ -18,27 +23,20 @@ boards. They can also be placed and worked with on an infinite canvas.
 - No billed Anthropic or OpenAI API keys.
 - `stash-library-data` is READ-ONLY. No code path writes to it.
 - Media and fonts stay in gitignored folders (`capture/`, `public/media`, `public/fonts`). Never stage `capture/`.
-- All library content can be used freely.
+- Keep private notes, captures, library rows, fixtures derived from user data and local paths out of public work.
+- Leave the live service, its databases, media and launch agents untouched. Release changes require separate approval.
 
-## Protocol 0 gate (met 2026-12-06)
+## Workflow
 
-Discovery answered with assumptions below. The data schema is defined in `packages/schema`. The blueprint is in
-`memory/task_plan.md`, with a snapshot in `docs/plans/2026-12-06-blueprint.md`.
-
-## Discovery (five answers; assumptions marked)
-
-1. **North Star:** a local web app where every library item (2,640 rows, 1,451 packets) opens, plays or
-   previews as its true kind, saves to user boards, and can be placed, exploded and tuned on a canvas.
-   An agent can drive it through `window.stash`.
-2. **Integrations:** none at runtime, except that the assistant save fetches a public image URL. stash-library-data is on disk. Savee is evidence only (read-only).
-   No API keys are needed. Agents reach the app through MCP: the in-app chat and design-loop seats (`packages/agent`),
-   Agent Connect pairings and the assistant library connection (`docs/CONTRACT.md`). `llms.txt` is not built (TBD).
-3. **Source of truth:** library = `$STASH_DATA_HOME` (`library.json`, `packets/*/packet.json`, media), read-only.
-   User data = `data/stash.db`. Canvas docs = `data/canvas.db` through the sync server.
-4. **Delivery payload:** this repo, run with `pnpm dev` (web :5340, sync :5341). Commits on feature branches. V2 uses only this checkout’s own data and must not deploy over the team service.
-5. **Behavioural rules:** Savee look from the capture (no generic UI). Library data is never mutated.
-   Tests fail loudly when the data home is missing. Stable ids, newest request wins, exact masonry slots,
-   autoplay limits (PRIOR-SAVEE section 5).
+- Node 24 and pnpm 12.21.0. In each Claude cloud shell use `export PATH="/opt/node24/bin:$PATH"` first.
+- Run `pnpm install --frozen-lockfile` and `bash tools/check-public.sh` for isolated public checks.
+  This excludes tests that require the private library. Report skipped checks. Never run tests with live paths.
+- Use one writer per area. Coordinate changes to schemas, data, shared UI, tools and project settings with
+  the integrator. Builders add no dependencies. Record decisions in the PR with their rationale.
+- Use conventional commits without attribution. Open a PR against `main` and include verification results,
+  outstanding checks and any Studio work. Threads do not merge or deploy.
+- Canvas changes go through `@stash/doc` transactions. Keep stable IDs, ordering, newest-request-wins
+  behavior and media access rules intact. Follow [canvas operations](architecture/canvas-ops.md).
 
 ## Data schema (summary; code is the source: `packages/schema/src`)
 
@@ -53,28 +51,11 @@ Invariants:
 - Raw SVG is never served; its `.svg.png` render is.
 - Saves only target user boards.
 
-## B.L.A.S.T. outputs
-
-- **Blueprint:** `docs/plans/2026-12-06-blueprint.md`.
-- **Link:** the data home check is the test `packages/data/test/library.test.ts` (2,640 items, 59 boards, 1,451 packets build). There are no external services to verify.
-- **Architect:** SOPs in `architecture/`. Ownership is in `docs/CONTRACT.md`.
-- **Stylize:** `docs/design/DESIGN.md` + `apps/web/src/app/globals.css`. QA uses `agent-browser` screenshots against `capture/screens/`.
-- **Trigger:** none (local app). Re-run the data tests after each stash-library-data run.
-
-## Commands
-
-- `pnpm install` once.
-- `pnpm check`: typecheck, tests and secret scan (`tools/check.sh`). It refuses to run until `STASH_DB`,
-  `STASH_CANVAS_DB` and `STASH_STORE_MEDIA` are absolute paths outside `data/` (also the main checkout's `data/` and
-  the folder of the database `tools/switch/live.mjs` names; links are followed), for example
-  `d=$PWD/.tmp/data-check; mkdir -p $d/store; STASH_DB=$d/stash.db STASH_CANVAS_DB=$d/canvas.db STASH_STORE_MEDIA=$d/store pnpm check`.
-- `pnpm dev` runs on the live `data/` and ports 5340/5341: not in the shared checkout while the live service runs.
-
 ## Layout
 
-`apps/web` (Next app), `apps/sync` (canvas sync), `apps/extension` (Chrome extension), `packages/*` (schema, data,
-doc, agent, maker), `tools/`. Owners per folder: `docs/CONTRACT.md`. Project profile (route, stage, traits, where
-live runs): `docs/agents/project.md`.
+The web application lives in `apps/web`, sync in `apps/sync`, and the browser extension in
+`apps/extension`. Shared code lives in `packages/{schema,data,doc,agent,maker}`.
+Keep library, canvas and agent UI changes in their respective folders and test the matching packages.
 
 ## Model routing (project rule, owner 2026-12-11; Astra replaces Sol the same day)
 
@@ -101,11 +82,7 @@ Rules:
 - One builder per spec. Review findings go back to that builder. One review per diff (`~/AGENTS.md` "Review by risk").
 - The router is not switched off for this repo (that needs a settings edit the owner has not approved).
 
-## Working rules
+## Library-dependent tests
 
-- Read `docs/CONTRACT.md` before editing. Stay inside your owner folders. Builders add no dependencies.
-- Before commit: `pnpm -r typecheck && pnpm -r test`. Conventional commits, no AI attribution.
-- Log discoveries in `memory/findings.md`, choices in `memory/decisions.md`, and runs in `memory/progress.md`.
-- CI has no library data. A new web test that needs it must, when you write it, be listed in
-  `tools/ci/needs-library-web.txt` or use `skipIf` on `STASH_CI_NO_LIBRARY`. Missed twice: 9f3bb90
-  (fixed by f2f6f4c) and d52577b (fixed by 806ff1a).
+List new web tests requiring the reference library in `tools/ci/needs-library-web.txt`, or use
+`skipIf` on `STASH_CI_NO_LIBRARY`. Run them against the read-only library separately on the Studio.

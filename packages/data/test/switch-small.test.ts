@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSyn
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -82,7 +82,7 @@ describe("checks 3, 4 & 5: config guard, file checks & stop proof", { timeout: 6
     expect([core.checkConfig(test).mode, core.checkConfig(live).mode]).toEqual(["test", "live"]);
     for (const k of core.KEYS) expect(() => core.checkConfig({ ...test, [k]: live[k] }), k).toThrow(/mixed config/);
     expect(() => core.checkConfig({ ...live, db: test.db })).toThrow(/mixed config/);
-    expect(() => core.checkConfig({ ...test, db: "/Users/owner/projects/stash-house-v2/data/other.db" })).toThrow(/inside a live folder/);
+    expect(() => core.checkConfig({ ...test, db: join(dirname(live.db), "other.db") })).toThrow(/inside a live folder/);
     const { db: _db, ...missing } = test;
     expect(() => core.checkConfig(missing)).toThrow(/config.db is required/);
     expect(() => core.checkConfig({ ...test, extra: 1 })).toThrow(/not a config key/);
@@ -129,7 +129,10 @@ describe("checks 3, 4 & 5: config guard, file checks & stop proof", { timeout: 6
     } finally { await new Promise((d) => srv.close(d)); }
 
     const lCfg = freshCase("lsof"), real = core.defaultDeps().run;
-    expect(core.proveStopped(lCfg, deps).stopped).toBe(true);
+    // Wait for the host to observe the closed test listener before injecting lsof errors.
+    // Each probe must independently prove that both ports and the database are free.
+    await expect.poll(() => core.proveStopped(lCfg, deps), { timeout: 5000, interval: 100 })
+      .toEqual({ stopped: true, reasons: [] });
     for (const fake of [
       { status: 1, signal: null, error: null, stdout: "", stderr: "lsof: WARNING: can't stat() apfs" },
       { status: null, signal: "SIGTERM", error: new Error("ETIMEDOUT"), stdout: "", stderr: "" },
@@ -223,6 +226,24 @@ describe("status, baseline probe, rollback & hold flows", { timeout: 60000 }, ()
     });
   });
 
+  it("rehearses a switch and rollback with a disposable database and simulated service jobs", async () => {
+    const cfg = fakeCase("rehearsal", true);
+    const mock = makeLaunchctlMock(cfg, [cfg.webLabel, cfg.syncLabel]);
+    const options = { ...deps, run: mock.run, probeTries: 2, baselineTries: 2, probeGapMs: 0 };
+    await withServers(cfg, (_q, res) => { res.writeHead(200); res.end("ok"); }, async () => {
+      const result = await core.runSwitch(cfg, options);
+      expect(result.result).toBe("new");
+      expect(existsSync(result.backup)).toBe(true);
+      expect(await core.startOld(cfg, options)).toMatchObject({ release: "old", probe: { ok: true } });
+    });
+    expect(mock.boots).toEqual([cfg.newRelease, cfg.newRelease, cfg.oldRelease, cfg.oldRelease]);
+    const db = new DatabaseSync(cfg.db, { readOnly: true });
+    try {
+      expect(core.integrityProblems(db)).toEqual([]);
+      expect(core.phaseState(db)).toBe("both");
+    } finally { db.close(); }
+  });
+
   it("start-old tears down on bootstrap failure (20) and holds (30) on -journal without booting old", async () => {
     const c1 = fakeCase("failed-start", true), m1 = makeLaunchctlMock(c1, [], { onBootstrap: (p) => (p === c1.syncPlist ? undefined : { ...ok(), status: 5, stderr: "Bootstrap failed: 5" }) }), l1: any[] = [];
     expect(await core.main(c1, ["start-old"], { ...deps, run: m1.run, log: (l: unknown) => l1.push(l), bootstrapTries: 2, bootstrapGapMs: 0, sleep: async () => {} })).toBe(20);
@@ -238,7 +259,7 @@ describe("status, baseline probe, rollback & hold flows", { timeout: 60000 }, ()
   it.each([
     ["bootstrap fails with -journal", "on-bootstrap-fail", 30, false], ["probe fails + -journal on bootout", "on-new-bootout", 30, false],
     ["probe fails + -journal on start", "on-new-start", 30, false], ["probe fails + clean files rolls back to old", "none", 10, true],
-  ] as const)("switch: %s -> exit %i", async (_label, mode, wantExit, wantOld) => {
+  ] as const)("switch: %s (%s) -> exit %i", async (_label, mode, wantExit, wantOld) => {
     const cfg = fakeCase("sw-" + mode, true);
     let serving: "old" | "new" = "old", webBoots = 0;
     const mock = makeLaunchctlMock(cfg, [cfg.webLabel, cfg.syncLabel], {
