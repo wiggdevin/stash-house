@@ -15,6 +15,18 @@ import { ensureAgentFirstTables } from "./agent-first-schema";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
 const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
+/**
+ * Lazily created tables made inside a transaction this module opened: they count as ready for the rest of that
+ * transaction, become ready for good when it commits, and are forgotten when the savepoint that made them rolls back.
+ */
+const PENDING_READY = new WeakMap<DatabaseSync, { ready: WeakSet<DatabaseSync>; depth: number }[]>();
+const isReady = (db: DatabaseSync, ready: WeakSet<DatabaseSync>): boolean => ready.has(db) || (PENDING_READY.get(db)?.some((p) => p.ready === ready) ?? false);
+function markReady(db: DatabaseSync, ready: WeakSet<DatabaseSync>): void {
+  if (!db.isTransaction) { ready.add(db); return; }
+  const depth = TX_DEPTH.get(db) ?? 0;
+  if (depth === 0) return; // a transaction this module did not open: its end cannot be seen, so check again next time
+  PENDING_READY.set(db, [...(PENDING_READY.get(db) ?? []), { ready, depth }]);
+}
 
 export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   const depth = TX_DEPTH.get(db) ?? 0, name = `stash_sp_${depth}`;
@@ -24,8 +36,14 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
     const out = fn();
     if (out instanceof Promise) throw new Error("transaction callbacks must be synchronous");
     db.exec(depth === 0 ? "COMMIT" : `RELEASE ${name}`);
+    if (depth === 0) { for (const p of PENDING_READY.get(db) ?? []) p.ready.add(db); PENDING_READY.delete(db); }
     return out;
-  } catch (e) { db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`); throw e; }
+  } catch (e) {
+    db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`);
+    const kept = (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth);
+    if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
+    throw e;
+  }
   finally { TX_DEPTH.set(db, depth); }
 }
 
@@ -134,9 +152,10 @@ export class Store {
       this.assertActive();
     } catch (error) { if (typeof pathOrDb === "string") this.#db.close(); throw error; }
   }
-  // DDL run inside a transaction rolls back with it, so a database counts as ready only once the tables exist outside one.
-  ensureAssistantTables(): void { if (!ASSISTANT_READY.has(this.#db)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); if (!this.#db.isTransaction) ASSISTANT_READY.add(this.#db); } }
-  ensureAgentFirstTables(): void { if (!AGENT_FIRST_READY.has(this.#db)) { this.assertActive(); ensureAgentFirstTables(this.#db); if (!this.#db.isTransaction) AGENT_FIRST_READY.add(this.#db); } }
+  // DDL run inside a transaction rolls back with it, so tables made there count as ready only until it ends, and for
+  // good once it commits (markReady, runInTransaction).
+  ensureAssistantTables(): void { if (!isReady(this.#db, ASSISTANT_READY)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); markReady(this.#db, ASSISTANT_READY); } }
+  ensureAgentFirstTables(): void { if (!isReady(this.#db, AGENT_FIRST_READY)) { this.assertActive(); ensureAgentFirstTables(this.#db); markReady(this.#db, AGENT_FIRST_READY); } }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {

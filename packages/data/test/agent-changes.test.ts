@@ -81,13 +81,12 @@ describe("merge snapshots", () => {
     expect(s.getBoard(b.id)).toMatchObject({ title: "Source B", description: "keep me", cover: "lib_04", itemCount: 3 });
   });
 
-  it("refuses an undo when merged saves moved, vanished, or the slot or link is taken, and writes nothing", () => {
+  it("refuses an undo when merged saves were edited, vanished, or the slot or link is taken, and writes nothing", () => {
     const { s, target, a, b } = twoSourceMerge();
     const { change } = mergeBoardsWithChange(s, target.id, { sourceIds: [a.id, b.id], deleteSources: true });
     const added = change.rows.saves.filter((d) => d.before === null).map((d) => d.after!);
 
-    const moved = s.moveSave(added[2]!.id, null, s.listSaves(target.id)[0]!.id);
-    expect(moved).not.toBe(added[2]!.order);
+    note(s, added[2]!.id, "written after the merge");
     s.removeSaves([added[0]!.id]);
     const squatter = s.createBoard({ title: "Squatter" });
     s.db.prepare("UPDATE boards SET slug=? WHERE id=?").run(change.rows.boards[0]!.before!.slug, squatter.id);
@@ -183,13 +182,33 @@ describe("save snapshots", () => {
 
   it("reorder undo restores every order key a rebalance rewrote", () => {
     const s = fixtureStore(), board = s.createBoard({ title: "B" }), saves = s.addSaves(board.id, ["lib_00", "lib_01", "lib_02", "lib_03"]);
+    // Saves 1 and 2 share a key no other save holds, so moving save 3 rebalances the board and rewrites both.
+    s.db.prepare("UPDATE saves SET ord='a0V' WHERE id IN (?,?)").run(saves[1]!.id, saves[2]!.id);
+    const before = tables(s);
+    const { change } = moveSaveWithChange(s, saves[3]!.id, null, saves[0]!.id);
+    expect(change.rows.saves.map((d) => d.after!.id).sort()).toEqual([saves[1]!.id, saves[2]!.id, saves[3]!.id].sort());
+    expect(s.listSaves(board.id)[0]!.id).toBe(saves[3]!.id);
+    revertAgentChange(s, change);
+    // Every key comes back exactly, the tie between the two restored saves included.
+    expect(tables(s)).toEqual(before);
+  });
+
+  it("reorder undo breaks a tie with a save it did not move, restored saves first, and keeps every other key", () => {
+    const s = fixtureStore(), board = s.createBoard({ title: "B" }), saves = s.addSaves(board.id, ["lib_00", "lib_01", "lib_02", "lib_03"]);
     s.db.prepare("UPDATE saves SET ord='a0' WHERE id IN (?,?)").run(saves[1]!.id, saves[2]!.id);
     const before = tables(s);
     const { change } = moveSaveWithChange(s, saves[3]!.id, null, saves[0]!.id);
-    expect(change.rows.saves.length).toBeGreaterThan(1);
-    expect(s.listSaves(board.id)[0]!.id).toBe(saves[3]!.id);
+    // The rebalance kept save 0 at a0, so it is not in the change; saves 1 and 2 go back to a0 beside it.
+    expect(change.rows.saves.map((d) => d.after!.id).sort()).toEqual([saves[1]!.id, saves[2]!.id, saves[3]!.id].sort());
     revertAgentChange(s, change);
-    expect(tables(s)).toEqual(before);
+    const after = tables(s), keyOf = (id: string) => String(after.saves.find((r) => r.id === id)!.ord);
+    expect(after.saves.map(({ ord: _o, ...rest }) => rest)).toEqual(before.saves.map(({ ord: _o, ...rest }) => rest));
+    expect({ ...after, saves: [] }).toEqual({ ...before, saves: [] });
+    expect([keyOf(saves[0]!.id), keyOf(saves[3]!.id)]).toEqual(["a0", "a3"]);
+    const restored = [saves[1]!.id, saves[2]!.id].sort();
+    expect(restored.map(keyOf).every((k) => k < "a0")).toBe(true);
+    expect(s.listSaves(board.id).map((x) => x.id)).toEqual([...restored, saves[0]!.id, saves[3]!.id]);
+    expect(new Set(after.saves.map((r) => r.ord)).size).toBe(4);
   });
 });
 

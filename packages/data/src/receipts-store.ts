@@ -5,6 +5,10 @@ import { nowIso, uid } from "./util";
 
 type Row = Record<string, unknown>;
 
+/** The most text a pending undo record may hold (beginUndo). */
+export const UNDO_PENDING_MAX = 1_048_576;
+const isJsonObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
 export interface RecordReceiptInput {
   id?: string;
   runId: string;
@@ -131,8 +135,50 @@ export class ReceiptStore {
           "UPDATE agent_receipts SET undone_at = ? WHERE workspace_id = :workspace AND id = ? AND undone_at IS NULL",
         )
         .run(nowIso(), id);
+      this.clearUndo(id);
       return this.get(id);
     });
+  }
+
+  /**
+   * Records that an undo of this receipt is under way: call it in the transaction that reverts the store half, so a
+   * crash cannot leave the store reverted with no trace. `pending` is the caller's own small JSON object (what it
+   * needs to finish or roll back the rest). Sets it only while the receipt exists and is not undone, replacing an
+   * earlier pending record; returns whether it was set. markUndone and clearUndo remove it.
+   */
+  beginUndo(id: string, pending: Record<string, unknown>): boolean {
+    // Checked as stored: a toJSON could turn an object into null, which would read back as "no undo under way".
+    const json = JSON.stringify(pending) as string | undefined;
+    if (typeof json !== "string" || !isJsonObject(JSON.parse(json))) throw new Error("pending undo state must be a JSON object");
+    if (json.length > UNDO_PENDING_MAX) throw new Error(`pending undo state is over ${UNDO_PENDING_MAX} characters`);
+    this.store.ensureAgentFirstTables();
+    return this.store.transaction(() => {
+      const open = this.store.prepare("SELECT 1 FROM agent_receipts WHERE workspace_id = :workspace AND id = ? AND undone_at IS NULL").get(id);
+      if (!open) return false;
+      this.store
+        .prepare(
+          "INSERT INTO agent_receipt_undo (workspace_id, receipt_id, pending_json, created_at) VALUES (:workspace, ?, ?, ?) ON CONFLICT(workspace_id, receipt_id) DO UPDATE SET pending_json = excluded.pending_json, created_at = excluded.created_at",
+        )
+        .run(id, json, nowIso());
+      return true;
+    });
+  }
+
+  /** The pending undo state beginUndo recorded for this receipt, or null when no undo is under way. */
+  undoPending(id: string): Record<string, unknown> | null {
+    this.store.ensureAgentFirstTables();
+    const row = this.store.prepare("SELECT pending_json FROM agent_receipt_undo WHERE workspace_id = :workspace AND receipt_id = ?").get(id) as Row | undefined;
+    if (!row) return null;
+    const pending: unknown = JSON.parse(String(row.pending_json));
+    // A record that is there but unreadable must not read as "no undo under way".
+    if (!isJsonObject(pending)) throw new Error(`pending undo record of receipt ${id} is not a JSON object`);
+    return pending;
+  }
+
+  /** Removes the pending undo record (an undo given up, or finished another way); returns whether there was one. */
+  clearUndo(id: string): boolean {
+    this.store.ensureAgentFirstTables();
+    return Number(this.store.prepare("DELETE FROM agent_receipt_undo WHERE workspace_id = :workspace AND receipt_id = ?").run(id).changes) > 0;
   }
 
   trashEntity<T = unknown>(entityType: string, entityId: string, payload: T): TrashEntry<T> {
