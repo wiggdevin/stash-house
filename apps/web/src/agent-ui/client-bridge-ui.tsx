@@ -117,13 +117,14 @@ function serializeAck(commandId: string, payload: ClientCommandAckPayload): stri
     : body;
 }
 
-const ACK_PATH = "/api/agent/client-ack";
-
 /** An in-app path under `base` ("/" or "/w/<id>"), whatever workspace the tab shows now. */
 function underBase(base: string, path: string): string {
   const workspace = workspaceOf(base);
   return workspace ? appPath(path, { workspaceId: workspace }) : path;
 }
+
+/** The scope appPath needs for `base`; an empty workspace id leaves the address unprefixed. */
+const scopeOfBase = (base: string) => ({ workspaceId: workspaceOf(base) ?? "" });
 
 /**
  * Posts the acknowledgement. With `base`, it goes to that workspace's API (the workspace the run was started from),
@@ -132,7 +133,7 @@ function underBase(base: string, path: string): string {
 export async function deliverClientAck(commandId: string, payload: ClientCommandAckPayload, base?: string): Promise<AckDelivery> {
   if (typeof fetch !== "function") return "failed";
   try {
-    const res = await fetch(base === undefined ? appPath(ACK_PATH) : underBase(base, ACK_PATH), {
+    const res = await fetch(appPath("/api/agent/client-ack", base === undefined ? undefined : scopeOfBase(base)), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: serializeAck(commandId, payload),

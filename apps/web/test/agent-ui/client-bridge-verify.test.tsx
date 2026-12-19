@@ -275,6 +275,15 @@ describe("navigate is acknowledged only once the browser is there", () => {
     expect(f.find("POST", "/api/w/wsB/agent/client-ack")).toHaveLength(0);
   });
 
+  it("acks a command from an unprefixed page to the unprefixed API even if the tab now shows a workspace", async () => {
+    const f = ackOk();
+    window.history.replaceState({}, "", "/w/wsB/b/x");
+    const ack = await run({ type: "navigate", href: "/b/board-1" }, { router: routerTo(), origin: meta() });
+    expect(ack).toMatchObject({ ok: false, result: { reason: "workspace_mismatch", base: "/" } });
+    expect(f.find("POST", "/api/agent/client-ack")).toHaveLength(1);
+    expect(f.find("POST", "/api/w/wsB/agent/client-ack")).toHaveLength(0);
+  });
+
   it("refuses a command past its deadline before navigating", async () => {
     const f = ackOk();
     const router = routerTo();
