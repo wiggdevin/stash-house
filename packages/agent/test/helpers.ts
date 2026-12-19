@@ -6,6 +6,7 @@ import { expect } from "vitest";
 import type { Doc } from "yjs";
 import { readConfig, type AgentMcpConfig } from "../src/config";
 import { buildServer } from "../src/mcp-main";
+import type { CanvasPeerManager } from "../src/peer-manager";
 import { UNTRUSTED_PREFIX, type ToolContext } from "../src/tools";
 
 export const MAKE_D = "m_" + "d".repeat(32);
@@ -50,7 +51,9 @@ export function makeTestCtx(opts: {
   grantFrameIds?: readonly string[];
   fenceFrameId?: string;
   outsideAgent?: boolean;
+  ownerAutonomy?: boolean;
   maxCardCanvasBytes?: number;
+  peerManager?: CanvasPeerManager;
   routes?: Record<string, RouteFn>;
   during?: (c: ApiCall) => void;
   api?: ToolContext["api"];
@@ -77,11 +80,13 @@ export function makeTestCtx(opts: {
     ...(opts.grantFrameIds ? { grantFrameIds: opts.grantFrameIds } : {}),
     ...(opts.fenceFrameId ? { fenceFrameId: opts.fenceFrameId } : {}),
     ...(opts.outsideAgent !== undefined ? { outsideAgent: opts.outsideAgent } : {}),
+    ...(opts.ownerAutonomy !== undefined ? { ownerAutonomy: opts.ownerAutonomy } : {}),
     ...(opts.maxCardCanvasBytes !== undefined ? { maxCardCanvasBytes: opts.maxCardCanvasBytes } : {}),
   };
   const ctx: ToolContext = {
     config,
     canvas: opts.canvas === undefined ? createCanvasDoc() : opts.canvas,
+    ...(opts.peerManager ? { peerManager: opts.peerManager } : {}),
     budget: { generations: 0, removals: 0, views: 0 },
     jobs: new Set(),
     ...(opts.flush ? { flush: opts.flush } : {}),

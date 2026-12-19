@@ -129,7 +129,7 @@ describe("viewFrames core, motion, site skips, budgets & errors", () => {
       mediaBytes: (_r, s) => (s.frame.id === "heavy" ? VIEW_FRAME_MAX_MEDIA_BYTES + 1 : VIEW_FRAME_MAX_MEDIA_BYTES),
     });
     expect([rCount, bud.images.map((i) => i.frameId)]).toEqual([1, ["fine"]]);
-    expect(bud.skipped).toEqual([{ frameId: "many", reason: expect.stringMatching(/201 layers.*you did not see it/) }, { frameId: "heavy", reason: expect.stringMatching(/media files are larger.*you did not see it/) }]);
+    expect(bud.skipped).toEqual([{ frameId: "many", reason: expect.stringMatching(new RegExp(`${VIEW_FRAME_MAX_CHILDREN + 1} layers.*you did not see it`)) }, { frameId: "heavy", reason: expect.stringMatching(/media files are larger.*you did not see it/) }]);
   });
 
   it("aborts on chat cancellation or closeRun, refuses closed run, and computes frameMediaBytes (incl. video poster)", async () => {

@@ -3,10 +3,12 @@ import { createContext, useContext, useLayoutEffect, type ReactNode } from "reac
 import { resetAgentAuthority } from "./store";
 
 export type AgentCapabilities = { agent: boolean; generation: boolean; authorityKey: string | null; openActorKey?: string };
-const Capabilities = createContext<AgentCapabilities>({ agent: true, generation: true, authorityKey: null });
+const DEFAULT_CAPABILITIES: AgentCapabilities = { agent: true, generation: true, authorityKey: null };
+const Capabilities = createContext<AgentCapabilities>(DEFAULT_CAPABILITIES);
 export const useAgentCapabilities = () => useContext(Capabilities);
 let currentAuthority: string | null = null;
-export function AgentCapabilityProvider({ capabilities, children }: { capabilities: AgentCapabilities; children: ReactNode }) {
-  useLayoutEffect(() => { if (currentAuthority !== capabilities.authorityKey) { resetAgentAuthority(); currentAuthority = capabilities.authorityKey; } }, [capabilities.authorityKey]);
-  return <Capabilities.Provider value={capabilities}>{children}</Capabilities.Provider>;
+export function AgentCapabilityProvider({ capabilities, initial, children }: { capabilities?: AgentCapabilities; initial?: AgentCapabilities; children: ReactNode }) {
+  const value = capabilities ?? initial ?? DEFAULT_CAPABILITIES;
+  useLayoutEffect(() => { if (currentAuthority !== value.authorityKey) { resetAgentAuthority(); currentAuthority = value.authorityKey; } }, [value.authorityKey]);
+  return <Capabilities.Provider value={value}>{children}</Capabilities.Provider>;
 }

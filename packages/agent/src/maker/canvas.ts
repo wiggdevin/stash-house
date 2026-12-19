@@ -1,4 +1,4 @@
-import { addLayer, addShape, addText, agentEditRefusal, applyPalette, bindingKey, createFrame, findFreeCentre, fitLayerBox, fontOf, frameChildIds, frameChildren, get, getFrame, layerEditProblem, layerSourceFor, layoutFrame, obstacles, paletteOf, PLACEMENT_GAP, reorderInFrame, replaceLayerItem, setStyle, setText, type LayerSourceItem } from "@stash/doc";
+import { addLayer, addShape, addText, applyPalette, bindingKey, createFrame, findFreeCentre, fitLayerBox, fontOf, frameChildIds, frameChildren, get, getFrame, layerEditProblem, layerSourceFor, layoutFrame, obstacles, paletteOf, PLACEMENT_GAP, reorderInFrame, replaceLayerItem, setStyle, setText, type LayerSourceItem } from "@stash/doc";
 import { ADD_ELEMENTS_MAX, ADD_ELEMENTS_TEXT_MAX, FRAME_PRESETS, MAKER_RUN_CAPS, STORYBOARD_FILL, addElementsTextChars, addElementsTextMessage, framePreset, mediaUrl, textStrokeAdjustment, type CanvasItemNode, type FrameNode, type MediaRef, type NativeNode, type StylePatch } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
@@ -8,7 +8,7 @@ import { bandOf } from "../placement";
 import { isOutsideAgent, runWithCanvasCap } from "../room";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { allowNonGrow, apiFetch, assertEditableIds, flushed, needCanvas, origin } from "./http";
+import { allowNonGrow, apiFetch, assertEditableIds, editRefusal, flushed, needCanvas, origin } from "./http";
 
 type Names = "create_frame" | "add_text" | "add_layer" | "add_shape" | "add_elements" | "reorder_layers" | "set_style" | "set_text" | "replace_image" | "apply_palette" | "layout_frame";
 const r = Math.round, CLIP = 200;
@@ -32,7 +32,7 @@ async function withNodeBudget<T>(ctx: ToolContext, n: number, fn: () => Promise<
 function editableFrame(ctx: ToolContext, doc: Doc, frameId: string): FrameNode {
   const frame = getFrame(doc, frameId);
   if (!frame) throw new ToolError(`frame ${frameId} not found; create_frame returns frame ids, and the user's selection lists theirs`);
-  const why = agentEditRefusal(doc, frameId, origin(ctx), ctx.config.context.selectedNodeIds);
+  const why = editRefusal(ctx, doc, frameId);
   if (why) throw new ToolError(`${why}. Work in frames you created or the user selected.`);
   return frame;
 }
@@ -43,7 +43,7 @@ function assertOutsideParentFrames(ctx: ToolContext, doc: Doc, nodeIds: readonly
 }
 function assertLayerEditable(ctx: ToolContext, doc: Doc, id: string, want: "text" | "layer" | "order"): void {
   const grantFrameIds = ctx.config.mode === "google" ? [] : (ctx.config.grantFrameIds ?? []);
-  const why = agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, { grantFrameIds }) ?? layerEditProblem(doc, id, want);
+  const why = editRefusal(ctx, doc, id, { grantFrameIds }) ?? layerEditProblem(doc, id, want);
   if (why) throw new ToolError(`${why}. Change only layers you made or the user selected.`);
   if (isOutsideAgent(ctx)) assertOutsideParentFrames(ctx, doc, [id]);
 }

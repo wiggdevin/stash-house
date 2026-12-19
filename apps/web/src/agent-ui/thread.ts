@@ -11,8 +11,9 @@ export type TurnPart =
   | { kind: "tool"; callId: string; name: UiToolName; status: "running" | "ok" | "error"; summary: string; error: string | null; items?: readonly ToolResultItem[]; motionRender?: MotionRenderRef }
   | { kind: "estimate"; callId: string; estimate: GenEstimate; request?: GenEstimateRequest; frameRequest?: GenEstimateRequest }
   | { kind: "generation"; job: GenJob } | { kind: "panel"; libraryId: string; version: number; source: string };
+export interface TurnReceipt { receiptId: string; summary: string; undoable: boolean; changeCount: number; undone?: boolean; undoSummary?: string; }
 export interface UserTurn { id: string; role: "user"; text: string; context: AgentContext | null; }
-export interface AssistantTurn { id: string; conversationId?: string; runId?: string; role: "assistant"; status: "running" | "done" | "error" | "stopped"; parts: TurnPart[]; model: string | null; provider: AgentProvider | null; inspiration: AgentInspiration | null; error: string | null; cutOff?: boolean; interruptedFrameId?: string; }
+export interface AssistantTurn { id: string; conversationId?: string; runId?: string; role: "assistant"; status: "running" | "done" | "error" | "stopped"; parts: TurnPart[]; model: string | null; provider: AgentProvider | null; inspiration: AgentInspiration | null; error: string | null; cutOff?: boolean; interruptedFrameId?: string; receipt?: TurnReceipt; }
 export type Turn = UserTurn | AssistantTurn;
 
 const OTHER_TOOL = "(other tool)";
@@ -36,6 +37,20 @@ export const TOOL_LABELS: Readonly<Record<UiToolName, string>> = Object.assign(O
   duplicate_site: "Duplicate site", make_clip: "Make clip", render_clip: "Render clip", apply_recipe: "Apply recipe",
   search_web_references: "Search web references", make_storyboard: "Make storyboard", make_app_screens: "Make app screens",
   link_screens: "Link screens", animate_nodes: "Animate layers", render_motion: "Render motion",
+  create_board: "Create board", update_board: "Update board", delete_board: "Delete board",
+  merge_boards: "Merge boards", duplicate_board: "Duplicate board", set_board_prefs: "Set board prefs",
+  reorder_boards: "Reorder boards", manage_saves: "Manage saves", create_item: "Create item",
+  update_item: "Update item", delete_item: "Delete item", crop_item: "Crop item",
+  set_favorite: "Set favorite", manage_pills: "Manage pills", manage_picks: "Manage picks",
+  list_canvases: "List canvases", create_canvas: "Create canvas", rename_canvas: "Rename canvas",
+  delete_canvas: "Delete canvas", place_assets: "Place assets", rename_node: "Rename layer",
+  duplicate_nodes: "Duplicate layers", set_node_lock: "Set layer lock", set_node_visibility: "Set layer visibility",
+  transform_node: "Transform layer", set_item_display: "Set item display", set_item_view: "Set item view",
+  detach_node: "Detach layer", reorder_nodes: "Reorder layers", resize_frame_preset: "Resize frame",
+  update_storyboard_shot: "Update shot", manage_live_panel: "Update live panel", ui_command: "Update workspace UI",
+  research_web: "Research web", save_web_asset: "Save web asset", manage_chrome: "Customize toolbar",
+  create_component: "Create component", update_component: "Update component", video_to_component: "Convert video to component",
+  undo_run: "Undo run",
 });
 
 type ToolPart = Extract<TurnPart, { kind: "tool" }>;
@@ -120,6 +135,8 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
       const panel: TurnPart = { kind: "panel", libraryId: e.libraryId, version: e.version, source: e.source };
       return { ...turn, parts: replay ? [...closeText(parts), panel] : upsertPart(parts, (p) => p.kind === "panel", panel) };
     }
+    case "client_command": return turn;
+    case "receipt": return { ...turn, receipt: { receiptId: e.receiptId, summary: e.summary, undoable: e.undoable, changeCount: e.changeCount } };
     case "done": {
       const closed = closeText(parts), withAnswer = closed.some((p) => p.kind === "text" && p.text.trim()) || !e.answer.trim() ? closed : [...closed, { kind: "text" as const, text: e.answer, open: false }];
       return { ...turn, status: "done", parts: settleTools(withAnswer, "ok") };
@@ -133,7 +150,7 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
 
 const READ_ONLY_TOOLS: ReadonlySet<UiToolName> = new Set<UiToolName>([
   "search_library", "get_item", "list_boards", "get_canvas", "get_selection", "get_card", "get_reference", "estimate_generation",
-  "get_generation", "view_items", "view_frame", "get_board", "get_facets", "read_site", "search_web_references", "get_canvas_history", "get_app_guide", "report_friction",
+  "get_generation", "view_items", "view_frame", "get_board", "get_facets", "read_site", "search_web_references", "get_canvas_history", "get_app_guide", "report_friction", "list_canvases", "research_web",
 ]);
 const NO_CHANGE = /^(?:removed 0,|card unchanged$|row already gone$)/;
 export const savedSteps = (turn: Pick<AssistantTurn, "parts">) =>

@@ -18,3 +18,4 @@ export * from "./maker";
 export * from "./auth";
 export * from "./app-path";
 export * from "./remote-open";
+export * from "./workspace-agent";

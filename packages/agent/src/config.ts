@@ -5,7 +5,7 @@ export interface AgentMcpConfig {
   api: string; sync: string; agentName: string; scope: AgentScope; context: AgentContext; runId: string;
   allowGeneration: boolean; maxGenerations: number; maxRemovals: number;
   tools?: ReadonlySet<string> | null; maxCalls?: number; mode?: "open" | "google"; credential?: string;
-  grantFrameIds?: readonly string[]; fenceFrameId?: string; maxCardCanvasBytes?: number; outsideAgent?: boolean; seat?: LoopSeatSetting;
+  grantFrameIds?: readonly string[]; fenceFrameId?: string; maxCardCanvasBytes?: number; outsideAgent?: boolean; ownerAutonomy?: boolean; seat?: LoopSeatSetting;
 }
 
 const LOOPBACK_URL = /^(https?|wss?):\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+(\/.*)?$/;
@@ -37,6 +37,7 @@ export function readConfig(settings: Record<string, string | undefined> = proces
   if (seat && (mode === "google" || settings.STASH_AGENT_FENCE_FRAME !== undefined)) throw new Error("stash-mcp: a seat runs only in open mode and never fenced");
   const fenceRaw = settings.STASH_AGENT_FENCE_FRAME;
   if (fenceRaw !== undefined && (!fenceRaw || fenceRaw.length > 100)) throw new Error("stash-mcp: bad STASH_AGENT_FENCE_FRAME");
+  const outsideAgent = settings.STASH_AGENT_OUTSIDE === "1";
   const context = AgentContextSchema.parse(JSON.parse(need("STASH_AGENT_CONTEXT")));
   return {
     mode, credential, api, sync, agentName, scope: AgentScopeSchema.parse(JSON.parse(need("STASH_AGENT_SCOPE"))),
@@ -45,6 +46,8 @@ export function readConfig(settings: Record<string, string | undefined> = proces
     maxGenerations: num("STASH_AGENT_MAX_GENERATE", 4), maxRemovals: num("STASH_AGENT_MAX_REMOVE", 20),
     tools: settings.STASH_AGENT_TOOLS === undefined ? null : new Set(settings.STASH_AGENT_TOOLS.split(",").filter(Boolean)),
     maxCalls: num("STASH_AGENT_MAX_CALLS", 60), grantFrameIds: mode === "google" || seat ? [] : frameGrants(settings.STASH_AGENT_FRAME_GRANTS),
+    ownerAutonomy: settings.STASH_AGENT_OWNER_AUTONOMY === "1" && !outsideAgent,
+    ...(outsideAgent ? { outsideAgent: true } : {}),
     ...(fenceRaw !== undefined ? { fenceFrameId: fenceRaw } : {}), ...(seat ? { seat } : {}),
   };
 }

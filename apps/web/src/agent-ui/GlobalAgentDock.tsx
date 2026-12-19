@@ -1,0 +1,202 @@
+"use client";
+import { appPath, type AgentContext } from "@stash/schema";
+import { useQueryClient } from "@tanstack/react-query";
+import { X } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useHotkey } from "@/library/hotkeys";
+import { placeItemOrThrow } from "@/library/PlaceOnCanvas";
+import { useSelection } from "@/library/stores";
+import { hydratePicks } from "@/maker/picks";
+import { useAgentCapabilities } from "./capabilities";
+import { ClientCommandBridge } from "./client-bridge-ui";
+import { DockShell } from "./dock/DockShell";
+import { GenerationStatus } from "./GenerationStatus";
+import { plural } from "./shared";
+import { clearPinnedContext, closeLibraryDock, libraryDock, openLibraryDock, useLibraryDock, useOpenItem } from "./store";
+import { ResultCardActionsContext, type ResultCardActions } from "./thread/actions";
+import { useGeneration } from "./useGeneration";
+import { parseRouteIds, useWorkspaceContext } from "./workspace-context";
+
+const SCOPE = { type: "library" } as const;
+const SUGGESTIONS = [
+  "Sort recent saves",
+  "Find fonts that pair with my saved type",
+  "What palettes do I have for a warm brand?",
+  "Show me motion references for a product launch",
+];
+
+function MountedWorkspaceAgentEffects() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const queryClient = useQueryClient();
+  const { activeCanvasId } = useMemo(() => parseRouteIds(pathname), [pathname]);
+
+  useEffect(() => {
+    if (activeCanvasId) void hydratePicks(activeCanvasId);
+  }, [activeCanvasId]);
+
+  useEffect(() => {
+    const onUndo = () => {
+      void queryClient.invalidateQueries();
+      router.refresh();
+    };
+    window.addEventListener("stash:undo-completed", onUndo);
+    return () => window.removeEventListener("stash:undo-completed", onUndo);
+  }, [queryClient, router]);
+
+  return <ClientCommandBridge />;
+}
+
+export function WorkspaceAgentProvider({ children }: { children: ReactNode }) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  return (
+    <>
+      {mounted && <MountedWorkspaceAgentEffects />}
+      {children}
+    </>
+  );
+}
+
+export function GlobalAgentDock() {
+  const { agent } = useAgentCapabilities();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  if (!mounted || !agent) return null;
+  return <MountedGlobalAgentDock />;
+}
+
+function MountedGlobalAgentDock() {
+  const ws = useWorkspaceContext();
+  const yieldToCanvas = ws.activeCanvasId !== null && !ws.itemModalOpen && !ws.openItemId;
+  if (yieldToCanvas) return null;
+  return <EnabledGlobalAgentDock />;
+}
+
+function EnabledGlobalAgentDock() {
+  const dock = useLibraryDock();
+  const selection = useSelection();
+  const item = useOpenItem();
+  const ws = useWorkspaceContext();
+  const { generation, authorityKey } = useAgentCapabilities();
+  const [autonomous, setAutonomous] = useState(() => authorityKey === null);
+  useEffect(() => {
+    setAutonomous(authorityKey === null);
+  }, [authorityKey]);
+
+  const gen = useGeneration({ scope: generation ? "library" : undefined });
+  const boardId = ws.activeBoardId;
+  const [board, setBoard] = useState<{ id: string; title: string; itemCount: number } | null>(null);
+  useEffect(() => {
+    if (!dock.open || !boardId) return;
+    const c = new AbortController();
+    fetch(appPath(`/api/boards/${encodeURIComponent(boardId)}`), { signal: c.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b: { board?: { title?: unknown; itemCount?: unknown } } | null) => {
+        if (!c.signal.aborted && typeof b?.board?.title === "string") {
+          setBoard({ id: boardId, title: b.board.title.slice(0, 80), itemCount: Number(b.board.itemCount) || 0 });
+        }
+      })
+      .catch(() => undefined);
+    return () => c.abort();
+  }, [dock.open, boardId]);
+
+  const boardLabel = board?.id === boardId ? board : null;
+  const ctx = useMemo((): { surface: "library" | "item"; itemIds: readonly string[]; pinned: boolean } =>
+    dock.pinned
+      ? { ...dock.pinned, pinned: true }
+      : selection.ids.length
+        ? { surface: "library", itemIds: selection.ids, pinned: false }
+        : item
+          ? { surface: "item", itemIds: [item], pinned: false }
+          : { surface: "library", itemIds: [], pinned: false },
+  [dock.pinned, selection.ids, item]);
+
+  const live = useRef({ ctx, build: ws.buildAgentContext });
+  live.current = { ctx, build: ws.buildAgentContext };
+
+  const getContext = useCallback((excluded: ReadonlySet<string>): AgentContext => {
+    const { ctx: c, build } = live.current;
+    return build({ surface: c.surface, itemIds: c.itemIds, excluded });
+  }, []);
+
+  const [request, setRequest] = useState(0);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (dock.open && !wasOpen.current) setRequest((n) => n + 1);
+    wasOpen.current = dock.open;
+  }, [dock.open]);
+
+  const onOpenChange = useCallback((open: boolean) => {
+    wasOpen.current = open;
+    const stored = libraryDock.get().open;
+    if (open && !stored) openLibraryDock(null);
+    if (!open && stored) closeLibraryDock();
+  }, []);
+
+  useHotkey("a", () => {
+    if (!libraryDock.get().open) openLibraryDock(null);
+  });
+
+  const cardActions = useMemo((): ResultCardActions => ({ place: (card) => placeItemOrThrow(card.itemId) }), []);
+
+  const title =
+    ctx.surface === "item"
+      ? "Library · this item"
+      : ws.activeMakeId
+        ? "Site workspace"
+        : boardId
+          ? "Library · board"
+          : ws.route === "/canvas"
+            ? "Canvases"
+            : "Library";
+
+  const contextLabel = ctx.itemIds.length
+    ? ctx.surface === "item"
+      ? "Asking about the open item"
+      : `Asking about ${plural(ctx.itemIds.length, "selected item", "selected items")}`
+    : ws.activeMakeId
+      ? "Using this site workspace"
+      : boardId
+        ? `Using board ${boardLabel ? `${boardLabel.title} (${boardLabel.itemCount})` : ""}`.trim()
+        : ws.query?.q
+          ? `Using search “${ws.query.q}”`
+          : "Sees your whole library";
+
+  return (
+    <ResultCardActionsContext.Provider value={cardActions}>
+      <DockShell
+        scope={SCOPE}
+        title={title}
+        getContext={getContext}
+        suggestions={SUGGESTIONS}
+        placeholder="Ask about your workspace or library"
+        bottom={{ wide: 24, narrow: 16 }}
+        canPin
+        hidden={(selection.active || item !== null) && !dock.open}
+        trapOver='[data-testid="item-modal"]'
+        openRequest={request}
+        onOpenChange={onOpenChange}
+        autonomy={authorityKey === null ? { on: autonomous, toggle: () => setAutonomous((v) => !v) } : undefined}
+        status={generation && !item && !selection.ids.length ? <GenerationStatus flow={gen.flow} where="library" onDismiss={gen.reset} onRetry={gen.retry} /> : null}
+        contextLine={
+          <div data-testid="agent-context" className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            <span className="min-w-0 truncate">{contextLabel}</span>
+            {ctx.pinned && (
+              <button
+                type="button"
+                data-testid="agent-context-clear"
+                aria-label="Stop using these items as context"
+                onClick={clearPinnedContext}
+                className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-gray-800 hover:text-white max-sm:size-11"
+              >
+                <X className="size-3.5" aria-hidden />
+              </button>
+            )}
+          </div>
+        }
+      />
+    </ResultCardActionsContext.Provider>
+  );
+}

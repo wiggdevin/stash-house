@@ -1,10 +1,10 @@
-import { agentEditRefusal, frameChildIds, getFrame, setAnim, setFrameMake, setTiming } from "@stash/doc";
+import { frameChildIds, getFrame, setAnim, setFrameMake, setTiming } from "@stash/doc";
 import { MOTION_DEFAULTS, planPreset, type AnimStep, type FrameNode, type RenderStateResponse } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, needCanvas, origin, pollRender } from "./http";
+import { call, editRefusal, needCanvas, origin, pollRender } from "./http";
 import { ensureMake } from "./library";
 
 type Names = "animate_nodes" | "render_motion";
@@ -16,13 +16,13 @@ function motionFrame(doc: Doc, frameId: string): FrameNode {
   if (f.makeType !== "motion") throw new ToolError(`frame ${frameId} is a ${f.makeType} frame, not a motion frame (create one with create_frame and a motion-* preset)`);
   return f;
 }
-const frameRefusal = (ctx: ToolContext, doc: Doc, frameId: string) => agentEditRefusal(doc, frameId, origin(ctx), ctx.config.context.selectedNodeIds);
+const frameRefusal = (ctx: ToolContext, doc: Doc, frameId: string) => editRefusal(ctx, doc, frameId);
 export const motionRenderWait = { pollMs: 1_000, maxMs: 120_000 };
 const leftRunning = new WeakMap<object, Map<string, string>>();
 
 export const handlers: Pick<ToolHandlers, Names> = {
   async animate_nodes(ctx, input) {
-    const { doc } = needCanvas(ctx), frame = motionFrame(doc, input.frameId), o = origin(ctx), selected = ctx.config.context.selectedNodeIds;
+    const { doc } = needCanvas(ctx), frame = motionFrame(doc, input.frameId), o = origin(ctx);
     let plan: { nodeId: string; steps: AnimStep[] }[] = [];
     if (input.set) plan = input.set.map((s) => ({ nodeId: s.nodeId, steps: s.steps }));
     else if (input.preset) { const p = planPreset(input.preset, input.nodeIds!, input.stagger); if (!p.ok) throw new ToolError(p.error); plan = p.plan; }
@@ -33,7 +33,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (seen.has(nodeId)) throw new ToolError(`node ${nodeId} is listed twice`);
       seen.add(nodeId);
       if (!kids.has(nodeId)) throw new ToolError(`node ${nodeId} is not a layer of motion frame ${frame.id}`);
-      const why = agentEditRefusal(doc, nodeId, o, selected);
+      const why = editRefusal(ctx, doc, nodeId);
       if (why && (refusal || why.endsWith("is locked"))) throw new ToolError(`${why}. Animate only layers you made or the user selected (or layers of such a frame).`);
     }
     doc.transact(() => { if (input.durationS !== undefined) setTiming(doc, frame.id, { durationS: input.durationS }, o); for (const { nodeId, steps } of plan) setAnim(doc, nodeId, steps, o); }, o);

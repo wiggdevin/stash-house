@@ -1,10 +1,11 @@
 "use client";
-import { appPath, unscopedPath } from "@stash/schema";
+import { appPath, unscopedPath, type CanvasToolDef } from "@stash/schema";
 import { ArrowLeft, ChevronLeft, ChevronRight, Images, LayoutGrid, ListTree, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useCallback, useId, type ReactNode } from "react";
 import { matchingPage } from "@/lib/auth/route-policy";
 import Link from "@/lib/auth/scoped-link";
 import { cn } from "@/lib/cn";
+import { resolveChromeIcon } from "../chrome-config";
 import { BOTTOM_RAIL_HEIGHT, DOCK_GAP, railWidth } from "../layout";
 import { fadeMask, fadeMaskY, useEdgeFade, useEdgeFadeY } from "../useEdgeFade";
 import { SIDEBAR_TABS, type SidebarTab } from "./state";
@@ -12,6 +13,31 @@ import type { CanvasSidebar } from "./useCanvasSidebar";
 
 const TAB: Record<SidebarTab, { label: string; Icon: typeof ListTree }> = { layers: { label: "layers", Icon: ListTree }, chats: { label: "chats", Icon: MessagesSquare }, assets: { label: "assets", Icon: Images } };
 export const RAIL_BUTTON = "grid size-11 shrink-0 place-items-center rounded-full text-[#d4d4d4] outline-none transition-colors duration-150 hover:bg-[#2f2f2f] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#ccc] aria-pressed:bg-[#303030] aria-pressed:text-[#fdfdfd] aria-expanded:bg-[#303030] disabled:opacity-35 disabled:hover:bg-transparent sm:size-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&_svg]:size-[18px] [&_svg]:stroke-[2.15]";
+
+export function ChromeToolIcon({ icon }: { icon: string }) {
+  if (icon && !/^[A-Za-z0-9_-]+$/.test(icon) && [...icon].length <= 2) {
+    return <span className="text-sm leading-none" aria-hidden>{icon}</span>;
+  }
+  const Icon = resolveChromeIcon(icon);
+  return <Icon className="size-4" aria-hidden />;
+}
+
+export function CustomRailTool({ tool, onActivate }: { tool: CanvasToolDef; onActivate: () => void }) {
+  const title = tool.shortcut ? `${tool.name} (${tool.shortcut})` : tool.name;
+  return (
+    <button
+      type="button"
+      data-testid={`custom-tool-${tool.id}`}
+      aria-label={tool.name}
+      title={title}
+      aria-keyshortcuts={tool.shortcut}
+      onClick={onActivate}
+      className={RAIL_BUTTON}
+    >
+      <ChromeToolIcon icon={tool.icon} />
+    </button>
+  );
+}
 const navControl = "inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-full text-xs font-medium text-gray-300 transition-colors hover:bg-gray-800 hover:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gray-300 max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
 export function railMenuPlace(button: HTMLElement | null, side: number, height: number, width = 300) {

@@ -2,23 +2,23 @@
 import {
   addCard, agentOrigin, CARD_SIZE, createUndoManager, deletedGroup, DETACH_META, duplicate, findFreeCentre,
   get as getEntity, getFrame, groupMemberIds, groupNodes, listCards, listGroups, liveGroupOf, LOCAL, lockedPartOf,
-  markMembershipStep, membershipUndoProblem, ops, partBase, placedSize, referenceTargetProblem, renameGroup, reorder,
+  markMembershipStep, membershipUndoProblem, ops, partBase, pinWidgetPanel, placedSize, referenceTargetProblem, renameGroup, reorder,
   reorderInFrame, replaceItemNode, replaceItemProblem, setBounds, setGroup, setGroupProblem, setItemParts, setLocked,
   setReference, setText, toWorld, trackMembership, undoStepItemIds, ungroup,
   type GroupInfo, type ItemNode, type OpOrigin, type ReferencePatch,
 } from "@stash/doc";
 import {
   appPath, CANVAS_CARD_NODE_TYPE, CANVAS_SPEC, cardLabel, FRAME_EDGE_MAX, ItemSummarySchema, PartSnapshotSchema,
-  TRAY_WIDTH, WORLD_LIMIT, type CanvasCardNode as CanvasCard, type CanvasItemNode, type CardKind, type ItemSummary,
+  TRAY_WIDTH, WORLD_LIMIT, type CanvasCardNode as CanvasCard, type CanvasItemNode, type CanvasToolDef, type CardKind, type ClientCommand, type ItemSummary,
   type LayerNode, type StashItem,
 } from "@stash/schema";
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Circle, Film, Layers, Library, ListChecks, Lock, LockOpen,
-  Magnet, Maximize2, Minus, PanelBottom, PanelLeft, Pipette, Plus, Scissors, Slash, Square, StickyNote, Trash2, Type, Unlink,
+  Magnet, Maximize2, Minus, PanelBottom, PanelLeft, Pipette, Plus, RotateCcw, Scissors, Slash, Sparkles, Square, StickyNote, Trash2, Type, Unlink,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type * as Y from "yjs";
 import { CanvasAgentLayer } from "@/agent-ui/CanvasAgentLayer";
 import { openCanvasChat } from "@/agent-ui/dock/canvas-draft";
@@ -62,6 +62,8 @@ import { CanvasDots } from "./CanvasDots";
 import { CanvasNode, fetchItem, itemQueryKey } from "./CanvasNode";
 import { STASH_ITEM_MIME } from "./CanvasTray";
 import { CanvasCardNode } from "./cards/CanvasCardNode";
+import { CLIENT_COMMAND_EVENT, normalizeBuiltInRef, useCanvasChrome, type ClientCommandEventDetail, type ClientCommandResponse } from "./chrome-config";
+import { interactWithPreview } from "./client-command";
 import { contentRect, cullNodes, nodeRect, revealViewport } from "./cull";
 import { currentRequestScope, droppedFiles, dropNotice, hasFiles, ingestFiles, installFileDropGuard, placeDropped, recheckCreated, splitDroppedFiles, type CreatedBatch, type DropFailure, type DropTarget } from "./file-drop";
 import { FramePoint, useFramePoint } from "./FramePoint";
@@ -75,9 +77,9 @@ import { ReferenceEditor } from "./ReferenceEditor";
 import { dropOnGroup, groupAt, GroupOutline, SelectionTools, titleInView } from "./ReferenceGroups";
 import { boundsFromBox, boundsOf, boxOf, groupLocksRatio, isMediaNode, resizeBox, resizeGroup, type Box, type Handle } from "./resize";
 import { scriptApi } from "./script-api";
-import { CanvasRail, RAIL_BUTTON } from "./sidebar/CanvasRail";
+import { CanvasRail, ChromeToolIcon, CustomRailTool, RAIL_BUTTON } from "./sidebar/CanvasRail";
 import { CanvasSidebar } from "./sidebar/CanvasSidebar";
-import { RailMoreMenu } from "./sidebar/RailMoreMenu";
+import { RailMoreMenu, type MoreItem } from "./sidebar/RailMoreMenu";
 import { readRailPosition, writeRailPosition, type RailPosition } from "./sidebar/state";
 import { useCanvasSidebar } from "./sidebar/useCanvasSidebar";
 import { canvasEmpty, statusLabel } from "./status-label";
@@ -117,6 +119,7 @@ const STALE_NOTICE = "Resize: someone else moved or resized this. Release and tr
 const BOX_KEYS = new Set(["left", "top", "width", "height", "scaleX", "scaleY", "angle", "parentId"]);
 const RUN_VIEW_KEYS = new Set(["viewTitle", "viewNote", "viewSampleText", "viewFontSize", "viewFontWeight", "viewAxes", "viewTrimIn", "viewTrimOut", "viewScroll"]);
 const SNAPSHOT_PARTS = new Set(["palette", "swatches", "prompt", "text", "body"]);
+const NARROW_MOVED_REFS = new Set(["zoom-out", "zoom-in", "fit", "snap"]);
 
 const artboards = (doc: Y.Doc) => doc.getMap<Y.Map<unknown>>("artboards");
 const nodeMaps = (doc: Y.Doc) => [doc.getMap("artboards"), doc.getMap("sections")];
@@ -309,7 +312,7 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
   const horizontal = position === "bottom", collapsed = position === "collapsed", railW = horizontal || collapsed ? 0 : railWidth(narrow);
   const phoneLeft = (collapsed ? 44 : railW) + 8, railH = horizontal ? BOTTOM_RAIL_HEIGHT : 0;
   const moveRail = (next: RailPosition) => { writeRailPosition(next); setPosition(next); };
-  const fonts = useLibraryFonts(maker.frames.length > 0), chromeM = useChrome(hostRef);
+  const fonts = useLibraryFonts(maker.frames.length > 0), chromeM = useChrome(hostRef), canvasChrome = useCanvasChrome(canvasId);
   const pinColumn = dockPinned && !narrow ? PIN_WIDTH : 0, chatW = narrow ? 0 : Math.max(chromeM.chatWidth, pinColumn);
   const layoutFor = (makeType: string | null, docked: boolean, leftWidth: number, chatWidth = chatW) =>
     dockLayout(size, { docked, panel: !!makeType && makeType !== "board" && !!MAKER_PANELS[makeType as keyof typeof MAKER_PANELS], chatWidth, chrome: chromeM.chrome, railHeight: railH, leftWidth });
@@ -1296,11 +1299,464 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
     }),
   };
 
+  // ---------- declarative chrome actions & client-command receiver ----------
+  const pinWidget = (title: string, artifactId: string, props?: Record<string, unknown>) => {
+    if (!doc || refuseHeld("Pin widget")) return null;
+    let id: string | null = null;
+    run("Pin widget", () => {
+      const at = viewCentre();
+      id = pinWidgetPanel(doc, {
+        title,
+        artifactId,
+        props,
+        x: at.x,
+        y: at.y,
+        targetIds: activeFrame ? [activeFrame.id] : [],
+      }, LOCAL);
+      setSelected([id]);
+    });
+    return id;
+  };
+
+  const runBuiltInAction = async (rawRef: string, args?: Record<string, unknown>): Promise<boolean> => {
+    const rawNorm = rawRef.trim().toLowerCase().replace(/_/g, "-");
+    const ref = normalizeBuiltInRef(rawRef);
+    switch (ref) {
+      case "zoom-out":
+        zoomBy(typeof args?.factor === "number" && args.factor > 0 ? 1 / args.factor : 1 / 1.25);
+        return true;
+      case "zoom-in":
+        zoomBy(typeof args?.factor === "number" && args.factor > 0 ? args.factor : 1.25);
+        return true;
+      case "zoom":
+      case "fit":
+        fit();
+        return true;
+      case "set-viewport":
+        if (args?.fit) fit();
+        else {
+          setVp((v) => ({
+            x: typeof args?.x === "number" && Number.isFinite(args.x) ? args.x : v.x,
+            y: typeof args?.y === "number" && Number.isFinite(args.y) ? args.y : v.y,
+            zoom: typeof args?.zoom === "number" && args.zoom > 0 && Number.isFinite(args.zoom) ? clampZoom(args.zoom) : v.zoom,
+          }));
+        }
+        return true;
+      case "snap":
+        if (typeof args?.enabled === "boolean") {
+          setSnapOn(args.enabled);
+          try { window.localStorage.setItem(SNAP_STORAGE_KEY, args.enabled ? "on" : "off"); } catch {}
+        } else {
+          toggleSnap();
+        }
+        return true;
+      case "new-frame":
+        createFrame(
+          (typeof args?.makeType === "string" ? args.makeType : "board") as Parameters<typeof newFrame>[1],
+          typeof args?.presetId === "string" ? args.presetId : "board-free",
+        );
+        return true;
+      case "add-note":
+        createCard("note");
+        return true;
+      case "add-checklist":
+        createCard("checklist");
+        return true;
+      case "create-card":
+        createCard(args?.cardKind === "checklist" ? "checklist" : "note");
+        return true;
+      case "recipe": {
+        const recipeBtn = hostRef.current?.querySelector<HTMLButtonElement>('[data-testid="canvas-tool-recipe"]');
+        if (recipeBtn) recipeBtn.click();
+        else openCanvasChat(canvasId, typeof args?.prompt === "string" ? args.prompt : "");
+        return true;
+      }
+      case "delete":
+        deleteSelection();
+        return true;
+      case "duplicate":
+        if (doc && sel.length && !refuseHeld("Duplicate")) run("Duplicate", () => setSelected(duplicate(doc, sel, LOCAL)));
+        return true;
+      case "group":
+        makeGroup();
+        return true;
+      case "tray":
+        if (rawNorm === "open-tray") sidebar.show("assets");
+        else sidebar.library();
+        return true;
+      case "layers":
+      case "open-layers":
+        sidebar.show("layers");
+        return true;
+      case "chats":
+      case "open-chats":
+        sidebar.show("chats");
+        return true;
+      case "display":
+        if (one && doc && !one.locked && !refuseHeld("Display")) {
+          const nextDisplay = args?.display === "card" || args?.display === "sheet" ? args.display : one.display === "sheet" ? "card" : "sheet";
+          run("Display", () => ops.setDisplay(doc, one.id, nextDisplay, LOCAL));
+        }
+        return true;
+      case "explode": {
+        const id = typeof args?.nodeId === "string" ? args.nodeId : one?.id;
+        if (id && !refuseHeld("Explode")) await explodeNode(id);
+        return true;
+      }
+      case "detach": {
+        const target = typeof args?.nodeId === "string" ? byId.get(args.nodeId) : one;
+        if (target) await detachPart(target);
+        return true;
+      }
+      case "motion":
+        await makeMotion();
+        return true;
+      case "lock":
+        if (typeof args?.locked === "boolean" && doc && lockable.length) {
+          const wantLock = args.locked;
+          step(wantLock ? "Lock" : "Unlock", () => setLocked(doc, lockable.map((n) => n.id), wantLock, LOCAL));
+        } else {
+          toggleLock();
+        }
+        return true;
+      case "unlock":
+        if (doc && lockable.length) step("Unlock", () => setLocked(doc, lockable.map((n) => n.id), false, LOCAL));
+        return true;
+      case "front":
+      case "forward":
+      case "backward":
+      case "back":
+        arrange(ref);
+        return true;
+      case "undo":
+        stepUndo("undo");
+        return true;
+      case "redo":
+        stepUndo("redo");
+        return true;
+      case "select-all":
+        setSelected([...nodes, ...maker.frames, ...floats].filter((n) => n.visible !== false && !n.locked).map((n) => n.id));
+        return true;
+      case "clear-selection":
+      case "deselect":
+        setSelected([]);
+        return true;
+      case "focus-nodes":
+        if (Array.isArray(args?.ids)) focusNodes(args.ids.filter((x): x is string => typeof x === "string"));
+        return true;
+      case "open-inspector":
+        if (typeof args?.targetId === "string" && entityOf(args.targetId)) setSelected([args.targetId]);
+        setInspectorOpen(args?.open !== false);
+        if (args?.open !== false && !narrow) { setInspectWins(true); setDockClose((n) => n + 1); }
+        return true;
+      case "prompt":
+      case "open-chat":
+        openCanvasChat(canvasId, typeof args?.prompt === "string" ? args.prompt : typeof args?.text === "string" ? args.text : "");
+        return true;
+      case "widget":
+      case "pin-widget":
+        if (typeof args?.artifactId === "string" && args.artifactId) {
+          pinWidget(
+            typeof args?.title === "string" && args.title.trim() ? args.title : "Widget",
+            args.artifactId,
+            typeof args?.props === "object" && args.props && !Array.isArray(args.props) ? (args.props as Record<string, unknown>) : undefined,
+          );
+        }
+        return true;
+      case "restore-toolbar":
+      case "reset-chrome":
+        await canvasChrome.resetChrome();
+        return true;
+      case "client-command":
+      case "command":
+        if (args?.command && typeof args.command === "object") {
+          await handleClientCommand(args.command as ClientCommand, "macro");
+          return true;
+        }
+        return false;
+      default:
+        return false;
+    }
+  };
+
+  const runChromeTool = async (tool: CanvasToolDef, visited = new Set<string>()): Promise<boolean> => {
+    if (visited.has(tool.id)) return false;
+    visited.add(tool.id);
+    if (tool.action.kind === "builtin") return runBuiltInAction(tool.action.ref);
+    if (tool.action.kind === "prompt") {
+      openCanvasChat(canvasId, tool.action.prompt);
+      return true;
+    }
+    if (tool.action.kind === "widget") {
+      pinWidget(tool.name, tool.action.artifactId);
+      return true;
+    }
+    for (const macroStep of tool.action.steps) {
+      const ran = await runBuiltInAction(macroStep.command, macroStep.args);
+      if (!ran) {
+        const nested = canvasChrome.tools.find((t) => t.id === macroStep.command);
+        if (nested) await runChromeTool(nested, visited);
+      }
+    }
+    return true;
+  };
+
+  const handleClientCommand = (cmd: ClientCommand, commandId: string): ClientCommandResponse | Promise<ClientCommandResponse> | null => {
+    if (cmd.type === "focus_nodes") {
+      if (!cmd.ids.length) {
+        if (cmd.select === true) setSelected([]);
+        return { ok: true, result: { focused: [], selected: cmd.select === true ? [] : sel } };
+      }
+      const want = new Set(cmd.ids);
+      const found = [
+        ...nodes.filter((n) => want.has(n.id)),
+        ...cmd.ids.flatMap((id) => maker.byId.get(id) ?? floatById.get(id) ?? []),
+      ] as unknown as CanvasItemNode[];
+      if (!found.length) return { ok: false, error: "No matching nodes found on canvas" };
+      const foundIds = found.map((n) => n.id);
+      if (cmd.select === false) {
+        const frame = found.length === 1 ? frameOf([found[0]!.id]) : null;
+        setVp(fitViewport(contentRect(found), size, frame ? insets(!narrow || inspectorOpen, frame.makeType) : insets(false)));
+      } else {
+        focusNodes(foundIds);
+      }
+      return { ok: true, result: { focused: foundIds, selected: cmd.select === false ? sel : foundIds } };
+    }
+
+    if (cmd.type === "set_viewport") {
+      if (cmd.fit) {
+        const rect = contentRect([...allNodes(), ...groups.map((g) => g.bounds)]);
+        const pad = insets(!!activeFrame && (!narrow || inspectorOpen));
+        if (groups.length) pad.top = Math.max(pad.top, 100);
+        const nextVp = rect ? fitViewport(rect, size, pad) : { x: centreX, y: centreY, zoom: 1 };
+        setVp(nextVp);
+        return { ok: true, result: { fit: true, viewport: nextVp } };
+      }
+      const nextVp: Viewport = {
+        x: cmd.x ?? vpRef.current.x,
+        y: cmd.y ?? vpRef.current.y,
+        zoom: cmd.zoom !== undefined ? clampZoom(cmd.zoom) : vpRef.current.zoom,
+      };
+      setVp(nextVp);
+      return { ok: true, result: { viewport: nextVp } };
+    }
+
+    if (cmd.type === "open_inspector") {
+      if (cmd.targetId) {
+        if (!entityOf(cmd.targetId)) return { ok: false, error: `Target node ${cmd.targetId} not found` };
+        setSelected([cmd.targetId]);
+      }
+      setInspectorOpen(cmd.open);
+      if (cmd.open && !narrow) {
+        setInspectWins(true);
+        setDockClose((n) => n + 1);
+      }
+      if (cmd.open && narrow) {
+        const targetFrame = cmd.targetId ? frameOf([cmd.targetId]) : activeFrame;
+        if (targetFrame) fitFrame(targetFrame.id, true);
+      }
+      return { ok: true, result: { open: cmd.open, targetId: cmd.targetId ?? null } };
+    }
+
+    if (cmd.type === "activate_action") {
+      return (async (): Promise<ClientCommandResponse> => {
+        const tool = canvasChrome.tools.find(
+          (t) => t.id === cmd.actionId || (t.action.kind === "builtin" && normalizeBuiltInRef(t.action.ref) === normalizeBuiltInRef(cmd.actionId)),
+        );
+        if (tool && tool.action.kind !== "builtin") {
+          await runChromeTool(tool);
+          return { ok: true, result: { actionId: cmd.actionId, toolId: tool.id, kind: tool.action.kind } };
+        }
+        const ran = await runBuiltInAction(tool?.action.kind === "builtin" ? tool.action.ref : cmd.actionId, cmd.payload);
+        if (!ran) return { ok: false, error: `Unknown canvas action: ${cmd.actionId}` };
+        return { ok: true, result: { actionId: cmd.actionId, kind: "builtin" } };
+      })();
+    }
+
+    if (cmd.type === "interact_preview") {
+      return interactWithPreview(hostRef.current, cmd, {
+        selectedIds: sel,
+        commandId,
+        resizeNode: (id, width, height) => {
+          const target = doc ? entityOf(id) : undefined;
+          if (!doc || !target || target.locked) return false;
+          const nextW = width ?? target.width;
+          const nextH = height ?? target.height;
+          run("Resize", () => setBounds(doc, id, { width: nextW, height: nextH }, LOCAL));
+          return true;
+        },
+      });
+    }
+
+    return null;
+  };
+
+  const clientCmdRef = useRef(handleClientCommand);
+  clientCmdRef.current = handleClientCommand;
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<ClientCommandEventDetail | undefined>).detail;
+      if (!detail || !detail.command || typeof detail.respond !== "function") return;
+      const type = detail.command.type;
+      if (type !== "focus_nodes" && type !== "set_viewport" && type !== "open_inspector" && type !== "activate_action" && type !== "interact_preview") return;
+      let settled = false;
+      const reply = (res: ClientCommandResponse) => {
+        if (settled) return;
+        settled = true;
+        detail.respond(res);
+      };
+      try {
+        const out = clientCmdRef.current(detail.command, detail.commandId);
+        if (!out) return;
+        if (out instanceof Promise) {
+          void out.then(reply, (err) => reply({ ok: false, error: errMsg(err) }));
+        } else {
+          reply(out);
+        }
+      } catch (err) {
+        reply({ ok: false, error: errMsg(err) });
+      }
+    };
+    window.addEventListener(CLIENT_COMMAND_EVENT, onCommand);
+    return () => window.removeEventListener(CLIENT_COMMAND_EVENT, onCommand);
+  }, []);
+
   const frameGuides = guides.filter((g) => g.from === undefined), moving = drag.current;
   const dragSources = moving?.kind === "move" ? moving.groups?.filter((g) => g.memberIds.some((id) => moving.ids.includes(id))) : null;
   const canExplode = !!one && one.part == null && CANVAS_SPEC[one.itemKind].explodable;
   const canDetach = !!one && one.part != null && !one.detachedFrom && CANVAS_SPEC[one.itemKind].detachable.includes(partBase(one.part));
   const zoomPct = Math.round(vp.zoom * 100);
+
+  const renderBuiltInMoreItem = (ref: string, opts?: { narrowFitLabel?: boolean }): MoreItem | null => {
+    switch (ref) {
+      case "tray":
+        return { name: "tray", label: sidebar.open && sidebar.tab === "assets" ? "Hide library" : "Show library", checked: sidebar.open && sidebar.tab === "assets", icon: <Library className="size-4" />, onClick: sidebar.library };
+      case "zoom-out":
+        return { name: "zoom-out", label: "Zoom out", icon: <Minus className="size-4" />, onClick: () => zoomBy(1 / 1.25) };
+      case "zoom":
+        return { name: "zoom", label: `Fit to content · ${zoomPct}%`, icon: <Maximize2 className="size-4" />, onClick: fit };
+      case "zoom-in":
+        return { name: "zoom-in", label: "Zoom in", icon: <Plus className="size-4" />, onClick: () => zoomBy(1.25) };
+      case "fit":
+        return { name: "fit", label: opts?.narrowFitLabel && (horizontal || sheetOpen) ? `Fit to content · ${zoomPct}%` : "Fit to content", icon: <Maximize2 className="size-4" />, onClick: fit };
+      case "snap":
+        return { name: "snap", label: snapLabel, keys: KEYS.snap, checked: snapOn, icon: snapIcon, onClick: toggleSnap };
+      case "new-frame":
+        return { name: "new-frame", label: "New frame", disabled: !doc, icon: <Plus className="size-4" />, onClick: () => createFrame("board", "board-free") };
+      case "recipe":
+        return { name: "recipe", label: "Recipes", icon: <Sparkles className="size-4" />, onClick: () => openCanvasChat(canvasId, "") };
+      case "delete":
+        return { name: "delete", label: "Delete selection", disabled: !canDelete, icon: <Trash2 className="size-4" />, onClick: () => { if (!doc) return; deleteSelection(); hostRef.current?.focus(); } };
+      case "display":
+        return { name: "display", label: one?.locked ? "Display (locked: unlock it first)" : one?.display === "sheet" ? "Show as card" : "Open as sheet", checked: one?.display === "sheet", disabled: !one || one.locked, icon: <Layers className="size-4" />, onClick: () => one && doc && !refuseHeld("Display") && run("Display", () => ops.setDisplay(doc, one.id, one.display === "sheet" ? "card" : "sheet", LOCAL)) };
+      case "explode":
+        return { name: "explode", label: "Explode into parts", disabled: !canExplode, icon: <Scissors className="size-4" />, onClick: () => one && !refuseHeld("Explode") && void explodeNode(one.id) };
+      case "detach":
+        return { name: "detach", label: "Detach part", disabled: !canDetach, icon: <Unlink className="size-4" />, onClick: () => one && void detachPart(one) };
+      case "motion":
+        return { name: "motion", label: motionWhy ? `Make motion (${motionWhy})` : motionReading ? "Make motion (reading the item…)" : "Make motion", disabled: !!motionWhy || motionReading, icon: <Film className="size-4" />, onClick: () => void makeMotion() };
+      case "lock":
+        return { name: "lock", label: allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)", keys: KEYS.lock, checked: allLocked, disabled: !lockable.length, icon: allLocked ? <Lock className="size-4" /> : <LockOpen className="size-4" />, onClick: toggleLock };
+      case "front":
+      case "forward":
+      case "backward":
+      case "back": {
+        const entry = ARRANGE_TOOLS.find(([w]) => w === ref);
+        if (!entry) return null;
+        const [where, label, Icon] = entry;
+        return { name: `arrange-${where}`, label, keys: KEYS[where], disabled: !arrangeable || arrangeable.locked, icon: <Icon className="size-4" />, onClick: () => arrange(where) };
+      }
+      default:
+        return null;
+    }
+  };
+
+  const renderBuiltInRailTool = (ref: string, key: string, showSepAfter: boolean): ReactNode => {
+    switch (ref) {
+      case "zoom-out":
+        return !narrow ? <Tool key={key} name="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.25)}><Minus className="size-4" aria-hidden /></Tool> : null;
+      case "zoom":
+        return !(narrow && (sheetOpen || horizontal)) ? (
+          <button key={key} type="button" data-testid="canvas-tool-zoom" aria-label={`Zoom ${zoomPct}%, fit to content`} onClick={fit} className={`${RAIL_BUTTON} text-xs tabular-nums sm:min-w-12`}>{zoomPct}%</button>
+        ) : null;
+      case "zoom-in":
+        return !narrow ? <Tool key={key} name="zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)}><Plus className="size-4" aria-hidden /></Tool> : null;
+      case "fit":
+        return !narrow ? <Tool key={key} name="fit" label="Fit to content" onClick={fit}><Maximize2 className="size-4" aria-hidden /></Tool> : null;
+      case "snap":
+        return !narrow ? (
+          <Fragment key={key}>
+            <Tool name="snap" label={snapLabel} pressed={snapOn} onClick={toggleSnap}>{snapIcon}</Tool>
+            {showSepAfter && <span aria-hidden className={horizontal ? "mx-1 h-5 w-px shrink-0 bg-[#2f2f2f]" : "my-1 h-px w-5 shrink-0 bg-[#2f2f2f]"} />}
+          </Fragment>
+        ) : null;
+      case "new-frame":
+        return (
+          <NewFrameMenu key={key} onCreate={createFrame} side={railW} choices={[
+            { name: "note", label: "Add note card", Icon: StickyNote, disabled: !doc, onClick: () => createCard("note") },
+            { name: "checklist", label: "Add checklist card", Icon: ListChecks, disabled: !doc, onClick: () => createCard("checklist") },
+            ...(narrow && !activeFrame ? [] : INSERTS).map(([name, label, Icon]) => ({ name, label: activeFrame ? `Add ${label}` : `Add ${label} (select a frame first)`, Icon, disabled: !activeFrame || activeFrame.locked, onClick: () => insert(name) })),
+          ]} />
+        );
+      case "recipe":
+        return <RecipeMenu key={key} canvasId={canvasId} doc={doc} selectedIds={sel} nodes={byId} narrow={narrow} side={railW} />;
+      case "delete":
+        return (
+          <Tool key={key} name="delete" label="Delete selection" disabled={!canDelete} hidden={narrow && !canDelete} onClick={() => {
+            if (!doc) return;
+            deleteSelection();
+            const a = document.activeElement;
+            if (!a || !hostRef.current?.contains(a) || a.closest("[data-testid^=canvas-node-]")) hostRef.current?.focus();
+          }}><Trash2 className="size-4" aria-hidden /></Tool>
+        );
+      default: {
+        const item = renderBuiltInMoreItem(ref);
+        if (!item) return null;
+        return <Tool key={key} name={item.name} label={item.label} disabled={item.disabled} pressed={item.checked} onClick={item.onClick}>{item.icon}</Tool>;
+      }
+    }
+  };
+
+  const explicitMoreRefs = new Set(
+    canvasChrome.moreTools
+      .filter((t) => t.action.kind === "builtin")
+      .map((t) => normalizeBuiltInRef(t.action.kind === "builtin" ? t.action.ref : t.id)),
+  );
+  const narrowPromotedItems: MoreItem[] = narrow
+    ? canvasChrome.railTools.flatMap((t) => {
+        if (t.action.kind !== "builtin") return [];
+        const ref = normalizeBuiltInRef(t.action.ref);
+        if (!NARROW_MOVED_REFS.has(ref) || explicitMoreRefs.has(ref)) return [];
+        const item = renderBuiltInMoreItem(ref, { narrowFitLabel: true });
+        return item ? [item] : [];
+      })
+    : [];
+  const moreItems: MoreItem[] = [];
+  let insertedNarrow = false;
+  for (const tool of canvasChrome.moreTools) {
+    if (tool.action.kind === "builtin") {
+      const ref = normalizeBuiltInRef(tool.action.ref);
+      const item = renderBuiltInMoreItem(ref, { narrowFitLabel: narrow });
+      if (item) moreItems.push(item);
+      if (ref === "tray" && narrowPromotedItems.length && !insertedNarrow) {
+        moreItems.push(...narrowPromotedItems);
+        insertedNarrow = true;
+      }
+    } else {
+      moreItems.push({
+        name: tool.id,
+        testId: `custom-tool-${tool.id}`,
+        label: tool.name,
+        keys: tool.shortcut ? { show: tool.shortcut, aria: tool.shortcut } : undefined,
+        icon: <ChromeToolIcon icon={tool.icon} />,
+        onClick: () => void runChromeTool(tool),
+      });
+    }
+  }
+  if (narrowPromotedItems.length && !insertedNarrow) {
+    moreItems.unshift(...narrowPromotedItems);
+  }
 
   return (
     <div
@@ -1328,47 +1784,15 @@ export function CanvasHost({ canvasId, authority, doc: injected, initialViewport
           { name: "rail-left", label: "Left", icon: <PanelLeft />, radio: true, checked: !horizontal, onClick: () => moveRail("left") },
           { name: "rail-bottom", label: "Bottom", icon: <PanelBottom />, radio: true, checked: horizontal, onClick: () => moveRail("bottom") },
           { name: "settings-snap", label: snapLabel, keys: KEYS.snap, icon: snapIcon, checked: snapOn, onClick: toggleSnap },
+          { name: "restore-toolbar", label: "Restore default toolbar", icon: <RotateCcw className="size-4" />, onClick: () => void canvasChrome.resetChrome() },
         ]} />}
       >
-        {!narrow && <Tool name="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.25)}><Minus className="size-4" aria-hidden /></Tool>}
-        {!(narrow && (sheetOpen || horizontal)) && (
-          <button type="button" data-testid="canvas-tool-zoom" aria-label={`Zoom ${zoomPct}%, fit to content`} onClick={fit} className={`${RAIL_BUTTON} text-xs tabular-nums sm:min-w-12`}>{zoomPct}%</button>
+        {canvasChrome.railTools.map((tool, idx) =>
+          tool.action.kind === "builtin"
+            ? renderBuiltInRailTool(normalizeBuiltInRef(tool.action.ref), tool.id, idx < canvasChrome.railTools.length - 1)
+            : <CustomRailTool key={tool.id} tool={tool} onActivate={() => void runChromeTool(tool)} />,
         )}
-        {!narrow && (
-          <>
-            <Tool name="zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)}><Plus className="size-4" aria-hidden /></Tool>
-            <Tool name="fit" label="Fit to content" onClick={fit}><Maximize2 className="size-4" aria-hidden /></Tool>
-            <Tool name="snap" label={snapLabel} pressed={snapOn} onClick={toggleSnap}>{snapIcon}</Tool>
-            <span aria-hidden className={horizontal ? "mx-1 h-5 w-px shrink-0 bg-[#2f2f2f]" : "my-1 h-px w-5 shrink-0 bg-[#2f2f2f]"} />
-          </>
-        )}
-        <NewFrameMenu onCreate={createFrame} side={railW} choices={[
-          { name: "note", label: "Add note card", Icon: StickyNote, disabled: !doc, onClick: () => createCard("note") },
-          { name: "checklist", label: "Add checklist card", Icon: ListChecks, disabled: !doc, onClick: () => createCard("checklist") },
-          ...(narrow && !activeFrame ? [] : INSERTS).map(([name, label, Icon]) => ({ name, label: activeFrame ? `Add ${label}` : `Add ${label} (select a frame first)`, Icon, disabled: !activeFrame || activeFrame.locked, onClick: () => insert(name) })),
-        ]} />
-        <RecipeMenu canvasId={canvasId} doc={doc} selectedIds={sel} nodes={byId} narrow={narrow} side={railW} />
-        <Tool name="delete" label="Delete selection" disabled={!canDelete} hidden={narrow && !canDelete} onClick={() => {
-          if (!doc) return;
-          deleteSelection();
-          const a = document.activeElement;
-          if (!a || !hostRef.current?.contains(a) || a.closest("[data-testid^=canvas-node-]")) hostRef.current?.focus();
-        }}><Trash2 className="size-4" aria-hidden /></Tool>
-        <RailMoreMenu side={railW} items={[
-          { name: "tray", label: sidebar.open && sidebar.tab === "assets" ? "Hide library" : "Show library", checked: sidebar.open && sidebar.tab === "assets", icon: <Library className="size-4" />, onClick: sidebar.library },
-          ...(narrow ? [
-            { name: "zoom-out", label: "Zoom out", icon: <Minus className="size-4" />, onClick: () => zoomBy(1 / 1.25) },
-            { name: "zoom-in", label: "Zoom in", icon: <Plus className="size-4" />, onClick: () => zoomBy(1.25) },
-            { name: "fit", label: horizontal || sheetOpen ? `Fit to content · ${zoomPct}%` : "Fit to content", icon: <Maximize2 className="size-4" />, onClick: fit },
-            { name: "snap", label: snapLabel, keys: KEYS.snap, checked: snapOn, icon: snapIcon, onClick: toggleSnap },
-          ] : []),
-          { name: "display", label: one?.locked ? "Display (locked: unlock it first)" : one?.display === "sheet" ? "Show as card" : "Open as sheet", checked: one?.display === "sheet", disabled: !one || one.locked, icon: <Layers className="size-4" />, onClick: () => one && doc && !refuseHeld("Display") && run("Display", () => ops.setDisplay(doc, one.id, one.display === "sheet" ? "card" : "sheet", LOCAL)) },
-          { name: "explode", label: "Explode into parts", disabled: !canExplode, icon: <Scissors className="size-4" />, onClick: () => one && !refuseHeld("Explode") && void explodeNode(one.id) },
-          { name: "detach", label: "Detach part", disabled: !canDetach, icon: <Unlink className="size-4" />, onClick: () => one && void detachPart(one) },
-          { name: "motion", label: motionWhy ? `Make motion (${motionWhy})` : motionReading ? "Make motion (reading the item…)" : "Make motion", disabled: !!motionWhy || motionReading, icon: <Film className="size-4" />, onClick: () => void makeMotion() },
-          { name: "lock", label: allLocked ? "Unlock (Cmd+Shift+L)" : "Lock in place (Cmd+Shift+L)", keys: KEYS.lock, checked: allLocked, disabled: !lockable.length, icon: allLocked ? <Lock className="size-4" /> : <LockOpen className="size-4" />, onClick: toggleLock },
-          ...ARRANGE_TOOLS.map(([where, label, Icon]) => ({ name: `arrange-${where}`, label, keys: KEYS[where], disabled: !arrangeable || arrangeable.locked, icon: <Icon className="size-4" />, onClick: () => arrange(where) })),
-        ]} />
+        <RailMoreMenu side={railW} items={moreItems} />
       </CanvasRail>
       {sidebar.open && (
         <CanvasSidebar model={sidebar} narrow={sidebarSheet} fit={sideFit} left={sidebarSheet ? 0 : railW} canvasId={canvasId} doc={doc} maker={maker} items={nodes} canvasCards={cards} selected={sel} onPick={pickLayer} onHover={setHoveredLayers} edit={layerEdit} onOpenDock={() => narrow && setInspectorOpen(false)} onAdd={addTray} onAddSelection={addSelection} onDragStart={startTrayDrag} onSeen={onSeen} />

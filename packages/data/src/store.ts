@@ -11,9 +11,10 @@ import { WORKSPACE_SCHEMA, MEDIA_SCHEMA, STORE_PHASE_VERSION, TABLES_PHASE_VERSI
 import { applyGenerationFollowSchema } from "./generation-follow";
 import { applyGenerationApprovalSchema, hasGenerationApprovalSchema } from "./generation-approval";
 import { ASSISTANT_SCHEMA } from "./assistant";
+import { ensureAgentFirstTables } from "./agent-first-schema";
 import { neighborIndex, nowIso, strictWorkspace, uid } from "./util";
 
-const ASSISTANT_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
+const ASSISTANT_READY = new WeakSet<DatabaseSync>(), AGENT_FIRST_READY = new WeakSet<DatabaseSync>(), TX_DEPTH = new WeakMap<DatabaseSync, number>();
 
 export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   const depth = TX_DEPTH.get(db) ?? 0, name = `stash_sp_${depth}`;
@@ -134,6 +135,7 @@ export class Store {
     } catch (error) { if (typeof pathOrDb === "string") this.#db.close(); throw error; }
   }
   ensureAssistantTables(): void { if (!ASSISTANT_READY.has(this.#db)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); ASSISTANT_READY.add(this.#db); } }
+  ensureAgentFirstTables(): void { if (!AGENT_FIRST_READY.has(this.#db)) { this.assertActive(); ensureAgentFirstTables(this.#db); AGENT_FIRST_READY.add(this.#db); } }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
@@ -198,19 +200,27 @@ export class Store {
     if (strictWorkspace()) this.assertOwner();
     return Number(this.prepare("UPDATE canvases SET deleted_at=? WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL").run(nowIso(), id).changes) > 0;
   }
+  renameCanvas(canvasId: string, title: string): boolean {
+    this.requireCanvasPhase();
+    const clean = title.trim();
+    if (!clean || clean.length > 200) throw new Error("canvas title must be between 1 and 200 characters");
+    return Number(this.prepare("UPDATE canvases SET title=? WHERE workspace_id=:workspace AND id=? AND deleted_at IS NULL").run(clean, canvasId).changes) > 0;
+  }
   saveBoardPairs(): { item_id: string; board_id: string }[] { return this.prepare("SELECT DISTINCT item_id, board_id FROM saves WHERE workspace_id=:workspace").all() as { item_id: string; board_id: string }[]; }
   boardsOfItem(itemId: string): string[] { return this.prepare("SELECT DISTINCT board_id FROM saves WHERE workspace_id=:workspace AND item_id=?").all(itemId).map((r) => String(r.board_id)); }
   private toBoard(r: Row): Board {
     const n = (this.prepare("SELECT count(*) AS n FROM saves WHERE workspace_id = :workspace AND board_id = ?").get(r.id as string) as { n: number }).n;
     return { id: r.id as string, slug: r.slug as string, title: r.title as string, description: (r.description as string | null) ?? null, cover: (r.cover as string | null) ?? null, origin: "user", parentId: (r.parent_id as string | null) ?? null, isPrivate: r.is_private === 1, itemCount: Number(n), createdAt: r.created_at as string, updatedAt: r.updated_at as string };
   }
-  listBoards(): Board[] { return (this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace ORDER BY created_at").all() as Row[]).map((r) => this.toBoard(r)); }
+  listBoards(): Board[] { this.ensureAgentFirstTables(); return (this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace ORDER BY ord ASC, created_at ASC").all() as Row[]).map((r) => this.toBoard(r)); }
   getBoard(id: string): Board | null { const r = this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined; return r ? this.toBoard(r) : null; }
   createBoard(input: { title: string; description?: string | null; parentId?: string | null; isPrivate?: boolean }): Board {
+    this.ensureAgentFirstTables();
     if (input.parentId && !this.getBoard(input.parentId)) throw new StoreAccessError(404);
     const id = uid("b"), now = nowIso();
-    this.prepare("INSERT INTO boards (workspace_id, created_by, id, slug, title, description, parent_id, is_private, created_at, updated_at) VALUES (:workspace, :actor, ?,?,?,?,?,?,?,?)")
-      .run(id, `${slugify(input.title)}-${id.slice(2, 8)}`, input.title, input.description ?? null, input.parentId ?? null, input.isPrivate ? 1 : 0, now, now);
+    const nextOrd = Number((this.prepare("SELECT COALESCE(MAX(ord), -1) + 1 AS next_ord FROM boards WHERE workspace_id = :workspace").get() as { next_ord: number }).next_ord);
+    this.prepare("INSERT INTO boards (workspace_id, created_by, id, slug, title, description, parent_id, is_private, created_at, updated_at, ord) VALUES (:workspace, :actor, ?,?,?,?,?,?,?,?,?)")
+      .run(id, `${slugify(input.title)}-${id.slice(2, 8)}`, input.title, input.description ?? null, input.parentId ?? null, input.isPrivate ? 1 : 0, now, now, nextOrd);
     return this.getBoard(id)!;
   }
   transaction<T>(fn: () => T): T { return runInTransaction(this.#db, () => { this.assertActive(); return fn(); }); }
@@ -225,14 +235,49 @@ export class Store {
     });
     return this.listSaves(boardId).filter((s) => itemIds.includes(s.itemId) && s.part === part);
   }
-  updateBoard(id: string, patch: { title?: string; description?: string | null; isPrivate?: boolean; cover?: string | null }): Board | null {
+  updateBoard(id: string, patch: { title?: string; description?: string | null; isPrivate?: boolean; cover?: string | null; parentId?: string | null; ord?: number }): Board | null {
+    this.ensureAgentFirstTables();
     return this.transaction(() => {
-      const b = this.getBoard(id);
-      if (!b) return null;
+      const row = this.prepare("SELECT * FROM boards WHERE workspace_id = :workspace AND id = ?").get(id) as Row | undefined;
+      if (!row) return null;
+      const b = this.toBoard(row);
       if (patch.cover) this.assertItemReference(patch.cover);
-      this.prepare("UPDATE boards SET title = ?, description = ?, is_private = ?, cover = ?, updated_at = ? WHERE workspace_id = :workspace AND id = ?")
-        .run(patch.title ?? b.title, patch.description === undefined ? b.description : patch.description, (patch.isPrivate ?? b.isPrivate) ? 1 : 0, patch.cover === undefined ? b.cover : patch.cover, nowIso(), id);
+      let nextParentId = b.parentId;
+      if (patch.parentId !== undefined) {
+        if (patch.parentId === null) {
+          nextParentId = null;
+        } else {
+          if (patch.parentId === id) throw new Error("a board cannot be its own parent");
+          const visited = new Set<string>([id]);
+          let cursor: string | null = patch.parentId;
+          while (cursor !== null) {
+            if (visited.has(cursor)) throw new Error("board reparenting would create a cycle");
+            visited.add(cursor);
+            const ancestor = this.prepare("SELECT parent_id FROM boards WHERE workspace_id = :workspace AND id = ?").get(cursor) as { parent_id: string | null } | undefined;
+            if (!ancestor) throw new StoreAccessError(404);
+            cursor = ancestor.parent_id;
+          }
+          nextParentId = patch.parentId;
+        }
+      }
+      const curOrd = Number(row.ord ?? 0);
+      if (patch.ord !== undefined && (!Number.isInteger(patch.ord) || patch.ord < 0)) throw new Error("ord must be a non-negative integer");
+      const nextOrd = patch.ord ?? curOrd;
+      this.prepare("UPDATE boards SET title = ?, description = ?, is_private = ?, cover = ?, parent_id = ?, ord = ?, updated_at = ? WHERE workspace_id = :workspace AND id = ?")
+        .run(patch.title ?? b.title, patch.description === undefined ? b.description : patch.description, (patch.isPrivate ?? b.isPrivate) ? 1 : 0, patch.cover === undefined ? b.cover : patch.cover, nextParentId, nextOrd, nowIso(), id);
       return this.getBoard(id);
+    });
+  }
+  reorderBoards(ids: readonly string[]): Board[] {
+    this.ensureAgentFirstTables();
+    if (new Set(ids).size !== ids.length) throw new Error("board ids must be unique");
+    return this.transaction(() => {
+      for (const id of ids) {
+        if (!this.prepare("SELECT 1 FROM boards WHERE workspace_id = :workspace AND id = ?").get(id)) throw new StoreAccessError(404);
+      }
+      const now = nowIso(), stmt = this.prepare("UPDATE boards SET ord = ?, updated_at = ? WHERE workspace_id = :workspace AND id = ?");
+      ids.forEach((id, idx) => stmt.run(idx, now, id));
+      return this.listBoards();
     });
   }
   deleteBoard(id: string): boolean {

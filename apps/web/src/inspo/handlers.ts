@@ -1,6 +1,7 @@
 import { getLibrary, getStore as scopedStore } from "@stash/data";
 import { DIRECTION_REFS_MAX, type ItemSummary } from "@stash/schema";
 import { z } from "zod";
+import { liveRun } from "@/agent-server/state";
 import { DIRECTION_REFS_MIN, directionLibraryId, directionSource, directionVersion } from "@/genui/lib/direction/source";
 import { requestStoreScope } from "@/lib/auth/context";
 import { findSummary } from "@/library/server/catalog";
@@ -14,7 +15,15 @@ const DirectionRequestSchema = z.strictObject({
 });
 
 function personOnly(req: Request): Response | null {
-  return rejectForeignCaller(req) ?? (req.headers.has("x-stash-agent-run") ? Response.json({ error: "forbidden: the person starts this, not the agent" }, { status: 403 }) : null);
+  const foreign = rejectForeignCaller(req);
+  if (foreign) return foreign;
+  const runId = req.headers.get("x-stash-agent-run");
+  if (!runId) return null;
+  if (process.env.STASH_AUTH_MODE !== "google") {
+    const run = liveRun(runId);
+    if (run && !run.agentName.startsWith("byoa.")) return null;
+  }
+  return Response.json({ error: "forbidden: the person starts this, not the agent" }, { status: 403 });
 }
 
 let fontCache: { generated: string; local: Set<string>; byName: Map<string, string> } | null = null;

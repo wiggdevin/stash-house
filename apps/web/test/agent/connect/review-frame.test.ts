@@ -148,7 +148,7 @@ describe("renderReviewFrame & assertReviewCurrent", () => {
       [(x: World) => store().putItem({ ...x.font, payload: { ...(x.font.payload as object), files: [{ ...(x.font.payload as { files: object[] }).files[0], media: { root: "library", path: "fonts/gone.ttf" } }] } } as StashItem), 422, /missing/],
     ] as [(x: World) => void, number, RegExp][]) { const x = world(); fn(x); expect(await rejection(renderReviewFrame(inputOf(x)))).toMatchObject({ status, message: expect.stringMatching(re) }); }
 
-    const crowded = world(); for (let i = 0; i < 200; i++) addText(crowded.doc, { frameId: crowded.frameId, x: i, y: 1200, width: 10, height: 10, text: `t${i}` }, LOCAL);
+    const crowded = world(); const tpl = crowded.doc.getMap<Y.Map<unknown>>("artboards").get(crowded.headline)!.toJSON(); crowded.doc.transact(() => { const a = crowded.doc.getMap<Y.Map<unknown>>("artboards"); for (let i = 0; i < 400; i++) { const m = new Y.Map<unknown>(); for (const [k, v] of Object.entries(tpl)) m.set(k, v); m.set("id", `ov_${i}`); a.set(`ov_${i}`, m); } }, LOCAL);
     expect((await rejection(renderReviewFrame(inputOf(crowded)))).status).toBe(413);
     const heavy = world(); truncateSync(storeFile(mediaPath(heavy.art)), 151 * 1024 * 1024);
     expect((await rejection(renderReviewFrame(inputOf(heavy)))).status).toBe(413);

@@ -10,6 +10,7 @@ import { teach, type ConnectionAccess } from "./connect-guide";
 import { ToolError } from "./errors";
 import { assertFencedTool, assertSeatTool, withSeatLock } from "./fence";
 import { CanvasPeer, fetchOpenPeerGrant, fetchRunPeerGrant, freshGrantToken } from "./peer";
+import { CanvasPeerManager } from "./peer-manager";
 import { ImageResult, MAX_VIEW_CALLS, TOOL_DESCRIPTIONS, TOOL_HANDLERS, UNTRUSTED_PREFIX, untrusted, type ToolContext, type ToolHandlers } from "./tools";
 
 export const toolsForScope = (scope: ToolContext["config"]["scope"]): AgentToolName[] =>
@@ -99,12 +100,13 @@ export async function main(): Promise<void> {
   const fetchGrant = () => (config.mode === "google" ? fetchRunPeerGrant(api, canvasId!) : fetchOpenPeerGrant(config.api, canvasId!));
   const first = canvasId ? await fetchGrant() : null;
   const peer = canvasId && first ? await CanvasPeer.open({ url: config.sync, canvasId, documentName: first.documentName, token: freshGrantToken(first, fetchGrant), agentName: config.agentName }) : null;
-  const server = buildServer({ config, api, workspaceId: peer?.workspaceId, canvas: peer?.doc ?? null, flush: peer ? () => peer.flush() : undefined, ready: peer ? () => peer.ready() : undefined, budget: { generations: 0, removals: 0, views: 0, maker: {} }, jobs: new Set() });
+  const peerManager = new CanvasPeerManager({ config, api, initialPeer: peer });
+  const server = buildServer({ config, api, workspaceId: peer?.workspaceId, canvas: peer?.doc ?? null, peerManager, flush: peer ? () => peer.flush() : undefined, ready: peer ? () => peer.ready() : undefined, budget: { generations: 0, removals: 0, views: 0, maker: {} }, jobs: new Set() });
   let closing = false;
   const shutdown = async () => {
     if (closing) return;
     closing = true;
-    await peer?.flush().catch(() => {}); peer?.close(); await server.close().catch(() => {}); process.exit(0);
+    await peerManager.closeAll(); await server.close().catch(() => {}); process.exit(0);
   };
   process.stdin.on("end", shutdown); process.on("SIGTERM", shutdown); process.on("SIGINT", shutdown);
   await server.connect(new StdioServerTransport());

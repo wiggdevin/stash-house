@@ -1,4 +1,4 @@
-import { buildUserItem, deleteUploads, getIdentityStore, getStore, recoverOutstandingGeneration, saveUpload, UploadError, type GenerationFollowContext } from "@stash/data";
+import { buildUserItem, deleteUploads, getApprovalRecord, getIdentityStore, getStore, recoverOutstandingGeneration, retireApprovalRecord, saveApprovalRecord, saveUpload, UploadError, type GenerationFollowContext } from "@stash/data";
 import { agentEditRefusal, completeGeneration, frameChildren, generationTarget, landGeneration, listItemNodes, placedSize, placeGenerationPlaceholder, SERVER, setGenerationStatus, type OpOrigin } from "@stash/doc";
 import {
   CANVAS_ID_PATTERN, CreateItemInputSchema, generatedRights, GenEstimateRequestSchema, isFinalGenStatus, mediaUrl,
@@ -19,7 +19,7 @@ interface StartJobOptions { requestedBy: string; runId?: string; }
 type EstimateRouteArgs = Parameters<typeof estimateWithSources>[1] & { canvas?: GenEstimateRequest["canvas"] };
 export const MAX_OPEN_JOBS = 4;
 
-const JOB_TIMEOUT_MS = 7 * 60_000, APPROVAL_MAX = 500;
+const JOB_TIMEOUT_MS = 7 * 60_000, APPROVAL_MAX = 500, APPROVAL_TTL_MS = 24 * 60 * 60_000;
 const NOT_LIVE = "this agent run is not live: no estimate card was shown in the chat";
 const PRE_PROVIDER: ReadonlySet<GenErrorCode> = new Set(["source_not_found", "source_not_image", "references_unsupported", "cap_exceeded", "estimate_changed"]);
 const hex32 = () => crypto.randomUUID().replaceAll("-", "");
@@ -133,7 +133,22 @@ const trim = <K, V>(m: Map<K, V>, keep?: (value: V) => boolean) => { for (const 
 const slotOf = (canvasId: string, frameId: string) => `${canvasId}\u0000${frameId}`;
 const sourcesKey = (sources: readonly { itemId: string; part?: string | null }[]) => JSON.stringify(sources.map((s) => [s.itemId, s.part ?? null]));
 const sameActor = (a: StoreScope | undefined, b: StoreScope) => a?.workspaceId === b.workspaceId && a.userId === b.userId;
-const scopeOf = (k: string, storeScope: StoreScope) => { const a = book().approvals.get(k); return a && sameActor(a, storeScope) ? a : null; };
+function scopeOf(k: string, storeScope: StoreScope): Approval | null {
+  const b = book();
+  const cached = b.approvals.get(k);
+  if (cached) return sameActor(cached, storeScope) ? cached : null;
+  if (b.retired.has(k)) return null;
+  try {
+    const rec = getApprovalRecord<Quote>(getStore(storeScope), k);
+    if (!rec || rec.retiredBy !== null || Date.parse(rec.expiresAt) <= Date.now() || !sameActor(rec.quote, storeScope)) return null;
+    const hydrated: Approval = { ...rec.quote, starting: null };
+    b.approvals.set(k, hydrated);
+    trim(b.approvals, (a) => a.starting !== null);
+    return hydrated;
+  } catch {
+    return null;
+  }
+}
 const runCanvas = (run: LiveRun) => (run.scope.startsWith("canvas:") ? run.scope.slice("canvas:".length) : null);
 const refuseBusySlot = (canvasId: string, frameId: string) => { if (book().slots.has(slotOf(canvasId, frameId))) throw err(409, `a picture is already being made for frame ${frameId}; wait for it to finish`); };
 
@@ -238,15 +253,21 @@ export async function estimateForRequest(storeScope: StoreScope, input: Estimate
     const version = sourceApproval(sources, await sourceDigests(sources).catch(() => { throw changed("a source image is no longer available"); }));
     if (run?.closed) throw err(409, NOT_LIVE);
     const key = `a_${hex32()}`, { approvals } = book();
-    approvals.set(key, {
+    const quote: Quote = {
       workspaceId: storeScope.workspaceId, userId: storeScope.userId, mode: args.mode, prompt: args.prompt,
       sources: sourcesKey(args.sources), sourceApproval: version, provider: priced.provider, model: priced.model,
       resolution: priced.resolution ?? null, quality: priced.quality ?? null, aspect: priced.aspect ?? "",
       sourceCount: priced.sourceCount ?? 0, askedWidth: args.width ?? null, askedHeight: args.height ?? null,
       width: priced.width ?? null, height: priced.height ?? null, credits: priced.credits, canvasId, frameId,
-      state: target?.state ?? null, authority: run ? "run" : "owner", levelNamed, starting: null,
-    });
+      state: target?.state ?? null, authority: run ? "run" : "owner", levelNamed,
+    };
+    approvals.set(key, { ...quote, starting: null });
     trim(approvals, (a) => a.starting !== null);
+    try {
+      const store = getStore(storeScope);
+      saveApprovalRecord(store, { key, quote, expiresAt: new Date(Date.now() + APPROVAL_TTL_MS).toISOString() });
+      if (replaces) retireApprovalRecord(store, replaces, key);
+    } catch {}
     if (replaces) { book().next.set(replaces, key); trim(book().next); }
     const estimate: GenEstimate = { ...priced, approvalKey: key, issuedAt: Date.now() };
     run?.push({ type: "estimate", callId: "", estimate, ...cardRequest(run, args, choice, estimate, levelNamed) });

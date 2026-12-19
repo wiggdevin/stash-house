@@ -24,7 +24,9 @@ export const ProvenanceSchema = z.object({
   origin: z.enum(["library", "user", "derived"]), source: str, sourceUrl: strNull,
   packetPath: strNull, packetType: z.enum(PACKET_TYPES).nullable(), run: strNull,
   derivedFrom: ItemRefSchema.nullable(), generation: GenerationProvenanceSchema.nullable().optional(),
-  madeFrom: z.array(MadeFromSchema).max(200).nullable().optional(), sourceMeta: z.record(str, z.unknown()),
+  madeFrom: z.array(MadeFromSchema).max(200).nullable().optional(),
+  componentArtifactId: z.string().min(1).max(120).nullable().optional(),
+  sourceMeta: z.record(str, z.unknown()),
 });
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 

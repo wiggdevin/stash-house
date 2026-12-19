@@ -1,0 +1,1111 @@
+import type { ComponentArtifact } from "@stash/schema";
+
+export const SANDBOX_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:";
+
+export type PropFieldKind = "string" | "number" | "boolean" | "color" | "enum" | "json";
+
+export interface PropFieldDescriptor {
+  key: string;
+  label: string;
+  kind: PropFieldKind;
+  description?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: string[];
+  defaultValue?: unknown;
+}
+
+export interface SandboxDocOptions {
+  channelId?: string;
+}
+
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const COLOR_KEY_RE = /(?:color|bg|background|fill|stroke|accent|tint|hex|border|foreground)/i;
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function isSafePropKey(key: string): boolean {
+  return key.length > 0 && key.length <= 120 && !DANGEROUS_KEYS.has(key);
+}
+
+export function sanitizePropsRecord(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (isSafePropKey(k) && v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function escapeStyleClose(css: string): string {
+  return css.replace(/<\/style/gi, "<\\/style");
+}
+
+function escapeScriptClose(js: string): string {
+  return js.replace(/<\/script/gi, "<\\/script");
+}
+
+function formatPropLabel(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function numOrUndef(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+export function extractPropFields(
+  propsSchema: Record<string, unknown> | undefined,
+  defaultProps: Record<string, unknown> | undefined,
+  currentProps: Record<string, unknown> | undefined,
+): PropFieldDescriptor[] {
+  const fields = new Map<string, PropFieldDescriptor>();
+  const schemaProps = isRecord(propsSchema?.properties)
+    ? (propsSchema.properties as Record<string, unknown>)
+    : isRecord(propsSchema) && !("type" in propsSchema && propsSchema.type === "object" && !propsSchema.properties)
+      ? Object.fromEntries(
+          Object.entries(propsSchema).filter(
+            ([k]) => !["type", "$schema", "title", "description", "required", "additionalProperties"].includes(k),
+          ),
+        )
+      : {};
+
+  const allKeys = new Set<string>([
+    ...Object.keys(schemaProps),
+    ...Object.keys(defaultProps ?? {}),
+    ...Object.keys(currentProps ?? {}),
+  ]);
+
+  for (const key of allKeys) {
+    if (!isSafePropKey(key)) continue;
+    const rawSpec = schemaProps[key];
+    const spec = isRecord(rawSpec) ? rawSpec : typeof rawSpec === "string" ? { type: rawSpec } : {};
+    const sample = currentProps?.[key] !== undefined ? currentProps[key] : spec.default !== undefined ? spec.default : defaultProps?.[key];
+    const label = typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : formatPropLabel(key);
+    const description = typeof spec.description === "string" ? spec.description : undefined;
+
+    if (Array.isArray(spec.enum) && spec.enum.length > 0 && spec.enum.every((x) => typeof x === "string" || typeof x === "number")) {
+      fields.set(key, {
+        key,
+        label,
+        kind: "enum",
+        description,
+        options: spec.enum.map(String),
+        defaultValue: defaultProps?.[key] ?? spec.default,
+      });
+      continue;
+    }
+
+    const declaredType = typeof spec.type === "string" ? spec.type.toLowerCase() : undefined;
+    const format = typeof spec.format === "string" ? spec.format.toLowerCase() : undefined;
+
+    if (declaredType === "boolean" || (declaredType === undefined && typeof sample === "boolean")) {
+      fields.set(key, { key, label, kind: "boolean", description, defaultValue: defaultProps?.[key] ?? spec.default });
+      continue;
+    }
+
+    if (
+      declaredType === "number" ||
+      declaredType === "integer" ||
+      (declaredType === undefined && typeof sample === "number")
+    ) {
+      const min = numOrUndef(spec.minimum ?? spec.min);
+      const max = numOrUndef(spec.maximum ?? spec.max);
+      const step = numOrUndef(spec.step ?? spec.multipleOf) ?? (declaredType === "integer" ? 1 : undefined);
+      fields.set(key, {
+        key,
+        label,
+        kind: "number",
+        description,
+        min,
+        max,
+        step,
+        defaultValue: defaultProps?.[key] ?? spec.default,
+      });
+      continue;
+    }
+
+    if (
+      declaredType === "color" ||
+      format === "color" ||
+      (typeof sample === "string" && HEX_COLOR_RE.test(sample.trim())) ||
+      (COLOR_KEY_RE.test(key) && (sample === undefined || typeof sample === "string"))
+    ) {
+      fields.set(key, { key, label, kind: "color", description, defaultValue: defaultProps?.[key] ?? spec.default });
+      continue;
+    }
+
+    if (
+      declaredType === "array" ||
+      declaredType === "object" ||
+      (declaredType === undefined && sample !== undefined && sample !== null && typeof sample === "object")
+    ) {
+      fields.set(key, { key, label, kind: "json", description, defaultValue: defaultProps?.[key] ?? spec.default });
+      continue;
+    }
+
+    fields.set(key, { key, label, kind: "string", description, defaultValue: defaultProps?.[key] ?? spec.default });
+  }
+
+  return [...fields.values()];
+}
+
+export function formatExportSource(artifact: Pick<ComponentArtifact, "title" | "runtime" | "code" | "css">): string {
+  const css = artifact.css?.trim() ?? "";
+  if (artifact.runtime === "html") {
+    return css ? `<style>\n${css}\n</style>\n\n${artifact.code}` : artifact.code;
+  }
+  if (artifact.runtime === "react") {
+    return css ? `/* Styles for ${artifact.title} */\n/*\n${css}\n*/\n\n${artifact.code}` : artifact.code;
+  }
+  return css ? `/* CSS */\n${css}\n\n/* Declarative Spec */\n${artifact.code}` : artifact.code;
+}
+
+// ---------------------------------------------------------------------------
+// Lightweight JSX -> React.createElement transpiler (host-side, no eval in CSP)
+// ---------------------------------------------------------------------------
+
+const JSX_PRECEDING_KEYWORDS = new Set([
+  "return",
+  "yield",
+  "await",
+  "case",
+  "default",
+  "else",
+  "throw",
+  "of",
+  "in",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+]);
+
+function canStartJsx(code: string, pos: number): boolean {
+  let i = pos - 1;
+  while (i >= 0 && /\s/.test(code[i]!)) i--;
+  if (i < 0) return true;
+  const ch = code[i]!;
+  if ("([{,;:?=!&|+-*/%^~>".includes(ch)) {
+    if (ch === "+" && code[i - 1] === "+") return false;
+    if (ch === "-" && code[i - 1] === "-") return false;
+    return true;
+  }
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = i;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(code[start - 1]!)) start--;
+    const word = code.slice(start, i + 1);
+    return JSX_PRECEDING_KEYWORDS.has(word);
+  }
+  return false;
+}
+
+function isJsxOpeningAt(code: string, pos: number): boolean {
+  if (code[pos] !== "<") return false;
+  if (!canStartJsx(code, pos)) return false;
+  const next = code[pos + 1];
+  if (next === ">") return true; // Fragment <>
+  if (!next || !/[A-Za-z_$]/.test(next)) return false;
+  let j = pos + 1;
+  while (j < code.length && /[A-Za-z0-9_$.:-]/.test(code[j]!)) j++;
+  const after = code[j];
+  return after === ">" || after === "/" || (after !== undefined && /\s/.test(after));
+}
+
+function readBalancedBraces(code: string, start: number): { content: string; end: number } {
+  // start points to '{'
+  let depth = 0;
+  let i = start;
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === '"' || ch === "'" || ch === "`") {
+      i = skipStringOrTemplate(code, i);
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "/") {
+      i = code.indexOf("\n", i);
+      if (i === -1) return { content: code.slice(start + 1), end: code.length };
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "*") {
+      const endComment = code.indexOf("*/", i + 2);
+      i = endComment === -1 ? code.length : endComment + 2;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return { content: code.slice(start + 1, i), end: i + 1 };
+    }
+    i++;
+  }
+  return { content: code.slice(start + 1), end: code.length };
+}
+
+function skipStringOrTemplate(code: string, start: number): number {
+  const quote = code[start]!;
+  let i = start + 1;
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (quote === "`" && ch === "$" && code[i + 1] === "{") {
+      const { end } = readBalancedBraces(code, i + 1);
+      i = end;
+      continue;
+    }
+    if (ch === quote) return i + 1;
+    i++;
+  }
+  return code.length;
+}
+
+function cleanJsxText(raw: string): string {
+  if (!raw.includes("\n")) return raw;
+  const lines = raw.split("\n");
+  const cleaned: string[] = [];
+  for (let idx = 0; idx < lines.length; idx++) {
+    let line = lines[idx]!;
+    if (idx > 0) line = line.replace(/^[ \t]+/, "");
+    if (idx < lines.length - 1) line = line.replace(/[ \t]+$/, "");
+    if (line.length > 0) cleaned.push(line);
+  }
+  return cleaned.join(" ");
+}
+
+function parseJsxElement(code: string, start: number): { out: string; end: number } | null {
+  if (code[start] !== "<") return null;
+  let i = start + 1;
+  let tag = "";
+  let isFragment = false;
+
+  if (code[i] === ">") {
+    isFragment = true;
+    i++;
+  } else {
+    const nameStart = i;
+    while (i < code.length && /[A-Za-z0-9_$.:-]/.test(code[i]!)) i++;
+    tag = code.slice(nameStart, i);
+    if (!tag) return null;
+  }
+
+  const propParts: Array<{ spread?: string; key?: string; value?: string }> = [];
+  let selfClosing = false;
+
+  if (!isFragment) {
+    while (i < code.length) {
+      while (i < code.length && /\s/.test(code[i]!)) i++;
+      if (i >= code.length) return null;
+      if (code[i] === "/" && code[i + 1] === ">") {
+        selfClosing = true;
+        i += 2;
+        break;
+      }
+      if (code[i] === ">") {
+        i++;
+        break;
+      }
+      if (code[i] === "{") {
+        const { content, end } = readBalancedBraces(code, i);
+        i = end;
+        const trimmed = content.trim();
+        if (trimmed.startsWith("...")) {
+          propParts.push({ spread: transformJsxCode(trimmed.slice(3).trim()) });
+        }
+        continue;
+      }
+      const attrStart = i;
+      while (i < code.length && /[A-Za-z0-9_:-]/.test(code[i]!)) i++;
+      const attrName = code.slice(attrStart, i);
+      if (!attrName) return null;
+      while (i < code.length && /\s/.test(code[i]!)) i++;
+      if (code[i] !== "=") {
+        propParts.push({ key: attrName, value: "true" });
+        continue;
+      }
+      i++; // skip '='
+      while (i < code.length && /\s/.test(code[i]!)) i++;
+      if (code[i] === '"' || code[i] === "'") {
+        const endStr = skipStringOrTemplate(code, i);
+        propParts.push({ key: attrName, value: code.slice(i, endStr) });
+        i = endStr;
+      } else if (code[i] === "{") {
+        const { content, end } = readBalancedBraces(code, i);
+        propParts.push({ key: attrName, value: `(${transformJsxCode(content)})` });
+        i = end;
+      } else {
+        return null;
+      }
+    }
+  }
+
+  const children: string[] = [];
+  if (!selfClosing) {
+    let textStart = i;
+    const flushText = (endIdx: number) => {
+      if (endIdx <= textStart) return;
+      const cleaned = cleanJsxText(code.slice(textStart, endIdx));
+      if (cleaned.length > 0) children.push(JSON.stringify(cleaned));
+    };
+
+    while (i < code.length) {
+      if (code[i] === "<" && code[i + 1] === "/") {
+        flushText(i);
+        i += 2;
+        const closeStart = i;
+        while (i < code.length && code[i] !== ">") i++;
+        const closeTag = code.slice(closeStart, i).trim();
+        if (code[i] === ">") i++;
+        if (isFragment ? closeTag === "" : closeTag === tag) {
+          break;
+        }
+        break;
+      }
+      if (code[i] === "{") {
+        flushText(i);
+        const { content, end } = readBalancedBraces(code, i);
+        const expr = content.trim();
+        // Skip JSX comments {/* ... */}
+        if (expr.length > 0 && !(expr.startsWith("/*") && expr.endsWith("*/"))) {
+          children.push(transformJsxCode(expr));
+        }
+        i = end;
+        textStart = i;
+        continue;
+      }
+      if (code[i] === "<") {
+        flushText(i);
+        const child = parseJsxElement(code, i);
+        if (child) {
+          children.push(child.out);
+          i = child.end;
+          textStart = i;
+          continue;
+        }
+      }
+      i++;
+    }
+  }
+
+  const tagExpr = isFragment
+    ? "React.Fragment"
+    : /^[a-z]/.test(tag) && !tag.includes(".")
+      ? JSON.stringify(tag)
+      : tag;
+
+  let propsExpr = "null";
+  if (propParts.length > 0) {
+    const hasSpread = propParts.some((p) => p.spread !== undefined);
+    if (!hasSpread) {
+      const pairs = propParts.map((p) => `${JSON.stringify(p.key!)}: ${p.value}`);
+      propsExpr = `{ ${pairs.join(", ")} }`;
+    } else {
+      const chunks: string[] = [];
+      let currentPairs: string[] = [];
+      const flushPairs = () => {
+        if (currentPairs.length) {
+          chunks.push(`{ ${currentPairs.join(", ")} }`);
+          currentPairs = [];
+        }
+      };
+      for (const p of propParts) {
+        if (p.spread !== undefined) {
+          flushPairs();
+          chunks.push(p.spread);
+        } else {
+          currentPairs.push(`${JSON.stringify(p.key!)}: ${p.value}`);
+        }
+      }
+      flushPairs();
+      propsExpr = `Object.assign({}, ${chunks.join(", ")})`;
+    }
+  }
+
+  const args = [tagExpr, propsExpr, ...children].join(", ");
+  return { out: `React.createElement(${args})`, end: i };
+}
+
+function transformJsxCode(code: string): string {
+  let out = "";
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const end = skipStringOrTemplate(code, i);
+      out += code.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "/") {
+      const nl = code.indexOf("\n", i);
+      const end = nl === -1 ? code.length : nl + 1;
+      out += code.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "*") {
+      const endC = code.indexOf("*/", i + 2);
+      const end = endC === -1 ? code.length : endC + 2;
+      out += code.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "<" && isJsxOpeningAt(code, i)) {
+      const parsed = parseJsxElement(code, i);
+      if (parsed) {
+        out += parsed.out;
+        i = parsed.end;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+export function transpileLightJsx(source: string): string {
+  // Strip ESM imports (React & hooks are pre-bound in sandbox scope)
+  let code = source.replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["']\s*;?\s*$/gm, "");
+  code = code.replace(/^\s*import\s+["'][^"']+["']\s*;?\s*$/gm, "");
+
+  // Capture default or named component export
+  let hasDefaultExport = false;
+  code = code.replace(/export\s+default\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)/, (_m, name: string) => {
+    hasDefaultExport = true;
+    return `function ${name}`;
+  });
+  if (hasDefaultExport) {
+    const fnMatch = /\bexport\s+default\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(source);
+    if (fnMatch) code += `\nvar __STASH_COMPONENT__ = ${fnMatch[1]};`;
+  } else if (/\bexport\s+default\s+/.test(code)) {
+    code = code.replace(/\bexport\s+default\s+/, "var __STASH_COMPONENT__ = ");
+  } else {
+    code = code.replace(/\bexport\s+(?=(?:function|const|let|var|class)\b)/g, "");
+  }
+
+  try {
+    return transformJsxCode(code);
+  } catch {
+    return code;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sandbox HTML Document Builder
+// ---------------------------------------------------------------------------
+
+function buildBridgeScript(
+  artifact: Pick<ComponentArtifact, "id" | "title" | "runtime" | "version">,
+  props: Record<string, unknown>,
+  channelId: string,
+): string {
+  const safeProps = safeInlineJson(sanitizePropsRecord(props));
+  const safeMeta = safeInlineJson({
+    id: artifact.id,
+    title: artifact.title,
+    runtime: artifact.runtime,
+    version: artifact.version,
+  });
+  const safeChannel = safeInlineJson(channelId);
+  const safeArtifactId = safeInlineJson(artifact.id);
+
+  return `(function(){
+  var CHANNEL_ID = ${safeChannel};
+  var ARTIFACT_ID = ${safeArtifactId};
+  var listeners = [];
+  window.STASH_ARTIFACT = ${safeMeta};
+  window.STASH_PROPS = ${safeProps};
+
+  function cloneProps(obj) {
+    var out = {};
+    if (obj && typeof obj === "object") {
+      var keys = Object.keys(obj);
+      for (var i = 0; i < keys.length; i++) out[keys[i]] = obj[keys[i]];
+    }
+    return out;
+  }
+
+  function notify() {
+    var snap = cloneProps(window.STASH_PROPS);
+    for (var i = 0; i < listeners.length; i++) {
+      try { listeners[i](snap); } catch (err) { reportError(err); }
+    }
+  }
+
+  function post(msg) {
+    try {
+      if (window.parent && window.parent !== window) {
+        msg.source = "stash-widget";
+        msg.channelId = CHANNEL_ID;
+        msg.artifactId = ARTIFACT_ID;
+        window.parent.postMessage(msg, "*");
+      }
+    } catch (_) {}
+  }
+
+  function reportError(err) {
+    var text = err && err.message ? String(err.message) : String(err || "Widget runtime error");
+    post({ type: "error", message: text });
+    var el = document.getElementById("stash-sandbox-error");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "stash-sandbox-error";
+      el.style.cssText = "margin:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(248,113,113,.35);background:rgba(127,29,29,.35);color:#fecaca;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;";
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+  }
+
+  window.stashWidget = {
+    getProps: function() { return cloneProps(window.STASH_PROPS); },
+    setProp: function(key, value) {
+      if (typeof key !== "string" || !key || key === "__proto__" || key === "constructor" || key === "prototype") return;
+      var next = cloneProps(window.STASH_PROPS);
+      next[key] = value;
+      window.STASH_PROPS = next;
+      notify();
+      post({ type: "setProp", key: key, value: value });
+    },
+    setProps: function(patch) {
+      if (!patch || typeof patch !== "object") return;
+      var next = cloneProps(window.STASH_PROPS);
+      var keys = Object.keys(patch);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        next[k] = patch[k];
+      }
+      window.STASH_PROPS = next;
+      notify();
+      post({ type: "setProps", props: patch });
+    },
+    emit: function(event, payload) {
+      post({ type: "emit", event: String(event || ""), payload: payload });
+    },
+    onProps: function(fn) {
+      if (typeof fn !== "function") return function() {};
+      listeners.push(fn);
+      return function() {
+        var idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      };
+    }
+  };
+
+  window.addEventListener("message", function(ev) {
+    var d = ev && ev.data;
+    if (!d || typeof d !== "object" || d.source !== "stash-host") return;
+    if (d.channelId && d.channelId !== CHANNEL_ID) return;
+    if (d.type === "props" && d.props && typeof d.props === "object") {
+      window.STASH_PROPS = cloneProps(d.props);
+      notify();
+    }
+  });
+
+  window.addEventListener("error", function(ev) { reportError(ev.error || ev.message); });
+  window.addEventListener("unhandledrejection", function(ev) { reportError(ev.reason); });
+  window.__stashReportError = reportError;
+})();`;
+}
+
+const MICRO_REACT_RUNTIME = `(function(){
+  var SVG_TAGS = { svg:1, path:1, circle:1, rect:1, line:1, polyline:1, polygon:1, ellipse:1, g:1, defs:1, linearGradient:1, radialGradient:1, stop:1, text:1, tspan:1, clipPath:1, mask:1 };
+  var Fragment = Symbol("Fragment");
+  var rootComponent = null;
+  var rootContainer = null;
+  var hookStates = [];
+  var hookIdx = 0;
+  var pendingEffects = [];
+  var activeCleanups = [];
+  var renderScheduled = false;
+
+  function flatten(arr, out) {
+    for (var i = 0; i < arr.length; i++) {
+      var item = arr[i];
+      if (Array.isArray(item)) flatten(item, out);
+      else if (item !== null && item !== undefined && item !== false && item !== true) out.push(item);
+    }
+    return out;
+  }
+
+  function createElement(type, props) {
+    var children = [];
+    for (var i = 2; i < arguments.length; i++) children.push(arguments[i]);
+    var nextProps = {};
+    if (props && typeof props === "object") {
+      var keys = Object.keys(props);
+      for (var k = 0; k < keys.length; k++) nextProps[keys[k]] = props[keys[k]];
+    }
+    nextProps.children = flatten(children, []);
+    return { $$vnode: true, type: type, props: nextProps };
+  }
+
+  function scheduleRender() {
+    if (renderScheduled) return;
+    renderScheduled = true;
+    Promise.resolve().then(function() {
+      renderScheduled = false;
+      renderRoot();
+    });
+  }
+
+  function useState(initial) {
+    var idx = hookIdx++;
+    if (hookStates.length <= idx) {
+      hookStates[idx] = typeof initial === "function" ? initial() : initial;
+    }
+    var setState = function(next) {
+      var prev = hookStates[idx];
+      var resolved = typeof next === "function" ? next(prev) : next;
+      if (resolved !== prev) {
+        hookStates[idx] = resolved;
+        scheduleRender();
+      }
+    };
+    return [hookStates[idx], setState];
+  }
+
+  function useRef(initial) {
+    var idx = hookIdx++;
+    if (hookStates.length <= idx) hookStates[idx] = { current: initial };
+    return hookStates[idx];
+  }
+
+  function depsChanged(prev, next) {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (var i = 0; i < prev.length; i++) if (prev[i] !== next[i]) return true;
+    return false;
+  }
+
+  function useMemo(factory, deps) {
+    var idx = hookIdx++;
+    var entry = hookStates[idx];
+    if (!entry || depsChanged(entry.deps, deps)) {
+      entry = { value: factory(), deps: deps };
+      hookStates[idx] = entry;
+    }
+    return entry.value;
+  }
+
+  function useCallback(fn, deps) {
+    return useMemo(function() { return fn; }, deps);
+  }
+
+  function useEffect(fn, deps) {
+    var idx = hookIdx++;
+    var entry = hookStates[idx];
+    if (!entry || deps === undefined || depsChanged(entry.deps, deps)) {
+      hookStates[idx] = { deps: deps };
+      pendingEffects.push({ idx: idx, fn: fn });
+    }
+  }
+
+  function toKebab(str) {
+    return str.replace(/[A-Z]/g, function(m) { return "-" + m.toLowerCase(); });
+  }
+
+  function mountVNode(vnode) {
+    if (vnode === null || vnode === undefined || vnode === false || vnode === true) return document.createTextNode("");
+    if (typeof vnode === "string" || typeof vnode === "number") return document.createTextNode(String(vnode));
+    if (Array.isArray(vnode)) {
+      var df = document.createDocumentFragment();
+      for (var a = 0; a < vnode.length; a++) df.appendChild(mountVNode(vnode[a]));
+      return df;
+    }
+    if (!vnode.$$vnode) return document.createTextNode(String(vnode));
+    if (vnode.type === Fragment) {
+      var frag = document.createDocumentFragment();
+      var kids = vnode.props.children || [];
+      for (var f = 0; f < kids.length; f++) frag.appendChild(mountVNode(kids[f]));
+      return frag;
+    }
+    if (typeof vnode.type === "function") {
+      return mountVNode(vnode.type(vnode.props));
+    }
+    var tag = String(vnode.type);
+    var el = SVG_TAGS[tag]
+      ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+      : document.createElement(tag);
+    var props = vnode.props || {};
+    var keys = Object.keys(props);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var val = props[k];
+      if (k === "children" || k === "key" || val === undefined || val === null) continue;
+      if (k === "ref") {
+        if (typeof val === "function") val(el);
+        else if (val && typeof val === "object") val.current = el;
+      } else if (k === "className") {
+        if (SVG_TAGS[tag]) el.setAttribute("class", String(val));
+        else el.className = String(val);
+      } else if (k === "htmlFor") {
+        el.setAttribute("for", String(val));
+      } else if (k === "style" && typeof val === "object") {
+        var skeys = Object.keys(val);
+        for (var s = 0; s < skeys.length; s++) {
+          var sk = skeys[s], sv = val[sk];
+          if (sv === undefined || sv === null) continue;
+          if (sk.indexOf("--") === 0) el.style.setProperty(sk, String(sv));
+          else el.style.setProperty(toKebab(sk), typeof sv === "number" && !/^(opacity|zIndex|fontWeight|lineHeight|flex|flexGrow|flexShrink|order|scale)$/.test(sk) ? sv + "px" : String(sv));
+        }
+      } else if (k === "dangerouslySetInnerHTML" && val && typeof val.__html === "string") {
+        el.innerHTML = val.__html;
+      } else if (k.indexOf("on") === 0 && typeof val === "function") {
+        var evName = k.slice(2).toLowerCase();
+        if (evName === "change" && (tag === "input" || tag === "textarea") && props.type !== "checkbox" && props.type !== "radio") {
+          el.addEventListener("input", val);
+        } else {
+          el.addEventListener(evName, val);
+        }
+      } else if (k === "value" && (tag === "input" || tag === "textarea" || tag === "select")) {
+        el.value = String(val);
+      } else if (k === "checked" && tag === "input") {
+        el.checked = Boolean(val);
+      } else if (typeof val === "boolean") {
+        if (val) el.setAttribute(k, "");
+      } else {
+        el.setAttribute(k, String(val));
+      }
+    }
+    var children = props.children || [];
+    for (var c = 0; c < children.length; c++) el.appendChild(mountVNode(children[c]));
+    return el;
+  }
+
+  function renderRoot() {
+    if (!rootComponent || !rootContainer) return;
+    hookIdx = 0;
+    pendingEffects = [];
+    try {
+      var props = window.stashWidget.getProps();
+      var merged = Object.assign({}, props, {
+        props: props,
+        setProp: window.stashWidget.setProp,
+        setProps: window.stashWidget.setProps,
+        emit: window.stashWidget.emit
+      });
+      var tree = rootComponent(merged);
+      rootContainer.innerHTML = "";
+      rootContainer.appendChild(mountVNode(tree));
+      for (var i = 0; i < pendingEffects.length; i++) {
+        var eff = pendingEffects[i];
+        if (typeof activeCleanups[eff.idx] === "function") {
+          try { activeCleanups[eff.idx](); } catch (_) {}
+        }
+        var cleanup = eff.fn();
+        activeCleanups[eff.idx] = typeof cleanup === "function" ? cleanup : null;
+      }
+    } catch (err) {
+      if (window.__stashReportError) window.__stashReportError(err);
+    }
+  }
+
+  window.React = {
+    createElement: createElement,
+    Fragment: Fragment,
+    useState: useState,
+    useEffect: useEffect,
+    useMemo: useMemo,
+    useRef: useRef,
+    useCallback: useCallback
+  };
+  window.h = createElement;
+  window.Fragment = Fragment;
+  window.useState = useState;
+  window.useEffect = useEffect;
+  window.useMemo = useMemo;
+  window.useRef = useRef;
+  window.useCallback = useCallback;
+  window.__stashMountReact = function(comp, container) {
+    rootComponent = comp;
+    rootContainer = container;
+    renderRoot();
+    window.stashWidget.onProps(function() { renderRoot(); });
+  };
+})();`;
+
+const DECLARATIVE_RUNTIME = `(function(){
+  function interpolate(val, props) {
+    if (typeof val !== "string") return val;
+    return val.replace(/\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*\\}\\}/g, function(_, key) {
+      return props[key] !== undefined && props[key] !== null ? String(props[key]) : "";
+    });
+  }
+
+  function applyStyle(el, style) {
+    if (!style || typeof style !== "object") return;
+    var keys = Object.keys(style);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i], v = style[k];
+      if (v !== undefined && v !== null) el.style[k] = String(v);
+    }
+  }
+
+  function renderNode(node, props) {
+    if (node === null || node === undefined) return document.createTextNode("");
+    if (typeof node === "string" || typeof node === "number") return document.createTextNode(interpolate(String(node), props));
+    if (Array.isArray(node)) {
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < node.length; i++) frag.appendChild(renderNode(node[i], props));
+      return frag;
+    }
+    if (typeof node !== "object") return document.createTextNode(String(node));
+    var t = String(node.type || node.kind || "box").toLowerCase();
+    var el;
+    if (t === "heading" || t === "title") {
+      el = document.createElement("h2");
+      el.style.cssText = "margin:0;font-size:15px;font-weight:600;color:#f5f5f5;";
+      el.textContent = interpolate(String(node.text ?? node.label ?? node.title ?? ""), props);
+    } else if (t === "text" || t === "subtitle" || t === "label") {
+      el = document.createElement("p");
+      el.style.cssText = "margin:0;font-size:12px;color:#d4d4d8;line-height:1.45;";
+      el.textContent = interpolate(String(node.text ?? node.label ?? node.value ?? ""), props);
+    } else if (t === "badge" || t === "tag") {
+      el = document.createElement("span");
+      el.style.cssText = "display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;border:1px solid #3f3f46;background:#27272a;color:#e4e4e7;";
+      el.textContent = interpolate(String(node.text ?? node.label ?? ""), props);
+    } else if (t === "button") {
+      el = document.createElement("button");
+      el.type = "button";
+      el.style.cssText = "padding:6px 12px;border-radius:8px;border:1px solid #3f3f46;background:#f4f4f5;color:#111113;font-size:12px;font-weight:500;cursor:pointer;";
+      el.textContent = interpolate(String(node.label ?? node.text ?? "Action"), props);
+      el.addEventListener("click", function() {
+        if (node.setProp && typeof node.setProp === "object") {
+          window.stashWidget.setProps(node.setProp);
+        } else if (typeof node.prop === "string" && "value" in node) {
+          window.stashWidget.setProp(node.prop, node.value);
+        } else if (typeof node.toggleProp === "string") {
+          window.stashWidget.setProp(node.toggleProp, !props[node.toggleProp]);
+        }
+        if (typeof node.emit === "string") {
+          window.stashWidget.emit(node.emit, node.payload);
+        }
+      });
+    } else if (t === "input" || t === "text-input") {
+      el = document.createElement("input");
+      el.type = "text";
+      var bindKey = node.prop || node.bind;
+      el.value = bindKey && props[bindKey] !== undefined ? String(props[bindKey]) : interpolate(String(node.value ?? ""), props);
+      if (node.placeholder) el.placeholder = String(node.placeholder);
+      el.style.cssText = "width:100%;padding:6px 8px;border-radius:6px;border:1px solid #3f3f46;background:#18181b;color:#f4f4f5;font-size:12px;";
+      if (bindKey) el.addEventListener("input", function(e) { window.stashWidget.setProp(bindKey, e.target.value); });
+    } else if (t === "slider" || t === "range") {
+      el = document.createElement("input");
+      el.type = "range";
+      var rKey = node.prop || node.bind;
+      if (node.min !== undefined) el.min = String(node.min);
+      if (node.max !== undefined) el.max = String(node.max);
+      if (node.step !== undefined) el.step = String(node.step);
+      el.value = rKey && props[rKey] !== undefined ? String(props[rKey]) : String(node.value ?? 50);
+      el.style.cssText = "width:100%;accent-color:#a1a1aa;";
+      if (rKey) el.addEventListener("input", function(e) { window.stashWidget.setProp(rKey, Number(e.target.value)); });
+    } else if (t === "toggle" || t === "switch" || t === "checkbox") {
+      el = document.createElement("label");
+      el.style.cssText = "display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#e4e4e7;cursor:pointer;";
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      var tKey = node.prop || node.bind;
+      cb.checked = tKey ? Boolean(props[tKey]) : Boolean(node.checked);
+      if (tKey) cb.addEventListener("change", function(e) { window.stashWidget.setProp(tKey, Boolean(e.target.checked)); });
+      el.appendChild(cb);
+      if (node.label) el.appendChild(document.createTextNode(interpolate(String(node.label), props)));
+    } else if (t === "swatch" || t === "color") {
+      el = document.createElement("div");
+      var hex = interpolate(String(node.color ?? node.value ?? "#6366f1"), props);
+      el.style.cssText = "display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#d4d4d8;";
+      var dot = document.createElement("span");
+      dot.style.cssText = "display:inline-block;width:16px;height:16px;border-radius:4px;border:1px solid rgba(255,255,255,.2);background:" + hex + ";";
+      el.appendChild(dot);
+      el.appendChild(document.createTextNode(interpolate(String(node.label ?? hex), props)));
+    } else if (t === "progress") {
+      el = document.createElement("div");
+      el.style.cssText = "width:100%;height:6px;border-radius:999px;background:#27272a;overflow:hidden;";
+      var bar = document.createElement("div");
+      var pct = Math.max(0, Math.min(100, Number(node.prop ? props[node.prop] : node.value) || 0));
+      bar.style.cssText = "height:100%;background:#e4e4e7;width:" + pct + "%;transition:width .15s ease;";
+      el.appendChild(bar);
+    } else if (t === "divider") {
+      el = document.createElement("hr");
+      el.style.cssText = "border:0;border-top:1px solid #27272a;margin:4px 0;width:100%;";
+    } else if (t === "metric" || t === "stat") {
+      el = document.createElement("div");
+      el.style.cssText = "display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:8px;background:#18181b;border:1px solid #27272a;";
+      var ml = document.createElement("span");
+      ml.style.cssText = "font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#a1a1aa;";
+      ml.textContent = interpolate(String(node.label ?? ""), props);
+      var mv = document.createElement("strong");
+      mv.style.cssText = "font-size:18px;font-weight:600;color:#fafafa;";
+      mv.textContent = interpolate(String(node.value ?? ""), props);
+      el.appendChild(ml);
+      el.appendChild(mv);
+    } else {
+      el = document.createElement("div");
+      if (t === "row" || t === "hstack") {
+        el.style.cssText = "display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;";
+      } else if (t === "grid") {
+        var cols = Number(node.columns) || 2;
+        el.style.cssText = "display:grid;grid-template-columns:repeat(" + cols + ",minmax(0,1fr));gap:8px;";
+      } else if (t === "card") {
+        el.style.cssText = "display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;border:1px solid #27272a;background:#141417;";
+      } else {
+        el.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+      }
+      if (node.title) {
+        var h = document.createElement("h3");
+        h.style.cssText = "margin:0;font-size:13px;font-weight:600;color:#f4f4f5;";
+        h.textContent = interpolate(String(node.title), props);
+        el.appendChild(h);
+      }
+      if (Array.isArray(node.children)) {
+        for (var c = 0; c < node.children.length; c++) el.appendChild(renderNode(node.children[c], props));
+      }
+    }
+    if (node.className) el.className = String(node.className);
+    applyStyle(el, node.style);
+    return el;
+  }
+
+  window.__stashMountDeclarative = function(spec, container) {
+    function draw() {
+      container.innerHTML = "";
+      container.appendChild(renderNode(spec, window.stashWidget.getProps()));
+    }
+    draw();
+    window.stashWidget.onProps(draw);
+  };
+})();`;
+
+function interpolateHtmlTemplate(html: string, props: Record<string, unknown>): string {
+  return html.replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (_m, key: string) => {
+    if (!Object.prototype.hasOwnProperty.call(props, key)) return _m;
+    const val = props[key];
+    return val === null || val === undefined ? "" : escapeHtml(String(val));
+  });
+}
+
+function unwrapFullHtmlDocument(code: string): { bodyHtml: string; extraCss: string } {
+  const styles: string[] = [];
+  let stripped = code.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css: string) => {
+    styles.push(css);
+    return "";
+  });
+  // Remove any untrusted <meta> or <base> tags so strict CSP is never weakened
+  stripped = stripped.replace(/<(?:meta|base)\b[^>]*>/gi, "");
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(stripped);
+  const bodyHtml = bodyMatch ? bodyMatch[1]! : stripped.replace(/<\/?(?:!doctype|html|head|body)\b[^>]*>/gi, "");
+  return { bodyHtml, extraCss: styles.join("\n") };
+}
+
+const BASE_SANDBOX_CSS = `*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;min-height:100%;background:#111113;color:#e4e4e7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+#stash-root{width:100%;min-height:100%;padding:12px}`;
+
+export function buildSandboxSrcDoc(
+  artifact: Pick<ComponentArtifact, "id" | "title" | "runtime" | "code" | "css" | "version">,
+  props: Record<string, unknown> = {},
+  options: SandboxDocOptions = {},
+): string {
+  const safeProps = sanitizePropsRecord(props);
+  const channelId = options.channelId ?? `ch_${artifact.id}`;
+  const bridge = buildBridgeScript(artifact, safeProps, channelId);
+
+  let extraCss = artifact.css ?? "";
+  let bodyContent = `<div id="stash-root"></div>`;
+  let runtimeScript = "";
+
+  if (artifact.runtime === "html") {
+    const looksFullDoc = /<(?:!doctype|html|head|body)\b/i.test(artifact.code);
+    const extracted = looksFullDoc
+      ? unwrapFullHtmlDocument(artifact.code)
+      : { bodyHtml: artifact.code.replace(/<(?:meta|base)\b[^>]*>/gi, ""), extraCss: "" };
+    if (extracted.extraCss) extraCss = `${extraCss}\n${extracted.extraCss}`;
+    const renderedHtml = interpolateHtmlTemplate(extracted.bodyHtml, safeProps);
+    bodyContent = `<div id="stash-root">${renderedHtml}</div>`;
+  } else if (artifact.runtime === "declarative") {
+    let parsedSpec: unknown = null;
+    try {
+      parsedSpec = JSON.parse(artifact.code);
+    } catch {
+      parsedSpec = null;
+    }
+    if (parsedSpec !== null && typeof parsedSpec === "object") {
+      runtimeScript = `${DECLARATIVE_RUNTIME}
+(function(){
+  var spec = ${safeInlineJson(parsedSpec)};
+  var root = document.getElementById("stash-root");
+  if (root) window.__stashMountDeclarative(spec, root);
+})();`;
+    } else {
+      const rendered = interpolateHtmlTemplate(artifact.code, safeProps);
+      bodyContent = `<div id="stash-root">${rendered.trim().startsWith("<") ? rendered : `<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">${escapeHtml(rendered)}</pre>`}</div>`;
+    }
+  } else {
+    // "react" runtime: host-transpiled light JSX + inline micro-React runtime (no eval, strict CSP)
+    const transpiled = escapeScriptClose(transpileLightJsx(artifact.code));
+    runtimeScript = `${MICRO_REACT_RUNTIME}
+(function(){
+  var React = window.React, h = window.h, Fragment = window.Fragment;
+  var useState = window.useState, useEffect = window.useEffect, useMemo = window.useMemo, useRef = window.useRef, useCallback = window.useCallback;
+  var stashWidget = window.stashWidget;
+  var __STASH_COMPONENT__ = null;
+  try {
+${transpiled}
+    var Comp = __STASH_COMPONENT__
+      || (typeof Component === "function" ? Component : null)
+      || (typeof Widget === "function" ? Widget : null)
+      || (typeof App === "function" ? App : null);
+    var root = document.getElementById("stash-root");
+    if (Comp && root) window.__stashMountReact(Comp, root);
+  } catch (err) {
+    if (window.__stashReportError) window.__stashReportError(err);
+  }
+})();`;
+  }
+
+  const combinedCss = escapeStyleClose(`${BASE_SANDBOX_CSS}\n${extraCss}`);
+  const safeTitle = escapeHtml(artifact.title || "Interactive Widget");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${safeTitle}</title>
+<style>${combinedCss}</style>
+<script>${escapeScriptClose(bridge)}</script>
+</head>
+<body>
+${bodyContent}
+${runtimeScript ? `<script>${escapeScriptClose(runtimeScript)}</script>` : ""}
+</body>
+</html>`;
+}

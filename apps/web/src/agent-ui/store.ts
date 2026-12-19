@@ -1,6 +1,6 @@
 "use client";
 import { cleanTitle } from "@stash/data/title";
-import { AGENT_DEFAULT_MODEL, appPath, itemGridIds, scopeKey, StoredAgentModelSchema, type AgentContext, type AgentModel, type AgentScope, type ChatMessage, type ChatRequest, type Conversation, type ConversationRef, type GenJob } from "@stash/schema";
+import { AGENT_DEFAULT_MODEL, appPath, itemGridIds, scopeKey, StoredAgentModelSchema, type AgentContext, type AgentModel, type AgentScope, type ChatEvent, type ChatMessage, type ChatRequest, type ClientCommand, type Conversation, type ConversationRef, type GenJob } from "@stash/schema";
 import { useSyncExternalStore } from "react";
 import { notifyMotionRender } from "@/maker/motion/render-request";
 import { FRAME_SETTLING_MESSAGE } from "../frame-settling";
@@ -49,7 +49,41 @@ export interface FrameRun { frame: { id: string; name: string }; controller: Abo
 
 const MODEL_KEY = (key: string) => `stash.agent.model.${key}`;
 const storedModel = (key: string): AgentModel => { const p = appPath("/") === "/" ? StoredAgentModelSchema.safeParse(lsGet(MODEL_KEY(key))) : null; return p?.success ? p.data : AGENT_DEFAULT_MODEL; };
-const THREAD_KEY = (scope: AgentScope) => scope.type !== "canvas" ? null : appPath("/") === "/" ? `stash.agent.thread.${scopeKey(scope)}` : `stash.agent.thread.${appPath("/")}${scopeKey(scope)}`;
+const THREAD_KEY = (scope: AgentScope) => {
+  const base = appPath("/");
+  if (scope.type === "library") return base === "/" ? "stash:agent-thread:library" : `stash:agent-thread:${base}library`;
+  return base === "/" ? `stash.agent.thread.${scopeKey(scope)}` : `stash.agent.thread.${base}${scopeKey(scope)}`;
+};
+
+export type ClientCommandExecutor = (commandId: string, command: ClientCommand) => void | Promise<unknown>;
+let clientCommandExecutor: ClientCommandExecutor | null = null;
+export function registerClientCommandExecutor(executor: ClientCommandExecutor | null): () => void {
+  clientCommandExecutor = executor;
+  return () => { if (clientCommandExecutor === executor) clientCommandExecutor = null; };
+}
+
+function dispatchSideEffects(scope: AgentScope, e: ChatEvent) {
+  if (e.type === "client_command") {
+    void clientCommandExecutor?.(e.commandId, e.command);
+    return;
+  }
+  if (typeof window === "undefined" || e.type !== "tool_result" || !e.ok) return;
+  if (e.name === "manage_chrome") {
+    window.dispatchEvent(new CustomEvent("stash:chrome-updated"));
+  } else if (e.name === "create_component" || e.name === "update_component" || e.name === "video_to_component") {
+    const m = /\b(cmp_[A-Za-z0-9_-]+)\b/.exec(e.summary);
+    window.dispatchEvent(new CustomEvent("stash:component-updated", { detail: { artifactId: m?.[1] } }));
+  } else if (e.name === "manage_picks") {
+    window.dispatchEvent(new CustomEvent("stash:picks-updated", { detail: { canvasId: scope.type === "canvas" ? scope.canvasId : undefined } }));
+  }
+}
+
+export function markReceiptUndone(scope: AgentScope, receiptId: string, undoSummary?: string) {
+  update(scope, (s) => ({
+    ...s,
+    turns: s.turns.map((t) => (t.role === "assistant" && t.receipt?.receiptId === receiptId ? { ...t, receipt: { ...t.receipt, undone: true, undoable: false, ...(undoSummary ? { undoSummary } : {}) } } : t)),
+  }));
+}
 const withoutUnsent = (turns: Turn[], drafts: UnsentTurn[]) => turns.filter((t) => !drafts.some((d) => d.user.id === t.id || d.reply.id === t.id));
 const withUnsent = (s: ChatSession, id: string, turns: Turn[]) => [...turns, ...s.unsent.filter((t) => t.conversationId === id).flatMap((t) => [t.user, t.reply])];
 const loadedThread = (id: string, r: Awaited<ReturnType<typeof getConversation>>, extra: Partial<ChatSession> = {}) => (x: ChatSession): Partial<ChatSession> => ({ conversationId: id, references: referenceIndex(r), turns: withUnsent(x, id, turnsFromMessages(r.messages)), thread: "ready", stale: false, ...extra });
@@ -127,10 +161,11 @@ export const sendBlocked = (s: ChatSession): ThreadOpKind | "failed" | null => p
 
 export async function restoreThread(scope: AgentScope): Promise<void> {
   const s = getSession(scope);
-  if (scope.type !== "canvas" || s.busy || s.conversationId || s.turns.length) return ensureThreads(scope);
+  if (s.busy || s.conversationId || s.turns.length) return ensureThreads(scope);
+  const isLibrary = scope.type === "library";
   const key = scopeKey(scope), joined = s.op?.kind === "list" ? listReads.get(key) : undefined, loaded = s.threads !== null && s.listNote === null ? s.threads : null, op = take(scope, "restore", !!joined);
   if (!op) return;
-  const storageKey = THREAD_KEY(scope), failList = (e: unknown) => op.end((x) => ({ threads: x.threads ?? [], threadsNote: listNoteOf(e), listNote: listNoteOf(e), thread: unbuilt(e) ? "empty" : "failed" }));
+  const storageKey = THREAD_KEY(scope), failList = (e: unknown) => op.end((x) => ({ threads: x.threads ?? [], threadsNote: listNoteOf(e), listNote: listNoteOf(e), thread: isLibrary ? "idle" : unbuilt(e) ? "empty" : "failed" }));
   let list: Conversation[];
   try { list = joined ? await joined : (loaded ?? (await readList(key))); } catch (e) { return void failList(e); }
   if (!op.owns()) return;
@@ -144,7 +179,7 @@ export async function restoreThread(scope: AgentScope): Promise<void> {
       lsSet(storageKey, id); return void op.end(loadedThread(id, r));
     } catch (e) {
       if (!op.owns()) return;
-      if (!(e instanceof AgentHttpError && e.status === 404) || relisted) return void op.end({ conversationId: e instanceof AgentHttpError && e.status === 404 ? null : id, thread: "failed", threadsNote: OPEN_FAILED });
+      if (!(e instanceof AgentHttpError && e.status === 404) || relisted) return void op.end({ conversationId: e instanceof AgentHttpError && e.status === 404 ? null : id, thread: isLibrary ? "idle" : "failed", threadsNote: OPEN_FAILED });
       if (id === remembered) lsSet(storageKey, null);
       relisted = true;
       try { list = await listConversations(key); } catch (e2) { return void failList(e2); }
@@ -153,7 +188,7 @@ export async function restoreThread(scope: AgentScope): Promise<void> {
       pick = list.find((c) => c.id !== id)?.id;
     }
   }
-  op.end({ thread: "empty" });
+  op.end({ thread: isLibrary ? "idle" : "empty" });
 }
 export async function openThread(scope: AgentScope, id: string): Promise<"opened" | "failed" | "stale"> {
   const s = getSession(scope), cached = s.frames.find((r) => r.conversationId === id);
@@ -202,7 +237,7 @@ export function stopChat(scope: AgentScope, frameRun?: FrameRun) {
   update(scope, (x) => ({ ...x, busy: false, turns: x.turns.map((t) => (t.role === "assistant" && t.status === "running" ? finishTurn(t, "stopped") : t)) }));
 }
 
-export interface SendTarget { frame?: FrameRun["frame"]; newFrameThread?: boolean; checkFrame?: () => string | null; accepted?: () => void; point?: { mark: NonNullable<ChatRequest["mark"]>; check: () => string | null; accepted: () => void }; conversationId: string | null; epoch: number; }
+export interface SendTarget { frame?: FrameRun["frame"]; newFrameThread?: boolean; checkFrame?: () => string | null; accepted?: () => void; point?: { mark: NonNullable<ChatRequest["mark"]>; check: () => string | null; accepted: () => void }; autonomous?: boolean; conversationId: string | null; epoch: number; }
 export const sendTarget = (scope: AgentScope): SendTarget => ({ conversationId: getSession(scope).conversationId, epoch });
 interface SendResult { end: "ended" | "busy" | "gone" | "invalid"; notice?: string; completed?: boolean; refused?: boolean; withdraw: () => void; }
 
@@ -213,7 +248,7 @@ export function startChat(scope: AgentScope, message: string, context: AgentCont
   if (s.busy && (!frame || live.length !== 1 || !live[0]!.conversationId || live[0]!.frame.id === frame.id)) return null;
   if (target && (target.epoch !== epoch || target.conversationId !== s.conversationId)) return null;
   const userTurn: UserTurn = { id: nextId(), role: "user", text, context }, reply = newAssistantTurn(nextId());
-  const req: ChatRequest = { scope, message: text, context, model: s.model, ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}), ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}) };
+  const req: ChatRequest = { scope, message: text, context, model: s.model, ...(s.conversationId && !target?.newFrameThread && !live.some((r) => r.conversationId === s.conversationId) ? { conversationId: s.conversationId } : {}), ...(frame && { parallel: true }), ...(target?.point && { mark: target.point.mark }), ...(target?.autonomous ? { autonomous: true } : {}), ...(s.conversationId && pickedRefs?.length ? { pickedRefs } : {}) };
   if (target?.frame) return sendFrame(scope, req, target, userTurn, reply);
   const ctl = new AbortController(); controllers.set(key, ctl);
   update(scope, (x) => { const last = x.turns.at(-1), turns = !x.conversationId && last?.role === "assistant" && last.status === "stopped" ? x.turns.slice(0, -2) : x.turns; return { ...x, busy: true, thread: "ready", turns: [...turns, userTurn, reply] }; });
@@ -250,6 +285,7 @@ async function runChat(scope: AgentScope, req: ChatRequest, stale: boolean, was:
         for await (const e of streamChat(req, ctl.signal, acceptThread)) {
           if (!mine()) return result("ended");
           if (e.type === "start") acceptThread(e.conversationId);
+          dispatchSideEffects(scope, e);
           if (scope.type === "canvas" && e.type === "tool_result" && e.name === "render_motion" && e.ok && e.motionRender) notifyMotionRender(scope.canvasId, e.motionRender.makeId);
           if (getSession(scope).conversationId !== thread) continue;
           if (e.type === "done") done = true;
@@ -319,6 +355,7 @@ async function sendFrame(scope: AgentScope, req: ChatRequest, target: SendTarget
         for await (const event of streamChat(req, signal, accept)) {
           if (!current() || signal.aborted) break;
           if (event.type === "start") accept(event.conversationId);
+          dispatchSideEffects(scope, event);
           if (!thread) continue;
           reply = applyEvent(reply, event);
           if (reply.cutOff && reply.runId) { writeEntry(CUT_OFF, reply.runId, frame.id); reply = { ...reply, interruptedFrameId: frame.id }; }

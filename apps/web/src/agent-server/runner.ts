@@ -7,7 +7,7 @@ import {
   AGENT_ACTIVE_TOOL_NAMES, AGENT_MAX_GENERATIONS_PER_RUN, AGENT_MAX_REMOVALS_PER_RUN, AGENT_MODEL_REGISTRY,
   agentModelEntry, agentModelFor, agentToolFullName, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, frictionInstructions,
   LOOP_BUSY_MESSAGE, MAKER_TOOL_INPUTS, MotionRenderRefSchema, ReportSchema, scopeKey, SEAT_RUN_TOOLS, SITE_REVIEW_VIEWS,
-  SPENDING_TOOLS, StoredAgentModelSchema, TOOL_RESULT_ITEMS_MAX, TOOL_RESULT_TITLE_MAX,
+  SPENDING_TOOLS, StoredAgentModelSchema, TOOL_RESULT_ITEMS_MAX, TOOL_RESULT_TITLE_MAX, WORKSPACE_AGENT_TOOLS,
   type AgentInspiration, type AgentModel, type AgentModelEntry, type AgentProvider, type AgentToolName, type ChatEvent,
   type ChatMessage, type ChatRequest, type ConversationRef, type FrictionReport, type LoopPeer, type LoopSeatSetting,
   type MediaRef, type StoreScope, type ToolResultItem,
@@ -68,7 +68,8 @@ const NO_ANSWER = "The agent ended without an answer. You can send the message a
 const DRIVERS: Record<AgentModelEntry["runner"], Driver> = { "claude-cli": claudeDriver, "codex-cli": codexDriver, "agy-cli": agyDriver };
 const ESTIMATE_TOOLS = new Set<AgentToolName>(["estimate_generation", ...SPENDING_TOOLS]);
 const IMAGE_TOOLS: ReadonlySet<string> = new Set<AgentToolName>(["view_items", "view_frame"]);
-const STORED_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call", "tool_result", "estimate", "generation", "panel", "error"]);
+const STORED_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set(["tool_call", "tool_result", "estimate", "generation", "panel", "receipt", "error"]);
+const WORKSPACE_TOOL_SET = new Set<string>(WORKSPACE_AGENT_TOOLS);
 const GOOGLE_DENIED = new Set<string>(["estimate_generation", "generate_image", "remix_image", "get_generation", "view_frame", "set_text", "replace_image", ...Object.keys(MAKER_TOOL_INPUTS).filter((n) => n !== "search_web_references")]);
 const READ_ONLY_TOOLS = new Set<AgentToolName>(["search_library", "get_item", "list_boards", "get_board", "get_selection", "get_canvas", "get_card", "get_reference", "view_items", "view_frame", "get_canvas_history", "get_app_guide", "report_friction", "read_site", "get_facets", "get_generation", "estimate_generation"]);
 
@@ -229,13 +230,14 @@ export function buildPrompt(req: ChatRequest, data: PromptData = {}): string {
 
 function mcpSettings(
   req: ChatRequest,
-  o: { apiBase: string; runId: string; allowGeneration: boolean; agentName: string; tools: ReadonlySet<AgentToolName>; credentialPath?: string; grantFrameIds?: readonly string[]; fenceFrameId?: string; seat?: LoopSeatSetting; pidFile?: string },
+  o: { apiBase: string; runId: string; allowGeneration: boolean; autonomous?: boolean; agentName: string; tools: ReadonlySet<AgentToolName>; credentialPath?: string; grantFrameIds?: readonly string[]; fenceFrameId?: string; seat?: LoopSeatSetting; pidFile?: string },
 ): Record<string, string> {
   return {
     ...(process.env.PATH ? { PATH: process.env.PATH } : {}), ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
     STASH_API: `${o.apiBase}/api`, STASH_SYNC: serverSyncUrl(), STASH_AGENT_NAME: o.agentName,
     STASH_AGENT_SCOPE: JSON.stringify(req.scope), STASH_AGENT_CONTEXT: JSON.stringify(req.context),
     STASH_AGENT_RUN: o.runId, STASH_AGENT_ALLOW_GENERATE: o.allowGeneration ? "1" : "0",
+    ...(o.autonomous ? { STASH_AGENT_OWNER_AUTONOMY: "1" } : {}),
     STASH_AGENT_MAX_GENERATE: String(AGENT_MAX_GENERATIONS_PER_RUN), STASH_AGENT_MAX_REMOVE: String(AGENT_MAX_REMOVALS_PER_RUN),
     STASH_AGENT_TOOLS: [...o.tools].join(","), STASH_AGENT_MAX_CALLS: String(AGENT_MAX_TOOL_CALLS),
     ...(o.credentialPath ? { STASH_AGENT_AUTH_MODE: "google", STASH_AGENT_CREDENTIAL_FILE: o.credentialPath } : o.grantFrameIds?.length ? { STASH_AGENT_FRAME_GRANTS: JSON.stringify(o.grantFrameIds) } : {}),
@@ -248,7 +250,7 @@ export function allowedTools(req: ChatRequest, vision = true, panels = true): Se
   const google = process.env.STASH_AUTH_MODE === "google", kind = panels ? chatPanelKind(req) : null;
   if (kind) return new Set<AgentToolName>([...panelTools(kind).filter((n) => !google || !GOOGLE_DENIED.has(n)), "report_friction"]);
   const scoped = req.scope.type === "canvas" ? AGENT_ACTIVE_TOOL_NAMES : AGENT_ACTIVE_TOOL_NAMES.filter((n) => !CANVAS_WRITE_TOOLS.includes(n) && !CANVAS_READ_TOOLS.includes(n));
-  return new Set(scoped.filter((n) => (vision || !IMAGE_TOOLS.has(n)) && (!google || !GOOGLE_DENIED.has(n))));
+  return new Set(scoped.filter((n) => (vision || !IMAGE_TOOLS.has(n)) && (!google || (!GOOGLE_DENIED.has(n) && !WORKSPACE_TOOL_SET.has(n)))));
 }
 
 export function sessionProvider(model: string | null): AgentProvider | null {
@@ -300,6 +302,23 @@ const SUMMARIZERS: Partial<Record<AgentToolName, string | ((d: any) => string)>>
   build_site: siteSummary(true), change_site: siteSummary(true), edit_site: siteSummary(false), rebuild_site_section: siteSummary(false),
   duplicate_site: (d) => `site copy rev ${Number(d.rev) || 0}${makeMark(d.makeId)}`,
   read_site: (d) => `read site rev ${Number(d.rev) || 0}: ${Array.isArray(d.fragments) ? d.fragments.reduce((k: number, f: { elements?: unknown }) => k + arrLen(f?.elements), 0) : 0} elements${d.truncated === true ? " (truncated)" : ""}`,
+  ui_command: (d) => (d.ok === true ? "UI command acknowledged" : "UI command failed"),
+  research_web: (d) => `${arrLen(d.results)} web results`,
+  save_web_asset: (d) => (d.deduplicated ? "already in library" : "saved web asset"),
+  video_to_component: (d) => `component v${Number(d.artifact?.version) || 1} (${Number(d.keyframes) || 0} keyframes)`,
+  create_component: (d) => `component v${Number(d.artifact?.version) || 1} created`,
+  update_component: (d) => `component v${Number(d.artifact?.version) || 1} updated`,
+  manage_chrome: "toolbar chrome updated",
+  undo_run: (d) => (d.undone ? "undone" : "nothing undone"),
+  manage_picks: (d) => `${arrLen(d.picks)} picks`,
+  create_board: "board created",
+  update_board: "board updated",
+  delete_board: "board deleted",
+  reorder_boards: "boards reordered",
+  list_canvases: (d) => `${arrLen(d.canvases)} canvases`,
+  create_canvas: "canvas created",
+  rename_canvas: "canvas renamed",
+  delete_canvas: "canvas deleted",
 };
 
 export function summarize(name: AgentToolName, text: string): string {
@@ -428,7 +447,9 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   const abortSetup = () => { ended.end("error"); endAgentRun(identity, runId); if (credentialPath) removeRunCredential(credentialPath); };
   try { if (google) credentialPath = createRunCredential(authority.token, runId); conversation ??= store.createConversation(scope, userMessageLine(req.message)); }
   catch (e) { abortSetup(); throw e; }
-  const conversationId = conversation.id, agentName = `chat.${conversationId}`, allowGeneration = false, earlier = resume ? [] : history;
+  const conversationId = conversation.id, agentName = `chat.${conversationId}`;
+  const autonomous = !google && !seat && !fence && (req.autonomous === true || process.env.STASH_AGENT_AUTONOMOUS === "1");
+  const allowGeneration = autonomous, earlier = resume ? [] : history;
   record((l) => l.start({ id: runId, scope, model, driver: entry.runner, door: "chat", conversationId, startedAt: startedIso, ...(seat ? { loop: { loopId: seat.loopId, seat: seat.seat, round: seat.round } } : {}) }), storeScope.workspaceId);
   try { store.appendMessage({ conversationId, role: "user", text: req.message, context: req.context }); } catch (e) { abortSetup(); throw e; }
   if (!fence && !seat) g.busy.add(scope);
@@ -454,7 +475,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     if (isStoredEvent(e)) stored.push(e);
     if (e.type === "text_delta") { openText += e.text; saveReply(visibleText(), [...stored, interrupted]); }
     else if (e.type === "text") { closedText.push(e.text); openText = ""; saveReply(visibleText(), [...stored, interrupted]); }
-    else if (openText && (e.type === "tool_call" || e.type === "estimate" || e.type === "generation")) { closedText.push(openText); openText = ""; }
+    else if (openText && (e.type === "tool_call" || e.type === "estimate" || e.type === "generation" || e.type === "receipt")) { closedText.push(openText); openText = ""; }
     queue.push(e);
   };
 
@@ -697,7 +718,7 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
         prompt: buildPrompt(req, { awareness, inspiration: inspiration.digest, lastBuilt, recap, refs, cutOff: cutOffBefore, ...(seat ? { loop: { seat: seat.seat, round: seat.round, rounds: seat.rounds, yourFrames: seat.ownFrames, peers: seat.peers } } : {}) }),
         mcp: {
           command: process.execPath, args: [join(/*turbopackIgnore: true*/ repoRoot(), "packages", "agent", "bin", "stash-mcp.mjs")],
-          env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, agentName, tools: allowed, credentialPath, grantFrameIds: seat ? [] : inspiration.grantFrameIds, fenceFrameId: fence, ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round, lane: seat.lane }, pidFile: seat.pidFile } : {}) }),
+          env: mcpSettings(req, { apiBase: opts.apiBase, runId, allowGeneration, autonomous, agentName, tools: allowed, credentialPath, grantFrameIds: seat ? [] : inspiration.grantFrameIds, fenceFrameId: fence, ...(seat ? { seat: { loopId: seat.loopId, seat: seat.seat, round: seat.round, lane: seat.lane }, pidFile: seat.pidFile } : {}) }),
         },
         workRoot, conversationId, allowed, own, stopped: () => finished,
       };

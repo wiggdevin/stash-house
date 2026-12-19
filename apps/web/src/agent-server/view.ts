@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,14 +24,14 @@ import type { LiveRun } from "./state";
 
 export { VIEW_VIDEO_FORMAT_WHITELIST, VIEW_VIDEO_MAX_PIXELS };
 export const VIEW_MAX_ITEMS = 6, VIEW_MAX_SIDE = 1024, VIEW_MAX_BYTES = 1_500_000, VIEW_MAX_CALLS = 8, VIEW_MAX_FRAMES = 3;
-export const VIEW_FRAME_MAX_CHILDREN = 200, VIEW_FRAME_MAX_MEDIA_BYTES = 150 * 1024 * 1024;
+export const VIEW_FRAME_MAX_CHILDREN = 400, VIEW_FRAME_MAX_MEDIA_BYTES = 150 * 1024 * 1024;
 export const VIEW_FRAME_LIMITS = { ...EXPORT_LIMITS, timeoutMs: 20_000, loadTimeoutMs: 12_000, maxBytes: 8 * 1024 * 1024 };
 
 const VIEW_MAX_INPUT_BYTES = 60 * 1024 * 1024, VIEW_FRAME_CALL_MS = 40_000, SIPS = "/usr/bin/sips", SIPS_TIMEOUT_MS = 15_000;
 const NOT_SEEN = "you did not see it", SITE_PREVIEW = `a live preview this renderer cannot draw, so ${NOT_SEEN}.`;
 const SITE_READ = "only if user selected the site frame or you built it; else ask him to select it";
 
-interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; width: number; height: number; mimeType: "image/jpeg"; data: string; }
+interface ViewedImage { itemId: string; part: string | null; title: string; motion?: MotionEvidence; width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; }
 interface ViewResult { images: ViewedImage[]; skipped: { itemId: string; part: string | null; reason: string }[]; }
 interface ViewedFrame { site?: SiteFacts; frameTimesMs?: number[]; frameId: string; name: string; width: number; height: number; mimeType: "image/jpeg"; data: string; }
 interface FrameViewResult { images: ViewedFrame[]; skipped: { frameId: string; reason: string }[]; }
@@ -42,14 +43,39 @@ const execTool = (bin: string, args: string[], signal?: AbortSignal) => new Prom
 const rmDir = (dir: string) => rm(dir, { recursive: true, force: true }).catch(() => undefined);
 
 export async function downscale(file: string, signal?: AbortSignal): Promise<Uint8Array> {
-  if (process.platform !== "darwin") throw new AgentHttpError(501, "no image downscaler on this machine (sips is macOS only)");
-  if ((await stat(file)).size > VIEW_MAX_INPUT_BYTES) throw new AgentHttpError(413, "the image file is too large to view");
+  const fileStat = await stat(file);
+  if (fileStat.size > VIEW_MAX_INPUT_BYTES) throw new AgentHttpError(413, "the image file is too large to view");
   signal?.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), "stash-view-")), out = join(dir, "view.jpg");
   try {
-    await execTool(SIPS, ["-Z", String(VIEW_MAX_SIDE), "-s", "format", "jpeg", "-s", "formatOptions", "75", file, "--out", out], signal);
-    if ((await stat(out)).size > VIEW_MAX_BYTES) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
-    return new Uint8Array(await readFile(out));
+    if (process.platform === "darwin" && existsSync(SIPS)) {
+      await execTool(SIPS, ["-Z", String(VIEW_MAX_SIDE), "-s", "format", "jpeg", "-s", "formatOptions", "75", file, "--out", out], signal);
+      if ((await stat(out)).size > VIEW_MAX_BYTES) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
+      return new Uint8Array(await readFile(out));
+    }
+    const tools = resolveFfmpeg();
+    if (tools) {
+      try {
+        await execTool(tools.ffmpeg, [
+          "-v", "error", "-protocol_whitelist", "file", "-i", `file:${file}`, "-frames:v", "1",
+          "-vf", `scale=min(${VIEW_MAX_SIDE}\\,iw):min(${VIEW_MAX_SIDE}\\,ih):force_original_aspect_ratio=decrease`,
+          "-q:v", "4", "-y", `file:${out}`,
+        ], signal);
+        const outStat = await stat(out);
+        if (outStat.size > 0 && outStat.size <= VIEW_MAX_BYTES) return new Uint8Array(await readFile(out));
+        if (outStat.size > VIEW_MAX_BYTES) throw new AgentHttpError(413, "the downscaled image is over the byte cap");
+      } catch (e) {
+        if (signal?.aborted || (e instanceof AgentHttpError && e.status === 413)) throw e;
+      }
+    }
+    if (fileStat.size <= VIEW_MAX_BYTES) {
+      const raw = new Uint8Array(await readFile(file));
+      const info = inspectImage(raw);
+      if (info && (info.mime === "image/jpeg" || info.mime === "image/png") && Math.max(info.width, info.height) <= VIEW_MAX_SIDE) {
+        return raw;
+      }
+    }
+    throw new AgentHttpError(422, "no image downscaler available for this image size or format");
   } finally { await rmDir(dir); }
 }
 
@@ -99,11 +125,17 @@ const stopSignal = (deadline: AbortSignal, run: LiveRun, signal?: AbortSignal) =
   AbortSignal.any([deadline, ...(signal ? [signal] : []), ...(run.ended ? [run.ended.signal] : [])]);
 const assertActive = (run: LiveRun, signal?: AbortSignal) => { if (signal?.aborted || run.closed) throw new AgentHttpError(409, "the run has ended"); };
 
-function acceptJpeg(jpeg: Uint8Array, bytes: number, maxSide: number): { width: number; height: number; data: string; bytes: number } | "invalid" | "cap" {
-  const info = inspectImage(jpeg);
-  if (!info || info.mime !== "image/jpeg" || Math.max(info.width, info.height) > maxSide) return "invalid";
-  if (bytes + jpeg.byteLength > VIEW_MAX_BYTES) return "cap";
-  return { width: info.width, height: info.height, data: Buffer.from(jpeg).toString("base64"), bytes: bytes + jpeg.byteLength };
+function acceptJpeg(
+  img: Uint8Array,
+  bytes: number,
+  maxSide: number,
+  allowPng = false,
+): { width: number; height: number; mimeType: "image/jpeg" | "image/png"; data: string; bytes: number } | "invalid" | "cap" {
+  const info = inspectImage(img);
+  const okMime = info && (info.mime === "image/jpeg" || (allowPng && info.mime === "image/png"));
+  if (!okMime || Math.max(info.width, info.height) > maxSide) return "invalid";
+  if (bytes + img.byteLength > VIEW_MAX_BYTES) return "cap";
+  return { width: info.width, height: info.height, mimeType: info.mime as "image/jpeg" | "image/png", data: Buffer.from(img).toString("base64"), bytes: bytes + img.byteLength };
 }
 
 export async function viewItems(
@@ -159,11 +191,11 @@ export async function viewItems(
       }
       assertActive(run, stop);
       if (!authority()) throw new RequestScopeError(403);
-      const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE);
+      const accepted = acceptJpeg(jpeg, bytes, VIEW_MAX_SIDE, true);
       if (accepted === "invalid") { skip("the downscaled image is not valid"); continue; }
       if (accepted === "cap") { skip("the byte cap for one call is reached; view it in another call"); continue; }
       bytes = accepted.bytes;
-      out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), width: accepted.width, height: accepted.height, mimeType: "image/jpeg", data: accepted.data });
+      out.images.push({ itemId: item.id, part, title: item.title, ...(motion ? { motion } : {}), width: accepted.width, height: accepted.height, mimeType: accepted.mimeType, data: accepted.data });
     } catch (e) {
       if (isRequestScopeError(e) || (e instanceof AgentHttpError && e.status === 501)) throw e;
       if (signal?.aborted || run.ended?.signal.aborted || run.closed) throw new AgentHttpError(409, "the run has ended");

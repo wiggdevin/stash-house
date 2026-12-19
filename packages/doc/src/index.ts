@@ -25,6 +25,9 @@ export function createCanvasDoc(): Y.Doc {
 }
 export const ops = {
   placeItem: core.placeItem, moveNodes: core.moveBy, resizeNode: core.resizeNode,
+  setNodeTransform: core.setNodeTransform, duplicateNodes: core.duplicateNodes,
+  getNodeSnapshots: core.getNodeSnapshots, restoreNodeSnapshots: core.restoreNodeSnapshots,
+  pinWidgetPanel: core.pinWidgetPanel, updateLivePanel: core.updateLivePanel,
   setView: core.setView, setDisplay: core.setDisplay, explode: core.explode,
   detach: core.detach, deleteNodes: core.remove, listItemNodes: core.listItemNodes,
 };

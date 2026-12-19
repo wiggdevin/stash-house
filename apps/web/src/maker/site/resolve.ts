@@ -2,7 +2,7 @@ import { dataHome, MediaPathError, resolveAuthorizedStoreMedia, resolveMediaPath
 import type { MediaRef as SiteMediaRef, MediaSlot, ResolvedMedia, SiteFontSource } from "@stash/maker/site";
 import { FontFamilyPayloadSchema, type MediaRef, type StashItem } from "@stash/schema";
 
-const SITE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "video/mp4", "video/webm"]);
+const SITE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "video/mp4", "video/webm", "video/quicktime"]);
 const PART_RE = /^([A-Za-z]+)(?:\[(\d+)\])?$/;
 
 function localFile(ref: MediaRef | null | undefined, store: Store) {

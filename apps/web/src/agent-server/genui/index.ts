@@ -6,8 +6,10 @@ import { chatLibraryId, chatProgram, chatVersion } from "@/genui/lib/chat/source
 import { motionLibraryId, motionVersion } from "@/genui/lib/motion/source";
 import { readStoryboardPanel, storyboardLibraryId, storyboardVersion } from "@/genui/lib/storyboard/source";
 
-type PanelKind = "Palette" | "CampaignBrief" | "CampaignBriefForm" | "ItemGrid" | "AdContactSheet" | "FlowMap" | "MotionAudition" | "StoryboardStrip" | "BeatSheet" | "CoverageFlags" | "ShotStillPicker";
+export type PanelKind = "Palette" | "CampaignBrief" | "CampaignBriefForm" | "ItemGrid" | "AdContactSheet" | "FlowMap" | "MotionAudition" | "StoryboardStrip" | "BeatSheet" | "CoverageFlags" | "ShotStillPicker";
 const FRAME_PANELS: ReadonlySet<PanelKind> = new Set(["FlowMap", "MotionAudition", "StoryboardStrip", "CoverageFlags", "ShotStillPicker"]);
+const PANEL_KINDS: ReadonlySet<string> = new Set(["Palette", "CampaignBrief", "CampaignBriefForm", "ItemGrid", "AdContactSheet", "FlowMap", "MotionAudition", "StoryboardStrip", "BeatSheet", "CoverageFlags", "ShotStillPicker"]);
+const WIDGET_TOOL_INTENT_RE = /\b(?:widgets?|components?|artifacts?|toolbar|chrome|video[\s-]+to[\s-]+component|live\s+panel)\b/i;
 const ASKS = `(?:how|what|why|which|would|should|is there|are there|do you|(?:is|are|do|does|did|can|could|will|shall)\\s+(?:it|this|that|we|i|they))\\b`;
 const ASKS_RE = new RegExp(`^${ASKS}|[,;:]\\s*${ASKS}`, "i"), LEAD = "(?:(?:please|can you|could you)\\s+)*";
 const canvasRe = (verbs: string, tail: string) => new RegExp(`^${LEAD}(?:${verbs})\\b[^.!?]{0,40}\\b${tail}\\b`, "i");
@@ -17,8 +19,27 @@ const CANVAS_PATTERNS: readonly [PanelKind, RegExp][] = [
   ["CoverageFlags", canvasRe("check|show|flag|review", "(?:shot\\s+)?coverage")], ["ShotStillPicker", canvasRe("pick|choose", "still")],
 ];
 
-export function panelKind(req: ChatRequest): PanelKind | null {
+export function explicitPanel(req: ChatRequest & { explicitPanel?: PanelKind | null }): PanelKind | null {
+  const direct = req.explicitPanel;
+  if (typeof direct === "string" && PANEL_KINDS.has(direct)) {
+    const kind = direct as PanelKind;
+    if (FRAME_PANELS.has(kind) && req.scope.type !== "canvas") return null;
+    return kind;
+  }
+  const m = /^\/panel\s+([A-Za-z]+)\b/.exec(req.message.trim());
+  if (m && PANEL_KINDS.has(m[1]!)) {
+    const kind = m[1] as PanelKind;
+    if (FRAME_PANELS.has(kind) && req.scope.type !== "canvas") return null;
+    return kind;
+  }
+  return null;
+}
+
+export function panelKind(req: ChatRequest & { explicitPanel?: PanelKind | null }): PanelKind | null {
+  const forced = explicitPanel(req);
+  if (forced) return forced;
   const message = req.message.trim();
+  if (WIDGET_TOOL_INTENT_RE.test(message)) return null;
   if (/^(?:campaign brief:|apply\b|explain\b|what is\b)/i.test(message)) return null;
   const polite = /^(?:please\s+)?(?:can|could)\s+you\s+(?:please\s+)?[a-z]/i.test(message) && !/\b(?:or|should)\b/i.test(message);
   if ((/\?\s*$/.test(message) && !polite) || ASKS_RE.test(message) || /\bprompts?\b|\boptions\b|\badvice\b/i.test(message)) return null;

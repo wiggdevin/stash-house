@@ -3,6 +3,7 @@ import { ToolError } from "./errors";
 import type { ToolContext } from "./tools";
 
 export const isOutsideAgent = (ctx: ToolContext): boolean => ctx.config.outsideAgent === true || ctx.config.maxCardCanvasBytes !== undefined;
+export const isOwnerAutonomous = (ctx: ToolContext): boolean => ctx.config.ownerAutonomy === true && !isOutsideAgent(ctx);
 interface CanvasCapOptions<T> { kind?: "cards" | "writes"; allowOverCap?: (probe: { result: T; beforeBytes: number; afterBytes: number }) => boolean; }
 
 export function runWithCanvasCap<T>(ctx: ToolContext, doc: Y.Doc, run: (target: Y.Doc) => T, opts: CanvasCapOptions<T> = {}): T {

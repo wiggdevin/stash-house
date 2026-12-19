@@ -1,0 +1,86 @@
+import type { DatabaseSync } from "node:sqlite";
+
+export const AGENT_FIRST_SCHEMA = `
+CREATE TABLE IF NOT EXISTS canvas_picks (
+  workspace_id TEXT NOT NULL,
+  canvas_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  part TEXT NOT NULL DEFAULT '',
+  role TEXT,
+  ord INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, canvas_id, item_id, part)
+);
+CREATE INDEX IF NOT EXISTS canvas_picks_order ON canvas_picks(workspace_id, canvas_id, ord, created_at);
+
+CREATE TABLE IF NOT EXISTS agent_receipts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  changes_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  undone_at TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_receipts_workspace ON agent_receipts(workspace_id, scope, created_at);
+CREATE INDEX IF NOT EXISTS agent_receipts_run ON agent_receipts(workspace_id, run_id, created_at);
+
+CREATE TABLE IF NOT EXISTS trash_entries (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  deleted_at TEXT NOT NULL,
+  restored_at TEXT
+);
+CREATE INDEX IF NOT EXISTS trash_entries_workspace ON trash_entries(workspace_id, entity_type, entity_id, deleted_at);
+
+CREATE TABLE IF NOT EXISTS generation_approval_records (
+  key TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  quote_json TEXT NOT NULL,
+  retired_by TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS generation_approval_records_ws ON generation_approval_records(workspace_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS chrome_configs (
+  workspace_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, scope_key)
+);
+
+CREATE TABLE IF NOT EXISTS component_artifacts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  runtime TEXT NOT NULL,
+  code TEXT NOT NULL,
+  css TEXT NOT NULL DEFAULT '',
+  props_schema_json TEXT,
+  default_props_json TEXT,
+  source_item_id TEXT,
+  interaction_model_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS component_artifacts_workspace ON component_artifacts(workspace_id, updated_at);
+`;
+
+export function ensureAgentFirstTables(db: DatabaseSync): void {
+  db.exec(AGENT_FIRST_SCHEMA);
+  const cols = db.prepare("PRAGMA table_info(boards)").all() as { name: string }[];
+  if (cols.length > 0 && !cols.some((c) => c.name.toLowerCase() === "ord")) {
+    try {
+      db.exec("ALTER TABLE boards ADD COLUMN ord INTEGER NOT NULL DEFAULT 0");
+    } catch (e) {
+      if (!/duplicate column/i.test(String((e as Error).message))) throw e;
+    }
+  }
+}

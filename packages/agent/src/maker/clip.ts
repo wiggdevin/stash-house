@@ -1,16 +1,16 @@
-import { addLayer, agentEditRefusal, createFrame, findFreeCentre, PLACEMENT_GAP, removeOwnNodes, setFrameMake } from "@stash/doc";
+import { addLayer, createFrame, findFreeCentre, PLACEMENT_GAP, removeOwnNodes, setFrameMake } from "@stash/doc";
 import { ClipTimelineSchema, clipLayout, framePreset, type ApplyRecipeResponse, type ClipStateResponse, type Make, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, flushOk, jsonInit, needCanvas, origin, pollRender, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { call, editRefusal, flushOk, jsonInit, needCanvas, origin, pollRender, post, refundMakerBudget, takeMakerBudget } from "./http";
 
 type Names = "make_clip" | "render_clip" | "apply_recipe";
 type Json = Record<string, any>;
 async function editableClip(ctx: ToolContext, makeId: string): Promise<ClipStateResponse> {
   const { doc } = needCanvas(ctx), state = await call<ClipStateResponse>(ctx, `/makes/${encodeURIComponent(makeId)}/clip`);
   if (ctx.config.scope.type === "canvas" && state.make.canvasId !== ctx.config.scope.canvasId) throw new ToolError("that make belongs to another canvas");
-  const why = agentEditRefusal(doc, state.make.frameId, origin(ctx), ctx.config.context.selectedNodeIds);
+  const why = editRefusal(ctx, doc, state.make.frameId);
   if (why) throw new ToolError(`${why}. Work only on clips you made or the user selected.`);
   return state;
 }

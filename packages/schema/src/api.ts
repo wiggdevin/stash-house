@@ -31,7 +31,18 @@ export const CreateSaveInputSchema = z.object({ boardId: itemId, itemIds: z.arra
 export const UpdateBoardInputSchema = z.object({
   title: BoardTitleSchema.optional(), description: str(2000).nullable().optional(),
   isPrivate: z.boolean().optional(), cover: itemId.nullable().optional(),
+  parentId: z.string().nullable().optional(),
+  ord: z.number().int().min(0).max(100_000).optional(),
 }).refine((v) => Object.values(v).some((x) => x !== undefined), { message: "give at least one field" });
+export const ReorderBoardsInputSchema = z.strictObject({
+  boardIds: z.array(itemId).min(1).max(500).refine((ids) => new Set(ids).size === ids.length, { message: "board ids must be unique" }),
+  parentId: z.string().nullable().optional(),
+});
+export type ReorderBoardsInput = z.infer<typeof ReorderBoardsInputSchema>;
+export const RenameCanvasInputSchema = z.strictObject({
+  title: trimStr(200),
+});
+export type RenameCanvasInput = z.infer<typeof RenameCanvasInputSchema>;
 export const RemoveSavesInputSchema = z.object({ saveIds: z.array(itemId).min(1).max(500) });
 
 export const BATCH_SAVES_MAX = 500;

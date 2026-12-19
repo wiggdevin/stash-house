@@ -1,7 +1,9 @@
 import { z } from "zod";
-import { ItemKindSchema } from "./kinds";
+import { ItemKindSchema, ReferenceTypeSchema } from "./kinds";
+import { SORT_METHODS } from "./library";
 import { MediaRefSchema } from "./primitives";
 import { MAKER_CANVAS_TOOLS, MAKER_TOOLS_PENDING, MAKER_TOOL_INPUTS } from "./maker/tools";
+import { ClientCommandSchema, type ClientCommand, WORKSPACE_AGENT_TOOL_INPUTS, WORKSPACE_CANVAS_WRITE_TOOLS } from "./workspace-agent";
 import { frameSize, itemId, nnInt, nodeId, part, posInt, str, trimStr } from "./maker/shared";
 import { MOTION_LIMITS } from "./maker/motion";
 import { RenderJobSchema } from "./maker/clip";
@@ -86,8 +88,27 @@ export const AgentContextSchema = z.strictObject({
   picks: z.array(PickSchema).max(PICKS_MAX).optional(),
   siteSelection: z.strictObject({ makeId: MakeIdSchema, rev: posInt, page: z.string().min(1).max(120), stashId: nodeId, tag: z.string().min(1).max(20), text: str(500) }).optional(),
   siteStart: z.strictObject({ frameId: nodeId, makeId: MakeIdSchema.nullable() }).optional(),
+  route: z.string().max(300).optional(),
+  activeCanvasId: z.string().max(120).optional(),
+  activeMakeId: z.string().max(120).optional(),
+  query: z.strictObject({
+    q: z.string().max(300).optional(),
+    tab: z.string().max(80).optional(),
+    type: z.string().max(80).optional(),
+    kinds: z.array(z.string().max(40)).max(20).optional(),
+    sources: z.array(z.string().max(80)).max(20).optional(),
+    colors: z.array(z.string().max(40)).max(20).optional(),
+    sort: z.string().max(40).optional(),
+    match: z.string().max(40).optional(),
+    favorite: z.boolean().optional(),
+  }).optional(),
+  visibleItemIds: z.array(z.string().max(120)).max(200).optional(),
+  activeModal: z.strictObject({ kind: z.string().max(40), id: z.string().max(120).optional() }).optional(),
+  inspector: z.strictObject({ open: z.boolean(), targetId: z.string().max(120).optional() }).optional(),
+  revision: z.number().int().nonnegative().optional(),
 });
 export type AgentContext = z.infer<typeof AgentContextSchema>;
+export { ClientCommandSchema, type ClientCommand };
 
 export const MARK_LAYER_LIMIT = 16;
 const markPos = { frameId: nodeId, width: frameSize, height: frameSize, x: nnInt, y: nnInt };
@@ -100,6 +121,7 @@ export const ChatRequestSchema = z.strictObject({
     z.strictObject({ ...markPos, kind: z.literal("box"), w: posInt, h: posInt, layerIds: z.array(nodeId).max(MARK_LAYER_LIMIT) }),
   ]).optional(),
   model: AgentModelChoiceSchema.optional(), allowGeneration: z.boolean().optional(),
+  autonomous: z.boolean().optional(),
   pickedRefs: PickedRefsSchema.optional(), parallel: z.boolean().optional(),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
@@ -127,11 +149,18 @@ export type AppGuideTopic = (typeof APP_GUIDE_TOPICS)[number];
 export const AGENT_TOOL_INPUTS = {
   search_library: z.strictObject({
     q: str(200).optional(), kind: ItemKindSchema.optional(), board: itemId.optional(),
+    type: ReferenceTypeSchema.optional(),
+    kinds: z.array(ItemKindSchema).max(13).optional(),
+    sources: z.array(trimStr(80)).max(20).optional(),
+    colors: z.array(trimStr(40)).max(20).optional(),
+    tab: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/).optional(),
+    sort: z.enum(SORT_METHODS).optional(),
+    match: z.enum(["all", "any"]).optional(),
     favorite: z.boolean().optional(), limit: z.number().int().min(1).max(50).optional(),
     cursor: z.string().regex(/^\d{1,6}$/).optional(), similarTo: itemId.optional(),
   }).superRefine((v, ctx) => {
     if (v.similarTo === undefined) return;
-    for (const key of ["q", "kind", "board", "favorite", "cursor"] as const)
+    for (const key of ["q", "kind", "kinds", "type", "sources", "colors", "tab", "sort", "match", "board", "favorite", "cursor"] as const)
       if (v[key] !== undefined) ctx.addIssue({ code: "custom", path: [key], message: `similarTo combines only with limit; remove ${key}` });
   }),
   get_item: z.strictObject({ itemId, includeDoc: z.boolean().optional() }),
@@ -177,6 +206,7 @@ export const AGENT_TOOL_INPUTS = {
   remove_card_row: z.strictObject({ nodeId, rowId: CardRowIdSchema }),
   get_card: z.strictObject({ nodeId, offset: z.number().int().min(0).max(CARD_ROWS_STORED_MAX).optional(), limit: z.number().int().min(1).max(50).optional() }),
   ...MAKER_TOOL_INPUTS,
+  ...WORKSPACE_AGENT_TOOL_INPUTS,
 } as const;
 
 export type AgentToolName = keyof typeof AGENT_TOOL_INPUTS;
@@ -190,6 +220,7 @@ export const CANVAS_WRITE_TOOLS: readonly AgentToolName[] = [
   "place_item", "move_nodes", "resize_node", "explode_node", "create_section", "update_section", "set_reference",
   "remove_nodes", "set_text", "replace_image", "add_card", "update_card", "set_card_row", "add_card_row", "remove_card_row",
   ...MAKER_CANVAS_TOOLS,
+  ...WORKSPACE_CANVAS_WRITE_TOOLS,
 ];
 export const CANVAS_READ_TOOLS: readonly AgentToolName[] = ["get_canvas", "get_card", "get_reference", "view_frame", "get_canvas_history"];
 export const FENCED_RUN_TOOLS: readonly AgentToolName[] = [
@@ -249,6 +280,8 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     reason: z.enum(["idle", "ceiling"]).optional(),
   }),
   z.object({ type: z.literal("tool_other"), callId: z.string(), name: z.string().min(1).max(64), phase: z.enum(["call", "result"]), ok: z.boolean().optional(), summary: str(200).optional() }),
+  z.strictObject({ type: z.literal("client_command"), commandId: z.string(), command: ClientCommandSchema }),
+  z.strictObject({ type: z.literal("receipt"), receiptId: z.string(), summary: z.string(), undoable: z.boolean(), changeCount: z.number().int().nonnegative() }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEventSchema>;
 

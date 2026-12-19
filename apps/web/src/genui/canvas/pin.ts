@@ -1,5 +1,5 @@
 "use client";
-import { findFreeCentre, findPlacement, getFrame, getLivePanel, LOCAL, LIVE_PANEL_SIZE, pinLivePanel } from "@stash/doc";
+import { findFreeCentre, findPlacement, getFrame, getLivePanel, LOCAL, LIVE_PANEL_SIZE, pinLivePanel, pinWidgetPanel } from "@stash/doc";
 import type * as Y from "yjs";
 import { fileIn, type FileInResult } from "@/agent-ui/dock/fileIn";
 import { appLibraryId, flowMapSource, readFlowMap } from "@/genui/lib/app/source";
@@ -16,7 +16,7 @@ export interface PinHost {
   nodeEl(id: string): HTMLElement | null; reveal(r: { left: number; top: number; right: number; bottom: number }): void;
   narrow?(): boolean; phoneWidth?(): number;
 }
-export interface PinPanelInput { libraryId: string; version: number; source: string; }
+export interface PinPanelInput { libraryId: string; version: number; source: string; artifactId?: string; title?: string; props?: Record<string, unknown>; }
 type PinResult = { ok: true; id: string; motion: Promise<FileInResult> } | { ok: false; reason: "no-canvas" | "unavailable" | "failed"; message: string };
 
 const phoneWidth = (h: PinHost) => Math.min(LIVE_PANEL_SIZE.width, h.phoneWidth?.() ?? LIVE_PANEL_SIZE.width);
@@ -101,6 +101,19 @@ export function pinGeneratedPanel(panel: PinPanelInput, fromEl?: Element | null)
     const p = getLivePanel(h.doc, r.id);
     if (p) h.reveal(rectOf(p));
     return { ok: true, id: r.id, motion: Promise.resolve("none" as const) };
+  }
+  if (panel.artifactId) {
+    const size = { width: h.narrow?.() ? phoneWidth(h) : 420, height: 360 };
+    const at = pinSpot(h.doc, h.frameId(), h.viewCentre(), size);
+    let id: string;
+    try {
+      id = pinWidgetPanel(h.doc, { title: (panel.title ?? "Interactive widget").slice(0, 200), artifactId: panel.artifactId, props: panel.props, x: at.x, y: at.y, ...size }, LOCAL);
+    } catch (e) {
+      return { ok: false, reason: "failed", message: e instanceof Error ? e.message : "The widget could not be pinned." };
+    }
+    h.select([id]);
+    h.reveal(rectOf({ left: at.x, top: at.y, ...size }));
+    return { ok: true, id, motion: Promise.resolve("none" as const) };
   }
   if (!livePanelProgram(panel)) return { ok: false, reason: "unavailable", message: "This panel cannot be pinned." };
   const named = namedFramePin(h.doc, panel);

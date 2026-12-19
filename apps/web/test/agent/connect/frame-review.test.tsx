@@ -113,6 +113,7 @@ it("supports phone tabs with roving focus, reopens in Connect without pixels/tok
   await openPreview(); confirm(); click("Share");
   const ada = await screen.findByRole("tab", { name: "Ada" }), ben = screen.getByRole("tab", { name: "Ben" });
   expect([ada.tabIndex, ben.tabIndex]).toEqual([0, -1]);
+  ada.focus();
   fireEvent.keyDown(ada, { key: "ArrowLeft" }); expect(document.activeElement).toBe(ben);
   expect(screen.getByRole("tabpanel", { name: "Ben" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "Revoke Ada" })).toBeNull();
   fireEvent.keyDown(ben, { key: "Home" }); expect(document.activeElement).toBe(ada);

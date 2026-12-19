@@ -1,12 +1,12 @@
 "use client";
 import { appPath } from "@stash/schema";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { installStashApi, type StashLibraryAgent } from "@/contracts";
 import { api } from "./api-client";
 import { selection } from "./stores";
 
-export function StashAgent() {
+function MountedStashAgent() {
   const router = useRouter();
   useEffect(() => {
     const library: StashLibraryAgent = {
@@ -20,4 +20,10 @@ export function StashAgent() {
     return () => { if (window.stash?.library === library) installStashApi({ library: undefined }); };
   }, [router]);
   return null;
+}
+
+export function StashAgent() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  return mounted ? <MountedStashAgent /> : null;
 }

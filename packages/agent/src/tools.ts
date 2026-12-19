@@ -1,4 +1,4 @@
-import { addCard, addCardRow, agentCreateSection, agentEditRefusal, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, removeOwnNodes, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, type OpOrigin, type ReferencePatch } from "@stash/doc";
+import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, removeNodesAutonomously, removeOwnNodes, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, type OpOrigin, type ReferencePatch } from "@stash/doc";
 import { frictionInstructions, MAKER_RUN_CAPS, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
@@ -9,23 +9,26 @@ import * as makerApp from "./maker/app";
 import * as makerBrand from "./maker/brand";
 import * as makerCanvas from "./maker/canvas";
 import * as makerClip from "./maker/clip";
-import { allowNonGrow, apiFetch, assertEditableIds, flushed, MAX_VIEW_CALLS, mediaOut, needCanvas as needCanvasPair, origin, post, refundMakerBudget, takeMakerBudget } from "./maker/http";
+import { allowNonGrow, apiFetch, assertEditableIds, editRefusal, flushed, MAX_VIEW_CALLS, mediaOut, needCanvas as needCanvasPair, origin, post, refundMakerBudget, takeMakerBudget } from "./maker/http";
 import * as makerLibrary from "./maker/library";
 import * as makerMotion from "./maker/motion";
 import * as makerSite from "./maker/site";
 import * as makerStoryboard from "./maker/storyboard";
 import * as makerWeb from "./maker/web";
+import type { CanvasPeerManager } from "./peer-manager";
 import { bandOf, placeInBand } from "./placement";
-import { isOutsideAgent, runWithCanvasCap } from "./room";
+import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
 import { notViewed, notViewedFields, recordSeen, resolvedSelection, viewable } from "./seen";
 import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
 import { UNTRUSTED_PREFIX, untrusted } from "./untrusted";
+import * as workspaceTools from "./workspace-tools";
 
 export { MAX_VIEW_CALLS, mediaOut, refundMakerBudget, takeMakerBudget, ToolError, UNTRUSTED_PREFIX, untrusted };
 export interface ToolContext {
   config: AgentMcpConfig;
   api(path: string, init?: RequestInit): Promise<Response>;
   canvas: Doc | null;
+  peerManager?: CanvasPeerManager;
   workspaceId?: string;
   flush?: () => Promise<void>;
   ready?: () => Promise<void>;
@@ -64,7 +67,7 @@ function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): 
 }
 async function call<T>(ctx: ToolContext, path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
-  if (!res.ok) throw new HttpToolError(`${typeof body?.error === "string" ? body.error.slice(0, 300) : `HTTP ${res.status}`}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status);
+  if (!res.ok) throw new HttpToolError(`${typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`}${typeof body?.code === "string" ? ` (${body.code})` : ""}`, res.status);
   return body as T;
 }
 function fitRead(out: Json, keys: readonly string[]): Json {
@@ -239,7 +242,7 @@ function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json |
   if (ctx.config.scope.type !== "canvas") { if (frameId) throw new ToolError("a frameId works only in a canvas conversation"); return undefined; }
   const canvasId = ctx.config.scope.canvasId;
   if (frameId) {
-    const why = agentEditRefusal(needCanvas(ctx), frameId, origin(ctx), ctx.config.context.selectedNodeIds);
+    const why = editRefusal(ctx, needCanvas(ctx), frameId);
     if (why) throw new ToolError(`${why}. Use only a frame you made or the user selected.`);
     return { canvasId, frameId };
   }
@@ -256,7 +259,7 @@ function generationCanvas(ctx: ToolContext, frameId: string | undefined): Json |
 function landingFrames(ctx: ToolContext): { id: string; name: string }[] {
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) return [];
   const doc = ctx.canvas, selected = ctx.config.context.selectedNodeIds;
-  return listFrames(doc).filter((f) => { const t = generationTarget(doc, f.id); return t.ok && (t.kind === "shot" || selected.includes(f.id)) && !agentEditRefusal(doc, f.id, origin(ctx), selected); }).map((f) => ({ id: f.id, name: f.name }));
+  return listFrames(doc).filter((f) => { const t = generationTarget(doc, f.id); return t.ok && (t.kind === "shot" || selected.includes(f.id)) && !editRefusal(ctx, doc, f.id); }).map((f) => ({ id: f.id, name: f.name }));
 }
 const placeholderNote = (j: GenJob) =>
   j.provider === "mock" ? { placeholder: true as const, note: "Placeholder: the mock image provider made a flat colour, not a real image. Say so in your reply; do not describe it as a finished image or use it as a reference." } : {};
@@ -274,7 +277,7 @@ async function startGeneration(ctx: ToolContext, mode: "generate" | "remix", inp
     };
     const { estimate } = await call<{ estimate: Json }>(ctx, "/generate/estimate", post(req));
     if (!estimate.allowed) throw new ToolError(estimate.reason ?? "the daily cap is reached");
-    if (estimate.provider !== "mock") throw new ToolError(`A paid run needs the user's approval (${estimate.credits} ${estimate.credits === 1 ? "credit" : "credits"}). Ask the user to press Run on the estimate card in the chat.`);
+    if (estimate.provider !== "mock" && !isOwnerAutonomous(ctx)) throw new ToolError(`A paid run needs the user's approval (${estimate.credits} ${estimate.credits === 1 ? "credit" : "credits"}). Ask the user to press Run on the estimate card in the chat.`);
     const canvas = input.place !== false && ctx.config.scope.type === "canvas" ? { canvasId: ctx.config.scope.canvasId, ...(input.x !== undefined ? { x: input.x } : {}), ...(input.y !== undefined ? { y: input.y } : {}) } : null;
     const approved = { key: estimate.approvalKey, provider: estimate.provider, model: estimate.model, resolution: estimate.resolution ?? null, quality: estimate.quality ?? null, aspect: estimate.aspect, sourceCount: estimate.sourceCount ?? req.sources.length, credits: estimate.credits };
     const { job } = await call<{ job: GenJob }>(ctx, "/generate", post({ ...req, canvas, provider: estimate.provider, maxCredits: estimate.credits, approved }));
@@ -307,7 +310,22 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
   report_friction: reportFriction,
   async search_library(ctx, input) {
     if (input.similarTo !== undefined) return similarTo(ctx, input.similarTo, input.limit);
-    const q = new URLSearchParams({ limit: String(input.limit ?? 20), agent: "1", ...(input.q ? { q: input.q } : {}), ...(input.kind ? { kind: input.kind } : {}), ...(input.board ? { board: input.board } : {}), ...(input.favorite ? { favorite: "1" } : {}), ...(input.cursor ? { cursor: input.cursor } : {}) });
+    const q = new URLSearchParams({
+      limit: String(input.limit ?? 20),
+      agent: "1",
+      ...(input.q ? { q: input.q } : {}),
+      ...(input.kind ? { kind: input.kind } : {}),
+      ...(input.type ? { type: input.type } : {}),
+      ...(input.kinds?.length ? { kinds: input.kinds.join(",") } : {}),
+      ...(input.sources?.length ? { sources: input.sources.join(",") } : {}),
+      ...(input.colors?.length ? { colors: input.colors.map((c) => c.replace(/^#/, "")).join(",") } : {}),
+      ...(input.tab ? { tab: input.tab } : {}),
+      ...(input.sort ? { sort: input.sort } : {}),
+      ...(input.match ? { match: input.match } : {}),
+      ...(input.board ? { board: input.board } : {}),
+      ...(input.favorite ? { favorite: "1" } : {}),
+      ...(input.cursor ? { cursor: input.cursor } : {}),
+    });
     const page = await call<{ items: Json[]; pageInfo: { total: number; nextCursor: string | null }; match: "all" | "any"; terms: Json[] }>(ctx, `/items?${q}`);
     return untrusted({ total: page.pageInfo?.total ?? page.items.length, match: page.match, ...(page.match === "any" && { note: "No item has every word; these have at least one, most words first." }), terms: page.terms, items: page.items.map(searchRowOut), nextCursor: page.pageInfo?.nextCursor ?? null });
   },
@@ -330,10 +348,12 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       nodes: nodes.slice(-(input.limit ?? 200)).map((n) => compactNode(n, me, refs)),
       sections: sections(doc, me, new Set(ctx.config.context.selectedNodeIds)),
       frames: listFrames(doc).slice(-50).map((f) => compactFrame(doc, f, me, 40, refs)),
-      cards: cardSummaries(listCards(doc).slice(-100), me), note: "x/y are node centres in world units.",
+      cards: cardSummaries(listCards(doc).slice(-100), me),
+      panels: listLivePanels(doc).slice(-50).map((p) => workspaceTools.compactLivePanel(p, me)),
+      note: "x/y are node centres in world units.",
     };
     if (refs.omitted) out.referencesOmitted = refs.omitted;
-    return untrusted(fitRead(out, ["nodes", "cards", "frames", "sections"]));
+    return untrusted(fitRead(out, ["nodes", "cards", "frames", "panels", "sections"]));
   },
   async get_selection(ctx, input) {
     const c = ctx.config.context, me = origin(ctx), offset = input?.offset ?? 0, out: Json = { surface: c.surface, viewport: c.viewport ?? null, boardId: c.boardId ?? null };
@@ -478,17 +498,29 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     return wrote ? flushed(ctx, out) : { ...out, unchanged: true };
   },
   async remove_nodes(ctx, input) {
-    const doc = needCanvas(ctx), left = ctx.config.maxRemovals - ctx.budget.removals;
+    const doc = needCanvas(ctx), left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx);
     if (input.nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)`);
+    const doRemove = (target: Doc) =>
+      autonomous
+        ? removeNodesAutonomously(target, input.nodeIds, origin(ctx), { ownerAutonomy: true })
+        : removeOwnNodes(target, input.nodeIds, origin(ctx));
     const probe = new Y.Doc();
     try {
       Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
-      const dry = removeOwnNodes(probe, input.nodeIds, origin(ctx)), n = dry.removed.length + dry.cascaded.length;
+      const dry = doRemove(probe), n = dry.removed.length + dry.cascaded.length;
       if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
     } finally { probe.destroy(); }
-    const out = removeOwnNodes(doc, input.nodeIds, origin(ctx));
+    const out = doRemove(doc);
     ctx.budget.removals += out.removed.length + out.cascaded.length;
-    return flushed(ctx, { ...out, note: out.refused.length ? "refused: not found, locked, with a locked attached part, or not created by this agent" : undefined });
+    const summary = { removed: out.removed, refused: out.refused, cascaded: out.cascaded };
+    return flushed(ctx, {
+      ...summary,
+      note: out.refused.length
+        ? autonomous
+          ? "refused: not found, locked, or with a locked attached part or layer"
+          : "refused: not found, locked, with a locked attached part, or not created by this agent"
+        : undefined,
+    });
   },
   async get_card(ctx, input) {
     const doc = needCanvas(ctx), card = getCard(doc, input.nodeId);
@@ -619,7 +651,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const { job } = await call<{ job: GenJob }>(ctx, `/generate/${input.jobId}`);
     return { job: jobOut(job), ...placeholderNote(job) };
   },
-  ...makerCanvas.handlers, ...makerLibrary.handlers, ...makerBrand.handlers, ...makerSite.handlers, ...makerClip.handlers, ...makerWeb.handlers, ...makerStoryboard.handlers, ...makerApp.handlers, ...makerMotion.handlers,
+  ...makerCanvas.handlers, ...makerLibrary.handlers, ...makerBrand.handlers, ...makerSite.handlers, ...makerClip.handlers, ...makerWeb.handlers, ...makerStoryboard.handlers, ...makerApp.handlers, ...makerMotion.handlers, ...workspaceTools.handlers,
 });
 
 export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
@@ -653,5 +685,5 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   set_card_row: "Tick or untick one checklist row (done), or change its text. Row ids come from get_card, get_canvas, get_selection or add_card. Only a card you made or the user selected.",
   add_card_row: "Add a row at the end of a checklist card. Only a card you made or the user selected.",
   remove_card_row: "Remove one row from a checklist card. Only a card you made or the user selected. To remove a whole card you made, use remove_nodes.",
-  ...makerCanvas.descriptions, ...makerLibrary.descriptions, ...makerBrand.descriptions, ...makerSite.descriptions, ...makerClip.descriptions, ...makerWeb.descriptions, ...makerStoryboard.descriptions, ...makerApp.descriptions, ...makerMotion.descriptions,
+  ...makerCanvas.descriptions, ...makerLibrary.descriptions, ...makerBrand.descriptions, ...makerSite.descriptions, ...makerClip.descriptions, ...makerWeb.descriptions, ...makerStoryboard.descriptions, ...makerApp.descriptions, ...makerMotion.descriptions, ...workspaceTools.descriptions,
 };

@@ -1,10 +1,10 @@
-import { addShape, addText, agentEditRefusal, agentPlaceItem, createFrame, FRAME_DUPLICATE_GAP, get, getFrame, joinMake, removeOwnNodes, setFrameMake, setLink, type OpOrigin } from "@stash/doc";
+import { addShape, addText, agentPlaceItem, createFrame, FRAME_DUPLICATE_GAP, get, getFrame, joinMake, removeOwnNodes, setFrameMake, setLink, type OpOrigin } from "@stash/doc";
 import { APP_PRESET_IDS, MakeResponseSchema, framePreset, mediaUrl, type AppDevice } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { call, editRefusal, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
 
 type Names = "make_app_screens" | "link_screens";
 type Json = Record<string, any>;
@@ -73,11 +73,11 @@ export const handlers: Pick<ToolHandlers, Names> = {
     }
   },
   async link_screens(ctx, input) {
-    const { doc } = needCanvas(ctx), o = origin(ctx), selected = ctx.config.context.selectedNodeIds, seen = new Set<string>();
+    const { doc } = needCanvas(ctx), o = origin(ctx), seen = new Set<string>();
     for (const { nodeId, toFrameId } of input.links) {
       if (seen.has(nodeId)) throw new ToolError(`node ${nodeId} is listed twice; a node links to one screen`);
       seen.add(nodeId);
-      const why = agentEditRefusal(doc, nodeId, o, selected);
+      const why = editRefusal(ctx, doc, nodeId);
       if (why) throw new ToolError(`${why}. Link only nodes you made or the user selected.`);
       const n = get<Json>(doc, "artboards", nodeId), from = n?.parentId ? getFrame(doc, n.parentId) : null;
       if (!from || n?.type === "frame") throw new ToolError(`node ${nodeId} is not a layer on a screen`);

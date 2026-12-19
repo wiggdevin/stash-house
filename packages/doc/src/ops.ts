@@ -323,6 +323,31 @@ export function resizeNode(doc: Y.Doc, id: string, width: number, height: number
   if (!e) throw new Error(`node ${id} not found`);
   if (!e.locked) setBounds(doc, id, { width, height }, origin);
 }
+export interface NodeTransformPatch { angle?: number; scaleX?: number; scaleY?: number }
+const SCALE_LIMIT = 1e4;
+export function setNodeTransform(doc: Y.Doc, id: string, transform: NodeTransformPatch, origin: OpOrigin): void {
+  const fields: Record<string, unknown> = {};
+  if (transform.angle !== undefined) {
+    if (!Number.isFinite(transform.angle)) throw new Error("setNodeTransform: angle must be a finite number");
+    fields.angle = transform.angle;
+  }
+  for (const k of ["scaleX", "scaleY"] as const) {
+    const v = transform[k];
+    if (v !== undefined) {
+      if (!Number.isFinite(v) || Math.abs(v) > SCALE_LIMIT) throw new Error(`setNodeTransform: ${k} must be a finite number within ±${SCALE_LIMIT}`);
+      fields[k] = v;
+    }
+  }
+  assertOrigin(origin);
+  const name = nodeMap(doc, id), e = get<Entity>(doc, name, id);
+  if (!e) throw new Error(`node ${id} not found`);
+  if (e.locked || !Object.keys(fields).length) return;
+  tx(doc, origin, () => {
+    patch(doc, name, id, fields);
+    if (name === "artboards") refitGroupsOf(doc, [id]);
+    touch(doc);
+  });
+}
 export function rename(doc: Y.Doc, id: string, name: string, origin: OpOrigin): void {
   if (typeof name !== "string" || name.length > GROUP_NAME_MAX) throw new Error(`rename: a name is at most ${GROUP_NAME_MAX} characters`);
   patchTouch(doc, nodeMap(doc, id), id, { name }, origin);
@@ -371,25 +396,32 @@ export function setParent(doc: Y.Doc, ids: string[], parentId: string | null, or
 }
 
 const clampFrameCopy = (doc: Y.Doc, src: Json, copy: Json, dx: number, dy: number) => {
-  let left = src.left as number, top = src.top as number;
-  for (const cid of frameChildIds(doc, src.id)) { const c = get<Json>(doc, "artboards", cid); if (c) { left = Math.max(left, c.left); top = Math.max(top, c.top); } }
-  const sh = { dx: Math.max(0, Math.min(dx, WORLD_LIMIT - left)), dy: Math.max(0, Math.min(dy, WORLD_LIMIT - top)) };
+  let minL = src.left as number, maxL = src.left as number, minT = src.top as number, maxT = src.top as number;
+  for (const cid of frameChildIds(doc, src.id)) {
+    const c = get<Json>(doc, "artboards", cid);
+    if (c) { minL = Math.min(minL, c.left); maxL = Math.max(maxL, c.left); minT = Math.min(minT, c.top); maxT = Math.max(maxT, c.top); }
+  }
+  const sh = {
+    dx: Math.max(-WORLD_LIMIT - minL, Math.min(dx, WORLD_LIMIT - maxL)),
+    dy: Math.max(-WORLD_LIMIT - minT, Math.min(dy, WORLD_LIMIT - maxT)),
+  };
   copy.makeId = null; delete copy.sitePage; copy.left = src.left + sh.dx; copy.top = src.top + sh.dy;
   return sh;
 };
-function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number): void {
+function copyLayers(doc: Y.Doc, from: string, to: string, dx: number, dy: number, origin?: OpOrigin): void {
+  const stamped = origin ? stamp(origin) : {};
   for (const cid of frameChildIds(doc, from)) {
     const c = get<Json>(doc, "artboards", cid)!;
-    put(doc, "artboards", withoutAgentKeys({ ...c, id: uuidv7(), parentId: to, orderIndex: nextOrderIndex(doc), left: clampWorld(c.left + dx), top: clampWorld(c.top + dy) }) as Entity);
+    put(doc, "artboards", { ...withoutAgentKeys({ ...c, id: uuidv7(), parentId: to, orderIndex: nextOrderIndex(doc), left: clampWorld(c.left + dx), top: clampWorld(c.top + dy) }), ...stamped } as Entity);
   }
 }
-export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[] {
+function duplicateInternal(doc: Y.Doc, ids: string[], origin: OpOrigin, dx: number, dy: number, customOffset: boolean): string[] {
   const wanted = new Set(ids);
   return tx(doc, origin, () => {
     const index = parentIndex(doc), groups = new Set([...wanted].filter((id) => secs(doc).has(id)));
     const brought = [...groups].flatMap((sid) => (index.get(sid) ?? []).flatMap((m) => [m, ...(isMakerParent(doc, m) ? frameChildIds(doc, m) : [])]));
     for (const id of [...wanted, ...brought]) if (root(doc, nodeMap(doc, id)).get(id)?.get("subdocGuid") != null) throw new Error("Cannot duplicate a selection containing a legacy body");
-    const out: string[] = [], refit = new Set<string>(), off = BEHAVIOUR.duplicateOffset;
+    const out: string[] = [], refit = new Set<string>(), stamped = stamp(origin);
     const parentOf = (pid: unknown) => (typeof pid === "string" ? arts(doc).get(pid)?.get("parentId") : undefined);
     const comesAlong = (e: Json) => typeof e.parentId === "string" && ((isNative(e) && (wanted.has(e.parentId) || groups.has(parentOf(e.parentId) as string))) || groups.has(e.parentId));
     for (const id of ids) {
@@ -401,23 +433,25 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
     for (const id of ids) {
       const mapName = nodeMap(doc, id), e = get<Json>(doc, mapName, id);
       if (!e || e.genJobId != null || comesAlong(e) || (isNative(e) && typeof e.parentId === "string" && frameChildIds(doc, e.parentId).length >= FRAME_CHILDREN_MAX)) continue;
-      const copy: Json = { ...e, id: uuidv7(), name: `${String(e.name).slice(0, 193)} (copy)`, orderIndex: nextOrderIndex(doc), left: clampWorld(e.left + off), top: clampWorld(e.top + off) };
+      const copy: Json = { ...e, id: uuidv7(), name: `${String(e.name).slice(0, 193)} (copy)`, orderIndex: nextOrderIndex(doc), left: clampWorld(e.left + dx), top: clampWorld(e.top + dy) };
       if (copy.type === "item" && copy.part != null && copy.parentId && !copy.detachedFrom) copy.parentId = null;
-      const frameShift = copy.type === "frame" ? clampFrameCopy(doc, e, copy, e.width + FRAME_DUPLICATE_GAP, 0) : null;
-      put(doc, mapName, withoutAgentKeys(copy) as Entity);
+      const frameShift = copy.type === "frame"
+        ? clampFrameCopy(doc, e, copy, customOffset ? dx : e.width + FRAME_DUPLICATE_GAP, customOffset ? dy : 0)
+        : null;
+      put(doc, mapName, { ...withoutAgentKeys(copy), ...stamped } as Entity);
       out.push(copy.id as string);
       if (typeof copy.parentId === "string" && secs(doc).has(copy.parentId)) refit.add(copy.parentId);
-      if (frameShift) copyLayers(doc, id, copy.id, frameShift.dx, 0);
+      if (frameShift) copyLayers(doc, id, copy.id, frameShift.dx, frameShift.dy, origin);
       if (mapName === "sections") {
         const members = (index.get(id) ?? []).map((m) => get<Json>(doc, "artboards", m)!).filter((m) => m.genJobId == null).sort(byOrder as (a: Json, b: Json) => number);
         const renamed = new Map<string, string>(), copies: Json[] = [], shifts = new Map<string, { dx: number; dy: number }>();
         let key: string | null = null;
         const nextKey = () => (key = key === null ? nextOrderIndex(doc) : generateKeyBetween(key, null));
-        const shifted = (n: Json, parentId: string): Json => ({ ...n, id: uuidv7(), parentId, orderIndex: nextKey(), left: clampWorld(n.left + off), top: clampWorld(n.top + off) });
+        const shifted = (n: Json, parentId: string): Json => ({ ...n, id: uuidv7(), parentId, orderIndex: nextKey(), left: clampWorld(n.left + dx), top: clampWorld(n.top + dy) });
         for (const m of members) {
           const mc = shifted(m, copy.id as string);
           renamed.set(m.id, mc.id);
-          if (mc.type === "frame") shifts.set(m.id, clampFrameCopy(doc, m, mc, off, off));
+          if (mc.type === "frame") shifts.set(m.id, clampFrameCopy(doc, m, mc, dx, dy));
           copies.push(mc);
           if (mc.type === "item") for (const pid of index.get(m.id) ?? []) {
             const p = get<Json>(doc, "artboards", pid);
@@ -426,15 +460,75 @@ export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[]
         }
         for (const mc of copies) {
           if (Array.isArray(mc.targetIds)) mc.targetIds = mc.targetIds.map((t: string) => renamed.get(t) ?? t);
-          put(doc, "artboards", withoutAgentKeys(mc) as Entity);
+          put(doc, "artboards", { ...withoutAgentKeys(mc), ...stamped } as Entity);
         }
-        for (const [mid, sh] of shifts) copyLayers(doc, mid, renamed.get(mid)!, sh.dx, sh.dy);
+        for (const [mid, sh] of shifts) copyLayers(doc, mid, renamed.get(mid)!, sh.dx, sh.dy, origin);
         refit.add(copy.id as string);
       }
     }
     if (refit.size) refitAutoInPlace(doc, refit);
     touch(doc);
     return out;
+  });
+}
+export function duplicate(doc: Y.Doc, ids: string[], origin: OpOrigin): string[] {
+  return duplicateInternal(doc, ids, origin, BEHAVIOUR.duplicateOffset, BEHAVIOUR.duplicateOffset, false);
+}
+export function duplicateNodes(doc: Y.Doc, ids: string[], origin: OpOrigin, dx = 40, dy = 40): string[] {
+  finite(dx, "dx"); finite(dy, "dy");
+  return duplicateInternal(doc, ids, origin, dx, dy, true);
+}
+export interface NodeSnapshot {
+  id: string;
+  map: "artboards" | "sections";
+  data: Record<string, unknown>;
+}
+export function getNodeSnapshots(doc: Y.Doc, ids: readonly string[]): NodeSnapshot[] {
+  const out: NodeSnapshot[] = [];
+  for (const id of new Set(ids)) {
+    const map: MapName | null = secs(doc).has(id) ? "sections" : arts(doc).has(id) ? "artboards" : null;
+    if (!map) continue;
+    const data = get<Record<string, unknown>>(doc, map, id);
+    if (data) out.push({ id, map, data: JSON.parse(JSON.stringify(data)) as Record<string, unknown> });
+  }
+  return out;
+}
+const snapshotOrder = (s: NodeSnapshot): number =>
+  s.map === "sections" ? 0 : !isNativeNodeType(s.data.type) && s.data.part == null ? 1 : 2;
+export function restoreNodeSnapshots(doc: Y.Doc, snapshots: readonly NodeSnapshot[], origin: OpOrigin): string[] {
+  assertOrigin(origin);
+  if (!snapshots.length) return [];
+  const ordered = [...snapshots].sort((a, b) => snapshotOrder(a) - snapshotOrder(b));
+  return tx(doc, origin, () => {
+    const restored: string[] = [], refitIds: string[] = [];
+    for (const snap of ordered) {
+      if (!snap || typeof snap.id !== "string" || (snap.map !== "artboards" && snap.map !== "sections") || !snap.data || typeof snap.data !== "object") {
+        throw new Error("restoreNodeSnapshots: invalid snapshot entry");
+      }
+      const cloned = JSON.parse(JSON.stringify(snap.data)) as Entity;
+      cloned.id = snap.id;
+      const container = root(doc, snap.map), existing = container.get(snap.id) as Y.Map<unknown> | undefined;
+      if (existing instanceof Y.Map) {
+        const card = cloned.type === CANVAS_CARD_NODE_TYPE;
+        for (const k of [...existing.keys()]) if (!(k in cloned) || cloned[k] === undefined) existing.delete(k);
+        for (const [k, v] of Object.entries(cloned)) {
+          if (v === undefined) continue;
+          if (card && isCardRowKey(k) && v !== null && typeof v === "object") {
+            const cur = existing.get(k);
+            if (!(cur instanceof Y.Map) || JSON.stringify(cur.toJSON()) !== JSON.stringify(v)) existing.set(k, cardRowMap(v as Record<string, unknown>));
+          } else if (!existing.has(k) || JSON.stringify(existing.get(k)) !== JSON.stringify(v)) {
+            existing.set(k, v);
+          }
+        }
+      } else {
+        put(doc, snap.map, cloned);
+      }
+      restored.push(snap.id);
+      if (snap.map === "artboards") refitIds.push(snap.id);
+    }
+    if (refitIds.length) refitGroupsOf(doc, refitIds);
+    touch(doc);
+    return restored;
   });
 }
 const stackBand = (n: TopNode): string | null =>
@@ -531,20 +625,108 @@ export function createUndoManager(doc: Y.Doc, origin: OpOrigin = LOCAL): Y.UndoM
   um.destroy = () => { doc.off("afterTransaction", onTx); um.off("stack-item-added", onAdded as never); destroy(); };
   return um;
 }
+function cloneJsonRecord(value: unknown, what: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${what} must be a plain object`);
+  const check = (v: unknown): void => {
+    if (v === null || typeof v === "string" || typeof v === "boolean") return;
+    if (typeof v === "number") { if (!Number.isFinite(v)) throw new Error(`${what} must contain finite numbers`); return; }
+    if (Array.isArray(v)) { for (const x of v) if (x !== undefined) check(x); return; }
+    if (typeof v === "object") {
+      if (Object.hasOwn(v, "__proto__")) throw new Error(`${what} cannot contain __proto__`);
+      for (const x of Object.values(v as Record<string, unknown>)) if (x !== undefined) check(x);
+      return;
+    }
+    throw new Error(`${what} must be JSON-serializable`);
+  };
+  check(value);
+  try { return JSON.parse(JSON.stringify(value)) as Record<string, unknown>; }
+  catch { throw new Error(`${what} must be JSON-serializable`); }
+}
 export const LIVE_PANEL_SIZE = { width: 360, height: 300 } as const;
 export interface PinLivePanelInput {
   libraryId: string; version: number; source: string; targetIds: string[];
   x: number; y: number; width?: number; height?: number; name?: string; parentId?: string | null; state?: GenPanelState;
+  artifactId?: string; props?: Record<string, unknown>; title?: string;
 }
 export function pinLivePanel(doc: Y.Doc, input: PinLivePanelInput, origin: OpOrigin): string {
   finite(input.x, "x"); finite(input.y, "y");
   const parentId = input.parentId ?? null;
   if (parentId !== null && !secs(doc).has(parentId)) throw new Error(`pinLivePanel: parent ${parentId} is not a section`);
   const node: LivePanelNode = LivePanelNodeSchema.parse({
-    ...basePlaced(doc, { name: (input.name ?? "Generated panel").slice(0, 200), parentId, left: input.x, top: input.y, width: input.width ?? LIVE_PANEL_SIZE.width, height: input.height ?? LIVE_PANEL_SIZE.height }),
+    ...basePlaced(doc, { name: (input.name ?? input.title ?? "Generated panel").slice(0, 200), parentId, left: input.x, top: input.y, width: input.width ?? LIVE_PANEL_SIZE.width, height: input.height ?? LIVE_PANEL_SIZE.height }),
     type: LIVE_PANEL_NODE_TYPE, libraryId: input.libraryId, version: input.version, source: input.source, targetIds: [...new Set(input.targetIds)], state: input.state ?? {},
+    ...(input.artifactId !== undefined ? { artifactId: input.artifactId } : {}),
+    ...(input.props !== undefined ? { props: cloneJsonRecord(input.props, "pinLivePanel: props") } : {}),
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...stamp(origin),
   });
   return tx(doc, origin, () => { put(doc, "artboards", node as unknown as Entity); touch(doc); return node.id; });
+}
+export interface PinWidgetPanelInput {
+  title: string; artifactId: string; props?: Record<string, unknown>;
+  x: number; y: number; width?: number; height?: number; targetIds?: string[];
+  parentId?: string | null; state?: GenPanelState; name?: string;
+}
+export function pinWidgetPanel(doc: Y.Doc, input: PinWidgetPanelInput, origin: OpOrigin): string {
+  finite(input.x, "x"); finite(input.y, "y");
+  const width = input.width !== undefined ? finite(input.width, "width") : LIVE_PANEL_SIZE.width;
+  const height = input.height !== undefined ? finite(input.height, "height") : LIVE_PANEL_SIZE.height;
+  if (width <= 0 || height <= 0) throw new Error("pinWidgetPanel: width and height must be positive");
+  const parentId = input.parentId ?? null;
+  if (parentId !== null && !secs(doc).has(parentId)) throw new Error(`pinWidgetPanel: parent ${parentId} is not a section`);
+  const props = input.props !== undefined ? cloneJsonRecord(input.props, "pinWidgetPanel: props") : {};
+  const node: LivePanelNode = LivePanelNodeSchema.parse({
+    ...basePlaced(doc, {
+      name: (input.name ?? input.title).slice(0, 200), parentId, left: input.x, top: input.y,
+      width: Math.min(WORLD_LIMIT, Math.max(BEHAVIOUR.minNodeEdge, width)),
+      height: Math.min(WORLD_LIMIT, Math.max(BEHAVIOUR.minNodeEdge, height)),
+    }),
+    type: LIVE_PANEL_NODE_TYPE, libraryId: "widget", version: 1, source: `widget:${input.artifactId}`,
+    targetIds: [...new Set(input.targetIds ?? [])], state: input.state ?? {},
+    title: input.title, artifactId: input.artifactId, props, ...stamp(origin),
+  });
+  return tx(doc, origin, () => { put(doc, "artboards", node as unknown as Entity); touch(doc); return node.id; });
+}
+export interface UpdateLivePanelPatch {
+  title?: string; artifactId?: string; props?: Record<string, unknown>;
+  state?: Record<string, unknown>; width?: number; height?: number;
+}
+export function updateLivePanel(doc: Y.Doc, id: string, fields: UpdateLivePanelPatch, origin: OpOrigin): boolean {
+  assertOrigin(origin);
+  const n = getLivePanel(doc, id);
+  if (!n) throw new Error(`live panel ${id} not found`);
+  if (n.locked) return false;
+  const next: Record<string, unknown> = {};
+  if (fields.title !== undefined) {
+    next.title = fields.title;
+    if (n.title !== undefined && n.name === n.title) next.name = fields.title.slice(0, 200);
+  }
+  if (fields.artifactId !== undefined) next.artifactId = fields.artifactId;
+  if (fields.props !== undefined) next.props = cloneJsonRecord(fields.props, "updateLivePanel: props");
+  if (fields.state !== undefined) {
+    const cleanState = Object.fromEntries(Object.entries(fields.state).filter(([, v]) => v !== undefined));
+    next.state = GenPanelStateSchema.parse(cleanState);
+  }
+  if (fields.width !== undefined) {
+    finite(fields.width, "width");
+    if (fields.width <= 0) throw new Error("updateLivePanel: width must be positive");
+    next.width = Math.min(WORLD_LIMIT, Math.max(BEHAVIOUR.minNodeEdge, fields.width));
+  }
+  if (fields.height !== undefined) {
+    finite(fields.height, "height");
+    if (fields.height <= 0) throw new Error("updateLivePanel: height must be positive");
+    next.height = Math.min(WORLD_LIMIT, Math.max(BEHAVIOUR.minNodeEdge, fields.height));
+  }
+  if (!Object.keys(next).length) return false;
+  LivePanelNodeSchema.parse({ ...n, ...next });
+  const changed = Object.entries(next).some(([k, v]) => JSON.stringify((n as Record<string, unknown>)[k]) !== JSON.stringify(v));
+  if (!changed) return false;
+  tx(doc, origin, () => {
+    patch(doc, "artboards", id, next);
+    if (next.width !== undefined || next.height !== undefined) refitGroupsOf(doc, [id]);
+    touch(doc);
+  });
+  return true;
 }
 export const listLivePanels = (doc: Y.Doc): LivePanelNode[] => listByType<LivePanelNode & Entity>(doc, LIVE_PANEL_NODE_TYPE) as LivePanelNode[];
 export const getLivePanel = (doc: Y.Doc, id: string): LivePanelNode | null => { const n = get<Json>(doc, "artboards", id); return n?.type === LIVE_PANEL_NODE_TYPE ? (n as LivePanelNode) : null; };

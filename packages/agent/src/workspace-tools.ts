@@ -1,0 +1,1017 @@
+import {
+  agentCreateSection, agentPlaceItem, createdByOrigin, detach, duplicateNodes, findFreeCentre,
+  frameScopeGrant, freeSpot, get, getFrame, getLivePanel, hasNode, LIVE_PANEL_SIZE, listLivePanels,
+  obstacles, pinLivePanel, pinWidgetPanel, placedSize, PLACEMENT_GAP, removeNodesAutonomously,
+  rename, reorder, resizeFrame, root, setBounds, setDisplay, setLivePanelState, setLocked,
+  setNodeTransform, setParent, setShot, setView, setVisible, updateLivePanel, type OpOrigin,
+} from "@stash/doc";
+import {
+  scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
+  type LivePanelNode, type WorkspaceAgentToolName,
+} from "@stash/schema";
+import type { Doc } from "yjs";
+import { ToolError } from "./errors";
+import { cardDrawOf } from "./maker/canvas";
+import {
+  allowNonGrow, assertEditableIds, call, flushed, jsonInit, mediaOut, needCanvas, origin, post,
+} from "./maker/http";
+import { bandOf, placeInBand } from "./placement";
+import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
+import type { ToolContext, ToolHandlers } from "./tools";
+import { untrusted } from "./untrusted";
+
+type Json = Record<string, any>;
+
+const safeDocOp = <T>(fn: () => T, fallback: string): T => {
+  try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(e instanceof Error ? e.message.slice(0, 500) : fallback); }
+};
+
+function resolveCanvasId(ctx: ToolContext, canvasId: string | undefined, toolName: string): string {
+  const id = canvasId ?? (ctx.config.scope.type === "canvas" ? ctx.config.scope.canvasId : ctx.config.context.activeCanvasId);
+  if (!id) throw new ToolError(`canvasId is required for ${toolName} outside a canvas conversation`);
+  return id;
+}
+
+async function withTargetCanvas<T>(
+  ctx: ToolContext,
+  canvasId: string | undefined,
+  toolName: string,
+  fn: (target: { canvasId: string; doc: Doc; workspaceId?: string; flush: () => Promise<void> }) => Promise<T> | T,
+): Promise<T> {
+  const targetId = resolveCanvasId(ctx, canvasId, toolName);
+  if (ctx.config.scope.type === "canvas" && targetId === ctx.config.scope.canvasId && ctx.canvas) {
+    return fn({
+      canvasId: targetId,
+      doc: ctx.canvas,
+      workspaceId: ctx.workspaceId,
+      flush: async () => { await ctx.flush?.(); },
+    });
+  }
+  if (ctx.peerManager) {
+    return ctx.peerManager.withCanvas(targetId, ({ canvasId: cid, doc, workspaceId, flush }) =>
+      fn({ canvasId: cid, doc, workspaceId, flush }),
+    );
+  }
+  throw new ToolError(`cannot open canvas ${targetId}: multi-canvas peer manager is not configured`);
+}
+
+function assertLockEditable(ctx: ToolContext, doc: Doc, ids: readonly string[]): void {
+  const me = origin(ctx), selected = ctx.config.context.selectedNodeIds;
+  const grants = ctx.config.mode === "google" ? [] : (ctx.config.grantFrameIds ?? []);
+  const autonomous = isOwnerAutonomous(ctx);
+  const problems: string[] = [];
+  for (const id of new Set(ids)) {
+    const n = get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
+    if (!n) { problems.push(`node ${id} not found`); continue; }
+    if (autonomous || createdByOrigin(n, me) || selected.includes(id)) continue;
+    if (grants.length && frameScopeGrant(doc, id, grants)) continue;
+    problems.push(`node ${id} was not made by this agent and is not selected`);
+  }
+  if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. Lock or unlock only nodes you made or the user selected.`);
+}
+
+export function compactLivePanel(p: LivePanelNode, me: OpOrigin): Json {
+  return {
+    id: p.id,
+    type: "live-panel",
+    name: p.name.slice(0, 200),
+    ...(p.title !== undefined ? { title: p.title.slice(0, 200) } : {}),
+    libraryId: p.libraryId,
+    version: p.version,
+    ...(p.artifactId ? { artifactId: p.artifactId } : {}),
+    targetIds: p.targetIds,
+    state: p.state,
+    ...(p.props ? { props: p.props } : {}),
+    x: p.left,
+    y: p.top,
+    width: p.width,
+    height: p.height,
+    parentId: p.parentId ?? null,
+    locked: Boolean(p.locked),
+    visible: p.visible !== false,
+    mine: p.createdBy === me,
+  };
+}
+
+function defaultSpot(ctx: ToolContext, doc: Doc, canvasId: string, width: number, height: number, x?: number, y?: number): { x: number; y: number } {
+  if (x !== undefined && y !== undefined) return { x, y };
+  const isCurrent = ctx.config.scope.type === "canvas" && ctx.config.scope.canvasId === canvasId;
+  const band = isCurrent ? bandOf(ctx.config.context.visible) : null;
+  if (band && x === undefined && y === undefined) return placeInBand(doc, band, { width, height });
+  return freeSpot(doc, x, y, width, height);
+}
+
+function layoutPositions(
+  ctx: ToolContext,
+  doc: Doc,
+  canvasId: string,
+  sizes: { width: number; height: number; x?: number; y?: number }[],
+  layout: "grid" | "row" | "column" | "free",
+  gap: number,
+): { x: number; y: number }[] {
+  if (layout === "free") {
+    return sizes.map((s) => ({
+      x: s.x ?? Number.NaN,
+      y: s.y ?? Number.NaN,
+    }));
+  }
+  const isCurrent = ctx.config.scope.type === "canvas" && ctx.config.scope.canvasId === canvasId;
+  const band = isCurrent ? bandOf(ctx.config.context.visible) : null;
+  const obs = obstacles(doc);
+  const near = band
+    ? { x: band.x + band.width / 2, y: band.y + band.height / 2 }
+    : obs.length
+      ? { x: Math.max(...obs.map((b) => b.left + b.width)) + gap * 4, y: Math.min(...obs.map((b) => b.top)) }
+      : { x: 0, y: 0 };
+
+  if (layout === "row") {
+    const totalW = sizes.reduce((a, s) => a + s.width, 0) + Math.max(0, sizes.length - 1) * gap;
+    const maxH = Math.max(...sizes.map((s) => s.height));
+    const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + maxH / 2 }, width: totalW, height: maxH, gap });
+    let cursorX = center.x - totalW / 2;
+    return sizes.map((s) => {
+      const cx = cursorX + s.width / 2;
+      cursorX += s.width + gap;
+      return { x: Math.round(cx), y: Math.round(center.y) };
+    });
+  }
+
+  if (layout === "column") {
+    const maxW = Math.max(...sizes.map((s) => s.width));
+    const totalH = sizes.reduce((a, s) => a + s.height, 0) + Math.max(0, sizes.length - 1) * gap;
+    const center = findFreeCentre(doc, { near: { x: near.x + maxW / 2, y: near.y + totalH / 2 }, width: maxW, height: totalH, gap });
+    let cursorY = center.y - totalH / 2;
+    return sizes.map((s) => {
+      const cy = cursorY + s.height / 2;
+      cursorY += s.height + gap;
+      return { x: Math.round(center.x), y: Math.round(cy) };
+    });
+  }
+
+  // "grid"
+  const cols = Math.max(1, Math.ceil(Math.sqrt(sizes.length)));
+  const rows = Math.ceil(sizes.length / cols);
+  const colWidths = Array.from({ length: cols }, () => 0);
+  const rowHeights = Array.from({ length: rows }, () => 0);
+  sizes.forEach((s, i) => {
+    const c = i % cols, r = Math.floor(i / cols);
+    colWidths[c] = Math.max(colWidths[c]!, s.width);
+    rowHeights[r] = Math.max(rowHeights[r]!, s.height);
+  });
+  const totalW = colWidths.reduce((a, w) => a + w, 0) + Math.max(0, cols - 1) * gap;
+  const totalH = rowHeights.reduce((a, h) => a + h, 0) + Math.max(0, rows - 1) * gap;
+  const center = findFreeCentre(doc, { near: { x: near.x + totalW / 2, y: near.y + totalH / 2 }, width: totalW, height: totalH, gap });
+  const x0 = center.x - totalW / 2, y0 = center.y - totalH / 2;
+  const colOffsets: number[] = [];
+  let accX = x0;
+  for (let c = 0; c < cols; c++) { colOffsets.push(accX); accX += colWidths[c]! + gap; }
+  const rowOffsets: number[] = [];
+  let accY = y0;
+  for (let r = 0; r < rows; r++) { rowOffsets.push(accY); accY += rowHeights[r]! + gap; }
+  return sizes.map((s, i) => {
+    const c = i % cols, r = Math.floor(i / cols);
+    return {
+      x: Math.round(colOffsets[c]! + colWidths[c]! / 2),
+      y: Math.round(rowOffsets[r]! + rowHeights[r]! / 2),
+    };
+  });
+}
+
+async function pinArtifactOnCanvas(
+  ctx: ToolContext,
+  canvasId: string | undefined,
+  artifact: Pick<ComponentArtifact, "id" | "title" | "defaultProps">,
+  toolName: string,
+): Promise<{ canvasId: string; panelId: string; x: number; y: number }> {
+  return withTargetCanvas(ctx, canvasId, toolName, async ({ canvasId: cid, doc, flush }) => {
+    const at = defaultSpot(ctx, doc, cid, LIVE_PANEL_SIZE.width, LIVE_PANEL_SIZE.height);
+    const panelId = safeDocOp(
+      () => runWithCanvasCap(ctx, doc, (t) => pinWidgetPanel(t, {
+        title: artifact.title,
+        artifactId: artifact.id,
+        props: artifact.defaultProps ?? {},
+        x: at.x,
+        y: at.y,
+      }, origin(ctx))),
+      "could not pin widget panel to canvas",
+    );
+    await flush();
+    return { canvasId: cid, panelId, x: at.x, y: at.y };
+  });
+}
+
+async function notifyChromeRefresh(ctx: ToolContext, scope: string): Promise<void> {
+  try {
+    const signal = typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(1500) : undefined;
+    await ctx.api("/agent/client-command", {
+      ...post({
+        runId: ctx.config.runId,
+        command: { type: "activate_action", actionId: "chrome:refresh", payload: { scope } },
+      }),
+      ...(signal ? { signal } : {}),
+    });
+  } catch {
+    // Best-effort notification when no browser tab is attached
+  }
+}
+
+export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
+  // === Boards ===
+  async create_board(ctx, input) {
+    const body: Json = { title: input.title };
+    if (input.description !== undefined) body.description = input.description;
+    if (input.parentId !== undefined) body.parentId = input.parentId;
+    if (input.isPrivate !== undefined) body.isPrivate = input.isPrivate;
+    const res = await call<{ board: Json }>(ctx, "/boards", post(body));
+    return untrusted({ board: res.board });
+  },
+
+  async update_board(ctx, input) {
+    const { boardId, ...patch } = input;
+    const body = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    const res = await call<{ board: Json }>(ctx, `/boards/${encodeURIComponent(boardId)}`, jsonInit("PATCH", body));
+    return untrusted({ board: res.board });
+  },
+
+  async delete_board(ctx, input) {
+    return call<Json>(ctx, `/boards/${encodeURIComponent(input.boardId)}`, { method: "DELETE" });
+  },
+
+  async merge_boards(ctx, input) {
+    const body: Json = { sourceIds: input.sourceIds };
+    if (input.deleteSources !== undefined) body.deleteSources = input.deleteSources;
+    return call<Json>(ctx, `/boards/${encodeURIComponent(input.targetId)}/merge`, post(body));
+  },
+
+  async duplicate_board(ctx, input) {
+    const body: Json = input.title !== undefined ? { title: input.title } : {};
+    const res = await call<Json>(ctx, `/boards/${encodeURIComponent(input.boardId)}/duplicate`, post(body));
+    return untrusted(res);
+  },
+
+  async set_board_prefs(ctx, input) {
+    const body: Json = { sort: input.sort, ...(input.seed !== undefined ? { seed: input.seed } : {}) };
+    return call<Json>(ctx, `/boards/${encodeURIComponent(input.boardId)}/prefs`, jsonInit("PUT", body));
+  },
+
+  async reorder_boards(ctx, input) {
+    const body: Json = { boardIds: input.boardIds, ...(input.parentId !== undefined ? { parentId: input.parentId } : {}) };
+    const res = await call<Json>(ctx, "/boards/reorder", post(body));
+    return { ok: true, ...res, boardIds: input.boardIds };
+  },
+
+  // === Saves & Library ===
+  async manage_saves(ctx, input) {
+    if (input.action === "add") {
+      const body: Json = { boardId: input.boardId!, itemIds: input.itemIds! };
+      if (input.part !== undefined) body.part = input.part;
+      const res = await call<Json>(ctx, "/saves", post(body));
+      return untrusted({ action: "add", boardId: input.boardId, ...res });
+    }
+    if (input.action === "remove") {
+      if (input.saveIds?.length) {
+        if (input.boardId) {
+          const res = await call<Json>(ctx, "/saves/batch", post({ action: "remove", boardId: input.boardId, saveIds: input.saveIds }));
+          return { action: "remove", boardId: input.boardId, ...res };
+        }
+        const res = await call<Json>(ctx, "/saves", jsonInit("DELETE", { saveIds: input.saveIds }));
+        return { action: "remove", ...res };
+      }
+      const { saves } = await call<{ saves: Json[] }>(ctx, `/saves?boardId=${encodeURIComponent(input.boardId!)}`);
+      const wanted = new Set(input.itemIds!);
+      const matched = saves
+        .filter((s) => wanted.has(s.itemId) && (input.part === undefined || (s.part ?? null) === (input.part ?? null)))
+        .map((s) => String(s.id));
+      if (!matched.length) return { action: "remove", boardId: input.boardId, removed: 0, saveIds: [] };
+      const res = await call<Json>(ctx, "/saves", jsonInit("DELETE", { saveIds: matched }));
+      return { action: "remove", boardId: input.boardId, saveIds: matched, ...res };
+    }
+    if (input.action === "move" || input.action === "copy") {
+      const res = await call<Json>(ctx, "/saves/batch", post({
+        action: input.action,
+        boardId: input.boardId!,
+        destinationId: input.destinationId!,
+        saveIds: input.saveIds!,
+      }));
+      return { action: input.action, boardId: input.boardId, destinationId: input.destinationId, ...res };
+    }
+    const res = await call<Json>(ctx, `/saves/${encodeURIComponent(input.saveId!)}`, jsonInit("PATCH", {
+      before: input.before ?? null,
+      after: input.after ?? null,
+    }));
+    return untrusted({ action: "reorder", ...res });
+  },
+
+  async create_item(ctx, input) {
+    const body = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
+    const res = await call<{ item: Json; saves?: Json[] }>(ctx, "/items", post(body));
+    return untrusted({ item: mediaOut(res.item), saves: res.saves ?? [] });
+  },
+
+  async update_item(ctx, input) {
+    const { itemId, ...patch } = input;
+    const body = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    const res = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(itemId)}`, jsonInit("PATCH", body));
+    return untrusted({ item: mediaOut(res.item) });
+  },
+
+  async delete_item(ctx, input) {
+    return call<Json>(ctx, `/items/${encodeURIComponent(input.itemId)}`, { method: "DELETE" });
+  },
+
+  async crop_item(ctx, input) {
+    const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
+    const sourceWidth = input.sourceWidth ?? item.payload?.width ?? item.cover?.width;
+    const sourceHeight = input.sourceHeight ?? item.payload?.height ?? item.cover?.height;
+    if (!Number.isInteger(sourceWidth) || sourceWidth <= 0 || !Number.isInteger(sourceHeight) || sourceHeight <= 0) {
+      throw new ToolError(`could not determine source dimensions for item ${input.itemId}; pass sourceWidth and sourceHeight`);
+    }
+    const isLibrary = item.provenance?.origin === "library";
+    const body: Json = {
+      x: input.x,
+      y: input.y,
+      width: input.width,
+      height: input.height,
+      sourceWidth,
+      sourceHeight,
+      ...(!isLibrary && item.updatedAt !== undefined ? { sourceUpdatedAt: item.updatedAt } : {}),
+      ...(input.boardId !== undefined ? { boardId: input.boardId } : {}),
+    };
+    const res = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(input.itemId)}/crop`, post(body));
+    return untrusted({ item: mediaOut(res.item) });
+  },
+
+  async set_favorite(ctx, input) {
+    return call<Json>(ctx, `/favorites/${encodeURIComponent(input.itemId)}`, { method: input.favorite ? "PUT" : "DELETE" });
+  },
+
+  async manage_pills(ctx, input) {
+    if (input.action === "list") {
+      const res = await call<{ pills: Json[] }>(ctx, "/pills");
+      return untrusted(res);
+    }
+    if (input.action === "create") {
+      const res = await call<{ pill: Json }>(ctx, "/pills", post({ label: input.label, filter: input.filter }));
+      return untrusted(res);
+    }
+    if (input.action === "update") {
+      const patch: Json = {};
+      if (input.label !== undefined) patch.label = input.label;
+      if (input.hidden !== undefined) patch.hidden = input.hidden;
+      if (input.before !== undefined) patch.before = input.before;
+      if (input.after !== undefined) patch.after = input.after;
+      const res = await call<{ pill: Json }>(ctx, `/pills/${encodeURIComponent(input.pillId!)}`, jsonInit("PATCH", patch));
+      return untrusted(res);
+    }
+    return call<Json>(ctx, `/pills/${encodeURIComponent(input.pillId!)}`, { method: "DELETE" });
+  },
+
+  // === Picks ===
+  async manage_picks(ctx, input) {
+    const cid = resolveCanvasId(ctx, input.canvasId, "manage_picks");
+    if (input.action === "list") {
+      const res = await call<{ picks: Json[] }>(ctx, `/picks?canvasId=${encodeURIComponent(cid)}`);
+      return untrusted({ canvasId: cid, picks: res.picks });
+    }
+    if (input.action === "add") {
+      const body: Json = { canvasId: cid, itemId: input.itemId! };
+      if (input.part !== undefined) body.part = input.part;
+      if (input.role !== undefined) body.role = input.role;
+      const res = await call<{ picks: Json[] }>(ctx, "/picks", post(body));
+      return untrusted({ canvasId: cid, picks: res.picks });
+    }
+    if (input.action === "remove") {
+      const body: Json = { canvasId: cid, itemId: input.itemId! };
+      if (input.part !== undefined) body.part = input.part;
+      const res = await call<{ picks: Json[] }>(ctx, "/picks", jsonInit("DELETE", body));
+      return untrusted({ canvasId: cid, picks: res.picks });
+    }
+    if (input.action === "set_role") {
+      const body: Json = { canvasId: cid, itemId: input.itemId!, role: input.role ?? null };
+      if (input.part !== undefined) body.part = input.part;
+      const res = await call<{ picks: Json[] }>(ctx, "/picks", jsonInit("PATCH", body));
+      return untrusted({ canvasId: cid, picks: res.picks });
+    }
+    if (input.action === "clear") {
+      const res = await call<{ picks: Json[] }>(ctx, "/picks", jsonInit("DELETE", { canvasId: cid, clear: true }));
+      return untrusted({ canvasId: cid, picks: res.picks });
+    }
+    // reorder: preserve existing roles using standard GET -> DELETE clear -> POST sequence
+    const current = await call<{ picks: Json[] }>(ctx, `/picks?canvasId=${encodeURIComponent(cid)}`);
+    const keyOf = (itemId: string, part?: string | null) => `${itemId}\u0000${part ?? ""}`;
+    const roleByKey = new Map<string, string | null>();
+    for (const p of current.picks) roleByKey.set(keyOf(p.itemId, p.part), p.role ?? null);
+    const seen = new Set<string>();
+    const ordered: Array<{ itemId: string; part: string | null; role: string | null }> = [];
+    for (const it of input.items!) {
+      const k = keyOf(it.itemId, it.part ?? null);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      ordered.push({ itemId: it.itemId, part: it.part ?? null, role: roleByKey.get(k) ?? null });
+    }
+    for (const p of current.picks) {
+      const k = keyOf(p.itemId, p.part ?? null);
+      if (!seen.has(k)) {
+        seen.add(k);
+        ordered.push({ itemId: p.itemId, part: p.part ?? null, role: p.role ?? null });
+      }
+    }
+    await call<{ picks: Json[] }>(ctx, "/picks", jsonInit("DELETE", { canvasId: cid, clear: true }));
+    let latest: Json[] = [];
+    for (const entry of ordered) {
+      const res = await call<{ picks: Json[] }>(ctx, "/picks", post({
+        canvasId: cid,
+        itemId: entry.itemId,
+        ...(entry.part !== null ? { part: entry.part } : {}),
+        ...(entry.role !== null ? { role: entry.role } : {}),
+      }));
+      latest = res.picks;
+    }
+    return untrusted({ canvasId: cid, picks: latest });
+  },
+
+  // === Canvases & Cross-Canvas ===
+  async list_canvases(ctx) {
+    const res = await call<{ canvases: Json[] }>(ctx, "/canvases");
+    return untrusted({ canvases: res.canvases });
+  },
+
+  async create_canvas(ctx, input) {
+    const body: Json = { title: input.title, ...(input.id ? { id: input.id } : {}) };
+    const res = await call<{ id: string }>(ctx, "/canvases", post(body));
+    return { canvasId: res.id, title: input.title };
+  },
+
+  async rename_canvas(ctx, input) {
+    const res = await call<{ canvas?: Json }>(ctx, `/canvases/${encodeURIComponent(input.canvasId)}`, jsonInit("PATCH", { title: input.title }));
+    return untrusted({ canvasId: input.canvasId, canvas: res.canvas ?? { id: input.canvasId, title: input.title } });
+  },
+
+  async delete_canvas(ctx, input) {
+    await ctx.peerManager?.closeCanvas(input.canvasId);
+    const res = await call<{ deleted?: string }>(ctx, `/canvases/${encodeURIComponent(input.canvasId)}`, { method: "DELETE" });
+    return { deleted: res.deleted ?? input.canvasId };
+  },
+
+  async place_assets(ctx, input) {
+    const uniqueIds = [...new Set(input.items.map((i) => i.itemId))];
+    const fetched = await Promise.all(
+      uniqueIds.map(async (id) => {
+        const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(id)}`);
+        return [id, item] as const;
+      }),
+    );
+    const itemMap = new Map<string, Json>(fetched);
+    for (const entry of input.items) {
+      const item = itemMap.get(entry.itemId)!;
+      if (entry.part && !(item.canvas?.parts ?? []).includes(entry.part)) {
+        throw new ToolError(`item ${entry.itemId} has no part ${entry.part}`);
+      }
+    }
+
+    const layout = input.layout ?? (input.items.some((i) => i.x !== undefined || i.y !== undefined) ? "free" : "grid");
+    const gap = input.gap ?? PLACEMENT_GAP;
+    const o = origin(ctx);
+
+    return withTargetCanvas(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush }) => {
+      const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
+      const prepared = input.items.map((entry) => {
+        const item = itemMap.get(entry.itemId)!;
+        const cache = cardDrawOf(ctxForDraw, item);
+        const size = placedSize({ cache, display: entry.display });
+        return { entry, item, cache, size };
+      });
+
+      for (const { entry } of prepared) {
+        if (entry.parentId) {
+          if (!hasNode(doc, entry.parentId)) throw new ToolError(`parent ${entry.parentId} not found`);
+          if (isOutsideAgent(ctx)) {
+            if (!root(doc, "sections").has(entry.parentId)) throw new ToolError(`section ${entry.parentId} not found`);
+            assertEditableIds(ctx, doc, [entry.parentId], "Edit only sections you placed or the user selected.");
+          }
+        }
+      }
+
+      const positions = layoutPositions(
+        ctx,
+        doc,
+        canvasId,
+        prepared.map((p) => ({ width: p.size.width, height: p.size.height, x: p.entry.x, y: p.entry.y })),
+        layout,
+        gap,
+      );
+
+      const { nodeIds, sectionId, placed } = safeDocOp(
+        () =>
+          runWithCanvasCap(ctx, doc, (t) =>
+            t.transact(() => {
+              const ids: string[] = [];
+              const summary: Array<{ nodeId: string; itemId: string; part: string | null; x: number; y: number }> = [];
+              prepared.forEach((p, idx) => {
+                const pos = positions[idx]!;
+                const at = layout === "free"
+                  ? defaultSpot(ctx, t, canvasId, p.size.width, p.size.height, p.entry.x, p.entry.y)
+                  : pos;
+                const nid = agentPlaceItem(t, {
+                  itemId: p.item.id,
+                  itemKind: p.item.kind,
+                  part: p.entry.part ?? null,
+                  display: p.entry.display,
+                  parentId: p.entry.parentId ?? null,
+                  x: at.x,
+                  y: at.y,
+                  name: p.item.title,
+                  cache: p.cache,
+                  parts: p.item.canvas?.parts ?? [],
+                }, o);
+                ids.push(nid);
+                summary.push({ nodeId: nid, itemId: p.item.id, part: p.entry.part ?? null, x: at.x, y: at.y });
+              });
+              let sid: string | undefined;
+              if (input.sectionName && ids.length) {
+                sid = agentCreateSection(t, { name: input.sectionName, nodeIds: ids }, o);
+              }
+              return { nodeIds: ids, sectionId: sid, placed: summary };
+            }, o),
+          ),
+        "could not place assets onto canvas",
+      );
+
+      await flush();
+      return { canvasId, layout, nodeIds, ...(sectionId ? { sectionId } : {}), placed };
+    });
+  },
+
+  // === Complete Canvas Doc Parity (canvas-only) ===
+  async rename_node(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    if (!hasNode(doc, input.nodeId)) throw new ToolError(`node ${input.nodeId} not found`);
+    assertEditableIds(ctx, doc, [input.nodeId], "Rename only nodes you placed or the user selected.");
+    safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => rename(t, input.nodeId, input.name, origin(ctx)), allowNonGrow), "could not rename node");
+    return flushed(ctx, { nodeId: input.nodeId, name: input.name });
+  },
+
+  async duplicate_nodes(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    for (const id of input.nodeIds) if (!hasNode(doc, id)) throw new ToolError(`node ${id} not found`);
+    assertEditableIds(ctx, doc, input.nodeIds, "Duplicate only nodes you placed or the user selected.");
+    const dx = input.dx ?? 40, dy = input.dy ?? 40;
+    const createdIds = safeDocOp(
+      () => runWithCanvasCap(ctx, doc, (t) => duplicateNodes(t, input.nodeIds, origin(ctx), dx, dy)),
+      "could not duplicate nodes",
+    );
+    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds });
+  },
+
+  async set_node_lock(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    assertLockEditable(ctx, doc, input.nodeIds);
+    safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setLocked(t, input.nodeIds, input.locked, origin(ctx)), allowNonGrow), "could not update lock state");
+    return flushed(ctx, { nodeIds: input.nodeIds, locked: input.locked });
+  },
+
+  async set_node_visibility(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    for (const id of input.nodeIds) if (!hasNode(doc, id)) throw new ToolError(`node ${id} not found`);
+    assertEditableIds(ctx, doc, input.nodeIds, "Change visibility only on nodes you placed or the user selected.");
+    safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setVisible(t, input.nodeIds, input.visible, origin(ctx)), allowNonGrow), "could not update visibility");
+    return flushed(ctx, { nodeIds: input.nodeIds, visible: input.visible });
+  },
+
+  async transform_node(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    if (!hasNode(doc, input.nodeId)) throw new ToolError(`node ${input.nodeId} not found`);
+    const grants = ctx.config.mode === "google" ? {} : { grantFrameIds: ctx.config.grantFrameIds ?? [] };
+    assertEditableIds(ctx, doc, [input.nodeId], "Transform only nodes you placed or the user selected.", grants);
+    if (input.parentId !== undefined && input.parentId !== null) {
+      if (!hasNode(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
+      assertEditableIds(ctx, doc, [input.parentId], "Move only into parents you placed or the user selected.", grants);
+    }
+    const o = origin(ctx);
+    safeDocOp(
+      () =>
+        runWithCanvasCap(
+          ctx,
+          doc,
+          (t) =>
+            t.transact(() => {
+              const bounds: Partial<{ left: number; top: number; width: number; height: number }> = {};
+              if (input.left !== undefined) bounds.left = input.left;
+              if (input.top !== undefined) bounds.top = input.top;
+              if (input.width !== undefined) bounds.width = input.width;
+              if (input.height !== undefined) bounds.height = input.height;
+              if (Object.keys(bounds).length) setBounds(t, input.nodeId, bounds, o);
+
+              const tr: Partial<{ scaleX: number; scaleY: number; angle: number }> = {};
+              if (input.scaleX !== undefined) tr.scaleX = input.scaleX;
+              if (input.scaleY !== undefined) tr.scaleY = input.scaleY;
+              if (input.angle !== undefined) tr.angle = input.angle;
+              if (Object.keys(tr).length) setNodeTransform(t, input.nodeId, tr, o);
+
+              if (input.parentId !== undefined) setParent(t, [input.nodeId], input.parentId, o);
+            }, o),
+          allowNonGrow,
+        ),
+      "could not transform node",
+    );
+    const updated = get<Json>(doc, "artboards", input.nodeId) ?? get<Json>(doc, "sections", input.nodeId);
+    return flushed(ctx, {
+      nodeId: input.nodeId,
+      left: updated?.left,
+      top: updated?.top,
+      width: updated?.width,
+      height: updated?.height,
+      scaleX: updated?.scaleX,
+      scaleY: updated?.scaleY,
+      angle: updated?.angle,
+      parentId: updated?.parentId ?? null,
+    });
+  },
+
+  async set_item_display(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    assertEditableIds(ctx, doc, [input.nodeId], "Change display only on nodes you placed or the user selected.");
+    safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setDisplay(t, input.nodeId, input.display, origin(ctx)), allowNonGrow), "could not change display");
+    return flushed(ctx, { nodeId: input.nodeId, display: input.display });
+  },
+
+  async set_item_view(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    assertEditableIds(ctx, doc, [input.nodeId], "Change view state only on nodes you placed or the user selected.");
+    safeDocOp(
+      () => runWithCanvasCap(ctx, doc, (t) => setView(t, input.nodeId, input.view as Record<`view${string}`, unknown>, origin(ctx))),
+      "could not update item view",
+    );
+    return flushed(ctx, { nodeId: input.nodeId, keys: Object.keys(input.view) });
+  },
+
+  async detach_node(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    assertEditableIds(ctx, doc, [input.nodeId], "Detach only part nodes you placed or the user selected.");
+    const copyId = safeDocOp(
+      () => runWithCanvasCap(ctx, doc, (t) => detach(t, input.nodeId, origin(ctx), input.embedded)),
+      "could not detach node",
+    );
+    return flushed(ctx, { nodeId: input.nodeId, copyId });
+  },
+
+  async reorder_nodes(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    for (const id of input.nodeIds) if (!hasNode(doc, id)) throw new ToolError(`node ${id} not found`);
+    assertEditableIds(ctx, doc, input.nodeIds, "Reorder only nodes you placed or the user selected.");
+    const o = origin(ctx);
+    const list = input.where === "back" ? [...input.nodeIds].reverse() : input.nodeIds;
+    safeDocOp(
+      () =>
+        runWithCanvasCap(
+          ctx,
+          doc,
+          (t) => t.transact(() => { for (const id of list) reorder(t, id, input.where, o); }, o),
+          allowNonGrow,
+        ),
+      "could not reorder nodes",
+    );
+    return flushed(ctx, { nodeIds: input.nodeIds, where: input.where });
+  },
+
+  async resize_frame_preset(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    if (!getFrame(doc, input.frameId)) throw new ToolError(`frame ${input.frameId} not found`);
+    assertEditableIds(ctx, doc, [input.frameId], "Resize only frames you placed or the user selected.");
+    safeDocOp(
+      () =>
+        runWithCanvasCap(
+          ctx,
+          doc,
+          (t) => resizeFrame(t, input.frameId, {
+            ...(input.presetId !== undefined ? { presetId: input.presetId } : {}),
+            ...(input.width !== undefined ? { width: input.width } : {}),
+            ...(input.height !== undefined ? { height: input.height } : {}),
+          }, origin(ctx)),
+          allowNonGrow,
+        ),
+      "could not resize frame",
+    );
+    const updated = getFrame(doc, input.frameId)!;
+    return flushed(ctx, { frameId: input.frameId, presetId: updated.presetId, width: updated.width, height: updated.height });
+  },
+
+  async update_storyboard_shot(ctx, input) {
+    const { doc } = needCanvas(ctx);
+    const { frameId, ...patch } = input;
+    if (!getFrame(doc, frameId)) throw new ToolError(`frame ${frameId} not found`);
+    assertEditableIds(ctx, doc, [frameId], "Update only storyboard shots you placed or the user selected.");
+    safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setShot(t, frameId, patch, origin(ctx)), allowNonGrow), "could not update storyboard shot");
+    const updated = getFrame(doc, frameId)!;
+    return flushed(ctx, {
+      frameId,
+      shotCaption: updated.shotCaption ?? null,
+      shotType: updated.shotType ?? null,
+      shotCamera: updated.shotCamera ?? null,
+      shotDurationS: updated.shotDurationS ?? null,
+      shotTransition: updated.shotTransition ?? null,
+    });
+  },
+
+  async manage_live_panel(ctx, input) {
+    const { doc, canvasId } = needCanvas(ctx);
+    const me = origin(ctx);
+    if (input.action === "list") {
+      return untrusted({ panels: listLivePanels(doc).map((p) => compactLivePanel(p, me)) });
+    }
+    if (input.action === "pin") {
+      const width = input.width ?? LIVE_PANEL_SIZE.width;
+      const height = input.height ?? LIVE_PANEL_SIZE.height;
+      const at = defaultSpot(ctx, doc, canvasId, width, height, input.x, input.y);
+      const panelId = safeDocOp(
+        () =>
+          runWithCanvasCap(ctx, doc, (t) =>
+            input.artifactId && !(input.libraryId && input.version !== undefined && input.source)
+              ? pinWidgetPanel(t, {
+                  title: input.title ?? "Widget",
+                  artifactId: input.artifactId,
+                  props: input.props,
+                  x: at.x,
+                  y: at.y,
+                  width: input.width,
+                  height: input.height,
+                  targetIds: input.targetIds,
+                  state: input.state,
+                }, me)
+              : pinLivePanel(t, {
+                  libraryId: input.libraryId!,
+                  version: input.version!,
+                  source: input.source!,
+                  targetIds: input.targetIds ?? [],
+                  x: at.x,
+                  y: at.y,
+                  width: input.width,
+                  height: input.height,
+                  title: input.title,
+                  artifactId: input.artifactId,
+                  props: input.props,
+                  state: input.state,
+                }, me),
+          ),
+        "could not pin live panel",
+      );
+      const panel = getLivePanel(doc, panelId)!;
+      return flushed(ctx, { panelId, panel: compactLivePanel(panel, me) });
+    }
+    if (input.action === "update_state") {
+      if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
+      assertEditableIds(ctx, doc, [input.panelId!], "Update only live panels you placed or the user selected.");
+      const changed = safeDocOp(
+        () => runWithCanvasCap(ctx, doc, (t) => setLivePanelState(t, input.panelId!, input.state!, me)),
+        "could not update live panel state",
+      );
+      return flushed(ctx, { panelId: input.panelId, changed });
+    }
+    if (input.action === "update_props") {
+      if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
+      assertEditableIds(ctx, doc, [input.panelId!], "Update only live panels you placed or the user selected.");
+      const changed = safeDocOp(
+        () =>
+          runWithCanvasCap(ctx, doc, (t) =>
+            updateLivePanel(t, input.panelId!, {
+              props: input.props!,
+              ...(input.title !== undefined ? { title: input.title } : {}),
+              ...(input.width !== undefined ? { width: input.width } : {}),
+              ...(input.height !== undefined ? { height: input.height } : {}),
+            }, me),
+          ),
+        "could not update live panel props",
+      );
+      return flushed(ctx, { panelId: input.panelId, changed });
+    }
+    // remove
+    if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
+    const left = ctx.config.maxRemovals - ctx.budget.removals;
+    if (left < 1) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (0 left)`);
+    const out = removeNodesAutonomously(doc, [input.panelId!], me, { ownerAutonomy: isOwnerAutonomous(ctx) });
+    if (out.refused.length) throw new ToolError(`live panel ${input.panelId} could not be removed (locked or not owned by this agent)`);
+    ctx.budget.removals += out.removed.length + out.cascaded.length;
+    return flushed(ctx, { panelId: input.panelId, removed: true });
+  },
+
+  // === Client UI Bridge ===
+  async ui_command(ctx, input) {
+    const res = await call<Json>(ctx, "/agent/client-command", post({
+      runId: ctx.config.runId,
+      command: input.command,
+    }));
+    return untrusted(res);
+  },
+
+  // === Web Research & Ingestion ===
+  async research_web(ctx, input) {
+    const body: Json = { action: "search", query: input.query };
+    if (input.url !== undefined) body.url = input.url;
+    if (input.mode !== undefined) body.mode = input.mode;
+    if (input.limit !== undefined) body.limit = input.limit;
+    const res = await call<Json>(ctx, "/agent/research", post(body));
+    return untrusted(res);
+  },
+
+  async save_web_asset(ctx, input) {
+    const body: Json = { action: "save", url: input.url };
+    if (input.kind !== undefined) body.kind = input.kind;
+    if (input.title !== undefined) body.title = input.title;
+    if (input.summary !== undefined && input.summary !== null) body.notes = input.summary;
+    if (input.tags !== undefined) body.tags = input.tags;
+    if (input.boardId !== undefined && input.boardId !== null) body.boardId = input.boardId;
+    const res = await call<{ item?: Json; boardId?: string; deduplicated?: boolean }>(ctx, "/agent/research", post(body));
+    let placed: { canvasId: string; nodeId: string } | undefined;
+    if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
+      const savedItem = res.item;
+      placed = await withTargetCanvas(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush }) => {
+        const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
+        const cache = cardDrawOf(ctxForDraw, savedItem);
+        const size = placedSize({ cache });
+        const at = defaultSpot(ctx, doc, canvasId, size.width, size.height);
+        const nodeId = safeDocOp(
+          () =>
+            runWithCanvasCap(ctx, doc, (t) =>
+              agentPlaceItem(t, {
+                itemId: savedItem.id,
+                itemKind: savedItem.kind ?? "link",
+                part: null,
+                x: at.x,
+                y: at.y,
+                name: savedItem.title ?? input.title ?? input.url,
+                cache,
+                parts: savedItem.canvas?.parts ?? [],
+              }, origin(ctx)),
+            ),
+          "could not place saved web asset on canvas",
+        );
+        await flush();
+        return { canvasId, nodeId };
+      });
+    }
+    return untrusted({
+      ...res,
+      ...(res.item ? { item: mediaOut(res.item) } : {}),
+      ...(placed ? { placed } : {}),
+    });
+  },
+
+  // === Declarative Chrome ===
+  async manage_chrome(ctx, input) {
+    const scope = scopeKey(ctx.config.scope);
+    if (input.action === "get") {
+      const res = await call<{ config: CanvasChromeConfig | null }>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`);
+      return untrusted({ scope, config: res.config });
+    }
+    if (input.action === "reset") {
+      const res = await call<Json>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`, { method: "DELETE" });
+      await notifyChromeRefresh(ctx, scope);
+      return { scope, reset: true, ...res };
+    }
+
+    const currentRes = await call<{ config: CanvasChromeConfig | null }>(ctx, `/chrome?scope=${encodeURIComponent(scope)}`);
+    const base: CanvasChromeConfig = currentRes.config ?? { version: 1, tools: [] };
+    let nextTools: CanvasToolDef[] = [...base.tools];
+
+    if (input.action === "upsert_tool") {
+      const incoming: CanvasToolDef = input.placement ? { ...input.tool!, placement: input.placement } : input.tool!;
+      const idx = nextTools.findIndex((t) => t.id === incoming.id);
+      if (idx >= 0) nextTools[idx] = incoming;
+      else nextTools.push(incoming);
+      nextTools.sort((a, b) => a.order - b.order);
+    } else if (input.action === "remove_tool") {
+      const before = nextTools.length;
+      nextTools = nextTools.filter((t) => t.id !== input.toolId);
+      if (nextTools.length === before) throw new ToolError(`chrome tool ${input.toolId} not found`);
+    } else if (input.action === "reorder_tools") {
+      const orderIds = input.order!;
+      const rank = new Map<string, number>(orderIds.map((id, i) => [id, i]));
+      const inGroup = (t: CanvasToolDef) => !input.placement || t.placement === input.placement;
+      const target = nextTools.filter(inGroup);
+      const others = nextTools.filter((t) => !inGroup(t));
+      const reordered = [
+        ...orderIds.map((id) => target.find((t) => t.id === id)).filter((t): t is CanvasToolDef => !!t),
+        ...target.filter((t) => !rank.has(t.id)),
+      ].map((t, idx) => ({ ...t, order: idx }));
+      nextTools = [...reordered, ...others];
+    }
+
+    const nextConfig: CanvasChromeConfig = {
+      version: 1,
+      tools: nextTools,
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await call<{ config: CanvasChromeConfig }>(ctx, "/chrome", jsonInit("PUT", { scope, config: nextConfig }));
+    await notifyChromeRefresh(ctx, scope);
+    return untrusted({ scope, config: saved.config });
+  },
+
+  // === Interactive Widgets, Components & MP4->Component ===
+  async create_component(ctx, input) {
+    const body: Json = {
+      title: input.title,
+      runtime: input.runtime,
+      code: input.code,
+    };
+    if (input.css !== undefined) body.css = input.css;
+    if (input.propsSchema !== undefined) body.propsSchema = input.propsSchema;
+    if (input.defaultProps !== undefined) body.defaultProps = input.defaultProps;
+    if (input.sourceItemId !== undefined) body.sourceItemId = input.sourceItemId;
+    if (input.interactionModel !== undefined) body.interactionModel = input.interactionModel;
+
+    const { artifact } = await call<{ artifact: ComponentArtifact }>(ctx, "/components", post(body));
+    const pinned = input.pinToCanvas ? await pinArtifactOnCanvas(ctx, input.canvasId, artifact, "create_component") : undefined;
+    return untrusted({ artifact, ...(pinned ? { pinned } : {}) });
+  },
+
+  async update_component(ctx, input) {
+    const { artifactId, ...patch } = input;
+    const body = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    const { artifact } = await call<{ artifact: ComponentArtifact }>(ctx, `/components/${encodeURIComponent(artifactId)}`, jsonInit("PATCH", body));
+    return untrusted({ artifact });
+  },
+
+  async video_to_component(ctx, input) {
+    const body: Json = { itemId: input.itemId };
+    if (input.part !== undefined) body.part = input.part;
+    if (input.title !== undefined) body.title = input.title;
+    if (input.runtime !== undefined) body.runtime = input.runtime;
+    if (input.instructions !== undefined) body.instructions = input.instructions;
+    if (input.startMs !== undefined) body.startMs = input.startMs;
+    if (input.endMs !== undefined) body.endMs = input.endMs;
+    if (input.sampleFrames !== undefined) body.sampleFrames = input.sampleFrames;
+
+    const res = await call<{
+      artifact: ComponentArtifact;
+      interactionModel: Record<string, unknown>;
+      keyframes: number;
+      warnings: string[];
+    }>(ctx, "/agent/video-to-component", post(body));
+
+    const pinned = input.pinToCanvas && res.artifact?.id
+      ? await pinArtifactOnCanvas(ctx, input.canvasId, res.artifact, "video_to_component")
+      : undefined;
+    return untrusted({ ...res, ...(pinned ? { pinned } : {}) });
+  },
+
+  // === Undo ===
+  async undo_run(ctx, input) {
+    if (input.receiptId) {
+      const res = await call<Json>(ctx, "/agent/undo", post({ receiptId: input.receiptId }));
+      return untrusted(res);
+    }
+    const scope = scopeKey(ctx.config.scope);
+    const scoped = await call<{ receipts: Json[] }>(ctx, `/agent/undo?scope=${encodeURIComponent(scope)}&limit=50`);
+    let match = scoped.receipts.find((r) => r.runId === input.runId && !r.undoneAt);
+    if (!match) {
+      const all = await call<{ receipts: Json[] }>(ctx, "/agent/undo?limit=50");
+      match = all.receipts.find((r) => r.runId === input.runId && !r.undoneAt);
+    }
+    if (!match) throw new ToolError(`no undoable receipt found for run ${input.runId}`);
+    const res = await call<Json>(ctx, "/agent/undo", post({ receiptId: match.id }));
+    return untrusted({ ...res, receiptId: match.id, runId: input.runId });
+  },
+};
+
+export const descriptions: Record<WorkspaceAgentToolName, string> = {
+  create_board: "Create a new user board (optional description, parentId for a sub-board, isPrivate).",
+  update_board: "Update a user board's title, description, privacy, cover item, parentId or ord.",
+  delete_board: "Delete a user board and its nested sub-boards (removes their saves, not library items).",
+  merge_boards: "Merge saves from one or more source boards into targetId, optionally deleting the source boards.",
+  duplicate_board: "Duplicate a board and its saves under an optional new title.",
+  set_board_prefs: "Set a board's sort order (custom, newest, oldest, random) and optional shuffle seed.",
+  reorder_boards: "Persist a custom display order for boards (optionally within a parentId).",
+  manage_saves: "Add, remove, move, copy or reorder saved items on user boards.",
+  create_item: "Create a new user library item (image, video, link, palette, note, etc.) and optionally save it to a board.",
+  update_item: "Patch a user item's title, summary, tags, referenceType, colors, owned flag or payload.",
+  delete_item: "Delete a user item from the library and remove its board saves.",
+  crop_item: "Create a cropped image item from an existing local still image, optionally saving it to a board.",
+  set_favorite: "Mark or unmark a library or user item as a favourite.",
+  manage_pills: "List, create, update or delete saved library filter pills.",
+  manage_picks: "List, add, remove, set role, reorder or clear tray picks for a canvas.",
+  list_canvases: "List all canvases in the workspace.",
+  create_canvas: "Create a new canvas with a title and optional custom id.",
+  rename_canvas: "Rename an existing canvas by canvasId.",
+  delete_canvas: "Delete a canvas by canvasId.",
+  place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section.",
+  rename_node: "Rename a node or section on this canvas.",
+  duplicate_nodes: "Duplicate one or more canvas nodes with an optional dx/dy offset.",
+  set_node_lock: "Lock or unlock one or more canvas nodes.",
+  set_node_visibility: "Show or hide one or more canvas nodes.",
+  transform_node: "Set exact position, size, scale, angle or parentId on a canvas node in one operation.",
+  set_item_display: "Switch an item node between compact card and expanded sheet display.",
+  set_item_view: "Update allowed view* keys on an item node (e.g., active tab or playback view state).",
+  detach_node: "Detach an exploded part node into a standalone node with optional embedded snapshot data.",
+  reorder_nodes: "Change top-level z-order (front, back, forward, backward) for one or more canvas nodes.",
+  resize_frame_preset: "Resize a frame to a named presetId or explicit width and height.",
+  update_storyboard_shot: "Update a storyboard shot frame's caption, shotType, shotCamera, shotDurationS or shotTransition.",
+  manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
+  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview).",
+  research_web: "Search the web or inspect a URL for visual references, inspiration and metadata.",
+  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas).",
+  manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools for the current scope.",
+  create_component: "Create an interactive component/widget artifact (declarative, html or react) and optionally pin it to a canvas.",
+  update_component: "Update an existing interactive component/widget artifact's code, CSS, props or interaction model.",
+  video_to_component: "Extract keyframes and an interaction model from a video item to synthesize a runnable interactive component, optionally pinning it to a canvas.",
+  undo_run: "Undo a previous agent action receipt by receiptId or runId.",
+};

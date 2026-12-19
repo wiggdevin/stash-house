@@ -1,10 +1,10 @@
-import { agentEditRefusal, getFrame, isSitePageView, sitePageViewRefusal } from "@stash/doc";
+import { getFrame, isSitePageView, sitePageViewRefusal } from "@stash/doc";
 import { MULTI_FRAME_MAKE_TYPES, type Make } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, call, mediaOut, needCanvas, origin, post, takeMakerBudget } from "./http";
+import { apiFetch, call, editRefusal, mediaOut, needCanvas, origin, post, takeMakerBudget } from "./http";
 
 type Names = "get_facets" | "export_frame" | "save_make";
 type Json = Record<string, any>;
@@ -14,7 +14,7 @@ function allowedFrame(ctx: ToolContext, doc: Doc, frameId: string) {
   const frame = getFrame(doc, frameId);
   if (!frame) throw new ToolError(`frame ${frameId} not found`);
   if (isSitePageView(frame)) throw new ToolError(sitePageViewRefusal(frame));
-  const why = agentEditRefusal(doc, frameId, origin(ctx), ctx.config.context.selectedNodeIds);
+  const why = editRefusal(ctx, doc, frameId);
   if (why) throw new ToolError(why);
   return frame;
 }

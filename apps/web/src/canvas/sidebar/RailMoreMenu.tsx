@@ -7,7 +7,7 @@ import { bottomFadeMask, useMoreBelow } from "../useEdgeFade";
 import { navIndex, on } from "../utils";
 import { RAIL_BUTTON, railMenuPlace } from "./CanvasRail";
 
-type MoreItem = { name: string; label: string; keys?: { show: string; aria: string }; icon: ReactNode; onClick: () => void; disabled?: boolean; checked?: boolean; radio?: boolean };
+export type MoreItem = { name: string; label: string; testId?: string; keys?: { show: string; aria: string }; icon: ReactNode; onClick: () => void; disabled?: boolean; checked?: boolean; radio?: boolean };
 const ROW = "[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio]";
 const menuHeight = (n: number) => n * (window.innerWidth < 640 || window.matchMedia?.("(pointer: coarse)").matches ? 44 : 34) + 12;
 
@@ -29,7 +29,7 @@ export function RailMoreMenu({ items, side, settings = false }: { items: MoreIte
   return (
     <div className="relative shrink-0">
       <button ref={btn} type="button" data-testid={`canvas-tool-${name}`} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined} className={RAIL_BUTTON}
-        onClick={() => { setPlace(railMenuPlace(btn.current, side, settings ? 156 : menuHeight(items.length), 280)); setOpen((o) => !o); }}>
+        onClick={() => { setPlace(railMenuPlace(btn.current, side, settings ? Math.max(156, menuHeight(items.length)) : menuHeight(items.length), 280)); setOpen((o) => !o); }}>
         <Icon aria-hidden />
       </button>
       {open && typeof document !== "undefined" && createPortal(
@@ -46,7 +46,7 @@ export function RailMoreMenu({ items, side, settings = false }: { items: MoreIte
         >
           {settings && <p className="col-span-2 px-1 text-sm font-medium text-foreground">Rail position</p>}
           {items.map((it) => (
-            <button key={it.name} type="button" tabIndex={-1} data-testid={`canvas-tool-${it.name}`}
+            <button key={it.name} type="button" tabIndex={-1} data-testid={it.testId ?? `canvas-tool-${it.name}`}
               role={it.radio ? "menuitemradio" : it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
               aria-checked={it.checked} aria-label={it.label} title={it.label} aria-keyshortcuts={it.keys?.aria} disabled={it.disabled}
               onClick={() => { close(); it.onClick(); }}
@@ -59,7 +59,7 @@ export function RailMoreMenu({ items, side, settings = false }: { items: MoreIte
               <span className={cn("min-w-0 truncate", !it.radio && "flex-1")}>{it.keys ? it.label.replace(/\s*\([^)]*\)$/, "") : it.label}</span>
               {it.checked && !settings && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-foreground" />}
               {it.keys && <kbd aria-hidden className="shrink-0 font-sans text-[13px] text-muted-foreground tabular-nums">{it.keys.show}</kbd>}
-              {settings && !it.radio && <span aria-hidden className={cn("flex h-5 w-8 items-center rounded-full p-0.5", it.checked ? "justify-end bg-white" : "bg-gray-400")}><span className="size-4 rounded-full bg-black" /></span>}
+              {settings && !it.radio && it.checked !== undefined && <span aria-hidden className={cn("flex h-5 w-8 items-center rounded-full p-0.5", it.checked ? "justify-end bg-white" : "bg-gray-400")}><span className="size-4 rounded-full bg-black" /></span>}
             </button>
           ))}
         </div>,

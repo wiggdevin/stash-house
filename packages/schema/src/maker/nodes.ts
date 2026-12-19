@@ -116,6 +116,9 @@ export const LIVE_PANEL_NODE_TYPE = "live-panel" as const;
 export const LivePanelNodeSchema = z.strictObject({
   ...PLACED_FIELDS, type: z.literal(LIVE_PANEL_NODE_TYPE), parentId: nodeId.nullable(),
   ...GenPanelSourceFields, targetIds: GenPanelTargetIdsSchema, state: GenPanelStateSchema,
+  artifactId: z.string().min(1).max(120).optional(),
+  props: z.record(z.string(), z.unknown()).optional(),
+  title: str(200).optional(),
 });
 export type LivePanelNode = z.infer<typeof LivePanelNodeSchema>;
 

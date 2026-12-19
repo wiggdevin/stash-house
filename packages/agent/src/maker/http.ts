@@ -2,6 +2,7 @@ import { agentEditRefusal, findFreeCentre, obstacles, PLACEMENT_GAP, type OpOrig
 import { isRenderActive, MAKER_RUN_CAPS, mediaUrl, type MediaRef, type RenderStateResponse } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
+import { isOwnerAutonomous } from "../room";
 import type { ToolContext } from "../tools";
 
 export const MAX_VIEW_CALLS = 8;
@@ -25,8 +26,14 @@ export function needCanvas(ctx: ToolContext, msg = "this tool works only in a ca
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError(msg);
   return { doc: ctx.canvas, canvasId: ctx.config.scope.canvasId };
 }
+export function editRefusal(ctx: ToolContext, doc: Doc, id: string, grants?: { grantFrameIds?: readonly string[] }): string | null {
+  return agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, {
+    ...(grants ?? {}),
+    ownerAutonomy: isOwnerAutonomous(ctx),
+  });
+}
 export function assertEditableIds(ctx: ToolContext, doc: Doc, ids: readonly string[], suffix: string, grants?: { grantFrameIds?: readonly string[] }): void {
-  const problems = [...new Set(ids)].flatMap((id) => { const why = agentEditRefusal(doc, id, origin(ctx), ctx.config.context.selectedNodeIds, grants); return why ? [why] : []; });
+  const problems = [...new Set(ids)].flatMap((id) => { const why = editRefusal(ctx, doc, id, grants); return why ? [why] : []; });
   if (problems.length) throw new ToolError(`${problems.slice(0, 5).join("; ")}. ${suffix}`);
 }
 export function takeMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_CAPS, n = 1): void {
@@ -44,7 +51,7 @@ export async function apiFetch(ctx: ToolContext, path: string, init?: RequestIni
 export async function call<T = any>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<T> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg = typeof body?.error === "string" ? body.error.slice(0, 300) : `HTTP ${res.status}`;
+    const msg = typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`;
     throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg);
   }
   return body as T;

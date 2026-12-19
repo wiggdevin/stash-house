@@ -1,4 +1,4 @@
-import { agentEditRefusal, createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, removeOwnNodes, setFrameMake, sitePageViewRefusal } from "@stash/doc";
+import { createFrame, findFreeCentre, FRAME_DUPLICATE_GAP, frameChildIds, getFrame, isSitePageView, removeOwnNodes, setFrameMake, sitePageViewRefusal } from "@stash/doc";
 import { SITE_REVIEW_VIEWS, expandSiteRows, framePreset, ItemKindSchema, SITE_SECTION_HTML_MAX, type SiteAgentWriteOp, type SiteWriteOp, MakeIdSchema, MakeResponseSchema, SITE_DIRECTION_PATTERN_MAX, SITE_DIRECTION_PATTERNS_MIN, SITE_DIRECTION_REFS_MAX, SITE_DIRECTION_SEQUENCE_MAX, SITE_DIRECTION_SKIP_MAX, SITE_DIRECTION_TYPE_MAX, SITE_READ_MAX_BYTES, SITE_SPEC_KEPT_WARNINGS, SiteDuplicateResponseSchema, SiteReadThemedSchema, SiteStateSchema, SiteWriteResponseSchema, type AgentToolInput, type SiteReadFragment, type SiteReadThemed, type SiteState } from "@stash/schema";
 import { z } from "zod";
 import { ToolError } from "../errors";
@@ -9,7 +9,7 @@ import { resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, flushOk, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { apiFetch, editRefusal, flushOk, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
 
 type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site" | "duplicate_site";
 export const SITE_CHANGE_BODY_MAX = 1 << 20;
@@ -52,7 +52,7 @@ function startFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id
   if (input.frameId && input.frameId !== start.frameId) throw new ToolError(`this start is for frame ${start.frameId}; build into it (leave frameId out).`);
   const frame = getFrame(doc, start.frameId);
   if (!frame || frame.makeType !== "site" || isSitePageView(frame)) throw new ToolError(`The frame this site was started from is gone. ${START_AGAIN}`);
-  const why = agentEditRefusal(doc, frame.id, origin(ctx), ctx.config.context.selectedNodeIds);
+  const why = editRefusal(ctx, doc, frame.id);
   if (why) throw new ToolError(`The frame this site was started from changed: ${why}. ${START_AGAIN}`);
   if (frame.makeId !== start.makeId) throw new ToolError(`The frame this site was started from has a site now. ${START_AGAIN}`);
   if (frameChildIds(doc, frame.id).length) throw new ToolError(`The frame this site was started from has layers now. ${START_AGAIN}`);
@@ -65,7 +65,7 @@ function siteFrame(ctx: ToolContext, input: AgentToolInput<"build_site">): { id:
   if (frameId) {
     const frame = getFrame(doc, frameId);
     if (frame && isSitePageView(frame)) throw new ToolError(`${sitePageViewRefusal(frame)}. Nothing was built.`);
-    const why = agentEditRefusal(doc, frameId, origin(ctx), ctx.config.context.selectedNodeIds);
+    const why = editRefusal(ctx, doc, frameId);
     if (why) throw new ToolError(`${why}. Build into a frame you made or the user selected, or leave frameId out.`);
     if (!frame) throw new ToolError(`node ${frameId} is not a frame`);
     if (frame.makeType !== "site") throw new ToolError(`frame ${frameId} is a ${frame.makeType} frame, not a site frame`);
@@ -85,7 +85,7 @@ async function ownSiteMake(ctx: ToolContext, makeId: string, hint: string): Prom
   if (state.canvasId !== canvasId) throw new ToolError(`make ${makeId} is not on this canvas`);
   const frame = getFrame(doc, state.frameId);
   if (!frame || frame.makeId !== makeId || frame.makeType !== "site" || isSitePageView(frame)) throw new ToolError(`make ${makeId} has no frame on this canvas`);
-  const why = agentEditRefusal(doc, frame.id, origin(ctx), ctx.config.context.selectedNodeIds);
+  const why = editRefusal(ctx, doc, frame.id);
   if (why) throw new ToolError(`${why}. The site's own frame is ${ctx.config.seat ? "" : `"${frame.name.slice(0, 80)}" `}(${frame.id}); a selected page view does not count. ${hint}`);
 }
 async function selectedItem(ctx: ToolContext, id: string): Promise<Reference | null> {
@@ -254,7 +254,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (!src) throw new ToolError(`frame ${input.frameId} is not on this canvas. ${nothing}`);
     if (src.makeType !== "site") throw new ToolError(`frame ${src.id} is a ${src.makeType} frame, not a site frame. ${nothing}`);
     if (isSitePageView(src)) throw new ToolError(`${sitePageViewRefusal(src)}. ${nothing}`);
-    const why = agentEditRefusal(doc, src.id, origin(ctx), ctx.config.context.selectedNodeIds);
+    const why = editRefusal(ctx, doc, src.id);
     if (why) throw new ToolError(`${why}. Copy a site whose frame you made or the user selected. ${nothing}`);
     if (!boundSiteMake(ctx, src.id)) throw new ToolError(`frame ${src.id} has no site yet; build it first. ${nothing}`);
     const site = await selectedSite(ctx, src.id);
@@ -381,7 +381,7 @@ function siteMakeOf(ctx: ToolContext, frameId: string, checkEdit: boolean): stri
   if (ctx.config.mode === "google" || ctx.config.scope.type !== "canvas" || !ctx.canvas) return null;
   const f = getFrame(ctx.canvas, frameId);
   if (!f || f.id !== frameId || f.makeType !== "site" || isSitePageView(f) || !MakeIdSchema.safeParse(f.makeId).success) return null;
-  return checkEdit && agentEditRefusal(ctx.canvas, frameId, origin(ctx), ctx.config.context.selectedNodeIds) ? null : f.makeId!;
+  return checkEdit && editRefusal(ctx, ctx.canvas, frameId) ? null : f.makeId!;
 }
 export const boundSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, true);
 const readableSiteMake = (ctx: ToolContext, frameId: string) => siteMakeOf(ctx, frameId, false);

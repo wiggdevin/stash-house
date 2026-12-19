@@ -1,9 +1,9 @@
 import type * as Y from "yjs";
 import { isNativeNodeType, type CanvasItemNode, type GenErrorCode, type GenJobStatus } from "@stash/schema";
 import {
-  createSection, docInternals, findFreeCentre, frameChildIds, groupName, listItemNodes,
-  lockedPartOf, obstacles, partsOf, placeItem, placedSize, PLACEMENT_GAP, remove,
-  type OpOrigin, type PlaceItemInput,
+  createSection, docInternals, findFreeCentre, frameChildIds, getNodeSnapshots, groupName, listItemNodes,
+  lockedPartOf, obstacles, partsOf, placeItem, placedSize, PLACEMENT_GAP, remove, setLocked,
+  type NodeSnapshot, type OpOrigin, type PlaceItemInput,
 } from "./ops.ts";
 import { secs } from "./group-bounds.ts";
 import { BEHAVIOUR } from "./schema.ts";
@@ -60,15 +60,60 @@ export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { r
     return { removed, refused, cascaded: [...new Set(cascaded)] };
   });
 }
-export function agentEditRefusal(doc: Y.Doc, id: string, origin: OpOrigin, selected: readonly string[], opts: { grantFrameIds?: readonly string[] } = {}): string | null {
+export interface RemoveNodesAutonomouslyOptions { ownerAutonomy?: boolean; forceUnlocked?: boolean }
+export interface RemoveNodesAutonomouslyResult { removed: string[]; refused: string[]; cascaded: string[]; snapshots: NodeSnapshot[] }
+export function removeNodesAutonomously(
+  doc: Y.Doc, ids: string[], origin: OpOrigin, opts: RemoveNodesAutonomouslyOptions = {},
+): RemoveNodesAutonomouslyResult {
+  const ownerAutonomy = opts.ownerAutonomy === true, forceUnlocked = opts.forceUnlocked === true;
+  return tx(doc, origin, () => {
+    const removed: string[] = [], refused: string[] = [];
+    for (const id of [...new Set(ids)]) {
+      const n = get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
+      if (!n) { refused.push(id); continue; }
+      const kids = n.type === "frame" ? frameChildIds(doc, id).map((c) => get<Json>(doc, "artboards", c)) : [];
+      const owned = ownerAutonomy || (createdByOrigin(n, origin) && kids.every((k) => k && createdByOrigin(k, origin)));
+      const parentFrame = isNativeNodeType(n.type) && typeof n.parentId === "string" ? get<Json>(doc, "artboards", n.parentId) : undefined;
+      const unlocked = forceUnlocked || (n.locked !== true && kids.every((k) => k && k.locked !== true) && !lockedPartOf(doc, id) && !(parentFrame?.type === "frame" && parentFrame.locked === true));
+      if (owned && unlocked) removed.push(id);
+      else refused.push(id);
+    }
+    const gone = new Set(removed);
+    const cascaded = [...new Set(removed.flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])]).filter((id) => !gone.has(id)))];
+    const snapshots = getNodeSnapshots(doc, [...removed, ...cascaded]);
+    if (removed.length) {
+      if (forceUnlocked) {
+        const lockedIds = [...removed, ...cascaded].filter((id) => (get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id))?.locked === true);
+        if (lockedIds.length) setLocked(doc, lockedIds, false, origin);
+      }
+      remove(doc, removed, origin);
+    }
+    return { removed, refused, cascaded, snapshots };
+  });
+}
+export interface AgentEditRefusalOptions { grantFrameIds?: readonly string[]; ownerAutonomy?: boolean }
+export function agentEditRefusal(
+  doc: Y.Doc, id: string, origin: OpOrigin, selected: readonly string[],
+  optsOrGrantFrameIds: AgentEditRefusalOptions | readonly string[] = {},
+  ownerAutonomy = false,
+): string | null {
+  const isGrantList = Array.isArray(optsOrGrantFrameIds);
+  const opts = isGrantList ? undefined : (optsOrGrantFrameIds as AgentEditRefusalOptions);
+  const grants = isGrantList ? (optsOrGrantFrameIds as readonly string[]) : opts?.grantFrameIds;
+  const autonomous = ownerAutonomy || opts?.ownerAutonomy === true;
   const n = get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id);
   if (!n) return `node ${id} not found`;
   if (n.locked === true) return `node ${id} is locked`;
   if (createdByOrigin(n, origin) || selected.includes(id)) return null;
-  if (opts.grantFrameIds) {
-    if (frameScopeGrant(doc, id, opts.grantFrameIds)) return null;
+  if (autonomous) {
     const f = typeof n.parentId === "string" ? get<Json>(doc, "artboards", n.parentId) : undefined;
-    if (f?.type === "frame" && f.locked === true && opts.grantFrameIds.includes(f.id) && isNativeNodeType(n.type)) return `node ${id} is in locked frame ${f.id}`;
+    if (f?.type === "frame" && f.locked === true && isNativeNodeType(n.type)) return `node ${id} is in locked frame ${f.id}`;
+    return null;
+  }
+  if (grants) {
+    if (frameScopeGrant(doc, id, grants)) return null;
+    const f = typeof n.parentId === "string" ? get<Json>(doc, "artboards", n.parentId) : undefined;
+    if (f?.type === "frame" && f.locked === true && grants.includes(f.id) && isNativeNodeType(n.type)) return `node ${id} is in locked frame ${f.id}`;
   }
   return `node ${id} was not made by this agent and is not selected`;
 }

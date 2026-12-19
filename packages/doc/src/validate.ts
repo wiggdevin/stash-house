@@ -10,6 +10,21 @@ import {
   isCardRowKey, isMakerNodeType, isNativeNodeType, type CanvasItemNode,
 } from "@stash/schema";
 
+const LIVE_PANEL_IMMUTABLE_KEYS = ["type", "libraryId", "version", "source", "targetIds"] as const;
+function jsonValueProblem(v: unknown, path: string): string | null {
+  if (v === null || v === undefined || typeof v === "string" || typeof v === "boolean") return null;
+  if (typeof v === "number") return Number.isFinite(v) ? null : `${path} must be a finite number`;
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) { const p = jsonValueProblem(v[i], `${path}[${i}]`); if (p) return p; }
+    return null;
+  }
+  if (typeof v === "object") {
+    if (Object.hasOwn(v, "__proto__")) return `${path}.__proto__ unknown key`;
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) { const p = jsonValueProblem(val, `${path}.${k}`); if (p) return p; }
+    return null;
+  }
+  return `${path} is not JSON`;
+}
 const validOrderKey = (k: string): boolean => { try { generateKeyBetween(k, null); return true; } catch { return false; } };
 const ymap = (doc: Y.Doc, map: "artboards" | "sections", id: string): Y.Map<unknown> | undefined => {
   const v = doc.getMap(map).get(id);
@@ -72,7 +87,10 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
         else if (v instanceof Y.AbstractType) return `${key}: ${k} is a nested shared type`;
       }
       const json = entry.toJSON();
-      const problem = entityProblem(t.map, t.id, json)
+      const propsProblem = t.map === "artboards" && json.type === LIVE_PANEL_NODE_TYPE && json.props !== undefined
+        ? jsonValueProblem(json.props, `${key}: props`)
+        : null;
+      const problem = propsProblem ?? entityProblem(t.map, t.id, json)
         ?? (t.map === "artboards"
           ? parentProblem(scratch, t.id, json) ?? bindingProblem(doc, opts, t.id, json) ?? viewProblem(scratch, t.id, json) ?? snapshotProblem(doc, t.id, json) ?? partProblem(doc, scratch, t.id, json)
           : sectionProblem(doc, t.id, json))
@@ -81,7 +99,8 @@ export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckO
       const prior = t.map === "artboards" ? ymap(doc, "artboards", t.id) : undefined;
       if (prior?.get("type") === LIVE_PANEL_NODE_TYPE) {
         const was = prior.toJSON();
-        for (const k of ["type", "libraryId", "version", "source", "targetIds"] as const)
+        // Keep panel identity/source/targets immutable while allowing widget title, artifactId, props, and state mutations.
+        for (const k of LIVE_PANEL_IMMUTABLE_KEYS)
           if (JSON.stringify(was[k]) !== JSON.stringify(json[k])) return `${key}: ${k} of a pinned panel cannot change`;
       }
     }

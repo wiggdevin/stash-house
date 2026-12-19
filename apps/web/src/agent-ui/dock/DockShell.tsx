@@ -15,6 +15,7 @@ import { useFocusTrap } from "@/library/focus-trap";
 import { onOpenAgentDock } from "@/library/hotkeys";
 import { userMessageLine } from "@/maker/storyboard/beat-sheet-message";
 import { activityOf, announcement, continueOffered, ModelPicker, ThreadBody, ThreadHeader, useChatController } from "../ChatPanel";
+import { toggleFollowAgent, useFollowAgent } from "../client-bridge-ui";
 import { ICON_BTN, RING } from "../shared";
 import { frameToStop, getSession, interruptedFrame, openFrameRun, resetSession, sendBlocked, sendTarget, startChat, stopChat, type ChatSession, type FrameRun, type SendTarget, type ThreadOpKind } from "../store";
 import { turnText } from "../thread";
@@ -53,6 +54,7 @@ interface DockShellProps {
   canPin?: boolean; hidden?: boolean; trapOver?: string; make?: MakeConfig; inputRef?: RefObject<HTMLTextAreaElement | null>;
   confirm?: ReactNode; status?: ReactNode; kbd?: string | null; openRequest?: number; onOpenChange?: (open: boolean) => void; onPinnedChange?: (pinned: boolean) => void;
   closeRequest?: number; makeRequest?: number; hotkey?: boolean; loopTargetExists?: (id: string) => boolean; onViewPlaced?: (nodeIds: readonly string[]) => void;
+  autonomy?: { on: boolean; toggle: () => void };
 }
 
 function useAnchorBox(anchorRef?: RefObject<HTMLElement | null>): Box | null {
@@ -94,7 +96,8 @@ function Scrim({ origin, transition }: { origin: { left: number; top: number }; 
 }
 
 export function DockShell(props: DockShellProps) {
-  const { scope, title, getContext, checkSend, point, suggestions = [], stubs = [], contextLine, countLabel, placeholder, anchorRef, insetLeft = 0, bottom, canPin = false, hidden = false, trapOver, make, confirm, status, kbd, openRequest = 0, onOpenChange, onPinnedChange, closeRequest = 0, makeRequest = 0, hotkey = false, onViewPlaced } = props;
+  const { scope, title, getContext, checkSend, point, suggestions = [], stubs = [], contextLine, countLabel, placeholder, anchorRef, insetLeft = 0, bottom, canPin = false, hidden = false, trapOver, make, confirm, status, kbd, openRequest = 0, onOpenChange, onPinnedChange, closeRequest = 0, makeRequest = 0, hotkey = false, onViewPlaced, autonomy } = props;
+  const followOn = useFollowAgent();
   const reduced = !!useReducedMotion(), [state, dispatch, stateRef] = useDockState(), open = isOpen(state), [everOpened, setEverOpened] = useState(false);
   useEffect(() => { if (open) setEverOpened(true); }, [open]);
   const ctl = useChatController(scope, everOpened || open), { session, notice, setNotice } = ctl;
@@ -149,6 +152,7 @@ export function DockShell(props: DockShellProps) {
     const problem = point?.check();
     if (problem) return setNotice(problem);
     if (point?.mark) target.point = { mark: point.mark, check: point.check, accepted: point.clear };
+    if (autonomy?.on) target.autonomous = true;
     const run = startChat(scope, text, getContext(excluded, checked), target, collection.picked);
     if (!run) return setNotice("Not sent: the chat changed. Your message is still here.");
     setNotice(null);
@@ -336,7 +340,7 @@ export function DockShell(props: DockShellProps) {
                             <SlotHeightNow height={unpinHeight} />
                             <motion.div layout={reduced ? false : "position"} layoutDependency={layoutKey} transition={panelLayout} {...(sheet ? drag.handlers : {})} className={cn("shrink-0", sheet && "touch-none select-none")}>
                               {sheet && <div aria-hidden className="mx-auto mt-2 mb-1 h-1 w-9 rounded-full bg-gray-700" />}
-                              <ThreadHeader scope={scope} title={title} ctl={ctl} onNew={newChat} pin={canPin && !narrow ? { pinned, toggle: () => apply(dispatch({ type: pinned ? "unpin" : "pin" })) } : undefined} onCollapse={pinned ? undefined : () => collapse("collapse")} />
+                              <ThreadHeader scope={scope} title={title} ctl={ctl} onNew={newChat} follow={{ on: followOn, toggle: toggleFollowAgent }} autonomy={autonomy} pin={canPin && !narrow ? { pinned, toggle: () => apply(dispatch({ type: pinned ? "unpin" : "pin" })) } : undefined} onCollapse={pinned ? undefined : () => collapse("collapse")} />
                             </motion.div>
                             <Collection.Provider value={collection}><ThreadBody scope={scope} ctl={threadCtl} suggestions={suggestions} onSend={send} reduced={reduced} />{ctl.view === "thread" && <CollectionBar key={collection.key} title={canvasTitle || "New canvas"} />}</Collection.Provider>
                           </motion.div>

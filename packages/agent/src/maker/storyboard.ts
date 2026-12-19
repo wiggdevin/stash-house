@@ -1,10 +1,10 @@
-import { addLayer, addText, agentEditRefusal, createFrame, frameChildIds, frameChildren, FRAME_DUPLICATE_GAP, getFrame, joinMake, layerSourceFor, listFrames, makeFrames, obstacles, PLACEMENT_GAP, removeOwnNodes, restoreFrameMake, setFrameMake, setShot, type FrameMakeFields, type LayerSourceItem, type OpOrigin } from "@stash/doc";
+import { addLayer, addText, createFrame, frameChildIds, frameChildren, FRAME_DUPLICATE_GAP, getFrame, joinMake, layerSourceFor, listFrames, makeFrames, obstacles, PLACEMENT_GAP, removeOwnNodes, restoreFrameMake, setFrameMake, setShot, type FrameMakeFields, type LayerSourceItem, type OpOrigin } from "@stash/doc";
 import { MakeResponseSchema, SHOT_CAPTION_BAND, SHOT_DEFAULTS, STORYBOARD_FILL, STORYBOARD_PRESET_IDS, framePreset, type FrameNode, type Make } from "@stash/schema";
 import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, call, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
+import { apiFetch, call, editRefusal, flushOk, freeSpotRight, needCanvas, origin, post, refundMakerBudget, takeMakerBudget } from "./http";
 
 type Names = "make_storyboard";
 function shotRow(doc: Doc, n: number, w: number, h: number): { x: number; y: number }[] {
@@ -12,7 +12,7 @@ function shotRow(doc: Doc, n: number, w: number, h: number): { x: number; y: num
   return Array.from({ length: n }, (_, i) => ({ x: x0 + i * step, y: at.y }));
 }
 function shotOneRefusal(ctx: ToolContext, doc: Doc, frameId: string): string | null {
-  const why = agentEditRefusal(doc, frameId, origin(ctx), ctx.config.context.selectedNodeIds);
+  const why = editRefusal(ctx, doc, frameId);
   if (why) return why;
   const f = getFrame(doc, frameId);
   if (!f) return `node ${frameId} is not a frame`;

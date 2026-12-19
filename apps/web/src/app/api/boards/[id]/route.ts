@@ -1,3 +1,4 @@
+import { isStoreAccessError } from "@stash/data";
 import { UpdateBoardInputSchema } from "@stash/schema";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -14,8 +15,18 @@ export const GET = apiRoute(path, "GET", async (req, ctx: Ctx) => {
 export const PATCH = jsonRoute(path, "PATCH", UpdateBoardInputSchema, async (data, req, ctx: Ctx) => {
   const id = safeDecode((await ctx.params).id), store = storeOf(req);
   if (data.cover && !itemExists(data.cover, store)) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown cover item ${data.cover}`);
-  const board = store.updateBoard(id, data);
-  return board ? Response.json({ board }) : unavailableBoard(id);
+  if (data.parentId !== undefined && data.parentId !== null) {
+    if (data.parentId === id) return badInput("a board cannot be its own parent");
+    if (!store.getBoard(data.parentId)) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown parent board ${data.parentId}`);
+  }
+  try {
+    const board = store.updateBoard(id, data);
+    return board ? Response.json({ board }) : unavailableBoard(id);
+  } catch (e) {
+    if (isStoreAccessError(e)) throw e;
+    if (e instanceof Error) return badInput(e.message);
+    throw e;
+  }
 });
 export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
   const id = safeDecode((await ctx.params).id), store = storeOf(req), preview = new URL(req.url).searchParams.get("preview") === "1";
