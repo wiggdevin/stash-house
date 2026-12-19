@@ -62,11 +62,11 @@ describe("removeNodesAutonomously inverse", () => {
     expect(inv.unparented.map(({ id, sectionId, locked }) => ({ id, sectionId, locked })).sort((a, b) => a.id.localeCompare(b.id))).toEqual(
       [c.m1, c.m2, c.memberFrame].map((id) => ({ id, sectionId: c.group, locked: false })).sort((a, b) => a.id.localeCompare(b.id)));
     for (const u of inv.unparented) expect(u.box).toMatchObject({ left: art(c.doc, u.id)!.left, top: art(c.doc, u.id)!.top });
-    expect(inv.containers.map(({ id, map, locked }) => ({ id, map, locked }))).toEqual([{ id: c.stay, map: "sections", locked: false }]);
-    const fit = inv.containers[0]!.fit!, stayNow = secs(c.doc).get(c.stay)!.toJSON();
-    expect(fit.before).toEqual(stayBefore);
-    expect(fit.after).toMatchObject({ left: stayNow.left, top: stayNow.top, width: stayNow.width, height: stayNow.height });
-    expect(fit.after).not.toEqual(fit.before);
+    expect(inv.containers.map(({ id, map, locked, parentId }) => ({ id, map, locked, parentId }))).toEqual([{ id: c.stay, map: "sections", locked: false, parentId: null }]);
+    const g = inv.containers[0]!, stayNow = secs(c.doc).get(c.stay)!.toJSON();
+    expect(g.before).toEqual(stayBefore);
+    expect(g.box).toMatchObject({ left: stayNow.left, top: stayNow.top, width: stayNow.width, height: stayNow.height });
+    expect({ ...g.box, angle: undefined }).not.toEqual({ ...g.before, angle: undefined });
     for (const s of inv.nodes) expect(arts(c.doc).has(s.id) || secs(c.doc).has(s.id)).toBe(false);
     expect(JSON.parse(JSON.stringify(inv))).toEqual(inv);
     // The old fields keep their meaning.
@@ -168,7 +168,7 @@ describe("restoreRemovedNodes", () => {
     ungroup(c.doc, c.stay, U);
     expect(restoreRemovedNodes(c.doc, fromGroup.inverse, S)).toMatchObject({ status: "refused", conflicts: [{ code: "parent-missing", id: c.inStay }] });
     const layer = removeNodesAutonomously(c.doc, [c.l1], A, own);
-    expect(layer.inverse.containers).toMatchObject([{ id: c.frame, map: "artboards", locked: false, fit: null }]);
+    expect(layer.inverse.containers).toMatchObject([{ id: c.frame, map: "artboards", parentId: null, locked: false, before: null }]);
     remove(c.doc, [c.frame], U);
     expect(restoreRemovedNodes(c.doc, layer.inverse, S)).toMatchObject({ status: "refused", conflicts: [{ code: "parent-missing", id: c.l1 }] });
   });
@@ -184,7 +184,9 @@ describe("restoreRemovedNodes", () => {
     const d = richCanvas();
     setLocked(d.doc, [d.stay], true, U);
     const lockedOut = removeNodesAutonomously(d.doc, [d.inStay], A, own);
-    expect(lockedOut.inverse.containers).toMatchObject([{ id: d.stay, map: "sections", locked: true, fit: null }]);
+    expect(lockedOut.inverse.containers).toMatchObject([{ id: d.stay, map: "sections", locked: true }]);
+    const held = lockedOut.inverse.containers[0]!;
+    expect({ ...held.box, angle: undefined }).toEqual({ ...held.before, angle: undefined });
     expect(restoreRemovedNodes(d.doc, lockedOut.inverse, S).status).toBe("restored");
     expect(art(d.doc, d.inStay)?.parentId).toBe(d.stay);
   });
@@ -240,9 +242,9 @@ describe("restoreRemovedNodes", () => {
       [{ ...inv, nodes: inv.nodes.slice(1) }, /exactly the removed and cascaded/],
       [{ ...inv, nodes: inv.nodes.map((s, i) => (i ? s : { ...s, data: { ...s.data, id: "x" } })) }, /data.id does not match/],
       [{ ...inv, removed: [...inv.removed, inv.removed[0]] }, /repeat an id/],
-      [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false, ref: "1:2", sum: "0".repeat(14), box: { left: 0, top: 0, width: 1, height: 1, scaleX: 1, scaleY: 1, angle: 0 } }] }, /not a removed group/],
-      [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false }] }, /ref or sum is missing/],
-      [{ ...inv, containers: [{ id: c.kit, map: "artboards", locked: false, ref: "1:2", sum: "0".repeat(14), fit: null }] }, /listed twice/],
+      [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: { left: 0, top: 0, width: 1, height: 1, scaleX: 1, scaleY: 1, angle: 0 } }] }, /not a removed group/],
+      [{ ...inv, unparented: [{ id: c.m1, sectionId: c.kit, locked: false }] }, /ref, sum or key is missing/],
+      [{ ...inv, containers: [{ id: c.kit, map: "artboards", parentId: null, locked: false, ref: "1:2", sum: "0".repeat(14), key: "0".repeat(14), box: null, before: null }] }, /listed twice/],
       [{ ...inv, containers: [{ id: c.kit, map: "artboards", locked: false }] }, /container entry is not/],
       [JSON.parse(`{"kind":"canvas-node-removal","version":1,"removed":["a"],"cascaded":[],"nodes":[{"id":"a","map":"artboards","data":{"id":"a","__proto__":{}}}],"unparented":[],"containers":[]}`), /__proto__/],
     ];

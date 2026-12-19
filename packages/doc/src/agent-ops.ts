@@ -1,4 +1,4 @@
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { isNativeNodeType, type CanvasItemNode, type GenErrorCode, type GenJobStatus } from "@stash/schema";
 import {
   createSection, docInternals, findFreeCentre, frameChildIds, getNodeSnapshots, groupName, hasNode, listItemNodes,
@@ -6,12 +6,12 @@ import {
   type NodeSnapshot, type OpOrigin, type PlaceItemInput,
 } from "./ops.ts";
 import { beginNodeRemoval, type NodeRemovalInverse } from "./removal-inverse.ts";
-import { deletedGroup, secs } from "./group-bounds.ts";
+import { arts, deletedGroup, fitBox, groupExtent, parentIndex, refitAutoInPlace, secs } from "./group-bounds.ts";
 import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
 import { groupNodes, setGroup, setGroupProblem } from "./group-ops.ts";
 
-const { tx, patch, get, values } = docInternals;
+const { tx, patch, get, values, touch } = docInternals;
 type Json = Record<string, any>;
 export function anchor(doc: Y.Doc): { x: number; y: number } {
   const obs = obstacles(doc);
@@ -40,6 +40,14 @@ export function agentPlaceItemOnce(doc: Y.Doc, id: string, input: Omit<PlaceItem
     return { id, written: true };
   });
 }
+/**
+ * True when a node at this id was deleted and nothing lives there now: a caller that places under
+ * chosen ids (agentPlaceItemOnce) checks it to tell a slot the person deleted from one never filled.
+ */
+export function deletedNode(doc: Y.Doc, id: unknown): boolean {
+  if (typeof id !== "string" || arts(doc).has(id)) return false;
+  return (arts(doc) as unknown as { _map: Map<string, { deleted: boolean }> })._map.get(id)?.deleted === true;
+}
 export function agentCreateSection(doc: Y.Doc, input: { name: string; nodeIds?: string[]; x?: number; y?: number }, origin: OpOrigin): string {
   const ids = [...new Set(input.nodeIds ?? [])], name = groupName(input.name);
   if (ids.length) {
@@ -66,27 +74,53 @@ export function sectionOnceProblem(doc: Y.Doc, id: string, origin: OpOrigin): st
 }
 export interface EnsureSectionOnceInput { name: string; nodeIds: readonly string[] }
 export interface EnsureSectionOnceResult { id: string; status: "created" | "joined"; added: string[] }
+const EDGE = 1e-6;
+/** Whether an auto-fit group's box already holds the box a refit would give it. */
+function holdsMembers(doc: Y.Doc, sectionId: string): boolean {
+  const s = secs(doc).get(sectionId), e = groupExtent(doc, sectionId, parentIndex(doc));
+  if (!(s instanceof Y.Map) || !e) return true;
+  const n = (k: string, d: number) => (typeof s.get(k) === "number" && Number.isFinite(s.get(k)) ? (s.get(k) as number) : d);
+  const f = fitBox(e), w = n("width", 0) * n("scaleX", 1), h = n("height", 0) * n("scaleY", 1), x = n("left", 0), y = n("top", 0);
+  return x - w / 2 <= f.left - f.width / 2 + EDGE && x + w / 2 >= f.left + f.width / 2 - EDGE
+    && y - h / 2 <= f.top - f.height / 2 + EDGE && y + h / 2 >= f.top + f.height / 2 - EDGE;
+}
+/**
+ * Moves ids into the group, writing only the membership pair (type and parentId; a concurrent
+ * applyMembership writes the same pair, so one peer's membership wins whole) and never orderIndex,
+ * so a peer's concurrent reorder of a member survives. Returns the ids moved and the groups they left.
+ */
+function joinSection(doc: Y.Doc, ids: readonly string[], sectionId: string): { moved: string[]; left: string[] } {
+  const moved: string[] = [], left = new Set<string>();
+  for (const id of ids) {
+    const m = arts(doc).get(id)!, cur = m.get("parentId") ?? null;
+    if (cur === sectionId) continue;
+    m.set("type", m.get("type")); m.set("parentId", sectionId);
+    moved.push(id);
+    if (typeof cur === "string") left.add(cur);
+  }
+  return { moved, left: [...left] };
+}
 /**
  * A group under a caller-chosen id, for retries and peers that must agree on one group. With nothing at
  * the id it makes an auto-fit group of nodeIds stamped createdBy = origin; with this origin's unlocked group
  * there it moves nodeIds in (a rename by the person does not matter). Anything else at the id, a deleted
- * group included, is refused before any write. One transaction; safe inside a caller's transaction.
+ * group included, is refused before any write. Members keep their order keys. An auto-fit group is refit
+ * when members join, and on any call (nodeIds may be empty) when its box no longer holds its members,
+ * as after two peers made the group at once: a retry repairs it, and a repeat with nothing to do writes
+ * nothing. A group with auto-fit off keeps its box. One transaction; safe inside a caller's transaction.
  */
 export function agentEnsureSectionOnce(doc: Y.Doc, id: string, input: EnsureSectionOnceInput, origin: OpOrigin): EnsureSectionOnceResult {
   return tx(doc, origin, () => {
     const conflict = sectionOnceProblem(doc, id, origin);
     if (conflict) throw new Error(`agentEnsureSectionOnce: ${conflict}`);
-    const ids = [...new Set(input.nodeIds)];
-    if (secs(doc).has(id)) {
-      if (!ids.length) return { id, status: "joined" as const, added: [] };
-      const problem = setGroupProblem(doc, ids, id);
-      if (problem) throw new Error(`agentEnsureSectionOnce: ${problem}`);
-      return { id, status: "joined" as const, added: setGroup(doc, ids, id, origin) };
-    }
-    const name = groupName(input.name), problem = setGroupProblem(doc, ids, null);
+    const ids = [...new Set(input.nodeIds)], exists = secs(doc).has(id);
+    const name = exists ? "" : groupName(input.name), problem = ids.length || !exists ? setGroupProblem(doc, ids, exists ? id : null) : null;
     if (problem) throw new Error(`agentEnsureSectionOnce: ${problem}`);
-    docInternals.put(doc, "sections", { ...docInternals.basePlaced(doc, { id, name, left: 0, top: 0, width: 1, height: 1 }), type: "section", sectionType: "default", autoFitEnabled: true, createdBy: origin });
-    return { id, status: "created" as const, added: setGroup(doc, ids, id, origin) };
+    if (!exists) docInternals.put(doc, "sections", { ...docInternals.basePlaced(doc, { id, name, left: 0, top: 0, width: 1, height: 1 }), type: "section", sectionType: "default", autoFitEnabled: true, createdBy: origin });
+    const { moved, left } = joinSection(doc, ids, id);
+    const refit = refitAutoInPlace(doc, [...left, ...(moved.length || !holdsMembers(doc, id) ? [id] : [])]);
+    if (!exists || moved.length || refit.length) touch(doc);
+    return { id, status: exists ? "joined" as const : "created" as const, added: moved };
   });
 }
 export const createdByOrigin = (node: Pick<CanvasItemNode, "createdBy"> | { createdBy?: unknown }, origin: OpOrigin): boolean =>
