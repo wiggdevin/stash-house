@@ -680,8 +680,7 @@ function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>,
 
 /**
  * Places the kit members an undo wrote back in each kit. Members keep no time but are only ever appended, so one past
- * the kit's tail when the change committed (`kitTails`) is newer; for a change without it, one holding a restored
- * member's key is.
+ * the kit's tail when the change committed (`kitTails`) is newer, and so is one holding a restored member's key.
  */
 function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string>, tails: ReadonlyMap<string, string | null>, recordMove: RecordMove): void {
   const setOrder = store.prepare("UPDATE memberships SET ord=? WHERE workspace_id=:workspace AND kit_id=? AND item_id=? AND ifnull(part,'')=?");
@@ -691,7 +690,9 @@ function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string
       .map((r) => ({ id: id(str(r.item_id), str(r.part)), key: str(r.ord), time: null, restored: restored.has(`${kitId}\u0000${id(str(r.item_id), str(r.part))}`), itemId: str(r.item_id), part: str(r.part) }));
     const byId = new Map(rows.map((r) => [r.id, r])), restoredKeys = new Set(rows.filter((r) => r.restored).map((r) => r.key));
     const tail = tails.get(kitId);
-    const isNewer = tail === undefined ? (r: OrderRow) => restoredKeys.has(r.key) : (r: OrderRow) => tail === null || r.key > tail;
+    // Past the tail is newer. A member on a restored member's key is too: appended after the kit's last members were
+    // removed, it can land at or below the recorded tail.
+    const isNewer = (r: OrderRow) => restoredKeys.has(r.key) || (tail !== undefined && (tail === null || r.key > tail));
     for (const [rowId, key] of placeRestored(rows, isNewer)) {
       const r = byId.get(rowId)!;
       setOrder.run(key, kitId, r.itemId, r.part);
