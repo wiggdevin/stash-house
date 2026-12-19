@@ -14,7 +14,7 @@ import { fixtureScope } from "../../fixture-store";
 import { alive, post, startSyncHttp, tempStore } from "../server/helpers";
 import { crashAndRestart } from "../../agent-server/run-restart-helpers";
 import {
-  apiRouter, atHold, chatStream, scriptPids, scriptedCli, scriptResults, syntheticLibrary, toolJson, waitFor, writeScript,
+  apiRouter, atHold, chatStream, idRoute, plainRoute, scriptPids, scriptedCli, scriptResults, syntheticLibrary, toolJson, waitFor, writeScript,
   type RouteEntry,
 } from "./harness";
 
@@ -30,16 +30,18 @@ const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/st
 const { RESTART_MESSAGE, receiptIdFor, recoverInterruptedRuns } = await import("@/agent-server/recovery");
 const chat = await import("@/app/api/agent/chat/route");
 const undoRoute = await import("@/app/api/agent/undo/route");
+const savesRoute = await import("@/app/api/saves/route");
+const chromeRoute = await import("@/app/api/chrome/route");
 const routes: RouteEntry[] = [
-  { pattern: /^\/api\/boards\/([^/]+)\/merge$/, params: ["id"], mod: await import("@/app/api/boards/[id]/merge/route") },
-  { pattern: /^\/api\/saves\/batch$/, mod: await import("@/app/api/saves/batch/route") },
-  { pattern: /^\/api\/saves\/([^/]+)$/, params: ["id"], mod: await import("@/app/api/saves/[id]/route") },
-  { pattern: /^\/api\/saves$/, mod: await import("@/app/api/saves/route") },
-  { pattern: /^\/api\/chrome$/, mod: await import("@/app/api/chrome/route") },
-  { pattern: /^\/api\/agent\/undo$/, mod: undoRoute },
-  { pattern: /^\/api\/agent\/client-command$/, mod: await import("@/app/api/agent/client-command/route") },
-  { pattern: /^\/api\/agent\/client-ack$/, mod: await import("@/app/api/agent/client-ack/route") },
-  { pattern: /^\/api\/items\/([^/]+)$/, params: ["id"], mod: await import("@/app/api/items/[id]/route") },
+  idRoute(/^\/api\/boards\/([^/]+)\/merge$/, await import("@/app/api/boards/[id]/merge/route")),
+  plainRoute(/^\/api\/saves\/batch$/, await import("@/app/api/saves/batch/route")),
+  idRoute(/^\/api\/saves\/([^/]+)$/, await import("@/app/api/saves/[id]/route")),
+  plainRoute(/^\/api\/saves$/, savesRoute),
+  plainRoute(/^\/api\/chrome$/, chromeRoute),
+  plainRoute(/^\/api\/agent\/undo$/, undoRoute),
+  plainRoute(/^\/api\/agent\/client-command$/, await import("@/app/api/agent/client-command/route")),
+  plainRoute(/^\/api\/agent\/client-ack$/, await import("@/app/api/agent/client-ack/route")),
+  idRoute(/^\/api\/items\/([^/]+)$/, await import("@/app/api/items/[id]/route")),
 ];
 const clientAck = await import("@/app/api/agent/client-ack/route");
 const unknownRoutes: string[] = [];
@@ -286,15 +288,13 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(await state(f)).toEqual(unlocked);
 
     // 2. Store and toolbar: a person removes one moved save from C and edits the toolbar themselves.
-    const savesRoute = routes.find((r) => r.pattern.source === "^\\/api\\/saves$")!.mod;
     const cMoved = store().listSaves(f.C).filter((s) => s.itemId !== `${f.p}-img6`);
     expect(cMoved).toHaveLength(5);
-    const del = await savesRoute.DELETE!(new Request(`${srv.origin}/api/saves`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ saveIds: [cMoved[0]!.id] }) }), { params: Promise.resolve({}) });
+    const del = await savesRoute.DELETE(new Request(`${srv.origin}/api/saves`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ saveIds: [cMoved[0]!.id] }) }));
     expect(del.status).toBe(200);
-    const chromeMod = routes.find((r) => r.pattern.source === "^\\/api\\/chrome$")!.mod;
-    const put = await chromeMod.PUT!(new Request(`${srv.origin}/api/chrome`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: f.scopeKey, config: { version: 1, tools: [
+    const put = await chromeRoute.PUT(new Request(`${srv.origin}/api/chrome`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: f.scopeKey, config: { version: 1, tools: [
       { id: "zoom", name: "Zoom", icon: "percent", placement: "rail", order: 0, builtIn: true, action: { kind: "builtin", ref: "zoom" } },
-    ] } }) }), { params: Promise.resolve({}) });
+    ] } }) }));
     expect(put.status).toBe(200);
     const edited = await state(f);
     const r2 = await undo({ receiptId: receipt!.id });

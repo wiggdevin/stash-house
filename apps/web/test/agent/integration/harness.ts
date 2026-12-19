@@ -67,21 +67,29 @@ export function toolJson(text: string): any {
   return JSON.parse(body);
 }
 
-type Handler = (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response> | Response;
-type RouteModule = Partial<Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", Handler>>;
-export interface RouteEntry { pattern: RegExp; params?: string[]; mod: RouteModule }
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+type Reply = Promise<Response> | Response;
+/** A route module without path parameters, such as app/api/saves/route.ts. */
+type PlainModule = Partial<Record<Method, (req: Request) => Reply>>;
+/** A route module under one [id] segment, such as app/api/saves/[id]/route.ts. */
+type IdModule = Partial<Record<Method, (req: Request, ctx: { params: Promise<{ id: string }> }) => Reply>>;
+export interface RouteEntry { pattern: RegExp; call(method: Method, req: Request, match: RegExpExecArray): Reply | null }
 
-/** Dispatches a Request to imported Next route modules by path, the way the app router would. Unknown paths: 404. */
+/** A route without path parameters. */
+export const plainRoute = (pattern: RegExp, mod: PlainModule): RouteEntry =>
+  ({ pattern, call: (method, req) => mod[method]?.(req) ?? null });
+/** A route whose pattern captures the [id] segment as its first group, called with { params: { id } } as Next does. */
+export const idRoute = (pattern: RegExp, mod: IdModule): RouteEntry =>
+  ({ pattern, call: (method, req, match) => mod[method]?.(req, { params: Promise.resolve({ id: decodeURIComponent(match[1]!) }) }) ?? null });
+
+/** Dispatches a Request to imported Next route modules by path, the way the app router would. Unknown paths: null. */
 export function apiRouter(entries: RouteEntry[], unknown: string[] = []) {
   return async (req: Request): Promise<Response | null> => {
-    const url = new URL(req.url), method = req.method.toUpperCase() as keyof RouteModule;
+    const url = new URL(req.url), method = req.method.toUpperCase() as Method;
     for (const e of entries) {
       const m = e.pattern.exec(url.pathname);
       if (!m) continue;
-      const handler = e.mod[method];
-      if (!handler) return Response.json({ error: "method not allowed" }, { status: 405 });
-      const params = Object.fromEntries((e.params ?? []).map((p, i) => [p, decodeURIComponent(m[i + 1]!)]));
-      return handler(req, { params: Promise.resolve(params) });
+      return (await e.call(method, req, m)) ?? Response.json({ error: "method not allowed" }, { status: 405 });
     }
     unknown.push(`${method} ${url.pathname}`);
     return null;

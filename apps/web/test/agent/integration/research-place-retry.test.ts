@@ -10,7 +10,9 @@ import type * as Y from "yjs";
 import { ResearchResultItemSchema, type ChatEvent, type StashItem } from "@stash/schema";
 import { fixtureScope } from "../../fixture-store";
 import { post, startSyncHttp, tempStore } from "../server/helpers";
-import { apiRouter, chatStream, scriptedCli, scriptResults, syntheticLibrary, toolJson, waitFor, writeScript, type RouteEntry } from "./harness";
+import {
+  apiRouter, chatStream, idRoute, plainRoute, scriptedCli, scriptResults, syntheticLibrary, toolJson, waitFor, writeScript, type RouteEntry,
+} from "./harness";
 
 const mocks = vi.hoisted(() => ({ lookup: vi.fn(), searchInspo: vi.fn(), searchWebReferences: vi.fn(), searchComponents: vi.fn() }));
 vi.mock("node:dns/promises", () => ({ lookup: mocks.lookup }));
@@ -57,17 +59,17 @@ const fetchStub = vi.fn(async (input: string | URL | Request, init?: RequestInit
 const itemBusyOnce = new Set<string>();
 const sourceUrlOf = (id: string) => getStore(fixtureScope()).getItem(id)?.provenance.sourceUrl ?? null;
 const routes: RouteEntry[] = [
-  { pattern: /^\/api\/agent\/research$/, mod: await import("@/app/api/agent/research/route") },
-  { pattern: /^\/api\/canvases$/, mod: await import("@/app/api/canvases/route") },
-  { pattern: /^\/api\/items\/([^/]+)$/, params: ["id"], mod: {
+  plainRoute(/^\/api\/agent\/research$/, await import("@/app/api/agent/research/route")),
+  plainRoute(/^\/api\/canvases$/, await import("@/app/api/canvases/route")),
+  idRoute(/^\/api\/items\/([^/]+)$/, {
     GET: (req, ctx) => ctx.params.then(({ id }) => {
-      const url = sourceUrlOf(id ?? "");
-      return url && itemBusyOnce.delete(url) ? Response.json({ error: "busy" }, { status: 503 }) : itemRoute.GET(req, ctx as never);
+      const url = sourceUrlOf(id);
+      return url && itemBusyOnce.delete(url) ? Response.json({ error: "busy" }, { status: 503 }) : itemRoute.GET(req, ctx);
     }),
-  } },
-  { pattern: /^\/api\/agent\/client-command$/, mod: await import("@/app/api/agent/client-command/route") },
-  { pattern: /^\/api\/agent\/client-ack$/, mod: clientAck },
-  { pattern: /^\/api\/agent\/undo$/, mod: await import("@/app/api/agent/undo/route") },
+  }),
+  plainRoute(/^\/api\/agent\/client-command$/, await import("@/app/api/agent/client-command/route")),
+  plainRoute(/^\/api\/agent\/client-ack$/, clientAck),
+  plainRoute(/^\/api\/agent\/undo$/, await import("@/app/api/agent/undo/route")),
 ];
 const unknownRoutes: string[] = [];
 let srv: Awaited<ReturnType<typeof startSyncHttp>>;
