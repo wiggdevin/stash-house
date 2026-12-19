@@ -172,8 +172,11 @@ export const mediaHoldIdsOf = (changes: readonly unknown[]): string[] => [...new
  * delete or the sweep pass, so nothing is removed on a guess.
  */
 export type PendingAgentChanges = (workspaceId: string) => readonly unknown[];
-let pendingAgentChanges: PendingAgentChanges | null = null;
-export function setPendingAgentChanges(source: PendingAgentChanges | null): void { pendingAgentChanges = source; }
+/** Kept on globalThis, like the shared stores, so a route bundle with its own copy of this module sees the source too. */
+export const PENDING_AGENT_CHANGES = Symbol.for("stash.data.pending-agent-changes");
+type PendingHolder = typeof globalThis & { [PENDING_AGENT_CHANGES]?: PendingAgentChanges | null };
+export function setPendingAgentChanges(source: PendingAgentChanges | null): void { (globalThis as PendingHolder)[PENDING_AGENT_CHANGES] = source; }
+const pendingAgentChanges = (): PendingAgentChanges | null => (globalThis as PendingHolder)[PENDING_AGENT_CHANGES] ?? null;
 
 const holdLive = (createdAt: unknown, now: number): boolean => {
   const t = Date.parse(String(createdAt));
@@ -209,7 +212,8 @@ function references(workspaceId: string, query: (sql: string) => Record<string, 
     if (r.undone_at == null) collectChange(JSON.parse(String(r.changes_json)), used);
   if (has("media_holds")) for (const r of query("SELECT path, created_at FROM media_holds"))
     if (holdLive(r.created_at, now)) used.add(String(r.path));
-  if (pendingAgentChanges) collectChange(pendingAgentChanges(workspaceId), used);
+  const pending = pendingAgentChanges();
+  if (pending) collectChange(pending(workspaceId), used);
   return used;
 }
 
