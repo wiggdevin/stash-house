@@ -13,7 +13,7 @@ const dir = tempStore("run-startup");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
 const { openRunJournal } = await import("@/agent-server/recovery/journal");
-const { deleteUploads, getStore, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+const { deleteUploads, getStore, markAgentChange, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 const { sweepUploadsSometimes } = await import("@/library/server/upload-sweep");
 
 const STARTUP = Symbol.for("stash.agent.startup"), SWEPT = Symbol.for("stash.uploads.lastSweep");
@@ -47,6 +47,7 @@ function crashedRun(upload: string, pid = 2 ** 22 + 11) {
   });
   const change = { action: "delete_item", item: { media: { root: "store", path: upload } } };
   expect(journal.change(change, "Deleted an item")).toBe(1);
+  markAgentChange(getStore(scope), runId, 1); // its write committed
   return { runId, path: journal.path, conversationId: conversation.id, change };
 }
 

@@ -4,7 +4,8 @@
  * While a run is live, ./journal.ts keeps its progress on disk. On the next start (the first chat after it, or the
  * startup hook) every journal left by an earlier process is finished here, once:
  *   1. the run's agent CLI, if it outlived the server, is stopped, so it cannot keep writing outside any receipt;
- *   2. the changes it recorded become its receipt, under an id derived from the run id, so it is never stored twice;
+ *   2. the changes it recorded whose write committed (their commit mark is on the store) become its receipt, under an id
+ *      derived from the run id, so it is never stored twice;
  *   3. its reply in its own conversation gets that receipt and a line saying the reply was cut off by the restart.
  * Nothing the agent did is run again, and recovery reads and writes only the run's own conversation.
  */
@@ -12,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AgentStore, assertOutsideDataHome, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
+import { agentChangeMarks, AgentStore, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
 import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
@@ -183,16 +184,22 @@ export function stopOrphanedAgent(runId: string, children: readonly JournalChild
   return stopped;
 }
 
-/** Stores the run's receipt and settles its reply, in one transaction on the run's own store. */
+/**
+ * Stores the run's receipt and settles its reply, in one transaction on the run's own store. Only changes whose commit
+ * mark is on the store go on the receipt: a journal line whose write never committed (the server stopped between the
+ * line and the commit) has none. The marks are cleared in the same transaction.
+ */
 function finishRun(state: JournalState): void {
   const h = state.header, store = getStore({ workspaceId: h.workspaceId, userId: h.userId });
   const receipts = new ReceiptStore(store), agent = new AgentStore(store), receiptId = receiptIdFor(h.runId);
   store.transaction(() => {
+    const marked = agentChangeMarks(store, h.runId), committed = state.changes.filter((c) => marked.has(c.n));
     let receipt: AgentReceipt | null = receipts.get(receiptId);
-    if (!receipt && state.changes.length) {
-      const labels = state.changes.flatMap((c) => (c.label ? [c.label] : []));
-      receipt = receipts.record({ id: receiptId, runId: h.runId, scope: h.scope, summary: receiptSummary(labels, state.changes.length), changes: state.changes.map((c) => c.change) });
+    if (!receipt && committed.length) {
+      const labels = committed.flatMap((c) => (c.label ? [c.label] : []));
+      receipt = receipts.record({ id: receiptId, runId: h.runId, scope: h.scope, summary: receiptSummary(labels, committed.length), changes: committed.map((c) => c.change) });
     }
+    clearAgentChangeMarks(store, h.runId);
     settleReply(agent, state, receipt);
   });
 }

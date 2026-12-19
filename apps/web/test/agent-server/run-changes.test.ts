@@ -17,7 +17,7 @@ const {
 } = await import("@/agent-server/state");
 const { listRunJournals, openRunJournal, readRunJournal, setJournalAside } = await import("@/agent-server/recovery/journal");
 const { ensureRunsRecovered, pendingRunChanges } = await import("@/agent-server/recovery");
-const { deleteUploads, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+const { agentChangeMarks, deleteUploads, getIdentityStore, getStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
 
 const cli = writeScriptedCli(dir);
 const LIB = { type: "library" } as const;
@@ -34,6 +34,13 @@ afterAll(async () => {
 
 const journalDir = () => join(dirname(process.env.STASH_DB!), "agent-run-journal");
 const newRunId = () => `r_${randomBytes(16).toString("hex")}`;
+/** Another workspace the fixture owner is an active member of (or, with `member` false, is not). */
+function workspace(workspaceId: string, member = true): string {
+  const db = getIdentityStore().db, { userId } = fixtureScope();
+  db.prepare("INSERT OR IGNORE INTO workspaces(id,name,created_at) VALUES (?,?,0)").run(workspaceId, workspaceId);
+  if (member) db.prepare("INSERT OR IGNORE INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES (?,?,'owner',0,0)").run(workspaceId, userId);
+  return workspaceId;
+}
 /** A live run as the routes see it: with a real journal, one that could not be opened (null), a failed one, or none. */
 function liveRun(journal: "real" | "none" | "null" | "failed" = "real", workspaceId?: string): LiveRun {
   const runId = newRunId(), storeScope = workspaceId ? { ...fixtureScope(), workspaceId } : fixtureScope();
@@ -161,9 +168,30 @@ describe("recording an agent run's changes (contract for the routes)", () => {
     expect([taken, retractRunChange(run.runId, a)]).toEqual([{ changes: [a, d], labels: ["A", "D"] }, false]);
   });
 
+  it("marks each change in the caller's store transaction: a write that rolls back leaves no mark, and the receipt drops it", () => {
+    const run = liveRun(), store = getStore(run.storeScope);
+    const a = { action: "a" }, b = { action: "b" }, c = { action: "c" };
+    store.transaction(() => expect(recordRunChange(run.runId, a, "A")).toBe(true));
+    // The server stops between b's journal line and its COMMIT, and nothing takes b back: its mark rolls back with it.
+    expect(() => store.transaction(() => { expect(recordRunChange(run.runId, b, "B")).toBe(true); throw new Error("stopped"); })).toThrow("stopped");
+    // A record after the commit (no open transaction) commits its mark on its own.
+    expect(recordRunChange(run.runId, c, "C")).toBe(true);
+    const marked = agentChangeMarks(store, run.runId);
+    expect([[...marked], journalChanges(run).map(([n]) => n)]).toEqual([[1, 3], [1, 2, 3]]);
+    expect(takeRunChanges(run, (n) => marked.has(n))).toEqual({ changes: [a, c], labels: ["A", "C"] });
+  });
+
+  it("a mark the store refuses refuses the change and takes its journal line back; the journal stays usable", () => {
+    const run = liveRun("real", workspace("ws_marks_refused", false));
+    const before = snapshot(run);
+    expect(recordRunChange(run.runId, { action: "x" }, "X")).toBe(false);
+    expect([run.changes, run.changeLabels, journalChanges(run), runChangeRefusal(run.runId)]).toEqual([undefined, undefined, [], null]);
+    expect(snapshot(run)).not.toBe(before); // the journal holds the line and its retract
+  });
+
   it("pendingRunChanges returns live runs' changes and every journal's change lines, by workspace", () => {
     for (const id of [...agentGlobals().runs.keys()]) if (!made.includes(id)) agentGlobals().runs.delete(id);
-    const a = liveRun("real", "ws_pending_a"), b = liveRun("none", "ws_pending_b");
+    const a = liveRun("real", workspace("ws_pending_a")), b = liveRun("none", workspace("ws_pending_b"));
     const media = (name: string) => ({ action: "delete_item", media: { root: "store", path: `uploads/${name}.png` } });
     const ma = media("pa"), mb = media("pb"), mc = media("pc"), md = media("pd");
     recordRunChange(a.runId, ma); recordRunChange(b.runId, mb);

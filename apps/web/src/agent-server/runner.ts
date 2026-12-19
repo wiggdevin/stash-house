@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { assertOutsideDataHome, defaultStorePath, endAgentRun, getIdentityStore, getStore, isStoreAccessError, liveAgentRun, ReceiptStore, repoRoot, startAgentRun, type AgentStore, type Store } from "@stash/data";
+import { agentChangeMarks, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, endAgentRun, getIdentityStore, getStore, isStoreAccessError, liveAgentRun, ReceiptStore, repoRoot, startAgentRun, type AgentStore, type Store } from "@stash/data";
 import {
   AGENT_ACTIVE_TOOL_NAMES, AGENT_MAX_GENERATIONS_PER_RUN, AGENT_MAX_REMOVALS_PER_RUN, AGENT_MODEL_REGISTRY,
   agentModelEntry, agentModelFor, agentToolFullName, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, frictionInstructions, sanitizeResearchPayload,
@@ -608,15 +608,24 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   const dropAttemptText = () => { held.length = 0; lastText = ""; closedText.length = 0; openText = ""; };
   const drainAfterExit = () => { if (finished && !cleaned && !drainTimer) drainTimer = setTimeout(() => { if (!cleaned) { if (child) killGroup(child); cleanup(); } }, EXIT_DRAIN_MS).unref(); };
 
-  /** Stores the run's receipt. False when recorded changes could not be stored; the journal then keeps them. */
+  /**
+   * Stores the run's receipt. False when recorded changes could not be stored; the journal then keeps them. A run with a
+   * journal puts on its receipt only the changes whose commit mark is on the store (their write committed), and clears
+   * the marks in the same transaction.
+   */
   function flushReceipt(): boolean {
     try {
-      const { changes, labels } = takeRunChanges(live);
-      if (!changes.length) return true;
       // One id per run: if recovery in a later process already stored this receipt, it is used, not stored again.
       // The receipt goes to the database that holds this run's conversation.
       const receipts = new ReceiptStore(store.store), receiptId = receiptIdFor(runId);
-      const receipt = receipts.get(receiptId) ?? receipts.record({ id: receiptId, runId, scope, summary: receiptSummary(labels, changes.length), changes });
+      const receipt = store.store.transaction(() => {
+        const marked = live.journal ? agentChangeMarks(store.store, runId) : null;
+        const { changes, labels } = takeRunChanges(live, marked ? (n) => marked.has(n) : undefined);
+        if (marked) clearAgentChangeMarks(store.store, runId);
+        if (!changes.length) return null;
+        return receipts.get(receiptId) ?? receipts.record({ id: receiptId, runId, scope, summary: receiptSummary(labels, changes.length), changes });
+      });
+      if (!receipt) return true;
       live.journal?.receipt(receipt.id, receipt.changes.length);
       emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length });
       return true;

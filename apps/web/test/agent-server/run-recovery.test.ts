@@ -18,7 +18,7 @@ const undo = await import("@/app/api/agent/undo/route");
 const { agentGlobals, agentStore, recordRunChange, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
 const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
-const { getStore, ReceiptStore } = await import("@stash/data");
+const { agentChangeMarks, getStore, markAgentChange, ReceiptStore } = await import("@stash/data");
 
 const LIB = { type: "library" } as const;
 const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
@@ -89,6 +89,16 @@ describe("interrupted agent runs are recovered on restart", () => {
     const journalPath = join(journalDir(), `${run.runId}.jsonl`), journalText = readFileSync(journalPath, "utf8");
     expect(statSync(journalPath).mode % 512).toBe(0o600);
     expect(journalText).not.toMatch(/PROMPT_MARKER_7|REPLY_MARKER_7|OTHER_CHAT_SECRET/);
+
+    // Then the server stops between a fourth write's journal line and its COMMIT: the line is on disk, the write and
+    // its commit mark rolled back, and nothing took the line back.
+    let ghostId = "";
+    expect(() => getStore(scope()).transaction(() => {
+      ghostId = getStore(scope()).createBoard({ title: "Never committed" }).id;
+      expect(recordRunChange(run.runId, JSON.parse(JSON.stringify(recorded[0]).replaceAll(madeId, ghostId)) as Record<string, unknown>, "Created board \"Never committed\"")).toBe(true);
+      throw new Error("server stopped before COMMIT");
+    })).toThrow("server stopped before COMMIT");
+    expect([getStore(scope()).listBoards().some((b) => b.id === ghostId), readRunJournal(journalPath)!.changes.length]).toEqual([false, 4]);
     const otherBefore = agentStore(scope()).listMessages(other.id);
 
     restarted = crashAndRestart(dir);
@@ -181,9 +191,15 @@ describe("interrupted agent runs are recovered on restart", () => {
     const res = await chat.POST(post("/api/agent/chat", { scope: LIB, message: scripted("do it", { answer: "Did it." }), context: CTX }));
     const stream = ndjson(res), start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
     recordRunChange(start.runId, { action: "create_board", boardId: "b_ok" }, "Created board \"Ok\"");
+    // A write whose transaction rolled back without taking its change back: its commit mark rolled back too.
+    expect(() => getStore(scope()).transaction(() => {
+      expect(recordRunChange(start.runId, { action: "create_board", boardId: "b_rolled_back" }, "Created board \"Gone\"")).toBe(true);
+      throw new Error("rolled back");
+    })).toThrow("rolled back");
     const events = await stream.rest();
     expect(events.find((e) => e.type === "receipt")).toMatchObject({ receiptId: recovery.receiptIdFor(start.runId), changeCount: 1, undoable: true });
-    expect(journalFiles().filter((n) => n.startsWith(start.runId))).toEqual([]);
+    expect(receipts().get(recovery.receiptIdFor(start.runId))).toMatchObject({ summary: "Created board \"Ok\"", changes: [{ action: "create_board", boardId: "b_ok" }] });
+    expect([agentChangeMarks(getStore(scope()), start.runId).size, journalFiles().filter((n) => n.startsWith(start.runId))]).toEqual([0, []]);
   }, 30_000);
 
   it("leaves a journal whose writer is alive until its deadline, then recovers it; stops only the very process the run started", async () => {
@@ -199,6 +215,7 @@ describe("interrupted agent runs are recovered on restart", () => {
         workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
       });
       journal.change({ action: "create_board", boardId: "b_elsewhere" }, "Created board \"Elsewhere\"");
+      markAgentChange(getStore(owner), runId, 1);
       journal.child(sleeper!.pid!);
       journal.child(reused!.pid!, "proc:1");
       journal.child(started!.pid!, recovery.processStartTime(started!.pid!));
@@ -244,7 +261,7 @@ describe("interrupted agent runs are recovered on restart", () => {
       runId: runId2, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 5, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
       workspaceId: owner.workspaceId, userId: owner.userId, scope: "library", conversationId: conversation.id, userMessageId: userMessage.id,
     });
-    j2.reply(mid.id); j2.change(change, "Created board \"Finished\"");
+    j2.reply(mid.id); j2.change(change, "Created board \"Finished\""); markAgentChange(getStore(owner), runId2, 1);
     expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [runId2] });
     expect(record).toHaveBeenCalledTimes(1);
     expect(store.listMessages(conversation.id).at(-1)?.events).toEqual([
@@ -263,6 +280,7 @@ describe("interrupted agent runs are recovered on restart", () => {
       workspaceId: owner.workspaceId, userId: owner.userId, scope: `canvas:${"x".repeat(150)}`, conversationId: conversation.id, userMessageId: userMessage.id,
     });
     journal.change({ action: "create_board", boardId: "b_never" });
+    markAgentChange(getStore(owner), runId, 1);
     journal.keep();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     expect([1, 2, 3].map(() => recovery.recoverInterruptedRuns().failed)).toEqual([[runId], [runId], [runId]]);

@@ -1,4 +1,4 @@
-import { AgentStore, getStore } from "@stash/data";
+import { AgentStore, getStore, markAgentChange } from "@stash/data";
 import type { ChatEvent, RunContext, StoreScope } from "@stash/schema";
 import type { RunJournal } from "./recovery/journal";
 
@@ -81,10 +81,12 @@ export function runChangeRefusal(runId: string | null | undefined): RunChangeRef
 
 /**
  * Adds a change to the live run's receipt. Call it before the write commits (inside the store transaction) and do not
- * commit when it returns false. True: the change is in the run's receipt and its journal line is written to the file,
- * so a crash of this process from now on cannot lose it (the flush to disk follows at the end of the tick). False:
- * nothing was kept, in memory or in the journal, because runChangeRefusal refuses, the change is not JSON, it does not
- * fit in the journal, or the journal write failed (the journal then refuses every later change of the run).
+ * commit when it returns false. True: the change is in the run's receipt, its journal line is written to the file and
+ * its commit mark is written on the run's store, inside the caller's open transaction, so the mark commits or rolls
+ * back with the write. A crash from now on cannot lose a change that committed, and the receipt (live or recovered)
+ * holds only changes whose mark committed. False: nothing was kept, in memory, in the journal or as a mark, because
+ * runChangeRefusal refuses, the change is not JSON, it does not fit in the journal, the journal write failed (the
+ * journal then refuses every later change of the run) or the mark could not be written.
  */
 export function recordRunChange(runId: string | null | undefined, change: Record<string, unknown>, label?: string): boolean {
   if (runChangeRefusal(runId) !== null) return false;
@@ -96,6 +98,8 @@ export function recordRunChange(runId: string | null | undefined, change: Record
     const wrote = run.journal.change(change, trimmed);
     if (typeof wrote !== "number") return false;
     n = wrote;
+    try { markAgentChange(getStore(run.storeScope), run.runId, n); }
+    catch { run.journal.retract(n); return false; }
   } else {
     if (!isJson(change)) return false;
     n = (meta.at(-1)?.n ?? 0) + 1;
@@ -129,11 +133,26 @@ function isJson(v: unknown): boolean {
   try { return typeof JSON.stringify(v) === "string"; } catch { return false; }
 }
 
-export function takeRunChanges(run: LiveRun): { changes: Array<Record<string, unknown>>; labels: string[] } {
+/**
+ * Drains the run's held changes and labels. With `committed`, only changes whose journal line number it accepts (their
+ * commit mark is on the store) are returned, with their labels; the rest stood for writes that rolled back.
+ */
+export function takeRunChanges(run: LiveRun, committed?: (n: number) => boolean): { changes: Array<Record<string, unknown>>; labels: string[] } {
   const changes = run.changes ? run.changes.splice(0) : [];
   const labels = run.changeLabels ? run.changeLabels.splice(0) : [];
+  const meta = changeMeta.get(run) ?? [];
   changeMeta.delete(run);
-  return { changes, labels };
+  if (!committed) return { changes, labels };
+  // meta, changes and labels are kept in step by recordRunChange and retractRunChange.
+  const out = { changes: [] as Array<Record<string, unknown>>, labels: [] as string[] };
+  let label = 0;
+  meta.forEach((m) => {
+    const text = m.labelled ? labels[label++] : undefined;
+    if (!committed(m.n)) return;
+    out.changes.push(m.change);
+    if (text !== undefined) out.labels.push(text);
+  });
+  return out;
 }
 
 export const holdRunActivity = (runId: string | null): (() => void) => (runId ? liveRun(runId) : undefined)?.request?.() ?? (() => undefined);
