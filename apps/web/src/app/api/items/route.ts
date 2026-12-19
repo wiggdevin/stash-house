@@ -63,14 +63,17 @@ export const POST = jsonRoute(path, "POST", CreateItemInputSchema, async (input,
   const item = buildUserItem(input);
   try {
     // The checks run again inside the write, after the await above; an agent's write commits only with its change.
-    return agentWrite(req, store, (): { res: Response; created: boolean } => {
-      if (boardId && !store.getBoard(boardId)) return { res: unavailableBoard(boardId), created: false };
+    return agentWrite(req, store, (): { res: Response; saveIds: string[] | null } => {
+      if (boardId && !store.getBoard(boardId)) return { res: unavailableBoard(boardId), saveIds: null };
       const missing = uploadPathsOf(item).filter((p) => !uploadExists(p, store));
-      if (missing.length) return { res: readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`), created: false };
+      if (missing.length) return { res: readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`), saveIds: null };
       store.putItem(item);
       const saves = boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];
-      return { res: Response.json({ item, saves }, { status: 201 }), created: true };
-    }, ({ created }) => (created ? { change: { action: "create_item", itemId: item.id }, label: `Created item "${item.title}"` } : null)).res;
+      return { res: Response.json({ item, saves }, { status: 201 }), saveIds: saves.map((s) => s.id) };
+    }, ({ saveIds }) => (saveIds
+      // The change names the saves this write made, so its undo can tell them from saves people add later.
+      ? { change: { action: "create_item", itemId: item.id, saveIds }, label: `Created item "${item.title}"` }
+      : null)).res;
   } catch (e) {
     if (isAgentChangeRefused(e)) return e.response();
     throw e;

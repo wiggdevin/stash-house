@@ -1,7 +1,10 @@
 // Undo for receipt changes recorded before typed changes existed (untyped `action` rows and trash entries).
 // Moved unchanged from route.ts so stored receipts keep undoing exactly as they did; new change kinds go through
 // typed inverses instead.
-import { ChromeStore, ComponentStore, PickStore, UndoConflictError, type ReceiptStore, type Store, type TrashEntry } from "@stash/data";
+import {
+  ChromeStore, ComponentStore, PickStore, UndoConflictError, readItemMembershipRows, readItemPickRows, readItemRow, readItemSaveRows,
+  type ReceiptStore, type Store, type TrashEntry,
+} from "@stash/data";
 import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema } from "@stash/schema";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -19,6 +22,32 @@ export type RestoredResult = {
   restored?: unknown;
   alreadyRestored?: boolean;
 };
+
+/** How long after an item row's creation a save still counts as written with it (one write puts both). */
+const SAVED_WITH_ITEM_MS = 5_000;
+
+/**
+ * Undoing a legacy create_item deletes the item, and deleting an item removes everything that points at it. Refuses
+ * the whole undo (nothing written) when anything but what the run's own write made points at it now: a save the
+ * change does not name, a kit membership, a canvas pick or a board cover. A change that names its saves (`saveIds`)
+ * is checked exactly. An older one names none: the one write that made the item made at most one save, at the same
+ * moment, so only a single save written within a few seconds of the item counts as the run's.
+ */
+function refuseItemDependentsAdded(store: Store, change: Record<string, unknown>, itemId: string): void {
+  const item = readItemRow(store, itemId)!, saves = readItemSaveRows(store, itemId);
+  const named = Array.isArray(change.saveIds) ? new Set(change.saveIds.filter((x): x is string => typeof x === "string")) : null;
+  const created = Date.parse(item.createdAt);
+  const withItem = saves.filter((s) => (named ? named.has(s.id) : Math.abs(Date.parse(s.savedAt) - created) <= SAVED_WITH_ITEM_MS));
+  const extraSaves = saves.length - (named || withItem.length <= 1 ? withItem.length : 0);
+  const memberships = readItemMembershipRows(store, itemId).length, picks = readItemPickRows(store, itemId).length;
+  const covers = store.listBoards().filter((b) => b.cover === itemId).length;
+  if (extraSaves + memberships + picks + covers === 0) return;
+  const what = [
+    extraSaves && `${extraSaves} save${extraSaves === 1 ? "" : "s"}`, memberships && `${memberships} kit membership${memberships === 1 ? "" : "s"}`,
+    picks && `${picks} canvas pick${picks === 1 ? "" : "s"}`, covers && `${covers} board cover${covers === 1 ? "" : "s"}`,
+  ].filter(Boolean).join(", ");
+  throw new UndoConflictError([{ entity: "item", id: itemId.slice(0, 400), code: "dependents_added", message: `item ${itemId} gained ${what} after it was created; deleting it would remove them`.slice(0, 500) }]);
+}
 
 export function restoreTrashEntry(store: Store, receipts: ReceiptStore, trashId: string): RestoredResult | null {
   const entry = receipts.getTrash(trashId);
@@ -275,6 +304,8 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
     return restoredSaves.length > 0 ? { restoredSaves: restoredSaves.length, saves: restoredSaves } : null;
   }
   if (action === "create_item" && typeof change.itemId === "string") {
+    if (!readItemRow(store, change.itemId)) return null;
+    refuseItemDependentsAdded(store, change, change.itemId);
     return store.deleteItem(change.itemId) !== null ? { deletedItem: change.itemId } : null;
   }
   if (action === "update_item" && change.before) {
