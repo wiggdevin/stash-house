@@ -2,15 +2,17 @@ import {
   AGENT_MODEL_REGISTRY, AGENT_PROVIDER_LABELS, PAID_RUN_OFF_MESSAGE,
   type AgentContext, type AgentFocusScope, type AgentInspiration, type AgentProvider, type AgentToolName,
   type ChatEvent, type ChatMessage, type GenErrorCode, type GenEstimate, type GenEstimateRequest, type GenJob,
-  type MotionRenderRef, type ToolResultItem,
+  type MotionRenderRef, type ResearchResultItem, type ToolResultItem, sanitizeResearchPayload,
 } from "@stash/schema";
 import { trayLibraryId } from "@/genui/lib/tray/source";
 
 export type TurnPart =
   | { kind: "text"; text: string; open: boolean }
-  | { kind: "tool"; callId: string; name: UiToolName; status: "running" | "ok" | "error"; summary: string; error: string | null; items?: readonly ToolResultItem[]; motionRender?: MotionRenderRef }
+  | { kind: "tool"; callId: string; name: UiToolName; status: "running" | "ok" | "error"; summary: string; error: string | null; items?: readonly ToolResultItem[]; motionRender?: MotionRenderRef; research?: ResearchPart }
   | { kind: "estimate"; callId: string; estimate: GenEstimate; request?: GenEstimateRequest; frameRequest?: GenEstimateRequest }
   | { kind: "generation"; job: GenJob } | { kind: "panel"; libraryId: string; version: number; source: string };
+/** Typed results of a successful research_web call. Older summary-only turns have no such key and are never refetched. */
+export interface ResearchPart { results: ResearchResultItem[]; warnings: string[] }
 export interface TurnReceipt { receiptId: string; summary: string; undoable: boolean; changeCount: number; undone?: boolean; undoSummary?: string; }
 export interface UserTurn { id: string; role: "user"; text: string; context: AgentContext | null; }
 export interface AssistantTurn { id: string; conversationId?: string; runId?: string; role: "assistant"; status: "running" | "done" | "error" | "stopped"; parts: TurnPart[]; model: string | null; provider: AgentProvider | null; inspiration: AgentInspiration | null; error: string | null; cutOff?: boolean; interruptedFrameId?: string; receipt?: TurnReceipt; }
@@ -116,6 +118,19 @@ const upsertPart = (parts: TurnPart[], match: (p: TurnPart) => boolean, next: Tu
   return i < 0 ? [...closeText(parts), next] : parts.map((p, j) => (j === i ? next : p));
 };
 
+/**
+ * The research a tool part shows, from an event's untrusted payload: each row is checked on its own against the shared
+ * result schema and dropped when invalid, the first row per URL wins, and the list keeps the shared cap. Undefined when
+ * no row survives and there is no warning. Live and replayed events both go through here.
+ */
+export function researchPartOf(raw: unknown): ResearchPart | undefined {
+  const payload = sanitizeResearchPayload(raw);
+  if (!payload) return undefined;
+  const urls = new Set<string>();
+  const results = payload.results.filter((r) => !urls.has(r.url) && Boolean(urls.add(r.url)));
+  return results.length || payload.warnings.length ? { results, warnings: payload.warnings } : undefined;
+}
+
 export const applyEvent = (turn: AssistantTurn, e: ChatEvent): AssistantTurn => reduceEvent(turn, e, false);
 function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): AssistantTurn {
   const { parts } = turn, last = parts.at(-1);
@@ -128,7 +143,10 @@ function reduceEvent(turn: AssistantTurn, e: ChatEvent, replay: boolean): Assist
       return { ...turn, parts: [...(last?.kind === "text" && last.open ? parts.slice(0, -1) : parts), { kind: "text", text, open }] };
     }
     case "tool_call": return parts.some((p) => p.kind === "tool" && p.callId === e.callId) ? turn : { ...turn, parts: [...closeText(parts), { kind: "tool", callId: e.callId, name: e.name, status: "running", summary: "", error: null }] };
-    case "tool_result": return { ...turn, parts: upsertPart(parts, (p) => p.kind === "tool" && p.callId === e.callId, { kind: "tool", callId: e.callId, name: e.name, status: e.ok ? "ok" : "error", summary: e.summary, error: e.error, ...(e.items?.length ? { items: e.items } : {}), ...(e.ok && e.name === "render_motion" && e.motionRender ? { motionRender: e.motionRender } : {}) }) };
+    case "tool_result": {
+      const research = e.ok && e.name === "research_web" && e.research ? researchPartOf(e.research) : undefined;
+      return { ...turn, parts: upsertPart(parts, (p) => p.kind === "tool" && p.callId === e.callId, { kind: "tool", callId: e.callId, name: e.name, status: e.ok ? "ok" : "error", summary: e.summary, error: e.error, ...(e.items?.length ? { items: e.items } : {}), ...(e.ok && e.name === "render_motion" && e.motionRender ? { motionRender: e.motionRender } : {}), ...(research ? { research } : {}) }) };
+    }
     case "tool_other": return e.phase === "call" ? turn : { ...turn, parts: upsertPart(parts, (p) => p.kind === "tool" && p.callId === e.callId, { kind: "tool", callId: e.callId, name: OTHER_TOOL, status: e.ok === false ? "error" : "ok", summary: `Used a tool (${e.name})${e.summary ? `: ${e.summary}` : ""}`, error: null }) };
     case "estimate": return { ...turn, parts: [...closeText(parts), { kind: "estimate", callId: e.callId, estimate: e.estimate, ...(e.request ? { request: e.request } : {}), ...(e.frameRequest ? { frameRequest: e.frameRequest } : {}) }] };
     case "generation": return { ...turn, parts: upsertPart(parts, (p) => p.kind === "generation" && p.job.id === e.job.id, { kind: "generation", job: e.job }) };
