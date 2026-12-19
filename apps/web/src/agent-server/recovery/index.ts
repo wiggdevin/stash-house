@@ -4,7 +4,8 @@
  * While a run is live, ./journal.ts keeps its progress on disk. On the next start (the first chat after it, or the
  * startup hook) every journal left by an earlier process is finished here, once:
  *   1. the run's agent CLI, if it outlived the server, is stopped, so it cannot keep writing outside any receipt;
- *   2. the changes it recorded become its receipt, under an id derived from the run id, so it is never stored twice;
+ *   2. the changes it recorded whose write committed (their commit mark is on the store) become its receipt, under an id
+ *      derived from the run id, so it is never stored twice;
  *   3. its reply in its own conversation gets that receipt and a line saying the reply was cut off by the restart.
  * Nothing the agent did is run again, and recovery reads and writes only the run's own conversation.
  */
@@ -12,13 +13,13 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AgentStore, assertOutsideDataHome, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
+import { agentChangeMarks, AgentStore, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, getStore, ReceiptStore, setPendingAgentChanges } from "@stash/data";
 import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
 import {
   listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
-  type JournalHeaderInput, type JournalState, type RunJournal,
+  type JournalChild, type JournalHeaderInput, type JournalState, type RunJournal,
 } from "./journal";
 
 export type { RunJournal } from "./journal";
@@ -148,30 +149,57 @@ function commandLine(pid: number): string | null {
 }
 
 /**
- * Stops an agent CLI process group that outlived its server. The group leader must still carry this run's id on its
- * command line (the drivers pass it in the MCP settings), so a reused process id is never touched.
+ * When a process started, as the system reports it (Linux: start tick from /proc; elsewhere: ps lstart). A pid and
+ * its start time name one process for good, so a reused pid never matches. Null when it cannot be read.
  */
-export function stopOrphanedAgent(runId: string, pids: readonly number[]): number {
+export function processStartTime(pid: number): string | null {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return /^\d+$/.test(fields[19] ?? "") ? `proc:${fields[19]}` : null;
+  } catch { if (process.platform === "linux") return null; }
+  try {
+    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
+    const at = ps.status === 0 ? ps.stdout.trim().replace(/\s+/g, " ") : "";
+    return at ? `ps:${at}` : null;
+  } catch { return null; }
+}
+
+/**
+ * Stops an agent CLI process group that outlived its server. Only a group whose leader is the very process the run
+ * started is touched: same pid and start time, or (when no start time was recorded) this run's id on its command line
+ * as the claude and codex drivers pass it. A reused process id is never stopped.
+ */
+export function stopOrphanedAgent(runId: string, children: readonly JournalChild[]): number {
   let stopped = 0;
-  for (const pid of new Set(pids)) {
-    if (pid <= 1 || pid === process.pid) continue;
+  const seen = new Set<number>();
+  for (const { pid, start } of children) {
+    if (pid <= 1 || pid === process.pid || seen.has(pid)) continue;
+    seen.add(pid);
     try { process.kill(-pid, 0); } catch { continue; }
-    if (!commandLine(pid)?.includes(runId)) { warn("orphaned agent not confirmed; left running"); continue; }
+    const same = start !== null ? processStartTime(pid) === start : !!commandLine(pid)?.includes(runId);
+    if (!same) { warn("orphaned agent not confirmed; left running"); continue; }
     try { process.kill(-pid, "SIGKILL"); stopped++; } catch { /* gone */ }
   }
   return stopped;
 }
 
-/** Stores the run's receipt and settles its reply, in one transaction on the run's own store. */
+/**
+ * Stores the run's receipt and settles its reply, in one transaction on the run's own store. Only changes whose commit
+ * mark is on the store go on the receipt: a journal line whose write never committed (the server stopped between the
+ * line and the commit) has none. The marks are cleared in the same transaction.
+ */
 function finishRun(state: JournalState): void {
   const h = state.header, store = getStore({ workspaceId: h.workspaceId, userId: h.userId });
   const receipts = new ReceiptStore(store), agent = new AgentStore(store), receiptId = receiptIdFor(h.runId);
   store.transaction(() => {
+    const marked = agentChangeMarks(store, h.runId), committed = state.changes.filter((c) => marked.has(c.n));
     let receipt: AgentReceipt | null = receipts.get(receiptId);
-    if (!receipt && state.changes.length) {
-      const labels = state.changes.flatMap((c) => (c.label ? [c.label] : []));
-      receipt = receipts.record({ id: receiptId, runId: h.runId, scope: h.scope, summary: receiptSummary(labels, state.changes.length), changes: state.changes.map((c) => c.change) });
+    if (!receipt && committed.length) {
+      const labels = committed.flatMap((c) => (c.label ? [c.label] : []));
+      receipt = receipts.record({ id: receiptId, runId: h.runId, scope: h.scope, summary: receiptSummary(labels, committed.length), changes: committed.map((c) => c.change) });
     }
+    clearAgentChangeMarks(store, h.runId);
     settleReply(agent, state, receipt);
   });
 }
@@ -185,8 +213,11 @@ function settleReply(agent: AgentStore, state: JournalState, receipt: AgentRecei
     : null;
   if (state.replyId) {
     const reply = messages.find((m) => m.id === state.replyId && m.role === "assistant");
-    // A reply the user deleted stays deleted; the receipt is still there for undo.
-    if (reply) update(agent, h.conversationId, reply, settledEvents(reply.events, receiptEvent, state.ended));
+    // A reply the user deleted stays deleted; the receipt is still there for undo. Every save while the run is live
+    // ends with the interrupted placeholder; only the run's final save does not. A reply without it was finished, even
+    // when the journal outlived the run (a crash between the final save and the journal's removal).
+    const last = reply?.events.at(-1), finished = state.ended || !(last && isErrorWith(last, INTERRUPTED_MESSAGE));
+    if (reply) update(agent, h.conversationId, reply, settledEvents(reply.events, receiptEvent, finished));
     return;
   }
   const at = messages.findIndex((m) => m.id === h.userMessageId);

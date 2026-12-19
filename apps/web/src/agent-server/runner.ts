@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { assertOutsideDataHome, defaultStorePath, endAgentRun, getIdentityStore, getStore, isStoreAccessError, liveAgentRun, ReceiptStore, repoRoot, startAgentRun, type AgentStore, type Store } from "@stash/data";
+import { agentChangeMarks, assertOutsideDataHome, clearAgentChangeMarks, defaultStorePath, endAgentRun, getIdentityStore, getStore, isStoreAccessError, liveAgentRun, ReceiptStore, repoRoot, startAgentRun, type AgentStore, type Store } from "@stash/data";
 import {
   AGENT_ACTIVE_TOOL_NAMES, AGENT_MAX_GENERATIONS_PER_RUN, AGENT_MAX_REMOVALS_PER_RUN, AGENT_MODEL_REGISTRY,
   agentModelEntry, agentModelFor, agentToolFullName, CANVAS_READ_TOOLS, CANVAS_WRITE_TOOLS, frictionInstructions, sanitizeResearchPayload,
@@ -31,7 +31,7 @@ import { runnerAvailability } from "./models";
 import { realSourceSet, recentSourceSet } from "./placeholders";
 import { getProvider } from "./providers";
 import { conversationRefMap, refsPrompt, type RefsPrompt } from "./refs";
-import { ensureRunsRecovered, INTERRUPTED_MESSAGE, openJournalFor, receiptIdFor, receiptSummary, wasCutOff } from "./recovery";
+import { ensureRunsRecovered, INTERRUPTED_MESSAGE, openJournalFor, processStartTime, receiptIdFor, receiptSummary, wasCutOff } from "./recovery";
 import { createRunCredential, removeRunCredential } from "./run-credential";
 import { agentGlobals, agentStore, AsyncQueue, closeRun, takeRunChanges, type LiveRun } from "./state";
 import { record } from "./telemetry";
@@ -297,6 +297,23 @@ function warningsNote(warnings: unknown): string {
 }
 
 const arrLen = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+const countOf = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null);
+/**
+ * What a place_assets call did: its own counts when present, else counted from its per-item outcomes, else (an older
+ * result) from its placed and failed lists. Nodes an earlier call already placed (nodeIds holds them too) are never
+ * counted as placed by this one.
+ */
+function placementCounts(d: Record<string, any>): { placed: number; alreadyPlaced: number; failed: number } {
+  const c = d.counts && typeof d.counts === "object" && !Array.isArray(d.counts) ? (d.counts as Record<string, unknown>) : {};
+  const outcomes = Array.isArray(d.outcomes) ? (d.outcomes as unknown[]) : null;
+  const byStatus = (status: string) => (outcomes ? outcomes.filter((o) => !!o && typeof o === "object" && (o as { status?: unknown }).status === status).length : null);
+  const legacyFailed = Array.isArray(d.failed) ? d.failed.length : countOf(d.failed);
+  return {
+    placed: countOf(c.placed) ?? byStatus("placed") ?? (Array.isArray(d.placed) ? d.placed.length : arrLen(d.nodeIds)),
+    alreadyPlaced: countOf(c.alreadyPlaced) ?? byStatus("already_placed") ?? 0,
+    failed: countOf(c.failed) ?? byStatus("failed") ?? legacyFailed ?? 0,
+  };
+}
 const genSummary = (d: any) => `job ${typeof d.job?.status === "string" && /^[A-Za-z0-9_:-]{1,100}$/.test(d.job.status) ? d.job.status : "?"}${d.placeholder === true ? " (placeholder: mock provider, not a real image)" : ""}`;
 const siteSummary = (warn: boolean) => (d: any) => { const mark = makeMark(d.makeId); return `site rev ${Number(d.rev) || 0}${mark && warn ? warningsNote(d.warnings) : ""}${mark}`; };
 const cmpId = (d: any) => (typeof d.artifact?.id === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(d.artifact.id) ? `${d.artifact.id} ` : "");
@@ -333,10 +350,9 @@ const SUMMARIZERS: Partial<Record<AgentToolName, string | ((d: any) => string)>>
   create_component: (d) => `component ${cmpId(d)}v${Number(d.artifact?.version) || 1} created`,
   update_component: (d) => `component ${cmpId(d)}v${Number(d.artifact?.version) || 1} updated`,
   place_assets: (d) => {
-    const placed = arrLen(d.placed) || arrLen(d.nodeIds);
-    const failed = Array.isArray(d.failed) ? d.failed.length : typeof d.failed === "number" && Number.isFinite(d.failed) ? d.failed : 0;
+    const { placed, alreadyPlaced, failed } = placementCounts(d);
     const cid = typeof d.canvasId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(d.canvasId) ? d.canvasId : "canvas";
-    return `placed ${placed} on ${cid}${failed > 0 ? ` (${failed} failed)` : ""}`;
+    return `placed ${placed} on ${cid}${alreadyPlaced > 0 ? `, ${alreadyPlaced} already there` : ""}${failed > 0 ? ` (${failed} failed)` : ""}`;
   },
   manage_chrome: "toolbar chrome updated",
   undo_run: (d) => (d.undone ? "undone" : "nothing undone"),
@@ -371,7 +387,12 @@ const URL_WITH_USERINFO = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]*@[^\s]*/gi;
  * carries a credential are dropped and URLs with a user part are taken out of warnings. Null when nothing usable is left.
  */
 export function researchPayloadOf(text: string): ResearchToolPayload | null {
-  const payload = sanitizeResearchPayload(parseResult(text));
+  const raw = parseResult(text);
+  // URLs with a user part come out of warnings before the schema cuts warnings short, so a cut never splits one.
+  const scrubbed = raw && typeof raw === "object" && !Array.isArray(raw) && Array.isArray(raw.warnings)
+    ? { ...raw, warnings: (raw.warnings as unknown[]).map((w) => (typeof w === "string" ? w.replace(URL_WITH_USERINFO, "[link removed]") : w)) }
+    : raw;
+  const payload = sanitizeResearchPayload(scrubbed);
   if (!payload) return null;
   const results = payload.results.filter((r: ResearchResultItem) => ![r.url, r.imageUrl, r.provenance.pageUrl].some(carriesCredential));
   const warnings = payload.warnings.map((w) => w.replace(URL_WITH_USERINFO, "[link removed]"));
@@ -603,15 +624,24 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
   const dropAttemptText = () => { held.length = 0; lastText = ""; closedText.length = 0; openText = ""; };
   const drainAfterExit = () => { if (finished && !cleaned && !drainTimer) drainTimer = setTimeout(() => { if (!cleaned) { if (child) killGroup(child); cleanup(); } }, EXIT_DRAIN_MS).unref(); };
 
-  /** Stores the run's receipt. False when recorded changes could not be stored; the journal then keeps them. */
+  /**
+   * Stores the run's receipt. False when recorded changes could not be stored; the journal then keeps them. A run with a
+   * journal puts on its receipt only the changes whose commit mark is on the store (their write committed), and clears
+   * the marks in the same transaction.
+   */
   function flushReceipt(): boolean {
     try {
-      const { changes, labels } = takeRunChanges(live);
-      if (!changes.length) return true;
       // One id per run: if recovery in a later process already stored this receipt, it is used, not stored again.
       // The receipt goes to the database that holds this run's conversation.
       const receipts = new ReceiptStore(store.store), receiptId = receiptIdFor(runId);
-      const receipt = receipts.get(receiptId) ?? receipts.record({ id: receiptId, runId, scope, summary: receiptSummary(labels, changes.length), changes });
+      const receipt = store.store.transaction(() => {
+        const marked = live.journal ? agentChangeMarks(store.store, runId) : null;
+        const { changes, labels } = takeRunChanges(live, marked ? (n) => marked.has(n) : undefined);
+        if (marked) clearAgentChangeMarks(store.store, runId);
+        if (!changes.length) return null;
+        return receipts.get(receiptId) ?? receipts.record({ id: receiptId, runId, scope, summary: receiptSummary(labels, changes.length), changes });
+      });
+      if (!receipt) return true;
       live.journal?.receipt(receipt.id, receipt.changes.length);
       emit({ type: "receipt", receiptId: receipt.id, summary: receipt.summary, undoable: receipt.undoneAt === null, changeCount: receipt.changes.length });
       return true;
@@ -850,7 +880,8 @@ export function runChat(storeScope: StoreScope, req: ChatRequest, opts: RunOptio
     try { child = spawn(l.bin, l.args, { cwd: l.cwd, env: l.env, stdio: ["pipe", "pipe", "pipe"], detached: true }); }
     catch (err) { log("spawn failed", (err as NodeJS.ErrnoException)?.code); return stop("spawn_failed", `Could not start the ${driver.label}.`); }
     const proc = child;
-    if (proc.pid) live.journal?.child(proc.pid);
+    // Its start time goes with the pid, so recovery after a crash stops this process and never one that reused the pid.
+    if (proc.pid && live.journal) live.journal.child(proc.pid, processStartTime(proc.pid));
     proc.once("spawn", () => (launched = true));
     if (proc.pid) opts.seat?.onChild?.(proc.pid);
     armIdle(Date.now());

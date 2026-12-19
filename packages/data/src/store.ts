@@ -134,8 +134,9 @@ export class Store {
       this.assertActive();
     } catch (error) { if (typeof pathOrDb === "string") this.#db.close(); throw error; }
   }
-  ensureAssistantTables(): void { if (!ASSISTANT_READY.has(this.#db)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); ASSISTANT_READY.add(this.#db); } }
-  ensureAgentFirstTables(): void { if (!AGENT_FIRST_READY.has(this.#db)) { this.assertActive(); ensureAgentFirstTables(this.#db); AGENT_FIRST_READY.add(this.#db); } }
+  // DDL run inside a transaction rolls back with it, so a database counts as ready only once the tables exist outside one.
+  ensureAssistantTables(): void { if (!ASSISTANT_READY.has(this.#db)) { this.assertActive(); this.#db.exec(ASSISTANT_SCHEMA); if (!this.#db.isTransaction) ASSISTANT_READY.add(this.#db); } }
+  ensureAgentFirstTables(): void { if (!AGENT_FIRST_READY.has(this.#db)) { this.assertActive(); ensureAgentFirstTables(this.#db); if (!this.#db.isTransaction) AGENT_FIRST_READY.add(this.#db); } }
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {

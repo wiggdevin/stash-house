@@ -34,3 +34,4 @@ export * from "./generation-approval";
 export * from "./chrome-store";
 export * from "./component-store";
 export * from "./agent-changes";
+export * from "./agent-change-marks";

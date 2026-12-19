@@ -268,6 +268,23 @@ describe("Move 3: READ_ONLY_TOOLS, library get_canvas, capability prompt, SUMMAR
     expect(summarize("place_assets", JSON.stringify({ canvasId: "board-1", placed: [{ itemId: "a", nodeId: "n1" }], failed: [{ itemId: "bad" }] }))).toBe("placed 1 on board-1 (1 failed)");
   });
 
+  it("counts a place_assets result by its own counts: nodes an earlier call placed are not new, failures are not lost", () => {
+    const at = { x: 0, y: 0 }, part = null;
+    const outcomes = [
+      { index: 0, itemId: "i_a", part, status: "already_placed", nodeId: "n_a" },
+      { index: 1, itemId: "i_b", part, status: "failed", code: "not_found", error: "no such item", retryable: false },
+    ];
+    // 0 placed, 1 already placed, 1 failed: nodeIds still lists the node that was already there.
+    const result = { canvasId: "board-1", layout: "grid", outcomes, counts: { requested: 2, placed: 0, alreadyPlaced: 1, failed: 1 }, nodeIds: ["n_a"], placed: [] };
+    expect(summarize("place_assets", JSON.stringify(result))).toBe("placed 0 on board-1, 1 already there (1 failed)");
+    // Counts win over the lists; without counts the outcomes are counted; without either, the older lists.
+    const mixed = { ...result, outcomes: [...outcomes, { index: 2, itemId: "i_c", part, status: "placed", nodeId: "n_c", ...at }], nodeIds: ["n_a", "n_c"], placed: [{ nodeId: "n_c", itemId: "i_c", part, ...at }] };
+    expect(summarize("place_assets", JSON.stringify({ ...mixed, counts: { requested: 3, placed: 1, alreadyPlaced: 1, failed: 1 } }))).toBe("placed 1 on board-1, 1 already there (1 failed)");
+    expect(summarize("place_assets", JSON.stringify({ ...mixed, counts: undefined }))).toBe("placed 1 on board-1, 1 already there (1 failed)");
+    expect(summarize("place_assets", JSON.stringify({ canvasId: "board-1", nodeIds: ["n1", "n2"] }))).toBe("placed 2 on board-1");
+    expect(summarize("place_assets", JSON.stringify({ canvasId: "board-1", counts: { placed: -1, alreadyPlaced: "x", failed: 2 }, placed: [], outcomes: [] }))).toBe("placed 0 on board-1 (2 failed)");
+  });
+
   it("extracts ToolResultItems from create_item, update_item, crop_item, save_web_asset, and place_assets", () => {
     const db = new Map([
       ["it_1", { title: "Hero Photo", cover: null }],

@@ -8,7 +8,8 @@
  * Only node:fs is used here, so a test can load this file in a plain Node process and kill it mid-write.
  */
 import {
-  closeSync, constants, fdatasyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync,
+  closeSync, constants, fdatasyncSync, ftruncateSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync,
+  unlinkSync, writeSync,
 } from "node:fs";
 import { join } from "node:path";
 
@@ -16,8 +17,11 @@ export const JOURNAL_VERSION = 1;
 export const RUN_ID_RE = /^r_[a-f0-9]{32}$/;
 const FILE_RE = /^r_[a-f0-9]{32}\.jsonl$/, SUFFIX = ".jsonl", FAILED_SUFFIX = ".failed";
 const ID_MAX = 200;
-/** 500 changes of up to about 1 MiB each, with headroom. A bigger file is not a journal this server wrote. */
-export const MAX_JOURNAL_BYTES = 768 * 1024 * 1024;
+/**
+ * 500 changes of up to about 1 MiB each, with headroom, and small enough to read back as one string (V8 strings stop
+ * at 512 MiB). A bigger file is not a journal this server wrote.
+ */
+export const MAX_JOURNAL_BYTES = 510 * 1024 * 1024;
 /** Kept free below MAX_JOURNAL_BYTES for the lines that follow the changes: retracts, receipt, end and attempts. */
 const CONTROL_BYTES = 1024 * 1024;
 
@@ -30,13 +34,15 @@ export interface JournalHeader {
 }
 export type JournalHeaderInput = Omit<JournalHeader, "v" | "t">;
 export interface JournalChange { n: number; change: Record<string, unknown>; label?: string }
+/** The agent CLI a run started, with its start time when it could be read, so a reused pid is never taken for it. */
+export interface JournalChild { pid: number; start: string | null }
 /** Why a change line was not written. Nothing of it is kept, apart from a cut-off partial line the reader ignores. */
 export type JournalRefusal = "invalid" | "full" | "failed";
 export interface JournalState {
   header: JournalHeader;
   replyId: string | null;
   changes: JournalChange[];
-  children: number[];
+  children: JournalChild[];
   receipt: { receiptId: string; changes: number } | null;
   /** The run reached the end of finish(); only the final clean-up did not complete. */
   ended: boolean;
@@ -47,6 +53,7 @@ export interface JournalState {
 }
 
 export interface RunJournal {
+  /** Where the file is now: it moves to `<path>.failed` when it was set aside. */
   readonly path: string;
   /** True once a write or flush failed; later writes are skipped and later changes refused. */
   readonly failed: boolean;
@@ -60,9 +67,13 @@ export interface RunJournal {
    * earlier write or flush failed).
    */
   change(change: Record<string, unknown>, label?: string): number | JournalRefusal;
-  /** Takes back change `n`, whose write did not commit. */
+  /**
+   * Takes back change `n`, whose write did not commit. When the retract line cannot be written (the journal failed),
+   * the change line is cut off the end of the file if it is the last line, and otherwise the file is set aside, so
+   * recovery never stores a change that did not happen.
+   */
   retract(n: number): void;
-  child(pid: number): void;
+  child(pid: number, start?: string | null): void;
   receipt(receiptId: string, changes: number): void;
   /** The run ended and everything it recorded is stored: close and delete the journal. */
   discard(): void;
@@ -74,6 +85,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 // Ids are written by this server, but the file is re-read after a crash: plain text, one line, bounded.
 const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= ID_MAX && !/[\x00-\x1f\x7f]/.test(v);
 const isPid = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 1;
+const isStart = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 100 && !/[\x00-\x1f\x7f]/.test(v);
 
 /** The journal folder: private to the web OS user, like the run credential folder next to it. */
 export function ensureJournalDir(dir: string): string {
@@ -96,18 +108,32 @@ export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (wh
   if (!RUN_ID_RE.test(input.runId)) throw new Error("invalid run identity");
   const header: JournalHeader = { v: JOURNAL_VERSION, t: "run", ...input };
   if (!validHeader(header)) throw new Error("invalid run journal header");
-  const path = join(ensureJournalDir(dir), `${input.runId}${SUFFIX}`);
+  let path = join(ensureJournalDir(dir), `${input.runId}${SUFFIX}`);
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_APPEND, 0o600);
   const limit = (opts.maxBytes ?? MAX_JOURNAL_BYTES) - CONTROL_BYTES;
-  const retracted = new Set<number>();
-  let open = true, failed = false, n = 0, bytes = 0, pending: NodeJS.Immediate | undefined;
+  /** Where each change line starts, and where the last one ends, so the last change can be cut back off. */
+  const starts = new Map<number, number>(), retracted = new Set<number>();
+  let open = true, failed = false, aside = false, n = 0, bytes = 0, lastChangeEnd = -1, pending: NodeJS.Immediate | undefined;
   const fail = (what: string) => { if (!failed) { failed = true; warn(what); } };
+  // A file that may hold a change that did not happen goes where recovery does not look (the upload sweep still does).
+  const setAside = (why: string) => {
+    if (aside) return;
+    failed = true;
+    try { path = setJournalAside(path); aside = true; warn(why); return; } catch { /* below */ }
+    try { removeJournal(path); aside = true; warn(why); } catch { warn("run journal could not be set aside"); }
+  };
   // Data reaches the OS on every write, so a crashed process loses nothing. The flush to disk is batched per tick,
   // so a route that records many changes in one go pays for one flush.
   const flush = () => { pending = undefined; if (open && !failed) try { fdatasyncSync(fd); } catch { fail("run journal flush failed"); } };
   const sync = (now: boolean) => { if (now) { clearImmediate(pending); flush(); } else pending ??= setImmediate(flush); };
+  // A write that fails is cut back off, so a refused change never leaves a line that reads as complete.
   const put = (buf: Buffer): boolean => {
-    try { writeAll(fd, buf); bytes += buf.length; return true; } catch { fail("run journal write failed"); return false; }
+    try { writeAll(fd, buf); bytes += buf.length; return true; }
+    catch {
+      fail("run journal write failed");
+      try { ftruncateSync(fd, bytes); } catch { setAside("run journal set aside: a failed write could not be undone"); }
+      return false;
+    }
   };
   const write = (line: Record<string, unknown>, now = false) => {
     if (!open || failed) return;
@@ -118,11 +144,27 @@ export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (wh
     let text: string | undefined;
     try { text = JSON.stringify({ t: "change", n: n + 1, change: value, ...(label ? { label } : {}) }); } catch { return "invalid"; }
     if (typeof text !== "string") return "invalid";
-    const buf = Buffer.from(`${text}\n`, "utf8");
+    const buf = Buffer.from(`${text}\n`, "utf8"), at = bytes;
     if (bytes + buf.length > limit) return "full";
     if (!put(buf)) return "failed";
+    starts.set(++n, at); lastChangeEnd = bytes;
     sync(false);
-    return ++n;
+    return n;
+  };
+  const retract = (k: number) => {
+    const at = starts.get(k);
+    if (!open || at === undefined || retracted.has(k)) return;
+    retracted.add(k);
+    if (!failed && put(Buffer.from(`${JSON.stringify({ t: "retract", n: k })}\n`, "utf8"))) { sync(true); if (!failed) return; }
+    // The retract is not safely on disk. Cut the change off if it is the last line, else keep the file from recovery.
+    if (!aside && k === n && lastChangeEnd === bytes) {
+      try {
+        ftruncateSync(fd, at); fdatasyncSync(fd);
+        bytes = at; lastChangeEnd = -1; n = k - 1; starts.delete(k); retracted.delete(k);
+        return;
+      } catch { /* below */ }
+    }
+    setAside("run journal set aside: a change whose write did not commit could not be taken back");
   };
   const close = (remove: boolean) => {
     if (!open) return;
@@ -134,13 +176,13 @@ export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (wh
   write(header as unknown as Record<string, unknown>, true);
   if (failed) { close(true); throw new Error("run journal not written"); }
   return {
-    path,
+    get path() { return path; },
     get failed() { return failed; },
     get room() { return failed || !open ? 0 : Math.max(0, limit - bytes); },
     reply: (replyId) => { if (isId(replyId)) write({ t: "reply", replyId }); },
     change,
-    retract: (k) => { if (Number.isSafeInteger(k) && k >= 1 && k <= n && !retracted.has(k)) { retracted.add(k); write({ t: "retract", n: k }); } },
-    child: (pid) => { if (isPid(pid)) write({ t: "child", pid }, true); },
+    retract,
+    child: (pid, start) => { if (isPid(pid)) write({ t: "child", pid, ...(isStart(start) ? { start } : {}) }, true); },
     receipt: (receiptId, changes) => write({ t: "receipt", receiptId, changes }, true),
     discard: () => close(true),
     keep: () => { write({ t: "end" }, true); close(false); },
@@ -160,8 +202,10 @@ export function readRunJournal(path: string): JournalState | null {
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) return null;
   const lines = readFileSync(path, "utf8").split("\n");
-  let header: JournalHeader | null = null, torn = false, broken = false;
-  const state = { replyId: null as string | null, changes: [] as JournalChange[], children: [] as number[], receipt: null as JournalState["receipt"], ended: false, attempts: 0 };
+  // Every line this server writes ends in a newline before the call that wrote it returns. A last line without one
+  // was cut off mid-write (so its change was never confirmed to the route), even when it happens to parse.
+  let header: JournalHeader | null = null, torn = lines.pop() !== "", broken = false;
+  const state = { replyId: null as string | null, changes: [] as JournalChange[], children: [] as JournalChild[], receipt: null as JournalState["receipt"], ended: false, attempts: 0 };
   const seq = { lastN: 0 };
   for (const [i, raw] of lines.entries()) {
     if (!raw) continue;
@@ -188,7 +232,9 @@ function takeLine(s: Omit<JournalState, "header" | "torn">, seq: { lastN: number
       if (i < 0) return false;
       s.changes.splice(i, 1); return true;
     }
-    case "child": if (!isPid(line.pid)) return false; s.children.push(line.pid); return true;
+    case "child":
+      if (!isPid(line.pid) || (line.start !== undefined && !isStart(line.start))) return false;
+      s.children.push({ pid: line.pid, start: isStart(line.start) ? line.start : null }); return true;
     case "receipt":
       if (!isId(line.receiptId) || !Number.isSafeInteger(line.changes) || (line.changes as number) < 0) return false;
       s.receipt = { receiptId: line.receiptId, changes: line.changes as number }; return true;
@@ -216,7 +262,7 @@ export function scanJournalChanges(dir: string, workspaceId?: string): Array<Rec
   for (const name of readdirSync(dir).sort()) {
     if (!FILE_RE.test(name) && !(name.endsWith(FAILED_SUFFIX) && FILE_RE.test(name.slice(0, -FAILED_SUFFIX.length)))) continue;
     const path = join(dir, name), stat = lstatSync(path);
-    if (!stat.isFile()) continue;
+    if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) continue; // not a journal this server wrote
     const found: Array<Record<string, unknown>> = [];
     let header: unknown;
     for (const [i, raw] of readFileSync(path, "utf8").split("\n").entries()) {
@@ -232,8 +278,17 @@ export function scanJournalChanges(dir: string, workspaceId?: string): Array<Rec
 
 /** Counts one failed recovery attempt on a journal nobody writes any more. */
 export function noteRecoveryAttempt(path: string): void {
-  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND);
-  try { writeAll(fd, `\n${JSON.stringify({ t: "attempt" })}\n`); } finally { closeSync(fd); }
+  const fd = openSync(path, constants.O_RDWR | constants.O_APPEND);
+  try {
+    // A cut-off last line is dropped first: appending after it must not complete it into a line that reads.
+    const size = fstatSync(fd).size;
+    if (size > 0 && size <= MAX_JOURNAL_BYTES) {
+      const all = Buffer.alloc(size);
+      for (let off = 0; off < size;) { const got = readSync(fd, all, off, size - off, off); if (!got) break; off += got; }
+      if (all[size - 1] !== 0x0a) ftruncateSync(fd, all.lastIndexOf(0x0a) + 1);
+    }
+    writeAll(fd, `${JSON.stringify({ t: "attempt" })}\n`);
+  } finally { closeSync(fd); }
 }
 
 /** Takes a journal out of recovery and keeps it beside the others for a person to look at. */

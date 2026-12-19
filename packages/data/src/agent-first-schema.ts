@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS media_holds (
 );
 CREATE INDEX IF NOT EXISTS media_holds_path ON media_holds(workspace_id, path);
 
+-- Commit evidence for journaled agent changes: change n of a run is marked in the same transaction as its write,
+-- so recovery keeps only changes whose write committed (see agent-change-marks.ts).
+CREATE TABLE IF NOT EXISTS agent_change_marks (
+  workspace_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, run_id, n)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS component_artifacts (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
