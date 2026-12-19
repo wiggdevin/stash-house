@@ -1,7 +1,7 @@
-import { HttpUrlSchema } from "@stash/schema";
+import { HttpUrlSchema, ResearchResultIdSchema, ResearchSaveProvenanceSchema, ResearchSourceIdSchema, RESEARCH_SOURCES, ResearchSourceSelectionSchema } from "@stash/schema";
 import { z } from "zod";
 import { errorResponse } from "@/agent-server/errors";
-import { researchWeb, saveWebAsset } from "@/agent-server/research";
+import { researchSourceOf, researchWeb, saveWebAsset } from "@/agent-server/research";
 import { apiRoute, badInput, requestStoreScope, scopedOptions } from "@/lib/api-kit";
 import { readJson } from "@/library/server/http";
 import { recordAgentChange } from "../../_agent-receipt";
@@ -14,24 +14,44 @@ const OptionalQuerySchema = z.preprocess(
   z.string().trim().min(1).max(500).optional(),
 );
 
+// An empty list has always meant "every source"; the shared selection needs at least one, so [] reads as omitted.
+const SourcesSchema = z.preprocess(
+  (v) => (Array.isArray(v) && v.length === 0 ? undefined : v),
+  ResearchSourceSelectionSchema.optional(),
+).superRefine((ids, ctx) => {
+  // Belt and braces over the shared normaliser: only canonical ids may pass.
+  for (const [i, id] of (ids ?? []).entries()) {
+    if (typeof id !== "string" || !researchSourceOf(id)) {
+      ctx.addIssue({ code: "custom", path: [i], message: `unknown research source; use one of ${RESEARCH_SOURCES.join(", ")}` });
+    }
+  }
+});
+
 const SearchBodySchema = z.object({
   action: z.literal("search").optional(),
   query: OptionalQuerySchema,
   url: HttpUrlSchema.optional(),
   mode: z.enum(["search", "fetch", "images"]).optional(),
-  sources: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  sources: SourcesSchema,
   limit: z.number().int().min(1).max(50).optional(),
 }).refine((v) => Boolean(v.query || v.url), { message: "give query or url" });
+
+// The shared save provenance, plus alsoFoundIn so a result's provenance can be sent back as it came.
+const SaveProvenanceSchema = ResearchSaveProvenanceSchema.extend({
+  alsoFoundIn: z.array(ResearchSourceIdSchema).max(RESEARCH_SOURCES.length).optional(),
+});
 
 const SaveBodySchema = z.object({
   action: z.literal("save"),
   url: HttpUrlSchema,
   title: z.string().trim().min(1).max(200).optional(),
   boardId: z.string().min(1).max(200).nullable().optional(),
-  kind: z.string().trim().min(1).max(60).optional(),
+  kind: z.enum(["image", "video", "link"]).optional(),
   tags: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
   notes: z.string().trim().max(4000).optional(),
   summary: z.string().trim().max(2000).nullable().optional(),
+  resultId: ResearchResultIdSchema.optional(),
+  provenance: SaveProvenanceSchema.optional(),
 });
 
 export const POST = apiRoute(path, "POST", async (req) => {
@@ -43,7 +63,7 @@ export const POST = apiRoute(path, "POST", async (req) => {
     if (action === "save") {
       const parsed = SaveBodySchema.safeParse(raw);
       if (!parsed.success) return badInput(parsed.error.issues);
-      const { url, title, boardId, kind, tags, notes, summary } = parsed.data;
+      const { url, title, boardId, kind, tags, notes, summary, resultId, provenance } = parsed.data;
       const out = await saveWebAsset(scope, {
         url,
         ...(title !== undefined ? { title } : {}),
@@ -51,14 +71,17 @@ export const POST = apiRoute(path, "POST", async (req) => {
         ...(kind !== undefined ? { kind } : {}),
         ...(tags !== undefined ? { tags } : {}),
         ...(notes !== undefined ? { notes } : summary ? { notes: summary } : {}),
+        ...(resultId !== undefined ? { resultId } : {}),
+        ...(provenance !== undefined ? { provenance } : {}),
       });
       const savedItem = out.item && typeof out.item === "object" ? (out.item as { id?: unknown; title?: unknown }) : null;
+      const savedTitle = typeof savedItem?.title === "string" ? savedItem.title : url;
       if (!out.deduplicated && typeof savedItem?.id === "string") {
-        recordAgentChange(
-          req,
-          { action: "create_item", itemId: savedItem.id },
-          `Saved web asset "${typeof savedItem.title === "string" ? savedItem.title : url}"`,
-        );
+        recordAgentChange(req, { action: "create_item", itemId: savedItem.id }, `Saved web asset "${savedTitle}"`);
+      }
+      // A board save is its own change: undo must remove it even when the item already existed.
+      if (out.boardId && out.saveIds?.length) {
+        recordAgentChange(req, { action: "add_saves", boardId: out.boardId, saveIds: out.saveIds }, `Saved "${savedTitle}" to a board`);
       }
       return Response.json(out, { status: out.deduplicated ? 200 : 201, headers: { "cache-control": "no-store" } });
     }

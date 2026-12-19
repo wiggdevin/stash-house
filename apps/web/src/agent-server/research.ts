@@ -3,8 +3,24 @@ import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import { buildUserItem, deleteUploads, getStore, saveUpload, sniffUpload } from "@stash/data";
-import { CreateItemInputSchema, HttpUrlSchema, UPLOAD_MAX_BYTES, type Rights, type StashItem, type StoreScope } from "@stash/schema";
+import { buildUserItem, deleteUploads, getStore, saveUpload, sniffUpload, type Store } from "@stash/data";
+import {
+  CreateItemInputSchema,
+  HttpUrlSchema,
+  normalizeResearchSource,
+  RESEARCH_RESULT_ID_PATTERN,
+  RESEARCH_SOURCES,
+  ResearchResultItemSchema,
+  UPLOAD_MAX_BYTES,
+  WEB_REF_MAX,
+  type ResearchProvenance,
+  type ResearchResultItem,
+  type ResearchSaveProvenance,
+  type ResearchSourceId,
+  type Rights,
+  type StashItem,
+  type StoreScope,
+} from "@stash/schema";
 import { searchComponents } from "@/inspo/twentyfirst";
 import { inspoWords, searchInspo } from "@/maker/web-refs/inspo";
 import { searchWebReferences } from "@/maker/web-refs/service";
@@ -13,26 +29,58 @@ import { inspectImage } from "./providers/types";
 
 export type ResearchWebMode = "search" | "fetch" | "images";
 
+/**
+ * Canonical id for a source name or accepted alias, or null. Guards the shared normaliser's result so a name that
+ * only matches an inherited object key (such as "constructor") is refused like any other unknown name.
+ */
+export function researchSourceOf(raw: string): ResearchSourceId | null {
+  const id: unknown = normalizeResearchSource(raw);
+  return typeof id === "string" && (RESEARCH_SOURCES as readonly string[]).includes(id) ? (id as ResearchSourceId) : null;
+}
+
+const unknownSourceMessage = (raw: string) =>
+  `unknown research source ${JSON.stringify(raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 60))}; use one of ${RESEARCH_SOURCES.join(", ")}`;
+
+/** Provenance a save carries: the shared save shape, plus alsoFoundIn so a result's provenance can be passed back whole. */
+export type ResearchSaveProvenanceInput = ResearchSaveProvenance & { alsoFoundIn?: ResearchSourceId[] };
+
+/** What a save records under `provenance.sourceMeta.research`. */
+export interface SavedResearchProvenance {
+  source: ResearchSourceId | null;
+  query: string | null;
+  pageUrl: string | null;
+  retrievedAt: string | null;
+  resultId: string | null;
+  alsoFoundIn: ResearchSourceId[];
+  /** true when the server matched resultId and url to a result it returned to this user. */
+  verified: boolean;
+}
+
 export interface ResearchWebInput {
   query?: string;
   url?: string;
   mode?: ResearchWebMode;
+  /** Canonical ids or accepted aliases. Unknown names are refused with a 400. */
   sources?: string[];
   limit?: number;
 }
 
-export interface ResearchWebResultItem {
-  title: string;
-  url: string;
-  source: string;
-  snippet?: string;
-  imageUrl?: string;
-  tags?: string[];
+/** A result as the shared contract types it; `id` is `rr_` + 16 hex of the normalised URL's sha256, stable across calls. */
+export type ResearchWebResultItem = ResearchResultItem;
+
+export interface ResearchSourceReport {
+  requested: ResearchSourceId[] | null;
+  searched: ResearchSourceId[];
+  skipped: Array<{ source: ResearchSourceId; reason: string }>;
+  failed: Array<{ source: ResearchSourceId; reason: string }>;
 }
 
 export interface ResearchWebOutput {
   results: ResearchWebResultItem[];
   warnings: string[];
+  // researchWeb always sets these two; they are optional in the type so outputs built elsewhere before they existed still type-check.
+  retrievedAt?: string;
+  sources?: ResearchSourceReport;
 }
 
 export interface SaveWebAssetInput {
@@ -42,6 +90,8 @@ export interface SaveWebAssetInput {
   kind?: string;
   tags?: string[];
   notes?: string;
+  resultId?: string;
+  provenance?: ResearchSaveProvenanceInput;
 }
 
 export interface SaveWebAssetOutput {
@@ -49,6 +99,69 @@ export interface SaveWebAssetOutput {
   boardId?: string;
   deduplicated?: boolean;
   boardWarning?: string;
+  /** Board saves this call added; empty or absent when the item was already on the board. */
+  saveIds?: string[];
+  /** The research provenance stored on the returned item, or null when it has none. */
+  provenance: SavedResearchProvenance | null;
+}
+
+export function researchResultId(url: string): string {
+  let normalised = url.trim();
+  try { normalised = new URL(normalised).href; } catch { /* keep the trimmed text */ }
+  return `rr_${createHash("sha256").update(normalised).digest("hex").slice(0, 16)}`;
+}
+
+const isSavableUrl = (url: string) => /^https:\/\//i.test(url) && HttpUrlSchema.safeParse(url).success;
+
+// Provenance the server handed out, per workspace and user, so a later save can be matched to it.
+// In memory only: after a restart a save falls back to the caller's claim and records verified: false.
+const PROVENANCE_TTL_MS = 6 * 60 * 60 * 1000;
+const PROVENANCE_MAX = 5000;
+const PROVENANCE_MEMORY = Symbol.for("stash.research.provenance");
+type RememberedProvenance = { provenance: ResearchProvenance; at: number };
+const provenanceMemory = (): Map<string, RememberedProvenance> =>
+  ((globalThis as { [PROVENANCE_MEMORY]?: Map<string, RememberedProvenance> })[PROVENANCE_MEMORY] ??= new Map());
+const memoryKey = (scope: StoreScope, resultId: string) => `${scope.workspaceId}\n${scope.userId}\n${resultId}`;
+
+function rememberProvenance(scope: StoreScope, results: readonly ResearchWebResultItem[], now: number): void {
+  const memory = provenanceMemory();
+  for (const r of results) {
+    if (!r.savable) continue;
+    const key = memoryKey(scope, r.id);
+    memory.delete(key);
+    memory.set(key, { provenance: { ...r.provenance, ...(r.provenance.alsoFoundIn ? { alsoFoundIn: [...r.provenance.alsoFoundIn] } : {}) }, at: now });
+  }
+  for (const [key, entry] of memory) {
+    if (memory.size <= PROVENANCE_MAX && now - entry.at < PROVENANCE_TTL_MS) break;
+    memory.delete(key);
+  }
+}
+
+function recallProvenance(scope: StoreScope, resultId: string, now: number): ResearchProvenance | null {
+  const memory = provenanceMemory(), key = memoryKey(scope, resultId), entry = memory.get(key);
+  if (!entry) return null;
+  if (now - entry.at >= PROVENANCE_TTL_MS) { memory.delete(key); return null; }
+  return entry.provenance;
+}
+
+// One save per workspace and URL at a time, so a retry racing the first attempt finds its item instead of copying it.
+const SAVE_LOCKS = Symbol.for("stash.research.save-locks");
+const saveLocks = (): Map<string, Promise<void>> =>
+  ((globalThis as { [SAVE_LOCKS]?: Map<string, Promise<void>> })[SAVE_LOCKS] ??= new Map());
+
+async function withSaveLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const locks = saveLocks(), previous = locks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => mine);
+  locks.set(key, tail);
+  await previous;
+  try {
+    return await run();
+  } finally {
+    release();
+    if (locks.get(key) === tail) locks.delete(key);
+  }
 }
 
 const USER_AGENT = "StashHouse/1.0 (+https://stash.house; web-research)";
@@ -612,7 +725,10 @@ function parseHtmlPage(html: string, baseUrl: string): ParsedPageMeta {
   return { title, description, ogImage, tags, mediaUrls };
 }
 
-async function searchDuckDuckGoInstant(query: string, limit: number): Promise<ResearchWebResultItem[]> {
+type ResultDraft = Omit<ResearchWebResultItem, "id" | "source" | "savable" | "provenance">;
+type Candidate = ResultDraft & { source: ResearchSourceId; pageUrl: string | null };
+
+async function searchDuckDuckGoInstant(query: string, limit: number): Promise<ResultDraft[]> {
   const endpoint = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
   const { bytes } = await safeFetch(endpoint, {
     accept: "application/json",
@@ -627,12 +743,11 @@ async function searchDuckDuckGoInstant(query: string, limit: number): Promise<Re
     Image?: string;
     RelatedTopics?: DdgTopic[];
   };
-  const out: ResearchWebResultItem[] = [];
+  const out: ResultDraft[] = [];
   if (data.AbstractURL && /^https:\/\//i.test(data.AbstractURL)) {
     out.push({
       title: cleanText(data.Heading || query, 160),
       url: data.AbstractURL,
-      source: "web",
       ...(data.AbstractText ? { snippet: cleanText(data.AbstractText, 300) } : {}),
       ...(data.Image ? { imageUrl: resolveHttps(data.Image, "https://duckduckgo.com") } : {}),
     });
@@ -646,7 +761,6 @@ async function searchDuckDuckGoInstant(query: string, limit: number): Promise<Re
     out.push({
       title: dash > 0 ? text.slice(0, dash) : text.slice(0, 100),
       url: t.FirstURL,
-      source: "web",
       snippet: text,
       ...(t.Icon?.URL ? { imageUrl: resolveHttps(t.Icon.URL, "https://duckduckgo.com") } : {}),
     });
@@ -654,22 +768,24 @@ async function searchDuckDuckGoInstant(query: string, limit: number): Promise<Re
   return out;
 }
 
-function rankAndMergeResults(
+const urlKey = (url: string) => url.trim().toLowerCase();
+
+function rankAndMergeResults<T extends { url: string; imageUrl?: string }>(
   buckets: {
-    url: ResearchWebResultItem[];
-    web: ResearchWebResultItem[];
-    awwwards: ResearchWebResultItem[];
-    twentyfirst: ResearchWebResultItem[];
-    inspo: ResearchWebResultItem[];
+    url: T[];
+    web: T[];
+    awwwards: T[];
+    twentyfirst: T[];
+    inspo: T[];
   },
   mode: ResearchWebMode,
   limit: number,
   hasTextQuery: boolean,
-): ResearchWebResultItem[] {
-  const ordered: ResearchWebResultItem[] = [];
+): T[] {
+  const ordered: T[] = [];
   const seenUrls = new Set<string>();
-  const pushUnique = (item: ResearchWebResultItem): boolean => {
-    const key = item.url.trim().toLowerCase();
+  const pushUnique = (item: T): boolean => {
+    const key = urlKey(item.url);
     if (!key || seenUrls.has(key)) return false;
     seenUrls.add(key);
     ordered.push(item);
@@ -743,37 +859,102 @@ function rankAndMergeResults(
   return ordered.slice(0, limit);
 }
 
+const RESEARCH_LIMIT_MAX = 25;
+// Without a source choice each query adapter gets a share, so no single source crowds the others out.
+const SHARED_CAP = { inspo: 8, awwwards: 6, web: 8 } as const;
+// With an explicit choice a chosen source may fill the whole limit, up to what it can return.
+const CHOSEN_CAP = { inspo: RESEARCH_LIMIT_MAX, awwwards: WEB_REF_MAX, web: RESEARCH_LIMIT_MAX } as const;
+
+function requestedSources(raw: readonly unknown[] | undefined): ResearchSourceId[] | null {
+  if (!raw?.length) return null;
+  const ids: ResearchSourceId[] = [];
+  for (const name of raw) {
+    const id = typeof name === "string" ? researchSourceOf(name) : null;
+    if (!id) throw new AgentHttpError(400, unknownSourceMessage(typeof name === "string" ? name : String(name)), null, { reason: "unknown_source" });
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function skipReason(id: ResearchSourceId, mode: ResearchWebMode, textQuery: string): string {
+  if (id === "url") return "no url given";
+  if (mode === "fetch") return "fetch mode inspects the url only";
+  if (!textQuery) return "needs a text query";
+  if (id === "21st") return "21st.dev has no image results";
+  return "not available";
+}
+
 export async function researchWeb(scope: StoreScope, input: ResearchWebInput): Promise<ResearchWebOutput> {
-  const limit = Math.min(Math.max(1, Math.floor(input.limit ?? 10)), 25);
+  const warnings: string[] = [];
+  const askedLimit = typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.floor(input.limit) : 10;
+  const limit = Math.min(Math.max(1, askedLimit), RESEARCH_LIMIT_MAX);
+  if (askedLimit > RESEARCH_LIMIT_MAX) warnings.push(`limit capped at ${RESEARCH_LIMIT_MAX}`);
   const query = input.query?.trim() ?? "";
   const directUrl = input.url?.trim() || (/^https:\/\//i.test(query) ? query : undefined);
   const textQuery = query && query !== directUrl ? query : "";
   const mode: ResearchWebMode = input.mode ?? (directUrl && !textQuery ? "fetch" : "search");
-  const explicitSources = input.sources?.length
-    ? new Set(input.sources.map((s) => s.trim().toLowerCase()).filter(Boolean))
-    : null;
-
-  const want = (name: string, aliases: string[] = []): boolean => {
-    if (!explicitSources) return true;
-    return explicitSources.has(name) || aliases.some((a) => explicitSources.has(a));
-  };
-
-  const buckets = {
-    url: [] as ResearchWebResultItem[],
-    web: [] as ResearchWebResultItem[],
-    awwwards: [] as ResearchWebResultItem[],
-    twentyfirst: [] as ResearchWebResultItem[],
-    inspo: [] as ResearchWebResultItem[],
-  };
-  const warnings: string[] = [];
+  const requested = requestedSources(input.sources);
+  const nowMs = Date.now();
+  const retrievedAt = new Date(nowMs).toISOString();
+  const report: ResearchSourceReport = { requested, searched: [], skipped: [], failed: [] };
+  const finish = (results: ResearchWebResultItem[]): ResearchWebOutput => ({ results, warnings, retrievedAt, sources: report });
 
   if (mode === "fetch" && !directUrl) {
     warnings.push("fetch mode requires a public https:// url");
-    return { results: [], warnings };
+    return finish([]);
   }
 
+  // Plan every source before any network call: a choice that cannot run fails fast, and nothing unchosen runs.
+  const chosen = (id: ResearchSourceId) => !requested || requested.includes(id);
+  // Before canonical ids existed, "web" also inspected a given url. It still does.
+  const urlChosen = !requested || requested.includes("url") || requested.includes("web");
+  if (mode === "fetch" && !urlChosen) {
+    throw new AgentHttpError(
+      400,
+      `mode "fetch" only inspects the url, but the chosen sources (${requested!.join(", ")}) leave it out; add "url" or use mode "search"`,
+      null,
+      { reason: "source_conflict" },
+    );
+  }
+  const canQuery = mode !== "fetch" && Boolean(textQuery);
+  const plan: Record<ResearchSourceId, boolean> = {
+    url: Boolean(directUrl) && urlChosen,
+    web: canQuery && chosen("web"),
+    awwwards: canQuery && chosen("awwwards"),
+    // 21st.dev answers only components, so it sits out images mode. Unchosen, it runs only when a key is set.
+    "21st": canQuery && mode !== "images" && (requested ? requested.includes("21st") : Boolean(process.env.TWENTYFIRST_API_KEY?.trim())),
+    inspo: canQuery && chosen("inspo"),
+  };
+  for (const id of requested ?? []) {
+    if (!plan[id]) report.skipped.push({ source: id, reason: skipReason(id, mode, textQuery) });
+  }
+  if (requested && !RESEARCH_SOURCES.some((id) => plan[id])) {
+    throw new AgentHttpError(
+      400,
+      `none of the chosen sources can run: ${report.skipped.map((s) => `${s.source} (${s.reason})`).join("; ")}`,
+      null,
+      { reason: "source_unusable", skipped: report.skipped },
+    );
+  }
+  if (directUrl && !plan.url) warnings.push('url not inspected: source "url" was not chosen');
+  report.searched = RESEARCH_SOURCES.filter((id) => plan[id]);
+
+  const buckets = {
+    url: [] as Candidate[],
+    web: [] as Candidate[],
+    awwwards: [] as Candidate[],
+    twentyfirst: [] as Candidate[],
+    inspo: [] as Candidate[],
+  };
+  const candidate = (source: ResearchSourceId, draft: ResultDraft, pageUrl: string | null = null): Candidate => ({ ...draft, source, pageUrl });
+  const fail = (source: ResearchSourceId, warning: string, reason: string) => {
+    warnings.push(warning);
+    report.failed.push({ source, reason });
+  };
+  const cap = (id: keyof typeof SHARED_CAP) => Math.min(limit, requested ? CHOSEN_CAP[id] : SHARED_CAP[id]);
+
   // 1. Direct URL inspection
-  if (directUrl && (mode === "fetch" || want("url", ["web", "page", "fetch"]))) {
+  if (plan.url && directUrl) {
     try {
       const fetched = await safeFetch(directUrl, {
         accept: "text/html,application/xhtml+xml,image/*,video/*;q=0.9,*/*;q=0.5",
@@ -786,23 +967,21 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
         const mediaItems = (mode === "images"
           ? [...meta.mediaUrls.filter((m) => m.kind === "image"), ...meta.mediaUrls.filter((m) => m.kind !== "image")]
           : meta.mediaUrls
-        ).map<ResearchWebResultItem>((m) => ({
+        ).map((m) => candidate("url", {
           title: m.alt || `${meta.title} (${m.kind})`,
           url: m.url,
-          source: "url",
           snippet: `${m.kind} extracted from ${new URL(fetched.finalUrl).hostname}`,
           ...(m.kind === "image" ? { imageUrl: m.url } : {}),
           tags: [m.kind, ...meta.tags.slice(0, 4)],
-        }));
+        }, fetched.finalUrl));
 
-        const pageEntry: ResearchWebResultItem = {
+        const pageEntry = candidate("url", {
           title: meta.title,
           url: fetched.finalUrl,
-          source: "url",
           ...(meta.description ? { snippet: meta.description } : {}),
           ...(meta.ogImage ? { imageUrl: meta.ogImage } : {}),
           ...(meta.tags.length ? { tags: meta.tags } : {}),
-        };
+        });
 
         if (mode === "images") {
           buckets.url.push(...mediaItems, pageEntry);
@@ -812,131 +991,167 @@ export async function researchWeb(scope: StoreScope, input: ResearchWebInput): P
       } else {
         const sniffed = sniffUpload(fetched.bytes);
         const host = new URL(fetched.finalUrl).hostname;
-        buckets.url.push({
+        buckets.url.push(candidate("url", {
           title: decodeURIComponent(new URL(fetched.finalUrl).pathname.split("/").pop() || host).slice(0, 160),
           url: fetched.finalUrl,
-          source: "url",
           snippet: `${sniffed?.mime ?? (fetched.contentType || "remote asset")} (${fetched.bytes.byteLength} bytes)`,
           ...(sniffed?.kind === "image" ? { imageUrl: fetched.finalUrl } : {}),
           ...(sniffed ? { tags: [sniffed.kind, sniffed.ext] } : {}),
-        });
+        }));
       }
     } catch (e) {
-      warnings.push(`URL inspection failed: ${e instanceof Error ? e.message : "unknown error"}`);
+      const message = e instanceof Error ? e.message : "unknown error";
+      fail("url", `URL inspection failed: ${message}`, message);
     }
   }
 
-  // 2. Query-based adapters (skipped in fetch mode or when no non-URL text query is present)
-  if (mode !== "fetch" && textQuery) {
+  // 2. Query-based adapters, each only when planned
+  if (plan.inspo) {
     // 2a. Local inspo catalog (offline, fast, deterministic)
-    if (want("inspo", ["catalog", "local"])) {
-      try {
-        const inspo = searchInspo({ words: inspoWords(textQuery), tags: [] }, Math.min(limit, 8));
-        for (const hit of inspo.hits) {
-          buckets.inspo.push({
-            title: hit.title,
-            url: hit.liveUrl ?? hit.pageUrl,
-            source: "inspo",
-            snippet: `${hit.kind} reference from local inspo catalog`,
-            tags: hit.tags,
-          });
-        }
-      } catch (e) {
-        warnings.push(`inspo catalog search failed: ${e instanceof Error ? e.message : "unknown error"}`);
+    try {
+      const inspo = searchInspo({ words: inspoWords(textQuery), tags: [] }, cap("inspo"));
+      for (const hit of inspo.hits) {
+        // Catalogue component notes have no web page (their pageUrl is an inspo: id); they cannot be opened or saved.
+        if (!hit.liveUrl && !/^https?:\/\//i.test(hit.pageUrl)) continue;
+        buckets.inspo.push(candidate("inspo", {
+          title: hit.title,
+          url: hit.liveUrl ?? hit.pageUrl,
+          snippet: `${hit.kind} reference from local inspo catalog`,
+          tags: hit.tags,
+        }));
       }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "unknown error";
+      fail("inspo", `inspo catalog search failed: ${message}`, message);
     }
-
-    const tasks: Promise<void>[] = [];
-
-    // 2b. Awwwards web references
-    if (want("awwwards")) {
-      tasks.push(
-        (async () => {
-          try {
-            const set = await searchWebReferences(
-              { q: textQuery, source: "awwwards", limit: Math.min(limit, 6) },
-              scope,
-            );
-            for (const r of set.results) {
-              buckets.awwwards.push({
-                title: r.title,
-                url: r.liveUrl ?? r.pageUrl,
-                source: "awwwards",
-                snippet: [r.studio, ...r.awards].filter(Boolean).join(" · ") || "Awwwards web reference",
-                tags: r.tags,
-              });
-            }
-          } catch (e) {
-            warnings.push(`Awwwards unavailable: ${e instanceof Error ? e.message : "network error"}`);
-          }
-        })(),
-      );
-    }
-
-    // 2c. 21st.dev components (when TWENTYFIRST_API_KEY is configured or explicitly requested)
-    if (
-      mode !== "images"
-      && want("21st", ["21st.dev", "twentyfirst"])
-      && (process.env.TWENTYFIRST_API_KEY?.trim() || explicitSources?.has("21st") || explicitSources?.has("21st.dev") || explicitSources?.has("twentyfirst"))
-    ) {
-      tasks.push(
-        (async () => {
-          try {
-            const found = await searchComponents(textQuery);
-            if (found.mode === "results") {
-              for (const c of found.results) {
-                buckets.twentyfirst.push({
-                  title: c.name,
-                  url: c.url,
-                  source: "21st.dev",
-                  snippet: [c.from, c.used, c.motion ? "animated" : null].filter(Boolean).join(" · ") || "21st.dev component",
-                  tags: c.motion ? ["component", "motion"] : ["component"],
-                });
-              }
-            } else if (explicitSources) {
-              warnings.push(`21st.dev search returned links only (${found.reason})`);
-            }
-          } catch (e) {
-            warnings.push(`21st.dev search failed: ${e instanceof Error ? e.message : "unknown error"}`);
-          }
-        })(),
-      );
-    }
-
-    // 2d. General web search adapter
-    if (want("web", ["search", "images"])) {
-      tasks.push(
-        (async () => {
-          try {
-            const webHits = await searchDuckDuckGoInstant(textQuery, Math.min(limit, 8));
-            buckets.web.push(...webHits);
-          } catch (e) {
-            warnings.push(`web search unavailable: ${e instanceof Error ? e.message : "network error"}`);
-          }
-        })(),
-      );
-    }
-
-    await Promise.all(tasks);
   }
+
+  const tasks: Promise<void>[] = [];
+
+  // 2b. Awwwards web references
+  if (plan.awwwards) {
+    tasks.push(
+      (async () => {
+        try {
+          const set = await searchWebReferences(
+            { q: textQuery, source: "awwwards", limit: cap("awwwards") },
+            scope,
+          );
+          for (const r of set.results) {
+            const url = r.liveUrl ?? r.pageUrl;
+            buckets.awwwards.push(candidate("awwwards", {
+              title: r.title,
+              url,
+              snippet: [r.studio, ...r.awards].filter(Boolean).join(" · ") || "Awwwards web reference",
+              tags: r.tags,
+            }, url !== r.pageUrl ? r.pageUrl : null));
+          }
+        } catch (e) {
+          const message = e instanceof Error ? e.message : "network error";
+          fail("awwwards", `Awwwards unavailable: ${message}`, message);
+        }
+      })(),
+    );
+  }
+
+  // 2c. 21st.dev components
+  if (plan["21st"]) {
+    tasks.push(
+      (async () => {
+        try {
+          const found = await searchComponents(textQuery);
+          if (found.mode === "results") {
+            for (const c of found.results) {
+              buckets.twentyfirst.push(candidate("21st", {
+                title: c.name,
+                url: c.url,
+                snippet: [c.from, c.used, c.motion ? "animated" : null].filter(Boolean).join(" · ") || "21st.dev component",
+                tags: c.motion ? ["component", "motion"] : ["component"],
+              }));
+            }
+          } else if (requested) {
+            fail("21st", `21st.dev search returned links only (${found.reason})`, found.reason);
+          }
+        } catch (e) {
+          const message = e instanceof Error ? e.message : "unknown error";
+          fail("21st", `21st.dev search failed: ${message}`, message);
+        }
+      })(),
+    );
+  }
+
+  // 2d. General web search adapter
+  if (plan.web) {
+    tasks.push(
+      (async () => {
+        try {
+          const webHits = await searchDuckDuckGoInstant(textQuery, cap("web"));
+          buckets.web.push(...webHits.map((hit) => candidate("web", hit)));
+        } catch (e) {
+          const message = e instanceof Error ? e.message : "network error";
+          fail("web", `web search unavailable: ${message}`, message);
+        }
+      })(),
+    );
+  }
+
+  await Promise.all(tasks);
 
   if (!textQuery && !directUrl) {
     warnings.push("provide a search query or a public https:// url");
   }
 
-  const results = rankAndMergeResults(buckets, mode, limit, Boolean(textQuery));
-  return { results, warnings };
+  // Every result must meet the shared contract before ranking, so an entry that cannot (no http(s) link) never takes a slot.
+  let leftOut = 0;
+  const toResult = ({ source, pageUrl, ...draft }: Candidate): ResearchWebResultItem[] => {
+    const parsed = ResearchResultItemSchema.safeParse({
+      id: researchResultId(draft.url),
+      ...draft,
+      source,
+      savable: isSavableUrl(draft.url),
+      provenance: { source, query: source === "url" ? null : textQuery.slice(0, 500) || null, pageUrl, retrievedAt },
+    });
+    if (parsed.success) return [parsed.data];
+    leftOut++;
+    return [];
+  };
+  const valid = {
+    url: buckets.url.flatMap(toResult),
+    web: buckets.web.flatMap(toResult),
+    awwwards: buckets.awwwards.flatMap(toResult),
+    twentyfirst: buckets.twentyfirst.flatMap(toResult),
+    inspo: buckets.inspo.flatMap(toResult),
+  };
+  if (leftOut) warnings.push(`${leftOut} result${leftOut === 1 ? "" : "s"} without a usable http(s) link left out`);
+
+  // Ranking keeps the first hit per URL; record every other source that found the same URL.
+  const foundIn = new Map<string, Set<ResearchSourceId>>();
+  for (const bucket of Object.values(valid)) {
+    for (const r of bucket) {
+      const key = urlKey(r.url), sources = foundIn.get(key) ?? new Set<ResearchSourceId>();
+      sources.add(r.source);
+      foundIn.set(key, sources);
+    }
+  }
+  const results = rankAndMergeResults(valid, mode, limit, Boolean(textQuery)).map((r): ResearchWebResultItem => {
+    const others = RESEARCH_SOURCES.filter((id) => id !== r.source && foundIn.get(urlKey(r.url))?.has(id));
+    return others.length ? { ...r, provenance: { ...r.provenance, alsoFoundIn: others } } : r;
+  });
+  rememberProvenance(scope, results, nowMs);
+  return finish(results);
 }
 
-function defaultRights(sourceUrl: string, title: string, nowIso: string): Rights {
+function defaultRights(sourceUrl: string, title: string, nowIso: string, research: SavedResearchProvenance | null = null): Rights {
+  // Credit the page an extracted image or video was found on, not only the file's own address.
+  const foundOn = research?.pageUrl && research.pageUrl !== sourceUrl ? `, found on ${research.pageUrl}` : "";
   return {
     use: "educational",
     educationalUse: true,
     commercialUse: false,
     redistribution: false,
-    attribution: `${title} (${sourceUrl})`,
+    attribution: `${title} (${sourceUrl})${foundOn}`,
     note: "Saved from the web as a design reference; verify ownership before commercial use.",
-    basis: "web research asset saved to workspace library",
+    basis: `web research asset saved to workspace library${research?.source ? ` (research source: ${research.source})` : ""}`,
     setAt: nowIso.slice(0, 10),
   };
 }
@@ -950,6 +1165,43 @@ function findExistingByHashOrUrl(items: StashItem[], sha256: string, url: string
   return null;
 }
 
+function researchMetaOf(item: StashItem): SavedResearchProvenance | null {
+  const research = (item.provenance.sourceMeta as Record<string, unknown> | undefined)?.research;
+  return research && typeof research === "object" && !Array.isArray(research) ? (research as SavedResearchProvenance) : null;
+}
+
+/**
+ * The research provenance a save records. A resultId the server handed this user for this URL wins and is
+ * verified; otherwise the caller's claim is kept, cleaned, as unverified. Neither given: none.
+ */
+function savedProvenance(scope: StoreScope, input: SaveWebAssetInput, now: number): SavedResearchProvenance | null {
+  const resultId = input.resultId ?? null;
+  const recalled = resultId && researchResultId(input.url) === resultId ? recallProvenance(scope, resultId, now) : null;
+  if (recalled) {
+    return {
+      source: recalled.source,
+      query: recalled.query,
+      pageUrl: recalled.pageUrl,
+      retrievedAt: recalled.retrievedAt,
+      resultId,
+      alsoFoundIn: [...(recalled.alsoFoundIn ?? [])],
+      verified: true,
+    };
+  }
+  const claim = input.provenance;
+  if (!claim && !resultId) return null;
+  const source = claim ? researchSourceOf(claim.source) : null;
+  return {
+    source,
+    query: claim?.query ? cleanText(claim.query, 500) || null : null,
+    pageUrl: claim?.pageUrl && HttpUrlSchema.safeParse(claim.pageUrl).success ? claim.pageUrl : null,
+    retrievedAt: claim?.retrievedAt && !Number.isNaN(Date.parse(claim.retrievedAt)) ? claim.retrievedAt : null,
+    resultId,
+    alsoFoundIn: [...new Set((claim?.alsoFoundIn ?? []).map((id) => researchSourceOf(id)).filter((id): id is ResearchSourceId => id !== null && id !== source))],
+    verified: false,
+  };
+}
+
 export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput): Promise<SaveWebAssetOutput> {
   const store = getStore(scope);
   if (input.boardId && !store.getBoard(input.boardId)) {
@@ -958,7 +1210,17 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
   if (!HttpUrlSchema.safeParse(input.url).success) {
     throw new AgentHttpError(400, "invalid url");
   }
+  if (input.resultId !== undefined && !RESEARCH_RESULT_ID_PATTERN.test(input.resultId)) {
+    throw new AgentHttpError(400, "invalid resultId");
+  }
+  for (const name of input.provenance ? [input.provenance.source, ...(input.provenance.alsoFoundIn ?? [])] : []) {
+    if (!researchSourceOf(name)) throw new AgentHttpError(400, unknownSourceMessage(name), null, { reason: "unknown_source" });
+  }
+  const research = savedProvenance(scope, input, Date.now());
+  return withSaveLock(`${scope.workspaceId}\n${new URL(input.url).href}`, () => saveFetchedAsset(store, input, research));
+}
 
+async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research: SavedResearchProvenance | null): Promise<SaveWebAssetOutput> {
   const fetched = await safeFetch(input.url, {
     accept: "image/*,video/*,text/html;q=0.8,*/*;q=0.5",
     timeoutMs: ASSET_TIMEOUT_MS,
@@ -968,20 +1230,25 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
   const tags = [...new Set((input.tags ?? []).map((t) => cleanText(t, 60)).filter(Boolean))].slice(0, 30);
   const notes = input.notes ? cleanText(input.notes, 2000) : null;
   const now = new Date().toISOString();
-  const existingItems = store.listItems();
+  // Read the library at each duplicate check, after every await, so a save that finished meanwhile is seen.
+  const duplicateOf = (sha256: string, url: string) => findExistingByHashOrUrl(store.listItems(), sha256, url);
+  const researchMeta = research ? { research } : {};
 
   const saveToBoardIfRequested = (item: StashItem, deduplicated: boolean): SaveWebAssetOutput => {
+    const provenance = deduplicated ? researchMetaOf(item) : research;
     if (!input.boardId) {
-      return { item, deduplicated };
+      return { item, deduplicated, provenance };
     }
     try {
-      store.addSaves(input.boardId, [item.id]);
-      return { item, boardId: input.boardId, deduplicated };
+      const onBoard = new Set(store.listSaves(input.boardId).filter((s) => s.itemId === item.id && s.part === null).map((s) => s.id));
+      const saveIds = store.addSaves(input.boardId, [item.id]).filter((s) => !onBoard.has(s.id)).map((s) => s.id);
+      return { item, boardId: input.boardId, deduplicated, saveIds, provenance };
     } catch (e) {
       return {
         item,
         deduplicated,
         boardWarning: `item saved to library, but adding to board ${input.boardId} failed: ${e instanceof Error ? e.message : "unknown error"}`,
+        provenance,
       };
     }
   };
@@ -990,7 +1257,7 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
   const directSniff = sniffUpload(fetched.bytes);
   if (directSniff && input.kind !== "link") {
     const sha256 = createHash("sha256").update(fetched.bytes).digest("hex");
-    const duplicate = findExistingByHashOrUrl(existingItems, sha256, fetched.finalUrl);
+    const duplicate = duplicateOf(sha256, fetched.finalUrl);
     if (duplicate) return saveToBoardIfRequested(duplicate, true);
 
     const saved = saveUpload(fetched.bytes, store);
@@ -998,7 +1265,7 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
     try {
       const fallbackTitle = decodeURIComponent(new URL(fetched.finalUrl).pathname.split("/").pop() || new URL(fetched.finalUrl).hostname);
       const title = cleanText(input.title || fallbackTitle, 200) || "Web asset";
-      const rights = defaultRights(fetched.finalUrl, title, now);
+      const rights = defaultRights(fetched.finalUrl, title, now, research);
       const origin = {
         source: "web-research",
         sourceUrl: fetched.finalUrl,
@@ -1009,6 +1276,7 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
           mime: saved.mime,
           bytes: saved.bytes,
           ...(notes ? { notes } : {}),
+          ...researchMeta,
         },
       };
 
@@ -1076,14 +1344,14 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
       const imgSniff = sniffUpload(imgRes.bytes);
       if (imgSniff && imgSniff.kind === "image") {
         const sha256 = createHash("sha256").update(imgRes.bytes).digest("hex");
-        const duplicate = findExistingByHashOrUrl(existingItems, sha256, fetched.finalUrl);
+        const duplicate = duplicateOf(sha256, fetched.finalUrl);
         if (duplicate) {
           createdFromOg = { item: duplicate, deduplicated: true };
         } else {
           const saved = saveUpload(imgRes.bytes, store);
           try {
             const info = inspectImage(imgRes.bytes);
-            const rights = defaultRights(fetched.finalUrl, title, now);
+            const rights = defaultRights(fetched.finalUrl, title, now, research);
             const item = buildUserItem(
               CreateItemInputSchema.parse({
                 kind: "site-template",
@@ -1118,6 +1386,7 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
                     originalUrl: input.url,
                     ogImage: meta.ogImage,
                     ...(notes ? { notes } : {}),
+                    ...researchMeta,
                   },
                 },
               },
@@ -1142,7 +1411,7 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
   const sha256 = createHash("sha256")
     .update(fetched.bytes.byteLength > 0 ? fetched.bytes : Buffer.from(fetched.finalUrl, "utf8"))
     .digest("hex");
-  const duplicate = findExistingByHashOrUrl(existingItems, sha256, fetched.finalUrl);
+  const duplicate = duplicateOf(sha256, fetched.finalUrl);
   if (duplicate) return saveToBoardIfRequested(duplicate, true);
 
   const description = notes ?? meta?.description ?? null;
@@ -1162,12 +1431,13 @@ export async function saveWebAsset(scope: StoreScope, input: SaveWebAssetInput):
       origin: {
         source: "web-research",
         sourceUrl: fetched.finalUrl,
-        rights: defaultRights(fetched.finalUrl, title, now),
+        rights: defaultRights(fetched.finalUrl, title, now, research),
         sourceMeta: {
           sha256,
           originalUrl: input.url,
           contentType: fetched.contentType || "unknown",
           ...(notes ? { notes } : {}),
+          ...researchMeta,
         },
       },
     },
