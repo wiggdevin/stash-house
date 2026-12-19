@@ -3,7 +3,7 @@ import {
   AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, PICKS_MAX, STORE_CHANGE_ACTIONS, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
   membershipRowKey, pickRowKey, saveRowKey,
   type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
-  type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot,
+  type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot, type StashItem,
   type KitTail, type StoreAgentChange, type StoreChangeAction, type UndoConflict, type UndoCounts,
 } from "@stash/schema";
 import { MergeBoardsInputSchema } from "@stash/schema";
@@ -205,6 +205,33 @@ export function addSavesWithChange(store: Store, boardId: string, itemIds: strin
     const saves = store.addSaves(boardId, itemIds, part);
     const held = new Set(before.map((s) => s.id)), added = readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
     return { saves, created: added.length > 0, change: storeChange(store, "add_saves", { saves: added.map((s) => ({ before: null, after: s })) }) };
+  });
+}
+
+/** createItemWithChange was given an item the store already holds (409): creating it would overwrite that item. */
+export class ItemExistsError extends Error {
+  override readonly name = "ItemExistsError";
+  readonly status = 409 as const;
+  constructor(readonly itemId: string) { super(`item ${itemId} exists already`); }
+}
+export const isItemExistsError = (e: unknown): e is ItemExistsError => e instanceof ItemExistsError;
+
+/**
+ * store.putItem of a new item plus the exact change: the item row it created and, with `boardId`, the board save added
+ * with it. One transaction: an item the store already holds (ItemExistsError) or a board it cannot save to writes
+ * nothing.
+ */
+export function createItemWithChange(store: Store, item: StashItem, boardId?: string): { item: StashItem; saves: Save[]; change: StoreAgentChange } {
+  return store.transaction(() => {
+    if (readItemRow(store, item.id)) throw new ItemExistsError(item.id);
+    const created = store.putItem(item);
+    const before = boardId === undefined ? [] : readBoardSaveRows(store, boardId);
+    const saves = boardId === undefined ? [] : store.addSaves(boardId, [created.id]);
+    const held = new Set(before.map((s) => s.id)), added = boardId === undefined ? [] : readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
+    return {
+      item: created, saves,
+      change: storeChange(store, "create_item", { items: [{ before: null, after: readItemRow(store, created.id)! }], saves: added.map((s) => ({ before: null, after: s })) }),
+    };
   });
 }
 
@@ -653,8 +680,7 @@ function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>,
 
 /**
  * Places the kit members an undo wrote back in each kit. Members keep no time but are only ever appended, so one past
- * the kit's tail when the change committed (`kitTails`) is newer; for a change without it, one holding a restored
- * member's key is.
+ * the kit's tail when the change committed (`kitTails`) is newer, and so is one holding a restored member's key.
  */
 function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string>, tails: ReadonlyMap<string, string | null>, recordMove: RecordMove): void {
   const setOrder = store.prepare("UPDATE memberships SET ord=? WHERE workspace_id=:workspace AND kit_id=? AND item_id=? AND ifnull(part,'')=?");
@@ -664,7 +690,9 @@ function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string
       .map((r) => ({ id: id(str(r.item_id), str(r.part)), key: str(r.ord), time: null, restored: restored.has(`${kitId}\u0000${id(str(r.item_id), str(r.part))}`), itemId: str(r.item_id), part: str(r.part) }));
     const byId = new Map(rows.map((r) => [r.id, r])), restoredKeys = new Set(rows.filter((r) => r.restored).map((r) => r.key));
     const tail = tails.get(kitId);
-    const isNewer = tail === undefined ? (r: OrderRow) => restoredKeys.has(r.key) : (r: OrderRow) => tail === null || r.key > tail;
+    // Past the tail is newer. A member on a restored member's key is too: appended after the kit's last members were
+    // removed, it can land at or below the recorded tail.
+    const isNewer = (r: OrderRow) => restoredKeys.has(r.key) || (tail !== undefined && (tail === null || r.key > tail));
     for (const [rowId, key] of placeRestored(rows, isNewer)) {
       const r = byId.get(rowId)!;
       setOrder.run(key, kitId, r.itemId, r.part);
