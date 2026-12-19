@@ -26,7 +26,8 @@ export async function register() {
       }
     }
     // Agent runs a stopped server left mid-way get their receipts and replies, and the upload sweep learns which
-    // uploads their changes still name, before anything is served. It never throws; a failure waits for the next chat.
+    // uploads their changes still name, before anything is served. It never throws; a pass that cannot finish is run
+    // again by a later chat.
     try {
       const {ensureRunsRecovered}=await import("@/agent-server/recovery");
       ensureRunsRecovered();

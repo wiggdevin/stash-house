@@ -114,9 +114,10 @@ describe("the server startup hook recovers interrupted agent runs", () => {
     finally { chmodSync(journalDir(), 0o700); }
     expect(warn.mock.calls.map((c) => c.join(" "))).toContain("[agent] run recovery deferred");
     expect([existsSync(crashed.path), new ReceiptStore(store).get(recovery.receiptIdFor(crashed.runId))]).toEqual([true, null]);
-    // The next chat (or the next start) recovers it.
-    delete agentGlobals().runsRecovered;
+    // A chat a minute later runs the pass again and recovers it.
     recovery.ensureRunsRecovered();
+    expect(new ReceiptStore(store).get(recovery.receiptIdFor(crashed.runId))).toBeNull();
+    recovery.ensureRunsRecovered(Date.now() + 60_000);
     expect([existsSync(crashed.path), new ReceiptStore(store).get(recovery.receiptIdFor(crashed.runId))?.runId]).toEqual([false, crashed.runId]);
   });
 

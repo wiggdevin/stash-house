@@ -129,17 +129,19 @@ describe("run journal", () => {
     expect(journal.change({ action: "create_board", boardId: "b_2" })).toBe("failed");
     expect(journal.change({ action: "create_board", boardId: "b_3" })).toBe("failed");
     journal.receipt("rc_x", 1); journal.reply("m_late");
-    // The failed write could not be cut back (this stand-in descriptor cannot be truncated), so the file was set aside:
-    // recovery does not read it, the upload sweep still does.
-    expect([journal.failed, journal.room, journal.path, existsSync(first)]).toEqual([true, 0, `${first}.failed`, false]);
-    expect(warn.mock.calls).toEqual([["run journal write failed"], ["run journal set aside: a failed write could not be undone"]]);
-    expect([readFileSync(journal.path, "utf8"), listRunJournals(dir), scanJournalChanges(dir)]).toEqual([before, [], [{ action: "create_board", boardId: "b_1" }]]);
+    // The failed write could not be cut back (this stand-in descriptor cannot be truncated). Nothing is written after a
+    // failure, so any bytes it left would be a torn last line, which readers drop: the file stays where recovery reads
+    // it, with the change that was whole.
+    expect([journal.failed, journal.room, journal.path, existsSync(first)]).toEqual([true, 0, first, true]);
+    expect(warn.mock.calls).toEqual([["run journal write failed"]]);
+    expect([readFileSync(journal.path, "utf8"), listRunJournals(dir), scanJournalChanges(dir)]).toEqual([before, [first], [{ action: "create_board", boardId: "b_1" }]]);
+    expect(readRunJournal(journal.path)?.changes).toEqual([{ n: 1, change: { action: "create_board", boardId: "b_1" } }]);
     journal.keep(); // nothing more is written, and closing the broken descriptor does not throw
     expect(readFileSync(journal.path, "utf8")).toBe(before);
     journal.discard();
   });
 
-  it.skipIf(!canBreakJournal)("a retract that cannot be written keeps the change away from recovery", async () => {
+  it.skipIf(!canBreakJournal)("a retract that cannot be written keeps a change that may hold a commit mark away from recovery", async () => {
     const warn = vi.fn(), dir = fresh(), journal = openRunJournal(dir, header(), warn);
     expect(journal.change({ action: "create_board", boardId: "b_1" })).toBe(1);
     breakJournal(journal.path);
@@ -150,6 +152,18 @@ describe("run journal", () => {
     expect(warn.mock.calls.at(-1)).toEqual(["run journal set aside: a change whose write did not commit could not be taken back"]);
     journal.discard();
     expect(existsSync(journal.path)).toBe(false);
+  });
+
+  it.skipIf(!canBreakJournal)("a retract that cannot be written leaves the journal where recovery reads it when the change has no commit mark", async () => {
+    const warn = vi.fn(), dir = fresh(), journal = openRunJournal(dir, header(), warn);
+    expect([journal.change({ action: "create_board", boardId: "b_1" }), journal.change({ action: "create_board", boardId: "b_2" })]).toEqual([1, 2]);
+    breakJournal(journal.path);
+    await new Promise((r) => setImmediate(r));
+    // Change 2's write rolled back with its mark, so recovery leaves it out by the missing mark; change 1 stays recoverable.
+    journal.retract(2, false);
+    expect([journal.path.endsWith(".failed"), listRunJournals(dir), warn.mock.calls]).toEqual([false, [journal.path], [["run journal flush failed"]]]);
+    expect(readRunJournal(journal.path)?.changes.map((c) => c.n)).toEqual([1, 2]);
+    journal.discard();
   });
 
   it.skipIf(process.platform !== "linux")("on a full disk a cut-off write is truncated away and a retract cuts its change back off", () => {
