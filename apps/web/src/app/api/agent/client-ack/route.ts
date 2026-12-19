@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { ClientCommandAckBodySchema } from "@stash/schema";
 import { ackClientCommand } from "@/agent-server/client-bridge";
 import { errorResponse } from "@/agent-server/errors";
 import { apiRoute, parseJson, requestStoreScope, scopedOptions } from "@/lib/api-kit";
@@ -6,25 +6,20 @@ import { apiRoute, parseJson, requestStoreScope, scopedOptions } from "@/lib/api
 export const dynamic = "force-dynamic";
 const path = "/api/agent/client-ack";
 
-const BodySchema = z.strictObject({
-  commandId: z.string().trim().min(1).max(120),
-  ok: z.boolean(),
-  result: z.unknown().optional(),
-  error: z.string().max(4000).optional(),
-  revision: z.number().int().nonnegative().optional(),
-});
-
 export const POST = apiRoute(path, "POST", async (req) => {
   try {
     const scope = requestStoreScope(req);
-    const parsed = await parseJson(req, BodySchema, 128 * 1024);
+    // Older tabs send { commandId, ok, result?, error?, revision? }; newer ones add a top-level reason. A browser's
+    // status is checked against ok but not trusted: the bridge derives the status from the reason.
+    const parsed = await parseJson(req, ClientCommandAckBodySchema, 128 * 1024);
     if (!parsed.ok) return parsed.res;
-    const { commandId, ok, result, error, revision } = parsed.data;
+    const { commandId, ok, result, error, revision, reason } = parsed.data;
     const acked = ackClientCommand(commandId, {
       ok,
       ...(result !== undefined ? { result } : {}),
       ...(error !== undefined ? { error } : {}),
       ...(revision !== undefined ? { revision } : {}),
+      ...(reason !== undefined ? { reason } : {}),
     }, scope);
     if (!acked) {
       return Response.json(

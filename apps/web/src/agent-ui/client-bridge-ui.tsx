@@ -1,5 +1,5 @@
 "use client";
-import { appPath, unscopedPath, type ClientCommand } from "@stash/schema";
+import { appPath, CLIENT_ACK_BROWSER_REASONS, unscopedPath, type ClientCommand } from "@stash/schema";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { selection } from "@/library/stores";
@@ -44,7 +44,10 @@ export function __resetClientBridge(): void {
   executedCommandIds.clear();
 }
 
-/** The acknowledgement sent to /api/agent/client-ack. The route body is strict, so nothing else goes on the wire. */
+/**
+ * The acknowledgement this tab reports. On the wire (ClientCommandAckBodySchema) a negative ack also carries its
+ * reason at the top level; the details, including the reason for older servers, stay in `result`.
+ */
 export interface ClientCommandAckPayload {
   ok: boolean;
   result?: unknown;
@@ -52,27 +55,9 @@ export interface ClientCommandAckPayload {
   revision?: number;
 }
 
-/**
- * Reasons for a negative acknowledgement, sent as `result.reason` beside `ok: false`. Keep in step with
- * CLIENT_FAILURE_REASONS in apps/web/src/agent-server/client-bridge.ts, which maps them to a status.
- */
-export const CLIENT_ACK_REASONS = [
-  "invalid_href",
-  "navigation_mismatch",
-  "filters_mismatch",
-  "item_not_open",
-  "modal_still_open",
-  "superseded",
-  "no_handler",
-  "handler_timeout",
-  "preview_not_found",
-  "preview_timeout",
-  "preview_failed",
-  "unavailable",
-  "client_error",
-] as const;
-export type ClientAckReason = (typeof CLIENT_ACK_REASONS)[number];
-const ACK_REASONS: ReadonlySet<string> = new Set(CLIENT_ACK_REASONS);
+/** Reasons this tab sends with a negative acknowledgement: the shared list from @stash/schema. */
+export type ClientAckReason = (typeof CLIENT_ACK_BROWSER_REASONS)[number];
+const ACK_REASONS: ReadonlySet<string> = new Set(CLIENT_ACK_BROWSER_REASONS);
 
 /**
  * What became of the acknowledgement POST. `stale`: the server no longer waits for this command (it timed out, the
@@ -111,6 +96,7 @@ function serializeAck(commandId: string, payload: ClientCommandAckPayload): stri
     base.revision = payload.revision;
   }
   const reason = ok ? null : ackReasonOf(payload.result);
+  if (reason) base.reason = reason;
   const shrunk = (why: "truncated" | "unserializable") => ({ ...(reason ? { reason } : {}), [why]: true });
   if (payload.result === undefined) return JSON.stringify(base);
   let body: string;
@@ -147,17 +133,17 @@ export async function postClientAck(commandId: string, payload: ClientCommandAck
 }
 
 function failure(reason: ClientAckReason, error: string, details?: Record<string, unknown>): ClientCommandAckPayload {
-  return { ok: false, error, result: { reason, ...details } };
+  return { ok: false, error, result: { ...details, reason } };
 }
 
 /** Only an explicit `ok: true` is a success; anything else becomes a negative ack with a known reason. */
-function normalizeResponse(res: unknown, fallbackReason: ClientAckReason = "client_error"): ClientCommandAckPayload {
+function normalizeResponse(res: unknown): ClientCommandAckPayload {
   if (!isRecord(res)) return failure("client_error", "The workspace view returned no usable response.");
   const revision = typeof res.revision === "number" ? { revision: res.revision } : {};
   if (res.ok === true) {
     return { ok: true, ...(res.result !== undefined ? { result: res.result } : {}), ...revision };
   }
-  const reason = ackReasonOf(res.result) ?? fallbackReason;
+  const reason = ackReasonOf(res.result) ?? "client_error";
   const error = typeof res.error === "string" && res.error.trim() ? res.error : "Client command failed.";
   const details = isRecord(res.result) ? res.result : res.result !== undefined ? { detail: res.result } : {};
   return { ...failure(reason, error, details), ...revision };
@@ -582,7 +568,7 @@ const DEFAULT_DELEGATED_TIMEOUT_MS = 4000;
  * Runs one agent UI command in this tab and acknowledges it. A success is sent only after the resulting state has
  * been checked: the address and query for navigation, the agent-visible filter state for filters, the item route
  * for open_item and the closed modal for close_modal. Failures, timeouts and superseded commands send `ok: false`
- * with a `result.reason` from CLIENT_ACK_REASONS.
+ * with a reason from CLIENT_ACK_BROWSER_REASONS, sent at the top level and in `result`.
  */
 export async function executeClientCommand(
   commandId: string,

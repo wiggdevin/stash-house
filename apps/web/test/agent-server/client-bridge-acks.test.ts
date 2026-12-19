@@ -1,15 +1,21 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it } from "vitest";
-import type { ChatEvent, StoreScope } from "@stash/schema";
+import { rmSync } from "node:fs";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
-  ackClientCommand,
-  CLIENT_FAILURE_REASONS,
-  dispatchClientCommand,
-  SERVER_FAILURE_REASONS,
-  statusForReason,
-  type ClientCommandResult,
-} from "@/agent-server/client-bridge";
+  CLIENT_ACK_BROWSER_REASONS,
+  CLIENT_ACK_SERVER_REASONS,
+  clientAckStatusFor,
+  ClientCommandOutcomeSchema,
+  type ChatEvent,
+  type StoreScope,
+} from "@stash/schema";
+import { ackClientCommand, dispatchClientCommand, type ClientCommandResult } from "@/agent-server/client-bridge";
 import { agentGlobals, closeRun, type LiveRun } from "@/agent-server/state";
+import { fixtureScope } from "../fixture-store";
+import { BASE, tempStore } from "../agent/server/helpers";
+
+const storeDir = tempStore("client-ack-route");
+const ackRoute = await import("@/app/api/agent/client-ack/route");
 
 const OWNER: StoreScope = { workspaceId: "ws-acks", userId: "user-acks" };
 const OTHER: StoreScope = { workspaceId: "ws-acks", userId: "user-other" };
@@ -47,6 +53,8 @@ function dispatchOnRun(timeoutMs = 2000) {
   return { run, pending, commandId };
 }
 
+afterAll(() => rmSync(storeDir, { recursive: true, force: true }));
+
 afterEach(() => {
   for (const id of created.splice(0)) {
     const run = agentGlobals().runs.get(id);
@@ -83,14 +91,36 @@ describe("client bridge acknowledgement shape", () => {
     await expect(pending).resolves.toMatchObject({ ok: false, status: "stale", reason: "superseded" });
   });
 
-  it("treats an unknown or missing browser reason as a generic client error, never a server status", async () => {
-    for (const result of [undefined, { reason: "timeout" }, { reason: "made_up" }, { reason: 42 }, ["superseded"], "superseded"]) {
+  it("treats a missing, malformed or server-reserved browser reason as a generic client error", async () => {
+    const cases: Array<{ reason?: string; result?: unknown }> = [
+      {},
+      { result: { reason: "timeout" } },
+      { reason: "run_ended" },
+      { reason: "forbidden" },
+      { result: { reason: 42 } },
+      { result: { reason: "Not Snake" } },
+      { result: ["superseded"] },
+      { result: "superseded" },
+    ];
+    for (const extra of cases) {
       const { pending, commandId } = dispatchOnRun();
-      ackClientCommand(commandId, { ok: false, ...(result !== undefined ? { result } : {}) }, OWNER);
+      ackClientCommand(commandId, { ok: false, ...extra }, OWNER);
       const res = await pending;
-      expect(res, JSON.stringify(result)).toMatchObject({ ok: false, status: "failed", reason: "client_error" });
+      expect(res, JSON.stringify(extra)).toMatchObject({ ok: false, status: "failed", reason: "client_error" });
       expect(res.error).toBe("Browser reported the client command failed");
     }
+  });
+
+  it("keeps a well-formed reason it does not know yet, as failed", async () => {
+    const { pending, commandId } = dispatchOnRun();
+    ackClientCommand(commandId, { ok: false, reason: "selection_mismatch" }, OWNER);
+    await expect(pending).resolves.toMatchObject({ ok: false, status: "failed", reason: "selection_mismatch" });
+  });
+
+  it("prefers the top-level reason over the one in result", async () => {
+    const { pending, commandId } = dispatchOnRun();
+    ackClientCommand(commandId, { ok: false, reason: "superseded", result: { reason: "navigation_mismatch" } }, OWNER);
+    await expect(pending).resolves.toMatchObject({ ok: false, status: "stale", reason: "superseded" });
   });
 
   it("counts only an explicit ok: true as success", async () => {
@@ -143,7 +173,7 @@ describe("client bridge acknowledgement shape", () => {
     expect(pushed).toHaveLength(0);
   });
 
-  it("maps every reason to the documented status", () => {
+  it("maps every shared reason to the documented status", () => {
     const expected: Record<string, ClientCommandResult["status"]> = {
       invalid_command: "rejected",
       run_not_live: "rejected",
@@ -153,9 +183,25 @@ describe("client bridge acknowledgement shape", () => {
       timeout: "timeout",
       superseded: "stale",
     };
-    for (const reason of [...SERVER_FAILURE_REASONS, ...CLIENT_FAILURE_REASONS]) {
-      expect(statusForReason(reason), reason).toBe(expected[reason] ?? "failed");
+    for (const reason of [...CLIENT_ACK_SERVER_REASONS, ...CLIENT_ACK_BROWSER_REASONS]) {
+      expect(clientAckStatusFor(reason), reason).toBe(expected[reason] ?? "failed");
     }
+  });
+
+  it("produces results that match the shared ClientCommandOutcome contract", async () => {
+    const results: ClientCommandResult[] = [];
+    const ok = dispatchOnRun();
+    ackClientCommand(ok.commandId, { ok: true, result: { navigated: "/" }, revision: 2 }, OWNER);
+    results.push(await ok.pending);
+    const failed = dispatchOnRun();
+    ackClientCommand(failed.commandId, { ok: false, error: "x".repeat(10), reason: "filters_mismatch", result: { expected: "/search" } }, OWNER);
+    results.push(await failed.pending);
+    results.push(await dispatchOnRun(100).pending);
+    results.push(await dispatchClientCommand("r_" + "f".repeat(32), { type: "close_modal" }, 2000, OWNER));
+    const ended = dispatchOnRun();
+    ended.run.ended!.abort();
+    results.push(await ended.pending);
+    for (const res of results) expect(ClientCommandOutcomeSchema.safeParse(res).success, JSON.stringify(res)).toBe(true);
   });
 });
 
@@ -196,5 +242,50 @@ describe("stale client replies", () => {
     expect(ackClientCommand(commandId, { ok: false, result: { reason: "superseded" } }, OTHER)).toBe(false);
     expect(ackClientCommand(commandId, { ok: true }, OWNER)).toBe(true);
     await expect(pending).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe("POST /api/agent/client-ack", () => {
+  const postAck = (body: unknown) =>
+    ackRoute.POST(new Request(`${BASE}/api/agent/client-ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+
+  function dispatchForRoute() {
+    const pushed: Array<Extract<ChatEvent, { type: "client_command" }>> = [];
+    const run = liveRunFor((e) => {
+      if (e.type === "client_command") pushed.push(e);
+    }, fixtureScope());
+    const pending = dispatchClientCommand(run.runId, { type: "navigate", href: "/b/x" }, 2000);
+    return { pending, commandId: pushed[0]!.commandId };
+  }
+
+  it("still accepts the old body", async () => {
+    const { pending, commandId } = dispatchForRoute();
+    const res = await postAck({ commandId, ok: true, result: { navigated: "/b/x" }, revision: 1 });
+    expect(res.status).toBe(200);
+    await expect(pending).resolves.toEqual({ ok: true, commandId, result: { navigated: "/b/x" }, revision: 1 });
+  });
+
+  it("accepts a top-level reason and derives the status itself", async () => {
+    const { pending, commandId } = dispatchForRoute();
+    const res = await postAck({ commandId, ok: false, status: "failed", reason: "superseded", error: "replaced", result: { expected: "/b/x" } });
+    expect(res.status).toBe(200);
+    await expect(pending).resolves.toMatchObject({ ok: false, status: "stale", reason: "superseded", result: { expected: "/b/x" } });
+  });
+
+  it("refuses a status that contradicts ok, and leaves the command pending", async () => {
+    const { pending, commandId } = dispatchForRoute();
+    expect((await postAck({ commandId, ok: true, status: "timeout" })).status).toBe(400);
+    expect((await postAck({ commandId, ok: false, reason: "Not Snake" })).status).toBe(400);
+    expect((await postAck({ commandId, ok: false, reason: "navigation_mismatch" })).status).toBe(200);
+    await expect(pending).resolves.toMatchObject({ ok: false, reason: "navigation_mismatch" });
+  });
+
+  it("answers 404 to a stale ack", async () => {
+    const { pending, commandId } = dispatchForRoute();
+    expect((await postAck({ commandId, ok: false, reason: "navigation_mismatch" })).status).toBe(200);
+    await pending;
+    const stale = await postAck({ commandId, ok: true });
+    expect(stale.status).toBe(404);
+    expect(await stale.json()).toMatchObject({ acked: false });
   });
 });

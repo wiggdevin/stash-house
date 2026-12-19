@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ChatEvent, ClientCommand, StoreScope } from "@stash/schema";
+import { CLIENT_ACK_BROWSER_REASONS, ClientCommandAckBodySchema, type ChatEvent, type ClientCommand, type StoreScope } from "@stash/schema";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,11 +13,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: navState.push, back: navState.back, refresh: vi.fn() }),
 }));
 
-import { ackClientCommand, CLIENT_FAILURE_REASONS, dispatchClientCommand, type ClientCommandResult } from "@/agent-server/client-bridge";
+import { ackClientCommand, dispatchClientCommand, type ClientCommandResult } from "@/agent-server/client-bridge";
 import { agentGlobals, closeRun, type LiveRun } from "@/agent-server/state";
 import {
   __resetClientBridge,
-  CLIENT_ACK_REASONS,
   ClientCommandBridge,
   executeClientCommand,
   setFollowAgent,
@@ -28,8 +27,8 @@ import { __resetAgentStores, openItem, registerClientCommandExecutor, sendChat }
 import { clearSelection } from "@/library/stores";
 import { json, mockFetch, ndjson } from "../agent/ui/helpers";
 
-type AckBody = { commandId: string; ok: boolean; result?: unknown; error?: string; revision?: number };
-const WIRE_KEYS = ["commandId", "ok", "result", "error", "revision"];
+type AckBody = { commandId: string; ok: boolean; reason?: string; result?: unknown; error?: string; revision?: number };
+const WIRE_KEYS = ["commandId", "ok", "reason", "result", "error", "revision"];
 
 const ackOk = () => mockFetch({ "POST /api/agent/client-ack": () => json({ acked: true }) });
 const postedAcks = (f: ReturnType<typeof mockFetch>) => f.find("POST", "/api/agent/client-ack").map((c) => c.body as AckBody);
@@ -96,7 +95,7 @@ describe("navigate is acknowledged only once the browser is there", () => {
       result: { reason: "navigation_mismatch", expected: "/b/board-1", actual: "/" },
     });
     expect(ack.error).toMatch(/not confirmed/);
-    expect(postedAcks(f)[0]).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+    expect(postedAcks(f)[0]).toMatchObject({ ok: false, reason: "navigation_mismatch", result: { reason: "navigation_mismatch" } });
   });
 
   it("sends a negative ack when the app redirects somewhere else", async () => {
@@ -388,6 +387,7 @@ describe("ack delivery and wire safety", () => {
     }
     const [big, unserializable] = postedAcks(f);
     expect(big!.error).toHaveLength(4000);
+    expect(big!.reason).toBe("preview_failed");
     expect(big!.result).toEqual({ reason: "preview_failed", truncated: true });
     expect(big!.revision).toBeUndefined();
     expect(unserializable).toEqual({ commandId: "cmd_verify", ok: true, result: { unserializable: true } });
@@ -426,8 +426,26 @@ describe("ack delivery and wire safety", () => {
     expect(navState.push).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the browser and server reason lists in step", () => {
-    expect([...CLIENT_ACK_REASONS]).toEqual([...CLIENT_FAILURE_REASONS]);
+  it("sends a top-level reason only on negative acks, and only from the shared browser list", async () => {
+    const f = ackOk();
+    await run({ type: "select_items", ids: ["a"] }, { router: routerTo() });
+    await run({ type: "navigate", href: "/b/x" }, { router: routerTo({ land: () => null }), navigationWaitMs: 0 });
+    const odd = (ev: Event) => {
+      ev.preventDefault();
+      (ev as CustomEvent<{ respond: (res: unknown) => void }>).detail.respond({ ok: false, error: "x", result: { reason: "timeout" } });
+    };
+    window.addEventListener("stash:client-command", odd);
+    try {
+      await run({ type: "focus_nodes", ids: [] }, { router: routerTo(), delegatedTimeoutMs: 200 });
+    } finally {
+      window.removeEventListener("stash:client-command", odd);
+    }
+    const [selected, missed, claimed] = postedAcks(f);
+    expect(selected).not.toHaveProperty("reason");
+    expect(missed).toMatchObject({ ok: false, reason: "navigation_mismatch" });
+    expect(claimed).toMatchObject({ ok: false, reason: "client_error" });
+    for (const body of postedAcks(f)) expect(ClientCommandAckBodySchema.safeParse(body).success, JSON.stringify(body)).toBe(true);
+    for (const reason of [missed!.reason, claimed!.reason]) expect(CLIENT_ACK_BROWSER_REASONS).toContain(reason);
   });
 });
 
