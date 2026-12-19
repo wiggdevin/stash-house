@@ -16,13 +16,19 @@ export interface SyncServerHandle { port: number; stop(): Promise<void>; hocuspo
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_ALLOWED_ORIGINS = ["http://127.0.0.1:5330", "http://localhost:5330"];
 export const OBSERVE_PARAM = "stash_access", OBSERVE_VALUE = "observe";
+/**
+ * A writer that sends `stash_exact=removals` (the agent's canvas peer) asks the server to refuse any update of its that
+ * removes a canvas node or group which is no longer as the writer saw it: already removed by someone else, or holding
+ * an edit the writer never received. The refusal closes the connection with STALE_REMOVAL_REASON and stores nothing.
+ */
+export const EXACT_PARAM = "stash_exact", EXACT_VALUE = "removals", STALE_REMOVAL_REASON = "Canvas removal refused";
 
 export function allowedOrigins(env: string | undefined = process.env.STASH_SYNC_ORIGINS): string[] {
   const list = (env ?? "").split(",").map((s) => s.trim().replace(/\/+$/, "").toLowerCase()).filter(Boolean);
   return list.length ? list : DEFAULT_ALLOWED_ORIGINS;
 }
 
-type Context = { grant: CheckedGrant; identity: DocumentIdentity; observe?: true };
+type Context = { grant: CheckedGrant; identity: DocumentIdentity; observe?: true; exactRemovals?: true };
 type Runtime = { identity: IdentityStore; mode: SyncMode; db: CanvasDb; gate: DocumentGate; resolveItem: (id: string, scope: StoreScope) => LayerSourceItem | null };
 const runtimes = new WeakMap<Hocuspocus, Runtime>();
 
@@ -48,7 +54,50 @@ function checked(rt: Runtime, ctx: Context | undefined, name: string): Context {
   const id = parseDocumentName(name);
   if (!ctx || !id || ctx.identity.name !== id.name || ctx.grant.workspaceId !== id.workspaceId ||
       ctx.grant.canvasId !== id.canvasId || !recheckSyncGrant(rt.identity, ctx.grant, rt.mode) || !hasCanvasDocument(rt.identity, id)) return denied();
-  return ctx.observe === true ? { grant: ctx.grant, identity: id, observe: true } : { grant: ctx.grant, identity: id };
+  return { grant: ctx.grant, identity: id, ...(ctx.observe === true ? { observe: true as const } : {}), ...(ctx.exactRemovals === true ? { exactRemovals: true as const } : {}) };
+}
+
+/**
+ * Why an update from a writer that asked for exact removals (EXACT_PARAM) removes a canvas entry this server no longer
+ * holds as that writer saw it, or null. An entry of artboards or sections that the update deletes must still be live
+ * here (a person did not remove it first), and every live value under it must be deleted by the same update (nothing
+ * under it changed that the writer had not seen, such as a person's move). A redundant or stale removal would still
+ * carry the writer's clock, which is the evidence an undo record relies on; refusing it keeps the peer's edit and
+ * leaves the writer's clock unseen. Checked for Update messages only: a sync step 2 carries the writer's whole delete
+ * set, old removals included, and the agent never lets an unconfirmed exact removal leave that way.
+ */
+export function staleRemovalProblem(doc: Y.Doc, update: Uint8Array): string | null {
+  let ds: ReturnType<typeof Y.decodeUpdate>["ds"];
+  try { ds = Y.decodeUpdate(update).ds; } catch { return null; } // updateProblem refuses an update that does not decode
+  if (ds.clients.size === 0) return null;
+  const changedUnder = (item: Y.Item): string | null => {
+    if (!(item.content instanceof Y.ContentType)) return null;
+    const type = item.content.type;
+    for (const [key, child] of type._map) {
+      if (child.deleted) continue;
+      if (!Y.isDeleted(ds, child.id)) return key;
+      const deeper = changedUnder(child);
+      if (deeper) return `${key}.${deeper}`;
+    }
+    for (let child = type._start, i = 0; child !== null; child = child.right, i++) {
+      if (child.deleted) continue;
+      if (!Y.isDeleted(ds, child.id)) return String(i);
+      const deeper = changedUnder(child);
+      if (deeper) return `${i}.${deeper}`;
+    }
+    return null;
+  };
+  for (const name of ["artboards", "sections"] as const) {
+    for (const [key, last] of doc.getMap(name)._map) {
+      for (let item: Y.Item | null = last; item !== null; item = item.left instanceof Y.Item ? item.left : null) {
+        if (!Y.isDeleted(ds, item.id)) continue;
+        if (item.deleted) return `${name}/${key} was already removed`;
+        const changed = changedUnder(item);
+        if (changed) return `${name}/${key} changed at ${changed}`;
+      }
+    }
+  }
+  return null;
 }
 
 function pendingJobItem(rt: Runtime, ctx: Context, itemId: string): boolean {
@@ -172,9 +221,11 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
     port: opts.port, address: "127.0.0.1", quiet: true, stopOnSignals: false, debounce: 300, maxDebounce: 2000,
     websocketOptions: { maxPayload: MAX_MESSAGE_BYTES + 64 * 1024 },
     async onAuthenticate({ documentName, token, requestHeaders, requestParameters, connectionConfig }) {
-      const vals = requestParameters.getAll(OBSERVE_PARAM);
+      const vals = requestParameters.getAll(OBSERVE_PARAM), exact = requestParameters.getAll(EXACT_PARAM);
       const observe = vals.length === 0 ? false : vals.length === 1 && vals[0] === OBSERVE_VALUE ? true : denied();
+      const exactRemovals = exact.length === 0 ? false : exact.length === 1 && exact[0] === EXACT_VALUE && !observe ? true : denied();
       const admitted = admitCanvas(identity, mode, origin, origins, server.address.port, documentName, token, requestHeaders, remote);
+      if (exactRemovals) return { ...admitted, exactRemovals: true };
       if (!observe) return admitted;
       if (admitted.identity.subdocGuid !== null || initDelta(loadDocState(db, documentName))) return denied();
       connectionConfig.readOnly = true;
@@ -203,6 +254,10 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
       if (!document.hasConnection(connection)) return denied();
       if ((type !== 1 && type !== 2) || updateAlreadyApplied(asYDoc(document), payload)) return;
       if (actor.observe === true) fail("observer connection is read only", 4403, "Canvas observer is read only");
+      if (type === 2 && actor.exactRemovals === true) {
+        const stale = staleRemovalProblem(asYDoc(document), payload);
+        if (stale) fail("stale canvas removal: " + stale, 4409, STALE_REMOVAL_REASON);
+      }
       append(rt, actor, payload, verifyUpdate(rt, actor, asYDoc(document), payload, connection));
       const refit = groupRefit(rt, actor, asYDoc(document), payload);
       if (refit) refits.set(connection, { update: payload, refit });
