@@ -1,4 +1,4 @@
-import { generateKeyBetween } from "fractional-indexing";
+import { generateNKeysBetween } from "fractional-indexing";
 import {
   AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, PICKS_MAX, STORE_CHANGE_ACTIONS, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
   membershipRowKey, pickRowKey, saveRowKey,
@@ -133,7 +133,7 @@ function storeChange(store: Store, action: StoreChangeAction, rows: Partial<RowD
   const full = { ...emptyRowDiffSet(), ...rows };
   const largest = Math.max(...Object.values(full).map((d) => d.length), merge?.copies.length ?? 0, merge?.duplicates.length ?? 0);
   if (largest > AGENT_CHANGE_ROWS_MAX) throw new AgentChangeTooLargeError(action, largest);
-  const change = StoreAgentChangeSchema.parse({ v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}) });
+  const change = StoreAgentChangeSchema.parse({ v: 2, kind: "store", action, rows: full, ...(merge ? { merge } : {}), at: nowIso() });
   const hold = holdMedia(store, uploadPathsOfChange(change));
   return hold ? { ...change, mediaHoldId: hold } : change;
 }
@@ -257,12 +257,17 @@ export function deleteSavedItemsWithChange(
   });
 }
 
-/** ChromeStore.set plus the exact config row before and after. */
+/**
+ * ChromeStore.set plus the exact config row before and after. Saving the config it already holds only moves its
+ * stamps, so that records no row: an undo of it must not put the config back over a later edit.
+ */
 export function setChromeWithChange(store: Store, config: CanvasChromeConfig, scopeKey = "default"): { config: CanvasChromeConfig; change: StoreAgentChange } {
   return store.transaction(() => {
     const before = readChromeRow(store, scopeKey);
     const saved = new ChromeStore(store).set(CanvasChromeConfigSchema.parse(config), scopeKey);
-    return { config: saved, change: storeChange(store, "update_chrome", { chromes: diffs(before ? [before] : [], [readChromeRow(store, scopeKey)!], chromeRowKey) }) };
+    const edits = diffs(before ? [before] : [], [readChromeRow(store, scopeKey)!], chromeRowKey)
+      .filter((d) => !(d.before && d.after && same(chromeContent(d.before), chromeContent(d.after))));
+    return { config: saved, change: storeChange(store, "update_chrome", { chromes: edits }) };
   });
 }
 
@@ -327,18 +332,20 @@ function planRevert(store: Store, change: StoreAgentChange): Plan {
   const conflicts: UndoConflict[] = [], add = (c: UndoConflict) => { if (conflicts.length < CONFLICT_MAX) conflicts.push(c); };
   const { boards, items, saves, memberships, picks, chromes } = change.rows;
   let allBefore = true;
-  const check = <T extends object>(entity: RowEntity, ds: readonly RowDiff<T>[], key: (r: T) => string, read: (r: T) => T | null, content: (r: T) => Content = withoutStamp) => {
+  /** `placed`: fields an earlier undo may have moved when it put the row back (an order key re-keyed off a newer row). */
+  const check = <T extends object>(entity: RowEntity, ds: readonly RowDiff<T>[], key: (r: T) => string, read: (r: T) => T | null, content: (r: T) => Content = withoutStamp, placed: readonly string[] = []) => {
     for (const d of ds) {
       const ref = (d.after ?? d.before)!, current = read(ref), fields = editedFields(d, content as (r: never) => Content);
       const norm = (r: T | null) => (r === null ? null : project(content(r), fields));
-      if (!same(norm(current), norm(d.before))) allBefore = false;
+      const normBack = (r: T | null) => { const n = norm(r); return n && d.after === null ? Object.fromEntries(Object.entries(n).filter(([k]) => !placed.includes(k))) : n; };
+      if (!same(normBack(current), normBack(d.before))) allBefore = false;
       if (!same(norm(current), norm(d.after))) add(stateConflict(entity, key(ref), current, d.after));
     }
   };
   check("board", boards, boardRowKey, (r) => readBoardRow(store, r.id));
   check("item", items, itemRowKey, (r) => readItemRow(store, r.id));
-  check("save", saves, saveRowKey, (r) => readSaveRow(store, r.id));
-  check("membership", memberships, membershipRowKey, (r) => readMembershipRow(store, r));
+  check("save", saves, saveRowKey, (r) => readSaveRow(store, r.id), withoutStamp, ["order"]);
+  check("membership", memberships, membershipRowKey, (r) => readMembershipRow(store, r), withoutStamp, ["order"]);
   check("pick", picks, pickRowKey, (r) => readPickRow(store, r));
   check("chrome", chromes, chromeRowKey, (r) => readChromeRow(store, r.scopeKey), chromeContent);
   // Every row already equals `before`, and at least one row the undo would bring back is back exactly: this change
@@ -465,20 +472,73 @@ function writeFields(store: Store, table: string, columns: Record<string, string
   store.prepare(`UPDATE ${table} SET ${sql} WHERE workspace_id=:workspace AND ${where}`).run(...(args as never[]), ...(whereArgs as never[]));
 }
 
+/** One row of an ordered group (a board's saves, a kit's members) as placeRestored sees it. */
+interface OrderRow { id: string; key: string; time: string | null; restored: boolean }
+
 /**
- * A save the undo put back can share its order key with a save added after the change (remove the last save, add
- * another, undo the remove). It keeps its place before that newer save under a key between it and the save below.
- * Saves put back together keep their keys, ties between them included.
+ * New order keys for the rows an undo wrote back into one ordered group (re-inserted, or given an earlier key).
+ * Rows the undo did not write keep their keys.
+ *
+ * With `at` (when the change committed), a row saved after it was added after the change. Between two
+ * rows that were there already, the restored rows come first and those newer rows follow, so a remove-then-add
+ * never interleaves the two, and a restored row never shares a key with a newer row. A tie with a row that was there
+ * already is how the group stood before the change, so it is kept. Without `at` (or `time`) no row can be told
+ * apart, so a restored row goes before any row it ties with and shares a key with none of them. A row saved in the
+ * same millisecond as the change counts as there already: a tie with it is kept rather than guessed away.
+ *
+ * Restored rows keep their order among themselves. Returns only the keys that change; a run that cannot be re-keyed
+ * (no room between equal keys, or legacy keys fractional-indexing cannot read) keeps its keys.
  */
-function untieRestoredSaves(store: Store, restored: ReadonlySet<string>): void {
+function placeRestored(rows: readonly OrderRow[], at: string | undefined): Map<string, string> {
+  const late = (r: OrderRow) => !r.restored && at !== undefined && r.time !== null && r.time > at;
+  const byKey = (a: OrderRow, b: OrderRow) => (a.key !== b.key ? (a.key < b.key ? -1 : 1) : 0);
+  const byId = (a: OrderRow, b: OrderRow) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  // Known times: equal keys keep the stored tie order (key, id). Unknown: a restored row goes first among equals.
+  const cmp = at === undefined
+    ? (a: OrderRow, b: OrderRow) => byKey(a, b) || (a.restored === b.restored ? 0 : a.restored ? -1 : 1) || byId(a, b)
+    : (a: OrderRow, b: OrderRow) => byKey(a, b) || byId(a, b);
+  const sorted = [...rows].sort(cmp), newer = sorted.filter(late), out: OrderRow[] = [];
+  let next = 0;
+  const flush = (limit: OrderRow | null) => { while (next < newer.length && (limit === null || cmp(newer[next]!, limit) < 0)) out.push(newer[next++]!); };
+  for (const r of sorted) if (!late(r)) { if (!r.restored) flush(r); out.push(r); }
+  flush(null);
+  // A restored row may tie with a neighbour that was there before the change (known times only), never with another.
+  const tieOk = (r: OrderRow) => at !== undefined && !late(r);
+  const keys = new Map<string, string>();
+  for (let i = 0; i < out.length;) {
+    if (!out[i]!.restored) { i++; continue; }
+    let j = i;
+    while (j < out.length && out[j]!.restored) j++;
+    const run = out.slice(i, j), below = out[i - 1], above = out[j];
+    const fits = (!below || run[0]!.key > below.key || (tieOk(below) && run[0]!.key === below.key))
+      && (!above || run[run.length - 1]!.key < above.key || (tieOk(above) && run[run.length - 1]!.key === above.key));
+    if (!fits && (!below || !above || below.key < above.key)) {
+      try { generateNKeysBetween(below?.key ?? null, above?.key ?? null, run.length).forEach((k, n) => keys.set(run[n]!.id, k)); } catch { /* keys fractional-indexing cannot read: keep them */ }
+    }
+    i = j;
+  }
+  return keys;
+}
+
+/** Places the saves an undo wrote back on each board they landed on (see placeRestored). */
+function placeRestoredSaves(store: Store, restored: ReadonlyMap<string, string>, at: string | undefined): void {
   const setOrder = store.prepare("UPDATE saves SET ord=? WHERE workspace_id=:workspace AND id=?");
-  for (const id of restored) {
-    const s = readSaveRow(store, id);
-    if (!s) continue;
-    const tied = (store.prepare("SELECT id FROM saves WHERE workspace_id=:workspace AND board_id=? AND ord=? AND id<>?").all(s.boardId, s.order, s.id) as Row[]).some((r) => !restored.has(str(r.id)));
-    if (!tied) continue;
-    const below = (store.prepare("SELECT max(ord) AS o FROM saves WHERE workspace_id=:workspace AND board_id=? AND ord<?").get(s.boardId, s.order) as Row | undefined)?.o;
-    try { setOrder.run(generateKeyBetween(below == null ? null : str(below), s.order), s.id); } catch { /* a legacy key fractional-indexing cannot read: leave the (harmless) tie */ }
+  for (const boardId of new Set(restored.values())) {
+    const rows = (store.prepare("SELECT id, ord, saved_at FROM saves WHERE workspace_id=:workspace AND board_id=?").all(boardId) as Row[])
+      .map((r) => ({ id: str(r.id), key: str(r.ord), time: optStr(r.saved_at), restored: restored.has(str(r.id)) }));
+    for (const [id, key] of placeRestored(rows, at)) setOrder.run(key, id);
+  }
+}
+
+/** Places the kit members an undo wrote back in each kit (memberships keep no time, so nothing counts as newer). */
+function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string>): void {
+  const setOrder = store.prepare("UPDATE memberships SET ord=? WHERE workspace_id=:workspace AND kit_id=? AND item_id=? AND ifnull(part,'')=?");
+  const id = (itemId: string, part: string) => `${itemId}\u0000${part}`;
+  for (const kitId of new Set(restored.values())) {
+    const rows = (store.prepare("SELECT item_id, ifnull(part,'') AS part, ord FROM memberships WHERE workspace_id=:workspace AND kit_id=?").all(kitId) as Row[])
+      .map((r) => ({ id: id(str(r.item_id), str(r.part)), key: str(r.ord), time: null, restored: restored.has(`${kitId}\u0000${id(str(r.item_id), str(r.part))}`), itemId: str(r.item_id), part: str(r.part) }));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const [rowId, key] of placeRestored(rows, undefined)) { const r = byId.get(rowId)!; setOrder.run(key, kitId, r.itemId, r.part); }
   }
 }
 
@@ -489,7 +549,8 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
   const delChrome = store.prepare("DELETE FROM chrome_configs WHERE workspace_id=:workspace AND scope_key=?");
   const putChrome = store.prepare("INSERT INTO chrome_configs (workspace_id, scope_key, config_json, updated_at) VALUES (:workspace, ?, ?, ?) ON CONFLICT(workspace_id, scope_key) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at");
   for (const d of chromes) {
-    if (d.before && d.after) putChrome.run(d.before.scopeKey, restampChrome(d.before.configJson, now), now);
+    // An edit that changed nothing but its stamps (recorded before setChromeWithChange dropped those) has nothing to undo.
+    if (d.before && d.after) { if (editedFields(d, chromeContent)!.length) putChrome.run(d.before.scopeKey, restampChrome(d.before.configJson, now), now); }
     else if (d.before) putChrome.run(d.before.scopeKey, d.before.configJson, d.before.updatedAt);
     else delChrome.run(d.after!.scopeKey);
   }
@@ -528,20 +589,27 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     else insItem.run(i.createdBy, i.id, i.kind, i.json, i.createdAt, i.updatedAt);
   }
   const insSave = store.prepare("INSERT INTO saves (workspace_id, created_by, id, board_id, item_id, part, ord, note, saved_at) VALUES (:workspace, ?,?,?,?,?,?,?,?)");
-  const restoredSaves = new Set<string>();
+  // Saves put back on a board, or given back an earlier key there: save id -> board id, for placeRestoredSaves.
+  const placedSaves = new Map<string, string>();
   for (const d of saves) if (d.before) {
     const s = d.before;
     // An edited save gets back exactly the fields the change edited (a reorder: its order key, ties included).
-    if (d.after) writeFields(store, "saves", SAVE_COLUMNS, editedFields(d, withoutStamp)!, s, "id=?", [s.id], null);
-    else { insSave.run(s.createdBy, s.id, s.boardId, s.itemId, s.part, s.order, s.note, s.savedAt); restoredSaves.add(s.id); }
+    if (d.after) {
+      const fields = editedFields(d, withoutStamp)!;
+      writeFields(store, "saves", SAVE_COLUMNS, fields, s, "id=?", [s.id], null);
+      if (fields.includes("order") || fields.includes("boardId")) placedSaves.set(s.id, s.boardId);
+    } else { insSave.run(s.createdBy, s.id, s.boardId, s.itemId, s.part, s.order, s.note, s.savedAt); placedSaves.set(s.id, s.boardId); }
   }
-  untieRestoredSaves(store, restoredSaves);
+  placeRestoredSaves(store, placedSaves, change.at);
   const insMember = store.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, ?,?,?,?,?,?)");
+  const placedMembers = new Map<string, string>();
   for (const d of memberships) if (d.before) {
-    const m = d.before;
-    if (d.after) writeFields(store, "memberships", MEMBERSHIP_COLUMNS, editedFields(d, withoutStamp)!, m, "kit_id=? AND item_id=? AND ifnull(part,'')=?", [m.kitId, m.itemId, m.part ?? ""], null);
+    const m = d.before, fields = d.after ? editedFields(d, withoutStamp)! : null;
+    if (fields) writeFields(store, "memberships", MEMBERSHIP_COLUMNS, fields, m, "kit_id=? AND item_id=? AND ifnull(part,'')=?", [m.kitId, m.itemId, m.part ?? ""], null);
     else insMember.run(m.createdBy, m.kitId, m.itemId, m.part, m.role, m.order);
+    if (!fields || fields.includes("order")) placedMembers.set(`${m.kitId}\u0000${m.itemId}\u0000${m.part ?? ""}`, m.kitId);
   }
+  placeRestoredMembers(store, placedMembers);
   const insPick = store.prepare("INSERT INTO canvas_picks (workspace_id, canvas_id, item_id, part, role, ord, created_at) VALUES (:workspace, ?,?,?,?,?,?)");
   for (const d of picks) if (d.before) {
     const p = d.before;
