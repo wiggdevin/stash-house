@@ -124,6 +124,20 @@ describe("uploads an agent change still needs", () => {
     expect(sweep(s, Date.now() + 2 * DAY)).toEqual([`personal/${upload}`]);
     s.close();
   });
+
+  it("shares the pending-changes source through globalThis, so a separately bundled copy of the module sees it", async () => {
+    const s = fixtureStore(fresh()), upload = oldUpload(s), key = Symbol.for("stash.data.pending-agent-changes");
+    // A second, independently loaded copy of uploads.ts stands in for a route bundle with its own @stash/data.
+    vi.resetModules();
+    const copy = await import("../src/uploads");
+    expect([copy.setPendingAgentChanges === setPendingAgentChanges, copy.PENDING_AGENT_CHANGES]).toEqual([false, key]);
+    setPendingAgentChanges(() => [{ media: { root: "store", path: upload } }]);
+    expect(typeof (globalThis as Record<symbol, unknown>)[key]).toBe("function");
+    expect([copy.deleteUploads([upload], s), copy.sweepWorkspaceUploads({ db: s.db }, Date.now() + 2 * DAY), uploadExists(upload, s)]).toEqual([0, [], true]);
+    copy.setPendingAgentChanges(null);
+    expect(deleteUploads([upload], s)).toBe(1);
+    s.close();
+  });
 });
 
 describe("a change whose transaction never committed", () => {
