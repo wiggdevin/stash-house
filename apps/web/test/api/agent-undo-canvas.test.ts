@@ -7,7 +7,7 @@
 // every answer carries. The sync server is replaced by an in-memory peer that reloads each document from its encoded
 // state on every open, the way a fresh peer would, and merges only the updates a connection delivered, so a person's
 // concurrent edits survive.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +18,7 @@ import { FIXTURES } from "@stash/schema/fixtures";
 import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
-import { crashAndRestart } from "../agent-server/run-restart-helpers";
+import { breakJournal, canBreakJournal, crashAndRestart } from "../agent-server/run-restart-helpers";
 import { fixtureScope } from "../fixture-store";
 import { BASE, tempStore } from "../agent/server/helpers";
 
@@ -993,6 +993,39 @@ describe("confirming and cancelling a prepared removal", () => {
     expect((await cancel(runId, { canvasId: CANVAS, changeId })).status).toBe(404);
     expect((await confirm(runId, { canvasId: CANVAS, changeId, removed: [ids.c] })).status).toBe(404);
     expect(flushAsRunner(run)).toBeNull();
+  });
+
+  it.skipIf(!canBreakJournal)("a cancel that cannot be made durable answers 503 kept, and undo settles the kept removal against the canvas", async () => {
+    const ids = seed();
+    const runId = nextRunId(), run = journaledRunFor(runId);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const r = rehearse([ids.c]);
+    const changeId = (await record(runId, r.inverse, { clocks: r.clocks })).body.changeId as number;
+    // A person deletes the node first, so the agent writes nothing and cancels. The journal can be neither written,
+    // cut back, moved aside nor deleted: where it was and where it would go are both folders that are not empty.
+    removeAsPerson([ids.c]);
+    const path = run.journal!.path, moved = `${path}.moved`;
+    renameSync(path, moved);
+    for (const d of [path, `${path}.failed`]) { mkdirSync(d); writeFileSync(join(d, "x"), ""); }
+    breakJournal(moved);
+    try {
+      expect(await cancel(runId, { canvasId: CANVAS, changeId })).toEqual({
+        status: 503, body: { ok: false, cancelled: false, kept: true, retryable: true, error: expect.stringContaining("stays on the run's receipt") },
+      });
+    } finally {
+      for (const d of [path, `${path}.failed`]) rmSync(d, { recursive: true });
+      renameSync(moved, path);
+      warn.mockRestore();
+    }
+    // The change stays on the receipt, as recovery would read it from the journal, and undo restores nothing for it.
+    const receipt = flushAsRunner(run)!;
+    expect(receipt.changes).toEqual([expect.objectContaining({ kind: "canvas", nodeIds: [ids.c], clocks: r.clocks })]);
+    const state = stateOf();
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ outcome: "undone", canvas: { restored: [], notApplied: [ids.c] } });
+    expect(artboardIds()).toEqual([ids.a, ids.b].sort());
+    expect(stateOf()).toBe(state);
   });
 });
 

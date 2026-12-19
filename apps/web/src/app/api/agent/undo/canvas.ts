@@ -1,7 +1,9 @@
-// Canvas node removals in agent receipts: the live run that removes the nodes prepares the removal before the canvas
-// changes and confirms it once its own removal took exactly those nodes out, so only confirmed removals reach a
-// receipt; undo restores them through @stash/doc's guarded restore. The canvas half of an undo is planned on a
-// scratch copy first, so a refusal never writes to the document, and the real document receives one update.
+// Canvas node removals in agent receipts: the live run that removes the nodes records the removal before the canvas
+// changes. A record that names the clocks of the run's own canvas write is kept for the receipt and settled at undo,
+// which restores it only when the canvas holds that write; one without clocks reaches a receipt only once the run
+// confirms it. Undo restores through @stash/doc's guarded restore, checked against the sync server's own gate. The
+// canvas half of an undo is planned on a scratch copy first, so a refusal never writes to the document, and the real
+// document receives one update.
 import { getIdentityStore, getStore, hasCanvasDocument, type Store } from "@stash/data";
 import { createCanvasDoc, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, SERVER, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
 import { CanvasAgentChangeSchema, CanvasRemovalClocksSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
@@ -143,9 +145,10 @@ function preparedRemoval(runId: string, n: number, canvasId: string): CanvasAgen
 }
 
 /**
- * POST /api/agent/undo {record}: prepares one canvas removal on the caller's live run, before the canvas changes. The
- * prepared change is journaled but on no receipt, live or recovered, until {confirm} says the run's own removal took
- * out exactly those nodes. Answers its changeId. Refused: nothing was kept, and the caller removes nothing.
+ * POST /api/agent/undo {record}: prepares one canvas removal on the caller's live run, before the canvas changes, and
+ * answers its changeId. With `clocks` the change is kept for the receipt, live or recovered, and undo settles it
+ * against the canvas. Without them it is journaled but on no receipt until {confirm} says the run's own removal took
+ * out exactly those nodes. Refused: nothing was kept, and the caller removes nothing.
  */
 export function recordCanvasRemoval(req: Request, body: RecordBody["record"]): Response {
   const refuse = refusal("recorded");
@@ -208,6 +211,9 @@ export function confirmCanvasRemoval(req: Request, body: ConfirmBody["confirm"])
 /**
  * POST /api/agent/undo {cancel}: takes back a prepared change the run did not carry out. 404 when the run holds no
  * such prepared change; 409 when it is confirmed already (it stays on the receipt) or is not a removal on this canvas.
+ * 503 `retryable` when the take-back could not be made durable: the change stays as it was, here and for recovery.
+ * A change with clocks then stays on the receipt (`kept`), where undo restores it only if the canvas holds the run's
+ * own write, so a removal the run never made is not restored either way.
  */
 export function cancelCanvasRemoval(req: Request, body: CancelBody["cancel"]): Response {
   const refuse = refusal("cancelled");
@@ -221,7 +227,16 @@ export function cancelCanvasRemoval(req: Request, body: CancelBody["cancel"]): R
       : refuse(404, "the run holds no such prepared change");
   }
   if (prepared === "other") return refuse(409, "mismatch: the change is not a node removal on this canvas");
-  if (!cancelRunChange(runId, body.changeId)) return refuse(404, "the run holds no such prepared change");
+  if (!cancelRunChange(runId, body.changeId)) {
+    if (!preparedRunChange(runId, body.changeId)) return refuse(404, "the run holds no such prepared change");
+    const kept = prepared.clocks !== undefined;
+    return Response.json({
+      ok: false, cancelled: false, kept, retryable: true,
+      error: kept
+        ? "the change could not be taken back durably: it stays on the run's receipt, and undo restores it only if the canvas holds the run's own write"
+        : "the change could not be taken back durably: it stays unconfirmed and never reaches the run's receipt",
+    }, { status: 503, headers: noStore });
+  }
   return Response.json({ ok: true, cancelled: true, runId, canvasId: body.canvasId, changeId: body.changeId }, { headers: noStore });
 }
 
