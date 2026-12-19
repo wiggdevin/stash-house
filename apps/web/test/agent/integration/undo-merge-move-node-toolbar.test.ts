@@ -4,8 +4,8 @@
 // parts, memberships, canvas nodes, toolbar row) or, when a person changed something since, refuses the whole undo
 // with typed conflicts and writes nothing. Real runner, real MCP server (driven by a scripted fake CLI), real route
 // handlers, real sync server; no model, no network, no reference library.
-import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, rmSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { copyFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type * as Y from "yjs";
@@ -65,16 +65,21 @@ const startStack = async () => {
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes.
 const guard = runGuard(() => agentGlobals().runs.keys());
 beforeAll(startStack, 65_000);
-afterEach(async () => {
-  try { await guard.stop(); } finally { await settleJobs(); }
-});
+/** Runs every teardown step even when one fails, then fails with all of them. */
+async function teardown(steps: (() => Promise<unknown> | unknown)[]) {
+  const errors: unknown[] = [];
+  for (const step of steps) { try { await step(); } catch (e) { errors.push(e); } }
+  if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, "teardown failed");
+}
+// After every test, even one that timed out mid-await: agent runs, orphan-test starts and helper processes it began.
+afterEach(() => teardown([() => guard.stop(), stopOrphanStarts, stopHelpers, settleJobs]));
 afterAll(async () => {
   let failure: unknown;
-  try { await guard.stop(); await settleJobs(); } catch (e) { failure = e; }
+  try { await teardown([() => guard.stop(), stopOrphanStarts, stopHelpers, settleJobs]); } catch (e) { failure = e; }
   await srv?.stop();
-  // The fixtures go only once no CLI or MCP server of this file can still read or write them.
-  const left = guard.leftovers();
-  if (left.length) throw new Error(`kept ${dir}: this file's agent processes ${left.join(", ")} still run`);
+  // The fixtures go only once no process this file started can still read or write them.
+  const left = [...guard.leftovers(), ...orphanLeftovers()];
+  if (left.length) throw new Error(`kept ${dir}: this file's processes ${left.join(", ")} still run`);
   rmSync(dir, { recursive: true, force: true });
   rmSync(lib, { recursive: true, force: true });
   if (failure) throw failure;
@@ -395,8 +400,7 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
 
   it("ends only this file's own agent processes when a test fails early, and a held CLI never outlives its run", { timeout: 90_000 }, async () => {
     // A process this file started that is not an agent run: no cleanup below may touch it.
-    const bystander = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    const orphans: number[] = [];
+    const bystander = helper(["-e", "setInterval(() => {}, 1000)"]);
     try {
       // 1. An assertion fails while the run waits at its hold, with its CLI and MCP server live and its writes recorded.
       const f = await seed("s1c");
@@ -426,30 +430,160 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
       await waitFor("the unreleased run's processes to exit", () => scriptPids(lone.files).every((pid) => !running(pid)), 5_000);
       expect(agentGlobals().runs.has(lone.runId)).toBe(false);
       expect(lone.stream.events.at(-1)).toMatchObject({ type: "error" });
-
-      // 3. A CLI whose parent dies (a crashed server) notices it was re-parented, stops its MCP server and exits, while
-      //    it still waits on that server. The stand-in server never answers, so only the parent check can end it.
-      const { message, files } = writeScript(dir, "s1c-orphan", { calls: [] });
-      const config = JSON.stringify({ mcpServers: { stash: { command: process.execPath, args: ["-e", "process.stdin.resume()", "lane8-orphan-mcp"], env: {} } } });
-      const parent = spawn(process.execPath, ["-e", ORPHAN_PARENT, scriptedCli(dir), config, message, files.pids], { stdio: "ignore" });
-      const parentExit = new Promise((r) => parent.once("exit", r));
-      await waitFor("the CLI to start its server", () => scriptPids(files).length === 2 || undefined, 15_000);
-      orphans.push(...scriptPids(files));
-      await parentExit;
-      await waitFor("the orphaned CLI and its server to exit", () => orphans.every((pid) => !running(pid)), 5_000);
       expect(running(bystander.pid!)).toBe(true);
     } finally {
-      for (const pid of orphans) if (running(pid) && /lane8-claude\.mjs|lane8-orphan-mcp/.test(commandOf(pid) ?? "")) process.kill(pid, "SIGKILL");
       bystander.kill("SIGKILL");
     }
   });
+
+  it("never leaves an orphan test's parent or a partly started CLI behind: orphaned, early exit, stuck start", { timeout: 90_000 }, async () => {
+    await orphanScenario(async (start, bystander) => {
+      // 1. A CLI whose parent dies (a crashed server) notices it was re-parented, stops its MCP server and exits, while
+      //    it still waits on that server. The stand-in server never answers, so only the CLI's parent check can end it.
+      const orphan = start("s1d-orphan");
+      expect(await orphan.exited).toEqual({ code: ORPHANED, signal: null });
+      const pids = scriptPids(orphan.files);
+      expect(pids).toHaveLength(2);
+      await waitFor("the orphaned CLI and its server to exit", () => pids.every((pid) => !running(pid)), 5_000);
+
+      // 2. Early exit: the CLI records its own pid, cannot start its MCP server and exits before recording a second.
+      //    The parent sees its child exit and ends at once, instead of polling for a pid that will never come.
+      const early = start("s1d-early-exit", { serverCommand: join(dir, "lane8-no-such-server") });
+      expect(await early.exited).toEqual({ code: CHILD_EXITED, signal: null });
+      const recorded = scriptPids(early.files);
+      expect(recorded).toHaveLength(1);
+      expect(running(recorded[0]!)).toBe(false);
+      expect(existsSync(early.files.script)).toBe(true);
+
+      // 3. Stuck start, ended by teardown: a stand-in CLI records its own pid and hangs, and the parent's deadline is
+      //    far away. The cleanup a failing test runs asks the parent to stop; it stops the process group it started.
+      const stuck = start("s1d-stuck", { cli: hangingCli(), deadlineMs: 60_000 });
+      const [hung] = await waitFor("the stuck CLI's pid", () => (scriptPids(stuck.files).length === 1 ? scriptPids(stuck.files) : undefined), 15_000);
+      expect(running(hung!)).toBe(true);
+      expect(stuck.parent.exitCode).toBeNull();
+      await stuck.cleanup();
+      expect([stuck.parent.exitCode, stuck.parent.signalCode]).toEqual([STOPPED, null]);
+      expect(running(hung!)).toBe(false);
+
+      // 4. Stuck start, ended by the parent's own deadline: nothing polls forever, even with no teardown at all.
+      const late = start("s1d-deadline", { cli: hangingCli(), deadlineMs: 3_000 });
+      expect(await late.exited).toEqual({ code: STOPPED, signal: null });
+      const lateCli = scriptPids(late.files);
+      expect(lateCli).toHaveLength(1);
+      await waitFor("the stuck CLI to be stopped by its parent", () => !running(lateCli[0]!), 5_000);
+
+      // The teardown of every start finds nothing left, and never touched the bystander.
+      for (const o of [orphan, early, stuck, late]) await o.cleanup();
+      expect(running(bystander.pid!)).toBe(true);
+    });
+  });
 });
 
-/** Starts the fake CLI detached, the way the runner does, and exits once the CLI has started its MCP server. */
+/**
+ * Starts a CLI detached, the way the runner does, then exits with ORPHANED once the CLI has started its MCP server
+ * (the CLI is then an orphan), with CHILD_EXITED as soon as the CLI exits, or with STOPPED at its deadline or on
+ * SIGTERM, after it has stopped the CLI's process group itself. So it never outlives a start that went wrong.
+ */
+const ORPHANED = 0, CHILD_EXITED = 3, STOPPED = 4;
 const ORPHAN_PARENT = [
   'const { spawn } = require("node:child_process"), { readFileSync } = require("node:fs");',
-  "const [cli, config, message, pidsFile] = process.argv.slice(1);",
+  "const [cli, config, message, pidsFile, deadlineMs] = process.argv.slice(1);",
   'const c = spawn(process.execPath, [cli, "--mcp-config", config], { detached: true, stdio: ["pipe", "ignore", "ignore"] });',
-  "c.stdin.end(message); c.unref();",
-  'setInterval(() => { try { if (readFileSync(pidsFile, "utf8").trim().split(/\\s+/).length === 2) process.exit(0); } catch {} }, 20);',
+  'c.stdin.on("error", () => {}); c.stdin.end(message); c.unref();',
+  `c.on("error", () => process.exit(${CHILD_EXITED})); c.on("exit", () => process.exit(${CHILD_EXITED}));`,
+  `const stop = () => { if (c.exitCode === null && c.signalCode === null) { try { process.kill(-c.pid, "SIGKILL"); } catch {} } process.exit(${STOPPED}); };`,
+  'process.on("SIGTERM", stop); setTimeout(stop, Number(deadlineMs));',
+  `setInterval(() => { try { if (readFileSync(pidsFile, "utf8").trim().split(/\\s+/).length === 2) process.exit(${ORPHANED}); } catch {} }, 20);`,
 ].join("\n");
+/** The code an orphan start runs: the only processes its cleanup may stop by pid. */
+const ORPHAN_CODE = /lane8-claude\.mjs|lane8-hanging-cli\.mjs|lane8-orphan-mcp/;
+
+/** A stand-in CLI that records its own pid, as the real one does first, and then never starts an MCP server. */
+function hangingCli(): string {
+  const path = join(dir, "lane8-hanging-cli.mjs");
+  if (!existsSync(path)) {
+    writeFileSync(path, [
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      "const chunks = [];",
+      "for await (const c of process.stdin) chunks.push(c);",
+      "const script = JSON.parse(readFileSync(/lane8-script:(\\S+?\\.json)/.exec(Buffer.concat(chunks).toString(\"utf8\"))[1], \"utf8\"));",
+      "writeFileSync(script.pids, String(process.pid));",
+      "setInterval(() => {}, 1000);",
+    ].join("\n"));
+  }
+  return path;
+}
+
+interface OrphanStart {
+  parent: ChildProcess; files: ReturnType<typeof writeScript>["files"];
+  exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  /** Stops whatever of this start still runs, checking each process is its own, and fails if anything is left. */
+  cleanup(): Promise<void>;
+}
+function startOrphan(name: string, opts: { cli?: string; serverCommand?: string; deadlineMs?: number } = {}): OrphanStart {
+  const { message, files } = writeScript(dir, name, { calls: [] });
+  const server = opts.serverCommand ? { command: opts.serverCommand, args: [] } : { command: process.execPath, args: ["-e", "process.stdin.resume()", "lane8-orphan-mcp"] };
+  const config = JSON.stringify({ mcpServers: { stash: { ...server, env: {} } } });
+  const parent = spawn(process.execPath, ["-e", ORPHAN_PARENT, opts.cli ?? scriptedCli(dir), config, message, files.pids, String(opts.deadlineMs ?? 15_000)], { stdio: "ignore" });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => parent.once("exit", (code, signal) => r({ code, signal })));
+  const live = () => parent.exitCode === null && parent.signalCode === null;
+  const start: OrphanStart = {
+    parent, files, exited,
+    async cleanup() {
+      // The parent is this test's own child, held by its handle: asked first, so it stops the CLI group it started.
+      if (live()) parent.kill("SIGTERM");
+      try { await waitFor("the orphan test's parent to exit", () => !live(), 3_000); } catch { if (live()) parent.kill("SIGKILL"); }
+      // Then whatever its CLI recorded, one pid or two, but only while that pid still runs this scenario's code.
+      for (const pid of scriptPids(files)) if (running(pid) && ORPHAN_CODE.test(commandOf(pid) ?? "")) process.kill(pid, "SIGKILL");
+      await waitFor(`${name}: its parent and recorded processes to be gone`, () => !live() && scriptPids(files).every((pid) => !running(pid)), 5_000);
+    },
+  };
+  orphanStarts.add(start);
+  return start;
+}
+/** Every orphan-test start of this file, so teardown reaches them even when a test timed out while awaiting one. */
+const orphanStarts = new Set<OrphanStart>();
+async function stopOrphanStarts() {
+  const errors: unknown[] = [];
+  for (const o of orphanStarts) { try { await o.cleanup(); orphanStarts.delete(o); } catch (e) { errors.push(e); } }
+  if (errors.length) throw errors[0];
+}
+/** Parents and recorded processes of orphan-test starts that still run (a parent counts while its handle is live). */
+const orphanLeftovers = () => [...orphanStarts].flatMap((o) => [
+  ...(o.parent.exitCode === null && o.parent.signalCode === null ? [o.parent.pid!] : []),
+  ...scriptPids(o.files).filter((pid) => running(pid) && ORPHAN_CODE.test(commandOf(pid) ?? "")),
+]);
+
+/** A plain helper process this file starts and owns by its handle; teardown stops any still running. */
+const helpers = new Set<ChildProcess>();
+function helper(args: string[]): ChildProcess {
+  const child = spawn(process.execPath, args, { stdio: "ignore" });
+  helpers.add(child);
+  child.once("exit", () => helpers.delete(child));
+  return child;
+}
+async function stopHelpers() {
+  for (const child of helpers) child.kill("SIGKILL");
+  await waitFor("this file's helper processes to exit", () => helpers.size === 0, 5_000);
+}
+
+/**
+ * Runs `body` with a bystander process the test owns and the orphan starts it makes. Whatever `body` does or throws,
+ * every start is cleaned up before this returns, and it fails if a cleanup failed or the bystander was touched.
+ */
+async function orphanScenario(body: (start: typeof startOrphan, bystander: ChildProcess) => Promise<void>) {
+  const bystander = helper(["-e", "setInterval(() => {}, 1000)"]);
+  const started: OrphanStart[] = [];
+  let failure: unknown = null;
+  try {
+    await body((name, opts) => { const o = startOrphan(name, opts); started.push(o); return o; }, bystander);
+  } catch (e) { failure = e; }
+  const problems: unknown[] = [];
+  for (const o of started) { try { await o.cleanup(); } catch (e) { problems.push(e); } }
+  const intact = running(bystander.pid!);
+  bystander.kill("SIGKILL");
+  if (failure && problems.length) throw new AggregateError([failure, ...problems], "the orphan test failed and so did its cleanup");
+  if (failure) throw failure;
+  if (problems.length) throw problems[0];
+  if (!intact) throw new Error("an orphan cleanup stopped the bystander process");
+}
