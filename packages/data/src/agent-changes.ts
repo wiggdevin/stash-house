@@ -3,7 +3,7 @@ import {
   AGENT_CHANGE_ROWS_MAX, CanvasChromeConfigSchema, PICKS_MAX, STORE_CHANGE_ACTIONS, StoreAgentChangeSchema, boardRowKey, chromeRowKey, emptyRowDiffSet, itemRowKey,
   membershipRowKey, pickRowKey, saveRowKey,
   type BoardRowSnapshot, type CanvasChromeConfig, type ChromeRowSnapshot, type ItemRowSnapshot, type MembershipRowSnapshot, type MergeBoardsInput, type MergeCopy, type MergeDuplicate,
-  type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot,
+  type MergeImpact, type PickRowSnapshot, type RowDiff, type RowDiffSet, type RowEntity, type Save, type SaveRowSnapshot, type StashItem,
   type KitTail, type StoreAgentChange, type StoreChangeAction, type UndoConflict, type UndoCounts,
 } from "@stash/schema";
 import { MergeBoardsInputSchema } from "@stash/schema";
@@ -205,6 +205,33 @@ export function addSavesWithChange(store: Store, boardId: string, itemIds: strin
     const saves = store.addSaves(boardId, itemIds, part);
     const held = new Set(before.map((s) => s.id)), added = readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
     return { saves, created: added.length > 0, change: storeChange(store, "add_saves", { saves: added.map((s) => ({ before: null, after: s })) }) };
+  });
+}
+
+/** createItemWithChange was given an item the store already holds (409): creating it would overwrite that item. */
+export class ItemExistsError extends Error {
+  override readonly name = "ItemExistsError";
+  readonly status = 409 as const;
+  constructor(readonly itemId: string) { super(`item ${itemId} exists already`); }
+}
+export const isItemExistsError = (e: unknown): e is ItemExistsError => e instanceof ItemExistsError;
+
+/**
+ * store.putItem of a new item plus the exact change: the item row it created and, with `boardId`, the board save added
+ * with it. One transaction: an item the store already holds (ItemExistsError) or a board it cannot save to writes
+ * nothing.
+ */
+export function createItemWithChange(store: Store, item: StashItem, boardId?: string): { item: StashItem; saves: Save[]; change: StoreAgentChange } {
+  return store.transaction(() => {
+    if (readItemRow(store, item.id)) throw new ItemExistsError(item.id);
+    const created = store.putItem(item);
+    const before = boardId === undefined ? [] : readBoardSaveRows(store, boardId);
+    const saves = boardId === undefined ? [] : store.addSaves(boardId, [created.id]);
+    const held = new Set(before.map((s) => s.id)), added = boardId === undefined ? [] : readBoardSaveRows(store, boardId).filter((s) => !held.has(s.id));
+    return {
+      item: created, saves,
+      change: storeChange(store, "create_item", { items: [{ before: null, after: readItemRow(store, created.id)! }], saves: added.map((s) => ({ before: null, after: s })) }),
+    };
   });
 }
 
