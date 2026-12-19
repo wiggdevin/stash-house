@@ -2,9 +2,10 @@
 // the real route handlers, the real agent runner, the real Stash MCP server (spawned by a scripted fake CLI) and a
 // real sync server from the apps/sync test fixture. Nothing here touches the network, a model, the reference library
 // or a live service: the library is an empty synthetic library.json in a temp dir and generation stays mock.
+import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChatEvent } from "@stash/schema";
 
@@ -40,6 +41,8 @@ export interface Script {
   calls: [string, Record<string, unknown>][];
   /** set to false to finish without waiting at the hold */
   hold?: boolean;
+  /** how long the CLI waits at the hold before it gives up on its own (the CLI's default is 60 s) */
+  holdMs?: number;
   answer?: string;
 }
 export interface ScriptFiles { script: string; results: string; pids: string; hold: string }
@@ -60,6 +63,69 @@ export const releaseHold = (files: ScriptFiles) => writeFileSync(files.hold, "go
 export const atHold = (files: ScriptFiles) => existsSync(`${files.hold}.at`);
 export const scriptPids = (files: ScriptFiles): number[] =>
   existsSync(files.pids) ? readFileSync(files.pids, "utf8").trim().split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+
+/** True while `pid` runs (a process that exited is not running, even before its parent reaps it). */
+export function running(pid: number): boolean {
+  try { process.kill(pid, 0); } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+  try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return true; }
+}
+/** The command line of `pid`, or null when it is gone (Linux reads /proc, macOS asks ps). */
+export function commandOf(pid: number): string | null {
+  try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim() || null; } catch { /* not Linux, or gone */ }
+  if (existsSync("/proc/self")) return null;
+  try { return execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).trim() || null; } catch { return null; }
+}
+/** The fake CLI and the Stash MCP server it started: the only processes a lane 8 test may ever signal. */
+const OWN_CHILD = /lane8-claude\.mjs|packages[\\/]agent[\\/]bin[\\/]stash-mcp\.mjs/;
+/** Recorded pids of a script's CLI and MCP server that still run that code (a reused pid is never touched). */
+export const ownChildren = (files: ScriptFiles): number[] =>
+  scriptPids(files).filter((pid) => running(pid) && OWN_CHILD.test(commandOf(pid) ?? ""));
+
+export interface TrackedRun {
+  files: ScriptFiles;
+  runId?: string;
+  stream?: { cancel(): unknown; readonly ended: boolean };
+}
+/**
+ * The agent runs one test file started, so teardown can end them whatever state a failure left them in: register a
+ * run with `track` before starting it and fill in its id and stream as they arrive. `stop` releases each run's hold,
+ * cancels its stream (the runner then stops its process group), and waits until the run has left `liveRunIds`, its
+ * stream has ended and its recorded CLI and MCP server have exited. A run that is still not over after `graceMs` gets
+ * SIGKILL sent to those two recorded pids only, and `stop` then throws, so a hang fails the file instead of being
+ * swallowed. Nothing else is ever signalled.
+ */
+export function runGuard(liveRunIds: () => Iterable<string>) {
+  const live = new Set<TrackedRun>(), all = new Set<TrackedRun>();
+  const over = (r: TrackedRun) =>
+    ownChildren(r.files).length === 0 && (!r.stream || r.stream.ended) && (!r.runId || ![...liveRunIds()].includes(r.runId));
+  const settle = async (r: TrackedRun, ms: number) => {
+    const end = Date.now() + ms;
+    while (!over(r) && Date.now() < end) await sleep(25);
+    return over(r);
+  };
+  return {
+    track(files: ScriptFiles): TrackedRun { const r: TrackedRun = { files }; live.add(r); all.add(r); return r; },
+    /** The runs not yet stopped, in the order they were tracked. */
+    get live(): TrackedRun[] { return [...live]; },
+    /** Own processes of any run this guard ever tracked that still run: fixtures must stay while this is not empty. */
+    leftovers: (): number[] => [...all].flatMap((r) => ownChildren(r.files)),
+    async stop(graceMs = 10_000): Promise<void> {
+      const problems: string[] = [];
+      for (const r of [...live]) {
+        live.delete(r);
+        if (existsSync(dirname(r.files.hold))) writeFileSync(r.files.hold, "teardown");
+        await r.stream?.cancel();
+        if (await settle(r, graceMs)) continue;
+        const forced = ownChildren(r.files);
+        for (const pid of forced) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+        const ended = await settle(r, 5_000);
+        problems.push(`run ${r.runId ?? "(not started)"} of ${r.files.script} was still going after ${graceMs} ms` +
+          (forced.length ? `; sent SIGKILL to its own ${forced.join(", ")}` : "") + (ended ? "" : `; still not over: ${ownChildren(r.files).join(", ") || "its run or stream"}`));
+      }
+      if (problems.length) throw new Error(`agent teardown: ${problems.join(" | ")}`);
+    },
+  };
+}
 
 /** Parses an MCP tool result text (optionally wrapped in the untrusted-data line) as JSON. */
 export function toolJson(text: string): any {
