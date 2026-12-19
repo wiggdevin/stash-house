@@ -1,16 +1,10 @@
-/**
- * Search page URL state (owner: Agent-C): ?q=&favorite=1&board=&kind= . Pure helpers, shared by the server page and
- * the client filter bar, so the URL is the only source of the filters.
- */
 import { ItemKindSchema, type ListItemsQuery } from "@stash/schema";
+import type { LibraryFilterValue } from "@/favorites/LibraryFilters";
 import { browseQuery } from "@/library/browse-query";
 import { queryString } from "@/library/maker-api";
-import type { LibraryFilterValue } from "@/favorites/LibraryFilters";
 
 export type SearchParamsInput = Record<string, string | string[] | undefined>;
-
-/** A repeated parameter (?q=a&q=b) arrives as an array: use the first value. */
-const first = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v[0] : v);
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
 export interface SearchState {
   q: string;
@@ -24,15 +18,10 @@ export function parseSearchParams(sp: SearchParamsInput): SearchState {
   return {
     q: (first(sp.q) ?? "").trim(),
     ...(Object.keys(extra).length ? { extra } : {}),
-    filters: {
-      favorite: first(sp.favorite) === "1",
-      board: board ? board : null,
-      kind: ItemKindSchema.safeParse(first(sp.kind)).data ?? null,
-    },
+    filters: { favorite: first(sp.favorite) === "1", board: board || null, kind: ItemKindSchema.safeParse(first(sp.kind)).data ?? null },
   };
 }
 
-/** The /search URL for a state; empty values are left out. */
 export function searchHref({ q, filters, extra }: SearchState): string {
   const p = new URLSearchParams();
   if (q) p.set("q", q);
@@ -44,20 +33,11 @@ export function searchHref({ q, filters, extra }: SearchState): string {
   return s ? `/search?${s}` : "/search";
 }
 
-export function itemsQueryFor({ q, filters, extra }: SearchState, limit = 60): ListItemsQuery {
-  return {
-    ...extra,
-    q: q || undefined,
-    kind: filters.kind ?? undefined,
-    board: filters.board ?? undefined,
-    favorite: filters.favorite ? "1" : undefined,
-    limit,
-  };
-}
+export const itemsQueryFor = ({ q, filters, extra }: SearchState, limit = 60): ListItemsQuery => ({
+  ...extra, q: q || undefined, kind: filters.kind ?? undefined, board: filters.board ?? undefined, favorite: filters.favorite ? "1" : undefined, limit,
+});
 
-/** Empty-grid text for the current state. */
 export function emptyText({ q, filters, extra }: SearchState): string {
   if (q) return `No results for “${q}”.`;
-  if (filters.favorite && !filters.board && !filters.kind && !extra?.type) return "No favourites yet. Star an item to keep it here.";
-  return "Nothing matches these filters.";
+  return filters.favorite && !filters.board && !filters.kind && !extra?.type ? "No favourites yet. Star an item to keep it here." : "Nothing matches these filters.";
 }

@@ -1,10 +1,5 @@
 "use client";
-import { appPath } from "@stash/schema";
-/**
- * Filter bar of the search page (owner: Agent-C). The URL holds the state: a change pushes a new /search URL and the
- * server page re-renders the grid for it. Values arrive as props from the page, not from useSearchParams.
- */
-import type { Board } from "@stash/schema";
+import { appPath, type Board } from "@stash/schema";
 import { useRouter } from "next/navigation";
 import { LibraryFilters, NO_FILTERS, type LibraryFilterValue } from "@/favorites/LibraryFilters";
 import { searchHref, type SearchState } from "./search-query";

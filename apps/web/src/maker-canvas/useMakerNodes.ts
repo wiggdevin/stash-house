@@ -1,22 +1,12 @@
 "use client";
-/**
- * Frames and their native nodes (text, layer, shape, swatch), re-read when maker artboards change. Item nodes stay in
- * useItemNodes: CanvasAgentLayer and the "N items" chip count items only.
- */
 import { frameChildren, listFrames, root } from "@stash/doc";
 import { isNativeNodeType, type FrameNode, type MakerNode, type NativeNode } from "@stash/schema";
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 
-export interface MakerNodes {
-  /** Back to front. */
-  frames: FrameNode[];
-  /** Each frame's layers, back to front. */
-  children: Map<string, NativeNode[]>;
-  byId: Map<string, MakerNode>;
-}
+export interface MakerNodes { frames: FrameNode[]; children: Map<string, NativeNode[]>; byId: Map<string, MakerNode> }
 
-export const EMPTY_MAKER: MakerNodes = { frames: [], children: new Map(), byId: new Map() };
+const EMPTY_MAKER: MakerNodes = { frames: [], children: new Map(), byId: new Map() };
 
 export function readMakerNodes(doc: Y.Doc): MakerNodes {
   const frames = listFrames(doc);
@@ -32,7 +22,6 @@ export function readMakerNodes(doc: Y.Doc): MakerNodes {
   return { frames, children, byId };
 }
 
-/** Same snapshot unless something maker-shaped changed, so item-only updates do not redraw frames. */
 const same = (a: MakerNodes, b: MakerNodes) => a === b || JSON.stringify([...a.byId.values()]) === JSON.stringify([...b.byId.values()]);
 
 export function useMakerNodes(doc: Y.Doc | null): MakerNodes {
@@ -49,19 +38,16 @@ export function useMakerNodes(doc: Y.Doc | null): MakerNodes {
       subscribe(cb: () => void) {
         if (!doc) return () => {};
         const artboards: Y.AbstractType<any> = root(doc, "artboards");
-        const onUpdate = (_update: Uint8Array, _origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
-          const makerChanged = transaction.changedParentTypes.get(artboards)?.some(({ target }) => {
-            // An event on the root may add, replace or remove a frame or its children.
+        const onUpdate = (_u: Uint8Array, _o: unknown, _d: Y.Doc, tx: Y.Transaction) => {
+          const changed = tx.changedParentTypes.get(artboards)?.some(({ target }) => {
             if (target === artboards) return true;
             let node: Y.AbstractType<unknown> = target;
             while (node.parent && node.parent !== artboards) node = node.parent;
             if (!(node instanceof Y.Map)) return false;
-            const type = node.get("type");
-            const id = node.get("id");
-            // Membership changes can turn a layer into a card in the same map.
+            const type = node.get("type"), id = node.get("id");
             return type === "frame" || isNativeNodeType(type) || (typeof id === "string" && cache.current.nodes.byId.has(id));
           });
-          if (makerChanged && refresh()) cb();
+          if (changed && refresh()) cb();
         };
         doc.on("update", onUpdate);
         if (refresh()) cb();

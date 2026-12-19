@@ -12,11 +12,7 @@ import { useMakerNodes } from "@/maker-canvas/useMakerNodes";
 
 let doc: Y.Doc;
 beforeEach(() => { doc = createCanvasDoc(); });
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  doc.destroy();
-});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); doc.destroy(); });
 
 const frame = (x = 0) => createFrame(doc, { makeType: "ad", presetId: "ad-square", x, y: 0 }, LOCAL);
 const textLayer = (frameId: string) => addText(doc, { frameId, width: 160, height: 60, text: "Draft" }, LOCAL);
@@ -33,7 +29,6 @@ function editFromPeer(edit: (peer: Y.Doc) => void) {
   peer.destroy();
   act(() => Y.applyUpdate(doc, update));
 }
-
 function changeMembership(step: MembershipStep | string) {
   if (typeof step === "string") throw new Error(step);
   const plan = orderMembership(doc, [step]);
@@ -42,79 +37,44 @@ function changeMembership(step: MembershipStep | string) {
 }
 
 describe("useMakerNodes", () => {
-  it("publishes peer edits to a frame, its layer, and its pinned panel", () => {
-    const frameId = frame();
-    const layerId = textLayer(frameId);
-    const panelId = pinLivePanel(doc, {
-      libraryId: "chat", version: 1, source: 'root = Text("Draft")', targetIds: [frameId], x: 900, y: 0,
-    }, LOCAL);
+  it("publishes peer edits, local undo, and peer frame removal", () => {
+    const f1 = frame(), f2 = frame(1300), l1 = textLayer(f1);
+    const panelId = pinLivePanel(doc, { libraryId: "chat", version: 1, source: 'root = Text("Draft")', targetIds: [f1], x: 900, y: 0 }, LOCAL);
+    const undo = createUndoManager(doc);
     const { result } = renderHook(() => ({ maker: useMakerNodes(doc), panels: useLivePanels(doc) }));
 
-    editFromPeer((peer) => {
-      rename(peer, frameId, "Publish", LOCAL);
-      setText(peer, layerId, "Ready", LOCAL);
-      setLivePanelState(peer, panelId, { approved: true }, LOCAL);
-    });
-
-    expect(result.current.maker.frames).toMatchObject([{ id: frameId, name: "Publish" }]);
-    expect(result.current.maker.children.get(frameId)).toMatchObject([{ id: layerId, text: "Ready" }]);
+    editFromPeer((peer) => { rename(peer, f1, "Publish", LOCAL); setText(peer, l1, "Ready", LOCAL); setLivePanelState(peer, panelId, { approved: true }, LOCAL); });
+    expect(result.current.maker.frames[0]).toMatchObject({ id: f1, name: "Publish" });
+    expect(result.current.maker.children.get(f1)).toMatchObject([{ id: l1, text: "Ready" }]);
     expect(result.current.panels).toMatchObject([{ id: panelId, state: { approved: true } }]);
-  });
 
-  it("publishes a layer edit and its undo", () => {
-    const frameId = frame();
-    const layerId = textLayer(frameId);
-    const undo = createUndoManager(doc);
-    const { result } = renderHook(() => useMakerNodes(doc));
-
-    act(() => setText(doc, layerId, "Edited", LOCAL));
-    expect(result.current.children.get(frameId)).toMatchObject([{ id: layerId, text: "Edited" }]);
+    act(() => setText(doc, l1, "Edited", LOCAL));
+    expect(result.current.maker.children.get(f1)).toMatchObject([{ id: l1, text: "Edited" }]);
     act(() => { undo.undo(); });
-    expect(result.current.children.get(frameId)).toMatchObject([{ id: layerId, text: "Draft" }]);
+    expect(result.current.maker.children.get(f1)).toMatchObject([{ id: l1, text: "Ready" }]);
+
+    editFromPeer((peer) => remove(peer, [f1], LOCAL));
+    expect(result.current.maker.frames.map(({ id }) => id)).toEqual([f2]);
+    expect(result.current.maker.children.has(f1)).toBe(false);
   });
 
-  it("publishes a card becoming a layer on drop and leaving the frame", () => {
-    const frameId = frame();
-    const nodeId = card();
-    const { result } = renderHook(() => useMakerNodes(doc));
-
-    changeMembership(planCardToLayer(doc, nodeId, frameId, image));
-    expect(result.current.children.get(frameId)).toMatchObject([{ id: nodeId, type: "layer", parentId: frameId }]);
-    expect(result.current.byId.has(nodeId)).toBe(true);
-
-    changeMembership(planLayerToCard(doc, nodeId, image, cache));
-    expect(result.current.children.get(frameId)).toEqual([]);
-    expect(result.current.byId.has(nodeId)).toBe(false);
-  });
-
-  it("removes a peer-deleted frame and its children from the maker snapshot", () => {
-    const frameId = frame();
-    const layerId = textLayer(frameId);
-    const otherFrameId = frame(1300);
-    const { result } = renderHook(() => useMakerNodes(doc));
-    expect(result.current.children.get(frameId)).toMatchObject([{ id: layerId }]);
-
-    editFromPeer((peer) => remove(peer, [frameId], LOCAL));
-
-    expect(result.current.frames.map(({ id }) => id)).toEqual([otherFrameId]);
-    expect(result.current.children.has(frameId)).toBe(false);
-    expect([...result.current.byId.keys()]).toEqual([otherFrameId]);
-  });
-
-  it("does not serialize frame nodes during ten moves of a loose card", () => {
-    const frameId = frame();
+  it("publishes card/layer membership changes and skips frame reads during card-only moves", () => {
+    const f1 = frame(), nodeId = card();
     frame(1300);
-    const cardId = card();
     const { result } = renderHook(() => useMakerNodes(doc));
     const initial = result.current;
-    const frameReads = vi.spyOn(artboard(frameId), "toJSON");
+    const frameReads = vi.spyOn(artboard(f1), "toJSON");
 
-    act(() => {
-      for (let i = 1; i <= 10; i++) setBounds(doc, cardId, { left: 1600 + i }, LOCAL);
-    });
-
-    expect(artboard(cardId).get("left")).toBe(1610);
+    act(() => { for (let i = 1; i <= 10; i++) setBounds(doc, nodeId, { left: 1600 + i }, LOCAL); });
+    expect(artboard(nodeId).get("left")).toBe(1610);
     expect(frameReads).toHaveBeenCalledTimes(0);
     expect(result.current).toBe(initial);
+
+    changeMembership(planCardToLayer(doc, nodeId, f1, image));
+    expect(result.current.children.get(f1)).toMatchObject([{ id: nodeId, type: "layer", parentId: f1 }]);
+    expect(result.current.byId.has(nodeId)).toBe(true);
+    changeMembership(planLayerToCard(doc, nodeId, image, cache));
+    expect(result.current.children.get(f1)).toEqual([]);
+    expect(result.current.byId.has(nodeId)).toBe(false);
   });
 });

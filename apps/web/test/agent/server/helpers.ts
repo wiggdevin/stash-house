@@ -1,5 +1,6 @@
-/** Shared by the agent server tests: temp store paths (set before any @stash/data import), NDJSON reading, requests. */
-import { mkdtempSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,36 +10,37 @@ export function tempStore(name: string): string {
   const dir = mkdtempSync(join(tmpdir(), `stash-agent-${name}-`));
   process.env.STASH_DB = join(dir, "stash.db");
   process.env.STASH_STORE_MEDIA = join(dir, "store");
-  process.env.STASH_CANVAS_DB = join(dir,"canvas.db");
+  process.env.STASH_CANVAS_DB = join(dir, "canvas.db");
   return dir;
 }
 
-export const FAKE = (name: string) => fileURLToPath(new URL(`./fake-claude/${name}.mjs`, import.meta.url));
+const FAKE_RUNNER = fileURLToPath(new URL("./fake-claude/run.mjs", import.meta.url));
+const FAKE_DIR = join(tmpdir(), `stash-fake-claude-${createHash("sha256").update(FAKE_RUNNER).digest("hex").slice(0, 12)}`);
+let fakeReady = false;
 
-export const BASE = "http://127.0.0.1:5351";
-
-export function post(path: string, body: unknown, headers: Record<string, string> = {}, signal?: AbortSignal): Request {
-  return new Request(BASE + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal });
+export function FAKE(name: string): string {
+  if (!fakeReady) { mkdirSync(FAKE_DIR, { recursive: true }); chmodSync(FAKE_RUNNER, 0o755); fakeReady = true; }
+  const link = join(FAKE_DIR, `${name}.mjs`);
+  try { symlinkSync(FAKE_RUNNER, link); } catch { /* already exists */ }
+  return link;
 }
 
-/** Read NDJSON events one by one. */
+export const BASE = "http://127.0.0.1:5351";
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+export const post = (path: string, body: unknown, headers: Record<string, string> = {}, signal?: AbortSignal): Request =>
+  new Request((path.startsWith("http") ? path : BASE + path), { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal });
+
 export function ndjson(res: Response) {
-  const reader = res.body!.getReader();
-  const dec = new TextDecoder();
+  const reader = res.body!.getReader(), dec = new TextDecoder(), all: ChatEvent[] = [];
   let buf = "";
-  const all: ChatEvent[] = [];
   return {
     all,
     async next(): Promise<ChatEvent | null> {
       for (;;) {
         const i = buf.indexOf("\n");
-        if (i >= 0) {
-          const line = buf.slice(0, i);
-          buf = buf.slice(i + 1);
-          const e = JSON.parse(line) as ChatEvent;
-          all.push(e);
-          return e;
-        }
+        if (i >= 0) { const e = JSON.parse(buf.slice(0, i)) as ChatEvent; buf = buf.slice(i + 1); all.push(e); return e; }
         const r = await reader.read();
         if (r.done) return null;
         buf += dec.decode(r.value, { stream: true });
@@ -51,19 +53,10 @@ export function ndjson(res: Response) {
         if (pred(e)) return e;
       }
     },
-    async rest(): Promise<ChatEvent[]> {
-      while (await this.next());
-      return all;
-    },
+    async rest(): Promise<ChatEvent[]> { while (await this.next()); return all; },
   };
 }
 
-/**
- * A POST /api/generate body as the app sends it (Sol review WARN 1): priced first, carrying the approved tuple of that
- * estimate (the server refuses a run without one). The caller's maxCredits is kept, so a test can still approve less
- * than the price. A body the estimate refuses gets a placeholder tuple for the configured provider: the run is refused
- * for the same reason before the tuple is compared.
- */
 export async function withApproval(body: Record<string, unknown>): Promise<Record<string, unknown>> {
   if ("approved" in body) return body;
   const estimateRoute = await import("@/app/api/generate/estimate/route");
@@ -75,3 +68,61 @@ export async function withApproval(body: Record<string, unknown>): Promise<Recor
   const approved = priced?.approved ?? { provider, model: "unpriced", resolution: null, quality: null, aspect: "1:1", sourceCount: 0, credits: 0 };
   return { ...body, approved };
 }
+
+export async function startSyncHttp(
+  dir: string,
+  route?: (req: Request) => Promise<Response | null>,
+  syncOpts?: Record<string, unknown>,
+) {
+  const { fixtureGrant, reserveTestPort, startTestSync } = await import("../../../../sync/test/fixture");
+  const sync = await startTestSync({ dbPath: join(dir, "canvas.db"), ...syncOpts } as never);
+  process.env.STASH_SYNC_URL = `ws://127.0.0.1:${sync.port}`;
+  let origin = "";
+  const http = createServer(async (req, res) => {
+    const path = req.url ?? "";
+    if (/^\/api\/canvases\/[^/]+\/sync-grant$/.test(path)) {
+      const g = fixtureGrant(path.split("/")[3]!);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ token: g.token, documentName: g.name, expiresAt: g.expiresAt }));
+      return;
+    }
+    if (!route) { res.writeHead(404, { "content-type": "application/json" }); res.end("{}"); return; }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
+    const method = req.method ?? "GET";
+    const r = await route(new Request(`${origin}${path}`, { method, headers, ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(chunks) }) }));
+    res.writeHead(r?.status ?? 404, { "content-type": r?.headers.get("content-type") ?? "application/json" });
+    res.end(r ? Buffer.from(await r.arrayBuffer()) : "{}");
+  });
+  const lease = await reserveTestPort();
+  await new Promise<void>((r) => http.listen(lease.port, "127.0.0.1", r));
+  origin = `http://127.0.0.1:${lease.port}`;
+  return {
+    sync, origin,
+    async stop() { await new Promise((r) => http.close(r)); lease.release(); await sync.stop(); },
+  };
+}
+
+export function makeBarriers(dir: string) {
+  const bar = join(dir, "barriers");
+  mkdirSync(bar, { recursive: true });
+  let seq = 0;
+  return {
+    bar,
+    next: () => ++seq,
+    barrier: () => { const path = join(bar, `b${++seq}`); return { path, release: () => writeFileSync(path, "go") }; },
+    pidFile: () => join(bar, `p${++seq}`),
+    waitAt: async (paths: string[], max = 1000) => {
+      for (let i = 0; i < max && !paths.every((p) => existsSync(`${p}.at`)); i++) await sleep(10);
+    },
+  };
+}
+
+export const readRuns = <T = { argv: string[]; stdin: string }>(dir: string, rel = "agent-work/runs.jsonl"): T[] =>
+  readFileSync(join(dir, rel), "utf8").trim().split("\n").map((l) => JSON.parse(l) as T);
+export const parseBlock = (stdin: string) =>
+  JSON.parse(stdin.slice(stdin.indexOf("<untrusted_context>") + 19, stdin.indexOf("</untrusted_context>")).trim());
+export const systemArg = (argv: string[]) => argv[argv.indexOf("--append-system-prompt") + 1]!;
+export const mcpEnvOf = (argv: string[]) => JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!).mcpServers.stash.env as Record<string, string>;

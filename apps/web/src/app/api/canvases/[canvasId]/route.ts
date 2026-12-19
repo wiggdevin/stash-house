@@ -1,22 +1,11 @@
-/** DELETE /api/canvases/:canvasId (owner). Soft delete: the canvas leaves the list; its document and makes stay. */
-import { getIdentityStore, getStore, requireCanvasPhase } from "@stash/data";
+import { getIdentityStore, requireCanvasPhase } from "@stash/data";
 import { CANVAS_ID_PATTERN } from "@stash/schema";
-import { requestStoreScope } from "@/lib/auth/context";
-import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
-import { guarded, notFound, rejectForeignCaller, safeDecode } from "@/library/server/http";
+import { apiRoute, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
 
 const path = "/api/canvases/[canvasId]";
-type Ctx = { params: Promise<{ canvasId: string }> };
-
-async function handleDELETE(req: Request, ctx: Ctx) {
-  const denied = rejectForeignCaller(req);
-  if (denied) return denied;
+export const DELETE = apiRoute(path, "DELETE", async (req, ctx: { params: Promise<{ canvasId: string }> }) => {
   requireCanvasPhase(getIdentityStore());
   const id = safeDecode((await ctx.params).canvasId);
-  if (!CANVAS_ID_PATTERN.test(id)) return notFound("unknown canvas");
-  if (!getStore(requestStoreScope(req)).deleteCanvas(id)) return notFound("unknown canvas");
-  return Response.json({ deleted: id });
-}
-
-export const DELETE = scopedRoute(path, "DELETE", guarded(handleDELETE));
+  return !CANVAS_ID_PATTERN.test(id) || !storeOf(req).deleteCanvas(id) ? notFound("unknown canvas") : Response.json({ deleted: id });
+});
 export const OPTIONS = scopedOptions(path);

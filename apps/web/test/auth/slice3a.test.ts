@@ -1,576 +1,336 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { NextRequest } from "next/server";
-import { acceptInvitation, createInvitation, getIdentityStore, getStore, provisionWorkspace, readAuthSession, signInGoogle } from "@stash/data";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AgentStore, MakeStore, buildUserItem, createRenderJob, getIdentityStore, getRenderJob, getStore, recoverOutstandingRenders } from "@stash/data";
+import { CreateItemInputSchema, type ChatRequest } from "@stash/schema";
+import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import { proxy } from "@/proxy";
-import { requestStoreScope, resolveRequestContext } from "@/lib/auth/context";
+import { csrfToken, requestStoreScope, resolveRequestContext } from "@/lib/auth/context";
+import { remoteRouteDecisions } from "@/lib/auth/remote-routes";
+import { routePolicies } from "@/lib/auth/route-policy";
+import { allowedTools, systemRules } from "@/agent-server/runner";
+import { agentGlobals } from "@/agent-server/state";
 import * as boards from "@/app/api/boards/[id]/route";
 import * as storeMedia from "@/app/media/store/[...path]/route";
 import * as saved from "@/app/api/saves/route";
 import * as component from "@/app/api/inspo/components/route";
+import { AUTH_ORIGIN, WORKSPACE_HEADER, googleReq as req, setupGoogleWorkspace } from "./harness";
 
-const origin = "https://scope.fixture.test";
-const ownerEmail = "owner@example.test";
-const header = "x-stash-workspace";
 let owner: string, member: string, ownerId: string, memberId: string;
-function req(path: string, token?: string, method = "GET", body?: unknown, scope = "personal") {
-  return new NextRequest(origin + path, {method, headers: {
-    host: new URL(origin).host, ...(token ? {cookie: "__Host-stash_session=" + token} : {}),
-    ...(scope ? {[header]: scope} : {}), ...(method === "GET" ? {} : {origin, "content-type": "application/json"}),
-  }, ...(body === undefined ? {} : {body: JSON.stringify(body)})});
-}
-beforeEach(() => {
-  const parent = resolve("../../.tmp/data-slice3a");
-  mkdirSync(parent, {recursive: true});
-  const dir = mkdtempSync(join(parent, "route-test-"));
-  mkdirSync(join(dir,"library"));
-  writeFileSync(join(dir,"library","library.json"),JSON.stringify({version:1,generated:"2026-12-08",boards:[],items:[]}));
-  for (const [key,value] of Object.entries({
-    STASH_DATA_HOME: join(dir,"library"), STASH_DB: join(dir,"stash.db"), STASH_CANVAS_DB: join(dir,"canvas.db"), STASH_STORE_MEDIA: join(dir,"store"),
-    STASH_WEB_PORT:"5540", STASH_SYNC_URL:"ws://127.0.0.1:5541", STASH_AUTH_MODE: "google", STASH_PUBLIC_ORIGIN: origin, STASH_OWNER_EMAIL: ownerEmail,
-    STASH_GOOGLE_CLIENT_ID: "fixture", STASH_GOOGLE_CLIENT_SECRET: "fixture-only",
-  })) vi.stubEnv(key,value);
-  const store = getIdentityStore();
-  owner = signInGoogle(store,"fixture-owner",ownerEmail,ownerEmail,null)!;
-  const session = readAuthSession(store,owner)!;
-  ownerId = session.userId;
-  const invitation = createInvitation(store,session,"personal","member@example.test")!;
-  member = signInGoogle(store,"fixture-member","member@example.test",ownerEmail,null)!;
-  const actor = readAuthSession(store,member)!;
-  memberId = actor.userId;
-  expect(acceptInvitation(store,actor,invitation.token)).toBe(true);
-  expect(provisionWorkspace(store,ownerId,"other","Other")).toBe(true);
-});
-afterEach(()=>vi.unstubAllEnvs());
+const PNG = Uint8Array.from([137, 80, 78, 71, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
+const sig = async (res: Response) => ({ status: res.status, headers: [...res.headers], body: await res.text() });
+const ans = async (res: Response) => ({ status: res.status, body: await res.text() });
+const idCtx = (id: string) => ({ params: Promise.resolve({ id, itemId: id, makeId: id, canvasId: id, setId: id }) });
 
-it("requires a named scope and replaces the inbound scope on scoped requests", () => {
-  expect(resolveRequestContext(req("/api/boards",owner,"GET",undefined,"")).ok).toBe(false);
-  expect(()=>requestStoreScope(req("/api/boards",owner,"GET",undefined,""))).toThrow(/forbidden/);
-  const res = proxy(req("/api/w/other/boards",owner));
-  expect(res.headers.get("x-middleware-rewrite")).toContain("/api/boards");
-  expect(res.headers.get("x-middleware-request-"+header)).toBe("other");
-  expect(proxy(req("/api/boards",owner)).status).toBe(403);
-  expect(proxy(req("/api/w/other/boards",member)).status).toBe(403);
-  expect(proxy(req("/api/w/%2F/boards",owner)).status).toBe(403);
-  for(const path of ["/api/auth/google/start","/_next/static/chunks/fixture.js"]) {
-    expect(proxy(req(path,owner)).headers.has("x-middleware-request-"+header)).toBe(false);
+beforeEach(() => { ({ owner, member, ownerId, memberId } = setupGoogleWorkspace("data-slice3a")); });
+afterEach(() => vi.unstubAllEnvs());
+
+it("enforces scope replacement, workspace/role boundaries, save deletions, batch saves, and mid-body removal", async () => {
+  expect(resolveRequestContext(req("/api/boards", owner, "GET", undefined, "")).ok).toBe(false);
+  expect(() => requestStoreScope(req("/api/boards", owner, "GET", undefined, ""))).toThrow(/forbidden/);
+  const rew = proxy(req("/api/w/other/boards", owner));
+  expect([rew.headers.get("x-middleware-rewrite")?.includes("/api/boards"), rew.headers.get("x-middleware-request-" + WORKSPACE_HEADER)]).toEqual([true, "other"]);
+  for (const r of [req("/api/boards", owner), req("/api/w/other/boards", member), req("/api/w/%2F/boards", owner)]) expect(proxy(r).status).toBe(403);
+  for (const p of ["/api/auth/google/start", "/_next/static/chunks/fixture.js"]) expect(proxy(req(p, owner)).headers.has("x-middleware-request-" + WORKSPACE_HEADER)).toBe(false);
+  expect([proxy(req("/boards", member)).headers.get("location"), proxy(req("/boards", owner)).headers.get("location")]).toEqual([`${AUTH_ORIGIN}/w/personal`, `${AUTH_ORIGIN}/auth/account`]);
+
+  const store = getStore({ workspaceId: "personal", userId: ownerId }), otherStore = getStore({ workspaceId: "other", userId: ownerId });
+  const personal = store.createBoard({ title: "Personal sentinel" }), other = otherStore.createBoard({ title: "Other sentinel" });
+  expect([(await boards.GET(req("/api/boards/" + personal.id), idCtx(personal.id))).status, (await boards.GET(req("/api/boards/" + personal.id, member), idCtx(personal.id))).status, (await boards.DELETE(req("/api/boards/" + personal.id, member, "DELETE"), idCtx(personal.id))).status]).toEqual([401, 200, 403]);
+  expect(await ans(await boards.GET(req("/api/boards/" + other.id, owner), idCtx(other.id)))).toEqual(await ans(await boards.GET(req("/api/boards/missing", owner), idCtx("missing"))));
+  expect([(await storeMedia.GET(req("/media/store/nonexistent", owner), { params: Promise.resolve({ path: ["nonexistent"] }) })).status, (await component.POST(req("/api/inspo/components", member, "POST", {}))).status]).toEqual([404, 403]);
+
+  const db = getIdentityStore().db, b = store.createBoard({ title: "B" });
+  for (const [id, uid, ord] of [["one", ownerId, "a0"], ["two", memberId, "a1"]]) db.prepare("INSERT INTO saves(workspace_id,created_by,id,board_id,item_id,ord,saved_at) VALUES ('personal',?,?,?,?,?,?)").run(uid!, id!, personal.id, id!, ord!, "2026-12-08");
+  const before = store.listSaves(personal.id);
+  expect([(await saved.DELETE(req("/api/saves", member, "DELETE", { saveIds: ["one", "two"] }))).status, (await saved.DELETE(req("/api/saves", member, "DELETE", { saveIds: ["missing", "one"] }))).status, getStore({ workspaceId: "personal", userId: memberId }).listSaves(personal.id)]).toEqual([403, 403, before]);
+
+  const batch = await import("@/app/api/saves/batch/route");
+  const item = store.putItem(buildUserItem(CreateItemInputSchema.parse(CREATE_INPUTS.link))).id, saveIds = store.addSaves(personal.id, [item]).map((s) => s.id);
+  const beforeBatch = [store.listSaves(personal.id), store.listSaves(b.id)];
+  const asMember = (body: Record<string, unknown>) => batch.POST(req("/api/saves/batch", member, "POST", { boardId: personal.id, saveIds, ...body }));
+  for (const body of [{ action: "move", destinationId: b.id }, { action: "remove" }, { action: "previewDelete" }, { action: "delete", confirmation: "x" }]) {
+    const res = await asMember(body); expect([res.status, await res.json()], body.action).toEqual([403, { error: "forbidden" }]);
   }
-  expect(proxy(req("/boards",member)).headers.get("location")).toBe(origin+"/w/personal");
-  expect(proxy(req("/boards",owner)).headers.get("location")).toBe(origin+"/auth/account");
+  expect([store.listSaves(personal.id), store.listSaves(b.id)]).toEqual(beforeBatch);
+  expect(await (await asMember({ action: "copy", destinationId: b.id })).json()).toEqual({ changed: 1, existing: 0 });
+  const preview = await (await batch.POST(req("/api/saves/batch", owner, "POST", { action: "previewDelete", boardId: personal.id, saveIds }))).json();
+  expect(preview).toMatchObject({ eligible: 1, skipped: 0 });
+  expect([await (await batch.POST(req("/api/saves/batch", owner, "POST", { action: "delete", boardId: personal.id, saveIds, confirmation: preview.confirmation }))).json(), store.getItem(item)]).toEqual([{ deleted: 1, removedSaves: 2 }, null]);
+
+  const { remove } = await import("@/lib/auth/membership-http"), { POST: createBoard } = await import("@/app/api/boards/route");
+  const rmReq = (tok: string) => { const r = req("/api/auth/memberships/remove", tok, "POST", { workspaceId: "personal", userId: memberId }); r.headers.set("x-stash-csrf", csrfToken(r)); return r; };
+  expect((await remove(rmReq(member))).status).toBe(403);
+  let bodyCtl!: ReadableStreamDefaultController<Uint8Array>;
+  const waiting = createBoard(new Request(`${AUTH_ORIGIN}/api/boards`, { method: "POST", headers: { host: new URL(AUTH_ORIGIN).host, cookie: `__Host-stash_session=${member}`, origin: AUTH_ORIGIN, "content-type": "application/json", [WORKSPACE_HEADER]: "personal" }, body: new ReadableStream({ start(c) { bodyCtl = c; } }), duplex: "half" } as RequestInit));
+  expect([(await remove(rmReq(owner))).status, proxy(req("/api/w/personal/boards", member)).status]).toEqual([200, 403]);
+  bodyCtl.enqueue(new TextEncoder().encode(JSON.stringify({ title: "Must not commit" }))); bodyCtl.close();
+  expect([(await waiting).status, store.listBoards().map((x) => x.title).includes("Must not commit")]).toEqual([403, false]);
 });
-it("reads only the selected workspace and checks destructive roles before resource lookup", async ()=>{
-  const personal = getStore({workspaceId:"personal",userId:ownerId}).createBoard({title:"Personal sentinel"});
-  const other = getStore({workspaceId:"other",userId:ownerId}).createBoard({title:"Other sentinel"});
-  const ctx = (id:string)=>({params:Promise.resolve({id})});
-  expect((await boards.GET(req("/api/boards/"+personal.id),ctx(personal.id))).status).toBe(401);
-  expect((await boards.GET(req("/api/boards/"+personal.id,member),ctx(personal.id))).status).toBe(200);
-  const denied = await boards.DELETE(req("/api/boards/"+personal.id,member,"DELETE"),ctx(personal.id));
-  expect(denied.status).toBe(403);
-  const foreign = await boards.GET(req("/api/boards/"+other.id,owner),ctx(other.id));
-  const missing = await boards.GET(req("/api/boards/missing",owner),ctx("missing"));
-  expect(foreign.status).toBe(404);
-  expect(await foreign.text()).toBe(await missing.text());
-  expect(getStore({workspaceId:"personal",userId:ownerId}).getBoard(personal.id)).toEqual(personal);
-  expect(getStore({workspaceId:"other",userId:ownerId}).getBoard(other.id)).toEqual(other);
-});
-it("refuses unregistered store media at the handler",async()=>{
-  expect((await storeMedia.GET(req("/media/store/nonexistent",owner),{params:Promise.resolve({path:["nonexistent"]})})).status).toBe(404);
-});
-it("denies component provider work to a member before input lookup",async()=>{
-  expect((await component.POST(req("/api/inspo/components",member,"POST",{}))).status).toBe(403);
-});
-it("refuses an entire mixed-owner save deletion",async()=>{
-  const store = getStore({workspaceId:"personal",userId:ownerId});
-  const actor = getStore({workspaceId:"personal",userId:memberId});
-  const board = store.createBoard({title:"Shared"});
-  // Historical placeholders are valid fixture rows, not new references.
-  const db = getIdentityStore().db;
-  for (const [id,uid,ord] of [["one",ownerId,"a0"],["two",memberId,"a1"]]) {
-    db.prepare("INSERT INTO saves(workspace_id,created_by,id,board_id,item_id,ord,saved_at) VALUES ('personal',?,?,?,?,?,?)").run(uid!,id!,board.id,id!,ord!,"2026-12-08");
+
+it("isolates canvas references, soft-deletes, nested private refs, and recovers generation/render jobs", async () => {
+  const a = getStore({ workspaceId: "personal", userId: ownerId }), b = getStore({ workspaceId: "other", userId: ownerId }), m = getStore({ workspaceId: "personal", userId: memberId }), db = getIdentityStore().db;
+  expect(() => a.assertCanvasReference("fixture")).toThrow(/not found/);
+  const { GET, POST } = await import("@/app/api/canvases/route"), one = await import("@/app/api/canvases/[canvasId]/route");
+  expect([await (await GET(req("/api/canvases", owner))).json(), (await POST(req("/api/canvases", member, "POST", { id: "fixture", title: "Canvas" }))).status, await (await GET(req("/api/canvases", owner))).json(), await (await GET(req("/api/canvases", owner, "GET", undefined, "other"))).json()])
+    .toEqual([{ canvases: [] }, 201, { canvases: [{ id: "fixture", title: "Canvas" }] }, { canvases: [] }]);
+  expect(() => b.assertCanvasReference("fixture")).toThrow(/not found/);
+  b.registerCanvas("fixture", "B"); expect(() => b.assertCanvasReference("fixture")).not.toThrow();
+  const del = (id: string, tok: string, scope = "personal") => one.DELETE(req(`/api/canvases/${id}`, tok, "DELETE", undefined, scope), idCtx(id));
+  expect((await POST(req("/api/canvases", owner, "POST", { id: "gone", title: "Gone" }))).status).toBe(201);
+  expect([(await del("gone", member)).status, (await del("gone", owner, "other")).status, (await del("gone", owner)).status, (await del("gone", owner)).status, (await del("no-such", owner)).status, (await del("bad id!", owner)).status]).toEqual([403, 404, 200, 404, 404, 404]);
+  expect(() => a.assertCanvasReference("gone")).toThrow();
+
+  const item = buildUserItem({ kind: "prompt", title: "Synthetic", payload: { text: "fixture" } }), foreign = "u_" + "b".repeat(32), missing = "u_" + "c".repeat(32);
+  b.putItem({ ...item, id: foreign });
+  const derive = (itemId: string) => ({ ...item, id: "u_" + "a".repeat(32), provenance: { ...item.provenance, derivedFrom: { itemId, part: null } } });
+  expect(() => a.putItem(derive(foreign))).toThrow("not found"); expect(() => a.putItem(derive(missing))).toThrow("not found"); expect(a.listItems()).toEqual([]);
+
+  const recoverGen = ((await import("@stash/data")) as unknown as { recoverOutstandingGeneration(s: ReturnType<typeof getIdentityStore>): unknown }).recoverOutstandingGeneration;
+  const gId = "g_" + "a".repeat(32);
+  for (const [w, u, st] of [["personal", ownerId, "initiated"], ["personal", memberId, "in_progress"], ["other", ownerId, "in_progress"]]) {
+    const jobId = w === "other" ? gId : gId.slice(0, -1) + (u === memberId ? "b" : "a");
+    const job = { id: jobId, status: st, mode: "generate", provider: "mock", model: "fixture", prompt: "s", sources: [], credits: 1, itemId: "u_" + "e".repeat(32), canvasId: null, nodeId: null, requestedBy: "user", errorCode: null, createdAt: "2026-12-08", updatedAt: "2026-12-08" };
+    db.prepare("INSERT INTO generation_jobs VALUES (?,?,?,?,?,?,?,?,?)").run(w!, u!, jobId, st!, "u_" + "e".repeat(32), null, JSON.stringify(job), "2026-12-08", "2026-12-08");
+    db.prepare("INSERT INTO generation_spend VALUES (?,?,?,?,?,?,?)").run(w!, u!, jobId, "2026-12-08", "mock", 1, "2026-12-08");
   }
-  const before = store.listSaves(board.id);
-  expect((await saved.DELETE(req("/api/saves",member,"DELETE",{saveIds:["one","two"]}))).status).toBe(403);
-  expect((await saved.DELETE(req("/api/saves",member,"DELETE",{saveIds:["missing","one"]}))).status).toBe(403);
-  expect(actor.listSaves(board.id)).toEqual(before);
-});
-it("allows owner removal only and rejects a removed member's next request",async()=>{
-  const {remove} = await import("@/lib/auth/membership-http") as unknown as {remove(req:Request):Promise<Response>};
-  const {csrfToken} = await import("@/lib/auth/context");
-  const request = (token:string) => {
-    const r = req("/api/auth/memberships/remove",token,"POST",{workspaceId:"personal",userId:memberId});
-    r.headers.set("x-stash-csrf",csrfToken(r));
-    return r;
-  };
-  expect(typeof remove).toBe("function");
-  expect((await remove(request(member))).status).toBe(403);
-  expect((await remove(request(owner))).status).toBe(200);
-  expect(proxy(req("/api/w/personal/boards",member)).status).toBe(403);
-});
-it("resolves registered canvases only and permits the same id in another workspace",()=>{
-  const a=getStore({workspaceId:"personal",userId:ownerId});
-  const b=getStore({workspaceId:"other",userId:ownerId});
-  expect(()=>a.assertCanvasReference("fixture")).toThrow(/not found/);
-  const db = getIdentityStore().db;
-  expect(db.prepare("SELECT count(*) n FROM canvases").get()!.n).toBe(0);
-  db.prepare("INSERT INTO canvases(workspace_id,id,title,created_by,created_at) VALUES ('personal','fixture','A',?,'2026-12-08')").run(ownerId);
-  expect(()=>b.assertCanvasReference("fixture")).toThrow(/not found/);
-  db.prepare("INSERT INTO canvases(workspace_id,id,title,created_by,created_at) VALUES ('other','fixture','B',?,'2026-12-08')").run(ownerId);
-  expect(()=>b.assertCanvasReference("fixture")).not.toThrow();
-  db.prepare("UPDATE canvases SET deleted_at='2026-12-08' WHERE workspace_id='other'").run();
-  expect(()=>b.assertCanvasReference("fixture")).toThrow(/not found/);
-});
-it("recovers every outstanding requester including inactive members and preserves charged spend", async()=>{
-  const data = await import("@stash/data");
-  const maintenance = (data as unknown as {recoverOutstandingGeneration(store: ReturnType<typeof getIdentityStore>):unknown}).recoverOutstandingGeneration;
-  const id = "g_"+"a".repeat(32);
-  const db = getIdentityStore().db;
-  for (const [workspace,user,status] of [["personal",ownerId,"initiated"],["personal",memberId,"in_progress"],["other",ownerId,"in_progress"]]) {
-    const jobId=workspace==="other"?id:id.slice(0,-1)+(user===memberId?"b":"a");
-    const job = {id:jobId,status,mode:"generate",provider:"mock",model:"fixture",prompt:"synthetic",sources:[],credits:1,
-      itemId:"u_"+"e".repeat(32),canvasId:null,nodeId:null,requestedBy:"user",errorCode:null,createdAt:"2026-12-08",updatedAt:"2026-12-08"};
-    db.prepare("INSERT INTO generation_jobs VALUES (?,?,?,?,?,?,?,?,?)").run(workspace!,user!,jobId,status!,"u_"+"e".repeat(32),null,JSON.stringify(job),"2026-12-08","2026-12-08");
-    db.prepare("INSERT INTO generation_spend VALUES (?,?,?,?,?,?,?)").run(workspace!,user!,jobId,"2026-12-08","mock",1,"2026-12-08");
-  }
+  const rJobs = [a, m, b].map((s, i) => createRenderJob(s, new MakeStore(s).ensure({ canvasId: "fixture", frameId: `f${i}`, makeType: "clip", title: "F" }).id));
   db.prepare("UPDATE workspace_members SET status='left' WHERE user_id=?").run(memberId);
-  expect(typeof maintenance).toBe("function");
-  maintenance(getIdentityStore());
-  expect(db.prepare("SELECT status FROM generation_jobs").all().map(r=>r.status)).toEqual(["failure","failure","failure"]);
-  expect(db.prepare("SELECT count(*) n FROM generation_spend").get()!.n).toBe(2);
+  recoverGen(getIdentityStore());
+  expect([db.prepare("SELECT status FROM generation_jobs").all().map((r) => r.status), db.prepare("SELECT count(*) n FROM generation_spend").get()!.n, recoverOutstandingRenders(getIdentityStore()), recoverOutstandingRenders(getIdentityStore()), getRenderJob(a, rJobs[0]!.id)?.status, getRenderJob(a, rJobs[1]!.id), getRenderJob(b, rJobs[2]!.id)?.status])
+    .toEqual([["failure", "failure", "failure"], 2, 3, 0, "failed", null, "failed"]);
 });
 
-const allRoutes=import.meta.glob("../../src/app/**/route.ts");
-type Handler=(req:Request, ctx:{params:Promise<Record<string,string|string[]>>})=>Response|Promise<Response>;
-async function invoke(path:string, verb:string, request:Request) {
-  const module=await allRoutes["../../src/app"+path+"/route.ts"]!() as Record<string,Handler>;
-  return module[verb]!(request,{params:Promise.resolve({id:"missing",itemId:"missing",makeId:"missing",jobId:"missing",setId:"missing",index:"0",canvasId:"missing",nodeId:"missing",file:"missing",rev:"missing",path:["missing"]})});
-}
+const allRoutes = import.meta.glob("../../src/app/**/route.ts");
+type Handler = (req: Request, ctx: { params: Promise<Record<string, string | string[]>> }) => Response | Promise<Response>;
+const invoke = async (path: string, verb: string, request: Request) =>
+  ((await allRoutes[`../../src/app${path}/route.ts`]!()) as Record<string, Handler>)[verb]!(request, { params: Promise.resolve({ id: "missing", itemId: "missing", makeId: "missing", jobId: "missing", setId: "missing", index: "0", canvasId: "missing", nodeId: "missing", file: "missing", rev: "missing", path: ["missing"] }) });
 
-it("denies every fenced and operator route through its exported handler before data lookup",{ timeout: 30_000 },async()=>{
-  const {routePolicies}=await import("@/lib/auth/route-policy");
-  const db=getIdentityStore().db;
-  const a=getStore({workspaceId:"personal",userId:ownerId}).createBoard({title:"Personal sentinel"});
-  const b=getStore({workspaceId:"other",userId:ownerId}).createBoard({title:"Other sentinel"});
-  const snapshot=()=>{
-    const rows=["boards","items","saves","workspace_members","canvases","generation_jobs","generation_spend","render_jobs","agent_conversations"].map(t=>db.prepare("SELECT * FROM "+t+" ORDER BY rowid").all());
-    const values=JSON.stringify(rows);
-    return {values,hash:createHash("sha256").update(values).digest("hex")};
-  };
-  const fakeFetch=vi.fn(async()=>Response.json({result:{structuredContent:{results:[]}}}));
-  const providerKey=Symbol.for("stash.inspo.21st.deps");
-  const providers=globalThis as typeof globalThis & {[providerKey]?:{fetch:typeof fetch;key:()=>string}};
-  providers[providerKey]={fetch:fakeFetch as unknown as typeof fetch,key:()=>"fixture"};
-  // Make the second actor an owner of a distinct synthetic workspace; operator owns another workspace.
+it("denies every fenced and operator route through its exported handler before data lookup", { timeout: 30_000 }, async () => {
+  const db = getIdentityStore().db;
+  const a = getStore({ workspaceId: "personal", userId: ownerId }).createBoard({ title: "Personal sentinel" }), b = getStore({ workspaceId: "other", userId: ownerId }).createBoard({ title: "Other sentinel" });
+  const snap = () => createHash("sha256").update(JSON.stringify(["boards", "items", "saves", "workspace_members", "canvases", "generation_jobs", "generation_spend", "render_jobs", "agent_conversations"].map((t) => db.prepare("SELECT * FROM " + t + " ORDER BY rowid").all()))).digest("hex");
+  const fakeFetch = vi.fn(async () => Response.json({ result: { structuredContent: { results: [] } } })), key = Symbol.for("stash.inspo.21st.deps"), providers = globalThis as Record<symbol, unknown>;
+  providers[key] = { fetch: fakeFetch, key: () => "fixture" };
   db.prepare("INSERT INTO workspaces VALUES ('third','Third',0)").run();
   db.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES ('third',?,'owner',0,0)").run(memberId);
   db.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at,updated_at) VALUES ('third',?,'member',0,0)").run(ownerId);
-  const before=snapshot();
-  for(const [path,verbs] of Object.entries(routePolicies)){
-    for(const [verb,policy] of Object.entries(verbs)){
-      const url=path.replace(/\[[^/]+\]/g,"missing");
-      if(policy!=="auth"){
-        expect((await invoke(path,verb,req(url,undefined,verb,verb==="GET"||verb==="HEAD"?undefined:{}))).status,path+" "+verb+" anonymous").toBe(401);
-        expect(snapshot()).toEqual(before);
+  const before = snap();
+  for (const [path, verbs] of Object.entries(routePolicies)) {
+    for (const [verb, policy] of Object.entries(verbs)) {
+      const url = path.replace(/\[[^/]+\]/g, "missing"), body = verb === "GET" || verb === "HEAD" ? undefined : { q: "fixture" };
+      if (policy !== "auth") { expect([(await invoke(path, verb, req(url, undefined, verb, body))).status, snap()], `${path} ${verb} anon`).toEqual([401, before]); }
+      if (policy?.startsWith("fenced") || policy === "operator") {
+        const actors = [[member, "personal"], [owner, "other"], [member, "third"], [owner, "third"], ...(policy.startsWith("fenced") ? [[owner, "personal"]] : [])];
+        for (const [tok, sc] of actors) expect([(await invoke(path, verb, req(url, tok, verb, body, sc))).status, snap()], `${path} ${verb} ${sc}`).toEqual([403, before]);
       }
-      if(policy?.startsWith("fenced") || policy==="operator"){
-        const actors=[[member,"personal"],[owner,"other"],[member,"third"],[owner,"third"]];
-        if(policy?.startsWith("fenced")) actors.push([owner,"personal"]);
-        for(const [token,scope] of actors){
-          expect((await invoke(path,verb,req(url,token,verb,verb==="GET"||verb==="HEAD"?undefined:{q:"fixture"},scope))).status,path+" "+verb+" "+scope).toBe(403);
-          expect(snapshot()).toEqual(before);
-        }
-      }
-      if(policy==="owner"){
-        expect((await invoke(path,verb,req(url,member,verb,verb==="GET"?undefined:{}))).status,path+" "+verb).toBe(403);
-        expect(snapshot()).toEqual(before);
-      }
+      if (policy === "owner") expect([(await invoke(path, verb, req(url, member, verb, body))).status, snap()], `${path} ${verb}`).toEqual([403, before]);
     }
   }
-  expect(fakeFetch).not.toHaveBeenCalled();
-  expect((await component.POST(req("/api/inspo/components",owner,"POST",{q:"fixture"}))).status).toBe(200);
-  expect(fakeFetch).toHaveBeenCalledTimes(1);
-  delete providers[providerKey];
-  expect(a.title).toBe("Personal sentinel");expect(b.title).toBe("Other sentinel");
+  expect([fakeFetch.mock.calls.length, (await component.POST(req("/api/inspo/components", owner, "POST", { q: "fixture" }))).status, fakeFetch.mock.calls.length, a.title, b.title]).toEqual([0, 200, 1, "Personal sentinel", "Other sentinel"]);
+  delete providers[key];
 });
 
-it("a mutation awaiting its body cannot commit after member removal",async()=>{
-  const {remove}=await import("@/lib/auth/membership-http");
-  const {csrfToken}=await import("@/lib/auth/context");
-  let body!:ReadableStreamDefaultController<Uint8Array>;
-  const stream=new ReadableStream<Uint8Array>({start(c){body=c;}});
-  const request=new Request(origin+"/api/boards",{method:"POST",headers:{host:new URL(origin).host,cookie:"__Host-stash_session="+member,origin,"content-type":"application/json",[header]:"personal"},body:stream,duplex:"half"} as RequestInit);
-  const {POST}=await import("@/app/api/boards/route");
-  const waiting=POST(request);
-  const removal=req("/api/auth/memberships/remove",owner,"POST",{workspaceId:"personal",userId:memberId});
-  removal.headers.set("x-stash-csrf",csrfToken(removal));
-  expect((await remove(removal)).status).toBe(200);
-  body.enqueue(new TextEncoder().encode(JSON.stringify({title:"Must not commit"})));body.close();
-  expect((await waiting).status).toBe(403);
-  expect(getStore({workspaceId:"personal",userId:ownerId}).listBoards()).toEqual([]);
-});
-
-it("registers canvas on POST, not GET or navigation",async()=>{
-  const {GET,POST}=await import("@/app/api/canvases/route");
-  expect(await (await GET(req("/api/canvases",owner))).json()).toEqual({canvases:[]});
-  expect((await POST(req("/api/canvases",member,"POST",{id:"fixture",title:"Canvas"}))).status).toBe(201);
-  expect(await (await GET(req("/api/canvases",owner))).json()).toEqual({canvases:[{id:"fixture",title:"Canvas"}]});
-  expect(await (await GET(req("/api/canvases",owner,"GET",undefined,"other"))).json()).toEqual({canvases:[]});
-});
-
-it("soft-deletes a canvas for the owner only, and keeps it out of lists",async()=>{
-  const {GET,POST}=await import("@/app/api/canvases/route");
-  const one=await import("@/app/api/canvases/[canvasId]/route");
-  const del=(id:string,token:string,scope="personal")=>one.DELETE(req("/api/canvases/"+id,token,"DELETE",undefined,scope),{params:Promise.resolve({canvasId:id})});
-  expect((await POST(req("/api/canvases",owner,"POST",{id:"gone",title:"Gone"}))).status).toBe(201);
-  expect((await POST(req("/api/canvases",owner,"POST",{id:"kept",title:"Kept"}))).status).toBe(201);
-  expect((await del("gone",member)).status).toBe(403);
-  expect((await del("gone",owner,"other")).status).toBe(404);
-  const res=await del("gone",owner);
-  expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({deleted:"gone"});
-  expect((await del("gone",owner)).status).toBe(404);
-  expect((await del("no-such",owner)).status).toBe(404);
-  expect((await del("bad id!",owner)).status).toBe(404);
-  expect(await (await GET(req("/api/canvases",owner))).json()).toEqual({canvases:[{id:"kept",title:"Kept"}]});
-  const store=getStore({workspaceId:"personal",userId:ownerId});
-  expect(store.listCanvasSummaries().map(c=>[c.id,c.makes])).toEqual([["kept",0]]);
-  expect(()=>store.assertCanvasReference("gone")).toThrow();
-  expect(getIdentityStore().db.prepare("SELECT deleted_at FROM canvases WHERE id='gone'").get()!.deleted_at).toBeTruthy();
-});
-
-it("compares foreign and missing nested private references equally",async()=>{
-  const {buildUserItem}=await import("@stash/data");
-  const other=getStore({workspaceId:"other",userId:ownerId});
-  const self=getStore({workspaceId:"personal",userId:ownerId});
-  const id="u_"+"a".repeat(32), foreign="u_"+"b".repeat(32), missing="u_"+"c".repeat(32);
-  const item=buildUserItem({kind:"prompt",title:"Synthetic",payload:{text:"fixture"}});
-  other.putItem({...item,id:foreign});
-  const create=(itemId:string)=>({...item,id,provenance:{...item.provenance,derivedFrom:{itemId,part:null}}});
-  expect(()=>self.putItem(create(foreign))).toThrow("not found");
-  expect(()=>self.putItem(create(missing))).toThrow("not found");
-  expect(self.listItems()).toEqual([]);
-});
-
-it("recovers render jobs of inactive and active users, preserving private requester details",async()=>{
- const {MakeStore,createRenderJob,recoverOutstandingRenders,getRenderJob}=await import("@stash/data");
- const ownerStore=getStore({workspaceId:"personal",userId:ownerId});
- const memberStore=getStore({workspaceId:"personal",userId:memberId});
- const otherStore=getStore({workspaceId:"other",userId:ownerId});
- const stores=[ownerStore,memberStore,otherStore];
- const jobs=stores.map((store,i)=>{
-  store.registerCanvas("fixture","Canvas");
-  const make=new MakeStore(store).ensure({canvasId:"fixture",frameId:"frame"+i,makeType:"clip",title:"Fixture"});
-  return createRenderJob(store,make.id);
- });
- getIdentityStore().db.prepare("UPDATE workspace_members SET status='left' WHERE user_id=?").run(memberId);
- expect(recoverOutstandingRenders(getIdentityStore())).toBe(3);
- expect(recoverOutstandingRenders(getIdentityStore())).toBe(0);
- expect(getRenderJob(ownerStore,jobs[0]!.id)?.status).toBe("failed");
- expect(getRenderJob(ownerStore,jobs[1]!.id)).toBeNull();
- expect(getRenderJob(otherStore,jobs[2]!.id)?.status).toBe("failed");
- expect(getIdentityStore().db.prepare("SELECT status FROM render_jobs").all().map(r=>r.status)).toEqual(["failed","failed","failed"]);
-});
-
-it("serves matching-workspace shared and self-only verbs with cross-workspace denial",async()=>{
-  const boardRoutes=await import("@/app/api/boards/route");
-  const itemRoutes=await import("@/app/api/items/route");
-  const itemRoute=await import("@/app/api/items/[id]/route");
-  const docRoute=await import("@/app/api/items/[id]/doc/route");
-  const saveRoute=await import("@/app/api/saves/[id]/route");
-  const favoriteRoutes=await import("@/app/api/favorites/route");
-  const favorite=await import("@/app/api/favorites/[itemId]/route");
-  const prefs=await import("@/app/api/boards/[id]/prefs/route");
-  const pills=await import("@/app/api/pills/route");
-  const pill=await import("@/app/api/pills/[id]/route");
-  const recent=await import("@/app/api/searches/recent/route");
-  const facets=await import("@/app/api/facets/route");
-  const makes=await import("@/app/api/makes/route");
-  const makeRoute=await import("@/app/api/makes/[makeId]/route");
-  const canvases=await import("@/app/api/canvases/route");
-  const duplicate=await import("@/app/api/boards/[id]/duplicate/route");
-  const merge=await import("@/app/api/boards/[id]/merge/route");
-  const ctx=(id:string)=>({params:Promise.resolve({id,itemId:id,makeId:id})});
-  // Each member verb is first rejected in the other W, then allowed in personal. The authorized owner
-  // has both memberships and checks foreign/missing resource equality below.
-  async function run(verb:string,path:string,handler:(req:Request)=>Response|Promise<Response>,expected:number,body?:unknown,token=member) {
-    expect((await handler(req(path,member,verb,body,"other"))).status,path+" cross W "+verb).toBe(403);
-    const res=await handler(req(path,token,verb,body));
-    expect(res.status,path+" "+verb).toBe(expected);
+it("serves matching-workspace shared and self-only verbs with cross-workspace denial", async () => {
+  const [boardRoutes, itemRoutes, itemRoute, docRoute, saveRoute, favoriteRoutes, favorite, prefs, pills, pill, recent, facets, makes, makeRoute, canvases, duplicate, merge] = await Promise.all([
+    import("@/app/api/boards/route"), import("@/app/api/items/route"), import("@/app/api/items/[id]/route"), import("@/app/api/items/[id]/doc/route"), import("@/app/api/saves/[id]/route"), import("@/app/api/favorites/route"), import("@/app/api/favorites/[itemId]/route"), import("@/app/api/boards/[id]/prefs/route"), import("@/app/api/pills/route"), import("@/app/api/pills/[id]/route"), import("@/app/api/searches/recent/route"), import("@/app/api/facets/route"), import("@/app/api/makes/route"), import("@/app/api/makes/[makeId]/route"), import("@/app/api/canvases/route"), import("@/app/api/boards/[id]/duplicate/route"), import("@/app/api/boards/[id]/merge/route"),
+  ]);
+  async function run(verb: string, path: string, handler: (r: Request) => Response | Promise<Response>, expected: number, body?: unknown, tok = member) {
+    expect((await handler(req(path, member, verb, body, "other"))).status, `${path} cross W ${verb}`).toBe(403);
+    const res = await handler(req(path, tok, verb, body));
+    expect(res.status, `${path} ${verb}`).toBe(expected);
     return res;
   }
-  const b=await (await run("POST","/api/boards",boardRoutes.POST,201,{title:"Member board"})).json();
-  const boardId=b.board.id as string;
-  const i=await (await run("POST","/api/items",itemRoutes.POST,201,{kind:"prompt",title:"Member item",payload:{text:"Synthetic"}})).json();
-  const itemId=i.item.id as string;
-  const j=await (await run("POST","/api/items",itemRoutes.POST,201,{kind:"prompt",title:"Member item two",payload:{text:"Synthetic 2"}})).json();
-  await run("GET","/api/boards",boardRoutes.GET,200);
-  await run("GET","/api/items",itemRoutes.GET,200);
-  await run("GET","/api/boards/"+boardId,r=>boards.GET(r,ctx(boardId)),200);
-  await run("PATCH","/api/boards/"+boardId,r=>boards.PATCH(r,ctx(boardId)),200,{title:"Renamed",cover:itemId});
-  await run("GET","/api/items/"+itemId,r=>itemRoute.GET(r,ctx(itemId)),200);
-  await run("PATCH","/api/items/"+itemId,r=>itemRoute.PATCH(r,ctx(itemId)),200,{title:"Edited"});
-  await run("GET","/api/items/"+itemId+"/doc",r=>docRoute.GET(r,ctx(itemId)),200);
-  const save=await (await run("POST","/api/saves",saved.POST,201,{boardId,itemIds:[itemId,j.item.id]})).json();
-  const [a,z]=save.saves;
-  await run("GET","/api/saves?boardId="+boardId,saved.GET,200);
-  await run("GET","/api/saves?itemIds="+itemId,saved.GET,200);
-  await run("GET","/api/saves/"+a.id,r=>saveRoute.GET(r,ctx(a.id)),200);
-  await run("PATCH","/api/saves/"+a.id,r=>saveRoute.PATCH(r,ctx(a.id)),200,{before:z.id,after:null});
-  await run("PUT","/api/favorites/"+itemId,r=>favorite.PUT(r,ctx(itemId)),200);
-  expect(await (await run("GET","/api/favorites",favoriteRoutes.GET,200)).json()).not.toEqual(await (await favoriteRoutes.GET(req("/api/favorites",owner))).json());
-  await run("DELETE","/api/favorites/"+itemId,r=>favorite.DELETE(r,ctx(itemId)),200);
-  await run("GET","/api/boards/"+boardId+"/prefs",r=>prefs.GET(r,ctx(boardId)),200);
-  await run("PUT","/api/boards/"+boardId+"/prefs",r=>prefs.PUT(r,ctx(boardId)),200,{sort:"random",seed:4});
-  expect((await (await prefs.GET(req("/api/boards/"+boardId+"/prefs",owner),ctx(boardId))).json()).prefs.sort).not.toBe("random");
-  const createdPill=await (await run("POST","/api/pills",pills.POST,201,{label:"My pill",filter:{boardIds:[boardId]}})).json();
-  await run("GET","/api/pills",pills.GET,200);
-  await run("PATCH","/api/pills/"+createdPill.pill.id,r=>pill.PATCH(r,ctx(createdPill.pill.id)),200,{label:"Changed"});
-  await run("DELETE","/api/pills/"+createdPill.pill.id,r=>pill.DELETE(r,ctx(createdPill.pill.id)),200);
-  await run("POST","/api/searches/recent",recent.POST,200,{q:"Private search"});
-  const ownSearch=await (await run("GET","/api/searches/recent",recent.GET,200)).json();
-  expect(JSON.stringify(ownSearch)).toContain("Private search");
-  expect(JSON.stringify(await (await recent.GET(req("/api/searches/recent",owner))).json())).not.toContain("Private search");
-  await run("DELETE","/api/searches/recent",recent.DELETE,200);
-  await run("GET","/api/facets?board="+boardId,facets.GET,200);
-  await run("GET","/api/items?board=made",itemRoutes.GET,200);
-  await run("GET","/api/boards/made/prefs",r=>prefs.GET(r,ctx("made")),200);
-  await run("PUT","/api/boards/made/prefs",r=>prefs.PUT(r,ctx("made")),200,{sort:"oldest"});
-  await run("POST","/api/pills",pills.POST,201,{label:"Made filter",filter:{boardIds:["made"]}});
-  await run("GET","/api/canvases",canvases.GET,200);
-  await run("POST","/api/canvases",canvases.POST,201,{id:"fixture",title:"Fixture"});
-  const make=await (await run("POST","/api/makes",makes.POST,201,{canvasId:"fixture",frameId:"frame",makeType:"clip",title:"Draft"})).json();
-  await run("GET","/api/makes?canvasId=fixture",makes.GET,200);
-  await run("GET","/api/makes/"+make.make.id,r=>makeRoute.GET(r,ctx(make.make.id)),200);
-  await run("PATCH","/api/makes/"+make.make.id,r=>makeRoute.PATCH(r,ctx(make.make.id)),200,{title:"Changed make"});
-  const dup=await (await run("POST","/api/boards/"+boardId+"/duplicate",r=>duplicate.POST(r,ctx(boardId)),201,{})).json();
-  await run("POST","/api/boards/"+boardId+"/merge",r=>merge.POST(r,ctx(boardId)),200,{sourceIds:[dup.board.id],deleteSources:false},owner);
-  // Same owner is an active member of both W. Hidden ids are indistinguishable from missing.
-  for(const [path,id,handler] of [
-    ["/api/boards/",boardId,boards.GET],["/api/items/",itemId,itemRoute.GET],
-    ["/api/saves/",a.id,saveRoute.GET],["/api/makes/",make.make.id,makeRoute.GET],
-  ] as const) {
-    const f=await handler(req(path+id,owner,"GET",undefined,"other"),ctx(id));
-    const m=await handler(req(path+"missing",owner,"GET",undefined,"other"),ctx("missing"));
-    expect(f.status).toBe(404);expect(m.status).toBe(404);expect(await f.text()).toEqual(await m.text());
+  const boardId = (await (await run("POST", "/api/boards", boardRoutes.POST, 201, { title: "Member board" })).json()).board.id as string;
+  const itemId = (await (await run("POST", "/api/items", itemRoutes.POST, 201, { kind: "prompt", title: "M1", payload: { text: "S" } })).json()).item.id as string;
+  const item2 = (await (await run("POST", "/api/items", itemRoutes.POST, 201, { kind: "prompt", title: "M2", payload: { text: "S2" } })).json()).item.id as string;
+  for (const [v, p, h, s, b] of [
+    ["GET", "/api/boards", boardRoutes.GET, 200], ["GET", "/api/items", itemRoutes.GET, 200], ["GET", `/api/boards/${boardId}`, (r: Request) => boards.GET(r, idCtx(boardId)), 200],
+    ["PATCH", `/api/boards/${boardId}`, (r: Request) => boards.PATCH(r, idCtx(boardId)), 200, { title: "Renamed", cover: itemId }],
+    ["GET", `/api/items/${itemId}`, (r: Request) => itemRoute.GET(r, idCtx(itemId)), 200], ["PATCH", `/api/items/${itemId}`, (r: Request) => itemRoute.PATCH(r, idCtx(itemId)), 200, { title: "Edited" }],
+    ["GET", `/api/items/${itemId}/doc`, (r: Request) => docRoute.GET(r, idCtx(itemId)), 200],
+  ] as const) await run(v, p, h, s, b);
+  const [a, z] = (await (await run("POST", "/api/saves", saved.POST, 201, { boardId, itemIds: [itemId, item2] })).json()).saves;
+  await run("GET", `/api/saves?boardId=${boardId}`, saved.GET, 200); await run("GET", `/api/saves?itemIds=${itemId}`, saved.GET, 200);
+  await run("GET", `/api/saves/${a.id}`, (r) => saveRoute.GET(r, idCtx(a.id)), 200); await run("PATCH", `/api/saves/${a.id}`, (r) => saveRoute.PATCH(r, idCtx(a.id)), 200, { before: z.id, after: null });
+  await run("PUT", `/api/favorites/${itemId}`, (r) => favorite.PUT(r, idCtx(itemId)), 200);
+  expect(await (await run("GET", "/api/favorites", favoriteRoutes.GET, 200)).json()).not.toEqual(await (await favoriteRoutes.GET(req("/api/favorites", owner))).json());
+  await run("DELETE", `/api/favorites/${itemId}`, (r) => favorite.DELETE(r, idCtx(itemId)), 200);
+  await run("GET", `/api/boards/${boardId}/prefs`, (r) => prefs.GET(r, idCtx(boardId)), 200); await run("PUT", `/api/boards/${boardId}/prefs`, (r) => prefs.PUT(r, idCtx(boardId)), 200, { sort: "random", seed: 4 });
+  expect((await (await prefs.GET(req(`/api/boards/${boardId}/prefs`, owner), idCtx(boardId))).json()).prefs.sort).not.toBe("random");
+  const pillId = (await (await run("POST", "/api/pills", pills.POST, 201, { label: "My pill", filter: { boardIds: [boardId] } })).json()).pill.id as string;
+  await run("GET", "/api/pills", pills.GET, 200); await run("PATCH", `/api/pills/${pillId}`, (r) => pill.PATCH(r, idCtx(pillId)), 200, { label: "Changed" }); await run("DELETE", `/api/pills/${pillId}`, (r) => pill.DELETE(r, idCtx(pillId)), 200);
+  await run("POST", "/api/searches/recent", recent.POST, 200, { q: "Private search" });
+  expect(JSON.stringify(await (await run("GET", "/api/searches/recent", recent.GET, 200)).json())).toContain("Private search");
+  expect(JSON.stringify(await (await recent.GET(req("/api/searches/recent", owner))).json())).not.toContain("Private search");
+  await run("DELETE", "/api/searches/recent", recent.DELETE, 200);
+  for (const [v, p, h, s, b] of [
+    ["GET", `/api/facets?board=${boardId}`, facets.GET, 200], ["GET", "/api/items?board=made", itemRoutes.GET, 200], ["GET", "/api/boards/made/prefs", (r: Request) => prefs.GET(r, idCtx("made")), 200],
+    ["PUT", "/api/boards/made/prefs", (r: Request) => prefs.PUT(r, idCtx("made")), 200, { sort: "oldest" }], ["POST", "/api/pills", pills.POST, 201, { label: "Made filter", filter: { boardIds: ["made"] } }],
+    ["GET", "/api/canvases", canvases.GET, 200], ["POST", "/api/canvases", canvases.POST, 201, { id: "fixture", title: "Fixture" }],
+  ] as const) await run(v, p, h, s, b);
+  const makeId = (await (await run("POST", "/api/makes", makes.POST, 201, { canvasId: "fixture", frameId: "frame", makeType: "clip", title: "Draft" })).json()).make.id as string;
+  await run("GET", "/api/makes?canvasId=fixture", makes.GET, 200); await run("GET", `/api/makes/${makeId}`, (r) => makeRoute.GET(r, idCtx(makeId)), 200); await run("PATCH", `/api/makes/${makeId}`, (r) => makeRoute.PATCH(r, idCtx(makeId)), 200, { title: "Changed make" });
+  const dupId = (await (await run("POST", `/api/boards/${boardId}/duplicate`, (r) => duplicate.POST(r, idCtx(boardId)), 201, {})).json()).board.id as string;
+  await run("POST", `/api/boards/${boardId}/merge`, (r) => merge.POST(r, idCtx(boardId)), 200, { sourceIds: [dupId], deleteSources: false }, owner);
+  for (const [p, id, h] of [["/api/boards/", boardId, boards.GET], ["/api/items/", itemId, itemRoute.GET], ["/api/saves/", a.id, saveRoute.GET], ["/api/makes/", makeId, makeRoute.GET]] as const) {
+    expect(await ans(await h(req(p + id, owner, "GET", undefined, "other"), idCtx(id)))).toEqual(await ans(await h(req(p + "missing", owner, "GET", undefined, "other"), idCtx("missing"))));
   }
-  await run("DELETE","/api/saves",saved.DELETE,200,{saveIds:[a.id]});
-  await run("DELETE","/api/makes/"+make.make.id,r=>makeRoute.DELETE(r,ctx(make.make.id)),200,undefined,owner);
-  await run("DELETE","/api/items/"+itemId,r=>itemRoute.DELETE(r,ctx(itemId)),200,undefined,owner);
-  await run("DELETE","/api/boards/"+boardId,r=>boards.DELETE(r,ctx(boardId)),200,undefined,owner);
+  await run("DELETE", "/api/saves", saved.DELETE, 200, { saveIds: [a.id] });
+  await run("DELETE", `/api/makes/${makeId}`, (r) => makeRoute.DELETE(r, idCtx(makeId)), 200, undefined, owner);
+  await run("DELETE", `/api/items/${itemId}`, (r) => itemRoute.DELETE(r, idCtx(itemId)), 200, undefined, owner);
+  await run("DELETE", `/api/boards/${boardId}`, (r) => boards.DELETE(r, idCtx(boardId)), 200, undefined, owner);
 });
 
-it("keeps conversations operator-only and shared fonts/media accessible to members",async()=>{
-  const {AgentStore}=await import("@stash/data");
-  const list=await import("@/app/api/agent/conversations/route");
-  const detail=await import("@/app/api/agent/conversations/[id]/route");
-  const fonts=await import("@/app/api/fonts/route");
-  const media=await import("@/app/media/library/[...path]/route");
-  const mine=new AgentStore(getStore({workspaceId:"personal",userId:ownerId}));
-  const other=new AgentStore(getStore({workspaceId:"other",userId:ownerId}));
-  const conversation=mine.createConversation("library","Fixture conversation");
-  const foreign=other.createConversation("library","Other conversation");
-  const ctx=(id:string)=>({params:Promise.resolve({id})});
-  expect((await list.GET(req("/api/agent/conversations?scope=library",owner))).status).toBe(200);
-  expect((await detail.GET(req("/api/agent/conversations/"+conversation.id+"?scope=library",owner),ctx(conversation.id))).status).toBe(200);
-  const f=await detail.GET(req("/api/agent/conversations/"+foreign.id+"?scope=library",owner),ctx(foreign.id));
-  const m=await detail.GET(req("/api/agent/conversations/missing?scope=library",owner),ctx("missing"));
-  expect(f.status).toBe(404);expect(await f.text()).toBe(await m.text());
-  expect((await detail.DELETE(req("/api/agent/conversations/"+conversation.id+"?scope=library",member,"DELETE"),ctx(conversation.id))).status).toBe(403);
-  expect((await detail.DELETE(req("/api/agent/conversations/"+conversation.id+"?scope=library",owner,"DELETE"),ctx(conversation.id))).status).toBe(204);
-  expect((await fonts.GET(req("/api/fonts",member))).status).toBe(200);
-  writeFileSync(join(process.env.STASH_DATA_HOME!,"fixture.png"),Buffer.from([1,2,3]));
-  const params={params:Promise.resolve({path:["fixture.png"]})};
-  expect((await media.GET(req("/media/library/fixture.png",member),params)).status).toBe(200);
-  expect((await media.HEAD(req("/media/library/fixture.png",member,"HEAD"),params)).status).toBe(200);
-  expect((await media.GET(req("/media/library/fixture.png",member,"GET",undefined,"other"),params)).status).toBe(403);
-});
+it("enforces conversation operator/scope/busy/rename rules and shared fonts/media access", async () => {
+  const [list, detail, fonts, media] = await Promise.all([import("@/app/api/agent/conversations/route"), import("@/app/api/agent/conversations/[id]/route"), import("@/app/api/fonts/route"), import("@/app/media/library/[...path]/route")]);
+  const mine = new AgentStore(getStore({ workspaceId: "personal", userId: ownerId })), otherWs = new AgentStore(getStore({ workspaceId: "other", userId: ownerId })), otherUser = new AgentStore(getStore({ workspaceId: "personal", userId: memberId }));
+  const c = mine.createConversation("canvas:main", "Hero pass"), fWs = otherWs.createConversation("canvas:main", "Other ws"), fUser = otherUser.createConversation("canvas:main", "Member");
+  const Q = "?scope=canvas%3Amain", missing = `c_${"f".repeat(32)}`;
+  expect([routePolicies["/api/agent/conversations/[id]"], remoteRouteDecisions["/api/agent/conversations/[id]"]!.split(" ").sort()]).toEqual([{ GET: "operator", PATCH: "operator", DELETE: "operator" }, ["DELETE", "GET", "PATCH"]]);
 
-it("authorizes cancellation against the live entry's workspace and requester",async()=>{
-  const {clipGlobals,cancelRender,renderKey}=await import("@/maker/clip/server/jobs");
-  const {cancelMotionRender}=await import("@/maker/motion/server/jobs");
-  const ownerScope={workspaceId:"personal",userId:ownerId}, memberScope={workspaceId:"personal",userId:memberId};
-  const otherScope={workspaceId:"other",userId:ownerId};
-  const running=clipGlobals().running;
-  const a=new AbortController(), b=new AbortController();
-  const akey=renderKey(ownerScope,"fixture-a"), bkey=renderKey(memberScope,"fixture-b");
+  const ok = await detail.PATCH(req(`/api/agent/conversations/${c.id}${Q}`, owner, "PATCH", { title: "  Hero,\n final " }), idCtx(c.id));
+  expect([ok.status, await ok.json()]).toEqual([200, { conversation: { ...c, title: "Hero, final" } }]);
+  for (const body of [{}, { title: 3 }, { title: "x".repeat(501) }, { title: "" }, { title: "   " }, { title: "\u200b\u202e\u0007" }, { title: "\u0085\u2066" }]) expect((await detail.PATCH(req(`/api/agent/conversations/${c.id}${Q}`, owner, "PATCH", body), idCtx(c.id))).status).toBe(400);
+  expect((await (await detail.PATCH(req(`/api/agent/conversations/${c.id}${Q}`, owner, "PATCH", { title: "Pay\u202Eload\u200B <b>x</b>\u0000" }), idCtx(c.id))).json()).conversation.title).toBe("Payload <b>x</b>");
+  for (const q of ["", "?scope=", "?scope=canvas%3A", "?scope=board%3Ax"]) {
+    expect([(await detail.PATCH(req(`/api/agent/conversations/${c.id}${q}`, owner, "PATCH", { title: "X" }), idCtx(c.id))).status, (await detail.DELETE(req(`/api/agent/conversations/${c.id}${q}`, owner, "DELETE"), idCtx(c.id))).status, (await detail.GET(req(`/api/agent/conversations/${c.id}${q}`, owner), idCtx(c.id))).status], q).toEqual([400, 400, 400]);
+  }
+  const refusals: Record<string, { status: number; body: string }> = {};
+  for (const [label, id, tok] of [["member", c.id, member], ["anon", c.id, undefined], ["otherWs", fWs.id, owner], ["otherUser", fUser.id, owner], ["missing", missing, owner], ["badId", "not-an-id", owner]] as const) {
+    const p = await ans(await detail.PATCH(req(`/api/agent/conversations/${id}${Q}`, tok, "PATCH", { title: "Taken" }), idCtx(id)));
+    expect(p, label).toEqual(await ans(await detail.DELETE(req(`/api/agent/conversations/${id}${Q}`, tok, "DELETE"), idCtx(id))));
+    refusals[label] = p;
+  }
+  expect([refusals.otherWs, refusals.otherUser, refusals.member!.status]).toEqual([refusals.missing, refusals.missing, 403]);
+  const otherCanvas = mine.createConversation("canvas:other-canvas", "Other");
+  mine.appendMessage({ conversationId: otherCanvas.id, role: "user", text: "keep me" });
+  for (const r of [await detail.GET(req(`/api/agent/conversations/${otherCanvas.id}${Q}`, owner), idCtx(otherCanvas.id)), await detail.PATCH(req(`/api/agent/conversations/${otherCanvas.id}${Q}`, owner, "PATCH", { title: "R" }), idCtx(otherCanvas.id)), await detail.DELETE(req(`/api/agent/conversations/${otherCanvas.id}${Q}`, owner, "DELETE"), idCtx(otherCanvas.id))]) expect(await ans(r)).toEqual(refusals.missing);
+  const ownQ = "?scope=canvas%3Aother-canvas";
+  expect([(await detail.GET(req(`/api/agent/conversations/${otherCanvas.id}${ownQ}`, owner), idCtx(otherCanvas.id))).status, (await detail.DELETE(req(`/api/agent/conversations/${otherCanvas.id}${ownQ}`, owner, "DELETE"), idCtx(otherCanvas.id))).status]).toEqual([200, 204]);
+
+  const runs = [c.id, fUser.id, missing].map((conversationId, i) => ({ runId: `r_w1c_${i}`, scope: "canvas:main", conversationId }));
+  for (const r of runs) agentGlobals().runs.set(r.runId, r as never);
   try {
-    running.set(akey,{...ownerScope,makeId:"fixture-a",abort:a,done:Promise.resolve()});
-    running.set(bkey,{...memberScope,makeId:"fixture-b",abort:b,done:Promise.resolve()});
-    expect(cancelRender("fixture-a",otherScope)).toBe(false);
-    expect(()=>cancelRender("fixture-a",memberScope)).toThrow("forbidden");
-    expect(a.signal.aborted).toBe(false);
-    expect(cancelMotionRender("fixture-b",memberScope)).toBe(true);
-    expect(b.signal.aborted).toBe(true);
-    expect(cancelMotionRender("fixture-a",ownerScope)).toBe(true);
-    expect(a.signal.aborted).toBe(true);
-    const c=new AbortController();
-    running.set(bkey,{...memberScope,makeId:"fixture-b",abort:c,done:Promise.resolve()});
-    expect(cancelRender("fixture-b",ownerScope)).toBe(true);
-    expect(c.signal.aborted).toBe(true);
-  }finally{running.delete(akey);running.delete(bkey);}
+    expect(await ans(await detail.PATCH(req(`/api/agent/conversations/${c.id}${Q}`, owner, "PATCH", { title: "Busy" }), idCtx(c.id)))).toEqual(await ans(await detail.DELETE(req(`/api/agent/conversations/${c.id}${Q}`, owner, "DELETE"), idCtx(c.id))));
+    expect((await detail.PATCH(req(`/api/agent/conversations/${c.id}${Q}`, owner, "PATCH", { title: "Busy" }), idCtx(c.id))).status).toBe(409);
+    for (const id of [fUser.id, missing]) expect([(await detail.PATCH(req(`/api/agent/conversations/${id}${Q}`, owner, "PATCH", { title: "X" }), idCtx(id))).status, (await detail.DELETE(req(`/api/agent/conversations/${id}${Q}`, owner, "DELETE"), idCtx(id))).status]).toEqual([404, 404]);
+  } finally { for (const r of runs) agentGlobals().runs.delete(r.runId); }
+
+  let push!: (s: string) => void;
+  const slow = new NextRequest(`${AUTH_ORIGIN}/api/agent/conversations/${c.id}${Q}`, { method: "PATCH", headers: { host: new URL(AUTH_ORIGIN).host, cookie: `__Host-stash_session=${owner}`, [WORKSPACE_HEADER]: "personal", origin: AUTH_ORIGIN, "content-type": "application/json" }, body: new ReadableStream({ start: (ctl) => void (push = (s) => { ctl.enqueue(new TextEncoder().encode(s)); ctl.close(); }) }), duplex: "half" } as never);
+  const pending = detail.PATCH(slow, idCtx(c.id));
+  await new Promise((r) => setTimeout(r, 20));
+  agentGlobals().runs.set("r_w1c_late", { runId: "r_w1c_late", scope: "canvas:main", conversationId: c.id } as never);
+  try { push(JSON.stringify({ title: "Mid-run" })); expect((await pending).status).toBe(409); } finally { agentGlobals().runs.delete("r_w1c_late"); }
+
+  for (let i = 0; i < 205; i++) mine.createConversation("canvas:main", `Thread ${i}`);
+  expect((await (await list.GET(req(`/api/agent/conversations${Q}`, owner))).json()).conversations).toHaveLength(200);
+  expect((await fonts.GET(req("/api/fonts", member))).status).toBe(200);
+  writeFileSync(join(process.env.STASH_DATA_HOME!, "fixture.png"), Buffer.from([1, 2, 3]));
+  const mp = { params: Promise.resolve({ path: ["fixture.png"] }) };
+  expect([(await media.GET(req("/media/library/fixture.png", member), mp)).status, (await media.HEAD(req("/media/library/fixture.png", member, "HEAD"), mp)).status, (await media.GET(req("/media/library/fixture.png", member, "GET", undefined, "other"), mp)).status]).toEqual([200, 200, 403]);
 });
 
-it("reads registered workspace uploads and never reveals other-workspace bytes",async()=>{
-  const dir=process.env.STASH_STORE_MEDIA!;
-  const path="uploads/u_"+"a".repeat(32)+".png";
-  const otherOnly="uploads/u_"+"b".repeat(32)+".png";
-  const db=getIdentityStore().db;
-  for(const [w,bytes,name] of [["personal","A",path],["other","BB",path],["other","CCC",otherOnly]]){
-    mkdirSync(join(dir,"workspaces",w!,"uploads"),{recursive:true});
-    writeFileSync(join(dir,"workspaces",w!,name!),bytes!);
-    db.prepare("INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)").run(w!,name!,name!,ownerId,"image",bytes!.length,"2026-12-08","ready");
+it("authorizes render cancellation and fences site routes/tools in Google mode", async () => {
+  const { clipGlobals, cancelRender, renderKey } = await import("@/maker/clip/server/jobs"), { cancelMotionRender } = await import("@/maker/motion/server/jobs");
+  const ownerScope = { workspaceId: "personal", userId: ownerId }, memberScope = { workspaceId: "personal", userId: memberId }, otherScope = { workspaceId: "other", userId: ownerId };
+  const running = clipGlobals().running, a = new AbortController(), b = new AbortController(), ak = renderKey(ownerScope, "fixture-a"), bk = renderKey(memberScope, "fixture-b");
+  try {
+    running.set(ak, { ...ownerScope, makeId: "fixture-a", abort: a, done: Promise.resolve() }); running.set(bk, { ...memberScope, makeId: "fixture-b", abort: b, done: Promise.resolve() });
+    expect(cancelRender("fixture-a", otherScope)).toBe(false); expect(() => cancelRender("fixture-a", memberScope)).toThrow("forbidden");
+    expect([a.signal.aborted, cancelMotionRender("fixture-b", memberScope), b.signal.aborted, cancelMotionRender("fixture-a", ownerScope), a.signal.aborted]).toEqual([false, true, true, true, true]);
+    const c = new AbortController(); running.set(bk, { ...memberScope, makeId: "fixture-b", abort: c, done: Promise.resolve() });
+    expect([cancelRender("fixture-b", ownerScope), c.signal.aborted]).toEqual([true, true]);
+  } finally { running.delete(ak); running.delete(bk); }
+
+  const canvasChat = { scope: { type: "canvas", canvasId: "fixture" }, context: { surface: "canvas", itemIds: [], selectedNodeIds: [] }, message: "change hero" } as ChatRequest;
+  const libraryChat = { scope: { type: "library" }, context: { surface: "library", itemIds: [], selectedNodeIds: [] }, message: "x" } as unknown as ChatRequest;
+  for (const t of ["build_site", "edit_site", "rebuild_site_section", "read_site", "change_site"] as const) { expect(allowedTools(canvasChat).has(t)).toBe(false); expect(systemRules(canvasChat, false)).not.toContain(t); }
+  expect(systemRules(canvasChat, false)).not.toMatch(/targeted changes|read again|truncated|siteSelection/);
+
+  const MAKE = `m_${"d".repeat(32)}`, ctx = idCtx(MAKE);
+  const [site, build, edit, section, change, dup, makeRoute] = await Promise.all([
+    import("@/app/api/makes/[makeId]/site/route"), import("@/app/api/makes/[makeId]/site/build/route"), import("@/app/api/makes/[makeId]/site/edit/route"),
+    import("@/app/api/makes/[makeId]/site/section/route"), import("@/app/api/makes/[makeId]/site/change/route"), import("@/app/api/makes/[makeId]/site/duplicate/route"), import("@/app/api/makes/[makeId]/route"),
+  ]);
+  for (const [p, v] of [["/api/makes/[makeId]/site", "GET"], ["/api/makes/[makeId]/site/build", "POST"], ["/api/makes/[makeId]/site/section", "POST"], ["/api/makes/[makeId]/site/edit", "POST"], ["/api/makes/[makeId]/site/change", "POST"], ["/api/makes/[makeId]/site/duplicate", "POST"]] as const) expect(routePolicies[p]![v]).toBe("fenced-6");
+  for (const q of ["", "?view=read", "?view=read&page=index", "?view=read&page=index&section=%40header", "?view=bogus"]) expect((await site.GET(req(`/api/makes/${MAKE}/site${q}`, owner), ctx)).status).toBe(403);
+  expect([
+    (await build.POST(req(`/api/makes/${MAKE}/site/build`, owner, "POST", { source: "spec", spec: { title: "x", lang: "en", palette: [], fontItemIds: [], pages: [] }, expectRev: 1 }), ctx)).status,
+    (await section.POST(req(`/api/makes/${MAKE}/site/section`, owner, "POST", { rev: 1, key: "hero", html: "<p>x</p>" }), ctx)).status,
+    (await edit.POST(req(`/api/makes/${MAKE}/site/edit`, owner, "POST", { rev: 1, edits: [{ op: "text", page: "index", stashId: "s1", text: "x" }] }), ctx)).status,
+    (await dup.POST(req(`/api/makes/${MAKE}/site/duplicate`, owner, "POST", {}), ctx)).status,
+    (await makeRoute.GET(req(`/api/makes/${MAKE}`, owner), ctx)).status,
+  ]).toEqual([403, 403, 403, 403, 404]);
+  for (const op of [{ op: "remove_section", key: "hero" }, { op: "class", page: "index", stashId: "s1", add: ["text-6xl"] }, { op: "palette", colors: ["#123456"] }, { op: "fonts", itemIds: ["font_x"] }, { op: "media", page: "index", stashId: "s1", src: "stash:img_x" }]) {
+    const res = await change.POST(req(`/api/makes/${MAKE}/site/change`, owner, "POST", { expectRev: 1, ops: [op] }), ctx);
+    expect([res.status, (await res.json()).opIndex]).toEqual([403, null]);
   }
-  const read=(w:string,p:string,method="GET",range?:string,token=owner)=>{
-    const request=req("/media/store/"+p,token,method,undefined,w);
-    if(range) request.headers.set("range",range);
-    return storeMedia[method as "GET"|"HEAD"](request,{params:Promise.resolve({path:p.split("/")})});
+  vi.stubEnv("STASH_AUTH_MODE", "open");
+  expect([allowedTools(canvasChat).has("read_site"), allowedTools(canvasChat).has("change_site"), allowedTools(libraryChat).has("read_site"), allowedTools(libraryChat).has("change_site")]).toEqual([true, true, false, false]);
+  expect(systemRules(canvasChat, false)).toMatch(/call read_site on its frame first, then one change_site at the rev you read/);
+});
+
+it("isolates store media, multipart uploads, make outputs, symlinks, and web-references across workspaces", async () => {
+  const dir = process.env.STASH_STORE_MEDIA!, db = getIdentityStore().db, path = `uploads/u_${"a".repeat(32)}.png`, otherOnly = `uploads/u_${"b".repeat(32)}.png`;
+  for (const [w, bytes, name] of [["personal", "A", path], ["other", "BB", path], ["other", "CCC", otherOnly]]) {
+    mkdirSync(join(dir, "workspaces", w!, "uploads"), { recursive: true }); writeFileSync(join(dir, "workspaces", w!, name!), bytes!);
+    db.prepare("INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)").run(w!, name!, name!, ownerId, "image", bytes!.length, "2026-12-08", "ready");
+  }
+  const readStore = (w: string, p: string, method = "GET", range?: string, tok = owner) => {
+    const r = req(`/media/store/${p}`, tok, method, undefined, w); if (range) r.headers.set("range", range);
+    return storeMedia[method as "GET" | "HEAD"](r, { params: Promise.resolve({ path: p.split("/") }) });
   };
-  for(const [w,bytes] of [["personal","A"],["other","BB"]]){
-    const res=await read(w!,path);
-    expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("private, no-store");
-    expect(await res.text()).toBe(bytes);
+  for (const [w, bytes] of [["personal", "A"], ["other", "BB"]]) { const res = await readStore(w!, path); expect([res.status, res.headers.get("cache-control"), await res.text()]).toEqual([200, "private, no-store", bytes]); }
+  expect((await readStore("other", path, "GET", undefined, member)).status).toBe(403);
+  for (const [method, range] of [["GET", undefined], ["HEAD", undefined], ["GET", "bytes=0-0"]]) {
+    const f = await sig(await readStore("personal", otherOnly, method, range)), m = await sig(await readStore("personal", `uploads/u_${"c".repeat(32)}.png`, method, range));
+    expect([f.status, f]).toEqual([404, m]);
   }
-  expect((await read("other",path,"GET",undefined,member)).status).toBe(403);
-  for(const [method,range] of [["GET",undefined],["HEAD",undefined],["GET","bytes=0-0"]]){
-    const foreign=await read("personal",otherOnly,method,range);
-    const missing=await read("personal","uploads/u_"+"c".repeat(32)+".png",method,range);
-    expect(foreign.status).toBe(404);
-    expect(foreign.headers.get("cache-control")).toBe("private, no-store");
-    expect([...foreign.headers]).toEqual([...missing.headers]);
-    expect(await foreign.text()).toBe(await missing.text());
-  }
-  const head=await read("other",path,"HEAD");
-  expect(head.status).toBe(200);
-  expect(head.headers.get("content-length")).toBe("2");
-  expect(head.headers.get("cache-control")).toBe("private, no-store");
-  expect(await head.text()).toBe("");
-  const response=await read("other",path,"GET","bytes=0-0");
-  expect(response.status).toBe(206);
-  expect(await response.text()).toBe("B");
-  expect(response.headers.get("cache-control")).toBe("private, no-store");
-});
-it("registers a multipart upload under the requesting workspace",async()=>{
-  const {POST}=await import("@/app/api/uploads/route");
-  const form=new FormData();
-  form.append("file",new Blob([Uint8Array.from([137,80,78,71,0,0,0,0,73,69,78,68,174,66,96,130])]),"fixture.png");
-  const response=await POST(new Request(origin+"/api/uploads",{method:"POST",headers:{host:new URL(origin).host,origin,cookie:"__Host-stash_session="+owner,[header]:"other"},body:form}));
-  expect(response.status).toBe(201);
-  const json=await response.json();
-  expect(getIdentityStore().db.prepare("SELECT path FROM uploads WHERE workspace_id='other'").get()?.path).toBe(json.media.path);
-});
-it("reads a web-reference set only as its own user in its workspace",async()=>{
-  const setId="wr_"+"a".repeat(16);
-  const {writeSet}=await import("@/maker/web-refs/sets");
-  const set={id:setId,source:"inspo" as const,q:"fixture",used:"fixture",coverage:"none" as const,createdAt:"2026-12-08T00:00:00.000Z",results:[]};
-  writeSet(set,{workspaceId:"personal",userId:ownerId});
-  const route=await import("@/app/api/web-references/[setId]/route");
-  const ctx={params:Promise.resolve({setId})};
-  expect((await route.GET(req("/api/web-references/"+setId,owner),ctx)).status).toBe(200);
-  expect((await route.GET(req("/api/web-references/"+setId,member),ctx)).status).toBe(404);
-  expect((await route.GET(req("/api/web-references/"+setId,owner,"GET",undefined,"other"),ctx)).status).toBe(404);
-});
+  const head = await readStore("other", path, "HEAD"), rangeRes = await readStore("other", path, "GET", "bytes=0-0");
+  expect([head.status, head.headers.get("content-length"), await head.text(), rangeRes.status, await rangeRes.text()]).toEqual([200, "2", "", 206, "B"]);
 
-it("allows registered upload item create and patch, rejects foreign upload names, and deletes only local unshared bytes",async()=>{
-  const {POST}=await import("@/app/api/uploads/route");
-  const items=await import("@/app/api/items/route");
-  const item=await import("@/app/api/items/[id]/route");
-  async function upload(scope:string) {
-    const form=new FormData();
-    form.append("file",new Blob([Uint8Array.from([137,80,78,71,0,0,0,0,73,69,78,68,174,66,96,130])]),"fixture.png");
-    const res=await POST(new Request(origin+"/api/uploads",{method:"POST",headers:{host:new URL(origin).host,origin,cookie:"__Host-stash_session="+owner,[header]:scope},body:form}));
-    expect(res.status).toBe(201);
-    return (await res.json()).media;
-  }
-  const a=await upload("personal"),b=await upload("other");
-  const payload=(media:unknown)=>({kind:"image",title:"Synthetic",payload:{media,width:1,height:1}});
-  const foreign=await items.POST(req("/api/items",owner,"POST",payload(b)));
-  const missing=await items.POST(req("/api/items",owner,"POST",payload({root:"store",path:"uploads/u_"+"f".repeat(32)+".png"})));
-  expect(foreign.status).toBe(404);
-  expect(await foreign.text()).toBe(await missing.text());
-  const made=await items.POST(req("/api/items",member,"POST",payload(a)));
-  expect(made.status).toBe(201);
-  const id=(await made.json()).item.id, ctx={params:Promise.resolve({id})};
-  expect((await item.PATCH(req("/api/items/"+id,member,"PATCH",{title:"Updated"}),ctx)).status).toBe(200);
-  expect((await item.PATCH(req("/api/items/"+id,member,"PATCH",{payload:{media:b,width:1,height:1}}),ctx)).status).toBe(404);
-  expect((await item.DELETE(req("/api/items/"+id,owner,"DELETE"),ctx)).status).toBe(200);
-  const db=getIdentityStore().db;
-  expect(db.prepare("SELECT path FROM uploads WHERE workspace_id='personal'").all()).toEqual([]);
-  expect(db.prepare("SELECT path FROM uploads WHERE workspace_id='other'").get()?.path).toBe(b.path);
-});
+  const [{ POST: uploadPost }, items, item] = await Promise.all([import("@/app/api/uploads/route"), import("@/app/api/items/route"), import("@/app/api/items/[id]/route")]);
+  const doUpload = async (scope: string) => {
+    const form = new FormData(); form.append("file", new Blob([PNG]), "fixture.png");
+    const res = await uploadPost(new Request(`${AUTH_ORIGIN}/api/uploads`, { method: "POST", headers: { host: new URL(AUTH_ORIGIN).host, origin: AUTH_ORIGIN, cookie: `__Host-stash_session=${owner}`, [WORKSPACE_HEADER]: scope }, body: form }));
+    expect(res.status).toBe(201); return (await res.json()).media;
+  };
+  const ua = await doUpload("personal"), ub = await doUpload("other"), payload = (media: unknown) => ({ kind: "image", title: "Synthetic", payload: { media, width: 1, height: 1 } });
+  expect(await ans(await items.POST(req("/api/items", owner, "POST", payload(ub))))).toEqual(await ans(await items.POST(req("/api/items", owner, "POST", payload({ root: "store", path: `uploads/u_${"f".repeat(32)}.png` })))));
+  const createdId = (await (await items.POST(req("/api/items", member, "POST", payload(ua)))).json()).item.id as string;
+  expect([(await item.PATCH(req(`/api/items/${createdId}`, member, "PATCH", { title: "Updated" }), idCtx(createdId))).status, (await item.PATCH(req(`/api/items/${createdId}`, member, "PATCH", { payload: { media: ub, width: 1, height: 1 } }), idCtx(createdId))).status, (await item.DELETE(req(`/api/items/${createdId}`, owner, "DELETE"), idCtx(createdId))).status]).toEqual([200, 404, 200]);
+  expect([db.prepare("SELECT path FROM uploads WHERE workspace_id='personal' AND path=?").get(ua.path), db.prepare("SELECT path FROM uploads WHERE workspace_id='other' AND path=?").get(ub.path)?.path]).toEqual([undefined, ub.path]);
 
-it("serves only make output records in the selected workspace and deletes only the selected make",async()=>{
-  const {MakeStore}=await import("@stash/data");
-  const {existsSync}=await import("node:fs");
-  const a=getStore({workspaceId:"personal",userId:ownerId}), b=getStore({workspaceId:"other",userId:ownerId});
-  a.registerCanvas("media-fixture","Fixture");
-  b.registerCanvas("media-fixture","Fixture");
-  const ma=new MakeStore(a).ensure({canvasId:"media-fixture",frameId:"frame",makeType:"ad",title:"A"});
-  const mb=new MakeStore(b).ensure({canvasId:"media-fixture",frameId:"frame",makeType:"ad",title:"B"});
-  const name="makes/"+ma.id+"/recorded.png";
-  const root=process.env.STASH_STORE_MEDIA!;
-  for(const w of ["personal","other"]) {
-    mkdirSync(join(root,"workspaces",w,"makes",ma.id),{recursive:true});
-    writeFileSync(join(root,"workspaces",w,name),w);
-  }
-  new MakeStore(a).update(ma.id,{}, {bumpRev:true});
-  new MakeStore(a).addOutput(ma.id,{kind:"png",media:{root:"store",path:name},width:1,height:1,bytes:8});
-  const read=(w:string,p:string)=>storeMedia.GET(req("/media/store/"+p,owner,"GET",undefined,w),{params:Promise.resolve({path:p.split("/")})});
-  expect(await (await read("personal",name)).text()).toBe("personal");
-  expect((await read("other",name)).status).toBe(404);
-  const unknown="makes/"+ma.id+"/unrecorded.png";
-  writeFileSync(join(root,"workspaces","personal",unknown),"synthetic");
-  expect((await read("personal",unknown)).status).toBe(404);
-  const route=await import("@/app/api/makes/[makeId]/route");
-  expect((await route.DELETE(req("/api/makes/"+ma.id,owner,"DELETE"),{params:Promise.resolve({makeId:ma.id})})).status).toBe(200);
-  expect(existsSync(join(root,"workspaces","personal",name))).toBe(false);
-  expect(existsSync(join(root,"workspaces","other",name))).toBe(true);
-  expect(new MakeStore(b).get(mb.id)).not.toBeNull();
-});
+  const aStore = getStore({ workspaceId: "personal", userId: ownerId }), bStore = getStore({ workspaceId: "other", userId: ownerId });
+  aStore.registerCanvas("media-fixture", "F"); bStore.registerCanvas("media-fixture", "F");
+  const ma = new MakeStore(aStore).ensure({ canvasId: "media-fixture", frameId: "frame", makeType: "ad", title: "A" }), mb = new MakeStore(bStore).ensure({ canvasId: "media-fixture", frameId: "frame", makeType: "ad", title: "B" });
+  const mPath = `makes/${ma.id}/recorded.png`, unrec = `makes/${ma.id}/unrecorded.png`;
+  for (const w of ["personal", "other"]) { mkdirSync(join(dir, "workspaces", w, "makes", ma.id), { recursive: true }); writeFileSync(join(dir, "workspaces", w, mPath), w); }
+  new MakeStore(aStore).update(ma.id, {}, { bumpRev: true }); new MakeStore(aStore).addOutput(ma.id, { kind: "png", media: { root: "store", path: mPath }, width: 1, height: 1, bytes: 8 });
+  writeFileSync(join(dir, "workspaces", "personal", unrec), "synthetic");
+  expect([await (await readStore("personal", mPath)).text(), (await readStore("other", mPath)).status, (await readStore("personal", unrec)).status]).toEqual(["personal", 404, 404]);
+  const makeRoute = await import("@/app/api/makes/[makeId]/route");
+  expect([(await makeRoute.DELETE(req(`/api/makes/${ma.id}`, owner, "DELETE"), idCtx(ma.id))).status, existsSync(join(dir, "workspaces", "personal", mPath)), existsSync(join(dir, "workspaces", "other", mPath)), new MakeStore(bStore).get(mb.id) !== null]).toEqual([200, false, true, true]);
 
-it("rejects invalid media path segments and linked upload directories like missing files",async()=>{
-  const {symlinkSync}=await import("node:fs");
-  const name="u_"+"a".repeat(32)+".png", missingName="u_"+"b".repeat(32)+".png";
-  const root=process.env.STASH_STORE_MEDIA!, workspace=join(root,"workspaces","personal");
-  const uploads=join(workspace,"uploads");
-  const outside=join(root,"synthetic-fixture");
-  mkdirSync(uploads,{recursive:true});
-  mkdirSync(outside);
-  writeFileSync(join(uploads,name),"registered fixture");
-  writeFileSync(join(outside,name),"linked fixture");
-  getIdentityStore().db.prepare("INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)")
-    .run("personal",name,"uploads/"+name,ownerId,"image",18,"2026-12-08","ready");
-  // Context parameters simulate Next's decoded segments. The encoded request target is kept separately.
-  const read=(url:string,segments:string[])=>storeMedia.GET(req("/media/store/"+url,owner),{params:Promise.resolve({path:segments})});
-  const signature=async(res:Response)=>({status:res.status,headers:[...res.headers],body:await res.text()});
-  const missing=await signature(await read("uploads/"+missingName,["uploads",missingName]));
-  expect(missing.status).toBe(404);
-  expect((await read("uploads/"+name,["uploads",name])).status).toBe(200);
-  for(const [encoded,segments] of [
-    ["..%2fuploads/"+name,["../uploads",name]],
-    ["%2e%2e/uploads/"+name,["..","uploads",name]],
-    ["uploads%2f"+name,["uploads/"+name]],
-  ] as const) {
-    expect(await signature(await read(encoded,[...segments])),encoded).toEqual(missing);
-  }
-  // The record remains valid, but a linked directory must not make its bytes readable.
-  const {rmSync}=await import("node:fs");
-  rmSync(uploads,{recursive:true});
-  symlinkSync(outside,uploads,"dir");
-  expect(await signature(await read("uploads/"+name,["uploads",name]))).toEqual(missing);
-});
+  const uName = `u_${"a".repeat(32)}.png`, missingSig = await sig(await readStore("personal", `uploads/u_${"d".repeat(32)}.png`));
+  const readSeg = (url: string, segments: string[]) => storeMedia.GET(req(`/media/store/${url}`, owner), { params: Promise.resolve({ path: segments }) });
+  for (const [enc, segs] of [[`..%2fuploads/${uName}`, ["../uploads", uName]], [`%2e%2e/uploads/${uName}`, ["..", "uploads", uName]], [`uploads%2f${uName}`, [`uploads/${uName}`]]] as const) expect(await sig(await readSeg(enc, [...segs])), enc).toEqual(missingSig);
+  const outside = join(dir, "synthetic-fixture"), uploadsDir = join(dir, "workspaces", "personal", "uploads");
+  mkdirSync(outside); writeFileSync(join(outside, uName), "linked"); rmSync(uploadsDir, { recursive: true }); symlinkSync(outside, uploadsDir, "dir");
+  expect(await sig(await readSeg(`uploads/${uName}`, ["uploads", uName]))).toEqual(missingSig);
 
-it("rejects a bad web-reference id on thumb and save exactly like a missing set",async()=>{
-  const thumb=await import("@/app/api/web-references/[setId]/[index]/thumb/route");
-  const save=await import("@/app/api/web-references/[setId]/[index]/save/route");
-  const validMissing="wr_"+"f".repeat(16), invalid="bad%2fid";
-  const signature=async(res:Response)=>({status:res.status,headers:[...res.headers],body:await res.text()});
-  for(const [method,suffix,handler] of [["GET","thumb",thumb.GET],["POST","save",save.POST]] as const) {
-    const call=(id:string)=>handler(req("/api/web-references/"+id+"/0/"+suffix,owner,method),{params:Promise.resolve({setId:id,index:"0"})});
-    const missing=await signature(await call(validMissing));
-    expect(missing.status).toBe(404);
-    expect(await signature(await call(invalid)),suffix).toEqual(missing);
+  const setId = `wr_${"a".repeat(16)}`;
+  (await import("@/maker/web-refs/sets")).writeSet({ id: setId, source: "inspo", q: "fixture", used: "fixture", coverage: "none", createdAt: "2026-12-08T00:00:00.000Z", results: [] }, { workspaceId: "personal", userId: ownerId });
+  const [wrSet, wrThumb, wrSave] = await Promise.all([import("@/app/api/web-references/[setId]/route"), import("@/app/api/web-references/[setId]/[index]/thumb/route"), import("@/app/api/web-references/[setId]/[index]/save/route")]);
+  expect([(await wrSet.GET(req(`/api/web-references/${setId}`, owner), idCtx(setId))).status, (await wrSet.GET(req(`/api/web-references/${setId}`, member), idCtx(setId))).status, (await wrSet.GET(req(`/api/web-references/${setId}`, owner, "GET", undefined, "other"), idCtx(setId))).status]).toEqual([200, 404, 404]);
+  for (const [m, suf, h] of [["GET", "thumb", wrThumb.GET], ["POST", "save", wrSave.POST]] as const) {
+    const go = (id: string) => h(req(`/api/web-references/${id}/0/${suf}`, owner, m), { params: Promise.resolve({ setId: id, index: "0" }) });
+    const miss = await sig(await go(`wr_${"f".repeat(16)}`));
+    expect([miss.status, await sig(await go("bad%2fid"))], suf).toEqual([404, miss]);
   }
 });

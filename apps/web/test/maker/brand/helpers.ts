@@ -1,4 +1,3 @@
-/** Shared fixtures for the brand-kit and ad panel tests: fixture items with local covers and a mocked fetch. */
 import type { StashItem } from "@stash/schema";
 import { FIXTURES } from "@stash/schema/fixtures";
 import { vi } from "vitest";
@@ -11,10 +10,9 @@ export const ITEMS = [PHOTO, LOGO, KIT];
 
 export type Call = { method: string; url: string; body: unknown };
 
-/** fetch for the panels: items by id, an empty font list, and POST /api/makes answering 501 (this build). */
 export function mockFetch(extra: (c: Call) => Response | null = () => null) {
   const calls: Call[] = [];
-  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const call = { method: init?.method ?? "GET", url, body: init?.body ? JSON.parse(String(init.body)) : null };
     calls.push(call);
@@ -26,9 +24,7 @@ export function mockFetch(extra: (c: Call) => Response | null = () => null) {
       const item = ITEMS.find((i) => i.id === decodeURIComponent(m[1]!));
       return item ? Response.json({ item }) : Response.json({ error: "not found" }, { status: 404 });
     }
-    if (url === "/api/makes") return Response.json({ error: "not built" }, { status: 501 });
-    return Response.json({ error: "unexpected" }, { status: 500 });
-  });
-  vi.stubGlobal("fetch", fn);
+    return url === "/api/makes" ? Response.json({ error: "not built" }, { status: 501 }) : Response.json({ error: "unexpected" }, { status: 500 });
+  }));
   return calls;
 }

@@ -1,7 +1,3 @@
-/**
- * The screens of one app make, their layers and links, re-read after every doc change (the same object while nothing
- * changed), for the app panel. Owner: A1.
- */
 import { frameChildren, makeFrames } from "@stash/doc";
 import type { FrameNode, NativeNode } from "@stash/schema";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
@@ -9,7 +5,6 @@ import type * as Y from "yjs";
 import { flowLinks, type BrokenLink, type FlowLink } from "./flow";
 
 export interface Flow {
-  /** Page order. */
   screens: FrameNode[];
   kids: ReadonlyMap<string, NativeNode[]>;
   links: FlowLink[];
@@ -24,13 +19,7 @@ export function readFlow(doc: Y.Doc, makeId: string): Flow {
 }
 
 export function useFlow(doc: Y.Doc, makeId: string | null): Flow {
-  const sub = useCallback(
-    (l: () => void) => {
-      doc.on("update", l);
-      return () => doc.off("update", l);
-    },
-    [doc],
-  );
+  const sub = useCallback((l: () => void) => { doc.on("update", l); return () => doc.off("update", l); }, [doc]);
   const get = useMemo(() => {
     let last: { key: string; flow: Flow } | null = null;
     return () => {

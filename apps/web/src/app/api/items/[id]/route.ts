@@ -1,106 +1,49 @@
-import { readAuthConfig } from "@/lib/auth/config";
-import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
-import { getStore as scopedStore } from "@stash/data";
-import { requestStoreScope } from "@/lib/auth/context";
-/**
- * GET /api/items/:id (library or user item). PATCH and DELETE change user items only: library items are
- * read-only (403), unknown ids are 404.
- */
 import { UpdateItemInputSchema } from "@stash/schema";
-import { PatchError, applyItemPatch, deleteUploads, getLibrary, getStore, uploadExists, uploadPathsOf } from "@stash/data";
+import { PatchError, applyItemPatch, deleteUploads, getLibrary, uploadExists, uploadPathsOf, type Store } from "@stash/data";
 import { errorResponse } from "@/agent-server/errors";
+import { readAuthConfig } from "@/lib/auth/config";
+import { apiRoute, badInput, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
 import { findItem } from "@/library/server/catalog";
 import { checkSiteRunItems } from "@/maker/site/route-kit";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
-import { badInput, notFound, readJson, safeDecode, rejectForeignCaller, guarded } from "@/library/server/http";
+import { readJson } from "@/library/server/http";
 
+const path = "/api/items/[id]";
 type Ctx = { params: Promise<{ id: string }> };
+const missingOrRo = (id: string) => (getLibrary().summary(id) ? Response.json({ error: "library items are read-only" }, { status: 403 }) : notFound());
+const cleanUploads = (store: Store, paths: string[]) => { try { deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); } };
 
-async function handleGET(req: Request, ctx: Ctx) {
-  const denied = rejectForeignCaller(req);
-  if (denied) return denied;
-  const { id } = await ctx.params;
-  const item = findItem(safeDecode(id), scopedStore(requestStoreScope(req)));
+export const GET = apiRoute(path, "GET", async (req, ctx: Ctx) => {
+  const item = findItem(safeDecode((await ctx.params).id), storeOf(req));
   if (!item) return notFound();
-  // ?use=make is a maker layer read (add_layer, a font, a palette): an agent run may use only its allowed set.
   if (new URL(req.url).searchParams.get("use") === "make") {
-    try {
-      await checkSiteRunItems(req, [item.id]);
-    } catch (e) {
-      return errorResponse(e);
-    }
+    try { await checkSiteRunItems(req, [item.id]); } catch (e) { return errorResponse(e); }
   }
   return Response.json({ item });
-}
-
-const readOnly = () => Response.json({ error: "library items are read-only" }, { status: 403 });
-
-async function handlePATCH(req: Request, ctx: Ctx) {
-  const denied = rejectForeignCaller(req);
-  if (denied) return denied;
-  const id = safeDecode((await ctx.params).id);
-  // Every await comes first. From the read of the item to the write there is no await, so a DELETE or another
-  // PATCH cannot run in between (no stale upsert that brings a deleted item back, no lost update).
-  const body = await readJson(req);
-  const store = getStore(requestStoreScope(req));
-  const existing = store.getItem(id);
-  if (!existing) return getLibrary().summary(id) ? readOnly() : notFound();
+});
+export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
+  const id = safeDecode((await ctx.params).id), body = await readJson(req), store = storeOf(req), existing = store.getItem(id);
+  if (!existing) return missingOrRo(id);
   const parsed = UpdateItemInputSchema.safeParse(body);
   if (!parsed.success) return badInput(parsed.error.issues);
   let next;
-  try {
-    next = applyItemPatch(existing, parsed.data);
-  } catch (e) {
-    if (e instanceof PatchError) return badInput(e.detail ?? e.message);
-    throw e;
-  }
-  if (parsed.data.payload !== undefined) {
-    const kindProblem = uploadKindProblem(next.kind, next.payload);
-    if (kindProblem) return badInput(kindProblem);
-  }
+  try { next = applyItemPatch(existing, parsed.data); }
+  catch (e) { if (e instanceof PatchError) return badInput(e.detail ?? e.message); throw e; }
+  if (parsed.data.payload !== undefined) { const p = uploadKindProblem(next.kind, next.payload); if (p) return badInput(p); }
   const before = new Set(uploadPathsOf(existing));
-  const missing = uploadPathsOf(next).filter((p) => !before.has(p) && !uploadExists(p,store));
+  const missing = uploadPathsOf(next).filter((p) => !before.has(p) && !uploadExists(p, store));
   if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
   store.putItem(next);
-  // Files the item no longer points at are removed, unless another user item still uses them.
   const kept = new Set(uploadPathsOf(next));
-  cleanUploads(store, [...before].filter((p)=>!kept.has(p)));
+  cleanUploads(store, [...before].filter((p) => !kept.has(p)));
   return Response.json({ item: next });
-}
-
-async function handleDELETE(req: Request, ctx: Ctx) {
-  const denied = rejectForeignCaller(req);
-  if (denied) return denied;
-  const id = safeDecode((await ctx.params).id);
-  const store = getStore(requestStoreScope(req));
-  const existing = store.getItem(id);
-  if (!existing) return getLibrary().summary(id) ? readOnly() : notFound();
+});
+export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
+  const id = safeDecode((await ctx.params).id), store = storeOf(req), existing = store.getItem(id);
+  if (!existing) return missingOrRo(id);
   const res = store.deleteItem(id);
   if (!res) return notFound();
   cleanUploads(store, uploadPathsOf(existing));
   return Response.json({ deleted: id, removedSaves: res.removedSaves });
-}
-
-/** File cleanup runs after the DB commit, so a failure here must not turn a done change into a 500. */
-function cleanUploads(store: ReturnType<typeof getStore>, paths: string[]): void {
-  try {
-    deleteUploads(paths,store);
-  } catch (e) {
-    console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e);
-  }
-}
-
-const GET = guarded(handleGET);
-const PATCH = guarded(handlePATCH);
-const DELETE = guarded(handleDELETE);
-
-const scopedGET = scopedRoute("/api/items/[id]", "GET", GET);
-export { scopedGET as GET };
-
-const scopedPATCH = scopedRoute("/api/items/[id]", "PATCH", PATCH);
-export { scopedPATCH as PATCH };
-
-const scopedDELETE = scopedRoute("/api/items/[id]", "DELETE", DELETE);
-export { scopedDELETE as DELETE };
-
-export const OPTIONS = scopedOptions("/api/items/[id]");
+});
+export const OPTIONS = scopedOptions(path);

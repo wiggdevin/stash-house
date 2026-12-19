@@ -1,84 +1,53 @@
-/** Site maker editor and panel (Maker-D): states, sandboxed preview, keyboard, step back, rebuild confirm, export. */
 import { LOCAL, createCanvasDoc, createFrame, getFrame, setFrameMake } from "@stash/doc";
-import type { SiteState, SiteVersion } from "@stash/schema";
+import { SELECTION_SCRIPT } from "@stash/maker/site";
+import type { SiteSpec, SiteState, SiteVersion } from "@stash/schema";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { contentRev, editsSinceBuild, SiteEditor, stepBackTarget } from "@/maker/site/SiteEditor";
 import { Panel } from "@/maker/panels/site";
+import { useSiteCommands } from "@/maker/site/controller";
+import { Inspector } from "@/maker/site/Inspector";
+import { outlineOf } from "@/maker/site/outline";
 import { getSiteSelectionEntry, setSiteSelection } from "@/maker/site/selection-store";
+import { contentRev, editsSinceBuild, SiteEditor, stepBackTarget } from "@/maker/site/SiteEditor";
 import { siteKey } from "@/maker/site/useSite";
+import { EMPTY_PLAN, HOME_PAGE, jsonRes, makeQc, resetSiteUi, siteStateOf, siteVer } from "./ui-helpers";
 
 const MAKE = `m_${"a".repeat(32)}`;
-const PAGE = { path: "index", title: "Home", file: "index.html" };
 const HTML = `<!doctype html><html><body><h1 data-stash-id="sh1">Hello there</h1><p data-stash-id="sp1">Body copy</p><img data-stash-id="si1" src="media/m-1.png" alt="Shoe"></body></html>`;
-
-const version = (rev: number, kind: SiteVersion["kind"], extra: Partial<SiteVersion> = {}): SiteVersion => ({
-  rev,
-  kind,
-  createdAt: new Date(Date.now() - rev * 60_000).toISOString(),
-  note: kind === "build" ? "Built 1 page" : kind === "edit" ? "Edited 1 text" : "Restored rev 1",
-  pages: [PAGE],
-  bytes: 1000,
-  fromRev: null,
-  warnings: [],
-  source: kind === "build" ? "canvas" : null,
-  ...extra,
-});
-const state = (rev: number, versions: SiteVersion[]): SiteState => ({ makeId: MAKE, title: "Spring drop", canvasId: "c1", frameId: "f1", rev, pages: rev ? [PAGE] : [], versions, spec: null, lastExport: null });
+const SPEC: SiteSpec = { title: "Drop", lang: "en", mode: "static", palette: [], fontItemIds: [], pages: [{ path: "index", title: "Home", sections: [{ key: "hero", name: "Hero", html: "<h1>Hi</h1>" }] }] } as SiteSpec;
+const ver = (rev: number, kind: SiteVersion["kind"], extra: Partial<SiteVersion> = {}) =>
+  siteVer(rev, { kind, note: kind === "build" ? "Built 1 page" : kind === "edit" ? "Edited 1 text" : "Restored rev 1", source: kind === "build" ? "canvas" : null, ...extra });
+const st = (rev: number, versions: SiteVersion[], extra: Partial<SiteState> = {}) =>
+  siteStateOf(MAKE, "f1", { title: "Spring drop", rev, pages: rev ? HOME_PAGE : [], versions, ...extra });
 
 type Call = { url: string; method: string; body: unknown };
 function mockFetch(handler: (c: Call) => { status?: number; body: unknown; text?: string }) {
   const calls: Call[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string, init?: RequestInit) => {
-      const call = { url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null };
-      calls.push(call);
-      const r = handler(call);
-      if (r.text !== undefined) return new Response(r.text, { status: 200, headers: { "content-type": "text/html" } });
-      return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { "content-type": "application/json" } });
-    }),
-  );
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const call = { url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null };
+    calls.push(call);
+    const r = handler(call);
+    return r.text !== undefined ? new Response(r.text, { status: 200, headers: { "content-type": "text/html" } }) : jsonRes(r.body, r.status ?? 200);
+  }));
   return calls;
 }
-
-function wrap(ui: ReactNode) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
-}
+const posts = (calls: Call[], suffix: string) => calls.filter((c) => c.method === "POST" && c.url.endsWith(suffix));
+const wrap = (ui: ReactNode, qc = makeQc()) => render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+const stubDom = () => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+const pickMsg = (stashId: string, tag: string, text: string) => ({ type: "stash-site-select", stashId, rect: { x: 0, y: 0, width: 1, height: 1 }, text, tag, editable: true, href: null, alt: null });
 
 beforeAll(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  stubDom();
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
   window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 });
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-});
+afterEach(() => { vi.useRealTimers(); resetSiteUi(); stubDom(); });
 
 describe("SiteEditor", () => {
   it("keeps the selected mode visible when another tab changed the plan", async () => {
-    mockFetch((call) => {
-      if (call.method === "PUT") return { status: 409, body: { error: "The plan changed in another tab. Copy your edits before reloading." } };
-      if (call.url.endsWith("/site/plan")) return { body: { plan: { sections: [], palette: null, fontItemIds: [], mode: "static" } } };
-      return { body: state(0, []) };
-    });
+    mockFetch((c) => c.method === "PUT" ? { status: 409, body: { error: "The plan changed in another tab. Copy your edits before reloading." } } : c.url.endsWith("/site/plan") ? { body: { plan: EMPTY_PLAN } } : { body: st(0, []) });
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);
     const scroll = await screen.findByTestId("site-plan-mode-scroll");
     fireEvent.click(scroll);
@@ -88,23 +57,16 @@ describe("SiteEditor", () => {
   });
 
   it("waits for the selected mode to be saved before building from frames", async () => {
-    const plan = { sections: [], palette: null, fontItemIds: [], mode: "static" };
-    let finishPut!: () => void;
-    const put = new Promise<void>((resolve) => { finishPut = resolve; });
-    let modeAtBuild: unknown;
+    const plan = { ...EMPTY_PLAN };
+    let finishPut!: () => void, modeAtBuild: unknown;
+    const put = new Promise<void>((r) => { finishPut = r; });
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/site/plan")) {
-        if (init?.method === "PUT") {
-          await put;
-          plan.mode = JSON.parse(String(init.body)).mode;
-        }
+        if (init?.method === "PUT") { await put; plan.mode = JSON.parse(String(init.body)).mode; }
         return Response.json({ plan });
       }
-      if (url.endsWith("/site/build")) {
-        modeAtBuild = plan.mode;
-        return Response.json({ state: state(1, [version(1, "build")]), version: version(1, "build") });
-      }
-      return url.endsWith(".html") ? new Response(HTML) : Response.json(state(0, []));
+      if (url.endsWith("/site/build")) { modeAtBuild = plan.mode; return Response.json({ state: st(1, [ver(1, "build")]), version: ver(1, "build") }); }
+      return url.endsWith(".html") ? new Response(HTML) : Response.json(st(0, []));
     });
     vi.stubGlobal("fetch", fetch);
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);
@@ -112,7 +74,7 @@ describe("SiteEditor", () => {
     const build = screen.getByTestId("site-build-first") as HTMLButtonElement;
     await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true));
     expect(build.disabled).toBe(true);
-    await act(async () => { finishPut(); });
+    await act(async () => finishPut());
     expect(build.disabled).toBe(false);
     fireEvent.click(build);
     await waitFor(() => expect(modeAtBuild).toBe("scroll"));
@@ -120,8 +82,8 @@ describe("SiteEditor", () => {
 
   it("constrains a long unbroken page title and keeps its accessible name", async () => {
     const title = "A".repeat(120);
-    const current = { ...state(1, [version(1, "build")]), pages: [PAGE, { path: "about", title, file: "about.html" }] };
-    mockFetch((c) => c.url.endsWith(".html") ? { body: null, text: HTML } : { body: current });
+    const current = { ...st(1, [ver(1, "build")]), pages: [...HOME_PAGE, { path: "about", title, file: "about.html" }] };
+    mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: current }));
     wrap(<div style={{ width: 390 }}><SiteEditor makeId={MAKE} variant="panel" /></div>);
     const page = await screen.findByRole("button", { name: title });
     expect(page.className).toContain("max-w-full");
@@ -129,12 +91,11 @@ describe("SiteEditor", () => {
   });
 
   it("shows the empty state and builds from frames", async () => {
-    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: state(1, [version(1, "build")]), version: version(1, "build") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: state(0, []) }));
+    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(1, [ver(1, "build")]), version: ver(1, "build") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: st(0, []) }));
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);
     fireEvent.click(await screen.findByTestId("site-build-first"));
     await screen.findByTestId("site-preview-host");
-    const build = calls.find((c) => c.url.endsWith("/site/build"))!;
-    expect(build.body).toEqual({ source: "canvas", expectRev: 0 });
+    expect(calls.find((c) => c.url.endsWith("/site/build"))!.body).toEqual({ source: "canvas", expectRev: 0 });
     const frame = await screen.findByTitle(/Home/);
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("src")).toBe(`/makes/site/${MAKE}/1/index.html`);
@@ -142,25 +103,48 @@ describe("SiteEditor", () => {
   });
 
   it("selects from the element list, applies an edit, and Escape returns focus to the preview host", async () => {
-    const after = state(2, [version(2, "edit"), version(1, "build")]);
-    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: after, version: after.versions[0] } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: state(1, [version(1, "build")]) }));
+    const after = st(2, [ver(2, "edit"), ver(1, "build")]);
+    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: after, version: after.versions[0] } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: st(1, [ver(1, "build")]) }));
     wrap(<SiteEditor makeId={MAKE} variant="page" />);
     fireEvent.click(await screen.findByTestId("site-outline-sh1"));
     const text = screen.getByTestId("site-inspector-text") as HTMLTextAreaElement;
     expect(text.value).toBe("Hello there");
     fireEvent.change(text, { target: { value: "New headline" } });
     fireEvent.click(screen.getByTestId("site-inspector-apply"));
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/site/edit"))).toBe(true));
-    expect(calls.find((c) => c.url.endsWith("/site/edit"))!.body).toEqual({ rev: 1, edits: [{ op: "text", page: "index", stashId: "sh1", text: "New headline" }] });
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/site/edit"))?.body).toEqual({ rev: 1, edits: [{ op: "text", page: "index", stashId: "sh1", text: "New headline" }] }));
     await waitFor(() => expect(screen.getByTestId("site-status").textContent).toContain("Version 2"));
     fireEvent.keyDown(screen.getByTestId("site-inspector-text"), { key: "Escape" });
     expect(screen.queryByTestId("site-inspector")).toBeNull();
     expect(document.activeElement).toBe(screen.getByTestId("site-preview-host"));
   });
 
+  it("drops a pick made while an edit was in flight instead of giving it the edited text", async () => {
+    const before = st(1, [ver(1, "build")]), after = st(2, [ver(2, "edit"), ver(1, "build")]);
+    let release!: () => void, edited = false;
+    const held = new Promise<void>((r) => (release = r));
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(".html")) return new Response(HTML, { status: 200, headers: { "content-type": "text/html" } });
+      if (init?.method === "POST") { await held; edited = true; return jsonRes({ state: after, version: after.versions[0] }); }
+      return jsonRes(edited ? after : before);
+    }));
+    wrap(<SiteEditor makeId={MAKE} variant="panel" />);
+    const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
+    const post = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data, source: frame.contentWindow })));
+    post(pickMsg("sh1", "h1", "Hello there"));
+    fireEvent.change(await screen.findByTestId("site-inspector-text"), { target: { value: "New headline" } });
+    fireEvent.click(screen.getByTestId("site-inspector-apply"));
+    post(pickMsg("sp1", "p", "Body copy"));
+    expect((screen.getByTestId("site-inspector-text") as HTMLTextAreaElement).value).toBe("Body copy");
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByTestId("site-status").textContent).toContain("Version 2"));
+    expect((screen.queryByTestId("site-inspector-text") as HTMLTextAreaElement | null)?.value).not.toBe("New headline");
+    expect(getSiteSelectionEntry()?.selection.text).not.toBe("New headline");
+    await waitFor(() => expect(screen.queryByTestId("site-inspector")).toBeNull());
+  });
+
   it("steps back with Cmd+Z outside fields, and asks before a rebuild replaces edits", async () => {
-    const now = state(2, [version(2, "edit"), version(1, "build")]);
-    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: state(3, [version(3, "restore"), ...now.versions]), version: version(3, "restore") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
+    const now = st(2, [ver(2, "edit"), ver(1, "build")]);
+    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(3, [ver(3, "restore"), ...now.versions]), version: ver(3, "restore") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);
     const build = await screen.findByTestId("site-build");
     expect(editsSinceBuild(now)).toBe(1);
@@ -168,19 +152,18 @@ describe("SiteEditor", () => {
     expect(build.textContent).toContain("Replace 1 edit?");
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
     fireEvent.keyDown(build, { key: "Escape" });
-    // S3b-1 decision 13: the stored-description build is "Build again"; frames regenerate only by "Replace from canvas".
     expect(build.textContent).toContain("Build again");
     expect(screen.getByTestId("site-replace").textContent).toContain("Replace from canvas");
     const outer = vi.fn();
     document.addEventListener("keydown", outer);
     fireEvent.keyDown(screen.getByTestId("site-preview-host"), { key: "z", metaKey: true });
     document.removeEventListener("keydown", outer);
-    expect(outer).not.toHaveBeenCalled(); // audit 2026-12-09: the canvas undo does not run as well
+    expect(outer).not.toHaveBeenCalled();
     await waitFor(() => expect(calls.find((c) => c.url.endsWith("/site/versions"))?.body).toEqual({ rev: 2, restoreRev: 1 }));
   });
 
-  it("explains a conflict and a missing site", async () => {
-    mockFetch((c) => (c.method === "POST" ? { status: 409, body: { error: "The site changed since you loaded it", rev: 3 } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: state(1, [version(1, "build")]) }));
+  it("explains a conflict and a missing site, and shows export folder", async () => {
+    mockFetch((c) => (c.method === "POST" ? { status: 409, body: { error: "The site changed since you loaded it", rev: 3 } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: st(1, [ver(1, "build")]) }));
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);
     fireEvent.click(await screen.findByTestId("site-export"));
     expect((await screen.findByTestId("site-error")).textContent).toContain("The site changed");
@@ -189,12 +172,8 @@ describe("SiteEditor", () => {
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);
     expect((await screen.findByTestId("site-load-error")).textContent).toContain("no longer exists");
     expect(screen.queryByTestId("site-retry")).toBeNull();
-  });
-
-  it("shows the export folder after an export", async () => {
-    mockFetch((c) =>
-      c.url.endsWith("/export") ? { body: { rev: 1, folder: "/tmp/x/export/site-r1", files: ["index.html", "styles.css"], bytes: 4096 } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: state(1, [version(1, "build")]) },
-    );
+    cleanup();
+    mockFetch((c) => c.url.endsWith("/export") ? { body: { rev: 1, folder: "/tmp/x/export/site-r1", files: ["index.html", "styles.css"], bytes: 4096 } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: st(1, [ver(1, "build")]) });
     wrap(<SiteEditor makeId={MAKE} variant="panel" />);
     fireEvent.click(await screen.findByTestId("site-export"));
     const card = await screen.findByTestId("site-export-result");
@@ -203,29 +182,29 @@ describe("SiteEditor", () => {
   });
 });
 
-describe("step back", () => {
+describe("step back, preview keys, and panel selection", () => {
   it("walks back through edits instead of toggling between the last two versions", () => {
-    const v = [version(3, "edit"), version(2, "edit"), version(1, "build")];
-    const s3 = state(3, v);
-    expect(stepBackTarget(s3)).toBe(2);
-    const s4 = state(4, [version(4, "restore", { fromRev: 2 }), ...v]);
-    expect(contentRev(s4, 4)).toBe(2);
-    expect(stepBackTarget(s4)).toBe(1);
-    expect(editsSinceBuild(s4)).toBe(1);
-    const s5 = state(5, [version(5, "restore", { fromRev: 1 }), ...s4.versions]);
-    expect(stepBackTarget(s5)).toBeNull();
-    expect(editsSinceBuild(s5)).toBe(0);
+    const v = [ver(3, "edit"), ver(2, "edit"), ver(1, "build")];
+    expect(stepBackTarget(st(3, v))).toBe(2);
+    const s4 = st(4, [ver(4, "restore", { fromRev: 2 }), ...v]);
+    expect([contentRev(s4, 4), stepBackTarget(s4), editsSinceBuild(s4)]).toEqual([2, 1, 1]);
+    const s5 = st(5, [ver(5, "restore", { fromRev: 1 }), ...s4.versions]);
+    expect([stepBackTarget(s5), editsSinceBuild(s5)]).toEqual([null, 0]);
   });
 
-  it("takes Escape and Cmd+Z from inside the sandboxed preview", async () => {
-    const now = state(2, [version(2, "edit"), version(1, "build")]);
-    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: state(3, [version(3, "restore", { fromRev: 1 }), ...now.versions]), version: version(3, "restore") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
+  it("takes Escape and Cmd+Z from preview and coordinates panel vs canvas picks", async () => {
+    const now = st(2, [ver(2, "edit"), ver(1, "build")]);
+    const calls = mockFetch((c) => (c.method === "POST" ? { body: { state: st(3, [ver(3, "restore", { fromRev: 1 }), ...now.versions]), version: ver(3, "restore") } } : c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
     const onClose = vi.fn();
-    wrap(<SiteEditor makeId={MAKE} variant="panel" onClose={onClose} />);
+    const view = wrap(<SiteEditor makeId={MAKE} variant="panel" onClose={onClose} />);
     const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
     const post = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data, source: frame.contentWindow })));
-    post({ type: "stash-site-select", stashId: "sh1", rect: { x: 0, y: 0, width: 1, height: 1 }, text: "Hello there", tag: "h1", editable: true, href: null, alt: null });
+    post(pickMsg("sh1", "h1", "Hello there"));
     expect(await screen.findByTestId("site-inspector")).toBeTruthy();
+    expect(getSiteSelectionEntry()?.owner.surface).toBe("panel");
+    post({ type: "stash-site-key", key: "zoom-exit" });
+    expect(screen.getByTestId("site-inspector")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
     post({ type: "stash-site-key", key: "Escape" });
     expect(screen.queryByTestId("site-inspector")).toBeNull();
     expect(document.activeElement).toBe(screen.getByTestId("site-preview-host"));
@@ -235,121 +214,165 @@ describe("step back", () => {
     await waitFor(() => expect(calls.find((c) => c.url.endsWith("/site/versions"))?.body).toEqual({ rev: 2, restoreRev: 1 }));
     post({ type: "stash-site-key", key: "rm -rf" });
   });
-});
 
-describe("site panel and the canvas selection (S2b)", () => {
-  it("ignores zoom-exit, and a panel pick and a canvas pick replace each other; closing the panel keeps a canvas pick", async () => {
-    const now = state(2, [version(2, "edit"), version(1, "build")]);
+  it("coordinates panel and canvas picks and keeps canvas pick on unmount", async () => {
+    const now = st(2, [ver(2, "edit"), ver(1, "build")]);
     mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: now }));
-    const onClose = vi.fn();
-    const view = wrap(<SiteEditor makeId={MAKE} variant="panel" onClose={onClose} />);
+    const view = wrap(<SiteEditor makeId={MAKE} variant="panel" />);
     const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
     const post = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data, source: frame.contentWindow })));
-    const pick = { type: "stash-site-select", stashId: "sh1", rect: { x: 0, y: 0, width: 1, height: 1 }, text: "Hello there", tag: "h1", editable: true, href: null, alt: null };
-    post(pick);
-    expect(await screen.findByTestId("site-inspector")).toBeTruthy();
-    expect(getSiteSelectionEntry()?.owner.surface).toBe("panel");
-    post({ type: "stash-site-key", key: "zoom-exit" });
-    expect(screen.getByTestId("site-inspector")).toBeTruthy();
-    expect(onClose).not.toHaveBeenCalled();
-
+    post(pickMsg("sh1", "h1", "Hello there"));
+    await screen.findByTestId("site-inspector");
     const canvasPick = { makeId: MAKE, rev: 2, page: "index", stashId: "sp1", tag: "p", text: "Body copy" };
     act(() => setSiteSelection(canvasPick, { surface: "canvas", canvasId: "c1", frameId: "f1" }));
     await waitFor(() => expect(screen.queryByTestId("site-inspector")).toBeNull());
     expect(getSiteSelectionEntry()?.owner.surface).toBe("canvas");
-
-    post(pick);
+    post(pickMsg("sh1", "h1", "Hello there"));
     await waitFor(() => expect(getSiteSelectionEntry()?.owner.surface).toBe("panel"));
-
     act(() => setSiteSelection(canvasPick, { surface: "canvas", canvasId: "c1", frameId: "f1" }));
     view.unmount();
     expect(getSiteSelectionEntry()?.selection.stashId).toBe("sp1");
-    setSiteSelection(null);
   });
 });
 
 describe("site panel", () => {
-  it("starts a site for a frame with no make, and says so when the make service is not built", async () => {
-    const doc = createCanvasDoc();
-    const id = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
-    const frame = getFrame(doc, id)!;
+  it("handles 501 start failure, hotkey/pointer boundary, make swap, and start-to-collapse flow", async () => {
+    const doc = createCanvasDoc(), id = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL), P = Panel!;
     mockFetch(() => ({ status: 501, body: { error: "" } }));
-    const P = Panel!;
-    wrap(<P canvasId="c1" doc={doc} frame={frame} selectedNodeIds={[id]} />);
-    fireEvent.click(screen.getByTestId("site-start"));
-    expect((await screen.findByTestId("site-start-error")).textContent).toContain("not available");
-    expect(getFrame(doc, id)!.makeId).toBeNull();
-  });
-
-  it("keeps pointer and wheel events inside the panel and marks it as a hotkey boundary", () => {
-    const doc = createCanvasDoc();
-    const id = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
-    mockFetch(() => ({ status: 501, body: { error: "" } }));
-    const P = Panel!;
     const outer = { down: vi.fn(), wheel: vi.fn() };
-    wrap(
-      <div onPointerDown={outer.down} onWheel={outer.wheel}>
-        <P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} />
-      </div>,
-    );
-    const panel = screen.getByTestId("site-panel");
-    expect(panel.hasAttribute("data-hotkey-boundary")).toBe(true);
+    wrap(<div onPointerDown={outer.down} onWheel={outer.wheel}><P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} /></div>);
+    expect(screen.getByTestId("site-panel").hasAttribute("data-hotkey-boundary")).toBe(true);
     fireEvent.pointerDown(screen.getByTestId("site-start"));
     fireEvent.wheel(screen.getByTestId("site-start"));
     expect(outer.down).not.toHaveBeenCalled();
     expect(outer.wheel).not.toHaveBeenCalled();
-  });
+    fireEvent.click(screen.getByTestId("site-start"));
+    expect((await screen.findByTestId("site-start-error")).textContent).toContain("not available");
+    expect(getFrame(doc, id)!.makeId).toBeNull();
+    cleanup();
 
-  it("a new make on the frame is a new editor: the old make's panel pick does not carry over at the same rev", async () => {
+    mockFetch((c) => c.url === "/api/makes"
+      ? { body: { make: { id: MAKE, canvasId: "c1", frameId: id, makeType: "site", title: "Site", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } } }
+      : { body: st(0, []) });
+    const { rerender } = wrap(<P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} />);
+    await act(async () => fireEvent.click(screen.getByTestId("site-start")));
+    await waitFor(() => expect(getFrame(doc, id)!.makeId).toBe(MAKE));
+    rerender(<QueryClientProvider client={new QueryClient()}><P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} /></QueryClientProvider>);
+    await screen.findByTestId("site-empty");
+    fireEvent.keyDown(screen.getByTestId("site-editor"), { key: "Escape" });
+    expect(document.activeElement).toBe(await screen.findByTestId("site-panel-open"));
+    cleanup();
+
     const MAKE2 = `m_${"b".repeat(32)}`;
-    const doc = createCanvasDoc();
-    const id = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
-    setFrameMake(doc, id, MAKE, LOCAL);
-    const of = (makeId: string) => ({ ...state(2, [version(2, "edit"), version(1, "build")]), makeId, frameId: id });
+    const of = (makeId: string) => ({ ...st(2, [ver(2, "edit"), ver(1, "build")]), makeId, frameId: id });
     mockFetch((c) => (c.url.endsWith(".html") ? { body: null, text: HTML } : { body: of(c.url.includes(MAKE2) ? MAKE2 : MAKE) }));
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    // The new make's state is already cached (another frame showed it): no loading gap clears the pick by chance.
+    const qc = makeQc();
     qc.setQueryData(siteKey(MAKE2), of(MAKE2));
-    const P = Panel!;
-    const ui = () => (
-      <QueryClientProvider client={qc}>
-        <P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} />
-      </QueryClientProvider>
-    );
+    const ui = () => <QueryClientProvider client={qc}><P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} /></QueryClientProvider>;
     const view = render(ui());
     const frame = (await screen.findByTitle(/Home/)) as HTMLIFrameElement;
-    const pick = { type: "stash-site-select", stashId: "sh1", rect: { x: 0, y: 0, width: 1, height: 1 }, text: "Hello there", tag: "h1", editable: true, href: null, alt: null };
-    act(() => window.dispatchEvent(new MessageEvent("message", { data: pick, source: frame.contentWindow })));
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: pickMsg("sh1", "h1", "Hello there"), source: frame.contentWindow })));
     expect(await screen.findByTestId("site-inspector")).toBeTruthy();
     expect(getSiteSelectionEntry()?.selection.makeId).toBe(MAKE);
-
     setFrameMake(doc, id, MAKE2, LOCAL);
     view.rerender(ui());
     await waitFor(() => expect((screen.getByTitle(/Home/) as HTMLIFrameElement).src).toContain(MAKE2));
     expect(screen.queryByTestId("site-inspector")).toBeNull();
     expect(getSiteSelectionEntry()).toBeNull();
   });
+});
 
-  it("links the frame to the new make, and Escape collapses to a pill that takes focus", async () => {
-    const doc = createCanvasDoc();
-    const id = createFrame(doc, { makeType: "site", presetId: "site-desktop", x: 0, y: 0 }, LOCAL);
-    mockFetch((c) =>
-      c.url === "/api/makes"
-        ? { body: { make: { id: MAKE, canvasId: "c1", frameId: id, makeType: "site", title: "Site", status: "draft", itemId: null, rev: 0, outputs: [], madeFrom: [], spec: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } } }
-        : { body: state(0, []) },
-    );
-    const P = Panel!;
-    const { rerender } = wrap(<P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} />);
-    await act(async () => fireEvent.click(screen.getByTestId("site-start")));
-    await waitFor(() => expect(getFrame(doc, id)!.makeId).toBe(MAKE));
-    rerender(
-      <QueryClientProvider client={new QueryClient()}>
-        <P canvasId="c1" doc={doc} frame={getFrame(doc, id)!} selectedNodeIds={[id]} />
-      </QueryClientProvider>,
-    );
-    await screen.findByTestId("site-empty");
-    fireEvent.keyDown(screen.getByTestId("site-editor"), { key: "Escape" });
-    const pill = await screen.findByTestId("site-panel-open");
-    expect(document.activeElement).toBe(pill);
+describe("S3b-1 actions, needs_rebuild, and unknown edit count", () => {
+  const SYNCED = st(3, [ver(3, "section", { specSync: true }), ver(2, "edit", { specSync: true }), ver(1, "build", { specSync: true })], { spec: SPEC });
+  const built = (rev: number) => ({ body: { state: st(rev, [ver(rev, "build", { specSync: true }), ...SYNCED.versions], { spec: SPEC }), version: ver(rev, "build", { specSync: true }) } });
+  const setup = (seed: SiteState) => {
+    const qc = makeQc();
+    qc.setQueryData(siteKey(seed.makeId), seed);
+    return { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> };
+  };
+
+  it("Build again on specSync runs immediately; non-specSync asks; Replace from canvas asks with count and isolates confirmations", async () => {
+    expect(editsSinceBuild(SYNCED)).toBe(2);
+    let calls = mockFetch((c) => (c.method === "POST" ? built(4) : { body: SYNCED }));
+    let bar = renderHook(() => useSiteCommands(MAKE), setup(SYNCED));
+    await act(async () => void (await bar.result.current.press(3)));
+    expect(posts(calls, "/site/build").map((c) => c.body)).toEqual([{ source: "spec", spec: SPEC, expectRev: 3 }]);
+
+    const legacy = st(2, [ver(2, "edit"), ver(1, "build")], { spec: SPEC });
+    calls = mockFetch(() => ({ body: legacy }));
+    bar = renderHook(() => useSiteCommands(MAKE), setup(legacy));
+    let out: unknown;
+    await act(async () => void (out = await bar.result.current.press(2)));
+    expect(out).toBe("confirm");
+    expect(bar.result.current).toMatchObject({ confirm: 1, confirmFor: "again" });
+    expect(posts(calls, "/site/build")).toHaveLength(0);
+
+    vi.useFakeTimers();
+    calls = mockFetch((c) => (c.method === "POST" ? built(4) : { body: SYNCED }));
+    bar = renderHook(() => useSiteCommands(MAKE), setup(SYNCED));
+    await act(async () => void (out = await bar.result.current.press(3, undefined, "replace")));
+    expect(out).toBe("confirm");
+    expect(bar.result.current).toMatchObject({ confirm: 2, confirmFor: "replace" });
+    act(() => vi.advanceTimersByTime(500));
+    await act(async () => void (await bar.result.current.press(3, undefined, "replace")));
+    expect(posts(calls, "/site/build").map((c) => c.body)).toEqual([{ source: "canvas", expectRev: 3 }]);
+
+    calls = mockFetch((c) => (c.method === "POST" ? built(4) : { body: SYNCED }));
+    bar = renderHook(() => useSiteCommands(MAKE), setup(SYNCED));
+    await act(async () => void (await bar.result.current.press(3, undefined, "replace")));
+    act(() => vi.advanceTimersByTime(500));
+    await act(async () => void (await bar.result.current.press(3)));
+    expect(posts(calls, "/site/build").map((c) => (c.body as { source: string }).source)).toEqual(["spec"]);
+    expect(bar.result.current.confirmFor).toBeNull();
+  });
+
+  it("409 needs_rebuild shows one rebuild action without refresh; unknown history asks without a number", async () => {
+    const calls = mockFetch((c) => c.url.endsWith("/site/edit")
+      ? { status: 409, body: { error: "This version cannot be edited in place: …", code: "needs_rebuild", state: "This version cannot be edited in place", action: "Rebuild from the stored description" } }
+      : c.method === "POST" ? built(4) : c.url.endsWith(".html") ? { body: null, text: '<h1 data-stash-id="s1">Hi</h1>' } : { body: SYNCED });
+    const s = setup(SYNCED);
+    const bar = renderHook(() => useSiteCommands(MAKE), s);
+    await act(async () => void (await bar.result.current.run({ kind: "edit", edits: [{ op: "text", page: "index", stashId: "s1", text: "x" }] })));
+    expect(bar.result.current.needsRebuild).toBe(true);
+    expect(calls.filter((c) => c.method === "GET" && c.url.endsWith("/site"))).toHaveLength(0);
+    render(<SiteEditor makeId={MAKE} variant="panel" />, s);
+    const box = await screen.findByTestId("site-needs-rebuild");
+    expect(box.textContent).toContain("This version cannot be edited in place");
+    expect(box.querySelectorAll("button[data-testid='site-needs-rebuild-action']")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("site-needs-rebuild-action"));
+    await waitFor(() => expect(posts(calls, "/site/build").map((c) => c.body)).toEqual([{ source: "spec", spec: SPEC, expectRev: 3 }]));
+    await waitFor(() => expect(screen.queryByTestId("site-needs-rebuild")).toBeNull());
+    cleanup();
+
+    const listed = st(202, Array.from({ length: 200 }, (_, k) => 202 - k).map((rev) => (rev > 200 ? ver(rev, "restore", { fromRev: 2, specSync: true }) : ver(rev, "build", { specSync: true }))), { spec: SPEC });
+    expect(editsSinceBuild(listed)).toBeNull();
+    const calls2 = mockFetch(() => ({ body: listed }));
+    render(<SiteEditor makeId={MAKE} variant="panel" />, setup(listed));
+    fireEvent.click(await screen.findByTestId("site-replace"));
+    await waitFor(() => expect(screen.getByTestId("site-replace").textContent).toBe("Replace the edits?"));
+    expect(posts(calls2, "/site/build")).toHaveLength(0);
+  });
+});
+
+describe("outlineOf and long text past 5,000 characters", () => {
+  it("skips scroll posters, marks >5000 char text read-only in outline, selection script, and inspector", () => {
+    expect(outlineOf(`<main><h1 data-stash-id="s0001">A drive</h1><img data-stash-id="s0007" class="sc-stage__poster" src="a.jpg" alt=""><img data-stash-id="s000m" src="b.jpg" alt="Bars"><img data-stash-id="s000n" src="c.jpg"></main>`).map((r) => r.stashId)).toEqual(["s0001", "s000m", "s000n"]);
+    const body = `<main><p data-stash-id="s1">${"a".repeat(6000)}</p><p data-stash-id="s2">${"b".repeat(5000)}</p></main>`;
+    const rows = outlineOf(`<!doctype html><html><body>${body}</body></html>`);
+    expect(rows.find((r) => r.stashId === "s1")).toMatchObject({ editable: false });
+    expect(rows.find((r) => r.stashId === "s2")).toMatchObject({ editable: true });
+    const click = (id: string) => {
+      const doc = document.implementation.createHTMLDocument("p");
+      doc.body.outerHTML = `<body>${body}</body>`;
+      const posted: Record<string, unknown>[] = [];
+      new Function("window", "document", SELECTION_SCRIPT)({ parent: { postMessage: (m: Record<string, unknown>) => posted.push(m) }, addEventListener: () => {} }, doc);
+      doc.querySelector(`[data-stash-id="${id}"]`)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      return posted.at(-1)!;
+    };
+    expect(click("s1")).toMatchObject({ stashId: "s1", editable: false });
+    expect(click("s2")).toMatchObject({ stashId: "s2", editable: true });
+    render(<Inspector selection={rows.find((r) => r.stashId === "s1")!} page="index" busy={false} onApply={() => {}} onClear={() => {}} />);
+    expect(screen.queryByTestId("site-inspector-text")).toBeNull();
+    expect(screen.getByTestId("site-inspector").textContent).toContain("longer than 5,000 characters");
   });
 });

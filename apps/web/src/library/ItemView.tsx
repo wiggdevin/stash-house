@@ -1,5 +1,4 @@
 "use client";
-/** Item detail body (owner: A): renders only through KIND_RENDERERS[kind].Detail. Shared by page and modal. */
 import { useState } from "react";
 import type { StashItem } from "@stash/schema";
 import type { KindRenderer } from "@/contracts";

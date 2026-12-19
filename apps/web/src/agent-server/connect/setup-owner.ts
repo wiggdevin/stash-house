@@ -1,17 +1,15 @@
-/** Owner actions for #14 workspace setup on POST /api/agent/connect: personal open mode, loopback, browser owner cookie. */
+/** Owner actions for workspace setup on POST /api/agent/connect. */
 import type { StoreScope } from "@stash/schema";
 import type { SetupAction } from "@/contracts/workspace-setup";
 import { requestStoreScope } from "@/lib/auth/context";
 import { isJsonRequest, readCapped } from "@/library/server/http";
-import { ConnectError } from "./broker";
 import { approveSetup, cancelSetup, listSetups, previewSetup } from "./setup-grants";
 import { loopbackCaller, personalScope, sameScope, setupEnabled } from "./setup-plan";
+import { ConnectError } from "./shared";
 
-/** The Connect request cap, unchanged. */
-export const CONNECT_BODY_MAX = 16384;
+const CONNECT_BODY_MAX = 16384;
 export const TOO_LARGE = "This request is too large. Select fewer items and preview again.";
 
-/** Reads the Connect body under its cap. Oversize is told apart from bad JSON so the owner can pick fewer items. */
 export async function readConnectBody(req: Request): Promise<{ body: unknown } | { tooLarge: true }> {
   if (!isJsonRequest(req)) return { body: null };
   let raw: Uint8Array | null;

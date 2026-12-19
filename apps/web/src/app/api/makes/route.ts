@@ -1,69 +1,32 @@
-import { readAuthConfig } from "@/lib/auth/config";
-import { scopedRoute, scopedOptions } from "@/lib/auth/route-boundary";
-import { requestStoreScope } from "@/lib/auth/context";
-/**
- * GET /api/makes?canvasId=&status=: make records, newest first. POST /api/makes {canvasId, frameId, makeType, title}:
- * the frame's make, created on first use (201) or the existing one (200). Owner: Maker-B.
- */
 import { z } from "zod";
-import { MakeStore, getStore } from "@stash/data";
+import { MakeStore } from "@stash/data";
 import { CANVAS_ID_PATTERN, CreateMakeInputSchema, MakeResponseSchema, MakeStatusSchema, MakesResponseSchema } from "@stash/schema";
 import { isSitePageView } from "@stash/doc";
-import { badInput, firstParams, guarded, readJson, rejectForeignCaller } from "@/library/server/http";
+import { readAuthConfig } from "@/lib/auth/config";
+import { apiRoute, jsonRoute, parseQuery, scopedOptions, storeOf } from "@/lib/api-kit";
 import { readFrame } from "@/library/server/export/frame-source";
 
-const ListQuerySchema = z.strictObject({
-  canvasId: z.string().regex(CANVAS_ID_PATTERN).optional(),
-  status: MakeStatusSchema.optional(),
+const path = "/api/makes";
+const ListQuerySchema = z.strictObject({ canvasId: z.string().regex(CANVAS_ID_PATTERN).optional(), status: MakeStatusSchema.optional() });
+
+export const GET = apiRoute(path, "GET", (req) => {
+  const q = parseQuery(req, ListQuerySchema);
+  if (!q.ok) return q.res;
+  const store = storeOf(req);
+  if (readAuthConfig().mode === "google" && q.data.canvasId) store.assertCanvasReference(q.data.canvasId);
+  return Response.json(MakesResponseSchema.parse({ makes: new MakeStore(store).list(q.data) }));
 });
-
-async function handleGET(req: Request) {
-  const denied = rejectForeignCaller(req);
-  if (denied) return denied;
-  const parsed = ListQuerySchema.safeParse(firstParams(new URL(req.url).searchParams));
-  if (!parsed.success) return badInput(parsed.error.issues);
-  const store=getStore(requestStoreScope(req));
-  if (readAuthConfig().mode === "google" && parsed.data.canvasId) store.assertCanvasReference(parsed.data.canvasId);
-  return Response.json(MakesResponseSchema.parse({ makes: new MakeStore(store).list(parsed.data) }));
-}
-
-async function handlePOST(req: Request) {
-  const denied = rejectForeignCaller(req);
-  if (denied) return denied;
-  const parsed = CreateMakeInputSchema.safeParse(await readJson(req));
-  if (!parsed.success) return badInput(parsed.error.issues);
-  const store = getStore(requestStoreScope(req));
-  if (readAuthConfig().mode === "google") store.assertCanvasReference(parsed.data.canvasId);
-  // S3a-2a B1: a page view never gets a make. Open mode reads the frame through the server canvas peer (the
-  // document it trusts); a failed read refuses. Google mode has no server canvas grant for a browser request: there
-  // setFrameMake and the client callers refuse a view. A frame not yet on the sync server is not known to be a view.
-  if (readAuthConfig().mode === "open") {
+export const POST = jsonRoute(path, "POST", CreateMakeInputSchema, async (data, req) => {
+  const store = storeOf(req), mode = readAuthConfig().mode;
+  if (mode === "google") store.assertCanvasReference(data.canvasId);
+  else if (mode === "open") {
     let snap: Awaited<ReturnType<typeof readFrame>>;
-    try {
-      snap = await readFrame(parsed.data.canvasId, parsed.data.frameId);
-    } catch {
-      // An unregistered or deleted canvas has no document to read: answer 404 for it, as google mode does.
-      store.assertCanvasReference(parsed.data.canvasId);
-      return Response.json({ error: "could not read the canvas to check the frame" }, { status: 503 });
-    }
+    try { snap = await readFrame(data.canvasId, data.frameId); }
+    catch { store.assertCanvasReference(data.canvasId); return Response.json({ error: "could not read the canvas to check the frame" }, { status: 503 }); }
     if (snap && isSitePageView(snap.frame)) return Response.json({ error: "this frame is a page view; select its site owner" }, { status: 409 });
   }
-  const makes = new MakeStore(store);
-  const existed = makes.byFrame(parsed.data.canvasId, parsed.data.frameId);
-  if (existed && existed.makeType !== parsed.data.makeType) {
-    return Response.json({ error: `this frame already has a ${existed.makeType} make` }, { status: 409 });
-  }
-  const make = existed ?? makes.ensure(parsed.data);
-  return Response.json(MakeResponseSchema.parse({ make }), { status: existed ? 200 : 201 });
-}
-
-const GET = guarded(handleGET);
-const POST = guarded(handlePOST);
-
-const scopedGET = scopedRoute("/api/makes", "GET", GET);
-export { scopedGET as GET };
-
-const scopedPOST = scopedRoute("/api/makes", "POST", POST);
-export { scopedPOST as POST };
-
-export const OPTIONS = scopedOptions("/api/makes");
+  const makes = new MakeStore(store), existed = makes.byFrame(data.canvasId, data.frameId);
+  if (existed && existed.makeType !== data.makeType) return Response.json({ error: `this frame already has a ${existed.makeType} make` }, { status: 409 });
+  return Response.json(MakeResponseSchema.parse({ make: existed ?? makes.ensure(data) }), { status: existed ? 200 : 201 });
+});
+export const OPTIONS = scopedOptions(path);

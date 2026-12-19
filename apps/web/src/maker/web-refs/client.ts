@@ -1,23 +1,14 @@
-import { appPath } from "@stash/schema";
-/** Browser client of /api/web-references (the chat grid). Errors carry the server's plain message. */
-import { WebRefSetSchema, type WebRefSet } from "@stash/schema";
+import { appPath, WebRefSetSchema, type WebRefSet } from "@stash/schema";
 import { z } from "zod";
 
-export class WebRefHttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
+class WebRefHttpError extends Error {
+  constructor(readonly status: number, message: string) {
     super(message);
     this.name = "WebRefHttpError";
   }
 }
 
-/** The set id in a search_web_references tool line ("8 web references, set wr_…"), or null. */
-export function setIdOfSummary(summary: string): string | null {
-  return /\bset (wr_[0-9a-f]{16})$/.exec(summary)?.[1] ?? null;
-}
-
+export const setIdOfSummary = (summary: string): string | null => /\bset (wr_[0-9a-f]{16})$/.exec(summary)?.[1] ?? null;
 export const thumbUrl = (setId: string, index: number) => appPath(`/api/web-references/${setId}/${index}/thumb`);
 
 async function call<T>(url: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {

@@ -1,21 +1,18 @@
 "use client";
-/** Pinned panels on a canvas, re-read after each doc update; the same array until a panel changes. */
 import { listLivePanels } from "@stash/doc";
 import type { LivePanelNode } from "@stash/schema";
-import { useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 
-const NONE: LivePanelNode[] = [];
-
-export function useLivePanels(doc: Y.Doc | null): LivePanelNode[] {
-  const cache = useRef<{ doc: Y.Doc | null; key: string; panels: LivePanelNode[] }>({ doc: null, key: "[]", panels: NONE });
+export function useDocSnapshot<T>(doc: Y.Doc | null, read: () => T, fallback: T): T {
+  const cache = useRef<{ doc: Y.Doc | null; read: (() => T) | null; key: string; val: T }>({ doc: null, read: null, key: "", val: fallback });
   const store = useMemo(() => {
     const refresh = () => {
       if (!doc) return false;
-      const panels = listLivePanels(doc);
-      const key = JSON.stringify(panels);
-      if (cache.current.doc === doc && cache.current.key === key) return false;
-      cache.current = { doc, key, panels: panels.length ? panels : NONE };
+      const val = read();
+      const key = JSON.stringify(val);
+      if (cache.current.doc === doc && cache.current.read === read && cache.current.key === key) return false;
+      cache.current = { doc, read, key, val };
       return true;
     };
     return {
@@ -26,12 +23,22 @@ export function useLivePanels(doc: Y.Doc | null): LivePanelNode[] {
         if (refresh()) cb();
         return () => doc.off("update", onUpdate);
       },
-      read() {
-        if (!doc) return NONE;
-        if (cache.current.doc !== doc) refresh();
-        return cache.current.panels;
+      get() {
+        if (!doc) return fallback;
+        if (cache.current.doc !== doc || cache.current.read !== read) refresh();
+        return cache.current.val;
       },
     };
+  }, [doc, read, fallback]);
+  return useSyncExternalStore(store.subscribe, store.get, () => fallback);
+}
+
+const NONE: LivePanelNode[] = [];
+
+export function useLivePanels(doc: Y.Doc | null): LivePanelNode[] {
+  const read = useCallback(() => {
+    const panels = doc ? listLivePanels(doc) : NONE;
+    return panels.length ? panels : NONE;
   }, [doc]);
-  return useSyncExternalStore(store.subscribe, store.read, () => NONE);
+  return useDocSnapshot(doc, read, NONE);
 }

@@ -1,40 +1,22 @@
-/**
- * Which chat models can run on this machine now (owner: Agent-A), for GET /api/agent/models and the composer picker.
- * Cheap file checks only: the CLI resolves to an executable, and the login it uses is present. A login file is tested
- * for existence only; nothing here reads it.
- *   claude  the `claude` CLI (its login lives in the macOS Keychain)
- *   gpt     the `codex` CLI and ~/.codex/auth.json
- *   gemini  the Antigravity CLI and ~/Library/Keychains (macOS only)
- */
 import { accessSync, constants, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { AGENT_DEFAULT_MODEL, AGENT_MODEL_REGISTRY, type AgentModelEntry, type AgentModelInfo } from "@stash/schema";
 import { agentServerConfig, type AgentServerConfig } from "./config";
 
-const executable = (p: string) => {
-  try {
-    accessSync(p, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-};
+const executable = (p: string) => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } };
 
-/** True when `bin` is an executable path, or a name found on PATH. */
 export function resolvesBin(bin: string, path = process.env.PATH ?? ""): boolean {
-  if (bin.includes("/")) return isAbsolute(bin) && executable(bin);
-  return path.split(delimiter).some((dir) => dir && executable(join(dir, bin)));
+  return bin.includes("/") ? isAbsolute(bin) && executable(bin) : path.split(delimiter).some((dir) => dir && executable(join(dir, bin)));
 }
 
 type Check = { available: boolean; reason: string | null };
 
 export function runnerAvailability(runner: AgentModelEntry["runner"], cfg: AgentServerConfig = agentServerConfig(), home = homedir()): Check {
   const no = (reason: string): Check => ({ available: false, reason });
-  if(process.env.STASH_AUTH_MODE==="google"&&runner!=="claude-cli")return no("This CLI is not enabled for private run credentials.");
+  if (process.env.STASH_AUTH_MODE === "google" && runner !== "claude-cli") return no("This CLI is not enabled for private run credentials.");
   if (runner === "claude-cli") {
     if (!resolvesBin(cfg.claudeBin)) return no("The Claude CLI is not installed.");
-    // runChat refuses Claude without USER (its CLI cannot find the login then); the picker says so too.
     if (!process.env.USER?.trim()) return no("The Claude CLI needs USER to find its login. Set that server environment variable and restart.");
     return { available: true, reason: null };
   }

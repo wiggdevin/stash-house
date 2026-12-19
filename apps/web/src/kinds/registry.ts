@@ -1,8 +1,3 @@
-/**
- * KIND_RENDERERS: one renderer per item kind (owner: B). A and C import only this map.
- * The mapped type makes a missing kind a type error. No "use client" here: server pages read `.Card` and `.label`;
- * the components themselves live in client modules under src/kinds/<kind>/.
- */
 import type { KindRegistry } from "@/contracts";
 import { BrandGuidelineCard, BrandGuidelineDetail, BrandGuidelineSheet } from "./brand-guideline";
 import { DesignKitCard, DesignKitDetail, DesignKitSheet } from "./design-kit";
@@ -33,7 +28,3 @@ export const KIND_RENDERERS: KindRegistry = {
   "brand-guideline": { kind: "brand-guideline", label: "Brand guideline", Card: BrandGuidelineCard, Detail: BrandGuidelineDetail, Sheet: BrandGuidelineSheet },
   "site-template": { kind: "site-template", label: "Site template", Card: SiteTemplateCard, Detail: SiteTemplateDetail, Sheet: SiteTemplateSheet },
 };
-
-export function rendererFor<K extends keyof KindRegistry>(kind: K): KindRegistry[K] {
-  return KIND_RENDERERS[kind];
-}

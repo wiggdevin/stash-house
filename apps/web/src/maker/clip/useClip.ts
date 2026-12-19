@@ -1,17 +1,11 @@
 "use client";
-/**
- * The panel's ClipController (one per make id: the panel is keyed on it). Loads on mount; on unmount it saves a pending
- * edit and stops its timers. Mount, unmount and mount again (React strict mode) leaves one working controller.
- */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import { clipApi, type ClipApi } from "./client";
 import { ClipController, type ClipView } from "./controller";
 
 const editors = new WeakMap<Y.Doc, Map<string, ClipController>>();
-export function clipEditor(doc: Y.Doc, makeId: string): ClipController | undefined {
-  return editors.get(doc)?.get(makeId);
-}
+export const clipEditor = (doc: Y.Doc, makeId: string): ClipController | undefined => editors.get(doc)?.get(makeId);
 
 export function useClip(doc: Y.Doc, makeId: string, api: ClipApi = clipApi): { c: ClipController; view: ClipView } {
   const [c] = useState(() => new ClipController(makeId, api));
@@ -24,7 +18,6 @@ export function useClip(doc: Y.Doc, makeId: string, api: ClipApi = clipApi): { c
     void c.load();
     return () => {
       mounts.current--;
-      // A strict-mode remount loads again before this settles; only the last unmount stops the controller.
       void c.flush().finally(() => {
         if (mounts.current === 0) {
           if (byMake.get(makeId) === c) byMake.delete(makeId);
@@ -33,6 +26,5 @@ export function useClip(doc: Y.Doc, makeId: string, api: ClipApi = clipApi): { c
       });
     };
   }, [c, doc, makeId]);
-  const view = useSyncExternalStore(c.subscribe, c.get, c.get);
-  return { c, view };
+  return { c, view: useSyncExternalStore(c.subscribe, c.get, c.get) };
 }

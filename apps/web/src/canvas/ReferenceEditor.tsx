@@ -17,21 +17,18 @@ const field = `w-full rounded-xl border border-white/[.06] bg-gray-900 p-3 text-
 const capital = (role: string) => role.charAt(0).toUpperCase() + role.slice(1);
 
 type ReferenceNode = CanvasItemNode | LayerNode;
-const referenceName = (node: ReferenceNode) => node.type === "item" ? node.cache.title : node.name;
+const referenceName = (node: ReferenceNode) => (node.type === "item" ? node.cache.title : node.name);
 
 export function ReferencePin({ node, zoom, open }: { node: ReferenceNode; zoom: number; open?: (id: string) => void }) {
   const { referenceNote: note, referenceRole: role } = node;
   const small = Math.min(node.width * node.scaleX, node.height * node.scaleY) * zoom < 52;
-  // Tiny layers clip their children, so centre the pin inside the layer.
   const centre = small && node.type === "layer";
   return (
     <Tooltip.Provider delayDuration={160}>
       <Tooltip.Root>
         <Tooltip.Trigger asChild>
           <button
-            aria-label={`Edit reference for ${referenceName(node)}`}
-            tabIndex={open ? 0 : -1}
-            onClick={() => open?.(node.id)}
+            aria-label={`Edit reference for ${referenceName(node)}`} tabIndex={open ? 0 : -1} onClick={() => open?.(node.id)}
             className={`absolute ${centre ? "top-1/2 left-1/2" : "top-0 left-0"} grid size-11 origin-top-left cursor-pointer place-items-center rounded-full ${open ? "" : "pointer-events-none"} ${focus}`}
             style={{ transform: `scale(${1 / zoom})${small ? " translate(-50%, -50%)" : ""}` }}
           >
@@ -41,8 +38,7 @@ export function ReferencePin({ node, zoom, open }: { node: ReferenceNode; zoom: 
           </button>
         </Tooltip.Trigger>
         <Tooltip.Portal>
-          <Tooltip.Content side="top" sideOffset={2} collisionPadding={12}
-            className="pointer-events-none z-50 max-w-64 rounded-xl border border-white/10 bg-gray-950 p-3 text-sm text-white shadow-xl">
+          <Tooltip.Content side="top" sideOffset={2} collisionPadding={12} className="pointer-events-none z-50 max-w-64 rounded-xl border border-white/10 bg-gray-950 p-3 text-sm text-white shadow-xl">
             {role && <div className="text-xs font-medium text-muted-foreground">{capital(role)}</div>}
             {note && <div className="line-clamp-6 whitespace-pre-wrap [overflow-wrap:anywhere]">{note}</div>}
           </Tooltip.Content>
@@ -53,14 +49,8 @@ export function ReferencePin({ node, zoom, open }: { node: ReferenceNode; zoom: 
 }
 
 type Props = {
-  node: ReferenceNode;
-  vp: Viewport;
-  size: Size;
-  readOnly: boolean;
-  replacing: boolean;
-  close: () => void;
-  save: (patch: ReferencePatch) => void;
-  replace: (itemId: string, signal: AbortSignal) => Promise<void>;
+  node: ReferenceNode; vp: Viewport; size: Size; readOnly: boolean; replacing: boolean;
+  close: () => void; save: (patch: ReferencePatch) => void; replace: (itemId: string, signal: AbortSignal) => Promise<void>;
 };
 
 export function ReferenceEditor({ node, vp, size, readOnly, replacing, close, save, replace }: Props) {
@@ -69,15 +59,11 @@ export function ReferenceEditor({ node, vp, size, readOnly, replacing, close, sa
   const [role, setRole] = useState<ReferenceRole | "">(initial.referenceRole ?? "");
   const [copyStatus, setCopyStatus] = useState("");
   const keyboard = useKeyboardInset(true);
-  const rect = nodeRect(node);
-  const edge = worldToScreen(vp, { x: rect.right, y: rect.top });
-  const width = 340;
+  const rect = nodeRect(node), edge = worldToScreen(vp, { x: rect.right, y: rect.top }), width = 340;
   const left = edge.x + 12 + width < size.width ? edge.x + 12 : vp.x + rect.left * vp.zoom - width - 12;
-  const mobile = size.width < 640;
-  const position = mobile ? { bottom: keyboard + 8, left: 8, right: 8 } : {
-    width, left: Math.max(12, Math.min(left, size.width - width - 12)),
-    top: Math.max(12, Math.min(edge.y, size.height - keyboard - 390)),
-  };
+  const position = size.width < 640
+    ? { bottom: keyboard + 8, left: 8, right: 8 }
+    : { width, left: Math.max(12, Math.min(left, size.width - width - 12)), top: Math.max(12, Math.min(edge.y, size.height - keyboard - 390)) };
   const changed = node.referenceNote !== initial.referenceNote || node.referenceRole !== initial.referenceRole;
   const text = useRef<HTMLTextAreaElement>(null);
   return (
@@ -98,35 +84,27 @@ export function ReferenceEditor({ node, vp, size, readOnly, replacing, close, sa
             </Dialog.Close>
           </div>
           {replacing ? <ReplacementList replace={replace} current={node.itemId} /> : (
-            <form onSubmit={(e) => {
-              e.preventDefault();
-              if (!readOnly && !changed) save({ referenceNote: note, referenceRole: role || null });
-            }}>
+            <form onSubmit={(e) => { e.preventDefault(); if (!readOnly && !changed) save({ referenceNote: note, referenceRole: role || null }); }}>
               <textarea ref={text} className={`${field} resize-none`} aria-label="Reference note" rows={4}
                 placeholder="What should we use from this reference?" maxLength={REFERENCE_NOTE_MAX}
                 readOnly={readOnly} value={note} onChange={(e) => { setNote(e.target.value); setCopyStatus(""); }} />
               <div className="mb-2 text-right text-xs tabular-nums text-muted-foreground">{note.length} / {REFERENCE_NOTE_MAX}</div>
               <label className="flex items-center gap-4 text-sm text-foreground">Role
-                <select className={`${field} capitalize`} value={role} disabled={readOnly}
-                  onChange={(e) => setRole(e.target.value as ReferenceRole | "")}>
+                <select className={`${field} capitalize`} value={role} disabled={readOnly} onChange={(e) => setRole(e.target.value as ReferenceRole | "")}>
                   <option value="">No role</option>
                   {REFERENCE_ROLES.map((r) => <option key={r} value={r}>{capital(r)}</option>)}
                 </select>
               </label>
-              {changed ? <div className="mt-4 text-sm">
-                <p role="alert">This reference changed. Reopen it to see the latest version.</p>
-                <button type="button" className={`${control} mt-2 bg-white text-black`} onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(note || role);
-                    setCopyStatus("Copied");
-                  } catch {
-                    text.current?.select();
-                    setCopyStatus("Copy the selected text manually.");
-                  }
-                }}>Copy draft</button>
-                <span role="status" className="ml-2">{copyStatus}</span>
-              </div>
-                : readOnly ? <p className="mt-4 text-sm text-muted-foreground">Locked</p> : (
+              {changed ? (
+                <div className="mt-4 text-sm">
+                  <p role="alert">This reference changed. Reopen it to see the latest version.</p>
+                  <button type="button" className={`${control} mt-2 bg-white text-black`} onClick={async () => {
+                    try { await navigator.clipboard.writeText(note || role); setCopyStatus("Copied"); }
+                    catch { text.current?.select(); setCopyStatus("Copy the selected text manually."); }
+                  }}>Copy draft</button>
+                  <span role="status" className="ml-2">{copyStatus}</span>
+                </div>
+              ) : readOnly ? <p className="mt-4 text-sm text-muted-foreground">Locked</p> : (
                 <div className="mt-4 flex justify-between">
                   <button type="button" className={`${control} hover:bg-gray-800 disabled:opacity-40`}
                     disabled={!node.referenceNote && !node.referenceRole && !note && !role}
@@ -162,19 +140,13 @@ function ReplacementList({ replace, current }: Pick<Props, "replace"> & { curren
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
-    try {
-      await replace(id, request.signal);
-    } catch (e) {
-      if (!request.signal.aborted) setError(e instanceof Error ? e.message : "Unable to replace this item.");
-    } finally {
-      pending.current = null;
-      setBusy(false);
-    }
+    try { await replace(id, request.signal); }
+    catch (e) { if (!request.signal.aborted) setError(e instanceof Error ? e.message : "Unable to replace this item."); }
+    finally { pending.current = null; setBusy(false); }
   };
   return (
     <div>
-      <input type="search" aria-label="Search replacements" placeholder="Search the library" className={field}
-        value={q} onChange={(e) => setQuery(e.target.value)} />
+      <input type="search" aria-label="Search replacements" placeholder="Search the library" className={field} value={q} onChange={(e) => setQuery(e.target.value)} />
       {error && <p role="alert" className="pt-2 text-sm">{error}</p>}
       <div className="mt-2 max-h-60 overflow-y-auto p-1">
         {items.isPending && <p role="status">Loading…</p>}
@@ -186,8 +158,10 @@ function ReplacementList({ replace, current }: Pick<Props, "replace"> & { curren
             <button key={item.id} onClick={() => void choose(item.id)} disabled={busy || current === item.id}
               className={`flex min-h-11 w-full items-center gap-3 rounded-lg p-1 text-left hover:bg-gray-800 disabled:opacity-40 ${focus}`}>
               {cover && <ScopedImg alt="" src={cover} className="size-10 rounded-grid object-cover" />}
-              <span className="min-w-0"><span className="block truncate text-sm">{item.title}</span>
-                <span className="text-xs text-muted-foreground">{item.kind}</span></span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm">{item.title}</span>
+                <span className="text-xs text-muted-foreground">{item.kind}</span>
+              </span>
             </button>
           );
         }))}

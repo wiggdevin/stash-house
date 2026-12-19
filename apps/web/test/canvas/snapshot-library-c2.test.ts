@@ -1,8 +1,3 @@
-/**
- * C2 review WARN 5 follow-up: the bounded part snapshot must not refuse a real Detach. Every detachable palette or
- * prompt in the library (read-only data home) makes a snapshot the detach op and the sync check accept. With the first
- * caps (64 swatches, 20,000 characters) 48 library prompts and palettes were refused.
- */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";

@@ -1,15 +1,7 @@
-/**
- * The site make this conversation last built (dock intent decision 4, amendment 2026-12-08). Follow-ups ("make it now",
- * "on mobile") revise that make as a new revision instead of making another frame, so every turn, resumed or not, names
- * it in the run context. The record is the conversation's own events: an ok build_site, edit_site,
- * rebuild_site_section or change_site result line (never read_site) ends with ", make <makeId>" (summarize in runner.ts; the chat strips it). The make
- * store gives its frame and rev. Nothing is named when the frame is gone, the make is on another canvas, or the user has
- * selected another frame (the selection wins). Site makes only: the other makers have no revise-in-place tool.
- */
 import { getStore, MakeStore } from "@stash/data";
 import { getFrame, listFrames } from "@stash/doc";
 import type { ChatMessage, StoreScope } from "@stash/schema";
-import { withCanvasPeer, openCanvasPeerGrant, runCanvasPeerGrant } from "./canvas-peer";
+import { openCanvasPeerGrant, runCanvasPeerGrant, withCanvasPeer } from "./canvas-peer";
 
 export interface LastBuilt {
   frameId: string;
@@ -20,12 +12,11 @@ export interface LastBuilt {
 }
 
 export const SITE_MAKE_TOOLS: ReadonlySet<string> = new Set(["build_site", "edit_site", "rebuild_site_section", "change_site", "duplicate_site"]);
-const MAKE_MARK = /, make ([A-Za-z0-9_-]{1,100})$/;
+export const MAKE_MARK = /, make ([A-Za-z0-9_-]{1,100})$/;
 
-/** The tool line suffix that records a built make; "" for an id that does not look like one. */
-export const makeMark = (makeId: unknown): string => (typeof makeId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(makeId) ? `, make ${makeId}` : "");
+export const makeMark = (makeId: unknown): string =>
+  typeof makeId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(makeId) ? `, make ${makeId}` : "";
 
-/** The make id of the newest ok site build in these messages, or null. */
 export function lastMakeIdOf(messages: readonly ChatMessage[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const events = messages[i]!.events;
@@ -39,14 +30,13 @@ export function lastMakeIdOf(messages: readonly ChatMessage[]): string | null {
   return null;
 }
 
-/** null when nothing was built in this conversation, it is gone or not selected, or the canvas cannot be read. */
 export async function readLastBuilt(
   storeScope: StoreScope,
   canvasId: string,
   messages: readonly ChatMessage[],
   selectedNodeIds: readonly string[],
   timeoutMs: number,
-  runId?:string,
+  runId?: string,
 ): Promise<LastBuilt | null> {
   const makeId = lastMakeIdOf(messages);
   if (!makeId) return null;
@@ -54,7 +44,7 @@ export async function readLastBuilt(
     const make = new MakeStore(getStore(storeScope)).get(makeId);
     if (!make || make.canvasId !== canvasId || !make.frameId) return null;
     const frameId = make.frameId;
-    const grant=runId?runCanvasPeerGrant(runId,canvasId):openCanvasPeerGrant(canvasId);
+    const grant = runId ? runCanvasPeerGrant(runId, canvasId) : openCanvasPeerGrant(canvasId);
     return await withCanvasPeer(
       grant.documentName,
       (doc) => {
