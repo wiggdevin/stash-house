@@ -15,7 +15,7 @@ import * as Y from "yjs";
 import { ReceiptStore, addSavesWithChange, agentChangeMarks, clearAgentChangeMarks, getStore, removeSavesWithChange, revertAgentChange } from "@stash/data";
 import { addLayer, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
-import { mediaUrl, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
+import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
 import { crashAndRestart } from "../agent-server/run-restart-helpers";
@@ -79,7 +79,6 @@ afterAll(() => {
 });
 
 const undoRoute = await import("@/app/api/agent/undo/route");
-const { CanvasRemovalChangeSchema } = await import("@/app/api/agent/undo/canvas");
 const batchRoute = await import("@/app/api/saves/batch/route");
 const { canvasConflict } = await import("@/app/api/agent/undo/canvas");
 const store = () => getStore(fixtureScope());
@@ -236,9 +235,8 @@ describe("recording a canvas removal on the live run", () => {
     const ok = await record(runId, inverse, { label: "Removed the third image" });
     expect(ok).toEqual({ status: 200, body: { ok: true, recorded: true, runId, canvasId: CANVAS, changeId: 1, pending: 1 } });
     const stored = JSON.parse(JSON.stringify(run.changes![0]));
-    // The removal carries the clocks of the agent's own canvas write (CanvasAgentChangeSchema gains them through the
-    // integrator; until then the route's local schema reads them).
-    expect(CanvasRemovalChangeSchema.parse(stored)).toEqual({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [c], inverse, clocks: clocksOf.get(inverse) });
+    // The removal carries the clocks of the agent's own canvas write, and the shared parser reads the very record.
+    expect(parseAgentChange(stored)).toEqual({ version: 2, change: { v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [c], inverse, clocks: clocksOf.get(inverse) } });
     expect(run.changeLabels).toEqual(["Removed the third image"]);
   });
 
@@ -930,6 +928,9 @@ describe("a recorded removal the run never carried out is never restored (no pha
       expect(recoverInterruptedRuns().recovered).toContain(runId);
       const receipt = receipts().get(receiptIdFor(runId))!;
       expect(receipt.changes.map((c) => c.kind ?? c.action)).toEqual(["store", "canvas", "canvas"]);
+      // The receipt recovery stored from the journal reads with the shared parser, clocks and all.
+      const removal = (r: ReturnType<typeof rehearse>, id: string) => ({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [id], inverse: JSON.parse(JSON.stringify(r.inverse)), clocks: r.clocks });
+      expect(receipt.changes.slice(1).map((ch) => parseAgentChange(ch))).toEqual([{ version: 2, change: removal(done, ids.c) }, { version: 2, change: removal(cut, ids.a) }]);
       removeAsPerson([ids.a]);
       const res = await undo({ receiptId: receipt.id });
       expect(res.status).toBe(200);
@@ -977,6 +978,8 @@ describe("confirming and cancelling a prepared removal", () => {
 
     const receipt = flushAsRunner(run)!;
     expect(receipt.changes).toEqual([expect.objectContaining({ kind: "canvas", nodeIds: [ids.c] })]);
+    // A removal recorded without clocks stays readable to the shared parser, exactly as stored on the receipt.
+    expect(parseAgentChange(receipts().get(receipt.id)!.changes[0]!)).toEqual({ version: 2, change: { v: 2, kind: "canvas", action: "remove_nodes", canvasId: CANVAS, nodeIds: [ids.c], inverse: JSON.parse(JSON.stringify(inverse)) } });
     expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "undone", canvas: { restored: [ids.c], notApplied: [] } });
   });
 

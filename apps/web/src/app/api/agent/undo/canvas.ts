@@ -4,7 +4,7 @@
 // scratch copy first, so a refusal never writes to the document, and the real document receives one update.
 import { getIdentityStore, getStore, hasCanvasDocument, type Store } from "@stash/data";
 import { createCanvasDoc, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, SERVER, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
-import { CanvasAgentChangeSchema, isAgentChangeV2, type UndoConflict, type UndoConflictCode } from "@stash/schema";
+import { CanvasAgentChangeSchema, CanvasRemovalClocksSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
 import { z } from "zod";
 import { CanvasPeerError, openCanvasPeerGrant, sessionCanvasPeerGrant, withCanvasPeer } from "@/agent-server/canvas-peer";
@@ -20,28 +20,12 @@ export const CANVAS_REMOVAL_ACTION = "remove_nodes";
 /** Large enough for a run's worth of node snapshots; the route reads at most this many bytes. */
 export const RECORD_BODY_MAX = 1024 * 1024;
 
-/**
- * Where a removal's own canvas update ends: {"<Yjs client id>": clock}, for a client id the run used for this removal
- * only. The canvas holds the removal exactly when its state vector reaches every clock (holdsUpdate). A clock of 0
- * would always look held, so each is at least 1.
- */
-export const RemovalClocksSchema = z.record(z.string().regex(/^(0|[1-9]\d{0,9})$/), z.number().int().min(1).max(Number.MAX_SAFE_INTEGER))
-  .refine((c) => Object.keys(c).length >= 1 && Object.keys(c).length <= 16, "clocks names 1 to 16 client ids");
-export type RemovalClocks = z.infer<typeof RemovalClocksSchema>;
-
-/**
- * LOCAL SHIM until CanvasAgentChangeSchema (packages/schema, integrator) gains the optional `clocks` field: a typed
- * canvas change as this route records and reads it. Without clocks it is exactly CanvasAgentChangeSchema.
- */
-export const CanvasRemovalChangeSchema = CanvasAgentChangeSchema.extend({ clocks: RemovalClocksSchema.optional() });
-export type CanvasRemovalChange = z.infer<typeof CanvasRemovalChangeSchema>;
-
 export const RecordBodySchema = z.strictObject({
   record: z.strictObject({
     action: z.literal(CANVAS_REMOVAL_ACTION),
     canvasId: z.string().trim().min(1).max(128),
     inverse: z.unknown(),
-    clocks: RemovalClocksSchema.optional(),
+    clocks: CanvasRemovalClocksSchema.optional(),
     label: z.string().trim().min(1).max(200).optional(),
   }),
 });
@@ -69,7 +53,7 @@ export type CancelBody = z.infer<typeof CancelBodySchema>;
  */
 export const isCanvasChange = (change: Record<string, unknown>): boolean => change.kind === "canvas";
 
-export interface ParsedCanvasChange { change: CanvasRemovalChange; inverse: NodeRemovalInverse }
+export interface ParsedCanvasChange { change: CanvasAgentChange; inverse: NodeRemovalInverse }
 const unsupported = (id: string, message: string): UndoConflict => ({ entity: "change", id: id.slice(0, 400), code: "unsupported", message: message.slice(0, 500) });
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
 
@@ -82,8 +66,12 @@ export function parseCanvasChanges(raw: readonly Record<string, unknown>[]): { o
   const conflicts: UndoConflict[] = [], changes: ParsedCanvasChange[] = [];
   raw.forEach((c, i) => {
     const id = typeof c.canvasId === "string" ? `${c.canvasId}#${i}` : `canvas-change#${i}`;
-    if (!isAgentChangeV2(c)) { conflicts.push(unsupported(id, "corrupt canvas change: not a typed canvas change")); return; }
-    const strict = CanvasRemovalChangeSchema.safeParse(c);
+    const parsed = parseAgentChange(c);
+    if (parsed.version !== 2 || parsed.change.kind !== "canvas") {
+      conflicts.push(unsupported(id, `corrupt canvas change: ${parsed.version === "invalid" ? parsed.error : "not a typed canvas change"}`));
+      return;
+    }
+    const strict = CanvasAgentChangeSchema.safeParse(c);
     if (!strict.success) { conflicts.push(unsupported(id, `corrupt canvas change: ${strict.error.issues[0]?.message ?? "rejected"}`)); return; }
     if (strict.data.action !== CANVAS_REMOVAL_ACTION) { conflicts.push(unsupported(id, `canvas change ${strict.data.action} cannot be undone here`)); return; }
     const problem = nodeRemovalInverseProblem(strict.data.inverse);
@@ -147,10 +135,10 @@ function runRefusal(runId: string, refuse: Refuse, what: string): Response {
 }
 
 /** The run's prepared change n, when it is a removal on this canvas; null when the run holds no such prepared change. */
-function preparedRemoval(runId: string, n: number, canvasId: string): CanvasRemovalChange | null | "other" {
+function preparedRemoval(runId: string, n: number, canvasId: string): CanvasAgentChange | null | "other" {
   const change = preparedRunChange(runId, n);
   if (!change) return null;
-  const parsed = CanvasRemovalChangeSchema.safeParse(change);
+  const parsed = CanvasAgentChangeSchema.safeParse(change);
   return parsed.success && parsed.data.action === CANVAS_REMOVAL_ACTION && parsed.data.canvasId === canvasId ? parsed.data : "other";
 }
 
@@ -168,23 +156,23 @@ export function recordCanvasRemoval(req: Request, body: RecordBody["record"]): R
   if (problem) return refuse(400, `invalid canvas removal: ${problem}`.slice(0, 500));
   const inverse = parseNodeRemovalInverse(body.inverse);
   if (inverse.removed.length === 0) return refuse(400, "the removal removed no nodes");
-  const change = CanvasRemovalChangeSchema.safeParse({
+  const change = CanvasAgentChangeSchema.safeParse({
     v: 2, kind: "canvas", action: CANVAS_REMOVAL_ACTION, canvasId: body.canvasId, nodeIds: inverse.removed, inverse, ...(body.clocks ? { clocks: body.clocks } : {}),
   });
   if (!change.success) return refuse(400, `invalid canvas change: ${change.error.issues[0]?.message ?? "rejected"}`.slice(0, 500));
   const n = inverse.removed.length + inverse.cascaded.length;
   // With clocks the canvas itself says whether the removal happened, so the change goes on the receipt confirmed or
   // not and undo settles it there (planCanvasRestore). Without them only {confirm} puts it on the receipt.
-  const prepared = prepareRunChange(runId, change.data satisfies CanvasRemovalChange, body.label ?? `Removed ${n} canvas node${n === 1 ? "" : "s"}`, body.clocks ? { keepUnconfirmed: true } : undefined);
+  const prepared = prepareRunChange(runId, change.data satisfies CanvasAgentChange, body.label ?? `Removed ${n} canvas node${n === 1 ? "" : "s"}`, body.clocks ? { keepUnconfirmed: true } : undefined);
   if (prepared === null) return runRefusal(runId, refuse, "record changes");
   return Response.json({ ok: true, recorded: true, runId, canvasId: body.canvasId, changeId: prepared, pending: run.changes?.length ?? 0 }, { headers: noStore });
 }
 
 /** The run's change n once it is confirmed (held for its receipt), when it is a removal on this canvas. */
-function confirmedRemoval(run: LiveRun, n: number, canvasId: string): CanvasRemovalChange | null {
+function confirmedRemoval(run: LiveRun, n: number, canvasId: string): CanvasAgentChange | null {
   const entry = run.changeMeta?.find((m) => m.n === n);
   if (!entry || !run.changes?.includes(entry.change)) return null;
-  const parsed = CanvasRemovalChangeSchema.safeParse(entry.change);
+  const parsed = CanvasAgentChangeSchema.safeParse(entry.change);
   return parsed.success && parsed.data.action === CANVAS_REMOVAL_ACTION && parsed.data.canvasId === canvasId ? parsed.data : null;
 }
 
@@ -242,7 +230,7 @@ export type CanvasPlan =
   | { ok: false; conflicts: UndoConflict[] };
 
 /** Whether the canvas received the run's own removal: always for a change without clocks (confirmed when recorded). */
-export const removalApplied = (doc: Y.Doc, change: CanvasRemovalChange): boolean => !change.clocks || holdsUpdate(doc, change.clocks);
+export const removalApplied = (doc: Y.Doc, change: CanvasAgentChange): boolean => !change.clocks || holdsUpdate(doc, change.clocks);
 
 /**
  * Replays each removal's inverse, newest first, on a scratch copy of `doc`. Later removals can depend on earlier
