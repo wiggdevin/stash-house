@@ -67,6 +67,16 @@ function writeParent(doc: Y.Doc, id: string, parentId: string | null): void {
   m.set("type", m.get("type")); m.set("parentId", parentId);
   if (m.get("orderIndex") !== undefined) m.set("orderIndex", m.get("orderIndex"));
 }
+/**
+ * Set a node's parentId with its type, the membership pair applyMembership also writes, so a concurrent membership
+ * change still resolves to one peer's whole membership. Unlike writeParent it leaves orderIndex alone, so a peer's
+ * concurrent reorder survives: for a node leaving a group that is deleted, or joining one, where its order is not part
+ * of the change.
+ */
+function writeMembership(doc: Y.Doc, id: string, parentId: string | null): void {
+  const m = arts(doc).get(id)!;
+  m.set("type", m.get("type")); m.set("parentId", parentId);
+}
 const orderTarget = (where: "front" | "back" | "forward" | "backward", i: number, len: number) =>
   where === "front" ? len : where === "back" ? 0 : where === "forward" ? Math.min(i + 1, len) : Math.max(i - 1, 0);
 export function applyOrder(
@@ -85,7 +95,7 @@ export function applyOrder(
     touch(doc);
   });
 }
-export const docInternals = { tx, patch, patchTouch, stamp, get, put, values, touch, byOrder, listByType, basePlaced, writeParent, orderTarget, applyOrder, placeItemAs };
+export const docInternals = { tx, patch, patchTouch, stamp, get, put, values, touch, byOrder, listByType, basePlaced, writeParent, writeMembership, orderTarget, applyOrder, placeItemAs };
 export function nextOrderIndex(doc: Y.Doc): string {
   const keys = [...values<Entity>(doc, "artboards"), ...values<Entity>(doc, "sections")].map((e) => e.orderIndex as string).filter(Boolean).sort();
   return generateKeyBetween(keys.at(-1) ?? null, null);
@@ -365,7 +375,7 @@ export function remove(doc: Y.Doc, ids: string[], origin: OpOrigin): void {
       if (get<Json>(doc, "artboards", id)?.locked === true || get<Json>(doc, "sections", id)?.locked === true || lockedPartOf(doc, id)) continue;
       if (secs(doc).has(id)) {
         secs(doc).delete(id);
-        for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) writeParent(doc, a.id, null);
+        for (const a of values<Entity>(doc, "artboards").filter((a) => a.parentId === id)) writeMembership(doc, a.id, null);
         continue;
       }
       if (!arts(doc).has(id)) continue;
