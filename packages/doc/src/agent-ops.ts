@@ -1,10 +1,11 @@
 import type * as Y from "yjs";
 import { isNativeNodeType, type CanvasItemNode, type GenErrorCode, type GenJobStatus } from "@stash/schema";
 import {
-  createSection, docInternals, findFreeCentre, frameChildIds, getNodeSnapshots, groupName, listItemNodes,
-  lockedPartOf, obstacles, partsOf, placeItem, placedSize, PLACEMENT_GAP, remove, setLocked,
+  createSection, docInternals, findFreeCentre, frameChildIds, getNodeSnapshots, groupName, hasNode, listItemNodes,
+  lockedPartOf, obstacles, partsOf, PLACE_ONCE_ID, placeItem, placedSize, PLACEMENT_GAP, remove, setLocked,
   type NodeSnapshot, type OpOrigin, type PlaceItemInput,
 } from "./ops.ts";
+import { captureNodeRemoval, type NodeRemovalInverse } from "./removal-inverse.ts";
 import { secs } from "./group-bounds.ts";
 import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
@@ -26,6 +27,17 @@ export function agentPlaceItem(doc: Y.Doc, input: Omit<PlaceItemInput, "x" | "y"
     const id = placeItem(doc, { ...input, x: at.x, y: at.y }, origin);
     patch(doc, "artboards", id, { createdBy: origin });
     return id;
+  });
+}
+/** agentPlaceItem under a caller-chosen id: a retry with the same id changes nothing. */
+export function agentPlaceItemOnce(doc: Y.Doc, id: string, input: Omit<PlaceItemInput, "x" | "y"> & { x?: number; y?: number }, origin: OpOrigin): { id: string; written: boolean } {
+  if (typeof id !== "string" || !PLACE_ONCE_ID.test(id)) throw new Error(`agentPlaceItemOnce: bad node id ${JSON.stringify(id)}`);
+  return tx(doc, origin, () => {
+    if (hasNode(doc, id)) return { id, written: false };
+    const { width, height } = placedSize(input), at = freeSpot(doc, input.x, input.y, width, height);
+    docInternals.placeItemAs(doc, id, { ...input, x: at.x, y: at.y }, origin);
+    patch(doc, "artboards", id, { createdBy: origin });
+    return { id, written: true };
   });
 }
 export function agentCreateSection(doc: Y.Doc, input: { name: string; nodeIds?: string[]; x?: number; y?: number }, origin: OpOrigin): string {
@@ -61,7 +73,11 @@ export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { r
   });
 }
 export interface RemoveNodesAutonomouslyOptions { ownerAutonomy?: boolean; forceUnlocked?: boolean }
-export interface RemoveNodesAutonomouslyResult { removed: string[]; refused: string[]; cascaded: string[]; snapshots: NodeSnapshot[] }
+export interface RemoveNodesAutonomouslyResult {
+  removed: string[]; refused: string[]; cascaded: string[]; snapshots: NodeSnapshot[];
+  /** JSON-safe undo for this call: hand it to restoreRemovedNodes, also after a reload. */
+  inverse: NodeRemovalInverse;
+}
 export function removeNodesAutonomously(
   doc: Y.Doc, ids: string[], origin: OpOrigin, opts: RemoveNodesAutonomouslyOptions = {},
 ): RemoveNodesAutonomouslyResult {
@@ -82,6 +98,7 @@ export function removeNodesAutonomously(
     const cascaded = [...new Set(removed.flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])]).filter((id) => !gone.has(id)))];
     const sectionMembers = [...new Set(removed.filter((id) => get<Json>(doc, "sections", id)).flatMap((sid) => values<Json>(doc, "artboards").filter((a) => a.parentId === sid && !gone.has(String(a.id))).map((a) => String(a.id))))];
     const snapshots = getNodeSnapshots(doc, [...removed, ...cascaded, ...sectionMembers]);
+    const inverse = captureNodeRemoval(doc, removed, cascaded);
     if (removed.length) {
       if (forceUnlocked) {
         const lockedIds = [...removed, ...cascaded].filter((id) => (get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id))?.locked === true);
@@ -89,7 +106,7 @@ export function removeNodesAutonomously(
       }
       remove(doc, removed, origin);
     }
-    return { removed, refused, cascaded, snapshots };
+    return { removed, refused, cascaded, snapshots, inverse };
   });
 }
 export interface AgentEditRefusalOptions { grantFrameIds?: readonly string[]; ownerAutonomy?: boolean }
