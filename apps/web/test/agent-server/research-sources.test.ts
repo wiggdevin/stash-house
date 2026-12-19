@@ -965,6 +965,7 @@ describe("re-review regressions (Studio re-review of 5b193d9)", () => {
       const out = await researchWeb(scope, { query: q, ...sources });
       expect(out.sources).toEqual({ requested: null, searched: ["web", "inspo", "awwwards"], skipped: [], failed: [] });
       expect(out.warnings.some((w) => w.includes("21st.dev"))).toBe(false);
+      expect(mocks.searchComponents).not.toHaveBeenCalled();
       expect(endpointCalls(fetchFn)).toBe(0);
     }
 
