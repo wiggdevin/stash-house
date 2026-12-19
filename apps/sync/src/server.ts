@@ -1,6 +1,8 @@
 import { Server, type Hocuspocus, type Connection, type Document } from "@hocuspocus/server";
 import * as Y from "yjs";
-import { initDoc, updateProblem, parseDocumentName, UPDATE_REFUSED_REASON, type DocumentIdentity, type LayerSourceItem } from "@stash/doc";
+import {
+  initDoc, refitStaleGroups, staleGroupsAfterUpdate, updateProblem, parseDocumentName, UPDATE_REFUSED_REASON, type DocumentIdentity, type LayerSourceItem,
+} from "@stash/doc";
 import { openPlaceProblem, readRemoteOpen, type RemoteOpen, type StoreScope } from "@stash/schema";
 import { checkSyncGrant, recheckSyncGrant, getIdentityStore, getLibrary, hasCanvasDocument, requireCanvasPhase, runInTransaction, Store, type IdentityStore, type CheckedGrant, type SyncMode } from "@stash/data";
 import { appendUpdate, compactDoc, loadDocState, openCanvasDb, type CanvasDb } from "./store";
@@ -102,6 +104,34 @@ function verifyUpdate(rt: Runtime, ctx: Context, doc: Y.Doc, update: Uint8Array,
   return reservedItem;
 }
 
+const hasAutoFitGroup = (doc: Y.Doc) => [...doc.getMap("sections").values()].some((s) => s instanceof Y.Map && s.get("autoFitEnabled") === true);
+/**
+ * The server's own write for a group that a peer's update leaves with a box that misses its members. Two peers that
+ * change a group's members at once (an undo putting one back while another peer moves or adds one) each fit the group
+ * to the members they saw, and Yjs keeps each box key from one of them, so the merged box can miss members. Only the
+ * server sees the merge as it happens. The refit is made on a copy with the update applied, for the groups whose
+ * members this update moved (a box changed by hand is kept), and passes the same gate as any update; it is stored
+ * before the update is acknowledged and goes out to every connection after the update is applied. Null when no group
+ * needs it or anything about it fails: the peer's update is never refused for it.
+ */
+function groupRefit(rt: Runtime, ctx: Context, live: Y.Doc, update: Uint8Array): Uint8Array | null {
+  if (ctx.observe === true || ctx.identity.subdocGuid !== null || !hasAutoFitGroup(live)) return null;
+  const merged = new Y.Doc(), work = new Y.Doc();
+  try {
+    Y.applyUpdate(merged, Y.encodeStateAsUpdate(live));
+    Y.applyUpdate(merged, update);
+    if (hasPending(merged)) return null;
+    const stale = staleGroupsAfterUpdate(live, merged);
+    if (!stale.length) return null;
+    Y.applyUpdate(work, Y.encodeStateAsUpdate(merged));
+    const { delta } = captureUpdates(work, () => refitStaleGroups(work, "server", stale));
+    if (!delta) return null;
+    append(rt, ctx, delta, verifyUpdate(rt, ctx, merged, delta));
+    return delta;
+  } catch { return null; }
+  finally { merged.destroy(); work.destroy(); }
+}
+
 export function admitCanvas(
   identity: IdentityStore, mode: SyncMode, origin: string | undefined, origins: string[], port: number,
   documentName: string, token: string, requestHeaders: Headers, remote: RemoteOpen = readRemoteOpen(mode, process.env),
@@ -137,6 +167,7 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
     resolveItem: opts.resolveItem ?? ((id, scope) => (new Store(scope, identity.db).getItem(id) ?? getLibrary().item(id)) as LayerSourceItem | null),
   };
   const docIdentities = new WeakMap<Document, DocumentIdentity>(), releases = new WeakMap<Connection, () => void>();
+  const refits = new WeakMap<Connection, { update: Uint8Array; refit: Uint8Array }>();
   const server: Server<Context> = new Server<Context>({
     port: opts.port, address: "127.0.0.1", quiet: true, stopOnSignals: false, debounce: 300, maxDebounce: 2000,
     websocketOptions: { maxPayload: MAX_MESSAGE_BYTES + 64 * 1024 },
@@ -159,13 +190,22 @@ export async function startSyncServer(opts: SyncServerOptions): Promise<SyncServ
         releases.set(connection, release);
       } catch (e) { release(); throw e; }
     },
-    async afterHandleMessage({ connection }) { releases.get(connection)?.(); releases.delete(connection); },
+    async afterHandleMessage({ connection, document }) {
+      try {
+        const r = refits.get(connection);
+        refits.delete(connection);
+        // Stored already; applied (and so sent to every connection) only once the peer's own update is in the document.
+        if (r && updateAlreadyApplied(asYDoc(document), r.update)) Y.applyUpdate(asYDoc(document), r.refit, { source: "local" });
+      } finally { releases.get(connection)?.(); releases.delete(connection); }
+    },
     async beforeSync({ type, payload, document, documentName, context, connection }) {
       const actor = checked(rt, context, documentName);
       if (!document.hasConnection(connection)) return denied();
       if ((type !== 1 && type !== 2) || updateAlreadyApplied(asYDoc(document), payload)) return;
       if (actor.observe === true) fail("observer connection is read only", 4403, "Canvas observer is read only");
       append(rt, actor, payload, verifyUpdate(rt, actor, asYDoc(document), payload, connection));
+      const refit = groupRefit(rt, actor, asYDoc(document), payload);
+      if (refit) refits.set(connection, { update: payload, refit });
     },
     async onLoadDocument({ document, documentName, context }) {
       const actor = checked(rt, context, documentName);
