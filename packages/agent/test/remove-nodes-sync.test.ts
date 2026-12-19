@@ -1,8 +1,9 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { agentPlaceItem, createCanvasDoc, get, listItemNodes, LOCAL, moveBy, remove, restoreRemovedNodes } from "@stash/doc";
+import { addCard, agentPlaceItem, cardView, createCanvasDoc, get, getCard, listItemNodes, LOCAL, moveBy, remove, removeCardRow, restoreRemovedNodes, setCardRow } from "@stash/doc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual as equal } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { readConfig } from "../src/config";
@@ -27,7 +28,7 @@ const libraryThen = (api: ToolContext["api"]): ToolContext["api"] => async (path
   const read = (init?.method ?? "GET") === "GET" ? /^\/items\/([^/?]+)$/.exec(path) : null;
   return read ? jsonRes(200, { item: { id: decodeURIComponent(read[1]!), kind: "image", title: "Item", cover: null } }) : api(path, init);
 };
-type Env = { stored: () => string[]; storedVector: () => number[]; storedClocks: () => Map<number, number>; browser: Y.Doc; agent: () => Promise<CanvasPeer>; ctxFor: (peer: CanvasPeer, api: ToolContext["api"]) => ToolContext };
+type Env = { storedDoc: <T>(read: (d: Y.Doc) => T) => T; stored: () => string[]; storedVector: () => number[]; storedClocks: () => Map<number, number>; browser: Y.Doc; agent: () => Promise<CanvasPeer>; ctxFor: (peer: CanvasPeer, api: ToolContext["api"]) => ToolContext };
 async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "stash-remove-sync-"));
   vi.stubEnv("STASH_DB", join(dir, "stash.db")); vi.stubEnv("STASH_CANVAS_DB", join(dir, "canvas.db")); vi.stubEnv("STASH_STORE_MEDIA", join(dir, "store"));
@@ -47,6 +48,7 @@ async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
       try { return read(d); } finally { d.destroy(); }
     };
     await fn({
+      storedDoc: load,
       stored: () => load((d) => listItemNodes(d).map((n) => n.id)),
       // every write the server ever stored shows in this vector; the server may compact its rows, never this
       storedVector: () => load((d) => [...Y.encodeStateVector(d)]),
@@ -294,3 +296,52 @@ it.each(["deletes it", "moves it from 0 to 100"] as const)(
   },
   30_000,
 );
+
+/** The rows of card `id` in `doc` ("open" or "done" each), or null when the card is not there. */
+const rowsOf = (doc: Y.Doc, id: string) => { const c = getCard(doc, id); return c ? cardView(c).rows.map((r) => (r.done ? "done" : "open")) : null; };
+
+it.each([
+  ["deletes", []],
+  ["checks", ["done"]],
+] as const)("a person who %s a card's row first, seen by the agent only after its removal of the card, keeps that change; once the agent sees it, a removal goes through and its undo brings the card back as the person left it", async (change, after) => {
+  await withSync(`remove-late-row-${change}`, async (env) => {
+    const peer = await env.agent();
+    const card = addCard(peer.doc, { cardKind: "checklist", title: "List", rows: [{ text: "one" }], x: 0, y: 0 }, `agent:${AGENT}`);
+    await peer.flush();
+    await until(() => equal(rowsOf(env.browser, card), ["open"]) && equal(env.storedDoc((d) => rowsOf(d, card)), ["open"]), "the card with its row on the server");
+    const rowId = cardView(getCard(env.browser, card)!).rows[0]!.id;
+
+    // the person's row change reaches the server, and reaches the agent only once its own removal has gone out
+    let release = () => {};
+    const route = undoRoute(`remove-late-row-${change}`, () => { setTimeout(release, 200); });
+    release = holdIncoming(peer);
+    if (change === "deletes") removeCardRow(env.browser, card, rowId, LOCAL);
+    else setCardRow(env.browser, card, rowId, { done: true }, LOCAL);
+    await until(() => equal(env.storedDoc((d) => rowsOf(d, card)), after), "the person's change on the server");
+    expect(rowsOf(peer.doc, card)).toEqual(["open"]); // the agent still sees the row as it was
+
+    const ctx = env.ctxFor(peer, route.api);
+    await expect(H.remove_nodes(ctx, { nodeIds: [card] })).rejects.toThrow(
+      "nothing was removed: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again",
+    );
+    expect(ctx.budget.removals).toBe(0);
+    expect(route.cancels).toEqual([1]); // sent, and lost: the record stays on the receipt
+    expect(holds(env.storedClocks(), route.kept[0]!.clocks)).toBe(false);
+    expect(undoReceipt(env, route.kept)).toEqual({ restored: [], notApplied: [card] });
+    await pause(300);
+    // the card stays as the person left it, on the server, in the browser and in the agent's reloaded copy
+    expect(env.storedDoc((d) => rowsOf(d, card))).toEqual(after);
+    expect(rowsOf(env.browser, card)).toEqual(after);
+    expect(rowsOf(ctx.canvas!, card)).toEqual(after);
+
+    // the agent now sees the person's change: its removal goes through, and undo brings the card back as they left it
+    const again = undoRoute(`remove-late-row-${change}`);
+    const next = env.ctxFor(peer, again.api);
+    expect(await H.remove_nodes(next, { nodeIds: [card] })).toMatchObject({ removed: [card], undoRecorded: true });
+    await until(() => env.storedDoc((d) => rowsOf(d, card)) === null && rowsOf(env.browser, card) === null, "the card's removal on the server");
+    expect(undoReceipt(env, again.kept)).toEqual({ restored: [card], notApplied: [] });
+    await until(() => equal(env.storedDoc((d) => rowsOf(d, card)), after) && equal(rowsOf(peer.doc, card), after), "the card back on the server, as the person left it");
+    await pause(200);
+    expect(rowsOf(env.browser, card)).toEqual(after);
+  });
+}, 30_000);
