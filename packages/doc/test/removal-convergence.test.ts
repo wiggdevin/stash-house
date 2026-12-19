@@ -101,7 +101,8 @@ describe("node removal and restore converge across two documents", () => {
     sync(t.right, t.left);
     const sv = Buffer.from(Y.encodeStateVector(t.left)).toString("hex");
     const res = restoreRemovedNodes(t.left, stored(JSON.parse(t.inverse)), S);
-    expect(res).toMatchObject({ status: "refused", conflicts: [{ code: "member-moved", id: t.m1 }] });
+    expect(res.status).toBe("refused");
+    if (res.status === "refused") expect(res.conflicts.map((x) => `${x.code}:${x.id}`).sort()).toEqual([`group-changed:${t.stay}`, `member-moved:${t.m1}`].sort());
     expect(Buffer.from(Y.encodeStateVector(t.left)).toString("hex")).toBe(sv);
     sync(t.left, t.right);
     expect(nodesOf(t.left)).toBe(nodesOf(t.right));

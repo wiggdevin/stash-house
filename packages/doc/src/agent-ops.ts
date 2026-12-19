@@ -5,7 +5,7 @@ import {
   lockedPartOf, obstacles, partsOf, PLACE_ONCE_ID, placeItem, placedSize, PLACEMENT_GAP, remove, setLocked,
   type NodeSnapshot, type OpOrigin, type PlaceItemInput,
 } from "./ops.ts";
-import { captureNodeRemoval, type NodeRemovalInverse } from "./removal-inverse.ts";
+import { beginNodeRemoval, type NodeRemovalInverse } from "./removal-inverse.ts";
 import { secs } from "./group-bounds.ts";
 import { BEHAVIOUR } from "./schema.ts";
 import { frameScopeGrant } from "./scope.ts";
@@ -57,6 +57,9 @@ export function agentCreateSection(doc: Y.Doc, input: { name: string; nodeIds?: 
 }
 export const createdByOrigin = (node: Pick<CanvasItemNode, "createdBy"> | { createdBy?: unknown }, origin: OpOrigin): boolean =>
   typeof node?.createdBy === "string" && node.createdBy === origin;
+/** What remove() deletes along with a node: an item's attached parts and a frame's layers. A group only lets its members go. */
+const removalCascade = (doc: Y.Doc, id: string): string[] =>
+  secs(doc).has(id) ? [] : [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])];
 export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { removed: string[]; refused: string[]; cascaded: string[] } {
   return tx(doc, origin, () => {
     const removed: string[] = [], refused: string[] = [];
@@ -67,7 +70,7 @@ export function removeOwnNodes(doc: Y.Doc, ids: string[], origin: OpOrigin): { r
       else refused.push(id);
     }
     const gone = new Set(removed);
-    const cascaded = removed.flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])]).filter((id) => !gone.has(id));
+    const cascaded = removed.flatMap((id) => removalCascade(doc, id)).filter((id) => !gone.has(id));
     if (removed.length) remove(doc, removed, origin);
     return { removed, refused, cascaded: [...new Set(cascaded)] };
   });
@@ -95,10 +98,10 @@ export function removeNodesAutonomously(
       else refused.push(id);
     }
     const gone = new Set(removed);
-    const cascaded = [...new Set(removed.flatMap((id) => [...partsOf(doc, id).map((p) => p.id), ...(get<Json>(doc, "artboards", id)?.type === "frame" ? frameChildIds(doc, id) : [])]).filter((id) => !gone.has(id)))];
+    const cascaded = [...new Set(removed.flatMap((id) => removalCascade(doc, id)).filter((id) => !gone.has(id)))];
     const sectionMembers = [...new Set(removed.filter((id) => get<Json>(doc, "sections", id)).flatMap((sid) => values<Json>(doc, "artboards").filter((a) => a.parentId === sid && !gone.has(String(a.id))).map((a) => String(a.id))))];
     const snapshots = getNodeSnapshots(doc, [...removed, ...cascaded, ...sectionMembers]);
-    const inverse = captureNodeRemoval(doc, removed, cascaded);
+    const record = beginNodeRemoval(doc, removed, cascaded);
     if (removed.length) {
       if (forceUnlocked) {
         const lockedIds = [...removed, ...cascaded].filter((id) => (get<Json>(doc, "artboards", id) ?? get<Json>(doc, "sections", id))?.locked === true);
@@ -106,7 +109,7 @@ export function removeNodesAutonomously(
       }
       remove(doc, removed, origin);
     }
-    return { removed, refused, cascaded, snapshots, inverse };
+    return { removed, refused, cascaded, snapshots, inverse: record.finish() };
   });
 }
 export interface AgentEditRefusalOptions { grantFrameIds?: readonly string[]; ownerAutonomy?: boolean }
