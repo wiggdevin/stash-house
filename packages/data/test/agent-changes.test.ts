@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { CreateItemInputSchema, parseAgentChange, type StoreAgentChange } from "@stash/schema";
+import { CreateItemInputSchema, DEFAULT_CHROME_CONFIG, parseAgentChange, type CanvasChromeConfig, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
-  PickStore, ReceiptStore, StoreAccessError, UndoConflictError, addSavesWithChange, buildUserItem, checkAgentChangeRevert,
+  ChromeStore, PickStore, ReceiptStore, StoreAccessError, UndoConflictError, addSavesWithChange, resetChromeWithChange, setChromeWithChange, buildUserItem, checkAgentChangeRevert,
   copyOrMoveSavesWithChange, deleteSavedItemsWithChange, mergeBoardsWithChange, moveSaveWithChange, previewDeleteSaves,
   removeBoardSavesWithChange, removeSavesWithChange, revertAgentChange,
 } from "../src/index";
@@ -22,6 +22,7 @@ function tables(s: FixtureStore, opts: { ignoreBoardUpdatedAt?: string[] } = {})
     items: all("SELECT * FROM items ORDER BY id"),
     memberships: all("SELECT * FROM memberships ORDER BY kit_id, item_id"),
     picks: all("SELECT * FROM canvas_picks ORDER BY canvas_id, item_id"),
+    chromes: all("SELECT * FROM chrome_configs ORDER BY scope_key"),
   };
 }
 const note = (s: FixtureStore, id: string, text: string) => s.db.prepare("UPDATE saves SET note=? WHERE id=?").run(text, id);
@@ -269,5 +270,42 @@ describe("transactions and authorization", () => {
   it("refuses a corrupt or unknown change", () => {
     const s = fixtureStore();
     expect(() => revertAgentChange(s, { v: 2, kind: "store", action: "nope" } as unknown as StoreAgentChange)).toThrow();
+  });
+});
+
+describe("toolbar chrome snapshots", () => {
+  const hidden = (id: string): CanvasChromeConfig => ({ ...DEFAULT_CHROME_CONFIG, tools: DEFAULT_CHROME_CONFIG.tools.map((t) => (t.id === id ? { ...t, hidden: true } : t)) });
+
+  it("restores the exact earlier config row, or removes one the change created", () => {
+    const s = fixtureStore();
+    const created = setChromeWithChange(s, hidden("snap"), "canvas:c1");
+    expect(created.change.rows.chromes.map((d) => [d.before, d.after?.scopeKey])).toEqual([[null, "canvas:c1"]]);
+    revertAgentChange(s, roundTrip(s, created.change));
+    expect(new ChromeStore(s).get("canvas:c1")).toBeNull();
+
+    new ChromeStore(s).set(hidden("zoom"), "default");
+    const before = tables(s);
+    const edit = setChromeWithChange(s, hidden("fit"), "default");
+    expect(revertAgentChange(s, edit.change)).toMatchObject({ chromes: 1 });
+    expect(tables(s)).toEqual(before);
+
+    const reset = resetChromeWithChange(s, "default");
+    expect([reset.reset, new ChromeStore(s).get("default")]).toEqual([true, null]);
+    revertAgentChange(s, reset.change);
+    expect(tables(s)).toEqual(before);
+    expect(resetChromeWithChange(s, "nothing-here").change.rows.chromes).toEqual([]);
+  });
+
+  it("refuses when the toolbar changed after the run, and writes nothing", () => {
+    const s = fixtureStore();
+    const { change } = setChromeWithChange(s, hidden("snap"), "default");
+    new ChromeStore(s).set(hidden("lock"), "default");
+    const frozen = tables(s);
+    expect(conflictsOf(() => revertAgentChange(s, change)).map((c) => [c.entity, c.id, c.code])).toEqual([["chrome", "default", "changed"]]);
+    expect(tables(s)).toEqual(frozen);
+
+    const gone = setChromeWithChange(s, hidden("fit"), "canvas:c2");
+    new ChromeStore(s).reset("canvas:c2");
+    expect(conflictsOf(() => revertAgentChange(s, gone.change)).map((c) => c.code)).toEqual(["missing"]);
   });
 });
