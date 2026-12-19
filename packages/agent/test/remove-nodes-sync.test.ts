@@ -22,6 +22,11 @@ async function until(cond: () => boolean, what: string, ms = 5000) {
 }
 const AGENT = "synthetic.remover";
 
+/** GET /items/<id> answers as the sync fixture's resolveItem does, an image item; every other call goes to `api`. */
+const libraryThen = (api: ToolContext["api"]): ToolContext["api"] => async (path, init) => {
+  const read = (init?.method ?? "GET") === "GET" ? /^\/items\/([^/?]+)$/.exec(path) : null;
+  return read ? jsonRes(200, { item: { id: decodeURIComponent(read[1]!), kind: "image", title: "Item", cover: null } }) : api(path, init);
+};
 type Env = { stored: () => string[]; storedVector: () => number[]; storedClocks: () => Map<number, number>; browser: Y.Doc; agent: () => Promise<CanvasPeer>; ctxFor: (peer: CanvasPeer, api: ToolContext["api"]) => ToolContext };
 async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "stash-remove-sync-"));
@@ -52,7 +57,8 @@ async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
         peers.push(peer);
         return peer;
       },
-      ctxFor: (peer, api) => ({ config, api, canvas: peer.doc, flush: () => peer.flush(), budget: { generations: 0, removals: 0 } }),
+      // the library the undo checks a removal against: every item the server resolves (resolveItem above) is there
+      ctxFor: (peer, api) => ({ config, api: libraryThen(api), canvas: peer.doc, flush: () => peer.flush(), budget: { generations: 0, removals: 0 } }),
     });
   } finally {
     for (const p of peers) p.close();

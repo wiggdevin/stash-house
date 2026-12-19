@@ -7,14 +7,24 @@ import { callMcpTool, jsonRes, makeTestCtx, NOW, parseUntrusted } from "./helper
 
 const ME = "agent:chat";
 type Sent = { path: string; method: string; headers: Headers; body: any };
-function recordingCtx(doc: Y.Doc, answer: (s: Sent) => Response | Promise<Response>, opts: Parameters<typeof makeTestCtx>[0] = {}) {
-  const sent: Sent[] = [];
+/** The library a removal's undo is checked against (GET /items/<id>): an item, or null for one that is not there. */
+type Library = (id: string) => Record<string, unknown> | null;
+const imageItem = (id: string) => ({ id, kind: "image", title: `Item ${id}`, summary: "", tags: [], cover: null, provenance: { origin: "user", source: "upload" }, updatedAt: NOW });
+/** Library reads are answered by `library` and listed in `reads`; every other call is answered by `answer` and listed in `sent`. */
+function recordingCtx(doc: Y.Doc, answer: (s: Sent) => Response | Promise<Response>, opts: Parameters<typeof makeTestCtx>[0] = {}, library: Library = imageItem) {
+  const sent: Sent[] = [], reads: string[] = [];
   const api: ToolContext["api"] = async (path, init) => {
     const s = { path, method: init?.method ?? "GET", headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : null };
+    const read = s.method === "GET" ? /^\/items\/([^/?]+)$/.exec(path) : null;
+    if (read) {
+      const id = decodeURIComponent(read[1]!), item = library(id);
+      reads.push(id);
+      return item ? jsonRes(200, { item }) : jsonRes(404, { error: "unknown item" });
+    }
     sent.push(s);
     return answer(s);
   };
-  return { ctx: makeTestCtx({ canvas: doc, api, ...opts }).ctx, sent };
+  return { ctx: makeTestCtx({ canvas: doc, api, ...opts }).ctx, sent, reads };
 }
 const recorded = (s: Sent) => jsonRes(200, { ok: true, recorded: true, runId: s.headers.get("x-stash-agent-run"), canvasId: s.body.record.canvasId, pending: 1 });
 const clientsOf = (doc: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
@@ -25,9 +35,10 @@ describe("remove_nodes records its undo", () => {
     const doc = createCanvasDoc();
     const a = mine(doc, "a"), human = placeItem(doc, { itemId: "h", itemKind: "image", x: 600, y: 0 }, LOCAL);
     const writersBefore = clientsOf(doc);
-    const { ctx, sent } = recordingCtx(doc, recorded);
+    const { ctx, sent, reads } = recordingCtx(doc, recorded);
     const out = await H.remove_nodes(ctx, { nodeIds: [a, human] }) as Record<string, unknown>;
     expect(out).toMatchObject({ removed: [a], refused: [human], undoRecorded: true });
+    expect(reads).toEqual(["a"]); // the undo was checked against the library item of the node it removes, and only that
     expect(listItemNodes(doc).map((n) => n.id)).toEqual([human]);
     expect(ctx.budget.removals).toBe(1);
     expect(sent).toHaveLength(1);
@@ -369,10 +380,9 @@ describe("placements wait for a pending removal on the same canvas", () => {
     const held = new Promise<Response>((r) => { answer = r; });
     const { ctx, sent } = recordingCtx(doc, (s) => {
       if (s.path === "/agent/research") return jsonRes(200, { item: savedItem, deduplicated: true });
-      if (s.path === "/items/i1") return jsonRes(200, { item: libraryItem });
       if (s.path === "/agent/undo") return held;
       return jsonRes(404, { error: "not found" });
-    });
+    }, {}, (id) => (id === "i1" ? libraryItem : id === "web_1" ? savedItem : null));
     return { ctx, sent, answer };
   }
   const settle = () => new Promise((r) => setTimeout(r, 20));

@@ -94,7 +94,9 @@ describe("Stage 2 Lane 2A: config, error cap, CanvasPeerManager, autonomy & upgr
     expect(outRem.refused).toEqual([humanA]);
 
     // Owner-autonomous chat agent can edit and remove unlocked human nodes, while locked nodes remain refused
-    const autoCtx = makeTestCtx({ canvas: doc, ownerAutonomy: true, routes: UNDO_RECORD_ROUTES }).ctx;
+    // the removal's undo is checked against the library item of the node it removes
+    const libraryA = { "GET /items/a": () => [200, { item: { id: "a", kind: "image", title: "A", cover: null } }] as [number, unknown] };
+    const autoCtx = makeTestCtx({ canvas: doc, ownerAutonomy: true, routes: { ...UNDO_RECORD_ROUTES, ...libraryA } }).ctx;
     await H.move_nodes(autoCtx, { nodeIds: [humanA], dx: 50, dy: 25 });
     expect(get<{ left: number }>(doc, "artboards", humanA)?.left).toBe(50);
 

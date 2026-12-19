@@ -1,5 +1,5 @@
-import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, nodeRemovalInverseProblem, previewRestoreRemovedNodes, removeNodesAutonomously, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, strandedByRemoval, type NodeRemovalInverse, type OpOrigin, type ReferencePatch } from "@stash/doc";
-import { frictionInstructions, MAKER_RUN_CAPS, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob } from "@stash/schema";
+import { addCard, addCardRow, agentCreateSection, agentPlaceItem, cardView, explode, frameChildren, generationTarget, getCard, getFrame, groupAbove, groupMemberIds, listCards, listFrames, listGroups, listItemNodes, listLivePanels, moveBy, obstacles, placedSize, PLACEMENT_GAP, referenceTargetProblem, removeCardRow, nodeRemovalInverseProblem, previewRestoreRemovedNodes, removeNodesAutonomously, renameGroup, resizeNode, root, setCardFields, setCardRow, setGroup, setGroupProblem, setReference, strandedByRemoval, type LayerSourceItem, type NodeRemovalInverse, type OpOrigin, type ReferencePatch, type UpdateCheckOptions } from "@stash/doc";
+import { frictionInstructions, MAKER_RUN_CAPS, mediaUrl, MOTION_DEFAULTS, REFERENCE_NOTE_MAX, REFERENCE_ROLES, REFERENCE_RULE, type AgentToolInput, type AgentToolName, type CanvasItemNode, type GenJob } from "@stash/schema";
 import * as Y from "yjs";
 import type { Doc } from "yjs";
 import { appGuide } from "./app-guide";
@@ -349,21 +349,73 @@ async function similarTo(ctx: ToolContext, seedId: string, limit: number | undef
 /**
  * Why a removal's undo would not work on the canvas the removal leaves behind, checked on a scratch copy before the
  * live canvas changes: the record must pass the undo route's own check after a JSON round trip, and restoring it right
- * after the removal must be possible. null when it is.
+ * after the removal must be possible, through the same gate the undo route plans its restore with (RestoreGate). null
+ * when it is.
  */
-function undoProblem(after: Doc, inverse: NodeRemovalInverse): string | null {
+function undoProblem(after: Doc, inverse: NodeRemovalInverse, gate: UpdateCheckOptions): string | null {
   const stored: unknown = JSON.parse(JSON.stringify(inverse));
   const invalid = nodeRemovalInverseProblem(stored);
   if (invalid) return clipError(invalid);
-  const back = previewRestoreRemovedNodes(after, stored as NodeRemovalInverse);
+  const back = previewRestoreRemovedNodes(after, stored as NodeRemovalInverse, { gate });
   if (back.status === "ready") return null;
   if (back.status === "already-restored") return "the removal record would restore nothing";
-  const listed = back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}`.slice(0, 160)).join("; ");
+  const listed = back.conflicts.slice(0, 3).map((c) => `${c.code} ${c.id}${c.code === "rejected" ? `: ${c.detail.replace(/^(?:artboards|sections)\/[^:]*:\s*/, "")}` : ""}`.slice(0, 160)).join("; ");
   // a node left inside a removed node (an item placed on a card, or a part on that item) blocks the undo
   const inside = back.conflicts.some((c) => c.code === "member-joined")
     ? "; a node inside one of these is not removed with it, so add it to nodeIds to remove them together"
     : "";
-  return `${listed}${inside}`;
+  // the undo route puts a node back only when its library item is there: a deleted item, or a generation not saved yet
+  const missing = back.conflicts.some((c) => c.code === "rejected" && /item not found or wrong kind|font item not found|item behind this layer|item reference/.test(c.detail))
+    ? "; a node whose library item is gone or not made yet (a generation still running) cannot be put back, so it is left in place"
+    : "";
+  return `${listed}${inside}${missing}`;
+}
+/**
+ * The undo route's restore gate (apps/web agent/undo canvas.ts canvasRestoreGate, which mirrors the sync server's):
+ * every library item a restored node shows must exist with the node's kind, and a cached cover must be the item's own
+ * cover under this workspace's media path. Items come from the library ahead of the synchronous check; an item the
+ * check asks for that was not read yet is noted in `missed`, read, and the check runs again.
+ */
+interface RestoreGate { gate: UpdateCheckOptions; items: Map<string, LayerSourceItem | null>; missed: Set<string> }
+const RESTORE_ITEM_READS_MAX = 500;
+function restoreGate(ctx: ToolContext): RestoreGate {
+  const probe = mediaUrl({ root: "store", path: "p" }, ctx.workspaceId ? { workspaceId: ctx.workspaceId } : undefined, ctx.config.mode);
+  const items = new Map<string, LayerSourceItem | null>(), missed = new Set<string>();
+  return {
+    items, missed,
+    gate: {
+      resolveItem: (id) => { if (items.has(id)) return items.get(id)!; missed.add(id); return null; },
+      // the prefix the agent writes covers under (cardDrawOf): /w/<workspaceId> in Google mode, none in open mode
+      mediaPathPrefix: probe.slice(0, probe.length - "/media/store/p".length),
+    },
+  };
+}
+/** The library items the restore of `inverse` shows: every item and layer node it puts back, and their fonts. */
+function restoreItemIds(inverse: NodeRemovalInverse): string[] {
+  const ids = new Set<string>();
+  for (const n of inverse.nodes) {
+    if (n.map !== "artboards") continue;
+    if ((n.data.type === "item" || n.data.type === "layer") && typeof n.data.itemId === "string") ids.add(n.data.itemId);
+    if (typeof n.data.fontItemId === "string") ids.add(n.data.fontItemId);
+  }
+  return [...ids];
+}
+/** Reads items into the gate: 404 is an item that is not there; any other failure means the undo cannot be checked. */
+async function readRestoreItems(ctx: ToolContext, rg: RestoreGate, ids: readonly string[]): Promise<void> {
+  const todo = ids.filter((id) => !rg.items.has(id));
+  if (rg.items.size + todo.length > RESTORE_ITEM_READS_MAX) throw new ToolError(`nothing was removed: the removal's undo needs more than ${RESTORE_ITEM_READS_MAX} library items checked; remove fewer nodes at once`);
+  for (let i = 0; i < todo.length; i += 8) {
+    await Promise.all(todo.slice(i, i + 8).map(async (id) => {
+      const res = await apiFetch(ctx, `/items/${encodeURIComponent(id)}`);
+      if (res.status === 404) { rg.items.set(id, null); return; }
+      const body = (await res.json().catch(() => null)) as { item?: LayerSourceItem } | null;
+      if (!res.ok || !body?.item || typeof body.item.kind !== "string") {
+        throw new ToolError(`nothing was removed: the removal's undo could not be checked (item ${id.slice(0, 100)} could not be read: HTTP ${res.status}); try again`);
+      }
+      rg.items.set(id, body.item);
+    }));
+  }
+  rg.missed.clear();
 }
 type Removal = ReturnType<typeof removeNodesAutonomously>;
 type Rehearsal = { dry: Removal; undo: string | null; writer: number; clock: number; update: Uint8Array | null };
@@ -381,7 +433,7 @@ function freshWriter(doc: Doc): number {
  * clock the removal brings that writer to, and the exact update, which applied to the live canvas in the same turn
  * is that removal.
  */
-function rehearseRemoval(doc: Doc, doRemove: (target: Doc) => Removal, checkUndo: boolean, writer: number): Rehearsal {
+function rehearseRemoval(doc: Doc, doRemove: (target: Doc) => Removal, gate: UpdateCheckOptions | null, writer: number): Rehearsal {
   const probe = new Y.Doc();
   probe.clientID = writer;
   try {
@@ -393,7 +445,7 @@ function rehearseRemoval(doc: Doc, doRemove: (target: Doc) => Removal, checkUndo
     const clock = probe.clientID === writer ? clientsOf(probe).get(writer) ?? 0 : 0;
     return {
       dry,
-      undo: checkUndo && dry.removed.length ? undoProblem(probe, dry.inverse) : null,
+      undo: gate && dry.removed.length ? undoProblem(probe, dry.inverse, gate) : null,
       writer,
       clock,
       update: updates.length ? Y.mergeUpdates(updates) : null,
@@ -428,8 +480,9 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
   // A paired outside agent has no run to hold receipts: it removes at once and keeps the inverse in its result only.
   const recorded = !isOutsideAgent(ctx);
   const writer = freshWriter(doc);
-  const { dry, undo, clock } = rehearseRemoval(doc, doRemove, recorded, writer);
-  const n = dry.removed.length + dry.cascaded.length;
+  // first without the library: a removal whose undo fails on the canvas alone is refused before anything is read
+  const first = rehearseRemoval(doc, doRemove, recorded ? {} : null, writer);
+  const n = first.dry.removed.length + first.dry.cascaded.length;
   if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
   const result = (out: Removal, withRecord: boolean) => ({
     removed: out.removed,
@@ -444,24 +497,43 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
         : "refused: not found, locked, with a locked attached part, not created by this agent, or holding a node that is not removed with it"
       : undefined,
   });
-  if (!recorded || !dry.removed.length) {
+  if (!recorded || !first.dry.removed.length) {
     const out = doRemove(doc);
     ctx.budget.removals += out.removed.length + out.cascaded.length;
     return flushed(ctx, result(out, false));
   }
   // a recorded removal must be one its undo can restore, and one the canvas can show it applied, or it is refused
   // here with nothing changed
-  if (undo) throw new ToolError(`nothing was removed: the removal could not be undone (${undo})`);
-  if (clock < 1) throw new ToolError("nothing was removed: the removal could not be undone (it writes nothing the canvas can show it applied)");
-  // Reserved before the first await, so a call that starts while this one waits on its record sees it.
+  if (first.undo) throw new ToolError(`nothing was removed: the removal could not be undone (${first.undo})`);
+  // Reserved before the first await, so a call that starts while this one waits sees it.
   ctx.budget.removals += n;
   const refund = () => { ctx.budget.removals = Math.max(0, ctx.budget.removals - n); };
+  // The undo route restores through a gate that needs the library items the removed nodes show (restoreGate): read
+  // them, then rehearse again with that gate, so a removal its undo would refuse is refused now, before any write.
+  const rg = restoreGate(ctx);
+  let checked: Rehearsal;
+  try {
+    await readRestoreItems(ctx, rg, restoreItemIds(first.dry.inverse));
+    checked = rehearseRemoval(doc, doRemove, rg.gate, writer);
+    for (let pass = 0; rg.missed.size && pass < 2; pass++) {
+      await readRestoreItems(ctx, rg, [...rg.missed]);
+      checked = rehearseRemoval(doc, doRemove, rg.gate, writer);
+    }
+  } catch (e) { refund(); throw e; }
+  if (rg.missed.size) { refund(); throw new ToolError("nothing was removed: the removal's undo could not be checked (the nodes kept changing while their library items were read); look at them again before you remove them"); }
+  const { dry, undo, clock } = checked;
+  if (dry.inverse.sum !== first.dry.inverse.sum) {
+    refund();
+    throw new ToolError("nothing was removed: these nodes changed on the canvas while the removal was being checked, so they were left as they are; look at them again before you remove them");
+  }
+  if (undo) { refund(); throw new ToolError(`nothing was removed: the removal could not be undone (${undo})`); }
+  if (clock < 1) { refund(); throw new ToolError("nothing was removed: the removal could not be undone (it writes nothing the canvas can show it applied)"); }
   const answer = await recordRemoval(ctx, dry.inverse, { [String(writer)]: clock });
   if (answer.refusal !== null) { refund(); throw new ToolError(`nothing was removed: the removal could not be recorded for undo (${answer.refusal})`); }
   // The record is accepted. The removal applied now must be the one it records: rehearsed again in this turn under
   // the same writer, so a peer edit to these nodes while the record was in flight leaves them in place rather than
   // remove something else, and the clocks the record carries are the ones this write reaches.
-  const now = rehearseRemoval(doc, doRemove, false, writer);
+  const now = rehearseRemoval(doc, doRemove, null, writer);
   if (now.dry.inverse.sum !== dry.inverse.sum || now.clock !== clock || !now.update) {
     refund();
     await cancelRemoval(ctx, answer.changeId);
