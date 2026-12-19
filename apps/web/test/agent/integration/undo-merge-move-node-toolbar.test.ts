@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { ChatEvent, StashItem } from "@stash/schema";
 import { fixtureScope } from "../../fixture-store";
@@ -190,6 +190,8 @@ const canvasState = (f: Fixture) => withFixtureDoc(srv.sync.hocuspocus, f.canvas
   artboards: root(d, "artboards").toJSON(), sections: root(d, "sections").toJSON(),
 }));
 async function state(f: Fixture) { return { store: storeState(f), canvas: await canvasState(f) }; }
+/** The canvas document's state vector: each writer (Yjs client id) that wrote to it, with the clock it reached. */
+const stateVector = (f: Fixture) => withFixtureDoc(srv.sync.hocuspocus, f.canvasId, (d: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(d)));
 
 /**
  * Starts one autonomous agent run on the fixture's canvas. The guard knows the run before it starts and learns its
@@ -322,9 +324,9 @@ const undo = async (body: Record<string, unknown>, query = "") => {
 describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restart, undo", () => {
   it("records all four writes on the run, recovers one receipt after a crash, and undoes it exactly once", { timeout: 120_000 }, async () => {
     const f = await seed("s1a");
-    const before = await state(f);
+    const before = await state(f), svBefore = await stateVector(f);
     const run = await runAgent(f);
-    const after = await state(f);
+    const after = await state(f), svAfter = await stateVector(f);
     expectForwardState(f, before, after);
 
     const receipt = await crashRestartRecover(run);
@@ -340,11 +342,20 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
       action: "remove_nodes", canvasId: f.canvasId, inverse: expect.objectContaining({ removed: [f.nodes.n2], cascaded: [] }),
     }) }]);
     // The record carries the clocks of the agent's own removal write (lane 6 writes it under a writer id used for
-    // nothing else), so undo can see the canvas holds it; and the section n2 sat in, with the space its members took
-    // before the removal (reachBefore), the space they take again once n2 is back.
+    // nothing else), so undo can see the canvas holds it. Proven on the canvas itself: that writer had written nothing
+    // there before the run, and after it the canvas reached exactly the recorded clock under it.
     const record = records[0]!.record as { clocks?: Record<string, number>; inverse: { containers: unknown[] } };
-    expect(Object.values(record.clocks ?? {})).toEqual([expect.any(Number)]);
-    expect(record.inverse.containers).toEqual([expect.objectContaining({ id: f.nodes.section, map: "sections", reachBefore: expect.anything() })]);
+    const clocks = Object.entries(record.clocks ?? {});
+    expect(clocks).toEqual([[expect.stringMatching(/^\d+$/), expect.any(Number)]]);
+    const [key, clock] = clocks[0]!, writer = Number(key);
+    expect([String(writer), svBefore.has(writer), svAfter.get(writer)]).toEqual([key, false, clock]);
+    expect(clock).toBeGreaterThan(0);
+    // And the section n2 sat in, with the space its members took before the removal (reachBefore: n1 and n2, each
+    // 256 x 320 around its point), which they take again once n2 is back, and the space n1 alone took after it (reach).
+    expect(record.inverse.containers).toEqual([expect.objectContaining({
+      id: f.nodes.section, map: "sections",
+      reachBefore: { x0: -128, y0: -160, x1: 728, y1: 160 }, reach: { x0: -128, y0: -160, x1: 128, y1: 160 },
+    })]);
     expect(receipt.changes[2]).toMatchObject({ kind: "canvas", action: "remove_nodes", canvasId: f.canvasId, nodeIds: [f.nodes.n2] });
     expect((receipt.changes[2] as unknown as { inverse: unknown }).inverse).toEqual(record.inverse);
     expect((receipt.changes[2] as unknown as { clocks: unknown }).clocks).toEqual(record.clocks);
