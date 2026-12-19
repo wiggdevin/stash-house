@@ -1,4 +1,4 @@
-import { agentCreateSection, agentPlaceItem, createCanvasDoc, groupMemberIds, listGroups, listItemNodes, LOCAL, placeItem, remove, restoreRemovedNodes } from "@stash/doc";
+import { agentCreateSection, agentPlaceItem, createCanvasDoc, groupMemberIds, listGroups, listItemNodes, LOCAL, nodeRemovalInverseProblem, placeItem, remove, restoreRemovedNodes, setGroup } from "@stash/doc";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { ToolContext } from "../src/tools";
@@ -81,6 +81,35 @@ describe("remove_nodes records its undo", () => {
     expect(listItemNodes(doc)).toEqual([]);
     expect(listGroups(doc)).toEqual([]);
     expect(ctx.budget.removals).toBe(2);
+  });
+
+  it("posts a whole record for a group removal: its member list and digest, valid after a JSON round trip", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a"), b = mine(doc, "b", 400);
+    const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
+    const { ctx, sent } = recordingCtx(doc, recorded);
+    expect(await H.remove_nodes(ctx, { nodeIds: [sid] })).toMatchObject({ removed: [sid], undoRecorded: true });
+    const posted = JSON.parse(JSON.stringify(sent[0]!.body.record.inverse));
+    expect(posted.groups).toEqual([{ id: sid, members: [a, b].sort() }]);
+    expect(posted.sum).toMatch(/^[0-9a-f]{14}$/);
+    expect(nodeRemovalInverseProblem(posted)).toBeNull();
+    expect(nodeRemovalInverseProblem({ ...posted, unparented: posted.unparented.filter((u: { id: string }) => u.id !== b) })).toMatch(new RegExp(`member ${b} of group ${sid} has no unparented entry`));
+  });
+
+  it("keeps the removal and names member-joined when a peer put a node in the group while the record was in flight", async () => {
+    const doc = createCanvasDoc();
+    const a = mine(doc, "a"), b = mine(doc, "b", 400), c = mine(doc, "c", 5000);
+    const sid = agentCreateSection(doc, { name: "Pair", nodeIds: [a, b] }, ME);
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+    const seen = Y.encodeStateVector(doc);
+    setGroup(peer, [c], sid, LOCAL);
+    const { ctx } = recordingCtx(doc, () => { Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, seen)); return jsonRes(404, { ok: false, recorded: false, error: "Agent run is not live" }); });
+    const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [sid] });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(new RegExp(`^the nodes were removed but could not be recorded for undo \\(Agent run is not live; HTTP 404\\), and putting them back was refused: member-joined ${c}`));
+    expect(listGroups(doc)).toEqual([]);
+    expect(ctx.budget.removals).toBe(1);
   });
 
   it("reserves the removal budget before it waits on the record and gives it back only after a confirmed rollback", async () => {
