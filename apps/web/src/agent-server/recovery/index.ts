@@ -17,7 +17,7 @@ import type { AgentReceipt, ChatEvent, ChatMessage } from "@stash/schema";
 import { agentGlobals } from "../state";
 import { record } from "../telemetry";
 import {
-  listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, setJournalAside,
+  listRunJournals, noteRecoveryAttempt, openRunJournal, readRunJournal, removeJournal, scanJournalChanges, setJournalAside,
   type JournalHeaderInput, type JournalState, type RunJournal,
 } from "./journal";
 
@@ -55,13 +55,29 @@ export function receiptSummary(labels: readonly string[], changeCount: number): 
   ).slice(0, 1000);
 }
 
-/** Opens the run's journal. A run without one still works; it just cannot be recovered after a crash. */
-export function openJournalFor(run: Omit<JournalHeaderInput, "boot" | "pid">): RunJournal | undefined {
+/**
+ * Opens the run's journal. Null when it cannot be opened: the run still answers, but recordRunChange refuses its
+ * changes, so routes do not commit writes that a crash would leave without a receipt.
+ */
+export function openJournalFor(run: Omit<JournalHeaderInput, "boot" | "pid">): RunJournal | null {
   try { return openRunJournal(journalRoot(), { ...run, boot: bootId(), pid: process.pid }, warn); }
-  catch { warn("run journal unavailable"); return undefined; }
+  catch { warn("run journal unavailable"); return null; }
 }
 
 const isErrorWith = (e: ChatEvent, message: string): e is ErrorEvent => e.type === "error" && e.code === "agent_error" && e.message === message;
+/**
+ * Every change an agent run recorded that is not (yet) in a stored receipt: the changes live runs hold, and every
+ * change line in the journal folder, pending or set aside, retracted ones included. For the upload sweep, which must
+ * keep the media they name. With a workspace id, journals of other workspaces are left out (a journal whose header
+ * cannot be read counts for every workspace). Throws when the journal folder cannot be read safely: skip the sweep.
+ */
+export function pendingRunChanges(workspaceId?: string): Array<Record<string, unknown>> {
+  const live = [...agentGlobals().runs.values()]
+    .filter((run) => workspaceId === undefined || run.storeScope.workspaceId === workspaceId)
+    .flatMap((run) => run.changes ?? []);
+  return [...live, ...scanJournalChanges(journalRoot(), workspaceId)];
+}
+
 /** A reply that ended while its run was cut off: the run stopped before it could finish the reply. */
 export const wasCutOff = (m: Pick<ChatMessage, "role" | "events">): boolean =>
   m.role === "assistant" && m.events.some((e) => isErrorWith(e, INTERRUPTED_MESSAGE) || isErrorWith(e, RESTART_MESSAGE));

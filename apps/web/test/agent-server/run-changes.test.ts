@@ -1,0 +1,200 @@
+// @vitest-environment node
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import type { AgentContext, ChatEvent } from "@stash/schema";
+import type { LiveRun } from "@/agent-server/state";
+import { fixtureScope } from "../fixture-store";
+import { ndjson, post, tempStore } from "../agent/server/helpers";
+import { breakJournal, canBreakJournal, scripted, writeScriptedCli } from "./run-restart-helpers";
+
+const dir = tempStore("run-changes");
+const chat = await import("@/app/api/agent/chat/route");
+const {
+  agentGlobals, closeRun, MAX_RUN_CHANGES, recordRunChange, retractRunChange, runChangeRefusal, settleJobs, takeRunChanges,
+} = await import("@/agent-server/state");
+const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { pendingRunChanges } = await import("@/agent-server/recovery");
+
+const cli = writeScriptedCli(dir);
+const LIB = { type: "library" } as const;
+const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
+const made: string[] = [];
+const streams: Array<() => Promise<unknown>> = [];
+afterEach(() => { for (const id of made.splice(0)) { const run = agentGlobals().runs.get(id); if (run) { if (typeof run.journal?.discard === "function") run.journal.discard(); closeRun(run); agentGlobals().runs.delete(id); } } });
+afterAll(async () => {
+  for (const run of agentGlobals().runs.values()) run.shutdown?.();
+  await Promise.all(streams.map((s) => s().catch(() => undefined)));
+  await settleJobs();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const journalDir = () => join(dirname(process.env.STASH_DB!), "agent-run-journal");
+const newRunId = () => `r_${randomBytes(16).toString("hex")}`;
+/** A live run as the routes see it: with a real journal, one that could not be opened (null), a failed one, or none. */
+function liveRun(journal: "real" | "none" | "null" | "failed" = "real", workspaceId?: string): LiveRun {
+  const runId = newRunId(), storeScope = workspaceId ? { ...fixtureScope(), workspaceId } : fixtureScope();
+  const run: LiveRun = {
+    runId, scope: "library", agentName: "chat", conversationId: `c_${"a".repeat(32)}`, storeScope,
+    allowGeneration: false, maxGenerations: 0, generations: 0, sourceItemIds: new Set(), push: () => undefined,
+  };
+  if (journal === "real") run.journal = openRunJournal(journalDir(), {
+    runId, boot: randomBytes(16).toString("hex"), pid: process.pid, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 60_000,
+    workspaceId: storeScope.workspaceId, userId: storeScope.userId, scope: "library", conversationId: run.conversationId, userMessageId: `m_${"b".repeat(32)}`,
+  });
+  if (journal === "null") run.journal = null;
+  if (journal === "failed") run.journal = { failed: true } as NonNullable<LiveRun["journal"]>;
+  agentGlobals().runs.set(runId, run);
+  made.push(runId);
+  return run;
+}
+const journalChanges = (run: LiveRun) => readRunJournal(run.journal!.path)!.changes.map((c) => [c.n, c.change, c.label]);
+const snapshot = (run: LiveRun) => JSON.stringify([run.changes ?? [], run.changeLabels ?? [], run.journal ? readFileSync(run.journal.path, "utf8") : null]);
+
+describe("recording an agent run's changes (contract for the routes)", () => {
+  it("MAX_RUN_CHANGES is 500", () => expect(MAX_RUN_CHANGES).toBe(500));
+
+  it("records a change in memory and in the journal, with its label, before returning true", () => {
+    const run = liveRun();
+    expect(runChangeRefusal(run.runId)).toBeNull();
+    const a = { action: "create_board", boardId: "b_1" }, b = { action: "rename_board", boardId: "b_1", before: { title: "x" } };
+    expect([recordRunChange(run.runId, a, "  Created board  "), recordRunChange(run.runId, b)]).toEqual([true, true]);
+    expect([run.changes, run.changeLabels]).toEqual([[a, b], ["Created board"]]);
+    // Written to the file by the time the call returns: another reader sees it at once.
+    expect(journalChanges(run)).toEqual([[1, a, "Created board"], [2, b, undefined]]);
+  });
+
+  it("refuses without keeping anything: no run, a closed run, a journal that did not open or has failed", () => {
+    const change = { action: "create_board", boardId: "b_x" };
+    expect([runChangeRefusal(undefined), runChangeRefusal(null), runChangeRefusal("r_missing")]).toEqual(["no-run", "no-run", "no-run"]);
+    expect([recordRunChange(undefined, change), recordRunChange("r_missing", change)]).toEqual([false, false]);
+
+    const closed = liveRun();
+    recordRunChange(closed.runId, { action: "first" });
+    closeRun(closed);
+    const closedBefore = snapshot(closed);
+    expect([runChangeRefusal(closed.runId), recordRunChange(closed.runId, change, "late")]).toEqual(["no-run", false]);
+    expect(snapshot(closed)).toBe(closedBefore);
+
+    for (const kind of ["null", "failed"] as const) {
+      const run = liveRun(kind);
+      expect([runChangeRefusal(run.runId), recordRunChange(run.runId, change, "label")]).toEqual(["journal-unavailable", false]);
+      expect([run.changes, run.changeLabels]).toEqual([undefined, undefined]);
+    }
+
+    // A run made without a journal at all (as tests make them) still records, in memory.
+    const bare = liveRun("none");
+    expect([runChangeRefusal(bare.runId), recordRunChange(bare.runId, change, "label"), bare.changes]).toEqual([null, true, [change]]);
+  });
+
+  it("500 changes fill the run: the next mutation is refused and nothing of it is kept", () => {
+    const run = liveRun();
+    for (let i = 1; i <= MAX_RUN_CHANGES; i++) expect(recordRunChange(run.runId, { action: "create_board", boardId: `b_${i}` }, `board ${i}`)).toBe(true);
+    const before = snapshot(run);
+    expect([runChangeRefusal(run.runId), recordRunChange(run.runId, { action: "create_board", boardId: "b_501" }, "board 501")]).toEqual(["full", false]);
+    expect(snapshot(run)).toBe(before);
+    expect(readRunJournal(run.journal!.path)!.changes).toHaveLength(MAX_RUN_CHANGES);
+    // A retract frees a place again.
+    expect(retractRunChange(run.runId, run.changes![499]!)).toBe(true);
+    expect([runChangeRefusal(run.runId), recordRunChange(run.runId, { action: "create_board", boardId: "b_again" })]).toEqual([null, true]);
+  });
+
+  it("runChangeRefusal writes nothing and changes nothing", () => {
+    const run = liveRun();
+    recordRunChange(run.runId, { action: "create_board", boardId: "b_1" }, "one");
+    const before = snapshot(run);
+    for (let i = 0; i < 5; i++) runChangeRefusal(run.runId);
+    expect(snapshot(run)).toBe(before);
+  });
+
+  it("a change that is not JSON is refused and keeps nothing; the journal stays usable", () => {
+    for (const kind of ["real", "none"] as const) {
+      const run = liveRun(kind);
+      const cyclic: Record<string, unknown> = { action: "loop" }; cyclic.self = cyclic;
+      expect(recordRunChange(run.runId, cyclic, "loop")).toBe(false);
+      expect([run.changes, run.changeLabels, runChangeRefusal(run.runId)]).toEqual([undefined, undefined, null]);
+      expect(recordRunChange(run.runId, { action: "after" })).toBe(true);
+    }
+  });
+
+  it.skipIf(!canBreakJournal)("a journal write that fails keeps nothing of the change and refuses every later one", () => {
+    const run = liveRun();
+    expect(recordRunChange(run.runId, { action: "create_board", boardId: "b_1" }, "one")).toBe(true);
+    breakJournal(run.journal!.path);
+    const before = snapshot(run);
+    expect(recordRunChange(run.runId, { action: "create_board", boardId: "b_2" }, "two")).toBe(false);
+    expect(snapshot(run)).toBe(before);
+    expect([run.journal!.failed, runChangeRefusal(run.runId), recordRunChange(run.runId, { action: "create_board", boardId: "b_3" })]).toEqual([true, "journal-unavailable", false]);
+    expect([run.changes, run.changeLabels]).toEqual([[{ action: "create_board", boardId: "b_1" }], ["one"]]);
+  });
+
+  it.skipIf(!canBreakJournal)("a failed flush to disk after a recorded change refuses the changes that follow", async () => {
+    const run = liveRun();
+    expect(recordRunChange(run.runId, { action: "create_board", boardId: "b_1" })).toBe(true);
+    breakJournal(run.journal!.path);
+    expect(runChangeRefusal(run.runId)).toBeNull(); // the flush has not run yet
+    await new Promise((r) => setImmediate(r));
+    expect([runChangeRefusal(run.runId), recordRunChange(run.runId, { action: "create_board", boardId: "b_2" })]).toEqual(["journal-unavailable", false]);
+    expect(run.changes).toEqual([{ action: "create_board", boardId: "b_1" }]);
+  });
+
+  it("retracts a change whose write did not commit, from memory and from the journal, labels kept in step", () => {
+    const run = liveRun();
+    const a = { action: "a" }, b = { action: "b" }, c = { action: "c" }, d = { action: "d" };
+    recordRunChange(run.runId, a, "A"); recordRunChange(run.runId, b); recordRunChange(run.runId, c, "C"); recordRunChange(run.runId, d, "D");
+    expect(retractRunChange(run.runId, c)).toBe(true);
+    expect([run.changes, run.changeLabels]).toEqual([[a, b, d], ["A", "D"]]);
+    expect(retractRunChange(run.runId, b)).toBe(true);
+    expect([run.changes, run.changeLabels]).toEqual([[a, d], ["A", "D"]]);
+    expect([retractRunChange(run.runId, c), retractRunChange(run.runId, { action: "a" }), retractRunChange("r_missing", a)]).toEqual([false, false, false]);
+    expect(journalChanges(run)).toEqual([[1, a, "A"], [4, d, "D"]]);
+    // The same object recorded twice: the latest record goes first.
+    recordRunChange(run.runId, a, "A again");
+    expect(retractRunChange(run.runId, a)).toBe(true);
+    expect([run.changes, run.changeLabels, journalChanges(run).map(([n]) => n)]).toEqual([[a, d], ["A", "D"], [1, 4]]);
+    // Once the run has ended, its changes are in its receipt and stay there.
+    const taken = takeRunChanges(run);
+    closeRun(run);
+    expect([taken, retractRunChange(run.runId, a)]).toEqual([{ changes: [a, d], labels: ["A", "D"] }, false]);
+  });
+
+  it("pendingRunChanges returns live runs' changes and every journal's change lines, by workspace", () => {
+    for (const id of [...agentGlobals().runs.keys()]) if (!made.includes(id)) agentGlobals().runs.delete(id);
+    const a = liveRun("real", "ws_pending_a"), b = liveRun("none", "ws_pending_b");
+    const ma = { action: "delete_item", media: { root: "store", path: "uploads/pa.png" } }, mb = { action: "delete_item", media: { root: "store", path: "uploads/pb.png" } };
+    recordRunChange(a.runId, ma); recordRunChange(b.runId, mb);
+    const all = pendingRunChanges();
+    expect(all).toEqual(expect.arrayContaining([ma, mb]));
+    // a's change is both live and on disk: callers collect references, so a repeat is harmless.
+    expect(all.filter((c) => JSON.stringify(c) === JSON.stringify(ma)).length).toBeGreaterThanOrEqual(1);
+    const onlyA = pendingRunChanges("ws_pending_a").map((c) => JSON.stringify(c));
+    expect(onlyA).toContain(JSON.stringify(ma));
+    expect(onlyA).not.toContain(JSON.stringify(mb));
+    // A journal folder that is not private makes it throw, so the sweep skips instead of deleting.
+    chmodSync(journalDir(), 0o755);
+    try { expect(() => pendingRunChanges()).toThrow(/unsafe/); } finally { chmodSync(journalDir(), 0o700); }
+  });
+});
+
+describe("runs the runner starts", () => {
+  it("a run whose journal cannot be opened is marked unavailable, and its changes are refused", async () => {
+    mkdirSync(journalDir(), { recursive: true, mode: 0o700 });
+    chmodSync(journalDir(), 0o755); // not private: the journal will not open there
+    try {
+      process.env.STASH_CLAUDE_BIN = cli;
+      const res = await chat.POST(post("/api/agent/chat", { scope: LIB, message: scripted("hold on", { hold: true }), context: CTX }));
+      expect(res.status).toBe(200);
+      const stream = ndjson(res);
+      streams.push(() => stream.rest());
+      const start = (await stream.until((e) => e.type === "start")) as Extract<ChatEvent, { type: "start" }>;
+      const run = agentGlobals().runs.get(start.runId)!;
+      expect(run.journal).toBeNull();
+      expect([runChangeRefusal(start.runId), recordRunChange(start.runId, { action: "create_board", boardId: "b_1" })]).toEqual(["journal-unavailable", false]);
+      expect(run.changes).toBeUndefined();
+      run.shutdown?.();
+      await stream.rest();
+    } finally { chmodSync(journalDir(), 0o700); }
+    expect(existsSync(journalDir())).toBe(true);
+  });
+});

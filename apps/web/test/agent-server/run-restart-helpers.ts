@@ -1,5 +1,5 @@
 // Shared by the run recovery tests (lane 3) and the cross-feature agent tests. Import it; change it only in lane 3.
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getIdentityStore } from "@stash/data";
 
@@ -92,3 +92,20 @@ process.stdin.on("end", () => {
 
 /** The user message that makes writeScriptedCli follow `script`. */
 export const scripted = (text: string, script: Record<string, unknown>) => `${text} SCRIPT${JSON.stringify(script)}SCRIPT`;
+
+const PROC_FD = "/proc/self/fd";
+/** Whether breakJournal can run here (it needs /proc, so Linux). Use it with it.skipIf. */
+export const canBreakJournal = existsSync(PROC_FD);
+/**
+ * Makes a live run journal's next write (and its pending flush) fail the way a disk error would, without a test seam
+ * in the journal: its file descriptor is swapped for a read-only one on /dev/null. The number stays taken, so the
+ * journal's own close later closes only the stand-in. Pass the journal's path (LiveRun.journal.path).
+ */
+export function breakJournal(path: string): void {
+  const fd = readdirSync(PROC_FD).map(Number).find((fd) => { try { return readlinkSync(`${PROC_FD}/${fd}`) === path; } catch { return false; } });
+  if (fd === undefined) throw new Error("journal descriptor not found");
+  closeSync(fd);
+  const extra: number[] = [];
+  for (let next = openSync("/dev/null", "r"); next !== fd; next = openSync("/dev/null", "r")) extra.push(next); // lowest free number first
+  extra.forEach((x) => closeSync(x));
+}

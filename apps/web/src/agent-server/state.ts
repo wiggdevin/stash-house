@@ -10,8 +10,11 @@ export interface LiveRun {
   seat?: { loopId: string; seat: number; round: number }; canvasSnap?: import("./awareness").CanvasSnap | null;
   views?: number; tools?: ReadonlySet<string>; closed?: boolean; ended?: AbortController; shutdown?: () => void;
   changes?: Array<Record<string, unknown>>; changeLabels?: string[];
-  /** On-disk progress of this run (./recovery), so its receipt and reply survive a server crash. */
-  journal?: RunJournal;
+  /**
+   * On-disk progress of this run (./recovery), so its receipt and reply survive a server crash. The runner sets it on
+   * every run it starts: null when the journal could not be opened. Runs made without it (tests) record in memory.
+   */
+  journal?: RunJournal | null;
   push(event: ChatEvent): void; request?(): () => void;
 }
 export interface LoopReservation {
@@ -56,25 +59,80 @@ export class AsyncQueue<T> implements AsyncIterableIterator<T> {
 }
 
 export const MAX_RUN_CHANGES = 500;
+/** Why a run cannot take a change: no live run with that id, 500 changes held (or the journal full), no usable journal. */
+export type RunChangeRefusal = "no-run" | "full" | "journal-unavailable";
+
+/** The order each held change was recorded in, its journal line number and whether it added a label. */
+const changeMeta = new WeakMap<LiveRun, Array<{ change: Record<string, unknown>; n: number; labelled: boolean }>>();
+const journalUnusable = (run: LiveRun) => run.journal === null || run.journal?.failed === true;
+
 /**
- * Adds a change to the live run's receipt. False when it was not added: no such live run, the run is closed, or it
- * already holds MAX_RUN_CHANGES. An added change is also written to the run's journal at once, so a server crash
- * before the run ends cannot lose it.
+ * Whether the run named by `runId` would refuse a change now, without writing anything. Null: recordRunChange in the
+ * same synchronous turn records it, unless the journal write itself fails then or the change is not JSON.
+ */
+export function runChangeRefusal(runId: string | null | undefined): RunChangeRefusal | null {
+  const run = liveRun(runId ?? undefined);
+  if (!run) return "no-run";
+  if ((run.changes?.length ?? 0) >= MAX_RUN_CHANGES) return "full";
+  if (journalUnusable(run)) return "journal-unavailable";
+  if (run.journal && run.journal.room <= 0) return "full";
+  return null;
+}
+
+/**
+ * Adds a change to the live run's receipt. Call it before the write commits (inside the store transaction) and do not
+ * commit when it returns false. True: the change is in the run's receipt and its journal line is written to the file,
+ * so a crash of this process from now on cannot lose it (the flush to disk follows at the end of the tick). False:
+ * nothing was kept, in memory or in the journal, because runChangeRefusal refuses, the change is not JSON, it does not
+ * fit in the journal, or the journal write failed (the journal then refuses every later change of the run).
  */
 export function recordRunChange(runId: string | null | undefined, change: Record<string, unknown>, label?: string): boolean {
-  const run = liveRun(runId ?? undefined);
-  if (!run) return false;
-  const changes = (run.changes ??= []);
-  if (changes.length >= MAX_RUN_CHANGES) return false;
-  changes.push(change);
-  const trimmed = label?.trim();
+  if (runChangeRefusal(runId) !== null) return false;
+  const run = liveRun(runId ?? undefined)!;
+  const trimmed = label?.trim() || undefined;
+  const meta = changeMeta.get(run) ?? [];
+  let n: number;
+  if (run.journal) {
+    const wrote = run.journal.change(change, trimmed);
+    if (typeof wrote !== "number") return false;
+    n = wrote;
+  } else {
+    if (!isJson(change)) return false;
+    n = (meta.at(-1)?.n ?? 0) + 1;
+  }
+  (run.changes ??= []).push(change);
   if (trimmed) (run.changeLabels ??= []).push(trimmed);
-  run.journal?.change(change, trimmed || undefined);
+  meta.push({ change, n, labelled: !!trimmed });
+  changeMeta.set(run, meta);
   return true;
 }
+
+/**
+ * Takes back a change recordRunChange accepted, when the write it stands for did not commit after all (the store
+ * transaction threw, or a canvas write was refused for certain). `change` is the same object that was recorded; the
+ * latest record of it is taken back. False when the run has ended (the change stays in its receipt) or holds no
+ * such change.
+ */
+export function retractRunChange(runId: string | null | undefined, change: Record<string, unknown>): boolean {
+  const run = liveRun(runId ?? undefined), meta = run ? changeMeta.get(run) : undefined;
+  if (!run || !meta || !run.changes) return false;
+  const m = meta.findLastIndex((e) => e.change === change), i = run.changes.lastIndexOf(change);
+  if (m < 0 || i < 0) return false;
+  const [entry] = meta.splice(m, 1);
+  run.changes.splice(i, 1);
+  if (entry!.labelled && run.changeLabels) run.changeLabels.splice(meta.slice(0, m).filter((e) => e.labelled).length, 1);
+  run.journal?.retract(entry!.n);
+  return true;
+}
+
+function isJson(v: unknown): boolean {
+  try { return typeof JSON.stringify(v) === "string"; } catch { return false; }
+}
+
 export function takeRunChanges(run: LiveRun): { changes: Array<Record<string, unknown>>; labels: string[] } {
   const changes = run.changes ? run.changes.splice(0) : [];
   const labels = run.changeLabels ? run.changeLabels.splice(0) : [];
+  changeMeta.delete(run);
   return { changes, labels };
 }
 
