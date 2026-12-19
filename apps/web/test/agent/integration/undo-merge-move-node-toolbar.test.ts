@@ -5,7 +5,7 @@
 // with typed conflicts and writes nothing. Real runner, real MCP server (driven by a scripted fake CLI), real route
 // handlers, real sync server; no model, no network, no reference library.
 import { spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type * as Y from "yjs";
@@ -493,10 +493,9 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     // Start times have a resolution (a clock tick on Linux, one second on macOS): let it pass, so later ones differ.
     await sleep(process.platform === "linux" ? 50 : 1_100);
     const decoy = decoyRun("s1e-decoy", DECOY_RUN);
-    const { cli, mcp } = await waitFor("the decoy run's records", () => {
-      const r = scriptProcesses(decoy.files);
-      return r.cli && r.mcp ? { cli: r.cli, mcp: r.mcp } : undefined;
-    }, 15_000);
+    // It records both processes, gets through start-up and waits at its hold, where nothing below releases it.
+    await waitFor("the decoy run to wait at its hold", () => decoy.held(), 15_000);
+    const { cli, mcp } = scriptProcesses(decoy.files) as Required<ReturnType<typeof scriptProcesses>>;
     const id = AGENT({ runId: DECOY_RUN });
     expect(states(decoy.files, id)).toEqual([["cli", "ours"], ["mcp", "ours"]]);
     expect(cli.run).toBe(DECOY_RUN);
@@ -538,7 +537,8 @@ describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restar
     expect(intact(decoy.child)).toBe(true);
     expect(intact(bystander)).toBe(true);
 
-    // 4. The true records: forced teardown signals exactly these two, the server first, and still fails the run.
+    // 4. The true records: forced teardown signals exactly these two, the server first, and still fails the run. The
+    //    CLI waits at its hold on its own timers, so it is still there, proven, when its turn comes after the server's.
     const g3 = runGuard(() => [], AGENT);
     g3.track(decoy.files).runId = DECOY_RUN;
     const forced = await g3.stop(300).then(() => "", (e: Error) => e.message);
@@ -620,17 +620,23 @@ const orphanLeftovers = () => [...orphanStarts].flatMap((o) => [...(alive(o.pare
 const DECOY_RUN = "lane8-decoy-run";
 /** Records of the decoy runs this file started, so teardown ends them and fixtures stay while any is not proven gone. */
 const decoys: { files: ScriptFiles; identity: ProcessIdentity }[] = [];
+/** A stand-in MCP server: it answers each request (the CLI's initialize and tools/list) with no tools, nothing else. */
+const STAND_IN_SERVER = 'require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => { let m; try { m = JSON.parse(l); } catch { return; } ' +
+  'if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [] } }) + "\\n"); });';
 /**
  * A decoy agent run this file starts itself: this file's scripted CLI as this process's child, with `runId` in its
- * --mcp-config and a stand-in server whose arguments hold this checkout's MCP server file. The stand-in never answers,
- * so the CLI waits on it, recorded and running, until something stops it.
+ * --mcp-config and a stand-in server whose arguments hold this checkout's MCP server file. The CLI gets through start-up
+ * and then waits at a hold that no teardown knows, so it behaves like a run that ignores its release: it stays alive on
+ * its own timers, whatever happens to its server, until a signal (or its 50 s hold bound) ends it.
  */
 function decoyRun(name: string, runId: string) {
-  const { message, files } = writeScript(dir, name, { calls: [] });
-  const server = { type: "stdio", command: process.execPath, args: ["-e", "process.stdin.resume()", stashMcpBin()], env: { STASH_AGENT_RUN: runId } };
+  const { message, files } = writeScript(dir, name, { calls: [], holdMs: 50_000 });
+  const hold = join(dirname(files.hold), `${name}.private-hold`);
+  writeFileSync(files.script, JSON.stringify({ ...JSON.parse(readFileSync(files.script, "utf8")), hold }));
+  const server = { type: "stdio", command: process.execPath, args: ["-e", STAND_IN_SERVER, stashMcpBin()], env: { STASH_AGENT_RUN: runId } };
   const child = helper([scriptedCli(dir), "--mcp-config", JSON.stringify({ mcpServers: { stash: server } })], message);
   decoys.push({ files, identity: AGENT({ runId }) });
-  return { files, child };
+  return { files, child, held: () => existsSync(`${hold}.at`) };
 }
 const decoyLeftovers = () => decoys.flatMap((d) => notGone(d.files, d.identity));
 async function stopDecoys() {

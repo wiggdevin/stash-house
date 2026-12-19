@@ -82,10 +82,15 @@ export function scriptProcesses(files: ScriptFiles): ScriptProcesses {
   try { return JSON.parse(readFileSync(files.pids, "utf8")) as ScriptProcesses; } catch { return {}; }
 }
 
-/** True while `pid` runs (a process that exited is not running, even before its parent reaps it). */
+/**
+ * True while `pid` runs. A process that exited is not running, even before its parent reaps it (a zombie: Linux reads
+ * its state in /proc, macOS asks ps). When the state cannot be read, a pid that answers signal 0 counts as running.
+ */
 export function running(pid: number): boolean {
   try { process.kill(pid, 0); } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
-  try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return true; }
+  try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { /* not Linux, or gone */ }
+  if (process.platform === "linux") return true;
+  try { return !execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim().startsWith("Z"); } catch { return true; }
 }
 /** The arguments of `pid`, or null when they cannot be read (Linux reads /proc exactly; macOS asks ps, split on spaces). */
 export function argvOf(pid: number): string[] | null {
