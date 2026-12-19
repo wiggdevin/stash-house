@@ -39,6 +39,12 @@ export interface RemovalContainer {
   box: RemovalMemberBox | null; before: RemovalBox | null;
 }
 /**
+ * The member list of a removed group, kept apart from `unparented` as independent evidence of it: `members`
+ * names every member the group let go of. A record whose `unparented` entries do not match it exactly
+ * (an entry lost or added, or tied to another group) is refused.
+ */
+export interface RemovalGroup { id: string; members: string[] }
+/**
  * Plain JSON that undoes one removal, also on a reloaded document: the exact pre-removal
  * data of every removed node (ids, order keys, parents, locks, parts, layers, card rows),
  * the group members the removal let go of and every surviving node the restore relies on.
@@ -51,6 +57,14 @@ export interface NodeRemovalInverse {
   nodes: NodeSnapshot[];
   unparented: RemovalUnparented[];
   containers: RemovalContainer[];
+  /** One entry per removed group, the members it let go of (see RemovalGroup). */
+  groups: RemovalGroup[];
+  /**
+   * A digest of every other field, taken when the removal was recorded. A record that lost or changed any
+   * entry (a node, a member, a container) no longer matches it and is refused. It detects loss and edits
+   * by mistake, not forgery: it is not a signature.
+   */
+  sum: string;
 }
 export type NodeRestoreConflictCode =
   | "invalid" | "node-exists" | "parent-missing" | "parent-replaced" | "parent-locked" | "parent-changed" | "group-changed" | "frame-full"
@@ -112,6 +126,11 @@ const keyOf = (m: Y.Map<unknown>): string => digest(Object.fromEntries(IDENTITY_
 const sameNode = (m: Y.Map<unknown>, ref: string | null, sum: string | null, key: string | null) =>
   key !== null && keyOf(m) === key && ((ref !== null && refOf(m) === ref) || (sum !== null && digest(m.toJSON()) === sum));
 
+const groupsOf = (nodes: readonly NodeSnapshot[], unparented: readonly RemovalUnparented[]): RemovalGroup[] =>
+  nodes.filter((s) => s.map === "sections").map((s) => ({ id: s.id, members: unparented.filter((u) => u.sectionId === s.id).map((u) => u.id).sort() }));
+const SEALED = ["kind", "version", "removed", "cascaded", "nodes", "unparented", "containers", "groups"] as const;
+/** The record's own digest: every field but `sum`, as canonical JSON, so a JSON round trip keeps it. */
+const sealOf = (v: Json): string => digest(Object.fromEntries(SEALED.map((k) => [k, v[k]])));
 /**
  * Starts recording a removal. Call it inside the removal's transaction before anything is deleted,
  * then call `finish` in the same transaction after the removal: the inverse holds only what was
@@ -154,12 +173,13 @@ export function beginNodeRemoval(doc: Y.Doc, removed: readonly string[], cascade
         let pid: unknown = s.data.parentId;
         while (typeof pid === "string" && !gone.has(pid) && !containers.has(pid)) pid = record(pid);
       }
-      return {
+      const inverse = {
         kind: NODE_REMOVAL_INVERSE_KIND, version: NODE_REMOVAL_INVERSE_VERSION,
         removed: [...new Set(removed)].filter((id) => gone.has(id)),
         cascaded: [...new Set(cascaded)].filter((id) => gone.has(id) && !removed.includes(id)),
-        nodes, unparented, containers: [...containers.values()],
+        nodes, unparented, containers: [...containers.values()], groups: groupsOf(nodes, unparented),
       };
+      return { ...inverse, sum: sealOf(JSON.parse(JSON.stringify(inverse)) as Json) };
     },
   };
 }
@@ -187,7 +207,8 @@ export function nodeRemovalInverseProblem(value: unknown): string | null {
   if (!isObj(value)) return "the inverse is not an object";
   if (value.kind !== NODE_REMOVAL_INVERSE_KIND) return `the inverse kind is not ${NODE_REMOVAL_INVERSE_KIND}`;
   if (value.version !== NODE_REMOVAL_INVERSE_VERSION) return `the inverse version ${JSON.stringify(value.version)} is not supported`;
-  for (const k of ["removed", "cascaded", "nodes", "unparented", "containers"] as const) if (!Array.isArray(value[k])) return `${k} is not a list`;
+  for (const k of ["removed", "cascaded", "nodes", "unparented", "containers", "groups"] as const) if (!Array.isArray(value[k])) return `${k} is not a list`;
+  if (!isSum(value.sum)) return "the inverse has no digest of its entries";
   const removed = value.removed as unknown[], cascaded = value.cascaded as unknown[];
   if (!removed.every(goodId) || !cascaded.every(goodId)) return "removed and cascaded must hold node ids";
   const listed = new Set<string>([...removed, ...cascaded] as string[]);
@@ -215,6 +236,18 @@ export function nodeRemovalInverseProblem(value: unknown): string | null {
     if (nodes.has(u.id) || members.has(u.id)) return `member ${u.id} is listed twice`;
     members.add(u.id);
   }
+  const listedGroups = new Set<string>();
+  for (const g of value.groups as unknown[]) {
+    if (!isObj(g) || !goodId(g.id) || !Array.isArray(g.members) || !g.members.every(goodId)) return "a group entry is not {id, members}";
+    if (nodes.get(g.id) !== "sections") return `group ${g.id} is not a removed group`;
+    if (listedGroups.has(g.id)) return `group ${g.id} is listed twice`;
+    listedGroups.add(g.id);
+    const named = new Set(g.members as string[]), entries = (value.unparented as Json[]).filter((u) => u.sectionId === g.id);
+    if (named.size !== g.members.length) return `group ${g.id} names a member twice`;
+    for (const id of named) if (!entries.some((u) => u.id === id)) return `member ${id} of group ${g.id} has no unparented entry`;
+    for (const u of entries) if (!named.has(u.id)) return `member ${u.id} is not in the member list of group ${g.id}`;
+  }
+  for (const [id, map] of nodes) if (map === "sections" && !listedGroups.has(id)) return `removed group ${id} has no member list`;
   const containers = new Map<string, string | null>();
   for (const c of value.containers as unknown[]) {
     if (!isObj(c) || !goodId(c.id) || (c.map !== "artboards" && c.map !== "sections" && c.map !== null) || typeof c.locked !== "boolean" || !CONTAINER_KEYS.every((k) => k in c))
@@ -241,6 +274,7 @@ export function nodeRemovalInverseProblem(value: unknown): string | null {
   const related = new Set<string>();
   for (let p of parents as Set<string | null>) while (p !== null && containers.has(p) && !related.has(p)) { related.add(p); p = containers.get(p)!; }
   for (const id of containers.keys()) if (!related.has(id)) return `container ${id} is not a parent or an ancestor of a removed node`;
+  if (sealOf(value) !== value.sum) return "the inverse does not match its digest: an entry was lost or changed after the removal recorded it";
   return null;
 }
 export function parseNodeRemovalInverse(value: unknown): NodeRemovalInverse {
