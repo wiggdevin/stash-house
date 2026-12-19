@@ -68,7 +68,7 @@ export interface NodeRemovalInverse {
 }
 export type NodeRestoreConflictCode =
   | "invalid" | "node-exists" | "parent-missing" | "parent-replaced" | "parent-locked" | "parent-changed" | "group-changed" | "frame-full"
-  | "member-missing" | "member-replaced" | "member-moved" | "member-changed" | "member-locked" | "rejected";
+  | "member-missing" | "member-replaced" | "member-moved" | "member-changed" | "member-locked" | "member-joined" | "rejected";
 export interface NodeRestoreConflict { code: NodeRestoreConflictCode; id: string; detail: string }
 export interface RestoreRemovedNodesOptions { gate?: UpdateCheckOptions }
 export type RestoreRemovedNodesPreview =
@@ -364,6 +364,17 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
     if (!sameBox(memberBoxOf(m) as never, u.box as never, MEMBER_BOX_KEYS)) { conflicts.push({ code: "member-changed", id: u.id, detail: `member ${u.id} was moved or resized after the removal` }); continue; }
     if (!sameBox(reachOf(doc, u.id, index) as never, u.reach as never, EXTENT_KEYS)) { conflicts.push({ code: "member-changed", id: u.id, detail: `the layers or parts of member ${u.id} reach elsewhere since the removal, so group ${u.sectionId}'s box would no longer fit` }); continue; }
     reparent.push(u);
+  }
+  // A live node that points at a node this restore puts back, which the removal did not record there:
+  // a peer put it in the group (or frame, or item) while the removal ran. Restoring would pull it in
+  // silently, into a box that was never fitted to it, so it is refused until the node is moved out.
+  const accounted = new Set(inv.groups.flatMap((g) => g.members));
+  for (const map of ["artboards", "sections"] as const) {
+    for (const [id, m] of doc.getMap(map)) {
+      if (!(m instanceof Y.Map) || restoring.has(id) || accounted.has(id)) continue;
+      const pid = m.get("parentId");
+      if (typeof pid === "string" && restoring.has(pid)) conflicts.push({ code: "member-joined", id, detail: `${id} was put in ${pid} after the removal, which did not record it there` });
+    }
   }
   if (conflicts.length) return refuse(conflicts);
   return { conflicts: [], already: false, nodes: [...inv.nodes].sort((a, b) => sectionsFirst(a) - sectionsFirst(b)), reparent, refit: held.refit };

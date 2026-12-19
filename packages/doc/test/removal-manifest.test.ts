@@ -1,11 +1,11 @@
 import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
 import {
-  addText, createCanvasDoc, createFrame, groupNodes, nodeRemovalInverseProblem, parseNodeRemovalInverse, placeItem,
-  previewRestoreRemovedNodes, removeNodesAutonomously, restoreRemovedNodes,
+  addText, createCanvasDoc, createFrame, explode, groupNodes, nodeRemovalInverseProblem, parseNodeRemovalInverse, placeItem,
+  previewRestoreRemovedNodes, removeNodesAutonomously, restoreRemovedNodes, setGroup, setLocked, updateProblem,
   type NodeRemovalInverse,
 } from "../src/index.ts";
-import { art, arts, secs, U, valid } from "./helpers.ts";
+import { art, arts, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
 
 const A = "agent:owner" as const;
 const S = "server" as const;
@@ -136,5 +136,92 @@ describe("Astra 699b708 #2: a record that lost a member entry is refused before 
     expect(restoreRemovedNodes(reload(t.doc), record, S)).toEqual({ status: "already-restored", restored: [], reparented: [] });
     expect(restoreRemovedNodes(t.doc, record, S)).toEqual({ status: "already-restored", restored: [], reparented: [] });
     expect(n()).toBe(0);
+  });
+});
+
+/** A group of one card at x 0, with a second card far outside it at x 5000. */
+function strayBase() {
+  const base = createCanvasDoc();
+  const x = placeItem(base, { itemId: "x", itemKind: "image", x: 0, y: 0 }, U);
+  const y = placeItem(base, { itemId: "y", itemKind: "image", x: 5000, y: 0 }, U);
+  const g = groupNodes(base, [x], "G", U);
+  return { base, x, y, g, gBox: box(base, g) };
+}
+
+describe("Astra 699b708 #1: a node a peer put in the group while it was being removed", () => {
+  it.each([
+    ["remove first", true], ["remove first", false], ["join first", true], ["join first", false],
+  ] as const)("refuses on preview and restore without writes after a reload (%s, Y locked: %s)", (order, lock) => {
+    const t = strayBase();
+    expect(t.gBox.width).toBe(336);
+    const p50 = cloneDoc(t.base, 50), p40 = cloneDoc(t.base, 40);
+    const inv = json(removeNodesAutonomously(p50, [t.g], A, own).inverse);
+    expect(inv.groups).toEqual([{ id: t.g, members: [t.x] }]);
+    expect(setGroup(p40, [t.y], t.g, U)).toEqual([t.y]);
+    const merged = cloneDoc(t.base, 1);
+    for (const p of order === "remove first" ? [p50, p40] : [p40, p50]) {
+      const u = delta(p, t.base);
+      expect(updateProblem(merged, u)).toBeNull();
+      Y.applyUpdate(merged, u);
+    }
+    expect(secs(merged).has(t.g)).toBe(false);
+    expect(art(merged, t.y)).toMatchObject({ parentId: t.g, left: 5000 });
+    if (lock) setLocked(merged, [t.y], true, U);
+    const r = reload(merged);
+    refusedWithoutWrites(r, inv, [`member-joined:${t.y}`]);
+    expect(restoreRemovedNodes(r, inv, S)).toMatchObject({ conflicts: [{ code: "member-joined", id: t.y, detail: expect.stringContaining(t.g) }] });
+    expect(secs(r).has(t.g)).toBe(false);
+    expect(art(r, t.y)).toMatchObject({ parentId: t.g, left: 5000, locked: lock });
+
+    // Valid replay: once the stray card is taken out, the same record restores exactly, and a repeat writes nothing.
+    if (lock) setLocked(r, [t.y], false, U);
+    setGroup(r, [t.y], null, U);
+    expect(art(r, t.y)!.parentId).toBeNull();
+    const again = reload(r);
+    expect(restoreRemovedNodes(again, inv, S)).toEqual({ status: "restored", restored: [t.g], reparented: [t.x] });
+    expect(box(again, t.g)).toEqual(t.gBox);
+    expect(art(again, t.x)!.parentId).toBe(t.g);
+    expect(art(again, t.y)!.parentId).toBeNull();
+    expect(valid(again)).toBeNull();
+    const n = updates(again);
+    expect(restoreRemovedNodes(again, inv, S)).toEqual({ status: "already-restored", restored: [], reparented: [] });
+    expect(n()).toBe(0);
+  });
+
+  it("both merge orders reach the same canvas, and without the join the record restores as before", () => {
+    const t = strayBase();
+    const p50 = cloneDoc(t.base, 50), p40 = cloneDoc(t.base, 40);
+    const inv = json(removeNodesAutonomously(p50, [t.g], A, own).inverse);
+    setGroup(p40, [t.y], t.g, U);
+    const ends = new Set<string>();
+    for (const order of [[p50, p40], [p40, p50]]) {
+      const s = cloneDoc(t.base, 1);
+      for (const p of order) Y.applyUpdate(s, delta(p, t.base));
+      ends.add(nodesOf(s));
+    }
+    expect(ends.size).toBe(1);
+    const alone = reload(p50);
+    expect(restoreRemovedNodes(alone, inv, S)).toEqual({ status: "restored", restored: [t.g], reparented: [t.x] });
+    expect(box(alone, t.g)).toEqual(t.gBox);
+  });
+
+  it("refuses a layer or a part a peer added to a removed frame or item, which only an ungated merge can reach", () => {
+    const base = createCanvasDoc();
+    const frame = createFrame(base, { makeType: "board", presetId: "board-free", x: 0, y: 0 }, U);
+    addText(base, { frameId: frame, text: "One", width: 200, height: 50 }, U);
+    const kit = placeItem(base, { itemId: "kit-1", itemKind: "brand-guideline", x: 6000, y: 0, parts: ["palette", "pages[0]"] }, U);
+    for (const order of [0, 1]) {
+      const p50 = cloneDoc(base, 50), p40 = cloneDoc(base, 40);
+      const inv = json(removeNodesAutonomously(p50, [frame, kit], A, own).inverse);
+      const layer = addText(p40, { frameId: frame, text: "Two", width: 200, height: 50 }, U);
+      const parts = explode(p40, kit, U);
+      const ups = order ? [delta(p40, base), delta(p50, base)] : [delta(p50, base), delta(p40, base)];
+      const gated = cloneDoc(base, 1);
+      Y.applyUpdate(gated, ups[0]!);
+      expect(updateProblem(gated, ups[1]!)).not.toBeNull();
+      const raw = cloneDoc(base, 1);
+      for (const u of ups) Y.applyUpdate(raw, u);
+      refusedWithoutWrites(reload(raw), inv, [layer, ...parts].map((id) => `member-joined:${id}`));
+    }
   });
 });
