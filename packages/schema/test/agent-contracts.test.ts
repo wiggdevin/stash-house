@@ -37,6 +37,27 @@ describe("AgentChange v2 contract", () => {
     expect(parseAgentChange({ v: 2, kind: "store", action: "add_saves", rows: { saves: [{ before: save(), after: save({ id: "s_2" }) }] } }).version).toBe("invalid");
   });
 
+  it("refuses typed envelopes of any other version, or with none, before they could reach a legacy undo path", () => {
+    // Read as legacy, this record would have its board deleted by the legacy create_board undo.
+    const v3 = { v: 3, kind: "store", action: "create_board", boardId: "b_1" };
+    expect(parseAgentChange(v3)).toEqual({ version: "invalid", change: v3, error: "unsupported change version 3" });
+    for (const v of [1, 0, null, "2", 2.5, { n: 2 }, [2]]) expect(parseAgentChange({ v, action: "create_board", boardId: "b_1" }).version).toBe("invalid");
+    expect(parseAgentChange({ v: 3, kind: "canvas", action: "remove_nodes", canvasId: "c_1" }).version).toBe("invalid");
+    for (const kind of ["store", "canvas"]) {
+      expect(parseAgentChange({ kind, action: "create_board", boardId: "b_1" })).toEqual({
+        version: "invalid", change: { kind, action: "create_board", boardId: "b_1" }, error: "a typed change must name its version",
+      });
+    }
+    // Every legacy shape routes record (no `v`, no typed kind) stays on the legacy path, as stored.
+    for (const legacy of [
+      { action: "create_board", boardId: "b_1" }, { action: "update_board", boardId: "b_1", before: { title: "x" } }, { action: "reorder_boards", before: [] },
+      { action: "delete_board", trashId: "tr_1", boardId: "b_1" }, { action: "create_item", itemId: "u_1" }, { action: "update_item", itemId: "u_1", before: { id: "u_1", kind: "link" } },
+      { action: "delete_item", trashId: "tr_1", itemId: "u_1" }, { action: "update_picks", canvasId: "c_1", before: [] }, { action: "rename_canvas", canvasId: "c_1", previousTitle: "x" },
+      { action: "create_component", artifactId: "a_1" }, { action: "update_component", artifactId: "a_1", before: {} }, { action: "update_chrome", scope: "s", before: null },
+      { trashId: "tr_1" }, { action: "add_saves", boardId: "b_1", saveIds: ["s_1"], v: undefined },
+    ] as Record<string, unknown>[]) expect(parseAgentChange(legacy)).toEqual({ version: 1, change: legacy });
+  });
+
   it("carries the canvas inverse as an opaque payload tagged by kind and version", () => {
     const inverse = { kind: "canvas-node-removal", version: 1, removed: ["n1"], cascaded: [], nodes: [{ id: "n1", map: "artboards", data: { x: 1 } }], unparented: [], containers: [] };
     const change = AgentChangeV2Schema.parse({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "c1", nodeIds: ["n1"], inverse });

@@ -241,11 +241,23 @@ export const isAgentChangeV2 = (raw: unknown): boolean =>
   typeof raw === "object" && raw !== null && (raw as { v?: unknown }).v === AGENT_CHANGE_VERSION;
 
 /**
- * Reads one stored receipt change. A record with `v: 2` must parse as a typed change (a corrupt one is "invalid",
- * never treated as legacy); every other record is a legacy change and stays on its existing undo path.
+ * Whether a record is a typed change envelope: it names a version (`v`, any value) or a typed kind ("store",
+ * "canvas"). Legacy records carry neither; they are `{ action, ... }` or `{ trashId, ... }` as routes recorded them.
+ */
+const isTypedEnvelope = (raw: Record<string, unknown>): boolean => raw.v !== undefined || raw.kind === "store" || raw.kind === "canvas";
+
+/**
+ * Reads one stored receipt change. A typed envelope must be `v: 2` and parse as a typed change: one of another
+ * version (a newer server's), with no version, or corrupt is "invalid", never treated as legacy, so it can never
+ * reach a legacy undo path that would act on its fields. Every other record is a legacy change and stays on its
+ * existing undo path.
  */
 export function parseAgentChange(raw: Record<string, unknown>): ParsedAgentChange {
-  if (!isAgentChangeV2(raw)) return { version: 1, change: raw };
+  if (!isTypedEnvelope(raw)) return { version: 1, change: raw };
+  if (!isAgentChangeV2(raw)) {
+    const error = raw.v === undefined ? "a typed change must name its version" : `unsupported change version ${String(JSON.stringify(raw.v)).slice(0, 40)}`;
+    return { version: "invalid", change: raw, error };
+  }
   const parsed = AgentChangeV2Schema.safeParse(raw);
   return parsed.success
     ? { version: 2, change: parsed.data }
