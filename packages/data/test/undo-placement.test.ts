@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CreateItemInputSchema, DEFAULT_CHROME_CONFIG, emptyRowDiffSet, type CanvasChromeConfig, type StoreAgentChange } from "@stash/schema";
 import { CREATE_INPUTS } from "@stash/schema/fixtures";
 import {
-  ChromeStore, ReceiptStore, UndoConflictError, buildUserItem, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves, readChromeRow,
-  removeSavesWithChange, revertAgentChange, setChromeWithChange,
+  ChromeStore, ReceiptStore, UndoConflictError, addSavesWithChange, buildUserItem, deleteSavedItemsWithChange, moveSaveWithChange, previewDeleteSaves,
+  readChromeRow, removeSavesWithChange, revertAgentChange, setChromeWithChange,
 } from "../src/index";
 import { fixtureStore, type FixtureStore } from "./fixture-store";
 
@@ -44,6 +44,18 @@ describe("toolbar chrome undo", () => {
     const later = readChromeRow(s, "default");
     expect(revertAgentChange(s, stale)).toMatchObject({ chromes: 1 });
     expect(readChromeRow(s, "default")).toEqual(later);
+  });
+
+  it("undoes a stored stamp-only change after the toolbar was reset, writing nothing", () => {
+    const s = fixtureStore();
+    new ChromeStore(s).set(hidden("snap"), "default");
+    const before = readChromeRow(s, "default")!, stamp = "2030-01-01T00:00:00.000Z";
+    const after = { ...before, configJson: JSON.stringify({ ...JSON.parse(before.configJson), updatedAt: stamp }), updatedAt: stamp };
+    const stale: StoreAgentChange = { v: 2, kind: "store", action: "update_chrome", rows: { ...emptyRowDiffSet(), chromes: [{ before, after }] } };
+    expect(new ChromeStore(s).reset("default")).toBe(true);
+    // Nothing undo compares changed, so a row that is gone now is no conflict, and nothing comes back.
+    revertAgentChange(s, stale);
+    expect(readChromeRow(s, "default")).toBeNull();
   });
 });
 
@@ -103,6 +115,75 @@ describe("order keys an undo writes back", () => {
     expect(new Set(members.map((m) => m.order)).size).toBe(3);
     expect(members[2]!.order).toBe(added.order);
   });
+
+  it("puts two kit members back together, before a member added since that took the first one's key", () => {
+    const s = fixtureStore(), here = s.createBoard({ title: "Here" });
+    const kit = userItem(s, "Kit"), first = userItem(s, "First"), g1 = userItem(s, "Gone 1"), g2 = userItem(s, "Gone 2");
+    const firstKey = [first, g1, g2].map((itemId) => s.addMembership({ kitId: kit, itemId, part: null, role: "member" }).order)[0];
+    const saves = s.addSaves(here.id, [g1, g2]), saveIds = saves.map((x) => x.id);
+    const { confirmation } = previewDeleteSaves(s, { boardId: here.id, saveIds });
+    const { change } = deleteSavedItemsWithChange(s, { boardId: here.id, saveIds, confirmation });
+    const g1Key = change.rows.memberships.find((m) => m.before?.itemId === g1)!.before!.order;
+    const added = s.addMembership({ kitId: kit, itemId: userItem(s, "Added"), part: null, role: "member" });
+    expect(added.order).toBe(g1Key);
+    revertAgentChange(s, change);
+    const members = s.listMemberships(kit);
+    expect(members.map((m) => m.itemId)).toEqual([first, g1, g2, added.itemId]);
+    expect(new Set(members.map((m) => m.order)).size).toBe(4);
+    expect([members[0]!.order, members[3]!.order]).toEqual([firstKey, added.order]);
+  });
+
+  it("puts a save that was moved in from another board after the save undo brings back on the same key", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), other = s.createBoard({ title: "Other" });
+    const [a, r] = s.addSaves(b.id, ["lib_00", "lib_01"]), [m] = s.addSaves(other.id, ["lib_02"]);
+    const { change } = removeSavesWithChange(s, [r!.id]);
+    nextMillisecond();
+    // Moved here later onto the removed save's key; a moved save keeps the time it was first saved, before the change.
+    s.db.prepare("UPDATE saves SET board_id=?, ord=? WHERE id=?").run(b.id, r!.order, m!.id);
+    expect(String(s.db.prepare("SELECT saved_at FROM saves WHERE id=?").get(m!.id)!.saved_at) <= change.at!).toBe(true);
+    revertAgentChange(s, change);
+    expect(board(s, b.id)).toMatchObject({ ids: [a!.id, r!.id, m!.id], distinct: true });
+    expect([keyOf(s, a!.id), keyOf(s, m!.id)]).toEqual([a!.order, r!.order]);
+  });
+
+  it("puts a reordered save back before a save moved onto the key it left, sharing no key", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, x, c, y] = s.addSaves(b.id, ["lib_00", "lib_01", "lib_02", "lib_03"]);
+    const { change } = moveSaveWithChange(s, x!.id, c!.id, y!.id);
+    s.moveSave(y!.id, a!.id, c!.id);
+    expect(keyOf(s, y!.id)).toBe(x!.order); // the key x left
+    revertAgentChange(s, change);
+    expect(board(s, b.id)).toMatchObject({ ids: [a!.id, x!.id, y!.id, c!.id], distinct: true });
+    expect([keyOf(s, a!.id), keyOf(s, y!.id), keyOf(s, c!.id)]).toEqual([a!.order, x!.order, c!.order]);
+  });
+});
+
+describe("undoing an add after the save moved", () => {
+  it("removes a save the agent added and then moved, undone newest first past a save added since", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a, c] = s.addSaves(b.id, ["lib_00", "lib_01"]);
+    const start = board(s, b.id);
+    const { change: add, saves: [x] } = addSavesWithChange(s, b.id, ["lib_02"]);
+    const { change: move } = moveSaveWithChange(s, x!.id, null, a!.id);
+    nextMillisecond();
+    const [late] = s.addSaves(b.id, ["lib_03"]);
+    expect(keyOf(s, late!.id)).toBe(x!.order); // the key the added save had before it moved
+    // Undoing the move re-keys the save off the later one; the add's undo still finds it as its own.
+    s.transaction(() => { revertAgentChange(s, move); revertAgentChange(s, add); });
+    expect(board(s, b.id)).toEqual({ ids: [...start.ids, late!.id], keys: [...start.keys, x!.order], distinct: true });
+    expect(s.getSave(x!.id)).toBeNull();
+    expect([a!.id, c!.id].map((id) => keyOf(s, id))).toEqual(start.keys);
+  });
+
+  it("removes a save the agent added after someone else moved it", () => {
+    const s = fixtureStore(), b = s.createBoard({ title: "B" }), [a] = s.addSaves(b.id, ["lib_00", "lib_01"]);
+    const { change, saves: [x] } = addSavesWithChange(s, b.id, ["lib_02"]);
+    s.moveSave(x!.id, null, a!.id);
+    revertAgentChange(s, change);
+    expect(s.getSave(x!.id)).toBeNull();
+    // An edit of the save is still a conflict: the add's undo would throw it away.
+    const again = addSavesWithChange(s, b.id, ["lib_02"]);
+    s.db.prepare("UPDATE saves SET note='mine' WHERE id=?").run(again.saves[0]!.id);
+    expect(conflictsOf(() => revertAgentChange(s, again.change)).map((c) => c.code)).toEqual(["changed"]);
+  });
 });
 
 describe("lazily created tables", () => {
@@ -111,5 +192,23 @@ describe("lazily created tables", () => {
     expect(() => s.transaction(() => { s.ensureAgentFirstTables(); throw new Error("rolled back"); })).toThrow("rolled back");
     expect(s.db.prepare("SELECT name FROM sqlite_master WHERE name='agent_receipts'").get()).toBeUndefined();
     expect(new ReceiptStore(s).record({ runId: "r_1", scope: "library", summary: "x", changes: [] }).runId).toBe("r_1");
+  });
+
+  it("counts tables made in a transaction that committed as ready, without running their DDL again", () => {
+    const s = fixtureStore();
+    s.transaction(() => { s.ensureAgentFirstTables(); s.ensureAssistantTables(); });
+    const exec = vi.spyOn(s.db, "exec");
+    s.ensureAgentFirstTables(); s.ensureAssistantTables();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("makes them again in the outer transaction after the savepoint that made them rolled back", () => {
+    const s = fixtureStore(), has = () => s.db.prepare("SELECT name FROM sqlite_master WHERE name='agent_receipts'").get() !== undefined;
+    const receipt = s.transaction(() => {
+      expect(() => s.transaction(() => { s.ensureAgentFirstTables(); throw new Error("inner"); })).toThrow("inner");
+      expect(has()).toBe(false);
+      return new ReceiptStore(s).record({ runId: "r_2", scope: "library", summary: "x", changes: [] });
+    });
+    expect([has(), new ReceiptStore(s).get(receipt.id)?.runId]).toEqual([true, "r_2"]);
   });
 });

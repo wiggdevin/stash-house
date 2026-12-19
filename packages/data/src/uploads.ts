@@ -99,26 +99,30 @@ export function uploadExists(path: string, store: Store): boolean {
  * Upload paths referenced in `v`: `{root: "store", path}` media refs, and with `strings` also whole-string media URLs
  * (`/media/store/uploads/…`). `strict` throws on a store ref with no path instead of skipping it. With `nested`, a
  * string holding a JSON object or array (an item row's `json` kept as text) is read and walked too; text that only
- * looks like JSON is skipped.
+ * looks like JSON is skipped. The walk keeps its own stack, so deeply nested user text cannot overflow the call stack.
  */
-function collectUploads(v: unknown, out: Set<string>, strict: boolean, strings = strict, nested = false): void {
-  if (Array.isArray(v)) { v.forEach((x) => collectUploads(x, out, strict, strings, nested)); return; }
-  if (typeof v === "string") {
-    if (strings) { const p = /^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1]; if (p && UPLOAD_PATH_PATTERN.test(p)) out.add(p); }
-    if (nested && /^\s*[[{]/.test(v)) {
-      let inner: unknown;
-      try { inner = JSON.parse(v); } catch { return; }
-      collectUploads(inner, out, false, strings, nested);
+function collectUploads(root: unknown, out: Set<string>, strict: boolean, strings = strict, nested = false): void {
+  const stack: { v: unknown; strict: boolean }[] = [{ v: root, strict }];
+  for (let top = stack.pop(); top; top = stack.pop()) {
+    const { v } = top;
+    if (Array.isArray(v)) { for (let i = v.length - 1; i >= 0; i--) stack.push({ v: v[i], strict: top.strict }); continue; }
+    if (typeof v === "string") {
+      if (strings) { const p = /^(?:\/w\/[A-Za-z0-9_-]+)?\/media\/store\/(uploads\/[^?#]+)$/.exec(v)?.[1]; if (p && UPLOAD_PATH_PATTERN.test(p)) out.add(p); }
+      if (nested && /^\s*[[{]/.test(v)) {
+        let inner: unknown;
+        try { inner = JSON.parse(v); } catch { continue; }
+        stack.push({ v: inner, strict: false });
+      }
+      continue;
     }
-    return;
+    if (!v || typeof v !== "object") continue;
+    const o = v as Record<string, unknown>;
+    if (o.root === "store") {
+      if (top.strict && typeof o.path !== "string") throw new Error("invalid media reference");
+      if (typeof o.path === "string" && UPLOAD_PATH_PATTERN.test(o.path)) out.add(o.path);
+    }
+    for (const x of Object.values(o)) stack.push({ v: x, strict: top.strict });
   }
-  if (!v || typeof v !== "object") return;
-  const o = v as Record<string, unknown>;
-  if (o.root === "store") {
-    if (strict && typeof o.path !== "string") throw new Error("invalid media reference");
-    if (typeof o.path === "string" && UPLOAD_PATH_PATTERN.test(o.path)) out.add(o.path);
-  }
-  Object.values(o).forEach((x) => collectUploads(x, out, strict, strings, nested));
 }
 export const uploadPathsOf = (item: StashItem): string[] => { const out = new Set<string>(); collectUploads(item, out, false); return [...out]; };
 
@@ -129,8 +133,15 @@ export const uploadPathsOf = (item: StashItem): string[] => { const out = new Se
  * bytes keeps them instead. Toolbar config text holds no media and is stored as given, so text that is not JSON is
  * skipped.
  */
-function collectChange(v: unknown, out: Set<string>): void {
-  if (Array.isArray(v)) { v.forEach((x) => collectChange(x, out)); return; }
+function collectChange(root: unknown, out: Set<string>): void {
+  const lists: unknown[] = [root];
+  while (lists.length) {
+    const v = lists.pop();
+    if (Array.isArray(v)) { for (const x of v) lists.push(x); continue; }
+    collectChangeEntry(v, out);
+  }
+}
+function collectChangeEntry(v: unknown, out: Set<string>): void {
   collectUploads(v, out, false, true, true);
   if (!v || typeof v !== "object") return;
   const c = v as { v?: unknown; kind?: unknown; rows?: unknown };
@@ -248,9 +259,8 @@ function references(workspaceId: string, query: (sql: string) => Record<string, 
     if (holdLive(r.created_at, now)) used.add(String(r.path));
   const pending = pendingAgentChanges();
   if (pending) {
-    let changes: readonly unknown[];
-    try { changes = pending(workspaceId); } catch (e) { throw new PendingChangesUnavailableError(workspaceId, e); }
-    collectChange(changes, used);
+    // Reading what the source returns counts too: a change that cannot be read keeps every upload, like a source that throws.
+    try { collectChange(pending(workspaceId), used); } catch (e) { throw new PendingChangesUnavailableError(workspaceId, e); }
   }
   return used;
 }

@@ -150,8 +150,13 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * uploads. The hold keeps those bytes until the change is recorded on a receipt (which releases it), so media an
  * undo needs is never swept while the change is only in a run's memory or journal.
  *
- * `at` is when the change committed. Undo uses it to tell rows added since (a save saved later) from rows that were
- * there already, so a restored row is placed before the newer rows and never shares an order key with them.
+ * `at` is when the change committed. Undo uses it to tell saves saved since from rows that were there already, so
+ * restored saves are placed before the newer ones. A restored row never shares an order key with a row undo did
+ * not write.
+ *
+ * `missingItems` lists user items that rows undo would put back referenced while they did not exist when the change
+ * committed (a save, cover or kit membership already pointing at a deleted item). Undo puts those references back
+ * as they were instead of refusing them as gone.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -161,6 +166,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   merge: MergeDetailsSchema.optional(),
   mediaHoldId: MediaHoldIdSchema.optional(),
   at: z.iso.datetime().optional(),
+  missingItems: z.array(z.string().min(1).max(256)).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
