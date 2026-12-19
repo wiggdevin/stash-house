@@ -1,0 +1,234 @@
+import { agentCreateSection, agentPlaceItem, createCanvasDoc, createFrame, createSection, get, groupMemberIds, listGroups, listItemNodes, LOCAL, setLocked } from "@stash/doc";
+import { PlaceAssetsInputSchema, PlaceAssetsResultSchema, type PlaceAssetsInput, type PlaceAssetsResult } from "@stash/schema";
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { TOOL_HANDLERS as H } from "../src/tools";
+import { callMcpTool, makeTestCtx, NOW, type RouteFn } from "./helpers";
+
+const ME = "agent:chat";
+const item = (id: string) => ({
+  id,
+  kind: "image",
+  title: `Item ${id}`,
+  summary: "Sample",
+  tags: ["ui"],
+  cover: { media: { root: "store", path: `u/${id}.png` }, width: 800, height: 600 },
+  payload: { media: { root: "store", path: `u/${id}.png` }, width: 800, height: 600 },
+  provenance: { origin: "user", source: "upload" },
+  updatedAt: NOW,
+  canvas: { parts: ["assets[0]"] },
+});
+const found = (id: string): RouteFn => () => [200, { item: item(id) }];
+const itemRoutes = (...ids: string[]): Record<string, RouteFn> => Object.fromEntries(ids.map((id) => [`GET /items/${id}`, found(id)]));
+const place = async (ctx: Parameters<typeof H.place_assets>[0], input: PlaceAssetsInput): Promise<PlaceAssetsResult> =>
+  PlaceAssetsResultSchema.parse(await H.place_assets(ctx, input));
+const boxOf = (doc: Y.Doc, map: "artboards" | "sections", id: string) => {
+  const n = get<{ left: number; top: number; width: number; height: number }>(doc, map, id)!;
+  return { l: n.left - n.width / 2, r: n.left + n.width / 2, t: n.top - n.height / 2, b: n.top + n.height / 2 };
+};
+const inside = (doc: Y.Doc, nodeId: string, sectionId: string) => {
+  const n = boxOf(doc, "artboards", nodeId), s = boxOf(doc, "sections", sectionId);
+  return n.l >= s.l && n.r <= s.r && n.t >= s.t && n.b <= s.b;
+};
+
+describe("place_assets per-item outcomes", () => {
+  it("reports one typed outcome per item in order and places the rest when some fail", async () => {
+    const doc = createCanvasDoc();
+    const { ctx } = makeTestCtx({
+      canvas: doc,
+      routes: {
+        ...itemRoutes("i1", "i2", "i3", "i4"),
+        "GET /items/gone": () => [404, { error: "unknown item" }],
+        "GET /items/flaky": () => [503, { error: "library is busy" }],
+      },
+    });
+    const input: PlaceAssetsInput = {
+      operationId: "op-place-0001",
+      items: [
+        { itemId: "i1" },
+        { itemId: "gone" },
+        { itemId: "flaky" },
+        { itemId: "i2", part: "assets[9]" },
+        { itemId: "i3", parentId: "nope" },
+        { itemId: "i4" },
+      ],
+      sectionName: "Moodboard",
+    };
+    const res = await place(ctx, input);
+
+    expect(res.outcomes.map((o) => o.status)).toEqual(["placed", "failed", "failed", "failed", "failed", "placed"]);
+    expect(res.outcomes.map((o) => o.index)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(res.outcomes.map((o) => (o.status === "failed" ? [o.code, o.retryable] : null))).toEqual([
+      null, ["item_not_found", false], ["item_unavailable", true], ["part_not_found", false], ["parent_not_found", false], null,
+    ]);
+    expect(res.counts).toEqual({ requested: 6, placed: 2, alreadyPlaced: 0, failed: 4 });
+    expect(res.operationId).toBe("op-place-0001");
+    expect(res.placed.map((p) => p.itemId)).toEqual(["i1", "i4"]);
+    expect(res.nodeIds).toEqual(res.placed.map((p) => p.nodeId));
+    expect(listItemNodes(doc).map((n) => n.id).sort()).toEqual([...res.nodeIds].sort());
+    expect(listItemNodes(doc).every((n) => n.createdBy === ME)).toBe(true);
+
+    expect(res.sectionId).toBeTruthy();
+    expect(groupMemberIds(doc, res.sectionId!).sort()).toEqual([...res.nodeIds].sort());
+
+    // the retry input carries only the retryable failure, on the same slot, joining the section by parentId
+    const retry = PlaceAssetsInputSchema.parse(res.retry);
+    expect(retry.operationId).toBe("op-place-0001");
+    expect(retry.sectionName).toBeUndefined();
+    expect(retry.items).toEqual([{ itemId: "flaky", key: expect.stringMatching(/^d[0-9a-f]{32}$/), parentId: res.sectionId }]);
+  });
+
+  it("retrying the failed subset places only what was missing, into the same section, and a full repeat writes nothing", async () => {
+    const doc = createCanvasDoc();
+    let busy = true;
+    const { ctx } = makeTestCtx({
+      canvas: doc,
+      routes: {
+        ...itemRoutes("i1", "i2"),
+        "GET /items/flaky": () => (busy ? [503, { error: "library is busy" }] : [200, { item: item("flaky") }]),
+      },
+    });
+    const input: PlaceAssetsInput = { operationId: "op-place-0002", items: [{ itemId: "i1" }, { itemId: "flaky" }, { itemId: "i2" }], sectionName: "Refs" };
+    const first = await place(ctx, input);
+    expect(first.counts).toMatchObject({ placed: 2, failed: 1 });
+    const sectionId = first.sectionId!;
+
+    // the retry passes the MCP input schema unchanged
+    busy = false;
+    const viaMcp = await callMcpTool(ctx, "place_assets", first.retry as Record<string, unknown>);
+    expect(viaMcp.isError).toBe(false);
+    const second = PlaceAssetsResultSchema.parse(JSON.parse(viaMcp.text));
+    expect(second.outcomes).toEqual([expect.objectContaining({ status: "placed", itemId: "flaky" })]);
+    expect(second.sectionId).toBeUndefined(); // it joined by parentId; sectionId reports a sectionName grouping
+    expect(listItemNodes(doc)).toHaveLength(3);
+    expect(listGroups(doc)).toHaveLength(1);
+    expect(groupMemberIds(doc, sectionId)).toHaveLength(3);
+    expect(inside(doc, second.nodeIds[0]!, sectionId)).toBe(true);
+    expect(second.retry).toBeUndefined();
+
+    // sending the original call again: everything is already there, nothing is written
+    const before = Y.encodeStateVector(doc);
+    const again = await place(ctx, input);
+    expect(again.outcomes.map((o) => o.status)).toEqual(["already_placed", "already_placed", "already_placed"]);
+    expect(again.nodeIds).toEqual([first.nodeIds[0], second.nodeIds[0], first.nodeIds[1]]);
+    expect(again.counts).toEqual({ requested: 3, placed: 0, alreadyPlaced: 3, failed: 0 });
+    expect(again.placed).toEqual([]);
+    expect(again.sectionId).toBe(sectionId);
+    expect(Y.encodeStateVector(doc)).toEqual(before);
+    expect(listItemNodes(doc)).toHaveLength(3);
+    expect(listGroups(doc)).toHaveLength(1);
+  });
+
+  it("a repeat after a restart or from another peer converges on one node per slot", async () => {
+    const routes = itemRoutes("i1", "i2");
+    const input: PlaceAssetsInput = { items: [{ itemId: "i1" }, { itemId: "i2" }], layout: "row" };
+    const a = createCanvasDoc();
+    const first = await place(makeTestCtx({ canvas: a, routes }).ctx, input);
+    expect(first.counts.placed).toBe(2);
+
+    // restart: a fresh MCP context for the same run on a document reloaded from storage
+    const reloaded = createCanvasDoc();
+    Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(a));
+    const after = await place(makeTestCtx({ canvas: reloaded, routes }).ctx, input);
+    expect(after.outcomes.map((o) => o.status)).toEqual(["already_placed", "already_placed"]);
+    expect(after.nodeIds).toEqual(first.nodeIds);
+
+    // two peers that both ran the call before syncing end up with the same two nodes
+    const b = createCanvasDoc(), c = createCanvasDoc();
+    await place(makeTestCtx({ canvas: b, routes }).ctx, input);
+    await place(makeTestCtx({ canvas: c, routes }).ctx, input);
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(c));
+    Y.applyUpdate(c, Y.encodeStateAsUpdate(b));
+    expect(listItemNodes(b).map((n) => n.id).sort()).toEqual([...first.nodeIds].sort());
+    expect(listItemNodes(c).map((n) => n.id).sort()).toEqual([...first.nodeIds].sort());
+
+    // another run places its own copies
+    const other = makeTestCtx({ canvas: a, routes }).ctx;
+    other.config = { ...other.config, runId: "r_" + "d".repeat(32) };
+    expect((await place(other, input)).counts.placed).toBe(2);
+    expect(listItemNodes(a)).toHaveLength(4);
+  });
+
+  it("an interrupted call whose write landed is safe to send again", async () => {
+    const doc = createCanvasDoc();
+    let fail = true;
+    const { ctx } = makeTestCtx({
+      canvas: doc,
+      routes: itemRoutes("i1", "i2"),
+      flush: async () => { if (fail) throw new Error("sync server did not confirm"); },
+    });
+    const input: PlaceAssetsInput = { operationId: "op-interrupt-1", items: [{ itemId: "i1" }, { itemId: "i2" }] };
+    await expect(H.place_assets(ctx, input)).rejects.toThrow(/did not confirm/);
+    expect(listItemNodes(doc)).toHaveLength(2);
+    fail = false;
+    const again = await place(ctx, input);
+    expect(again.counts).toEqual({ requested: 2, placed: 0, alreadyPlaced: 2, failed: 0 });
+    expect(listItemNodes(doc)).toHaveLength(2);
+  });
+
+  it("gives repeated items their own slots, and keys and operationIds decide what is a new copy", async () => {
+    const doc = createCanvasDoc();
+    const { ctx } = makeTestCtx({ canvas: doc, routes: itemRoutes("i1", "i2") });
+    const twice = await place(ctx, { operationId: "op-twice-001", items: [{ itemId: "i1" }, { itemId: "i1" }] });
+    expect(twice.counts.placed).toBe(2);
+    expect(new Set(twice.nodeIds).size).toBe(2);
+    expect((await place(ctx, { operationId: "op-twice-001", items: [{ itemId: "i1" }, { itemId: "i1" }] })).counts.alreadyPlaced).toBe(2);
+    expect((await place(ctx, { operationId: "op-twice-002", items: [{ itemId: "i1" }, { itemId: "i1" }] })).counts.placed).toBe(2);
+    expect(listItemNodes(doc)).toHaveLength(4);
+
+    // an explicit key holds one item: the same key for another item in the same operation is a conflict
+    const keyed = await place(ctx, { operationId: "op-keyed-001", items: [{ itemId: "i1", key: "hero" }] });
+    expect(keyed.counts.placed).toBe(1);
+    const clash = await callMcpTool(ctx, "place_assets", { operationId: "op-keyed-001", items: [{ itemId: "i2", key: "hero" }] });
+    expect(clash.isError).toBe(true);
+    expect(clash.text).toMatch(/placed nothing/);
+    expect(clash.text).toMatch(/"code":"slot_conflict"/);
+
+    // one key twice in one call: the schema refuses it, and the handler fails the second entry on its own
+    expect((await callMcpTool(ctx, "place_assets", { items: [{ itemId: "i1", key: "k1" }, { itemId: "i2", key: "k1" }] })).isError).toBe(true);
+    const dup = await place(ctx, { operationId: "op-dupkey-01", items: [{ itemId: "i1", key: "k1" }, { itemId: "i2", key: "k1" }] });
+    expect(dup.outcomes.map((o) => (o.status === "failed" ? o.code : o.status))).toEqual(["placed", "slot_conflict"]);
+    expect(listItemNodes(doc)).toHaveLength(6);
+  });
+
+  it("keeps the parent rules per item: outside agents, locked groups, frames, and own sections refit", async () => {
+    const doc = createCanvasDoc();
+    const human = createSection(doc, { left: 2000, top: 0, width: 400, height: 300, name: "Theirs" }, LOCAL);
+    const routes = itemRoutes("i1", "i2", "i3", "i4");
+
+    const outside = makeTestCtx({ canvas: doc, outsideAgent: true, routes }).ctx;
+    const res = await place(outside, { items: [{ itemId: "i1", parentId: human }, { itemId: "i2" }] });
+    expect(res.outcomes[0]).toMatchObject({ status: "failed", code: "parent_not_allowed", retryable: false });
+    expect(res.outcomes[1]).toMatchObject({ status: "placed" });
+    expect(groupMemberIds(doc, human)).toEqual([]);
+
+    const { ctx } = makeTestCtx({ canvas: doc, routes });
+    const locked = createSection(doc, { left: 4000, top: 0, width: 400, height: 300, name: "Locked" }, ME);
+    setLocked(doc, [locked], true, LOCAL);
+    const frame = createFrame(doc, { makeType: "ad", presetId: "ad-square", x: 6000, y: 0, name: "Ad" }, ME);
+    const seed = agentPlaceItem(doc, { itemId: "seed", itemKind: "image", x: -3000, y: -3000 }, ME);
+    const own = agentCreateSection(doc, { name: "Mine", nodeIds: [seed] }, ME); // an auto-fit group, as place_assets makes
+    // its own operation: the same run and agent already hold i2's default slot from the call above
+    const mixed = await place(ctx, {
+      operationId: "op-parents-1",
+      items: [{ itemId: "i1", parentId: locked }, { itemId: "i2", parentId: frame }, { itemId: "i3", parentId: own }],
+    });
+    expect(mixed.outcomes.map((o) => (o.status === "failed" ? o.code : o.status))).toEqual(["parent_not_allowed", "parent_not_allowed", "placed"]);
+    expect(groupMemberIds(doc, locked)).toEqual([]);
+    expect(groupMemberIds(doc, own).sort()).toEqual([seed, mixed.nodeIds[0]!].sort());
+    expect(inside(doc, mixed.nodeIds[0]!, own)).toBe(true);
+  });
+
+  it("an all-failed call is an MCP error with the outcomes, and the outside size cap refuses before writing", async () => {
+    const doc = createCanvasDoc();
+    const { ctx } = makeTestCtx({ canvas: doc, routes: { "GET /items/gone": () => [404, { error: "unknown item" }], ...itemRoutes("i1") } });
+    const none = await callMcpTool(ctx, "place_assets", { items: [{ itemId: "gone" }] });
+    expect(none.isError).toBe(true);
+    expect(none.text).toMatch(/^place_assets placed nothing on canvas main: /);
+    expect(none.text).toContain('"code":"item_not_found"');
+
+    const capped = makeTestCtx({ canvas: doc, maxCardCanvasBytes: 16, routes: itemRoutes("i1") }).ctx;
+    await expect(H.place_assets(capped, { items: [{ itemId: "i1" }] })).rejects.toThrow(/too large/);
+    expect(listItemNodes(doc)).toHaveLength(0);
+  });
+});

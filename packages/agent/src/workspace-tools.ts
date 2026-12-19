@@ -221,14 +221,33 @@ async function readEffectiveChrome(ctx: ToolContext, scope: string): Promise<{ c
   return fallback.config !== null ? { config: fallback.config, inheritedFrom: "default" } : { config: null };
 }
 
+/**
+ * POST /agent/undo for one receipt. Any refusal is an error: a conflict (409), a failed check (422), an unreachable
+ * canvas (503), or a 200 that undid nothing (already undone). Conflicts are named by code and id only.
+ */
+async function undoReceipt(ctx: ToolContext, receiptId: string): Promise<Json> {
+  const res = await apiFetch(ctx, "/agent/undo", post({ receiptId }));
+  const body: any = await res.json().catch(() => null);
+  if (res.ok && body && body.ok !== false && body.undone !== false) return body as Json;
+  const clean = (v: unknown, n: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, n) : "");
+  const why = clean(body?.error, 300) || clean(body?.summary, 300) || `HTTP ${res.status}`;
+  const conflicts = Array.isArray(body?.conflicts)
+    ? body.conflicts.slice(0, 5).map((c: any) => [clean(c?.code, 40), clean(c?.entity ?? c?.entityType, 40), clean(c?.id, 120)].filter(Boolean).join(" ")).filter(Boolean)
+    : [];
+  throw new ToolError(`undo_run did not undo receipt ${receiptId}: ${why}${body?.alreadyUndone ? " (already undone)" : ""}${conflicts.length ? `; conflicts: ${conflicts.join("; ")}` : ""}`);
+}
+
+const CHROME_REFRESH_WAIT_MS = 1500;
 /** Best effort: no open tab is fine. Returns a warning only when a tab answered and refused the refresh. */
 async function notifyChromeRefresh(ctx: ToolContext, scope: string): Promise<string | null> {
   try {
-    const signal = typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(1500) : undefined;
+    // the server gives up after timeoutMs and answers; the fetch waits a little longer for that answer
+    const signal = typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(CHROME_REFRESH_WAIT_MS + 1000) : undefined;
     const res = await ctx.api("/agent/client-command", {
       ...post({
         runId: ctx.config.runId,
         command: { type: "activate_action", actionId: "chrome:refresh", payload: { scope } },
+        timeoutMs: CHROME_REFRESH_WAIT_MS,
       }),
       ...(signal ? { signal } : {}),
     });
@@ -1073,10 +1092,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
 
   // === Undo ===
   async undo_run(ctx, input) {
-    if (input.receiptId) {
-      const res = await call<Json>(ctx, "/agent/undo", post({ receiptId: input.receiptId }));
-      return untrusted(res);
-    }
+    if (input.receiptId) return untrusted(await undoReceipt(ctx, input.receiptId));
     const runId = input.runId!;
     const direct = await call<{ receipts: Json[] }>(ctx, `/agent/undo?runId=${encodeURIComponent(runId)}`);
     let match = direct.receipts.find((r) => r.runId === runId && !r.undoneAt);
@@ -1086,8 +1102,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       match = scoped.receipts.find((r) => r.runId === runId && !r.undoneAt);
     }
     if (!match) throw new ToolError(`no undoable receipt found for run ${runId}`);
-    const res = await call<Json>(ctx, "/agent/undo", post({ receiptId: match.id }));
-    return untrusted({ ...res, receiptId: match.id, runId });
+    return untrusted({ ...await undoReceipt(ctx, match.id), receiptId: match.id, runId });
   },
 };
 
@@ -1111,7 +1126,7 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   create_canvas: "Create a new canvas with a title and optional custom id.",
   rename_canvas: "Rename an existing canvas by canvasId.",
   delete_canvas: "Delete a canvas by canvasId.",
-  place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section.",
+  place_assets: "Batch-place up to 100 library/user items onto any canvas (opening it on demand) in grid, row, column or free layout, optionally grouped in a named section. Returns one outcome per item (placed, already_placed or failed with a code); a failed item never blocks the others. Repeating a call with the same operationId (default: this run) and keys writes only what is missing, so send `retry` back as-is to try the retryable failures again. For an extra copy of something already placed use duplicate_nodes or a new operationId.",
   rename_node: "Rename a node or section on this canvas.",
   duplicate_nodes: "Duplicate one or more canvas nodes with an optional dx/dy offset.",
   set_node_lock: "Lock or unlock one or more canvas nodes.",
@@ -1124,9 +1139,9 @@ export const descriptions: Record<WorkspaceAgentToolName, string> = {
   resize_frame_preset: "Resize a frame to a named presetId or explicit width and height.",
   update_storyboard_shot: "Update a storyboard shot frame's caption, shotType, shotCamera, shotDurationS or shotTransition.",
   manage_live_panel: "Pin, list, update state/props or remove interactive live panels and widgets on this canvas.",
-  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview).",
-  research_web: "Search the web or inspect a URL for visual references, inspiration and metadata.",
-  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas).",
+  ui_command: "Send a live UI command to the user's open browser tab (navigate, apply_filters, select_items, open_item, close_modal, focus_nodes, set_viewport, open_inspector, activate_action, interact_preview). Succeeds only when the browser confirms it; a refusal, timeout or failed check is an error.",
+  research_web: "Search the web or inspect a URL for visual references, inspiration and metadata. Pass sources to search only those (url, web, inspo, awwwards, 21st).",
+  save_web_asset: "Download or save a web URL into the library (optionally onto a board and placed on a canvas). Pass the research result's resultId and provenance to keep where it came from.",
   manage_chrome: "Inspect, upsert, remove, reorder or reset declarative canvas chrome tools (optional scope or canvasId; defaults to the current canvas or 'default' from library scope).",
   list_components: "List saved interactive component/widget artifacts (metadata without code; optional limit up to 100).",
   get_component: "Fetch a saved interactive component/widget artifact in full by artifactId (code, CSS, propsSchema, defaultProps, interactionModel).",

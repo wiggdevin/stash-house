@@ -553,8 +553,10 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
     } finally { probe.destroy(); }
     const out = doRemove(doc);
-    if (out.removed.length) {
-      // Removal and its undo record land together: if the record is refused, the nodes are put back.
+    const recorded = out.removed.length > 0 && !isOutsideAgent(ctx);
+    if (recorded) {
+      // Removal and its undo record land together: if the record is refused, the nodes are put back. A paired
+      // outside agent has no run to hold receipts and keeps the inverse in its result only, as before.
       const refusal = await recordRemoval(ctx, out.inverse);
       if (refusal) {
         const back = restoreRemovedNodes(doc, out.inverse, me);
@@ -571,7 +573,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       cascaded: out.cascaded,
       snapshotCount: out.snapshots.length,
       snapshotIds: out.snapshots.map((s) => s.id),
-      ...(out.removed.length ? { undoRecorded: true } : {}),
+      ...(recorded ? { undoRecorded: true } : {}),
       note: out.refused.length
         ? autonomous
           ? "refused: not found, locked, or with a locked attached part or layer"
