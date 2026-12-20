@@ -48,6 +48,10 @@ vi.mock("@stash/data", async (importOriginal) => {
       if (clock.apart) { const t = Date.now(); while (Date.now() <= t) { /* the next millisecond */ } }
       return real.revertAgentChange(...args);
     },
+    revertAgentChangeWithPutBack: (...args: Parameters<typeof real.revertAgentChangeWithPutBack>) => {
+      if (clock.apart) { const t = Date.now(); while (Date.now() <= t) { /* the next millisecond */ } }
+      return real.revertAgentChangeWithPutBack(...args);
+    },
   };
 });
 vi.mock("@/agent-server/canvas-peer", async (importOriginal) => {

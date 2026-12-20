@@ -4,7 +4,7 @@
 // confirms it. Undo restores through @stash/doc's guarded restore, checked against the sync server's own gate. The
 // canvas half of an undo is planned on a scratch copy first, so a refusal never writes to the document, and the real
 // document receives one update.
-import { getIdentityStore, getStore, hashCredentialToken, hasCanvasDocument, type Store } from "@stash/data";
+import { getIdentityStore, getStore, hasCanvasDocument, releaseSyncGrant, type Store } from "@stash/data";
 import { createCanvasDoc, nodeRemovalInverseProblem, parseNodeRemovalInverse, restoreRemovedNodes, SERVER, type LayerSourceItem, type NodeRemovalInverse, type NodeRestoreConflictCode, type UpdateCheckOptions } from "@stash/doc";
 import { CanvasAgentChangeSchema, CanvasRemovalClocksSchema, parseAgentChange, type CanvasAgentChange, type UndoConflict, type UndoConflictCode } from "@stash/schema";
 import * as Y from "yjs";
@@ -353,15 +353,8 @@ export async function withGrantedCanvas<T>(grant: () => CanvasGrant, fn: (doc: Y
   catch (e) {
     if (e instanceof CanvasPeerError) throw new CanvasUnavailableError("canvas-unreachable", `the canvas did not confirm the restore (${e.message})`);
     throw e;
-  } finally { releaseSyncGrantShim(g.token); }
-}
-
-/**
- * LOCAL SHIM (Needs integrator): packages/data sync-grants.ts gets `releaseSyncGrant(store, token)`, which deletes the
- * row of a grant whose one connection is over (mintSyncGrant stores its sha256 as token_hash; nothing references the
- * row). A release that fails leaves the grant to expire with its five minutes; it never fails the undo.
- */
-function releaseSyncGrantShim(token: string): void {
-  try { getIdentityStore().db.prepare("DELETE FROM sync_grants WHERE token_hash=?").run(hashCredentialToken(token)); }
-  catch { /* expires on its own */ }
+  } finally {
+    // A release that fails leaves the grant to expire with its five minutes; it never fails the undo.
+    try { releaseSyncGrant(getIdentityStore(), g.token); } catch { /* expires on its own */ }
+  }
 }

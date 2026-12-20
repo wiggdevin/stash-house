@@ -1,4 +1,4 @@
-import { isStoreAccessError, isUndoConflictError, readChangeRows, ReceiptStore, revertAgentChange, type Store } from "@stash/data";
+import { isStoreAccessError, isUndoConflictError, readChangeRows, ReceiptStore, revertAgentChange, revertAgentChangeWithPutBack, type Store } from "@stash/data";
 import { EXACT_RESTORES, SERVER } from "@stash/doc";
 import {
   boardRowKey, chromeRowKey, itemRowKey, membershipRowKey, parseAgentChange, pickRowKey, saveRowKey, StoreAgentChangeSchema,
@@ -95,7 +95,6 @@ const labelOf = (change: Record<string, unknown>) =>
 interface DataOutcome { restored: unknown[]; putBack: StoreAgentChange[] | null }
 
 /** Every row a typed store change names, exactly as the store holds it now (null: absent), in the change's own order. */
-type RowNow = ReturnType<typeof readChangeRows>;
 const rowsNow = readChangeRows;
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 /** Two rows compared whole (every column, order keys and stamps included), key order aside. */
@@ -103,19 +102,6 @@ const sameRow = (a: unknown, b: unknown) => {
   const canonical = (v: unknown) => JSON.stringify(v ?? null, (_k, x: unknown) => (isRecord(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
   return canonical(a) === canonical(b);
 };
-/**
- * The change whose revert puts back what reverting `change` did: each row from what the undo wrote (`after`) back to
- * what the store held right before it (`before`). It carries no `seq` or `at`, so restored rows keep the keys they
- * had (re-keyed only past an equal key) instead of being placed before rows that arrived since the run.
- */
-function putBackOf(change: StoreAgentChange, before: RowNow, after: RowNow): StoreAgentChange {
-  const { seq: _seq, at: _at, mediaHoldId: _hold, ...rest } = change;
-  const rows = Object.fromEntries((Object.keys(change.rows) as (keyof RowDiffSet)[]).map((k) => [
-    k, change.rows[k].map((_, i) => ({ before: before[k][i] ?? null, after: after[k][i] ?? null })).filter((d) => !sameRow(d.before, d.after)),
-  ]));
-  return StoreAgentChangeSchema.parse({ ...rest, rows });
-}
-
 /**
  * Applies the store (non-canvas) inverses of a receipt, newest first. Call inside a store transaction: typed (v2)
  * changes revert exactly through @stash/data and refuse with typed conflicts, legacy (v1) changes keep their old
@@ -146,10 +132,12 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
     if (parsed.version === 2) {
       if (parsed.change.kind !== "store") continue;
       try {
-        const before = rowsNow(store, parsed.change);
-        out.push({ action: parsed.change.action, restored: revertAgentChange(store, parsed.change) });
+        // Lane 1's revert also returns the change that puts back exactly what it wrote: the rows the change names, the
+        // picks it renumbered on their canvases without naming them, and a merge's target board, each from the row
+        // right after it back to the row right before. It carries no `seq` or `at`, so rows put back keep their keys.
+        const { counts, putBack: back } = revertAgentChangeWithPutBack(store, parsed.change);
+        out.push({ action: parsed.change.action, restored: counts });
         // Reverted newest first, so put back oldest first.
-        const back = putBackOf(parsed.change, before, rowsNow(store, parsed.change));
         if (Object.values(back.rows).some((d) => d.length > 0)) putBack.unshift(back);
       } catch (e) {
         if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
@@ -171,31 +159,7 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
     }
   }
   if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));
-  return { restored: out, putBack: exact ? leftAsUndone(store, putBack) : null };
-}
-
-/**
- * The put back chain with each row's `after`, on the first change (oldest first) that names it, set to the row as the
- * whole undo left it: what putStoreHalfBack compares the store with. A revert can write a row that an earlier step
- * named and its own change does not (undoing a merge stamps the target board again, after the step that reverted its
- * rename), so that row is read once every change is reverted, never taken from the step that named it. The later
- * changes that name a row keep their own `after`, which the replay checks the ordinary way, stamps aside.
- */
-function leftAsUndone(store: Store, putBack: readonly StoreAgentChange[]): StoreAgentChange[] {
-  const seen = new Set<string>();
-  return putBack.map((change) => {
-    const now = rowsNow(store, change);
-    const rows = Object.fromEntries((Object.keys(change.rows) as (keyof RowDiffSet)[]).map((k) => {
-      const key = ROW_KEYS[k] as (row: unknown) => string;
-      return [k, change.rows[k].map((d, i) => {
-        const id = `${k}\u0000${key(d.after ?? d.before)}`;
-        if (seen.has(id)) return d;
-        seen.add(id);
-        return { ...d, after: now[k][i] ?? null };
-      })];
-    }));
-    return StoreAgentChangeSchema.parse({ ...change, rows });
-  });
+  return { restored: out, putBack: exact ? putBack : null };
 }
 
 /** Each table's row identity (@stash/schema), so a row touched by several changes of one chain is checked once. */
@@ -207,13 +171,15 @@ const ROW_KEYS: { [K in keyof RowDiffSet]: (row: NonNullable<RowDiffSet[K][numbe
  * Puts a reverted all-typed store half back from its pending record's `putBack`, oldest change first, in one
  * savepoint of the caller's transaction, so the receipt is whole and undoable again. Every change of the chain is
  * checked before any is replayed: each row any of them names must still be exactly what the undo left there, order key
- * and stamps included, which is the `after` of the first change (oldest first) that names it (leftAsUndone read it once
- * the whole undo was done). A row a person changed since, even only moved, or put back by hand, refuses the whole put
- * back: nothing is written, this returns false, and the store half stays undone and pending. Checking the whole chain
- * first means a row the chain moves through several states (a save moved, then deleted; a board renamed twice) is
- * judged by the one state people could see, never by a state in between. The replay then runs only the ordinary checks
- * of revertAgentChange, which ignore stamps (each replayed step restamps the rows it writes) and still refuse a save or
- * sub-board added on a row it would delete. Rows end as they were right before the undo, with fresh stamps.
+ * and stamps included, which is the `after` of the first change (oldest first) that names it: each change names every
+ * row its revert wrote (revertAgentChangeWithPutBack, a merge's target and picks renumbered on one canvas included),
+ * and the oldest change's revert ran last. A row a person changed since, even only moved, or put back by hand, refuses
+ * the whole put back: nothing is written, this returns false, and the store half stays undone and pending. Checking
+ * the whole chain first means a row the chain moves through several states (a save moved, then deleted; a board
+ * renamed twice) is judged by the one state people could see, never by a state in between. The replay then runs only
+ * the ordinary checks of revertAgentChange, which ignore stamps (each replayed step restamps the rows it writes) and
+ * still refuse a save or sub-board added on a row it would delete. Rows end as they were right before the undo, with
+ * fresh stamps.
  */
 function putStoreHalfBack(store: Store, putBack: readonly Record<string, unknown>[]): boolean {
   const typed: StoreAgentChange[] = [];
