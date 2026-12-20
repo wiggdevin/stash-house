@@ -20,8 +20,9 @@ export function mediaOut(value: unknown, depth = 0): unknown {
 export const origin = (ctx: ToolContext): OpOrigin => `agent:${ctx.config.agentName}`;
 export const jsonInit = (method: string, body: unknown): RequestInit => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 export const post = (body: unknown): RequestInit => jsonInit("POST", body);
-export const flushOk = (ctx: ToolContext): Promise<boolean> => Promise.resolve(ctx.flush?.()).then(() => true, () => false);
-export const flushed = async <T>(ctx: ToolContext, out: T): Promise<T> => (await ctx.flush?.(), out);
+export const flushOk = (ctx: ToolContext, written?: Doc): Promise<boolean> => Promise.resolve(ctx.flush?.(written)).then(() => true, () => false);
+/** `out` once the sync server confirms `written`, the copy of the canvas the call wrote to (ToolContext.flush). */
+export const flushed = async <T>(ctx: ToolContext, out: T, written?: Doc): Promise<T> => (await ctx.flush?.(written), out);
 export function needCanvas(ctx: ToolContext, msg = "this tool works only in a canvas conversation"): { doc: Doc; canvasId: string } {
   if (ctx.config.scope.type !== "canvas" || !ctx.canvas) throw new ToolError(msg);
   return { doc: ctx.canvas, canvasId: ctx.config.scope.canvasId };

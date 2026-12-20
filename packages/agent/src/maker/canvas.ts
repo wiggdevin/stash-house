@@ -111,7 +111,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       }
       const id = op(() => runWithCanvasCap(ctx, doc, (t) => createFrame(t, { makeType: input.makeType, presetId, width, height, name: input.name, background: input.background ?? (input.makeType === "storyboard" ? STORYBOARD_FILL : undefined), x: r(at.x), y: r(at.y) }, origin(ctx))));
       return { frameId: id, makeType: input.makeType, presetId, width, height, x: r(at.x), y: r(at.y), note: "x/y is the frame centre in world units; layer x/y are frame-local px from its top-left." };
-    }));
+    }), doc);
   },
   async add_text(ctx, input) {
     const { doc } = needCanvas(ctx);
@@ -122,7 +122,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (family && !style.fontFamily) style = { ...style, fontFamily: family };
       const frame = editableFrame(ctx, doc, input.frameId), box = textGeometry(doc, frame, input.text, style, input);
       return { nodeId: op(() => runWithCanvasCap(ctx, doc, (t) => addText(t, { frameId: frame.id, text: input.text, ...box, style }, origin(ctx)))), frameId: frame.id, ...box };
-    }));
+    }), doc);
   },
   async add_layer(ctx, input) {
     const { doc } = needCanvas(ctx);
@@ -138,14 +138,14 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (input.y !== undefined) box.y = r(input.y);
       const id = op(() => runWithCanvasCap(ctx, doc, (t) => addLayer(t, { frameId: frame.id, itemId: item.id, itemKind: item.kind, part: src.part, media: src.media, mediaKind: src.mediaKind, item, fit: input.fit ?? "cover", role: input.role ?? null, ...box, name: (item.title ?? item.id).slice(0, 200) }, origin(ctx))));
       return untrusted({ nodeId: id, frameId: frame.id, itemId: item.id, title: (item.title ?? "").slice(0, 200), part: src.part, mediaKind: src.mediaKind, ...box });
-    }));
+    }), doc);
   },
   async add_shape(ctx, input) {
     const { doc } = needCanvas(ctx), frame = editableFrame(ctx, doc, input.frameId);
     return flushed(ctx, await withNodeBudget(ctx, 1, async () => {
       const box = { x: r(input.x), y: r(input.y), width: r(input.width), height: r(input.height) };
       return { nodeId: op(() => runWithCanvasCap(ctx, doc, (t) => addShape(t, { frameId: frame.id, shape: input.shape, ...box, style: input.style }, origin(ctx)))), frameId: frame.id, shape: input.shape, ...box };
-    }));
+    }), doc);
   },
   async add_elements(ctx, input) {
     const { doc } = needCanvas(ctx), n = input.elements.length;
@@ -182,13 +182,13 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (problems.length) throw new ToolError(`nothing was added: ${problems.length} of ${n} elements are invalid. ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? `; and ${problems.length - 5} more` : ""}. Fix them and send the whole batch again.`);
       const nodes = op(() => runWithCanvasCap(ctx, doc, (t) => t.transact(() => plans.map((plan) => (plan as Exclude<Plan, { problem: string }>)(t)), o)));
       return { frameId: frame.id, added: nodes.length, nodes };
-    }, "elements"));
+    }, "elements"), doc);
   },
   async reorder_layers(ctx, { nodeId, where, siblingId }) {
     const { doc } = needCanvas(ctx);
     assertLayerEditable(ctx, doc, nodeId, "order");
     op(() => runWithCanvasCap(ctx, doc, (t) => reorderInFrame(t, nodeId, where === "above" || where === "below" ? { side: where, siblingId: siblingId! } : where, origin(ctx))));
-    return flushed(ctx, { nodeId, where, siblingId });
+    return flushed(ctx, { nodeId, where, siblingId }, doc);
   },
   async set_style(ctx, input) {
     const { doc } = needCanvas(ctx), family = await fontFamilyOf(ctx, input.style.fontItemId);
@@ -202,7 +202,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       for (const id of ids) { const node = get<NativeNode>(t, "artboards", id), extra = node?.type === "text" ? textStrokeAdjustment(node, style) : null; if (extra) setStyle(t, [id], extra, o); }
       return ids;
     }, o), allowNonGrow));
-    return flushed(ctx, { changed, keys: Object.keys(style) });
+    return flushed(ctx, { changed, keys: Object.keys(style) }, doc);
   },
   async set_text(ctx, input) {
     const { doc } = needCanvas(ctx);
@@ -210,7 +210,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     assertLayerEditable(ctx, doc, input.nodeId, "text");
     const before = String((doc.getMap("artboards").get(input.nodeId) as { get(k: string): unknown }).get("text") ?? ""), shrinking = Buffer.byteLength(input.text) < Buffer.byteLength(before);
     op(() => runWithCanvasCap(ctx, doc, (t) => setText(t, input.nodeId, input.text, origin(ctx)), { allowOverCap: ({ beforeBytes, afterBytes }) => afterBytes <= beforeBytes || (shrinking && afterBytes <= beforeBytes + 64) }));
-    return flushed(ctx, untrusted({ nodeId: input.nodeId, changed: "text", before: clipText(before), after: clipText(input.text) }));
+    return flushed(ctx, untrusted({ nodeId: input.nodeId, changed: "text", before: clipText(before), after: clipText(input.text) }), doc);
   },
   async replace_image(ctx, input) {
     const { doc } = needCanvas(ctx);
@@ -222,7 +222,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (now !== target || bindingOf(now) !== was) throw new ToolError(`layer ${input.nodeId} changed while item ${input.itemId} was read; look at it again before you replace its picture`);
     const card = { cache: cardDrawOf(ctx, item as never), parts: (item as { canvas?: { parts?: string[] } }).canvas?.parts ?? [] };
     const out = op(() => runWithCanvasCap(ctx, doc, (d) => replaceLayerItem(d, input.nodeId, { item, part: input.part ?? null, card }, origin(ctx)), allowNonGrow));
-    return flushed(ctx, untrusted({ nodeId: out.nodeId, changed: "image", before: out.before, after: { ...out.after, title: (item.title ?? "").slice(0, CLIP) } }));
+    return flushed(ctx, untrusted({ nodeId: out.nodeId, changed: "image", before: out.before, after: { ...out.after, title: (item.title ?? "").slice(0, CLIP) } }), doc);
   },
   async apply_palette(ctx, input) {
     const { doc } = needCanvas(ctx);
@@ -242,7 +242,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     } catch (e) { refund(input.addSwatches ? 12 : 0); throw e; }
     refund(input.addSwatches ? 12 - res.added.length : 0);
     const out = { frameId: frame.id, background: res.background, text: res.text, accents: res.accents, changed: res.changed, addedSwatches: res.added };
-    return flushed(ctx, title === null ? out : untrusted({ ...out, palette: title }));
+    return flushed(ctx, title === null ? out : untrusted({ ...out, palette: title }), doc);
   },
   async layout_frame(ctx, input) {
     const { doc } = needCanvas(ctx), frame = editableFrame(ctx, doc, input.frameId);
@@ -260,7 +260,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const moved = op(() => layoutFrame(doc, frame.id, input.layout, { gap: input.gap, padding: input.padding, nodeIds: input.nodeIds }, origin(ctx)));
     const top0 = frame.top - frame.height / 2, left0 = frame.left - frame.width / 2;
     const boxes = moved.map((id) => { const n = doc.getMap("artboards").get(id) as { get(k: string): number }, w = n.get("width"), h = n.get("height"); return { nodeId: id, x: r(n.get("left") - w / 2 - left0), y: r(n.get("top") - h / 2 - top0), width: r(w), height: r(h) }; });
-    return flushed(ctx, { frameId: frame.id, layout: input.layout, moved: boxes, note: moved.length ? undefined : "nothing to arrange: the frame has no unlocked, visible layers" });
+    return flushed(ctx, { frameId: frame.id, layout: input.layout, moved: boxes, note: moved.length ? undefined : "nothing to arrange: the frame has no unlocked, visible layers" }, doc);
   },
 };
 

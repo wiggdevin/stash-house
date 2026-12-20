@@ -286,10 +286,10 @@ describe("remove_nodes records its undo", () => {
     });
     const res = await callMcpTool(ctx, "remove_nodes", { nodeIds: [a] });
     expect(res.isError).toBe(true);
-    expect(res.text).toBe("the nodes were removed and recorded for undo, but the sync server has not confirmed the canvas (the sync server did not confirm the write); check the canvas before you remove anything else");
+    expect(res.text).toBe("the removal was sent and recorded for undo, but the sync server has neither confirmed nor refused it (the sync server did not confirm the write), so it may not be on the canvas; look at the canvas before you remove anything else. Until the canvas shows whether it applied, it counts against this run's removals");
     expect(sent).toHaveLength(1);
     expect(listItemNodes(doc)).toEqual([]);
-    expect(ctx.budget.removals).toBe(1); // recorded and removed: the charge stands
+    expect(ctx.budget.removals).toBe(1); // sent and recorded, its outcome unknown: the charge stands until the canvas settles it
   });
 
   it("counts and restores a group that holds a part as the group alone: its part member is let go, not deleted", async () => {

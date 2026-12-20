@@ -1,6 +1,7 @@
 import { HocuspocusProvider, type ConstructableOutgoingMessage } from "@hocuspocus/provider";
 import { canvasDocName, createCanvasDoc, parseDocumentName, UPDATE_REFUSED_REASON } from "@stash/doc";
 import * as Y from "yjs";
+import { carryCanvasOrder } from "./canvas-order";
 import { CanvasWriteRefused, ToolError } from "./errors";
 
 type ProviderEvent = "synced" | "unsyncedChanges" | "authenticationFailed";
@@ -13,11 +14,14 @@ const OBSERVE_QUERY = "?stash_access=observe", GRANT_TOKEN_RE = /^[A-Za-z0-9_-]{
 const EXACT_QUERY = "stash_exact=removals";
 export const STALE_REMOVAL_REASON = "Canvas removal refused";
 const RELOADED = "this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
-const REFUSALS: Record<string, string> = {
-  [STALE_REMOVAL_REASON]: `the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; ${RELOADED}`,
-  [UPDATE_REFUSED_REASON]: `the sync server refused a change as invalid; ${RELOADED}`,
+/** Why the peer stopped, by the reason the sync server closed it with. */
+const CAUSES: Record<string, string> = {
+  [STALE_REMOVAL_REASON]: "the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change",
+  [UPDATE_REFUSED_REASON]: "the sync server refused a change as invalid",
 };
-const LOST_EXACT = `the connection to the canvas dropped before the sync server confirmed a removal; ${RELOADED}`;
+const LOST = "connection lost", LOST_CAUSE = "the connection to the canvas dropped before the sync server confirmed a removal";
+const stopped = (reason: string) => new CanvasWriteRefused(reason, `${CAUSES[reason] ?? LOST_CAUSE}; ${RELOADED}`);
+const ownClock = (copy: Y.Doc, client: number) => Y.decodeStateVector(Y.encodeStateVector(copy)).get(client) ?? 0;
 class CanvasProvider extends HocuspocusProvider {
   get socketOpen(): boolean { return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN; }
   override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
@@ -63,6 +67,8 @@ export class CanvasPeer {
   private exactPending = false;
   private reopening: Promise<void> | null = null;
   private readonly onBreak = new Set<() => void>();
+  /** The copies a reload replaced, each with the reason the peer stopped. */
+  private readonly retired = new WeakMap<Y.Doc, string>();
 
   private constructor(readonly canvasId: string, first: { doc: Y.Doc; provider: CanvasProvider }, private readonly timeoutMs: number, readonly workspaceId: string, readonly observe: boolean, private readonly o: OpenOptions) {
     this.current = first;
@@ -85,11 +91,11 @@ export class CanvasPeer {
     provider.on("close", ({ event }: { event?: { reason?: unknown } }) => {
       if (provider !== this.current.provider || this.broken) return;
       const reason = typeof event?.reason === "string" ? event.reason : "";
-      const refused = Object.hasOwn(REFUSALS, reason) ? REFUSALS[reason]! : null;
+      const refused = Object.hasOwn(CAUSES, reason);
       // a dropped socket resends unsent writes in its next sync step 2, which the server does not check for exact
       // removals: under an unconfirmed one the peer stops here instead, and reloads its copy
       if (!refused && !this.exactPending) return;
-      this.broken = new CanvasWriteRefused(refused ? reason : "connection lost", refused ?? LOST_EXACT);
+      this.broken = stopped(refused ? reason : LOST);
       for (const notify of [...this.onBreak]) notify();
       setTimeout(() => { try { provider.destroy(); } catch { /* already gone */ } }, 0);
     });
@@ -100,6 +106,9 @@ export class CanvasPeer {
       const old = this.current;
       try { old.provider.destroy(); } catch { /* already gone */ }
       this.current = await connect(this.o, this.observe, this.timeoutMs);
+      this.retired.set(old.doc, this.broken?.reason ?? LOST);
+      // calls queued on the old copy and calls on the new one keep one order (canvas-order.ts)
+      carryCanvasOrder(old.doc, this.current.doc);
       this.watch(this.current.provider);
       this.broken = null;
       this.exactPending = false;
@@ -124,7 +133,12 @@ export class CanvasPeer {
     this.exactPending = true;
     Y.applyUpdate(doc, update, origin);
   }
-  flush(): Promise<void> {
+  /**
+   * Waits for the sync server to confirm this peer's writes. With `written`, the copy a call wrote to, it confirms that
+   * copy (confirm()); without, the current copy, and a refusal or a dropped exact removal rejects with CanvasWriteRefused.
+   */
+  flush(written?: Y.Doc): Promise<void> {
+    if (written) return this.confirm(written);
     if (this.observe) return Promise.reject(new ToolError("an observer cannot write to the canvas"));
     if (this.broken) return Promise.reject(this.broken);
     const p = this.provider;
@@ -136,6 +150,26 @@ export class CanvasPeer {
         (e) => { this.onBreak.delete(broke); reject(this.broken ?? e); },
       );
     });
+  }
+  /**
+   * Waits until the sync server holds every change made in `written`, a copy of the canvas this peer gave out. While
+   * that copy is current and nothing is refused, this is flush(). When a reload replaced it, or the server refuses a
+   * write while this waits, the answer is read from the reloaded copy, which came from the server: everything `written`
+   * wrote under its own client id is there, or this rejects with CanvasWriteRefused and none of it reached the canvas
+   * after all. A call that kept a copy across a reload, and wrote to it, thus never reports a write that went nowhere.
+   */
+  private async confirm(written: Y.Doc): Promise<void> {
+    if (this.observe) throw new ToolError("an observer cannot write to the canvas");
+    if (written === this.current.doc && !this.broken) {
+      try { return await this.flush(); } catch (e) { if (!(e instanceof CanvasWriteRefused)) throw e; }
+    }
+    const reason = this.retired.get(written) ?? (written === this.current.doc ? this.broken?.reason ?? LOST : undefined);
+    const own = ownClock(written, written.clientID);
+    await this.ready();
+    // a reloaded copy is a new Yjs client, so the old copy's id counts only what the server stored from it
+    if (reason !== undefined && ownClock(this.current.doc, written.clientID) >= own) return;
+    const cause = reason === undefined ? "the copy of the canvas it was made in is not this run's" : CAUSES[reason] ?? LOST_CAUSE;
+    throw new CanvasWriteRefused(reason ?? "unknown copy", `the change did not reach the canvas: ${cause}; this run's copy of the canvas was reloaded, so look at the canvas again`);
   }
   close(): void {
     try { this.provider.destroy(); } catch { /* destroyed already after a refusal */ }

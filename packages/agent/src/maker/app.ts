@@ -63,10 +63,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
           out.push({ page: i, frameId, name: s.name, statusBar, referenceNodeId });
         });
       }, o);
-      await ctx.flush?.();
+      await ctx.flush?.(doc);
       return untrusted({ makeId: make.id, frameIds, device, size: `${w}x${h}`, screens: out, next: "Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens." });
     } catch (e) {
-      const gone = !removeOwnNodes(doc, [...cardIds, ...frameIds], o).refused.length, synced = await flushOk(ctx);
+      const gone = !removeOwnNodes(doc, [...cardIds, ...frameIds], o).refused.length, synced = await flushOk(ctx, doc);
       if (gone && synced) refundMakerBudget(ctx, "nodes", taken);
       if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;
@@ -88,7 +88,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (to.locked || from.locked) throw new ToolError("a locked screen cannot change");
     }
     doc.transact(() => { for (const { nodeId, toFrameId } of input.links) setLink(doc, nodeId, toFrameId, o); }, o);
-    await ctx.flush?.();
+    await ctx.flush?.(doc);
     return untrusted({ linked: input.links.map(({ nodeId, toFrameId }) => ({ nodeId, toFrameId })) });
   },
 };

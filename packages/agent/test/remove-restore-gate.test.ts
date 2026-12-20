@@ -1,4 +1,4 @@
-import { agentPlaceItem, createCanvasDoc, listItemNodes, LOCAL, restoreRemovedNodes, type LayerSourceItem, type UpdateCheckOptions } from "@stash/doc";
+import { agentPlaceItem, createCanvasDoc, listItemNodes, LOCAL, removeNodesAutonomously, restoreRemovedNodes, type LayerSourceItem, type UpdateCheckOptions } from "@stash/doc";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
@@ -122,5 +122,33 @@ describe("remove_nodes checks its undo against the library before it removes any
     const node = card(doc, "cov", coverUrl);
     const { ctx, records } = run(doc, { cov: libraryItem("cov", "image", "u/card.png") }, { mode, ...(workspaceId ? { workspaceId } : {}) });
     await expectRefused(ctx, doc, records, [node], /cover does not belong to item/);
+  });
+
+  it.each([
+    ["open", undefined],
+    ["google", "demo"],
+  ] as const)("in %s mode refuses a card with a legacy body before any library read: the agent cannot check that the body is registered, and the undo route puts it back only when it is", async (mode, workspaceId) => {
+    const doc = createCanvasDoc();
+    const node = card(doc, "legacy");
+    // a legacy body, as older canvases hold them (packages/doc names the field subdocGuid)
+    doc.transact(() => (doc.getMap("artboards").get(node) as Y.Map<unknown>).set("subdocGuid", "abcdef12"), LOCAL);
+    const library: Library = { legacy: libraryItem("legacy") };
+
+    // what the removal would leave to its undo: the route's gate restores it only for a registered body
+    const copy = createCanvasDoc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+    const out = removeNodesAutonomously(copy, [node], ME, { ownerAutonomy: false });
+    expect(out.removed).toEqual([node]);
+    const inverse = JSON.parse(JSON.stringify(out.inverse));
+    const routeWith = (registered: boolean) => ({ ...routeGate(library, workspaceId ? `/w/${workspaceId}` : ""), subdocExists: () => registered });
+    const unregistered = createCanvasDoc();
+    Y.applyUpdate(unregistered, Y.encodeStateAsUpdate(copy));
+    expect(restoreRemovedNodes(unregistered, inverse, LOCAL, { gate: routeWith(false) }).status).toBe("refused");
+    expect(restoreRemovedNodes(copy, inverse, LOCAL, { gate: routeWith(true) }).status).toBe("restored");
+
+    const { ctx, records, reads } = run(doc, library, { mode, ...(workspaceId ? { workspaceId } : {}) });
+    await expectRefused(ctx, doc, records, [node],
+      /^nothing was removed: the removal could not be undone \(rejected [^:]+: subdocument not registered; a node with a legacy body is put back only when its body is registered for this canvas, which this agent cannot check, so it is left in place\)$/);
+    expect(reads).toEqual([]);
   });
 });

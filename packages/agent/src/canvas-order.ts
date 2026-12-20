@@ -8,14 +8,23 @@ import type { Doc } from "yjs";
  * the order the calls came in. Other canvases are not held up.
  */
 const queues = new WeakMap<Doc, { tail: Promise<void>; active: number }>();
+const queueOf = (doc: Doc) => { const q = queues.get(doc) ?? { tail: Promise.resolve(), active: 0 }; queues.set(doc, q); return q; };
 
 export function inCanvasOrder<T>(doc: Doc, fn: () => Promise<T>): Promise<T> {
-  const q = queues.get(doc) ?? { tail: Promise.resolve(), active: 0 };
-  queues.set(doc, q);
+  const q = queueOf(doc);
   // with nothing in flight the call starts in this turn, so what it reserves before its first await is visible at once
   const run = q.active === 0 ? fn() : q.tail.then(fn);
   q.active++;
   const done = () => { q.active--; };
   q.tail = run.then(done, done);
   return run;
+}
+
+/**
+ * A canvas copy that replaces `from` (the peer reloads after the sync server refuses a write) keeps its order: a call
+ * queued on the old copy and a call made on the new one wait for each other, so the order belongs to the peer, not to
+ * one copy of the canvas.
+ */
+export function carryCanvasOrder(from: Doc, to: Doc): void {
+  queues.set(to, queueOf(from));
 }

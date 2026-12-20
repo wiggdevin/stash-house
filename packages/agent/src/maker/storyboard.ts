@@ -110,7 +110,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
           if (s.text) { const pad = Math.round(Math.min(w, h) * 0.06); created.add(addText(doc, { frameId, x: pad, y: Math.round(h * 0.72), width: w - pad * 2, height: Math.round(h * 0.2), text: s.text, style: { fontSize: Math.round(Math.min(w, h) * 0.06) } }, o)); }
         });
       }, o);
-      await ctx.flush?.();
+      await ctx.flush?.(doc);
       const totalS = shots.reduce((sum, s) => sum + (s.durationS ?? SHOT_DEFAULTS.shotDurationS), 0);
       return untrusted({
         makeId: make.id, frameIds, reusedFrameId: shotOne?.id ?? null, presetId,
@@ -118,7 +118,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
         totalS: Math.round(totalS * 100) / 100, ...(note ? { note } : {}),
       });
     } catch (e) {
-      const left = rollBack(doc, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev }), synced = await flushOk(ctx);
+      const left = rollBack(doc, o, { newFrames, created, reusedId: shotOne?.id ?? null, wrote, prev }), synced = await flushOk(ctx, doc);
       if (!left.length && synced) refundMakerBudget(ctx, "nodes", taken);
       const mk = madeMake as string | null;
       if (mk) {

@@ -32,7 +32,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     takeMakerBudget(ctx, "nodes", derived.plan.length);
     const ids = applyPlan(doc, frameId, "brand.", derived.spec.palette.find((s) => s.role === "background")?.hex ?? "#ffffff", derived.plan, origin(ctx));
     const written = BrandKitWriteResponseSchema.parse(await postBrand(ctx, `/makes/${makeId}/brand-kit`, { action: "write", spec: derived.spec, expectRev: derived.rev }));
-    await ctx.flush?.();
+    await ctx.flush?.(doc);
     return untrusted({
       frameId, makeId, nodes: ids.length, palette: derived.spec.palette.map((s) => ({ role: s.role, hex: s.hex })),
       typefaces: derived.spec.typefaces.map((t) => ({ role: t.role, family: t.family })), assets: derived.spec.assets.map((a) => ({ role: a.role, itemId: a.itemId })),
@@ -48,7 +48,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const composed = AdComposeResponseSchema.parse(await postBrand(ctx, `/makes/${makeId}/brand-kit`, { action: "compose-ad", width: preset.width, height: preset.height, ...rest }));
       takeMakerBudget(ctx, "nodes", composed.plan.length);
       const ids = applyPlan(doc, frameId, "ad.", composed.spec.colors.background, composed.plan, origin(ctx));
-      await ctx.flush?.();
+      await ctx.flush?.(doc);
       return untrusted({ frameId, makeId, nodes: ids.length, templateId: composed.spec.templateId, colors: composed.spec.colors, font: composed.spec.font, madeFrom: composed.madeFrom, notes: composed.notes });
     });
   },

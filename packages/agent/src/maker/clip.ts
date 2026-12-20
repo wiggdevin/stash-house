@@ -49,10 +49,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
       setFrameMake(doc, frameId, make.id, origin(ctx));
       const state = await call<ClipStateResponse>(ctx, `/makes/${make.id}/clip`, jsonInit("PUT", { rev: make.rev, timeline })), poster = first ? posterOf(first.item) : null;
       if (poster) addLayer(doc, { frameId, width: preset.width, height: preset.height, itemId: timeline.segments[0]!.itemId, itemKind: poster.kind as never, part: null, media: poster.ref, mediaKind: "image", item: first!.item as never, fit: "cover", role: "background", name: "Clip poster" }, origin(ctx));
-      await ctx.flush?.();
+      await ctx.flush?.(doc);
       return untrusted({ ...timelineOut(state), next: "Call render_clip with this makeId to make the MP4." });
     } catch (e) {
-      const gone = removeOwnNodes(doc, [frameId], origin(ctx)).removed.includes(frameId), synced = await flushOk(ctx);
+      const gone = removeOwnNodes(doc, [frameId], origin(ctx)).removed.includes(frameId), synced = await flushOk(ctx, doc);
       if (gone && synced) refundMakerBudget(ctx, "nodes", 2);
       if (synced && makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;

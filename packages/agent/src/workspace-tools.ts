@@ -40,27 +40,42 @@ function resolveCanvasId(ctx: ToolContext, canvasId: string | undefined, toolNam
   return id;
 }
 
+/** A canvas a call works on: the copy it reads and writes, and a flush that confirms exactly that copy. */
+type TargetCanvas = { canvasId: string; doc: Doc; workspaceId?: string; flush: () => Promise<void> };
 async function withTargetCanvas<T>(
   ctx: ToolContext,
   canvasId: string | undefined,
   toolName: string,
-  fn: (target: { canvasId: string; doc: Doc; workspaceId?: string; flush: () => Promise<void> }) => Promise<T> | T,
+  fn: (target: TargetCanvas & { reacquire: () => Promise<TargetCanvas> }) => Promise<T> | T,
 ): Promise<T> {
   const targetId = resolveCanvasId(ctx, canvasId, toolName);
   if (ctx.config.scope.type === "canvas" && targetId === ctx.config.scope.canvasId && ctx.canvas) {
+    const target = (doc: Doc): TargetCanvas => ({ canvasId: targetId, doc, workspaceId: ctx.workspaceId, flush: async () => { await ctx.flush?.(doc); } });
     return fn({
-      canvasId: targetId,
-      doc: ctx.canvas,
-      workspaceId: ctx.workspaceId,
-      flush: async () => { await ctx.flush?.(); },
+      ...target(ctx.canvas),
+      reacquire: async () => {
+        await ctx.ready?.();
+        if (!ctx.canvas) throw new ToolError(`canvas ${targetId} is no longer open in this run`);
+        return target(ctx.canvas);
+      },
     });
   }
   if (ctx.peerManager) {
-    return ctx.peerManager.withCanvas(targetId, ({ canvasId: cid, doc, workspaceId, flush }) =>
-      fn({ canvasId: cid, doc, workspaceId, flush }),
-    );
+    return ctx.peerManager.withCanvas(targetId, ({ canvasId: cid, doc, workspaceId, flush, ready, current }) => {
+      const target = (d: Doc): TargetCanvas => ({ canvasId: cid, doc: d, workspaceId, flush: () => flush(d) });
+      return fn({ ...target(doc), reacquire: async () => { await ready(); return target(current()); } });
+    });
   }
   throw new ToolError(`cannot open canvas ${targetId}: multi-canvas peer manager is not configured`);
+}
+/**
+ * withTargetCanvas for a call that takes its turn on the canvas (canvas-order.ts). The turn is queued on the copy at
+ * hand, and when it comes the peer is made ready and the call gets the copy that is current then: a call queued behind
+ * a removal the sync server refused works on the reloaded copy, never on the one the peer dropped, and its flush
+ * confirms the copy it wrote to.
+ */
+function inTargetCanvasOrder<T>(ctx: ToolContext, canvasId: string | undefined, toolName: string, fn: (target: TargetCanvas) => Promise<T>): Promise<T> {
+  return withTargetCanvas(ctx, canvasId, toolName, (first) => inCanvasOrder(first.doc, async () => fn(await first.reacquire())));
 }
 
 /** How many stable card slots save_web_asset tries for one item per canvas and run: each deletion uses one up. */
@@ -576,7 +591,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     const o = origin(ctx);
 
     // the slots are read only after any removal on this canvas has settled, as in save_web_asset
-    return withTargetCanvas(ctx, input.canvasId, "place_assets", ({ canvasId, doc, workspaceId, flush }) => inCanvasOrder(doc, async () => {
+    return inTargetCanvasOrder(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush }) => {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
       const slots = placementSlots(input, { canvasId, origin: o, runId: ctx.config.runId });
       const failed = new Map<number, PlaceAssetFailure>();
@@ -728,7 +743,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         throw new ToolError(`place_assets placed nothing on canvas ${canvasId}${note}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
       }
       return result;
-    }));
+    });
   },
 
   // === Complete Canvas Doc Parity (canvas-only) ===
@@ -737,7 +752,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (!hasNode(doc, input.nodeId)) throw new ToolError(`node ${input.nodeId} not found`);
     assertEditableIds(ctx, doc, [input.nodeId], "Rename only nodes you placed or the user selected.");
     safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => rename(t, input.nodeId, input.name, origin(ctx)), allowNonGrow), "could not rename node");
-    return flushed(ctx, { nodeId: input.nodeId, name: input.name });
+    return flushed(ctx, { nodeId: input.nodeId, name: input.name }, doc);
   },
 
   async duplicate_nodes(ctx, input) {
@@ -749,14 +764,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       () => runWithCanvasCap(ctx, doc, (t) => duplicateNodes(t, input.nodeIds, origin(ctx), dx, dy)),
       "could not duplicate nodes",
     );
-    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds });
+    return flushed(ctx, { nodeIds: createdIds, sourceIds: input.nodeIds }, doc);
   },
 
   async set_node_lock(ctx, input) {
     const { doc } = needCanvas(ctx);
     assertLockEditable(ctx, doc, input.nodeIds);
     safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setLocked(t, input.nodeIds, input.locked, origin(ctx)), allowNonGrow), "could not update lock state");
-    return flushed(ctx, { nodeIds: input.nodeIds, locked: input.locked });
+    return flushed(ctx, { nodeIds: input.nodeIds, locked: input.locked }, doc);
   },
 
   async set_node_visibility(ctx, input) {
@@ -764,7 +779,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     for (const id of input.nodeIds) if (!hasNode(doc, id)) throw new ToolError(`node ${id} not found`);
     assertEditableIds(ctx, doc, input.nodeIds, "Change visibility only on nodes you placed or the user selected.");
     safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setVisible(t, input.nodeIds, input.visible, origin(ctx)), allowNonGrow), "could not update visibility");
-    return flushed(ctx, { nodeIds: input.nodeIds, visible: input.visible });
+    return flushed(ctx, { nodeIds: input.nodeIds, visible: input.visible }, doc);
   },
 
   async transform_node(ctx, input) {
@@ -814,14 +829,14 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       scaleY: updated?.scaleY,
       angle: updated?.angle,
       parentId: updated?.parentId ?? null,
-    });
+    }, doc);
   },
 
   async set_item_display(ctx, input) {
     const { doc } = needCanvas(ctx);
     assertEditableIds(ctx, doc, [input.nodeId], "Change display only on nodes you placed or the user selected.");
     safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setDisplay(t, input.nodeId, input.display, origin(ctx)), allowNonGrow), "could not change display");
-    return flushed(ctx, { nodeId: input.nodeId, display: input.display });
+    return flushed(ctx, { nodeId: input.nodeId, display: input.display }, doc);
   },
 
   async set_item_view(ctx, input) {
@@ -831,7 +846,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       () => runWithCanvasCap(ctx, doc, (t) => setView(t, input.nodeId, input.view as Record<`view${string}`, unknown>, origin(ctx))),
       "could not update item view",
     );
-    return flushed(ctx, { nodeId: input.nodeId, keys: Object.keys(input.view) });
+    return flushed(ctx, { nodeId: input.nodeId, keys: Object.keys(input.view) }, doc);
   },
 
   async detach_node(ctx, input) {
@@ -841,7 +856,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       () => runWithCanvasCap(ctx, doc, (t) => detach(t, input.nodeId, origin(ctx), input.embedded)),
       "could not detach node",
     );
-    return flushed(ctx, { nodeId: input.nodeId, copyId });
+    return flushed(ctx, { nodeId: input.nodeId, copyId }, doc);
   },
 
   async reorder_nodes(ctx, input) {
@@ -860,7 +875,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         ),
       "could not reorder nodes",
     );
-    return flushed(ctx, { nodeIds: input.nodeIds, where: input.where });
+    return flushed(ctx, { nodeIds: input.nodeIds, where: input.where }, doc);
   },
 
   async resize_frame_preset(ctx, input) {
@@ -882,7 +897,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       "could not resize frame",
     );
     const updated = getFrame(doc, input.frameId)!;
-    return flushed(ctx, { frameId: input.frameId, presetId: updated.presetId, width: updated.width, height: updated.height });
+    return flushed(ctx, { frameId: input.frameId, presetId: updated.presetId, width: updated.width, height: updated.height }, doc);
   },
 
   async update_storyboard_shot(ctx, input) {
@@ -899,7 +914,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       shotCamera: updated.shotCamera ?? null,
       shotDurationS: updated.shotDurationS ?? null,
       shotTransition: updated.shotTransition ?? null,
-    });
+    }, doc);
   },
 
   async manage_live_panel(ctx, input) {
@@ -945,7 +960,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         "could not pin live panel",
       );
       const panel = getLivePanel(doc, panelId)!;
-      return flushed(ctx, { panelId, panel: compactLivePanel(panel, me) });
+      return flushed(ctx, { panelId, panel: compactLivePanel(panel, me) }, doc);
     }
     if (input.action === "update_state") {
       if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
@@ -954,7 +969,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         () => runWithCanvasCap(ctx, doc, (t) => setLivePanelState(t, input.panelId!, input.state!, me)),
         "could not update live panel state",
       );
-      return flushed(ctx, { panelId: input.panelId, changed });
+      return flushed(ctx, { panelId: input.panelId, changed }, doc);
     }
     if (input.action === "update_props") {
       if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
@@ -971,7 +986,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
           ),
         "could not update live panel props",
       );
-      return flushed(ctx, { panelId: input.panelId, changed });
+      return flushed(ctx, { panelId: input.panelId, changed }, doc);
     }
     // remove
     if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
@@ -980,7 +995,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     const out = removeNodesAutonomously(doc, [input.panelId!], me, { ownerAutonomy: isOwnerAutonomous(ctx) });
     if (out.refused.length) throw new ToolError(`live panel ${input.panelId} could not be removed (locked or not owned by this agent)`);
     ctx.budget.removals += out.removed.length + out.cascaded.length;
-    return flushed(ctx, { panelId: input.panelId, removed: true });
+    return flushed(ctx, { panelId: input.panelId, removed: true }, doc);
   },
 
   // === Client UI Bridge ===
@@ -1028,7 +1043,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     if (input.placeOnCanvas && res.item && typeof res.item.id === "string") {
       const savedItem = res.item;
       const o = origin(ctx);
-      placed = await withTargetCanvas(ctx, input.canvasId, "save_web_asset", ({ canvasId, doc, workspaceId, flush }) => inCanvasOrder(doc, async () => {
+      placed = await inTargetCanvasOrder(ctx, input.canvasId, "save_web_asset", async ({ canvasId, doc, workspaceId, flush }) => {
         // A repeat save of the same URL returns the same item, and in one run its card is placed once. The card's id
         // comes from a short chain of stable slots: a slot whose card was deleted stays deleted and the next slot holds
         // the replacement, so a retry of the replacement finds it there instead of adding another card. The slots are
@@ -1069,7 +1084,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         );
         await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
         return { canvasId, nodeId };
-      }));
+      });
     }
     return untrusted({
       ...res,

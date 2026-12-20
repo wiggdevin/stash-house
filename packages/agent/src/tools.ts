@@ -33,7 +33,12 @@ export interface ToolContext {
   canvas: Doc | null;
   peerManager?: CanvasPeerManager;
   workspaceId?: string;
-  flush?: () => Promise<void>;
+  /**
+   * Waits for the sync server to confirm the canvas. Pass `written`, the copy a call wrote to, to confirm that exact copy:
+   * when a reload replaced it, the answer is read from the reloaded copy (peer.ts confirm), so a write made to a copy the
+   * peer dropped is reported as not on the canvas rather than confirmed by the new copy's sync.
+   */
+  flush?: (written?: Doc) => Promise<void>;
   ready?: () => Promise<void>;
   /**
    * The canvas peer's exact write (peer.ts applyExact): applies `update` to `doc`, the current canvas copy, as one update
@@ -374,8 +379,17 @@ function undoProblem(after: Doc, inverse: NodeRemovalInverse, gate: UpdateCheckO
   const missing = back.conflicts.some((c) => c.code === "rejected" && /item not found or wrong kind|font item not found|item behind this layer|item reference/.test(c.detail))
     ? "; a node whose library item is gone or not made yet (a generation still running) cannot be put back, so it is left in place"
     : "";
-  return `${listed}${inside}${missing}`;
+  const legacy = back.conflicts.some((c) => c.code === "rejected" && /subdocument not registered/.test(c.detail))
+    ? "; a node with a legacy body is put back only when its body is registered for this canvas, which this agent cannot check, so it is left in place"
+    : "";
+  return `${listed}${inside}${missing}${legacy}`;
 }
+/**
+ * No route tells this agent whether a legacy body (a node's subdocGuid) is registered for this canvas: the undo route
+ * and the sync server check it in the identity store. So none counts as registered here, and a removal whose undo
+ * would put one back cannot be proven undoable and is refused, registered or not.
+ */
+const NO_SUBDOC: NonNullable<UpdateCheckOptions["subdocExists"]> = () => false;
 /**
  * The undo route's restore gate (apps/web agent/undo canvas.ts canvasRestoreGate, which mirrors the sync server's):
  * every library item a restored node shows must exist with the node's kind, and a cached cover must be the item's own
@@ -393,6 +407,7 @@ function restoreGate(ctx: ToolContext): RestoreGate {
       resolveItem: (id) => { if (items.has(id)) return items.get(id)!; missed.add(id); return null; },
       // the prefix the agent writes covers under (cardDrawOf): /w/<workspaceId> in Google mode, none in open mode
       mediaPathPrefix: probe.slice(0, probe.length - "/media/store/p".length),
+      subdocExists: NO_SUBDOC,
     },
   };
 }
@@ -473,7 +488,7 @@ const unsyncedError = (e: unknown) => clipError(e instanceof Error ? e.message :
  */
 async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]) {
   const left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx), me = origin(ctx);
-  if (nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)`);
+  if (nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)${unsettledNote(ctx)}`);
   // @stash/doc refuses an id whose removal would leave another node pointing at a deleted one; name what it holds
   const stranding = strandedByRemoval(doc, nodeIds);
   if (stranding.length) {
@@ -486,10 +501,11 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
   // A paired outside agent has no run to hold receipts: it removes at once and keeps the inverse in its result only.
   const recorded = !isOutsideAgent(ctx);
   const writer = freshWriter(doc);
-  // first without the library: a removal whose undo fails on the canvas alone is refused before anything is read
-  const first = rehearseRemoval(doc, doRemove, recorded ? {} : null, writer);
+  // first without the library: a removal whose undo fails on the canvas alone, or would put back a legacy body, is
+  // refused before anything is read
+  const first = rehearseRemoval(doc, doRemove, recorded ? { subdocExists: NO_SUBDOC } : null, writer);
   const n = first.dry.removed.length + first.dry.cascaded.length;
-  if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left); these ids take ${n} with their layers and attached parts`);
+  if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)${unsettledNote(ctx)}; these ids take ${n} with their layers and attached parts`);
   const result = (out: Removal, withRecord: boolean) => ({
     removed: out.removed,
     refused: out.refused,
@@ -504,9 +520,13 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
       : undefined,
   });
   if (!recorded || !first.dry.removed.length) {
-    const out = doRemove(doc);
-    ctx.budget.removals += out.removed.length + out.cascaded.length;
-    return flushed(ctx, result(out, false));
+    const out = doRemove(doc), taken = out.removed.length + out.cascaded.length;
+    ctx.budget.removals += taken;
+    try { return await flushed(ctx, result(out, false), doc); } catch (e) {
+      // the reloaded copy shows the removal never reached the canvas, so it is not charged
+      if (e instanceof CanvasWriteRefused) ctx.budget.removals = Math.max(0, ctx.budget.removals - taken);
+      throw e;
+    }
   }
   // a recorded removal must be one its undo can restore, and one the canvas can show it applied, or it is refused
   // here with nothing changed
@@ -562,9 +582,45 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
       if (reached === false) throw await notRemoved(e.message);
       if (reached === true) return result(now.dry, true);
     }
-    throw new ToolError(`the nodes were removed and recorded for undo, but the sync server has not confirmed the canvas (${unsyncedError(e)}); check the canvas before you remove anything else`);
+    // Neither confirmed nor refused yet, so the removal may still be stored or refused. Its charge and its record stay,
+    // and the next remove_nodes settles both from the server's copy before it counts the budget (settleRemovals).
+    let open = unsettledRemovals.get(ctx.budget);
+    if (!open) unsettledRemovals.set(ctx.budget, (open = []));
+    open.push({ copy: doc, writer, clock, n, changeId: answer.changeId });
+    throw new ToolError(`the removal was sent and recorded for undo, but the sync server has neither confirmed nor refused it (${unsyncedError(e)}), so it may not be on the canvas; look at the canvas before you remove anything else. Until the canvas shows whether it applied, it counts against this run's removals`);
   }
   return result(now.dry, true);
+}
+/**
+ * A recorded removal the sync server neither confirmed nor refused before the flush gave up: it may still be stored or
+ * refused, so its charge stays on the run's budget until the server's copy settles it (settleRemovals). Kept per run
+ * budget, the one the charge is on.
+ */
+type Unsettled = { copy: Doc; writer: number; clock: number; n: number; changeId: number | null; settling?: Promise<void> };
+const unsettledRemovals = new WeakMap<ToolContext["budget"], Unsettled[]>();
+function unsettledNote(ctx: ToolContext): string {
+  const n = (unsettledRemovals.get(ctx.budget) ?? []).reduce((sum, u) => sum + u.n, 0);
+  return n ? `; ${n} of them ${n === 1 ? "is" : "are"} in a removal the sync server has not confirmed or refused yet, counted until the canvas shows whether it applied` : "";
+}
+/**
+ * Settles each unsettled removal from the sync server's copy of the canvas. On the copy the removal was written to, the
+ * server confirming everything this peer sent means it was stored. A copy reloaded since (after a refusal or a dropped
+ * connection) came from the server, so the removal's writer clock there says whether it applied. Applied keeps the
+ * charge; never applied gives it back and cancels the record; still unknown keeps both for the next call.
+ */
+async function settleRemovals(ctx: ToolContext): Promise<void> {
+  const open = unsettledRemovals.get(ctx.budget) ?? [];
+  await Promise.all([...open].map((u) => (u.settling ??= (async () => {
+    let held: boolean | null;
+    if (ctx.canvas === u.copy) {
+      try { await ctx.flush?.(); held = ctx.flush ? true : null; } catch (e) { held = e instanceof CanvasWriteRefused ? await serverHolds(ctx, u.writer, u.clock) : null; }
+    } else held = await serverHolds(ctx, u.writer, u.clock);
+    if (held === null || !open.includes(u)) return;
+    open.splice(open.indexOf(u), 1);
+    if (held) return;
+    ctx.budget.removals = Math.max(0, ctx.budget.removals - u.n);
+    await cancelRemoval(ctx, u.changeId);
+  })().finally(() => { delete u.settling; }))));
 }
 /**
  * Whether the sync server's copy of the canvas holds `writer` at `clock`, read through a reloaded peer (ready() reloads a
@@ -688,16 +744,19 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     return untrusted(fitSelection(out, items, offset, all.length));
   },
   async place_item(ctx, input) {
-    const doc = needCanvas(ctx), outside = isOutsideAgent(ctx);
-    if (outside) assertSectionParent(ctx, doc, input.parentId);
+    const outside = isOutsideAgent(ctx);
+    if (outside) assertSectionParent(ctx, needCanvas(ctx), input.parentId);
     const { item } = await call<{ item: Json }>(ctx, `/items/${encodeURIComponent(input.itemId)}`);
+    // the lookup can outlast this run's copy of the canvas (a refused write reloads it): place on the copy current now
+    await ctx.ready?.();
+    const doc = needCanvas(ctx);
     if (input.part && !(item.canvas?.parts ?? []).includes(input.part)) throw new ToolError(`item ${input.itemId} has no part ${input.part}`);
     if (outside) assertSectionParent(ctx, doc, input.parentId);
     else if (input.parentId !== undefined && input.parentId !== null && !nodeExists(doc, input.parentId)) throw new ToolError(`parent ${input.parentId} not found`);
     const cache = makerCanvas.cardDrawOf(ctx, item), band = input.x === undefined && input.y === undefined && (input.parentId === undefined || input.parentId === null) ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, placedSize({ cache })) : { x: input.x, y: input.y };
     const nodeId = runWithCanvasCap(ctx, doc, (t) => agentPlaceItem(t, { itemId: item.id, itemKind: item.kind, part: input.part ?? null, display: input.display, parentId: input.parentId ?? null, x: at.x, y: at.y, name: item.title, cache, parts: item.canvas?.parts ?? [] }, origin(ctx)));
-    return flushed(ctx, { nodeId, itemId: item.id });
+    return flushed(ctx, { nodeId, itemId: item.id }, doc);
   },
   async move_nodes(ctx, input) {
     const doc = needCanvas(ctx);
@@ -708,7 +767,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       assertEditable(ctx, doc, outsideMoveTargets(doc, input.nodeIds.filter((id) => !picked.has(id)), false), true);
     }
     moveBy(doc, input.nodeIds, input.dx, input.dy, origin(ctx));
-    return flushed(ctx, { moved: input.nodeIds });
+    return flushed(ctx, { moved: input.nodeIds }, doc);
   },
   async resize_node(ctx, input) {
     const doc = needCanvas(ctx);
@@ -717,7 +776,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       assertEditable(ctx, doc, typeof pid === "string" && !root(doc, "sections").has(pid) ? [input.nodeId, pid] : [input.nodeId], false);
     } else assertEditable(ctx, doc, [input.nodeId], true);
     resizeNode(doc, input.nodeId, input.width, input.height, origin(ctx));
-    return flushed(ctx, { resized: input.nodeId });
+    return flushed(ctx, { resized: input.nodeId }, doc);
   },
   async explode_node(ctx, input) {
     const doc = needCanvas(ctx);
@@ -726,7 +785,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     let parts: string[];
     try { parts = runWithCanvasCap(ctx, doc, (t) => explode(t, input.nodeId, origin(ctx)), allowNonGrow); }
     catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(`node ${input.nodeId} cannot be exploded`); }
-    return flushed(ctx, { partNodeIds: parts });
+    return flushed(ctx, { partNodeIds: parts }, doc);
   },
   async create_section(ctx, input) {
     const doc = needCanvas(ctx);
@@ -735,7 +794,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       for (const id of input.nodeIds) { const pid = artGet(doc, id, "parentId"); if (typeof pid === "string" && (outside || root(doc, "sections").has(pid))) ids.push(pid); }
       assertEditable(ctx, doc, ids, false);
     }
-    return flushed(ctx, { sectionId: safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => agentCreateSection(t, input, origin(ctx))), "could not create the section") });
+    return flushed(ctx, { sectionId: safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => agentCreateSection(t, input, origin(ctx))), "could not create the section") }, doc);
   },
   async update_section(ctx, input) {
     const doc = needCanvas(ctx), sid = input.sectionId;
@@ -756,7 +815,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
       if (remove.length) setGroup(t, remove, null, origin(ctx));
     }, origin(ctx)), allowNonGrow), "could not update the section");
     const all = groupMemberIds(doc, sid);
-    return flushed(ctx, { sectionId: sid, memberCount: all.length, memberIds: all.slice(0, SECTION_MEMBERS_SHOWN) });
+    return flushed(ctx, { sectionId: sid, memberCount: all.length, memberIds: all.slice(0, SECTION_MEMBERS_SHOWN) }, doc);
   },
   async get_canvas_history(ctx, input) {
     needCanvas(ctx);
@@ -790,12 +849,15 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const patch: ReferencePatch = { ...(input.note !== undefined ? { referenceNote: input.note } : {}), ...(input.role !== undefined ? { referenceRole: input.role } : {}) };
     const wrote = safeDocOp(() => runWithCanvasCap(ctx, doc, (t) => setReference(t, input.nodeId, patch, origin(ctx)), allowNonGrow), "the note was refused");
     const n = mapJson(doc, "artboards", input.nodeId)!, out = { nodeId: input.nodeId, referenceRole: n.referenceRole ?? null, hasNote: typeof n.referenceNote === "string" };
-    return wrote ? flushed(ctx, out) : { ...out, unchanged: true };
+    return wrote ? flushed(ctx, out, doc) : { ...out, unchanged: true };
   },
   async remove_nodes(ctx, input) {
+    // a removal the sync server had not answered is settled first, from the server's copy, so the budget counts only
+    // what applied
+    if (unsettledRemovals.get(ctx.budget)?.length) await settleRemovals(ctx);
     const doc = needCanvas(ctx), early = ctx.config.maxRemovals - ctx.budget.removals;
     // refused at once when the budget, counting removals still waiting on their undo record, cannot cover the ids
-    if (input.nodeIds.length > early) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${early} left)`);
+    if (input.nodeIds.length > early) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${early} left)${unsettledNote(ctx)}`);
     return inCanvasOrder(doc, () => removeNodesRecorded(ctx, doc, input.nodeIds));
   },
   async get_card(ctx, input) {
@@ -812,7 +874,7 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const band = input.x === undefined && input.y === undefined && !input.parentId ? bandOf(ctx.config.context.visible) : null;
     const at = band ? placeInBand(doc, band, { width: 280, height: input.cardKind === "note" ? 200 : 260 }) : { x: input.x, y: input.y };
     const nodeId = cardOp(() => runWithCanvasCap(ctx, doc, (t) => addCard(t, { ...input, x: at.x, y: at.y }, origin(ctx)), { kind: "cards" }));
-    return flushed(ctx, { nodeId, card: compactCard(getCard(doc, nodeId)!, origin(ctx)) });
+    return flushed(ctx, { nodeId, card: compactCard(getCard(doc, nodeId)!, origin(ctx)) }, doc);
   },
   async update_card(ctx, input) {
     const doc = needCanvas(ctx);
@@ -820,26 +882,26 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
     const card = getCard(doc, input.nodeId)!, bLen = Buffer.byteLength;
     const dTitle = input.title !== undefined ? bLen(input.title) - bLen(card.title) : 0, dBody = input.body !== undefined && card.cardKind === "note" ? bLen(input.body) - bLen(card.body ?? "") : 0;
     const changed = cardOp(() => runWithCanvasCap(ctx, doc, (t) => setCardFields(t, input.nodeId, { title: input.title, body: input.body }, origin(ctx)), allowShrink(dTitle <= 0 && dBody <= 0 && (dTitle < 0 || dBody < 0))));
-    return flushed(ctx, { nodeId: input.nodeId, changed });
+    return flushed(ctx, { nodeId: input.nodeId, changed }, doc);
   },
   async set_card_row(ctx, input) {
     const doc = needCanvas(ctx);
     if (input.done === undefined && input.text === undefined) throw new ToolError("pass done, text or both");
     assertCard(ctx, doc, input.nodeId);
-    if (input.text === undefined) return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed: cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done }, origin(ctx))) });
+    if (input.text === undefined) return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed: cardOp(() => setCardRow(doc, input.nodeId, input.rowId, { done: input.done }, origin(ctx))) }, doc);
     const text = input.text, existing = cardView(getCard(doc, input.nodeId)!).rows.find((r) => r.id === input.rowId);
     const changed = cardOp(() => runWithCanvasCap(ctx, doc, (t) => setCardRow(t, input.nodeId, input.rowId, { done: input.done, text }, origin(ctx)), allowShrink(existing !== undefined && Buffer.byteLength(text) < Buffer.byteLength(existing.text))));
-    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed });
+    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, changed }, doc);
   },
   async add_card_row(ctx, input) {
     const doc = needCanvas(ctx);
     assertCard(ctx, doc, input.nodeId);
-    return flushed(ctx, { nodeId: input.nodeId, rowId: cardOp(() => runWithCanvasCap(ctx, doc, (t) => addCardRow(t, input.nodeId, { text: input.text, done: input.done }, origin(ctx)), { kind: "cards" })) });
+    return flushed(ctx, { nodeId: input.nodeId, rowId: cardOp(() => runWithCanvasCap(ctx, doc, (t) => addCardRow(t, input.nodeId, { text: input.text, done: input.done }, origin(ctx)), { kind: "cards" })) }, doc);
   },
   async remove_card_row(ctx, input) {
     const doc = needCanvas(ctx);
     assertCard(ctx, doc, input.nodeId);
-    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, removed: cardOp(() => removeCardRow(doc, input.nodeId, input.rowId, origin(ctx))) });
+    return flushed(ctx, { nodeId: input.nodeId, rowId: input.rowId, removed: cardOp(() => removeCardRow(doc, input.nodeId, input.rowId, origin(ctx))) }, doc);
   },
   async estimate_generation(ctx, input) {
     if (!input.frameId && !input.loose) {

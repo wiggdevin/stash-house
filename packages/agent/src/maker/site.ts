@@ -168,7 +168,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     const undo = async (): Promise<boolean> => {
       refundMakerBudget(ctx, "siteBuilds");
       if (!frame?.created || !ctx.canvas) return true;
-      const gone = removeOwnNodes(ctx.canvas, [frame.id], origin(ctx)).removed.includes(frame.id), synced = await flushOk(ctx);
+      const written = ctx.canvas, gone = removeOwnNodes(written, [frame.id], origin(ctx)).removed.includes(frame.id), synced = await flushOk(ctx, written);
       if (gone && synced) refundMakerBudget(ctx, "nodes");
       return gone;
     };
@@ -196,7 +196,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (now.makeId === makeId) return;
       if (now.makeId) throw new LinkTaken(now.makeId);
       try { runWithCanvasCap(ctx, doc, (t) => setFrameMake(t, frame!.id, makeId, origin(ctx))); } catch (e) { throw e instanceof ToolError ? new LinkTooLarge(e.message) : e; }
-      await ctx.flush?.();
+      await ctx.flush?.(doc);
     };
     const dropOwnDraft = async () => {
       if (!makeCreated) return;
@@ -204,7 +204,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (now && now.rev === 0) await ctx.api(`/makes/${makeId}`, { method: "DELETE" }).catch(() => null);
     };
     const unlinkable = async (why: string, rev: number): Promise<ToolError> => {
-      const gone = frame!.created ? removeOwnNodes(doc, [frame!.id], origin(ctx)).removed.includes(frame!.id) : true, synced = await flushOk(ctx);
+      const gone = frame!.created ? removeOwnNodes(doc, [frame!.id], origin(ctx)).removed.includes(frame!.id) : true, synced = await flushOk(ctx, doc);
       if (frame!.created && gone && synced) refundMakerBudget(ctx, "nodes");
       const frameNote = frame!.created ? (gone ? `frame ${frame!.id} was removed` : `frame ${frame!.id} could not be removed`) : `frame ${frame!.id} was left as it was`;
       return new ToolError(`${why}. The site was built but linking it to frame ${frame!.id} would pass the canvas size limit: ${frameNote}, and make ${makeId} (rev ${rev}) was kept with no frame linking it${synced ? "" : " (the sync did not answer)"}.`);
@@ -281,7 +281,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
     if (!now || boundSiteMake(ctx, src.id) !== site.makeId) return drop(`frame ${src.id} changed while its site was copied.`);
     const at = findFreeCentre(doc, { near: { x: now.left + now.width + FRAME_DUPLICATE_GAP, y: now.top }, width: now.width, height: now.height, gap: FRAME_DUPLICATE_GAP });
     try { createFrame(doc, { id: frameId, makeType: "site", presetId: now.presetId, width: now.width, height: now.height, name: input.title ?? `${now.name} copy`.slice(0, 200), background: now.background, x: at.x, y: at.y, makeId: copyId }, origin(ctx)); } catch { return drop("the copy could not be placed on the canvas."); }
-    try { await ctx.flush?.(); } catch { throw new ToolError(`frame ${frameId} with site make ${copyId} was placed, but the canvas did not confirm it was saved; check the canvas before copying again.`); }
+    try { await ctx.flush?.(doc); } catch { throw new ToolError(`frame ${frameId} with site make ${copyId} was placed, but the canvas did not confirm it was saved; check the canvas before copying again.`); }
     return untrusted({ frameId, makeId: copyId, rev: out.version.rev, sourceFrameId: src.id, sourceMakeId: site.makeId, sourceRev: out.sourceRev });
   },
   async read_site(ctx, input) {

@@ -37,7 +37,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (why && (refusal || why.endsWith("is locked"))) throw new ToolError(`${why}. Animate only layers you made or the user selected (or layers of such a frame).`);
     }
     doc.transact(() => { if (input.durationS !== undefined) setTiming(doc, frame.id, { durationS: input.durationS }, o); for (const { nodeId, steps } of plan) setAnim(doc, nodeId, steps, o); }, o);
-    await ctx.flush?.();
+    await ctx.flush?.(doc);
     const durationS = input.durationS ?? frame.durationS ?? MOTION_DEFAULTS.durationS;
     const nodes = plan.map(({ nodeId, steps }) => ({ nodeId, steps: steps.length, endsAtS: Math.round(Math.max(0, ...steps.map((s) => s.t + s.dur)) * 1000) / 1000 }));
     const late = nodes.filter((n) => n.endsAtS > durationS);
@@ -51,7 +51,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       resolve: async (capped) => {
         const make = capped ? { id: frame.makeId! } : await ensureMake(ctx, canvasId, { id: frame.id, name: frame.name || "Motion", makeType: "motion", makeId: frame.makeId ?? null });
         if (make.id !== frame.makeId) setFrameMake(doc, frame.id, make.id, origin(ctx));
-        await ctx.flush?.();
+        await ctx.flush?.(doc);
         const path = `/makes/${encodeURIComponent(make.id)}/motion/render`;
         return { makeId: make.id, path, current: await call<RenderState>(ctx, path, undefined, on501) };
       },

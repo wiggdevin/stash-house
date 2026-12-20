@@ -7,9 +7,10 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { readConfig } from "../src/config";
+import { CanvasWriteRefused } from "../src/errors";
 import { CanvasPeer } from "../src/peer";
 import { TOOL_HANDLERS as H, type ToolContext } from "../src/tools";
-import { BASE_ENV, jsonRes } from "./helpers";
+import { BASE_ENV, jsonRes, parseUntrusted } from "./helpers";
 
 // remove_nodes through a real sync server: the agent's peer, a person's browser and the server's stored document.
 // The undo route is stood in for by the test, which looks at what the server holds at the moment it is asked, and
@@ -28,7 +29,7 @@ const libraryThen = (api: ToolContext["api"]): ToolContext["api"] => async (path
   const read = (init?.method ?? "GET") === "GET" ? /^\/items\/([^/?]+)$/.exec(path) : null;
   return read ? jsonRes(200, { item: { id: decodeURIComponent(read[1]!), kind: "image", title: "Item", cover: null } }) : api(path, init);
 };
-type Env = { storedDoc: <T>(read: (d: Y.Doc) => T) => T; stored: () => string[]; storedVector: () => number[]; storedClocks: () => Map<number, number>; browser: Y.Doc; agent: () => Promise<CanvasPeer>; ctxFor: (peer: CanvasPeer, api: ToolContext["api"]) => ToolContext };
+type Env = { storedDoc: <T>(read: (d: Y.Doc) => T) => T; stored: () => string[]; storedVector: () => number[]; storedClocks: () => Map<number, number>; browser: Y.Doc; agent: (opts?: { timeoutMs?: number }) => Promise<CanvasPeer>; ctxFor: (peer: CanvasPeer, api: ToolContext["api"]) => ToolContext };
 async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "stash-remove-sync-"));
   vi.stubEnv("STASH_DB", join(dir, "stash.db")); vi.stubEnv("STASH_CANVAS_DB", join(dir, "canvas.db")); vi.stubEnv("STASH_STORE_MEDIA", join(dir, "store"));
@@ -54,15 +55,15 @@ async function withSync(canvasId: string, fn: (env: Env) => Promise<void>) {
       storedVector: () => load((d) => [...Y.encodeStateVector(d)]),
       storedClocks: () => load((d) => Y.decodeStateVector(Y.encodeStateVector(d))),
       browser,
-      agent: async () => {
-        const peer = await CanvasPeer.open({ url, canvasId, documentName: grant.name, token: grant.token, agentName: AGENT });
+      agent: async (opts = {}) => {
+        const peer = await CanvasPeer.open({ url, canvasId, documentName: grant.name, token: grant.token, agentName: AGENT, ...opts });
         peers.push(peer);
         return peer;
       },
       // the library the undo checks a removal against: every item the server resolves (resolveItem above) is there
       // as mcp-main.ts wires a run: the canvas is read through the peer, which reloads it after a refused write
       ctxFor: (peer, api) => ({
-        config, api: libraryThen(api), get canvas() { return peer.doc; }, flush: () => peer.flush(), ready: () => peer.ready(),
+        config, api: libraryThen(api), get canvas() { return peer.doc; }, flush: (written) => peer.flush(written), ready: () => peer.ready(),
         applyExact: (doc, update, origin) => peer.applyExact(doc, update, origin), budget: { generations: 0, removals: 0 },
       }),
     });
@@ -343,5 +344,101 @@ it.each([
     await until(() => equal(env.storedDoc((d) => rowsOf(d, card)), after) && equal(rowsOf(peer.doc, card), after), "the card back on the server, as the person left it");
     await pause(200);
     expect(rowsOf(env.browser, card)).toEqual(after);
+  });
+}, 30_000);
+
+const STALE = "nothing was removed: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
+
+it("calls that wait behind a removal the sync server refuses, or outlast the reload it causes, write to the reloaded copy: what they report placed is on the server and in a fresh peer", async () => {
+  await withSync("remove-queued", async (env) => {
+    const peer = await env.agent();
+    const a = await placed(env, peer, "syn-a");
+    await until(() => leftOf(env.browser, a) === 0, "the card in the browser");
+
+    // the person moves the card: the server has the move, the agent sees it only after its own removal has gone out,
+    // and the removal's record is registered only once the other calls are waiting
+    let register = () => {}, release = () => {};
+    const registered = new Promise<void>((r) => { register = r; });
+    const route = undoRoute("remove-queued", async () => { await registered; setTimeout(release, 200); });
+    release = holdIncoming(peer);
+    moveBy(env.browser, [a], 100, 0, LOCAL);
+    await until(() => env.storedDoc((d) => leftOf(d, a)) === 100, "the person's move on the server");
+
+    const ctx = env.ctxFor(peer, route.api), stale = peer.doc, library = ctx.api;
+    let answerLookup = () => {};
+    const lookup = new Promise<void>((r) => { answerLookup = r; });
+    ctx.api = async (path, init) => {
+      if (path === "/agent/research") return jsonRes(200, { item: { id: "syn-web", kind: "image", title: "Saved", cover: null } });
+      if (path === "/items/syn-late") await lookup; // place_item's item lookup outlasts the reload
+      return library(path, init);
+    };
+    const removal = H.remove_nodes(ctx, { nodeIds: [a] });
+    await until(() => route.kept.length === 1, "the removal's record, not yet answered");
+    const queued = H.place_assets(ctx, { items: [{ itemId: "syn-b", x: 300, y: 0 }] });
+    const saved = H.save_web_asset(ctx, { url: "https://example.com/saved.png", placeOnCanvas: true });
+    const late = H.place_item(ctx, { itemId: "syn-late", x: 600, y: 0 });
+    await pause(200); // place_assets and save_web_asset wait behind the removal, place_item on its lookup
+    register();
+    await expect(removal).rejects.toThrow(STALE);
+    expect(ctx.canvas).not.toBe(stale); // the refusal reloaded the copy
+    answerLookup();
+
+    const [assets, web, item] = (await Promise.all([queued, saved, late])) as [{ nodeIds: string[]; outcomes: { status: string }[] }, unknown, { nodeId: string }];
+    const made = [assets.nodeIds[0]!, parseUntrusted(web).placed.nodeId as string, item.nodeId];
+    expect(assets.outcomes.map((o) => o.status)).toEqual(["placed"]);
+    expect(parseUntrusted(web).placed.alreadyPlaced).toBeUndefined();
+    await until(() => made.every((id) => env.stored().includes(id)), "every reported placement on the server");
+    expect(ids(stale)).toEqual([]); // nothing went to the copy the peer dropped (it holds only the refused removal)
+    const fresh = await env.agent();
+    expect(ids(fresh.doc).sort()).toEqual([a, ...made].sort());
+    expect(leftOf(fresh.doc, a)).toBe(100);
+    expect(ctx.budget.removals).toBe(0);
+
+    // the dropped copy is confirmed by what the server holds: what it wrote before the refusal is there, and a change
+    // written to it after the reload went nowhere and is never reported as saved
+    await expect(peer.flush(stale)).resolves.toBeUndefined();
+    agentPlaceItem(stale, { itemId: "syn-ghost", itemKind: "image", x: 900, y: 0 }, `agent:${AGENT}`);
+    const ghost = peer.flush(stale);
+    await expect(ghost).rejects.toBeInstanceOf(CanvasWriteRefused);
+    await expect(ghost).rejects.toThrow("the change did not reach the canvas: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas was reloaded, so look at the canvas again");
+    await pause(200);
+    expect(env.stored().sort()).toEqual([a, ...made].sort());
+  });
+}, 30_000);
+
+it("a removal the sync server answers only after the flush gives up is reported as unknown, keeps its charge until the server's copy settles it, and then gives it back and cancels its record", async () => {
+  await withSync("remove-slow-refusal", async (env) => {
+    const peer = await env.agent({ timeoutMs: 1000 });
+    const a = await placed(env, peer, "syn-a"), b = await placed(env, peer, "syn-b");
+    await until(() => leftOf(env.browser, a) === 0, "the card in the browser");
+
+    // the person's move reaches the server; the agent hears nothing, its removal's refusal included, until release
+    const route = undoRoute("remove-slow-refusal");
+    const release = holdIncoming(peer);
+    moveBy(env.browser, [a], 100, 0, LOCAL);
+    await until(() => env.storedDoc((d) => leftOf(d, a)) === 100, "the person's move on the server");
+
+    const ctx = env.ctxFor(peer, route.api);
+    ctx.config = { ...ctx.config, maxRemovals: 1 };
+    await expect(H.remove_nodes(ctx, { nodeIds: [a] })).rejects.toThrow(
+      "the removal was sent and recorded for undo, but the sync server has neither confirmed nor refused it (the sync server did not confirm the write), so it may not be on the canvas; look at the canvas before you remove anything else. Until the canvas shows whether it applied, it counts against this run's removals",
+    );
+    expect(ctx.budget.removals).toBe(1);
+    expect(route.cancels).toEqual([]);
+    // still unanswered: the next removal waits for the answer once more, then counts the open charge and says why
+    await expect(H.remove_nodes(ctx, { nodeIds: [b] })).rejects.toThrow(
+      "this run may remove at most 1 nodes (0 left); 1 of them is in a removal the sync server has not confirmed or refused yet, counted until the canvas shows whether it applied",
+    );
+    expect(route.cancels).toEqual([]);
+
+    release(); // the refusal arrives, long after the flush gave up
+    await until(() => !peer.live(), "the refusal at the agent");
+    expect(await H.remove_nodes(ctx, { nodeIds: [b] })).toMatchObject({ removed: [b], undoRecorded: true });
+    expect(route.cancels).toEqual([1]); // settled from the reloaded copy: never applied, so its record is cancelled
+    expect(ctx.budget.removals).toBe(1); // b's alone
+    await until(() => !env.stored().includes(b) && !ids(env.browser).includes(b), "b's removal on the server and in the browser");
+    expect(env.storedDoc((d) => leftOf(d, a))).toBe(100); // the person's move stays
+    expect(undoReceipt(env, route.kept)).toEqual({ restored: [b], notApplied: [a] });
+    await until(() => env.stored().includes(b), "b's restore on the server");
   });
 }, 30_000);

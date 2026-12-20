@@ -109,7 +109,7 @@ export async function main(): Promise<void> {
   // canvas is read through the peer at each call: a write the sync server refuses makes the peer reload its copy
   const server = buildServer({
     config, api, workspaceId: peer?.workspaceId, get canvas() { return peer?.doc ?? null; }, peerManager,
-    flush: peer ? () => peer.flush() : undefined, ready: peer ? () => peer.ready() : undefined,
+    flush: peer ? (written) => peer.flush(written) : undefined, ready: peer ? () => peer.ready() : undefined,
     applyExact: peer ? (doc, update, origin) => peer.applyExact(doc, update, origin) : undefined,
     budget: { generations: 0, removals: 0, views: 0, maker: {} }, jobs: new Set(),
   });
