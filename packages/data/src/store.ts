@@ -29,27 +29,59 @@ function markReady(db: DatabaseSync, ready: WeakSet<DatabaseSync>): void {
   PENDING_READY.set(db, [...(PENDING_READY.get(db) ?? []), { ready, depth }]);
 }
 
+/**
+ * The error with which SQLite rolled back, on its own, a transaction this module opened (disk full: SQLITE_FULL, and
+ * other I/O errors), noticed inside a nested level. The levels around it are still running; they end by throwing it.
+ */
+const LOST = new WeakMap<DatabaseSync, unknown>();
+
+/**
+ * SQLite rolled the whole transaction back by itself under nested level `depth`. Whatever the levels around it still
+ * run must not commit statement by statement, so they get a transaction again (with their savepoints) that only
+ * rolls back: they end by throwing the error that lost the first one. Nothing made in the lost one exists any more.
+ */
+function holdLostTransaction(db: DatabaseSync, depth: number, error: unknown): void {
+  if (!LOST.has(db)) LOST.set(db, error);
+  try {
+    // Deferred: it takes no lock, so it cannot fail on a busy database, and it never commits anyway.
+    db.exec("BEGIN");
+    for (let d = 1; d < depth; d++) db.exec(`SAVEPOINT stash_sp_${d}`);
+  } catch { /* the levels around still throw the error instead of committing */ }
+}
+
+/**
+ * Runs `fn` in a transaction, or in a savepoint inside one this module opened, and commits or releases it. When `fn`
+ * throws, the transaction or savepoint rolls back and the error is thrown as it was. When SQLite has already rolled
+ * the transaction back by itself (disk full), no second rollback runs (it would fail and hide that error). Inside a
+ * nested level the levels around it then end by throwing that same error, even if they caught it, and nothing they
+ * write after it commits.
+ */
 export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   const depth = TX_DEPTH.get(db) ?? 0, name = `stash_sp_${depth}`;
+  if (depth > 0 && LOST.has(db)) throw LOST.get(db);
   db.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ${name}`);
   TX_DEPTH.set(db, depth + 1);
   try {
     const out = fn();
     if (out instanceof Promise) throw new Error("transaction callbacks must be synchronous");
+    // `fn` caught the error that lost the transaction around it: what it wrote since must not commit either.
+    if (LOST.has(db)) throw LOST.get(db);
     db.exec(depth === 0 ? "COMMIT" : `RELEASE ${name}`);
     if (depth === 0) { for (const p of PENDING_READY.get(db) ?? []) p.ready.add(db); PENDING_READY.delete(db); }
     return out;
   } catch (e) {
-    try { db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`); }
-    finally {
-      // Forgotten even when the rollback itself fails: SQLite may already have rolled the whole transaction back on
-      // its own (disk full), and then nothing made in it exists any more.
-      const kept = db.isTransaction ? (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth) : [];
-      if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
-    }
-    throw e;
+    if (db.isTransaction) {
+      try { db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`); } catch { /* the error that got here is the one to report */ }
+    } else if (depth > 0) holdLostTransaction(db, depth, e);
+    // Tables made in what rolled back no longer exist; all of them when SQLite rolled the whole transaction back.
+    const kept = db.isTransaction && !LOST.has(db) ? (PENDING_READY.get(db) ?? []).filter((p) => p.depth <= depth) : [];
+    if (kept.length) PENDING_READY.set(db, kept); else PENDING_READY.delete(db);
+    throw LOST.has(db) ? LOST.get(db) : e;
   }
-  finally { TX_DEPTH.set(db, depth); }
+  finally {
+    TX_DEPTH.set(db, depth);
+    if (depth === 0) LOST.delete(db);
+  }
 }
 
 export class MoveSaveError extends Error {}
@@ -268,6 +300,8 @@ export class Store {
     return this.getBoard(id)!;
   }
   transaction<T>(fn: () => T): T { return runInTransaction(this.#db, () => { this.assertActive(); return fn(); }); }
+  /** True while this store's connection has an open transaction, whoever opened it. */
+  get inTransaction(): boolean { return this.#db.isTransaction; }
   addSaves(boardId: string, itemIds: string[], part: string | null = null, idOf: (itemId: string) => string = () => uid("s")): Save[] {
     this.transaction(() => {
       for (const id of itemIds) this.assertItemReference(id);
