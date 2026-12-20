@@ -149,6 +149,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
 
 function rollBack(doc: Doc, o: OpOrigin, r: { newFrames: string[]; created: Set<string>; reusedId: string | null; wrote: FrameMakeFields; prev: FrameMakeFields; makeId: string | null }): string[] {
   const left: string[] = [];
+  // a reused shot 1 that links another make now is someone else's: its caption, shot fields and the layers this call
+  // added there stay as they are, like a new frame that was linked to another make
+  const relinked = r.reusedId && r.makeId && linksOther(doc, r.reusedId, r.makeId) ? r.reusedId : null;
+  if (relinked) left.push(`frame ${relinked} was left as it is: it links make ${getFrame(doc, relinked)!.makeId} now`);
   doc.transact(() => {
     const go: string[] = [];
     for (const id of r.newFrames) {
@@ -161,9 +165,9 @@ function rollBack(doc: Doc, o: OpOrigin, r: { newFrames: string[]; created: Set<
       else go.push(id);
     }
     const fresh = new Set(r.newFrames);
-    for (const f of listFrames(doc)) if (!fresh.has(f.id)) go.push(...frameChildIds(doc, f.id).filter((id) => r.created.has(id)));
+    for (const f of listFrames(doc)) if (!fresh.has(f.id) && f.id !== relinked) go.push(...frameChildIds(doc, f.id).filter((id) => r.created.has(id)));
     for (const id of removeOwnNodes(doc, go, o).refused) left.push(`node ${id} was left: it is locked`);
-    if (r.reusedId) restoreFrameMake(doc, r.reusedId, r.wrote, r.prev, o);
+    if (r.reusedId && !relinked) restoreFrameMake(doc, r.reusedId, r.wrote, r.prev, o);
   }, o);
   return left;
 }

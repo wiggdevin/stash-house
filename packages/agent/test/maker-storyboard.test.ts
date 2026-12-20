@@ -182,6 +182,18 @@ describe("W1-A rollback and concurrent edit safety", () => {
     expect(c3.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([`/makes/${NEW}`]);
   });
 
+  it("leaves a reused shot 1 that a person linked to another make while the board was saved: its caption and layers stay", async () => {
+    const d = createCanvasDoc(), f = handFrame(d), c = makeTestCtx({ canvas: d, selected: [f], routes: okRoutes });
+    // the board is written, then a person links shot 1 to another make before the sync server confirms the board
+    failFlush(c.ctx, () => setFrameMake(d, f, OTHER, LOCAL));
+    const err = await H.make_storyboard(c.ctx, sbInput([{ caption: "Opening", text: "INT. NIGHT" }, { caption: "Second" }])).then(() => null, (e: Error) => e);
+    expect(err?.message).toBe(`The storyboard could not be made. Cleanup was not complete: frame ${f} was left as it is: it links make ${OTHER} now.`);
+    expect(listFrames(d).map((x) => x.id)).toEqual([f]); // the new shot is taken back
+    expect(getFrame(d, f)).toMatchObject({ makeId: OTHER, shotCaption: "Opening" });
+    expect(frameChildren(d, f).map((n) => n.type)).toEqual(["text"]);
+    expect(c.calls.filter((x) => x.method === "DELETE").map((x) => x.path)).toEqual([`/makes/${NEW}`]); // no frame links it
+  });
+
   it("handles POST races, 200 existing makes, concurrent edits, locks, moved layers and failed cleanup", async () => {
     for (const [label, mutate, re] of [
       ["added layer", (d: Y.Doc, f: string) => void addText(d, { frameId: f, text: "hi", width: 100, height: 40 }, LOCAL), /changed/],
@@ -209,9 +221,10 @@ describe("W1-A rollback and concurrent edit safety", () => {
     const dConc = createCanvasDoc(), fc = handFrame(dConc); setShot(dConc, fc, { shotCaption: "Old", shotTransition: "fade" }, LOCAL);
     const cConc = makeTestCtx({ canvas: dConc, selected: [fc], routes: okRoutes });
     failFlush(cConc.ctx, () => { setShot(dConc, fc, { shotCaption: "User edit", shotTransition: "cut" }, LOCAL); setFrameMake(dConc, fc, OTHER, LOCAL); });
-    await expect(H.make_storyboard(cConc.ctx, shotsN(8))).rejects.toThrow();
+    await expect(H.make_storyboard(cConc.ctx, shotsN(8))).rejects.toThrow(`frame ${fc} was left as it is: it links make ${OTHER} now`);
     expect(getFrame(dConc, fc)).toMatchObject({ shotCaption: "User edit", shotTransition: "cut", makeId: OTHER });
-    expect("shotType" in getFrame(dConc, fc)!).toBe(false);
+    // linked to another make, the frame is that make's now: the rollback leaves it whole, the shot type this call wrote too
+    expect("shotType" in getFrame(dConc, fc)!).toBe(true);
 
     const dB3 = createCanvasDoc(), oldF = createFrame(dB3, { makeType: "ad", presetId: "ad-square", x: -9000, y: 0 }, AGENT);
     const older = addText(dB3, { frameId: oldF, text: "older", width: 200, height: 40 }, AGENT);

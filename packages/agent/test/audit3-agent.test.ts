@@ -153,6 +153,30 @@ describe("build_site under maxCardCanvasBytes", () => {
       expect([deletes(c.calls), nodesUsed(c.ctx), c.ctx.budget.maker?.siteBuilds]).toEqual([[], expNodes, 1]);
     }
 
+    // a person links the new frame to another make right before the cleanup reads the canvas: the frame stays theirs
+    {
+      const OTHER = "m_" + "7".repeat(32);
+      let doc!: Y.Doc, agentFrame = "", built = false, after = 0;
+      const c = ctxFor({
+        "POST /makes": (x) => ((agentFrame = x.body.frameId), [201, { make: makeRow(x) }]),
+        [`POST /makes/${MAKE}/site/build`]: () => {
+          // the canvas grows while the site is built, so linking the frame would pass the cap
+          createFrame(doc, { makeType: "site", presetId: "site-desktop", name: "Person", x: 9000, y: 9000 }, "local-user");
+          built = true;
+          return [200, { state: mkSiteState({ frameId: agentFrame, rev: 1, spec: SITE_SPEC }), version: siteVersion(1) }];
+        },
+        [`DELETE /makes/${MAKE}`]: () => [200, { deleted: MAKE }],
+      });
+      doc = c.doc;
+      c.ctx.config = { ...c.ctx.config, maxCardCanvasBytes: sizes(doc).linked };
+      // reads of the canvas after the build: the link's, then the cleanup's, which brings the person's link
+      c.ctx.latest = async () => { if (built && ++after === 2) setFrameMake(doc, agentFrame, OTHER, "local-user"); };
+      const err = await H.build_site(c.ctx, { title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+      expect(err?.message).toMatch(new RegExp(`too large[\\s\\S]*frame ${agentFrame} was left: it links make ${OTHER} now, and make ${MAKE} \\(rev 1\\) was kept with no frame linking it\\.$`));
+      expect(listFrames(doc).filter((f) => f.name !== "Person").map((f) => [f.id, f.makeId])).toEqual([[agentFrame, OTHER]]);
+      expect([deletes(c.calls), nodesUsed(c.ctx)]).toEqual([[], 1]);
+    }
+
     let doc2!: Y.Doc;
     const c2 = ctxFor({
       "POST /makes": (x) => (createFrame(doc2, { makeType: "site", presetId: "site-desktop", name: "Person", x: 9000, y: 9000 }, "local-user"), [201, { make: makeRow(x) }]),

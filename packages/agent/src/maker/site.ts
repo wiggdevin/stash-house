@@ -9,7 +9,7 @@ import { resolvedSelection } from "../seen";
 import { untrusted } from "../untrusted";
 import { EXACT_PALETTE_KINDS, paletteCopies, paletteCopyWarnings } from "./palette-copy";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, currentCanvas, editRefusal, flushOk, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { apiFetch, currentCanvas, editRefusal, flushOk, linksOther, MAX_VIEW_CALLS, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "build_site" | "edit_site" | "rebuild_site_section" | "read_site" | "change_site" | "duplicate_site";
 export const SITE_CHANGE_BODY_MAX = 1 << 20;
@@ -175,6 +175,8 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (!frame?.created) return true;
       let written: typeof doc;
       try { written = await currentCanvas(ctx); } catch { return false; }
+      // a frame a person linked to another make meanwhile is theirs now, and stays
+      if (linksOther(written, frame.id, makeId ?? null)) return false;
       const gone = !getFrame(written, frame.id) || removeOwnNodes(written, [frame.id], origin(ctx)).removed.includes(frame.id), synced = await flushOk(ctx, written);
       if (gone && synced) refundMakerBudget(ctx, "nodes");
       return gone;
@@ -212,9 +214,11 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (now && now.rev === 0) await ctx.api(`/makes/${makeId}`, { method: "DELETE" }).catch(() => null);
     };
     const unlinkable = async (why: string, rev: number): Promise<ToolError> => {
-      const gone = frame!.created ? removeOwnNodes(doc, [frame!.id], origin(ctx)).removed.includes(frame!.id) : true, synced = await flushOk(ctx, doc);
-      if (frame!.created && gone && synced) refundMakerBudget(ctx, "nodes");
-      const frameNote = frame!.created ? (gone ? `frame ${frame!.id} was removed` : `frame ${frame!.id} could not be removed`) : `frame ${frame!.id} was left as it was`;
+      // taken back on the canvas as the sync server holds it now: a frame a person linked to another make meanwhile stays
+      const now = await currentCanvas(ctx).catch(() => doc), relinked = linksOther(now, frame!.id, makeId) ? getFrame(now, frame!.id)!.makeId : null;
+      const gone = frame!.created && !relinked ? removeOwnNodes(now, [frame!.id], origin(ctx)).removed.includes(frame!.id) : !frame!.created, synced = await flushOk(ctx, now);
+      if (frame!.created && !relinked && gone && synced) refundMakerBudget(ctx, "nodes");
+      const frameNote = relinked ? `frame ${frame!.id} was left: it links make ${relinked} now` : frame!.created ? (gone ? `frame ${frame!.id} was removed` : `frame ${frame!.id} could not be removed`) : `frame ${frame!.id} was left as it was`;
       return new ToolError(`${why}. The site was built but linking it to frame ${frame!.id} would pass the canvas size limit: ${frameNote}, and make ${makeId} (rev ${rev}) was kept with no frame linking it${synced ? "" : " (the sync did not answer)"}.`);
     };
     const spec = { title: input.title, lang: "en", palette: input.palette ?? [], fontItemIds: input.fontItemIds ?? [], pages: input.pages, mode: input.mode ?? siteModeOf(input.pages), ...(input.header ? { header: input.header } : {}), ...(input.footer ? { footer: input.footer } : {}) };

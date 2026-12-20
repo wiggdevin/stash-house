@@ -121,6 +121,22 @@ describe("build_site rollback & siteModeOf", () => {
     expect(rNoSel.ctx.budget.maker?.siteBuilds ?? 0).toBe(0);
   });
 
+  it("leaves a new site frame that a person linked to another make while the build was refused, and still takes back its own draft make", async () => {
+    const OTHER = "m_" + "c".repeat(32), doc = createCanvasDoc();
+    let frameId = "";
+    const r = sCtx({
+      "POST /makes": (c) => (frameId = c.body.frameId, [201, { make: siteMake(c.body.frameId) }]),
+      // the person links the frame to another make while the site is being built, and the build is refused
+      [`POST /makes/${MAKE}/site/build`]: () => (setFrameMake(doc, frameId, OTHER, "local-user"), [422, { error: LONG }]),
+      [`GET /makes/${MAKE}/site`]: () => [200, siteState({ frameId, rev: 0 })],
+      [`DELETE /makes/${MAKE}`]: () => [200, { ok: true }],
+    }, [], doc);
+    await expect(SITE.build_site(r.ctx, { title: "Drop", pages } as never)).rejects.toThrow(/END: data-sc-stagger/);
+    expect(listFrames(doc).map((f) => [f.id, f.makeId])).toEqual([[frameId, OTHER]]);
+    expect(r.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([`/makes/${MAKE}`]); // its draft, which no frame links
+    expect(r.ctx.budget.maker?.nodes).toBe(1); // the frame stays on the canvas
+  });
+
   it("siteModeOf detects data-sc-* scroll attributes", () => {
     for (const html of ['<ul data-sc-in data-sc-stagger="60"><li>a</li></ul>', '<p data-sc-count="0 40">40</p>', '<h1 data-sc-cue="0.2">a</h1>']) {
       expect(siteModeOf([{ sections: [{ html }] }]), html).toBe("scroll");
