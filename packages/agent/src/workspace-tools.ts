@@ -9,7 +9,7 @@ import {
   resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
   type LivePanelNode, type PlaceAssetOutcome, type PlaceAssetsItemInput, type WorkspaceAgentToolName,
 } from "@stash/schema";
-import type { Doc } from "yjs";
+import type { AbstractType, Doc } from "yjs";
 import { inCanvasOrder } from "./canvas-order";
 import { ToolError } from "./errors";
 import { clientAckErrorText, clientAckProblem } from "./client-ack";
@@ -28,8 +28,11 @@ import { provenanceForSave, rememberResearchProvenance, researchMemory } from ".
 import { isOwnerAutonomous, runWithCanvasCap } from "./room";
 import type { ToolContext, ToolHandlers } from "./tools";
 import { untrusted } from "./untrusted";
+import { noteHeld } from "./write-marks";
 
 type Json = Record<string, any>;
+/** A node the call reports as already on the canvas is confirmed by the write that placed it there (write-marks.ts). */
+const holdsNode = (doc: Doc, id: string) => noteHeld(doc, doc.getMap<unknown>("artboards").get(id) as AbstractType<unknown> | undefined);
 
 const safeDocOp = <T>(fn: () => T, fallback: string): T => {
   try { return fn(); } catch (e) { if (e instanceof ToolError) throw e; throw new ToolError(e instanceof Error ? e.message.slice(0, 500) : fallback); }
@@ -735,7 +738,9 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         ...(sectionId ? { sectionId } : {}),
       });
       // Confirm with the sync server whenever a node is reported as on the canvas: an already_placed slot may be one an
-      // earlier call wrote locally whose sync was never confirmed, and success must not rest on that copy alone.
+      // earlier call wrote locally whose sync was never confirmed, and success must not rest on that copy alone. Such a
+      // slot is confirmed by the write that placed it, never held up by another call's later write.
+      for (const had of existing.values()) holdsNode(doc, had.nodeId);
       if (result.nodeIds.length) await confirmSync(flush, `place_assets on canvas ${canvasId}`);
       if (!result.nodeIds.length) {
         // nothing above writes on a call that places nothing; should anything have, it is confirmed or the error says so
@@ -1064,6 +1069,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         for (let n = 0; n < SAVE_CARD_SLOTS && !slotId; n++) {
           const id = slotNodeId(scope, savedItem.id, n), had = get<Json>(doc, "artboards", id);
           if (had?.type === "item" && had.itemId === savedItem.id && createdByOrigin(had, o)) {
+            holdsNode(doc, id);
             await confirmSync(flush, `save_web_asset on canvas ${canvasId}`);
             return { canvasId, nodeId: id, alreadyPlaced: true as const };
           }

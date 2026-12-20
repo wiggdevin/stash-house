@@ -8,7 +8,7 @@ import { createHarness, pause, readStoredDoc, settled, setDefaultOrigins, until 
 // A writer that asks for exact removals (?stash_exact=removals, the agent's canvas peer) has an update refused when it
 // removes a node or group that a person already removed, or that holds an edit the writer never received. The person's
 // change stays, and the writer's clock never reaches the server, so an undo record that relies on it restores nothing.
-// Such a writer sends the state each removal was made on right before it (exactBaseMessage), as the agent's peer does;
+// Such a writer sends the state each removal was made on, a snapshot, right before it (exactBaseMessage), as the agent's peer does;
 // a removal without it is refused.
 
 setDefaultOrigins();
@@ -30,7 +30,7 @@ function updateOf(doc: Y.Doc, edit: (d: Y.Doc) => void): Uint8Array {
 }
 /** An exact writer's removal: the state it is made on goes first, then the removal, as the agent's peer sends them. */
 function exactRemove(writer: { provider: HocuspocusProvider }, doc: Y.Doc, ids: string[]) {
-  writer.provider.sendStateless(exactBaseMessage(Y.encodeStateVector(doc)));
+  writer.provider.sendStateless(exactBaseMessage(Y.snapshot(doc)));
   remove(doc, ids, A);
 }
 /** Incoming messages wait until the returned release is called, as if the network held them. */
@@ -121,7 +121,7 @@ describe("sync server refuses an exact writer's stale removal", { timeout: 30_00
     expect(readStoredDoc(s.db, name, (d) => ops.listItemNodes(d).length)).toBe(0);
   });
 
-  it("does not check a sync step 2: a writer that reconnects with older removals and an edit made offline is admitted", async () => {
+  it("checks a sync step 2 only for removals the server lacks: a writer that reconnects with a removal it already stored and an edit made offline is admitted", async () => {
     const s = await h.start(), canvasId = "stale-reconnect", name = canvasDocName("personal", canvasId);
     const doc = createCanvasDoc();
     const first = await h.synced(s.port, canvasId, { doc, query: EXACT });

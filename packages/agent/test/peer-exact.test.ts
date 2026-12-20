@@ -1,11 +1,11 @@
 import { MessageType } from "@hocuspocus/provider";
-import { canvasDocName, LOCAL, ops, remove } from "@stash/doc";
+import { canvasDocName, exactConfirmedMessage, LOCAL, ops, readExactBase, remove } from "@stash/doc";
 import { afterEach, expect, it, vi } from "vitest";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 import { CanvasWriteRefused } from "../src/errors";
 import { CanvasPeer, STALE_REMOVAL_REASON } from "../src/peer";
-import { withWriteMarks } from "../src/write-marks";
+import { noteHeld, withWriteMarks } from "../src/write-marks";
 
 // The agent's canvas peer asks for exact removals, sends one only as its own update message on a live connection, and
 // when the server refuses a write, or the connection drops before an exact removal is confirmed, it stops: it never
@@ -48,9 +48,11 @@ class MockSocket extends EventTarget {
   }
   close() { this.readyState = 3; queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1006 }))); }
   receive(...message: number[]) { this.dispatchEvent(new MessageEvent("message", { data: Uint8Array.from([...header, ...message]).buffer })); }
-  handshake(server: Y.Doc) {
+  /** The server's side of a sync, as an exact-removals server sends it: unless `unchecked`, it confirms it checks removals. */
+  handshake(server: Y.Doc, { unchecked = false } = {}) {
     const scope = new TextEncoder().encode("read-write");
     this.receive(MessageType.Auth, 2, scope.length, ...scope);
+    if (!unchecked) { const ok = new TextEncoder().encode(exactConfirmedMessage("removals")); this.receive(MessageType.Stateless, ...varUint(ok.length), ...ok); }
     const update = Y.encodeStateAsUpdate(server), vector = Y.encodeStateVector(server);
     this.receive(MessageType.Sync, messageYjsSyncStep2, ...varUint(update.length), ...update);
     this.receive(MessageType.Sync, messageYjsSyncStep1, ...varUint(vector.length), ...vector);
@@ -60,10 +62,10 @@ class MockSocket extends EventTarget {
 }
 const varUint = (n: number) => { const out: number[] = []; while (n > 0x7f) { out.push((n & 0x7f) | 0x80); n >>>= 7; } out.push(n); return out; };
 
-async function openPeer(server: Y.Doc, index: number): Promise<CanvasPeer> {
+async function openPeer(server: Y.Doc, index: number, opts: { unchecked?: boolean } = {}): Promise<CanvasPeer> {
   const opening = CanvasPeer.open({ url: "ws://127.0.0.1:5831", canvasId: "exact", documentName, token: "fixture", agentName: "test", timeoutMs: 4000 });
   const socket = await vi.waitFor(() => { expect(MockSocket.sockets[index]?.syncRequested).toBe(true); return MockSocket.sockets[index]!; });
-  socket.handshake(server);
+  socket.handshake(server, opts);
   return opening;
 }
 /** The update that removes `id`, made on a copy of the peer's canvas. */
@@ -161,14 +163,20 @@ it("sends the state each change that removes a canvas entry was made on right be
   const b = ops.placeItem(server, { itemId: "b", itemKind: "image", x: 600, y: 0 }, LOCAL);
   const peer = await openPeer(server, 0);
   try {
-    const socket = MockSocket.sockets[0]!, base = (sv: Uint8Array) => ({ stateless: "stash_exact_base:" + Buffer.from(sv).toString("base64") });
-    const kinds = () => socket.sent.map((m) => ("stateless" in m ? "base" : "update"));
+    const socket = MockSocket.sockets[0]!, kinds = () => socket.sent.map((m) => ("stateless" in m ? "base" : "update"));
+    // the base is a snapshot of the copy as the change found it (its state vector and its deletions), under the
+    // snapshot prefix: never the older state-vector form, which the server reads as no base
+    const baseOf = (m: (typeof socket.sent)[number] | undefined) => {
+      const payload = m && "stateless" in m ? m.stateless : "";
+      expect(payload.startsWith("stash_exact_snapshot:")).toBe(true);
+      return readExactBase(payload);
+    };
 
     // an exact removal: its base is the copy's state when the removal was made, sent first
     socket.sent.length = 0;
-    const before = Y.encodeStateVector(peer.doc), removal = removalOf(peer.doc, a);
+    const before = Y.snapshot(peer.doc), removal = removalOf(peer.doc, a);
     peer.applyExact(peer.doc, removal, "agent:test");
-    expect(socket.sent[0]).toEqual(base(before));
+    expect(Y.equalSnapshots(baseOf(socket.sent[0])!, before)).toBe(true);
     expect(kinds()).toEqual(["base", "update"]);
 
     // a placement or a move removes no canvas entry: it goes alone
@@ -180,10 +188,12 @@ it("sends the state each change that removes a canvas entry was made on right be
 
     // any other change that removes an entry, such as an ordinary removal, carries its base too
     socket.sent.length = 0;
-    const at = Y.encodeStateVector(peer.doc);
+    const at = Y.snapshot(peer.doc);
     remove(peer.doc, [b], "agent:test");
-    expect(socket.sent[0]).toEqual(base(at));
+    expect(Y.equalSnapshots(baseOf(socket.sent[0])!, at)).toBe(true);
     expect(kinds()).toEqual(["base", "update"]);
+    // the copy's deletions are part of it: a, removed before, is deleted in b's base
+    expect(Y.isDeleted(baseOf(socket.sent[0])!.ds, peer.doc.getMap("artboards")._map.get(a)!.id)).toBe(true);
   } finally { peer.close(); server.destroy(); }
 });
 
@@ -341,5 +351,85 @@ it("confirms a tool call's write once the server acknowledges the message that c
     expect(all).toBe(false);
     ack();
     await flushing;
+  } finally { peer.close(); server.destroy(); }
+});
+
+it("never sends a removal on a connection whose server did not confirm it checks removals: nothing is removed, and the copy is reloaded", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0, { unchecked: true }); // a server that does not know the check stores every write
+  try {
+    const first = MockSocket.sockets[0]!, copy = peer.doc;
+    // an exact removal is refused before it touches the copy
+    expect(() => peer.applyExact(copy, removalOf(copy, a), "agent:test")).toThrow(/^the sync server did not confirm that it checks this run's removals against the canvas, so the removal was not sent; nothing was removed$/);
+    expect(ops.listItemNodes(copy).map((n) => n.id)).toEqual([a]);
+    // other writes go out as before
+    first.sent.length = 0;
+    ops.placeItem(copy, { itemId: "b", itemKind: "image", x: 600, y: 0 }, "agent:test");
+    expect(first.sent.map((m) => ("stateless" in m ? "base" : "update"))).toEqual(["update"]);
+    // a removal through the canvas ops is never sent: the peer stops, and the call that made it fails
+    first.sent.length = 0;
+    const { removing } = withWriteMarks({ removing: async () => { remove(copy, [a], "agent:test"); return peer.flush(copy); } });
+    const call = removing();
+    expect(first.sent).toEqual([]);
+    expect(peer.live()).toBe(false);
+    const ready = peer.ready();
+    const second = await openPeerSocket(1, server); // this server confirms
+    await ready;
+    await expect(call).rejects.toThrow(/^the change did not reach the canvas: the sync server did not confirm that it checks this run's removals against the canvas, so the removal was not sent; /);
+    expect(ops.listItemNodes(peer.doc).map((n) => n.id)).toEqual([a]);
+    // on a confirmed connection the same removal goes out with its base
+    remove(peer.doc, [a], "agent:test");
+    expect(second.sent.map((m) => ("stateless" in m ? "base" : "update"))).toEqual(["base", "update"]);
+  } finally { peer.close(); server.destroy(); }
+});
+
+it("forgets the confirmation when the connection drops: a removal before the next one arrives is not sent", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
+  const peer = await openPeer(server, 0);
+  try {
+    MockSocket.sockets[0]!.close(); // an ordinary drop: nothing unconfirmed, so the provider reconnects
+    const second = await vi.waitFor(() => { expect(MockSocket.sockets[1]?.syncRequested).toBe(true); return MockSocket.sockets[1]!; }, { timeout: 2500 });
+    second.handshake(server, { unchecked: true }); // this time the server says nothing of the check
+    await vi.waitFor(() => expect(peer.provider.synced).toBe(true));
+    second.sent.length = 0;
+    remove(peer.doc, [a], "agent:test");
+    expect(second.sent).toEqual([]);
+    expect(peer.live()).toBe(false);
+    await expect(peer.flush()).rejects.toThrow(/^the sync server did not confirm that it checks this run's removals against the canvas, so the removal was not sent; /);
+  } finally { peer.close(); server.destroy(); }
+});
+
+it("confirms what a call reports that an earlier write of the copy placed by the message that carried it, never by another call's later write", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc();
+  const peer = await openPeer(server, 0);
+  try {
+    const first = MockSocket.sockets[0]!, copy = peer.doc, ack = () => first.receive(MessageType.SyncStatus, 1);
+    ack(); // the sync step 2 the peer answered the server's step 1 with
+    const node = (id: string) => copy.getMap<Y.Map<unknown>>("artboards").get(id);
+    const { place, repeat } = withWriteMarks({
+      place: async (itemId: string, x: number) => { const id = ops.placeItem(copy, { itemId, itemKind: "image", x, y: 0 }, "agent:test"); await peer.flush(copy); return id; },
+      // a repeat that finds the node an earlier call placed writes nothing, and reports it
+      repeat: async (id: string) => { noteHeld(copy, node(id)); return peer.flush(copy); },
+    });
+    const placingA = place("a", 0);
+    ack();
+    const a = await placingA;
+    const placingB = place("b", 600); // b's acknowledgement is held back
+    let bDone = false;
+    void placingB.then(() => { bDone = true; });
+    await expect(repeat(a)).resolves.toBeUndefined(); // rests on a alone, which the server holds
+    expect(bDone).toBe(false);
+
+    // a repeat that finds b waits for b's own acknowledgement
+    const b = ops.listItemNodes(copy).find((n) => n.itemId === "b")!.id;
+    let repeated = false;
+    const repeating = repeat(b).then(() => { repeated = true; });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(repeated).toBe(false);
+    ack();
+    await Promise.all([placingB, repeating]);
   } finally { peer.close(); server.destroy(); }
 });
