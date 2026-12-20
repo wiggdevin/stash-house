@@ -5,8 +5,8 @@
 // can help. Disk faults are stand-ins for node:fs calls on the run journal (as in lane 3's run-retract-durability
 // test) that fail only while a test arms them: no disk is filled, nothing outside the test's folder is touched.
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createCanvasDoc, placeItem, removeNodesAutonomously } from "@stash/doc";
@@ -131,6 +131,14 @@ const liveRemovals = (run: LiveRun) => {
  */
 function recoveredRemovals(run: LiveRun) {
   agentGlobals().runs.delete(run.runId);
+  // A crash drops the writer's descriptor, and recovery takes a journal's writer for gone only then (lane 3's rule from
+  // #10 d41e07c): the journal becomes a copy renamed over its own path, so no descriptor of this process holds it.
+  const path = run.journal?.path;
+  if (path && existsSync(path)) {
+    const copy = join(dirname(path), `detach-${randomBytes(8).toString("hex")}.tmp`);
+    writeFileSync(copy, readFileSync(path), { mode: 0o600, flag: "wx" });
+    renameSync(copy, path);
+  }
   recovery.recoverInterruptedRuns();
   const receipt = new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId));
   return (receipt?.changes ?? []).filter((c) => c.kind === "canvas");
