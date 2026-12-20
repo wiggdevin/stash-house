@@ -75,7 +75,7 @@ export type ClientCommandRefuser = (commandId: string, command: ClientCommand, r
 
 /**
  * The chat stream that delivered a command. A stopped or finished stream's commands are dead: the server settled them.
- * `offset` is the smallest (receipt - issuedAt) seen on it: transit plus the difference between the two clocks.
+ * `offset` is the smallest (receipt - issuedAt) seen on it: transit and delay plus the difference between the clocks.
  */
 interface CommandStream { readonly base: string; readonly scope: AgentScope; readonly signal: AbortSignal; closed: boolean; offset: number | null }
 interface QueuedCommand { readonly commandId: string; readonly command: ClientCommand; readonly meta: ClientCommandMeta; readonly stream: CommandStream; readonly displaced?: boolean }
@@ -104,9 +104,12 @@ function shownCanvasId(): string | null {
 }
 
 /**
- * The deadline counts from when the server issued the command, on the tab's clock: issuedAt plus the smallest offset
- * the stream has shown, so a command held up on the way (a suspended tab, a busy main thread) gets no fresh budget,
- * and a tab clock set wrong changes nothing. The stream's first command has only its own offset to go by.
+ * The deadline counts from when the server issued the command: issuedAt plus the budget, on the tab's clock. A
+ * positive (receipt - issuedAt) can be a command held up on the way (a suspended tab, a busy main thread) as much as a
+ * tab clock that runs ahead, and one command cannot tell them apart, so it never extends the deadline: a held-up
+ * command, the stream's first included, gets no fresh budget. A negative offset can only be a tab clock that runs
+ * behind, so the smallest one the stream has shown moves the deadline back by that much. A tab clock that runs ahead
+ * shortens every budget by its lead; past the budget, commands are refused as expired rather than run late.
  */
 function deadlineOf(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream, receivedAt: number): number | null {
   if (e.expiresInMs === undefined) return null;
@@ -114,7 +117,7 @@ function deadlineOf(e: Extract<ChatEvent, { type: "client_command" }>, stream: C
   if (!Number.isFinite(issued)) return receivedAt + e.expiresInMs;
   const offset = receivedAt - issued;
   stream.offset = stream.offset === null ? offset : Math.min(stream.offset, offset);
-  return issued + stream.offset + e.expiresInMs;
+  return issued + Math.min(stream.offset, 0) + e.expiresInMs;
 }
 
 function commandMeta(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream): ClientCommandMeta {
@@ -144,8 +147,15 @@ export function clientCommandRefusal(command: ClientCommand, meta: ClientCommand
   if (scope && (scope.type === "canvas" ? scope.canvasId : null) !== meta.canvasId) {
     return { reason: "workspace_mismatch", error: "The command was issued for another canvas than the chat that received it." };
   }
-  if (CANVAS_COMMANDS.has(command.type) && meta.canvasId !== null && typeof window !== "undefined" && shownCanvasId() !== meta.canvasId) {
-    return { reason: "workspace_mismatch", error: "This tab no longer shows the canvas the command was issued for." };
+  // A canvas command acts only on the canvas its run was issued for. A run with no canvas (a library chat) has no
+  // authority over a canvas the tab shows now; off a canvas, its preview and chrome commands still run.
+  if (CANVAS_COMMANDS.has(command.type) && typeof window !== "undefined" && shownCanvasId() !== meta.canvasId) {
+    return {
+      reason: "workspace_mismatch",
+      error: meta.canvasId === null
+        ? "The command was issued without a canvas, so it cannot act on the canvas this tab shows."
+        : "This tab no longer shows the canvas the command was issued for.",
+    };
   }
   return null;
 }

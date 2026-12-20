@@ -373,10 +373,12 @@ interface InFlightNavigation {
 let inFlight: InFlightNavigation | null = null;
 
 /**
- * When the person last did something in this tab that can start a navigation: a press, any key outside a text field
- * (the app's hotkeys navigate), Enter or Escape in one (Escape closes the item modal), a form, a history traversal.
- * Typing text does not count, nor do the events this bridge dispatches itself for interact_preview. A navigation they start replaces the command's as the one
- * Next has pending, so after that nothing a command left pending is discarded: the discard would cancel theirs.
+ * When the person last did something in this tab that can start a navigation: a click on a link, button or other
+ * control, any key outside a text field (the app's hotkeys navigate), Enter or Escape in one (Escape closes the item
+ * modal), a form, a history traversal. A click on anything else (a heading, the page, an image) does not count, nor
+ * does typing text, nor the events this bridge dispatches itself for interact_preview. A navigation the person starts
+ * replaces the command's as the one Next has pending, so after that nothing a command left pending is discarded: the
+ * discard would cancel theirs.
  */
 let lastUserInputAt = -Infinity;
 let watchingUserInput = false;
@@ -389,6 +391,21 @@ function isTextField(target: EventTarget | null): boolean {
   );
 }
 
+/** What a click can start a navigation from: links, buttons and the other controls the app navigates from. */
+const CONTROL_SELECTOR = [
+  "a[href]", "area[href]", "button", "input", "select", "summary", "label",
+  ...["button", "link", "menuitem", "menuitemradio", "menuitemcheckbox", "option", "tab", "switch", "checkbox", "radio", "treeitem"].map((r) => `[role="${r}"]`),
+].join(", ");
+const NOT_TYPED_INPUTS = new Set(["checkbox", "radio", "button", "submit", "reset", "image", "file", "color", "range"]);
+
+/** A click there can start a navigation: it is on a control, and not on a field that only takes typing. */
+function clickStartsNavigation(target: EventTarget | null): boolean {
+  const control = target instanceof Element ? target.closest(CONTROL_SELECTOR) : null;
+  if (control === null) return false;
+  if (control instanceof HTMLInputElement) return NOT_TYPED_INPUTS.has(control.type);
+  return true;
+}
+
 /** The event workspace-context.ts dispatches after every history pushState and replaceState. */
 const LOCATION_CHANGE_EVENT = "stash:location-change";
 
@@ -399,9 +416,10 @@ function watchPage(): void {
   const note = (ev: Event) => {
     if (dispatchingOwnInput) return;
     if (ev instanceof KeyboardEvent && isTextField(ev.target) && ev.key !== "Enter" && ev.key !== "Escape") return;
+    if (ev.type === "click" && !clickStartsNavigation(ev.target)) return;
     lastUserInputAt = Date.now();
   };
-  for (const type of ["pointerdown", "keydown", "submit", "popstate"]) window.addEventListener(type, note, { capture: true, passive: true });
+  for (const type of ["click", "keydown", "submit", "popstate"]) window.addEventListener(type, note, { capture: true, passive: true });
   window.addEventListener("popstate", observeAddress, { capture: true, passive: true });
   window.addEventListener(LOCATION_CHANGE_EVENT, observeAddress);
 }
@@ -456,11 +474,15 @@ function samePath(actual: URL, expected: URL): boolean {
   return workspaceOf(a) === workspaceOf(e) && a === e;
 }
 
-/** Every requested query parameter is present with the same values. The page may add others. */
+/**
+ * Every requested query parameter is present with the same values, a repeated key's values in the same order: pages
+ * read the first value (?q=Synthetic&q=Warm searches for Synthetic), so ?q=Warm&q=Synthetic is another address. The
+ * page may add other keys.
+ */
 function paramsInclude(actual: URLSearchParams, expected: URLSearchParams): boolean {
   for (const key of new Set(expected.keys())) {
-    const a = actual.getAll(key).sort();
-    const e = expected.getAll(key).sort();
+    const a = actual.getAll(key);
+    const e = expected.getAll(key);
     if (a.length !== e.length || a.some((v, i) => v !== e[i])) return false;
   }
   return true;
@@ -1264,8 +1286,15 @@ export async function executeClientCommand(
         if (!unlanded && !isItemModalOpen()) return finish({ ok: true, result: { closed: false } });
         if (unlanded && !isItemModalOpen() && personActedSince(unlanded)) {
           // The person has acted since the open was pushed: what Next has pending may be their own navigation, which a
-          // discard would cancel. Nothing is touched, the open keeps its own answer, and the ack says it may still land.
-          return finish({ ok: true, result: { closed: false, pending: displayLocation(unlanded.target), mayStillLand: true } });
+          // discard would cancel. Nothing is touched, and the close fails: the open may still land and show the item.
+          return finish(
+            failure("modal_still_open", "An earlier open may still show the item: the person has started a navigation that discarding it would cancel.", {
+              closed: false,
+              actual: displayLocation(here),
+              pending: displayLocation(unlanded.target),
+              mayStillLand: true,
+            }),
+          );
         }
         if (isItemModalOpen() && pending !== null && personActedSince(pending)) {
           // Going back would also drop what Next has pending, which may be the person's own navigation. Nothing is

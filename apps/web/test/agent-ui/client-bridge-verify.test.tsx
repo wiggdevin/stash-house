@@ -92,6 +92,23 @@ function nextLikeRouter(opts: { delayMs: number; onLand?: (dest: string) => void
   return { push: vi.fn((href: string) => go(href)), back: vi.fn(), restores };
 }
 
+/**
+ * The person clicks an element, a link by default, with the events a real press sends (pointerdown, then click). Like
+ * Next's Link, the link keeps the browser from following it; the test then pushes the person's navigation through the
+ * router.
+ */
+function clickControl(tag: "a" | "button" | "h1" = "a", href = "/b/person") {
+  const el = document.createElement(tag);
+  if (el instanceof HTMLAnchorElement) {
+    el.href = href;
+    el.addEventListener("click", (e) => e.preventDefault());
+  }
+  document.body.appendChild(el);
+  el.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  el.remove();
+}
+
 /** What the search route renders once it is mounted. */
 function mountSearchPage() {
   if (!document.querySelector('[data-testid="search-heading"]')) {
@@ -774,8 +791,8 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 300 });
     const pending = run({ type: "navigate", href: "/b/board-2" }, { router, navigationWaitMs: 100 });
     await sleep(30);
-    // A press anywhere in the page may have started the person's own navigation, which Next now has pending.
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    // A click on a link may have started the person's own navigation, which Next now has pending.
+    clickControl();
     const ack = await pending;
     expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
     expect(router.restores).not.toHaveBeenCalled();
@@ -791,10 +808,11 @@ describe("open_item and close_modal are verified", () => {
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     await sleep(25);
     // The person presses a link: their navigation replaces the open as the one Next has pending.
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     router.push("/b/person");
     const close = await run({ type: "close_modal" }, { router }, "cmd_close");
-    expect(close).toMatchObject({ ok: true, result: { closed: false, pending: "/i/it_2", mayStillLand: true } });
+    // The close cannot promise the item stays closed, so it fails and says the open may still land.
+    expect(close).toMatchObject({ ok: false, result: { reason: "modal_still_open", closed: false, pending: "/i/it_2", mayStillLand: true } });
     expect(close.result).not.toHaveProperty("discarded");
     await sleep(270);
     expect(here()).toBe("/b/person");
@@ -802,7 +820,7 @@ describe("open_item and close_modal are verified", () => {
     expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", actual: "/b/person" } });
     expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
     expect(postedAcks(f).map((a) => [a.commandId, a.ok])).toEqual([
-      ["cmd_close", true],
+      ["cmd_close", false],
       ["cmd_open", false],
     ]);
   });
@@ -814,7 +832,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 220 });
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     await sleep(25);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     router.push("/b/person");
     const page = await run({ type: "open_item", id: "it_1", modal: false }, { router }, "cmd_page");
     expect(page).toMatchObject({ ok: true, result: { id: "it_1", presentation: "page", pending: "/i/it_2", mayStillLand: true } });
@@ -891,10 +909,10 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 300, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
     const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
     await sleep(30);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", mayStillLand: true } });
     const close = await run({ type: "close_modal" }, { router }, "cmd_close");
-    expect(close).toMatchObject({ ok: true, result: { closed: false, pending: "/i/it_1", mayStillLand: true } });
+    expect(close).toMatchObject({ ok: false, result: { reason: "modal_still_open", closed: false, pending: "/i/it_1", mayStillLand: true } });
     expect(router.restores).not.toHaveBeenCalled();
     // The press started nothing, so the open does land, as both acks warned.
     await sleep(250);
@@ -908,7 +926,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 200 });
     const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 60 }, "cmd_open");
     await sleep(20);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     router.push("/b/person");
     expect(await open).toMatchObject({ ok: false, result: { mayStillLand: true } });
     await sleep(250);
@@ -929,7 +947,7 @@ describe("open_item and close_modal are verified", () => {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }));
     router.push("/boards");
     const close = await run({ type: "close_modal" }, { router }, "cmd_close");
-    expect(close).toMatchObject({ ok: true, result: { closed: false, pending: "/i/it_2", mayStillLand: true } });
+    expect(close).toMatchObject({ ok: false, result: { reason: "modal_still_open", pending: "/i/it_2", mayStillLand: true } });
     await sleep(270);
     expect(here()).toBe("/boards");
     expect(router.restores).not.toHaveBeenCalled();
@@ -944,7 +962,7 @@ describe("open_item and close_modal are verified", () => {
     const nav = run({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
     await sleep(20);
     // The person presses the modal's "next" button.
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl("button");
     router.push("/i/it_3");
     const close = await run({ type: "close_modal" }, { router }, "cmd_close");
     expect(router.back).not.toHaveBeenCalled();
@@ -964,7 +982,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 200 });
     const nav = run({ type: "navigate", href: "/b/x" }, { router }, "cmd_nav");
     await sleep(20);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     const filters = run({ type: "apply_filters", query: { tab: "warm-tones" } }, { router }, "cmd_filters");
     const page = await run({ type: "open_item", id: "it_1", modal: false }, { router }, "cmd_page");
     expect(page).toMatchObject({ ok: true, result: { presentation: "page", pending: "/b/x", mayStillLand: true } });
@@ -981,7 +999,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 150, onLand: () => mountItem("it_9") });
     const open = run({ type: "open_item", id: "it_9" }, { router, navigationWaitMs: 60 }, "cmd_open");
     await sleep(20);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     expect(await open).toMatchObject({ ok: false, result: { mayStillLand: true } });
     // The kept open lands and shows the modal; the person then closes it and is back on the full page.
     await vi.waitFor(() => expect(document.querySelector('[data-testid="item-modal"]')).not.toBeNull());
@@ -998,7 +1016,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 100 });
     const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
     await sleep(20);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     router.push("/b/person");
     await sleep(150);
     expect(here()).toBe("/b/person");
@@ -1039,7 +1057,7 @@ describe("open_item and close_modal are verified", () => {
     const open = run({ type: "open_item", id: "it_2" }, { router, navigationWaitMs: 300 }, "cmd_open");
     await sleep(20);
     // The person opens another item, then presses Escape, which goes back.
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     router.push("/i/it_5");
     await vi.waitFor(() => expect(document.querySelector('[data-item-id="it_5"]')).not.toBeNull());
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -1069,7 +1087,7 @@ describe("open_item and close_modal are verified", () => {
     });
     const open = run({ type: "open_item", id: "it_1" }, { router, navigationWaitMs: 100 }, "cmd_open");
     await sleep(30);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", mayStillLand: true } });
     // The person's link replaces the kept open.
     router.push("/b/person");
@@ -1109,7 +1127,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 350, onLand: mountSearchPage });
     const pending = run(command, { router, navigationWaitMs: 100 });
     await sleep(30);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     const ack = await pending;
     expect(ack).toMatchObject({ ok: false, result: { mayStillLand: true } });
     expect(router.restores).not.toHaveBeenCalled();
@@ -1140,7 +1158,7 @@ describe("open_item and close_modal are verified", () => {
     const router = nextLikeRouter({ delayMs: 350, onLand: () => mountItem("it_1") });
     const pending = run({ type: "navigate", href: "/i/it_1?q=warm" }, { router, navigationWaitMs: 100 });
     await sleep(30);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    clickControl();
     expect(await pending).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", mayStillLand: true } });
     expect(router.restores).not.toHaveBeenCalled();
     await sleep(400);
@@ -1194,6 +1212,63 @@ describe("open_item and close_modal are verified", () => {
     expect(router.restores).not.toHaveBeenCalled();
     await sleep(100);
     expect(here()).toBe("/search?q=cold");
+  });
+
+  it("a click on a heading is not the person's navigation: a failed push is still discarded and cannot land later", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/search?q=cold");
+    mountSearchPage();
+    const router = nextLikeRouter({ delayMs: 300, onLand: mountSearchPage });
+    const nav = run({ type: "navigate", href: "/search?q=warm" }, { router, navigationWaitMs: 100 });
+    await sleep(30);
+    clickControl("h1");
+    const ack = await nav;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+    expect(ack.result).not.toHaveProperty("mayStillLand");
+    expect(router.restores).toHaveBeenCalledTimes(1);
+    await sleep(350);
+    expect(here()).toBe("/search?q=cold");
+  });
+
+  it("after a click on the page, a close discards a pending open, and an expired open cannot show the item later", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 220, onLand: (dest) => dest.startsWith("/i/") && mountItem(dest.slice(3)) });
+    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open");
+    await sleep(25);
+    clickControl("h1");
+    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: true, result: { closed: false, discarded: "/i/it_2" } });
+    expect(await open).toMatchObject({ ok: false, result: { reason: "superseded" } });
+
+    const expiring = run({ type: "open_item", id: "it_3" }, { router, origin: meta({ expiresAt: Date.now() + 80 }) }, "cmd_expiring");
+    await sleep(25);
+    clickControl("h1");
+    const ack = await expiring;
+    expect(ack).toMatchObject({ ok: false, result: { reason: "expired" } });
+    expect(ack.result).not.toHaveProperty("mayStillLand");
+    await sleep(300);
+    expect(here()).toBe("/b/board-1");
+    expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
+    expect(router.restores).toHaveBeenCalledTimes(2);
+  });
+
+  it("compares a repeated key's values in order, and waits for that order to land", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/search?q=Synthetic&q=Warm");
+    const router = nextLikeRouter({ delayMs: 150 });
+    const ack = await run({ type: "navigate", href: "/search?q=Warm&q=Synthetic" }, { router, navigationWaitMs: 400 });
+    expect(ack).toMatchObject({ ok: true, result: { navigated: "/search?q=Warm&q=Synthetic", location: "/search?q=Warm&q=Synthetic" } });
+  });
+
+  it("a navigate that only reorders a repeated key's values and never lands fails and is discarded", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/search?q=Synthetic&q=Warm");
+    const router = nextLikeRouter({ delayMs: 350 });
+    const ack = await run({ type: "navigate", href: "/search?q=Warm&q=Synthetic" }, { router, navigationWaitMs: 100 });
+    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch", actual: "/search?q=Synthetic&q=Warm" } });
+    expect(router.restores).toHaveBeenCalledTimes(1);
+    await sleep(400);
+    expect(here()).toBe("/search?q=Synthetic&q=Warm");
   });
 
   it("navigating to a missing item's address from its not-found page is confirmed by the address", async () => {
@@ -1617,16 +1692,28 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     await chat.end();
   });
 
-  it("goes by the server's clock, so a tab clock that is minutes off neither expires nor extends commands", async () => {
+  it("refuses the stream's first command when it was held up past its deadline (750 ms budget, held 1601 ms)", async () => {
+    const chat = liveChat();
+    render(<ClientCommandBridge />);
+    chat.command("cmd_held_first", { type: "navigate", href: "/b/late" }, { ...fresh(750), issuedAt: new Date(Date.now() - 1601).toISOString() });
+    await chat.flush();
+    await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(1));
+    expect(postedAcks(chat.f)[0]).toMatchObject({ commandId: "cmd_held_first", ok: false, reason: "expired" });
+    expect(navState.push).not.toHaveBeenCalled();
+    expect(here()).toBe("/");
+    await chat.end();
+  });
+
+  it("goes by the server's clock where it can: a tab clock behind it extends nothing, and one ahead of it refuses rather than runs late", async () => {
     const ran = vi.fn();
     const refused = vi.fn();
     const off = registerClientCommandExecutor(ran, refused);
     const skew = 11 * 60_000;
-    // The server's clock is 11 minutes behind the tab's.
-    const behind = (ms: number) => ({ ...fresh(ms), issuedAt: new Date(Date.now() - skew).toISOString() });
+    // The server's clock is 11 minutes ahead of the tab's: a command that seems issued in the future shows it.
+    const ahead = (ms: number) => ({ ...fresh(ms), issuedAt: new Date(Date.now() + skew).toISOString() });
     const chat = liveChat();
-    chat.command("cmd_first", { type: "close_modal" }, behind(5000));
-    chat.command("cmd_second", { type: "close_modal" }, behind(5000));
+    chat.command("cmd_first", { type: "close_modal" }, ahead(5000));
+    chat.command("cmd_second", { type: "close_modal" }, ahead(5000));
     await chat.flush();
     expect(ran.mock.calls.map((c) => c[0])).toEqual(["cmd_first", "cmd_second"]);
     const deadline = (ran.mock.calls[1]![2] as ClientCommandMeta).expiresAt!;
@@ -1634,14 +1721,15 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     expect(deadline - Date.now()).toBeLessThanOrEqual(5000);
     await chat.end();
 
-    // The server's clock is 11 minutes ahead.
-    const ahead = liveChat();
-    ahead.command("cmd_ahead", { type: "close_modal" }, { ...fresh(5000), issuedAt: new Date(Date.now() + skew).toISOString() });
-    await ahead.flush();
-    expect(ran.mock.calls.map((c) => c[0])).toEqual(["cmd_first", "cmd_second", "cmd_ahead"]);
-    expect(refused).not.toHaveBeenCalled();
+    // The server's clock is 11 minutes behind. From the tab, that looks the same as a command held up for 11 minutes,
+    // so it is refused rather than run late.
+    const behind = liveChat();
+    behind.command("cmd_behind", { type: "close_modal" }, { ...fresh(5000), issuedAt: new Date(Date.now() - skew).toISOString() });
+    await behind.flush();
+    expect(ran.mock.calls.map((c) => c[0])).toEqual(["cmd_first", "cmd_second"]);
+    expect(refused.mock.calls.map((c) => [c[0], c[2].reason])).toEqual([["cmd_behind", "expired"]]);
     off();
-    await ahead.end();
+    await behind.end();
   });
 
   it("after a switch to workspace B, refuses a workspace A command and acks it to A, never to B", async () => {
@@ -1707,6 +1795,42 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
         ["cmd_under_modal", true, null],
         ["cmd_other", false, "workspace_mismatch"],
       ]);
+      await chat.end();
+    } finally {
+      window.removeEventListener("stash:client-command", onCommand);
+    }
+  });
+
+  it("never lets a run with no canvas act on a canvas the person has entered since, while its chrome commands still run off a canvas", async () => {
+    const handled: string[] = [];
+    const onCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ commandId: string; respond: (res: unknown) => void }>).detail;
+      ev.preventDefault();
+      handled.push(detail.commandId);
+      detail.respond({ ok: true, result: { zoom: 1.75 } });
+    };
+    window.addEventListener("stash:client-command", onCommand);
+    try {
+      const chat = liveChat();
+      render(<ClientCommandBridge />);
+      // The person enters canvas c2 while the library run is going.
+      window.history.pushState({}, "", "/canvas/c2");
+      const host = document.createElement("div");
+      host.setAttribute("data-testid", "canvas-host");
+      host.setAttribute("data-canvas-id", "c2");
+      document.body.appendChild(host);
+      chat.command("cmd_viewport", { type: "set_viewport", zoom: 1.75 }, fresh(5000));
+      await chat.flush();
+      await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(1));
+      expect(handled).toEqual([]);
+      expect(postedAcks(chat.f)[0]).toMatchObject({ commandId: "cmd_viewport", ok: false, reason: "workspace_mismatch" });
+
+      host.remove();
+      window.history.pushState({}, "", "/");
+      chat.command("cmd_refresh", { type: "activate_action", actionId: "chrome:refresh" }, fresh(5000));
+      await chat.flush();
+      await vi.waitFor(() => expect(postedAcks(chat.f)).toHaveLength(2));
+      expect(postedAcks(chat.f)[1]).toMatchObject({ commandId: "cmd_refresh", ok: true });
       await chat.end();
     } finally {
       window.removeEventListener("stash:client-command", onCommand);
