@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  isStoreAccessError, isUndoConflictError, readBoardSaveRows, readCanvasPickRows, readChangeRows, ReceiptStore, revertAgentChange, revertAgentChangeWithPutBack,
+  isStoreAccessError, isStoreChangeEmpty, isUndoConflictError, readBoardSaveRows, readCanvasPickRows, readChangeRows, ReceiptStore, revertAgentChange, revertAgentChangeWithPutBack,
   type Store,
 } from "@stash/data";
 import { EXACT_RESTORES, SERVER } from "@stash/doc";
@@ -144,8 +144,8 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
         const { counts, putBack: back } = revertAgentChangeWithPutBack(store, parsed.change);
         out.push({ action: parsed.change.action, restored: counts });
         // Reverted newest first, so put back oldest first. A put-back that writes no row may still give back order
-        // history (a reorder the undo found already in place), and is kept for that.
-        if (Object.values(back.rows).some((d) => d.length > 0) || (back.orderHistory?.length ?? 0) > 0) putBack.unshift(back);
+        // history (a reorder the undo found already in place), and is kept for that: lane 1's emptiness test counts it.
+        if (!isStoreChangeEmpty(back)) putBack.unshift(back);
       } catch (e) {
         if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
         else if (isStoreAccessError(e)) throw e;
