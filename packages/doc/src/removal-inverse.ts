@@ -377,6 +377,8 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
     for (const s of present) {
       const m = live(doc, s.map, s.id);
       if (!m || !sameAsSnapshot(m, s)) conflicts.push({ code: "node-exists", id: s.id, detail: `node ${s.id} is on the canvas and was changed after it came back` });
+      // A node of the other kind at the same id (an item and a group made there by two peers) is not this restore.
+      else if (live(doc, OTHER_MAP[s.map], s.id)) conflicts.push({ code: "node-exists", id: s.id, detail: `something else lives at ${s.id} as well, so this restore is not what is there` });
     }
     for (const u of inv.unparented) {
       const m = live(doc, "artboards", u.id);
@@ -387,9 +389,11 @@ function planRestore(doc: Y.Doc, inv: NodeRemovalInverse): Plan {
     const members = new Set(inv.unparented.map((u) => u.id)), index = parentIndex(doc);
     // The restore put each group back with its old box around members it left where they were: a member a peer moved
     // while the restore ran (or since) leaves that box on members it may no longer fit, which is not this restore.
-    const misfit = new Set<string>();
+    // `reach` is the space a member took right after the removal, so the layers and parts this record put back (each
+    // checked above to be as it was) are left out of the space it takes now.
+    const misfit = new Set<string>(), without = new Map([...index].map(([p, kids]) => [p, kids.filter((k) => !restoring.has(k))]));
     for (const u of inv.unparented)
-      if (!misfit.has(u.sectionId) && live(doc, "artboards", u.id) && !sameBox(reachOf(doc, u.id, index) as never, u.reach as never, EXTENT_KEYS)) misfit.add(u.sectionId);
+      if (!misfit.has(u.sectionId) && live(doc, "artboards", u.id) && !sameBox(reachOf(doc, u.id, without) as never, u.reach as never, EXTENT_KEYS)) misfit.add(u.sectionId);
     for (const id of misfit)
       conflicts.push({ code: "group-changed", id, detail: `the members of group ${id} take other space than this restore left them in, so its box no longer fits them` });
     for (const c of inv.containers) {
