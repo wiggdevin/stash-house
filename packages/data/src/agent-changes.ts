@@ -1200,8 +1200,9 @@ function settleMembers(store: Store, written: ReadonlyMap<string, string>, recor
 }
 
 /**
- * Numbers a canvas's picks 0..n-1 in its listing order (PickStore.list), with `first` ahead of the other picks on
- * the same `ord`, when two of them share an `ord`; each pick that moves is recorded, as an undo's renumbering is.
+ * Parts a canvas's picks where two of them share an `ord`: in its listing order (PickStore.list), with `first` ahead
+ * of the other picks on the same `ord`, each pick is bumped to one past the pick before it when it would otherwise
+ * sit on it or before it; each pick that moves is recorded, as an undo's renumbering is.
  */
 function numberPicks(store: Store, canvasId: string, recordMove: () => RecordMove, first: (rowKey: string) => boolean = () => false): void {
   store.ensureAgentFirstTables();
@@ -1209,14 +1210,22 @@ function numberPicks(store: Store, canvasId: string, recordMove: () => RecordMov
     .map((r, rank) => ({ itemId: str(r.item_id), part: str(r.part), ord: Number(r.ord), rank, key: `${canvasId}\u0000${str(r.item_id)}\u0000${str(r.part)}` }));
   if (rows.every((r, i) => i === 0 || rows[i - 1]!.ord < r.ord)) return;
   rows.sort((a, b) => a.ord - b.ord || Number(first(b.key)) - Number(first(a.key)) || a.rank - b.rank);
+  // Bump only as far as a tie needs: a pick keeps its `ord` unless the one before it now sits on it or past it, so
+  // a gap is left alone and no pick the tie did not reach moves (a later change's check still reads its picks).
   const setOrd = store.prepare("UPDATE canvas_picks SET ord=? WHERE workspace_id=:workspace AND canvas_id=? AND item_id=? AND part=?");
-  rows.forEach((r, i) => { if (r.ord !== i) { setOrd.run(i, canvasId, r.itemId, r.part); recordMove()("pick", r.key, String(r.ord), String(i)); } });
+  let prev = -Infinity;
+  for (const r of rows) {
+    const next = Math.max(r.ord, prev + 1);
+    if (next !== r.ord) { setOrd.run(next, canvasId, r.itemId, r.part); recordMove()("pick", r.key, String(r.ord), String(next)); }
+    prev = next;
+  }
 }
 
 /**
  * After a put-back's exact write: a canvas it wrote picks back on where two picks now share an `ord` (one taken since
- * the undo) is numbered 0..n-1 in its listing order, a pick written back ahead of any other on its `ord` (as a save
- * written back goes right before the one on its key), recording each move. The person's later order stays.
+ * the undo) has the picks from that tie on bumped up just enough to part them, in its listing order, a pick written
+ * back ahead of any other on its `ord` (as a save written back goes right before the one on its key), recording each
+ * move. The person's later order stays, and so does every pick before the tie.
  */
 function settlePicks(store: Store, written: ReadonlyMap<string, string>, recordMove: RecordMove): void {
   for (const canvasId of new Set(written.values())) numberPicks(store, canvasId, () => recordMove, (key) => written.has(key));
@@ -1224,8 +1233,9 @@ function settlePicks(store: Store, written: ReadonlyMap<string, string>, recordM
 
 /**
  * Before an agent change writes or removes picks on these canvases: one where two picks share an `ord` (older data)
- * is numbered 0..n-1 in its listing order, each move recorded as an undo's renumbering is, so the change never
- * records a tie (its undo could only break one by guessing) and every earlier change still reads its picks.
+ * has the picks from each tie on bumped up just enough to part them, in its listing order, each move recorded as an
+ * undo's renumbering is, so the change never records a tie (its undo could only break one by guessing) and every
+ * earlier change still reads its picks.
  */
 function untiePicks(store: Store, canvasIds: Iterable<string>): void {
   let recorder: RecordMove | undefined;
