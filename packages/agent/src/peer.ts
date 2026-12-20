@@ -22,10 +22,22 @@ const CAUSES: Record<string, string> = {
 const LOST = "connection lost", LOST_CAUSE = "the connection to the canvas dropped before the sync server confirmed a removal";
 const stopped = (reason: string) => new CanvasWriteRefused(reason, `${CAUSES[reason] ?? LOST_CAUSE}; ${RELOADED}`);
 const ownClock = (copy: Y.Doc, client: number) => Y.decodeStateVector(Y.encodeStateVector(copy)).get(client) ?? 0;
+/**
+ * The state a writer's change was made on goes to the sync server right before the change, as a stateless message:
+ * the server checks an exact writer's removal against it, and refuses one sent without it (apps/sync server.ts
+ * EXACT_BASE_PREFIX, exactBaseMessage). Keep the prefix and its encoding (a base64 Yjs state vector) equal to those.
+ */
+const EXACT_BASE_PREFIX = "stash_exact_base:";
+export const exactBase = (stateVector: Uint8Array) => EXACT_BASE_PREFIX + Buffer.from(stateVector).toString("base64");
 class CanvasProvider extends HocuspocusProvider {
   get socketOpen(): boolean { return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN; }
   override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
-  override documentUpdateHandler(update: Uint8Array, origin: unknown): void { if (this.isAuthenticated && this.socketOpen) super.documentUpdateHandler(update, origin); }
+  override documentUpdateHandler(update: Uint8Array, origin: unknown, _doc?: Y.Doc, tr?: Y.Transaction): void {
+    if (!this.isAuthenticated || !this.socketOpen) return;
+    // a change of this peer that deletes anything, a removal among them, is sent right after the state it was made on
+    if (origin !== this && tr && tr.deleteSet.clients.size) this.sendStateless(exactBase(Y.encodeStateVector(tr.beforeState)));
+    super.documentUpdateHandler(update, origin);
+  }
 }
 class ObserveProvider extends CanvasProvider { override documentUpdateHandler(): void {} }
 
