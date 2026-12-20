@@ -168,17 +168,26 @@ export const RowArrivalSchema = z.discriminatedUnion("entity", [
 ]);
 export type RowArrival = z.infer<typeof RowArrivalSchema>;
 
+const orderMoves = z.array(z.strictObject({ seq: z.number().int().nonnegative(), fromKey: orderKey, toKey: orderKey })).max(10_000);
+const arrivalRecord = z.number().int().nonnegative().nullable();
+
 /**
  * The order history (@stash/data order-history.ts) one save, kit member or canvas pick had right before an undo
  * changed it, kept on that undo's put-back: the key moves undos had recorded for the row (`seq`, off `fromKey` onto
  * `toKey`) and its arrival record (`arrival`, null for none). The row key is a save's id, a kit member's
  * `kitId\0itemId\0part` or a pick's `canvasId\0itemId\0part`.
+ *
+ * `after` is the same history right after the undo. The put-back's revert gives `moves` and `arrival` back only
+ * while the row still has it (its moves numbered up to the put-back's `seq`, and its arrival record), and refuses
+ * otherwise; moves numbered after the put-back are kept. An entry without `after` (recorded before it existed)
+ * cannot be checked, so its put-back is refused.
  */
 export const OrderHistorySchema = z.strictObject({
   entity: z.enum(["save", "membership", "pick"]),
   rowKey: z.string().min(1).max(4096),
-  moves: z.array(z.strictObject({ seq: z.number().int().nonnegative(), fromKey: orderKey, toKey: orderKey })).max(10_000),
-  arrival: z.number().int().nonnegative().nullable(),
+  moves: orderMoves,
+  arrival: arrivalRecord,
+  after: z.strictObject({ moves: orderMoves, arrival: arrivalRecord }).optional(),
 });
 export type OrderHistory = z.infer<typeof OrderHistorySchema>;
 
@@ -218,7 +227,9 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  *
  * `seq` numbers the change among its workspace's changes (a counter the store keeps, so it orders changes made in
  * the same millisecond too). Undo uses it to tell which saves, kit members and canvas picks arrived since, and which
- * of its own earlier order-key moves (a pick's `ord` too) came after this change.
+ * of its own earlier order-key moves (a pick's `ord` too) came after this change. A kit member or pick the change
+ * left that arrived at or past `seq` was removed and added again since: it is not the change's row, and undo leaves
+ * it alone.
  *
  * `deletedCanvases` is present when undo would put canvas picks back: the canvases of those picks that were already
  * soft-deleted when the change committed, each with its deletion stamp and restore count (empty when none was). Undo
@@ -233,14 +244,18 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  *
  * `orderHistory` marks a put-back (@stash/data revertAgentChangeWithPutBack): the change that undoes an undo. Its
  * revert writes its rows back exactly as they are recorded, without placing them among rows that arrived since, and
- * gives each row listed here the order history it had right before that undo, so the undo history of earlier
- * changes survives the compensation. Rows the undo left alone are not listed. A row it writes back onto an order key
- * or `ord` another row took since goes right before that row (a save) or the canvas is renumbered in its listed
- * order (a pick), so the later order stays and no tie is left. A change without `seq` or `orderHistory` (a put-back
- * stored before `orderHistory` existed) leaves every key move as it is.
+ * gives each row listed here the order history it had right before that undo (see OrderHistorySchema's `after`), so
+ * the undo history of earlier changes survives the compensation. Rows the undo left alone are not listed. A row it
+ * writes back onto an order key or `ord` another row took since goes right before that row, and the later row keeps
+ * its key or follows it, so the later order stays and no tie is left. A put-back's `seq` is taken right after the
+ * undo, so its revert reads a row a later undo or put-back moved (re-keyed) as the row it recorded, and tells a
+ * kit member or pick added again since from the one it recorded. A put-back without `seq` (recorded before it had
+ * one) is refused. A change without `seq` or `orderHistory` (a put-back stored before `orderHistory` existed) is
+ * reverted as any change is, and leaves every key move as it is.
  *
  * `knownDependents` (put-backs only) lists what already depended on each item and board the revert deletes when the
- * undo ran, so those do not refuse it.
+ * undo ran, so those do not refuse it. A favorite, kit member or pick that was removed and made again since counts
+ * as a new dependent.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
