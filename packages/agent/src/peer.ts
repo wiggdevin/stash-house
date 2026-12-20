@@ -210,6 +210,16 @@ class CanvasProvider extends HocuspocusProvider {
   answered(asked: { epoch: number; want: number }): boolean {
     return asked.epoch === this.epoch ? this.serverStates >= asked.want : this.serverStates > 0;
   }
+  /**
+   * Gives up on a request for the server's state that got no answer in time. Answers are counted in order, so a later
+   * request on this connection would take the next answer for the lost one's and wait for one more that never comes:
+   * the connection is dropped instead (as any drop: unacknowledged writes go in the next sync step 2 with their base, an
+   * unconfirmed removal stops the peer), and the next connection's sync answers every read made after it.
+   */
+  abandon(asked: { epoch: number; want: number }): void {
+    if (asked.epoch !== this.epoch || this.answered(asked) || this.dead) return;
+    this.configuration.websocketProvider.webSocket?.close();
+  }
   /** A write not sent now goes in the sync step 2 of this connection, if that is still to come, or of the next one. */
   private unsent(): Ack { return { epoch: this.step2At === null ? this.epoch : this.epoch + 1, at: STEP2 }; }
   /** The acknowledgement that covers everything this peer wrote so far. */
@@ -373,7 +383,7 @@ export class CanvasPeer {
       this.onBreak.add(broke);
       waitFor(p, ["serverState"], () => p.answered(asked), this.timeoutMs, "the sync server did not answer a request for the canvas").then(
         () => { this.onBreak.delete(broke); resolve(); },
-        (e) => { this.onBreak.delete(broke); reject(e); },
+        (e) => { this.onBreak.delete(broke); p.abandon(asked); reject(e); },
       );
     });
     if (this.broken) await this.ready();

@@ -70,8 +70,8 @@ class MockSocket extends EventTarget {
 }
 const varUint = (n: number) => { const out: number[] = []; while (n > 0x7f) { out.push((n & 0x7f) | 0x80); n >>>= 7; } out.push(n); return out; };
 
-async function openPeer(server: Y.Doc, index: number, opts: { unchecked?: boolean } = {}): Promise<CanvasPeer> {
-  const opening = CanvasPeer.open({ url: "ws://127.0.0.1:5831", canvasId: "exact", documentName, token: "fixture", agentName: "test", timeoutMs: 4000 });
+async function openPeer(server: Y.Doc, index: number, opts: { unchecked?: boolean; timeoutMs?: number } = {}): Promise<CanvasPeer> {
+  const opening = CanvasPeer.open({ url: "ws://127.0.0.1:5831", canvasId: "exact", documentName, token: "fixture", agentName: "test", timeoutMs: opts.timeoutMs ?? 4000 });
   const socket = await vi.waitFor(() => { expect(MockSocket.sockets[index]?.syncRequested).toBe(true); return MockSocket.sockets[index]!; });
   socket.handshake(server, opts);
   return opening;
@@ -680,3 +680,39 @@ it("reads the canvas as the sync server holds it: latest() asks with a sync step
     expect(ops.listItemNodes(peer.doc).map((n) => n.id)).toEqual([other]);
   } finally { peer.close(); server.destroy(); }
 });
+
+it("drops the connection when a read of the canvas gets no answer in time, so the next read is answered by the next connection's sync instead of waiting for an answer that never comes", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc();
+  const peer = await openPeer(server, 0, { timeoutMs: 2500 });
+  try {
+    const first = MockSocket.sockets[0]!;
+    first.receive(MessageType.SyncStatus, 1); // the sync step 2
+    first.syncRequested = false;
+    // the server never answers this read: it times out
+    await expect(peer.latest()).rejects.toThrow("the sync server did not answer a request for the canvas");
+    expect(first.syncRequested).toBe(true);
+    const other = ops.placeItem(server, { itemId: "b", itemKind: "image", x: 0, y: 0 }, LOCAL); // stored, not broadcast
+    // the next read: on the same connection the server's answer to it would count as the lost read's, and it would
+    // wait for a second answer; the peer reconnects instead, and that connection's sync answers it
+    let read: Y.Doc | null = null;
+    const reading = peer.latest().then((d) => { read = d; });
+    const second = await vi.waitFor(() => { expect(MockSocket.sockets[1]?.syncRequested).toBe(true); return MockSocket.sockets[1]!; }, { timeout: 2500 });
+    second.syncRequested = false;
+    second.handshake(server);
+    // made while the connection was down, the read is answered by the sync itself; made once it was back, by the
+    // server's answer to its own request
+    await vi.waitFor(() => expect(read !== null || second.syncRequested).toBe(true));
+    if (!read) { const u = Y.encodeStateAsUpdate(server, Y.encodeStateVector(peer.doc)); second.receive(MessageType.Sync, messageYjsSyncStep2, ...varUint(u.length), ...u); }
+    await reading;
+    expect(read).toBe(peer.doc);
+    expect(ops.listItemNodes(peer.doc).map((n) => n.id)).toEqual([other]);
+    // and reads after it are answered on that connection, one answer each
+    second.syncRequested = false;
+    const again = peer.latest();
+    await vi.waitFor(() => expect(second.syncRequested).toBe(true));
+    const update = Y.encodeStateAsUpdate(server, Y.encodeStateVector(peer.doc));
+    second.receive(MessageType.Sync, messageYjsSyncStep2, ...varUint(update.length), ...update);
+    await expect(again).resolves.toBe(peer.doc);
+  } finally { peer.close(); server.destroy(); }
+}, 15_000);
