@@ -53,3 +53,9 @@ behaviour:
   ids for long composite keys are bounded to 400 characters with a hash; a failed quota
   release during extension save cleanup no longer replaces the original error. The upload
   cleanup helper is shared in `apps/web/src/lib/cleanup.ts`.
+- Browser check of #13 (`integ/wave1-browser`, cherry-picked): in Chromium, Next's React 19
+  restore commits inside its own popstate listener, before the bridge's, so close_modal acked
+  `expired` although the modal closed. The bridge now takes in that popstate first.
+- The bridge fails a command as soon as the person's own navigation lands in place of its
+  push (`superseded`, `push: "dropped"`) instead of waiting out the ~6 s verify time. A push
+  Next commits elsewhere without a navigation of the person's (an app redirect) still waits.
