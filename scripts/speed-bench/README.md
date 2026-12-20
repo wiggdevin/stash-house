@@ -38,13 +38,29 @@ node --test scripts/speed-bench/lib.test.mjs          # helper tests (synthetic 
 
 A label is 1–64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. Each run writes a new folder
 under `results/`: the script refuses a label that already has results and never deletes a results folder. It checks
-the label, discovery file, build and snapshot before it creates anything. The snapshot folder must hold both
-`stash.db` and `canvas.db`. If setup fails after the copy, the temp copy is removed.
+the label, discovery file, build and snapshot before it creates anything. `results/` itself must be a real folder,
+not a link.
+
+The snapshot folder must be a real folder holding `stash.db` and `canvas.db` as regular files. Links are refused, and
+so is a `-wal` or `-journal` file with unsaved changes. Each database is copied byte for byte into a new file in a fresh
+temp folder. The source is opened without following links, and the copy is checked to be a separate, complete file.
+Only the copies are ever opened, by the bench or by the servers. If setup fails, the temp folder is removed. Cleanup
+removes only `stash-speed-*` folders directly inside the system temp folder. `STASH_NEXT_DIST`, if set, must be a
+relative folder inside `apps/web`, and it passes through to the build and the servers.
 
 Every request a route makes counts toward its status: the cold hit, the warm-ups, the timed hits and the body
-capture. Any status outside 2xx, or a request curl could not complete, marks the route `FAIL` in the `ok` column
-whatever its latency, and `run` exits 1. The one allowed exception is `/connect-agents`, which must return 404
-when `STASH_ENABLE_BYOA` is not `1`.
+capture. The route is marked `FAIL` in the `ok` column, whatever its latency, and `run` exits 1, if any of these
+happens:
+
+- a status outside 2xx
+- a nonzero curl exit
+- a body whose size differs from its `Content-Length`
+- hits that do not all share one status
+- an error while timing the route
+
+A failed body capture leaves the route's hash empty; partial bodies are never hashed. The report for the other routes
+is still written. The one allowed exception is `/connect-agents`, which must return 404 when `STASH_ENABLE_BYOA` is
+not `1`.
 
 The web server runs on port 6120 and the sync server on 6121 (override with
 `STASH_BENCH_WEB_PORT` and `STASH_BENCH_SYNC_PORT`). The script stops if a port is busy and refuses
@@ -56,7 +72,7 @@ The web server runs on port 6120 and the sync server on 6121 (override with
 `results.json` lists the GET route handlers that no first load calls under `notBenched`.
 
 `diff` matches routes by kind and exact request path, query included, and shows only the redacted names. It exits 1
-when a route is in only one run, its status changed, or it failed in either run. It compares API and file bodies byte
+when a route is in only one run, its status or set of statuses changed, or it failed in either run. It compares API and file bodies byte
 for byte (`same bytes`). For pages it compares markup with `<script>` and `<link>` tags removed (`same markup`),
 because those tags hold build IDs and the RSC payload. That is not full HTML byte equality. A page whose markup
 shows a clock-relative label, such as a board's age, can differ between runs.

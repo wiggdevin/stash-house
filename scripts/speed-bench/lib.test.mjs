@@ -1,12 +1,14 @@
 // Run with: node --test scripts/speed-bench/lib.test.mjs
-// Synthetic data only: no servers, no library, no snapshot.
+// Synthetic data only: no library, no real snapshot. The curl tests use a throwaway loopback server.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
-import { allowedCodes, BenchError, createResultDir, diffReports, prepareSnapshot, resultDir, summarize } from "./lib.mjs";
+import { allowedCodes, BenchError, bodyHashOf, checkLabel, createResultDir, curlGet, diffReports, existingResultDir, parseCurl, prepareSnapshot, removeTemp, resultDir, resultsRoot, summarize } from "./lib.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "speed-bench-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -87,7 +89,7 @@ describe("summarize", () => {
     const timed = Array(30).fill(hit(200, 2));
     assert.equal(summarize(t, { warm: [hit(503, 1)], timed }).ok, "FAIL");
     assert.equal(summarize(t, { timed, capture: [hit(0, 0)] }).ok, "FAIL");
-    assert.equal(summarize(t, { warm: [hit(200, 1)], timed, capture: [hit(204, 1)] }).ok, "yes");
+    assert.equal(summarize(t, { warm: [hit(200, 1)], timed, capture: [hit(200, 1)] }).ok, "yes");
   });
 
   it("passes or misses on p50 once every status is expected", () => {
@@ -125,5 +127,177 @@ describe("diffReports", () => {
     assert.equal(ok.ok, true);
     assert.equal(ok.rows[0].body, "same bytes");
     assert.equal(ok.rows[0]["Δp50"], -1);
+  });
+});
+
+/* ---------------- second review ---------------- */
+
+const sha = (f) => createHash("sha256").update(readFileSync(f)).digest("hex");
+
+describe("labels and results folders", () => {
+  it("checks a label's form without touching the disk, whatever its wording", () => {
+    assert.equal(checkLabel("already-exists"), "already-exists");
+    assert.throws(() => checkLabel("already exists"), BenchError);
+  });
+
+  it("finds an earlier run only as a real folder inside the results root", () => {
+    const root = join(scratch, "results-2");
+    mkdirSync(join(root, "real"), { recursive: true });
+    mkdirSync(join(scratch, "elsewhere"));
+    symlinkSync(join(scratch, "elsewhere"), join(root, "linked"));
+    assert.equal(existingResultDir(root, "real"), join(root, "real"));
+    assert.throws(() => existingResultDir(root, "missing"), /no results/);
+    assert.throws(() => existingResultDir(root, "linked"), /no results/);
+    assert.throws(() => resultDir(root, "linked"), /already exist/);
+  });
+
+  it("refuses a results root that is a link", () => {
+    mkdirSync(join(scratch, "target"));
+    symlinkSync(join(scratch, "target"), join(scratch, "results-link"));
+    assert.throws(() => resultsRoot(join(scratch, "results-link")), /real folder/);
+    assert.throws(() => resultDir(join(scratch, "results-link"), "x"), /real folder/);
+  });
+});
+
+describe("snapshot isolation", () => {
+  const tmpRoot = join(scratch, "tmp-2");
+  mkdirSync(tmpRoot);
+  const pair = (name) => {
+    const dir = join(scratch, name);
+    mkdirSync(dir);
+    const s = new DatabaseSync(join(dir, "stash.db"));
+    s.exec("CREATE TABLE schema_migrations(version TEXT, receipt_digest TEXT); INSERT INTO schema_migrations VALUES ('workspace-store-v1', 'd1')");
+    s.close();
+    const c = new DatabaseSync(join(dir, "canvas.db"));
+    c.exec("PRAGMA journal_mode=DELETE; CREATE TABLE doc_updates(seq INTEGER PRIMARY KEY, data BLOB)");
+    c.close();
+    return dir;
+  };
+
+  it("refuses database links, so the servers can never open the original", () => {
+    const src = pair("iso-src");
+    const linked = join(scratch, "iso-links");
+    mkdirSync(linked);
+    for (const f of ["stash.db", "canvas.db"]) symlinkSync(join("..", "iso-src", f), join(linked, f));
+    const before = [sha(join(src, "stash.db")), sha(join(src, "canvas.db"))];
+    assert.throws(() => prepareSnapshot(linked, tmpRoot), /regular file, not a link/);
+    assert.deepEqual(readdirSync(tmpRoot), []);
+    assert.deepEqual([sha(join(src, "stash.db")), sha(join(src, "canvas.db"))], before);
+  });
+
+  it("refuses a snapshot folder that is a link, and a database with unsaved WAL changes", () => {
+    const src = pair("iso-dir");
+    symlinkSync(src, join(scratch, "iso-dir-link"));
+    assert.throws(() => prepareSnapshot(join(scratch, "iso-dir-link"), tmpRoot), /real folder, not a link/);
+    writeFileSync(join(src, "canvas.db-wal"), "pending");
+    assert.throws(() => prepareSnapshot(src, tmpRoot), /canvas\.db-wal holds changes/);
+    assert.deepEqual(readdirSync(tmpRoot), []);
+  });
+
+  it("makes independent copies: writing a copy in WAL mode leaves the source bytes unchanged", () => {
+    const src = pair("iso-good");
+    const before = [sha(join(src, "stash.db")), sha(join(src, "canvas.db"))];
+    const tmp = prepareSnapshot(src, tmpRoot);
+    for (const f of ["stash.db", "canvas.db"]) {
+      const db = new DatabaseSync(join(tmp, f));
+      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS probe(x); INSERT INTO probe VALUES (1)");
+      db.close();
+    }
+    assert.deepEqual([sha(join(src, "stash.db")), sha(join(src, "canvas.db"))], before);
+    assert.deepEqual(readdirSync(src).sort(), ["canvas.db", "stash.db"]);
+    removeTemp(tmp, tmpRoot);
+    assert.deepEqual(readdirSync(tmpRoot), []);
+  });
+
+  it("removes only its own temp folders", () => {
+    mkdirSync(join(tmpRoot, "keep"));
+    assert.throws(() => removeTemp(join(tmpRoot, "keep"), tmpRoot), /refusing/);
+    assert.throws(() => removeTemp(tmpRoot, tmpRoot), /refusing/);
+    assert.throws(() => removeTemp(join(scratch, "stash-speed-x"), tmpRoot), /refusing/);
+    assert.ok(existsSync(join(tmpRoot, "keep")));
+  });
+});
+
+describe("transfers", () => {
+  // Raw loopback server: each request gets the next scripted reply.
+  const serve = (replies) => new Promise((ok) => {
+    let i = 0;
+    const srv = net.createServer((sock) => sock.once("data", () => {
+      const r = replies[Math.min(i++, replies.length - 1)];
+      if (r === null) return sock.destroy();
+      sock.end(r);
+    }));
+    srv.listen(0, "127.0.0.1", () => ok({ url: `http://127.0.0.1:${srv.address().port}/x`, close: () => srv.close() }));
+  });
+  const full = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc";
+  const short = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nabc";
+
+  it("parses curl output and fails a nonzero exit or a length mismatch", () => {
+    assert.equal(parseCurl(0, "200 0.001 0.002 3 3").transfer, true);
+    assert.equal(parseCurl(0, "200 0.001 0.002 3 ").transfer, true);
+    assert.equal(parseCurl(18, "200 0.001 0.002 3 100").transfer, false);
+    assert.equal(parseCurl(0, "200 0.001 0.002 3 100").transfer, false);
+    assert.equal(parseCurl(7, "").code, 0);
+  });
+
+  it("marks a truncated 200 as a failed transfer with real curl, and never hashes it", async () => {
+    const s = await serve([short]);
+    try {
+      const f = join(scratch, "short.body");
+      const hit = await curlGet(s.url, f);
+      assert.equal(hit.code, 200);
+      assert.equal(hit.transfer, false);
+      assert.equal(bodyHashOf(hit, f, "api"), null);
+      assert.equal(summarize({ kind: "api", name: "x", path: "/x" }, { timed: [hit] }).ok, "FAIL");
+    } finally { s.close(); }
+  });
+
+  it("keeps a failed body capture as a failed route with no hash", async () => {
+    const s = await serve([full, null]);
+    try {
+      const ok = await curlGet(s.url);
+      assert.equal(ok.transfer, true);
+      const f = join(scratch, "dropped.body");
+      const cap = await curlGet(s.url, f);
+      assert.equal(cap.transfer, false);
+      assert.equal(bodyHashOf(cap, f, "api"), null);
+      const r = summarize({ kind: "api", name: "x", path: "/x" }, { timed: [ok], capture: [cap] });
+      assert.equal(r.ok, "FAIL");
+      assert.ok(r.p50 !== null, "latency is still reported");
+    } finally { s.close(); }
+  });
+
+  it("hashes a complete body", async () => {
+    const s = await serve([full]);
+    try {
+      const f = join(scratch, "full.body");
+      const hit = await curlGet(s.url, f);
+      assert.equal(hit.transfer, true);
+      assert.equal(bodyHashOf(hit, f, "api"), createHash("sha256").update("abc").digest("hex"));
+    } finally { s.close(); }
+  });
+});
+
+describe("status consistency", () => {
+  const hit = (code) => ({ code, ttfb: 1, total: 1, size: 1, transfer: true });
+  const t = { kind: "api", name: "/api/x", path: "/api/x" };
+
+  it("fails a route whose hits do not share one status, even if all are 2xx", () => {
+    const r = summarize(t, { timed: [hit(204), hit(200)], capture: [hit(200)] });
+    assert.equal(r.ok, "FAIL");
+    assert.match(r.errors.join(), /mixed statuses/);
+  });
+
+  it("records an error thrown for a route as a failure", () => {
+    const r = summarize(t, { warm: [hit(200)], timed: [], error: "boom" });
+    assert.equal(r.ok, "FAIL");
+    assert.deepEqual(r.errors, ["boom"]);
+  });
+
+  it("diff fails when the set of statuses changes, not when only counts do", () => {
+    const row = (codes) => ({ ...t, code: 200, codes, p50: 1, p95: 1 });
+    assert.equal(diffReports({ label: "A", results: [row({ 200: 3 })] }, { label: "B", results: [row({ 200: 2, 204: 1 })] }).ok, false);
+    assert.equal(diffReports({ label: "A", results: [row({ 200: 3 })] }, { label: "B", results: [row({ 200: 36 })] }).ok, true);
+    assert.equal(diffReports({ label: "A", results: [{ ...t, code: 200, p50: 1 }] }, { label: "B", results: [row({ 200: 36 })] }).ok, true, "legacy report without codes");
   });
 });

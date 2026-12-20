@@ -11,18 +11,16 @@
  * servers on the bench ports, and stops them by PID before it exits. Results and response
  * bodies go to scripts/speed-bench/results/ (gitignored: they hold library data).
  */
-import { spawn, execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { allowedCodes, BenchError, createResultDir, diffReports, prepareSnapshot, r2, resultDir, summarize } from "./lib.mjs";
-import { promisify } from "node:util";
+import { allowedCodes, BenchError, checkLabel, bodyHashOf, createResultDir, diffReports, existingResultDir, curlGet, prepareSnapshot, r2, removeTemp, resultDir, resultsRoot, summarize } from "./lib.mjs";
 
-const run = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
 const WEB = join(ROOT, "apps/web");
@@ -47,7 +45,7 @@ function die(msg) { throw new BenchError(msg); }
 
 function benchEnv(extra = {}) {
   const env = { ...process.env, ...extra };
-  for (const k of Object.keys(env)) if (k.startsWith("STASH_") && !(k in extra) && !["STASH_DATA_HOME", "STASH_CHROMIUM_PATH", "STASH_ENABLE_BYOA"].includes(k) && !k.startsWith("STASH_BENCH_")) delete env[k];
+  for (const k of Object.keys(env)) if (k.startsWith("STASH_") && !(k in extra) && !["STASH_DATA_HOME", "STASH_CHROMIUM_PATH", "STASH_ENABLE_BYOA", "STASH_NEXT_DIST"].includes(k) && !k.startsWith("STASH_BENCH_")) delete env[k];
   return {
     ...env,
     NODE_ENV: "production",
@@ -171,7 +169,7 @@ async function withServers(fn) {
   const { tmp, env } = await prepare();
   const procs = [];
   let cleaned = false;
-  const cleanup = () => { if (cleaned) return; cleaned = true; procs.forEach(stopServer); rmSync(tmp, { recursive: true, force: true }); };
+  const cleanup = () => { if (cleaned) return; cleaned = true; procs.forEach(stopServer); removeTemp(tmp); };
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { cleanup(); process.exit(130); });
   try {
@@ -187,14 +185,7 @@ async function withServers(fn) {
 
 /* ---------------- measuring ---------------- */
 
-async function curlHit(path, bodyFile) {
-  let stdout;
-  // A request curl cannot complete counts as status 0, which fails the route.
-  try { ({ stdout } = await run("curl", ["-s", "-o", bodyFile ?? "/dev/null", "-H", "accept: text/html,application/json", "-w", "%{http_code} %{time_starttransfer} %{time_total} %{size_download}", BASE + path])); }
-  catch (e) { stdout = e?.stdout || "0 0 0 0"; }
-  const [code, ttfb, total, size] = stdout.trim().split(" ");
-  return { code: Number(code), ttfb: Number(ttfb) * 1000, total: Number(total) * 1000, size: Number(size) };
-}
+const curlHit = (path, bodyFile) => curlGet(BASE + path, bodyFile);
 
 async function benchRoute(t, bodyDir, cold) {
   const warm = [cold];
@@ -205,11 +196,9 @@ async function benchRoute(t, bodyDir, cold) {
   let bodyHash = null;
   if (bodyDir) {
     const f = join(bodyDir, createHash("sha1").update(t.path).digest("hex").slice(0, 12) + ".body");
-    capture.push(await curlHit(t.path, f));
-    // Pages: compare the visible markup only, not full HTML bytes. Scripts and link tags carry build IDs
-    // and the RSC payload, which change per build. API and file bodies are compared byte for byte.
-    const body = t.kind === "page" ? readFileSync(f, "utf8").replace(/<script\b[\s\S]*?<\/script>/g, "").replace(/<link\b[^>]*>/g, "") : readFileSync(f);
-    bodyHash = createHash("sha256").update(body).digest("hex");
+    const hit = await curlHit(t.path, f);
+    capture.push(hit);
+    bodyHash = bodyHashOf(hit, f, t.kind, allowedCodes(t.path, process.env));
   }
   // Every hit's status counts, the cold hit included: one unexpected status fails the route.
   return { ...summarize(t, { warm, timed, capture }, allowedCodes(t.path, process.env)), bodyHash, cold: r2(cold.ttfb) };
@@ -292,22 +281,28 @@ async function cmdBuild() {
 
 async function cmdDiscover() {
   mkdirSync(RESULTS, { recursive: true });
+  resultsRoot(RESULTS);
   const { pages } = enumerateRoutes();
   await withServers(async ({ env }) => {
     const ids = readIds(dirname(env.STASH_DB));
     const targets = pageTargets(pages, ids);
     const found = await discover(targets);
-    writeFileSync(join(RESULTS, "first-load-api.json"), JSON.stringify(found, null, 2));
+    // Write beside it and rename, so a link at the target is replaced rather than written through.
+    const out = join(resultsRoot(RESULTS), "first-load-api.json"), part = `${out}.${process.pid}.part`;
+    writeFileSync(part, JSON.stringify(found, null, 2), { flag: "wx" });
+    renameSync(part, out);
     for (const [k, v] of Object.entries(found)) console.log(k.startsWith("other:") ? `${k}: ${v.join(", ")}` : `${k}: ${v.length} URL(s)`);
   });
 }
 
 async function cmdRun() {
   // Validate everything before creating the results folder; an existing folder is never reused or removed.
-  const dir = resultDir(RESULTS, opt("label") ?? die("--label is required"));
-  const label = opt("label");
+  const label = opt("label") ?? die("--label is required");
+  const dir = resultDir(RESULTS, label);
   const { pages, gets } = enumerateRoutes();
-  const firstLoad = existsSync(join(RESULTS, "first-load-api.json")) ? JSON.parse(readFileSync(join(RESULTS, "first-load-api.json"), "utf8")) : die("run `bench.mjs discover` first");
+  const firstLoadFile = join(RESULTS, "first-load-api.json");
+  if (existsSync(firstLoadFile) && !lstatSync(firstLoadFile).isFile()) die("first-load-api.json must be a regular file");
+  const firstLoad = existsSync(firstLoadFile) ? JSON.parse(readFileSync(join(RESULTS, "first-load-api.json"), "utf8")) : die("run `bench.mjs discover` first");
   const only = opt("only");
   let failed = [];
   await withServers(async ({ env, ready, saveLogs }) => {
@@ -334,9 +329,16 @@ async function cmdRun() {
     const cold = {};
     for (const t of targets) cold[t.name] = await curlHit(t.path);
     const results = [];
-    for (const t of targets) { const r = await benchRoute(t, join(dir, "bodies"), cold[t.name]); results.push(r); process.stdout.write(`${r.kind.padEnd(4)} ${r.name.padEnd(48)} ${String(r.code).padEnd(4)} p50 ${String(r.p50).padStart(8)}  p95 ${String(r.p95).padStart(8)}  cold ${r.cold}${r.failed ? `  FAILED ${r.failed} request(s) ${JSON.stringify(r.codes)}` : ""}\n`); }
+    for (const t of targets) {
+      // An error on one route is recorded as a failed route; the report for the others is still written.
+      let r;
+      try { r = await benchRoute(t, join(dir, "bodies"), cold[t.name]); }
+      catch (e) { r = { ...summarize(t, { warm: [cold[t.name]], timed: [], error: String(e?.message ?? e).split("\n")[0] }), bodyHash: null, cold: r2(cold[t.name].ttfb) }; }
+      results.push(r); process.stdout.write(`${r.kind.padEnd(4)} ${r.name.padEnd(48)} ${String(r.code).padEnd(4)} p50 ${String(r.p50).padStart(8)}  p95 ${String(r.p95).padStart(8)}  cold ${r.cold}${r.failed ? `  FAILED: ${r.errors.join("; ")}` : ""}\n`);
+    }
     failed = results.filter((r) => r.failed).map((r) => r.name);
-    const vit = flag("vitals") ? await vitals(pageT.filter((t) => t.path === "/" || t.path.startsWith("/canvas/"))) : null;
+    let vit = null;
+    if (flag("vitals")) try { vit = await vitals(pageT.filter((t) => t.path === "/" || t.path.startsWith("/canvas/"))); } catch (e) { vit = [{ name: "error", error: String(e?.message ?? e).split("\n")[0] }]; }
     saveLogs(dir);
     const report = { label, at: new Date().toISOString(), node: process.version, warm: WARM, hits: HITS, serverReadyMs: ready, notBenched: gets.filter((g) => !isTimed(g)), results, vitals: vit };
     writeFileSync(join(dir, "results.json"), JSON.stringify(report, null, 2));
@@ -345,7 +347,7 @@ async function cmdRun() {
     console.log("\n" + md);
     if (vit) console.log(table(vit, ["name", "ttfb", "fcp", "lcp", "jsFiles", "jsEncodedBytes", "jsDecodedBytes", "htmlEncodedBytes"]));
   });
-  if (failed.length) { process.stderr.write(`speed-bench: unexpected status on ${failed.length} route(s): ${failed.join(", ")}\n`); process.exitCode = 1; }
+  if (failed.length) { process.stderr.write(`speed-bench: failed requests on ${failed.length} route(s): ${failed.join(", ")}\n`); process.exitCode = 1; }
 }
 
 function cmdDiff() {
@@ -358,12 +360,14 @@ function cmdDiff() {
 /** Existing results folder for a label, with the same name rules as a new one. */
 function resultDirOf(label) {
   if (!label) die("usage: bench.mjs diff A B");
-  try { resultDir(RESULTS, label); } catch (e) { if (!/already exist/.test(e.message)) throw e; return join(RESULTS, label); }
-  die(`no results for label ${JSON.stringify(label)}`);
+  return existingResultDir(RESULTS, checkLabel(label));
 }
 
 try {
   if (LIVE_PORTS.has(WEB_PORT) || LIVE_PORTS.has(SYNC_PORT)) die("refusing the live ports 5340/5341");
+  // The build output folder must stay inside apps/web, where next build and next start write their cache.
+  const dist = process.env.STASH_NEXT_DIST;
+  if (dist !== undefined && (!dist || isAbsolute(dist) || relative(WEB, resolve(WEB, dist)).startsWith(".."))) die("STASH_NEXT_DIST must be a relative folder inside apps/web");
   if (cmd === "build") await cmdBuild();
   else if (cmd === "discover") await cmdDiscover();
   else if (cmd === "run") await cmdRun();
