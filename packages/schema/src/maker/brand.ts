@@ -85,9 +85,11 @@ export const BrandKitRouteInputSchema = z.discriminatedUnion("action", [
     action: z.literal("derive"), name: trimStr(120), sourceItemIds: z.array(itemId).max(40).default([]),
     boardId: itemId.optional(), palette: z.array(HexSchema).min(2).max(12).optional(),
     fontItemIds: z.array(itemId).max(3).optional(), componentItemIds: z.array(itemId).max(6).optional(),
+    // the make's rev the caller read (the agent's, from POST /makes): the route refuses (409) when it changed
+    expectRev: nnInt.optional(),
   }),
   z.strictObject({ action: z.literal("write"), spec: BrandKitSpecSchema, expectRev: nnInt.optional() }),
-  AdComposeInputSchema.extend({ action: z.literal("compose-ad"), persist: z.boolean().optional() }),
+  AdComposeInputSchema.extend({ action: z.literal("compose-ad"), persist: z.boolean().optional(), expectRev: nnInt.optional() }),
 ]);
 export type BrandKitRouteInput = z.input<typeof BrandKitRouteInputSchema>;
 

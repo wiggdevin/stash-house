@@ -65,19 +65,6 @@ async function composeForMake(req: Request, makes: MakeStore, input: AdComposeIn
 
 const routeErr = (e: unknown) => e instanceof RouteError ? Response.json(e.rev === undefined ? { error: e.message } : { error: e.message, rev: e.rev }, { status: e.status }) : e instanceof MakeRevConflict ? Response.json({ error: "the kit changed since you opened it", rev: e.current }, { status: 409 }) : errorResponse(e);
 
-/**
- * LOCAL SHIM (expectRevShim, #4 "Needs integrator"): BrandKitRouteInputSchema's derive and compose-ad variants are
- * strict and carry no expectRev yet. Until packages/schema gives both `expectRev: nnInt.optional()`, the rev a caller
- * read is taken off those two actions' bodies here (a whole number, 0 or more, else 400) and the rest is parsed as
- * before. Remove this once the schema has it, and read `input.expectRev` instead.
- */
-function expectRevShim(raw: unknown): { body: unknown; expectRev?: number } | Response {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !("expectRev" in raw)) return { body: raw };
-  const { expectRev, ...body } = raw as Record<string, unknown>;
-  if (body.action !== "derive" && body.action !== "compose-ad") return { body: raw };
-  if (typeof expectRev !== "number" || !Number.isSafeInteger(expectRev) || expectRev < 0) return badInput("expectRev must be a whole number, 0 or more");
-  return { body, expectRev };
-}
 /** The refusal of a derive or compose-ad whose make is no longer at the rev its caller read: nothing was written. */
 const revChanged = (makeId: string, expectRev: number, current: number) =>
   new RouteError(409, `make ${makeId} changed since this call read it at rev ${expectRev} (it is at rev ${current} now), so nothing was written to it`, current);
@@ -114,15 +101,13 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
   if (denied) return denied;
   const makeId = MakeIdSchema.safeParse(safeDecode((await ctx.params).makeId));
   if (!makeId.success) return badInput("bad make id");
-  const shimmed = expectRevShim(await readJson(req));
-  if (shimmed instanceof Response) return shimmed;
-  const parsed = BrandKitRouteInputSchema.safeParse(shimmed.body);
+  const parsed = BrandKitRouteInputSchema.safeParse(await readJson(req));
   if (!parsed.success) return badInput(parsed.error.issues);
   const input = parsed.data, scope = requestStoreScope(req), store = getStore(scope), makes = new MakeStore(store), make = makes.get(makeId.data);
   if (!make) return notFound("unknown make");
   // derive and compose-ad: the rev the caller read (the agent's, from POST /makes), checked now and again in the store
   // transaction that writes, so a person's save made while the request was read or derived is never overwritten
-  const expectRev = shimmed.expectRev;
+  const expectRev = input.expectRev;
   try {
     if (expectRev !== undefined && input.action !== "write" && make.rev !== expectRev) throw revChanged(make.id, expectRev, make.rev);
     if (input.action === "derive") {
@@ -146,7 +131,7 @@ export async function brandKitRoute(req: Request, ctx: { params: Promise<{ makeI
       return Response.json({ makeId: make.id, rev: next.rev, outputs: [writeOutput(makes, make.id, `rev-${next.rev}/DESIGN.md`, "design-md", designMd(spec)), writeOutput(makes, make.id, `rev-${next.rev}/tokens.css`, "tokens-css", tokensCss(spec))] });
     }
     needType(make, "ad");
-    const { persist = true, action: _action, ...compose } = input, { spec, madeFrom, notes } = await composeForMake(req, makes, compose, req.headers.get("if-match"));
+    const { persist = true, action: _action, expectRev: _rev, ...compose } = input, { spec, madeFrom, notes } = await composeForMake(req, makes, compose, req.headers.get("if-match"));
     if (persist) updateAt(makes, make, expectRev, { spec, madeFrom });
     else if (expectRev !== undefined) { const now = makes.get(make.id)?.rev ?? expectRev; if (now !== expectRev) throw revChanged(make.id, expectRev, now); }
     return Response.json({ makeId: make.id, spec, madeFrom, plan: composeAd(spec, compose).plan, notes });

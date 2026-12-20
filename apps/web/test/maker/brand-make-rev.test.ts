@@ -58,7 +58,7 @@ const TOOLS = [
   ["compose_ad", "ad", "compose-ad", (ctx: Ctx) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hello there" } as never)],
 ] as const;
 
-beforeAll(() => { fixtureScope("rev-theirs-make_brand_kit", "rev-theirs-compose_ad", "rev-own-make_brand_kit", "rev-own-compose_ad", "rev-clean-make_brand_kit", "rev-clean-compose_ad"); });
+beforeAll(() => { fixtureScope("rev-theirs-make_brand_kit", "rev-theirs-compose_ad", "rev-own-make_brand_kit", "rev-own-compose_ad", "rev-clean-make_brand_kit", "rev-clean-compose_ad", "rev-route"); });
 afterAll(() => cleanupTempStore(() => getStore(fixtureScope()).close(), dir));
 
 it.each(TOOLS)("%s writes nothing over a fresh draft the person saved before its first write (POST /makes answered 200 at rev 0)", async (name, makeType, action, run) => {
@@ -92,15 +92,55 @@ it.each(TOOLS)("%s goes on as before when nobody changed the make", async (name,
   expect(makes().get(out.makeId)!.rev).toBe(name === "make_brand_kit" ? 2 : 1); // derive and write, or the ad
 });
 
-it("the route answers 400 for an expectRev that is not a whole number, 0 or more, and 409 for a stale one on a compose-ad it does not persist", async () => {
-  fixtureScope("rev-route");
-  const ad = makes().ensure({ canvasId: "rev-route", frameId: "01a29279-251a-7abc-9324-0ebb23f3be00", makeType: "ad", title: "Ad" });
-  const post = (body: object) => brandRoute.POST(new Request(`http://127.0.0.1:5342/api/makes/${ad.id}/brand-kit`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), mctx(ad.id));
-  const compose = { action: "compose-ad", width: 1080, height: 1080, headline: "Hello there" };
-  for (const expectRev of [-1, 1.5, "0", null]) expect((await post({ ...compose, expectRev })).status).toBe(400);
-  makes().update(ad.id, { spec: THEIRS }, { bumpRev: true });
-  const stale = await post({ ...compose, persist: false, expectRev: 0 });
-  expect([stale.status, await stale.json()]).toEqual([409, { error: `make ${ad.id} changed since this call read it at rev 0 (it is at rev 1 now), so nothing was written to it`, rev: 1 }]);
-  expect((await post({ ...compose, persist: false, expectRev: 1 })).status).toBe(200);
-  expect([makes().get(ad.id)?.rev, makes().get(ad.id)?.spec]).toEqual([1, THEIRS]);
+// The route itself, without the tools: expectRev on derive and compose-ad is the schema's own optional field now.
+const SPEC = { name: "Ember", palette: [{ name: "Background", hex: "#f5f2ec", role: "background" }, { name: "Text", hex: "#111111", role: "text" }], typefaces: [{ role: "display", family: "Geist", fontItemId: null, weights: [700] }], baseSize: 16, scaleRatio: 1.25, radius: 12, assets: [], voice: [], sourceItemIds: [] };
+const ROUTE = {
+  derive: { makeType: "brand-kit", body: { action: "derive", name: "Ember", palette: ["#111111", "#f5f2ec", "#ff5500"] } },
+  "compose-ad": { makeType: "ad", body: { action: "compose-ad", width: 1080, height: 1080, headline: "Hello there" } },
+} as const;
+let frames = 0;
+const fresh = (makeType: "brand-kit" | "ad") => makes().ensure({ canvasId: "rev-route", frameId: `01a29279-251a-7abc-9324-0ebb23f3${String(++frames).padStart(4, "0")}`, makeType, title: "Route" });
+const post = (makeId: string, body: object) => brandRoute.POST(new Request(`http://127.0.0.1:5342/api/makes/${makeId}/brand-kit`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), mctx(makeId));
+
+it.each(Object.keys(ROUTE) as (keyof typeof ROUTE)[])("the route answers 400 to %s with an expectRev that is not a whole number, 0 or more, and writes nothing", async (action) => {
+  const { makeType, body } = ROUTE[action], make = fresh(makeType);
+  for (const expectRev of [-1, 1.5, "0", null]) expect((await post(make.id, { ...body, expectRev })).status).toBe(400);
+  expect(makes().get(make.id)?.rev).toBe(0);
+});
+
+it.each(Object.keys(ROUTE) as (keyof typeof ROUTE)[])("the route writes %s without expectRev as before, whatever the make's rev", async (action) => {
+  const { makeType, body } = ROUTE[action], make = fresh(makeType);
+  makes().update(make.id, { spec: THEIRS }, { bumpRev: true });
+  expect((await post(make.id, body)).status).toBe(200);
+  expect(makes().get(make.id)?.rev).toBe(2);
+});
+
+it.each(Object.keys(ROUTE) as (keyof typeof ROUTE)[])("the route refuses a stale %s (409) and writes a current one", async (action) => {
+  const { makeType, body } = ROUTE[action], make = fresh(makeType);
+  makes().update(make.id, { spec: THEIRS }, { bumpRev: true });
+  const stale = await post(make.id, { ...body, expectRev: 0 });
+  expect([stale.status, await stale.json()]).toEqual([409, { error: `make ${make.id} changed since this call read it at rev 0 (it is at rev 1 now), so nothing was written to it`, rev: 1 }]);
+  expect([makes().get(make.id)?.rev, makes().get(make.id)?.spec]).toEqual([1, THEIRS]);
+  const current = await post(make.id, { ...body, expectRev: 1 });
+  expect(current.status).toBe(200);
+  expect(makes().get(make.id)?.rev).toBe(2);
+});
+
+it("the route refuses a stale compose-ad it does not persist, and answers a current one, writing nothing either way", async () => {
+  const make = fresh("ad");
+  makes().update(make.id, { spec: THEIRS }, { bumpRev: true });
+  const stale = await post(make.id, { ...ROUTE["compose-ad"].body, persist: false, expectRev: 0 });
+  expect([stale.status, await stale.json()]).toEqual([409, { error: `make ${make.id} changed since this call read it at rev 0 (it is at rev 1 now), so nothing was written to it`, rev: 1 }]);
+  expect((await post(make.id, { ...ROUTE["compose-ad"].body, persist: false, expectRev: 1 })).status).toBe(200);
+  expect([makes().get(make.id)?.rev, makes().get(make.id)?.spec]).toEqual([1, THEIRS]);
+});
+
+it("the kit's write keeps its own expectRev as before: a stale one is refused with the kit's message, a current one writes", async () => {
+  const make = fresh("brand-kit");
+  makes().update(make.id, { spec: THEIRS }, { bumpRev: true });
+  const stale = await post(make.id, { action: "write", spec: SPEC, expectRev: 0 });
+  expect([stale.status, await stale.json()]).toEqual([409, { error: "the kit changed since you opened it", rev: 1 }]);
+  expect(makes().get(make.id)?.rev).toBe(1);
+  expect((await post(make.id, { action: "write", spec: SPEC, expectRev: 1 })).status).toBe(200);
+  expect(makes().get(make.id)?.rev).toBe(2);
 });
