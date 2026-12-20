@@ -1,0 +1,212 @@
+// @vitest-environment node
+// Recovery acts only on a journal whose evidence is certain. A line it cannot read may be a kept change (the only proof
+// of a canvas write), a retract, or a change naming media: such a journal is never replayed or deleted, and what it may
+// name stays on disk. Process identity on macOS is read so that it cannot be ambiguous.
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentContext } from "@stash/schema";
+import type { JournalHeaderInput } from "@/agent-server/recovery/journal";
+import { fixtureScope } from "../fixture-store";
+import { PNG_1X1 } from "../library/_helpers";
+import { tempStore } from "../agent/server/helpers";
+
+const dir = tempStore("run-recovery-evidence");
+const { agentStore, settleJobs } = await import("@/agent-server/state");
+const recovery = await import("@/agent-server/recovery");
+const { openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { agentChangeMarks, deleteUploads, getStore, markAgentChange, ReceiptStore, saveUpload, setPendingAgentChanges, uploadExists } = await import("@stash/data");
+
+const CTX: AgentContext = { surface: "library", selectedNodeIds: [], itemIds: [] };
+afterEach(() => { vi.restoreAllMocks(); });
+afterAll(async () => { setPendingAgentChanges(null); await settleJobs(); rmSync(dir, { recursive: true, force: true }); });
+
+function conversation(title: string) {
+  const scope = fixtureScope(), agent = agentStore(scope), c = agent.createConversation("library", title);
+  const user = agent.appendMessage({ conversationId: c.id, role: "user", text: "do it", context: CTX });
+  return { scope, agent, id: c.id, user };
+}
+/** A journal an earlier server left: another boot id, a writer that is gone. */
+function leftJournal(c: ReturnType<typeof conversation>, over: Partial<JournalHeaderInput> = {}) {
+  const runId = `r_${randomBytes(16).toString("hex")}`;
+  const journal = openRunJournal(recovery.journalRoot(), {
+    runId, boot: randomBytes(16).toString("hex"), pid: 2 ** 22 + 23, startedAt: new Date().toISOString(), deadlineAt: Date.now() + 600_000,
+    workspaceId: c.scope.workspaceId, userId: c.scope.userId, scope: "library", conversationId: c.id, userMessageId: c.user.id,
+    store: recovery.storeName(), ...over,
+  });
+  return { runId, journal };
+}
+const receiptOf = (c: ReturnType<typeof conversation>, runId: string) => new ReceiptStore(getStore(c.scope)).get(recovery.receiptIdFor(runId));
+const quiet = () => vi.spyOn(console, "warn").mockImplementation(() => undefined);
+/** A kept canvas removal: it counts on a receipt without a mark, for the receipt's reader to settle against the canvas. */
+const kept = (id: string) => ({ v: 2, kind: "canvas", action: "remove_nodes", canvasId: "cv_1", nodeIds: [id], clocks: { "4242": 3 } });
+/** Drops the file's last newline, as an interrupted write leaves the last line. */
+const cutLastNewline = (path: string) => { const text = readFileSync(path, "utf8"); writeFileSync(path, text.slice(0, -1)); return text.slice(0, -1); };
+
+/** Runs every pass recovery gives an uncertain journal, checking it is never replayed or changed, then set aside. */
+function failsClosed(c: ReturnType<typeof conversation>, runId: string, path: string, marks: number[]) {
+  const bytes = readFileSync(path, "utf8");
+  for (const attempt of [1, 2, 3]) {
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+    expect([receiptOf(c, runId), [...agentChangeMarks(getStore(c.scope), runId)]]).toEqual([null, marks]);
+    if (attempt < 3) expect([readFileSync(path, "utf8"), readRunJournal(path)!.attempts]).toEqual([bytes, attempt]);
+  }
+  expect([existsSync(path), readFileSync(`${path}.failed`, "utf8")]).toEqual([false, bytes]);
+}
+
+describe("an uncertain journal is never replayed or deleted", () => {
+  it("a malformed line before a kept, unmarked removal keeps the only evidence of that removal", () => {
+    const c = conversation("Malformed before kept"), { runId, journal } = leftJournal(c);
+    quiet();
+    appendFileSync(journal.path, '{"t":"child","pid":"oops"}\n'); // a whole line that does not read
+    expect(journal.change(kept("n_1"), "Removed 1 node", true)).toBe(1);
+    expect(readRunJournal(journal.path)).toMatchObject({ damaged: true, uncertain: true, changes: [] });
+    // Before: the read stopped at the damage, saw no change and no mark, and deleted the file.
+    failsClosed(c, runId, journal.path, []);
+    expect(readFileSync(`${journal.path}.failed`, "utf8")).toContain('"keep":true');
+    rmSync(`${journal.path}.failed`);
+  });
+
+  it("a kept removal whose line lost its newline is kept, not dropped as a cut-off write", () => {
+    const c = conversation("Kept cut off"), { runId, journal } = leftJournal(c);
+    quiet();
+    expect(journal.change(kept("n_2"), "Removed 1 node", true)).toBe(1);
+    cutLastNewline(journal.path);
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, damaged: false, uncertain: true, changes: [] });
+    failsClosed(c, runId, journal.path, []);
+    rmSync(`${journal.path}.failed`);
+  });
+
+  it("a cut-off retract of a cancelled kept removal never puts that removal back on a receipt", () => {
+    const c = conversation("Retract cut off"), { runId, journal } = leftJournal(c);
+    quiet();
+    expect(journal.change(kept("n_3"), "Removed 1 node", true)).toBe(1);
+    expect(journal.retract(1, true)).toBe("done");
+    cutLastNewline(journal.path);
+    // Without its newline the retract is not read, so the kept removal would count again.
+    expect(readRunJournal(journal.path)).toMatchObject({ uncertain: true, changes: [{ n: 1, keep: true }], retracted: [] });
+    failsClosed(c, runId, journal.path, []);
+    rmSync(`${journal.path}.failed`);
+  });
+
+  it("an upload that an unreadable change line may name is not swept while that journal is there", () => {
+    const c = conversation("Unreadable media"), store = getStore(c.scope), { journal } = leftJournal(c);
+    setPendingAgentChanges(null);
+    recovery.registerPendingRunChanges();
+    const named = saveUpload(PNG_1X1, store).path, loose = saveUpload(PNG_1X1, store).path;
+    // The change line was damaged on disk after its payload began: what it names cannot be read.
+    appendFileSync(journal.path, `{"t":"change","n":1,"change":{"action":"delete_item","media":{"root":"store","path":"${named}"}x\n`);
+    journal.keep();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(deleteUploads([named, loose], store)).toBe(0);
+    expect([uploadExists(named, store), uploadExists(loose, store)]).toEqual([true, true]);
+    // Once a person removes the file, the sweep goes on as usual.
+    rmSync(journal.path);
+    expect(deleteUploads([named, loose], store)).toBe(2);
+    setPendingAgentChanges(null);
+  });
+});
+
+describe("a certain journal with a cut-off harmless line stays retryable, its bytes untouched", () => {
+  it("a whole marked change plus a cut-off child line survives one full store and is recovered on the retry", () => {
+    const c = conversation("Child cut off"), store = getStore(c.scope), { runId, journal } = leftJournal(c);
+    const warn = quiet();
+    expect(journal.change({ action: "create_board", boardId: "b_child_cut" }, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.child(4_000_001, "proc:boot:1");
+    const bytes = cutLastNewline(journal.path);
+    expect(readRunJournal(journal.path)).toMatchObject({ torn: true, damaged: false, uncertain: false, changes: [{ n: 1 }], children: [] });
+    vi.spyOn(ReceiptStore.prototype, "record").mockImplementationOnce(() => { throw Object.assign(new Error("SQLITE_FULL"), { code: "SQLITE_FULL" }); });
+
+    // Before: counting the attempt could not be done after the cut-off line, so the file was set aside at once.
+    expect(recovery.recoverInterruptedRuns()).toMatchObject({ recovered: [], failed: [runId] });
+    expect([existsSync(journal.path), readFileSync(journal.path, "utf8"), readRunJournal(journal.path)!.attempts]).toEqual([true, bytes, 1]);
+    expect([receiptOf(c, runId), [...agentChangeMarks(store, runId)]]).toEqual([null, [1]]);
+    expect(warn.mock.calls.at(-1)).toEqual(["[agent] run recovery failed; retried on the next start"]);
+
+    vi.restoreAllMocks();
+    expect(recovery.recoverInterruptedRuns().recovered).toEqual([runId]);
+    expect([receiptOf(c, runId)?.summary, [...agentChangeMarks(store, runId)], existsSync(journal.path), existsSync(`${journal.path}.attempts`)])
+      .toEqual(["Created board", [], false, false]);
+  });
+
+  it("only cut-off child, reply, receipt and end lines are harmless; change, retract and unknown starts are not", () => {
+    const c = conversation("Tails");
+    const certain = (tail: string) => {
+      const { journal } = leftJournal(c);
+      journal.keep();
+      appendFileSync(journal.path, tail);
+      const read = readRunJournal(journal.path)!;
+      rmSync(journal.path);
+      return !read.uncertain;
+    };
+    expect(['{"t":"child","pid":12', '{"t":"chi', '{"t":"reply","replyId":"m_', '{"t":"rec', '{"t":"receipt","rec', '{"t":"e', '{"t":"end"}', '{"t":"child","pid":12}'].map(certain))
+      .toEqual([true, true, true, true, true, true, true, true]);
+    expect(['{"t":"change","n":1', '{"t":"c', '{"t":"retract","n":1}', '{"t":"re', '{"t":"', "{", "garbage"].map(certain))
+      .toEqual([false, false, false, false, false, false, false]);
+    // A tail is judged by all of it, not by how it starts: a harmless start followed by more (two lines run together,
+    // a closed line with text after it, a control character) may hide a change or a retract.
+    expect(['{"t":"child","pid":1}{"t":"retract","n":1', '{"t":"end"}{"t":"change","n":2', '{"t":"end"}x', '{"t":"child","pid":1\u0000']
+      .map(certain)).toEqual([false, false, false, false]);
+  });
+});
+
+describe("macOS process identity", () => {
+  // Two processes that started an hour apart in the hour Los Angeles repeats when the clock goes back.
+  const starts = [Date.UTC(2026, 10, 1, 8, 30), Date.UTC(2026, 10, 1, 9, 30)];
+  const lstart = (at: number, timeZone: string) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", year: "numeric", hourCycle: "h23" })
+      .formatToParts(at).map((x) => [x.type, x.value]));
+    return `${p.weekday} ${p.month} ${String(p.day).padStart(2, " ")} ${p.hour}:${p.minute}:${p.second} ${p.year}\n`;
+  };
+  /** A stand-in for ps on a Mac whose local zone is Los Angeles: it honours TZ as ps does. Nothing is run or signalled. */
+  const fakePs = (at: number, seen: NodeJS.ProcessEnv[] = []): import("@/agent-server/recovery").ProcessProbe => (command, args, env) => {
+    seen.push(env);
+    expect([command, args]).toEqual(["ps", ["-o", "lstart=", "-p", "4321"]]);
+    return { status: 0, stdout: lstart(at, env.TZ === "UTC0" ? "UTC" : "America/Los_Angeles") };
+  };
+
+  it("reads the start in UTC and the C locale, so the repeated local hour cannot make two processes match", () => {
+    // The local clock reads the same for both: that alone would be ambiguous.
+    expect(lstart(starts[0]!, "America/Los_Angeles")).toBe(lstart(starts[1]!, "America/Los_Angeles"));
+    const seen: NodeJS.ProcessEnv[] = [];
+    const [a, b] = starts.map((at) => recovery.processStartTime(4321, "darwin", fakePs(at, seen)));
+    expect(seen.map((e) => [e.TZ, e.LC_ALL, e.LANG])).toEqual([["UTC0", "C", "C"], ["UTC0", "C", "C"]]);
+    const boot = recovery.osBootId();
+    expect([a, b]).toEqual([`ps-utc:${boot}:Sun Nov 1 08:30:00 2026`, `ps-utc:${boot}:Sun Nov 1 09:30:00 2026`]);
+    expect(a).not.toBe(b);
+  });
+
+  it("names the boot by its session UUID, which a stepped clock leaves alone, and falls back to the boot time", () => {
+    const sysctl = (answers: Record<string, string | null>, seen: string[] = []): import("@/agent-server/recovery").ProcessProbe => (command, args, env) => {
+      expect([command, args[0], env.LC_ALL]).toEqual(["sysctl", "-n", "C"]);
+      seen.push(args[1]!);
+      const out = answers[args[1]!];
+      return out === null || out === undefined ? { status: 1, stdout: "" } : { status: 0, stdout: out };
+    };
+    const uuid = "6C3B0E5A-1D2F-4B0C-9E8A-0123456789AB", seen: string[] = [];
+    // The clock was stepped between two reads: the boot time moved, the session did not.
+    const a = recovery.readOsBootId("darwin", sysctl({ "kern.bootsessionuuid": `${uuid}\n`, "kern.boottime": "{ sec = 1798761600, usec = 5 } Thu Jan  1 00:00:00 2027\n" }, seen));
+    const b = recovery.readOsBootId("darwin", sysctl({ "kern.bootsessionuuid": `${uuid}\n`, "kern.boottime": "{ sec = 1798761660, usec = 5 } Thu Jan  1 00:01:00 2027\n" }));
+    expect([a, b, seen]).toEqual([`session:${uuid.toLowerCase()}`, `session:${uuid.toLowerCase()}`, ["kern.bootsessionuuid"]]);
+    // No session UUID (an older system, or another BSD): the boot time, to the microsecond.
+    expect(recovery.readOsBootId("freebsd", sysctl({ "kern.bootsessionuuid": null, "kern.boottime": "{ sec = 1798761600, usec = 123456 } Thu Jan  1 00:00:00 2027\n" })))
+      .toBe("boottime:1798761600.123456");
+    expect(recovery.readOsBootId("darwin", sysctl({ "kern.bootsessionuuid": "not-a-uuid", "kern.boottime": "garbled" }))).toBeNull();
+    expect(recovery.readOsBootId("darwin", () => { throw new Error("spawn failed"); })).toBeNull();
+  });
+
+  it("anything not in the exact form, or a ps that fails, is not an identity, so the process is left alone", () => {
+    const answer = (status: number | null, stdout: string): import("@/agent-server/recovery").ProcessProbe => () => ({ status, stdout });
+    expect([
+      recovery.processStartTime(4321, "darwin", answer(0, "dim.  1 nov. 01:30:00 2026\n")),
+      recovery.processStartTime(4321, "darwin", answer(0, "Sun Nov  1 01:30:00 PST 2026\n")),
+      recovery.processStartTime(4321, "darwin", answer(0, "")),
+      recovery.processStartTime(4321, "darwin", answer(1, "Sun Nov  1 08:30:00 2026\n")),
+      recovery.processStartTime(4321, "darwin", () => { throw new Error("spawn failed"); }),
+    ]).toEqual([null, null, null, null, null]);
+    // A start recorded by the earlier local-time form never equals a UTC one, so such a process is never stopped.
+    const recorded = `ps:${recovery.osBootId()}:Sun Nov 1 01:30:00 2026`;
+    expect(recovery.processStartTime(4321, "darwin", fakePs(starts[0]!))).not.toBe(recorded);
+  });
+});

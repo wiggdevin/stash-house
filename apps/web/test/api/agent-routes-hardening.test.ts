@@ -389,7 +389,8 @@ describe("API route hardening, receipt recording, and undo", () => {
       expect(undoCompRes.status).toBe(200);
       expect(new ComponentStore(store).get(compId)?.title).toBe("Widget A");
 
-      // b) Undo update_picks clears the added pick
+      // b) The run's later item delete already took the pick it added away, so undoing the add on its own is
+      //    refused as missing and changes nothing. (Once the item's restore brings the pick back, below, it goes through.)
       const pickRec = receipts.record({
         runId: "r_" + "e".repeat(32),
         scope: "canvas:c1",
@@ -397,7 +398,9 @@ describe("API route hardening, receipt recording, and undo", () => {
         changes: changes.filter((c) => c.action === "update_picks"),
       });
       const undoPickRes = await undoRoute.POST(jsonReq("/api/agent/undo", "POST", { receiptId: pickRec.id }));
-      expect(undoPickRes.status).toBe(200);
+      expect(undoPickRes.status).toBe(409);
+      expect(await undoPickRes.json()).toMatchObject({ outcome: "refused", undone: false, conflicts: [{ entity: "pick", code: "missing" }] });
+      expect(receipts.get(pickRec.id)?.undoneAt).toBeNull();
       expect(new PickStore(store).list("c1")).toEqual([]);
 
       // c) Undo update_chrome resets chrome back to null
@@ -472,6 +475,10 @@ describe("API route hardening, receipt recording, and undo", () => {
       });
       expect((await undoRoute.POST(jsonReq("/api/agent/undo", "POST", { receiptId: restoreItemRec.id }))).status).toBe(200);
       expect(store.getItem(createdItem.id)?.title).toBe("P1 edited");
+      // The item's restore put its pick back exactly, so the pick's own undo now removes exactly that pick.
+      expect(new PickStore(store).list("c1").map((p) => [p.itemId, p.role])).toEqual([[createdItem.id, "component"]]);
+      expect((await undoRoute.POST(jsonReq("/api/agent/undo", "POST", { receiptId: pickRec.id }))).status).toBe(200);
+      expect(new PickStore(store).list("c1")).toEqual([]);
 
       const restoreBoardRec = receipts.record({
         runId: "r_" + "4".repeat(32),
@@ -492,7 +499,7 @@ describe("API route hardening, receipt recording, and undo", () => {
         runId: "r_" + "9".repeat(32),
         scope: "library",
         summary: "Un-undoable action",
-        changes: [{ action: "create_board", boardId: "b_does_not_exist" }],
+        changes: [{ action: "create_component", artifactId: "cmp_does_not_exist", after: { id: "cmp_does_not_exist" } }],
       });
 
       const res = await undoRoute.POST(jsonReq("/api/agent/undo", "POST", { receiptId: badReceipt.id }));
@@ -700,16 +707,16 @@ describe("API route hardening, receipt recording, and undo", () => {
       const store = getStore(scope);
       const receipts = new ReceiptStore(store);
 
-      const liveBoard = store.createBoard({ title: "Must Survive Partial Undo" });
-      // Undo iterates changes in reverse: create_board(liveBoard) runs FIRST and succeeds,
-      // then create_board(missing) runs SECOND and fails -> transaction must roll back liveBoard deletion!
+      const live = new ComponentStore(store).create({ title: "Must Survive Partial Undo", runtime: "html", code: "<p>live</p>" });
+      // Undo iterates changes in reverse: create_component(live) runs FIRST and succeeds,
+      // then create_component(missing) runs SECOND and fails -> transaction must roll back the live deletion!
       const partialReceipt = receipts.record({
         runId: "r_" + "b2".repeat(16),
         scope: "library",
         summary: "Partial failure receipt",
         changes: [
-          { action: "create_board", boardId: "b_missing_partial_undo" },
-          { action: "create_board", boardId: liveBoard.id },
+          { action: "create_component", artifactId: "cmp_missing_partial_undo", after: { id: "cmp_missing_partial_undo" } },
+          { action: "create_component", artifactId: live.id, after: live },
         ],
       });
 
@@ -720,8 +727,8 @@ describe("API route hardening, receipt recording, and undo", () => {
       expect(body.undone).toBe(false);
       expect(body.errors.length).toBeGreaterThan(0);
 
-      // The first undo step (deleting liveBoard) MUST have been rolled back!
-      expect(store.getBoard(liveBoard.id)?.title).toBe("Must Survive Partial Undo");
+      // The first undo step (deleting the live component) MUST have been rolled back!
+      expect(new ComponentStore(store).get(live.id)?.title).toBe("Must Survive Partial Undo");
       // Receipt must still be un-undone (retryable)!
       expect(receipts.get(partialReceipt.id)?.undoneAt).toBeNull();
     });

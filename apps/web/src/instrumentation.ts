@@ -25,6 +25,15 @@ export async function register() {
         console.warn("[generate] startup recovery deferred:", e instanceof Error ? e.name : "error");
       }
     }
+    // Agent runs a stopped server left mid-way get their receipts and replies, and the upload sweep learns which
+    // uploads their changes still name, before anything is served. It never throws; a pass that cannot finish is run
+    // again by a later chat.
+    try {
+      const {ensureRunsRecovered}=await import("@/agent-server/recovery");
+      ensureRunsRecovered();
+    } catch(e) {
+      console.warn("[agent] run recovery deferred:", e instanceof Error ? e.name : "error");
+    }
     const {stopAgentRunsForExit}=await import("@/agent-server/state");
     let stopping=false;
     const shutdown=()=>{

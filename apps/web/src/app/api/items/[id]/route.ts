@@ -1,5 +1,5 @@
-import { UpdateItemInputSchema } from "@stash/schema";
-import { PatchError, ReceiptStore, applyItemPatch, deleteUploads, getLibrary, uploadExists, uploadPathsOf, type Store } from "@stash/data";
+import { UpdateItemInputSchema, type StoreAgentChange } from "@stash/schema";
+import { PatchError, applyItemPatch, deleteItemWithChange, deleteUploads, getLibrary, updateItemWithChange, uploadExists, uploadPathsOf, type Store } from "@stash/data";
 import { errorResponse } from "@/agent-server/errors";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, notFound, safeDecode, scopedOptions, storeOf } from "@/lib/api-kit";
@@ -7,7 +7,7 @@ import { findItem } from "@/library/server/catalog";
 import { checkSiteRunItems } from "@/maker/site/route-kit";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
 import { readJson } from "@/library/server/http";
-import { agentRunIdOf, recordAgentChange } from "../../_agent-receipt";
+import { agentRunIdOf, agentWrite, changedRows, isAgentChangeRefused } from "../../_agent-receipt";
 
 const path = "/api/items/[id]";
 type Ctx = { params: Promise<{ id: string }> };
@@ -34,10 +34,21 @@ export const PATCH = apiRoute(path, "PATCH", async (req, ctx: Ctx) => {
   const before = new Set(uploadPathsOf(existing));
   const missing = uploadPathsOf(next).filter((p) => !before.has(p) && !uploadExists(p, store));
   if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
-  store.putItem(next);
-  if (agentRunIdOf(req)) {
-    recordAgentChange(req, { action: "update_item", itemId: id, before: existing }, `Updated item "${next.title}"`);
-  } else {
+  const agent = agentRunIdOf(req) !== null;
+  try {
+    // An agent's edit commits only with its change, whose hold keeps the old uploads for undo.
+    // A run's edit records the item row before and after it (a typed update_item), so its undo refuses when a person
+    // edited the item since, instead of overwriting their edit with the pre-run version.
+    agentWrite(req, store, (): StoreAgentChange | null => {
+      if (agent) return changedRows(updateItemWithChange(store, next).change);
+      store.putItem(next);
+      return null;
+    }, (change) => (change ? { change, label: `Updated item "${next.title}"` } : null));
+  } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
+    throw e;
+  }
+  if (!agent) {
     const kept = new Set(uploadPathsOf(next));
     cleanUploads(store, [...before].filter((p) => !kept.has(p)));
   }
@@ -47,26 +58,22 @@ export const DELETE = apiRoute(path, "DELETE", async (req, ctx: Ctx) => {
   const id = safeDecode((await ctx.params).id), store = storeOf(req), existing = store.getItem(id);
   if (!existing) return missingOrRo(id);
   const runId = agentRunIdOf(req);
-  const { res, trash } = store.transaction(() => {
-    const itemSaves = runId
-      ? store.boardsOfItem(id).flatMap((boardId) =>
-          store.listSaves(boardId).filter((s) => s.itemId === id).map((s) => ({ boardId: s.boardId, part: s.part })),
-        )
-      : [];
-    const memberships = runId ? store.listMembershipsOfItem(id) : [];
-    const deleted = store.deleteItem(id);
-    if (!deleted) return { res: null, trash: null };
-    const trashEntry = runId
-      ? new ReceiptStore(store).trashEntity("item", id, { item: existing, saves: itemSaves, memberships })
-      : null;
-    return { res: deleted, trash: trashEntry };
-  });
-  if (!res) return notFound();
-  if (trash) {
-    recordAgentChange(req, { action: "delete_item", trashId: trash.id, itemId: id }, `Deleted item "${existing.title}"`);
-  } else {
-    cleanUploads(store, uploadPathsOf(existing));
+  // With a run header the delete records every row it removes (the item, each save under its own id, memberships,
+  // picks and covers) as one typed change, so its undo brings the same saves back; without one it is the plain delete.
+  const remove = (): { res: { removedSaves: number } | null; change: StoreAgentChange | null } => {
+    if (!runId) return { res: store.deleteItem(id), change: null };
+    const typed = deleteItemWithChange(store, id);
+    return typed ? { res: { removedSaves: typed.removedSaves }, change: typed.change } : { res: null, change: null };
+  };
+  let out: ReturnType<typeof remove>;
+  try {
+    out = agentWrite(req, store, remove, ({ change }) => (change ? { change, label: `Deleted item "${existing.title}"` } : null));
+  } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
+    throw e;
   }
-  return Response.json({ deleted: id, removedSaves: res.removedSaves });
+  if (!out.res) return notFound();
+  if (!runId) cleanUploads(store, uploadPathsOf(existing));
+  return Response.json({ deleted: id, removedSaves: out.res.removedSaves });
 });
 export const OPTIONS = scopedOptions(path);

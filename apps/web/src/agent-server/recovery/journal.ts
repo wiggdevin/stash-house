@@ -1,0 +1,448 @@
+/**
+ * Per-run progress journal. Each agent run appends one JSON line per event that recovery needs: the run header, the
+ * reply message id, every change recordRunChange accepted (and a retract line for one whose write did not commit), the
+ * agent CLI's process group and the receipt once it is stored. A run that ends cleanly deletes its file. A file that is still there on the next start belongs to a server
+ * that stopped mid-run, and ./index.ts turns it into that run's receipt and final reply.
+ *
+ * It holds ids and the recorded changes exactly as the routes passed them. It never holds chat text.
+ * Only node:fs is used here, so a test can load this file in a plain Node process and kill it mid-write.
+ */
+import {
+  closeSync, constants, fdatasyncSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync,
+  unlinkSync, writeSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+
+export const JOURNAL_VERSION = 1;
+export const RUN_ID_RE = /^r_[a-f0-9]{32}$/;
+const FILE_RE = /^r_[a-f0-9]{32}\.jsonl$/, SUFFIX = ".jsonl", FAILED_SUFFIX = ".failed";
+const ID_MAX = 200;
+/**
+ * 500 changes of up to about 1 MiB each, with headroom, and small enough to read back as one string (V8 strings stop
+ * at 512 MiB). A bigger file is not a journal this server wrote.
+ */
+export const MAX_JOURNAL_BYTES = 510 * 1024 * 1024;
+/** Kept free below MAX_JOURNAL_BYTES for the lines that follow the changes: retracts, receipt and end. */
+const CONTROL_BYTES = 1024 * 1024;
+
+export interface JournalHeader {
+  v: typeof JOURNAL_VERSION; t: "run"; runId: string;
+  /** The writing process: its random boot id and pid, so recovery never takes a run that is still live. */
+  boot: string; pid: number;
+  startedAt: string; deadlineAt: number;
+  workspaceId: string; userId: string; scope: string; conversationId: string; userMessageId: string;
+  /**
+   * The store database the run wrote to, by its file name (journals sit next to it, so a name names one database in the
+   * folder). Recovery touches only journals of its own database; one without this is never recovered.
+   */
+  store?: string;
+}
+export type JournalHeaderInput = Omit<JournalHeader, "v" | "t">;
+/**
+ * One change line. `keep`: a prepared change that goes on the receipt even without a commit mark, for the receipt's
+ * reader to settle against its own evidence (prepareRunChange's keepUnconfirmed).
+ */
+export interface JournalChange { n: number; change: Record<string, unknown>; label?: string; keep?: true }
+/** The agent CLI a run started, with its start time when it could be read, so a reused pid is never taken for it. */
+export interface JournalChild { pid: number; start: string | null }
+/** Why a change line was not written. Nothing of it is kept, apart from a cut-off partial line the reader ignores. */
+export type JournalRefusal = "invalid" | "full" | "failed";
+export interface JournalState {
+  header: JournalHeader;
+  replyId: string | null;
+  changes: JournalChange[];
+  children: JournalChild[];
+  receipt: { receiptId: string; changes: number } | null;
+  /** The run reached the end of finish(); only the final clean-up did not complete. */
+  ended: boolean;
+  /** Recovery attempts that failed so far, counted beside the journal (`<path>.attempts`), never in it. */
+  attempts: number;
+  /** Lines after the last whole one were cut off or unreadable and were left out. */
+  torn: boolean;
+  /** A whole line could not be read, so lines after it (changes or retracts) may be missing. */
+  damaged: boolean;
+  /**
+   * What the journal says about its changes is not certain: it is damaged, or its cut-off last line could be a change
+   * (perhaps a kept one, the only evidence of its write) or a retract (perhaps of a change that would then count).
+   * A cut-off child, reply, receipt or end line leaves it certain.
+   */
+  uncertain: boolean;
+  /** Numbers of the changes a retract line took back. */
+  retracted: number[];
+}
+
+/**
+ * What RunJournal.retract did to change n, as recovery will read it.
+ * - "done": recovery can no longer count it. Its retract line is flushed to disk, its line was cut off the end of the
+ *   file and that was flushed, the file was set aside and the folder flushed, or recovery would not count it anyway.
+ * - "kept": nothing about it changed, in the file or where the file is, so recovery counts it exactly as before. The
+ *   caller keeps it too, and both receipts agree. A later retract may still take it back.
+ * - "uncertain": the file did change (a retract line, whole or cut off, or the cut) but that could not be flushed, and
+ *   the file could not be set aside for good. A restart reads what the OS holds: the change taken back (a whole
+ *   retract), or nothing of the run replayed at all (a cut-off retract, which makes the journal uncertain). Only a power
+ *   loss before the OS wrote it out could bring the change back. The caller takes the change off too, so a restart
+ *   agrees, and says that the take-back is not certain. Nothing more can be written, so trying again cannot help.
+ */
+export type RetractOutcome = "done" | "kept" | "uncertain";
+
+export interface RunJournal {
+  /** Where the file is now: it moves to `<path>.failed` when it was set aside. */
+  readonly path: string;
+  /** True once a write or flush failed; later writes are skipped and later changes refused. */
+  readonly failed: boolean;
+  /** Bytes still free for change lines. */
+  readonly room: number;
+  reply(replyId: string): void;
+  /**
+   * Writes one change line. Returns its number once the whole line is written to the file (a crash of this process
+   * no longer loses it; the flush to disk follows at the end of the tick). Otherwise the reason, and nothing is kept:
+   * "invalid" (not JSON, the journal stays usable), "full" (the line does not fit in `room`), "failed" (this or an
+   * earlier write or flush failed). `keep` marks the line as JournalChange.keep.
+   */
+  change(change: Record<string, unknown>, label?: string, keep?: boolean): number | JournalRefusal;
+  /**
+   * Takes back change `n`, whose write did not happen. When the retract line cannot be made durable (the journal
+   * fails), what follows depends on `counted`, whether recovery would count change n without the retract: it may hold
+   * a commit mark (marked on its own, with no transaction to roll the mark back), or it is a kept change. Not counted
+   * (false): recovery leaves it out anyway, so the file stays where recovery reads it, with the run's committed changes.
+   * Counted or unknown (the default): the change line is cut off the end of the file if nothing follows it but its own
+   * retract, and otherwise the file is set aside (moved, the folder flushed), so recovery never stores a change that did
+   * not happen. The file is never deleted for it: it holds the run's other changes, which recovery and the upload sweep
+   * still need. See RetractOutcome for the result.
+   */
+  retract(n: number, counted?: boolean): RetractOutcome;
+  child(pid: number, start?: string | null): void;
+  receipt(receiptId: string, changes: number): void;
+  /** The run ended and everything it recorded is stored: close and delete the journal. */
+  discard(): void;
+  /** The run ended but something was not stored: mark the end and keep the file for recovery on the next start. */
+  keep(): void;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+// Ids are written by this server, but the file is re-read after a crash: plain text, one line, bounded.
+const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= ID_MAX && !/[\x00-\x1f\x7f]/.test(v);
+const isPid = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 1;
+const isStart = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 100 && !/[\x00-\x1f\x7f]/.test(v);
+
+/** The journal folder: private to the web OS user, like the run credential folder next to it. */
+export function ensureJournalDir(dir: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  assertJournalDir(dir);
+  return dir;
+}
+function assertJournalDir(dir: string): void {
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || stat.mode % 512 !== 0o700 || (process.getuid && stat.uid !== process.getuid()))
+    throw new Error("unsafe run journal directory");
+}
+
+export function openRunJournal(dir: string, input: JournalHeaderInput, warn: (what: string) => void = () => undefined, opts: { maxBytes?: number } = {}): RunJournal {
+  if (!RUN_ID_RE.test(input.runId)) throw new Error("invalid run identity");
+  const header: JournalHeader = { v: JOURNAL_VERSION, t: "run", ...input };
+  if (!validHeader(header)) throw new Error("invalid run journal header");
+  let path = join(ensureJournalDir(dir), `${input.runId}${SUFFIX}`);
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_APPEND, 0o600);
+  const limit = (opts.maxBytes ?? MAX_JOURNAL_BYTES) - CONTROL_BYTES;
+  /** Where each change line starts, and where the last one ends, so the last change can be cut back off. */
+  const starts = new Map<number, number>();
+  const outcomes = new Map<number, Exclude<RetractOutcome, "kept">>();
+  let open = true, failed = false, aside = false, asideForGood = false, n = 0, bytes = 0, lastChangeEnd = -1, pending: NodeJS.Immediate | undefined;
+  const fail = (what: string) => { if (!failed) { failed = true; warn(what); } };
+  // A file that may hold a change that did not happen goes where recovery does not look (the upload sweep still does).
+  // It is moved, never deleted: the run's other changes in it are still needed. True once the move is on disk.
+  const setAside = (why: string): boolean => {
+    if (aside) return asideForGood;
+    failed = true;
+    try {
+      const moved = moveAside(path);
+      path = moved.to; aside = true; asideForGood = moved.synced;
+      warn(moved.synced ? why : `${why}; the move may not survive a power loss`);
+    } catch { warn("run journal could not be set aside"); }
+    return asideForGood;
+  };
+  // Data reaches the OS on every write, so a crashed process loses nothing. The flush to disk is batched per tick,
+  // so a route that records many changes in one go pays for one flush.
+  const flush = () => { pending = undefined; if (open && !failed) try { fdatasyncSync(fd); } catch { fail("run journal flush failed"); } };
+  const sync = (now: boolean) => { if (now) { clearImmediate(pending); flush(); } else pending ??= setImmediate(flush); };
+  // A write that fails is cut back off. If it cannot be, its bytes stay as the file's last, unterminated line (nothing
+  // is written after a failure), which readers drop as torn: a partial line never reads as complete. "none": the file
+  // holds nothing of it; "torn": some of it stayed.
+  const put = (buf: Buffer): "ok" | "none" | "torn" => {
+    let off = 0;
+    try { while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off); bytes += buf.length; return "ok"; }
+    catch {
+      fail("run journal write failed");
+      try { ftruncateSync(fd, bytes); return "none"; } catch { return off === 0 ? "none" : "torn"; }
+    }
+  };
+  const write = (line: Record<string, unknown>, now = false) => {
+    if (!open || failed) return;
+    if (put(Buffer.from(`${JSON.stringify(line)}\n`, "utf8")) === "ok") sync(now);
+  };
+  const change = (value: Record<string, unknown>, label?: string, keep?: boolean): number | JournalRefusal => {
+    if (!open || failed) return "failed";
+    let text: string | undefined;
+    try { text = JSON.stringify({ t: "change", n: n + 1, change: value, ...(label ? { label } : {}), ...(keep ? { keep: true } : {}) }); } catch { return "invalid"; }
+    if (typeof text !== "string") return "invalid";
+    const buf = Buffer.from(`${text}\n`, "utf8"), at = bytes;
+    if (bytes + buf.length > limit) return "full";
+    if (put(buf) !== "ok") return "failed";
+    starts.set(++n, at); lastChangeEnd = bytes;
+    sync(false);
+    return n;
+  };
+  const settle = (k: number, outcome: Exclude<RetractOutcome, "kept">): RetractOutcome => { outcomes.set(k, outcome); return outcome; };
+  const retract = (k: number, counted = true): RetractOutcome => {
+    // Already taken back: as it was then. Not a line of this journal (or one already cut back off): nothing can count it.
+    const known = outcomes.get(k), at = starts.get(k);
+    if (known) return known;
+    if (at === undefined) return "done";
+    if (aside) return settle(k, asideForGood || !counted ? "done" : "uncertain");
+    if (!open) return counted ? "kept" : "done";
+    // Whether the file changed for change k without that change being flushed: a retract line (whole or cut off) or a cut.
+    let touched = false;
+    const before = bytes;
+    if (!failed) {
+      const wrote = put(Buffer.from(`${JSON.stringify({ t: "retract", n: k })}\n`, "utf8"));
+      if (wrote === "ok") { sync(true); if (!failed) return settle(k, "done"); }
+      touched = wrote !== "none";
+    }
+    // The retract is not safely on disk. A change recovery would not count stays off any receipt anyway. One it would
+    // count is cut off if nothing but its own retract follows it, else the file is kept from recovery.
+    if (!counted) return settle(k, "done");
+    if (k === n && lastChangeEnd === before) {
+      try {
+        ftruncateSync(fd, at);
+        touched = true; bytes = at; lastChangeEnd = -1; n = k - 1; starts.delete(k);
+        fdatasyncSync(fd);
+        return settle(k, "done");
+      } catch { /* below */ }
+    }
+    if (setAside("run journal set aside: a change whose write did not happen could not be taken back")) return settle(k, "done");
+    // Moved, but the move may not be on disk; or still where it was, with the file changed: either way not certain.
+    return aside || touched ? settle(k, "uncertain") : "kept";
+  };
+  const close = (remove: boolean) => {
+    if (!open) return;
+    if (!remove && !failed) { clearImmediate(pending); flush(); }
+    open = false; clearImmediate(pending); pending = undefined;
+    try { closeSync(fd); } catch { /* already closed */ }
+    if (remove) try { removeJournal(path); } catch { warn("run journal not removed"); }
+  };
+  write(header as unknown as Record<string, unknown>, true);
+  if (failed) { close(true); throw new Error("run journal not written"); }
+  return {
+    get path() { return path; },
+    get failed() { return failed; },
+    get room() { return failed || !open ? 0 : Math.max(0, limit - bytes); },
+    reply: (replyId) => { if (isId(replyId)) write({ t: "reply", replyId }); },
+    change,
+    retract,
+    child: (pid, start) => { if (isPid(pid)) write({ t: "child", pid, ...(isStart(start) ? { start } : {}) }, true); },
+    receipt: (receiptId, changes) => write({ t: "receipt", receiptId, changes }, true),
+    discard: () => close(true),
+    keep: () => { write({ t: "end" }, true); close(false); },
+  };
+}
+
+function validHeader(h: unknown): h is JournalHeader {
+  if (!isRecord(h)) return false;
+  return h.v === JOURNAL_VERSION && h.t === "run" && typeof h.runId === "string" && RUN_ID_RE.test(h.runId) &&
+    typeof h.boot === "string" && /^[a-f0-9]{32}$/.test(h.boot) && isPid(h.pid) &&
+    typeof h.startedAt === "string" && !Number.isNaN(Date.parse(h.startedAt)) && Number.isSafeInteger(h.deadlineAt) &&
+    isId(h.workspaceId) && isId(h.userId) && isId(h.scope) && isId(h.conversationId) && isId(h.userMessageId) &&
+    (h.store === undefined || isId(h.store));
+}
+
+/** How each line type starts, as this server writes it (the header starts `{"v":`). */
+const LINE_STARTS = {
+  change: '{"t":"change"', retract: '{"t":"retract"', child: '{"t":"child"', reply: '{"t":"reply"', receipt: '{"t":"receipt"', end: '{"t":"end"',
+} as const;
+type LineType = keyof typeof LINE_STARTS;
+/** The line types a cut-off or unreadable line can be, judged by how it starts. None: it is not a line this server wrote. */
+function couldBe(raw: string): LineType[] {
+  return (Object.keys(LINE_STARTS) as LineType[]).filter((t) => LINE_STARTS[t].startsWith(raw) || raw.startsWith(LINE_STARTS[t]));
+}
+/** Lines whose loss never changes what a receipt holds: a cut-off one of these leaves the journal certain. */
+const HARMLESS: ReadonlySet<string> = new Set<LineType>(["child", "reply", "receipt", "end"]);
+const CONTROL_RE = /[\x00-\x1f\x7f]/;
+/**
+ * Whether a cut-off last line is certainly one of the HARMLESS types. Judged by its whole text, never by how it starts
+ * alone: either it reads as such a line, or it is a plain prefix of one (a single opening brace, nothing closed yet, no
+ * control character) that can be no other type. Anything else may be a change or a retract.
+ */
+function harmlessTail(raw: string): boolean {
+  let line: unknown;
+  try { line = JSON.parse(raw); } catch { line = undefined; }
+  if (line !== undefined) return isRecord(line) && typeof line.t === "string" && HARMLESS.has(line.t);
+  if (raw.lastIndexOf("{") !== 0 || raw.includes("}") || CONTROL_RE.test(raw)) return false;
+  const kinds = couldBe(raw);
+  return kinds.length > 0 && kinds.every((t) => HARMLESS.has(t));
+}
+
+/** Reads a journal. Anything after the first unreadable line is left out. Null when the header itself is unusable. */
+export function readRunJournal(path: string): JournalState | null {
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) return null;
+  const lines = readFileSync(path, "utf8").split("\n");
+  // Every line this server writes ends in a newline before the call that wrote it returns. A last line without one
+  // was cut off mid-write (so its change was never confirmed to the route), even when it happens to parse.
+  const tail = lines.pop() ?? "", cut = tail !== "";
+  let header: JournalHeader | null = null, broken = false;
+  const state = { replyId: null as string | null, changes: [] as JournalChange[], children: [] as JournalChild[], receipt: null as JournalState["receipt"], ended: false, retracted: [] as number[] };
+  const seq = { lastN: 0 };
+  for (const [i, raw] of lines.entries()) {
+    if (!raw || broken) continue;
+    let line: unknown;
+    try { line = JSON.parse(raw); } catch { line = undefined; }
+    if (i === 0) { if (!validHeader(line)) return null; header = line; continue; }
+    if (!isRecord(line) || !takeLine(state, seq, line)) broken = true;
+  }
+  if (!header) return null;
+  const uncertain = broken || (cut && !harmlessTail(tail));
+  return { header, ...state, attempts: readAttempts(path), torn: cut || broken, damaged: broken, uncertain };
+}
+
+function takeLine(s: Omit<JournalState, "header" | "torn" | "damaged" | "uncertain" | "attempts">, seq: { lastN: number }, line: Record<string, unknown>): boolean {
+  switch (line.t) {
+    case "reply": if (!isId(line.replyId) || s.replyId !== null) return false; s.replyId = line.replyId; return true;
+    case "change":
+      if (line.n !== seq.lastN + 1 || !isRecord(line.change) || (line.label !== undefined && typeof line.label !== "string") || (line.keep !== undefined && line.keep !== true)) return false;
+      seq.lastN = line.n as number;
+      s.changes.push({ n: seq.lastN, change: line.change, ...(typeof line.label === "string" && line.label ? { label: line.label } : {}), ...(line.keep === true ? { keep: true as const } : {}) }); return true;
+    case "retract": {
+      const i = s.changes.findIndex((c) => c.n === line.n);
+      if (i < 0) return false;
+      s.changes.splice(i, 1); s.retracted.push(line.n as number); return true;
+    }
+    case "child":
+      if (!isPid(line.pid) || (line.start !== undefined && !isStart(line.start))) return false;
+      s.children.push({ pid: line.pid, start: isStart(line.start) ? line.start : null }); return true;
+    case "receipt":
+      if (!isId(line.receiptId) || !Number.isSafeInteger(line.changes) || (line.changes as number) < 0) return false;
+      s.receipt = { receiptId: line.receiptId, changes: line.changes as number }; return true;
+    case "end": s.ended = true; return true;
+    default: return false;
+  }
+}
+
+/**
+ * Whether a journal whose header could not be read may still be getting its header: the file is empty or its first
+ * line has no newline yet, and it changed within `graceMs`. A writer writes and flushes the header before it records
+ * anything, so such a file is only set aside once it is older than that. Throws when the file cannot be read.
+ */
+export function journalHeaderPending(path: string, now: number, graceMs: number): boolean {
+  const stat = lstatSync(path);
+  if (!stat.isFile() || now - stat.mtimeMs >= graceMs) return false;
+  const fd = openSync(path, constants.O_RDONLY);
+  try {
+    const head = Buffer.alloc(Math.min(stat.size, 64 * 1024)), got = head.length ? readSync(fd, head, 0, head.length, 0) : 0;
+    return !head.subarray(0, got).includes(0x0a);
+  } finally { closeSync(fd); }
+}
+
+/** Journal files in the folder, oldest name order. A missing folder has none. */
+export function listRunJournals(dir: string): string[] {
+  try { assertJournalDir(dir); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; }
+  return readdirSync(dir).filter((name) => FILE_RE.test(name)).sort().map((name) => join(dir, name));
+}
+
+/**
+ * Every change line in the folder's journals, pending and set aside, for callers that must keep what those changes
+ * name (the upload sweep). Lenient on purpose: retracted changes and lines after a damaged one are included too, and a
+ * file whose header cannot be read, or names no store, counts for every workspace and store. With `store`, journals
+ * of another database in the folder are left out. Throws when the folder is not safe to read, and when a journal that
+ * counts may hold a change it cannot read: a whole line that does not read or is of no type this server writes, a change
+ * whose payload is not an object, or a cut-off last line that may carry a payload. What it names is unknown, so nothing
+ * it might name may go: the sweep then keeps every upload of that workspace until a person repairs or removes the file.
+ */
+export function scanJournalChanges(dir: string, workspaceId?: string, store?: string): Array<Record<string, unknown>> {
+  try { assertJournalDir(dir); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; }
+  const out: Array<Record<string, unknown>> = [];
+  for (const name of readdirSync(dir).sort()) {
+    if (!FILE_RE.test(name) && !(name.endsWith(FAILED_SUFFIX) && FILE_RE.test(name.slice(0, -FAILED_SUFFIX.length)))) continue;
+    const path = join(dir, name), stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) continue; // not a journal this server wrote
+    const found: Array<Record<string, unknown>> = [];
+    const lines = readFileSync(path, "utf8").split("\n"), last = lines.length - 1;
+    let header: unknown, unreadable = false;
+    for (const [i, raw] of lines.entries()) {
+      if (!raw) continue;
+      let line: unknown;
+      // A whole line (one a newline ends) was written in full, so one that does not read is damage, whatever it starts
+      // with: two lines run together, say, can hide a change. Only the cut-off last line may be a harmless fragment.
+      try { line = JSON.parse(raw); } catch { if (i < last || mayCarryChange(raw)) unreadable = true; continue; }
+      if (i === 0) { header = line; if (isRecord(line) && line.t === "run") continue; }
+      if (!isRecord(line) || typeof line.t !== "string" || !Object.hasOwn(LINE_STARTS, line.t)) { unreadable = true; continue; }
+      if (line.t === "change") { if (isRecord(line.change)) found.push(line.change); else unreadable = true; }
+    }
+    const counts = !validHeader(header) ||
+      ((workspaceId === undefined || header.workspaceId === workspaceId) && (store === undefined || header.store === undefined || header.store === store));
+    if (!counts) continue;
+    if (unreadable) throw new Error(`run journal ${name} holds a change line that cannot be read`);
+    out.push(...found);
+  }
+  return out;
+}
+
+/**
+ * Whether a cut-off last line that does not parse may hold a change payload. A payload is an object, so a line that
+ * opens no object after its own first brace (and holds no control character) names nothing: the header, or any line,
+ * cut off before a payload began. Anything else may.
+ */
+function mayCarryChange(raw: string): boolean {
+  return !(raw.lastIndexOf("{") === 0 && !CONTROL_RE.test(raw));
+}
+
+const ATTEMPTS_SUFFIX = ".attempts";
+const attemptsPath = (path: string) => `${path}${ATTEMPTS_SUFFIX}`;
+
+/**
+ * Counts one failed recovery attempt on a journal nobody writes any more: one byte appended to `<path>.attempts` beside
+ * it. The journal's own bytes are never touched, so a cut-off last line stays exactly as it was. Throws when the byte
+ * cannot be written (a full disk, say); nothing is changed then.
+ */
+export function noteRecoveryAttempt(path: string): void {
+  const fd = openSync(attemptsPath(path), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
+  try { if (writeSync(fd, ".") !== 1) throw new Error("run journal attempt not written"); } finally { closeSync(fd); }
+}
+
+/** Failed recovery attempts counted beside a journal. Throws when they cannot be read. */
+function readAttempts(path: string): number {
+  let stat;
+  try { stat = lstatSync(attemptsPath(path)); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0; throw e; }
+  if (!stat.isFile()) throw new Error("run journal attempts are not a file");
+  return stat.size;
+}
+
+/**
+ * Takes a journal out of recovery and keeps it beside the others for a person to look at. The folder is flushed too,
+ * as far as it can be, so the move survives a power loss. Returns the new path; throws when the move fails.
+ */
+export function setJournalAside(path: string): string {
+  return moveAside(path).to;
+}
+/** setJournalAside, saying whether the folder flush worked (the move is on disk) as well. */
+function moveAside(path: string): { to: string; synced: boolean } {
+  const to = `${path}${FAILED_SUFFIX}`;
+  renameSync(path, to);
+  dropAttempts(path);
+  return { to, synced: syncFolder(dirname(path)) };
+}
+function syncFolder(dir: string): boolean {
+  let fd: number | undefined;
+  try { fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY); fsyncSync(fd); return true; }
+  catch { return false; }
+  finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+}
+
+export function removeJournal(path: string): void {
+  try { unlinkSync(path); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+  dropAttempts(path);
+}
+/** The attempt count goes with its journal; one left behind belongs to no journal and is never read. */
+function dropAttempts(path: string): void { try { unlinkSync(attemptsPath(path)); } catch { /* none, or left behind */ } }

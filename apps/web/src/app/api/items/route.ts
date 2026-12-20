@@ -1,12 +1,12 @@
-import { CreateItemInputSchema, ListItemsQuerySchema, type ItemsPage } from "@stash/schema";
-import { buildUserItem, uploadExists, uploadPathsOf } from "@stash/data";
+import { CreateItemInputSchema, ListItemsQuerySchema, type ItemsPage, type StoreAgentChange } from "@stash/schema";
+import { buildUserItem, createItemWithChange, isItemExistsError, uploadExists, uploadPathsOf } from "@stash/data";
 import { readAuthConfig } from "@/lib/auth/config";
 import { apiRoute, badInput, jsonRoute, notFound, scopedOptions, storeOf } from "@/lib/api-kit";
 import { agentSearch, findBoard, listItems, pillFilter, similarItems, suggestions, SIMILAR_LIMIT_DEFAULT, type SearchMatch } from "@/library/server/catalog";
 import { uploadDimensions } from "@/library/server/crop";
 import { uploadKindProblem } from "@/library/server/upload-kinds";
 import { firstParams, unavailableBoard } from "@/library/server/http";
-import { recordAgentChange } from "../_agent-receipt";
+import { agentRunIdOf, agentWrite, isAgentChangeRefused } from "../_agent-receipt";
 
 const path = "/api/items";
 const SIMILAR_KEYS = new Set(["similarTo", "limit"]);
@@ -61,11 +61,27 @@ export const POST = jsonRoute(path, "POST", CreateItemInputSchema, async (input,
     if (boardId && !store.getBoard(boardId)) return unavailableBoard(boardId);
   }
   const item = buildUserItem(input);
-  const missing = uploadPathsOf(item).filter((p) => !uploadExists(p, store));
-  if (missing.length) return readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`);
-  store.putItem(item);
-  const saves = boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];
-  recordAgentChange(req, { action: "create_item", itemId: item.id }, `Created item "${item.title}"`);
-  return Response.json({ item, saves }, { status: 201 });
+  try {
+    // The checks run again inside the write, after the await above; an agent's write commits only with its change.
+    const agent = agentRunIdOf(req) !== null;
+    return agentWrite(req, store, (): { res: Response; change: StoreAgentChange | null } => {
+      if (boardId && !store.getBoard(boardId)) return { res: unavailableBoard(boardId), change: null };
+      const missing = uploadPathsOf(item).filter((p) => !uploadExists(p, store));
+      if (missing.length) return { res: readAuthConfig().mode === "google" ? notFound() : badInput(`unknown upload: ${missing.join(", ")}`), change: null };
+      // A run's create records the exact item and save rows it wrote (a typed create_item), so its undo refuses when
+      // a person edited the item or pointed anything new at it since, instead of deleting their work.
+      if (agent) {
+        const made = createItemWithChange(store, item, boardId ?? undefined);
+        return { res: Response.json({ item, saves: made.saves.map((s) => ({ id: s.id, boardId: s.boardId })) }, { status: 201 }), change: made.change };
+      }
+      store.putItem(item);
+      const saves = boardId ? store.addSaves(boardId, [item.id]).map((s) => ({ id: s.id, boardId: s.boardId })) : [];
+      return { res: Response.json({ item, saves }, { status: 201 }), change: null };
+    }, ({ change }) => (change ? { change, label: `Created item "${item.title}"` } : null)).res;
+  } catch (e) {
+    if (isAgentChangeRefused(e)) return e.response();
+    if (isItemExistsError(e)) return Response.json({ error: e.message }, { status: e.status });
+    throw e;
+  }
 });
 export const OPTIONS = scopedOptions(path);
