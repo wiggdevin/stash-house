@@ -671,14 +671,19 @@ type DiffKind = "created" | "removed" | "replaced" | "edited";
 const kindOf = (d: RowDiff<Instanced>): DiffKind => (d.before === null ? "created" : d.after === null ? "removed" : d.before.identity !== d.after.identity ? "replaced" : "edited");
 /** Whether an edit moved its row: an order change placed it anew. */
 const movedBy = (d: RowDiff<Instanced>): boolean => kindOf(d) === "edited" && d.before!.placedBy !== d.after!.placedBy;
+/** The order key of each row undo places among others (LOGGED). */
+const ORDER_KEY: Partial<Record<RowEntity, string>> = { save: "order", membership: "order", pick: "ord" };
 /**
  * The snapshot fields undo writes back for a diff whose row it keeps: null for a whole row (one it puts back, or puts
- * in place of another), or for an edit the content fields it changed and, when it moved the row, where it sat.
+ * in place of another), or for an edit the content fields it changed and, when it moved the row, where it sat: the
+ * place fields it changed, and for a save, kit member or pick its order key always, so every row undo places carries
+ * its key from right before the change, even where the change left the key as it was (placeRestored compares it with
+ * keys from that moment only).
  */
 function written(entity: RowEntity, d: RowDiff<object>): string[] | null {
   if (kindOf(d as RowDiff<Instanced>) !== "edited") return null;
   const content = contentOf(entity), fields = changedFields(content(d.before!), content(d.after!));
-  const place = movedBy(d as RowDiff<Instanced>) ? PLACE[entity].filter((f) => !same((d.before as Content)[f], (d.after as Content)[f])) : [];
+  const place = movedBy(d as RowDiff<Instanced>) ? PLACE[entity].filter((f) => f === ORDER_KEY[entity] || !same((d.before as Content)[f], (d.after as Content)[f])) : [];
   return [...fields, ...place];
 }
 const writesAny = (fields: readonly string[] | null, ...names: string[]) => fields === null || names.some((n) => fields.includes(n));
@@ -1137,6 +1142,7 @@ function placeRestored(store: Store, entity: PlacedEntity, restored: ReadonlyMap
       if (list) list.push(x); else byMoment.set(p.at, [x]);
     }
     const frames = [...byMoment].map(([at, list]) => {
+      // Right before the change, each restored row sat where undo wrote it back (written(): its key from then).
       if (at === seq - 1) return { rows: list, keyOf: (r: (typeof back)[number]): OrderKey | undefined => r.key };
       const states = readStatesAt(store, entity, back.map((r) => r.rowKey), at), keys = new Map<string, OrderKey>();
       for (const r of back) {

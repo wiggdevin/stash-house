@@ -319,6 +319,8 @@ function runSteps(s: FixtureStore, g: Group, kind: string, seed: number, steps: 
   const short = (id: string) => id.slice(-4);
   let live: Applied[] = [], pending: Pending[] = [], made = 0;
   const checks = (xs: readonly Applied[]) => Object.fromEntries(xs.map((x) => [x.n, codes(checkAgentChangeRevert(s, x.change))]));
+  /** As checks, leaving out conflicts about the whole group (the canvas limit), which rows a person added can bring on. */
+  const rowChecks = (xs: readonly Applied[]) => Object.fromEntries(xs.map((x) => [x.n, codes(checkAgentChangeRevert(s, x.change).filter((c) => c.id !== g.groupId))]));
   // The rows a change touches, by what makes them one: a pick is its item on the canvas, and a save is its id and
   // also its item on the board, since a board holds an item once (a save of the same item under a new id is the
   // same place, and a put-back of one makes the undo of a removal of the other "occupied").
@@ -562,7 +564,7 @@ function runSteps(s: FixtureStore, g: Group, kind: string, seed: number, steps: 
       // The undo of a run: its last changes newest first, all or nothing; a person adds rows; the compensation
       // replays the put-backs oldest change first, all or nothing, and must succeed.
       const k = 1 + Math.floor(r() * Math.min(3, live.length)), chain = live.slice(-k).reverse();
-      const was = g.order(), before = checks(live), putBacks: StoreAgentChange[] = [], snap = state(s), wasModel = saved(), held = [was.length];
+      const was = g.order(), before = rowChecks(live), putBacks: StoreAgentChange[] = [], snap = state(s), wasModel = saved(), held = [was.length];
       let refusedAt: { x: Applied; want: Verdict } | null = null;
       const refused = guarded(() => s.transaction(() => {
         for (const x of chain) {
@@ -599,7 +601,7 @@ function runSteps(s: FixtureStore, g: Group, kind: string, seed: number, steps: 
       noTies();
       sameAsModel("after putting the run back");
       expectSame([...was, ...added], g.order(), "the rows that were there before the undo are not back in their order with the added rows after them");
-      expectSame(before, checks(live), "a change checks differently after its run's undo was put back");
+      expectSame(before, rowChecks(live), "a change checks differently after its run's undo was put back");
       if (!added.length) expectSame(snap, state(s), "a run's undo put back with nothing in between changed rows, their order, instances or order changes");
       verifyAll();
     } else if (pending.length) {
