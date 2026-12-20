@@ -1,4 +1,4 @@
-import { appPath, HttpUrlSchema, MADE_BOARD_ID, type Board } from "@stash/schema";
+import { appPath, HttpUrlSchema, MADE_BOARD_ID, ResearchResultItemSchema, type Board } from "@stash/schema";
 import { useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type { StartCanvasReceipt } from "@/canvas";
@@ -11,20 +11,9 @@ const webUrl = HttpUrlSchema.pipe(z.string().refine((raw) => {
   const url = new URL(raw);
   return url.protocol === "https:" && !url.username && !url.password;
 }));
-// Mirror the shared research contract until it is exported on main.
-const sourceId = z.enum(["url", "web", "inspo", "awwwards", "21st"]);
-const provenance = z.object({
-  source: sourceId, query: z.string().max(500).nullable(),
-  pageUrl: HttpUrlSchema.nullable(), retrievedAt: z.iso.datetime(),
-  alsoFoundIn: z.array(sourceId).max(sourceId.options.length).optional(),
-});
-const row = z.object({
-  id: z.string().regex(/^rr_[0-9a-f]{16}$/).optional(),
-  provenance: provenance.optional(), savable: z.boolean().optional(),
-  url: webUrl, title: z.string(), source: z.string(), snippet: z.string().optional(),
-  // Deliberately omit imageUrl. Research has no app-served thumbnail yet.
-  tags: z.array(z.string()).optional(),
-});
+// The shared result contract (the reducer already keeps only rows that match it), with links held to https and no
+// credentials. imageUrl is dropped on purpose: research has no app-served thumbnail yet.
+const row = z.object({ ...ResearchResultItemSchema.shape, url: webUrl }).omit({ imageUrl: true });
 export type ResearchResult = z.infer<typeof row>;
 
 // Older tool results only have a count. Never reconstruct URLs from the
