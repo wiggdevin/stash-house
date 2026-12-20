@@ -88,6 +88,11 @@ const INJ = {
   clientRedirect: { kinds: ["redirect"], load: (t, k, r) => ({ ...r, landed: "/elsewhere" }) },
   redirectBrowser: { kinds: ["redirect"], load: (t, k, r) => ({ ...r, chain: [{ path: t.path, status: 302 }, { path: "/elsewhere", status: 200 }] }) },
   refusedCurl: { kinds: ["transfer", "status"], hit: (p, ph, h) => (api(p) ? { code: 0, ttfb: 0, total: 0, size: 0, transfer: false, error: "curl exit 7" } : h) },
+  // The fifth review: Chromium reports the first document's 200 while a script replaces it with a 500 page.
+  scriptTo500: { kinds: ["status", "redirect"], load: (t, k, r) => ({ ...r, status: 200, chain: [{ path: t.path, status: 200 }], docs: [{ path: t.path, status: 200 }, { path: "/elsewhere", status: 500 }] }) },
+  sameUrlReload500: { kinds: ["status", "redirect"], load: (t, k, r) => ({ ...r, status: 200, chain: [{ path: t.path, status: 200 }], docs: [{ path: t.path, status: 200 }, { path: t.path, status: 500 }] }) },
+  replacedSameStatus: { kinds: ["redirect"], load: (t, k, r) => ({ ...r, docs: [{ path: t.path, status: 200 }, { path: `${t.path}?x=1`, status: 200 }] }) },
+  measureFails: { kinds: ["navigation"], load: (t, k, r) => ({ ...r, error: "measure failed: Execution context was destroyed" }) },
   navigationThrows: { kinds: ["navigation"], load: () => { throw new Error("page.goto: net::ERR_CONNECTION_REFUSED"); } },
   browserCrash: { kinds: ["navigation"], browser: () => { throw new Error("chromium failed to launch"); } },
 };
@@ -108,6 +113,10 @@ const MATRIX = {
   "mixed statuses": { run: "mixedTimed", vitals: "mixedTimed", discover: "n/a: one document load per page, so one status" },
   redirect: { run: "redirectCurl", vitals: "redirectBrowser", discover: "redirectBrowser" },
   "page navigates itself away": { run: "n/a: run without --vitals opens no browser", vitals: "clientRedirect", discover: "clientRedirect" },
+  "script replaces the page with a 500": { run: "n/a: run without --vitals opens no browser", vitals: "scriptTo500", discover: "scriptTo500" },
+  "same-URL reload returns 500": { run: "n/a: run without --vitals opens no browser", vitals: "sameUrlReload500", discover: "sameUrlReload500" },
+  "page replaced by another document": { run: "n/a: run without --vitals opens no browser", vitals: "replacedSameStatus", discover: "replacedSameStatus" },
+  "measurement fails": { run: "n/a: run without --vitals opens no browser", vitals: "measureFails", discover: "n/a: discover measures nothing" },
   "navigation error": { run: "refusedCurl", vitals: "navigationThrows", discover: "navigationThrows" },
   "browser does not start": { run: "n/a: run without --vitals opens no browser", vitals: "browserCrash", discover: "browserCrash" },
 };
@@ -147,7 +156,7 @@ describe("every failure kind fails every mode", () => {
           assert.equal(r.code, 1, `${mode}/${cell}: ${r.errText}`);
           assert.ok(INJ[cell].kinds.some((k) => r.errText.includes(`[${k}]`)), `${mode}/${cell} should report ${INJ[cell].kinds}: ${r.errText}`);
           if (mode === "discover") assert.equal(readFileSync(join(r.results, "first-load-api.json"), "utf8"), r.firstLoadBefore, "discovery file unchanged");
-          if (mode === "vitals" && ["non2xxBrowser", "redirectBrowser"].includes(cell)) {
+          if (mode === "vitals" && ["non2xxBrowser", "redirectBrowser", "scriptTo500", "sameUrlReload500", "replacedSameStatus", "measureFails"].includes(cell)) {
             const rep = JSON.parse(readFileSync(join(r.results, "x", "results.json"), "utf8"));
             assert.equal(rep.vitals[0].fcp, undefined, "no timings kept from an error page or redirect");
           }

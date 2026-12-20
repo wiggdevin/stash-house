@@ -1,14 +1,14 @@
 // Run with: node --test scripts/speed-bench/lib.test.mjs
 // Synthetic data only: no library, no real snapshot. The curl tests use a throwaway loopback server.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
-import { allowedCodes, codeOk, BENCH_DIST, benchDist, BenchError, bodyHashOf, checkLabel, createResultDir, curlGet, existingResultDir, judgeDiff, loadProblems, hitCounts, parseCurl, prepareSnapshot, readReport, removeTemp, resultDir, resultsRoot, startServer, stopServer, summarize } from "./lib.mjs";
+import { allowedCodes, codeOk, BENCH_DIST, benchDist, BenchError, bodyHashOf, checkGeneratedFile, checkLabel, checkTree, createResultDir, curlEnv, curlGet, ensureResultsRoot, existingResultDir, judgeDiff, loadProblems, hitCounts, parseCurl, prepareSnapshot, readReport, removeTemp, resultDir, resultsRoot, startServer, stopServer, summarize } from "./lib.mjs";
 
 /** diff as the CLI sees it: both reports judged, plus the comparison. */
 const diffReports = (a, b) => {
@@ -450,5 +450,118 @@ describe("body capture", () => {
     const ok = (size) => ({ code: 200, ttfb: 1, total: 1, size, transfer: true });
     assert.equal(bodyHashOf(ok(0), missing, "api"), createHash("sha256").update("").digest("hex"));
     assert.equal(bodyHashOf(ok(5), missing, "api"), null);
+  });
+});
+
+describe("fifth review", () => {
+  const serve = (handler) => new Promise((ok) => {
+    const srv = net.createServer((sock) => sock.once("data", (d) => handler(sock, d.toString())));
+    srv.listen(0, "127.0.0.1", () => ok({ port: srv.address().port, close: () => srv.close() }));
+  });
+  const http = (code, extra = "", body = "ok") => `HTTP/1.1 ${code} X\r\nContent-Length: ${body.length}\r\nConnection: close\r\n${extra}\r\n${body}`;
+
+  it("page loads: every document counts, not just the first one Chromium reported", () => {
+    const rule = (path, code) => codeOk(code, allowedCodes(path, {}));
+    const show = (navs) => loadProblems(navs, rule).map((p) => `[${p.kind}] ${p.detail}`);
+    const nav = { name: "/", path: "/", status: 200, chain: [{ path: "/", status: 200 }] };
+    assert.deepEqual(show([{ ...nav, docs: [{ path: "/", status: 200 }] }]), []);
+    assert.deepEqual(show([{ ...nav, docs: [{ path: "/", status: 200 }, { path: "/elsewhere", status: 500 }] }]), ["[status] document /elsewhere status 500", "[redirect] documents loaded: 200 / → 500 /elsewhere"]);
+    assert.deepEqual(show([{ ...nav, docs: [{ path: "/", status: 200 }, { path: "/", status: 500 }] }]), ["[status] document / status 500", "[redirect] documents loaded: 200 / → 500 /"]);
+    assert.deepEqual(show([{ ...nav, docs: [{ path: "/", status: 200 }, { path: "/?error=1", status: 200 }] }]), ["[redirect] documents loaded: 200 / → 200 /?error=1"]);
+    assert.deepEqual(show([{ ...nav, docs: [{ path: "/", status: 200 }], landed: "/x" }]), ["[redirect] page navigated itself to /x"]);
+    assert.deepEqual(show([{ ...nav, docs: [] }]), ["[navigation] no document response recorded"]);
+    // A navigation still waiting for its response when measuring ended.
+    assert.deepEqual(show([{ ...nav, docs: [{ path: "/", status: 200 }, { path: "/next", status: null }] }]), ["[status] document /next status none", "[redirect] documents loaded: 200 / → none /next"]);
+  });
+
+  it("a server exit stays recorded, even once the bench has stopped it", async () => {
+    const log = join(scratch, "sticky.log");
+    const dies = startServer("sync", process.execPath, ["-e", "setTimeout(() => process.exit(9), 100)"], scratch, process.env, log);
+    await new Promise((ok) => dies.on("exit", ok));
+    await stopServer(dies);
+    assert.match(dies.problem(), /sync exited early \(9\)/);
+    const lives = startServer("web", process.execPath, ["-e", "setInterval(() => {}, 1000)"], scratch, process.env, log);
+    await stopServer(lives);
+    assert.ok(lives.exitInfo, "stopServer waits for the exit");
+    assert.equal(lives.problem(), null);
+    // A crash code while being stopped is still a failure.
+    const crashes = startServer("web", process.execPath, ["-e", "process.on('SIGTERM', () => process.exit(3)); setInterval(() => {}, 1000)"], scratch, process.env, log);
+    await new Promise((r) => setTimeout(r, 200));
+    await stopServer(crashes);
+    assert.match(crashes.problem(), /exited early \(3\)/);
+    // One that ignores SIGTERM is killed.
+    const stubborn = startServer("web", process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], scratch, process.env, log);
+    await new Promise((r) => setTimeout(r, 200));
+    await stopServer(stubborn, 300);
+    assert.equal(stubborn.exitInfo.signal, "SIGKILL");
+  });
+
+  it("curl ignores .curlrc, CURL_HOME and proxy settings, and never follows a redirect", async () => {
+    const s = await serve((sock, req) => sock.end(req.startsWith("GET /elsewhere") ? http(200) : http(302, "Location: /elsewhere\r\n", "")));
+    const home = join(scratch, "curlhome");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, ".curlrc"), "location\n");
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, { CURL_HOME: home, HOME: home, XDG_CONFIG_HOME: home, http_proxy: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9" });
+      delete process.env.NO_PROXY; delete process.env.no_proxy;
+      const hit = await curlGet(`http://127.0.0.1:${s.port}/`, join(scratch, "curl-body"));
+      assert.equal(hit.code, 302);
+      assert.equal(hit.transfer, true);
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+      s.close();
+    }
+    const env = curlEnv({ CURL_HOME: "x", https_proxy: "y", No_Proxy: "z", PATH: "p" });
+    assert.deepEqual(env, { PATH: "p" });
+  });
+
+  it("each build starts from an emptied bench folder; links inside it are removed, not followed", () => {
+    const w = join(scratch, "fresh", "apps/web");
+    mkdirSync(w, { recursive: true });
+    const dist = benchDist(w, { create: true });
+    const outside = join(scratch, "fresh-outside");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "framework.json"), "keep");
+    symlinkSync(outside, join(dist, "diagnostics"));
+    writeFileSync(join(dist, "BUILD_ID"), "old");
+    assert.throws(() => checkTree(dist), /is a link/);
+    const again = benchDist(w, { create: true, fresh: true });
+    assert.equal(again, dist);
+    assert.deepEqual(readdirSync(dist), []);
+    assert.equal(readFileSync(join(outside, "framework.json"), "utf8"), "keep");
+    assert.equal(benchDist(w), dist, "owner record follows the new folder");
+    writeFileSync(join(outside, "shared"), "keep");
+    linkSync(join(outside, "shared"), join(dist, "hard"));
+    assert.throws(() => checkTree(dist), /hard links/);
+    rmSync(join(dist, "hard"));
+    mkdirSync(join(dist, "server"));
+    writeFileSync(join(dist, "server", "a.js"), "");
+    assert.equal(checkTree(dist), dist);
+  });
+
+  it("refuses a linked or hard-linked next-env.d.ts or tsconfig.json", () => {
+    const d = join(scratch, "gen");
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "outside.ts"), "keep");
+    assert.equal(checkGeneratedFile(join(d, "absent.d.ts")), join(d, "absent.d.ts"));
+    writeFileSync(join(d, "plain.d.ts"), "");
+    checkGeneratedFile(join(d, "plain.d.ts"));
+    symlinkSync(join(d, "outside.ts"), join(d, "next-env.d.ts"));
+    assert.throws(() => checkGeneratedFile(join(d, "next-env.d.ts")), /not a link/);
+    linkSync(join(d, "outside.ts"), join(d, "tsconfig.json"));
+    assert.throws(() => checkGeneratedFile(join(d, "tsconfig.json")), /hard links/);
+  });
+
+  it("creates a missing results folder (one level), and still refuses a link there", () => {
+    const root = join(scratch, "fresh-results");
+    assert.equal(ensureResultsRoot(root), root);
+    assert.ok(lstatSync(root).isDirectory());
+    assert.equal(ensureResultsRoot(root), root);
+    const linked = join(scratch, "linked-results");
+    symlinkSync(join(scratch, "fresh-outside"), linked);
+    assert.throws(() => ensureResultsRoot(linked), /real folder/);
+    assert.throws(() => ensureResultsRoot(join(scratch, "no", "such", "results")), /ENOENT/);
   });
 });
