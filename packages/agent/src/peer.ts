@@ -20,9 +20,10 @@ const OBSERVE_PARAM = "stash_access", OBSERVE_QUERY = `?${OBSERVE_PARAM}=observe
  * site children) never lands on a frame that changed after the run last read it. Each write goes right after the state
  * it was made on. A server that checks says so on each connection before it starts the sync, and the peer settles that
  * when the sync starts: a confirmation after it counts for nothing. A write made before then waits for the peer's sync
- * step 2, which goes after its base. A removal on a connection the server did not confirm is never sent (UNCHECKED),
- * because a server that does not know the check stores it unchecked; nor one before the peer answered the server's sync
- * (NOT_SYNCED), which must carry its unsent writes first.
+ * step 2, which goes after its base. On a connection the server did not confirm, no write of the peer goes out at all
+ * (UNCHECKED), because a server that does not know the check stores it unchecked, a poster on a frame a person moved or
+ * relinked as much as a removal: the peer stops instead, and writes held for the sync are never sent in its step 2. A
+ * removal also waits until the peer answered the server's sync (NOT_SYNCED), which must carry its unsent writes first.
  */
 /** The sync URL with exactly one exact-writes parameter, asking for restores, whatever the configured URL carried. */
 function exactUrl(url: string): string {
@@ -33,7 +34,7 @@ function exactUrl(url: string): string {
   return `${q < 0 ? url : url.slice(0, q)}?${params}`;
 }
 export { RESTORE_REFUSED_REASON, STALE_REMOVAL_REASON };
-const UNCHECKED = "exact removals not confirmed", NOT_SYNCED = "exact removals before the sync";
+const UNCHECKED = "exact writes not confirmed", NOT_SYNCED = "exact removals before the sync";
 const RELOADED = "this run's copy of the canvas is reloaded on its next call, so look at the canvas again";
 /** Why the peer stopped, by the reason the sync server closed it with, or the peer's own (UNCHECKED). */
 const CHANGED_FIRST = "the sync server refused a change because the canvas changed first (someone else removed, edited, moved, relinked or filled the entries it rests on) and kept that change";
@@ -41,7 +42,7 @@ const CAUSES: Record<string, string> = {
   [RESTORE_REFUSED_REASON]: CHANGED_FIRST,
   [STALE_REMOVAL_REASON]: CHANGED_FIRST,
   [UPDATE_REFUSED_REASON]: "the sync server refused a change as invalid",
-  [UNCHECKED]: "the sync server did not confirm that it checks this run's removals against the canvas, so the removal was not sent",
+  [UNCHECKED]: "the sync server did not confirm that it checks this run's writes against the canvas, so the change was not sent",
   [NOT_SYNCED]: "the connection to the canvas had not finished its sync, so the removal was not sent",
 };
 const LOST = "connection lost", LOST_CAUSE = "the connection to the canvas dropped before the sync server confirmed a removal";
@@ -67,12 +68,13 @@ function syncKind(data: unknown): number {
 }
 class CanvasProvider extends HocuspocusProvider {
   /**
-   * Told, with the reason, of a change of this peer that removes a canvas entry and was not sent: the connection was not
-   * live (LOST), or the server did not confirm it checks removals (UNCHECKED). The peer stops and reloads its copy
-   * (CanvasPeer.watch), so the removal never goes out, neither later on this connection nor in the sync step 2 of the
-   * next one, where the server would read it without the base it was made on.
+   * Told, with the reason, of a change of this peer that was not sent and must never go out unchecked: a removal while
+   * the connection was not live (LOST), or any write on a connection whose server did not confirm it checks writes
+   * (UNCHECKED), including writes held for the sync when it starts unconfirmed. The peer stops and reloads its copy
+   * (CanvasPeer.watch), so the change never goes out, neither later on this connection nor in the sync step 2 of this
+   * or the next one, where the server would read it without the base it was made on.
    */
-  onWithheldRemoval: ((reason: string) => void) | null = null;
+  onWithheld: ((reason: string) => void) | null = null;
   /**
    * Whether the sync server confirmed, on this connection, that it checks this peer's writes (exactConfirmedMessage),
    * settled at the connection's first sync message from the server: the server confirms before it syncs, so a
@@ -112,7 +114,8 @@ class CanvasProvider extends HocuspocusProvider {
   /** Set when the peer stops on this provider: a write after that is never sent, and is noted as lost. */
   private dead = false;
   get socketOpen(): boolean { return this.configuration.websocketProvider.webSocket?.readyState === WebSocket.OPEN; }
-  override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen) super.send(message, args); }
+  /** Nothing goes out once the peer stopped on this provider (retire): its unchecked writes, in a step 2 say, least of all. */
+  override send(message: ConstructableOutgoingMessage, args: unknown): void { if (this.socketOpen && !this.dead) super.send(message, args); }
   override startSync(): void {
     this.epoch++; this.issued = 0; this.acks = 0; this.step2At = null; this.exactOk = false; this.exactSettled = false; this.serverStates = 0;
     this.from = ownClock(this.document, this.document.clientID); this.after = [];
@@ -122,7 +125,12 @@ class CanvasProvider extends HocuspocusProvider {
   }
   override onMessage(event: MessageEvent): void {
     const kind = syncKind(event.data), step1 = kind === messageYjsSyncStep1;
-    if (step1 || kind === messageYjsSyncStep2) this.exactSettled = true;
+    if ((step1 || kind === messageYjsSyncStep2) && !this.exactSettled) {
+      this.exactSettled = true;
+      // a sync that starts unconfirmed would carry this copy's writes the server lacks, unchecked, in the step 2 that
+      // answers its step 1: the peer stops first, and sends nothing more on this provider
+      if (!this.exactOk && this.pending.length && !this.dead) this.onWithheld?.(UNCHECKED);
+    }
     // The provider answers the server's step 1 with a step 2 that carries every write of this copy the server lacks,
     // those made while the connection was down included. On a connection that checks writes it goes right after the
     // state they were made on, like an update: the state before the oldest write the server has not acknowledged, or,
@@ -155,12 +163,16 @@ class CanvasProvider extends HocuspocusProvider {
     const removal = !!tr && removesEntry(tr), before = tr ? snapshotBefore(tr) : Y.snapshot(this.document);
     // Before the sync settles the peer does not know yet whether the server checks its writes, which then need a base,
     // so a write made then waits for the sync step 2, which goes right after the oldest base still waiting.
-    const live = this.isAuthenticated && this.socketOpen && this.exactSettled, held = removal ? this.removalBlock() : null;
+    // On a live connection whose server did not confirm it checks writes, no write goes out: it would be stored
+    // unchecked, a poster on a frame a person moved as much as a removal (UNCHECKED). One made offline waits for the
+    // next sync, which settles it the same way.
+    const live = this.isAuthenticated && this.socketOpen && this.exactSettled;
+    const held = removal ? this.removalBlock() : live && !this.exactOk ? UNCHECKED : null;
     if (!live || held) {
       const unsent = this.unsent();
       this.pending.push({ ...unsent, snapshot: before });
       noteWrite(this.document, { clock, ...unsent });
-      if (removal) this.onWithheldRemoval?.(held ?? LOST);
+      if (removal || held) this.onWithheld?.(held ?? LOST);
       return;
     }
     // On a connection that checks this peer's writes, each change is sent right after the state it was made on (a
@@ -309,8 +321,9 @@ export class CanvasPeer {
     // A dropped socket resends unconfirmed writes in its next sync step 2, without the base a removal was made on, so the
     // server cannot check it as made. So under an unconfirmed removal of this peer, whichever tool made it (remove_nodes,
     // a live panel's removal, a paired agent's direct one), the peer stops instead and reloads its copy; and a removal it
-    // could not send (the connection down, or exact removals not confirmed) stops it at once, so nothing ever resends it.
-    provider.onWithheldRemoval = (reason) => this.stop(provider, reason);
+    // could not send (the connection down), or any write on a connection that did not confirm exact writes, stops it at
+    // once, so nothing ever resends it.
+    provider.onWithheld = (reason) => this.stop(provider, reason);
     provider.on("close", ({ event }: { event?: { reason?: unknown } }) => {
       const reason = typeof event?.reason === "string" ? event.reason : "";
       const refused = Object.hasOwn(CAUSES, reason);
