@@ -40,13 +40,14 @@ export function forgetOrderHistory(store: Store, entity: OrderEntity, rowKeys: r
 /**
  * An undo of change `seq` wrote these rows' order keys back: the moves later undos recorded for them (numbered past
  * `seq`) described keys that are gone now, so they would break the history an earlier change follows back. A change
- * without a number predates every move, so all of the rows' moves go.
+ * without a number cannot tell which moves came after it (a put-back stored before put-backs carried their order
+ * history is one), so it leaves them all: deleting them would lose the history of earlier changes.
  */
 export function forgetMovesSince(store: Store, entity: OrderEntity, rowKeys: readonly string[], seq: number | undefined): void {
-  if (!rowKeys.length) return;
+  if (!rowKeys.length || seq === undefined) return;
   store.ensureAgentFirstTables();
   store.prepare("DELETE FROM agent_undo_key_moves WHERE workspace_id=:workspace AND entity=? AND row_key IN (SELECT value FROM json_each(?)) AND seq>?")
-    .run(entity, keysJson(rowKeys), seq ?? -1);
+    .run(entity, keysJson(rowKeys), seq);
 }
 
 /**
