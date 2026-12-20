@@ -1170,10 +1170,10 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         const stillThere = async (id: string) => {
           let now: Doc;
           try { now = await latest(); } catch (e) {
-            throw new ToolError(`save_web_asset saved item ${savedItem.id}, and the sync server confirmed its card ${id} on canvas ${canvasId}, but the canvas could not be read again to check it (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again to check it; it places nothing twice`);
+            throw new ToolError(`${saved}, and the sync server confirmed its card ${id} on canvas ${canvasId}, but the canvas could not be read again to check it (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again to check it; it places nothing twice`);
           }
           if (!liveCard(now, id, savedItem.id, o)) {
-            throw new ToolError(`save_web_asset saved item ${savedItem.id}, but its card ${id} on canvas ${canvasId} was ${deletedNode(now, id) ? "deleted" : "replaced"} right after it was placed; send the same call again to place one replacement`);
+            throw new ToolError(`${saved}, but its card ${id} on canvas ${canvasId} was ${deletedNode(now, id) ? "deleted" : "replaced"} right after it was placed; send the same call again to place one replacement`);
           }
         };
         let slotId: string | null = null;

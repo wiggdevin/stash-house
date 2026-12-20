@@ -145,6 +145,22 @@ describe("save_web_asset errors after the save", () => {
     expect(listItemNodes(doc)).toEqual([]);
   });
 
+  // the #4 review of 8b00c76: both errors after the server confirmed the card name the board too
+  it.each(["could not be read again", "was deleted"] as const)("name the saved item and its board when the canvas, read again after the card was confirmed, %s", async (what) => {
+    const doc = createCanvasDoc();
+    const { ctx } = makeTestCtx({ canvas: doc, flush: async () => {}, routes: { "POST /agent/research": () => [200, { item: savedItem, boardId: "board_9", deduplicated: false }] } });
+    // the read after the card is placed and confirmed: it fails, or the person has deleted the card
+    ctx.latest = async () => {
+      if (!listItemNodes(doc).length) return;
+      if (what === "could not be read again") throw new Error("the sync server did not answer");
+      for (const n of listItemNodes(doc)) remove(doc, [n.id], LOCAL);
+    };
+    const err = await H.save_web_asset(ctx, { url: result.url, placeOnCanvas: true }).then(() => null, (e: Error) => e);
+    expect(err?.message).toMatch(what === "was deleted"
+      ? /^save_web_asset saved item web_1 on board board_9, but its card \S+ on canvas main was deleted right after it was placed; /
+      : /^save_web_asset saved item web_1 on board board_9, and the sync server confirmed its card \S+ on canvas main, but the canvas could not be read again to check it \(the sync server did not answer\); /);
+  });
+
   it("name the saved item when it was placed and deleted too often to place again", async () => {
     const doc = createCanvasDoc();
     const { ctx } = makeTestCtx({ canvas: doc, routes: { "POST /agent/research": () => [200, { item: savedItem, deduplicated: true }] } });
