@@ -2351,3 +2351,62 @@ describe("#11's row identities (1825ed0) in a pending put-back: both generations
     picks().clear(CANVAS);
   });
 });
+
+describe("a refused resume reads the stored canvases before its store transaction, which the sync server waits at most 200 ms for (#6)", () => {
+  /** Runs `between` once, when the resume's store transaction first reads the pending record: after the canvases were read. */
+  function whenTheTransactionStarts(between: () => void) {
+    const read = ReceiptStore.prototype.undoPending;
+    let done = false;
+    return vi.spyOn(ReceiptStore.prototype, "undoPending").mockImplementation(function (this: ReceiptStore, id: string) {
+      if (!done && store().inTransaction) { done = true; between(); }
+      return read.call(this, id);
+    });
+  }
+  const storeUpdate = (db: DatabaseSync, canvasId: string, update: Uint8Array) => {
+    const workspaceId = fixtureScope().workspaceId;
+    db.prepare("INSERT INTO doc_updates(name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES (?,?,?,NULL,?,?)")
+      .run(canvasDocName(workspaceId, canvasId), workspaceId, canvasId, update, Date.now());
+  };
+
+  for (const how of ["appended", "compacted"] as const) {
+    it(`a node a person placed on another canvas after it was read, before the transaction, refuses the put-back (${how})`, async () => {
+      const { id, frame, receipt } = await shownItemReceipt();
+      editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+      const other = `cv_undo_scan_${how}_${++seq}`;
+      store().registerCanvas(other, uniq("A canvas read before"));
+      const drawn = createCanvasDoc(), db = new DatabaseSync(process.env.STASH_CANVAS_DB!);
+      let placed = "";
+      // The other canvas holds a node already, so the resume reads it before the transaction and finds no binding.
+      placeItem(drawn, { itemId: `fx-undo-scan-unrelated-${seq}`, itemKind: "image", x: 0, y: 0 }, "local-user");
+      storeUpdate(db, other, Y.encodeStateAsUpdate(drawn));
+      const spy = whenTheTransactionStarts(() => {
+        const seen = Y.encodeStateVector(drawn);
+        placed = placeItem(drawn, { itemId: id, itemKind: "image", x: 300, y: 0 }, "local-user");
+        if (how === "compacted") db.prepare("DELETE FROM doc_updates WHERE canvas_id=?").run(other);
+        storeUpdate(db, other, how === "compacted" ? Y.encodeStateAsUpdate(drawn) : Y.encodeStateAsUpdate(drawn, seen));
+      });
+      try {
+        const res = await undo({ receiptId: receipt.id });
+        expect(placed).not.toBe("");
+        expect(res.status).toBe(409);
+        expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+        // An update stored since it was read is decoded alone, so it names the item; a compacted canvas is decoded whole.
+        expect(res.body.conflicts).toContainEqual(expect.objectContaining({
+          entity: "item", id, code: "dependents_added",
+          message: how === "appended"
+            ? expect.stringContaining(`an edit stored on canvas ${other} while this undo was checked names item ${id}`)
+            : expect.stringContaining(`node ${placed} on canvas ${other} shows item ${id}`),
+        }));
+        expect(store().getItem(id)).not.toBeNull();
+        expect(pendingOf(receipt.id)).not.toBeNull();
+      } finally {
+        spy.mockRestore();
+        db.prepare("DELETE FROM doc_updates WHERE canvas_id=?").run(other);
+        db.close(); drawn.destroy();
+      }
+      const again = await undo({ receiptId: receipt.id });
+      expect(again).toMatchObject({ status: 409, body: { outcome: "refused", pending: false } });
+      expect(store().getItem(id)).toBeNull();
+    });
+  }
+});

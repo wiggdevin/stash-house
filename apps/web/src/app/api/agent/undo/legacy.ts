@@ -9,7 +9,7 @@ import {
   CANVAS_UPDATES_READ_MAX_BYTES, ChromeStore, ComponentStore, PickStore, UndoConflictError, readCanvasPickRows, readItemPickRows, readItemRow, type ReceiptStore, type Store, type TrashEntry,
 } from "@stash/data";
 import { CanvasChromeConfigSchema, ComponentArtifactSchema, ComponentRuntimeSchema, StashItemSchema, type ComponentArtifact, type UndoConflict } from "@stash/schema";
-import { storedCanvasNodeCount } from "./stored-canvas";
+import { storedCanvasNodeCount, type StoredScan } from "./stored-canvas";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 /** JSON with object keys sorted, so two equal configs compare equal whatever their key order. */
@@ -250,9 +250,11 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
  * the store cannot tell the run's nodes from a person's. Its nodes are counted here, in the caller's store transaction,
  * as the sync server stored them (stored-canvas.ts), so the count holds through the delete: a node a person adds while
  * the route checks another canvas is counted, and one added after the delete commits is refused by the server. The
- * route's earlier read of the live document (createdCanvasCheck in route.ts) only answers sooner.
+ * route's earlier read of the live document (createdCanvasCheck in route.ts) only answers sooner. `before` is the
+ * stored canvas as the route read it before the transaction: while no update was stored since, its count is used,
+ * so the transaction does not decode the canvas again.
  */
-function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string, title: string): unknown {
+function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string, title: string, before?: StoredScan | null): unknown {
   const live = liveCanvas(store, canvasId);
   if (!live) return null;
   if (live.title !== title) throw refuse("change", `canvas:${canvasId}`, "changed", `canvas ${canvasId} was renamed after the run`);
@@ -261,7 +263,7 @@ function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string
     const what = [live.makes && plural(live.makes, "make"), picks && plural(picks, "pick")].filter(Boolean).join(" and ");
     throw refuse("change", `canvas:${canvasId}`, "dependents_added", `canvas ${canvasId} has ${what} added after the run`);
   }
-  const nodes = storedCanvasNodeCount(store.scope.workspaceId, canvasId);
+  const nodes = storedCanvasNodeCount(store.scope.workspaceId, canvasId, before);
   if (nodes === null) {
     throw refuse("change", `canvas:${canvasId}`, "changed", `canvas ${canvasId} holds more stored edits than an undo reads (over ${CANVAS_UPDATES_READ_MAX_BYTES / 1024 / 1024} MiB), so it cannot be checked that it is empty, and its creation is not undone`);
   }
@@ -273,7 +275,8 @@ function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string
   return { deletedCanvas: canvasId, trashId: trash.id };
 }
 
-export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: Record<string, unknown>): unknown {
+/** `createdScans`: the canvases the change created, as the sync server stored them before the store transaction (undoCanvasCreate). */
+export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: Record<string, unknown>, createdScans?: ReadonlyMap<string, StoredScan | null>): unknown {
   if (typeof change.trashId === "string") {
     return restoreTrashEntry(store, receipts, change.trashId);
   }
@@ -295,7 +298,7 @@ export function undoLegacyChange(store: Store, receipts: ReceiptStore, change: R
   }
   if (action === "delete_canvas" && typeof change.canvasId === "string") return restoreCanvasExactly(store, change.canvasId);
   if (action === "create_canvas" && typeof change.canvasId === "string" && typeof change.title === "string") {
-    return undoCanvasCreate(store, receipts, change.canvasId, change.title);
+    return undoCanvasCreate(store, receipts, change.canvasId, change.title, createdScans?.get(change.canvasId));
   }
   if (action === "update_chrome" && typeof change.scope === "string") {
     const chrome = new ChromeStore(store);
