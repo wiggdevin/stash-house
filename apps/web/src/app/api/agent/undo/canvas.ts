@@ -321,12 +321,15 @@ export type CanvasGrant = { documentName: string; token: string };
  * The authority an undo opens the receipt's canvas with. Open mode uses the open grant. Google mode uses the signed-in
  * person's own live session, exactly as /api/canvases/[canvasId]/sync-grant does for their tab: the canvas must be
  * a live canvas of the request's workspace, and mintSyncGrant checks the session and the membership. A run's
- * credential never undoes. Throws CanvasUnavailableError("canvas-grant-unavailable") when no grant can be minted.
+ * credential never undoes. The function it returns throws CanvasUnavailableError("canvas-grant-unavailable") when no
+ * grant can be minted; this one never throws for that.
  */
 export function receiptCanvasGrant(req: Request, canvasId: string): () => CanvasGrant {
   if (readAuthConfig().mode === "open") return () => grantOrRefuse(() => openCanvasPeerGrant(canvasId));
   const actor = requestContext(req);
-  if (actor.credentialKind !== "session") throw new CanvasUnavailableError("canvas-grant-unavailable", "only a signed-in person can undo canvas changes");
+  // Refused when a grant is asked for, not here, as every other failure to get one is: a resume reads its pending record
+  // first, and answers that its data changes are undone and its canvas restore is not finished.
+  if (actor.credentialKind !== "session") return () => { throw new CanvasUnavailableError("canvas-grant-unavailable", "only a signed-in person can undo canvas changes"); };
   const scope = requestStoreScope(req);
   return () => {
     getStore(scope).assertCanvasReference(canvasId);
@@ -335,7 +338,7 @@ export function receiptCanvasGrant(req: Request, canvasId: string): () => Canvas
 }
 function grantOrRefuse(mint: () => CanvasGrant): CanvasGrant {
   try { return mint(); } catch (e) {
-    if (e instanceof CanvasPeerError) throw new CanvasUnavailableError("canvas-grant-unavailable", "no canvas grant could be issued for this undo; nothing was undone");
+    if (e instanceof CanvasPeerError) throw new CanvasUnavailableError("canvas-grant-unavailable", "no canvas grant could be issued for this undo");
     throw e;
   }
 }

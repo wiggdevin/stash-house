@@ -67,6 +67,13 @@ export const UndoPendingSchema = z.strictObject({
    */
   putBackTaken: z.string().min(1).max(100).optional(),
   /**
+   * With `putBack`: a digest of every row it names, as the undo left them (route.ts rowsLeft: read right after the whole
+   * store half was reverted, identities, order changes and stamps included). The put-back is refused when they differ.
+   * A put-back names only the rows each revert owns (#11 d48518e), so a row one revert wrote last may be named only by
+   * a change whose own revert ran before it: the state people could see is read once, after all of them.
+   */
+  putBackLeft: z.string().min(1).max(100).optional(),
+  /**
    * The trash entry this undo restored with its store half, if the request named one. A resume finishes the undo it
    * began, so a request naming any other trash entry while this record stands is refused (route.ts), never ignored.
    */
@@ -104,7 +111,7 @@ const MAX_IDS = 2000;
  */
 export function pendingOf(
   canvasId: string, update: Uint8Array, restored: readonly string[], reparented: readonly string[],
-  putBack: { changes: readonly Record<string, unknown>[]; taken: string } | null, trashId: string | undefined,
+  putBack: { changes: readonly Record<string, unknown>[]; taken: string; left: string } | null, trashId: string | undefined,
   attempt: { id: string; earlier: readonly Record<string, number>[] },
 ): UndoPending {
   const base = UndoPendingSchema.parse({
@@ -113,7 +120,7 @@ export function pendingOf(
     restored: restored.slice(0, MAX_IDS), reparented: reparented.slice(0, MAX_IDS), exact: false, ...(trashId !== undefined ? { trashId } : {}),
   });
   if (putBack === null || putBack.changes.length > AGENT_CHANGE_ROWS_MAX) return base;
-  const full = UndoPendingSchema.parse({ ...base, exact: true, putBack: putBack.changes, putBackTaken: putBack.taken });
+  const full = UndoPendingSchema.parse({ ...base, exact: true, putBack: putBack.changes, putBackTaken: putBack.taken, putBackLeft: putBack.left });
   return JSON.stringify(full).length <= UNDO_PENDING_MAX ? full : base;
 }
 /**

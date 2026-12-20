@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import {
-  isStoreAccessError, isStoreChangeEmpty, isUndoConflictError, readBoardRow, readBoardSaveRows, readCanvasPickRows, readChangeRows, ReceiptStore, revertAgentChange,
-  revertAgentChangeWithPutBack,
+  isStoreAccessError, isStoreChangeEmpty, isUndoConflictError, putBackEvidenceProblem, readBoardRow, readBoardSaveRows, readCanvasPickRows, readChangeRows,
+  ReceiptStore, revertAgentChange, revertAgentChangeWithPutBack,
   type Store,
 } from "@stash/data";
 import { EXACT_RESTORES, SERVER } from "@stash/doc";
@@ -25,9 +25,8 @@ import {
   ATTEMPT_RENEW_MS, beginUndoPending, EARLIER_ATTEMPTS_MAX, holdsUpdate, knowsAttempt, newAttemptId, ownedElsewhere, pendingOf, provesDelivery,
   readUndoPending, releaseAttempt, renewAttempt, samePending, sentClocks, type UndoPending,
 } from "./pending";
-import { carriesRowIdentities } from "./put-back-identity";
 import {
-  KEPT_DOCUMENTS_MAX_BYTES, NOTHING_STORED, nodesShowingItems, scanStoredCanvas, storedCanvases, storedCanvasItemNodes, UnreadableNodeError,
+  KEPT_DOCUMENTS_MAX_BYTES, NOTHING_STORED, nodesShowingItems, scanStoredCanvas, StoredCanvasUnavailableError, storedCanvases, storedCanvasItemNodes, UnreadableNodeError,
   type BoundNode, type StoredScan,
 } from "./stored-canvas";
 
@@ -110,17 +109,17 @@ const labelOf = (change: Record<string, unknown>) =>
  * back where the person left it, not where the run did).
  */
 interface DataOutcome { restored: unknown[]; putBack: PutBack | null }
-/** A put-back chain, and where the rows it does not name sat right after the undo in the places it writes (takenPositions). */
-interface PutBack { changes: StoreAgentChange[]; taken: string }
+/**
+ * A put-back chain, where the rows it does not name sat right after the undo in the places it writes (takenPositions),
+ * and the rows it names as the undo left them (rowsLeft).
+ */
+interface PutBack { changes: StoreAgentChange[]; taken: string; left: string }
 
 /** Every row a typed store change names, exactly as the store holds it now (null: absent), in the change's own order. */
 const rowsNow = readChangeRows;
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-/** Two rows compared whole (every column, order keys and stamps included), key order aside. */
-const sameRow = (a: unknown, b: unknown) => {
-  const canonical = (v: unknown) => JSON.stringify(v ?? null, (_k, x: unknown) => (isRecord(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
-  return canonical(a) === canonical(b);
-};
+/** A value as JSON with every object's keys in order, so two reads of the same rows give the same text. */
+const canonical = (v: unknown) => JSON.stringify(v ?? null, (_k, x: unknown) => (isRecord(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
 /**
  * Applies the store (non-canvas) inverses of a receipt, newest first. Call inside a store transaction: typed (v2)
  * changes revert exactly through @stash/data and refuse with typed conflicts, legacy (v1) changes keep their old
@@ -153,19 +152,15 @@ function undoDataChanges(
     if (parsed.version === 2) {
       if (parsed.change.kind !== "store") continue;
       try {
-        // Lane 1's revert also returns the change that puts back exactly what it wrote: the rows the change names, the
-        // picks it renumbered on their canvases without naming them, and a merge's target board, each from the row
-        // right after the undo back to the row right before it. Its `orderHistory` lists only the rows whose order
-        // history the undo changed, each with that history before the undo and `after` it. It carries its own `seq`,
-        // numbered after every move the undo recorded, so its revert reads later moves as re-keying those rows; no
-        // `at`, since rows put back keep their keys; and `knownDependents`, the dependents its items and boards had
-        // already, so only newer ones refuse it. Every kit member and pick it names, and every kit member, pick and
-        // favorite it lists as a dependent, carries its row identity. It is stored whole (pending.ts), and one stored
-        // without `seq`, an entry's `after` or those identities is never replayed (putStoreHalfBack).
+        // Lane 1's revert also returns the change that puts back exactly what it wrote: the rows the change named, each
+        // from the row right after the undo back to the row right before it, every row with its identity and every save,
+        // kit member and pick with the order change that placed it (`placedBy`), numbered after the undo (`seq`), and
+        // `knownDependents`, the dependents its items and boards had already, tagged with their identities, so only newer
+        // ones refuse it (#11 d48518e). It is stored whole (pending.ts), and one that lacks what lane 1's
+        // putBackEvidenceProblem asks for is never replayed (putStoreHalfBack).
         const { counts, putBack: back } = revertAgentChangeWithPutBack(store, parsed.change);
         out.push({ action: parsed.change.action, restored: counts });
-        // Reverted newest first, so put back oldest first. A put-back that writes no row may still give back order
-        // history (a reorder the undo found already in place), and is kept for that: lane 1's emptiness test counts it.
+        // Reverted newest first, so put back oldest first; one that writes no row is left out (lane 1's emptiness test).
         if (!isStoreChangeEmpty(back)) putBack.unshift(back);
       } catch (e) {
         if (isUndoConflictError(e)) conflicts.push(...e.conflicts);
@@ -187,7 +182,17 @@ function undoDataChanges(
     }
   }
   if (errors.length > 0 || conflicts.length > 0) throw new UndoAbortedError(errors, conflicts.slice(0, 200));
-  return { restored: out, putBack: exact ? { changes: putBack, taken: takenPositions(store, putBack) } : null };
+  return { restored: out, putBack: exact ? { changes: putBack, taken: takenPositions(store, putBack), left: rowsLeft(store, putBack) } : null };
+}
+
+/**
+ * Every row a put-back chain names, as the store holds it now, as one digest: each change's rows in its own order
+ * (readChangeRows), every column, identity, order change and stamp included. Read right after the undo reverted the
+ * whole store half, it is what the undo left; read again before a put-back, a row changed since in any way (edited,
+ * moved, removed, made again, or put back by hand) gives another.
+ */
+function rowsLeft(store: Store, chain: readonly StoreAgentChange[]): string {
+  return createHash("sha256").update(canonical(chain.map((c) => rowsNow(store, c)))).digest("base64url");
 }
 
 /** Each table's row identity (@stash/schema), so a row touched by several changes of one chain is checked once. */
@@ -243,13 +248,13 @@ function takenPositions(store: Store, chain: readonly StoreAgentChange[]): strin
 /**
  * Puts a reverted all-typed store half back from its pending record's `putBack`, oldest change first, in one
  * savepoint of the caller's transaction, so the receipt is whole and undoable again. Every change of the chain is
- * checked before any is replayed: each row any of them names must still be exactly what the undo left there, order key
- * and stamps included, which is the `after` of the first change (oldest first) that names it: each change names every
- * row its revert wrote (revertAgentChangeWithPutBack, a merge's target and picks renumbered on one canvas included),
- * and the oldest change's revert ran last. A row a person changed since, even only moved, or put back by hand, refuses
- * the whole put back: nothing is written, this returns false, and the store half stays undone and pending. Checking
- * the whole chain first means a row the chain moves through several states (a save moved, then deleted; a board
- * renamed twice) is judged by the one state people could see, never by a state in between. The replay then runs only
+ * checked before any is replayed: each row any of them names must still be exactly what the undo left there, identity,
+ * order change, order key and stamps included (`left`, the digest rowsLeft took right after the undo reverted the whole
+ * store half). A row a person changed since, even only moved, or put back by hand, refuses the whole put back: nothing
+ * is written, this returns false, and the store half stays undone and pending. Reading the rows as the whole undo left
+ * them means a row the chain moves through several states (a save moved, then deleted; a board renamed twice, or
+ * restamped by a later revert, as a merge's restamps its target, which only the rename names) is judged by the one
+ * state people could see, never by a state in between. The replay then runs only
  * the ordinary checks of revertAgentChange, which ignore stamps (each replayed step restamps the rows it writes) and
  * still refuse a save or sub-board added on a row it would delete. Rows end as they were right before the undo, with
  * fresh stamps.
@@ -262,35 +267,23 @@ function takenPositions(store: Store, chain: readonly StoreAgentChange[]): strin
  * stored since.
  */
 function putStoreHalfBack(
-  store: Store, putBack: readonly Record<string, unknown>[], taken: string | undefined, canvas: { doc: Y.Doc; canvasId: string }, scans?: PutBackScans,
+  store: Store, putBack: readonly Record<string, unknown>[], taken: string | undefined, left: string | undefined, canvas: { doc: Y.Doc; canvasId: string }, scans?: PutBackScans,
 ): { ok: true } | { ok: false; conflicts: UndoConflict[] } {
   const no = (conflicts: UndoConflict[] = []) => ({ ok: false as const, conflicts });
   const typed: StoreAgentChange[] = [];
   for (const raw of putBack) {
-    const parsed = StoreAgentChangeSchema.safeParse(raw);
-    // A put-back without its order history, its own `seq` or the history each row had right after the undo (`after`),
-    // without the row identities below, or a record without the positions it found taken (refused below, since no
-    // digest is undefined), was written by an earlier build: it cannot be replayed exactly, so the store half stays
-    // undone. Lane 1's revert refuses one without `seq` too, but takes rows without identities as older rows.
-    const c = parsed.success ? parsed.data : null;
-    if (!c || c.orderHistory === undefined || c.seq === undefined || c.orderHistory.some((e) => e.after === undefined) || !carriesRowIdentities(c)) return no();
-    typed.push(c);
+    // A put-back that lacks what lane 1's revert needs to replay it exactly (an earlier build's, with order history, or
+    // rows without identities or placedBy: putBackEvidenceProblem) cannot be replayed, so the store half stays undone,
+    // and the answer says what it lacks. A record without the digests of the rows it left and the positions it found
+    // taken (an earlier build's) is refused below, since no digest is undefined.
+    const problem = putBackEvidenceProblem(raw);
+    if (problem !== null) return no([evidenceMissing(problem)]);
+    typed.push(StoreAgentChangeSchema.parse(raw));
   }
   try {
     return store.transaction(() => {
-      // Read every row before anything is written: what the undo left (the first change to name a row) and what is there now.
-      const left = new Map<string, { undo: unknown; now: unknown }>();
-      for (const change of typed) {
-        const now = rowsNow(store, change);
-        for (const k of Object.keys(change.rows) as (keyof RowDiffSet)[]) {
-          const key = ROW_KEYS[k] as (row: unknown) => string;
-          change.rows[k].forEach((d, i) => {
-            const id = `${k}\u0000${key(d.after ?? d.before)}`;
-            if (!left.has(id)) left.set(id, { undo: d.after, now: now[k][i] });
-          });
-        }
-      }
-      if ([...left.values()].some((r) => !sameRow(r.now, r.undo))) return no();
+      // Every row the chain names, read before anything is written, as the undo left it.
+      if (rowsLeft(store, typed) !== left) return no();
       // A row the chain does not name, placed or moved since into a position the chain writes back, would end tied with it.
       if (takenPositions(store, typed) !== taken) return no();
       const shown = itemsShownOnCanvases(store, itemsDeletedBy(typed), canvas, scans);
@@ -303,6 +296,12 @@ function putStoreHalfBack(
     throw e;
   }
 }
+
+/** A put-back record that cannot be replayed exactly, for what it lacks (putBackEvidenceProblem). */
+const evidenceMissing = (problem: string): UndoConflict => ({
+  entity: "change", id: "put-back", code: "unsupported",
+  message: `the data changes cannot be put back exactly: ${problem}; nothing was put back`.slice(0, 500),
+});
 
 /** The items a put-back chain deletes: each was there right after the undo (the oldest change naming it) and the chain ends without it. */
 function itemsDeletedBy(chain: readonly StoreAgentChange[]): Set<string> {
@@ -501,11 +500,10 @@ async function undoCanvasReceipt(req: Request, store: Store, receipts: ReceiptSt
     const e = new UndoAbortedError([], [lifecycle]);
     return preview ? previewOf(couldNot, count, e) : refusal(e, couldNot, { canvasRestoreSent: false });
   }
-  let grant: () => CanvasGrant;
-  try { grant = receiptCanvasGrant(req, parsed.canvasId); } catch (e) {
-    if (e instanceof CanvasUnavailableError) return unavailable(preview, couldNot, count, parsed.canvasId, e);
-    throw e;
-  }
+  // A request that can get no grant still reads the receipt's pending record first (receiptCanvasGrant refuses only when
+  // the grant is asked for): a first undo is then unavailable with nothing undone, and a resume answers that its data
+  // changes are undone and its restore is not finished.
+  const grant = receiptCanvasGrant(req, parsed.canvasId);
   const u: CanvasUndo = {
     store, receipts, receipt, trashId, preview, couldNot, grant, attempt: newAttemptId(),
     canvasId: parsed.canvasId, changes: parsed.changes, dataChanges: receipt.changes.filter((c) => !isCanvasChange(c)),
@@ -600,7 +598,7 @@ async function createdCanvasCheck(req: Request, store: Store, dataChanges: reado
       nodes = await withGrantedCanvas(receiptCanvasGrant(req, canvasId), (doc) => doc.getMap("artboards").size + doc.getMap("sections").size);
     } catch (e) {
       if (!(e instanceof CanvasUnavailableError)) throw e;
-      return { unavailable: new CanvasUnavailableError(e.code, `canvas ${canvasId} could not be read to check that it is empty (${e.message}); nothing was undone`), canvasId };
+      return { unavailable: new CanvasUnavailableError(e.code, `canvas ${canvasId} could not be read to check that it is empty (${e.message})`), canvasId };
     }
     if (nodes > 0) {
       conflicts.push({
@@ -622,14 +620,15 @@ async function createdCanvasRefusal(
   return { refused: preview ? previewOf(couldNot, receipt.changes.length, e) : refusal(e, couldNot) };
 }
 
-/** The canvas could not be reached (or no grant exists) before anything changed. */
+/** The canvas could not be reached (or no grant exists) before anything changed: nothing was undone. */
 function unavailable(preview: boolean, couldNot: string, count: number, canvasId: string, e: CanvasUnavailableError): Response {
-  const err = new UndoAbortedError([e.message], [{ entity: "change", id: canvasId, code: "unsupported", message: `${e.code}: ${e.message}`.slice(0, 500) }]);
+  const said = `${e.message}; nothing was undone`;
+  const err = new UndoAbortedError([said], [{ entity: "change", id: canvasId, code: "unsupported", message: `${e.code}: ${said}`.slice(0, 500) }]);
   if (preview) return previewOf(couldNot, count, err);
   if (e.code === "canvas-grant-unavailable") return refusal(err, couldNot, { canvasRestoreSent: false });
   return answer(503, "unavailable", {
     ok: false, undone: false, retryable: true, pending: false, canvasRestoreSent: false,
-    error: e.message, errors: err.errors, conflicts: [], summary: couldNot, restored: [],
+    error: said, errors: err.errors, conflicts: [], summary: couldNot, restored: [],
   });
 }
 
@@ -713,7 +712,14 @@ type ResumeStep =
   | { kind: "nothing"; plan: CanvasPlan & { ok: true } }
   | { kind: "apply"; plan: CanvasPlan & { ok: true; update: Uint8Array }; pending: UndoPending }
   | { kind: "put-back"; conflicts: UndoConflict[] }
-  | { kind: "refused-pending"; conflicts: UndoConflict[] };
+  | { kind: "refused-pending"; conflicts: UndoConflict[]; why: RefusedWhy };
+/**
+ * Why a resume left the store half undone and sent nothing (review of #5 at 244d71b, WARN 4): the canvas changed and
+ * the data changes cannot be put back (`canvas`: a fix to the canvas lets a later undo finish), the restore was sent
+ * as many times as a record keeps (`attempts`: no later undo sends it), or its record or update cannot prove whether it
+ * arrived (`record`, `unprovable`: sent never again).
+ */
+type RefusedWhy = "canvas" | "attempts" | "record" | "unprovable";
 
 /**
  * Resumes an undo whose store half is reverted (its pending record says so) and whose canvas restore was never
@@ -761,11 +767,11 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
         if (plan.ok && plan.update && pending.unreadable !== undefined) {
           const conflicts = [undeliverable(receipt.id)];
           if (u.preview) throw new UndoAbortedError([], conflicts);
-          return { kind: "refused-pending", conflicts };
+          return { kind: "refused-pending", conflicts, why: "record" };
         }
         if (plan.ok && plan.update && !provesDelivery(plan.update)) {
           if (u.preview) throw new UndoAbortedError([], [unprovable(u.canvasId)]);
-          return { kind: "refused-pending", conflicts: [unprovable(u.canvasId)] };
+          return { kind: "refused-pending", conflicts: [unprovable(u.canvasId)], why: "unprovable" };
         }
         // The update this record names may still arrive later than a new one (another request's, whose request ended):
         // its clocks are kept, so whichever arrives proves the restore. One attempt past the most a record keeps is
@@ -775,21 +781,23 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
         if (u.preview) throw full ? new UndoAbortedError([], [tooManyAttempts(receipt.id)]) : plan.ok ? new DryRun([], planSummary(u.canvasId, plan)) : new UndoAbortedError([], plan.conflicts);
         if (plan.ok) {
           if (!plan.update) { receipts.markUndone(receipt.id); return { kind: "nothing", plan }; }
-          if (full) return { kind: "refused-pending", conflicts: [tooManyAttempts(receipt.id)] };
-          const kept = pending.exact && pending.putBack && pending.putBackTaken !== undefined ? { changes: pending.putBack, taken: pending.putBackTaken } : null;
+          if (full) return { kind: "refused-pending", conflicts: [tooManyAttempts(receipt.id)], why: "attempts" };
+          const kept = pending.exact && pending.putBack && pending.putBackTaken !== undefined && pending.putBackLeft !== undefined
+            ? { changes: pending.putBack, taken: pending.putBackTaken, left: pending.putBackLeft } : null;
           const next = pendingOf(u.canvasId, plan.update, plan.restored, plan.reparented, kept, pending.trashId, { id: u.attempt, earlier });
           beginUndoPending(receipts, receipt.id, next);
           return { kind: "apply", plan: { ...plan, update: plan.update }, pending: next };
         }
         if (pending.exact && pending.putBack) {
-          const back = putStoreHalfBack(store, pending.putBack, pending.putBackTaken, { doc, canvasId: u.canvasId }, scans);
+          const back = putStoreHalfBack(store, pending.putBack, pending.putBackTaken, pending.putBackLeft, { doc, canvasId: u.canvasId }, scans);
           if (back.ok) {
             receipts.clearUndo(receipt.id);
             return { kind: "put-back", conflicts: plan.conflicts };
           }
-          return { kind: "refused-pending", conflicts: [...plan.conflicts, ...back.conflicts] };
+          return { kind: "refused-pending", conflicts: [...plan.conflicts, ...back.conflicts], why: "canvas" };
         }
-        return { kind: "refused-pending", conflicts: plan.conflicts };
+        // A store half with legacy changes or a trash restore in it has no put-back.
+        return { kind: "refused-pending", conflicts: [...plan.conflicts, noPutBack], why: "canvas" };
       });
       if (step.kind === "apply") Y.applyUpdate(doc, step.plan.update, SERVER);
     }, RESTORE);
@@ -802,7 +810,7 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
     if (!(e instanceof CanvasUnavailableError)) throw e;
     const step = st.step;
     // Only an applied update waits for the server; every other step committed whole before the connection failed.
-    if (!step || step.kind === "apply") return pendingAnswer(u, step?.kind === "apply" ? step.pending : pending, first, e);
+    if (!step || step.kind === "apply") return lostCanvas(u, step?.kind === "apply" ? step.pending : pending, first, e);
   }
   const step = st.step;
   if (!step) throw new Error("canvas undo did not resume");
@@ -824,9 +832,64 @@ async function resumeUndo(u: CanvasUndo, pending: UndoPending, first: Committed 
       return answer(409, "refused-pending", {
         ok: false, undone: false, pending: true, retryable: false, summary: u.couldNot, restored, conflicts: step.conflicts, errors: [],
         unconfirmedNodeIds: [...pending.restored, ...pending.reparented], canvas: pendingSummary(pending, u.canvasId),
-        error: "The data changes are undone, but the canvas changed before its restore arrived and they cannot be put back exactly. Fix the canvas and undo again to finish.",
+        error: refusedPendingError(step.why, step.conflicts),
       });
   }
+}
+
+/** A store half that has no put-back: it holds legacy changes or a trash restore. */
+const noPutBack: UndoConflict = {
+  entity: "change", id: "put-back", code: "unsupported",
+  message: "the data changes include some recorded without the state they left (or a trash restore), so they cannot be put back exactly; nothing was put back",
+};
+
+/** What a refused-pending answer tells the person, by why the resume sent nothing (RefusedWhy). The data changes stay undone in every case. */
+function refusedPendingError(why: RefusedWhy, conflicts: readonly UndoConflict[]): string {
+  const lacks = conflicts.some((c) => c.id === "put-back" && c.code === "unsupported");
+  switch (why) {
+    case "attempts":
+      return `The data changes are undone, but this undo's canvas restore was sent ${EARLIER_ATTEMPTS_MAX + 1} times without a confirmation, so it is not sent again: undoing again will not finish it. The data changes stay undone; redo the canvas edits by hand if they are needed.`;
+    case "record":
+      return "The data changes are undone, but this undo's record cannot be read by this version, so whether its canvas restore arrived cannot be told and it is not sent again. The data changes stay undone.";
+    case "unprovable":
+      return "The data changes are undone, but the canvas restore carries no clocks to tell later whether it arrived, so it is not sent. The data changes stay undone.";
+    case "canvas":
+      return lacks
+        ? "The data changes are undone, but the canvas changed before its restore arrived, and this undo's record lacks what is needed to put them back exactly (see conflicts). Fix the canvas and undo again to finish."
+        : "The data changes are undone, but the canvas changed before its restore arrived and they cannot be put back exactly. Fix the canvas and undo again to finish.";
+  }
+}
+
+/**
+ * The canvas could not be reached, or did not confirm the restore, while resuming (review of #5 at 244d71b, WARN 3).
+ * While this request waited, its attempt may have lapsed and another request taken the receipt over and finished it,
+ * or put its data changes back: so the answer is read afresh. Finished: undone. Put back (no record, not undone): the
+ * other attempt ended it. Another attempt's record: busy. Still this request's record: pending.
+ */
+function lostCanvas(u: CanvasUndo, ours: UndoPending, first: Committed | null, e: CanvasUnavailableError): Response {
+  let undone: boolean, now: UndoPending | null;
+  try {
+    undone = u.receipts.get(u.receipt.id)?.undoneAt != null;
+    now = readUndoPending(u.receipts, u.receipt.id);
+  } catch { return pendingAnswer(u, ours, first, e); }
+  if (undone) {
+    return undoneAnswer(u, first?.data.restored ?? [], { ...pendingSummary(ours, u.canvasId), resumed: true, finishedByAnotherAttempt: true });
+  }
+  if (now === null) {
+    return answer(409, "busy", {
+      ok: false, undone: false, pending: false, retryable: true, summary: u.couldNot, restored: [], conflicts: [],
+      error: "Another undo attempt took this receipt over while this one waited for the canvas, and put its data changes back: nothing is undone now. Undo again to start over.",
+      errors: ["this receipt was taken over by another undo attempt", e.message],
+    });
+  }
+  if (!samePending(now, ours, u.attempt)) {
+    return answer(409, "busy", {
+      ok: false, undone: false, pending: true, retryable: true, summary: u.couldNot, restored: [], conflicts: [],
+      error: "Another undo attempt took this receipt over while this one waited for the canvas and is finishing it; the data changes are undone. Undo again to see how it ended.",
+      errors: ["this receipt was taken over by another undo attempt", e.message],
+    });
+  }
+  return pendingAnswer(u, ours, first, e);
 }
 
 /** A request that names a trash entry the undo under way did not restore: refused with the undo left pending as it is. */
@@ -844,13 +907,20 @@ function otherTrash(u: CanvasUndo, pending: UndoPending, trashId: string): Respo
   });
 }
 
-/** The store half is undone, the canvas restore was sent or is about to be, and nothing confirmed it yet. */
+/**
+ * The store half is undone, and its canvas restore is not confirmed: the canvas was not reached or did not confirm it,
+ * no grant could be issued to reach it, or a stored canvas a put-back must check could not be read.
+ */
 function pendingAnswer(u: CanvasUndo, pending: UndoPending, first: Committed | null, e: CanvasUnavailableError): Response {
+  const error = e.code === "canvas-grant-unavailable"
+    ? "The data changes are undone, but no canvas grant could be issued to finish the canvas restore. Undo again to finish; the data changes are not undone twice."
+    : e instanceof StoredCanvasUnavailableError
+      ? `The data changes are undone, but the canvas restore could not be finished nor the data changes put back: ${e.message}. Undo again to finish; the data changes are not undone twice.`
+      : "The data changes are undone and the canvas restore was sent, but the canvas did not confirm it. Undo again to finish; the data changes are not undone twice.";
   return answer(503, "pending", {
     ok: false, undone: false, pending: true, retryable: true, canvasConfirmed: false, summary: `Undo not finished: ${u.receipt.summary}`,
     restored: first?.data.restored ?? [], canvas: pendingSummary(pending, u.canvasId), unconfirmedNodeIds: [...pending.restored, ...pending.reparented],
-    error: "The data changes are undone and the canvas restore was sent, but the canvas did not confirm it. Undo again to finish; the data changes are not undone twice.",
-    errors: [e.message], conflicts: [],
+    error, errors: [e.message], conflicts: [],
   });
 }
 

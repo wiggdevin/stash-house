@@ -1,4 +1,4 @@
-import { CanvasUpdatesTooLargeError, readStoredCanvasRows, storedCanvasRevisions, type StoredCanvasRevision } from "@stash/data";
+import { CanvasUpdatesTooLargeError, readStoredCanvasRows, storedCanvasRevisions } from "@stash/data";
 import { canvasDocName, createCanvasDoc } from "@stash/doc";
 import * as Y from "yjs";
 import { CanvasUnavailableError } from "./canvas";
@@ -39,6 +39,9 @@ export type BoundNode = { node: string; itemId: string; binding: NodeItemBinding
 export class UnreadableNodeError extends Error {
   constructor(readonly node: string) { super(`canvas node ${node} is not a shared map, so what it binds cannot be read`); }
 }
+
+/** A canvas root document's stored updates at one moment (storedCanvasRevisions): how many, and the seq of the newest (0: none). */
+export type StoredCanvasRevision = { count: number; lastSeq: number };
 
 /** The shared maps of a canvas document whose entries are its nodes. */
 const NODE_ROOTS = ["artboards", "sections"] as const;
@@ -127,8 +130,12 @@ export type StoredScan =
 export const KEPT_DOCUMENTS_MAX_BYTES = 4 * 1024 * 1024;
 export type KeepBudget = { bytes: number };
 
+/** A canvas, or the list of them, could not be read as the sync server stored it: nothing more is read or written. */
+export class StoredCanvasUnavailableError extends CanvasUnavailableError {
+  constructor(message: string, canvasId?: string) { super("canvas-unreachable", message, canvasId); this.name = "StoredCanvasUnavailableError"; }
+}
 const unreadable = (canvasId: string, why: string, e: unknown) =>
-  new CanvasUnavailableError("canvas-unreachable", `canvas ${canvasId} could not be read as the sync server stored it ${why} (${e instanceof Error ? e.message : "unreadable"})`, canvasId);
+  new StoredCanvasUnavailableError(`canvas ${canvasId} could not be read as the sync server stored it ${why} (${e instanceof Error ? e.message : "unreadable"})`, canvasId);
 
 /** A canvas's stored updates after `afterSeq` with their seqs, and how many it holds up to it; null when they come to more than an undo reads. */
 function storedRows(workspaceId: string, canvasId: string, why: string, afterSeq = 0): ReturnType<typeof readStoredCanvasRows> | null {
@@ -235,7 +242,7 @@ const viewFor = (before: StoredScan | null | undefined, itemIds: ReadonlySet<str
  */
 export function storedCanvases(workspaceId: string): Map<string, StoredCanvasRevision> {
   try { return storedCanvasRevisions(workspaceId); } catch (e) {
-    throw new CanvasUnavailableError("canvas-unreachable", `the canvases could not be listed as the sync server stored them (${e instanceof Error ? e.message : "unreadable"})`);
+    throw new StoredCanvasUnavailableError(`the canvases could not be listed as the sync server stored them (${e instanceof Error ? e.message : "unreadable"})`);
   }
 }
 /** The revision of a canvas the sync server stored nothing for. */

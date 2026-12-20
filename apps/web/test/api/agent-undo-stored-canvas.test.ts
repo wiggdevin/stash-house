@@ -144,6 +144,22 @@ describe("a stored canvas read before the store transaction", () => {
     expect(storedCanvasItemNodes(WS, c.canvasId, new Set(["item-x"]), before, revisionOf(c.canvasId))).toEqual({ bound: [{ node: placed, itemId: "item-x", binding: "itemId" }], since: ["item-x"] });
   });
 
+  it("decodes the canvas whole when its stored updates were replaced by other content, never merging them into the kept document", () => {
+    // Stored updates are only appended or compacted (content kept), but a replaced history is decoded whole whatever
+    // replaced it: applied to the kept document, an earlier state would merge in, and the removal the kept document
+    // holds would hide the node the stored canvas shows again.
+    const c = storedCanvas();
+    const placed = c.place("item-x");
+    const earlier = Y.encodeStateAsUpdate(c.doc);
+    c.edit((d) => removeNodesAutonomously(d, [placed], "local-user", { ownerAutonomy: true }));
+    const before = scanStoredCanvas(WS, c.canvasId, new Set(["item-x"]), KEEP());
+    expect(before).toMatchObject({ kind: "read", count: 2, bound: [] });
+    db.prepare("DELETE FROM doc_updates WHERE workspace_id=? AND canvas_id=?").run(WS, c.canvasId);
+    c.store(earlier);
+    expect(storedCanvasItemNodes(WS, c.canvasId, new Set(["item-x"]), before, revisionOf(c.canvasId))).toEqual({ bound: [{ node: placed, itemId: "item-x", binding: "itemId" }], since: ["item-x"] });
+    expect(storedCanvasNodeCount(WS, c.canvasId, before, revisionOf(c.canvasId))).toBe(1);
+  });
+
   it("decodes the canvas whole when it changed and its document was not kept (past the budget)", () => {
     const c = storedCanvas();
     c.place("item-a");

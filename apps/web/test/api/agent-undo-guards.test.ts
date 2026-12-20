@@ -187,19 +187,29 @@ describe("board writes (item 2)", () => {
   it("reorder_boards: refuses once a person moved a board again, and restores the run's order otherwise", async () => {
     const parent = board("Reorder parent"), [a, b, c] = [board("A", parent), board("B", parent), board("C", parent)];
     const order = () => store().listBoards().filter((x) => x.parentId === parent).map((x) => x.id);
-    expect(order()).toEqual([a, b, c]);
-    const receipt = await asRun(async (r) => {
-      expect((await reorderRoute.POST(req("/api/boards/reorder", "POST", { boardIds: [c, a, b], parentId: parent }, r))).status).toBe(200);
+    const reorder = (ids: string[]) => asRun(async (r) => {
+      expect((await reorderRoute.POST(req("/api/boards/reorder", "POST", { boardIds: ids, parentId: parent }, r))).status).toBe(200);
     });
+    expect(order()).toEqual([a, b, c]);
+    const receipt = await reorder([c, a, b]);
     expect(receipt.changes[0]).toMatchObject({ v: 2, action: "reorder_boards" });
     expect(order()).toEqual([c, a, b]);
     store().reorderBoards([a, c, b], parent);
     refused(await undo(receipt), receipt, { entity: "board", code: "changed" });
     expect(order()).toEqual([a, c, b]);
 
+    // A person moving the boards back to the run's order is still a later order change: since #11 d48518e an undo
+    // compares the order change that placed each row it moved (placedBy), never only where the row sits, so the run's
+    // reorder stays refused rather than undoing over the person's move.
     store().reorderBoards([c, a, b], parent);
-    expect((await undo(receipt)).status).toBe(200);
-    expect(order()).toEqual([a, b, c]);
+    refused(await undo(receipt), receipt, { entity: "board", code: "changed" });
+    expect(order()).toEqual([c, a, b]);
+
+    // With no later move, the run's reorder is undone and its order from before comes back.
+    const second = await reorder([b, c, a]);
+    expect(order()).toEqual([b, c, a]);
+    expect((await undo(second)).status).toBe(200);
+    expect(order()).toEqual([c, a, b]);
   });
 
   it("older update_board and reorder_boards records are refused as unsupported, with nothing written", async () => {
