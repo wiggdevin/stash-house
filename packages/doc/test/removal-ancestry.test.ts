@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
 import {
-  addLayer, createCanvasDoc, createFrame, groupNodes, nodeRemovalInverseProblem, parseNodeRemovalInverse, placeItem,
+  addLayer, containerLockProblem, createCanvasDoc, createFrame, groupAbove, groupNodes, nodeRemovalInverseProblem, parseNodeRemovalInverse, placeItem,
   previewRestoreRemovedNodes, removeNodesAutonomously, replaceItemNode, restoreRemovedNodes, setBounds, setGroup,
   setLocked, type NodeRemovalInverse,
 } from "../src/index.ts";
@@ -162,5 +162,48 @@ describe("re-review: every live ancestor of a removed node is recorded and check
     expect(canon(secs(later).get(t.g)!.toJSON())).toBe(gWas);
     expect(canon(secs(later).get(t.h)!.toJSON())).toBe(hWas);
     expect(art(later, t.wide)).toMatchObject({ parentId: t.frame, left: 2600 });
+  });
+});
+
+// Review of e812d5f, finding 3: parts attach to parts at any depth, but the group above a node and the first lock above
+// it were looked for three parents up only, so a part five deep under a locked kit or group was taken as unlocked.
+describe("review of e812d5f, finding 3: a chain of parts deeper than three parents", () => {
+  /** A design kit in group G and five parts, each attached to the one before. */
+  function partChain() {
+    const doc = createCanvasDoc();
+    const ids = [placeItem(doc, { itemId: "kit", itemKind: "design-kit", x: 0, y: 0 }, U)];
+    for (const [i, part] of ["palette", "prompt", "typefaces[0]", "assets[0]", "assets[1]"].entries())
+      ids.push(placeItem(doc, { itemId: "kit", itemKind: "design-kit", part, parentId: ids.at(-1)!, x: 600 * (i + 1), y: 0 }, U));
+    const g = groupNodes(doc, [ids[0]!], "G", U);
+    expect(valid(doc)).toBeNull();
+    return { doc, g, kit: ids[0]!, leaf: ids.at(-1)!, ids };
+  }
+
+  it("finds the group and the first lock above the deepest part, and stops at a cycle", () => {
+    const t = partChain(), parent = art(t.doc, t.leaf)!.parentId;
+    expect(groupAbove(t.doc, t.leaf)).toBe(t.g);
+    expect(containerLockProblem(t.doc, parent)).toBeNull();
+    setLocked(t.doc, [t.kit], true, U);
+    expect(containerLockProblem(t.doc, parent)).toBe(`its item ${t.kit} is locked`);
+    setLocked(t.doc, [t.kit], false, U);
+    setLocked(t.doc, [t.g], true, U);
+    expect(containerLockProblem(t.doc, parent)).toBe(`its group ${t.g} is locked`);
+    const loop = reload(t.doc);
+    loop.transact(() => arts(loop).get(t.ids[1]!)!.set("parentId", t.leaf)); // a raw write: no op makes a cycle
+    expect(groupAbove(loop, t.leaf)).toBeNull();
+    expect(containerLockProblem(loop, parent)).toBeNull();
+  });
+
+  it("records every parent and the group when an agent removes the deepest part, and restores exactly after a reload", () => {
+    const t = partChain(), was = nodesOf(t.doc), g = box(t.doc, t.g);
+    const out = removeNodesAutonomously(t.doc, [t.leaf], A, own);
+    expect(out).toMatchObject({ removed: [t.leaf], refused: [] });
+    expect(out.inverse.containers.map((c) => c.id).sort()).toEqual([...t.ids.slice(0, -1), t.g].sort());
+    expect(box(t.doc, t.g)).toEqual(g); // a group fits its members and their own parts, not parts of parts
+    const r = reload(t.doc), inv = stored(out.inverse);
+    expect(previewRestoreRemovedNodes(r, inv)).toMatchObject({ status: "ready" });
+    expect(restoreRemovedNodes(r, inv, S).status).toBe("restored");
+    expect(nodesOf(r)).toBe(was);
+    expect(valid(r)).toBeNull();
   });
 });

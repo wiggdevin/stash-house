@@ -80,8 +80,10 @@ export function refitAutoInPlace(doc: Y.Doc, sectionIds: Iterable<string>, index
   }
   return out;
 }
+/** The first lock above a node, from its parent `pid` up the whole chain to its group (a cycle, which no op writes, ends it). */
 export function containerLockProblem(doc: Y.Doc, pid: unknown): string | null {
-  for (let i = 0; i < 3 && typeof pid === "string"; i++) {
+  for (const seen = new Set<string>(); typeof pid === "string" && !seen.has(pid); ) {
+    seen.add(pid);
     const s = secs(doc).get(pid);
     if (s instanceof Y.Map) return s.get("locked") === true ? `its group ${pid} is locked` : null;
     const a = arts(doc).get(pid);
@@ -91,9 +93,11 @@ export function containerLockProblem(doc: Y.Doc, pid: unknown): string | null {
   }
   return null;
 }
+/** The group a node sits in, at any depth (a part of a part of an item in it, a frame's layer); a cycle ends the walk. */
 export function groupAbove(doc: Y.Doc, id: string): string | null {
   let pid: unknown = arts(doc).get(id)?.get("parentId");
-  for (let i = 0; i < 3 && typeof pid === "string"; i++) {
+  for (const seen = new Set<string>([id]); typeof pid === "string" && !seen.has(pid); ) {
+    seen.add(pid);
     if (secs(doc).has(pid)) return pid;
     pid = arts(doc).get(pid)?.get("parentId");
   }
