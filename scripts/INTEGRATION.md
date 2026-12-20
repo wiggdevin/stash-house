@@ -59,3 +59,9 @@ behaviour:
 - The bridge fails a command as soon as the person's own navigation lands in place of its
   push (`superseded`, `push: "dropped"`) instead of waiting out the ~6 s verify time. A push
   Next commits elsewhere without a navigation of the person's (an app redirect) still waits.
+- The review of 029034c (three warnings), each with a test that fails without the fix: the
+  early failure counts only proof that the person replaced the push (a back or forward of
+  theirs, or a request after their input to the address Next committed), so redirects keep
+  the slow answer; expiry is checked first and is final; a kit or member made under an
+  explicit id is guarded like a generated one (it has an item row). `main` at bd04405 (#14)
+  is merged in.
