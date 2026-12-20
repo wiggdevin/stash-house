@@ -1,10 +1,10 @@
 import { addShape, addText, agentPlaceItem, createFrame, FRAME_DUPLICATE_GAP, get, getFrame, joinMake, removeOwnNodes, setFrameMake, setLink, type OpOrigin } from "@stash/doc";
 import { APP_PRESET_IDS, MakeResponseSchema, framePreset, mediaUrl, type AppDevice } from "@stash/schema";
 import type { Doc } from "yjs";
-import { ToolError } from "../errors";
+import { CanvasWriteRefused, ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, cleanupLeft, currentCanvas, editRefusal, flushOk, freeSpotRight, linksOther, makeKept, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { call, callMade, cleanupLeft, currentCanvas, editRefusal, flushOk, freeSpotRight, LinkChanged, linksOther, makeKept, needCanvas, notMade, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_app_screens" | "link_screens";
 type Json = Record<string, any>;
@@ -45,11 +45,12 @@ export const handlers: Pick<ToolHandlers, Names> = {
     } catch (e) { refundMakerBudget(ctx, "nodes", taken); throw e; }
     const o = origin(ctx), { width: w, height: h } = preset, at = screenRow(doc, screens.length, w, h, cards > 0);
     const frameIds: string[] = [], cardIds: string[] = [];
-    let makeId: string | null = null;
+    let makeId: string | null = null, ownMake = false;
     try {
       frameIds.push(createFrame(doc, { makeType: "app-screen", presetId: preset.id, x: at[0]!.x, y: at[0]!.y, name: screens[0]!.name, background: "#ffffff" }, o));
-      const { make } = MakeResponseSchema.parse(await call(ctx, "/makes", post({ canvasId, frameId: frameIds[0], makeType: "app-screen", title: input.title.slice(0, 200) })));
-      makeId = make.id;
+      const created = await callMade(ctx, "/makes", post({ canvasId, frameId: frameIds[0], makeType: "app-screen", title: input.title.slice(0, 200) }));
+      const { make } = MakeResponseSchema.parse(created.body);
+      makeId = make.id; ownMake = created.made;
       // the first screen must still link no make: another link is someone else's change, left as it is
       doc = await retake(ctx, doc, [frameIds[0]!], { [frameIds[0]!]: [null, make.id] });
       setFrameMake(doc, frameIds[0]!, make.id, o);
@@ -71,16 +72,20 @@ export const handlers: Pick<ToolHandlers, Names> = {
       }, o);
       await ctx.flush?.(doc);
       return untrusted({ makeId: make.id, frameIds, device, size: `${w}x${h}`, screens: out, next: "Fill each screen with add_elements (its shapes and texts in one or two calls), add_layer or layout_frame (keep clear of the status bar), then link buttons to screens with link_screens." });
-    } catch (e) {
+    } catch (err) {
       // undone on the canvas as the sync server holds it now (a person may have locked or deleted a screen meanwhile):
       // a node missing from a copy reloaded since is not on the canvas, and a screen that now links another make is
       // someone else's work, which stays with its charge
       const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), other = frameIds.filter((id) => linksOther(now, id, makeId));
+      // a write the sync server refused while a screen now links another make: a person linked it right after this
+      // call's last check, and the server refused the write that rested on that check, so the call stops for that change
+      const e = other.length && err instanceof CanvasWriteRefused ? new LinkChanged(other[0]!, getFrame(now, other[0]!)?.makeId ?? null) : err;
       const made = [...cardIds, ...frameIds].filter((id) => (now === doc || get(now, "artboards", id)) && !other.includes(id));
       const gone = !other.length && !removeOwnNodes(now, made, o).refused.length, synced = await flushOk(ctx, now);
       if (gone && synced) refundMakerBudget(ctx, "nodes", taken);
-      // the make goes only once no screen links it: a screen the cleanup could not take back keeps it
-      const kept = makeId ? makeKept(now, makeId, synced) : null;
+      // the make goes only when this call made it, and once no screen links it: a screen the cleanup could not take back
+      // keeps it, and a make the web API already had for the screen (answered 200, not 201) is not this call's to delete
+      const kept = makeId ? (ownMake ? makeKept(now, makeId, synced) : notMade(makeId)) : null;
       if (kept) throw cleanupLeft(e, "The app screens could not be made.", kept);
       if (makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;

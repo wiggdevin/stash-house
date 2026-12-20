@@ -1,9 +1,9 @@
 import { addLayer, createFrame, findFreeCentre, getFrame, PLACEMENT_GAP, removeOwnNodes, setFrameMake } from "@stash/doc";
 import { ClipTimelineSchema, clipLayout, framePreset, type ApplyRecipeResponse, type ClipStateResponse, type Make, type MediaRef, type RenderStateResponse } from "@stash/schema";
-import { ToolError } from "../errors";
+import { CanvasWriteRefused, ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { call, cleanupLeft, currentCanvas, editRefusal, flushOk, jsonInit, linksOther, makeKept, needCanvas, origin, pollRender, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { call, callMade, cleanupLeft, currentCanvas, editRefusal, flushOk, jsonInit, LinkChanged, linksOther, makeKept, needCanvas, notMade, origin, pollRender, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_clip" | "render_clip" | "apply_recipe";
 type Json = Record<string, any>;
@@ -44,10 +44,10 @@ export const handlers: Pick<ToolHandlers, Names> = {
     takeMakerBudget(ctx, "nodes", 2);
     const at = findFreeCentre(doc, { near: { x: 0, y: 0 }, width: preset.width, height: preset.height, gap: PLACEMENT_GAP });
     const frameId = createFrame(doc, { makeType: "clip", presetId: preset.id, name: title, x: at.x, y: at.y }, origin(ctx));
-    let makeId: string | null = null;
+    let makeId: string | null = null, ownMake = false;
     try {
-      const { make } = await call<{ make: Make }>(ctx, "/makes", post({ canvasId, frameId, makeType: "clip", title }));
-      makeId = make.id;
+      const { body: { make }, made: madeHere } = await callMade<{ make: Make }>(ctx, "/makes", post({ canvasId, frameId, makeType: "clip", title }));
+      makeId = make.id; ownMake = madeHere;
       // the frame must still link no make, then this call's: anything else is someone else's change, left as it is
       doc = await retake(ctx, doc, [frameId], { [frameId]: [null, make.id] });
       setFrameMake(doc, frameId, make.id, origin(ctx));
@@ -56,15 +56,19 @@ export const handlers: Pick<ToolHandlers, Names> = {
       if (poster) addLayer(doc, { frameId, width: preset.width, height: preset.height, itemId: timeline.segments[0]!.itemId, itemKind: poster.kind as never, part: null, media: poster.ref, mediaKind: "image", item: first!.item as never, fit: "cover", role: "background", name: "Clip poster" }, origin(ctx));
       await ctx.flush?.(doc);
       return untrusted({ ...timelineOut(state), next: "Call render_clip with this makeId to make the MP4." });
-    } catch (e) {
+    } catch (err) {
       // undone on the canvas as the sync server holds it now (a person may have locked or deleted the frame meanwhile):
       // a frame missing there is not on the canvas, and one that now links another make is someone else's work, which
       // stays with its charge
       const now = await currentCanvas(ctx).catch(() => needCanvas(ctx).doc), other = linksOther(now, frameId, makeId);
+      // a write the sync server refused while the frame now links another make: a person linked it right after this
+      // call's last check, and the server refused the write that rested on that check, so the call stops for that change
+      const e = other && err instanceof CanvasWriteRefused ? new LinkChanged(frameId, getFrame(now, frameId)?.makeId ?? null) : err;
       const gone = !other && (!getFrame(now, frameId) || removeOwnNodes(now, [frameId], origin(ctx)).removed.includes(frameId)), synced = await flushOk(ctx, now);
       if (gone && synced) refundMakerBudget(ctx, "nodes", 2);
-      // the make goes only once no frame links it: a frame the cleanup could not take back keeps it
-      const kept = makeId ? makeKept(now, makeId, synced) : null;
+      // the make goes only when this call made it, and once no frame links it: a frame the cleanup could not take back
+      // keeps it, and a make the web API already had for the frame (answered 200, not 201) is not this call's to delete
+      const kept = makeId ? (ownMake ? makeKept(now, makeId, synced) : notMade(makeId)) : null;
       if (kept) throw cleanupLeft(e, "The clip could not be made.", kept);
       if (makeId) await ctx.api(`/makes/${encodeURIComponent(makeId)}`, { method: "DELETE" }).catch(() => undefined);
       throw e;

@@ -93,6 +93,8 @@ export function makeKept(doc: Doc, makeId: string, synced: boolean): string | nu
   if (linked.length) return `make ${makeId} was kept: ${linked.length > 1 ? `frames ${linked.join(", ")} still link it` : `frame ${linked[0]} still links it`}`;
   return synced ? null : `make ${makeId} was kept: the sync server did not confirm the cleanup, so a frame may still link it`;
 }
+/** What a failed maker call's cleanup adds for make `makeId` that it did not make (it was there before), never deleted. */
+export const notMade = (makeId: string): string => `make ${makeId} was kept: it was there before this call`;
 /** The error a failed maker call throws when its cleanup kept something: the call's own failure, then what was kept. */
 export function cleanupLeft(e: unknown, fallback: string, kept: string): ToolError {
   const msg = e instanceof ToolError ? e.message : fallback;
@@ -120,13 +122,24 @@ export function refundMakerBudget(ctx: ToolContext, key: keyof typeof MAKER_RUN_
 export async function apiFetch(ctx: ToolContext, path: string, init?: RequestInit): Promise<Response> {
   try { return await ctx.api(path, init); } catch { throw new ToolError("the Stash House web API is not reachable"); }
 }
-export async function call<T = any>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<T> {
+async function answer<T>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<{ body: T; status: number }> {
   const res = await apiFetch(ctx, path, init), body: any = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = typeof body?.error === "string" ? body.error.slice(0, 2000) : `HTTP ${res.status}`;
     throw new ToolError(res.status === 501 ? (on501 ? on501(msg) : `${msg} (this part of Stash is not available yet)`) : msg);
   }
-  return body as T;
+  return { body: body as T, status: res.status };
+}
+export async function call<T = any>(ctx: ToolContext, path: string, init?: RequestInit, on501?: (msg: string) => string): Promise<T> {
+  return (await answer<T>(ctx, path, init, on501)).body;
+}
+/**
+ * A request that makes a record or finds the one already there (POST /makes answers 201 for a new make, 200 for the
+ * make the frame already had): its body, and whether this request made it. A failed call takes back only what it made.
+ */
+export async function callMade<T = any>(ctx: ToolContext, path: string, init?: RequestInit): Promise<{ body: T; made: boolean }> {
+  const { body, status } = await answer<T>(ctx, path, init);
+  return { body, made: status === 201 };
 }
 export function freeSpotRight(doc: Doc, width: number, height: number, gap = PLACEMENT_GAP, rowGap = 160): { x: number; y: number } {
   const obs = obstacles(doc);
