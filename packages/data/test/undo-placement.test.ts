@@ -384,7 +384,7 @@ describe("lazily created tables", () => {
     const s = fixtureStore(), has = () => s.db.prepare("SELECT name FROM sqlite_master WHERE name='agent_receipts'").get() !== undefined;
     const pages = Number(s.db.prepare("PRAGMA page_count").get()!.page_count);
     s.db.exec(`PRAGMA max_page_count=${pages + 40}`); // the disk fills up mid-transaction
-    expect(() => s.transaction(() => { s.ensureAgentFirstTables(); new ReceiptStore(s).trashEntity("item", "u_x", { big: "x".repeat(2_000_000) }); })).toThrow();
+    expect(() => s.transaction(() => { s.ensureAgentFirstTables(); new ReceiptStore(s).trashEntity("item", "u_x", { big: "x".repeat(2_000_000) }); })).toThrow("database or disk is full");
     expect([s.db.isTransaction, has()]).toEqual([false, false]);
     s.db.exec("PRAGMA max_page_count=1073741823");
     s.transaction(() => undefined);
