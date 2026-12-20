@@ -1,4 +1,4 @@
-import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, makeFrames, remove, setFrameMake, setLocked } from "@stash/doc";
+import { addLayer, addText, createFrame, frameChildren, getFrame, listFrames, makeFrames, moveBy, remove, setFrameMake, setLocked } from "@stash/doc";
 import { APP_MAKER_TOOL_INPUTS, MOTION_MAKER_TOOL_INPUTS, STORYBOARD_MAKER_TOOL_INPUTS } from "@stash/schema";
 import { beforeEach, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -409,4 +409,62 @@ it.each([
   const err = await run(r.ctx).then(() => null, (e: Error) => e);
   expect(err?.message).toBe(`lib-1 is not a font-family item. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`);
   for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)).toBeNull();
+});
+
+// POST /makes answers 200 with the make a frame already has. For a frame the call has just made, that is a make someone
+// else made for it meanwhile: the call writes nothing to it unless it is still a fresh draft of that frame, and never
+// reports it as its own.
+it.each([
+  ["make_clip", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_clip(ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)],
+  ["make_app_screens", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_app_screens(ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }, { name: "B" }] }) as never)],
+  ["make_brand_kit", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
+  ["compose_ad", (ctx: Parameters<typeof H.make_clip>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
+] as const)("%s writes nothing to a make someone else made and edited for its new frame meanwhile (POST /makes answers 200 with rev 3)", async (_name, run) => {
+  let frameId = "";
+  const r = reloadable(() => ({
+    "GET /items/lib-1": () => [200, { item: imageItem }],
+    "POST /makes": (c) => (frameId = c.body.frameId, [200, { make: { ...makeRow(c), rev: 3 } }]),
+  }));
+  const err = await run(r.ctx).then(() => null, (e: Error) => e);
+  expect(err?.message).toBe(`frame ${frameId} has make ${MAKE} already, made by someone else and changed since (rev 3), so this call left it as it is. Cleanup was not complete: make ${MAKE} was kept: it was there before this call.`);
+  expect(r.calls.filter((c) => !(c.method === "GET" || (c.method === "POST" && c.path === "/makes")))).toEqual([]); // no PUT, no kit, no delete
+  for (const doc of [r.current(), r.server]) expect(makeFrames(doc, MAKE)).toEqual([]); // no frame was linked to it
+});
+
+it("make_clip goes on with a make another call made for its new frame meanwhile when that make is still a fresh draft of the frame", async () => {
+  let frameId = "";
+  const r = reloadable(() => ({
+    "GET /items/lib-1": () => [200, { item: imageItem }],
+    "POST /makes": (c) => (frameId = c.body.frameId, [200, { make: makeRow(c) }]),
+    [`PUT /makes/${MAKE}/clip`]: (c) => [200, { make: { id: MAKE, title: "Clip", rev: 1, canvasId: "main", frameId, makeType: "clip" }, timeline: c.body.timeline, sources: {}, problems: [], job: null, output: null }],
+  }));
+  expect(parse(await H.make_clip(r.ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never))).toMatchObject({ makeId: MAKE, frameId });
+  expect(r.calls.find((c) => c.method === "PUT")?.body.rev).toBe(0);
+});
+
+// A failed maker call takes back only what is still as it made it: a frame someone else changed while the call ran (a
+// person moved it, here on the server, so the call's copy is reloaded) stays where they put it, and the call says so.
+it.each([
+  ["make_clip", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_clip(ctx, { presetId: "clip-wide", segments: [{ itemId: "lib-1", durationS: 2 }] } as never)],
+  ["make_app_screens", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_app_screens(ctx, APP_MAKER_TOOL_INPUTS.make_app_screens.parse({ title: "Flow", presetId: "app-iphone", screens: [{ name: "A" }] }) as never)],
+  ["make_brand_kit", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_brand_kit(ctx, { name: "Ember" } as never)],
+  ["compose_ad", (ctx: Parameters<typeof H.make_clip>[0]) => H.compose_ad(ctx, { presetId: "ad-square", headline: "Hi" } as never)],
+  ["make_storyboard", (ctx: Parameters<typeof H.make_clip>[0]) => H.make_storyboard(ctx, STORYBOARD_MAKER_TOOL_INPUTS.make_storyboard.parse({ title: "Board", presetId: "sb-wide", shots: [{ caption: "a" }] }) as never)],
+  ["build_site", (ctx: Parameters<typeof H.make_clip>[0]) => H.build_site(ctx, { title: "Drop", pages: [{ path: "index", title: "Home", sections: [{ html: "<section><h1>Hi</h1></section>" }] }] } as never)],
+] as const)("%s leaves the frame it made where a person moved it while the call ran, and says so", async (_name, run) => {
+  let frameId = "", x0 = 0;
+  const r = reloadable(({ reload }) => ({
+    "GET /items/lib-1": () => [200, { item: imageItem }],
+    "POST /makes": (c) => {
+      frameId = c.body.frameId; x0 = getFrame(r.server, frameId)!.left;
+      moveBy(r.server, [frameId], 250, 0, "local-user");
+      reload();
+      return [500, { error: "the make could not be recorded" }];
+    },
+  }));
+  const err = await run(r.ctx).then(() => null, (e: Error) => e);
+  expect(err?.message).toMatch(/^the make could not be recorded\. Cleanup was not complete: /);
+  expect(err?.message).toContain(`frame ${frameId} was left on the canvas: someone else changed it while this call ran`);
+  for (const doc of [r.current(), r.server]) expect(getFrame(doc, frameId)?.left).toBe(x0 + 250);
+  expect(r.calls.filter((c) => c.method === "DELETE")).toEqual([]);
 });

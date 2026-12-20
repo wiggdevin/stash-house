@@ -360,3 +360,33 @@ describe("duplicate_site", () => {
     expect([sc.safeParse({ frameId: "f" }).success, sc.safeParse({ frameId: "f", name: "x" }).success, sc.safeParse({}).success]).toEqual([true, false, false]);
   });
 });
+
+// A frame build_site works on can be relinked to another site while the call waits on the web API: the call checks the
+// frame's link on the canvas as the sync server holds it right before it asks for the build, and builds nothing then.
+describe("build_site and a frame relinked while it waits", () => {
+  const OTHER = "m_" + "c".repeat(32);
+  const changed = (frame: string) => `frame ${frame} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`;
+  const built = (frame: string): RouteFn => () => [200, { state: siteState({ rev: 3, frameId: frame }), version: siteVersion(3) }];
+  it("builds nothing on a frame whose site a person replaces with another while the call reads its site", async () => {
+    const { doc, frame } = makeSiteFrame(createCanvasDoc(), MAKE, "Drop", AGENT);
+    const c = siteCall(doc, frame, {
+      [`GET /makes/${MAKE}/site`]: () => (setFrameMake(doc, frame, OTHER, LOCAL), [200, siteState({ rev: 2, frameId: frame })]),
+      [`POST /makes/${MAKE}/site/build`]: built(frame),
+    });
+    const err = await site.build_site(c.ctx, { frameId: frame, title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+    expect(err?.message).toBe(changed(frame));
+    expect(c.calls.filter((x) => x.method !== "GET")).toEqual([]);
+    expect([getFrame(doc, frame)?.makeId, c.ctx.budget.maker?.siteBuilds ?? 0]).toEqual([OTHER, 0]);
+  });
+  it("builds nothing on a frame with no site that a person links to another site while the call makes one, and leaves its own make behind", async () => {
+    const { doc, frame } = makeSiteFrame(createCanvasDoc(), null, "Drop", AGENT);
+    const c = siteCall(doc, frame, {
+      "POST /makes": () => (setFrameMake(doc, frame, OTHER, LOCAL), [201, { make: siteMake(frame) }]),
+      [`POST /makes/${MAKE}/site/build`]: built(frame),
+    });
+    const err = await site.build_site(c.ctx, { frameId: frame, title: "Drop", pages } as never).then(() => null, (e: Error) => e);
+    expect(err?.message).toBe(`${changed(frame)}. Cleanup was not complete: make ${MAKE} was left behind with no frame linking it.`);
+    expect(c.calls.filter((x) => x.method !== "GET").map((x) => `${x.method} ${x.path}`)).toEqual(["POST /makes"]);
+    expect([getFrame(doc, frame)?.makeId, c.ctx.budget.maker?.siteBuilds ?? 0]).toEqual([OTHER, 0]);
+  });
+});

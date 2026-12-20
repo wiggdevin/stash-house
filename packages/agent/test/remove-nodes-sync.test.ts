@@ -1336,6 +1336,39 @@ it("a clip whose frame a person relinks right after the clip's last read, before
   });
 }, 30_000);
 
+it("a clip whose frame a person moves right after the clip's last read, before the agent heard of it, lays no poster there and leaves the frame where the person put it: the sync server refuses the poster, and the cleanup takes nothing back", async () => {
+  await withSync("clip-moved-after-read", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 }), MAKE = "m_" + "2".repeat(32);
+    const c = clipCall(env, peer, "clip-moved-after-read", MAKE, { poster: true });
+    await c.linked();
+    const copy = peer.doc, read = c.ctx.latest!, x0 = leftOf(peer.doc, c.frame())!;
+    let release: (() => void) | null = null;
+    // the read after the timeline is saved finds the frame as the clip left it; the person moves it 250 px right after
+    // that read, and the agent hears of the move only later, so it lays its poster on a frame that moved on the server
+    c.ctx.latest = async () => {
+      await read();
+      if (release) return;
+      release = holdBroadcasts(peer);
+      moveBy(env.browser, [c.frame()], 250, 0, LOCAL);
+      await until(() => env.storedDoc((d) => leftOf(d, c.frame())) === x0 + 250, "the person's move on the server");
+      expect(leftOf(peer.doc, c.frame())).toBe(x0); // not heard of yet
+    };
+    c.answerPut();
+    let err: Error;
+    try { err = (await c.clip) as Error; } finally { (release as (() => void) | null)?.(); }
+    // the server refused the poster and kept the move; the cleanup leaves the moved frame, and the clip's make with it
+    expect(err.message).toMatch(/^the change did not reach the canvas: the sync server refused a change because the canvas changed first/);
+    expect(err.message).toContain(`. Cleanup was not complete: frame ${c.frame()} was left on the canvas: someone else changed it while this call ran; make ${MAKE} was left behind: frame ${c.frame()} links it.`);
+    expect(c.ctx.canvas).not.toBe(copy); // the peer reloaded after the refusal
+    await pause(300);
+    for (const look of [<T>(f: (d: Y.Doc) => T) => env.storedDoc(f), <T>(f: (d: Y.Doc) => T) => f(env.browser), <T>(f: (d: Y.Doc) => T) => f(c.ctx.canvas!)]) {
+      expect(look((d) => [leftOf(d, c.frame()), getFrame(d, c.frame())?.makeId, frameChildren(d, c.frame()).length])).toEqual([x0 + 250, MAKE, 0]);
+    }
+    expect(c.deleted).toEqual([]);
+    expect(c.ctx.budget.maker?.nodes).toBe(2); // the frame stays on the canvas
+  });
+}, 30_000);
+
 type Placement = { nodeIds: string[]; outcomes: { index: number; status: string; code?: string; retryable?: boolean; nodeId?: string; x?: number; y?: number }[]; placed: { nodeId: string; x: number; y: number }[]; retry?: unknown };
 
 it("a batch the server refuses twice reports each entry as the server's canvas holds it: a slot another peer filled with the same entry is already placed, and a free one fails alone as retryable", async () => {

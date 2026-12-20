@@ -4,7 +4,7 @@ import type { Doc } from "yjs";
 import { ToolError } from "../errors";
 import { untrusted } from "../untrusted";
 import type { ToolContext, ToolHandlers } from "../tools";
-import { apiFetch, call, changedByOthers, changedNote, currentCanvas, editRefusal, flushOk, freeSpotRight, linksOther, makeLeft, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
+import { apiFetch, call, changedByOthers, changedNote, cleanupLeft, currentCanvas, editRefusal, flushOk, freeSpotRight, linksOther, makeLeft, needCanvas, origin, post, refundMakerBudget, retake, takeMakerBudget } from "./http";
 
 type Names = "make_storyboard";
 function shotRow(doc: Doc, n: number, w: number, h: number): { x: number; y: number }[] {
@@ -135,7 +135,7 @@ export const handlers: Pick<ToolHandlers, Names> = {
       const mk = madeMake as string | null;
       if (mk) left.push(makeLeft(now, mk, synced));
       if (!left.length) throw e;
-      throw new ToolError(`${e instanceof ToolError ? e.message : "The storyboard could not be made."} Cleanup was not complete: ${left.join("; ")}.`);
+      throw cleanupLeft(e, "The storyboard could not be made.", ...left);
     }
   },
 };
