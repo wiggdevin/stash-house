@@ -236,6 +236,11 @@ function restoreTrashOnly(store: Store, receipts: ReceiptStore, trashId: string,
   } catch (e) {
     if (e instanceof DryRun) return previewOf(`Restore trash entry ${trashId}`, 1, null);
     if (isStoreAccessError(e)) throw e;
+    // A row that exists again and differs: refused with its conflict, the entry left to restore later.
+    if (isUndoConflictError(e)) {
+      const err = new UndoAbortedError([], e.conflicts);
+      return preview ? previewOf(`Restore trash entry ${trashId}`, 1, err) : refusal(err, `Could not restore trash entry ${trashId}`);
+    }
     const message = e instanceof Error ? e.message : `failed to restore trash ${trashId}`;
     if (preview) return previewOf(`Restore trash entry ${trashId}`, 1, new UndoAbortedError([message]));
     return answer(422, "failed", { ok: false, undone: false, error: message, errors: [message], conflicts: [], restored: null });

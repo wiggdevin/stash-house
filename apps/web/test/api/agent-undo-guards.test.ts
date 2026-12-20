@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { ComponentStore, PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows } from "@stash/data";
+import { ChromeStore, ComponentStore, PickStore, ReceiptStore, getStore, readBoardRow, readBoardSaveRows } from "@stash/data";
 import { createCanvasDoc, placeItem } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
 import type { AgentReceipt, StashItem } from "@stash/schema";
@@ -424,6 +424,52 @@ describe("canvases (items 2 and 4)", () => {
       expect(run.changes ?? []).toEqual([]);
     } finally { agentGlobals().runs.delete(runId); }
     expect(store().listCanvasSummaries().find((c) => c.id === id)?.title).toBe("Taken");
+  });
+});
+
+describe("trash restores never overwrite (Devin 00:03)", () => {
+  const restore = async (trashId: string) => json(await undoRoute.POST(req("/api/agent/undo", "POST", { trashId })));
+  const restoredAt = (trashId: string) => receipts().getTrash(trashId)?.restoredAt ?? null;
+
+  it("an item that exists again and differs is refused as occupied and kept; the same item is left as it is", async () => {
+    const id = item(), deleted = store().getItem(id)!;
+    const trash = receipts().trashEntity("item", id, { item: { ...deleted, title: "Deleted title" } });
+    const res = await restore(trash.id);
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused", undone: false });
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "item", id, code: "occupied" }));
+    expect([store().getItem(id)?.title, restoredAt(trash.id)]).toEqual([deleted.title, null]);
+
+    const same = receipts().trashEntity("item", id, { item: store().getItem(id) });
+    expect((await restore(same.id)).status).toBe(200);
+    expect(store().getItem(id)?.title).toBe(deleted.title);
+  });
+
+  it("a board that exists again keeps its saves as they are now: the deleted saves are not added back", async () => {
+    const b = board("Back already"), x = item();
+    const trash = receipts().trashEntity("board", b, { board: { id: b, title: "Old title" }, saves: [{ boardId: b, itemId: x, part: null }] });
+    expect((await restore(trash.id)).status).toBe(200);
+    expect([readBoardRow(store(), b)?.title, readBoardSaveRows(store(), b)]).toEqual([expect.stringContaining("Back already"), []]);
+  });
+
+  it("a toolbar set since is refused as changed and kept; a pick made again with another role is refused and kept", async () => {
+    const config = (name: string) => ({ version: 1, tools: [{ id: "t1", name, icon: "sparkles", placement: "rail", order: 0, action: { kind: "prompt", prompt: "hi" } }] });
+    const scope = uniq("canvas:trash-chrome"), chrome = new ChromeStore(store());
+    chrome.set(config("Person's tool") as never, scope);
+    const tool = receipts().trashEntity("chrome", scope, { scope, config: config("Deleted tool") });
+    const res = await restore(tool.id);
+    expect(res.status).toBe(409);
+    expect(res.body.conflicts).toContainEqual(expect.objectContaining({ entity: "chrome", id: scope, code: "changed" }));
+    expect([(chrome.get(scope) as { tools: { name: string }[] }).tools[0]!.name, restoredAt(tool.id)]).toEqual(["Person's tool", null]);
+
+    const canvasId = uniq("cv_trash_pick").replace(/\W/g, "_"), x = item();
+    store().registerCanvas(canvasId, "Trash picks");
+    new PickStore(store()).add(canvasId, { itemId: x, part: null, role: "hero" });
+    const pick = receipts().trashEntity("pick", `${canvasId}/${x}`, { canvasId, itemId: x, part: null, role: "detail" });
+    const refusedPick = await restore(pick.id);
+    expect(refusedPick.status).toBe(409);
+    expect(refusedPick.body.conflicts).toContainEqual(expect.objectContaining({ entity: "pick", code: "changed" }));
+    expect([new PickStore(store()).list(canvasId).find((p) => p.itemId === x)?.role, restoredAt(pick.id)]).toEqual(["hero", null]);
   });
 });
 
