@@ -90,7 +90,7 @@ const otherNavigationRequest = (href = "/b/other") => nextNavigationRequest(href
  * A router with Next's ordering: a push requests its page from the server (after `requestDelayMs`, by default at once)
  * and lands after `delayMs`, and a newer push discards one that has not landed yet. So does a history.replaceState from
  * the app, which Next syncs as a restore of the current page (no request, no interception); `restores` records those
- * calls.
+ * calls. A replace is a push that lands in place of the current entry. Its timers stop when the test ends.
  */
 function nextLikeRouter(opts: {
   delayMs: number;
@@ -110,20 +110,21 @@ function nextLikeRouter(opts: {
     drop();
     original(data, unused, url);
   });
-  const go = (href: string) => {
+  const go = (href: string, write: "pushState" | "replaceState") => {
     drop();
     if (opts.requestDelayMs === undefined) nextNavigationRequest(href);
-    else setTimeout(() => nextNavigationRequest(href), opts.requestDelayMs);
-    pending = setTimeout(() => {
+    else later(() => nextNavigationRequest(href), opts.requestDelayMs);
+    pending = later(() => {
       pending = null;
-      window.history.pushState({}, "", href);
+      window.history[write]({}, "", href);
       opts.onLand?.(href);
     }, opts.delayMs);
   };
+  cleanups.push(drop);
   const back = vi.fn();
   if (opts.backDelayMs !== undefined) {
     const delay = opts.backDelayMs;
-    back.mockImplementation(() => setTimeout(() => window.history.back(), delay));
+    back.mockImplementation(() => later(() => window.history.back(), delay));
     // Like Next, a popstate without state (an entry a fragment link made) is ignored.
     const onPop = (e: PopStateEvent) => {
       if (e.state === null || e.state === undefined) return;
@@ -133,7 +134,12 @@ function nextLikeRouter(opts: {
     window.addEventListener("popstate", onPop);
     cleanups.push(() => window.removeEventListener("popstate", onPop));
   }
-  return { push: vi.fn((href: string) => go(href)), back, restores };
+  return {
+    push: vi.fn((href: string, _options?: { scroll?: boolean }) => go(href, "pushState")),
+    replace: vi.fn((href: string, _options?: { scroll?: boolean }) => go(href, "replaceState")),
+    back,
+    restores,
+  };
 }
 
 /**
@@ -183,7 +189,21 @@ function mountItem(id: string, as: "modal" | "page" = "modal") {
 /** Undone after each test. */
 const cleanups: (() => void)[] = [];
 
+/** A timer that stops when the test ends, so a test that fails early leaves nothing running into the next one. */
+function later(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
+  const timer = setTimeout(fn, ms);
+  cleanups.push(() => clearTimeout(timer));
+  return timer;
+}
+
 const meta = (over: Partial<ClientCommandMeta> = {}): ClientCommandMeta => ({ base: "/", expiresAt: null, workspaceId: null, canvasId: null, ...over });
+
+/** A command origin whose run is stopped when the test ends, so a command still waiting then sends and does nothing. */
+function stoppedAtEnd(over: Partial<ClientCommandMeta> = {}): ClientCommandMeta {
+  const stop = new AbortController();
+  cleanups.push(() => stop.abort());
+  return meta({ ...over, signal: stop.signal });
+}
 
 /** Animation frames that take `ms`, as in a busy or background tab. */
 function slowFrames(ms: number) {
@@ -472,6 +492,7 @@ describe("success is revalidated after the revision settles", () => {
     document.querySelector('[data-testid="item-modal"]')!.remove();
     expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", drifted: true } });
 
+    window.history.pushState({}, "", "/i/it_2");
     const modal = mountItem("it_2");
     const router = routerTo();
     // Like Next's router.back(): a history traversal, after which the item view unmounts.
@@ -750,6 +771,7 @@ describe("open_item and close_modal are verified", () => {
 
   it("fails close_modal when the item view stays open", async () => {
     ackOk();
+    window.history.pushState({}, "", "/i/it_1");
     mountItem("it_1");
     const router = routerTo();
     const ack = await run({ type: "close_modal" }, { router, navigationWaitMs: 100 });
@@ -1864,12 +1886,12 @@ describe("a close's back is matched to the history entry it goes to", () => {
       });
       expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
       const closeAt = Date.now();
-      const close = run({ type: "close_modal" }, { router, navigationWaitMs: 8000 }, "cmd_close");
+      const close = run({ type: "close_modal" }, { router, navigationWaitMs: 8000, origin: stoppedAtEnd() }, "cmd_close");
       await sleep(30);
       // The person follows a link to a fragment of the item view: a new entry, and a popstate without state.
       window.location.hash = "manual";
       await vi.waitFor(() => expect(window.location.hash).toBe("#manual"));
-      const nav = run({ type: "navigate", href: "/slow" }, { router, navigationWaitMs: 8000 }, "cmd_nav");
+      const nav = run({ type: "navigate", href: "/slow" }, { router, navigationWaitMs: 8000, origin: stoppedAtEnd() }, "cmd_nav");
       const closed = await close;
       expect(await nav).toMatchObject({ ok: true, result: { navigated: "/slow", location: "/slow" } });
       if (api) {
@@ -1934,7 +1956,7 @@ describe("a close's back is matched to the history entry it goes to", () => {
       delayMs: 60,
       backDelayMs: 39,
       onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
-      onTraverse: () => !here().startsWith("/i/") && setTimeout(removeModal, 150),
+      onTraverse: () => !here().startsWith("/i/") && later(removeModal, 150),
     });
     expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
     const stop = new AbortController();
@@ -1978,7 +2000,7 @@ describe("a close's back is matched to the history entry it goes to", () => {
       delayMs: 60,
       backDelayMs: 39,
       onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
-      onTraverse: () => !here().startsWith("/i/") && setTimeout(removeModal, 1400),
+      onTraverse: () => !here().startsWith("/i/") && later(removeModal, 1400),
     });
     expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
     const stop = new AbortController();
@@ -1987,8 +2009,9 @@ describe("a close's back is matched to the history entry it goes to", () => {
     stop.abort();
     expect(await first).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
     // One close with a short wait fails while the view is going away; one with a long wait finds it gone.
-    const short = run({ type: "close_modal" }, { router, navigationWaitMs: 400 }, "cmd_close_2");
-    const long = run({ type: "close_modal" }, { router, navigationWaitMs: 3000 }, "cmd_close_3");
+    // Both stop when the test ends, so one still waiting cannot act in the next test.
+    const short = run({ type: "close_modal" }, { router, navigationWaitMs: 400, origin: stoppedAtEnd() }, "cmd_close_2");
+    const long = run({ type: "close_modal" }, { router, navigationWaitMs: 3000, origin: stoppedAtEnd() }, "cmd_close_3");
     expect(await short).toMatchObject({ ok: false, result: { reason: "modal_still_open", unmounting: true } });
     expect(await long).toMatchObject({ ok: true, result: { closed: false } });
     expect(router.back).toHaveBeenCalledTimes(1);
@@ -1996,7 +2019,7 @@ describe("a close's back is matched to the history entry it goes to", () => {
     expect(here()).toBe("/b/board-1");
   }, 10_000);
 
-  it("without the Navigation API, a back that reaches an entry a fragment link made is known to have happened", async () => {
+  it("without the Navigation API, a close does not go back once a fragment link has been followed: it could not see that back happen", async () => {
     ackOk();
     window.history.replaceState({}, "", "/b/board-1");
     const router = nextLikeRouter({
@@ -2007,18 +2030,21 @@ describe("a close's back is matched to the history entry it goes to", () => {
     });
     expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
     window.location.hash = "one";
-    await vi.waitFor(() => expect(window.location.hash).toBe("#one"));
     window.location.hash = "two";
-    await vi.waitFor(() => expect(window.location.hash).toBe("#two"));
-    // One entry back is #one, the same item: the item view stays, and the close says so.
-    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
-    expect(window.location.hash).toBe("#one");
-    // The person goes elsewhere; nothing is still owned, so commands run.
-    router.push("/manual");
-    await vi.waitFor(() => expect(here()).toBe("/manual"));
+    // jsdom fires a fragment link's popstate a task later; a browser fires it at once.
+    await sleep(10);
+    // One entry back is #one, an entry a fragment link made on the same item: its popstate would look like a link
+    // followed, so the close never goes back there, and changes nothing.
+    expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({
+      ok: false,
+      result: { reason: "modal_still_open", backUnverifiable: true, actual: "/i/it_1" },
+    });
+    expect(router.back).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe("#two");
+    // Nothing is owned, so commands run.
     expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
     expect(await run({ type: "close_modal" }, { router }, "cmd_close_2")).toMatchObject({ ok: true, result: { closed: false } });
-    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.back).not.toHaveBeenCalled();
   });
 
   it.each(["router.back()", "the Navigation API"])("a back that throws owns nothing: the close fails and later commands run (%s)", async (mode) => {
@@ -2036,6 +2062,186 @@ describe("a close's back is matched to the history entry it goes to", () => {
     expect(await run({ type: "close_modal" }, { router }, "cmd_close")).toMatchObject({ ok: false, result: { reason: "modal_still_open", backNotApplied: true } });
     expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
   });
+});
+
+/**
+ * Entries a fragment link made have no history state, and Next ignores a traversal to one: it neither shows that
+ * entry's page nor drops the navigation it has pending. Real browsers fire the fragment link's popstate at once; jsdom
+ * fires it a task later, so these tests wait a moment after each fragment change.
+ */
+describe("a traversal to an entry a fragment link made, which Next ignores", () => {
+  const removeModal = () => document.querySelector('[data-testid="item-modal"]')?.remove();
+  const itemShown = (id: string) => document.querySelector(`[data-testid="item-modal"] [data-item-id="${id}"]`) !== null;
+  const showRoute = {
+    onLand: (dest: string) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : removeModal()),
+    onTraverse: () => (here().startsWith("/i/") ? mountItem(window.location.pathname.slice(3)) : removeModal()),
+  };
+
+  it("Stop after the person goes back to a fragment entry on another route still discards the push Next has pending, and a close then shows that page", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    window.location.hash = "anchor";
+    await sleep(10);
+    expect(await run({ type: "open_item", id: "it_1" }, { router: routerTo({ onLand: () => mountItem("it_1") }) }, "cmd_open")).toMatchObject({ ok: true });
+    const router = nextLikeRouter({ delayMs: 650, backDelayMs: 39, onLand: (dest) => !dest.startsWith("/i/") && removeModal() });
+    const stop = new AbortController();
+    cleanups.push(() => stop.abort());
+    const nav = run({ type: "navigate", href: "/slow" }, { router, navigationWaitMs: 2000, origin: meta({ signal: stop.signal }) }, "cmd_slow");
+    await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/slow"));
+    // The person goes back to the board's fragment entry. Next ignores it: the item view and the push both stay.
+    window.history.back();
+    await vi.waitFor(() => expect(here()).toBe("/b/board-1"));
+    await sleep(30);
+    expect(itemShown("it_1")).toBe(true);
+    stop.abort();
+    const out = await nav;
+    expect(out).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+    expect(out.result).not.toHaveProperty("mayStillLand");
+    // Discarded in place: the entry the person went back to keeps its address and fragment.
+    expect(router.restores).toHaveBeenCalledWith(null, "", "/b/board-1#anchor");
+    await sleep(700);
+    expect(here()).toBe("/b/board-1");
+    expect(window.location.hash).toBe("#anchor");
+    // Next still shows the item view over the board's address, which it now has committed. A close shows the board
+    // there rather than going back. Stopped before the board shows (this router takes 650 ms), its replace is
+    // discarded like any push, and the item view stays.
+    expect(itemShown("it_1")).toBe(true);
+    const stopClose = new AbortController();
+    cleanups.push(() => stopClose.abort());
+    const stopped = run({ type: "close_modal" }, { router, navigationWaitMs: 2000, origin: meta({ signal: stopClose.signal }) }, "cmd_close_stopped");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1));
+    router.restores.mockClear();
+    stopClose.abort();
+    expect(await stopped).toMatchObject({ ok: false, delivery: "not_sent", result: { reason: "run_ended" } });
+    expect(router.restores).toHaveBeenCalledWith(null, "", "/b/board-1#anchor");
+    await sleep(700);
+    expect(itemShown("it_1")).toBe(true);
+    expect(await run({ type: "close_modal" }, { router, navigationWaitMs: 2000, origin: stoppedAtEnd() }, "cmd_close")).toMatchObject({
+      ok: true,
+      result: { closed: true },
+    });
+    expect(router.back).not.toHaveBeenCalled();
+    expect(router.replace).toHaveBeenCalledWith("/b/board-1#anchor", { scroll: false });
+    expect(itemShown("it_1")).toBe(false);
+    expect(here()).toBe("/b/board-1");
+  }, 10_000);
+
+  it("without the Navigation API, a close after the person's own back does not go back, since the entry before is unknown; a fragment link and a navigate after it stay", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 60, backDelayMs: 1300, ...showRoute });
+    expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open_1")).toMatchObject({ ok: true });
+    expect(await run({ type: "open_item", id: "it_2" }, { router }, "cmd_open_2")).toMatchObject({ ok: true });
+    // The person goes back to it_1's view, an entry Next made.
+    window.history.back();
+    await vi.waitFor(() => expect(itemShown("it_1")).toBe(true));
+    expect(here()).toBe("/i/it_1");
+    expect(await run({ type: "close_modal" }, { router, origin: stoppedAtEnd() }, "cmd_close")).toMatchObject({
+      ok: false,
+      result: { reason: "modal_still_open", backUnverifiable: true, actual: "/i/it_1" },
+    });
+    expect(router.back).not.toHaveBeenCalled();
+    // The person follows a link to a fragment of the item view; its entry takes the place of it_2's, so the number of
+    // entries stays the same.
+    window.location.hash = "person";
+    await sleep(10);
+    expect(await run({ type: "navigate", href: "/final" }, { router, origin: stoppedAtEnd() }, "cmd_final")).toMatchObject({ ok: true, result: { location: "/final" } });
+    await sleep(1500);
+    expect(here()).toBe("/final");
+    expect(router.back).not.toHaveBeenCalled();
+  }, 10_000);
+
+  it.each(["location.replace", "a fragment link"])(
+    "without the Navigation API, a fragment change by %s while a close's 1,300 ms back is queued is never taken for it: a navigate waits for the back and is not reversed",
+    async (how) => {
+      ackOk();
+      window.history.replaceState({}, "", "/b/board-1");
+      const router = nextLikeRouter({ delayMs: 60, backDelayMs: 1300, ...showRoute });
+      expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+      const close = run({ type: "close_modal" }, { router, navigationWaitMs: 8000, origin: stoppedAtEnd() }, "cmd_close");
+      await sleep(30);
+      // location.replace changes the entry the item view is on, keeping the number of entries; a link adds one.
+      if (how === "location.replace") window.location.replace("#person");
+      else window.location.hash = "person";
+      await sleep(10);
+      expect(window.location.hash).toBe("#person");
+      const nav = run({ type: "navigate", href: "/final" }, { router, navigationWaitMs: 8000, origin: stoppedAtEnd() }, "cmd_final");
+      const closed = await close;
+      expect(router.back).toHaveBeenCalledTimes(1);
+      if (how === "location.replace") {
+        // One entry back is still the board: the item view closed.
+        expect(closed).toMatchObject({ ok: true, result: { closed: true } });
+      } else {
+        // One entry back is the item without the fragment: the item view stays, and the close says so.
+        expect(closed).toMatchObject({ ok: false, result: { reason: "modal_still_open" } });
+      }
+      expect(await nav).toMatchObject({ ok: true, result: { location: "/final" } });
+      await sleep(300);
+      expect(here()).toBe("/final");
+    },
+    10_000,
+  );
+
+  it("without the Navigation API, after the person goes back to a fragment entry with nothing before it, a close shows that page instead of going back, and owns nothing", async () => {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    // The entry the tab is on becomes one a fragment link made: no state.
+    window.location.replace("#anchor");
+    await sleep(10);
+    // Going back from that entry finds nothing before it: back() does nothing and fires nothing.
+    const router = nextLikeRouter({ delayMs: 60, onLand: showRoute.onLand });
+    expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+    window.history.back();
+    await vi.waitFor(() => expect(here()).toBe("/b/board-1"));
+    await sleep(30);
+    // Next ignored that entry: the item view is still shown, over the board's address.
+    expect(itemShown("it_1")).toBe(true);
+    // A router that cannot replace cannot show the board there: the close fails and changes nothing.
+    const noReplace = { push: vi.fn(), back: vi.fn() };
+    expect(await run({ type: "close_modal" }, { router: noReplace }, "cmd_close_0")).toMatchObject({
+      ok: false,
+      result: { reason: "modal_still_open", viewBehindAddress: true },
+    });
+    expect(noReplace.back).not.toHaveBeenCalled();
+    expect(noReplace.push).not.toHaveBeenCalled();
+    expect(await run({ type: "close_modal" }, { router, origin: stoppedAtEnd() }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
+    expect(router.back).not.toHaveBeenCalled();
+    expect(router.replace).toHaveBeenCalledWith("/b/board-1#anchor", { scroll: false });
+    expect(here()).toBe("/b/board-1");
+    expect(window.location.hash).toBe("#anchor");
+    expect(itemShown("it_1")).toBe(false);
+    // The person navigates, and commands run: nothing is owned.
+    router.push("/manual");
+    await vi.waitFor(() => expect(here()).toBe("/manual"));
+    expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
+  });
+
+  it.each(["router.back()", "the Navigation API"])(
+    "a close whose back reaches a fragment entry, which Next ignores, shows the page there: the item view closes, and a later close finds nothing open (%s)",
+    async (mode) => {
+      ackOk();
+      window.history.replaceState({}, "", "/b/board-1");
+      const api = mode === "the Navigation API" ? fakeNavigationApi(39) : null;
+      window.location.hash = "anchor";
+      await sleep(10);
+      const router = nextLikeRouter({ delayMs: 60, backDelayMs: 39, ...showRoute });
+      expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+      expect(await run({ type: "close_modal" }, { router, origin: stoppedAtEnd() }, "cmd_close")).toMatchObject({ ok: true, result: { closed: true } });
+      if (api) {
+        // The fragment entry is the nearest one at another address.
+        expect(api.traverseTo).toHaveBeenCalledWith("k1");
+        expect(router.back).not.toHaveBeenCalled();
+      } else {
+        expect(router.back).toHaveBeenCalledTimes(1);
+      }
+      expect(router.replace).toHaveBeenCalledWith("/b/board-1#anchor", { scroll: false });
+      expect(here()).toBe("/b/board-1");
+      expect(window.location.hash).toBe("#anchor");
+      expect(itemShown("it_1")).toBe(false);
+      expect(await run({ type: "close_modal" }, { router }, "cmd_close_2")).toMatchObject({ ok: true, result: { closed: false } });
+      expect(await run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav")).toMatchObject({ ok: true, result: { location: "/search?q=Last" } });
+    },
+  );
 });
 
 describe("delegated commands: failures, timeouts and stale replies", () => {

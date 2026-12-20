@@ -56,7 +56,11 @@ export function __resetClientBridge(): void {
   ownPushes.length = 0;
   traversal = null;
   leftItem = null;
-  historySeen = null;
+  addressSeen = null;
+  committedAddress = null;
+  pushedFrom = null;
+  // As a mounted bridge does: every history write and popstate from here on is seen.
+  watchPage();
 }
 
 /**
@@ -316,6 +320,8 @@ function isSafeInternalHref(href: string): boolean {
 export interface CommandRouterLike {
   push: (href: string, options?: { scroll?: boolean }) => void;
   back: () => void;
+  /** Next's router.replace. Without it, a close cannot show the page at the address the tab shows (see viewBehindAddress). */
+  replace?: (href: string, options?: { scroll?: boolean }) => void;
 }
 
 type InteractPreviewCommand = Extract<ClientCommand, { type: "interact_preview" }>;
@@ -371,6 +377,11 @@ interface InFlightNavigation {
   readonly itemId: string | null;
   /** Its order among this tab's navigations (see navigationSeq). */
   readonly seq: number;
+  /**
+   * A close's replace to the address the tab shows, to take down an item view Next shows there (see showAddress). Next
+   * may already have that address committed, so it has landed only once no item view is mounted.
+   */
+  readonly closesView?: boolean;
   /** Its command has already failed, but the push was kept because it may be the person's turn (see settle). */
   readonly lingering?: boolean;
   /**
@@ -475,41 +486,56 @@ function watchPage(): void {
     watchedFetch = watched;
     globalThis.fetch = watched;
   }
-  // Every history write, the app's own and Next's, so a popstate can be told from a new entry (see notePopstate).
+  // Every history write, the app's own and Next's: what Next has committed, and the entry a push left behind.
   if (window.history.pushState !== watchedPush) {
-    watchedPush = watchHistoryWrite(window.history.pushState);
+    watchedPush = watchHistoryWrite(window.history.pushState, true);
     window.history.pushState = watchedPush;
   }
   if (window.history.replaceState !== watchedReplace) {
-    watchedReplace = watchHistoryWrite(window.history.replaceState);
+    watchedReplace = watchHistoryWrite(window.history.replaceState, false);
     window.history.replaceState = watchedReplace;
   }
+  if (committedAddress === null) committedAddress = locationAddress();
+  if (addressSeen === null) noteHistory();
   if (watchingPage) return;
   watchingPage = true;
-  noteHistory();
   window.addEventListener("popstate", notePopstate, { capture: true, passive: true });
   window.addEventListener("popstate", observeAddress, { capture: true, passive: true });
   window.addEventListener(LOCATION_CHANGE_EVENT, observeAddress);
 }
 
-/** The session history as the bridge last saw it: its length, and the address shown with and without its fragment. */
-interface HistorySeen {
-  readonly length: number;
-  readonly address: string;
-  readonly href: string;
-}
-let historySeen: HistorySeen | null = null;
+/** The address the tab shows: path and query, without the fragment. */
+const locationAddress = () => `${window.location.pathname}${window.location.search}`;
+
+/** The address the tab showed at the last history write or popstate the bridge saw. */
+let addressSeen: string | null = null;
+/**
+ * The address Next has committed: the one its view belongs to. Next writes history on every commit (its own pushState
+ * or replaceState), and a history write from the app is synced to Next as a restore at that address, so every write
+ * sets it; so does a popstate with state, which Next restores. A popstate without state does not: it reaches an entry a
+ * fragment link made, which Next ignores (it acts only on entries it made), so after a traversal to such an entry on
+ * another route the tab shows one address while Next still shows, and has pending, what it had before.
+ */
+let committedAddress: string | null = null;
+/**
+ * The address of the entry before the current one, known only from a history push until the next popstate: a push
+ * leaves the entry the tab was on behind it, and only a traversal or a fragment link (both fire a popstate) changes
+ * which entry is current. A replace changes the current entry, not the one behind.
+ */
+let pushedFrom: string | null = null;
 let watchedPush: History["pushState"] | null = null;
 let watchedReplace: History["replaceState"] | null = null;
 function noteHistory(): void {
-  const address = `${window.location.pathname}${window.location.search}`;
-  historySeen = { length: window.history.length, address, href: `${address}${window.location.hash}` };
+  addressSeen = locationAddress();
 }
-function watchHistoryWrite(inner: History["pushState"]): History["pushState"] {
+function watchHistoryWrite(inner: History["pushState"], adds: boolean): History["pushState"] {
   return function watchedHistoryWrite(...args: Parameters<History["pushState"]>) {
+    const from = locationAddress();
     const out = inner.apply(window.history, args);
     try {
       noteHistory();
+      committedAddress = addressSeen;
+      if (adds) pushedFrom = from;
     } catch {
       // Never let the watch break a history write.
     }
@@ -519,15 +545,21 @@ function watchHistoryWrite(inner: History["pushState"]): History["pushState"] {
 
 /**
  * A popstate. Next acts only on one with state: it restores that entry, dropping whatever navigation it has pending, so
- * that is a navigation the bridge did not push (the bridge's own close going back included). One without state comes
- * from an entry a fragment link made, which Next ignores: following such a link, or a traversal to such an entry. It
- * leaves Next's pending navigation alone, so it does not count.
+ * that is a navigation the bridge did not push (the bridge's own close going back included), and Next's view now
+ * belongs to that address. One without state comes from an entry a fragment link made, which Next ignores: following
+ * such a link, or a traversal to such an entry, even one on another route. It leaves Next's view and its pending
+ * navigation as they were, so it does not count, and the committed address stays. Either way the entry behind the
+ * current one is no longer known.
  */
 function notePopstate(event: Event): void {
   const state = (event as PopStateEvent).state as unknown;
-  const before = historySeen;
+  const before = addressSeen;
   noteHistory();
-  if (state !== null && state !== undefined) noteOtherNavigation();
+  pushedFrom = null;
+  if (state !== null && state !== undefined) {
+    committedAddress = addressSeen;
+    noteOtherNavigation();
+  }
   traversal?.onPopstate(state, before);
 }
 
@@ -549,13 +581,17 @@ const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationSeq
  *   fragment change made is passed over. It is applied when that traversal commits there and its popstate has come;
  *   one that throws, is cancelled, or commits anywhere else, does not happen. Entries added meanwhile (a fragment
  *   change, say) change nothing: the key names the entry.
- * - Without it, the close calls router.back() (one that throws does not happen), and the back is applied at the first
- *   popstate that is a traversal (see Traversal.onPopstate): one with state, one without state at another address, or
- *   one at the same address that moved the fragment and added no entry. Following a fragment link fires a popstate
- *   without state at the same address and adds an entry, so it is not taken for the back. The bridge watches every
- *   history write and popstate, so it knows the length and address before each popstate.
- * Once applied, the item view the back left is remembered until it has unmounted (see leftItem), so a later close never
- * takes that view for one still open and goes back again.
+ * - Without it, a popstate does not say which entry it came from, so the close goes back only when it can see that back
+ *   happen: when the entry behind is known (the item view was opened by a push, and no popstate has come since, see
+ *   pushedFrom) and is at another address. It calls router.back() (one that throws does not happen), and the back is
+ *   applied at the first popstate with state, or without state at another address. A popstate without state at the
+ *   same address is never taken for it: following a fragment link fires one, with or without a new entry
+ *   (location.replace, or a full history), and so would a back between two fragments of one page, which the close
+ *   never makes. With the entry behind unknown, or at the same address, the close does not go back at all.
+ * Once applied at an entry Next made, the item view the back left is remembered until it has unmounted (see leftItem),
+ * so a later close never takes that view for one still open and goes back again. At an entry a fragment link made, Next
+ * ignores the traversal and keeps showing the item view: the close then shows the page at that address instead (see
+ * viewBehindAddress).
  */
 type TraversalOutcome = "applied" | "not_applied";
 interface Traversal {
@@ -563,10 +599,12 @@ interface Traversal {
   readonly fromItem: string | null;
   /** Set once it has been applied at the entry it was meant for. */
   applied: boolean;
+  /** Once applied: whether that entry is one Next made (it has history state), so that Next applies the traversal. */
+  reachedNextEntry: boolean;
   /** Resolves when ownership ends: applied, or known not to happen. */
   readonly done: Promise<TraversalOutcome>;
-  /** Called with each popstate while it is outstanding, and the history the bridge saw just before it. */
-  readonly onPopstate: (state: unknown, before: HistorySeen | null) => void;
+  /** Called with each popstate while it is outstanding, and the address the tab showed just before it. */
+  readonly onPopstate: (state: unknown, before: string | null) => void;
 }
 let traversal: Traversal | null = null;
 
@@ -592,6 +630,20 @@ function leftViewShown(): boolean {
     return false;
   }
   return true;
+}
+
+/**
+ * Whether the item view shown belongs to another address than the one the tab shows: the modal shows an item, and the
+ * address is not that item's route. Next commits an item view only at its item's route and unmounts it with any other
+ * commit, so this means Next has not committed the address the tab shows: a traversal reached an entry a fragment link
+ * made, which Next ignores. Going back from here would go back from that entry, not from the item view; showing the
+ * page at the address the tab shows (a replace navigation there) closes the view instead.
+ */
+function viewBehindAddress(): boolean {
+  const shown = modalItemId();
+  if (shown === null || typeof window === "undefined") return false;
+  const at = parseHref(locationAddress());
+  return at !== null && itemRouteId(at) !== shown;
 }
 
 /**
@@ -645,10 +697,11 @@ function entryBefore(entries: readonly NavigationEntryLike[], current: Navigatio
 }
 
 /**
- * Starts going back from the item view, and owns the traversal from now on. "no_entry": there is no earlier entry of
- * this document to go back to, so nothing was started.
+ * Starts going back from the item view, and owns the traversal from now on. Nothing is started for "no_entry" (there is
+ * no earlier entry of this document to go back to) or for "unverifiable" (without the Navigation API, the entry behind
+ * is not known to be at another address, so the back could not be seen to happen: see Traversal).
  */
-function startTraversal(router: CommandRouterLike): Traversal | "no_entry" {
+function startTraversal(router: CommandRouterLike): Traversal | "no_entry" | "unverifiable" {
   watchPage();
   noteHistory();
   const api = navigationApi();
@@ -656,17 +709,20 @@ function startTraversal(router: CommandRouterLike): Traversal | "no_entry" {
   const target = api && current ? entryBefore(api.entries(), current) : undefined;
   if (api && current && (!target || !target.sameDocument)) return "no_entry";
   const viaApi = api !== null && current !== null && target !== undefined;
+  if (!viaApi && (pushedFrom === null || pushedFrom === locationAddress())) return "unverifiable";
   let resolve!: (outcome: TraversalOutcome) => void;
   const done = new Promise<TraversalOutcome>((r) => (resolve = r));
   let ended = false;
   // Ownership ends a task after the popstate that applied it, never inside its dispatch: Next restores the entry in its
   // own popstate listener, which may run after the bridge's, and a push made before that restore would be dropped.
-  const end = (outcome: TraversalOutcome) => {
+  const end = (outcome: TraversalOutcome, reachedState?: unknown) => {
     if (ended) return;
     ended = true;
     if (outcome === "applied") {
       t.applied = true;
-      if (t.fromItem !== null) leftItem = t.fromItem;
+      t.reachedNextEntry = reachedState !== null && reachedState !== undefined;
+      // Next goes on to unmount the view only at an entry it made; at one a fragment link made, the view stays.
+      if (t.fromItem !== null && t.reachedNextEntry) leftItem = t.fromItem;
     }
     setTimeout(() => {
       if (traversal === t) traversal = null;
@@ -674,31 +730,26 @@ function startTraversal(router: CommandRouterLike): Traversal | "no_entry" {
     }, 0);
   };
   let popped = false;
+  let poppedState: unknown = null;
   let committed = false;
   const t: Traversal = {
     fromItem: modalItemId(),
     applied: false,
+    reachedNextEntry: false,
     done,
     onPopstate: (state, before) => {
       if (viaApi) {
         // The traversal's own popstate comes with its commit; whichever is seen second applies it.
         popped = true;
-        if (committed) end("applied");
+        poppedState = state;
+        if (committed) end("applied", state);
         return;
       }
       // Without the Navigation API a popstate does not say which entry it came from. One with state is a traversal
-      // (Next made that entry). One without state at another address is a traversal too, since a fragment link keeps
-      // the address. At the same address, it is a traversal to an entry a fragment link made if the fragment moved and
-      // no entry was added; following the link adds one, and a popstate for a link followed earlier (some browsers fire
-      // it a task later) finds the fragment where the bridge already saw it. A person's own back or forward in that
-      // time is taken as the close's; the close then reports what the page shows.
-      const address = `${window.location.pathname}${window.location.search}`;
-      const traversed =
-        (state !== null && state !== undefined) ||
-        before === null ||
-        address !== before.address ||
-        (window.history.length === before.length && `${address}${window.location.hash}` !== before.href);
-      if (traversed) end("applied");
+      // (Next made that entry). One without state that changed the address is a traversal too, since a fragment link
+      // keeps the address. One without state at the same address is never taken for the back (see Traversal). A
+      // person's own back or forward in that time is taken as the close's; the close then reports what the page shows.
+      if ((state !== null && state !== undefined) || (before !== null && locationAddress() !== before)) end("applied", state);
     },
   };
   traversal = t;
@@ -715,7 +766,7 @@ function startTraversal(router: CommandRouterLike): Traversal | "no_entry" {
       () => {
         if (api.currentEntry?.key !== target.key) return end("not_applied");
         committed = true;
-        if (popped) end("applied");
+        if (popped) end("applied", poppedState);
       },
       () => end("not_applied"),
     );
@@ -797,9 +848,14 @@ function parseHref(href: string): URL | null {
   }
 }
 
+/**
+ * The address the page is at as far as Next is concerned: the one it has committed (see committedAddress), which is the
+ * address the tab shows except after a traversal to an entry a fragment link made on another route. Arrival, a push
+ * still pending or gone, and the board filters apply to are all judged by it.
+ */
 function currentUrl(): URL | null {
   if (typeof window === "undefined") return null;
-  return parseHref(`${window.location.pathname}${window.location.search}`);
+  return parseHref(committedAddress ?? locationAddress());
 }
 
 function displayLocation(url: URL | null): string | null {
@@ -908,6 +964,10 @@ async function confirmState(
 
 interface NavigationStart {
   readonly options?: { scroll?: boolean };
+  /** Replace the current entry (router.replace) rather than push one. */
+  readonly replace?: boolean;
+  /** See InFlightNavigation.closesView. */
+  readonly closesView?: boolean;
   /** The item the address shows in the modal; by default read from an item route. */
   readonly itemId?: string | null;
   /** The command's turn, when it claimed one before an await. */
@@ -924,13 +984,17 @@ function startNavigation(router: CommandRouterLike, target: string, expected: UR
     from: currentUrl(),
     itemId: start.itemId !== undefined ? start.itemId : itemRouteId(expected),
     seq: ++navigationSeq,
+    ...(start.closesView === true ? { closesView: true } : {}),
   };
   const requested = parseHref(target);
   if (requested !== null) {
     ownPushes.push({ target: requested, at: Date.now() });
     if (ownPushes.length > OWN_PUSH_MAX) ownPushes.shift();
   }
-  if (start.options) router.push(target, start.options);
+  if (start.replace === true && router.replace) {
+    if (start.options) router.replace(target, start.options);
+    else router.replace(target);
+  } else if (start.options) router.push(target, start.options);
   else router.push(target);
   return epoch;
 }
@@ -964,7 +1028,7 @@ function settle(epoch: number, outcome: VerifyOutcome): boolean {
     forgetWhenSettled(kept);
     return true;
   }
-  discardPendingNavigation(now);
+  discardPendingNavigation();
   return false;
 }
 
@@ -1006,12 +1070,17 @@ function stillPending(nav: InFlightNavigation, here: URL): boolean {
  * The address check behind stillPending. A push has landed only once its whole address shows, query included: from
  * /search?q=cold, a push to /search?q=warm is on the same route but has not landed, nor has one from /i/it_1?q=cold to
  * /i/it_1?q=warm while the modal already shows it_1. An item route has landed once its item also shows in the modal;
- * until then its address alone (on that item's full page, or while the modal mounts) keeps it pending.
+ * until then its address alone (on that item's full page, or while the modal mounts) keeps it pending. A close's
+ * replace that takes an item view down has landed once no item view shows at its address.
  */
 function pendingAt(nav: InFlightNavigation, here: URL): boolean {
   const atTarget = samePath(here, nav.target) && sameQuery(here, nav.target);
   if (nav.itemId !== null) {
     if (atTarget && mountedItemView(nav.itemId) === "modal") return false;
+    return nav.from === null || sameAddress(here, nav.from) || atTarget;
+  }
+  if (nav.closesView === true) {
+    if (atTarget && !isItemModalOpen()) return false;
     return nav.from === null || sameAddress(here, nav.from) || atTarget;
   }
   if (atTarget) return false;
@@ -1057,9 +1126,11 @@ function forgetWhenSettled(nav: InFlightNavigation): void {
  * Makes Next drop a navigation it has not committed. A history replace with the address the tab shows is a restore of
  * the current page from its own tree (Next syncs history.replaceState through ACTION_RESTORE): no request is made and
  * no route is intercepted, so it shows nothing new, even on a full item page, and the pending navigation is discarded.
+ * It is always the address the tab shows, fragment included, even where Next's view belongs to another (see
+ * committedAddress): the replace changes the current entry, and must not move it off the entry the person is on.
  */
-function discardPendingNavigation(here: URL): void {
-  window.history.replaceState(null, "", `${here.pathname}${here.search}${window.location.hash}`);
+function discardPendingNavigation(): void {
+  window.history.replaceState(null, "", `${locationAddress()}${window.location.hash}`);
 }
 
 function isItemModalOpen(): boolean {
@@ -1463,6 +1534,60 @@ export async function executeClientCommand(
             }),
           );
 
+  /**
+   * A close where Next shows an item view at an address that is not its own (see viewBehindAddress): it shows the page
+   * at the address the tab shows with a replace navigation, which makes Next render that page and gives the entry
+   * Next's own state. It adds no entry and goes nowhere else, so nothing is left to go back from. It is the close's own
+   * navigation, verified like one: a newer command supersedes it, and a stop discards it. The view is closed once Next
+   * has committed that address and no item view is mounted.
+   */
+  const showAddress = async (beforeRev: number): Promise<ClientCommandOutcome> => {
+    const shown = `${locationAddress()}${window.location.hash}`;
+    const expected = isSafeInternalHref(shown) ? parseHref(shown) : null;
+    if (expected === null || typeof env.router.replace !== "function") {
+      return finish(
+        failure("modal_still_open", `The item view is open over ${shown}, and this tab cannot show the page there; nothing was changed.`, {
+          actual: displayLocation(currentUrl()),
+          shownAddress: shown,
+          viewBehindAddress: true,
+        }),
+      );
+    }
+    const itemThere = itemRouteId(expected);
+    const epoch = startNavigation(env.router, shown, expected, {
+      options: { scroll: false },
+      replace: true,
+      itemId: itemThere,
+      closesView: itemThere === null,
+      turn,
+    });
+    ownPush = epoch;
+    const there = () => {
+      const now = currentUrl();
+      return now !== null && sameAddress(now, expected) && (itemThere === null ? !isItemModalOpen() : mountedItemView(itemThere) === "modal");
+    };
+    const outcome = await confirmState(there, epoch, limits(), beforeRev, readRevision);
+    const mayStillLand = settleOwn(epoch, outcome);
+    if (outcome === "cancelled") return droppedPush(`showing the page at ${shown}`, mayStillLand);
+    if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
+    if (outcome === "expired") return finish(expiredFailure("closing the item", null, mayStillLand));
+    if (outcome === "timeout" || outcome === "drifted") {
+      return finish(
+        failure("modal_still_open", `The item view is still open: the page at ${shown} did not show.`, {
+          actual: displayLocation(currentUrl()),
+          shownAddress: shown,
+          viewBehindAddress: true,
+          ...(outcome === "drifted" ? { drifted: true } : {}),
+          ...mayLand(mayStillLand),
+        }),
+      );
+    }
+    if (isItemModalOpen()) {
+      return finish(failure("modal_still_open", `The page at ${shown} is another item's view.`, { actual: displayLocation(currentUrl()), shownAddress: shown }));
+    }
+    return finish({ ok: true, result: { closed: true } });
+  };
+
   // The navigation this command has pushed, until it settles. A stop discards it at once, before Next can commit it: a
   // poll would leave it time to land.
   let ownPush: number | null = null;
@@ -1690,7 +1815,7 @@ export async function executeClientCommand(
           }
           const epoch = act(turn);
           inFlight = null;
-          if (pending) discardPendingNavigation(here);
+          if (pending) discardPendingNavigation();
           const beforeRev = readRevision();
           const stays = () => mountedItemView(command.id) === "page" && samePath(currentUrl() ?? here, here);
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
@@ -1812,7 +1937,7 @@ export async function executeClientCommand(
         if (unlanded && here && !isItemModalOpen()) {
           // Nothing is open yet. Discarding the unlanded open means a late open cannot land after this close and
           // leave the item open.
-          discardPendingNavigation(here);
+          discardPendingNavigation();
           // No item view, and the page stays where it was (on a full item page that is the open's own address) or at
           // least away from the open's address.
           const stays = () => {
@@ -1828,6 +1953,9 @@ export async function executeClientCommand(
           }
           return finish({ ok: true, result: { closed: false, discarded: displayLocation(unlanded.target) } });
         }
+        // An item view is open, but Next has not committed the address the tab shows: showing the page there closes it,
+        // where going back would leave that page instead.
+        if (viewBehindAddress()) return showAddress(beforeRev);
         // An item is open. Going back closes it, and as the newest navigation it also discards one still pending. The
         // traversal is owned until Next has applied it (see Traversal), so no later command acts before then.
         const owned = startTraversal(env.router);
@@ -1836,6 +1964,15 @@ export async function executeClientCommand(
             failure("modal_still_open", "There is no earlier page of this tab to go back to, so the item view is still open; nothing was changed.", {
               actual: displayLocation(here),
             }),
+          );
+        }
+        if (owned === "unverifiable") {
+          return finish(
+            failure(
+              "modal_still_open",
+              "This browser cannot show which page going back would reach, so the close did not go back; the item view is still open and nothing was changed.",
+              { actual: displayLocation(here), backUnverifiable: true },
+            ),
           );
         }
         const closeLimits = limits();
@@ -1858,6 +1995,14 @@ export async function executeClientCommand(
               backNotApplied: true,
             }),
           );
+        }
+        if (!owned.reachedNextEntry) {
+          // The back reached an entry a fragment link made, which Next ignores: it still shows the item view. Showing the
+          // page at that address closes it, unless a newer command has acted since the back (its own navigation does).
+          if (cancelled()) return dropped("the close went back, but the page there was not shown");
+          if (pastDeadline(meta.expiresAt)) return finish(expiredFailure("closing the item", null));
+          if (newestActed > turn) return finish(supersededFailure("closing the item", null));
+          if (viewBehindAddress()) return showAddress(beforeRev);
         }
         // Applied: the item view it left goes away, or the address it reached shows its own item view.
         let shown: "closed" | "open" | null = viewAfterBack();
