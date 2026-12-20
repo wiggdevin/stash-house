@@ -784,6 +784,22 @@ describe("open_item and close_modal are verified", () => {
     expect(here()).toBe("/");
   });
 
+  // In a real browser Next's popstate listener runs before the bridge's (listeners on window run in the order added) and
+  // React 19 commits the restore inside it, so the restore's commit comes before the bridge sees the popstate.
+  it("acks close_modal when Next commits the restore inside its own popstate listener (Navigation API)", async () => {
+    ackOk();
+    fake.syncTraversalRestore = true;
+    const api = fakeNavigationApi(0);
+    nextAt("/b/board-1");
+    nextGo("/i/it_1");
+    const modal = mountItem("it_1");
+    fake.onRender = (route) => route === "/b/board-1" && modal.remove();
+    const ack = await run({ type: "close_modal" }, { router: routerTo(), navigationWaitMs: 1000 });
+    expect(api.traverseTo).toHaveBeenCalledTimes(1);
+    expect(here()).toBe("/b/board-1");
+    expect(ack).toMatchObject({ ok: true, result: { closed: true } });
+  });
+
   it.each(["the Navigation API", "no Navigation API"])("fails close_modal when the item view stays open (%s)", async (mode) => {
     ackOk();
     const api = mode === "the Navigation API" ? fakeNavigationApi(0) : null;
