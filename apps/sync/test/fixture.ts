@@ -29,9 +29,15 @@ export const FIXTURE_PORTS: readonly number[] = [5540, 5541, 5542, 5543, 5544, 5
 
 export const testPortRoot = () => "/tmp/stash-house-test-ports";
 
-export async function reserveTestPort(root = testPortRoot()): Promise<{ port: number; release: () => void }> {
+/**
+ * How long reserveTestPort waits for a free fixture port: well past a busy suite's lease turnover, and safely under the
+ * 120 s budget of the longest tests that take one. A hook with a shorter budget of its own still ends at that budget.
+ */
+export const TEST_PORT_WAIT_MS = 90_000;
+
+export async function reserveTestPort(root = testPortRoot(), waitMs = TEST_PORT_WAIT_MS): Promise<{ port: number; release: () => void }> {
   mkdirSync(root, { recursive: true });
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
     for (const port of FIXTURE_PORTS) {
       const lock = join(root, "test-port-" + port);

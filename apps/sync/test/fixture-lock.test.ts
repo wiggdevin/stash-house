@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { repoRoot } from "@stash/data";
-import { reserveTestPort, testPortRoot } from "./fixture";
+import { FIXTURE_PORTS, TEST_PORT_WAIT_MS, reserveTestPort, testPortRoot } from "./fixture";
 
 it("keeps a live PID lock and reclaims a dead PID lock", async () => {
   const root = mkdtempSync(join(dirname(process.env.STASH_DB!), "test-port-lock-")), dead = spawnSync(process.execPath, ["-e", ""]);
@@ -27,4 +27,20 @@ it("keeps default lock folder outside repo and unaffected by TMPDIR", async () =
   try { expect(existsSync(join(before, "test-port-" + lease.port, "pid-" + process.pid))).toBe(true); } finally { lease.release(); }
   vi.stubEnv("TMPDIR", mkdtempSync(join(dirname(process.env.STASH_DB!), "own-tmp-")));
   try { expect(testPortRoot()).toBe(before); } finally { vi.unstubAllEnvs(); }
+});
+
+it("waits for a fixture port well past 30 s by default, and safely under the 120 s test budget", () => {
+  expect(TEST_PORT_WAIT_MS).toBeGreaterThanOrEqual(60_000);
+  expect(TEST_PORT_WAIT_MS).toBeLessThanOrEqual(100_000);
+});
+
+it("waits while every fixture port is held by a live process, takes the first one released, and gives up at its deadline", async () => {
+  const root = mkdtempSync(join(dirname(process.env.STASH_DB!), "test-port-busy-"));
+  const locks = FIXTURE_PORTS.map((port) => join(root, "test-port-" + port));
+  for (const lock of locks) { mkdirSync(lock); writeFileSync(join(lock, "pid-" + process.pid), String(process.pid)); }
+  await expect(reserveTestPort(root, 250)).rejects.toThrow("isolated test ports unavailable");
+  const freed = locks[3]!;
+  setTimeout(() => { unlinkSync(join(freed, "pid-" + process.pid)); rmdirSync(freed); }, 300);
+  const lease = await reserveTestPort(root, 5_000);
+  try { expect(lease.port).toBe(FIXTURE_PORTS[3]); } finally { lease.release(); }
 });
