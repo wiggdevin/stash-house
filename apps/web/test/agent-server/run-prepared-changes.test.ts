@@ -17,7 +17,7 @@ import { breakJournal, canBreakJournal, detachJournal, lineStart } from "./run-r
 
 const dir = tempStore("run-prepared-changes");
 const {
-  agentGlobals, agentStore, cancelRunChange, closeRun, confirmRunChange, MAX_RUN_CHANGES, preparedRunChange, prepareRunChange,
+  agentGlobals, agentStore, cancelRunChange, cancelRunChangeOutcome, closeRun, confirmRunChange, MAX_RUN_CHANGES, preparedRunChange, prepareRunChange,
   recordRunChange, runChangeRefusal, settleJobs, takeRunChanges,
 } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
@@ -220,6 +220,44 @@ describe("prepared changes count only once confirmed", () => {
     // Before: a kept change counted with no mark at all, so the cancelled removal went back on the recovered receipt.
     expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
     expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))!.changes).toEqual([board]);
+    expect(marks(run)).toEqual([]);
+  });
+
+  // The store refuses the mark's read or its removal, as SQLite busy does.
+  for (const statement of ["SELECT n FROM agent_change_marks", "DELETE FROM agent_change_marks"]) {
+    it(`a kept removal whose mark the store cannot take off (${statement.split(" ")[0]} busy) is not cancelled, so a lost last line cannot bring a cancel back (Devin's warning A on d6c5213)`, () => {
+      const run = liveRun(), board = { action: "create_board", boardId: "b_busy_unmark" }, k = { ...removal("n_busy_unmark"), clocks: { "5151": 1 } };
+      expect(recordRunChange(run.runId, board, "Created board")).toBe(true);
+      expect(prepareRunChange(run.runId, k, "Removed n_busy_unmark", { keepUnconfirmed: true })).toBe(2);
+      const path = run.journal!.path, before = readFileSync(path, "utf8"), prepare = DatabaseSync.prototype.prepare;
+      vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql.startsWith(statement)) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+        return prepare.call(this, sql);
+      });
+      // Before: the retract was written and the cancel answered "cancelled" with mark 2 still on the store, so a file
+      // that lost that last line at its newline put the cancelled removal back on the recovered receipt.
+      expect(cancelRunChangeOutcome(run.runId, 2)).toBe("kept");
+      vi.restoreAllMocks();
+      // Nothing was written: the change stays, marked, on both receipts alike.
+      expect([readFileSync(path, "utf8"), marks(run), preparedRunChange(run.runId, 2)]).toEqual([before, [1, 2], k]);
+      // With the store working again, the cancel holds by the store, whatever then happens to its retract line.
+      expect(cancelRunChangeOutcome(run.runId, 2)).toBe("cancelled");
+      expect(marks(run)).toEqual([1]);
+      crash(run);
+      const text = readFileSync(path, "utf8");
+      writeFileSync(path, text.slice(0, lineStart(text, '"t":"retract","n":2,')));
+      expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+      expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))!.changes).toEqual([board]);
+    });
+  }
+
+  it("a kept removal cancelled inside a store transaction is not cancelled: the mark's removal could still roll back, so the mark stays", () => {
+    const run = liveRun(), store = getStore(run.storeScope), k = { ...removal("n_cancel_in_tx"), clocks: { "5252": 1 } };
+    expect(prepareRunChange(run.runId, k, "Removed n_cancel_in_tx", { keepUnconfirmed: true })).toBe(1);
+    const before = readFileSync(run.journal!.path, "utf8");
+    store.transaction(() => expect(cancelRunChangeOutcome(run.runId, 1)).toBe("kept"));
+    expect([readFileSync(run.journal!.path, "utf8"), marks(run), preparedRunChange(run.runId, 1)]).toEqual([before, [1], k]);
+    expect(cancelRunChangeOutcome(run.runId, 1)).toBe("cancelled");
     expect(marks(run)).toEqual([]);
   });
 
