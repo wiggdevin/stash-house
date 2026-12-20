@@ -817,6 +817,13 @@ function observeCommit(nav: InFlightNavigation, view: NextView): void {
 const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationSeq > nav.seq;
 
 /**
+ * Next committed something other than `nav` after the person started a navigation of their own, so theirs took its
+ * place and `nav` cannot land. A push Next committed elsewhere with no navigation of the person's (an app redirect, say)
+ * is not this: its command waits and reports what the page shows.
+ */
+const personReplaced = (nav: InFlightNavigation) => nav.outcome === "gone" && otherNavigationSince(nav);
+
+/**
  * The history traversal a close_modal started, from then until Next has applied it. Next applies a traversal only when
  * its popstate arrives, a moment after it starts (39 ms in the browser, later on a busy tab), and the traversal drops
  * whatever navigation Next has pending then. So while one is outstanding, no command that navigates or closes acts:
@@ -1136,7 +1143,8 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-type VerifyOutcome = "matched" | "superseded" | "expired" | "cancelled" | "timeout" | "drifted";
+/** `dropped`: Next committed the person's own navigation in place of the command's push, so it cannot land (personReplaced). */
+type VerifyOutcome = "matched" | "superseded" | "dropped" | "expired" | "cancelled" | "timeout" | "drifted";
 interface VerifyLimits {
   readonly waitUntil: number;
   readonly expiresAt: number | null;
@@ -1234,12 +1242,14 @@ const pastDeadline = (expiresAt: number | null) => expiresAt !== null && Date.no
  * Polls until `matches` holds, a newer navigation command starts, the command's deadline passes or the wait runs out.
  * Supersession and the deadline are checked before the state, so a state that a newer command (or a late frame)
  * produced is never reported as this command's success. The first check runs after a frame, so an instant or
- * already-true state succeeds even with a zero wait.
+ * already-true state succeeds even with a zero wait. A command whose own push (`own`) the person's navigation replaced
+ * fails as soon as theirs lands (personReplaced), instead of waiting out the rest of its time: the push cannot land.
  */
-async function awaitState(matches: () => boolean, epoch: number, limits: VerifyLimits): Promise<VerifyOutcome> {
+async function awaitState(matches: () => boolean, epoch: number, limits: VerifyLimits, own: InFlightNavigation | null = null): Promise<VerifyOutcome> {
   await nextFrame();
   for (;;) {
     if (epoch !== navigationEpoch) return "superseded";
+    if (own !== null && personReplaced(own)) return "dropped";
     if (limits.signal?.aborted) return "cancelled";
     if (pastDeadline(limits.expiresAt)) return "expired";
     if (matches()) return "matched";
@@ -1263,8 +1273,9 @@ async function confirmState(
   limits: VerifyLimits,
   beforeRev: number,
   readRevision: () => number,
+  own: InFlightNavigation | null = null,
 ): Promise<VerifyOutcome> {
-  const outcome = await awaitState(matches, epoch, limits);
+  const outcome = await awaitState(matches, epoch, limits, own);
   if (outcome !== "matched") return outcome;
   await settleRevision(beforeRev, readRevision);
   if (epoch !== navigationEpoch) return "superseded";
@@ -1519,6 +1530,15 @@ function mountedItemView(id: string): "modal" | "page" | null {
   if (document.querySelector(`[data-testid="item-modal"] [data-testid="item-modal-body"][data-item-id="${esc}"]`)) return "modal";
   if (!isItemModalOpen() && document.querySelector(`[data-testid="item-page"][data-item-id="${esc}"]`)) return "page";
   return null;
+}
+
+/** The command's own push was dropped: Next committed the person's own navigation in its place (personReplaced). */
+function droppedFailure(what: string, expected: string | null): ClientCommandAckPayload {
+  return failure("superseded", `Another navigation took the place of the push for ${what} before it was confirmed.${pushSentence("dropped")}`, {
+    ...(expected !== null ? { expected } : {}),
+    actual: displayLocation(currentUrl()),
+    ...pushDetails("dropped"),
+  });
 }
 
 function supersededFailure(what: string, expected: string | null): ClientCommandAckPayload {
@@ -1951,10 +1971,11 @@ export async function executeClientCommand(
         (itemThere === null ? !isItemModalOpen() : mountedItemView(itemThere) === "modal")
       );
     };
-    const outcome = await confirmState(there, epoch, limits(), beforeRev, readRevision);
+    const outcome = await confirmState(there, epoch, limits(), beforeRev, readRevision, nav);
     const fate = await settleOwn(epoch, outcome, nav);
     if (outcome === "cancelled") return droppedPush(`showing the page at ${href}`, fate);
     if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
+    if (outcome === "dropped") return finish(droppedFailure(`showing the page at ${href}`, href));
     if (outcome === "expired") return finish(expiredFailure("closing the item", null, fate));
     if (outcome === "timeout" || outcome === "drifted") {
       return finish(
@@ -2063,10 +2084,11 @@ export async function executeClientCommand(
             (!needsModal || (itemId !== null && mountedItemView(itemId) === "modal"))
           );
         };
-        const outcome = await confirmState(atTarget, epoch, limits(), beforeRev, readRevision);
+        const outcome = await confirmState(atTarget, epoch, limits(), beforeRev, readRevision, pushed);
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush(`the navigation to ${target}`, fate);
         if (outcome === "superseded") return finish(supersededFailure(what, target));
+        if (outcome === "dropped") return finish(droppedFailure(what, target));
         if (outcome === "expired") return finish(expiredFailure(what, target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
           const actual = shownAt();
@@ -2140,10 +2162,11 @@ export async function executeClientCommand(
         ownPush = epoch;
         const pushed = inFlight;
         const applied = () => pushed?.outcome === "landed" && showsQuery();
-        const outcome = await confirmState(applied, epoch, limits(), beforeRev, readRevision);
+        const outcome = await confirmState(applied, epoch, limits(), beforeRev, readRevision, pushed);
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush("the filters", fate);
         if (outcome === "superseded") return finish(supersededFailure("the filters", target));
+        if (outcome === "dropped") return finish(droppedFailure("the filters", target));
         if (outcome === "expired") return finish(expiredFailure("the filters", target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
           const now = currentUrl();
@@ -2279,10 +2302,11 @@ export async function executeClientCommand(
         ownPush = epoch;
         const pushed = inFlight;
         const shown = () => pushed?.outcome === "landed" && showsItem();
-        const outcome = await confirmState(shown, epoch, limits(), beforeRev, readRevision);
+        const outcome = await confirmState(shown, epoch, limits(), beforeRev, readRevision, pushed);
         const fate = await settleOwn(epoch, outcome, pushed);
         if (outcome === "cancelled") return droppedPush(what, fate);
         if (outcome === "superseded") return finish(supersededFailure(what, target));
+        if (outcome === "dropped") return finish(droppedFailure(what, target));
         if (outcome === "expired") return finish(expiredFailure(what, target, fate));
         if (outcome === "timeout" || outcome === "drifted") {
           const now = currentUrl();

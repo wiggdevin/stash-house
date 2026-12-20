@@ -962,7 +962,7 @@ describe("open_item and close_modal are verified", () => {
     await sleep(270);
     expect(here()).toBe("/b/person");
     expect(router.restores).not.toHaveBeenCalled();
-    expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", actual: "/b/person" } });
+    expect(await open).toMatchObject({ ok: false, result: { reason: "superseded", push: "dropped", actual: "/b/person" } });
     expect(document.querySelector('[data-testid="item-modal"]')).toBeNull();
     expect(postedAcks(f).map((a) => [a.commandId, a.ok])).toEqual([
       ["cmd_close", false],
@@ -988,7 +988,7 @@ describe("open_item and close_modal are verified", () => {
     await sleep(270);
     expect(here()).toBe("/b/person");
     expect(router.restores).not.toHaveBeenCalled();
-    expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open" } });
+    expect(await open).toMatchObject({ ok: false, result: { reason: "superseded", push: "dropped" } });
   });
 
   it("keys count only for the navigation they start: typing, Enter and Escape alone discard, a search or a back does not", async () => {
@@ -1158,6 +1158,22 @@ describe("open_item and close_modal are verified", () => {
     expect(close.result).not.toHaveProperty("pending");
   });
 
+  it("fails a push as soon as the person's own navigation lands in its place, not after the whole wait", async () => {
+    ackOk();
+    nextAt("/b/board-1");
+    const router = nextLikeRouter({ delayMs: 100 });
+    const started = Date.now();
+    const nav = runPushed({ type: "navigate", href: "/b/x" }, { router, navigationWaitMs: 6000 }, "cmd_nav");
+    clickControl();
+    router.push("/b/person");
+    const ack = await nav;
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(here()).toBe("/b/person");
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded", push: "dropped", expected: "/b/x", actual: "/b/person" } });
+    expect(ack.result).not.toHaveProperty("mayStillLand");
+    expect(router.restores).not.toHaveBeenCalled();
+  });
+
   it("does not report as pending an open whose page has since committed the person's navigation", async () => {
     ackOk();
     nextAt("/b/board-1");
@@ -1170,7 +1186,7 @@ describe("open_item and close_modal are verified", () => {
     const close = await run({ type: "close_modal" }, { router }, "cmd_close");
     expect(close).toMatchObject({ ok: true, result: { closed: false } });
     expect(close.result).not.toHaveProperty("pending");
-    expect(await open).toMatchObject({ ok: false, result: { reason: "item_not_open", actual: "/b/person" } });
+    expect(await open).toMatchObject({ ok: false, result: { reason: "superseded", push: "dropped", actual: "/b/person" } });
   });
 
   it("a push the person's navigation replaced stays gone when the page comes back to its address", async () => {
@@ -1190,7 +1206,7 @@ describe("open_item and close_modal are verified", () => {
     router.push("/i/it_1");
     await vi.waitFor(() => expect(here()).toBe("/i/it_1"));
     const ack = await nav;
-    expect(ack).toMatchObject({ ok: false, result: { reason: "navigation_mismatch" } });
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded", push: "dropped" } });
     expect(ack.result).not.toHaveProperty("mayStillLand");
     expect(router.restores).not.toHaveBeenCalled();
     // Nothing is pending, so a close shows the page the item views were opened over, and closes the modal.
@@ -1213,7 +1229,7 @@ describe("open_item and close_modal are verified", () => {
     await vi.waitFor(() => expect(here()).toBe("/b/board-1"));
     document.querySelector('[data-testid="item-modal"]')?.remove();
     const ack = await open;
-    expect(ack).toMatchObject({ ok: false, result: { reason: "item_not_open" } });
+    expect(ack).toMatchObject({ ok: false, result: { reason: "superseded", push: "dropped" } });
     expect(ack.result).not.toHaveProperty("mayStillLand");
     const close = await run({ type: "close_modal" }, { router }, "cmd_close");
     expect(close).toMatchObject({ ok: true, result: { closed: false } });
