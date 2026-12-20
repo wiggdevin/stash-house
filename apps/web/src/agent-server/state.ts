@@ -1,4 +1,4 @@
-import { agentChangeMarks, AgentStore, clearAgentChangeMarks, getStore, markAgentChange, type Store } from "@stash/data";
+import { agentChangeMarks, AgentStore, getStore, markAgentChange, unmarkAgentChange } from "@stash/data";
 import type { ChatEvent, RunContext, StoreScope } from "@stash/schema";
 import type { RetractOutcome, RunJournal } from "./recovery/journal";
 
@@ -245,26 +245,15 @@ export function retractRunChange(runId: string | null | undefined, change: Recor
 /**
  * Takes change n's commit mark off the run's store, for a change whose write did not happen. True when the store
  * certainly holds no mark for it now (there was none, or it was taken off); false when the store cannot say or could
- * not take it off, so recovery may still count it by its mark.
+ * not take it off, so recovery may still count it by its mark. Reads first, so a change with no mark (the usual case)
+ * writes nothing, not even inside a caller's transaction; inside one, the removal is part of it.
  */
 function unmarked(run: LiveRun, n: number): boolean {
-  try { unmarkAgentChangeLocalShim(getStore(run.storeScope), run.runId, n); return true; } catch { return false; }
-}
-
-/**
- * LOCAL SHIM until @stash/data has a per-change unmark (PR "Needs integrator": `unmarkAgentChange(store, runId, n)`, a
- * DELETE of that one row of agent_change_marks; then this calls it). Takes change n's mark off using the run-wide
- * calls, in one transaction: the run's other marks are cleared with it and written back. Reads first, so a change
- * with no mark (the usual case) writes nothing, not even inside a caller's transaction. Throws when the store cannot.
- */
-function unmarkAgentChangeLocalShim(store: Store, runId: string, n: number): void {
-  if (!agentChangeMarks(store, runId).has(n)) return;
-  store.transaction(() => {
-    const marks = agentChangeMarks(store, runId);
-    if (!marks.delete(n)) return;
-    clearAgentChangeMarks(store, runId);
-    for (const other of marks) markAgentChange(store, runId, other);
-  });
+  try {
+    const store = getStore(run.storeScope);
+    if (agentChangeMarks(store, run.runId).has(n)) unmarkAgentChange(store, run.runId, n);
+    return true;
+  } catch { return false; }
 }
 
 function isJson(v: unknown): boolean {
