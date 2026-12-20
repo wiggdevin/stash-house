@@ -7,11 +7,11 @@ import {
 } from "@stash/doc";
 import {
   resolveChromeConfig, scopeKey, type CanvasChromeConfig, type CanvasToolDef, type ComponentArtifact,
-  type LivePanelNode, type PlaceAssetOutcome, type PlaceAssetsItemInput, type WorkspaceAgentToolName,
+  type LivePanelNode, type PlaceAssetOutcome, type PlaceAssetsItemInput, type PlaceAssetsResult, type WorkspaceAgentToolName,
 } from "@stash/schema";
 import type { AbstractType, Doc } from "yjs";
 import { inCanvasOrder } from "./canvas-order";
-import { ToolError } from "./errors";
+import { CanvasWriteRefused, ToolError } from "./errors";
 import { clientAckErrorText, clientAckProblem } from "./client-ack";
 import { cardDrawOf } from "./maker/canvas";
 import {
@@ -92,8 +92,8 @@ async function withTargetCanvas<T>(
  * confirms the copy it wrote to. With `fresh`, that copy first holds everything the sync server holds (latest), so a
  * call that judges what is already on the canvas sees what others stored that the server has not broadcast to it yet.
  */
-function inTargetCanvasOrder<T>(ctx: ToolContext, canvasId: string | undefined, toolName: string, fn: (target: TargetCanvas) => Promise<T>, { fresh = false } = {}): Promise<T> {
-  return withTargetCanvas(ctx, canvasId, toolName, (first) => inCanvasOrder(first.doc, async () => fn(await (fresh ? first.refresh() : first.reacquire()))));
+function inTargetCanvasOrder<T>(ctx: ToolContext, canvasId: string | undefined, toolName: string, fn: (target: TargetCanvas & { refresh: () => Promise<TargetCanvas> }) => Promise<T>, { fresh = false } = {}): Promise<T> {
+  return withTargetCanvas(ctx, canvasId, toolName, (first) => inCanvasOrder(first.doc, async () => fn({ ...(await (fresh ? first.refresh() : first.reacquire())), refresh: first.refresh })));
 }
 /** The canvas `id` as a live card of item `itemId` placed by `o`, or undefined. */
 const liveCard = (doc: Doc, id: string, itemId: string, o: OpOrigin): Json | undefined => {
@@ -112,12 +112,15 @@ async function researchCall(ctx: ToolContext, tool: "research_web" | "save_web_a
   return out && typeof out === "object" && !Array.isArray(out) ? (out as Json) : {};
 }
 
+/** The error of a call whose writes the sync server did not confirm: it names the call and says a repeat is safe. */
+const unconfirmed = (what: string, e: unknown): ToolError =>
+  new ToolError(`${what}: the sync server has not confirmed the canvas (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again in this run to confirm it; it writes nothing twice`);
 /** Waits for the sync server to confirm this copy of the canvas; a refusal names the call and says a repeat is safe. */
 async function confirmSync(flush: () => Promise<void>, what: string): Promise<void> {
-  try { await flush(); } catch (e) {
-    throw new ToolError(`${what}: the sync server has not confirmed the canvas (${clipError(e instanceof Error ? e.message : String(e))}); send the same call again in this run to confirm it; it writes nothing twice`);
-  }
+  try { await flush(); } catch (e) { throw unconfirmed(what, e); }
 }
+/** A place_assets write the sync server refused as a whole, on the call's first try: the call judges its slots again. */
+class PlaceAgain extends Error {}
 
 function assertLockEditable(ctx: ToolContext, doc: Doc, ids: readonly string[]): void {
   const me = origin(ctx), selected = ctx.config.context.selectedNodeIds;
@@ -613,9 +616,11 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
     const gap = input.gap ?? PLACEMENT_GAP;
     const o = origin(ctx);
 
-    // the slots are read only after any removal on this canvas has settled, as in save_web_asset, and on the canvas as
-    // the sync server holds it: a card someone deleted is judged deleted even before its deletion reached this copy
-    return inTargetCanvasOrder(ctx, input.canvasId, "place_assets", async ({ canvasId, doc, workspaceId, flush, latest }) => {
+    // One try judges every slot on `target` and writes what is missing there. The sync server refuses a placement update
+    // as a whole when one of its slots was filled first by a write this copy had not seen (the first exact writer it
+    // stored keeps a key), and the peer reloads. A refused first try writes nothing, so the call tries once more on the
+    // reloaded canvas, as a repeat would: the entries whose slots are free are placed, and the contested one fails alone.
+    const attempt = async ({ canvasId, doc, workspaceId, flush, latest }: TargetCanvas, first: boolean): Promise<PlaceAssetsResult> => {
       const ctxForDraw = workspaceId && workspaceId !== ctx.workspaceId ? { ...ctx, workspaceId } : ctx;
       const slots = placementSlots(input, { canvasId, origin: o, runId: ctx.config.runId });
       const failed = new Map<number, PlaceAssetFailure>();
@@ -768,7 +773,7 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       // slot is confirmed by the write that placed it, never held up by another call's later write.
       for (const had of existing.values()) holdsNode(doc, had.nodeId);
       if (result.nodeIds.length) {
-        await confirmSync(flush, `place_assets on canvas ${canvasId}`);
+        try { await flush(); } catch (e) { throw first && e instanceof CanvasWriteRefused ? new PlaceAgain() : unconfirmed(`place_assets on canvas ${canvasId}`, e); }
       }
       if (result.nodeIds.length) {
         // Two calls that fill one slot at once (the same operation and key, on two peers) each write it while it is
@@ -805,6 +810,16 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
         throw new ToolError(`place_assets placed nothing on canvas ${canvasId}${note}: ${JSON.stringify({ counts: result.counts, outcomes: result.outcomes, ...(result.retry ? { retry: result.retry } : {}) })}`);
       }
       return result;
+    };
+    // the slots are read only after any removal on this canvas has settled, as in save_web_asset, and on the canvas as
+    // the sync server holds it: a card someone deleted is judged deleted even before its deletion reached this copy
+    return inTargetCanvasOrder(ctx, input.canvasId, "place_assets", async (target) => {
+      try { return await attempt(target, true); } catch (e) {
+        if (!(e instanceof PlaceAgain)) throw e;
+        let again: TargetCanvas;
+        try { again = await target.refresh(); } catch (err) { throw unconfirmed(`place_assets on canvas ${target.canvasId}`, err); }
+        return attempt(again, false);
+      }
     }, { fresh: true });
   },
 

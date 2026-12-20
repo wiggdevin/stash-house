@@ -848,28 +848,62 @@ it("two peers that fill one slot at once with different items (same operation an
     const [low, high] = one.doc.clientID < two.doc.clientID ? [one, two] : [two, one];
     const api = async () => jsonRes(404, { error: "not found" });
     const entry = (itemId: string) => ({ operationId: "op-race", items: [{ itemId, key: "hero", x: 0, y: 0 }] }) as never;
-    // the lower id hears of the other peer's placement late: after the server acknowledged its own
+    // the lower id hears of the other peer's placement late: the other peer fills the slot right after this call read
+    // the canvas, so both write the slot while it is empty in their own copy
     const release = holdBroadcasts(low);
     try {
-      const won = (await H.place_assets(env.ctxFor(high, api), entry("syn-b"))) as { nodeIds: string[]; outcomes: { status: string }[] };
-      expect(won.outcomes.map((o) => o.status)).toEqual(["placed"]);
-      const slot = won.nodeIds[0]!;
-      expect(get(low.doc, "artboards", slot)).toBeUndefined(); // not seen yet: the slot is empty in its copy
-      let lost = await H.place_assets(env.ctxFor(low, api), entry("syn-a")).then(() => null, (e: Error) => e);
+      const ctx = env.ctxFor(low, api), read = ctx.latest!;
+      let slot: string | null = null;
+      ctx.latest = async () => {
+        await read();
+        if (slot) return;
+        const won = (await H.place_assets(env.ctxFor(high, api), entry("syn-b"))) as { nodeIds: string[]; outcomes: { status: string }[] };
+        expect(won.outcomes.map((o) => o.status)).toEqual(["placed"]);
+        slot = won.nodeIds[0]!;
+        expect(get(low.doc, "artboards", slot)).toBeUndefined(); // not seen yet: the slot is empty in its copy
+      };
       // A sync server that keeps a key with the first exact writer stored (lane 2, after e812d5f) refuses this write and
-      // the peer reloads, so the call asks to be sent again; sent again, it finds the slot filled on the reloaded copy.
-      // One that lets Yjs keep the higher client id stores it, and the call's recheck finds the slot taken at once.
-      if (lost && !lost.message.startsWith("place_assets placed nothing")) {
-        expect(lost.message).toContain("the sync server refused a change that removed or replaced canvas entries");
-        expect(lost.message).toContain("send the same call again in this run");
-        lost = await H.place_assets(env.ctxFor(low, api), entry("syn-a")).then(() => null, (e: Error) => e);
-      }
+      // the peer reloads, so the call judges the slot again on the reloaded copy and finds it filled. One that lets Yjs
+      // keep the higher client id stores it, and the call's recheck finds the slot taken at once.
+      const lost = await H.place_assets(ctx, entry("syn-a")).then(() => null, (e: Error) => e);
       expect(lost?.message).toMatch(/^place_assets placed nothing on canvas slot-race: /);
       expect(JSON.parse(lost!.message.slice(lost!.message.indexOf(": ") + 2)).outcomes).toEqual([
         expect.objectContaining({ index: 0, itemId: "syn-a", status: "failed", code: "slot_conflict", retryable: false }),
       ]);
       // the canvas kept the higher id's write: syn-b at that id, syn-a nowhere
       expect(env.storedDoc((d) => [itemsOf(d, "syn-b"), itemsOf(d, "syn-a")])).toEqual([[slot], []]);
+    } finally { release(); }
+  });
+}, 30_000);
+
+it("a batch with one slot another peer filled first places its other entries and reports that one alone as a slot_conflict, even when the server refuses the batch's first write", async () => {
+  await withSync("slot-race-mixed", async (env) => {
+    const one = await env.agent({ timeoutMs: 3000 }), two = await env.agent({ timeoutMs: 3000 });
+    const [low, high] = one.doc.clientID < two.doc.clientID ? [one, two] : [two, one];
+    const api = async () => jsonRes(404, { error: "not found" });
+    const release = holdBroadcasts(low);
+    try {
+      // the other peer fills hero right after this call read the canvas, and this call hears of it only later: it judges
+      // hero free and writes both entries in one update, which the server refuses as a whole (the first exact writer
+      // it stored keeps a key), so side's card is refused with it
+      const ctx = env.ctxFor(low, api), read = ctx.latest!, stale = low.doc;
+      let hero: string | null = null;
+      ctx.latest = async () => {
+        await read();
+        if (hero) return;
+        hero = ((await H.place_assets(env.ctxFor(high, api), { operationId: "op-mixed", items: [{ itemId: "syn-b", key: "hero", x: 0, y: 0 }] } as never)) as { nodeIds: string[] }).nodeIds[0]!;
+        expect(get(low.doc, "artboards", hero)).toBeUndefined();
+      };
+      const out = (await H.place_assets(ctx, { operationId: "op-mixed", items: [{ itemId: "syn-a", key: "hero", x: 0, y: 0 }, { itemId: "syn-c", key: "side", x: 600, y: 0 }] } as never)) as { nodeIds: string[]; outcomes: { index: number; status: string; code?: string; retryable?: boolean; nodeId?: string }[] };
+      expect(ctx.canvas).not.toBe(stale); // the refusal reloaded the copy
+      expect(out.outcomes).toEqual([
+        expect.objectContaining({ index: 0, itemId: "syn-a", status: "failed", code: "slot_conflict", retryable: false }),
+        expect.objectContaining({ index: 1, itemId: "syn-c", status: "placed" }),
+      ]);
+      const side = out.outcomes[1]!.nodeId!;
+      expect(out.nodeIds).toEqual([side]);
+      // what the call reports placed is on the server; the contested key keeps the first writer's card
+      expect(env.storedDoc((d) => [itemsOf(d, "syn-b"), itemsOf(d, "syn-a"), itemsOf(d, "syn-c")])).toEqual([[hero], [], [side]]);
     } finally { release(); }
   });
 }, 30_000);
