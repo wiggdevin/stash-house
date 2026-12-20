@@ -16,7 +16,7 @@ import { clearRunLeftovers, legacyJournal, legacyLine, lineStart, lineWith, next
 const dir = tempStore("run-recovery-evidence");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
 const recovery = await import("@/agent-server/recovery");
-const { journalLine, MAX_JOURNAL_BYTES, openRunJournal, readRunJournal } = await import("@/agent-server/recovery/journal");
+const { journalLine, MAX_JOURNAL_BYTES, openRunJournal, readRunJournal, setJournalAside } = await import("@/agent-server/recovery/journal");
 const {
   agentChangeMarks, clearAgentChangeMarks, deleteUploads, getIdentityStore, getStore, holdChangeMedia, markAgentChange, MEDIA_HOLD_TTL_MS, ReceiptStore,
   saveUpload, setPendingAgentChanges, sweepWorkspaceUploads, uploadExists,
@@ -571,7 +571,17 @@ describe("a commit mark whose change line is gone holds the upload sweep back (D
     setPendingAgentChanges(null);
   });
 
-  it("only a mark whose line is in neither its journal nor its live run holds the sweep, and only where that journal counts", () => {
+  it("a set-aside journal still answers for its run's marks: a marked change whose line is there holds nothing back", () => {
+    const c = conversation("Aside and whole"), store = getStore(c.scope), ws = c.scope.workspaceId, { runId, journal } = leftJournal(c);
+    const board = { action: "create_board", boardId: `b_${runId.slice(2, 10)}` };
+    expect(journal.change(board, "Created board")).toBe(1);
+    markAgentChange(store, runId, 1);
+    journal.keep();
+    setJournalAside(journal.path);
+    expect([existsSync(`${journal.path}.failed`), recovery.pendingRunChanges(ws), recovery.pendingRunChanges()]).toEqual([true, [board], [board]]);
+  });
+
+  it("only a mark whose line is in neither its journal nor its live run holds the sweep, and only that of its own workspace", () => {
     const c = conversation("Marks and lines"), store = getStore(c.scope), ws = c.scope.workspaceId, { runId, journal } = leftJournal(c);
     const board = { action: "create_board", boardId: `b_${runId.slice(2, 10)}` }, lost = { action: "create_board", boardId: `b_${runId.slice(10, 18)}` };
     expect(journal.change(board, "Created board")).toBe(1);
@@ -584,7 +594,7 @@ describe("a commit mark whose change line is gone holds the upload sweep back (D
     writeFileSync(journal.path, text.slice(0, lineStart(text, '"t":"change","n":2,')));
     expect(readRunJournal(journal.path)).toMatchObject({ uncertain: false, changes: [{ n: 1 }] });
     // Change 2's line is lost at a line boundary: the sweep of its workspace, and of every workspace, is held; that of
-    // a workspace the journal does not count for is not.
+    // another workspace is not.
     expect(() => recovery.pendingRunChanges(ws)).toThrow(`committed change 2 of agent run ${runId} has no journal line`);
     expect(() => recovery.pendingRunChanges()).toThrow(`committed change 2 of agent run ${runId}`);
     expect(recovery.pendingRunChanges("ws_other")).toEqual([]);
@@ -602,15 +612,66 @@ describe("a commit mark whose change line is gone holds the upload sweep back (D
     journal.discard();
   });
 
-  it("a journal whose run's member is no longer active holds back its workspace's sweep: the run's marks cannot be read", () => {
-    const c = conversation("Member gone"), ws = "ws_member_gone", { runId, journal } = leftJournal(c, { workspaceId: ws, userId: "u_member_gone" });
-    expect(journal.change({ action: "create_board", boardId: "b_member_gone" }, "Created board")).toBe(1);
+  // How a journal can lose its run whole: cut inside its header or to nothing, or gone (a file that never reached the
+  // disk, since creating one flushes no folder, or one a person removed).
+  const losses: Array<[string, number | null]> = [["to zero bytes", 0], ["to its first 15 bytes", 15], ["away whole", null]];
+  for (const [how, cut] of losses) {
+    it(`a committed deletion whose journal is cut ${how}: recovered or not, its upload outlives the media hold while mark 1 stands (Devin's blocker on d6c5213)`, () => {
+      const c = conversation(`Journal cut ${how}`), store = getStore(c.scope), ws = c.scope.workspaceId, { runId, journal } = leftJournal(c);
+      setPendingAgentChanges(null);
+      recovery.registerPendingRunChanges();
+      const media = saveUpload(PNG_1X1, store).path, loose = saveUpload(PNG_1X1, store).path;
+      const change = store.transaction(() => holdChangeMedia(store, { action: "delete_item", itemId: `i_${runId.slice(2, 10)}`, media: { root: "store", path: media } }));
+      expect(journal.change(change, "Deleted 1 item")).toBe(1);
+      markAgentChange(store, runId, 1);
+      journal.keep();
+      if (cut === null) rmSync(journal.path); else truncateSync(journal.path, cut);
+      quiet();
+      const day = 86_400_000, start = Date.now();
+      const swept = (at: number) => sweepWorkspaceUploads(getIdentityStore(), at).filter((g) => g.startsWith(`${ws}/`));
+      const held = () => {
+        expect(() => recovery.pendingRunChanges(ws)).toThrow(`committed change 1 of agent run ${runId} has no journal line`);
+        expect(() => recovery.pendingRunChanges()).toThrow(`committed change 1 of agent run ${runId} has no journal line`);
+        for (const days of [32, 33]) expect(swept(start + days * day)).toEqual([]);
+        expect([deleteUploads([media, loose], store), uploadExists(media, store), uploadExists(loose, store)]).toEqual([0, true, true]);
+      };
+      // Before: the scan took the empty or cut header for no run at all and the check read marks only for runs whose
+      // header it read, so the sweep after the media hold deleted the upload while mark 1 said its write had committed.
+      held();
+      // Recovery has no run to finish: past the header's grace a cut header is set aside, and an absent file is nothing.
+      expect(recovery.recoverInterruptedRuns(start + recovery.HEADER_GRACE_MS + 1)).toMatchObject({ recovered: [], failed: [] });
+      expect([existsSync(journal.path), existsSync(`${journal.path}.failed`), receiptOf(c, runId), [...agentChangeMarks(store, runId)]])
+        .toEqual([false, cut !== null, null, [1]]);
+      held();
+      // Once a person settles it (the file gone, the run's marks cleared), the sweep goes on as usual.
+      forget(c, runId, journal.path);
+      expect(recovery.pendingRunChanges(ws)).toEqual([]);
+      expect(swept(start + 32 * day)).toEqual(expect.arrayContaining([`${ws}/${media}`, `${ws}/${loose}`]));
+      setPendingAgentChanges(null);
+    });
+  }
+
+  it("a member who left, with a journal of no changes and no marks, never holds the workspace's sweep back (Devin's warning B on d6c5213)", () => {
+    const c = conversation("Member left"), store = getStore(c.scope), ws = c.scope.workspaceId, left = `u_left_${randomBytes(6).toString("hex")}`;
+    const db = getIdentityStore().db;
+    db.prepare("INSERT INTO users(id,created_at) VALUES (?,0)").run(left);
+    db.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,status,joined_at,updated_at) VALUES (?,?,'member','left',0,0)").run(ws, left);
+    const { runId, journal } = leftJournal(c, { userId: left });
     journal.keep();
-    for (const scan of [ws, undefined]) expect(() => recovery.pendingRunChanges(scan)).toThrow(`the commit marks of agent run ${runId} cannot be read`);
-    expect(recovery.pendingRunChanges(c.scope.workspaceId)).toEqual([]);
-    // Once a person removes the file, the sweep goes on.
-    rmSync(journal.path);
+    setPendingAgentChanges(null);
+    recovery.registerPendingRunChanges();
+    quiet();
+    const day = 86_400_000, start = Date.now(), first = saveUpload(PNG_1X1, store).path;
+    // Before: the run's marks were read as the member who left, which the store refuses, so the sweep skipped the
+    // workspace on every pass, for good.
     expect(recovery.pendingRunChanges(ws)).toEqual([]);
+    expect(sweepWorkspaceUploads(getIdentityStore(), start + 32 * day)).toContain(`${ws}/${first}`);
+    const second = saveUpload(PNG_1X1, store).path;
+    expect(sweepWorkspaceUploads(getIdentityStore(), start + 33 * day)).toContain(`${ws}/${second}`);
+    // A mark of that run without its line still holds the workspace back, whoever the run's member was.
+    db.prepare("INSERT INTO agent_change_marks (workspace_id, run_id, n, created_at) VALUES (?, ?, 1, ?)").run(ws, runId, new Date().toISOString());
+    expect(() => recovery.pendingRunChanges(ws)).toThrow(`committed change 1 of agent run ${runId} has no journal line`);
+    setPendingAgentChanges(null);
   });
 });
 
