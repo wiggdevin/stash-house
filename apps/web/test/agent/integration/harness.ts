@@ -446,18 +446,16 @@ export function apiRouter(entries: RouteEntry[], unknown: string[] = []) {
   };
 }
 
-/** The shared fixture ports (apps/sync/test/fixture.ts reserveTestPort). */
-export const FIXTURE_PORTS: readonly number[] = [5540, 5541, 5542, 5543, 5544, 5545];
 /**
- * Why an API origin is not a file's own, empty when it is: it must be 127.0.0.1 on a port outside FIXTURE_PORTS, and
- * FIXTURE_PORTS must still be the list reserveTestPort walks, so a change there cannot leave this check on stale ports.
+ * Why an API origin is not a file's own, empty when it is: it must be 127.0.0.1 on a port outside `fixturePorts`, the
+ * FIXTURE_PORTS list apps/sync/test/fixture.ts exports and reserveTestPort walks. Callers pass the list from their own
+ * import of the fixture, so this check always reads the ports reserveTestPort uses.
  */
-export function apiPortProblems(origin: string): string[] {
+export function apiPortProblems(origin: string, fixturePorts: readonly number[]): string[] {
   const url = new URL(origin), problems: string[] = [];
   if (url.hostname !== "127.0.0.1") problems.push(`host ${url.hostname} is not 127.0.0.1`);
-  if (FIXTURE_PORTS.includes(Number(url.port))) problems.push(`port ${url.port} is a shared fixture port`);
-  const fixture = readFileSync(new URL("../../../../sync/test/fixture.ts", import.meta.url), "utf8");
-  if (!fixture.includes(`[${FIXTURE_PORTS.join(", ")}]`)) problems.push("FIXTURE_PORTS is not the list reserveTestPort walks");
+  if (fixturePorts.length === 0) problems.push("no fixture ports given");
+  if (fixturePorts.includes(Number(url.port))) problems.push(`port ${url.port} is a shared fixture port`);
   return problems;
 }
 /**

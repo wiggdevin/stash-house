@@ -30,7 +30,7 @@ process.env.USER ||= "lane8";
 
 const { getStore } = await import("@stash/data");
 const { listItemNodes, root } = await import("@stash/doc");
-const { withFixtureDoc } = await import("../../../../sync/test/fixture");
+const { withFixtureDoc, FIXTURE_PORTS } = await import("../../../../sync/test/fixture");
 const { agentGlobals, settleJobs } = await import("@/agent-server/state");
 const { researchResultId } = await import("@/agent-server/research");
 const { solidPng } = await import("@/agent-server/providers/mock");
@@ -167,7 +167,7 @@ const researchItems = () => store().listItems().filter((i) => (i.provenance.sour
 describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, failed subset retried", () => {
   it("serves its API on a port of its own, so the unknown-route guard counts only this file's requests", () => {
     // Other files aim at the shared fixture ports (a WebSocket attempt there reaches a plain API as "GET /").
-    expect(apiPortProblems(srv.origin)).toEqual([]);
+    expect(apiPortProblems(srv.origin, FIXTURE_PORTS)).toEqual([]);
   });
   it("keeps source choice and provenance end to end and retries only what failed, without duplicates", { timeout: 120_000 }, async () => {
     useFixtures();

@@ -29,7 +29,7 @@ process.env.USER ||= "lane8";
 
 const { getStore, ReceiptStore, ChromeStore, readBoardRow, readBoardSaveRows, readItemMembershipRows, readItemRow, readItemSaveRows } = await import("@stash/data");
 const { createSection, placeItem, root, setLocked, setParent, LOCAL } = await import("@stash/doc");
-const { withFixtureDoc } = await import("../../../../sync/test/fixture");
+const { withFixtureDoc, FIXTURE_PORTS } = await import("../../../../sync/test/fixture");
 const { agentGlobals, agentStore, settleJobs } = await import("@/agent-server/state");
 const { RESTART_MESSAGE, receiptIdFor, recoverInterruptedRuns } = await import("@/agent-server/recovery");
 const chat = await import("@/app/api/agent/chat/route");
@@ -66,7 +66,7 @@ let dataDir = "";
 // every request the router cannot match is this file's own (other files' WebSocket attempts there arrive as "GET /").
 const startStack = async () => {
   srv = await startSyncHttpOwnPort(dataDir, route, { resolveItem: (id: string, scope: never) => getStore(scope).getItem(id) });
-  expect(apiPortProblems(srv.origin)).toEqual([]);
+  expect(apiPortProblems(srv.origin, FIXTURE_PORTS)).toEqual([]);
 };
 // Every agent run this file starts, so a failure at any point still ends it and its two child processes. Who those are
 // is checked before any signal: this file's own CLI copy, started by this process and carrying the run's id, with the
@@ -351,7 +351,7 @@ const undo = async (body: Record<string, unknown>, query = "") => {
 
 describe("lane 8 S1: merge, move, delete a node, edit the toolbar, crash, restart, undo", () => {
   it("serves its API on a port of its own, so the unknown-route guard counts only this file's requests", () => {
-    expect(apiPortProblems(srv.origin)).toEqual([]);
+    expect(apiPortProblems(srv.origin, FIXTURE_PORTS)).toEqual([]);
   });
   it("records all four writes on the run, recovers one receipt after a crash, and undoes it exactly once", { timeout: 120_000 }, async () => {
     const f = await seed("s1a");

@@ -24,13 +24,16 @@ function reclaimDeadLock(lock: string): boolean {
   return true;
 }
 
+/** The ports reserveTestPort walks, in order. Suites that must avoid them read this list. */
+export const FIXTURE_PORTS: readonly number[] = [5540, 5541, 5542, 5543, 5544, 5545];
+
 export const testPortRoot = () => "/tmp/stash-house-test-ports";
 
 export async function reserveTestPort(root = testPortRoot()): Promise<{ port: number; release: () => void }> {
   mkdirSync(root, { recursive: true });
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    for (const port of [5540, 5541, 5542, 5543, 5544, 5545]) {
+    for (const port of FIXTURE_PORTS) {
       const lock = join(root, "test-port-" + port);
       try { mkdirSync(lock); } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

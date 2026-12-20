@@ -32,7 +32,7 @@ const {
   agentIdentity, apiPortProblems, apiRouter, bounded, hookBudget, idRoute, paramRoute, plainRoute, runGuard, scriptedCli, scriptResults, SERVER_STOP_MS,
   SETTLE_JOBS_MS, startSyncHttpOwnPort, stopBudget, syntheticLibrary, toolJson, waitFor, writeScript,
 } = await import("./harness");
-const { withFixtureDoc } = await import("../../../../sync/test/fixture");
+const { withFixtureDoc, FIXTURE_PORTS } = await import("../../../../sync/test/fixture");
 
 // This file's data folder and synthetic library: made by its beforeAll (so a run that filters out every test here makes
 // neither) and removed by its afterAll, or at once when setup fails part way. Everything below that needs them, or
@@ -278,7 +278,7 @@ afterAll(async () => {
 
 describe("lane 8 S2 on the research grid: live, placed, retried, isolated, reloaded and replayed", () => {
   it("serves its app on a port of its own, so the unknown-route guard counts only this file's requests", () => {
-    expect(apiPortProblems(server().origin)).toEqual([]);
+    expect(apiPortProblems(server().origin, FIXTURE_PORTS)).toEqual([]);
   });
   it("renders the real research event as a grid and places eight of twenty with only the failed subset retried", { timeout: 120_000 }, async () => {
     // 1. The agent searches two named sources. The page renders the typed payload from the live stream.
