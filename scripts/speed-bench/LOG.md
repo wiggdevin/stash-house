@@ -16,9 +16,22 @@ Reference for the cycles: `base-c` (same build, markup hashes added).
 
 ## Cycle 1: kept
 
-- Route: `/agent-log`, 29.66 / 41.9 → 13.3 / 19.54 (−55%). Markup is identical.
+- Route: `/agent-log`, 29.66 / 50.18 → 13.3 / 19.54 (−55%). Markup is identical.
 - Profile: 11 ms per render in the page's `time()` helper. `Date#toLocaleString` with options builds a
   new `Intl.DateTimeFormat` for each of up to 2000 calls.
 - Change: one module-level `Intl.DateTimeFormat`, plus a guard so an invalid date still prints "Invalid Date".
 - No route regressed. The machine was quieter during this run, so most small routes also read lower.
+- Checks: `@stash/web` typecheck passed. `@stash/web` tests: 200 files, 1446 passed, 4 skipped.
+
+## Cycle 2: kept
+
+- Route: `/api/facets?q=…`, 17.34 / 18.97 → 7.28 / 7.82 (−58%, rerun `c2b`). `/search?q=…` went from 11.6 to 9.67.
+  Bodies are identical.
+- Profile: the `\p{M}` regex in `fold()` took 30% of samples. `facets()` calls `passes()` up to seven times
+  per row, and each call rebuilt and folded the row's search text.
+- Change: `haystack()` keeps the folded text in a `WeakMap` keyed by the summary object. Library summaries
+  live for the whole process, so after the first request each row is folded once per process.
+- First run `c2` read every API route about 0.7 ms slower, including routes that never call `haystack`, while
+  the load average was about 6. On the rerun those routes were back within the A/A noise (±0.4 ms on routes
+  under 1.3 ms).
 - Checks: `@stash/web` typecheck passed. `@stash/web` tests: 200 files, 1446 passed, 4 skipped.
