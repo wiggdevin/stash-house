@@ -107,8 +107,17 @@ class CanvasProvider extends HocuspocusProvider {
    * transaction), oldest first, with the message that carried it (`at` on connection `epoch`, or STEP2 for a write not
    * sent at once, which the next sync step 2 carries). An entry goes once the server acknowledged its message, or the
    * step 2 that carried it. The oldest is the base before a sync step 2: it never holds a write the server may lack.
+   * Writes not sent at once share one acknowledgement (the step 2 covers them all), so only the oldest of a run of them
+   * is kept (hold()): however long the connection is down, they take one entry. A sent write keeps its own, until the
+   * server acknowledges the message that carried it.
    */
   private pending: (Ack & { snapshot: Y.Snapshot })[] = [];
+  /** Notes a write not sent at once, made on `snapshot`, unless an older one that the same step 2 carries is noted. */
+  private hold(unsent: Ack, snapshot: Y.Snapshot): void {
+    const last = this.pending.at(-1);
+    if (last && last.at === STEP2 && last.epoch === unsent.epoch) return;
+    this.pending.push({ ...unsent, snapshot });
+  }
   /** The last removal of this peer that went out, until the server acknowledges it. */
   private removalAt: Ack | null = null;
   /** Set when the peer stops on this provider: a write after that is never sent, and is noted as lost. */
@@ -170,7 +179,7 @@ class CanvasProvider extends HocuspocusProvider {
     const held = removal ? this.removalBlock() : live && !this.exactOk ? UNCHECKED : null;
     if (!live || held) {
       const unsent = this.unsent();
-      this.pending.push({ ...unsent, snapshot: before });
+      this.hold(unsent, before);
       noteWrite(this.document, { clock, ...unsent });
       if (removal || held) this.onWithheld?.(held ?? LOST);
       return;

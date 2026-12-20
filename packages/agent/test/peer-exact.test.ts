@@ -716,3 +716,26 @@ it("drops the connection when a read of the canvas gets no answer in time, so th
     await expect(again).resolves.toBe(peer.doc);
   } finally { peer.close(); server.destroy(); }
 }, 15_000);
+
+it("keeps one base for any number of writes made while the connection is down: the oldest, which the sync step 2 that carries them all goes after", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc();
+  const peer = await openPeer(server, 0);
+  const pending = () => (peer.provider as unknown as { pending: unknown[] }).pending.length;
+  try {
+    const first = MockSocket.sockets[0]!;
+    first.receive(MessageType.SyncStatus, 1); // the sync step 2
+    first.close();
+    await vi.waitFor(() => expect(peer.provider.synced).toBe(false));
+    const before = Y.snapshot(peer.doc);
+    for (let i = 0; i < 40; i++) ops.placeItem(peer.doc, { itemId: `i${i}`, itemKind: "image", x: i * 600, y: 0 }, "agent:test");
+    expect(pending()).toBe(1);
+    const second = await vi.waitFor(() => { expect(MockSocket.sockets[1]?.syncRequested).toBe(true); return MockSocket.sockets[1]!; }, { timeout: 2500 });
+    second.handshake(server);
+    await vi.waitFor(() => expect(second.frames).toContain("step2"));
+    const base = second.sent.find((m) => "stateless" in m && m.stateless.startsWith("stash_exact_snapshot:"));
+    expect(Y.equalSnapshots(readExactBase(base && "stateless" in base ? base.stateless : "")!, before)).toBe(true);
+    second.receive(MessageType.SyncStatus, 1); // the step 2 that carried all 40
+    expect(pending()).toBe(0);
+  } finally { peer.close(); server.destroy(); }
+});
