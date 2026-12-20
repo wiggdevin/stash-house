@@ -908,6 +908,42 @@ it("a batch with one slot another peer filled first places its other entries and
   });
 }, 30_000);
 
+it.each([["after", true], ["before", false]] as const)("a placement that missed a person's deletion of its slot does not fill the slot again (second agent's client id sorts %s the first's): the call fails, and the slot stays empty", async (order, higher) => {
+  await withSync(`slot-deleted-${order}`, async (env) => {
+    const one = await env.agent({ timeoutMs: 3000 }), two = await env.agent({ timeoutMs: 3000 });
+    const [low, high] = one.doc.clientID < two.doc.clientID ? [one, two] : [two, one];
+    const [first, second] = higher ? [low, high] : [high, low];
+    const api = async () => jsonRes(404, { error: "not found" });
+    const entry = { operationId: "op-deleted", items: [{ itemId: "syn-a", key: "hero", x: 0, y: 0 }] } as never;
+    // the second agent hears of the first's placement, and of the person's deletion, only late: both happen right after
+    // its call read the canvas, so it writes the slot while the slot is empty in its copy
+    const release = holdBroadcasts(second);
+    try {
+      const ctx = env.ctxFor(second, api), read = ctx.latest!;
+      let slot: string | null = null;
+      ctx.latest = async () => {
+        await read();
+        if (slot) return;
+        const placed = (await H.place_assets(env.ctxFor(first, api), entry)) as { nodeIds: string[]; outcomes: { status: string }[] };
+        expect(placed.outcomes.map((o) => o.status)).toEqual(["placed"]);
+        slot = placed.nodeIds[0]!;
+        await until(() => get(env.browser, "artboards", slot!) !== undefined, "the card in the browser");
+        remove(env.browser, [slot], LOCAL);
+        await until(() => env.storedDoc((d) => get(d, "artboards", slot!)) === undefined, "the person's deletion on the server");
+        expect(get(second.doc, "artboards", slot)).toBeUndefined(); // neither seen: the slot is empty in its copy
+      };
+      const out = await H.place_assets(ctx, entry).then(() => null, (e: Error) => e);
+      expect(out?.message).toMatch(/^place_assets placed nothing on canvas slot-deleted-/);
+      expect(JSON.parse(out!.message.slice(out!.message.indexOf(": ") + 2)).outcomes).toEqual([
+        expect.objectContaining({ index: 0, itemId: "syn-a", status: "failed", code: "slot_conflict", error: expect.stringContaining("was deleted from the canvas") }),
+      ]);
+      await pause(300);
+      expect(env.storedDoc((d) => [get(d, "artboards", slot!), itemsOf(d, "syn-a")])).toEqual([undefined, []]);
+      expect(itemsOf(env.browser, "syn-a")).toEqual([]);
+    } finally { release(); }
+  });
+}, 30_000);
+
 it("a clip whose frame a person links to another make while the clip waits, behind a reload, stops: no poster on that frame, its link kept, and the clip's own make taken back", async () => {
   await withSync("clip-link-changed", async (env) => {
     const peer = await env.agent(), MAKE = "m_" + "a".repeat(32), OTHER = "m_" + "b".repeat(32), route = undoRoute("clip-link-changed"), deleted: string[] = [];
@@ -1052,6 +1088,91 @@ it("a repeat save places the replacement when the person deleted the card, even 
   });
 }, 30_000);
 
+/**
+ * The server's answers to the agent's reads of the canvas (sync step 2) and its broadcasts of other writers' updates
+ * wait; acknowledgements and everything else go through. `first` hands over what waits up to the first answer.
+ */
+function holdAnswers(peer: CanvasPeer) {
+  const provider = peer.provider, held: MessageEvent[] = [], deliver = provider.onMessage.bind(provider);
+  let holding = true;
+  const sub = (e: MessageEvent) => { const b = new Uint8Array(e.data as ArrayBuffer), at = 1 + b[0]!; return b[at] === MessageType.Sync ? b[at + 1]! : -1; };
+  Object.assign(provider, { onMessage: (event: MessageEvent) => { if (holding && (sub(event) === 1 || sub(event) === 2)) held.push(event); else deliver(event); } });
+  return {
+    answers: () => held.filter((e) => sub(e) === 1).length,
+    first: () => { for (;;) { const e = held.shift(); if (!e) throw new Error("no answer held"); deliver(e); if (sub(e) === 1) return; } },
+    release: () => { holding = false; for (const e of held.splice(0)) deliver(e); },
+  };
+}
+/**
+ * The call's `n`-th read of the canvas overlaps another read on the same peer: the server answered that one before a
+ * person's `change`, and its answer reaches the agent first. The rest, the answer to the call's own read included,
+ * reaches it 300 ms later, by when a call that took the other read's answer for its own has acted on it.
+ */
+function overlapRead(peer: CanvasPeer, ctx: ToolContext, n: number, change: () => Promise<void>): { raced: () => boolean } {
+  const read = ctx.latest!;
+  let reads = 0, raced = false;
+  ctx.latest = async () => {
+    if (++reads !== n) return read();
+    const hold = holdAnswers(peer);
+    const other = peer.latest().then(() => {}, () => {}); // another call's read, still on its way
+    await until(() => hold.answers() === 1, "the answer to the other read");
+    await change();
+    const mine = read();
+    await until(() => hold.answers() === 2, "the answer to this call's read");
+    hold.first();
+    setTimeout(hold.release, 300);
+    raced = true;
+    await Promise.all([mine, other]);
+  };
+  return { raced: () => raced };
+}
+const deleteOnServer = (env: Env, itemId: string) => async () => {
+  const cards = env.storedDoc((d) => itemsOf(d, itemId));
+  await until(() => cards.every((id) => get(env.browser, "artboards", id) !== undefined), "the card in the browser");
+  remove(env.browser, cards, LOCAL);
+  await until(() => env.storedDoc((d) => itemsOf(d, itemId)).length === 0, "the person's deletion on the server");
+};
+
+it("a read of the canvas that overlaps another read takes only its own answer: a card the person deleted before the call's last read is not reported placed", async () => {
+  await withSync("overlap-placed", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 });
+    const ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" }));
+    const race = overlapRead(peer, ctx, 2, deleteOnServer(env, "syn-a")); // the read after the server confirmed the card
+    const out = await H.place_assets(ctx, placeOnce("op-overlap")).then(() => null, (e: Error) => e);
+    expect(race.raced()).toBe(true);
+    expect(out?.message).toMatch(/^place_assets placed nothing on canvas overlap-placed: /);
+    expect(outcomesOf(out)).toEqual([expect.objectContaining({ status: "failed", code: "slot_conflict", error: DELETED("hero") })]);
+    expect(env.storedDoc((d) => itemsOf(d, "syn-a"))).toEqual([]);
+  });
+}, 30_000);
+
+it("a repeat whose last read overlaps another read does not report a card the person deleted as already placed", async () => {
+  await withSync("overlap-repeat", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 });
+    const ctx = env.ctxFor(peer, async () => jsonRes(404, { error: "not found" }));
+    expect(((await H.place_assets(ctx, placeOnce("op-overlap-repeat"))) as { outcomes: { status: string }[] }).outcomes.map((o) => o.status)).toEqual(["placed"]);
+    const race = overlapRead(peer, ctx, 2, deleteOnServer(env, "syn-a")); // the repeat finds the card, then reads again
+    const out = await H.place_assets(ctx, placeOnce("op-overlap-repeat")).then(() => null, (e: Error) => e);
+    expect(race.raced()).toBe(true);
+    expect(out?.message).toMatch(/^place_assets placed nothing on canvas overlap-repeat: /);
+    expect(outcomesOf(out)).toEqual([expect.objectContaining({ status: "failed", code: "slot_conflict", error: DELETED("hero") })]);
+    expect(env.storedDoc((d) => itemsOf(d, "syn-a"))).toEqual([]);
+  });
+}, 30_000);
+
+it("a repeat save whose last read overlaps another read does not report a card the person deleted as already placed", async () => {
+  await withSync("overlap-resave", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 });
+    const ctx = saveCtx(env, peer);
+    const card = parseUntrusted(await H.save_web_asset(ctx, { url: "https://example.com/saved.png", placeOnCanvas: true })).placed.nodeId as string;
+    const race = overlapRead(peer, ctx, 2, deleteOnServer(env, SAVED.id));
+    const out = await H.save_web_asset(ctx, { url: "https://example.com/saved.png", placeOnCanvas: true }).then(() => null, (e: Error) => e);
+    expect(race.raced()).toBe(true);
+    expect(out?.message).toBe(`save_web_asset saved item ${SAVED.id}, but its card ${card} on canvas overlap-resave was deleted right after it was placed; send the same call again to place one replacement`);
+    expect(env.storedDoc((d) => itemsOf(d, SAVED.id))).toEqual([]);
+  });
+}, 30_000);
+
 // A maker call reads the canvas as the sync server holds it just before the writes that rest on what it found before it
 // waited: a person's change made meanwhile stops it, even when the server's broadcast of that change has not reached the
 // agent and nothing made the peer reload its copy.
@@ -1121,6 +1242,27 @@ it("a clip whose frame a person deletes while the clip waits for its timeline fa
     expect(env.storedDoc((d) => getFrame(d, c.frame()))).toBeNull();
     expect(c.deleted).toEqual([`/makes/${MAKE}`]);
     expect(c.ctx.budget.maker?.nodes).toBe(0);
+  });
+}, 30_000);
+
+it("a clip whose last read overlaps another read stops on a frame the person linked to another make before that read: no poster on it", async () => {
+  await withSync("clip-overlap", async (env) => {
+    const peer = await env.agent({ timeoutMs: 3000 }), MAKE = "m_" + "6".repeat(32), OTHER = "m_" + "5".repeat(32);
+    const c = clipCall(env, peer, "clip-overlap", MAKE, { poster: true });
+    await c.linked();
+    const race = overlapRead(peer, c.ctx, 1, async () => { // the read after the timeline is saved, before the poster
+      setFrameMake(env.browser, c.frame(), OTHER, LOCAL);
+      await until(() => env.storedDoc((d) => getFrame(d, c.frame())?.makeId) === OTHER, "the person's link on the server");
+    });
+    c.answerPut();
+    expect(((await c.clip) as Error).message).toBe(`frame ${c.frame()} links make ${OTHER} now: it changed while this call waited, so this call stopped and left the frame as it is`);
+    expect(race.raced()).toBe(true);
+    await pause(300);
+    for (const read of [<T>(f: (d: Y.Doc) => T) => env.storedDoc(f), <T>(f: (d: Y.Doc) => T) => f(env.browser), <T>(f: (d: Y.Doc) => T) => f(peer.doc)]) {
+      expect(read((d) => getFrame(d, c.frame())?.makeId)).toBe(OTHER);
+      expect(read((d) => frameChildren(d, c.frame()).length)).toBe(0);
+    }
+    expect(c.deleted).toEqual([`/makes/${MAKE}`]);
   });
 }, 30_000);
 

@@ -73,8 +73,13 @@ class CanvasProvider extends HocuspocusProvider {
    */
   private exactOk = false;
   private exactSettled = false;
-  /** The server's sync step 2 messages on this connection: each answers a sync step 1 of this provider, in order. */
+  /**
+   * The server's sync step 2 messages on this connection, and the sync step 1 messages this provider sent on it (the
+   * connection's own, then each request for the server's state): the server answers each step 1 with one step 2, in
+   * the order they were sent, so the n-th step 2 answers the n-th step 1 and no other.
+   */
   private serverStates = 0;
+  private asked = 0;
   /**
    * The sync server acknowledges, in the order they were sent, each update message and the sync step 2 that answers its
    * step 1 (Hocuspocus SyncStatus). Per connection (`epoch`, counted at each sync), the peer counts those messages and
@@ -104,7 +109,9 @@ class CanvasProvider extends HocuspocusProvider {
   override startSync(): void {
     this.epoch++; this.issued = 0; this.acks = 0; this.step2At = null; this.exactOk = false; this.exactSettled = false; this.serverStates = 0;
     this.from = ownClock(this.document, this.document.clientID); this.after = [];
+    const sent = this.socketOpen;
     super.startSync();
+    this.asked = sent ? 1 : 0;
   }
   override onMessage(event: MessageEvent): void {
     const kind = syncKind(event.data), step1 = kind === messageYjsSyncStep1;
@@ -129,7 +136,8 @@ class CanvasProvider extends HocuspocusProvider {
     this.acks++;
     // the server holds what this acknowledgement covers: the writes its message carried and, once it covers this
     // connection's first sync step 2, every write that step carried (those not sent at once, or lost with a connection)
-    this.pending = this.pending.filter((p) => !this.covers(p));
+    // only the oldest still waiting is read (the base before a sync step 2), so the entries behind it can wait with it
+    while (this.pending.length && this.covers(this.pending[0]!)) this.pending.shift();
     super.decrementUnsyncedChanges();
   }
   override documentUpdateHandler(update: Uint8Array, origin: unknown, _doc?: Y.Doc, tr?: Y.Transaction): void {
@@ -167,13 +175,15 @@ class CanvasProvider extends HocuspocusProvider {
     return this.exactOk ? null : UNCHECKED;
   }
   /**
-   * Asks the sync server for what it holds (a sync step 1) and returns how many of its step 2 messages answer that one:
-   * once that many arrived, this copy holds everything the server held when it answered.
+   * Asks the sync server for what it holds (a sync step 1) and returns which of its step 2 messages answers this one:
+   * once that one arrived, this copy holds everything the server held when it answered. Two requests on their way at
+   * once wait for their own answers, so the later one never takes the earlier one's, which can predate a change the
+   * later one must see. A request not sent (the socket is down) is answered by the next connection's sync.
    */
   requestServerState(): { epoch: number; want: number } {
-    const asked = { epoch: this.epoch, want: this.serverStates + 1 };
+    const sent = this.socketOpen;
     this.forceSync();
-    return asked;
+    return { epoch: this.epoch, want: sent ? ++this.asked : Infinity };
   }
   /** Whether this copy holds what the server held when it answered `asked`: a later connection's sync counts too. */
   answered(asked: { epoch: number; want: number }): boolean {
