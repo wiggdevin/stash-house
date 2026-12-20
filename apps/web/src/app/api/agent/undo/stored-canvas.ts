@@ -1,108 +1,28 @@
-import { CanvasUpdatesTooLargeError, readStoredCanvasUpdates } from "@stash/data";
+import { CanvasUpdatesTooLargeError, readStoredCanvasRows, storedCanvasRevisions, type StoredCanvasRevision } from "@stash/data";
 import { canvasDocName, createCanvasDoc } from "@stash/doc";
-import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import { CanvasUnavailableError } from "./canvas";
 
 /*
- * A canvas as the sync server stored it (lane 1's readStoredCanvasUpdates, from the canvas database at canvasDbPath(),
- * the file apps/sync writes). The server stores every update it accepts (apps/sync store.ts appendUpdate) inside a
- * write transaction on the store database that first checks the canvas is live and reads again every item the update
- * binds (#6, server.ts append). Read inside a store transaction, which holds that write lock, the stored updates are
- * every update the canvas holds, and stay so through that transaction: a write that lands later finds the canvas soft
- * deleted, or the items gone, if the transaction did that, and is refused.
+ * A canvas as the sync server stored it (lane 1's readStoredCanvasRows, from the canvas database at canvasDbPath(), the
+ * file apps/sync writes). The server stores every update it accepts (apps/sync store.ts appendUpdate) inside a write
+ * transaction on the store database that first checks the canvas is live and reads again every item the update binds
+ * (#6, server.ts append). Read inside a store transaction, which holds that write lock, the stored updates are every
+ * update the canvas holds, and no update is added to them through that transaction: a write that lands later finds the
+ * canvas soft deleted, or the items gone, if the transaction did that, and is refused. The server's compaction
+ * (compactDoc) does not take that lock, but it only replaces the stored updates with one holding the same document.
  *
  * The server waits at most 200 ms for that lock (#6), and decoding a canvas's stored updates can take far longer (about
- * 0.7 s for 2,000 small edits not yet compacted). So the undo reads each canvas before its store transaction
- * (scanStoredCanvas). In the transaction it reads the updates again, which is quick, and while the ones it read before
- * are still the first ones stored, unchanged (a digest of them), it decodes only the updates stored since. A canvas
- * whose stored updates changed otherwise (the server compacts them into one) is decoded whole in the transaction.
+ * 0.7 s for 2,000 small edits not yet compacted), as can reading every stored update of a large workspace. So the undo
+ * reads each canvas before its store transaction (scanStoredCanvas) and keeps the document it decoded. In the
+ * transaction it reads each canvas's revision (storedCanvasRevisions: how many updates, and the seq of the newest, for
+ * every canvas in one query), and reads nothing more of a canvas whose revision is the one it read. Rows of doc_updates
+ * are never rewritten and its seq is AUTOINCREMENT (apps/sync store.ts only inserts, and compacts by deleting then
+ * inserting), so an unchanged revision is the same stored updates. A canvas that changed is read again: when the
+ * updates it read are all still there (only appended to), the ones stored since are applied to the kept document, as
+ * Yjs applies them, and each node they changed is read again; otherwise (compacted, or no document kept) it is decoded
+ * whole.
  */
-
-/**
- * A canvas's stored updates, read before the store transaction: how many, a digest of them, and what they hold: the
- * node count, and the nodes that bind one of `items`, the items it was read for (or the first node that is not a
- * shared map, `unreadable`).
- */
-export type StoredScan =
-  | { kind: "read"; count: number; digest: string; nodes: number; items: ReadonlySet<string>; bound: BoundNode[]; unreadable: string | null }
-  | { kind: "too-large" };
-
-/** The stored updates of a canvas, oldest first; null when they come to more than an undo reads (CANVAS_UPDATES_READ_MAX_BYTES). */
-function storedUpdates(workspaceId: string, canvasId: string, why: string): Uint8Array[] | null {
-  try {
-    return readStoredCanvasUpdates(canvasDocName(workspaceId, canvasId), workspaceId, canvasId);
-  } catch (e) {
-    if (e instanceof CanvasUpdatesTooLargeError) return null;
-    throw unreadable(canvasId, why, e);
-  }
-}
-const unreadable = (canvasId: string, why: string, e: unknown) =>
-  new CanvasUnavailableError("canvas-unreachable", `canvas ${canvasId} could not be read as the sync server stored it ${why} (${e instanceof Error ? e.message : "unreadable"}); nothing was changed`, canvasId);
-
-/** A digest of the first `count` stored updates, each with its length, so no two lists of updates share one. */
-function digestOf(updates: readonly Uint8Array[], count: number): string {
-  const hash = createHash("sha256");
-  for (const update of updates.slice(0, count)) hash.update(`${update.byteLength}:`).update(update);
-  return hash.digest("base64url");
-}
-
-/** Decodes stored updates into a canvas document for `read`; throws CanvasUnavailableError when they cannot be decoded or are incomplete. */
-function decoded<T>(canvasId: string, updates: readonly Uint8Array[], why: string, read: (doc: Y.Doc) => T): T {
-  const doc = createCanvasDoc();
-  try {
-    try {
-      if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates([...updates]));
-    } catch (e) { throw unreadable(canvasId, why, e); }
-    if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) throw unreadable(canvasId, why, new Error("the stored document is incomplete"));
-    return read(doc);
-  } finally { doc.destroy(); }
-}
-const nodeCount = (doc: Y.Doc) => doc.getMap("artboards").size + doc.getMap("sections").size;
-
-/**
- * Reads a canvas as the sync server stored it, before the store transaction: its node count and the nodes that bind
- * one of these items (none asked: none read). Null when it cannot be read now; the transaction then reads it whole.
- */
-export function scanStoredCanvas(workspaceId: string, canvasId: string, itemIds: ReadonlySet<string>): StoredScan | null {
-  try {
-    const updates = storedUpdates(workspaceId, canvasId, "before the undo");
-    if (updates === null) return { kind: "too-large" };
-    return decoded(canvasId, updates, "before the undo", (doc) => {
-      let bound: BoundNode[] = [], unreadableNode: string | null = null;
-      if (itemIds.size > 0) {
-        try { bound = nodesShowingItems(doc, itemIds); } catch (e) {
-          if (!(e instanceof UnreadableNodeError)) throw e;
-          unreadableNode = e.node;
-        }
-      }
-      return { kind: "read" as const, count: updates.length, digest: digestOf(updates, updates.length), nodes: nodeCount(doc), items: new Set(itemIds), bound, unreadable: unreadableNode };
-    });
-  } catch { return null; }
-}
-
-/** The updates stored since `before`, when the ones it read are still the first ones stored, unchanged; otherwise null. */
-function storedSince(updates: readonly Uint8Array[], before: StoredScan | null | undefined): Uint8Array[] | null {
-  if (before?.kind !== "read" || updates.length < before.count || digestOf(updates, before.count) !== before.digest) return null;
-  return updates.slice(before.count);
-}
-
-/**
- * How many nodes (artboards and sections) a canvas holds as the sync server stored it. Read inside a store
- * transaction, this is every node the canvas holds and stays so through that transaction (above). With `before`, read
- * before the transaction, the count is taken from it when no update was stored since, and the canvas is decoded whole
- * otherwise. A canvas the server never stored holds none. Null when its stored updates come to more than an undo reads:
- * a canvas created empty that has grown so far cannot be checked, so the caller refuses. Throws
- * CanvasUnavailableError("canvas-unreachable") when the database cannot be read or its document is incomplete, so the
- * caller writes nothing.
- */
-export function storedCanvasNodeCount(workspaceId: string, canvasId: string, before?: StoredScan | null): number | null {
-  const why = "to check that it is empty";
-  const updates = storedUpdates(workspaceId, canvasId, why);
-  if (updates === null) return null;
-  if (before?.kind === "read" && storedSince(updates, before)?.length === 0) return before.nodes;
-  return decoded(canvasId, updates, why, nodeCount);
-}
 
 /**
  * The node fields that bind a library item, as the sync server checks them when a node is written (@stash/doc
@@ -120,85 +40,271 @@ export class UnreadableNodeError extends Error {
   constructor(readonly node: string) { super(`canvas node ${node} is not a shared map, so what it binds cannot be read`); }
 }
 
+/** The shared maps of a canvas document whose entries are its nodes. */
+const NODE_ROOTS = ["artboards", "sections"] as const;
+const nodeCount = (doc: Y.Doc) => NODE_ROOTS.reduce((n, root) => n + doc.getMap(root).size, 0);
+
+/** What one node binds among `itemIds`; "unreadable" for a node that is not a shared map. */
+function bindingsOf(node: string, value: unknown, itemIds: ReadonlySet<string>): BoundNode[] | "unreadable" {
+  if (!(value instanceof Y.Map)) return "unreadable";
+  const out: BoundNode[] = [];
+  for (const binding of NODE_ITEM_BINDINGS) {
+    const itemId: unknown = value.get(binding);
+    if (typeof itemId === "string" && itemIds.has(itemId)) out.push({ node, itemId, binding });
+  }
+  return out;
+}
+
 /**
  * The nodes of a canvas document that bind one of these items through any of NODE_ITEM_BINDINGS: node id, item id
  * and the field. Throws UnreadableNodeError on a node that is not a shared map, rather than passing it over.
  */
 export function nodesShowingItems(doc: Y.Doc, itemIds: ReadonlySet<string>): BoundNode[] {
   const out: BoundNode[] = [];
-  for (const root of ["artboards", "sections"]) {
+  for (const root of NODE_ROOTS) {
     doc.getMap(root).forEach((value, node) => {
-      if (!(value instanceof Y.Map)) throw new UnreadableNodeError(node);
-      for (const binding of NODE_ITEM_BINDINGS) {
-        const itemId = value.get(binding);
-        if (typeof itemId === "string" && itemIds.has(itemId)) out.push({ node, itemId, binding });
-      }
+      const found = bindingsOf(node, value, itemIds);
+      if (found === "unreadable") throw new UnreadableNodeError(node);
+      out.push(...found);
     });
   }
   return out;
 }
 
-/** Text a struct's content holds, to search for an item id in; null for content that holds none (a type, a deletion). */
-function contentText(content: Y.Item["content"]): string | null {
-  if (content instanceof Y.ContentType || content instanceof Y.ContentDeleted) return null;
-  if (content instanceof Y.ContentString) return content.str;
-  if (content instanceof Y.ContentBinary) return Buffer.from(content.content).toString("latin1");
-  if (content instanceof Y.ContentDoc) return JSON.stringify({ guid: content.doc?.guid, opts: content.opts });
-  if (content instanceof Y.ContentFormat) return `${content.key}\u0000${JSON.stringify(content.value)}`;
-  if (content instanceof Y.ContentAny || content instanceof Y.ContentJSON || content instanceof Y.ContentEmbed) {
-    return JSON.stringify(content.getContent(), (_k, v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString("latin1") : v));
+/** Where a node sits: its map and key (two maps may use one key). */
+const at = (root: string, node: string) => `${root}\u0000${node}`;
+const bindingKey = (b: BoundNode) => `${b.node}\u0000${b.binding}\u0000${b.itemId}`;
+
+/**
+ * A canvas decoded from its stored updates, kept so that updates stored later can be applied to it: the `count`
+ * updates it holds, up to seq `lastSeq`, and, for the items it was read for, each node that binds one of them or is
+ * unreadable. Only the stored-canvas reads below change it.
+ */
+class StoredCanvasView {
+  /** By node (at()): what it binds among `items`, or "unreadable". Nodes that bind none are left out. */
+  readonly nodes = new Map<string, BoundNode[] | "unreadable">();
+  nodeCount = 0;
+  constructor(readonly canvasId: string, readonly items: ReadonlySet<string>, public doc: Y.Doc | null, public count: number, public lastSeq: number) {}
+
+  /** Reads these nodes of `doc` again (every node when `which` is null). */
+  read(doc: Y.Doc, which: Iterable<string> | null): void {
+    if (which === null) this.nodes.clear();
+    for (const root of NODE_ROOTS) {
+      const map = doc.getMap(root);
+      const keys = which === null ? [...map.keys()] : [...which].filter((k) => k.startsWith(`${root}\u0000`)).map((k) => k.slice(root.length + 1));
+      for (const node of keys) {
+        this.nodes.delete(at(root, node));
+        if (!map.has(node)) continue;
+        const found = this.items.size === 0 ? [] : bindingsOf(node, map.get(node), this.items);
+        if (found === "unreadable" || found.length > 0) this.nodes.set(at(root, node), found);
+      }
+    }
+    this.nodeCount = nodeCount(doc);
   }
-  return "";
+  get bound(): BoundNode[] { return [...this.nodes.values()].flatMap((v) => (v === "unreadable" ? [] : v)); }
+  get unreadable(): string | null {
+    for (const [k, v] of this.nodes) if (v === "unreadable") return k.slice(k.indexOf("\u0000") + 1);
+    return null;
+  }
 }
 
 /**
- * The items of `itemIds` that any of these updates names: in a value it writes, under any key, or in the key or parent
- * name it writes at. Decoded each on its own, without the canvas they apply to, so it cannot tell which node a value
- * lands in, or whether a later deletion took it away; any mention counts. Content of a kind it cannot read names every
- * item.
+ * A canvas's stored updates, read before the store transaction: how many, the seq of the newest (0: none), and what
+ * they hold: the node count, the nodes that bind one of `items`, the items it was read for, and the first node that is
+ * not a shared map (`unreadable`). `view` keeps the decoded document when the scan's budget allowed (scanStoredCanvas).
  */
-function itemsNamedIn(updates: readonly Uint8Array[], itemIds: ReadonlySet<string>): string[] {
-  const named = new Set<string>();
-  const search = (text: string | null) => { if (text) for (const id of itemIds) if (text.includes(id)) named.add(id); };
-  for (const update of updates) {
-    for (const struct of Y.decodeUpdate(update).structs) {
-      if (!(struct instanceof Y.Item)) continue;
-      search(struct.parentSub);
-      if (typeof struct.parent === "string") search(struct.parent);
-      const text = contentText(struct.content);
-      if (text === "") for (const id of itemIds) named.add(id);
-      else search(text);
-    }
+export type StoredScan =
+  | { kind: "read"; count: number; lastSeq: number; nodes: number; items: ReadonlySet<string>; bound: BoundNode[]; unreadable: string | null; view: StoredCanvasView }
+  | { kind: "too-large" };
+
+/**
+ * How many bytes of stored updates the documents kept by one set of scans may come to (see scanStoredCanvas). A decoded
+ * document takes far more memory than its updates: about 18 times for a canvas of 100 nodes stored as 100 separate
+ * edits (1.2 GB of heap for 66 MB of updates across 1,000 such canvases). So about 75 MB of heap at most, kept for the
+ * canvases stored to most recently (the route scans them first), which are the likeliest to change again before the
+ * transaction; any other canvas that does is decoded whole there.
+ */
+export const KEPT_DOCUMENTS_MAX_BYTES = 4 * 1024 * 1024;
+export type KeepBudget = { bytes: number };
+
+const unreadable = (canvasId: string, why: string, e: unknown) =>
+  new CanvasUnavailableError("canvas-unreachable", `canvas ${canvasId} could not be read as the sync server stored it ${why} (${e instanceof Error ? e.message : "unreadable"})`, canvasId);
+
+/** A canvas's stored updates after `afterSeq` with their seqs, and how many it holds up to it; null when they come to more than an undo reads. */
+function storedRows(workspaceId: string, canvasId: string, why: string, afterSeq = 0): ReturnType<typeof readStoredCanvasRows> | null {
+  try {
+    return readStoredCanvasRows(canvasDocName(workspaceId, canvasId), workspaceId, canvasId, { afterSeq });
+  } catch (e) {
+    if (e instanceof CanvasUpdatesTooLargeError) return null;
+    throw unreadable(canvasId, why, e);
   }
-  return [...named];
+}
+
+/** Applies stored updates to `doc` in one transaction; throws CanvasUnavailableError when they cannot be decoded or leave it incomplete. */
+function apply(doc: Y.Doc, canvasId: string, updates: readonly Uint8Array[], why: string): void {
+  try {
+    if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates([...updates]));
+  } catch (e) { throw unreadable(canvasId, why, e); }
+  if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) throw unreadable(canvasId, why, new Error("the stored document is incomplete"));
+}
+
+/** A canvas decoded whole from these stored rows, as a view for `items`; its document kept only when `keep`. */
+function decodeWhole(canvasId: string, items: ReadonlySet<string>, rows: readonly { seq: number; data: Uint8Array }[], why: string, keep: boolean): StoredCanvasView {
+  const doc = createCanvasDoc();
+  try {
+    apply(doc, canvasId, rows.map((r) => r.data), why);
+    const view = new StoredCanvasView(canvasId, items, keep ? doc : null, rows.length, rows.at(-1)?.seq ?? 0);
+    view.read(doc, null);
+    return view;
+  } finally { if (!keep) doc.destroy(); }
+}
+
+/**
+ * Reads a canvas as the sync server stored it, before the store transaction: its node count and the nodes that bind
+ * one of these items (none asked: none read). With `budget`, the decoded document is kept, so the transaction applies
+ * to it only the updates stored since, while the stored updates of the documents kept come to no more than the budget
+ * (each kept one takes its bytes from it); a canvas past it is decoded whole in the transaction if it changed. Null
+ * when it cannot be read now; the transaction then reads it whole.
+ */
+export function scanStoredCanvas(workspaceId: string, canvasId: string, itemIds: ReadonlySet<string>, budget?: KeepBudget): StoredScan | null {
+  try {
+    const read = storedRows(workspaceId, canvasId, "before the undo");
+    if (read === null) return { kind: "too-large" };
+    const bytes = read.rows.reduce((n, r) => n + r.data.byteLength, 0);
+    const keep = budget !== undefined && bytes <= budget.bytes;
+    if (keep) budget.bytes -= bytes;
+    const view = decodeWhole(canvasId, new Set(itemIds), read.rows, "before the undo", keep);
+    return { kind: "read", count: view.count, lastSeq: view.lastSeq, nodes: view.nodeCount, items: view.items, bound: view.bound, unreadable: view.unreadable, view };
+  } catch { return null; }
+}
+
+/**
+ * Brings the view a scan kept up to the canvas as stored now. "current": the view holds it (nothing was stored since,
+ * or the updates stored since were all appended and are now applied to its document, and each node they changed was
+ * read again). "whole": the canvas must be decoded whole (its stored updates were replaced, as compaction does, or no
+ * document was kept), with its rows when they were read already. "too-large": more than an undo reads.
+ */
+function catchUp(
+  view: StoredCanvasView, workspaceId: string, why: string, revision?: StoredCanvasRevision,
+): { kind: "current" } | { kind: "whole"; rows?: { seq: number; data: Uint8Array }[] } | { kind: "too-large" } {
+  if (revision !== undefined && revision.count === view.count && revision.lastSeq === view.lastSeq) return { kind: "current" };
+  const read = storedRows(workspaceId, view.canvasId, why, view.lastSeq);
+  if (read === null) return { kind: "too-large" };
+  if (read.kept !== view.count) return read.kept === 0 ? { kind: "whole", rows: read.rows } : { kind: "whole" };
+  if (read.rows.length === 0) return { kind: "current" };
+  const doc = view.doc;
+  if (doc === null) return { kind: "whole" };
+  const changed = new Set<string>();
+  const stop = NODE_ROOTS.map((root) => {
+    const map = doc.getMap(root);
+    const seen = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
+      for (const ev of events) {
+        if (ev.path.length > 0) changed.add(at(root, String(ev.path[0])));
+        else for (const key of ev.keys.keys()) changed.add(at(root, key));
+      }
+    };
+    map.observeDeep(seen);
+    return () => map.unobserveDeep(seen);
+  });
+  try {
+    apply(doc, view.canvasId, read.rows.map((r) => r.data), why);
+  } catch (e) {
+    // Half applied, or incomplete: this document is no longer the stored canvas at any revision.
+    view.doc = null;
+    doc.destroy();
+    throw e;
+  } finally { for (const s of stop) s(); }
+  view.count += read.rows.length;
+  view.lastSeq = read.rows.at(-1)!.seq;
+  view.read(doc, changed);
+  return { kind: "current" };
+}
+
+/**
+ * The scan's view when it can answer for these items (it was read for all of them), else null. A view whose document
+ * was not kept still answers while nothing was stored since.
+ */
+const viewFor = (before: StoredScan | null | undefined, itemIds: ReadonlySet<string>): StoredCanvasView | null =>
+  before?.kind === "read" && [...itemIds].every((id) => before.items.has(id)) ? before.view : null;
+
+/**
+ * Every canvas root document of the workspace with stored updates, live or soft-deleted (a soft-deleted canvas keeps
+ * its document and can be restored), by canvas id: its revision. Read inside the store transaction, once, so each canvas
+ * read after it is read again only when it changed. Throws CanvasUnavailableError("canvas-unreachable") when the canvas
+ * database cannot be read.
+ */
+export function storedCanvases(workspaceId: string): Map<string, StoredCanvasRevision> {
+  try { return storedCanvasRevisions(workspaceId); } catch (e) {
+    throw new CanvasUnavailableError("canvas-unreachable", `the canvases could not be listed as the sync server stored them (${e instanceof Error ? e.message : "unreadable"})`);
+  }
+}
+/** The revision of a canvas the sync server stored nothing for. */
+export const NOTHING_STORED: StoredCanvasRevision = { count: 0, lastSeq: 0 };
+
+/**
+ * How many nodes (artboards and sections) a canvas holds as the sync server stored it. Read inside a store
+ * transaction, this is every node the canvas holds and stays so through that transaction (above). With `before`, read
+ * before the transaction, the count comes from it as brought up to date (catchUp), and the canvas is decoded whole only
+ * when that cannot be done. `revision`: the canvas's revision read in the transaction (storedCanvases), if read. A
+ * canvas the server never stored holds none. Null when its stored updates come to more than an undo reads: a canvas
+ * created empty that has grown so far cannot be checked, so the caller refuses. Throws
+ * CanvasUnavailableError("canvas-unreachable") when the database cannot be read or its document is incomplete, so the
+ * caller writes nothing.
+ */
+export function storedCanvasNodeCount(workspaceId: string, canvasId: string, before?: StoredScan | null, revision?: StoredCanvasRevision): number | null {
+  const why = "to check that it is empty";
+  const view = before?.kind === "read" ? before.view : null;
+  let rows: { seq: number; data: Uint8Array }[] | undefined;
+  if (view) {
+    const now = catchUp(view, workspaceId, why, revision);
+    if (now.kind === "too-large") return null;
+    if (now.kind === "current") return view.nodeCount;
+    rows = now.rows;
+  }
+  if (rows === undefined) {
+    const read = storedRows(workspaceId, canvasId, why);
+    if (read === null) return null;
+    rows = read.rows;
+  }
+  return decodeWhole(canvasId, new Set(), rows, why, false).nodeCount;
 }
 
 /**
  * The nodes of a canvas, as the sync server stored it, that bind one of these items (nodesShowingItems), and the
- * items an update stored since `before` names (`since`: such an update may bind one, in a node it adds or restores).
- * Read inside a store transaction, this holds until it commits (above). Without `before`, when it was read for other
- * items, or when the updates it read are no longer the first ones stored, unchanged, the canvas is decoded whole and
- * `since` is empty. Null when its
- * stored updates come to more than an undo reads, so the caller cannot tell. Throws UnreadableNodeError on a stored
- * node that is not a shared map, and CanvasUnavailableError("canvas-unreachable") when the updates cannot be read or
- * the stored document is incomplete.
+ * items among them that are bound now where `before` did not find them bound (`since`: a node placed or restored, or
+ * a font set, while the undo was being checked). Read inside a store transaction, this holds until it commits (above).
+ * With `before` (read for all these items), the canvas is brought up to date from it (catchUp); otherwise it is decoded
+ * whole, and `since` is empty without `before`. Either way the answer is what decoding the stored canvas whole gives.
+ * `revision`: as for storedCanvasNodeCount. Null when its stored updates come to more than an undo reads, so the caller
+ * cannot tell. Throws UnreadableNodeError on a stored node that is not a shared map, and
+ * CanvasUnavailableError("canvas-unreachable") when the updates cannot be read or the stored document is incomplete.
  */
 export function storedCanvasItemNodes(
-  workspaceId: string, canvasId: string, itemIds: ReadonlySet<string>, before?: StoredScan | null,
+  workspaceId: string, canvasId: string, itemIds: ReadonlySet<string>, before?: StoredScan | null, revision?: StoredCanvasRevision,
 ): { bound: BoundNode[]; since: string[] } | null {
   if (itemIds.size === 0) return { bound: [], since: [] };
   const why = "to check what it shows";
-  const updates = storedUpdates(workspaceId, canvasId, why);
-  if (updates === null) return null;
-  const covered = before?.kind === "read" && [...itemIds].every((id) => before.items.has(id));
-  const since = covered ? storedSince(updates, before) : null;
-  if (before?.kind === "read" && since !== null) {
-    if (before.unreadable !== null) throw new UnreadableNodeError(before.unreadable);
-    try {
-      return { bound: before.bound.filter((b) => itemIds.has(b.itemId)), since: itemsNamedIn(since, itemIds) };
-    } catch (e) {
-      throw unreadable(canvasId, why, e);
-    }
+  const view = viewFor(before, itemIds);
+  let now: StoredCanvasView | null = null, rows: { seq: number; data: Uint8Array }[] | undefined;
+  if (view) {
+    const caught = catchUp(view, workspaceId, why, revision);
+    if (caught.kind === "too-large") return null;
+    if (caught.kind === "current") now = view;
+    else rows = caught.rows;
   }
-  return { bound: decoded(canvasId, updates, why, (doc) => nodesShowingItems(doc, itemIds)), since: [] };
+  if (now === null) {
+    if (rows === undefined) {
+      const read = storedRows(workspaceId, canvasId, why);
+      if (read === null) return null;
+      rows = read.rows;
+    }
+    now = decodeWhole(canvasId, itemIds, rows, why, false);
+  }
+  const node = now.unreadable;
+  if (node !== null) throw new UnreadableNodeError(node);
+  const bound = now.bound.filter((b) => itemIds.has(b.itemId));
+  // Read for these items before: what binds them now and did not then. A scan read for other items cannot tell.
+  const known = new Set(view && before?.kind === "read" ? before.bound.map(bindingKey) : []);
+  const since = view ? [...new Set(bound.filter((b) => !known.has(bindingKey(b))).map((b) => b.itemId))] : [];
+  return { bound, since };
 }

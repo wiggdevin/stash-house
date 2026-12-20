@@ -251,8 +251,8 @@ function restorePayload(store: Store, entry: TrashEntry): unknown {
  * as the sync server stored them (stored-canvas.ts), so the count holds through the delete: a node a person adds while
  * the route checks another canvas is counted, and one added after the delete commits is refused by the server. The
  * route's earlier read of the live document (createdCanvasCheck in route.ts) only answers sooner. `before` is the
- * stored canvas as the route read it before the transaction: while no update was stored since, its count is used,
- * so the transaction does not decode the canvas again.
+ * stored canvas as the route read it before the transaction: the transaction reads only what was stored since and
+ * applies it to the document read then, and decodes the canvas whole only when that cannot be done (stored-canvas.ts).
  */
 function undoCanvasCreate(store: Store, receipts: ReceiptStore, canvasId: string, title: string, before?: StoredScan | null): unknown {
   const live = liveCanvas(store, canvasId);
