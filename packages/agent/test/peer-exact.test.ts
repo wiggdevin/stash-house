@@ -164,7 +164,7 @@ async function openPeerSocket(index: number, server: Y.Doc): Promise<MockSocket>
   return socket;
 }
 
-it("sends the state each change that removes a canvas entry was made on right before it, and nothing extra before other changes", async () => {
+it("sends the state each change was made on right before it, a change that removes a canvas entry and any other alike", async () => {
   vi.stubGlobal("WebSocket", MockSocket);
   const server = new Y.Doc(), a = ops.placeItem(server, { itemId: "a", itemKind: "image", x: 0, y: 0 }, LOCAL);
   const b = ops.placeItem(server, { itemId: "b", itemKind: "image", x: 600, y: 0 }, LOCAL);
@@ -186,11 +186,13 @@ it("sends the state each change that removes a canvas entry was made on right be
     expect(Y.equalSnapshots(baseOf(socket.sent[0])!, before)).toBe(true);
     expect(kinds()).toEqual(["base", "update"]);
 
-    // a placement or a move removes no canvas entry: it goes alone
+    // a placement or a move removes no canvas entry, and still goes right after the state it was made on
     for (const change of [() => ops.placeItem(peer.doc, { itemId: "c", itemKind: "image", x: 1200, y: 0 }, "agent:test"), () => ops.moveNodes(peer.doc, [b], 10, 0, "agent:test")]) {
       socket.sent.length = 0;
+      const was = Y.snapshot(peer.doc);
       change();
-      expect(kinds()).toEqual(["update"]);
+      expect(kinds()).toEqual(["base", "update"]);
+      expect(Y.equalSnapshots(baseOf(socket.sent[0])!, was)).toBe(true);
     }
 
     // any other change that removes an entry, such as an ordinary removal, carries its base too
@@ -503,7 +505,7 @@ it("answers the server's sync step 1 right after the state before the oldest wri
     // a write goes out and is not acknowledged, then the connection drops and another write is made offline
     const before = Y.snapshot(peer.doc);
     const a = ops.placeItem(peer.doc, { itemId: "a", itemKind: "image", x: 0, y: 0 }, "agent:test");
-    expect(first.frames).toEqual(["base", "step2", "update"]);
+    expect(first.frames).toEqual(["base", "step2", "base", "update"]); // a too goes right after the state it was made on
     await drop(first);
     const c = ops.placeItem(peer.doc, { itemId: "c", itemKind: "image", x: 600, y: 0 }, "agent:test");
     const second = await reconnect(1);
@@ -530,6 +532,42 @@ it("answers the server's sync step 1 right after the state before the oldest wri
     ops.placeItem(peer.doc, { itemId: "d", itemKind: "image", x: 1800, y: 0 }, "agent:test");
     const fourth = await reconnect(3, { unchecked: true });
     expect(fourth.frames).toEqual(["step2"]);
+  } finally { peer.close(); server.destroy(); }
+});
+
+it("after the server acknowledged some of a connection's writes, the base before the next sync step 2 is the state before the oldest write it did not acknowledge", async () => {
+  vi.stubGlobal("WebSocket", MockSocket);
+  const server = new Y.Doc();
+  const peer = await openPeer(server, 0);
+  try {
+    const first = MockSocket.sockets[0]!, ack = () => first.receive(MessageType.SyncStatus, 1);
+    ack(); // the sync step 2
+    ops.placeItem(peer.doc, { itemId: "a", itemKind: "image", x: 0, y: 0 }, "agent:test");
+    const beforeB = Y.snapshot(peer.doc);
+    ops.placeItem(peer.doc, { itemId: "b", itemKind: "image", x: 600, y: 0 }, "agent:test");
+    ack(); // a's update: the server holds a, and b is on its way
+    Y.applyUpdate(server, first.updates[1]!.update); // what the server stored: a
+    first.close();
+    await vi.waitFor(() => expect(peer.provider.synced).toBe(false));
+    const beforeC = Y.snapshot(peer.doc);
+    ops.placeItem(peer.doc, { itemId: "c", itemKind: "image", x: 1200, y: 0 }, "agent:test"); // made offline
+    const second = await vi.waitFor(() => { expect(MockSocket.sockets[1]?.syncRequested).toBe(true); return MockSocket.sockets[1]!; }, { timeout: 2500 });
+    second.handshake(server);
+    await vi.waitFor(() => expect(second.frames).toContain("step2"));
+    const base = second.sent.find((m) => "stateless" in m && m.stateless.startsWith("stash_exact_snapshot:"));
+    const read = readExactBase(base && "stateless" in base ? base.stateless : "")!;
+    expect(Y.equalSnapshots(read, beforeB)).toBe(true); // holds a, which the server acknowledged; not b or c
+    expect(Y.equalSnapshots(read, beforeC)).toBe(false);
+    // the step 2's acknowledgement covers b and c too: the next base is the copy as it is
+    second.receive(MessageType.SyncStatus, 1);
+    for (const u of second.updates) Y.applyUpdate(server, u.update);
+    second.close();
+    await vi.waitFor(() => expect(peer.provider.synced).toBe(false));
+    const third = await vi.waitFor(() => { expect(MockSocket.sockets[2]?.syncRequested).toBe(true); return MockSocket.sockets[2]!; }, { timeout: 2500 });
+    third.handshake(server);
+    await vi.waitFor(() => expect(third.frames).toContain("step2"));
+    const next = third.sent.find((m) => "stateless" in m && m.stateless.startsWith("stash_exact_snapshot:"));
+    expect(Y.equalSnapshots(readExactBase(next && "stateless" in next ? next.stateless : "")!, Y.snapshot(peer.doc))).toBe(true);
   } finally { peer.close(); server.destroy(); }
 });
 

@@ -89,12 +89,12 @@ class CanvasProvider extends HocuspocusProvider {
   private from = 0;
   private after: number[] = [];
   /**
-   * The state this copy held right before the oldest of its own writes the sync server may not hold yet (snapshotBefore
-   * of that write's transaction), or null while the server acknowledged every write of this copy. It is taken at the
-   * first write after such a point and dropped at the next one, so it can be older than it needs to be, never newer:
-   * it never holds a write of this copy the server may lack, which a base before a sync step 2 must not (round G).
+   * The state each write of this copy that the sync server may not hold yet was made on (snapshotBefore of its
+   * transaction), oldest first, with the message that carried it (`at` on connection `epoch`, or STEP2 for a write not
+   * sent at once, which the next sync step 2 carries). An entry goes once the server acknowledged its message, or the
+   * step 2 that carried it. The oldest is the base before a sync step 2: it never holds a write the server may lack.
    */
-  private base: Y.Snapshot | null = null;
+  private pending: (Ack & { snapshot: Y.Snapshot })[] = [];
   /** The last removal of this peer that went out, until the server acknowledges it. */
   private removalAt: Ack | null = null;
   /** Set when the peer stops on this provider: a write after that is never sent, and is noted as lost. */
@@ -111,9 +111,9 @@ class CanvasProvider extends HocuspocusProvider {
     if (step1 || kind === messageYjsSyncStep2) this.exactSettled = true;
     // The provider answers the server's step 1 with a step 2 that carries every write of this copy the server lacks,
     // those made while the connection was down included. On a connection that checks removals it goes right after the
-    // state they were made on, like a removal: the state before the oldest of them (`base`), or, when the server holds
-    // every write of this copy, the copy as it is now, which then holds nothing the server lacks.
-    if (step1 && this.exactOk && this.socketOpen && !this.dead) this.sendStateless(exactBaseMessage(this.base ?? Y.snapshot(this.document)));
+    // state they were made on, like an update: the state before the oldest write the server has not acknowledged, or,
+    // when it acknowledged every write of this copy, the copy as it is now, which then holds nothing the server lacks.
+    if (step1 && this.exactOk && this.socketOpen && !this.dead) this.sendStateless(exactBaseMessage(this.pending[0]?.snapshot ?? Y.snapshot(this.document)));
     super.onMessage(event);
     // the provider answered it with its sync step 2, which the server acknowledges in turn
     // `step2At` is the connection's first step 2, which carried every write of this copy the server lacked: a later one
@@ -127,8 +127,9 @@ class CanvasProvider extends HocuspocusProvider {
   }
   override decrementUnsyncedChanges(): void {
     this.acks++;
-    // the server acknowledged everything this connection sent, its sync step 2 included: it holds every write of this copy
-    if (this.step2At !== null && this.acks >= this.issued) this.base = null;
+    // the server holds what this acknowledgement covers: the writes its message carried and, once it covers this
+    // connection's first sync step 2, every write that step carried (those not sent at once, or lost with a connection)
+    this.pending = this.pending.filter((p) => !this.covers(p));
     super.decrementUnsyncedChanges();
   }
   override documentUpdateHandler(update: Uint8Array, origin: unknown, _doc?: Y.Doc, tr?: Y.Transaction): void {
@@ -136,19 +137,22 @@ class CanvasProvider extends HocuspocusProvider {
     // where the running tool call's write stands, sent or not: its confirmation is read against that (write-marks.ts)
     const clock = ownClock(this.document, this.document.clientID);
     if (this.dead) return noteWrite(this.document, { clock, ...LOST_WRITE });
-    const removal = !!tr && removesEntry(tr), before = tr && (removal || !this.base) ? snapshotBefore(tr) : null;
-    if (!this.base) this.base = before;
+    const removal = !!tr && removesEntry(tr), before = tr ? snapshotBefore(tr) : Y.snapshot(this.document);
     const live = this.isAuthenticated && this.socketOpen, held = removal ? this.removalBlock() : null;
     if (!live || held) {
-      noteWrite(this.document, { clock, ...this.unsent() });
+      const unsent = this.unsent();
+      this.pending.push({ ...unsent, snapshot: before });
+      noteWrite(this.document, { clock, ...unsent });
       if (removal) this.onWithheldRemoval?.(held ?? LOST);
       return;
     }
-    // a change of this peer that removes a canvas entry is sent right after the state it was made on (a snapshot: its
-    // state vector and its deletions, since a deletion advances no clock)
-    if (removal) this.sendStateless(exactBaseMessage(before!));
+    // On a connection that checks this peer's writes, each change is sent right after the state it was made on (a
+    // snapshot: its state vector and its deletions, since a deletion advances no clock). The server reads a base for the
+    // next sync message only, and needs it for a change that removes a canvas entry; any other change gets one too.
+    if (this.exactOk) this.sendStateless(exactBaseMessage(before));
     super.documentUpdateHandler(update, origin);
     const at: Ack = { epoch: this.epoch, at: ++this.issued };
+    this.pending.push({ ...at, snapshot: before });
     this.after.push(clock);
     if (removal) this.removalAt = at;
     noteWrite(this.document, { clock, ...at });
