@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
-import { allowedCodes, BenchError, bodyHashOf, checkLabel, createResultDir, curlGet, diffReports, existingResultDir, parseCurl, prepareSnapshot, removeTemp, resultDir, resultsRoot, summarize } from "./lib.mjs";
+import { allowedCodes, BENCH_DIST, benchDist, BenchError, bodyHashOf, checkLabel, createResultDir, curlGet, diffReports, discoveryProblems, existingResultDir, hitCounts, parseCurl, prepareSnapshot, readReport, removeTemp, resultDir, resultsRoot, startServer, stopServer, summarize } from "./lib.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "speed-bench-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -115,7 +115,7 @@ describe("diffReports", () => {
     const b = { label: "B", results: [row("/api/items/two", { code: 404 })] };
     const d = diffReports(a, b);
     assert.equal(d.ok, false);
-    assert.deepEqual(d.problems.sort(), ["/api/facets: missing in B", "/api/items/[id]: missing in A", "/api/items/[id]: missing in B"]);
+    assert.deepEqual(d.problems.sort(), ["/api/facets: missing in B", "/api/items/[id]: missing in A", "/api/items/[id]: missing in B", "/api/items/[id]: status 404 in B"]);
     assert.ok(d.rows.every((r) => !JSON.stringify(r).includes("/api/items/one")), "rows show redacted names only");
   });
 
@@ -291,7 +291,7 @@ describe("status consistency", () => {
   it("records an error thrown for a route as a failure", () => {
     const r = summarize(t, { warm: [hit(200)], timed: [], error: "boom" });
     assert.equal(r.ok, "FAIL");
-    assert.deepEqual(r.errors, ["boom"]);
+    assert.deepEqual(r.errors, ["boom", "no valid timed samples"]);
   });
 
   it("diff fails when the set of statuses changes, not when only counts do", () => {
@@ -299,5 +299,137 @@ describe("status consistency", () => {
     assert.equal(diffReports({ label: "A", results: [row({ 200: 3 })] }, { label: "B", results: [row({ 200: 2, 204: 1 })] }).ok, false);
     assert.equal(diffReports({ label: "A", results: [row({ 200: 3 })] }, { label: "B", results: [row({ 200: 36 })] }).ok, true);
     assert.equal(diffReports({ label: "A", results: [{ ...t, code: 200, p50: 1 }] }, { label: "B", results: [row({ 200: 36 })] }).ok, true, "legacy report without codes");
+  });
+});
+
+/* ---------------- third review ---------------- */
+
+describe("bench build folder", () => {
+  const web = (name) => { const d = join(scratch, name, "apps/web"); mkdirSync(d, { recursive: true }); return d; };
+  const sentinel = (dir) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "sentinel"), "keep"); return join(dir, "sentinel"); };
+
+  it("refuses a linked .tmp ancestor, so Next can never empty a folder elsewhere", () => {
+    const w = web("dist-link");
+    const outside = join(scratch, "dist-link-outside");
+    const keep = sentinel(join(outside, "next-bench"));
+    symlinkSync(outside, join(w, ".tmp"));
+    assert.throws(() => benchDist(w, { create: true }), /real folder, not a link/);
+    assert.equal(readFileSync(keep, "utf8"), "keep");
+  });
+
+  it("refuses a linked build folder", () => {
+    const w = web("dist-link2");
+    const outside = join(scratch, "dist-link2-outside");
+    const keep = sentinel(outside);
+    mkdirSync(join(w, ".tmp"));
+    symlinkSync(outside, join(w, BENCH_DIST));
+    assert.throws(() => benchDist(w, { create: true }), /real folder, not a link/);
+    assert.equal(readFileSync(keep, "utf8"), "keep");
+  });
+
+  it("refuses an ordinary existing folder the bench did not make", () => {
+    const w = web("dist-foreign");
+    const keep = sentinel(join(w, BENCH_DIST));
+    assert.throws(() => benchDist(w, { create: true }), /not made by the bench/);
+    assert.throws(() => benchDist(w), /not made by the bench/);
+    assert.equal(readFileSync(keep, "utf8"), "keep");
+  });
+
+  it("creates its own folder, accepts it again, and refuses a replacement or a linked owner record", () => {
+    const w = web("dist-own");
+    assert.throws(() => benchDist(w), /run `bench.mjs build` first/);
+    const d = benchDist(w, { create: true });
+    assert.equal(d, join(w, BENCH_DIST));
+    assert.equal(benchDist(w), d);
+    rmSync(d, { recursive: true });
+    mkdirSync(d);
+    assert.throws(() => benchDist(w), /not the folder the bench made/);
+    rmSync(join(w, ".tmp"), { recursive: true });
+    mkdirSync(join(w, BENCH_DIST), { recursive: true });
+    writeFileSync(join(scratch, "fake-owner"), "1:1");
+    symlinkSync(join(scratch, "fake-owner"), join(w, ".tmp/next-bench.owner"));
+    assert.throws(() => benchDist(w), /not made by the bench/);
+  });
+});
+
+describe("reading reports", () => {
+  it("reads a regular results.json and refuses a link to a report elsewhere", () => {
+    const root = join(scratch, "results-3");
+    mkdirSync(join(root, "ok"), { recursive: true });
+    mkdirSync(join(root, "linked"));
+    writeFileSync(join(root, "ok", "results.json"), JSON.stringify({ label: "ok", results: [] }));
+    writeFileSync(join(scratch, "external.json"), JSON.stringify({ label: "external", results: [] }));
+    symlinkSync(join(scratch, "external.json"), join(root, "linked", "results.json"));
+    assert.equal(readReport(existingResultDir(root, "ok")).label, "ok");
+    assert.throws(() => readReport(existingResultDir(root, "linked")), /missing or a link/);
+  });
+});
+
+describe("counts and empty runs", () => {
+  it("requires whole-number counts, at least one timed hit", () => {
+    assert.deepEqual(hitCounts({}), { warm: 5, hits: 30 });
+    assert.deepEqual(hitCounts({ STASH_BENCH_WARM: "0", STASH_BENCH_HITS: "1" }), { warm: 0, hits: 1 });
+    for (const bad of [{ STASH_BENCH_HITS: "0" }, { STASH_BENCH_HITS: "oops" }, { STASH_BENCH_HITS: "" }, { STASH_BENCH_WARM: "-1" }, { STASH_BENCH_HITS: "2.5" }]) {
+      assert.throws(() => hitCounts(bad), BenchError, JSON.stringify(bad));
+    }
+  });
+
+  it("counts a route with no timed samples as failed, so the exit code and table agree", () => {
+    const r = summarize({ kind: "api", name: "x", path: "/x" }, { warm: [{ code: 200, ttfb: 1, total: 1, size: 1, transfer: true }], timed: [] });
+    assert.equal(r.ok, "FAIL");
+    assert.ok(r.failed > 0);
+  });
+
+  it("diff refuses two empty runs", () => {
+    assert.equal(diffReports({ label: "A", results: [] }, { label: "B", results: [] }).ok, false);
+  });
+});
+
+describe("discovery", () => {
+  it("reports failed navigations and unexpected document statuses", () => {
+    const navs = [
+      { name: "/", path: "/", status: 200 },
+      { name: "/boards", path: "/boards", status: 500 },
+      { name: "/canvas", path: "/canvas", error: "net::ERR_CONNECTION_REFUSED" },
+      { name: "/connect-agents", path: "/connect-agents", status: 404 },
+      { name: "/new", path: "/new", status: null },
+    ];
+    assert.deepEqual(discoveryProblems(navs, {}), ["/boards: status 500", "/canvas: net::ERR_CONNECTION_REFUSED", "/new: status none"]);
+    assert.deepEqual(discoveryProblems([navs[3]], { STASH_ENABLE_BYOA: "1" }), ["/connect-agents: status 404"]);
+  });
+});
+
+describe("servers", () => {
+  it("reports a server that exits during startup, and not one the bench stopped", async () => {
+    const log = join(scratch, "srv.log");
+    const dies = startServer("sync", process.execPath, ["-e", "console.error('boom'); process.exit(9)"], scratch, process.env, log);
+    await new Promise((ok) => dies.on("exit", ok));
+    assert.match(dies.problem(), /sync exited early \(9\)/);
+    dies.saveLog();
+    assert.match(readFileSync(log, "utf8"), /boom/);
+    const lives = startServer("web", process.execPath, ["-e", "setInterval(() => {}, 1000)"], scratch, process.env, log);
+    assert.equal(lives.problem(), null);
+    stopServer(lives);
+    await new Promise((ok) => lives.on("exit", ok));
+    assert.equal(lives.problem(), null);
+    const missing = startServer("web", join(scratch, "no-such-bin"), [], scratch, process.env, log);
+    await new Promise((ok) => missing.on("error", ok));
+    assert.match(missing.problem(), /did not start/);
+  });
+});
+
+describe("legacy reports", () => {
+  const old = (code) => ({ kind: "api", name: "/api/x", path: "/api/x", code, p50: 1, p95: 1, bodyHash: "h" });
+  it("fails a recorded error status even without per-hit statuses", () => {
+    const d = diffReports({ label: "A", results: [old(500)] }, { label: "B", results: [old(500)] });
+    assert.equal(d.ok, false);
+    assert.match(d.problems.join(), /status 500 in A/);
+  });
+  it("marks old passing rows as legacy and keeps the documented 404", () => {
+    const d = diffReports({ label: "A", results: [old(200)] }, { label: "B", results: [old(200)] });
+    assert.equal(d.ok, true);
+    assert.match(d.rows[0].note, /legacy report/);
+    const page = { kind: "page", name: "/connect-agents", path: "/connect-agents", code: 404, p50: 1, p95: 1 };
+    assert.equal(diffReports({ label: "A", results: [page] }, { label: "B", results: [page] }).ok, true);
   });
 });

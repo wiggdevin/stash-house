@@ -2,7 +2,8 @@
  * Pure helpers for bench.mjs, kept apart so lib.test.mjs can exercise them without servers or library data.
  */
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import net from "node:net";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -65,6 +66,120 @@ export function createResultDir(dir) {
   try { mkdirSync(dir); } catch (e) { if (e?.code === "EEXIST") fail(`results folder ${basename(dir)} already exists`); throw e; }
   mkdirSync(join(dir, "bodies"));
   return dir;
+}
+
+/**
+ * Reads an earlier run's results.json: a regular file opened without following links, inside a
+ * label folder that existingResultDir() has checked.
+ */
+export function readReport(dir) {
+  let fd;
+  try { fd = openSync(join(dir, "results.json"), constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch (e) { fail(`${basename(dir)}/results.json is missing or a link (${e.code ?? e.message})`); }
+  try {
+    if (!fstatSync(fd).isFile()) fail(`${basename(dir)}/results.json is not a regular file`);
+    return JSON.parse(readFileSync(fd, "utf8"));
+  } finally { closeSync(fd); }
+}
+
+/* ---------------- build folder ---------------- */
+
+/** The bench's own Next build folder, relative to apps/web. Gitignored (.tmp/) and never the shared .next. */
+export const BENCH_DIST = ".tmp/next-bench";
+const OWNER = ".tmp/next-bench.owner";
+
+/**
+ * Verifies (and with create, makes) the bench build folder before Next may write into it. Next deletes the
+ * contents of its distDir at build start, so the folder must be one the bench made: a real folder physically
+ * inside apps/web, with no link anywhere from apps/web down, whose device and inode match the owner record
+ * the bench wrote when it created it. Anything else, including an existing unrelated folder, is refused.
+ */
+export function benchDist(webDir, { create = false } = {}) {
+  const web = resolve(webDir);
+  const realDir = (p, what) => {
+    let st;
+    try { st = lstatSync(p); } catch { return null; }
+    if (st.isSymbolicLink() || !st.isDirectory()) fail(`${what} must be a real folder, not a link or file`);
+    return st;
+  };
+  realDir(web, "apps/web") ?? fail("apps/web is missing");
+  const tmpDir = join(web, ".tmp"), dist = join(web, BENCH_DIST), owner = join(web, OWNER);
+  if (!realDir(tmpDir, "apps/web/.tmp")) { if (!create) fail("no bench build; run `bench.mjs build` first"); mkdirSync(tmpDir); }
+  let st = realDir(dist, `apps/web/${BENCH_DIST}`);
+  if (!st) {
+    if (!create) fail("no bench build; run `bench.mjs build` first");
+    if (existsSync(owner) || isLink(owner)) fail(`apps/web/${OWNER} exists without its folder; remove it yourself if it is stale`);
+    mkdirSync(dist);
+    st = lstatSync(dist);
+    writeFileSync(owner, `${st.dev}:${st.ino}\n`, { flag: "wx", mode: 0o600 });
+  }
+  let rec;
+  try {
+    const fd = openSync(owner, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try { if (!fstatSync(fd).isFile()) fail("owner record is not a regular file"); rec = readFileSync(fd, "utf8").trim(); } finally { closeSync(fd); }
+  } catch (e) { if (e instanceof BenchError) throw e; fail(`apps/web/${BENCH_DIST} was not made by the bench (no owner record); refusing to build into it`); }
+  if (rec !== `${st.dev}:${st.ino}`) fail(`apps/web/${BENCH_DIST} is not the folder the bench made; refusing to build into it`);
+  if (realpathSync(dist) !== join(realpathSync(web), BENCH_DIST)) fail(`apps/web/${BENCH_DIST} resolves outside apps/web`);
+  return dist;
+}
+
+/* ---------------- counts, discovery, servers ---------------- */
+
+/** Warm-up and timed hit counts: warm-ups a whole number >= 0, timed hits a whole number >= 1. */
+export function hitCounts(env = process.env) {
+  const int = (v, dflt, min, name) => {
+    if (v === undefined) return dflt;
+    if (!/^\d+$/.test(v) || Number(v) < min) fail(`${name} must be a whole number of at least ${min} (got ${JSON.stringify(v)})`);
+    return Number(v);
+  };
+  return { warm: int(env.STASH_BENCH_WARM, 5, 0, "STASH_BENCH_WARM"), hits: int(env.STASH_BENCH_HITS, 30, 1, "STASH_BENCH_HITS") };
+}
+
+/**
+ * Problems with a discovery pass: a page whose navigation threw, or whose document status is not the one
+ * the bench expects (2xx, or the documented /connect-agents 404). Any problem means the discovery file is
+ * not replaced.
+ */
+export function discoveryProblems(navs, env = process.env) {
+  return navs.flatMap((n) => n.error ? [`${n.name}: ${n.error}`]
+    : !codeOk(n.status, allowedCodes(n.path, env)) ? [`${n.name}: status ${n.status ?? "none"}`] : []);
+}
+
+/**
+ * Starts a server in its own process group and tracks it. `problem()` reports an early exit or a startup
+ * error written to its output, so a run can refuse to record numbers from a half-started stack.
+ */
+export function startServer(name, bin, argv, cwd, env, logFile) {
+  const child = spawn(bin, argv, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const log = [];
+  const keep = (b) => { log.push(b.toString()); if (log.length > 400) log.shift(); };
+  child.stdout.on("data", keep); child.stderr.on("data", keep);
+  child.benchName = name;
+  child.stopping = false;
+  child.spawnError = null;
+  child.on("error", (e) => { child.spawnError = e.message; });
+  child.saveLog = () => writeFileSync(logFile, log.join(""));
+  child.problem = () => {
+    if (child.spawnError) return `${name} did not start: ${child.spawnError}`;
+    if (!child.stopping && (child.exitCode !== null || child.signalCode !== null)) return `${name} exited early (${child.exitCode ?? child.signalCode})`;
+    return null;
+  };
+  return child;
+}
+
+export function stopServer(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  child.stopping = true;
+  try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
+}
+
+/** Resolves once something accepts TCP connections on the port. */
+export function portOpen(port, host = "127.0.0.1") {
+  return new Promise((ok) => {
+    const s = net.connect({ port, host });
+    s.once("connect", () => { s.destroy(); ok(true); });
+    s.once("error", () => ok(false));
+  });
 }
 
 /* ---------------- snapshot copy ---------------- */
@@ -204,8 +319,9 @@ export function summarize(t, { warm = [], timed, capture = [], error = null }, a
   const codes = {};
   for (const h of all) codes[h.code] = (codes[h.code] ?? 0) + 1;
   const mixed = Object.keys(codes).length > 1;
-  const errors = [...new Set([...bad.map((h) => h.error ?? `status ${h.code}`), ...(mixed ? [`mixed statuses ${Object.keys(codes).join("/")}`] : []), ...(error ? [error] : [])])];
-  const failed = bad.length + (mixed && !bad.length ? 1 : 0) + (error ? 1 : 0);
+  const noSamples = !timed.length || timed.some((h) => !Number.isFinite(h.ttfb));
+  const errors = [...new Set([...bad.map((h) => h.error ?? `status ${h.code}`), ...(mixed ? [`mixed statuses ${Object.keys(codes).join("/")}`] : []), ...(error ? [error] : []), ...(noSamples ? ["no valid timed samples"] : [])])];
+  const failed = bad.length + (mixed && !bad.length ? 1 : 0) + (error ? 1 : 0) + (noSamples ? 1 : 0);
   const ttfb = timed.map((h) => h.ttfb), total = timed.map((h) => h.total);
   const p50 = ttfb.length ? r2(pct(ttfb, 50)) : null;
   return {
@@ -238,6 +354,7 @@ export function diffReports(a, b) {
   const B = new Map(b.results.map((r) => [key(r), r]));
   const keys = [...new Set([...A.keys(), ...B.keys()])];
   const problems = [];
+  if (!keys.length) problems.push("both runs are empty; nothing to compare");
   const rows = keys.map((k) => {
     const o = A.get(k), n = B.get(k);
     const name = (n ?? o).name;
@@ -246,13 +363,21 @@ export function diffReports(a, b) {
     else if (!n) { note = `missing in ${b.label}`; problems.push(`${name}: ${note}`); }
     else if (o.code !== n.code) { note = `status ${o.code} → ${n.code}`; problems.push(`${name}: ${note}`); }
     else if (o.codes && n.codes && statusSet(o) !== statusSet(n)) { note = `statuses ${statusSet(o)} → ${statusSet(n)}`; problems.push(`${name}: ${note}`); }
-    for (const [r, l] of [[o, a.label], [n, b.label]]) if (r && (r.failed || r.ok === "FAIL")) { note ||= `failed in ${l}`; problems.push(`${name}: failed requests in ${l}`); }
+    for (const [r, l] of [[o, a.label], [n, b.label]]) {
+      if (!r) continue;
+      if (r.failed || r.ok === "FAIL" || r.p50 == null) { note ||= `failed in ${l}`; problems.push(`${name}: failed requests in ${l}`); }
+      // The run's flag setting is not recorded, so either a 2xx or the documented 404 is accepted here.
+      else if (!codeOk(r.code, null) && !codeOk(r.code, allowedCodes(r.path, {}))) { note ||= `status ${r.code} in ${l}`; problems.push(`${name}: status ${r.code} in ${l}`); }
+      // Reports from before per-hit statuses were recorded show only the last status.
+      else if (!r.codes) note ||= `${l}: legacy report, only the last status was recorded`;
+    }
     const d = o && n ? n.p50 - o.p50 : null;
     const same = (n ?? o).kind === "page" ? "same markup" : "same bytes";
     return {
       route: name,
       [`${a.label} p50`]: o?.p50 ?? "", [`${b.label} p50`]: n?.p50 ?? "",
       [`${a.label} p95`]: o?.p95 ?? "", [`${b.label} p95`]: n?.p95 ?? "",
+      [`${a.label} code`]: o?.code ?? "", [`${b.label} code`]: n?.code ?? "",
       "Δp50": d === null ? "" : r2(d), "Δ%": d === null ? "" : r2((d / o.p50) * 100),
       body: !o?.bodyHash || !n?.bodyHash ? "" : o.bodyHash === n.bodyHash ? same : "DIFFERENT",
       note,

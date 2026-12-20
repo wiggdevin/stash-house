@@ -16,10 +16,10 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { allowedCodes, BenchError, checkLabel, bodyHashOf, createResultDir, diffReports, existingResultDir, curlGet, prepareSnapshot, r2, removeTemp, resultDir, resultsRoot, summarize } from "./lib.mjs";
+import { allowedCodes, BENCH_DIST, benchDist, BenchError, bodyHashOf, checkLabel, createResultDir, curlGet, diffReports, discoveryProblems, existingResultDir, hitCounts, portOpen, prepareSnapshot, r2, readReport, removeTemp, resultDir, resultsRoot, startServer, stopServer, summarize } from "./lib.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
@@ -32,8 +32,7 @@ const SYNC_PORT = Number(process.env.STASH_BENCH_SYNC_PORT ?? 6121);
 const LIVE_PORTS = new Set([5340, 5341]);
 const BASE = `http://127.0.0.1:${WEB_PORT}`;
 const SYNC_URL = `ws://127.0.0.1:${SYNC_PORT}`;
-const WARM = Number(process.env.STASH_BENCH_WARM ?? 5);
-const HITS = Number(process.env.STASH_BENCH_HITS ?? 30);
+let WARM, HITS; // set from hitCounts() once the CLI starts, so a bad value exits 2 like any other error
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -45,7 +44,7 @@ function die(msg) { throw new BenchError(msg); }
 
 function benchEnv(extra = {}) {
   const env = { ...process.env, ...extra };
-  for (const k of Object.keys(env)) if (k.startsWith("STASH_") && !(k in extra) && !["STASH_DATA_HOME", "STASH_CHROMIUM_PATH", "STASH_ENABLE_BYOA", "STASH_NEXT_DIST"].includes(k) && !k.startsWith("STASH_BENCH_")) delete env[k];
+  for (const k of Object.keys(env)) if (k.startsWith("STASH_") && !(k in extra) && !["STASH_DATA_HOME", "STASH_CHROMIUM_PATH", "STASH_ENABLE_BYOA"].includes(k) && !k.startsWith("STASH_BENCH_")) delete env[k];
   return {
     ...env,
     NODE_ENV: "production",
@@ -57,6 +56,8 @@ function benchEnv(extra = {}) {
     NEXT_PUBLIC_STASH_SYNC_URL: SYNC_URL,
     STASH_SYNC_ORIGINS: `${BASE},http://localhost:${WEB_PORT}`,
     NEXT_TELEMETRY_DISABLED: "1",
+    // The bench's own build folder, checked by benchDist() before every build and start (never the shared .next).
+    STASH_NEXT_DIST: BENCH_DIST,
     ...extra,
   };
 }
@@ -141,31 +142,23 @@ async function prepare() {
   return { tmp, env: benchEnv({ STASH_DB: join(tmp, "stash.db"), STASH_CANVAS_DB: join(tmp, "canvas.db"), STASH_STORE_MEDIA: join(tmp, "store") }) };
 }
 
-function startServer(bin, argv, cwd, env, logFile) {
-  const child = spawn(bin, argv, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-  const log = [];
-  const keep = (b) => { log.push(b.toString()); if (log.length > 400) log.shift(); };
-  child.stdout.on("data", keep); child.stderr.on("data", keep);
-  child.saveLog = () => writeFileSync(logFile, log.join(""));
-  return child;
-}
-
-function stopServer(child) {
-  if (!child || child.exitCode !== null) return;
-  try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
-}
-
-async function waitFor(url, ms = 60000) {
+/** Both servers must be up: sync accepting connections, web answering, neither exited. */
+async function waitReady(procs, ms = 60000) {
   const end = Date.now() + ms;
+  let syncUp = false, webUp = false;
   while (Date.now() < end) {
-    try { const r = await fetch(url, { redirect: "manual" }); await r.arrayBuffer(); return; } catch {}
+    const bad = procs.map((p) => p.problem()).filter(Boolean);
+    if (bad.length) die(`server failed to start: ${bad.join("; ")}`);
+    syncUp ||= await portOpen(SYNC_PORT);
+    if (!webUp) try { const r = await fetch(`${BASE}/favicon.ico`, { redirect: "manual" }); await r.arrayBuffer(); webUp = true; } catch {}
+    if (syncUp && webUp) return;
     await new Promise((r) => setTimeout(r, 150));
   }
-  die(`server at ${url} did not answer within ${ms} ms`);
+  die(`servers not ready within ${ms} ms (sync ${syncUp ? "up" : "down"}, web ${webUp ? "up" : "down"})`);
 }
 
 async function withServers(fn) {
-  if (!existsSync(join(WEB, process.env.STASH_NEXT_DIST ?? ".next", "BUILD_ID"))) die("no production build; run `bench.mjs build` first");
+  if (!existsSync(join(benchDist(WEB), "BUILD_ID"))) die("no production build; run `bench.mjs build` first");
   const { tmp, env } = await prepare();
   const procs = [];
   let cleaned = false;
@@ -173,13 +166,12 @@ async function withServers(fn) {
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { cleanup(); process.exit(130); });
   try {
-    procs.push(startServer(join(SYNC, "node_modules/.bin/tsx"), ["src/index.ts"], SYNC, env, join(tmp, "sync.log")));
-    const web = startServer(join(WEB, "node_modules/.bin/next"), ["start", "--hostname", "127.0.0.1", "--port", String(WEB_PORT)], WEB, env, join(tmp, "web.log"));
-    procs.push(web);
+    procs.push(startServer("sync", join(SYNC, "node_modules/.bin/tsx"), ["src/index.ts"], SYNC, env, join(tmp, "sync.log")));
+    procs.push(startServer("web", join(WEB, "node_modules/.bin/next"), ["start", "--hostname", "127.0.0.1", "--port", String(WEB_PORT)], WEB, env, join(tmp, "web.log")));
     const t0 = Date.now();
-    await waitFor(`${BASE}/favicon.ico`);
+    await waitReady(procs);
     const ready = Date.now() - t0;
-    return await fn({ env, ready, saveLogs: (dir) => procs.forEach((p, i) => { p.saveLog?.(); try { cpSync(join(tmp, i ? "web.log" : "sync.log"), join(dir, i ? "web.log" : "sync.log")); } catch {} }) });
+    return await fn({ env, ready, serverProblems: () => procs.map((p) => p.problem()).filter(Boolean), saveLogs: (dir) => procs.forEach((p, i) => { p.saveLog?.(); try { cpSync(join(tmp, i ? "web.log" : "sync.log"), join(dir, i ? "web.log" : "sync.log")); } catch {} }) });
   } finally { cleanup(); }
 }
 
@@ -214,7 +206,7 @@ async function chromium() {
 
 async function discover(pages) {
   const browser = await chromium();
-  const found = {};
+  const found = {}, navs = [];
   try {
     for (const t of pages) {
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -227,7 +219,13 @@ async function discover(pages) {
         else if (/^\/(media\/library|export\/font)\//.test(u.pathname)) media.add(u.pathname + u.search);
         else if (!u.pathname.startsWith("/_next/") && u.pathname !== new URL(BASE + t.path).pathname) other.set(u.pathname.split("/")[1], (other.get(u.pathname.split("/")[1]) ?? 0) + 1);
       });
-      await page.goto(BASE + t.path, { waitUntil: "networkidle", timeout: 30000 }).catch((e) => process.stderr.write(`speed-bench: ${t.name}: ${e.message.split("\n")[0]}\n`));
+      // The document load and its status are strict. Waiting for network idle is best effort: some pages keep
+      // a connection open (the site preview), so a timeout there is noted and the calls seen so far are kept.
+      try {
+        const res = await page.goto(BASE + t.path, { waitUntil: "load", timeout: 30000 });
+        navs.push({ name: t.name, path: t.path, status: res?.status() ?? null });
+        await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => { found[`note:${t.name}`] = ["network not idle within 15 s; calls after that are not recorded"]; });
+      } catch (e) { navs.push({ name: t.name, path: t.path, error: e.message.split("\n")[0] }); }
       await page.waitForTimeout(1500);
       found[t.name] = [...calls].sort();
       found[`media:${t.name}`] = [...media].sort();
@@ -236,7 +234,7 @@ async function discover(pages) {
       await ctx.close();
     }
   } finally { await browser.close(); }
-  return found;
+  return { found, navs };
 }
 
 async function vitals(targets) {
@@ -273,6 +271,8 @@ function table(rows, cols) {
 }
 
 async function cmdBuild() {
+  // Next empties its build folder first, so build only into the verified bench folder.
+  benchDist(WEB, { create: true });
   const env = benchEnv();
   const child = spawn(join(WEB, "node_modules/.bin/next"), ["build"], { cwd: WEB, env, stdio: "inherit" });
   const code = await new Promise((ok) => child.on("exit", ok));
@@ -283,15 +283,19 @@ async function cmdDiscover() {
   mkdirSync(RESULTS, { recursive: true });
   resultsRoot(RESULTS);
   const { pages } = enumerateRoutes();
-  await withServers(async ({ env }) => {
+  await withServers(async ({ env, serverProblems }) => {
     const ids = readIds(dirname(env.STASH_DB));
     const targets = pageTargets(pages, ids);
-    const found = await discover(targets);
+    if (!targets.length) die("no pages to discover");
+    const { found, navs } = await discover(targets);
+    // A failed page load would record an empty or partial call list; keep the last good discovery file instead.
+    const problems = [...discoveryProblems(navs, env), ...serverProblems()];
+    if (problems.length) die(`discovery failed; ${basename(RESULTS)}/first-load-api.json left unchanged:\n  ${problems.join("\n  ")}`);
     // Write beside it and rename, so a link at the target is replaced rather than written through.
     const out = join(resultsRoot(RESULTS), "first-load-api.json"), part = `${out}.${process.pid}.part`;
     writeFileSync(part, JSON.stringify(found, null, 2), { flag: "wx" });
     renameSync(part, out);
-    for (const [k, v] of Object.entries(found)) console.log(k.startsWith("other:") ? `${k}: ${v.join(", ")}` : `${k}: ${v.length} URL(s)`);
+    for (const [k, v] of Object.entries(found)) console.log(/^(other|note):/.test(k) ? `${k}: ${v.join(", ")}` : `${k}: ${v.length} URL(s)`);
   });
 }
 
@@ -305,10 +309,10 @@ async function cmdRun() {
   const firstLoad = existsSync(firstLoadFile) ? JSON.parse(readFileSync(join(RESULTS, "first-load-api.json"), "utf8")) : die("run `bench.mjs discover` first");
   const only = opt("only");
   let failed = [];
-  await withServers(async ({ env, ready, saveLogs }) => {
+  await withServers(async ({ env, ready, saveLogs, serverProblems }) => {
     const ids = readIds(dirname(env.STASH_DB));
     const pageT = pageTargets(pages, ids);
-    const apiPaths = [...new Set(Object.entries(firstLoad).filter(([k]) => !k.startsWith("media:") && !k.startsWith("other:")).flatMap(([, v]) => v))].sort();
+    const apiPaths = [...new Set(Object.entries(firstLoad).filter(([k]) => !/^(media|other|note):/.test(k)).flatMap(([, v]) => v))].sort();
     // One representative first-load media file and font file (the first seen of each); the rest serve the same handler.
     const mediaSeen = Object.entries(firstLoad).filter(([k]) => k.startsWith("media:")).flatMap(([, v]) => v);
     const mediaT = ["/media/library/", "/export/font/"].map((pre) => mediaSeen.find((p) => p.startsWith(pre))).filter(Boolean)
@@ -320,11 +324,13 @@ async function cmdRun() {
       seen.set(base, n);
       return { kind: "api", name: n > 1 ? `${base} #${n}` : base, path: p };
     });
-    const timed = [...apiPaths, ...mediaT.map((t) => t.path)].map((p) => p.split("?")[0]);
-    const patternRe = (g) => new RegExp("^" + g.replace(/\[\[\.\.\.[^\]]+\]\]/g, ".*").replace(/\[\.\.\.[^\]]+\]/g, ".+").replace(/\[[^\]]+\]/g, "[^/]+") + "$");
-    const isTimed = (g) => { const re = patternRe(g); return timed.some((p) => re.test(p)); };
     let targets = [...pageT, ...apiT, ...mediaT];
     if (only) targets = targets.filter((t) => t.name.includes(only) || t.path.includes(only));
+    if (!targets.length) die(only ? `--only ${JSON.stringify(only)} matches no route` : "no routes to time");
+    // notBenched lists GET handlers this run did not time (after --only).
+    const timed = targets.filter((t) => t.kind !== "page").map((t) => t.path.split("?")[0]);
+    const patternRe = (g) => new RegExp("^" + g.replace(/\[\[\.\.\.[^\]]+\]\]/g, ".*").replace(/\[\.\.\.[^\]]+\]/g, ".+").replace(/\[[^\]]+\]/g, "[^/]+") + "$");
+    const isTimed = (g) => { const re = patternRe(g); return timed.some((p) => re.test(p)); };
     createResultDir(dir);
     const cold = {};
     for (const t of targets) cold[t.name] = await curlHit(t.path);
@@ -336,22 +342,23 @@ async function cmdRun() {
       catch (e) { r = { ...summarize(t, { warm: [cold[t.name]], timed: [], error: String(e?.message ?? e).split("\n")[0] }), bodyHash: null, cold: r2(cold[t.name].ttfb) }; }
       results.push(r); process.stdout.write(`${r.kind.padEnd(4)} ${r.name.padEnd(48)} ${String(r.code).padEnd(4)} p50 ${String(r.p50).padStart(8)}  p95 ${String(r.p95).padStart(8)}  cold ${r.cold}${r.failed ? `  FAILED: ${r.errors.join("; ")}` : ""}\n`);
     }
-    failed = results.filter((r) => r.failed).map((r) => r.name);
+    // Same rule as the table's ok column, plus any server that exited or failed during the run.
+    failed = [...results.filter((r) => r.ok === "FAIL").map((r) => r.name), ...serverProblems()];
     let vit = null;
     if (flag("vitals")) try { vit = await vitals(pageT.filter((t) => t.path === "/" || t.path.startsWith("/canvas/"))); } catch (e) { vit = [{ name: "error", error: String(e?.message ?? e).split("\n")[0] }]; }
     saveLogs(dir);
-    const report = { label, at: new Date().toISOString(), node: process.version, warm: WARM, hits: HITS, serverReadyMs: ready, notBenched: gets.filter((g) => !isTimed(g)), results, vitals: vit };
+    const report = { label, at: new Date().toISOString(), node: process.version, warm: WARM, hits: HITS, only: only ?? null, serverProblems: serverProblems(), serverReadyMs: ready, notBenched: gets.filter((g) => !isTimed(g)), results, vitals: vit };
     writeFileSync(join(dir, "results.json"), JSON.stringify(report, null, 2));
     const md = table(results.map((r) => ({ ...r, route: r.name })), ["kind", "route", "code", "p50", "p95", "cold", "totalP50", "bytes", "ok"]);
     writeFileSync(join(dir, "table.md"), md);
     console.log("\n" + md);
     if (vit) console.log(table(vit, ["name", "ttfb", "fcp", "lcp", "jsFiles", "jsEncodedBytes", "jsDecodedBytes", "htmlEncodedBytes"]));
   });
-  if (failed.length) { process.stderr.write(`speed-bench: failed requests on ${failed.length} route(s): ${failed.join(", ")}\n`); process.exitCode = 1; }
+  if (failed.length) { process.stderr.write(`speed-bench: run failed: ${failed.join(", ")}\n`); process.exitCode = 1; }
 }
 
 function cmdDiff() {
-  const [a, b] = [args[1], args[2]].map((l) => JSON.parse(readFileSync(join(resultDirOf(l), "results.json"), "utf8")));
+  const [a, b] = [args[1], args[2]].map((l) => readReport(resultDirOf(l)));
   const { rows, problems, ok } = diffReports(a, b);
   if (rows.length) console.log(table(rows, Object.keys(rows[0])));
   if (!ok) { process.stderr.write(`speed-bench: runs do not compare cleanly:\n${problems.map((p) => `  ${p}`).join("\n")}\n`); process.exitCode = 1; }
@@ -365,9 +372,8 @@ function resultDirOf(label) {
 
 try {
   if (LIVE_PORTS.has(WEB_PORT) || LIVE_PORTS.has(SYNC_PORT)) die("refusing the live ports 5340/5341");
-  // The build output folder must stay inside apps/web, where next build and next start write their cache.
-  const dist = process.env.STASH_NEXT_DIST;
-  if (dist !== undefined && (!dist || isAbsolute(dist) || relative(WEB, resolve(WEB, dist)).startsWith(".."))) die("STASH_NEXT_DIST must be a relative folder inside apps/web");
+  if (process.env.STASH_NEXT_DIST !== undefined) die(`unset STASH_NEXT_DIST: the bench always builds into its own checked folder apps/web/${BENCH_DIST}`);
+  ({ warm: WARM, hits: HITS } = hitCounts());
   if (cmd === "build") await cmdBuild();
   else if (cmd === "discover") await cmdDiscover();
   else if (cmd === "run") await cmdRun();
