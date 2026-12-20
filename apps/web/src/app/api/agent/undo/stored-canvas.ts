@@ -1,5 +1,5 @@
 import { CanvasUpdatesTooLargeError, readStoredCanvasRows, storedCanvasRevisions } from "@stash/data";
-import { canvasDocName, createCanvasDoc } from "@stash/doc";
+import { canvasDocName, createCanvasDoc, NODE_ITEM_BINDINGS, type NodeItemBinding } from "@stash/doc";
 import * as Y from "yjs";
 import { CanvasUnavailableError } from "./canvas";
 
@@ -25,14 +25,11 @@ import { CanvasUnavailableError } from "./canvas";
  */
 
 /**
- * The node fields that bind a library item, as the sync server checks them when a node is written (@stash/doc
- * validate.ts bindingProblem): `itemId` (an item node or a frame layer shows the item) and `fontItemId` (a text node
- * sets its type in the font item). Read on every node, whatever its type, so a later node type that binds under these
- * names counts too. One list for the live document and the stored canvases alike; local until @stash/doc exports the
- * list its validator reads (Needs integrator).
+ * The node fields that bind a library item, as the sync server's gate checks them (@stash/doc NODE_ITEM_BINDINGS). Read
+ * on every node, whatever its type, so a later node type that binds under these names counts too. One list for the live
+ * document and the stored canvases alike.
  */
-export const NODE_ITEM_BINDINGS = ["itemId", "fontItemId"] as const;
-export type NodeItemBinding = (typeof NODE_ITEM_BINDINGS)[number];
+export { NODE_ITEM_BINDINGS, type NodeItemBinding };
 export type BoundNode = { node: string; itemId: string; binding: NodeItemBinding };
 
 /** A canvas node whose value is not a shared map (the sync server refuses to write one): what it binds cannot be read. */

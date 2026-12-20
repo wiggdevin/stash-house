@@ -73,6 +73,13 @@ export interface UpdateCheckOptions {
   subdocExists?: (guid: string) => boolean;
   mediaPathPrefix?: string;
 }
+/**
+ * The node fields that name a library item the gate resolves (updateProblem): `itemId` (an item node or a frame layer
+ * shows the item) and `fontItemId` (a text node sets its type in the font item). Code that must find every node bound
+ * to an item, such as agent undo's put-back, reads this list, so a field the gate starts checking is protected there too.
+ */
+export const NODE_ITEM_BINDINGS = ["itemId", "fontItemId"] as const;
+export type NodeItemBinding = (typeof NODE_ITEM_BINDINGS)[number];
 export const bindingKey = (v: Record<string, unknown>) => JSON.stringify([v.itemId, v.itemKind, v.part ?? null, v.media, v.mediaKind]);
 export function updateProblem(doc: Y.Doc, update: Uint8Array, opts: UpdateCheckOptions = {}): string | null {
   const scratch = new Y.Doc();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  addLayer, addText, createCanvasDoc, createFrame, itemUseView, ops, updateProblem, type ItemUse, type LayerSourceItem,
+  addLayer, addText, createCanvasDoc, createFrame, itemUseView, NODE_ITEM_BINDINGS, ops, updateProblem, type ItemUse, type LayerSourceItem,
 } from "../src/index.ts";
 import { U, cloneDoc, delta } from "./helpers.ts";
 
@@ -27,6 +27,23 @@ describe("the gate names what each binding reads of an item", () => {
       ["img", { binding: "item", cover: false }], ["img", { binding: "item", cover: true }],
     ]));
     expect(uses).toHaveLength(5);
+  });
+
+  it("resolves items only through the fields NODE_ITEM_BINDINGS lists, and through every one of them", () => {
+    const base = createCanvasDoc(), peer = cloneDoc(base, 7), resolved = new Set<string>();
+    const f = createFrame(peer, { makeType: "ad", presetId: "ad-square", x: 0, y: 0 }, U);
+    addLayer(peer, { frameId: f, itemId: "layer-img", itemKind: "image", media: { root: "library", path: "media/a.jpg" }, mediaKind: "image", width: 100, height: 100 }, U);
+    const t = addText(peer, { frameId: f, text: "Hi", width: 100, height: 40 }, U);
+    peer.transact(() => (peer.getMap("artboards").get(t) as Y.Map<unknown>).set("fontItemId", "font"), U);
+    ops.placeItem(peer, { itemId: "node-img", itemKind: "image", x: 2000, y: 0 }, U);
+    expect(updateProblem(base, delta(peer, base), { resolveItem: (id) => { resolved.add(id); return id === "font" ? font : image({ id }); } })).toBeNull();
+    const bound = new Map<string, Set<string>>();
+    for (const v of peer.getMap("artboards").values()) {
+      if (!(v instanceof Y.Map)) continue;
+      for (const field of NODE_ITEM_BINDINGS) { const id = v.get(field); if (typeof id === "string") (bound.get(field) ?? bound.set(field, new Set()).get(field)!).add(id); }
+    }
+    expect([...resolved].sort()).toEqual([...new Set([...bound.values()].flatMap((s) => [...s]))].sort());
+    expect([...bound.keys()].sort()).toEqual([...NODE_ITEM_BINDINGS].sort());
   });
 
   it("gives the same view for an item that changed only where the binding does not read", () => {
