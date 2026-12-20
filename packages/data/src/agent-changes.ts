@@ -12,7 +12,7 @@ import { ChromeStore } from "./chrome-store";
 import { duplicateBoard, mergeBoards } from "./board-tools";
 import { PickStore, type AddPickInput } from "./picks-store";
 import { getLibrary } from "./library";
-import { forgetMovesSince, keepingOrderHistory, type OrderEntity } from "./order-history";
+import { forgetMovesSince, keepingOrderHistory, readOrderHistory, restoreOrderHistory, type OrderEntity, type RowOrderHistory } from "./order-history";
 import { StoreAccessError, itemRefs, type Store } from "./store";
 import { holdMedia, uploadPathsOfChange } from "./uploads";
 import { nowIso, strictWorkspace } from "./util";
@@ -1071,9 +1071,10 @@ function placeRestoredMembers(store: Store, restored: ReadonlyMap<string, string
  * saves): each goes after the last pick that sat below it when the change was made (an earlier undo may have
  * renumbered it: keysWhenMade), and picks that arrived on the canvas since the change (agent_row_arrivals; without
  * one, a pick created after `at`) follow the restored picks instead of falling between them.
- * Pick order is a plain integer with ties broken by creation time (and past that by nothing the store fixes), so unless
- * `ord` and creation time alone would list the canvas in that order, the whole canvas is numbered 0..n-1 in it (as
- * PickStore.reorder does); otherwise no other pick is written. Each pick renumbered is recorded as a key move, so a
+ * Pick order is a plain integer with ties broken by creation time (and past that by nothing the store fixes). Placement
+ * compares `ord`s alone, so unless every pick in that order has an `ord` above the one before it, the whole canvas is
+ * numbered 0..n-1 in it (as PickStore.reorder does): an undo never leaves two picks on one `ord`. Otherwise no other
+ * pick is written. Each pick renumbered is recorded as a key move, so a
  * change that recorded its `ord` before still reads it (planRevert's asRekeyed).
  */
 function placeRestoredPicks(store: Store, restored: ReadonlyMap<string, string>, change: StoreAgentChange, recordMove: RecordMove): void {
@@ -1092,8 +1093,9 @@ function placeRestoredPicks(store: Store, restored: ReadonlyMap<string, string>,
     const byListing = (a: P, b: P) => a.ord - b.ord || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     // The picks already there keep their order; each restored pick goes after the last one below it when the change was made.
     const out = insertRestored(rows.filter((r) => !r.restored).sort(byListing), rows.filter((r) => r.restored).sort(byListing), (r) => !r.newer, (r) => r.then, (r) => r.ord, (a, b) => a - b);
-    const listsAs = (a: P, b: P) => a.ord < b.ord || (a.ord === b.ord && a.createdAt < b.createdAt);
-    if (out.every((r, i) => i === 0 || listsAs(out[i - 1]!, r))) continue;
+    // No two picks may share an `ord` once an undo is done: placement compares `ord`s alone, so a tie left for later
+    // (listed by creation time) would be read the wrong way round by the next undo (Devin's review of ae34573).
+    if (out.every((r, i) => i === 0 || out[i - 1]!.ord < r.ord)) continue;
     out.forEach((r, i) => { if (r.ord !== i) { setOrd.run(i, canvasId, r.itemId, r.part); recordMove("pick", r.id, String(r.ord), String(i)); } });
   }
 }
@@ -1111,6 +1113,8 @@ function restoreArrivals(store: Store, change: StoreAgentChange, entity: "member
 
 function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
   const { boards, items, saves, memberships, picks, chromes } = change.rows, now = nowIso();
+  // A put-back (revertAgentChangeWithPutBack) writes its rows back exactly and then gives them back their order history.
+  const exact = change.orderHistory !== undefined;
   // 0. Toolbar chrome rows stand alone: put back the exact row it removed, the earlier config of one it edited
   // (stamped now, as any edit is), or remove the one it made.
   const delChrome = store.prepare("DELETE FROM chrome_configs WHERE workspace_id=:workspace AND scope_key=?");
@@ -1162,9 +1166,11 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     } else { insSave.run(s.createdBy, s.id, s.boardId, s.itemId, s.part, s.order, s.note, s.savedAt); placedSaves.set(s.id, s.boardId); }
   }
   // Moves later undos recorded for these rows lead off keys the undo has just replaced; the placement records its own.
-  forgetMovesSince(store, "save", [...placedSaves.keys()], change.seq);
   const recordMove = keyMoveRecorder(store);
-  placeRestoredSaves(store, placedSaves, change, recordMove);
+  if (!exact) {
+    forgetMovesSince(store, "save", [...placedSaves.keys()], change.seq);
+    placeRestoredSaves(store, placedSaves, change, recordMove);
+  }
   const insMember = store.prepare("INSERT INTO memberships (workspace_id, created_by, kit_id, item_id, part, role, ord) VALUES (:workspace, ?,?,?,?,?,?)");
   const placedMembers = new Map<string, string>();
   for (const d of memberships) if (d.before) {
@@ -1173,9 +1179,11 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     else insMember.run(m.createdBy, m.kitId, m.itemId, m.part, m.role, m.order);
     if (!fields || fields.includes("order")) placedMembers.set(`${m.kitId}\u0000${m.itemId}\u0000${m.part ?? ""}`, m.kitId);
   }
-  forgetMovesSince(store, "membership", [...placedMembers.keys()], change.seq);
-  restoreArrivals(store, change, "membership");
-  placeRestoredMembers(store, placedMembers, change, recordMove);
+  if (!exact) {
+    forgetMovesSince(store, "membership", [...placedMembers.keys()], change.seq);
+    restoreArrivals(store, change, "membership");
+    placeRestoredMembers(store, placedMembers, change, recordMove);
+  }
   const insPick = store.prepare("INSERT INTO canvas_picks (workspace_id, canvas_id, item_id, part, role, ord, created_at) VALUES (:workspace, ?,?,?,?,?,?)");
   // Picks put back on a canvas, or given back an earlier `ord` there: pick row key -> canvas id, for placeRestoredPicks.
   const placedPicks = new Map<string, string>();
@@ -1185,9 +1193,11 @@ function applyRevert(store: Store, change: StoreAgentChange): UndoCounts {
     else insPick.run(p.canvasId, p.itemId, p.part ?? "", p.role, p.ord, p.createdAt);
     if (!fields || fields.includes("ord")) placedPicks.set(pickRowKey(p), p.canvasId);
   }
-  forgetMovesSince(store, "pick", [...placedPicks.keys()], change.seq);
-  restoreArrivals(store, change, "pick");
-  placeRestoredPicks(store, placedPicks, change, recordMove);
+  if (!exact) {
+    forgetMovesSince(store, "pick", [...placedPicks.keys()], change.seq);
+    restoreArrivals(store, change, "pick");
+    placeRestoredPicks(store, placedPicks, change, recordMove);
+  } else restoreOrderHistory(store, change.orderHistory!);
   // A merge undo leaves the target board touched now, like any other save change.
   if (change.merge && readBoardRow(store, change.merge.targetId)) store.prepare("UPDATE boards SET updated_at=? WHERE workspace_id=:workspace AND id=?").run(now, change.merge.targetId);
   return { boards: boards.length, items: items.length, saves: saves.length, memberships: memberships.length, picks: picks.length, nodes: 0, chromes: chromes.length };
@@ -1225,8 +1235,13 @@ const sameSnapshot = (a: unknown, b: unknown): boolean => {
  * row right after the revert (`after`) back to the row right before it (`before`), for every row the revert can write:
  * the rows the change names, every pick on the canvases it has picks on (an undo may renumber picks it does not put
  * back: placeRestoredPicks), and the board a merge undo touches. Rows the revert left as they were are left out.
- * `putBack` has no `seq`, `at` or `mediaHoldId`, so its revert keeps the keys it writes back instead of placing them
- * before rows that arrived since. Revert skips edits of stamps alone, so the merge target's `updated_at` stays as this
+ *
+ * `putBack.orderHistory` holds, for each save, kit member and pick whose order history (order-history.ts) the revert
+ * changed, that history as it was right before the revert. Its presence makes revertAgentChange write the put-back's
+ * rows back exactly, without placing them, and then restore those histories, so the undo history of earlier changes
+ * survives the compensation. `missingItems`, `missingBoards` and `deletedCanvases` are read for the put-back's own
+ * rows right after the revert, as a forward change reads them right after its write. `putBack` has no `seq`, `at`,
+ * `mediaHoldId` or `arrivals`. Revert skips edits of stamps alone, so the merge target's `updated_at` stays as this
  * revert set it. Throws as revertAgentChange does, writing nothing.
  */
 export function revertAgentChangeWithPutBack(store: Store, rawChange: StoreAgentChange): { counts: UndoCounts; putBack: StoreAgentChange } {
@@ -1234,8 +1249,17 @@ export function revertAgentChangeWithPutBack(store: Store, rawChange: StoreAgent
   return store.transaction(() => {
     store.ensureAgentFirstTables();
     const target = change.merge?.targetId ?? null, targetNamed = change.rows.boards.some((d) => (d.after ?? d.before)!.id === target);
+    // Rows whose order history the revert can change: the saves, kit members and picks it names, and every pick on
+    // their canvases (renumbered by placeRestoredPicks).
+    const historyKeys = (canvasPicks: readonly PickRowSnapshot[]): Record<OrderEntity, string[]> => ({
+      save: change.rows.saves.map((d) => saveRowKey((d.after ?? d.before)!)),
+      membership: change.rows.memberships.map((d) => membershipRowKey((d.after ?? d.before)!)),
+      pick: [...change.rows.picks.map((d) => pickRowKey((d.after ?? d.before)!)), ...canvasPicks.map(pickRowKey)],
+    });
     const read = () => ({ rows: readChangeRows(store, change), target: target && !targetNamed ? readBoardRow(store, target) : null });
-    const before = read(), counts = revertAgentChange(store, change), after = read();
+    const before = read(), keys = historyKeys(before.rows.canvasPicks), entities = Object.keys(keys) as OrderEntity[];
+    const historyBefore = new Map(entities.map((e) => [e, readOrderHistory(store, e, keys[e])]));
+    const counts = revertAgentChange(store, change), after = read();
     const pair = <T>(b: T | null | undefined, a: T | null | undefined) => ({ before: b ?? null, after: a ?? null });
     const rows = Object.fromEntries((Object.keys(change.rows) as (keyof RowDiffSet)[]).map((k) => [
       k, (change.rows[k] as readonly unknown[]).map((_, i) => pair(before.rows[k][i], after.rows[k][i])),
@@ -1245,9 +1269,19 @@ export function revertAgentChangeWithPutBack(store: Store, rawChange: StoreAgent
     const was = others(before.rows.canvasPicks), now = others(after.rows.canvasPicks);
     for (const k of new Set([...was.keys(), ...now.keys()])) rows.picks.push(pair(was.get(k), now.get(k)));
     if (before.target || after.target) rows.boards.push(pair(before.target, after.target));
-    const { seq: _seq, at: _at, mediaHoldId: _hold, ...rest } = change;
-    const changed = Object.fromEntries(Object.entries(rows).map(([k, ds]) => [k, ds.filter((d) => !sameSnapshot(d.before, d.after))]));
-    return { counts, putBack: StoreAgentChangeSchema.parse({ ...rest, rows: changed }) };
+    const changed = Object.fromEntries(Object.entries(rows).map(([k, ds]) => [k, ds.filter((d) => !sameSnapshot(d.before, d.after))])) as unknown as RowDiffSet;
+    // Every row key read before (picks added by the revert have no history before it: none, and none to keep).
+    const orderHistory = entities.flatMap((entity) => {
+      const was = historyBefore.get(entity)!, now = readOrderHistory(store, entity, [...was.keys()]);
+      return [...was].filter(([k, h]) => !sameSnapshot(h, now.get(k))).map(([rowKey, h]: [string, RowOrderHistory]) => ({ entity, rowKey, ...h }));
+    });
+    const missing = missingItemsOf(store, changed), missingBoards = missingBoardsOf(store, changed), deletedCanvases = deletedCanvasesOf(store, changed);
+    const putBack = StoreAgentChangeSchema.parse({
+      v: change.v, kind: change.kind, action: change.action, rows: changed, ...(change.merge ? { merge: change.merge } : {}),
+      ...(missing.length ? { missingItems: missing } : {}), ...(missingBoards.length ? { missingBoards } : {}),
+      ...(deletedCanvases ? { deletedCanvases } : {}), orderHistory,
+    });
+    return { counts, putBack };
   });
 }
 

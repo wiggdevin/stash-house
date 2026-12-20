@@ -168,6 +168,20 @@ export const RowArrivalSchema = z.discriminatedUnion("entity", [
 ]);
 export type RowArrival = z.infer<typeof RowArrivalSchema>;
 
+/**
+ * The order history (@stash/data order-history.ts) one save, kit member or canvas pick had right before an undo
+ * changed it, kept on that undo's put-back: the key moves undos had recorded for the row (`seq`, off `fromKey` onto
+ * `toKey`) and its arrival record (`arrival`, null for none). The row key is a save's id, a kit member's
+ * `kitId\0itemId\0part` or a pick's `canvasId\0itemId\0part`.
+ */
+export const OrderHistorySchema = z.strictObject({
+  entity: z.enum(["save", "membership", "pick"]),
+  rowKey: z.string().min(1).max(4096),
+  moves: z.array(z.strictObject({ seq: z.number().int().nonnegative(), fromKey: orderKey, toKey: orderKey })).max(10_000),
+  arrival: z.number().int().nonnegative().nullable(),
+});
+export type OrderHistory = z.infer<typeof OrderHistorySchema>;
+
 /** Id of the durable media hold a change takes on the uploads its rows reference (`mh_` + 32 hex). */
 export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
 
@@ -204,6 +218,11 @@ export const MediaHoldIdSchema = z.string().regex(/^mh_[0-9a-f]{32}$/);
  * pick it removed and added again), the arrival record each had when the change began. Undo gives those rows that
  * record again (none for null), so a row whose key was added again since, and undone, does not read as newer than
  * the rows put back with it. A change without it leaves the records as they are.
+ *
+ * `orderHistory` marks a put-back (@stash/data revertAgentChangeWithPutBack): the change that undoes an undo. Its
+ * revert writes its rows back exactly as they are recorded, without placing them among rows that arrived since, and
+ * gives each row listed here the order history it had right before that undo, so the undo history of earlier
+ * changes survives the compensation. Rows the undo left alone are not listed.
  */
 export const StoreAgentChangeSchema = z.strictObject({
   v: z.literal(AGENT_CHANGE_VERSION),
@@ -218,6 +237,7 @@ export const StoreAgentChangeSchema = z.strictObject({
   seq: z.number().int().positive().optional(),
   deletedCanvases: z.array(DeletedCanvasSchema).max(AGENT_CHANGE_ROWS_MAX).optional(),
   arrivals: z.array(RowArrivalSchema).max(AGENT_CHANGE_ROWS_MAX * 2).optional(),
+  orderHistory: z.array(OrderHistorySchema).max(AGENT_CHANGE_ROWS_MAX * 4).optional(),
 });
 export type StoreAgentChange = z.infer<typeof StoreAgentChangeSchema>;
 
