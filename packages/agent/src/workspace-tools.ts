@@ -23,6 +23,7 @@ import {
 } from "./place-outcomes";
 import { bandOf, placeInBand } from "./placement";
 import { researchErrorText, retryableResearchSources } from "./research-errors";
+import { clientsOf, confirmDirectRemoval, hasUnsettled, removalLimit, settleRemovals } from "./removal-budget";
 import { provenanceForSave, rememberResearchProvenance, researchMemory } from "./research-provenance";
 import { isOwnerAutonomous, runWithCanvasCap } from "./room";
 import type { ToolContext, ToolHandlers } from "./tools";
@@ -988,14 +989,22 @@ export const handlers: Pick<ToolHandlers, WorkspaceAgentToolName> = {
       );
       return flushed(ctx, { panelId: input.panelId, changed }, doc);
     }
-    // remove
+    // remove: a removal the sync server had not answered is settled first, so the budget counts only what applied
     if (!getLivePanel(doc, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
-    const left = ctx.config.maxRemovals - ctx.budget.removals;
-    if (left < 1) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (0 left)`);
-    const out = removeNodesAutonomously(doc, [input.panelId!], me, { ownerAutonomy: isOwnerAutonomous(ctx) });
-    if (out.refused.length) throw new ToolError(`live panel ${input.panelId} could not be removed (locked or not owned by this agent)`);
-    ctx.budget.removals += out.removed.length + out.cascaded.length;
-    return flushed(ctx, { panelId: input.panelId, removed: true }, doc);
+    if (hasUnsettled(ctx)) await settleRemovals(ctx);
+    const early = ctx.config.maxRemovals - ctx.budget.removals;
+    if (early < 1) throw new ToolError(removalLimit(ctx, early));
+    // in canvas order with the other removals, on the copy that is current once it is this call's turn
+    return inCanvasOrder(doc, async () => {
+      const now = needCanvas(ctx).doc, left = ctx.config.maxRemovals - ctx.budget.removals;
+      if (!getLivePanel(now, input.panelId!)) throw new ToolError(`live panel ${input.panelId} not found`);
+      if (left < 1) throw new ToolError(removalLimit(ctx, left));
+      const before = clientsOf(now).get(now.clientID) ?? 0;
+      const out = removeNodesAutonomously(now, [input.panelId!], me, { ownerAutonomy: isOwnerAutonomous(ctx) });
+      if (out.refused.length) throw new ToolError(`live panel ${input.panelId} could not be removed (locked or not owned by this agent)`);
+      // written straight to the canvas: charged only while the server may hold it
+      return confirmDirectRemoval(ctx, now, before, out.removed.length + out.cascaded.length, { panelId: input.panelId, removed: true });
+    });
   },
 
   // === Client UI Bridge ===

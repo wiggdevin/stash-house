@@ -20,6 +20,7 @@ import * as makerStoryboard from "./maker/storyboard";
 import * as makerWeb from "./maker/web";
 import type { CanvasPeerManager } from "./peer-manager";
 import { bandOf, placeInBand } from "./placement";
+import { cancelRemoval, clientsOf, confirmDirectRemoval, hasUnsettled, keepUnsettled, removalLimit, serverHolds, settleRemovals, unsyncedError } from "./removal-budget";
 import { isOutsideAgent, isOwnerAutonomous, runWithCanvasCap } from "./room";
 import { notViewed, notViewedFields, recordSeen, resolvedSelection, viewable } from "./seen";
 import { reportFriction, withTelemetry, type ToolLog } from "./telemetry";
@@ -92,18 +93,6 @@ async function recordRemoval(ctx: ToolContext, inverse: NodeRemovalInverse, cloc
   if (res.ok && body?.recorded === true) return { refusal: null, changeId: Number.isSafeInteger(body.changeId) && body.changeId >= 0 ? body.changeId : null };
   const why = typeof body?.error === "string" ? body.error.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, RECORD_ERROR_MAX) : "";
   return { refusal: `${why || "the undo record was refused"}; HTTP ${res.status}` };
-}
-/** Takes back a recorded removal that was never applied. Best effort: its clocks are never held, so undo skips it anyway. */
-async function cancelRemoval(ctx: ToolContext, changeId: number | null): Promise<void> {
-  if (changeId === null || ctx.config.scope.type !== "canvas") return;
-  try {
-    const res = await ctx.api("/agent/undo", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-stash-agent-run": ctx.config.runId },
-      body: JSON.stringify({ cancel: { canvasId: ctx.config.scope.canvasId, changeId } }),
-    });
-    await res.body?.cancel().catch(() => {});
-  } catch { /* the record stays, unheld */ }
 }
 
 function clipDeep(value: unknown, maxString = 4000, maxArray = 100, depth = 0): unknown {
@@ -440,7 +429,6 @@ async function readRestoreItems(ctx: ToolContext, rg: RestoreGate, ids: readonly
 }
 type Removal = ReturnType<typeof removeNodesAutonomously>;
 type Rehearsal = { dry: Removal; undo: string | null; writer: number; clock: number; update: Uint8Array | null };
-const clientsOf = (doc: Doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
 /** A Yjs client id that has never written to this canvas, for one removal's writes only. */
 function freshWriter(doc: Doc): number {
   const used = clientsOf(doc);
@@ -473,7 +461,6 @@ function rehearseRemoval(doc: Doc, doRemove: (target: Doc) => Removal, gate: Upd
     };
   } finally { probe.destroy(); }
 }
-const unsyncedError = (e: unknown) => clipError(e instanceof Error ? e.message : String(e));
 
 /**
  * remove_nodes for one call, run in canvas order (canvas-order.ts). For an in-app run the undo record lands before the
@@ -488,7 +475,7 @@ const unsyncedError = (e: unknown) => clipError(e instanceof Error ? e.message :
  */
 async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]) {
   const left = ctx.config.maxRemovals - ctx.budget.removals, autonomous = isOwnerAutonomous(ctx), me = origin(ctx);
-  if (nodeIds.length > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)${unsettledNote(ctx)}`);
+  if (nodeIds.length > left) throw new ToolError(removalLimit(ctx, left));
   // @stash/doc refuses an id whose removal would leave another node pointing at a deleted one; name what it holds
   const stranding = strandedByRemoval(doc, nodeIds);
   if (stranding.length) {
@@ -505,7 +492,7 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
   // refused before anything is read
   const first = rehearseRemoval(doc, doRemove, recorded ? { subdocExists: NO_SUBDOC } : null, writer);
   const n = first.dry.removed.length + first.dry.cascaded.length;
-  if (n > left) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${left} left)${unsettledNote(ctx)}; these ids take ${n} with their layers and attached parts`);
+  if (n > left) throw new ToolError(`${removalLimit(ctx, left)}; these ids take ${n} with their layers and attached parts`);
   const result = (out: Removal, withRecord: boolean) => ({
     removed: out.removed,
     refused: out.refused,
@@ -520,13 +507,9 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
       : undefined,
   });
   if (!recorded || !first.dry.removed.length) {
-    const out = doRemove(doc), taken = out.removed.length + out.cascaded.length;
-    ctx.budget.removals += taken;
-    try { return await flushed(ctx, result(out, false), doc); } catch (e) {
-      // the reloaded copy shows the removal never reached the canvas, so it is not charged
-      if (e instanceof CanvasWriteRefused) ctx.budget.removals = Math.max(0, ctx.budget.removals - taken);
-      throw e;
-    }
+    // written straight to the canvas: charged only while the server may hold it (confirmDirectRemoval)
+    const before = clientsOf(doc).get(doc.clientID) ?? 0, out = doRemove(doc);
+    return confirmDirectRemoval(ctx, doc, before, out.removed.length + out.cascaded.length, result(out, false));
   }
   // a recorded removal must be one its undo can restore, and one the canvas can show it applied, or it is refused
   // here with nothing changed
@@ -584,52 +567,10 @@ async function removeNodesRecorded(ctx: ToolContext, doc: Doc, nodeIds: string[]
     }
     // Neither confirmed nor refused yet, so the removal may still be stored or refused. Its charge and its record stay,
     // and the next remove_nodes settles both from the server's copy before it counts the budget (settleRemovals).
-    let open = unsettledRemovals.get(ctx.budget);
-    if (!open) unsettledRemovals.set(ctx.budget, (open = []));
-    open.push({ copy: doc, writer, clock, n, changeId: answer.changeId });
+    keepUnsettled(ctx, { copy: doc, writer, clock, n, changeId: answer.changeId });
     throw new ToolError(`the removal was sent and recorded for undo, but the sync server has neither confirmed nor refused it (${unsyncedError(e)}), so it may not be on the canvas; look at the canvas before you remove anything else. Until the canvas shows whether it applied, it counts against this run's removals`);
   }
   return result(now.dry, true);
-}
-/**
- * A recorded removal the sync server neither confirmed nor refused before the flush gave up: it may still be stored or
- * refused, so its charge stays on the run's budget until the server's copy settles it (settleRemovals). Kept per run
- * budget, the one the charge is on.
- */
-type Unsettled = { copy: Doc; writer: number; clock: number; n: number; changeId: number | null; settling?: Promise<void> };
-const unsettledRemovals = new WeakMap<ToolContext["budget"], Unsettled[]>();
-function unsettledNote(ctx: ToolContext): string {
-  const n = (unsettledRemovals.get(ctx.budget) ?? []).reduce((sum, u) => sum + u.n, 0);
-  return n ? `; ${n} of them ${n === 1 ? "is" : "are"} in a removal the sync server has not confirmed or refused yet, counted until the canvas shows whether it applied` : "";
-}
-/**
- * Settles each unsettled removal from the sync server's copy of the canvas. On the copy the removal was written to, the
- * server confirming everything this peer sent means it was stored. A copy reloaded since (after a refusal or a dropped
- * connection) came from the server, so the removal's writer clock there says whether it applied. Applied keeps the
- * charge; never applied gives it back and cancels the record; still unknown keeps both for the next call.
- */
-async function settleRemovals(ctx: ToolContext): Promise<void> {
-  const open = unsettledRemovals.get(ctx.budget) ?? [];
-  await Promise.all([...open].map((u) => (u.settling ??= (async () => {
-    let held: boolean | null;
-    if (ctx.canvas === u.copy) {
-      try { await ctx.flush?.(); held = ctx.flush ? true : null; } catch (e) { held = e instanceof CanvasWriteRefused ? await serverHolds(ctx, u.writer, u.clock) : null; }
-    } else held = await serverHolds(ctx, u.writer, u.clock);
-    if (held === null || !open.includes(u)) return;
-    open.splice(open.indexOf(u), 1);
-    if (held) return;
-    ctx.budget.removals = Math.max(0, ctx.budget.removals - u.n);
-    await cancelRemoval(ctx, u.changeId);
-  })().finally(() => { delete u.settling; }))));
-}
-/**
- * Whether the sync server's copy of the canvas holds `writer` at `clock`, read through a reloaded peer (ready() reloads a
- * peer whose write was refused); null when that copy cannot be read.
- */
-async function serverHolds(ctx: ToolContext, writer: number, clock: number): Promise<boolean | null> {
-  if (!ctx.ready) return null;
-  try { await ctx.ready(); } catch { return null; }
-  return ctx.canvas ? (clientsOf(ctx.canvas).get(writer) ?? 0) >= clock : null;
 }
 
 export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
@@ -854,10 +795,10 @@ export const TOOL_HANDLERS: ToolHandlers = withTelemetry({
   async remove_nodes(ctx, input) {
     // a removal the sync server had not answered is settled first, from the server's copy, so the budget counts only
     // what applied
-    if (unsettledRemovals.get(ctx.budget)?.length) await settleRemovals(ctx);
+    if (hasUnsettled(ctx)) await settleRemovals(ctx);
     const doc = needCanvas(ctx), early = ctx.config.maxRemovals - ctx.budget.removals;
     // refused at once when the budget, counting removals still waiting on their undo record, cannot cover the ids
-    if (input.nodeIds.length > early) throw new ToolError(`this run may remove at most ${ctx.config.maxRemovals} nodes (${early} left)${unsettledNote(ctx)}`);
+    if (input.nodeIds.length > early) throw new ToolError(removalLimit(ctx, early));
     return inCanvasOrder(doc, () => removeNodesRecorded(ctx, doc, input.nodeIds));
   },
   async get_card(ctx, input) {

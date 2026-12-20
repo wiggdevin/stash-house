@@ -442,3 +442,119 @@ it("a removal the sync server answers only after the flush gives up is reported 
     await until(() => env.stored().includes(b), "b's restore on the server");
   });
 }, 30_000);
+
+// Removals written straight to the canvas, with no undo record: a live panel's removal, and a paired outside agent's
+// remove_nodes (deletion enabled here). The person moves the node first; the agent hears of it only after its own
+// removal has gone out, so the server refuses that removal and keeps the move.
+const DIRECT = [["a live panel's removal", "panel"], ["a paired agent's remove_nodes", "paired"]] as const;
+type DirectPath = (typeof DIRECT)[number][1];
+const MOVE = 321;
+/** An agent node for `path`, stored by the server and seen by the browser: a pinned live panel, or an agent card. */
+async function directTarget(env: Env, peer: CanvasPeer, ctx: ToolContext, path: DirectPath): Promise<string> {
+  if (path === "paired") {
+    ctx.config = { ...ctx.config, outsideAgent: true };
+    return placed(env, peer, "syn-a");
+  }
+  const { panelId } = (await H.manage_live_panel(ctx, { action: "pin", title: "Panel", artifactId: "art_1", props: { n: 1 }, x: 420, y: 0 })) as { panelId: string };
+  await until(() => leftOf(env.browser, panelId) !== undefined && env.storedDoc((d) => leftOf(d, panelId)) !== undefined, "the panel on the server");
+  return panelId;
+}
+const removeDirect = (ctx: ToolContext, path: DirectPath, id: string) =>
+  path === "panel" ? H.manage_live_panel(ctx, { action: "remove", panelId: id }) : H.remove_nodes(ctx, { nodeIds: [id] });
+/** Swallows what the server sends the agent until `drop` closes the agent's socket: none of it ever arrives. */
+function holdThenDrop(peer: CanvasPeer): () => Promise<void> {
+  const provider = peer.provider, deliver = provider.onMessage.bind(provider);
+  let passing = false;
+  Object.assign(provider, { onMessage: (event: MessageEvent) => { if (passing) deliver(event); } });
+  return async () => {
+    const ws = (provider.configuration.websocketProvider as unknown as { webSocket: WebSocket | null }).webSocket;
+    if (ws && ws.readyState !== WebSocket.CLOSED) await new Promise<void>((r) => { ws.addEventListener("close", () => r(), { once: true }); ws.close(); });
+    passing = true; // a provider that reconnects hears the server again
+  };
+}
+const REFUSED_DIRECT = "nothing was removed: the change did not reach the canvas: the sync server refused a removal because the canvas changed first (a person removed or edited the same nodes) and kept their change; this run's copy of the canvas was reloaded, so look at the canvas again";
+const DROPPED_DIRECT = "nothing was removed: the change did not reach the canvas: the connection to the canvas dropped before the sync server confirmed a removal; this run's copy of the canvas was reloaded, so look at the canvas again";
+
+it.each(DIRECT)("%s that the server refuses, with the connection dropped before the refusal arrives, is never resent after a reconnect: nothing is removed or charged, and the person's move stays", async (_name, path) => {
+  await withSync(`direct-drop-${path}`, async (env) => {
+    const peer = await env.agent();
+    const ctx = env.ctxFor(peer, undoRoute(`direct-drop-${path}`).api);
+    const id = await directTarget(env, peer, ctx, path), x0 = leftOf(peer.doc, id)!;
+    await until(() => leftOf(env.browser, id) === x0, "the node in the browser");
+
+    const drop = holdThenDrop(peer);
+    moveBy(env.browser, [id], MOVE, 0, LOCAL);
+    await until(() => env.storedDoc((d) => leftOf(d, id)) === x0 + MOVE, "the person's move on the server");
+    expect(leftOf(peer.doc, id)).toBe(x0); // the agent still sees the node where it was
+
+    const removing = removeDirect(ctx, path, id);
+    await pause(300); // the removal went out and the server refused it; the refusal never arrives
+    expect(env.storedDoc((d) => leftOf(d, id))).toBe(x0 + MOVE);
+    await drop();
+    await expect(removing).rejects.toThrow(DROPPED_DIRECT);
+    expect(ctx.budget.removals).toBe(0);
+
+    await pause(1500); // longer than the provider's reconnect delay: a reconnect would resend the removal by now
+    expect(env.storedDoc((d) => leftOf(d, id))).toBe(x0 + MOVE);
+    expect(leftOf(env.browser, id)).toBe(x0 + MOVE);
+    expect(leftOf(ctx.canvas!, id)).toBe(x0 + MOVE); // the run reads the copy reloaded from the server
+    const fresh = await env.agent();
+    expect(leftOf(fresh.doc, id)).toBe(x0 + MOVE);
+  });
+}, 30_000);
+
+it.each(DIRECT)("%s that the server refuses gives its charge back, so a legitimate removal still fits a budget of one, and that one stays charged", async (_name, path) => {
+  await withSync(`direct-refused-${path}`, async (env) => {
+    const peer = await env.agent();
+    const ctx = env.ctxFor(peer, undoRoute(`direct-refused-${path}`).api);
+    const id = await directTarget(env, peer, ctx, path), other = await placed(env, peer, "syn-b"), x0 = leftOf(peer.doc, id)!;
+    ctx.config = { ...ctx.config, maxRemovals: 1 };
+    await until(() => leftOf(env.browser, id) === x0, "the node in the browser");
+
+    const release = holdIncoming(peer);
+    moveBy(env.browser, [id], MOVE, 0, LOCAL);
+    await until(() => env.storedDoc((d) => leftOf(d, id)) === x0 + MOVE, "the person's move on the server");
+    const removing = removeDirect(ctx, path, id);
+    await pause(300);
+    release(); // the refusal arrives
+    await expect(removing).rejects.toThrow(REFUSED_DIRECT);
+    expect(ctx.budget.removals).toBe(0);
+    await pause(300);
+    for (const at of [env.storedDoc((d) => leftOf(d, id)), leftOf(env.browser, id), leftOf(ctx.canvas!, id)]) expect(at).toBe(x0 + MOVE);
+
+    // stored, so charged: the next removal finds the budget spent
+    expect(await H.remove_nodes(ctx, { nodeIds: [other] })).toMatchObject({ removed: [other] });
+    expect(ctx.budget.removals).toBe(1);
+    await until(() => !env.stored().includes(other) && !ids(env.browser).includes(other), "the removal on the server");
+    await expect(removeDirect(ctx, path, id)).rejects.toThrow("this run may remove at most 1 nodes (0 left)");
+    expect(env.storedDoc((d) => leftOf(d, id))).toBe(x0 + MOVE);
+  });
+}, 30_000);
+
+it.each(DIRECT)("%s that the server answers only after the flush gives up stays charged as unknown until the server's copy shows it never applied", async (_name, path) => {
+  await withSync(`direct-slow-${path}`, async (env) => {
+    const peer = await env.agent({ timeoutMs: 1000 });
+    const ctx = env.ctxFor(peer, undoRoute(`direct-slow-${path}`).api);
+    const id = await directTarget(env, peer, ctx, path), other = await placed(env, peer, "syn-b"), x0 = leftOf(peer.doc, id)!;
+    ctx.config = { ...ctx.config, maxRemovals: 1 };
+    await until(() => leftOf(env.browser, id) === x0, "the node in the browser");
+
+    const release = holdIncoming(peer);
+    moveBy(env.browser, [id], MOVE, 0, LOCAL);
+    await until(() => env.storedDoc((d) => leftOf(d, id)) === x0 + MOVE, "the person's move on the server");
+    await expect(removeDirect(ctx, path, id)).rejects.toThrow(
+      "the removal was sent, but the sync server has neither confirmed nor refused it (the sync server did not confirm the write), so it may not be on the canvas; look at the canvas before you remove anything else. Until the canvas shows whether it applied, it counts against this run's removals",
+    );
+    expect(ctx.budget.removals).toBe(1);
+    await expect(H.remove_nodes(ctx, { nodeIds: [other] })).rejects.toThrow(
+      "this run may remove at most 1 nodes (0 left); 1 of them is in a removal the sync server has not confirmed or refused yet, counted until the canvas shows whether it applied",
+    );
+
+    release(); // the refusal arrives, long after the flush gave up
+    await until(() => !peer.live(), "the refusal at the agent");
+    expect(await H.remove_nodes(ctx, { nodeIds: [other] })).toMatchObject({ removed: [other] });
+    expect(ctx.budget.removals).toBe(1); // other's alone: the refused removal was settled from the reloaded copy
+    await until(() => !env.stored().includes(other), "the removal on the server");
+    expect(env.storedDoc((d) => leftOf(d, id))).toBe(x0 + MOVE);
+  });
+}, 30_000);
