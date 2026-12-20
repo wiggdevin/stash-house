@@ -252,6 +252,31 @@ describe("a put-back applied after the undo", () => {
     expect(listed()).toEqual([[a, 0], [x, 1], [y, 2], [b, 3]]);
   });
 
+  it("picks: a put-back of a reorder whose undo left the picks' ords as they were places them by their ords right before the undo (picks seed 555)", () => {
+    // F G A B; the agent removes F and G (A2 B3), then reorders A B (A0 B1); a person adds C (C2). The reorder's undo
+    // puts A and B back on 2 and 3 before C and numbers the canvas again: A0 B1 C2, the ords the reorder left, so its
+    // put-back moves A and B back without changing their ords. Undoing the removal then puts F and G first and
+    // renumbers A and B (F0 G1 A2 B3 C4). The put-back must place A and B by their ords right before its undo (0 and
+    // 1, below C's 2), not by the ords they have now.
+    at("2026-12-20T12:00:00.000Z");
+    const s = fixtureStore();
+    s.registerCanvas("cv1", "Canvas");
+    const add = (t: string) => { const id = userItem(s, t); new PickStore(s).add("cv1", { itemId: id }); return id; };
+    const [f, g, a, b] = ["F", "G", "A", "B"].map(add);
+    const listed = () => new PickStore(s).list("cv1").map((p) => p.itemId);
+    const c0 = updatePicksWithChange(s, "cv1", (w) => { w.remove(f!); w.remove(g!); }).change;
+    const c1 = updatePicksWithChange(s, "cv1", (w) => w.reorder([{ itemId: a! }, { itemId: b! }])).change;
+    const c = add("C");
+    const { putBack } = revertAgentChangeWithPutBack(s, c1);
+    expect(putBack.rows.picks.map((d) => [d.before!.itemId, d.before!.ord, d.after!.ord, d.before!.placedBy !== d.after!.placedBy])).toEqual([[a, 0, 0, true], [b, 1, 1, true]]);
+    revertAgentChange(s, c0);
+    expect(new PickStore(s).list("cv1").map((p) => [p.itemId, p.ord])).toEqual([[f, 0], [g, 1], [a, 2], [b, 3], [c, 4]]);
+    revertAgentChange(s, putBack);
+    // A and B go back first, as the reorder put them; F and G were not on the canvas then, and follow.
+    expect(listed()).toEqual([a, b, f, g, c]);
+    expect(checkAgentChangeRevert(s, c1)).toEqual([]);
+  });
+
   it("saves: A, the agent adds B, undo, a person adds X on B's old key, then the put-back: A B X on distinct keys", () => {
     const s = fixtureStore(), board = s.createBoard({ title: "B" }), [a] = s.addSaves(board.id, ["lib_00"]);
     const { saves: [b], change: c1 } = addSavesWithChange(s, board.id, ["lib_01"]);

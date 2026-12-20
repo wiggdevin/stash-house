@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import { SAVED_ITEMS_MAX, MADE_BOARD_ID, StashItemSchema, StoreScopeSchema, type Board, type Membership, type Save, type StashItem, type StoreScope } from "@stash/schema";
 import { assertOutsideDataHome, defaultStorePath, requireMediaLayout } from "./config";
@@ -272,6 +272,8 @@ export class Store {
   readonly #db: DatabaseSync;
   readonly scope: StoreScope;
   private readonly onClose?: () => void;
+  /** assertActive's query, prepared once: every read and write runs it first, so preparing it each time dominated large undos. */
+  #activeCheck: StatementSync | null = null;
 
   constructor(scope: StoreScope, pathOrDb: string | DatabaseSync = defaultStorePath(), onClose?: () => void) {
     this.scope = Object.freeze(StoreScopeSchema.parse(scope));
@@ -290,8 +292,8 @@ export class Store {
   hasGenerationApproval(): boolean { this.assertActive(); return hasGenerationApprovalSchema(this.#db); }
   close(): void { this.#db.close(); this.onClose?.(); }
   private assertActive(): void {
-    if (!this.#db.prepare("SELECT 1 FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.status='active'").get(this.scope.workspaceId, this.scope.userId))
-      throw new StoreAccessError(403);
+    this.#activeCheck ??= this.#db.prepare("SELECT 1 FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.status='active'");
+    if (!this.#activeCheck.get(this.scope.workspaceId, this.scope.userId)) throw new StoreAccessError(403);
   }
   assertOwner(): void {
     this.assertActive();
