@@ -5,7 +5,8 @@ import { applyItemPatch, buildUserItem } from "../src/index";
 
 // #7's request: research saves match an item by the content hash in sourceMeta.sha256, so a patch that replaces an
 // image or video item's media must drop it; a patch that keeps the media keeps it.
-const origin = { source: "research", sourceUrl: "https://example.test/a.png", sourceMeta: { sha256: "a".repeat(64), pageUrl: "https://example.test/" } };
+const { rights } = buildUserItem(CreateItemInputSchema.parse(CREATE_INPUTS.image));
+const origin = { source: "research", sourceUrl: "https://example.test/a.png", sourceMeta: { sha256: "a".repeat(64), pageUrl: "https://example.test/" }, rights };
 describe("applyItemPatch and the recorded content hash", () => {
   it.each(["image", "video"] as const)("drops sha256 when the %s's media is replaced, and keeps the rest of sourceMeta", (kind) => {
     const item = buildUserItem(CreateItemInputSchema.parse(CREATE_INPUTS[kind]), { origin });
