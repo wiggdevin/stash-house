@@ -245,9 +245,9 @@ function takenPositions(store: Store, chain: readonly StoreAgentChange[]): strin
  * fresh stamps.
  *
  * Nor is an item deleted under a canvas node that shows it: the canvas is not in the store, so lane 1's revert cannot
- * see such a node. When the chain would delete an item that a node on the undo's canvas shows (one a person placed
- * since the undo brought the item back, or a removed node someone restored), as `doc` holds it or as the sync server
- * stored it, nothing is written and the node's item is named in `conflicts`.
+ * see such a node. When the chain would delete an item that a node shows (one a person placed since the undo brought
+ * the item back, on this canvas or another, or a removed node someone restored), as `doc` holds it or as the sync
+ * server stored any live canvas of the workspace, nothing is written and the node's item is named in `conflicts`.
  */
 function putStoreHalfBack(
   store: Store, putBack: readonly Record<string, unknown>[], taken: string | undefined, canvas: { doc: Y.Doc; canvasId: string },
@@ -280,7 +280,7 @@ function putStoreHalfBack(
       if ([...left.values()].some((r) => !sameRow(r.now, r.undo))) return no();
       // A row the chain does not name, placed or moved since into a position the chain writes back, would end tied with it.
       if (takenPositions(store, typed) !== taken) return no();
-      const shown = itemsShownOnCanvas(store, itemsDeletedBy(typed), canvas);
+      const shown = itemsShownOnCanvases(store, itemsDeletedBy(typed), canvas);
       if (shown.length > 0) return no(shown);
       for (const change of typed) revertAgentChange(store, change);
       return { ok: true as const };
@@ -305,25 +305,35 @@ function itemsDeletedBy(chain: readonly StoreAgentChange[]): Set<string> {
 }
 
 /**
- * Every node on the undo's canvas that shows one of these items, as the document read on this connection holds it and
- * as the sync server stored it (inside the caller's store transaction, so it holds until that commits), each as a
- * conflict on its item. A stored canvas too large to read is one conflict on the canvas: it cannot be told.
+ * Every node that shows one of these items, each as a conflict on its item: on the undo's canvas, as the document read
+ * on this connection holds it and as the sync server stored it, and on every other live canvas of the workspace, as
+ * the server stored it. The server stores each update it accepts before applying it, inside a write transaction on the
+ * store database, so read inside the caller's store transaction this holds until that commits. A stored canvas too
+ * large to read is one conflict on that canvas: it cannot be told.
  */
-function itemsShownOnCanvas(store: Store, itemIds: ReadonlySet<string>, canvas: { doc: Y.Doc; canvasId: string }): UndoConflict[] {
+function itemsShownOnCanvases(store: Store, itemIds: ReadonlySet<string>, canvas: { doc: Y.Doc; canvasId: string }): UndoConflict[] {
   if (itemIds.size === 0) return [];
-  const stored = storedCanvasItemNodes(store.scope.workspaceId, canvas.canvasId, itemIds);
-  if (stored === null) {
-    return [{
-      entity: "change", id: `canvas:${canvas.canvasId}`.slice(0, 400), code: "changed",
-      message: `canvas ${canvas.canvasId} holds more stored edits than an undo reads, so it cannot be told whether a node shows an item putting the run's changes back would delete; nothing was put back`.slice(0, 500),
-    }];
+  const others = (store.listCanvases() as { id: string }[]).map((c) => c.id).filter((id) => id !== canvas.canvasId);
+  const out: UndoConflict[] = [];
+  for (const canvasId of [canvas.canvasId, ...others]) {
+    const stored = storedCanvasItemNodes(store.scope.workspaceId, canvasId, itemIds);
+    if (stored === null) {
+      out.push({
+        entity: "change", id: `canvas:${canvasId}`.slice(0, 400), code: "changed",
+        message: `canvas ${canvasId} holds more stored edits than an undo reads, so it cannot be told whether a node shows an item putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+      });
+      continue;
+    }
+    const seen = new Map<string, { node: string; itemId: string }>();
+    for (const n of [...(canvasId === canvas.canvasId ? nodesShowingItems(canvas.doc, itemIds) : []), ...stored]) if (!seen.has(n.node)) seen.set(n.node, n);
+    for (const { node, itemId } of seen.values()) {
+      out.push({
+        entity: "item", id: itemId.slice(0, 400), code: "dependents_added",
+        message: `node ${node} on canvas ${canvasId} shows item ${itemId}, which putting the run's changes back would delete; nothing was put back`.slice(0, 500),
+      });
+    }
   }
-  const seen = new Map<string, { node: string; itemId: string }>();
-  for (const n of [...nodesShowingItems(canvas.doc, itemIds), ...stored]) if (!seen.has(n.node)) seen.set(n.node, n);
-  return [...seen.values()].slice(0, 200).map(({ node, itemId }) => ({
-    entity: "item", id: itemId.slice(0, 400), code: "dependents_added",
-    message: `node ${node} on canvas ${canvas.canvasId} shows item ${itemId}, which putting the run's changes back would delete; nothing was put back`.slice(0, 500),
-  }));
+  return out.slice(0, 200);
 }
 
 function refusal(e: UndoAbortedError, summary: string, extra: Record<string, unknown> = {}): Response {

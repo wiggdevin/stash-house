@@ -1971,6 +1971,33 @@ describe("review of #5 at 2f8a86f (04:27)", () => {
     expect(store().getItem(id)).toBeNull();
   });
 
+  it("blocker 2: a node on another canvas of the workspace, which a person placed the restored item on, holds the put-back back too", async () => {
+    const { id, frame, receipt } = await shownItemReceipt();
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const other = `cv_undo_other_${++seq}`, workspaceId = fixtureScope().workspaceId;
+    store().registerCanvas(other, uniq("Another canvas"));
+    const drawn = createCanvasDoc(), placed = placeItem(drawn, { itemId: id, itemKind: "image", x: 0, y: 0 }, "local-user");
+    const db = new DatabaseSync(process.env.STASH_CANVAS_DB!);
+    try {
+      db.prepare("INSERT INTO doc_updates(name,workspace_id,canvas_id,subdoc_guid,data,created_at) VALUES (?,?,?,NULL,?,?)")
+        .run(canvasDocName(workspaceId, other), workspaceId, other, Y.encodeStateAsUpdate(drawn), Date.now());
+      const res = await undo({ receiptId: receipt.id });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+      expect(res.body.conflicts).toContainEqual(expect.objectContaining({
+        entity: "item", id, code: "dependents_added", message: expect.stringMatching(new RegExp(`node ${placed} on canvas ${other} `)),
+      }));
+      expect(store().getItem(id)).not.toBeNull();
+      expect(pendingOf(receipt.id)).not.toBeNull();
+    } finally {
+      db.prepare("DELETE FROM doc_updates WHERE canvas_id=?").run(other);
+      db.close(); drawn.destroy();
+    }
+    const again = await undo({ receiptId: receipt.id });
+    expect(again).toMatchObject({ status: 409, body: { outcome: "refused", pending: false } });
+    expect(store().getItem(id)).toBeNull();
+  });
+
   it("#11's put-back seq and history after: a pending put-back stored without either (an earlier #11 head) is never replayed", async () => {
     const picks = () => new PickStore(store());
     const order = () => readCanvasPickRows(store(), CANVAS).map((p) => [p.itemId, p.ord]);
