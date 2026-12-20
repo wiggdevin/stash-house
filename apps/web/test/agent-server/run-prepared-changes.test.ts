@@ -257,14 +257,62 @@ describe("prepared changes count only once confirmed", () => {
     });
   }
 
-  it("a kept removal cancelled inside a store transaction is not cancelled: the mark's removal could still roll back, so the mark stays", () => {
-    const run = liveRun(), store = getStore(run.storeScope), k = { ...removal("n_cancel_in_tx"), clocks: { "5252": 1 } };
-    expect(prepareRunChange(run.runId, k, "Removed n_cancel_in_tx", { keepUnconfirmed: true })).toBe(1);
-    const before = readFileSync(run.journal!.path, "utf8");
-    store.transaction(() => expect(cancelRunChangeOutcome(run.runId, 1)).toBe("kept"));
-    expect([readFileSync(run.journal!.path, "utf8"), marks(run), preparedRunChange(run.runId, 1)]).toEqual([before, [1], k]);
-    expect(cancelRunChangeOutcome(run.runId, 1)).toBe("cancelled");
-    expect(marks(run)).toEqual([]);
+  describe("a kept removal cancelled inside a store transaction is not cancelled, and neither the store nor the journal is touched (Devin's warning on da6534a)", () => {
+    /** Cancels change n inside a store transaction that commits or rolls back, noting every marks statement it prepares. */
+    function cancelInside(run: LiveRun, n: number, end: "commit" | "rollback", refuseInsert = false) {
+      const store = getStore(run.storeScope), prepare = DatabaseSync.prototype.prepare, touched: string[] = [];
+      vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+        if (sql.includes("agent_change_marks")) {
+          touched.push(sql.split(" ")[0]!);
+          if (refuseInsert && sql.startsWith("INSERT")) throw Object.assign(new Error("constraint failed"), { code: "ERR_SQLITE_ERROR", errcode: 19 });
+        }
+        return prepare.call(this, sql);
+      });
+      let outcome: string | undefined;
+      // Asserted outside: inside a transaction that rolls back, a failed expect would be masked by the rollback's error.
+      const run_ = () => store.transaction(() => { outcome = cancelRunChangeOutcome(run.runId, n); if (end === "rollback") throw new Error("rolled back"); });
+      if (end === "rollback") expect(run_).toThrow("rolled back"); else run_();
+      vi.restoreAllMocks();
+      return { outcome, touched };
+    }
+
+    it("committed: the change stays, marked, and a cancel outside the transaction then holds", () => {
+      const run = liveRun(), k = { ...removal("n_cancel_in_tx"), clocks: { "5252": 1 } };
+      expect(prepareRunChange(run.runId, k, "Removed n_cancel_in_tx", { keepUnconfirmed: true })).toBe(1);
+      const before = readFileSync(run.journal!.path, "utf8");
+      expect(cancelInside(run, 1, "commit")).toEqual({ outcome: "kept", touched: [] });
+      expect([readFileSync(run.journal!.path, "utf8"), marks(run), preparedRunChange(run.runId, 1)]).toEqual([before, [1], k]);
+      expect(cancelRunChangeOutcome(run.runId, 1)).toBe("cancelled");
+      expect(marks(run)).toEqual([]);
+    });
+
+    it("rolled back, with putting a mark back refused: no retract and no cancelled removal that a lost last line could bring back", () => {
+      const run = liveRun(), board = { action: "create_board", boardId: "b_refused_remark" }, k = { ...removal("n_refused_remark"), clocks: { "5353": 1 } };
+      expect(recordRunChange(run.runId, board, "Created board")).toBe(true);
+      expect(prepareRunChange(run.runId, k, "Removed n_refused_remark", { keepUnconfirmed: true })).toBe(2);
+      const path = run.journal!.path, before = readFileSync(path, "utf8");
+      // Before: the mark's removal went through, putting it back was refused, so the cancel wrote a retract and said
+      // "cancelled"; the rollback then restored the mark, and a file that lost that retract line recovered the removal.
+      expect(cancelInside(run, 2, "rollback", true)).toEqual({ outcome: "kept", touched: [] });
+      expect([readFileSync(path, "utf8"), marks(run), preparedRunChange(run.runId, 2)]).toEqual([before, [1, 2], k]);
+      // Live and recovered receipts agree: both count the removal, which stayed.
+      crash(run);
+      expect(recovery.recoverInterruptedRuns().recovered).toEqual([run.runId]);
+      expect(new ReceiptStore(getStore(run.storeScope)).get(recovery.receiptIdFor(run.runId))!.changes).toEqual([board, k]);
+    });
+
+    it("after a prepare that rolled back, no mark is made where none was", () => {
+      const run = liveRun(), store = getStore(run.storeScope), k = { ...removal("n_no_mark"), clocks: { "5454": 1 } };
+      expect(() => store.transaction(() => {
+        expect(prepareRunChange(run.runId, k, "Removed n_no_mark", { keepUnconfirmed: true })).toBe(1);
+        throw new Error("rolled back");
+      })).toThrow("rolled back");
+      const before = readFileSync(run.journal!.path, "utf8");
+      expect(marks(run)).toEqual([]);
+      // Before: the cancel read no mark, took that for a removal that might roll back, and wrote one in.
+      expect(cancelInside(run, 1, "commit")).toEqual({ outcome: "kept", touched: [] });
+      expect([readFileSync(run.journal!.path, "utf8"), marks(run)]).toEqual([before, []]);
+    });
   });
 
   it("a kept removal prepared in a store transaction that rolls back counts on neither receipt: its mark went with it", () => {
