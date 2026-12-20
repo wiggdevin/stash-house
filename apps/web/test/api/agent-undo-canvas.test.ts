@@ -19,7 +19,7 @@ import {
 } from "@stash/data";
 import { addLayer, addText, canvasDocName, createCanvasDoc, createFrame, groupNodes, moveBy, placeItem, removeNodesAutonomously, restoreRemovedNodes, setBounds, setGroup, type NodeRemovalInverse, type NodeRestoreConflictCode } from "@stash/doc";
 import { FIXTURES } from "@stash/schema/fixtures";
-import { mediaUrl, parseAgentChange, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
+import { mediaUrl, parseAgentChange, pickRowKey, type AgentReceipt, type StashItem, type StoreAgentChange } from "@stash/schema";
 import { agentGlobals, recordRunChange, takeRunChanges, type LiveRun } from "@/agent-server/state";
 import { openJournalFor, receiptIdFor, receiptSummary, recoverInterruptedRuns } from "@/agent-server/recovery";
 import { ATTEMPT_LEASE_MS, EARLIER_ATTEMPTS_MAX, holdsUpdate, provesDelivery, releaseAttempt, renewAttempt, UndoPendingSchema } from "@/app/api/agent/undo/pending";
@@ -2261,5 +2261,93 @@ describe("review of #5 at e774078 (06:20)", () => {
     expect(res).toMatchObject({ status: 409, body: { outcome: "refused-pending", retryable: false } });
     expect(res.body.conflicts).toEqual(preview.body.conflicts);
     expect(pendingOf(receipt.id)).toEqual(full);
+  });
+});
+
+describe("#11's row identities (1825ed0) in a pending put-back: both generations", () => {
+  const picks = () => new PickStore(store());
+  const order = () => readCanvasPickRows(store(), CANVAS).map((p) => [p.itemId, p.ord]);
+  type PickRow = { canvasId: string; itemId: string; part: string | null; identity?: string };
+  type Stored = Record<string, unknown> & { putBack: (Record<string, unknown> & { rows: { picks: { before: PickRow | null; after: PickRow | null }[] } })[] };
+  const identityRows = (keys: string[]) => store().prepare(
+    "SELECT row_key, identity FROM agent_row_identities WHERE workspace_id=:workspace AND entity='pick' AND row_key IN (SELECT value FROM json_each(?)) ORDER BY row_key",
+  ).all(JSON.stringify(keys)) as { row_key: string; identity: string }[];
+
+  it("a put-back taken before rows had identities (none on its rows, none in the store) is never replayed; the same put-back with them is", async () => {
+    const { frame, layer } = frameWithLayer();
+    const [a, b] = ["a", "b"].map((k) => putImage(`fx-undo-identity-${k}`).id) as [string, string];
+    picks().clear(CANVAS);
+    for (const id of [b, a]) picks().add(CANVAS, { itemId: id });
+    // The run removes pick A and a layer; the undo puts A back, and its restore is never confirmed.
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect(recordRunChange(runId, updatePicksWithChange(store(), CANVAS, (w) => { w.remove(a); }).change, "Removed a pick")).toBe(true);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+    expect(order()).toEqual([[b, 0], [a, 1]]);
+
+    // This build's put-back names each pick with the identity it has, before and after.
+    const stored = pendingOf(receipt.id) as Stored;
+    const rows = stored.putBack.flatMap((c) => c.rows.picks.flatMap((d) => [d.before, d.after])).filter((r) => r !== null);
+    expect(rows.map((r) => r.itemId)).toContain(a);
+    expect(rows.every((r) => /^[0-9a-f]{32}$/.test(r.identity ?? ""))).toBe(true);
+    const keys = [...new Set(rows.map(pickRowKey))];
+    const identities = identityRows(keys);
+    expect(identities.map((r) => r.row_key)).toEqual([...keys].sort());
+
+    // An earlier build's record of the same undo: no identity on its rows, and none in the store for them, as a store
+    // from before identities holds rows nothing has touched since. Its rows read the same as the record, yet it is
+    // refused, so the store half stays undone and pending.
+    const bare = <T extends PickRow | null>(r: T): T => (r === null ? r : Object.fromEntries(Object.entries(r).filter(([k]) => k !== "identity")) as T);
+    const old = { ...stored, putBack: stored.putBack.map((c) => ({ ...c, rows: { ...c.rows, picks: c.rows.picks.map((d) => ({ before: bare(d.before), after: bare(d.after) })) } })) };
+    expect(receipts().beginUndo(receipt.id, old)).toBe(true);
+    store().prepare("DELETE FROM agent_row_identities WHERE workspace_id=:workspace AND entity='pick' AND row_key IN (SELECT value FROM json_each(?))").run(JSON.stringify(keys));
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const refused = await undo({ receiptId: receipt.id });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(order()).toEqual([[b, 0], [a, 1]]);
+    expect(pendingOf(receipt.id)).not.toBeNull();
+
+    // This build's record, with the identities back in the store: the canvas changed, so the store half is put back.
+    const insert = store().prepare("INSERT INTO agent_row_identities (workspace_id, entity, row_key, identity) VALUES (:workspace, 'pick', ?, ?)");
+    for (const r of identities) insert.run(r.row_key, r.identity);
+    expect(receipts().beginUndo(receipt.id, stored)).toBe(true);
+    const putBack = await undo({ receiptId: receipt.id });
+    expect(putBack).toMatchObject({ status: 409, body: { outcome: "refused", pending: false, undone: false } });
+    expect(order()).toEqual([[b, 0]]);
+    expect(pendingOf(receipt.id)).toBeNull();
+    picks().clear(CANVAS);
+  });
+
+  it("a pick a person removed and made again since, the same in every column but its identity, refuses the put-back", async () => {
+    const { frame, layer } = frameWithLayer();
+    const [a, b] = ["a", "b"].map((k) => putImage(`fx-undo-identity-again-${k}`).id) as [string, string];
+    picks().clear(CANVAS);
+    for (const id of [b, a]) picks().add(CANVAS, { itemId: id });
+    const runId = nextRunId(), run = liveRunFor(runId);
+    expect(recordRunChange(runId, updatePicksWithChange(store(), CANVAS, (w) => { w.remove(a); }).change, "Removed a pick")).toBe(true);
+    expect((await record(runId, removeAsAgent([layer]))).status).toBe(200);
+    const receipt = flush(run);
+    peer.script = ["drop", "down"];
+    expect((await undo({ receiptId: receipt.id })).body).toMatchObject({ outcome: "pending", unconfirmedNodeIds: [layer] });
+    const left = readCanvasPickRows(store(), CANVAS).find((p) => p.itemId === a)!;
+    // A person removes A and adds it again at the same moment it was first made: same ord, role and time, a new row.
+    picks().remove(CANVAS, a);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(left.createdAt));
+      picks().add(CANVAS, { itemId: a });
+    } finally { vi.useRealTimers(); }
+    const again = readCanvasPickRows(store(), CANVAS).find((p) => p.itemId === a)!;
+    expect({ ...again, identity: undefined }).toEqual({ ...left, identity: undefined });
+    expect(again.identity).not.toBe(left.identity);
+    editDoc((d) => setBounds(d, frame, { left: leftOf(frame) + 30 }, "local-user"));
+    const res = await undo({ receiptId: receipt.id });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ outcome: "refused-pending", pending: true, undone: false });
+    expect(readCanvasPickRows(store(), CANVAS).find((p) => p.itemId === a)).toEqual(again);
+    picks().clear(CANVAS);
   });
 });

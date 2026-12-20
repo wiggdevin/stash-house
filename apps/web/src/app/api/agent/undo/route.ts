@@ -25,6 +25,7 @@ import {
   ATTEMPT_RENEW_MS, beginUndoPending, EARLIER_ATTEMPTS_MAX, holdsUpdate, knowsAttempt, newAttemptId, ownedElsewhere, pendingOf, provesDelivery,
   readUndoPending, releaseAttempt, renewAttempt, samePending, sentClocks, type UndoPending,
 } from "./pending";
+import { carriesRowIdentities } from "./put-back-identity";
 import { nodesShowingItems, storedCanvasItemNodes, UnreadableNodeError, type BoundNode } from "./stored-canvas";
 
 export const dynamic = "force-dynamic";
@@ -153,8 +154,9 @@ function undoDataChanges(store: Store, receipts: ReceiptStore, changes: readonly
         // history the undo changed, each with that history before the undo and `after` it. It carries its own `seq`,
         // numbered after every move the undo recorded, so its revert reads later moves as re-keying those rows; no
         // `at`, since rows put back keep their keys; and `knownDependents`, the dependents its items and boards had
-        // already, so only newer ones refuse it. It is stored whole (pending.ts), and one stored without `seq` or an
-        // entry's `after` is never replayed (putStoreHalfBack).
+        // already, so only newer ones refuse it. Every kit member and pick it names, and every kit member, pick and
+        // favorite it lists as a dependent, carries its row identity. It is stored whole (pending.ts), and one stored
+        // without `seq`, an entry's `after` or those identities is never replayed (putStoreHalfBack).
         const { counts, putBack: back } = revertAgentChangeWithPutBack(store, parsed.change);
         out.push({ action: parsed.change.action, restored: counts });
         // Reverted newest first, so put back oldest first. A put-back that writes no row may still give back order
@@ -260,10 +262,11 @@ function putStoreHalfBack(
   for (const raw of putBack) {
     const parsed = StoreAgentChangeSchema.safeParse(raw);
     // A put-back without its order history, its own `seq` or the history each row had right after the undo (`after`),
-    // or a record without the positions it found taken (refused below, since no digest is undefined), was written by an
-    // earlier build: it cannot be replayed exactly, so the store half stays undone. Lane 1's revert refuses it too.
+    // without the row identities below, or a record without the positions it found taken (refused below, since no
+    // digest is undefined), was written by an earlier build: it cannot be replayed exactly, so the store half stays
+    // undone. Lane 1's revert refuses one without `seq` too, but takes rows without identities as older rows.
     const c = parsed.success ? parsed.data : null;
-    if (!c || c.orderHistory === undefined || c.seq === undefined || c.orderHistory.some((e) => e.after === undefined)) return no();
+    if (!c || c.orderHistory === undefined || c.seq === undefined || c.orderHistory.some((e) => e.after === undefined) || !carriesRowIdentities(c)) return no();
     typed.push(c);
   }
   try {
