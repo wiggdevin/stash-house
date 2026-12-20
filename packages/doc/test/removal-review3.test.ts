@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   addText, agentEnsureSectionOnce, agentPlaceItem, agentPlaceItemOnce, createCanvasDoc, createFrame, createSection, docInternals, explode,
   getNodeSnapshots, groupNodes, lockedPartOf, moveBy, nodeRemovalInverseProblem, parseNodeRemovalInverse, placeItem,
-  previewRestoreRemovedNodes, remove, removeNodesAutonomously, removeOwnNodes, restoreNodeSnapshots, restoreRemovedNodes, setGroup,
-  setLocked, strandedByRemoval, updateProblem,
+  previewRestoreRemovedNodes, refitStaleGroups, remove, staleGroupsAfterUpdate, removeNodesAutonomously, removeOwnNodes, restoreNodeSnapshots, restoreRemovedNodes,
+  setBounds, setGroup, setLocked, strandedByRemoval, updateProblem,
   type NodeRemovalInverse, type OpOrigin,
 } from "../src/index.ts";
 import { art, arts, cloneDoc, delta, secs, U, valid } from "./helpers.ts";
@@ -216,31 +216,146 @@ function survivor() {
   return { base, x, y, z, g };
 }
 
+type PeerEdit = "move X to -4000" | "put Y at 5000 in the group";
+/**
+ * Client 50 removes Z and the removal reaches client 40. Client 50 then restores Z while client 40 makes `edit`,
+ * and both updates pass the sync gate in `order`. Each peer fits the group to the members it saw, and Yjs keeps
+ * each box key from one of them: the merged group is 1336 wide (the restore's keys) while its members span 5336.
+ */
+function restoreRacesEdit(edit: PeerEdit, order: "restore first" | "edit first") {
+  const t = survivor();
+  const removed = cloneDoc(t.base, 50);
+  const inv = json(removeNodesAutonomously(removed, [t.z], A, own).inverse);
+  expect(inv.containers).toEqual([expect.objectContaining({ id: t.g, reachBefore: { x0: -128, y0: -160, x1: 1128, y1: 160 } })]);
+  const p50 = cloneDoc(removed, 50), p40 = cloneDoc(removed, 40);
+  expect(restoreRemovedNodes(p50, inv, S).status).toBe("restored");
+  expect(width(p50, t.g)).toBe(1336);
+  if (edit === "move X to -4000") moveBy(p40, [t.x], -4000, 0, U);
+  else setGroup(p40, [t.y], t.g, U);
+  const merged = cloneDoc(removed, 1);
+  for (const p of order === "restore first" ? [p50, p40] : [p40, p50]) {
+    const u = delta(p, removed);
+    expect(updateProblem(merged, u)).toBeNull();
+    Y.applyUpdate(merged, u);
+  }
+  expect(width(merged, t.g)).toBe(1336);
+  return { ...t, inv, merged, zData: canon(art(p50, t.z)) };
+}
+/** Every peer change and the restored node are kept: X where client 40 put it, Y in the group or not, Z exactly as restored. */
+function peerChangesKept(t: ReturnType<typeof restoreRacesEdit>, d: Y.Doc, edit: PeerEdit) {
+  expect(art(d, t.x)).toMatchObject({ left: edit === "move X to -4000" ? -4000 : 0, parentId: t.g });
+  expect(art(d, t.y)!.parentId).toBe(edit === "put Y at 5000 in the group" ? t.g : null);
+  expect(canon(art(d, t.z))).toBe(t.zData);
+}
+const EDITS = [
+  ["move X to -4000", "restore first"], ["move X to -4000", "edit first"],
+  ["put Y at 5000 in the group", "restore first"], ["put Y at 5000 in the group", "edit first"],
+] as const;
+
 describe("Astra 796a371 #3: a replay is not already-restored when a peer changed the group's members during the first restore", () => {
-  it.each([
-    ["move X to -4000", "restore first"], ["move X to -4000", "edit first"],
-    ["put Y at 5000 in the group", "restore first"], ["put Y at 5000 in the group", "edit first"],
-  ] as const)("refuses the replay with group-changed (%s, %s)", (edit, order) => {
+  it.each(EDITS)("refuses the replay with group-changed (%s, %s)", (edit, order) => {
+    const t = restoreRacesEdit(edit, order);
+    const r = reload(t.merged);
+    const res = refusedWithoutWrites(r, t.inv, [`group-changed:${t.g}`]);
+    expect(res).toMatchObject({ conflicts: [{ detail: expect.stringMatching(/take other space than this restore left them in/) }] });
+  });
+
+  it.each(EDITS)("refitStaleGroups fits the merged group to all its members and keeps every peer change (%s, %s)", (edit, order) => {
+    const t = restoreRacesEdit(edit, order);
+    const r = reload(t.merged);
+    expect(refitStaleGroups(r, S)).toEqual([t.g]);
+    expect(width(r, t.g)).toBe(5336);
+    peerChangesKept(t, r, edit);
+    expect(valid(r)).toBeNull();
+    const n = updates(r);
+    expect(refitStaleGroups(r, S)).toEqual([]);
+    expect(n()).toBe(0);
+    // The canvas has moved on from what this record's restore made, so the replay still refuses and writes nothing.
+    refusedWithoutWrites(r, t.inv, [`group-changed:${t.g}`]);
+    expect(width(r, t.g)).toBe(5336);
+  });
+
+  it.each(EDITS)("peers that repair the merged group at once converge on the same fitted box (%s, %s)", (edit, order) => {
+    const t = restoreRacesEdit(edit, order);
+    const a = cloneDoc(t.merged, 60), b = cloneDoc(t.merged, 70);
+    expect(refitStaleGroups(a, S)).toEqual([t.g]);
+    expect(refitStaleGroups(b, U)).toEqual([t.g]);
+    const ua = delta(a, t.merged), ub = delta(b, t.merged);
+    for (const us of [[ua, ub], [ub, ua]]) {
+      const d = cloneDoc(t.merged, 1);
+      for (const u of us) { expect(updateProblem(d, u)).toBeNull(); Y.applyUpdate(d, u); }
+      expect(width(d, t.g)).toBe(5336);
+      expect(nodesOf(d)).toBe(nodesOf(a));
+      peerChangesKept(t, d, edit);
+    }
+  });
+
+  it.each(EDITS)("staleGroupsAfterUpdate names the group when the second peer's update lands on the first (%s, %s)", (edit, order) => {
     const t = survivor();
     const removed = cloneDoc(t.base, 50);
     const inv = json(removeNodesAutonomously(removed, [t.z], A, own).inverse);
-    expect(inv.containers).toEqual([expect.objectContaining({ id: t.g, reachBefore: { x0: -128, y0: -160, x1: 1128, y1: 160 } })]);
     const p50 = cloneDoc(removed, 50), p40 = cloneDoc(removed, 40);
-    expect(restoreRemovedNodes(p50, inv, S).status).toBe("restored");
-    expect(width(p50, t.g)).toBe(1336);
+    restoreRemovedNodes(p50, inv, S);
     if (edit === "move X to -4000") moveBy(p40, [t.x], -4000, 0, U);
     else setGroup(p40, [t.y], t.g, U);
-    const merged = cloneDoc(removed, 1);
-    for (const p of order === "restore first" ? [p50, p40] : [p40, p50]) {
-      const u = delta(p, removed);
-      expect(updateProblem(merged, u)).toBeNull();
-      Y.applyUpdate(merged, u);
+    const [first, second] = order === "restore first" ? [p50, p40] : [p40, p50];
+    const before = cloneDoc(removed, 1);
+    Y.applyUpdate(before, delta(first, removed));
+    expect(staleGroupsAfterUpdate(removed, before)).toEqual([]);
+    const after = cloneDoc(before, 1);
+    Y.applyUpdate(after, delta(second, removed));
+    expect(staleGroupsAfterUpdate(before, after)).toEqual([t.g]);
+    expect(staleGroupsAfterUpdate(after, after)).toEqual([]);
+  });
+
+  it("staleGroupsAfterUpdate leaves out a box changed alone, a fitted move, auto-fit off and a locked group", () => {
+    const t = survivor();
+    const hand = cloneDoc(t.base, 2);
+    setBounds(hand, t.g, { width: 50 }, U);
+    expect(staleGroupsAfterUpdate(t.base, hand)).toEqual([]);
+    const moved = cloneDoc(t.base, 3);
+    moveBy(moved, [t.x], -4000, 0, U);
+    expect(staleGroupsAfterUpdate(t.base, moved)).toEqual([]);
+    for (const [key, value] of [["autoFitEnabled", false], ["locked", true]] as const) {
+      const before = cloneDoc(t.base, 4);
+      before.transact(() => secs(before).get(t.g)!.set(key, value), U);
+      const after = cloneDoc(before, 5);
+      after.transact(() => arts(after).get(t.x)!.set("left", -4000), U);
+      expect(staleGroupsAfterUpdate(before, after)).toEqual([]);
+      after.transact(() => secs(after).get(t.g)!.set(key, !value), U);
+      expect(staleGroupsAfterUpdate(before, after)).toEqual([t.g]);
     }
-    // The restore's box keys win, so the group is 1336 wide again although its members now span 5336.
-    expect(width(merged, t.g)).toBe(1336);
-    const r = reload(merged);
-    const res = refusedWithoutWrites(r, inv, [`group-changed:${t.g}`]);
-    expect(res).toMatchObject({ conflicts: [{ detail: expect.stringMatching(/take other space than this restore left them in/) }] });
+  });
+
+  it("the next edit of a member through the ops also refits the merged group", () => {
+    const t = restoreRacesEdit("put Y at 5000 in the group", "restore first");
+    moveBy(t.merged, [t.y], 0, 100, U);
+    expect(width(t.merged, t.g)).toBe(5336);
+    expect(art(t.merged, t.y)).toMatchObject({ left: 5000, top: 100, parentId: t.g });
+  });
+
+  it("refitStaleGroups leaves alone a box that holds its members, a larger one set by hand, auto-fit off, a locked group and unlisted groups", () => {
+    const t = survivor();
+    const n = updates(t.base);
+    expect(refitStaleGroups(t.base, S)).toEqual([]);
+    expect(n()).toBe(0);
+    setBounds(t.base, t.g, { width: 3000 }, U);
+    expect(refitStaleGroups(t.base, S)).toEqual([]);
+    expect(width(t.base, t.g)).toBe(3000);
+    for (const [key, value] of [["autoFitEnabled", false], ["locked", true]] as const) {
+      const d = cloneDoc(t.base, 5);
+      setBounds(d, t.g, { width: 50 }, U);
+      d.transact(() => secs(d).get(t.g)!.set(key, value), U);
+      const was = nodesOf(d);
+      expect(refitStaleGroups(d, S)).toEqual([]);
+      expect(nodesOf(d)).toBe(was);
+    }
+    setBounds(t.base, t.g, { width: 50 }, U);
+    expect(refitStaleGroups(t.base, S, ["missing"])).toEqual([]);
+    expect(width(t.base, t.g)).toBe(50);
+    expect(refitStaleGroups(t.base, S, [t.g])).toEqual([t.g]);
+    expect(width(t.base, t.g)).toBe(1336);
+    expect(() => refitStaleGroups(t.base, "nobody" as never)).toThrow(/invalid origin/);
   });
 
   it("is already-restored when a peer added a card within the members' space, or moved a member there and back", () => {

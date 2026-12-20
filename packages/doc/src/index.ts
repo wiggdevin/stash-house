@@ -12,7 +12,7 @@ export {
   NODE_REMOVAL_INVERSE_KIND, NODE_REMOVAL_INVERSE_VERSION, nodeRemovalInverseProblem, parseNodeRemovalInverse,
   previewRestoreRemovedNodes, restoreRemovedNodes,
   type NodeRemovalInverse, type NodeRestoreConflict, type NodeRestoreConflictCode, type RemovalContainer, type RemovalGroup,
-  type RemovalUnparented, type RestoreRemovedNodesOptions, type RestoreRemovedNodesPreview, type RestoreRemovedNodesResult,
+  type RemovalUnparented, type RemovedNode, type RestoreRemovedNodesOptions, type RestoreRemovedNodesPreview, type RestoreRemovedNodesResult,
 } from "./removal-inverse.ts";
 export * from "./scope.ts";
 export * from "./validate.ts";
