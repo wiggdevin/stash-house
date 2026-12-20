@@ -270,6 +270,33 @@ export function killRecorded(files: ScriptFiles, id: ProcessIdentity, sys: Ident
   return { killed, unproven };
 }
 
+/** How long a stop waits by default for its runs to end once released, and then once their processes got SIGKILL. */
+export const STOP_GRACE_MS = 10_000, STOP_AFTER_KILL_MS = 5_000;
+/** What a stop takes beyond its two waits at most: writing releases, reading records and the checks of its last pass. */
+export const STOP_SLACK_MS = 2_000;
+/** The longest one runGuard stop takes: the budget a hook that calls it must give it (vitest's default is 10 s). */
+export const stopBudget = (graceMs = STOP_GRACE_MS, afterKillMs = STOP_AFTER_KILL_MS): number => graceMs + afterKillMs + STOP_SLACK_MS;
+/**
+ * The time a suite's teardown hook may take: each step's own bound added up, plus slack for the hook itself. Every
+ * file gives its afterEach and afterAll this budget explicitly, so cleanup is never cut off halfway by the hook timeout.
+ */
+export const hookBudget = (...stepsMs: number[]): number => stepsMs.reduce((a, b) => a + b, 0) + STOP_SLACK_MS;
+/** How long a teardown may wait for the agent jobs still running (settleJobs) and for a fixture server to stop. */
+export const SETTLE_JOBS_MS = 10_000, SERVER_STOP_MS = 10_000;
+/** `p`, or undefined once the clock passes `end`, whichever comes first (`p` keeps running; its result is dropped). */
+export async function until<T>(p: Promise<T>, end: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((r) => { timer = setTimeout(() => r(undefined), Math.max(0, end - Date.now())); });
+  try { return await Promise.race([p, late]); } finally { clearTimeout(timer); }
+}
+/** Runs `step` but fails it, with `what` in the message, once it takes longer than `ms` (the step keeps running). */
+export async function bounded<T>(what: string, ms: number, step: () => Promise<T> | T): Promise<T> {
+  let done = false;
+  const v = await until(Promise.resolve().then(step).then((x) => { done = true; return x; }), Date.now() + ms);
+  if (!done) throw new Error(`${what} took longer than ${ms} ms`);
+  return v as T;
+}
+
 export interface TrackedRun {
   files: ScriptFiles;
   /** The run's id, once its start event arrives (the test sets it). */
@@ -325,12 +352,13 @@ export function runGuard(liveRunIds: () => Iterable<string>, identity: (run: Tra
     r.quieted = "body";
     await body.cancel().catch(() => undefined);
   };
-  const settle = async (r: Run, ms: number) => {
-    const end = Date.now() + ms;
+  /** Waits until `r` is over or the clock passes `end`, asking it to end on each pass; true once it is over. */
+  const settle = async (r: Run, end: number) => {
     for (;;) {
-      await quiet(r);
+      // A stream or body whose cancel never settles cannot hold the teardown past its deadline.
+      await until(quiet(r), end);
       if (over(r) || Date.now() >= end) return over(r);
-      await sleep(25);
+      await sleep(Math.min(25, end - Date.now()));
     }
   };
   return {
@@ -354,19 +382,28 @@ export function runGuard(liveRunIds: () => Iterable<string>, identity: (run: Tra
       if (left.length || !live.has(r) || over(r)) return left;
       return [`run of ${r.files.script}: ${pending(r).join("; ")}`];
     }),
-    async stop(graceMs = 10_000, afterKillMs = 5_000): Promise<void> {
-      const problems: string[] = [];
-      for (const r of [...live]) {
-        if (existsSync(dirname(r.files.hold))) writeFileSync(r.files.hold, "teardown");
-        if (await settle(r, graceMs)) { live.delete(r); continue; }
-        const { killed, unproven } = killRecorded(r.files, identity(r), sys);
-        const ended = await settle(r, afterKillMs);
-        if (ended) live.delete(r);
-        problems.push(`run ${idOf(r) ?? "(id not known)"} of ${r.files.script} was still going after ${graceMs} ms` +
+    /**
+     * Ends every live run within one shared budget, however many there are: all are released and asked to end at once
+     * and get `graceMs` together; those still going then get SIGKILL (see above) and `afterKillMs` together. So a stop
+     * settles within stopBudget(graceMs, afterKillMs), which is what a hook that calls it must allow.
+     */
+    async stop(graceMs = STOP_GRACE_MS, afterKillMs = STOP_AFTER_KILL_MS): Promise<void> {
+      const runs = [...live];
+      for (const r of runs) if (existsSync(dirname(r.files.hold))) writeFileSync(r.files.hold, "teardown");
+      const graceEnd = Date.now() + graceMs;
+      const ended = await Promise.all(runs.map((r) => settle(r, graceEnd)));
+      const stuck = runs.filter((r, i) => (ended[i] ? (live.delete(r), false) : true));
+      const forced = stuck.map((r) => killRecorded(r.files, identity(r), sys));
+      const killEnd = Date.now() + afterKillMs;
+      const endedAfterKill = await Promise.all(stuck.map((r) => settle(r, killEnd)));
+      const problems = stuck.map((r, i) => {
+        const { killed, unproven } = forced[i]!;
+        if (endedAfterKill[i]) live.delete(r);
+        return `run ${idOf(r) ?? "(id not known)"} of ${r.files.script} was still going after ${graceMs} ms` +
           (killed.length ? `; sent SIGKILL to its own ${killed.join(", ")}` : "") +
           (unproven.length ? `; did not signal ${unproven.join(", ")}: identity not proven` : "") +
-          (ended ? "" : `; still not over, so still tracked: ${pending(r).join("; ")}`));
-      }
+          (endedAfterKill[i] ? "" : `; still not over, so still tracked: ${pending(r).join("; ")}`);
+      });
       if (problems.length) throw new Error(`agent teardown: ${problems.join(" | ")}`);
     },
   };

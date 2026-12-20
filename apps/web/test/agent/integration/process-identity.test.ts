@@ -12,8 +12,8 @@ import {
   isPid, PS_MAX_BUFFER, PS_TIMEOUT_MS, psOptions, psWith, recordOf, startOf, startSource, startValue, type IdentitySystem, type PsOptions,
 } from "./fake-cli/lane8-identity.mjs";
 import {
-  agentIdentity, argvOf, killRecorded, notGone, parentOf, recordedProcesses, runGuard, runMarker, running, scriptedCli, writeScript,
-  type ProcessIdentity, type ScriptFiles,
+  agentIdentity, argvOf, bounded, hookBudget, killRecorded, notGone, parentOf, recordedProcesses, runGuard, runMarker, running, scriptedCli,
+  STOP_AFTER_KILL_MS, STOP_GRACE_MS, STOP_SLACK_MS, stopBudget, writeScript, type ProcessIdentity, type ScriptFiles,
 } from "./harness";
 
 const dir = mkdtempSync(join(tmpdir(), "stash-lane8-identity-"));
@@ -483,6 +483,53 @@ describe("teardown fails closed", () => {
     await expect(rejected.started).rejects.toThrow("refused later");
     await guard.stop(0, 0);
     expect([guard.live, guard.leftovers()]).toEqual([[], []]);
+  });
+
+  it("ends every run within one shared budget: a start that never settles and a cancel that never returns cannot hold it", async () => {
+    const { sys } = fakeSystem("linux", machine());
+    const guard = runGuard(() => [], () => ID, sys);
+    // The review's case: a request that never answers, with nothing recorded. Two of them, and a run whose stream's
+    // cancel never returns: before, each took its own grace and after-kill waits in turn, and the last one never ended.
+    const hung = [0, 1].map(() => guard.track(writeScript(dir, `identity-${++n}`, { calls: [] }).files, () => new Promise<never>(() => {})).run);
+    const stuck = guard.track(writeScript(dir, `identity-${++n}`, { calls: [] }).files, () => undefined).run;
+    stuck.stream = { cancel: () => new Promise<never>(() => {}), ended: false };
+    const t0 = Date.now();
+    const message = await guard.stop(400, 400).then(() => "", (e: Error) => e.message);
+    const took = Date.now() - t0;
+    expect(message.split(" | ")).toEqual([
+      expect.stringContaining("still not over, so still tracked: its start has not settled"),
+      expect.stringContaining("still not over, so still tracked: its start has not settled"),
+      expect.stringContaining("still not over, so still tracked: its stream has not ended"),
+    ]);
+    expect(took).toBeGreaterThanOrEqual(800);
+    expect(took).toBeLessThan(800 + 700);
+    expect(guard.live).toEqual([...hung, stuck]);
+  });
+
+  it("with its default waits a stop that cannot finish fails within stopBudget(), the budget every teardown hook allows", async () => {
+    vi.useFakeTimers();
+    try {
+      const { sys } = fakeSystem("linux", machine());
+      const guard = runGuard(() => [], () => ID, sys);
+      guard.track(writeScript(dir, `identity-${++n}`, { calls: [] }).files, () => new Promise<never>(() => {}));
+      let outcome: string | undefined;
+      void guard.stop().then(() => { outcome = "stopped"; }, (e: Error) => { outcome = e.message; });
+      await vi.advanceTimersByTimeAsync(STOP_GRACE_MS + STOP_AFTER_KILL_MS - 100);
+      expect(outcome).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(outcome).toContain("was still going after 10000 ms");
+      expect(stopBudget()).toBe(STOP_GRACE_MS + STOP_AFTER_KILL_MS + STOP_SLACK_MS);
+      expect(stopBudget()).toBeGreaterThan(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a teardown step: a step that never settles fails after its budget instead of holding the hook", async () => {
+    await expect(bounded("a hung step", 100, () => new Promise<never>(() => {}))).rejects.toThrow("a hung step took longer than 100 ms");
+    await expect(bounded("a quick step", 1_000, async () => 7)).resolves.toBe(7);
+    await expect(bounded("a failing step", 1_000, () => { throw new Error("boom"); })).rejects.toThrow("boom");
+    expect(hookBudget(stopBudget(), 5_000)).toBe(stopBudget() + 5_000 + STOP_SLACK_MS);
   });
 
   it("takes a recorded run id only when it is a non-empty string", () => {

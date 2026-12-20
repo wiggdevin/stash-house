@@ -15,8 +15,9 @@ import { fixtureScope } from "../../fixture-store";
 import { post, tempStore } from "../server/helpers";
 import { crashAndRestart } from "../../agent-server/run-restart-helpers";
 import {
-  agentIdentity, apiPortProblems, apiRouter, atHold, chatStream, hangingCli, idRoute, killRecorded, notGone, plainRoute, recordedProcesses, recordOf, runGuard,
-  running, scriptProcesses, scriptedCli, scriptResults, sleep, startSyncHttpOwnPort, stashMcpBin, syntheticLibrary, toolJson, waitFor, writeScript,
+  agentIdentity, apiPortProblems, apiRouter, atHold, bounded, chatStream, hangingCli, hookBudget, idRoute, killRecorded, notGone, plainRoute, recordedProcesses,
+  recordOf, runGuard, running, scriptProcesses, scriptedCli, scriptResults, SERVER_STOP_MS, SETTLE_JOBS_MS, sleep, startSyncHttpOwnPort, stashMcpBin, stopBudget,
+  syntheticLibrary, toolJson, waitFor, writeScript,
   type ProcessIdentity, type ProcessRecord, type RouteEntry, type Script, type ScriptFiles, type TrackedRun,
 } from "./harness";
 
@@ -83,18 +84,26 @@ async function teardown(steps: (() => Promise<unknown> | unknown)[]) {
   if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, "teardown failed");
 }
 // After every test, even one that timed out mid-await: agent runs, orphan-test starts and helper processes it began.
-afterEach(() => teardown([() => guard.stop(), stopOrphanStarts, stopDecoys, stopHelpers, settleJobs]));
+const CLEANUP = [() => guard.stop(), stopOrphanStarts, stopDecoys, stopHelpers, () => bounded("this file's agent jobs to settle", SETTLE_JOBS_MS, settleJobs)];
+/**
+ * The time those steps may take together, each at its own bound: the guard's stop; each orphan start's cleanup (its
+ * parent's 3 s, then 5 s for its processes; at most ORPHAN_STARTS_PER_TEST are left by one test); decoys and helpers,
+ * 5 s each; agent jobs. Each hook gets this explicitly, so a forced stop is never cut off by the hook timeout.
+ */
+const ORPHAN_STARTS_PER_TEST = 4, ORPHAN_CLEANUP_MS = 3_000 + 5_000 + 1_000;
+const CLEANUP_MS = hookBudget(stopBudget(), ORPHAN_STARTS_PER_TEST * ORPHAN_CLEANUP_MS, 5_000, 5_000, SETTLE_JOBS_MS);
+afterEach(() => teardown(CLEANUP), CLEANUP_MS);
 afterAll(async () => {
   let failure: unknown;
-  try { await teardown([() => guard.stop(), stopOrphanStarts, stopDecoys, stopHelpers, settleJobs]); } catch (e) { failure = e; }
-  await srv?.stop();
+  try { await teardown(CLEANUP); } catch (e) { failure = e; }
+  if (srv) await bounded("the sync server to stop", SERVER_STOP_MS, () => srv.stop());
   // The fixtures go only once no process this file started can still read or write them.
   const left = [...guard.leftovers(), ...orphanLeftovers(), ...decoyLeftovers()];
   if (left.length) throw new Error(`kept ${dir}: this file's processes ${left.join(", ")} still run`);
   rmSync(dir, { recursive: true, force: true });
   rmSync(lib, { recursive: true, force: true });
   if (failure) throw failure;
-});
+}, CLEANUP_MS + SERVER_STOP_MS);
 
 const scope = () => fixtureScope();
 const store = () => getStore(scope());
