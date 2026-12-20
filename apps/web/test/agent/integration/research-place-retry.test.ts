@@ -316,16 +316,37 @@ describe("lane 8 S2: 20 research results, 8 selected, placed on a new canvas, fa
     expect(bad.status).toBe(400);
     expect(await bad.json()).toMatchObject({ error: "bad input", retryable: false });
 
-    // A person then saves one researched item to a board of their own. Undoing turn 2 would delete that item from
-    // under their save, so the whole undo is refused with dependents_added and nothing changes anywhere.
+    // Two refusals, each on its own cause, and each leaves everything exactly as it was (items, canvas, the person's
+    // saves). The safety guard: an undo that cannot be whole writes nothing anywhere.
+    type Refusal = { ok: boolean; undone: boolean; conflicts: { entity: string; id: string; code: string; message?: string }[] };
+    const refusedUndo = async (runId: string) => {
+      const res = await undoRoute.POST(post("/api/agent/undo", { runId }));
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as Refusal;
+      expect(body).toMatchObject({ ok: false, undone: false });
+      return body.conflicts;
+    };
+    // 1. The populated canvas. Turn 2 created the new canvas, which now holds its eight item nodes and their section
+    //    (two of the items placed by turn 3). Whose nodes those are cannot be told apart, so the creation is not undone,
+    //    and with it nothing of turn 2: one conflict, on the canvas creation.
+    expect(await refusedUndo(run1.start.runId)).toEqual([
+      { entity: "change", id: `canvas:${NEW}`, code: "dependents_added", message: expect.stringContaining(`${NEW} holds 9 nodes`) },
+    ]);
+    expect({ items: researchItems().map((i) => i.id).sort(), canvas: await canvasNodes() }).toEqual(settled);
+    expect(store().listCanvases().map((c) => (c as { id: string }).id)).toEqual([HOME, NEW]);
+
+    // 2. A person's save, with no canvas creation in the way. Turn 3 created no canvas: it saved picks 1 and 6 and
+    //    placed them. A person then saves pick 1's item to a board of their own. Undoing turn 3 would delete that item
+    //    from under their save, so the whole undo is refused with an item conflict on exactly that item.
     const board = store().createBoard({ title: "Lane 8 person's board" }).id;
-    store().addSaves(board, [itemOf[0]!]);
+    store().addSaves(board, [itemOf[1]!]);
     const personal = store().listSaves(board);
-    const undo = await undoRoute.POST(post("/api/agent/undo", { runId: run1.start.runId }));
-    expect(undo.status).toBe(409);
-    const refusal = (await undo.json()) as { ok: boolean; undone: boolean; conflicts: { entity: string; id: string; code: string }[] };
-    expect(refusal).toMatchObject({ ok: false, undone: false });
-    expect(refusal.conflicts).toEqual(expect.arrayContaining([expect.objectContaining({ entity: "item", id: itemOf[0], code: "dependents_added" })]));
+    expect(personal.map((x) => x.itemId)).toEqual([itemOf[1]]);
+    expect(await refusedUndo(run2.start.runId)).toEqual([expect.objectContaining({ entity: "item", id: itemOf[1], code: "dependents_added" })]);
+    expect({ items: researchItems().map((i) => i.id).sort(), canvas: await canvasNodes() }).toEqual(settled);
+    expect(store().listSaves(board)).toEqual(personal);
+    // And turn 2 stays refused on its canvas, the person's save untouched.
+    expect((await refusedUndo(run1.start.runId)).map((c) => [c.entity, c.id, c.code])).toEqual([["change", `canvas:${NEW}`, "dependents_added"]]);
     expect({ items: researchItems().map((i) => i.id).sort(), canvas: await canvasNodes() }).toEqual(settled);
     expect(store().listSaves(board)).toEqual(personal);
     expect(unknownRoutes).toEqual([]);
