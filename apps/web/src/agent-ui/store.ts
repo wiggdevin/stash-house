@@ -66,6 +66,11 @@ export interface ClientCommandMeta {
   readonly expiresAt: number | null;
   readonly workspaceId: string | null;
   readonly canvasId: string | null;
+  /**
+   * Whether the run's stream has been stopped or has ended since: the server has then settled its commands, so a
+   * command that has not acted yet must not act (or be acknowledged) after an await. Absent: never.
+   */
+  readonly cancelled?: () => boolean;
 }
 export type ClientCommandRefusalReason = "expired" | "displaced" | "workspace_mismatch";
 export interface ClientCommandRefusal { readonly reason: ClientCommandRefusalReason; readonly error: string }
@@ -82,14 +87,22 @@ interface QueuedCommand { readonly commandId: string; readonly command: ClientCo
 const commandStream = (scope: AgentScope, signal: AbortSignal): CommandStream => ({ base: appPath("/"), scope, signal, closed: false, offset: null });
 
 const MAX_PENDING_CLIENT_COMMANDS = 16;
-const MAX_REMEMBERED_COMMANDS = 256;
+/** Past this many remembered ids, those whose deadline has passed are forgotten (see rememberCommandId). */
+const PRUNE_REMEMBERED_COMMANDS_AT = 256;
+/** A backstop on memory only: never reached while commands keep their deadlines of a few seconds. */
+const MAX_REMEMBERED_COMMANDS = 4096;
+/** How long after its deadline an id is still remembered, for a replay on a stream whose clock offset differs. */
+const REMEMBER_PAST_DEADLINE_MS = 60_000;
+/** How long an id without a deadline (an older server) is remembered. */
+const REMEMBER_WITHOUT_DEADLINE_MS = 30 * 60_000;
 const CANVAS_COMMANDS: ReadonlySet<ClientCommand["type"]> = new Set(["focus_nodes", "set_viewport", "open_inspector", "activate_action", "interact_preview"]);
 let clientCommandExecutor: ClientCommandExecutor | null = null;
 let clientCommandRefuser: ClientCommandRefuser | null = null;
 const pendingClientCommands: QueuedCommand[] = [];
 /** Commands pushed out of the full queue by newer ones; refused as displaced when a bridge mounts. */
 const displacedClientCommands: QueuedCommand[] = [];
-const seenCommandIds = new Set<string>();
+/** Command ids this tab has run or queued, each with the time after which it may be forgotten. */
+const seenCommandIds = new Map<string, number>();
 
 const workspaceOfBase = (base: string) => /^\/w\/([A-Za-z0-9_-]+)$/.exec(base)?.[1] ?? null;
 function canvasOfPath(pathname: string): string | null {
@@ -126,6 +139,7 @@ function commandMeta(e: Extract<ChatEvent, { type: "client_command" }>, stream: 
     expiresAt: deadlineOf(e, stream, Date.now()),
     workspaceId: e.origin ? e.origin.workspaceId : workspaceOfBase(stream.base),
     canvasId: e.origin ? e.origin.canvasId : stream.scope.type === "canvas" ? stream.scope.canvasId : null,
+    cancelled: () => streamCancelled(stream),
   };
 }
 
@@ -160,16 +174,25 @@ export function clientCommandRefusal(command: ClientCommand, meta: ClientCommand
   return null;
 }
 
-function rememberCommandId(commandId: string): boolean {
-  if (seenCommandIds.has(commandId)) return false;
-  seenCommandIds.add(commandId);
-  if (seenCommandIds.size > MAX_REMEMBERED_COMMANDS) seenCommandIds.delete(seenCommandIds.values().next().value!);
-  return true;
+/**
+ * Remembers a command id until well after its deadline. Until then a replay of it is dropped; after it, a replay is
+ * refused as expired before it runs, so the id may be forgotten. An id is never forgotten for being one of many while
+ * its command could still run.
+ */
+function rememberCommandId(commandId: string, expiresAt: number | null, now: number): void {
+  if (seenCommandIds.size >= PRUNE_REMEMBERED_COMMANDS_AT) {
+    for (const [id, until] of seenCommandIds) if (until <= now) seenCommandIds.delete(id);
+  }
+  seenCommandIds.set(commandId, (expiresAt ?? now + REMEMBER_WITHOUT_DEADLINE_MS) + REMEMBER_PAST_DEADLINE_MS);
+  if (seenCommandIds.size > MAX_REMEMBERED_COMMANDS) seenCommandIds.delete(seenCommandIds.keys().next().value!);
 }
 
+/** The run's stream was stopped or has ended, so the server has already settled its commands. */
+const streamCancelled = (stream: CommandStream) => stream.signal.aborted || stream.closed;
+
 function runQueuedCommand(entry: QueuedCommand, executor: ClientCommandExecutor) {
-  // Cancelled: the run's stream was stopped or has ended, so the server has already settled the command. No ack.
-  if (entry.stream.signal.aborted || entry.stream.closed) return;
+  // Cancelled: no run and no ack. The bridge checks the same again after any await before its command acts.
+  if (streamCancelled(entry.stream)) return;
   const refusal = clientCommandRefusal(entry.command, entry.meta, entry.stream.scope)
     ?? (entry.displaced ? { reason: "displaced" as const, error: "Newer commands took this command's place before this tab could run it." } : null);
   if (refusal) {
@@ -203,9 +226,11 @@ export function registerClientCommandExecutor(executor: ClientCommandExecutor | 
 }
 
 function receiveClientCommand(e: Extract<ChatEvent, { type: "client_command" }>, stream: CommandStream) {
-  // Replayed: a command id this tab has already run or queued never runs again.
-  if (!rememberCommandId(e.commandId)) return;
+  // Replayed: a command id this tab has already run or queued never runs again while it could still run.
+  if (seenCommandIds.has(e.commandId)) return;
   const entry: QueuedCommand = { commandId: e.commandId, command: e.command, meta: commandMeta(e, stream), stream };
+  // A deadline counted from receipt (no issuedAt) restarts on a replay, so such an id is kept as if it had none.
+  rememberCommandId(e.commandId, e.issuedAt ? entry.meta.expiresAt : null, Date.now());
   if (clientCommandExecutor) {
     runQueuedCommand(entry, clientCommandExecutor);
     return;

@@ -92,7 +92,14 @@ const otherNavigationRequest = (href = "/b/other") => nextNavigationRequest(href
  * the app, which Next syncs as a restore of the current page (no request, no interception); `restores` records those
  * calls.
  */
-function nextLikeRouter(opts: { delayMs: number; requestDelayMs?: number; onLand?: (dest: string) => void }) {
+function nextLikeRouter(opts: {
+  delayMs: number;
+  requestDelayMs?: number;
+  onLand?: (dest: string) => void;
+  /** With this set, back() goes back in history that much later, and the popstate drops a pending push, as in Next. */
+  backDelayMs?: number;
+  onTraverse?: () => void;
+}) {
   let pending: ReturnType<typeof setTimeout> | null = null;
   const drop = () => {
     if (pending) clearTimeout(pending);
@@ -113,7 +120,18 @@ function nextLikeRouter(opts: { delayMs: number; requestDelayMs?: number; onLand
       opts.onLand?.(href);
     }, opts.delayMs);
   };
-  return { push: vi.fn((href: string) => go(href)), back: vi.fn(), restores };
+  const back = vi.fn();
+  if (opts.backDelayMs !== undefined) {
+    const delay = opts.backDelayMs;
+    back.mockImplementation(() => setTimeout(() => window.history.back(), delay));
+    const onPop = () => {
+      drop();
+      opts.onTraverse?.();
+    };
+    window.addEventListener("popstate", onPop);
+    cleanups.push(() => window.removeEventListener("popstate", onPop));
+  }
+  return { push: vi.fn((href: string) => go(href)), back, restores };
 }
 
 /**
@@ -160,6 +178,9 @@ function mountItem(id: string, as: "modal" | "page" = "modal") {
   return modal;
 }
 
+/** Undone after each test. */
+const cleanups: (() => void)[] = [];
+
 const meta = (over: Partial<ClientCommandMeta> = {}): ClientCommandMeta => ({ base: "/", expiresAt: null, workspaceId: null, canvasId: null, ...over });
 
 /** Animation frames that take `ms`, as in a busy or background tab. */
@@ -183,6 +204,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const undo of cleanups.splice(0)) undo();
   cleanup();
   __resetAgentStores();
   __resetClientBridge();
@@ -1523,6 +1545,60 @@ describe("open_item and close_modal are verified", () => {
     expect(await nav).toMatchObject({ ok: true, result: { navigated: "/b/board-1" } });
   });
 
+  /** From the Warm search, the item opened over it: back() goes to Warm 39 ms later, and Next drops a pending push then. */
+  async function itemOpenedFromWarmSearch() {
+    ackOk();
+    window.history.replaceState({}, "", "/b/board-1");
+    window.history.pushState({}, "", "/search?q=Warm");
+    mountSearchPage();
+    const router = nextLikeRouter({
+      delayMs: 60,
+      backDelayMs: 39,
+      onLand: (dest) => (dest.startsWith("/i/") ? mountItem(dest.slice(3)) : mountSearchPage()),
+      onTraverse: () => {
+        if (!here().startsWith("/i/")) document.querySelector('[data-testid="item-modal"]')?.remove();
+      },
+    });
+    expect(await run({ type: "open_item", id: "it_1" }, { router }, "cmd_open")).toMatchObject({ ok: true });
+    return router;
+  }
+
+  it("a navigate delivered right after a close waits for the close's back, so the back cannot drop it", async () => {
+    const router = await itemOpenedFromWarmSearch();
+    const close = run({ type: "close_modal" }, { router }, "cmd_close");
+    const nav = run({ type: "navigate", href: "/search?q=Last" }, { router }, "cmd_nav");
+    expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await nav).toMatchObject({ ok: true, result: { navigated: "/search?q=Last", location: "/search?q=Last" } });
+    expect(router.back).toHaveBeenCalledTimes(1);
+    await sleep(100);
+    expect(here()).toBe("/search?q=Last");
+  });
+
+  it("two closes in a row go back once: the second finds the item closed", async () => {
+    const router = await itemOpenedFromWarmSearch();
+    const first = run({ type: "close_modal" }, { router }, "cmd_close_1");
+    const second = run({ type: "close_modal" }, { router }, "cmd_close_2");
+    expect(await first).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await second).toMatchObject({ ok: true, result: { closed: false } });
+    expect(router.back).toHaveBeenCalledTimes(1);
+    await sleep(100);
+    expect(here()).toBe("/search?q=Warm");
+  });
+
+  it("filters and an open delivered right after a close also wait for its back", async () => {
+    const router = await itemOpenedFromWarmSearch();
+    const close = run({ type: "close_modal" }, { router }, "cmd_close");
+    const filters = run({ type: "apply_filters", query: { q: "Last" } }, { router }, "cmd_filters");
+    expect(await close).toMatchObject({ ok: true, result: { closed: true } });
+    expect(await filters).toMatchObject({ ok: true });
+    expect(here()).toBe("/search?q=Last");
+    const reclose = run({ type: "close_modal" }, { router }, "cmd_close_none");
+    const open = run({ type: "open_item", id: "it_2" }, { router }, "cmd_open_2");
+    expect(await reclose).toMatchObject({ ok: true, result: { closed: false } });
+    expect(await open).toMatchObject({ ok: true, result: { id: "it_2", presentation: "modal" } });
+    expect(router.back).toHaveBeenCalledTimes(1);
+  });
+
   it("a close after an open that has landed closes it with back()", async () => {
     ackOk();
     const router = routerTo({ onLand: () => mountItem("it_1") });
@@ -1736,7 +1812,7 @@ type CommandEvent = Extract<ChatEvent, { type: "client_command" }>;
  * A chat whose stream stays open until end(). `flush` resolves once every event pushed so far has been received: it
  * pushes an event with a visible side effect and waits for it. Acks go to `ack` (default: accepted).
  */
-function liveChat(opts: { scope?: AgentScope; chatPath?: string; ack?: (body: AckBody) => Response } = {}) {
+function liveChat(opts: { scope?: AgentScope; chatPath?: string; ack?: (body: AckBody) => Response; routes?: Parameters<typeof mockFetch>[0] } = {}) {
   const scope = opts.scope ?? LIBRARY;
   const stream = controlledBody();
   const ack = (call: { body: unknown }) => (opts.ack ? opts.ack(call.body as AckBody) : json({ acked: true }));
@@ -1744,6 +1820,7 @@ function liveChat(opts: { scope?: AgentScope; chatPath?: string; ack?: (body: Ac
     [`POST ${opts.chatPath ?? "/api/agent/chat"}`]: () => ndjson(stream.body),
     "POST /api/agent/client-ack": ack,
     "POST /api/w/*": ack,
+    ...opts.routes,
     "GET /api/*": () => json({ conversations: [] }),
   });
   const sent = sendChat(scope, "go", { surface: scope.type === "canvas" ? "canvas" : "library", selectedNodeIds: [], itemIds: [] });
@@ -1827,6 +1904,65 @@ describe("the chat store refuses expired, displaced, cancelled and replayed comm
     await sleep(50);
     expect([ran.mock.calls.length, refused.mock.calls.length, navState.push.mock.calls.length]).toEqual([0, 0, 0]);
     expect(postedAcks(finished.f)).toHaveLength(0);
+  });
+
+  it("a run stopped during a saved-filter lookup does not change the page, and nothing is acknowledged", async () => {
+    const lookup = deferred<Response>();
+    const chat = liveChat({ routes: { "GET /api/pills": () => lookup.promise } });
+    window.history.replaceState({}, "", "/search?q=cold");
+    mountSearchPage();
+    navState.push.mockImplementation((href: string) => {
+      window.history.pushState({}, "", href);
+      mountSearchPage();
+    });
+    render(<ClientCommandBridge />);
+    chat.command("cmd_tab", { type: "apply_filters", query: { tab: "image", q: "Warm" } }, fresh(13_000));
+    await chat.flush();
+    await vi.waitFor(() => expect(chat.f.find("GET", "/api/pills")).toHaveLength(1));
+    // The person presses Stop while the lookup is out; it answers 2 s later.
+    stopChat(LIBRARY);
+    await chat.end();
+    await sleep(50);
+    lookup.resolve(json({ pills: [{ id: "p_image", slug: "image", label: "image", source: "saved", filter: {}, hidden: false, position: "a0" }] }));
+    await sleep(150);
+    expect(navState.push).not.toHaveBeenCalled();
+    expect(here()).toBe("/search?q=cold");
+    expect(postedAcks(chat.f).filter((a) => a.commandId === "cmd_tab")).toEqual([]);
+  });
+
+  it("a run stopped while its navigation loads discards it, and nothing is acknowledged", async () => {
+    const chat = liveChat();
+    window.history.replaceState({}, "", "/b/board-1");
+    const router = nextLikeRouter({ delayMs: 300 });
+    navState.push.mockImplementation((href: string) => router.push(href));
+    render(<ClientCommandBridge />);
+    chat.command("cmd_slow", { type: "navigate", href: "/b/slow" }, fresh(13_000));
+    await chat.flush();
+    await vi.waitFor(() => expect(navState.push).toHaveBeenCalledWith("/b/slow"));
+    stopChat(LIBRARY);
+    await chat.end();
+    await sleep(400);
+    expect(router.restores).toHaveBeenCalledTimes(1);
+    expect(here()).toBe("/b/board-1");
+    expect(postedAcks(chat.f).filter((a) => a.commandId === "cmd_slow")).toEqual([]);
+  });
+
+  it("a command replayed within its deadline runs once, even after 256 newer commands", async () => {
+    const ran = vi.fn();
+    const refused = vi.fn();
+    const off = registerClientCommandExecutor(ran, refused);
+    const chat = liveChat();
+    // A replay is the same event again: same id, same issuedAt, same 13 s budget.
+    const nav = fresh(13_000);
+    chat.command("cmd_nav", { type: "navigate", href: "/b/once" }, nav);
+    for (let i = 0; i < 256; i++) chat.command(`cmd_other_${i}`, { type: "select_items", ids: [`it_${i}`] }, fresh(13_000));
+    chat.command("cmd_nav", { type: "navigate", href: "/b/once" }, nav);
+    await chat.flush();
+    expect(ran.mock.calls.filter((c) => c[0] === "cmd_nav")).toHaveLength(1);
+    expect(ran).toHaveBeenCalledTimes(257);
+    expect(refused).not.toHaveBeenCalled();
+    off();
+    await chat.end();
   });
 
   it("drains a live run's queue in order and refuses the commands pushed out of it as displaced", async () => {

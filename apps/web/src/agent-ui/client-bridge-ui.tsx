@@ -53,6 +53,7 @@ export function __resetClientBridge(): void {
   inFlight = null;
   lastOtherNavigationAt = -Infinity;
   ownPushes.length = 0;
+  traversal = null;
 }
 
 /**
@@ -74,7 +75,8 @@ const ACK_REASONS: ReadonlySet<string> = new Set(CLIENT_ACK_BROWSER_REASONS);
  * What became of the acknowledgement POST. `stale`: the server no longer waits for this command (it timed out, the
  * run ended, or it was already acknowledged). `rejected`: the server refused the body. `failed`: network or server error.
  */
-export type AckDelivery = "delivered" | "stale" | "rejected" | "failed";
+/** `not_sent`: the run was stopped or has ended before the command finished, and the server has already settled it. */
+export type AckDelivery = "delivered" | "stale" | "rejected" | "failed" | "not_sent";
 
 /** What executeClientCommand reports: the acknowledgement that was sent, and what became of it. */
 export interface ClientCommandOutcome extends ClientCommandAckPayload {
@@ -466,8 +468,42 @@ function watchPage(): void {
 /** A navigation the bridge did not push has started since `nav` was pushed, so what Next has pending may be that one. */
 const otherNavigationSince = (nav: InFlightNavigation) => lastOtherNavigationAt >= nav.pushedAt;
 
-type VerifyOutcome = "matched" | "superseded" | "expired" | "timeout" | "drifted";
-interface VerifyLimits { readonly waitUntil: number; readonly expiresAt: number | null }
+/**
+ * close_modal's own history traversal, held until that close has settled. Next applies a traversal only when its
+ * popstate arrives, a moment after router.back(), and the traversal drops whatever navigation Next has pending then.
+ * So a command that navigated meanwhile would have its push dropped, and a second close would go back a second entry.
+ * Every command that navigates or closes waits for it before it acts (afterTraversal).
+ */
+let traversal: Promise<void> | null = null;
+/** At most this long, in case the traversal never commits (no entry to go back to): then later commands go ahead. */
+const TRAVERSAL_HOLD_MAX_MS = 2000;
+
+function holdTraversal(): () => void {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  traversal = held;
+  const done = () => {
+    clearTimeout(cap);
+    if (traversal === held) traversal = null;
+    release();
+  };
+  const cap = setTimeout(done, TRAVERSAL_HOLD_MAX_MS);
+  return done;
+}
+
+async function afterTraversal(): Promise<void> {
+  while (traversal !== null) await traversal;
+}
+
+type VerifyOutcome = "matched" | "superseded" | "expired" | "cancelled" | "timeout" | "drifted";
+interface VerifyLimits {
+  readonly waitUntil: number;
+  readonly expiresAt: number | null;
+  /** The run was stopped or has ended (ClientCommandMeta.cancelled). */
+  readonly cancelled?: () => boolean;
+}
 
 const FALLBACK_ORIGIN = "http://stash.local";
 
@@ -556,6 +592,7 @@ async function awaitState(matches: () => boolean, epoch: number, limits: VerifyL
   for (;;) {
     observeAddress();
     if (epoch !== navigationEpoch) return "superseded";
+    if (limits.cancelled?.()) return "cancelled";
     if (pastDeadline(limits.expiresAt)) return "expired";
     if (matches()) return "matched";
     if (Date.now() >= limits.waitUntil) return "timeout";
@@ -583,6 +620,7 @@ async function confirmState(
   if (outcome !== "matched") return outcome;
   await settleRevision(beforeRev, readRevision);
   if (epoch !== navigationEpoch) return "superseded";
+  if (limits.cancelled?.()) return "cancelled";
   if (pastDeadline(limits.expiresAt)) return "expired";
   return matches() ? "matched" : "drifted";
 }
@@ -620,8 +658,9 @@ const sameAddress = (a: URL, b: URL) => samePath(a, b) && a.search === b.search;
 
 /**
  * The command that pushed `epoch` has its answer: its navigation no longer counts as pending. After a wait that failed
- * (timeout, expired) with the page still where it was when the push was made, Next may still be loading it (it has no
- * navigation timeout), so the push is discarded: a command acknowledged as failed cannot land afterwards. A page that
+ * (timeout, expired, or the run stopped) with the page still where it was when the push was made, Next may still be
+ * loading it (it has no navigation timeout), so the push is discarded: a command acknowledged as failed, or of a run
+ * that was stopped, cannot land afterwards. A page that
  * moved anywhere since the push, to the target or elsewhere, has nothing of this command left pending, even if it has
  * come back since. A superseded command's entry is
  * already gone (a newer command replaced or cleared it), so this never touches a newer one.
@@ -634,7 +673,7 @@ function settle(epoch: number, outcome: VerifyOutcome): boolean {
   if (inFlight?.epoch !== epoch) return false;
   const nav = inFlight;
   inFlight = null;
-  if (outcome !== "timeout" && outcome !== "expired") return false;
+  if (outcome !== "timeout" && outcome !== "expired" && outcome !== "cancelled") return false;
   const now = currentUrl();
   if (!nav.from || !now || !stillPending(nav, now) || !sameAddress(now, nav.from)) return false;
   if (otherNavigationSince(nav)) {
@@ -1082,7 +1121,28 @@ export async function executeClientCommand(
     return { ...full, delivery };
   };
   const waitMs = clampVerifyMs(env.navigationWaitMs);
-  const limits = (): VerifyLimits => ({ waitUntil: Date.now() + waitMs, expiresAt: meta.expiresAt });
+  const cancelled = () => meta.cancelled?.() === true;
+  const limits = (): VerifyLimits => ({ waitUntil: Date.now() + waitMs, expiresAt: meta.expiresAt, cancelled });
+  /**
+   * The answer of a command whose run was stopped or has ended while it ran: it does nothing more and is not
+   * acknowledged, since the server has already settled it (the store drops a queued one the same way).
+   */
+  const dropped = (what: string, details: Record<string, unknown> = {}): ClientCommandOutcome => ({
+    ok: false,
+    error: `The run was stopped or has ended; ${what}.`,
+    result: { ...details, reason: "run_ended" },
+    revision: readRevision(),
+    delivery: "not_sent",
+  });
+  /** After a pushed navigation's wait ended because the run stopped: settle has discarded it, or kept it for another. */
+  const droppedPush = (what: string, mayStillLand: boolean) =>
+    dropped(mayStillLand ? `${what} may still land` : `${what} was discarded`, mayLand(mayStillLand));
+  /**
+   * Checked again before a command acts after an await (a lookup, close_modal's traversal): a stopped run's command
+   * does nothing, and one past its deadline fails as expired. Null: it may act.
+   */
+  const notToAct = (what: string, target: string | null): Promise<ClientCommandOutcome> | ClientCommandOutcome | null =>
+    cancelled() ? dropped(`${what} did not run`) : pastDeadline(meta.expiresAt) ? finish(expiredFailure(what, target)) : null;
 
   const refusal = clientCommandRefusal(command, meta);
   if (refusal) return finish(refusalFailure(refusal, meta));
@@ -1101,6 +1161,11 @@ export async function executeClientCommand(
           return finish({ ok: true, result: { skipped: true, reason: "follow_off", href: command.href } });
         }
         if (typeof window === "undefined") return finish(failure("unavailable", "Window is not available."));
+        if (traversal !== null) {
+          await afterTraversal();
+          const stop = notToAct(`navigation to ${target}`, target);
+          if (stop) return stop;
+        }
         const beforeRev = readRevision();
         // On an item's own full page (shown, not a not-found page) the address already matches. In-app navigation to it
         // shows the item in the modal, so arrival is the modal, not the address.
@@ -1125,6 +1190,7 @@ export async function executeClientCommand(
         };
         const outcome = await confirmState(atTarget, epoch, limits(), beforeRev, readRevision);
         const mayStillLand = settle(epoch, outcome);
+        if (outcome === "cancelled") return droppedPush(`the navigation to ${target}`, mayStillLand);
         if (outcome === "superseded") return finish(supersededFailure(`navigation to ${target}`, target));
         if (outcome === "expired") return finish(expiredFailure(`navigation to ${target}`, target, mayStillLand));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -1160,6 +1226,8 @@ export async function executeClientCommand(
         const turn = claimTurn();
         if (tab !== undefined && tab !== "all") {
           const known = await tabKnown(tab, meta.expiresAt === null ? waitMs : Math.min(waitMs, meta.expiresAt - Date.now()));
+          // Stopped during the lookup: the run's command does nothing more, and nothing is acknowledged.
+          if (cancelled()) return dropped("the filters were not applied");
           if (newestActed > turn) return finish(supersededFailure("the filters", target));
           if (pastDeadline(meta.expiresAt)) return finish(expiredFailure("the filters", target));
           if (known === null) return finish(failure("unavailable", `The saved filter tabs could not be read to check ${tab}; nothing was changed.`, { tab }));
@@ -1178,10 +1246,17 @@ export async function executeClientCommand(
             searchPageMounted()
           );
         };
+        if (traversal !== null) {
+          await afterTraversal();
+          if (newestActed > turn) return cancelled() ? dropped("the filters were not applied") : finish(supersededFailure("the filters", target));
+          const stop = notToAct("the filters", target);
+          if (stop) return stop;
+        }
         const beforeRev = readRevision();
         const epoch = startNavigation(env.router, target, expected, { itemId: null, turn });
         const outcome = await confirmState(applied, epoch, limits(), beforeRev, readRevision);
         const mayStillLand = settle(epoch, outcome);
+        if (outcome === "cancelled") return droppedPush("the filters", mayStillLand);
         if (outcome === "superseded") return finish(supersededFailure("the filters", target));
         if (outcome === "expired") return finish(expiredFailure("the filters", target, mayStillLand));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -1225,6 +1300,11 @@ export async function executeClientCommand(
         const target = underBase(meta.base, `/i/${encodeURIComponent(command.id)}`);
         const expected = parseHref(target);
         if (!expected) return finish(failure("invalid_href", "Item address is not valid"));
+        if (traversal !== null) {
+          await afterTraversal();
+          const stop = notToAct(`opening item ${command.id}`, target);
+          if (stop) return stop;
+        }
         if (presentation === "page") {
           // In-app navigation to /i/<id> always opens the modal; the full page needs a page load, which would end this
           // tab's part in the command before it could confirm anything. Only an item page already shown counts.
@@ -1264,6 +1344,7 @@ export async function executeClientCommand(
           const beforeRev = readRevision();
           const stays = () => mountedItemView(command.id) === "page" && samePath(currentUrl() ?? here, here);
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
+          if (outcome === "cancelled") return dropped(`showing item ${command.id} was not confirmed`);
           if (outcome === "superseded") return finish(supersededFailure(`showing item ${command.id}`, null));
           if (outcome === "expired") return finish(expiredFailure(`showing item ${command.id}`, null));
           if (outcome !== "matched") {
@@ -1295,6 +1376,7 @@ export async function executeClientCommand(
         const epoch = startNavigation(env.router, target, expected, { options: { scroll: false }, itemId: command.id });
         const outcome = await confirmState(shown, epoch, limits(), beforeRev, readRevision);
         const mayStillLand = settle(epoch, outcome);
+        if (outcome === "cancelled") return droppedPush(`opening item ${command.id}`, mayStillLand);
         if (outcome === "superseded") return finish(supersededFailure(`opening item ${command.id}`, target));
         if (outcome === "expired") return finish(expiredFailure(`opening item ${command.id}`, target, mayStillLand));
         if (outcome === "timeout" || outcome === "drifted") {
@@ -1321,6 +1403,12 @@ export async function executeClientCommand(
         return finish({ ok: true, result: { id: command.id, presentation, href: target } });
       }
       case "close_modal": {
+        // After an earlier close's traversal, the item may be closed already: one close never goes back twice.
+        if (traversal !== null) {
+          await afterTraversal();
+          const stop = notToAct("closing the item", null);
+          if (stop) return stop;
+        }
         const here = currentUrl();
         // An earlier open that has not landed yet. Another kind of pending navigation (a page, filters) is not an item
         // view, so a close leaves it alone.
@@ -1365,6 +1453,7 @@ export async function executeClientCommand(
             return !isItemModalOpen() && (sameAddress(now, here) || !samePath(now, unlanded.target));
           };
           const outcome = await confirmState(stays, epoch, limits(), beforeRev, readRevision);
+          if (outcome === "cancelled") return dropped(`the open of ${displayLocation(unlanded.target)} was discarded`);
           if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
           if (outcome === "expired") return finish(expiredFailure("closing the item", null));
           if (outcome !== "matched") {
@@ -1372,9 +1461,17 @@ export async function executeClientCommand(
           }
           return finish({ ok: true, result: { closed: false, discarded: displayLocation(unlanded.target) } });
         }
-        // An item is open. Going back closes it, and as the newest navigation it also discards one still pending.
-        env.router.back();
-        const outcome = await confirmState(() => !isItemModalOpen(), epoch, limits(), beforeRev, readRevision);
+        // An item is open. Going back closes it, and as the newest navigation it also discards one still pending. Later
+        // commands wait until this close has settled (holdTraversal), so the traversal cannot drop what they push.
+        const release = holdTraversal();
+        let outcome: VerifyOutcome;
+        try {
+          env.router.back();
+          outcome = await confirmState(() => !isItemModalOpen(), epoch, limits(), beforeRev, readRevision);
+        } finally {
+          release();
+        }
+        if (outcome === "cancelled") return dropped("the close was not confirmed");
         if (outcome === "superseded") return finish(supersededFailure("closing the item", null));
         if (outcome === "expired") return finish(expiredFailure("closing the item", null));
         if (outcome === "timeout" || outcome === "drifted") {
