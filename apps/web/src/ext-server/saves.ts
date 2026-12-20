@@ -2,6 +2,11 @@ import { HttpUrlSchema, ReferenceTypeSchema, UPLOAD_MAX_BYTES, unreviewedRights,
 import { buildUserItem, credentialBytesToday, deleteUploads, getStore, releaseCredentialBytes, reserveCredentialBytes, saveUpload, sniffUpload, touchCredential, UploadError, type Credential } from "@stash/data";
 import { z } from "zod";
 
+/** Removes uploads during cleanup; a failure is logged, never thrown over the error or result being returned. */
+function discardUploads(paths: string[], store: Parameters<typeof deleteUploads>[1]): void {
+  try { deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); }
+}
+
 const EXT_SOURCE = "extension", IDEMPOTENT_MS = 24 * 60 * 60_000, SAVES_PER_MIN = 60, RATE_KEY = Symbol.for("stash.ext.save-rate");
 export const REPLAY_HEADER = "x-stash-client-save-id", FORM_OVERHEAD = 64 * 1024;
 export const EXT_LIMITS = { bodyMax: UPLOAD_MAX_BYTES + FORM_OVERHEAD, imageMax: 25 * 1024 * 1024, videoMax: UPLOAD_MAX_BYTES, dailyBytes: 2 * 1024 * 1024 * 1024 };
@@ -57,7 +62,7 @@ export function saveFromExtension(scope: StoreScope, cred: Credential, meta: Sav
     const item = buildUserItem(meta.kind === "image" ? { kind: "image", title, referenceType: meta.referenceType, payload } : { kind: "video", title, referenceType: meta.referenceType, payload }, { now: iso, origin });
     return { item, saves: write(item), already: false };
   } catch (e) {
-    if (written) deleteUploads([written], store);
+    if (written) discardUploads([written], store);
     releaseCredentialBytes(store, cred.id, file.byteLength, new Date(now));
     if (e instanceof UploadError) throw new ExtSaveError(e.status, e.message);
     throw e;

@@ -8,6 +8,11 @@ import { canonicalTags, inspoWords, searchInspo } from "./inspo";
 import { cardMatches, planSearch, rankCards } from "./query";
 import { newSetId, pruneSets, publicSet, readSet, thumbDirOf, thumbFileOf, withSetLock, writeSet, type StoredResult, type StoredSet } from "./sets";
 
+/** Removes uploads during cleanup; a failure is logged, never thrown over the error or result being returned. */
+function discardUploads(paths: string[], store: Parameters<typeof deleteUploads>[1]): void {
+  try { deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); }
+}
+
 type SearchInput = z.infer<(typeof WEB_REFERENCE_TOOL_INPUTS)["search_web_references"]>;
 type WebRefDeps = { client?: PageClient; fetchFn?: typeof fetch; now?: () => Date };
 const SOURCE = "awwwards";
@@ -105,6 +110,6 @@ export function saveWebReference(storeScope: StoreScope, setId: string, index: n
       writeSet({ ...set, results: set.results.map((r) => (r.index === index ? { ...r, savedItemId: item.id } : r)) }, storeScope);
       store.putItem(item);
       return { item, already: false };
-    } catch (e) { deleteUploads([saved.path], store); throw e; }
+    } catch (e) { discardUploads([saved.path], store); throw e; }
   });
 }

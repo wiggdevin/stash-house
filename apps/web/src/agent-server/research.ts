@@ -28,6 +28,11 @@ import { searchWebReferences } from "@/maker/web-refs/service";
 import { AgentHttpError } from "./errors";
 import { inspectImage } from "./providers/types";
 
+/** Removes uploads during cleanup; a failure is logged, never thrown over the error or result being returned. */
+function discardUploads(paths: string[], store: Store): void {
+  try { deleteUploads(paths, store); } catch (e) { console.warn(`stash: could not remove uploads ${paths.join(", ")}:`, e); }
+}
+
 export type ResearchWebMode = "search" | "fetch" | "images";
 
 /**
@@ -1562,10 +1567,10 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
         return { change, label };
       });
     } catch (e) {
-      if (uploads.length) deleteUploads([...uploads], store);
+      if (uploads.length) discardUploads([...uploads], store);
       throw e;
     }
-    if (!written.created && uploads.length) deleteUploads([...uploads], store);
+    if (!written.created && uploads.length) discardUploads([...uploads], store);
     return written.out;
   };
 
@@ -1632,7 +1637,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
         );
       }
     } catch (e) {
-      deleteUploads([saved.path], store);
+      discardUploads([saved.path], store);
       throw e;
     }
     return persist(item, sha256, [saved.path]);
@@ -1710,7 +1715,7 @@ async function saveFetchedAsset(store: Store, input: SaveWebAssetInput, research
             );
             preview = { item, uploads: [saved.path] };
           } catch (e) {
-            deleteUploads([saved.path], store);
+            discardUploads([saved.path], store);
             throw e;
           }
         }
